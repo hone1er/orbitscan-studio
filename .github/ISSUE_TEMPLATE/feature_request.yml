@@ -1,0 +1,41 @@
+name: Feature Request
+description: Suggest an enhancement for OrbitScan Studio, metrology tools, or AutoRig
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Scanning & Capture UX
+        - Photogrammetry & Metrology Accuracy
+        - CAD Cleanup & Export Formats
+        - AutoRig Motorized Hardware / ESP32 Firmware
+        - Bench Automation / Integrations
+        - Documentation & Community
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or scanning challenge are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this feature working.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Willingness to contribute
+      options:
+        - label: I would be interested in helping implement or test this feature.

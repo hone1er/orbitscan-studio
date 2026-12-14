@@ -1,0 +1,25 @@
+{
+  "id": "webhook-example",
+  "name": "Webhook / Slicer Export Example",
+  "version": "1.0.0",
+  "description": "Minimal reference extension showing how to receive calibrated STLs from OrbitScan Studio and forward them to a slicer, print farm, or custom webhook.",
+  "icon": "🧩",
+  "url": "http://127.0.0.1:8510",
+  "standalone_url": "http://127.0.0.1:8510",
+  "supports_reply": true,
+  "fields": [
+    {
+      "name": "material",
+      "label": "Target Filament",
+      "type": "select",
+      "options": ["PETG", "PLA", "ASA", "TPU"],
+      "default": "PETG"
+    },
+    {
+      "name": "note",
+      "label": "Print / Export Note",
+      "type": "text",
+      "placeholder": "e.g., 4 perimeters, 25% gyroid infill"
+    }
+  ]
+}

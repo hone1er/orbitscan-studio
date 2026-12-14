@@ -1,0 +1,61 @@
+# OrbitScan Studio — .gitignore
+
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local environment & secrets (NEVER commit!)
+.env
+.env.*
+!.env.example
+firmware/esp32_orbitscan_rig/include/secrets.h
+*.pem
+*.key
+*.crt
+*.p12
+*.mobileprovision
+
+# Runtime artifacts, local scans, TLS certs & simulation outputs
+.certs/
+scans/
+calibrations/
+simulation_output/
+*.log
+*.plist
+
+# Swift / Xcode build outputs
+swift-engine/.build/
+swift-engine/.swiftpm/
+**/xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+
+# PlatformIO / ESP32 firmware build outputs
+firmware/**/.pio/
+firmware/**/.vscode/
+
+# macOS & editor artifacts
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

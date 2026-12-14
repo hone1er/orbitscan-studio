@@ -1,0 +1,501 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Single-phone multi-angle computer vision, optical quality gating, 6-DoF ArUco
+pose tracking, and 3-ring multi-elevation coverage radar computation.
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+import threading
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+from PIL import ExifTags, Image, ImageOps
+
+try:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
+
+from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary
+
+_TLS = threading.local()
+
+
+@functools.lru_cache(maxsize=16)
+def _cached_mat_layout(preset_name: PresetName, scale_rounded: float) -> Dict:
+    return compute_mat_layout(preset_name, printer_scale_factor=scale_rounded)
+
+
+def _get_aruco_detector(dict_name: str) -> cv2.aruco.ArucoDetector:
+    cache: Dict[str, cv2.aruco.ArucoDetector] = getattr(_TLS, "aruco_detectors", None)
+    if cache is None:
+        cache = {}
+        _TLS.aruco_detectors = cache
+    det = cache.get(dict_name)
+    if det is None:
+        aruco_dict = get_aruco_dictionary(dict_name)
+        params = cv2.aruco.DetectorParameters()
+        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        params.cornerRefinementWinSize = 5
+        params.adaptiveThreshWinSizeMin = 3
+        params.adaptiveThreshWinSizeMax = 35
+        det = cv2.aruco.ArucoDetector(aruco_dict, params)
+        cache[dict_name] = det
+    return det
+
+
+def _get_clahe() -> cv2.CLAHE:
+    clahe = getattr(_TLS, "clahe", None)
+    if clahe is None:
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+        _TLS.clahe = clahe
+    return clahe
+
+
+# Reverse lookup for EXIF tags
+_EXIF_TAGS = {v: k for k, v in ExifTags.TAGS.items()}
+
+
+def load_image_rgb_and_exif(image_path: Path) -> Tuple[np.ndarray, Dict]:
+    """Load JPG/PNG/HEIC/TIFF as RGB uint8 numpy array with EXIF orientation applied."""
+    with Image.open(image_path) as im:
+        exif_raw = im.getexif() or {}
+        exif_info: Dict = {}
+        for tag_id, val in exif_raw.items():
+            tag = ExifTags.TAGS.get(tag_id, str(tag_id))
+            if tag in ("Make", "Model", "DateTimeOriginal", "DateTime", "LensModel"):
+                exif_info[tag] = str(val).strip()
+            elif tag in ("FocalLength", "FocalLengthIn35mmFilm"):
+                try:
+                    exif_info[tag] = float(val)
+                except Exception:
+                    pass
+        # Sub-IFD Exif (where FocalLengthIn35mmFilm and SubsecTimeOriginal usually live on iPhone)
+        try:
+            exif_ifd = exif_raw.get_ifd(0x8769)
+            for tag_id, val in exif_ifd.items():
+                tag = ExifTags.TAGS.get(tag_id, str(tag_id))
+                if tag in ("DateTimeOriginal", "SubsecTimeOriginal", "LensModel"):
+                    exif_info[tag] = str(val).strip()
+                elif tag in ("FocalLength", "FocalLengthIn35mmFilm", "ExposureTime", "FNumber"):
+                    try:
+                        exif_info[tag] = float(val)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        im_oriented = ImageOps.exif_transpose(im).convert("RGB")
+        rgb = np.asarray(im_oriented, dtype=np.uint8)
+        exif_info["width"] = int(rgb.shape[1])
+        exif_info["height"] = int(rgb.shape[0])
+        return rgb, exif_info
+
+
+def estimate_camera_matrix(width: int, height: int, exif: Optional[Dict] = None) -> np.ndarray:
+    """Estimate pinhole intrinsic matrix K from EXIF 35mm-equivalent focal length.
+
+    Defaults to a 24 mm full-frame equivalent wide-angle iPhone main lens (~36 mm sensor width).
+    """
+    focal_35mm = 24.0
+    if exif:
+        f35 = exif.get("FocalLengthIn35mmFilm")
+        if isinstance(f35, (int, float)) and 10.0 <= f35 <= 200.0:
+            focal_35mm = float(f35)
+    # 35mm full-frame sensor diagonal = 43.2666 mm (36x24 mm)
+    diag_px = math.hypot(width, height)
+    f_px = (focal_35mm / 43.2666) * diag_px
+    cx = width / 2.0
+    cy = height / 2.0
+    return np.array(
+        [[f_px, 0.0, cx], [0.0, f_px, cy], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+
+
+def compute_quality_metrics(rgb: np.ndarray) -> Dict[str, float]:
+    """Compute focus sharpness, center sharpness, specular glare %, and exposure metrics."""
+    h, w = rgb.shape[:2]
+    # Standardize to 1024px wide so sharpness scores are comparable across 4K web & 48MP HEIC
+    scale = 1024.0 / max(w, h)
+    if scale < 1.0:
+        small = cv2.resize(rgb, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
+    else:
+        small = rgb
+
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    lap_global = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+    sh, sw = gray.shape
+    y0, y1 = int(sh * 0.25), int(sh * 0.75)
+    x0, x1 = int(sw * 0.25), int(sw * 0.75)
+    center_gray = gray[y0:y1, x0:x1]
+    center_rgb = small[y0:y1, x0:x1]
+    lap_center = float(cv2.Laplacian(center_gray, cv2.CV_64F).var())
+
+    # Specular highlight clipping on glossy plastic (true sensor saturation >= 253, avoids matte white paper)
+    clipped_mask = np.all(center_rgb >= 253, axis=2)
+    specular_clip_pct = float(np.mean(clipped_mask) * 100.0)
+
+    # Dark crush check (black plastic losing detail)
+    dark_mask = center_gray <= 12
+    dark_crush_pct = float(np.mean(dark_mask) * 100.0)
+
+    mean_luma = float(np.mean(center_gray))
+    contrast_std = float(np.std(center_gray))
+
+    return {
+        "sharpness_global": round(lap_global, 2),
+        "sharpness_center": round(lap_center, 2),
+        "specular_clip_pct": round(specular_clip_pct, 2),
+        "dark_crush_pct": round(dark_crush_pct, 2),
+        "mean_luma": round(mean_luma, 1),
+        "contrast_std": round(contrast_std, 1),
+    }
+
+
+def detect_mat_pose(
+    rgb: np.ndarray,
+    K: np.ndarray,
+    preset_name: PresetName = "standard",
+    printer_scale_factor: float = 1.0,
+    max_detect_dim: int = 1600,
+    orig_size: Optional[Tuple[int, int]] = None,
+) -> Dict:
+    """Detect perimeter ArUco markers and solve exact 6-DoF camera pose relative to the mat (in mm).
+
+    Optimized for 48MP HEIC & 4K captures: runs ArUco detection at <=1600px (8x faster),
+    applies CLAHE contrast recovery under shadows if needed, rescales corners back to full
+    sensor coordinates, and prunes outlier corners before Levenberg-Marquardt refinement.
+    """
+    layout = _cached_mat_layout(preset_name, round(float(printer_scale_factor), 6))
+    detector = _get_aruco_detector(layout["dictionary"])
+
+    h, w = rgb.shape[:2]
+    if orig_size is not None:
+        orig_w, orig_h = orig_size
+        det_scale_x = w / float(orig_w)
+        det_scale_y = h / float(orig_h)
+        det_scale = min(det_scale_x, det_scale_y)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    else:
+        det_scale = min(1.0, max_detect_dim / float(max(w, h)))
+        if det_scale < 1.0:
+            small = cv2.resize(rgb, (int(round(w * det_scale)), int(round(h * det_scale))), interpolation=cv2.INTER_AREA)
+            det_scale_x = small.shape[1] / float(w)
+            det_scale_y = small.shape[0] / float(h)
+            gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+        else:
+            det_scale_x = det_scale_y = 1.0
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+
+    corners, ids, _ = detector.detectMarkers(gray)
+
+    # Shadow / uneven lighting fallback: run CLAHE local contrast enhancement if few markers found
+    if ids is None or len(ids) < 6:
+        gray_eq = _get_clahe().apply(gray)
+        c_eq, ids_eq, _ = detector.detectMarkers(gray_eq)
+        if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
+            corners, ids = c_eq, ids_eq
+
+    if ids is None or len(ids) == 0:
+        return {
+            "detected_markers": 0,
+            "marker_ids": [],
+            "pose_valid": False,
+        }
+
+    inv_scale_xy = np.array([1.0 / det_scale_x, 1.0 / det_scale_y], dtype=np.float64)
+    inv_scale = 1.0 / det_scale
+    obj_pts = []
+    img_pts = []
+    matched_ids = []
+    markers_map = layout["markers"]
+
+    for c_arr, mid_val in zip(corners, np.asarray(ids).reshape(-1), strict=True):
+        mid = int(mid_val)
+        m_spec = markers_map.get(str(mid))
+        if m_spec is None:
+            continue
+        matched_ids.append(mid)
+        c2d = c_arr.reshape(4, 2) * inv_scale_xy
+        for k in range(4):
+            obj_pts.append(m_spec["corners_mm"][k])
+            img_pts.append(c2d[k])
+
+    if len(matched_ids) < 2:
+        return {
+            "detected_markers": len(matched_ids),
+            "marker_ids": sorted(matched_ids),
+            "pose_valid": False,
+        }
+
+    obj_np = np.asarray(obj_pts, dtype=np.float64)
+    img_np = np.asarray(img_pts, dtype=np.float64)
+    dist = np.zeros((4, 1), dtype=np.float64)
+
+    ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K, dist, flags=cv2.SOLVEPNP_ITERATIVE)
+    if not ok:
+        ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K, dist, flags=cv2.SOLVEPNP_EPNP)
+    if not ok:
+        return {
+            "detected_markers": len(matched_ids),
+            "marker_ids": sorted(matched_ids),
+            "pose_valid": False,
+        }
+
+    # Refine pose with Levenberg-Marquardt + 1-pass outlier corner pruning for sub-pixel accuracy
+    try:
+        rvec, tvec = cv2.solvePnPRefineLM(obj_np, img_np, K, dist, rvec, tvec)
+        proj0, _ = cv2.projectPoints(obj_np, rvec, tvec, K, dist)
+        errs0 = np.linalg.norm(proj0.reshape(-1, 2) - img_np, axis=1)
+        med_err = float(np.median(errs0))
+        inliers = errs0 <= max(3.5 * inv_scale, 2.5 * med_err)
+        if int(np.sum(inliers)) >= 8 and int(np.sum(inliers)) < len(obj_np):
+            rvec, tvec = cv2.solvePnPRefineLM(obj_np[inliers], img_np[inliers], K, dist, rvec, tvec)
+    except Exception:
+        pass
+
+    R, _ = cv2.Rodrigues(rvec)
+    t = tvec.reshape(3)
+
+    # Check camera is on the +Z side of the mat (looking down at the mat)
+    cam_pos_mm = (-R.T @ t).reshape(3)
+    if cam_pos_mm[2] < 0:
+        # Try IPPE planar disambiguation or flip via RANSAC
+        ok2, rvec2, tvec2, _ = cv2.solvePnPRansac(obj_np, img_np, K, dist, flags=cv2.SOLVEPNP_EPNP)
+        if ok2:
+            try:
+                rvec2, tvec2 = cv2.solvePnPRefineLM(obj_np, img_np, K, dist, rvec2, tvec2)
+            except Exception:
+                pass
+            R2, _ = cv2.Rodrigues(rvec2)
+            t2 = tvec2.reshape(3)
+            c2 = (-R2.T @ t2).reshape(3)
+            if c2[2] > 0:
+                rvec, tvec, R, t, cam_pos_mm = rvec2, tvec2, R2, t2, c2
+
+    proj, _ = cv2.projectPoints(obj_np, rvec, tvec, K, dist)
+    reproj_err_px = float(np.sqrt(np.mean(np.sum((proj.reshape(-1, 2) - img_np) ** 2, axis=1))))
+
+    dist_mm = float(np.linalg.norm(cam_pos_mm))
+    horiz = math.hypot(float(cam_pos_mm[0]), float(cam_pos_mm[1]))
+    elevation_deg = float(math.degrees(math.atan2(float(cam_pos_mm[2]), max(1e-6, horiz))))
+    azimuth_deg = float((math.degrees(math.atan2(float(cam_pos_mm[1]), float(cam_pos_mm[0]))) + 360.0) % 360.0)
+
+    # Build 4x4 T_mat_to_cam matrix
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = R
+    T[:3, 3] = t
+
+    return {
+        "detected_markers": len(matched_ids),
+        "marker_ids": sorted(matched_ids),
+        "pose_valid": bool(cam_pos_mm[2] > 5.0 and reproj_err_px < 12.0),
+        "reproj_error_px": round(reproj_err_px, 3),
+        "camera_pos_mm": [round(float(v), 2) for v in cam_pos_mm],
+        "distance_mm": round(dist_mm, 1),
+        "azimuth_deg": round(azimuth_deg, 1),
+        "elevation_deg": round(elevation_deg, 1),
+        "T_mat_to_cam": T.tolist(),
+        "K": K.tolist(),
+    }
+
+
+def analyze_frame(
+    image_path: Path,
+    preset_name: PresetName = "standard",
+    printer_scale_factor: float = 1.0,
+    thumb_path: Optional[Path] = None,
+    thumb_max_dim: int = 420,
+) -> Dict:
+    """Run full optical quality check, ArUco pose lock, and optional single-pass thumbnail save.
+
+    Cascades downscaling (full-res -> 1600px -> 1024px -> 420px) so 48MP HEIC images
+    are only resized from full resolution ONCE instead of 3 times.
+    """
+    rgb, exif = load_image_rgb_and_exif(image_path)
+    orig_h, orig_w = rgb.shape[:2]
+
+    # Single full-res downscale to <=1600px for ArUco detection; reuse for quality & thumbnail!
+    det_scale = min(1.0, 1600.0 / float(max(orig_w, orig_h)))
+    if det_scale < 1.0:
+        work_rgb = cv2.resize(
+            rgb,
+            (max(1, int(round(orig_w * det_scale))), max(1, int(round(orig_h * det_scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        work_rgb = rgb
+
+    K = estimate_camera_matrix(orig_w, orig_h, exif)
+    quality = compute_quality_metrics(work_rgb)
+    pose = detect_mat_pose(
+        work_rgb,
+        K,
+        preset_name=preset_name,
+        printer_scale_factor=printer_scale_factor,
+        orig_size=(orig_w, orig_h),
+    )
+
+    if thumb_path is not None:
+        wh, ww = work_rgb.shape[:2]
+        sc = min(1.0, thumb_max_dim / float(max(ww, wh)))
+        tw, th = max(1, int(round(ww * sc))), max(1, int(round(wh * sc)))
+        thumb_rgb = cv2.resize(work_rgb, (tw, th), interpolation=cv2.INTER_AREA) if sc < 1.0 else work_rgb
+        Image.fromarray(thumb_rgb).save(thumb_path, format="JPEG", quality=82)
+
+    warnings: List[str] = []
+    verdict = "pass"
+
+    if quality["sharpness_global"] < 35.0:
+        verdict = "reject"
+        warnings.append("Image is blurry (motion blur or missed focus)")
+    elif quality["sharpness_center"] < 25.0 and quality["sharpness_global"] < 80.0:
+        verdict = "warn"
+        warnings.append("Soft focus on central plastic part")
+
+    if quality["specular_clip_pct"] > 12.0:
+        if verdict == "pass":
+            verdict = "warn"
+        warnings.append(
+            f"High glossy specular glare ({quality['specular_clip_pct']:.1f}%) — diffuse lighting or light dry-shampoo mist helps plastic scans"
+        )
+    if quality["dark_crush_pct"] > 25.0:
+        if verdict == "pass":
+            verdict = "warn"
+        warnings.append("Dark/black plastic underexposed — raise exposure +0.7 EV or add soft fill light")
+
+    if pose["detected_markers"] == 0:
+        if verdict == "pass":
+            verdict = "warn"
+        warnings.append("No calibration mat markers visible in frame")
+    elif not pose["pose_valid"]:
+        if verdict == "pass":
+            verdict = "warn"
+        warnings.append(f"Weak mat lock ({pose['detected_markers']} markers)")
+
+    # Composite 0-100 quality score for intuitive UI badges
+    sharp_pts = min(40.0, (quality["sharpness_global"] / 180.0) * 40.0)
+    glare_pts = max(0.0, 25.0 - quality["specular_clip_pct"] * 1.6)
+    pose_pts = min(35.0, (pose.get("detected_markers", 0) / 10.0) * 35.0) if pose.get("pose_valid") else 8.0
+    quality_score = int(round(max(0.0, min(100.0, sharp_pts + glare_pts + pose_pts))))
+
+    return {
+        "width": int(rgb.shape[1]),
+        "height": int(rgb.shape[0]),
+        "exif": {k: v for k, v in exif.items() if k in ("Make", "Model", "LensModel", "FocalLengthIn35mmFilm", "DateTimeOriginal", "SubsecTimeOriginal")},
+        "quality": quality,
+        "quality_score": quality_score,
+        "pose": pose,
+        "verdict": verdict,
+        "warnings": warnings,
+    }
+
+
+def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
+    """Compute 1-Phone 3-Ring Multi-Elevation 360° coverage radar.
+
+    Elevation bands:
+      - low_el  : elevation_deg < 30°  (Ring 1 · Low ~20° perimeter walls & undercuts)
+      - mid_el  : 30° <= elevation_deg < 48° (Ring 2 · Mid ~40° balanced body geometry)
+      - high_el : elevation_deg >= 48° (Ring 3 · High ~58° top faces, ribs & screw holes)
+      - all     : combined shots per azimuth sector across all 3 elevation rings
+    """
+    step = 360.0 / bins
+    rings = {
+        "low_el": [0] * bins,
+        "mid_el": [0] * bins,
+        "high_el": [0] * bins,
+        "all": [0] * bins,
+    }
+    elevations: Dict[str, List[float]] = {"low_el": [], "mid_el": [], "high_el": [], "all": []}
+    distances: List[float] = []
+    marker_counts: List[int] = []
+
+    for f in frames:
+        pose = f.get("analysis", {}).get("pose", {})
+        if not pose.get("pose_valid"):
+            continue
+        az = float(pose["azimuth_deg"])
+        el = float(pose["elevation_deg"])
+        b = int(az // step) % bins
+        rings["all"][b] += 1
+        elevations["all"].append(el)
+        if el < 30.0:
+            rings["low_el"][b] += 1
+            elevations["low_el"].append(el)
+        elif el < 48.0:
+            rings["mid_el"][b] += 1
+            elevations["mid_el"].append(el)
+        else:
+            rings["high_el"][b] += 1
+            elevations["high_el"].append(el)
+        if pose.get("distance_mm") is not None:
+            distances.append(float(pose["distance_mm"]))
+        if pose.get("detected_markers") is not None:
+            marker_counts.append(int(pose["detected_markers"]))
+
+    filled_low = sum(1 for c in rings["low_el"] if c > 0)
+    filled_mid = sum(1 for c in rings["mid_el"] if c > 0)
+    filled_high = sum(1 for c in rings["high_el"] if c > 0)
+    filled_any = sum(1 for c in rings["all"] if c > 0)
+
+    pct_low = round(100.0 * filled_low / bins, 1)
+    pct_mid = round(100.0 * filled_mid / bins, 1)
+    pct_high = round(100.0 * filled_high / bins, 1)
+    pct_any = round(100.0 * filled_any / bins, 1)
+    overall_pct = round((pct_low + pct_mid + pct_high) / 3.0, 1)
+
+    missing_bins = {
+        ring_name: [int(round(i * step)) for i, count in enumerate(rings[ring_name]) if count == 0]
+        for ring_name in ("low_el", "mid_el", "high_el")
+    }
+
+    if pct_low < 75.0:
+        next_ring = "low_el"
+        guidance = (
+            f"Pass 1 (Low ~20°): {int(pct_low)}% around 360° — fill the outer cyan ring keeping perimeter ArUco markers visible."
+        )
+    elif pct_mid < 65.0:
+        next_ring = "mid_el"
+        guidance = (
+            f"Pass 2 (Mid ~40°): {int(pct_mid)}% covered — raise your iPhone to ~40° to fill the middle violet ring."
+        )
+    elif pct_high < 65.0:
+        next_ring = "high_el"
+        guidance = (
+            f"Pass 3 (High ~58°): {int(pct_high)}% covered — tilt up to ~55–60° to fill the inner amber ring for crisp top faces & screw holes."
+        )
+    else:
+        next_ring = "complete"
+        guidance = (
+            f"All 3 elevation rings well covered ({int(overall_pct)}% 3-ring / {int(pct_any)}% azimuth) — ready to build calibrated millimeter 3D model!"
+        )
+
+    return {
+        "bins": bins,
+        "step_deg": step,
+        "rings": rings,
+        "coverage_pct_low_el": pct_low,
+        "coverage_pct_mid_el": pct_mid,
+        "coverage_pct_high_el": pct_high,
+        "overall_coverage_pct": overall_pct,
+        "coverage_pct_any": pct_any,
+        "mean_elevation_low_el": round(float(np.mean(elevations["low_el"])), 1) if elevations["low_el"] else None,
+        "mean_elevation_mid_el": round(float(np.mean(elevations["mid_el"])), 1) if elevations["mid_el"] else None,
+        "mean_elevation_high_el": round(float(np.mean(elevations["high_el"])), 1) if elevations["high_el"] else None,
+        "mean_distance_mm": round(float(np.mean(distances)), 1) if distances else None,
+        "mean_markers_locked": round(float(np.mean(marker_counts)), 1) if marker_counts else None,
+        "missing_bins": missing_bins,
+        "next_ring": next_ring,
+        "guidance": guidance,
+    }
+
+
+compute_coverage_summary = compute_coverage_radar

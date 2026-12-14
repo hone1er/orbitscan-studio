@@ -1,0 +1,523 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1067" width="1600" height="1067" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<defs>
+<pattern id="engGrid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="0.8" fill="#CBD5E1" opacity="0.65"/></pattern>
+</defs>
+<rect x="0" y="0" width="1600" height="1067" fill="#FAFBFD"/>
+<rect x="34" y="34" width="1532" height="999" fill="url(#engGrid)"/>
+<rect x="14" y="14" width="1572" height="1039" fill="none" stroke="#334155" stroke-width="2"/>
+<rect x="34" y="34" width="1532" height="999" fill="none" stroke="#475569" stroke-width="1.2"/>
+<line x1="289.3" y1="14" x2="289.3" y2="34" stroke="#64748B" stroke-width="1"/>
+<line x1="289.3" y1="1033" x2="289.3" y2="1053" stroke="#64748B" stroke-width="1"/>
+<text x="161.7" y="28" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">1</text>
+<text x="161.7" y="1047" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">1</text>
+<line x1="544.7" y1="14" x2="544.7" y2="34" stroke="#64748B" stroke-width="1"/>
+<line x1="544.7" y1="1033" x2="544.7" y2="1053" stroke="#64748B" stroke-width="1"/>
+<text x="417.0" y="28" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">2</text>
+<text x="417.0" y="1047" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">2</text>
+<line x1="800.0" y1="14" x2="800.0" y2="34" stroke="#64748B" stroke-width="1"/>
+<line x1="800.0" y1="1033" x2="800.0" y2="1053" stroke="#64748B" stroke-width="1"/>
+<text x="672.3" y="28" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">3</text>
+<text x="672.3" y="1047" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">3</text>
+<line x1="1055.3" y1="14" x2="1055.3" y2="34" stroke="#64748B" stroke-width="1"/>
+<line x1="1055.3" y1="1033" x2="1055.3" y2="1053" stroke="#64748B" stroke-width="1"/>
+<text x="927.7" y="28" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">4</text>
+<text x="927.7" y="1047" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">4</text>
+<line x1="1310.7" y1="14" x2="1310.7" y2="34" stroke="#64748B" stroke-width="1"/>
+<line x1="1310.7" y1="1033" x2="1310.7" y2="1053" stroke="#64748B" stroke-width="1"/>
+<text x="1183.0" y="28" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">5</text>
+<text x="1183.0" y="1047" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">5</text>
+<text x="1438.3" y="28" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">6</text>
+<text x="1438.3" y="1047" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">6</text>
+<line x1="14" y1="283.8" x2="34" y2="283.8" stroke="#64748B" stroke-width="1"/>
+<line x1="1566" y1="283.8" x2="1586" y2="283.8" stroke="#64748B" stroke-width="1"/>
+<text x="24" y="162.9" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">A</text>
+<text x="1576" y="162.9" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">A</text>
+<line x1="14" y1="533.5" x2="34" y2="533.5" stroke="#64748B" stroke-width="1"/>
+<line x1="1566" y1="533.5" x2="1586" y2="533.5" stroke="#64748B" stroke-width="1"/>
+<text x="24" y="412.6" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">B</text>
+<text x="1576" y="412.6" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">B</text>
+<line x1="14" y1="783.2" x2="34" y2="783.2" stroke="#64748B" stroke-width="1"/>
+<line x1="1566" y1="783.2" x2="1586" y2="783.2" stroke="#64748B" stroke-width="1"/>
+<text x="24" y="662.4" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">C</text>
+<text x="1576" y="662.4" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">C</text>
+<text x="24" y="912.1" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">D</text>
+<text x="1576" y="912.1" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">D</text>
+<rect x="1066" y="893" width="500" height="140" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.8"/>
+<rect x="1066" y="893" width="500" height="32" fill="#0F172A"/>
+<text x="1078" y="914" font-size="13" font-weight="700" fill="#F8FAFC" letter-spacing="0.4">ORBITSCAN AUTORIG v3.0 — STANDARD SCHEMATIC</text>
+<text x="1554" y="913" text-anchor="end" font-size="11" font-weight="700" fill="#38BDF8">SCH-STD-3.0</text>
+<line x1="1066" y1="955" x2="1566" y2="955" stroke="#94A3B8" stroke-width="1"/>
+<line x1="1066" y1="991" x2="1566" y2="991" stroke="#94A3B8" stroke-width="1"/>
+<line x1="1332" y1="955" x2="1332" y2="1033" stroke="#94A3B8" stroke-width="1"/>
+<line x1="1460" y1="991" x2="1460" y2="1033" stroke="#94A3B8" stroke-width="1"/>
+<text x="1078" y="944" font-size="10.8" font-weight="600" fill="#1E293B">28BYJ-48 (5V) + ULN2003 + DS3225 Servo + GPIO 27 Button + 4-LED Ring</text>
+<text x="1078" y="970" font-size="9.5" font-weight="700" fill="#64748B">DRIVE CONFIGURATION</text>
+<text x="1078" y="985" font-size="10.4" font-weight="600" fill="#0F172A">28BYJ-48 + ULN2003 (20,888 steps/rev)</text>
+<text x="1342" y="970" font-size="9.5" font-weight="700" fill="#64748B">PROJECT &amp; HARDWARE LICENSE</text>
+<text x="1342" y="985" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v3.0 · CERN-OHL-S v2</text>
+<text x="1078" y="1006" font-size="9.5" font-weight="700" fill="#64748B">FIRMWARE TARGET</text>
+<text x="1078" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v3.0.0</text>
+<text x="1342" y="1006" font-size="9.5" font-weight="700" fill="#64748B">STANDARD</text>
+<text x="1342" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">IEEE / KiCad Ortho</text>
+<text x="1470" y="1006" font-size="9.5" font-weight="700" fill="#64748B">REV / SHEET</text>
+<text x="1470" y="1022" font-size="10.8" font-weight="700" fill="#0F172A">Rev 3.0 · 1/1</text>
+<rect x="54" y="54" width="446" height="626" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="68" y="75" font-size="11.5" font-weight="800" fill="#0F172A" letter-spacing="0.4">1. DUAL-RAIL BROWNOUT-PROOF POWER DISTRIBUTION</text>
+<rect x="74.0" y="152.0" width="108.0" height="86.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
+<text x="74.0" y="131.0" font-size="12" font-weight="800" fill="#0E7490">J1</text>
+<text x="106.0" y="131.0" font-size="12" font-weight="700" fill="#0F172A">DC Jack</text>
+<text x="74.0" y="145.0" font-size="10" fill="#475569">6.0V 5A (5.5×2.1mm)</text>
+<line x1="182.0" y1="178.0" x2="204.0" y2="178.0" stroke="#840000" stroke-width="2"/>
+<circle cx="204.0" cy="178.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="186.0" y="174.0" font-size="8.8" fill="#64748B">1</text>
+<text x="174.0" y="181.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">+6.0V IN</text>
+<line x1="182.0" y1="214.0" x2="204.0" y2="214.0" stroke="#840000" stroke-width="2"/>
+<circle cx="204.0" cy="214.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="186.0" y="210.0" font-size="8.8" fill="#64748B">2</text>
+<text x="174.0" y="217.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GND</text>
+<polyline points="204.0,178.0 226.0,178.0" fill="none" stroke="#EA580C" stroke-width="3.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="226.0" cy="178.0" r="3.8" fill="#EA580C"/>
+<line x1="226.0" y1="126.0" x2="226.0" y2="114.0" stroke="#EA580C" stroke-width="2.2"/>
+<line x1="217.0" y1="114.0" x2="235.0" y2="114.0" stroke="#EA580C" stroke-width="2.6"/>
+<text x="226.0" y="109.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#EA580C">+6.0V_SERVO</text>
+<polyline points="226.0,126.0 226.0,404.0" fill="none" stroke="#EA580C" stroke-width="3.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="202.6" y="292.0" width="46.8" height="16" rx="3" fill="#FFEDD5" stroke="#9A3412" stroke-width="0.9"/>
+<text x="226.0" y="303.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#9A3412">22 AWG</text>
+<polyline points="226.0,178.0 342.0,178.0" fill="none" stroke="#EA580C" stroke-width="2.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="342.0" cy="178.0" r="3.8" fill="#EA580C"/>
+<line x1="342.0" y1="178.0" x2="342.0" y2="166.0" stroke="#EA580C" stroke-width="2.2"/>
+<line x1="333.0" y1="166.0" x2="351.0" y2="166.0" stroke="#EA580C" stroke-width="2.6"/>
+<text x="342.0" y="161.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#EA580C">+6.0V_SERVO (TO SV1)</text>
+<line x1="342.0" y1="216.0" x2="342.0" y2="236.0" stroke="#840000" stroke-width="2"/>
+<line x1="329.0" y1="236.0" x2="355.0" y2="236.0" stroke="#840000" stroke-width="2.6"/>
+<path d="M 329.0 246.0 Q 342.0 240.5 355.0 246.0" fill="none" stroke="#840000" stroke-width="2.6"/>
+<line x1="342.0" y1="244.0" x2="342.0" y2="264.0" stroke="#840000" stroke-width="2"/>
+<text x="330.0" y="231.0" font-size="12" font-weight="800" fill="#B91C1C">+</text>
+<text x="360.0" y="234.0" font-size="10.5" font-weight="700" fill="#0F172A">C1</text>
+<text x="360.0" y="247.0" font-size="10" font-weight="600" fill="#334155">2200µF 25V</text>
+<text x="360.0" y="259.0" font-size="9.2" fill="#64748B">≥16V 6V ONLY</text>
+<polyline points="342.0,178.0 342.0,216.0" fill="none" stroke="#EA580C" stroke-width="2.4" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="254.0" y="378.0" width="124.0" height="106.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
+<text x="254.0" y="357.0" font-size="12" font-weight="800" fill="#0E7490">U3</text>
+<text x="286.0" y="357.0" font-size="12" font-weight="700" fill="#0F172A">MP1584EN</text>
+<text x="254.0" y="371.0" font-size="10" fill="#475569">Trim to 5.00V BEFORE load!</text>
+<line x1="232.0" y1="404.0" x2="254.0" y2="404.0" stroke="#840000" stroke-width="2"/>
+<circle cx="232.0" cy="404.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="250.0" y="400.0" text-anchor="end" font-size="8.8" fill="#64748B">IN+</text>
+<text x="262.0" y="407.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">VIN (6V)</text>
+<line x1="232.0" y1="456.0" x2="254.0" y2="456.0" stroke="#840000" stroke-width="2"/>
+<circle cx="232.0" cy="456.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="250.0" y="452.0" text-anchor="end" font-size="8.8" fill="#64748B">IN-</text>
+<text x="262.0" y="459.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GND</text>
+<line x1="378.0" y1="404.0" x2="400.0" y2="404.0" stroke="#840000" stroke-width="2"/>
+<circle cx="400.0" cy="404.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="382.0" y="400.0" font-size="8.8" fill="#64748B">OUT+</text>
+<text x="370.0" y="407.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">5.0V 2A</text>
+<line x1="378.0" y1="456.0" x2="400.0" y2="456.0" stroke="#840000" stroke-width="2"/>
+<circle cx="400.0" cy="456.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="382.0" y="452.0" font-size="8.8" fill="#64748B">OUT-</text>
+<text x="370.0" y="459.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GND</text>
+<polyline points="226.0,404.0 232.0,404.0" fill="none" stroke="#EA580C" stroke-width="2.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="400.0,404.0 456.0,404.0" fill="none" stroke="#DC2626" stroke-width="2.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="456.0" y1="404.0" x2="456.0" y2="392.0" stroke="#DC2626" stroke-width="2.2"/>
+<line x1="447.0" y1="392.0" x2="465.0" y2="392.0" stroke="#DC2626" stroke-width="2.6"/>
+<text x="456.0" y="387.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#DC2626">+5.0V_LOGIC</text>
+<polyline points="204.0,566.0 456.0,566.0" fill="none" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="204.0,214.0 204.0,214.0 204.0,566.0" fill="none" stroke="#0F172A" stroke-width="2.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="342.0,264.0 342.0,314.0 424.0,314.0 424.0,566.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="424.0" cy="566.0" r="3.8" fill="#0F172A"/>
+<polyline points="232.0,456.0 234.0,456.0 234.0,566.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="234.0" cy="566.0" r="3.8" fill="#0F172A"/>
+<polyline points="400.0,456.0 424.0,456.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="424.0" cy="456.0" r="3.8" fill="#0F172A"/>
+<line x1="326.0" y1="566.0" x2="326.0" y2="576.0" stroke="#0F172A" stroke-width="2"/>
+<line x1="316.0" y1="576.0" x2="336.0" y2="576.0" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="319.5" y1="580.5" x2="332.5" y2="580.5" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="323.0" y1="585.0" x2="329.0" y2="585.0" stroke="#0F172A" stroke-width="1.5"/>
+<text x="326.0" y="597.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">STAR GND (22 AWG)</text>
+<circle cx="326.0" cy="566.0" r="3.8" fill="#0F172A"/>
+<rect x="68" y="618" width="418" height="48" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+<text x="277" y="635" text-anchor="middle" font-size="9.6" font-weight="800" fill="#991B1B">PRE-POWER: Verify U3=5.00V BEFORE wiring ESP32/ULN2003!</text>
+<text x="277" y="650" text-anchor="middle" font-size="9.1" fill="#7F1D1D">Do not power USB + VIN together without VBUS diode. C1 on 6V rail ONLY.</text>
+<rect x="636.0" y="134.0" width="198.0" height="480.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
+<text x="636.0" y="113.0" font-size="12" font-weight="800" fill="#0E7490">U1</text>
+<text x="668.0" y="113.0" font-size="12" font-weight="700" fill="#0F172A">ESP32-WROOM-32</text>
+<text x="636.0" y="127.0" font-size="10" fill="#475569">Not WROVER (PSRAM IO16/17) · FW v3.0.0</text>
+<line x1="614.0" y1="188.0" x2="636.0" y2="188.0" stroke="#840000" stroke-width="2"/>
+<circle cx="614.0" cy="188.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="632.0" y="184.0" text-anchor="end" font-size="8.8" fill="#64748B">VIN</text>
+<text x="644.0" y="191.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">VIN (5V)</text>
+<line x1="614.0" y1="546.0" x2="636.0" y2="546.0" stroke="#840000" stroke-width="2"/>
+<circle cx="614.0" cy="546.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="632.0" y="542.0" text-anchor="end" font-size="8.8" fill="#64748B">GND</text>
+<text x="644.0" y="549.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GND</text>
+<line x1="834.0" y1="176.0" x2="856.0" y2="176.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="176.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="172.0" font-size="8.8" fill="#64748B">IO26</text>
+<text x="826.0" y="179.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 26</text>
+<line x1="834.0" y1="210.0" x2="856.0" y2="210.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="210.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="206.0" font-size="8.8" fill="#64748B">IO25</text>
+<text x="826.0" y="213.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 25</text>
+<line x1="834.0" y1="244.0" x2="856.0" y2="244.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="244.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="240.0" font-size="8.8" fill="#64748B">IO33</text>
+<text x="826.0" y="247.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 33</text>
+<line x1="834.0" y1="278.0" x2="856.0" y2="278.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="278.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="274.0" font-size="8.8" fill="#64748B">IO32</text>
+<text x="826.0" y="281.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 32</text>
+<line x1="834.0" y1="340.0" x2="856.0" y2="340.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="340.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="336.0" font-size="8.8" fill="#64748B">IO18</text>
+<text x="826.0" y="343.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 18</text>
+<line x1="834.0" y1="392.0" x2="856.0" y2="392.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="392.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="388.0" font-size="8.8" fill="#64748B">IO27</text>
+<text x="826.0" y="395.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 27</text>
+<line x1="834.0" y1="464.0" x2="856.0" y2="464.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="464.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="460.0" font-size="8.8" fill="#64748B">IO16</text>
+<text x="826.0" y="467.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 16</text>
+<line x1="834.0" y1="498.0" x2="856.0" y2="498.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="498.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="494.0" font-size="8.8" fill="#64748B">IO17</text>
+<text x="826.0" y="501.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 17</text>
+<line x1="834.0" y1="532.0" x2="856.0" y2="532.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="532.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="528.0" font-size="8.8" fill="#64748B">IO19</text>
+<text x="826.0" y="535.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 19</text>
+<line x1="834.0" y1="566.0" x2="856.0" y2="566.0" stroke="#840000" stroke-width="2"/>
+<circle cx="856.0" cy="566.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="838.0" y="562.0" font-size="8.8" fill="#64748B">IO21</text>
+<text x="826.0" y="569.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GPIO 21</text>
+<polyline points="592.0,188.0 614.0,188.0" fill="none" stroke="#DC2626" stroke-width="2.4" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="592.0" y1="188.0" x2="592.0" y2="176.0" stroke="#DC2626" stroke-width="2.2"/>
+<line x1="583.0" y1="176.0" x2="601.0" y2="176.0" stroke="#DC2626" stroke-width="2.6"/>
+<text x="592.0" y="171.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#DC2626">+5.0V_LOGIC</text>
+<polyline points="592.0,546.0 614.0,546.0" fill="none" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="592.0" y1="546.0" x2="592.0" y2="556.0" stroke="#0F172A" stroke-width="2"/>
+<line x1="582.0" y1="556.0" x2="602.0" y2="556.0" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="585.5" y1="560.5" x2="598.5" y2="560.5" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="589.0" y1="565.0" x2="595.0" y2="565.0" stroke="#0F172A" stroke-width="1.5"/>
+<text x="592.0" y="577.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">STAR GND</text>
+<polyline points="856.0,176.0 880.0,176.0" fill="none" stroke="#15803D" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,176.0 888.0,167.0 938.0,167.0 938.0,185.0 888.0,185.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="892.0" y="179.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN1</text>
+<polyline points="856.0,210.0 880.0,210.0" fill="none" stroke="#15803D" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,210.0 888.0,201.0 938.0,201.0 938.0,219.0 888.0,219.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="892.0" y="213.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN2</text>
+<polyline points="856.0,244.0 880.0,244.0" fill="none" stroke="#15803D" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,244.0 888.0,235.0 938.0,235.0 938.0,253.0 888.0,253.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="892.0" y="247.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN3</text>
+<polyline points="856.0,278.0 880.0,278.0" fill="none" stroke="#15803D" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,278.0 888.0,269.0 938.0,269.0 938.0,287.0 888.0,287.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="892.0" y="281.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN4</text>
+<polyline points="856.0,340.0 880.0,340.0" fill="none" stroke="#9333EA" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,340.0 888.0,331.0 959.2,331.0 959.2,349.0 888.0,349.0" fill="#FAF5FF" stroke="#9333EA" stroke-width="1.3"/>
+<text x="892.0" y="343.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#7E22CE">SERVO_PWM</text>
+<polyline points="856.0,392.0 880.0,392.0" fill="none" stroke="#0E7490" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,392.0 888.0,383.0 959.2,383.0 959.2,401.0 888.0,401.0" fill="#ECFEFF" stroke="#06B6D4" stroke-width="1.3"/>
+<text x="892.0" y="395.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0E7490">START_BTN</text>
+<polyline points="856.0,464.0 880.0,464.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,464.0 888.0,455.0 945.6,455.0 945.6,473.0 888.0,473.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="892.0" y="467.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_TOP</text>
+<polyline points="856.0,498.0 880.0,498.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,498.0 888.0,489.0 959.2,489.0 959.2,507.0 888.0,507.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="892.0" y="501.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_RIGHT</text>
+<polyline points="856.0,532.0 880.0,532.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,532.0 888.0,523.0 945.6,523.0 945.6,541.0 888.0,541.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="892.0" y="535.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_BOT</text>
+<polyline points="856.0,566.0 880.0,566.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="880.0,566.0 888.0,557.0 952.4,557.0 952.4,575.0 888.0,575.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="892.0" y="569.8" text-anchor="start" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_LEFT</text>
+<rect x="621.7" y="634.0" width="226.6" height="16" rx="3" fill="#F1F5F9" stroke="#334155" stroke-width="0.9"/>
+<text x="735.0" y="645.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#334155">All GPIO Signals: 26 AWG · 3.3V Logic</text>
+<rect x="1008" y="54" width="540" height="398" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="1022" y="75" font-size="11.5" font-weight="800" fill="#0F172A" letter-spacing="0.4">2. TURNTABLE DRIVE: ULN2003 DRIVER + 28BYJ-48 (5V)</text>
+<rect x="1118.0" y="130.0" width="142.0" height="212.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
+<text x="1118.0" y="109.0" font-size="12" font-weight="800" fill="#0E7490">U2</text>
+<text x="1150.0" y="109.0" font-size="12" font-weight="700" fill="#0F172A">ULN2003 Board</text>
+<text x="1118.0" y="123.0" font-size="10" fill="#475569">5V Unipolar Darlington Driver</text>
+<line x1="1096.0" y1="158.0" x2="1118.0" y2="158.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="158.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="154.0" text-anchor="end" font-size="8.8" fill="#64748B">IN1</text>
+<text x="1126.0" y="161.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">IN1</text>
+<line x1="1096.0" y1="190.0" x2="1118.0" y2="190.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="190.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="186.0" text-anchor="end" font-size="8.8" fill="#64748B">IN2</text>
+<text x="1126.0" y="193.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">IN2</text>
+<line x1="1096.0" y1="222.0" x2="1118.0" y2="222.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="222.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="218.0" text-anchor="end" font-size="8.8" fill="#64748B">IN3</text>
+<text x="1126.0" y="225.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">IN3</text>
+<line x1="1096.0" y1="254.0" x2="1118.0" y2="254.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="254.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="250.0" text-anchor="end" font-size="8.8" fill="#64748B">IN4</text>
+<text x="1126.0" y="257.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">IN4</text>
+<line x1="1096.0" y1="290.0" x2="1118.0" y2="290.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="290.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="286.0" text-anchor="end" font-size="8.8" fill="#64748B">5V</text>
+<text x="1126.0" y="293.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">+5V</text>
+<line x1="1096.0" y1="320.0" x2="1118.0" y2="320.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="320.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="316.0" text-anchor="end" font-size="8.8" fill="#64748B">GND</text>
+<text x="1126.0" y="323.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GND</text>
+<line x1="1260.0" y1="164.0" x2="1282.0" y2="164.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1282.0" cy="164.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1264.0" y="160.0" font-size="8.8" fill="#64748B">1</text>
+<text x="1252.0" y="167.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">COM (+5V)</text>
+<line x1="1260.0" y1="198.0" x2="1282.0" y2="198.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1282.0" cy="198.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1264.0" y="194.0" font-size="8.8" fill="#64748B">2</text>
+<text x="1252.0" y="201.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">OUT1 (Blu)</text>
+<line x1="1260.0" y1="232.0" x2="1282.0" y2="232.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1282.0" cy="232.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1264.0" y="228.0" font-size="8.8" fill="#64748B">3</text>
+<text x="1252.0" y="235.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">OUT2 (Pnk)</text>
+<line x1="1260.0" y1="266.0" x2="1282.0" y2="266.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1282.0" cy="266.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1264.0" y="262.0" font-size="8.8" fill="#64748B">4</text>
+<text x="1252.0" y="269.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">OUT3 (Yel)</text>
+<line x1="1260.0" y1="300.0" x2="1282.0" y2="300.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1282.0" cy="300.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1264.0" y="296.0" font-size="8.8" fill="#64748B">5</text>
+<text x="1252.0" y="303.8" text-anchor="end" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">OUT4 (Org)</text>
+<polygon points="1096.0,158.0 1088.0,149.0 1038.0,149.0 1038.0,167.0 1088.0,167.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="1084.0" y="161.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN1</text>
+<polygon points="1096.0,190.0 1088.0,181.0 1038.0,181.0 1038.0,199.0 1088.0,199.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="1084.0" y="193.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN2</text>
+<polygon points="1096.0,222.0 1088.0,213.0 1038.0,213.0 1038.0,231.0 1088.0,231.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="1084.0" y="225.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN3</text>
+<polygon points="1096.0,254.0 1088.0,245.0 1038.0,245.0 1038.0,263.0 1088.0,263.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+<text x="1084.0" y="257.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1D4ED8">IN4</text>
+<polyline points="1078.0,290.0 1096.0,290.0" fill="none" stroke="#DC2626" stroke-width="2.4" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="1078.0,290.0 1070.0,281.0 985.2,281.0 985.2,299.0 1070.0,299.0" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
+<text x="1066.0" y="293.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#B91C1C">+5.0V_LOGIC</text>
+<polyline points="1086.0,320.0 1096.0,320.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="1086.0" y1="320.0" x2="1086.0" y2="330.0" stroke="#0F172A" stroke-width="2"/>
+<line x1="1076.0" y1="330.0" x2="1096.0" y2="330.0" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="1079.5" y1="334.5" x2="1092.5" y2="334.5" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="1083.0" y1="339.0" x2="1089.0" y2="339.0" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1086.0" y="351.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">GND</text>
+<rect x="1372.0" y="130.0" width="152.0" height="212.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
+<text x="1372.0" y="109.0" font-size="12" font-weight="800" fill="#0E7490">M1</text>
+<text x="1404.0" y="109.0" font-size="12" font-weight="700" fill="#0F172A">28BYJ-48 (5V)</text>
+<text x="1372.0" y="123.0" font-size="10" fill="#475569">63.68395:1 Gearbox · JST-XH 5P</text>
+<line x1="1350.0" y1="164.0" x2="1372.0" y2="164.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1350.0" cy="164.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1368.0" y="160.0" text-anchor="end" font-size="8.8" fill="#64748B">5</text>
+<text x="1380.0" y="167.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">Red (+5V)</text>
+<line x1="1350.0" y1="198.0" x2="1372.0" y2="198.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1350.0" cy="198.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1368.0" y="194.0" text-anchor="end" font-size="8.8" fill="#64748B">4</text>
+<text x="1380.0" y="201.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">Blue (A)</text>
+<line x1="1350.0" y1="232.0" x2="1372.0" y2="232.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1350.0" cy="232.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1368.0" y="228.0" text-anchor="end" font-size="8.8" fill="#64748B">3</text>
+<text x="1380.0" y="235.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">Pink (B)</text>
+<line x1="1350.0" y1="266.0" x2="1372.0" y2="266.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1350.0" cy="266.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1368.0" y="262.0" text-anchor="end" font-size="8.8" fill="#64748B">2</text>
+<text x="1380.0" y="269.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">Yellow (C)</text>
+<line x1="1350.0" y1="300.0" x2="1372.0" y2="300.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1350.0" cy="300.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1368.0" y="296.0" text-anchor="end" font-size="8.8" fill="#64748B">1</text>
+<text x="1380.0" y="303.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">Orange (D)</text>
+<polyline points="1282.0,164.0 1350.0,164.0" fill="none" stroke="#DC2626" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="1282.0,198.0 1350.0,198.0" fill="none" stroke="#2563EB" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="1282.0,232.0 1350.0,232.0" fill="none" stroke="#EC4899" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="1282.0,266.0 1350.0,266.0" fill="none" stroke="#CA8A04" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="1282.0,300.0 1350.0,300.0" fill="none" stroke="#EA580C" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="1024" y="378" width="508" height="60" rx="4" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.2"/>
+<text x="1036" y="396" font-size="10.2" font-weight="800" fill="#0369A1">PLUG-AND-PLAY 5-PIN JST-XH HARNESS &amp; EXACT GEAR RATIO</text>
+<text x="1036" y="413" font-size="9.4" fill="#0C4A6E">• Keep the 5V-12V power jumper INSTALLED on the ULN2003 board; feed +5.0V_LOGIC (never 6V/12V).</text>
+<text x="1036" y="428" font-size="9.4" fill="#0C4A6E">• Firmware uses exact 4075.7728 half-steps/pinion × 5.125 (82T/16T) = 20,888.34 half-steps/rev.</text>
+<rect x="1008" y="466" width="540" height="214" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="1022" y="487" font-size="11.5" font-weight="800" fill="#0F172A" letter-spacing="0.4">3. ELEVATION SERVO (SV1) &amp; PHYSICAL START BUTTON (SW1)</text>
+<rect x="1118.0" y="526.0" width="152.0" height="114.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
+<text x="1118.0" y="505.0" font-size="12" font-weight="800" fill="#0E7490">SV1</text>
+<text x="1150.0" y="505.0" font-size="12" font-weight="700" fill="#0F172A">DS3225 / DS3218</text>
+<text x="1118.0" y="519.0" font-size="10" fill="#475569">270° Digital · 6.0V Direct Rail</text>
+<line x1="1096.0" y1="552.0" x2="1118.0" y2="552.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="552.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="548.0" text-anchor="end" font-size="8.8" fill="#64748B">1</text>
+<text x="1126.0" y="555.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">PWM (Org)</text>
+<line x1="1096.0" y1="586.0" x2="1118.0" y2="586.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="586.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="582.0" text-anchor="end" font-size="8.8" fill="#64748B">2</text>
+<text x="1126.0" y="589.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">VCC (Red)</text>
+<line x1="1096.0" y1="620.0" x2="1118.0" y2="620.0" stroke="#840000" stroke-width="2"/>
+<circle cx="1096.0" cy="620.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
+<text x="1114.0" y="616.0" text-anchor="end" font-size="8.8" fill="#64748B">3</text>
+<text x="1126.0" y="623.8" font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0F172A">GND (Brn)</text>
+<polygon points="1096.0,552.0 1088.0,543.0 1016.8,543.0 1016.8,561.0 1088.0,561.0" fill="#FAF5FF" stroke="#9333EA" stroke-width="1.3"/>
+<text x="1084.0" y="555.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#7E22CE">SERVO_PWM</text>
+<polyline points="1078.0,586.0 1096.0,586.0" fill="none" stroke="#EA580C" stroke-width="2.4" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="1078.0,586.0 1070.0,577.0 985.2,577.0 985.2,595.0 1070.0,595.0" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.3"/>
+<text x="1066.0" y="589.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#C2410C">+6.0V_SERVO</text>
+<polyline points="1082.0,620.0 1096.0,620.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="1082.0" y1="620.0" x2="1082.0" y2="630.0" stroke="#0F172A" stroke-width="2"/>
+<line x1="1072.0" y1="630.0" x2="1092.0" y2="630.0" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="1075.5" y1="634.5" x2="1088.5" y2="634.5" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="1079.0" y1="639.0" x2="1085.0" y2="639.0" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1082.0" y="651.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">GND</text>
+<rect x="1318" y="504" width="218" height="162" rx="5" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.3"/>
+<text x="1328" y="522" font-size="11" font-weight="800" fill="#0F766E">SW1 — Ø12mm Start Scan Button</text>
+<text x="1328" y="536" font-size="9.2" fill="#115E59">Mounts in 12_electronics_pod_lid bezel</text>
+<polyline points="1398.0,568.0 1420.0,568.0" fill="none" stroke="#0E7490" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="1398.0,568.0 1390.0,559.0 1318.8,559.0 1318.8,577.0 1390.0,577.0" fill="#ECFEFF" stroke="#06B6D4" stroke-width="1.3"/>
+<text x="1386.0" y="571.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0E7490">START_BTN</text>
+<circle cx="1423" cy="568" r="3.2" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
+<circle cx="1459" cy="568" r="3.2" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="1423" y1="558" x2="1459" y2="558" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="1441" y1="548" x2="1441" y2="558" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="1433" y1="548" x2="1449" y2="548" stroke="#0F172A" stroke-width="2.2"/>
+<polyline points="1462.0,568.0 1500.0,568.0 1500.0,578.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="1500.0" y1="578.0" x2="1500.0" y2="588.0" stroke="#0F172A" stroke-width="2"/>
+<line x1="1490.0" y1="588.0" x2="1510.0" y2="588.0" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="1493.5" y1="592.5" x2="1506.5" y2="592.5" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="1497.0" y1="597.0" x2="1503.0" y2="597.0" stroke="#0F172A" stroke-width="1.5"/>
+<text x="1500.0" y="609.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">GND</text>
+<text x="1328" y="628" font-size="9.2" font-weight="700" fill="#0F172A">INPUT_PULLUP (50ms debounce):</text>
+<text x="1328" y="643" font-size="9" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>
+<text x="1328" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>
+<rect x="54" y="708" width="986" height="308" rx="6" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4" stroke-dasharray="7,5"/>
+<rect x="68" y="697" width="576" height="22" rx="4" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
+<text x="78" y="712" font-size="11" font-weight="800" fill="#0369A1">OPTIONAL SUB-CIRCUIT: 4-LED PHOTOMETRIC STEREO RING (11_optical_led_ring_mount)</text>
+<polyline points="239.0,762.0 969.0,762.0" fill="none" stroke="#DC2626" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="239.0" y1="762.0" x2="239.0" y2="750.0" stroke="#DC2626" stroke-width="2.2"/>
+<line x1="230.0" y1="750.0" x2="248.0" y2="750.0" stroke="#DC2626" stroke-width="2.6"/>
+<text x="239.0" y="745.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#DC2626">+5.0V_LED</text>
+<rect x="421.3" y="738.0" width="435.4" height="16" rx="3" fill="#F1F5F9" stroke="#334155" stroke-width="0.9"/>
+<text x="639.0" y="749.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#334155">26 AWG · 5mm LEDs (1W: sep. 5V rail + AO3400/IRLB8721 + 100kΩ pull-downs)</text>
+<polyline points="239.0,974.0 969.0,974.0" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="miter" stroke-linecap="square"/>
+<line x1="239.0" y1="974.0" x2="239.0" y2="984.0" stroke="#0F172A" stroke-width="2"/>
+<line x1="229.0" y1="984.0" x2="249.0" y2="984.0" stroke="#0F172A" stroke-width="2.2"/>
+<line x1="232.5" y1="988.5" x2="245.5" y2="988.5" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="236.0" y1="993.0" x2="242.0" y2="993.0" stroke="#0F172A" stroke-width="1.5"/>
+<text x="239.0" y="1005.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">STAR GND</text>
+<circle cx="247.0" cy="762.0" r="3.8" fill="#DC2626"/>
+<circle cx="247.0" cy="974.0" r="3.8" fill="#0F172A"/>
+<polyline points="247.0,762.0 247.0,786.0" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="241" y="786" width="12" height="34" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="258" y="801" font-size="9.5" font-weight="700" fill="#0F172A">R5</text>
+<text x="258" y="813" font-size="9" fill="#475569">100 Ω</text>
+<polyline points="247.0,820.0 247.0,838.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="239,838 255,838 247,853" fill="#FEF08A" stroke="#840000" stroke-width="1.5"/>
+<line x1="238" y1="853" x2="256" y2="853" stroke="#840000" stroke-width="2"/>
+<text x="259" y="849" font-size="9.2" font-weight="700" fill="#0F172A">D1 (Top)</text>
+<text x="259" y="861" font-size="8.5" fill="#64748B">5mm CRI95</text>
+<polyline points="247.0,853.0 247.0,904.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="241" cy="920" r="18" fill="#FFFDF5" stroke="#840000" stroke-width="1.5"/>
+<line x1="234" y1="910" x2="234" y2="930" stroke="#0F172A" stroke-width="2.4"/>
+<line x1="234" y1="915" x2="247" y2="904" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="234" y1="925" x2="247" y2="936" stroke="#0F172A" stroke-width="1.8"/>
+<polygon points="246,935 240,933 243,928" fill="#0F172A"/>
+<text x="262" y="918" font-size="9.8" font-weight="700" fill="#0F172A">Q1</text>
+<text x="262" y="930" font-size="8.8" fill="#475569">2N2222A</text>
+<polyline points="247.0,936.0 247.0,974.0" fill="none" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="217.0,920.0 234.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="185" y="914" width="32" height="12" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="201" y="909" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">R1 1kΩ</text>
+<polyline points="169.0,920.0 185.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="169.0,920.0 161.0,911.0 103.4,911.0 103.4,929.0 161.0,929.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="157.0" y="923.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_TOP</text>
+<text x="139" y="941" text-anchor="middle" font-size="8.8" fill="#64748B">(GPIO 16)</text>
+<circle cx="483.0" cy="762.0" r="3.8" fill="#DC2626"/>
+<circle cx="483.0" cy="974.0" r="3.8" fill="#0F172A"/>
+<polyline points="483.0,762.0 483.0,786.0" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="477" y="786" width="12" height="34" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="494" y="801" font-size="9.5" font-weight="700" fill="#0F172A">R6</text>
+<text x="494" y="813" font-size="9" fill="#475569">100 Ω</text>
+<polyline points="483.0,820.0 483.0,838.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="475,838 491,838 483,853" fill="#FEF08A" stroke="#840000" stroke-width="1.5"/>
+<line x1="474" y1="853" x2="492" y2="853" stroke="#840000" stroke-width="2"/>
+<text x="495" y="849" font-size="9.2" font-weight="700" fill="#0F172A">D2 (Right)</text>
+<text x="495" y="861" font-size="8.5" fill="#64748B">5mm CRI95</text>
+<polyline points="483.0,853.0 483.0,904.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="477" cy="920" r="18" fill="#FFFDF5" stroke="#840000" stroke-width="1.5"/>
+<line x1="470" y1="910" x2="470" y2="930" stroke="#0F172A" stroke-width="2.4"/>
+<line x1="470" y1="915" x2="483" y2="904" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="470" y1="925" x2="483" y2="936" stroke="#0F172A" stroke-width="1.8"/>
+<polygon points="482,935 476,933 479,928" fill="#0F172A"/>
+<text x="498" y="918" font-size="9.8" font-weight="700" fill="#0F172A">Q2</text>
+<text x="498" y="930" font-size="8.8" fill="#475569">2N2222A</text>
+<polyline points="483.0,936.0 483.0,974.0" fill="none" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="453.0,920.0 470.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="421" y="914" width="32" height="12" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="437" y="909" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">R2 1kΩ</text>
+<polyline points="405.0,920.0 421.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="405.0,920.0 397.0,911.0 325.8,911.0 325.8,929.0 397.0,929.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="393.0" y="923.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_RIGHT</text>
+<text x="375" y="941" text-anchor="middle" font-size="8.8" fill="#64748B">(GPIO 17)</text>
+<circle cx="719.0" cy="762.0" r="3.8" fill="#DC2626"/>
+<circle cx="719.0" cy="974.0" r="3.8" fill="#0F172A"/>
+<polyline points="719.0,762.0 719.0,786.0" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="713" y="786" width="12" height="34" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="730" y="801" font-size="9.5" font-weight="700" fill="#0F172A">R7</text>
+<text x="730" y="813" font-size="9" fill="#475569">100 Ω</text>
+<polyline points="719.0,820.0 719.0,838.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="711,838 727,838 719,853" fill="#FEF08A" stroke="#840000" stroke-width="1.5"/>
+<line x1="710" y1="853" x2="728" y2="853" stroke="#840000" stroke-width="2"/>
+<text x="731" y="849" font-size="9.2" font-weight="700" fill="#0F172A">D3 (Bot)</text>
+<text x="731" y="861" font-size="8.5" fill="#64748B">5mm CRI95</text>
+<polyline points="719.0,853.0 719.0,904.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="713" cy="920" r="18" fill="#FFFDF5" stroke="#840000" stroke-width="1.5"/>
+<line x1="706" y1="910" x2="706" y2="930" stroke="#0F172A" stroke-width="2.4"/>
+<line x1="706" y1="915" x2="719" y2="904" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="706" y1="925" x2="719" y2="936" stroke="#0F172A" stroke-width="1.8"/>
+<polygon points="718,935 712,933 715,928" fill="#0F172A"/>
+<text x="734" y="918" font-size="9.8" font-weight="700" fill="#0F172A">Q3</text>
+<text x="734" y="930" font-size="8.8" fill="#475569">2N2222A</text>
+<polyline points="719.0,936.0 719.0,974.0" fill="none" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="689.0,920.0 706.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="657" y="914" width="32" height="12" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="673" y="909" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">R3 1kΩ</text>
+<polyline points="641.0,920.0 657.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="641.0,920.0 633.0,911.0 575.4,911.0 575.4,929.0 633.0,929.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="629.0" y="923.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_BOT</text>
+<text x="611" y="941" text-anchor="middle" font-size="8.8" fill="#64748B">(GPIO 19)</text>
+<circle cx="955.0" cy="762.0" r="3.8" fill="#DC2626"/>
+<circle cx="955.0" cy="974.0" r="3.8" fill="#0F172A"/>
+<polyline points="955.0,762.0 955.0,786.0" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="949" y="786" width="12" height="34" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="966" y="801" font-size="9.5" font-weight="700" fill="#0F172A">R8</text>
+<text x="966" y="813" font-size="9" fill="#475569">100 Ω</text>
+<polyline points="955.0,820.0 955.0,838.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="947,838 963,838 955,853" fill="#FEF08A" stroke="#840000" stroke-width="1.5"/>
+<line x1="946" y1="853" x2="964" y2="853" stroke="#840000" stroke-width="2"/>
+<text x="967" y="849" font-size="9.2" font-weight="700" fill="#0F172A">D4 (Left)</text>
+<text x="967" y="861" font-size="8.5" fill="#64748B">5mm CRI95</text>
+<polyline points="955.0,853.0 955.0,904.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<circle cx="949" cy="920" r="18" fill="#FFFDF5" stroke="#840000" stroke-width="1.5"/>
+<line x1="942" y1="910" x2="942" y2="930" stroke="#0F172A" stroke-width="2.4"/>
+<line x1="942" y1="915" x2="955" y2="904" stroke="#0F172A" stroke-width="1.8"/>
+<line x1="942" y1="925" x2="955" y2="936" stroke="#0F172A" stroke-width="1.8"/>
+<polygon points="954,935 948,933 951,928" fill="#0F172A"/>
+<text x="970" y="918" font-size="9.8" font-weight="700" fill="#0F172A">Q4</text>
+<text x="970" y="930" font-size="8.8" fill="#475569">2N2222A</text>
+<polyline points="955.0,936.0 955.0,974.0" fill="none" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polyline points="925.0,920.0 942.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<rect x="893" y="914" width="32" height="12" fill="#FFFDF5" stroke="#840000" stroke-width="1.6"/>
+<text x="909" y="909" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">R4 1kΩ</text>
+<polyline points="877.0,920.0 893.0,920.0" fill="none" stroke="#15803D" stroke-width="1.8" stroke-linejoin="miter" stroke-linecap="square"/>
+<polygon points="877.0,920.0 869.0,911.0 804.6,911.0 804.6,929.0 869.0,929.0" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.3"/>
+<text x="865.0" y="923.8" text-anchor="end" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#166534">LED_LEFT</text>
+<text x="847" y="941" text-anchor="middle" font-size="8.8" fill="#64748B">(GPIO 21)</text>
+<rect x="1066" y="708" width="500" height="172" rx="5" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+<text x="1080" y="728" font-size="11" font-weight="800" fill="#0F172A">WIRE GAUGE, POLARITY &amp; SAFETY NOTES</text>
+<text x="1080" y="749" font-size="9.8" font-weight="800" fill="#0E7490">22 AWG Power:</text>
+<text x="1172" y="749" font-size="9.6" fill="#334155">+6.0V_SERVO (J1→SV1/U3), +5.0V_LOGIC (U3→U1/U2), Star GND</text>
+<text x="1080" y="770" font-size="9.8" font-weight="800" fill="#0E7490">26 AWG Signal:</text>
+<text x="1172" y="770" font-size="9.6" fill="#334155">IN1–IN4 (GPIO 26/25/33/32), SERVO_PWM (18), START_BTN (27)</text>
+<text x="1080" y="791" font-size="9.8" font-weight="800" fill="#0E7490">Star Ground:</text>
+<text x="1172" y="791" font-size="9.6" fill="#334155">Tie J1, C1-, U3, U1, U2, SV1, SW1, Q1-Q4 emitters together</text>
+<text x="1080" y="812" font-size="9.8" font-weight="800" fill="#0E7490">Bulk Cap C1:</text>
+<text x="1172" y="812" font-size="9.6" fill="#334155">2200µF ≥16V (25V pref) on +6.0V servo rail ONLY</text>
+<text x="1080" y="833" font-size="9.8" font-weight="800" fill="#0E7490">LED / USB:</text>
+<text x="1172" y="833" font-size="9.6" fill="#334155">LEDs boot OFF (0x00); separate 5V rail for 1W LEDs; no USB+VIN clash</text>
+<text x="1080" y="854" font-size="9.8" font-weight="800" fill="#0E7490">Setup Portal:</text>
+<text x="1172" y="854" font-size="9.6" fill="#334155">Hold GPIO 27 ≥2s at boot to enter WPA2 OrbitScan-Rig-Setup AP</text>
+</svg>

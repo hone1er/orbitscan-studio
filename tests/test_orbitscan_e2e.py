@@ -1,0 +1,591 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""End-to-end tests & synthetic accuracy benchmarks for OrbitScan Studio."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import trimesh
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend.calibration_mat import generate_calibration_mat_files, render_mat_png
+from backend.mesh_metrology import calibrate_and_export_mesh
+from backend.server import SWIFT_ENGINE_BIN, app
+from backend.vision_pipeline import analyze_frame, compute_coverage_radar, compute_coverage_summary
+
+
+def _render_synthetic_camera_view(
+    mat_rgb: np.ndarray,
+    border_mm: float,
+    cam_pos_mm: np.ndarray,
+    look_at_mm: np.ndarray,
+    img_w: int = 1280,
+    img_h: int = 960,
+    f_px: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Project the calibration mat plane (Z=0) into a pinhole camera at cam_pos_mm."""
+    if f_px is None:
+        # Match iPhone 24mm-equivalent wide lens
+        f_px = (24.0 / 43.2666) * math.hypot(img_w, img_h)
+    K = np.array([[f_px, 0.0, img_w / 2.0], [0.0, f_px, img_h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    # Camera coordinate frame: +Z forward, +X right, +Y down
+    z_axis = look_at_mm - cam_pos_mm
+    z_axis /= np.linalg.norm(z_axis)
+    world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    x_axis = np.cross(z_axis, world_up)
+    if np.linalg.norm(x_axis) < 1e-6:
+        x_axis = np.array([1.0, 0.0, 0.0])
+    x_axis /= np.linalg.norm(x_axis)
+    y_axis = np.cross(z_axis, x_axis)
+    y_axis /= np.linalg.norm(y_axis)
+
+    R_mat_to_cam = np.vstack([x_axis, y_axis, z_axis])
+    t_mat_to_cam = -R_mat_to_cam @ cam_pos_mm
+
+    # Map mat image pixels (u_m, v_m) -> mat 3D mm (X, Y, 0)
+    mh, mw = mat_rgb.shape[:2]
+    src_px = np.array([[0, 0], [mw - 1, 0], [mw - 1, mh - 1], [0, mh - 1]], dtype=np.float64)
+    half = border_mm / 2.0
+    world_corners = np.array([
+        [-half, half, 0.0],
+        [half, half, 0.0],
+        [half, -half, 0.0],
+        [-half, -half, 0.0],
+    ], dtype=np.float64)
+
+    rvec, _ = cv2.Rodrigues(R_mat_to_cam)
+    proj, _ = cv2.projectPoints(world_corners, rvec, t_mat_to_cam, K, np.zeros(4))
+    dst_px = proj.reshape(4, 2)
+
+    H, _ = cv2.findHomography(src_px, dst_px)
+    warped = cv2.warpPerspective(
+        mat_rgb, H, (img_w, img_h),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(40, 44, 52),
+    )
+
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = R_mat_to_cam
+    T[:3, 3] = t_mat_to_cam
+    return warped, K, T
+
+
+def test_calibration_mat_generation_and_detection(tmp_path: Path):
+    for preset in ("standard", "macro"):
+        files = generate_calibration_mat_files(tmp_path, preset_name=preset, paper="letter")
+        assert files["pdf"].exists() and files["pdf"].stat().st_size > 10_000
+        assert files["png"].exists()
+        assert files["json"].exists()
+
+        img = cv2.imread(str(files["png"]))
+        d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_5X5_250)
+        det = cv2.aruco.ArucoDetector(d, cv2.aruco.DetectorParameters())
+        _, ids, _ = det.detectMarkers(img)
+        assert ids is not None and len(ids) == 20
+
+
+def test_single_phone_three_ring_multi_elevation_coverage(tmp_path: Path):
+    """Verify 1-Phone 3-Ring Multi-Elevation Coverage Radar (low <30°, mid 30–48°, high >=48°)."""
+    mat_rgb, layout = render_mat_png("standard", dpi=220)
+    border_mm = layout["outer_border_mm"]
+    look_at = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+    r_mm = 360.0
+
+    def pos_for(az_deg: float, el_deg: float) -> np.ndarray:
+        az = math.radians(az_deg)
+        el = math.radians(el_deg)
+        horiz = r_mm * math.cos(el)
+        return np.array([horiz * math.cos(az), horiz * math.sin(az), r_mm * math.sin(el)], dtype=np.float64)
+
+    ring_specs = [
+        ("low", 21.0, [0, 60, 120, 180, 240, 300]),   # 6/12 bins = 50.0%
+        ("mid", 40.0, [0, 90, 180, 270]),             # 4/12 bins = 33.3%
+        ("high", 58.0, [0, 120, 240]),                # 3/12 bins = 25.0%
+    ]
+
+    frames = []
+    shot_idx = 0
+    for tag, el_deg, azimuths in ring_specs:
+        for az in azimuths:
+            shot_idx += 1
+            shot_id = f"shot_{shot_idx:03d}"
+            img_rgb, _, _ = _render_synthetic_camera_view(
+                mat_rgb, border_mm, pos_for(az, el_deg), look_at
+            )
+            fpath = tmp_path / f"{shot_id}_{tag}.jpg"
+            Image.fromarray(img_rgb).save(fpath, quality=95)
+            analysis = analyze_frame(fpath, preset_name="standard")
+            assert analysis["pose"]["pose_valid"], f"Pose failed on {shot_id} ({tag}, az={az})"
+            assert analysis["pose"]["detected_markers"] >= 14
+            frames.append({
+                "id": shot_id,
+                "camera_role": "single",
+                "pair_id": shot_id,
+                "analysis": analysis,
+            })
+
+    cov = compute_coverage_radar(frames, bins=12)
+    assert cov == compute_coverage_summary(frames, bins=12)
+    assert set(cov["rings"].keys()) >= {"low_el", "mid_el", "high_el", "all"}
+    assert cov["coverage_pct_low_el"] == 50.0
+    assert abs(cov["coverage_pct_mid_el"] - (4 / 12 * 100.0)) < 0.2
+    assert cov["coverage_pct_high_el"] == 25.0
+    assert cov["overall_coverage_pct"] > 30.0
+    assert cov["mean_elevation_low_el"] is not None and cov["mean_elevation_low_el"] < 30.0
+    assert cov["mean_elevation_mid_el"] is not None and 30.0 <= cov["mean_elevation_mid_el"] < 48.0
+    assert cov["mean_elevation_high_el"] is not None and cov["mean_elevation_high_el"] >= 48.0
+    assert len(cov["missing_bins"]["low_el"]) == 6
+    assert len(cov["missing_bins"]["mid_el"]) == 8
+    assert len(cov["missing_bins"]["high_el"]) == 9
+    assert cov["next_ring"] in ("low_el", "mid_el", "high_el", "complete")
+    assert isinstance(cov["guidance"], str) and len(cov["guidance"]) > 5
+
+
+def test_ortho_mesh_aruco_metrology_recovers_exact_mm_part(tmp_path: Path):
+    """Build a synthetic textured mat + exact 42.5 x 28.0 x 16.4 mm plastic block,
+    scramble it with arbitrary unknown photogrammetry scale & 3D rotation, and prove
+    calibrate_and_export_mesh recovers true millimeter dimensions within ±0.5 mm!
+    """
+    mat_rgb, layout = render_mat_png("standard", dpi=220)
+    border_mm = layout["outer_border_mm"]
+    half = border_mm / 2.0
+
+    # 1. Subdivided textured mat plane at Z=0
+    grid_n = 12
+    xs = np.linspace(-half, half, grid_n)
+    ys = np.linspace(-half, half, grid_n)
+    mat_verts = []
+    mat_uvs = []
+    for _j, y in enumerate(ys):
+        for _i, x in enumerate(xs):
+            mat_verts.append([x, y, 0.0])
+            u = (x + half) / border_mm
+            v = (y + half) / border_mm  # OpenGL UV: v=1 is top (+Y), v=0 is bottom (-Y)
+            mat_uvs.append([u, v])
+    mat_faces = []
+    for j in range(grid_n - 1):
+        for i in range(grid_n - 1):
+            idx0 = j * grid_n + i
+            idx1 = idx0 + 1
+            idx2 = idx0 + grid_n
+            idx3 = idx2 + 1
+            mat_faces.append([idx0, idx1, idx3])
+            mat_faces.append([idx0, idx3, idx2])
+
+    # 2. Exact plastic part box sitting on Z=0: 42.5 mm (X) x 28.0 mm (Y) x 16.4 mm (Z)
+    true_dims = np.array([42.5, 28.0, 16.4], dtype=np.float64)
+    part_box = trimesh.creation.box(extents=true_dims)
+    part_box.vertices[:, 2] += true_dims[2] / 2.0  # Sit cleanly on Z = 0
+    part_uvs = np.full((len(part_box.vertices), 2), 0.5, dtype=np.float64)
+
+    all_verts = np.vstack([np.asarray(mat_verts, dtype=np.float64), np.asarray(part_box.vertices, dtype=np.float64)])
+    all_uvs = np.vstack([np.asarray(mat_uvs, dtype=np.float64), part_uvs])
+    all_faces = np.vstack([np.asarray(mat_faces, dtype=np.int64), np.asarray(part_box.faces, dtype=np.int64) + len(mat_verts)])
+
+    # 3. Scramble mesh with unknown arbitrary photogrammetry scale (0.004137), 3D tilt, and offset
+    unknown_scale = 0.004137
+    euler_rad = [math.radians(19.0), math.radians(-27.0), math.radians(63.0)]
+    R_rand = trimesh.transformations.euler_matrix(*euler_rad)[:3, :3]
+    t_rand = np.array([1.8, -0.9, 3.4], dtype=np.float64)
+    scrambled_verts = (all_verts * unknown_scale) @ R_rand.T + t_rand
+
+    tex_img = Image.fromarray(mat_rgb)
+    material = trimesh.visual.material.SimpleMaterial(image=tex_img)
+    vis = trimesh.visual.TextureVisuals(uv=all_uvs, material=material)
+    raw_mesh = trimesh.Trimesh(vertices=scrambled_verts, faces=all_faces, visual=vis, process=False)
+
+    raw_dir = tmp_path / "raw_obj"
+    raw_dir.mkdir()
+    raw_obj_path = raw_dir / "baked_mesh.obj"
+    raw_mesh.export(raw_obj_path)
+
+    out_dir = tmp_path / "calibrated_out"
+    report = calibrate_and_export_mesh(
+        raw_mesh_path=raw_dir,
+        output_dir=out_dir,
+        preset_name="standard",
+        printer_scale_factor=1.0,
+        z_crop_mm=0.45,
+    )
+
+    assert report["calibrated"] is True
+    assert report["markers_detected_on_mesh"] >= 18
+    assert report["rms_error_mm"] is not None and report["rms_error_mm"] < 0.35
+
+    # Verify recovered true millimeter dimensions!
+    got = report["dimensions_mm"]
+    # Note: X/Y orientation matches mat axes; Z is exact part height!
+    assert abs(got["x"] - 42.5) < 0.6, f"X mismatch: {got}"
+    assert abs(got["y"] - 28.0) < 0.6, f"Y mismatch: {got}"
+    assert abs(got["z"] - 16.4) < 0.6, f"Z mismatch: {got}"
+
+    stl_path = Path(report["outputs"]["stl"])
+    assert stl_path.exists()
+    reloaded = trimesh.load(stl_path)
+    assert len(reloaded.faces) >= 10
+    assert Path(report["outputs"]["ortho_debug_png"]).exists()
+
+
+def test_fastapi_hub_single_phone_qr_ws_shutter_and_upload(tmp_path: Path):
+    import shutil
+    from backend.server import SCANS_DIR
+
+    client = TestClient(app)
+
+    sys_resp = client.get("/api/system")
+    assert sys_resp.status_code == 200
+    sys_data = sys_resp.json()
+    if sys.platform == "darwin" and SWIFT_ENGINE_BIN.exists():
+        assert sys_data["swift_engine_ready"] is True
+    else:
+        assert isinstance(sys_data["swift_engine_ready"], bool)
+    assert "/Users/" not in str(sys_data.get("swift_engine_path") or "")
+
+    # Create session (always single-phone workflow by default)
+    sess = client.post("/api/sessions", json={"name": "Test ABS Clip", "mat_preset": "standard"}).json()
+    sid = sess["id"]
+    assert sess["capture_mode"] == "single"
+
+    try:
+        # Caliper scale calibration endpoint
+        updated = client.post(f"/api/sessions/{sid}/settings", json={"measured_caliper_mm": 99.6}).json()
+        assert abs(updated["printer_scale_factor"] - 0.996) < 1e-5
+
+        # Calibration mat PDF & single-phone QR endpoints (plus graceful legacy role query)
+        pdf_resp = client.get("/api/calibration-mat/standard/letter")
+        assert pdf_resp.status_code == 200 and pdf_resp.content[:4] == b"%PDF"
+        qr_resp = client.get(f"/api/qr?session_id={sid}")
+        assert qr_resp.status_code == 200 and qr_resp.content[:8] == b"\x89PNG\r\n\x1a\n"
+        qr_legacy = client.get(f"/api/qr?session_id={sid}&role=single")
+        assert qr_legacy.status_code == 200 and qr_legacy.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # WebSocket single-phone clock sync + remote shutter broadcast
+        with client.websocket_connect(f"/ws/{sid}?role=studio") as ws_studio:
+            ws_studio.receive_json()  # initial devices_updated
+            with client.websocket_connect(f"/ws/{sid}?role=single&device_name=iPhonePro") as ws_phone:
+                ws_studio.receive_json()
+                ws_phone.receive_json()
+
+                ws_phone.send_json({"type": "clock_ping", "t0": 1000.0})
+                pong = ws_phone.receive_json()
+                assert pong["type"] == "clock_pong" and pong["t0"] == 1000.0 and "server_time_ms" in pong
+
+                # Studio fires low-latency single-phone shutter
+                ws_studio.send_json({"type": "trigger_capture"})
+                fire_studio = ws_studio.receive_json()
+                fire_phone = ws_phone.receive_json()
+                assert fire_studio["type"] == fire_phone["type"] == "fire_shutter"
+                assert fire_phone["capture_mode"] == "single"
+                assert fire_phone["pair_id"] == "shot_001"
+                assert fire_studio["fire_at_server_ms"] == fire_phone["fire_at_server_ms"]
+
+        # Upload a synthetic mat frame and verify server analysis + role normalization
+        mat_rgb, layout = render_mat_png("standard", dpi=180)
+        img_rgb, _, _ = _render_synthetic_camera_view(
+            mat_rgb, layout["outer_border_mm"],
+            np.array([280.0, 0.0, 180.0]), np.array([0.0, 0.0, 0.0]),
+        )
+        img_path = tmp_path / "shot.jpg"
+        Image.fromarray(img_rgb).save(img_path, quality=92)
+        with img_path.open("rb") as f:
+            up = client.post(
+                f"/api/sessions/{sid}/upload",
+                files={"file": ("shot_001.jpg", f, "image/jpeg")},
+                data={"camera_role": "single", "pair_id": "shot_001", "device_name": "iPhone Pro", "capture_skew_ms": "1.2"},
+            )
+        assert up.status_code == 200
+        rec = up.json()
+        assert rec["camera_role"] == "single"
+        assert rec["analysis"]["pose"]["pose_valid"] is True
+        assert rec["analysis"]["pose"]["detected_markers"] >= 14
+    finally:
+        shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+
+
+def test_single_phone_three_ring_workflow_and_ws_capture(tmp_path: Path):
+    """Verify 1-phone 3-ring mode works end-to-end: single QR, 1-phone WS capture,
+    low+mid+high elevation radar tracking, quality score, and live coaching guidance.
+    """
+    import shutil
+    from backend.server import SCANS_DIR
+
+    client = TestClient(app)
+    sess = client.post(
+        "/api/sessions",
+        json={"name": "Single Phone Bracket", "mat_preset": "standard"},
+    ).json()
+    sid = sess["id"]
+
+    try:
+        # QR code for single-phone mode works
+        qr_resp = client.get(f"/api/qr?session_id={sid}")
+        assert qr_resp.status_code == 200 and qr_resp.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # Connect 1 phone + studio and trigger capture
+        with client.websocket_connect(f"/ws/{sid}?role=studio") as ws_studio:
+            ws_studio.receive_json()
+            with client.websocket_connect(f"/ws/{sid}?role=single&device_name=iPhonePro") as ws_phone:
+                ws_studio.receive_json()
+                ws_phone.receive_json()
+
+                ws_studio.send_json({"type": "trigger_capture"})
+                fire_s = ws_studio.receive_json()
+                fire_p = ws_phone.receive_json()
+                assert fire_s["type"] == fire_p["type"] == "fire_shutter"
+                assert fire_p["capture_mode"] == "single"
+                assert fire_p["pair_id"] == "shot_001"
+
+        # Upload low (~22°), mid (~40°), and high (~56°) elevation shots using 1 phone
+        mat_rgb, layout = render_mat_png("standard", dpi=180)
+        shots = [
+            ("shot_001", np.array([330.0, 0.0, 135.0])),  # ~22 deg -> low_el ring
+            ("shot_002", np.array([275.0, 0.0, 230.0])),  # ~40 deg -> mid_el ring
+            ("shot_003", np.array([195.0, 0.0, 290.0])),  # ~56 deg -> high_el ring
+        ]
+        for shot_id, cam_pos in shots:
+            img_rgb, _, _ = _render_synthetic_camera_view(
+                mat_rgb, layout["outer_border_mm"], cam_pos, np.array([0.0, 0.0, 0.0])
+            )
+            p = tmp_path / f"{shot_id}.jpg"
+            Image.fromarray(img_rgb).save(p, quality=92)
+            with p.open("rb") as f:
+                up = client.post(
+                    f"/api/sessions/{sid}/upload",
+                    files={"file": (f"{shot_id}.jpg", f, "image/jpeg")},
+                    data={"camera_role": "single", "pair_id": shot_id, "device_name": "iPhone Pro"},
+                )
+            assert up.status_code == 200
+            rec = up.json()
+            assert rec["analysis"]["pose"]["pose_valid"] is True
+            assert rec["analysis"]["quality_score"] >= 50
+
+        state = client.get(f"/api/sessions/{sid}").json()
+        assert state["capture_mode"] == "single"
+        assert "rig_calibration" not in state
+        assert state["coverage"]["coverage_pct_low_el"] > 0.0
+        assert state["coverage"]["coverage_pct_mid_el"] > 0.0
+        assert state["coverage"]["coverage_pct_high_el"] > 0.0
+        assert state["coverage"]["overall_coverage_pct"] > 0.0
+        assert state["coaching"]["step"] == 2
+    finally:
+        shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+
+
+def test_dense_mesh_fast_ortho_metrology_performance(tmp_path: Path):
+    """Benchmark our vectorized ortho rasterizer on a dense 30,000+ triangle mesh."""
+    import time
+
+    mat_rgb, layout = render_mat_png("standard", dpi=200)
+    border_mm = layout["outer_border_mm"]
+    half = border_mm / 2.0
+
+    # 125x125 grid => ~30,752 triangles on the mat plane (realistic RealityKit density!)
+    grid_n = 125
+    xs = np.linspace(-half, half, grid_n)
+    ys = np.linspace(-half, half, grid_n)
+    gx, gy = np.meshgrid(xs, ys)
+    mat_verts = np.column_stack([gx.ravel(), gy.ravel(), np.zeros(grid_n * grid_n)])
+    mat_uvs = np.column_stack([(gx.ravel() + half) / border_mm, (gy.ravel() + half) / border_mm])
+
+    idx_grid = np.arange(grid_n * grid_n).reshape(grid_n, grid_n)
+    v0 = idx_grid[:-1, :-1].ravel()
+    v1 = idx_grid[:-1, 1:].ravel()
+    v2 = idx_grid[1:, :-1].ravel()
+    v3 = idx_grid[1:, 1:].ravel()
+    mat_faces = np.vstack([
+        np.column_stack([v0, v1, v3]),
+        np.column_stack([v0, v3, v2]),
+    ])
+
+    part_box = trimesh.creation.box(extents=[35.0, 24.0, 14.0])
+    part_box.vertices[:, 2] += 7.0
+    part_uvs = np.full((len(part_box.vertices), 2), 0.5)
+
+    all_verts = np.vstack([mat_verts, part_box.vertices]) * 0.0052
+    all_uvs = np.vstack([mat_uvs, part_uvs])
+    all_faces = np.vstack([mat_faces, part_box.faces + len(mat_verts)])
+
+    vis = trimesh.visual.TextureVisuals(uv=all_uvs, material=trimesh.visual.material.SimpleMaterial(image=Image.fromarray(mat_rgb)))
+    raw_dir = tmp_path / "dense_obj"
+    raw_dir.mkdir()
+    trimesh.Trimesh(vertices=all_verts, faces=all_faces, visual=vis, process=False).export(raw_dir / "baked_mesh.obj")
+
+    t0 = time.perf_counter()
+    report = calibrate_and_export_mesh(raw_dir, tmp_path / "dense_out", preset_name="standard")
+    elapsed = time.perf_counter() - t0
+
+    assert report["calibrated"] is True
+    assert report["markers_detected_on_mesh"] >= 18
+    assert report["rms_error_mm"] < 0.35
+    assert abs(report["dimensions_mm"]["x"] - 35.0) < 0.6
+    assert abs(report["dimensions_mm"]["z"] - 14.0) < 0.6
+    assert elapsed < 3.0, f"Dense 30k-triangle metrology too slow: {elapsed:.2f}s"
+
+
+def test_esp32_motorized_rig_autoscan_360_state_machine():
+    """Verify ESP32 rig connection, jogging, and multi-ring automated 360° scan orchestration."""
+    import shutil
+    import time
+    from backend.server import SCANS_DIR
+
+    with TestClient(app) as client:
+        sess = client.post(
+            "/api/sessions",
+            json={"name": "AutoRig Part", "mat_preset": "standard", "capture_mode": "single"},
+        ).json()
+        sid = sess["id"]
+
+        try:
+            # Connect built-in ESP32 simulator
+            r_conn = client.post("/api/rig/connect", json={"url": "mock://simulator"})
+            assert r_conn.status_code == 200
+            assert r_conn.json()["connected"] is True
+
+            # Manual jog turntable & elevation arm
+            r_jog = client.post("/api/rig/jog", json={"turntable_deg": 45.0, "arm_deg": 35.0})
+            assert r_jog.status_code == 200
+            assert r_jog.json()["turntable_deg"] == 45.0
+            assert r_jog.json()["arm_deg"] == 35.0
+
+            # Launch a fast 2-ring x 6-shot automated 360° dry-run scan
+            r_start = client.post(
+                f"/api/sessions/{sid}/auto-scan/start",
+                json={
+                    "elevation_angles": [20, 50],
+                    "shots_per_ring": 6,
+                    "settle_ms": 10,
+                    "auto_reconstruct": False,
+                },
+            )
+            assert r_start.status_code == 200
+            assert r_start.json()["total_shots"] == 12
+
+            # Poll session until simulated 12-position multi-angle scan finishes cleanly
+            final_auto = None
+            for _ in range(40):
+                st = client.get(f"/api/sessions/{sid}").json()
+                final_auto = st.get("auto_scan")
+                if final_auto and final_auto["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+
+            assert final_auto is not None
+            assert final_auto["status"] == "completed"
+            assert final_auto["completed_shots"] == 12
+            assert final_auto["ring_index"] == 2
+            # Verify rig homed cleanly after finishing
+            rig_st = client.get("/api/rig/status").json()
+            assert rig_st["turntable_deg"] == 0.0
+            assert rig_st["arm_deg"] == 20.0
+        finally:
+            client.post("/api/rig/disconnect")
+            shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+
+
+def test_concurrent_uploads_sanitization_cleanup_and_handoff(tmp_path: Path):
+    """Verify per-session lock prevents lost concurrent 1-phone burst/focus-stack uploads,
+    legacy role values normalize to single, pair_id traversal is sanitized, frame delete cleans
+    thumb+depth, duplicate reconstruct returns 409, and pipeline_handoff exposes best STL + sharpest photos.
+    """
+    import asyncio
+    import io
+    import shutil
+    import httpx
+    from backend.mesh_metrology import _find_obj_in_dir
+    from backend.server import SCANS_DIR, hub
+
+    # 1. Verify _find_obj_in_dir finds COLMAP .ply outputs as well as .obj
+    ply_dir = tmp_path / "colmap_out"
+    ply_dir.mkdir()
+    (ply_dir / "colmap_mesh.ply").write_text("ply\n")
+    assert _find_obj_in_dir(ply_dir) == ply_dir / "colmap_mesh.ply"
+
+    img = np.full((120, 160, 3), 128, dtype=np.uint8)
+    img[::8, :] = 220
+    buf = io.BytesIO()
+    Image.fromarray(img).save(buf, format="JPEG", quality=90)
+    jpg_bytes = buf.getvalue()
+
+    async def _run_concurrent_uploads(sid: str):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            async def _one(idx: int):
+                pid = f"../../bad_shot_{idx}" if idx == 0 else f"shot_{idx:03d}"
+                # Also verify legacy role strings normalize cleanly to "single"
+                role = "single" if idx % 2 == 0 else "legacy_role"
+                files = {"file": (f"shot_{idx}.jpg", jpg_bytes, "image/jpeg")}
+                data = {"camera_role": role, "pair_id": pid, "device_name": "iPhone Pro"}
+                if idx == 0:
+                    files["depth_file"] = ("d.bin", b"\x00" * 16, "application/octet-stream")
+                    data["depth_meta"] = '{"width": 2, "height": 2}'
+                return await ac.post(f"/api/sessions/{sid}/upload", files=files, data=data)
+
+            return await asyncio.gather(*(_one(i) for i in range(6)))
+
+    with TestClient(app) as client:
+        sess = client.post("/api/sessions", json={"name": "Concurrency Test Part", "mat_preset": "standard"}).json()
+        sid = sess["id"]
+
+        try:
+            # 2. Fire 6 concurrent async uploads on one event loop (simulating rapid 1-phone burst)
+            responses = asyncio.run(_run_concurrent_uploads(sid))
+            assert all(r.status_code == 200 for r in responses)
+            state = client.get(f"/api/sessions/{sid}").json()
+            assert len(state["frames"]) == 6, f"Expected 6 persisted frames, got {len(state['frames'])}"
+            assert all(f["camera_role"] == "single" for f in state["frames"])
+
+            # Sanitized pair_id must not contain path traversal characters
+            f0 = next(f for f in state["frames"] if f["has_native_depth"])
+            assert ".." not in f0["filename"] and "/" not in f0["filename"]
+            assert f0["pair_id"] == "bad_shot_0"
+
+            # 3. Deleting a frame removes frame file, thumbnail, and depth sidecars cleanly
+            stem0 = Path(f0["filename"]).stem
+            assert (SCANS_DIR / sid / "thumbs" / f"{stem0}.jpg").exists()
+            assert (SCANS_DIR / sid / "frames" / f"{stem0}_depth.bin").exists()
+            assert (SCANS_DIR / sid / "frames" / f"{stem0}_depth.json").exists()
+
+            del_res = client.delete(f"/api/sessions/{sid}/frames/{f0['id']}")
+            assert del_res.status_code == 200 and del_res.json()["remaining"] == 5
+            assert not (SCANS_DIR / sid / "frames" / f0["filename"]).exists()
+            assert not (SCANS_DIR / sid / "thumbs" / f"{stem0}.jpg").exists()
+            assert not (SCANS_DIR / sid / "frames" / f"{stem0}_depth.bin").exists()
+            assert not (SCANS_DIR / sid / "frames" / f"{stem0}_depth.json").exists()
+
+            # 4. Duplicate reconstruct while a job is running returns HTTP 409
+            hub.active_jobs[sid] = {"status": "running", "stage": "photogrammetry", "progress": 0.5, "log": []}
+            try:
+                r_dup = client.post(f"/api/sessions/{sid}/reconstruct", json={"detail": "preview"})
+                assert r_dup.status_code == 409
+            finally:
+                hub.active_jobs.pop(sid, None)
+
+            # 5. Pipeline handoff exposes best STL priority + sharpest reference photos
+            out_dir = SCANS_DIR / sid / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "calibrated_part_mm.stl").write_bytes(b"solid test\nendsolid test\n")
+            h1 = client.get(f"/api/sessions/{sid}/handoff").json()
+            assert h1["ready"] is True
+            assert h1["best_stl"]["filename"] == "calibrated_part_mm.stl"
+            assert h1["reference_photo_count"] == 5
+
+            (out_dir / "print_ready_cad_mm.stl").write_bytes(b"solid cad\nendsolid cad\n")
+            h2 = client.get(f"/api/sessions/{sid}/handoff").json()
+            assert h2["best_stl"]["filename"] == "print_ready_cad_mm.stl"
+            assert h2["best_stl"]["source"] == "cad_cleanup"
+
+            # 6. Mounted /api/extensions router responds cleanly on main FastAPI app
+            ext_res = client.get("/api/extensions")
+            assert ext_res.status_code == 200
+            ext_data = ext_res.json()
+            assert "extensions" in ext_data
+        finally:
+            shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+

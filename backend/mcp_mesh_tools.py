@@ -1,0 +1,1094 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Universal OrbitScan Mesh Analysis MCP Server, CLI, and Multi-Provider Tool Registry.
+
+Provides 6 deterministic, zero-GPU trimesh/numpy/scipy/PIL mesh analysis tools:
+  1. inspect_scan_mesh
+  2. slice_cross_sections
+  3. detect_primitive_features
+  4. compare_cad_to_scan
+  5. qa_printability
+  6. render_comparison_views
+
+Exposes:
+  - Standard JSON-RPC 2.0 MCP over stdio (`initialize`, `tools/list`, `tools/call`)
+  - Direct CLI mode (`--cli <tool> --args '<json>'`)
+  - Multi-provider tool schemas (MCP, OpenAI, Anthropic, Gemini)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import trimesh
+from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
+
+from backend.printer_profiles import check_part_fit
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "orbitscan-mesh"
+SERVER_VERSION = "3.0.0"
+MAX_MESH_BYTES = 200 * 1024 * 1024
+MAX_MESH_FACES = 5_000_000
+
+
+def _load_trimesh(mesh_path: str | Path) -> trimesh.Trimesh:
+    p = Path(mesh_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Mesh file not found: {p}")
+    if p.stat().st_size > MAX_MESH_BYTES:
+        raise ValueError(f"Mesh file exceeds maximum allowed size ({MAX_MESH_BYTES // (1024 * 1024)} MB): {p.name}")
+    loaded = trimesh.load(str(p), force="mesh", process=True)
+    if isinstance(loaded, trimesh.Scene):
+        geoms = [g for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh) and len(g.faces) > 0]
+        if not geoms:
+            raise ValueError(f"Scene contains no triangle meshes: {p}")
+        mesh = trimesh.util.concatenate(geoms)
+    elif isinstance(loaded, trimesh.Trimesh):
+        mesh = loaded
+    else:
+        raise ValueError(f"Unsupported mesh type in {p}")
+    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+        raise ValueError(f"Mesh is empty: {p}")
+    if len(mesh.faces) > MAX_MESH_FACES:
+        raise ValueError(f"Mesh face count ({len(mesh.faces)}) exceeds limit ({MAX_MESH_FACES})")
+    return mesh
+
+
+def _fit_circle_2d(pts: np.ndarray) -> Optional[Tuple[float, float, float, float]]:
+    """Algebraic Kasa circle fit returning (cx, cy, radius, radial_rms)."""
+    if len(pts) < 6:
+        return None
+    x = pts[:, 0].astype(np.float64)
+    y = pts[:, 1].astype(np.float64)
+    A = np.column_stack([2.0 * x, 2.0 * y, np.ones_like(x)])
+    b = x * x + y * y
+    try:
+        sol, _, rank, _ = np.linalg.lstsq(A, b, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    if rank < 3:
+        return None
+    cx, cy, c_val = float(sol[0]), float(sol[1]), float(sol[2])
+    r2 = cx * cx + cy * cy + c_val
+    if not math.isfinite(r2) or r2 <= 1e-6:
+        return None
+    r = math.sqrt(r2)
+    dists = np.hypot(x - cx, y - cy)
+    rms = float(np.sqrt(np.mean((dists - r) ** 2)))
+    return cx, cy, r, rms
+
+
+def _poly_area_and_perimeter(pts: np.ndarray) -> Tuple[float, float]:
+    if len(pts) < 3:
+        return 0.0, 0.0
+    x = pts[:, 0]
+    y = pts[:, 1]
+    x_next = np.roll(x, -1)
+    y_next = np.roll(y, -1)
+    area = 0.5 * float(abs(np.sum(x * y_next - x_next * y)))
+    perim = float(np.sum(np.hypot(x_next - x, y_next - y)))
+    return area, perim
+
+
+def _estimate_wall_thickness(mesh: trimesh.Trimesh, max_samples: int = 2000) -> Dict[str, Any]:
+    """Fast antipodal surface-pair wall thickness estimate using cKDTree (zero ray-engine dependency)."""
+    n_samples = min(max_samples, max(400, len(mesh.faces)))
+    pts, face_idx = trimesh.sample.sample_surface(mesh, n_samples)
+    pts = np.asarray(pts, dtype=np.float64)
+    norms = np.asarray(mesh.face_normals[face_idx], dtype=np.float64)
+    norm_lens = np.linalg.norm(norms, axis=1, keepdims=True)
+    valid = (norm_lens[:, 0] > 1e-6)
+    pts = pts[valid]
+    norms = norms[valid] / norm_lens[valid]
+    if len(pts) < 20:
+        return {"estimated": False, "min_mm": None, "p10_mm": None, "median_mm": None, "p90_mm": None}
+
+    tree = cKDTree(pts)
+    k = min(24, len(pts))
+    _, idxs = tree.query(pts, k=k)
+    thicknesses: List[float] = []
+    max_wall = float(np.max(mesh.extents)) * 0.6
+    for i in range(len(pts)):
+        pi = pts[i]
+        ni = norms[i]
+        nbrs = idxs[i, 1:]
+        diffs = pts[nbrs] - pi
+        # Antipodal surface check: opposing normal AND lies along inward direction (-ni)
+        dot_n = norms[nbrs] @ ni
+        inward_proj = -(diffs @ ni)
+        dists = np.linalg.norm(diffs, axis=1)
+        # Require opponent roughly aligned along inward normal (angle < ~35 deg)
+        cos_align = inward_proj / np.maximum(dists, 1e-6)
+        mask = (dot_n < -0.75) & (inward_proj > 0.25) & (inward_proj < max_wall) & (cos_align > 0.80)
+        if np.any(mask):
+            thicknesses.append(float(np.min(inward_proj[mask])))
+
+    if len(thicknesses) < 5:
+        return {"estimated": False, "min_mm": None, "p10_mm": None, "median_mm": None, "p90_mm": None}
+
+    arr = np.asarray(thicknesses, dtype=np.float64)
+    return {
+        "estimated": True,
+        "sample_pairs": int(len(arr)),
+        "min_mm": round(float(np.min(arr)), 2),
+        "p10_mm": round(float(np.percentile(arr, 10)), 2),
+        "median_mm": round(float(np.median(arr)), 2),
+        "p90_mm": round(float(np.percentile(arr, 90)), 2),
+    }
+
+
+def _trimmed_svd_icp(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    max_iters: int = 18,
+    trim_fraction: float = 0.85,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Deterministic trimmed point-to-point SVD ICP returning (4x4 transform, transformed src_pts)."""
+    src = src_pts.astype(np.float64).copy()
+    dst = dst_pts.astype(np.float64)
+    tree = cKDTree(dst)
+
+    # Initial centroid alignment
+    t_init = dst.mean(axis=0) - src.mean(axis=0)
+    src += t_init
+    total_tf = np.eye(4, dtype=np.float64)
+    total_tf[:3, 3] = t_init
+
+    prev_err = float("inf")
+    n_keep = max(16, int(len(src) * trim_fraction))
+    for _ in range(max_iters):
+        dists, idxs = tree.query(src, workers=1)
+        order = np.argpartition(dists, min(n_keep - 1, len(dists) - 1))[:n_keep]
+        p = src[order]
+        q = dst[idxs[order]]
+        mean_err = float(np.mean(dists[order]))
+
+        pc = p.mean(axis=0)
+        qc = q.mean(axis=0)
+        H = (p - pc).T @ (q - qc)
+        U, _, Vt = np.linalg.svd(H)
+        R = Vt.T @ U.T
+        if np.linalg.det(R) < 0:
+            Vt[-1, :] *= -1.0
+            R = Vt.T @ U.T
+        t = qc - R @ pc
+
+        step_tf = np.eye(4, dtype=np.float64)
+        step_tf[:3, :3] = R
+        step_tf[:3, 3] = t
+        total_tf = step_tf @ total_tf
+        src = (src @ R.T) + t
+
+        if abs(prev_err - mean_err) < 1e-4:
+            break
+        prev_err = mean_err
+
+    return total_tf, src
+
+
+# ---------------------------------------------------------------------------
+# 1. inspect_scan_mesh
+# ---------------------------------------------------------------------------
+def inspect_scan_mesh(mesh_path: str) -> Dict[str, Any]:
+    """Inspect watertightness, millimeter extents, volume, centroid, principal axes, and scale sanity."""
+    mesh = _load_trimesh(mesh_path)
+    ext = [round(float(v), 2) for v in mesh.extents]
+    bmin = [round(float(v), 2) for v in mesh.bounds[0]]
+    bmax = [round(float(v), 2) for v in mesh.bounds[1]]
+    centroid = [round(float(v), 2) for v in mesh.centroid]
+    watertight = bool(mesh.is_watertight)
+    winding = bool(mesh.is_winding_consistent)
+    vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 3) if watertight else None
+    area_cm2 = round(float(mesh.area) / 100.0, 3)
+
+    # Principal axes via PCA on centered vertices (fast & works on open scans too)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(verts) > 25000:
+        step = max(1, len(verts) // 25000)
+        verts_sub = verts[::step]
+    else:
+        verts_sub = verts
+    centered = verts_sub - verts_sub.mean(axis=0)
+    try:
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        principal_axes = [[round(float(c), 4) for c in row] for row in vt[:3]]
+    except np.linalg.LinAlgError:
+        principal_axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+
+    max_dim = max(ext)
+    if max_dim < 2.0:
+        scale_sanity = "likely_meters_or_too_small"
+    elif max_dim > 600.0:
+        scale_sanity = "oversized_check_units"
+    else:
+        scale_sanity = "ok_millimeters"
+
+    return {
+        "mesh_path": str(Path(mesh_path).expanduser().resolve()),
+        "watertight": watertight,
+        "winding_consistent": winding,
+        "vertices": int(len(mesh.vertices)),
+        "faces": int(len(mesh.faces)),
+        "extents_mm": {"x": ext[0], "y": ext[1], "z": ext[2]},
+        "extents_list_mm": ext,
+        "bounds_min_mm": bmin,
+        "bounds_max_mm": bmax,
+        "centroid_mm": centroid,
+        "volume_cm3": vol_cm3,
+        "surface_area_cm2": area_cm2,
+        "principal_axes": principal_axes,
+        "max_dimension_mm": round(max_dim, 2),
+        "scale_sanity": scale_sanity,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 2. slice_cross_sections
+# ---------------------------------------------------------------------------
+def slice_cross_sections(
+    mesh_path: str,
+    axis: str = "z",
+    positions_mm: Optional[List[float]] = None,
+    num_slices: int = 5,
+) -> Dict[str, Any]:
+    """Slice planar cross-sections along X/Y/Z and detect 2D contour bounds and circular bore/boss candidates."""
+    mesh = _load_trimesh(mesh_path)
+    ax = str(axis or "z").strip().lower()
+    if ax not in ("x", "y", "z"):
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    ax_idx = {"x": 0, "y": 1, "z": 2}[ax]
+    uv_idx = [i for i in (0, 1, 2) if i != ax_idx]
+    uv_names = [{"0": "x", "1": "y", "2": "z"}[str(i)] for i in uv_idx]
+
+    normal = np.zeros(3, dtype=np.float64)
+    normal[ax_idx] = 1.0
+
+    bmin = float(mesh.bounds[0][ax_idx])
+    bmax = float(mesh.bounds[1][ax_idx])
+    span = bmax - bmin
+    if positions_mm:
+        slice_pos = [float(p) for p in positions_mm[:25]]
+    else:
+        n = max(1, min(25, int(num_slices)))
+        if span <= 1e-4:
+            slice_pos = [bmin]
+        else:
+            slice_pos = [float(v) for v in np.linspace(bmin + 0.08 * span, bmax - 0.08 * span, n)]
+
+    slices_out: List[Dict[str, Any]] = []
+    for pos in slice_pos:
+        origin = np.zeros(3, dtype=np.float64)
+        origin[ax_idx] = pos
+        sec = mesh.section(plane_origin=origin, plane_normal=normal)
+        contours: List[Dict[str, Any]] = []
+        circles: List[Dict[str, Any]] = []
+
+        if sec is not None:
+            raw_polys: List[np.ndarray] = []
+            for poly3d in sec.discrete:
+                if len(poly3d) < 3:
+                    continue
+                uv = np.asarray(poly3d[:, uv_idx], dtype=np.float64)
+                # Drop duplicate closing vertex if present
+                if len(uv) > 3 and np.linalg.norm(uv[0] - uv[-1]) < 1e-5:
+                    uv = uv[:-1]
+                if len(uv) >= 3:
+                    raw_polys.append(uv)
+
+            # Compute contour metrics and sort largest area first
+            poly_infos = []
+            for uv in raw_polys:
+                area, perim = _poly_area_and_perimeter(uv)
+                umin, vmin = float(np.min(uv[:, 0])), float(np.min(uv[:, 1]))
+                umax, vmax = float(np.max(uv[:, 0])), float(np.max(uv[:, 1]))
+                poly_infos.append((area, perim, umin, umax, vmin, vmax, uv))
+            poly_infos.sort(key=lambda item: item[0], reverse=True)
+
+            outer_bboxes = [(it[2], it[3], it[4], it[5]) for it in poly_infos[:1]]
+            for idx_p, (area, perim, umin, umax, vmin, vmax, uv) in enumerate(poly_infos):
+                is_inner = False
+                if idx_p > 0 and outer_bboxes:
+                    ou0, ou1, ov0, ov1 = outer_bboxes[0]
+                    is_inner = (umin > ou0 + 0.1 and umax < ou1 - 0.1 and vmin > ov0 + 0.1 and vmax < ov1 - 0.1)
+                contours.append({
+                    "index": idx_p,
+                    "is_inner": is_inner,
+                    "bounds_uv_mm": [round(umin, 2), round(umax, 2), round(vmin, 2), round(vmax, 2)],
+                    "size_uv_mm": [round(umax - umin, 2), round(vmax - vmin, 2)],
+                    "area_mm2": round(area, 2),
+                    "perimeter_mm": round(perim, 2),
+                    "points": int(len(uv)),
+                })
+
+                # Circle fit check for bores / bosses
+                if perim > 1.0 and area > 0.5:
+                    circularity = (4.0 * math.pi * area) / (perim * perim)
+                    fit = _fit_circle_2d(uv)
+                    if fit is not None:
+                        cx, cy, r, rms = fit
+                        diam = 2.0 * r
+                        if circularity >= 0.78 and (rms / max(r, 1e-6)) <= 0.12 and 1.0 <= diam <= 300.0:
+                            circles.append({
+                                "center_uv_mm": [round(cx, 2), round(cy, 2)],
+                                "diameter_mm": round(diam, 2),
+                                "radius_mm": round(r, 2),
+                                "circularity": round(circularity, 3),
+                                "radial_rms_mm": round(rms, 3),
+                                "kind": "bore_hole" if is_inner else "outer_boss",
+                            })
+
+        slices_out.append({
+            "position_mm": round(pos, 2),
+            "contour_count": len(contours),
+            "contours": contours,
+            "circular_candidates": circles,
+        })
+
+    return {
+        "mesh_path": str(Path(mesh_path).expanduser().resolve()),
+        "axis": ax,
+        "uv_axes": uv_names,
+        "slice_count": len(slices_out),
+        "slices": slices_out,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. detect_primitive_features
+# ---------------------------------------------------------------------------
+def detect_primitive_features(mesh_path: str) -> Dict[str, Any]:
+    """Detect dominant planar faces, wall-thickness estimate, circular holes/bosses, and X/Y symmetry."""
+    mesh = _load_trimesh(mesh_path)
+    total_area = max(float(mesh.area), 1e-6)
+    normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    areas = np.asarray(mesh.area_faces, dtype=np.float64)
+    centers = np.asarray(mesh.triangles_center, dtype=np.float64)
+
+    # 1. Dominant planar face clustering (quantize normals to 5 deg sphere bins, then merge within cos >= 0.96)
+    quant = np.round(normals * 12.0).astype(np.int32)
+    buckets: Dict[Tuple[int, int, int], List[int]] = {}
+    for i, key_arr in enumerate(quant):
+        if areas[i] <= 1e-9:
+            continue
+        k = (int(key_arr[0]), int(key_arr[1]), int(key_arr[2]))
+        buckets.setdefault(k, []).append(i)
+
+    clusters: List[Dict[str, Any]] = []
+    for idxs in sorted(buckets.values(), key=lambda ids: float(np.sum(areas[ids])), reverse=True)[:40]:
+        w = areas[idxs]
+        w_sum = float(np.sum(w))
+        avg_n = np.sum(normals[idxs] * w[:, None], axis=0)
+        n_len = float(np.linalg.norm(avg_n))
+        if n_len < 1e-6:
+            continue
+        avg_n /= n_len
+        offsets = centers[idxs] @ avg_n
+        med_off = float(np.median(offsets))
+
+        merged = False
+        for cl in clusters:
+            cn = np.asarray(cl["_n"], dtype=np.float64)
+            if float(cn @ avg_n) >= 0.96 and abs(cl["_off"] - med_off) <= 1.5:
+                cl["_area"] += w_sum
+                merged = True
+                break
+        if not merged:
+            clusters.append({"_n": avg_n, "_off": med_off, "_area": w_sum})
+
+    clusters.sort(key=lambda c: c["_area"], reverse=True)
+    dominant_planes = [
+        {
+            "normal": [round(float(v), 4) for v in c["_n"]],
+            "offset_mm": round(float(c["_off"]), 2),
+            "area_mm2": round(float(c["_area"]), 2),
+            "area_fraction": round(float(c["_area"]) / total_area, 4),
+        }
+        for c in clusters[:8]
+        if (c["_area"] / total_area) >= 0.015
+    ]
+
+    # 2. Wall thickness estimate
+    wall_thickness = _estimate_wall_thickness(mesh)
+
+    # 3. Circular hole / boss feature aggregation across Z slices
+    z_slices = slice_cross_sections(mesh_path, axis="z", num_slices=7)
+    grouped_circles: List[Dict[str, Any]] = []
+    for sl in z_slices["slices"]:
+        z_pos = sl["position_mm"]
+        for circ in sl["circular_candidates"]:
+            cu, cv = circ["center_uv_mm"]
+            diam = circ["diameter_mm"]
+            matched = False
+            for g in grouped_circles:
+                du = g["center_uv_mm"][0] - cu
+                dv = g["center_uv_mm"][1] - cv
+                if math.hypot(du, dv) <= 1.8 and abs(g["diameter_mm"] - diam) <= max(1.0, 0.12 * diam):
+                    g["_z"].append(z_pos)
+                    g["_d"].append(diam)
+                    g["_u"].append(cu)
+                    g["_v"].append(cv)
+                    g["diameter_mm"] = round(float(np.median(g["_d"])), 2)
+                    g["center_uv_mm"] = [round(float(np.median(g["_u"])), 2), round(float(np.median(g["_v"])), 2)]
+                    matched = True
+                    break
+            if not matched:
+                grouped_circles.append({
+                    "axis": "z",
+                    "kind": circ["kind"],
+                    "center_uv_mm": [cu, cv],
+                    "diameter_mm": diam,
+                    "_z": [z_pos],
+                    "_d": [diam],
+                    "_u": [cu],
+                    "_v": [cv],
+                })
+
+    circular_features = []
+    for g in grouped_circles:
+        if len(g["_z"]) >= 2:
+            circular_features.append({
+                "axis": g["axis"],
+                "kind": g["kind"],
+                "center_xy_mm": g["center_uv_mm"],
+                "diameter_mm": g["diameter_mm"],
+                "z_range_mm": [round(min(g["_z"]), 2), round(max(g["_z"]), 2)],
+                "slice_hits": len(g["_z"]),
+            })
+
+    # 4. X & Y plane symmetry scores
+    sample_pts, _ = trimesh.sample.sample_surface(mesh, min(2000, max(400, len(mesh.faces))))
+    pts_c = np.asarray(sample_pts, dtype=np.float64) - np.asarray(mesh.centroid, dtype=np.float64)
+    tree = cKDTree(pts_c)
+    scale_ref = max(float(np.max(mesh.extents)) * 0.05, 0.5)
+
+    pts_mx = pts_c.copy()
+    pts_mx[:, 0] *= -1.0
+    dx = float(np.mean(tree.query(pts_mx)[0]))
+    sym_x = round(float(math.exp(-dx / scale_ref)), 3)
+
+    pts_my = pts_c.copy()
+    pts_my[:, 1] *= -1.0
+    dy = float(np.mean(tree.query(pts_my)[0]))
+    sym_y = round(float(math.exp(-dy / scale_ref)), 3)
+
+    return {
+        "mesh_path": str(Path(mesh_path).expanduser().resolve()),
+        "dominant_planes": dominant_planes,
+        "wall_thickness_mm": wall_thickness,
+        "circular_features": circular_features,
+        "symmetry": {
+            "x_plane_score": sym_x,
+            "y_plane_score": sym_y,
+            "x_mirror_mean_mm": round(dx, 3),
+            "y_mirror_mean_mm": round(dy, 3),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. compare_cad_to_scan
+# ---------------------------------------------------------------------------
+def _surface_to_mesh_distances(
+    query_pts: np.ndarray,
+    ref_pts: np.ndarray,
+    ref_face_idx: np.ndarray,
+    ref_triangles: np.ndarray,
+    k_candidates: int = 6,
+) -> np.ndarray:
+    """Exact point-to-triangle distance against the k nearest sampled triangles (zero sampling-noise floor)."""
+    tree = cKDTree(ref_pts)
+    k = min(k_candidates, len(ref_pts))
+    _, nn = tree.query(query_pts, k=k)
+    if k == 1:
+        nn = nn[:, None]
+    min_d = np.full(len(query_pts), np.inf, dtype=np.float64)
+    for j in range(k):
+        cand_tris = ref_triangles[ref_face_idx[nn[:, j]]]
+        cp = trimesh.triangles.closest_point(cand_tris, query_pts)
+        d = np.linalg.norm(query_pts - cp, axis=1)
+        min_d = np.minimum(min_d, d)
+    return min_d
+
+
+def compare_cad_to_scan(
+    scan_path: str,
+    cad_path: str,
+    align_icp: bool = True,
+    sample_count: int = 15000,
+) -> Dict[str, Any]:
+    """Align CAD to scan (optional trimmed SVD ICP) and compute exact point-to-surface deviation statistics."""
+    scan = _load_trimesh(scan_path)
+    cad = _load_trimesh(cad_path)
+    n = max(500, min(50000, int(sample_count)))
+
+    rng = np.random.default_rng(42)
+    np.random.seed(42)
+    scan_pts, scan_fidx = trimesh.sample.sample_surface(scan, n)
+    cad_pts, cad_fidx = trimesh.sample.sample_surface(cad, n)
+    scan_pts = np.asarray(scan_pts, dtype=np.float64)
+    cad_pts = np.asarray(cad_pts, dtype=np.float64)
+    scan_fidx = np.asarray(scan_fidx, dtype=np.int64)
+    cad_fidx = np.asarray(cad_fidx, dtype=np.int64)
+
+    icp_applied = False
+    cad_aligned = cad
+    if align_icp:
+        sub_n = min(3000, n)
+        sub_idx_c = rng.choice(n, size=sub_n, replace=False)
+        sub_idx_s = rng.choice(n, size=sub_n, replace=False)
+        tf, _ = _trimmed_svd_icp(cad_pts[sub_idx_c], scan_pts[sub_idx_s])
+        # Only accept ICP transform if it improves or preserves alignment (avoids tiny sampling jitter on already-aligned meshes)
+        pre_d = _surface_to_mesh_distances(cad_pts[sub_idx_c[:500]], scan_pts, scan_fidx, scan.triangles, k_candidates=4)
+        post_pts = (cad_pts[sub_idx_c[:500]] @ tf[:3, :3].T) + tf[:3, 3]
+        post_d = _surface_to_mesh_distances(post_pts, scan_pts, scan_fidx, scan.triangles, k_candidates=4)
+        if float(np.median(post_d)) < float(np.median(pre_d)) - 1e-3:
+            cad_pts = (cad_pts @ tf[:3, :3].T) + tf[:3, 3]
+            cad_aligned = cad.copy()
+            cad_aligned.apply_transform(tf)
+        icp_applied = True
+
+    d_c2s = _surface_to_mesh_distances(cad_pts, scan_pts, scan_fidx, scan.triangles)
+    d_s2c = _surface_to_mesh_distances(scan_pts, cad_pts, cad_fidx, cad_aligned.triangles)
+    dists = np.concatenate([d_c2s, d_s2c])
+
+    mean_mm = float(np.mean(dists))
+    median_mm = float(np.median(dists))
+    rms_mm = float(np.sqrt(np.mean(dists * dists)))
+    p95_mm = float(np.percentile(dists, 95))
+    p99_mm = float(np.percentile(dists, 99))
+    max_mm = float(np.max(dists))
+
+    within_025 = float(np.mean(dists <= 0.25) * 100.0)
+    within_050 = float(np.mean(dists <= 0.50) * 100.0)
+    within_100 = float(np.mean(dists <= 1.00) * 100.0)
+
+    if p95_mm <= 0.50:
+        grade = "PASS"
+    elif p95_mm <= 1.25:
+        grade = "WARN"
+    else:
+        grade = "FAIL"
+
+    return {
+        "scan_path": str(Path(scan_path).expanduser().resolve()),
+        "cad_path": str(Path(cad_path).expanduser().resolve()),
+        "icp_aligned": icp_applied,
+        "sample_count": n,
+        "grade": grade,
+        "mean_mm": round(mean_mm, 3),
+        "median_mm": round(median_mm, 3),
+        "rms_mm": round(rms_mm, 3),
+        "p95_mm": round(p95_mm, 3),
+        "p99_mm": round(p99_mm, 3),
+        "max_mm": round(max_mm, 3),
+        "cad_to_scan_p95_mm": round(float(np.percentile(d_c2s, 95)), 3),
+        "scan_to_cad_p95_mm": round(float(np.percentile(d_s2c, 95)), 3),
+        "within_025mm_pct": round(within_025, 1),
+        "within_050mm_pct": round(within_050, 1),
+        "within_100mm_pct": round(within_100, 1),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. qa_printability
+# ---------------------------------------------------------------------------
+def qa_printability(
+    mesh_path: str,
+    printer_id: Optional[str] = None,
+    min_wall_mm: float = 1.6,
+) -> Dict[str, Any]:
+    """Run printability QA: watertightness, non-manifold edges, bed fit, overhangs >45 deg, and orientation."""
+    mesh = _load_trimesh(mesh_path)
+    watertight = bool(mesh.is_watertight)
+    winding = bool(mesh.is_winding_consistent)
+
+    # Non-manifold / boundary edge count (every manifold closed edge is shared by exactly 2 faces)
+    edges_sorted = np.sort(mesh.edges, axis=1)
+    _, counts = np.unique(edges_sorted, axis=0, return_counts=True)
+    non_manifold_edges = int(np.sum(counts != 2))
+
+    # Overhang fraction > 45 deg (normal.z < -0.7071 excluding bottom bed contact face)
+    total_area = max(float(mesh.area), 1e-6)
+    normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    areas = np.asarray(mesh.area_faces, dtype=np.float64)
+    centers = np.asarray(mesh.triangles_center, dtype=np.float64)
+    z_min = float(mesh.bounds[0][2])
+    z_max = float(mesh.bounds[1][2])
+
+    def _overhang_pct_for_up(up_axis: int, sign: float) -> float:
+        coord = centers[:, up_axis] * sign
+        c_min = float(np.min(coord))
+        nz = normals[:, up_axis] * sign
+        mask = (nz < -0.7071) & (coord > c_min + 0.5)
+        return round(float(np.sum(areas[mask])) / total_area * 100.0, 2)
+
+    overhang_upright = _overhang_pct_for_up(2, 1.0)
+    overhang_flipped = _overhang_pct_for_up(2, -1.0)
+    overhang_x = _overhang_pct_for_up(0, 1.0)
+    overhang_y = _overhang_pct_for_up(1, 1.0)
+
+    candidates = [
+        ("upright_+Z", overhang_upright),
+        ("flipped_-Z", overhang_flipped),
+        ("side_+X", overhang_x),
+        ("side_+Y", overhang_y),
+    ]
+    best_orient, best_overhang = min(candidates, key=lambda item: item[1])
+
+    ext_list = [round(float(v), 2) for v in mesh.extents]
+    printer_fit = check_part_fit(ext_list, printer_id=printer_id)
+    wall = _estimate_wall_thickness(mesh, max_samples=1200)
+
+    warnings: List[str] = []
+    if not watertight:
+        warnings.append("Mesh is not watertight (open shell or holes) — repair or rebuild as closed solid before slicing.")
+    if non_manifold_edges > 0:
+        warnings.append(f"Found {non_manifold_edges} boundary/non-manifold edges.")
+    if not printer_fit["fits"]:
+        warnings.append(printer_fit["recommendation"])
+    if overhang_upright > 15.0:
+        warnings.append(
+            f"Upright orientation has {overhang_upright:.1f}% overhangs >45° (consider '{best_orient}' with {best_overhang:.1f}% or tree supports)."
+        )
+    if wall.get("estimated") and wall.get("p10_mm") is not None and float(wall["p10_mm"]) < float(min_wall_mm):
+        warnings.append(
+            f"Thin walls detected (P10 {wall['p10_mm']} mm < target {min_wall_mm:.1f} mm) — reinforce for FDM strength."
+        )
+
+    printable = watertight and non_manifold_edges == 0 and bool(printer_fit["fits"])
+    return {
+        "mesh_path": str(Path(mesh_path).expanduser().resolve()),
+        "printable": printable,
+        "watertight": watertight,
+        "winding_consistent": winding,
+        "non_manifold_edges": non_manifold_edges,
+        "extents_mm": {"x": ext_list[0], "y": ext_list[1], "z": ext_list[2]},
+        "z_bounds_mm": [round(z_min, 2), round(z_max, 2)],
+        "overhang_gt45_pct": overhang_upright,
+        "recommended_orientation": best_orient,
+        "recommended_orientation_overhang_pct": best_overhang,
+        "wall_thickness_mm": wall,
+        "min_wall_target_mm": float(min_wall_mm),
+        "printer_fit": printer_fit,
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6. render_comparison_views
+# ---------------------------------------------------------------------------
+def _project_and_draw_mesh(
+    draw: ImageDraw.ImageDraw,
+    mesh: trimesh.Trimesh,
+    view_rot: np.ndarray,
+    box: Tuple[int, int, int, int],
+    base_rgb: Tuple[int, int, int],
+    global_center: np.ndarray,
+    global_scale: float,
+    max_faces: int = 8000,
+) -> None:
+    x0, y0, x1, y1 = box
+    w = x1 - x0
+    h = y1 - y0
+    cx = (x0 + x1) * 0.5
+    cy = (y0 + y1) * 0.5
+
+    faces = np.asarray(mesh.faces)
+    verts = (np.asarray(mesh.vertices, dtype=np.float64) - global_center) @ view_rot.T
+    if len(faces) > max_faces:
+        stride = max(1, len(faces) // max_faces)
+        faces = faces[::stride]
+
+    tris = verts[faces]  # (F, 3, 3)
+    v0 = tris[:, 0, :]
+    v1 = tris[:, 1, :]
+    v2 = tris[:, 2, :]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn_len = np.linalg.norm(fn, axis=1, keepdims=True)
+    valid = fn_len[:, 0] > 1e-9
+    tris = tris[valid]
+    fn = fn[valid] / fn_len[valid]
+
+    # Simple back-to-front painter's sort along +Z view depth
+    z_avg = tris[:, :, 2].mean(axis=1)
+    order = np.argsort(z_avg)
+
+    light = np.array([0.35, 0.45, 0.82], dtype=np.float64)
+    light /= np.linalg.norm(light)
+    shade = np.clip(0.32 + 0.68 * np.abs(fn @ light), 0.2, 1.0)
+
+    px_scale = min(w, h) * 0.78 / max(global_scale, 1e-3)
+    br, bg, bb = base_rgb
+    for idx in order:
+        tri = tris[idx]
+        s = float(shade[idx])
+        col = (int(br * s), int(bg * s), int(bb * s))
+        pts_2d = [
+            (cx + float(tri[k, 0]) * px_scale, cy - float(tri[k, 1]) * px_scale)
+            for k in range(3)
+        ]
+        draw.polygon(pts_2d, fill=col)
+
+
+def render_comparison_views(
+    scan_path: str,
+    cad_path: Optional[str] = None,
+    out_png: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Render a crisp 4-view (Top, Front, Right, Isometric) shaded PNG for visual QA & AI self-review."""
+    scan = _load_trimesh(scan_path)
+    cad = _load_trimesh(cad_path) if cad_path else None
+
+    if out_png:
+        png_path = Path(out_png).expanduser().resolve()
+    else:
+        png_path = Path(scan_path).expanduser().resolve().parent / "comparison_views.png"
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+
+    width, height = 1200, 900
+    img = Image.new("RGB", (width, height), (15, 23, 42))
+    draw = ImageDraw.Draw(img)
+
+    # Header bar
+    draw.rectangle([0, 0, width, 44], fill=(30, 41, 59))
+    ext = scan.extents
+    title = (
+        f"OrbitScan 4-View Visual QA  |  Scan: {Path(scan_path).name} "
+        f"({ext[0]:.1f} x {ext[1]:.1f} x {ext[2]:.1f} mm)"
+    )
+    if cad is not None:
+        title += f"  vs  CAD: {Path(cad_path or '').name} (Cyan=Scan, Amber=CAD)"
+    draw.text((16, 14), title, fill=(226, 232, 240))
+
+    # Shared bounding sphere across scan (+ optional CAD)
+    all_bounds = [scan.bounds]
+    if cad is not None:
+        all_bounds.append(cad.bounds)
+    bmin = np.min([b[0] for b in all_bounds], axis=0)
+    bmax = np.max([b[1] for b in all_bounds], axis=0)
+    g_center = (bmin + bmax) * 0.5
+    g_scale = float(np.linalg.norm(bmax - bmin))
+
+    # 4 orthographic view rotation matrices (rows: screen X, screen Y, view depth Z)
+    iso_yaw = math.radians(-38.0)
+    iso_pitch = math.radians(28.0)
+    cy, sy = math.cos(iso_yaw), math.sin(iso_yaw)
+    cp, sp = math.cos(iso_pitch), math.sin(iso_pitch)
+    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
+    iso_rot = rx @ rz
+
+    views = [
+        ("Top (XY)", np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), (12, 54, 594, 468)),
+        ("Front (XZ)", np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]), (606, 54, 1188, 468)),
+        ("Right (YZ)", np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]), (12, 480, 594, 888)),
+        ("Isometric 3D", iso_rot, (606, 480, 1188, 888)),
+    ]
+
+    for label, rot, box in views:
+        draw.rectangle(box, fill=(19, 28, 46), outline=(51, 65, 85), width=2)
+        draw.text((box[0] + 12, box[1] + 10), label, fill=(148, 163, 184))
+        inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
+        _project_and_draw_mesh(draw, scan, rot, inner, (56, 189, 248), g_center, g_scale)
+        if cad is not None:
+            _project_and_draw_mesh(draw, cad, rot, inner, (251, 146, 60), g_center, g_scale)
+
+    img.save(png_path, format="PNG")
+    return {
+        "png_path": str(png_path),
+        "width": width,
+        "height": height,
+        "has_cad_overlay": cad is not None,
+        "views": [v[0] for v in views],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tool Registry & Multi-Provider Schemas
+# ---------------------------------------------------------------------------
+TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
+    "inspect_scan_mesh": inspect_scan_mesh,
+    "slice_cross_sections": slice_cross_sections,
+    "detect_primitive_features": detect_primitive_features,
+    "compare_cad_to_scan": compare_cad_to_scan,
+    "qa_printability": qa_printability,
+    "render_comparison_views": render_comparison_views,
+}
+
+MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
+    {
+        "name": "inspect_scan_mesh",
+        "description": "Inspect a 3D scan or CAD mesh: watertightness, X/Y/Z millimeter extents, volume, centroid, principal axes, triangle/vertex counts, and scale sanity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to .stl, .obj, .ply, or .3mf mesh file."},
+            },
+            "required": ["mesh_path"],
+        },
+    },
+    {
+        "name": "slice_cross_sections",
+        "description": "Slice planar 2D cross-sections along X, Y, or Z to measure exact contour bounds, areas, perimeters, and circular bore/boss diameters in mm.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to mesh file."},
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "default": "z"},
+                "positions_mm": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Optional explicit slice coordinates along the chosen axis (mm).",
+                },
+                "num_slices": {"type": "integer", "minimum": 1, "maximum": 25, "default": 5},
+            },
+            "required": ["mesh_path"],
+        },
+    },
+    {
+        "name": "detect_primitive_features",
+        "description": "Detect dominant planar faces/normals, wall-thickness estimate, circular hole/boss candidates, and X/Y mirror symmetry scores.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to mesh file."},
+            },
+            "required": ["mesh_path"],
+        },
+    },
+    {
+        "name": "compare_cad_to_scan",
+        "description": "Align a rebuilt CAD mesh to the original 3D scan (trimmed SVD ICP) and compute surface deviation statistics (mean, median, P95, P99, max mm, % within 0.25/0.50/1.00 mm) and PASS/WARN/FAIL grade.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scan_path": {"type": "string", "description": "Path to reference scan mesh."},
+                "cad_path": {"type": "string", "description": "Path to rebuilt CAD mesh (.stl/.obj)."},
+                "align_icp": {"type": "boolean", "default": True},
+                "sample_count": {"type": "integer", "minimum": 500, "maximum": 50000, "default": 15000},
+            },
+            "required": ["scan_path", "cad_path"],
+        },
+    },
+    {
+        "name": "qa_printability",
+        "description": "Evaluate 3D printability: watertightness, non-manifold edges, bed fit against the selected OrbitScan printer profile (flat & 45 deg diagonal), overhangs >45 deg, wall thickness, and recommended orientation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to mesh file."},
+                "printer_id": {"type": "string", "description": "Optional printer profile ID (defaults to persisted OrbitScan default printer)."},
+                "min_wall_mm": {"type": "number", "default": 1.6},
+            },
+            "required": ["mesh_path"],
+        },
+    },
+    {
+        "name": "render_comparison_views",
+        "description": "Render a 4-view orthographic + isometric shaded PNG (Top, Front, Right, Isometric) for visual QA and multimodal AI self-critique.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scan_path": {"type": "string", "description": "Path to scan mesh."},
+                "cad_path": {"type": "string", "description": "Optional path to rebuilt CAD mesh overlay."},
+                "out_png": {"type": "string", "description": "Optional output PNG path."},
+            },
+            "required": ["scan_path"],
+        },
+    },
+]
+
+
+def export_tool_schemas(fmt: str = "mcp") -> List[Dict[str, Any]]:
+    """Export tool definitions in MCP, OpenAI, Anthropic, or Gemini schema formats."""
+    f = str(fmt or "mcp").strip().lower()
+    if f == "mcp":
+        return list(MCP_TOOLS_SPEC)
+    if f == "openai":
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["inputSchema"],
+                },
+            }
+            for t in MCP_TOOLS_SPEC
+        ]
+    if f == "anthropic":
+        return [
+            {
+                "name": t["name"],
+                "description": t["description"],
+                "input_schema": t["inputSchema"],
+            }
+            for t in MCP_TOOLS_SPEC
+        ]
+    if f == "gemini":
+        return [
+            {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["inputSchema"],
+            }
+            for t in MCP_TOOLS_SPEC
+        ]
+    raise ValueError(f"Unsupported tool schema format: {fmt}")
+
+
+def dispatch_tool(name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    fn = TOOL_FUNCTIONS.get(str(name or "").strip())
+    if fn is None:
+        raise ValueError(f"Unknown tool: {name}")
+    kwargs = dict(arguments or {})
+    return fn(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# JSON-RPC 2.0 MCP stdio server
+# ---------------------------------------------------------------------------
+def _handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    req_id = msg.get("id")
+    method = str(msg.get("method") or "")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+
+    # Notifications have no id -> no response
+    if method.startswith("notifications/"):
+        return None
+
+    try:
+        if method == "initialize":
+            result: Any = {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": MCP_TOOLS_SPEC}
+        elif method == "tools/call":
+            t_name = str(params.get("name") or "")
+            t_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            try:
+                out = dispatch_tool(t_name, t_args)
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(out, indent=2)}],
+                    "structuredContent": out,
+                    "isError": False,
+                }
+            except Exception as exc:
+                result = {
+                    "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}],
+                    "isError": True,
+                }
+        else:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+    except Exception as exc:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32603, "message": str(exc)},
+        }
+
+
+def run_mcp_stdio_server() -> None:
+    """Run JSON-RPC 2.0 MCP server over stdin/stdout (supports newline JSON and Content-Length framing)."""
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    while True:
+        line = stdin.readline()
+        if not line:
+            break
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        use_cl = False
+        if stripped.lower().startswith(b"content-length:"):
+            use_cl = True
+            length = int(stripped.split(b":", 1)[1].strip())
+            while True:
+                hdr = stdin.readline()
+                if not hdr or hdr.strip() == b"":
+                    break
+            body_bytes = stdin.read(length)
+            raw_text = body_bytes.decode("utf-8", errors="replace")
+        else:
+            raw_text = stripped.decode("utf-8", errors="replace")
+
+        try:
+            msg = json.loads(raw_text)
+        except json.JSONDecodeError:
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            }
+            payload = (json.dumps(err_resp) + "\n").encode("utf-8")
+            stdout.write(payload)
+            stdout.flush()
+            continue
+
+        if not isinstance(msg, dict):
+            continue
+        resp = _handle_jsonrpc_message(msg)
+        if resp is not None:
+            encoded = json.dumps(resp).encode("utf-8")
+            if use_cl:
+                header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+                stdout.write(header + encoded)
+            else:
+                stdout.write(encoded + b"\n")
+            stdout.flush()
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="orbitscan-mcp",
+        description="Universal OrbitScan Mesh Analysis MCP Server (stdio) & CLI.",
+    )
+    parser.add_argument("--cli", metavar="TOOL", help="Run a single mesh tool directly instead of stdio MCP.")
+    parser.add_argument("--args", default="{}", help="JSON object of arguments for --cli.")
+    parser.add_argument(
+        "--export-schemas",
+        choices=["mcp", "openai", "anthropic", "gemini"],
+        help="Print JSON tool schemas in the chosen provider format and exit.",
+    )
+    ns = parser.parse_args(argv)
+
+    if ns.export_schemas:
+        print(json.dumps(export_tool_schemas(ns.export_schemas), indent=2))
+        return 0
+
+    if ns.cli:
+        try:
+            args_dict = json.loads(ns.args)
+            if not isinstance(args_dict, dict):
+                raise ValueError("--args must be a JSON object")
+            res = dispatch_tool(ns.cli, args_dict)
+            print(json.dumps(res, indent=2))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 1
+
+    run_mcp_stdio_server()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

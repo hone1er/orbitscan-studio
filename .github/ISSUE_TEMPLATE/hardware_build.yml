@@ -1,0 +1,46 @@
+name: Hardware Build & CAD Feedback
+description: Report a 3D print fitment issue, wiring question, or hardware remix for AutoRig v3.0
+title: "[Hardware]: "
+labels: ["hardware", "cad"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for AutoRig v3.0 Studio Edition 3D printing, mechanical clearances, ESP32 wiring, or optical rig questions.
+
+  - type: dropdown
+    id: build_tier
+    attributes:
+      label: Build Tier
+      options:
+        - Standard (28BYJ-48 + ULN2003 + DS3225 Servo)
+        - Pro Silent (NEMA 17 + TMC2209 + DS3225 Servo)
+        - Manual Lazy Susan / Custom Rig
+    validations:
+      required: true
+
+  - type: input
+    id: stl_part
+    attributes:
+      label: Affected STL part(s) or schematic section
+      placeholder: "e.g. 12_electronics_pod_lid.stl, 03a_pinion_16t_28byj48.stl, GPIO 27 button"
+
+  - type: textarea
+    id: printer_settings
+    attributes:
+      label: Printer & Slicer Settings
+      placeholder: |
+        - Printer model:
+        - Filament material (e.g. Matte PLA, PETG):
+        - Layer height & perimeters:
+        - Measured hole/tolerance discrepancy (if any):
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details & Photos
+      description: Describe the fitment, assembly, wiring, or optical issue and attach photos if possible.
+    validations:
+      required: true

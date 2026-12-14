@@ -1,0 +1,952 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""ESP32 Motorized Lazy Susan + Servo Elevation Arm Controller (v3.0).
+
+Communicates over LAN Wi-Fi with the ESP32 OrbitScan AutoRig v3 firmware
+(http://orbitscan-rig.local or IP) AND includes a built-in virtual rig simulator
+(mock://simulator) for dry-run testing without hardware attached.
+
+v3.0 Features:
+- SSRF-hardened URL validation (blocks metadata/link-local IPs & non-HTTP schemes)
+- Optional `X-OrbitScan-Token` shared-secret auth header (`ORBITSCAN_RIG_TOKEN`)
+- Fast bounded parallel LAN auto-discovery (`discover_rigs`)
+- Physical Start Scan push-button support (GPIO 27): receives ESP32 push webhooks
+  AND polls `/status` `button_trigger_seq` / `pending_action` with `POST /button/ack`
+  and sequence deduplication so one press never triggers twice.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+import ipaddress
+import os
+import time
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+import urllib.parse
+import uuid
+import weakref
+
+import httpx
+
+from backend.security import get_rig_token, validate_outbound_url
+from backend.tls_certs import detect_lan_ip
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+class RigNotHomedError(RuntimeError):
+    """Raised when an arm move is attempted in planetary stepper mode before homing."""
+
+
+class RigController:
+    def __init__(self) -> None:
+        self.url: Optional[str] = None
+        self.saved_url: Optional[str] = None
+        self.connected: bool = False
+        self.is_simulated: bool = False
+        self.turntable_deg: float = 0.0
+        self.arm_deg: float = 20.0
+        self.led_mask: int = 0
+        self.busy: bool = False
+        self.motor_type: str = "28BYJ-48"
+        self.fw_version: str = "3.0.0"
+        self.elev_mode: str = "servo"
+        self.elevation_gear_ratio: float = 1.0
+        self.elev_dir_invert: bool = False
+        self.rig_profile: str = "compact"
+        self.arm_homed: bool = True
+        self.home_switch_triggered: bool = False
+        self.hostname: Optional[str] = None
+        self.ip: Optional[str] = None
+        self.rssi: Optional[int] = None
+        self.uptime_s: Optional[int] = None
+        self.latency_ms: Optional[float] = None
+        self.ap_mode: bool = False
+        self.auth_required: bool = False
+        self.button_pressed: bool = False
+        self.button_trigger_seq: int = 0
+        self.pending_action: Optional[str] = None
+        self.studio_callback_url: Optional[str] = None
+        self.last_button_event: Optional[Dict[str, Any]] = None
+        self.last_error: Optional[str] = None
+
+        self._auth_token: Optional[str] = None
+        self._last_handled_seq: int = 0
+        self._sim_seq: int = 0
+        self._client: Optional[httpx.AsyncClient] = None
+        self._motion_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+        self._stop_requested: bool = False
+        self._monitor_task: Optional[asyncio.Task] = None
+        self._button_listeners: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
+        self._status_listeners: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
+
+    def add_button_listener(self, cb: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+        if cb not in self._button_listeners:
+            self._button_listeners.append(cb)
+
+    def add_status_listener(self, cb: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+        if cb not in self._status_listeners:
+            self._status_listeners.append(cb)
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._motion_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._motion_locks[loop] = lock
+        return lock
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=10.0)
+        return self._client
+
+    async def _close_client(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+
+    @staticmethod
+    def _origin_key(raw_url: Optional[str]) -> Optional[Tuple[str, str, int]]:
+        if not raw_url or raw_url.startswith("mock://"):
+            return None
+        try:
+            p = urllib.parse.urlparse(raw_url)
+            if p.scheme not in ("http", "https") or not p.hostname:
+                return None
+            port = p.port or (443 if p.scheme == "https" else 80)
+            return (p.scheme.lower(), p.hostname.lower(), port)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _is_valid_rig_status(data: Any) -> bool:
+        if not isinstance(data, dict):
+            return False
+        return bool(
+            data.get("online") is True
+            or ("turntable_deg" in data and "arm_deg" in data)
+        )
+
+    def _is_trusted_rig_url(self, target_url: Optional[str]) -> bool:
+        key = self._origin_key(target_url)
+        if key is None:
+            return False
+        trusted_keys = {
+            k
+            for k in (self._origin_key(self.url), self._origin_key(self.saved_url))
+            if k is not None
+        }
+        return key in trusted_keys
+
+    @staticmethod
+    def _matches_configured_rig_host(target_url: Optional[str]) -> bool:
+        """Return True only when target_url's hostname matches ORBITSCAN_RIG_HOST."""
+        if not target_url or target_url.startswith("mock://"):
+            return False
+        try:
+            target_host = (urllib.parse.urlparse(target_url).hostname or "").strip().lower()
+        except ValueError:
+            return False
+        if not target_host:
+            return False
+        cfg_raw = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
+        if "://" not in cfg_raw:
+            cfg_raw = f"http://{cfg_raw}"
+        try:
+            cfg_host = (urllib.parse.urlparse(cfg_raw).hostname or "").strip().lower()
+        except ValueError:
+            return False
+        return bool(cfg_host) and target_host == cfg_host
+
+    def _headers(self, target_url: Optional[str] = None) -> Dict[str, str]:
+        """Return rig auth header ONLY for a verified connected/saved rig; scope env token to ORBITSCAN_RIG_HOST."""
+        effective_url = target_url if target_url is not None else self.url
+        if not self._is_trusted_rig_url(effective_url):
+            return {}
+        if self._auth_token:
+            return {"X-OrbitScan-Token": self._auth_token}
+        env_token = get_rig_token()
+        if env_token and self._matches_configured_rig_host(effective_url):
+            return {"X-OrbitScan-Token": env_token}
+        return {}
+
+    def status_dict(self) -> Dict[str, Any]:
+        return {
+            "connected": self.connected,
+            "url": self.url,
+            "is_simulated": self.is_simulated,
+            "turntable_deg": round(self.turntable_deg, 2),
+            "arm_deg": round(self.arm_deg, 1),
+            "led_mask": self.led_mask,
+            "busy": self.busy,
+            "motor_type": self.motor_type,
+            "fw_version": self.fw_version,
+            "elev_mode": self.elev_mode,
+            "elevation_gear_ratio": round(self.elevation_gear_ratio, 2),
+            "elev_dir_invert": self.elev_dir_invert,
+            "rig_profile": self.rig_profile,
+            "arm_homed": self.arm_homed,
+            "home_switch_triggered": self.home_switch_triggered,
+            "hostname": self.hostname,
+            "ip": self.ip,
+            "rssi": self.rssi,
+            "uptime_s": self.uptime_s,
+            "latency_ms": self.latency_ms,
+            "ap_mode": self.ap_mode,
+            "auth_required": self.auth_required,
+            "button_ready": bool(self.connected),
+            "button_pressed": self.button_pressed,
+            "button_trigger_seq": self.button_trigger_seq,
+            "last_button_event": self.last_button_event,
+            "last_error": self.last_error,
+        }
+
+    def _normalize_rig_url(self, raw_url: str) -> str:
+        clean = str(raw_url or "").strip().rstrip("/")
+        if not clean:
+            default_host = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
+            clean = default_host
+        if clean.startswith("mock://"):
+            return "mock://simulator"
+        if "://" not in clean:
+            clean = f"http://{clean}"
+        return validate_outbound_url(clean, allow_mock=True, allow_loopback=True).rstrip("/")
+
+    async def _emit_status_update(self) -> None:
+        st = self.status_dict()
+        for cb in list(self._status_listeners):
+            try:
+                await cb(st)
+            except Exception:
+                pass
+
+    async def connect(
+        self,
+        url: str,
+        *,
+        token: Optional[str] = None,
+        studio_callback_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self.last_error = None
+        clean = self._normalize_rig_url(url)
+        if token is not None:
+            self._auth_token = str(token).strip() or None
+
+        if clean.startswith("mock://"):
+            self.url = "mock://simulator"
+            self.saved_url = self.url
+            self.connected = True
+            self.is_simulated = True
+            self.turntable_deg = 0.0
+            self.arm_deg = 20.0
+            self.busy = False
+            self.motor_type = "SIMULATED-28BYJ-48"
+            self.fw_version = "3.0.0-sim"
+            self.hostname = "orbitscan-rig-sim.local"
+            self.ip = "127.0.0.1"
+            self.rssi = -42
+            self.uptime_s = 120
+            self.latency_ms = 1.0
+            self.ap_mode = False
+            self.auth_required = False
+            self.button_pressed = False
+            self.pending_action = None
+            await self._emit_status_update()
+            return self.status_dict()
+
+        try:
+            client = self._get_client()
+            t0 = time.perf_counter()
+            # Probe GET /status unauthenticated first so we never send ORBITSCAN_RIG_TOKEN
+            # to an unverified host before confirming it is a genuine OrbitScan ESP32 rig.
+            resp = await client.get(f"{clean}/status", timeout=4.0)
+            resp.raise_for_status()
+            self.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            data = resp.json()
+            if not self._is_valid_rig_status(data):
+                raise RuntimeError("Host did not return a valid OrbitScan ESP32 rig status payload")
+
+            self.url = clean
+            self.saved_url = clean
+            self.connected = True
+            self.is_simulated = False
+            self._stop_requested = False
+            self._apply_remote_status(data)
+            # Initialize sequence baseline to avoid firing stale historical presses on fresh connect
+            if self.pending_action is None and self.button_trigger_seq > self._last_handled_seq:
+                self._last_handled_seq = self.button_trigger_seq
+
+            # Best-effort configure ESP32 outbound push callback URL for instant GPIO 27 button triggers
+            if studio_callback_url:
+                try:
+                    cfg_payload: Dict[str, Any] = {"studio_callback_url": studio_callback_url}
+                    if self._auth_token:
+                        cfg_payload["auth_token"] = self._auth_token
+                    cfg_resp = await client.post(
+                        f"{clean}/config",
+                        json=cfg_payload,
+                        headers=self._headers(clean),
+                        timeout=3.0,
+                    )
+                    if cfg_resp.status_code == 200:
+                        self.studio_callback_url = studio_callback_url
+                except Exception:
+                    pass
+
+            await self._emit_status_update()
+            return self.status_dict()
+        except Exception as exc:
+            self.connected = False
+            self.last_error = f"Could not reach ESP32 at {clean}: {exc}"
+            raise RuntimeError(self.last_error) from exc
+
+    async def disconnect(self) -> Dict[str, Any]:
+        self.connected = False
+        self.url = None
+        self.is_simulated = False
+        self.busy = False
+        self.button_pressed = False
+        self.pending_action = None
+        self.latency_ms = None
+        self._stop_requested = True
+        await self._close_client()
+        await self._emit_status_update()
+        return self.status_dict()
+
+    def _apply_remote_status(self, data: Dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        if "turntable_deg" in data and data["turntable_deg"] is not None:
+            self.turntable_deg = float(data["turntable_deg"])
+        if "arm_deg" in data and data["arm_deg"] is not None:
+            self.arm_deg = float(data["arm_deg"])
+        if "busy" in data:
+            self.busy = bool(data["busy"])
+        if "motor_type" in data and data["motor_type"] is not None:
+            self.motor_type = str(data["motor_type"])
+        if "fw_version" in data and data["fw_version"] is not None:
+            self.fw_version = str(data["fw_version"])
+        if "elev_mode" in data and data["elev_mode"] in ("servo", "stepper"):
+            self.elev_mode = str(data["elev_mode"])
+        if "elevation_gear_ratio" in data and data["elevation_gear_ratio"] is not None:
+            try:
+                ratio = max(1.0, min(27.0, float(data["elevation_gear_ratio"])))
+                self.elevation_gear_ratio = round(ratio, 3)
+            except (TypeError, ValueError):
+                pass
+        if "rig_profile" in data and data["rig_profile"] in ("compact", "xl_450"):
+            self.rig_profile = str(data["rig_profile"])
+        else:
+            self.rig_profile = "xl_450" if (self.elev_mode == "stepper" or self.elevation_gear_ratio >= 2.0) else "compact"
+        if "arm_homed" in data:
+            self.arm_homed = bool(data["arm_homed"])
+        if "elev_dir_invert" in data:
+            self.elev_dir_invert = bool(data["elev_dir_invert"])
+        if "home_switch_triggered" in data:
+            self.home_switch_triggered = bool(data["home_switch_triggered"])
+        if "led_mask" in data and data["led_mask"] is not None:
+            self.led_mask = int(data["led_mask"])
+        if "hostname" in data:
+            self.hostname = str(data["hostname"]) if data["hostname"] else None
+        if "ip" in data:
+            self.ip = str(data["ip"]) if data["ip"] else None
+        if "rssi" in data and data["rssi"] is not None:
+            try:
+                self.rssi = int(data["rssi"])
+            except (TypeError, ValueError):
+                pass
+        if "uptime_s" in data and data["uptime_s"] is not None:
+            try:
+                self.uptime_s = int(data["uptime_s"])
+            except (TypeError, ValueError):
+                pass
+        if "ap_mode" in data:
+            self.ap_mode = bool(data["ap_mode"])
+        if "auth_required" in data:
+            self.auth_required = bool(data["auth_required"])
+        if "button_pressed" in data:
+            self.button_pressed = bool(data["button_pressed"])
+        if "button_trigger_seq" in data and data["button_trigger_seq"] is not None:
+            try:
+                self.button_trigger_seq = int(data["button_trigger_seq"])
+            except (TypeError, ValueError):
+                pass
+        if "pending_action" in data:
+            pa = data["pending_action"]
+            self.pending_action = str(pa) if pa in ("start_scan", "abort_scan") else None
+        if "studio_callback_url" in data and data["studio_callback_url"]:
+            self.studio_callback_url = str(data["studio_callback_url"])
+
+    async def update_config(
+        self,
+        *,
+        elevation_gear_ratio: Optional[float] = None,
+        rig_profile: Optional[str] = None,
+        elev_mode: Optional[str] = None,
+        elev_dir_invert: Optional[bool] = None,
+        confirm_hardware: bool = False,
+    ) -> Dict[str, Any]:
+        """Update rig configuration (`rig_profile` / `elev_mode` / `elevation_gear_ratio` / `elev_dir_invert`) with mandatory hardware confirmation."""
+        if (
+            elevation_gear_ratio is None
+            and rig_profile is None
+            and elev_mode is None
+            and elev_dir_invert is None
+        ):
+            raise ValueError(
+                "Provide rig_profile ('compact' | 'xl_450'), elev_mode ('servo' | 'stepper'), "
+                "elevation_gear_ratio (1.0..27.0), or elev_dir_invert (bool)"
+            )
+
+        parsed_ratio: Optional[float] = None
+        if elevation_gear_ratio is not None:
+            try:
+                val = float(elevation_gear_ratio)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("elevation_gear_ratio must be a number") from exc
+            if not (1.0 <= val <= 27.0):
+                raise ValueError("elevation_gear_ratio must be between 1.0 and 27.0")
+            parsed_ratio = round(val, 3)
+
+        parsed_profile: Optional[str] = None
+        if rig_profile is not None:
+            prof = str(rig_profile).strip().lower()
+            if prof not in ("compact", "xl_450"):
+                raise ValueError("rig_profile must be 'compact' or 'xl_450'")
+            parsed_profile = prof
+
+        parsed_mode: Optional[str] = None
+        if elev_mode is not None:
+            em = str(elev_mode).strip().lower()
+            if em not in ("servo", "stepper"):
+                raise ValueError("elev_mode must be 'servo' or 'stepper'")
+            parsed_mode = em
+
+        parsed_invert: Optional[bool] = None
+        if elev_dir_invert is not None:
+            if not isinstance(elev_dir_invert, bool):
+                raise ValueError("elev_dir_invert must be a boolean")
+            parsed_invert = elev_dir_invert
+
+        if confirm_hardware is not True:
+            raise ValueError(
+                "Hardware confirmation required (confirm_hardware: true): switching elevation drive mode, "
+                "gear ratio, or direction on a mismatched rig can damage hardware or slam the phone arm into the frame."
+            )
+
+        # Resolve consistent (profile, mode, ratio, invert) quadruple
+        if parsed_profile == "xl_450":
+            mode = parsed_mode or "stepper"
+            ratio = parsed_ratio if parsed_ratio is not None else (10.0 if mode == "stepper" else 3.0)
+            profile = "xl_450"
+        elif parsed_profile == "compact":
+            mode = parsed_mode or "servo"
+            ratio = parsed_ratio if parsed_ratio is not None else 1.0
+            profile = "compact"
+        elif parsed_mode == "stepper":
+            mode = "stepper"
+            ratio = parsed_ratio if parsed_ratio is not None else (self.elevation_gear_ratio if self.elevation_gear_ratio >= 2.0 else 10.0)
+            profile = "xl_450"
+        elif parsed_mode == "servo":
+            mode = "servo"
+            ratio = parsed_ratio if parsed_ratio is not None else 1.0
+            profile = "compact" if ratio < 2.0 else "xl_450"
+        elif parsed_ratio is not None:
+            ratio = parsed_ratio
+            mode = "stepper" if ratio >= 2.0 else "servo"
+            profile = "xl_450" if ratio >= 2.0 else "compact"
+        else:
+            # Only elev_dir_invert changed — preserve existing mode/ratio/profile
+            mode = self.elev_mode
+            ratio = self.elevation_gear_ratio
+            profile = self.rig_profile
+
+        invert = parsed_invert if parsed_invert is not None else self.elev_dir_invert
+
+        if self.connected and self.url and not self.is_simulated:
+            client = self._get_client()
+            resp = await client.post(
+                f"{self.url}/config",
+                json={
+                    "rig_profile": profile,
+                    "elev_mode": mode,
+                    "elevation_gear_ratio": ratio,
+                    "elev_dir_invert": invert,
+                    "confirm_hardware": True,
+                },
+                headers=self._headers(self.url),
+                timeout=5.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            self._apply_remote_status(data)
+            if "elev_mode" not in data:
+                self.elev_mode = mode
+            if "elevation_gear_ratio" not in data:
+                self.elevation_gear_ratio = ratio
+            if "rig_profile" not in data:
+                self.rig_profile = profile
+            if "elev_dir_invert" not in data:
+                self.elev_dir_invert = invert
+            if "arm_homed" not in data and mode == "stepper":
+                self.arm_homed = False
+        else:
+            changed_stepper_cfg = (mode == "stepper") and (
+                self.elev_mode != "stepper"
+                or abs(self.elevation_gear_ratio - ratio) > 1e-3
+                or self.elev_dir_invert != invert
+            )
+            self.elev_mode = mode
+            self.elevation_gear_ratio = ratio
+            self.rig_profile = profile
+            self.elev_dir_invert = invert
+            if changed_stepper_cfg:
+                self.arm_homed = False
+            elif mode == "servo":
+                self.arm_homed = True
+
+        await self._emit_status_update()
+        return self.status_dict()
+
+    async def handle_button_trigger(
+        self,
+        action: str,
+        *,
+        seq: Optional[int] = None,
+        press_ms: int = 0,
+        source: str = "esp32_push",
+        hostname: Optional[str] = None,
+        ip: Optional[str] = None,
+        fw_version: Optional[str] = None,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Process a physical (or simulated) Start Scan button event with sequence deduplication."""
+        clean_action = str(action or "").strip().lower()
+        if clean_action not in ("start_scan", "abort_scan"):
+            raise ValueError("action must be 'start_scan' or 'abort_scan'")
+
+        if source == "simulated":
+            self._sim_seq += 1
+            eff_seq = int(seq) if seq is not None else self._sim_seq
+        else:
+            eff_seq = int(seq) if seq is not None else (self._last_handled_seq + 1)
+            if seq is not None and eff_seq > 0 and eff_seq <= self._last_handled_seq:
+                existing = self.last_button_event or {
+                    "event_id": f"btn_dup_{eff_seq}",
+                    "action": clean_action,
+                    "seq": eff_seq,
+                    "press_ms": int(press_ms or 0),
+                    "source": source,
+                    "hostname": hostname or self.hostname,
+                    "ip": ip or self.ip,
+                    "fw_version": fw_version or self.fw_version,
+                    "timestamp": _now_iso(),
+                }
+                return True, existing
+            self._last_handled_seq = max(self._last_handled_seq, eff_seq)
+            self.button_trigger_seq = max(self.button_trigger_seq, eff_seq)
+
+        event = {
+            "event_id": f"btn_{uuid.uuid4().hex[:8]}",
+            "action": clean_action,
+            "seq": eff_seq,
+            "press_ms": max(0, int(press_ms or 0)),
+            "source": source,
+            "hostname": hostname or self.hostname,
+            "ip": ip or self.ip,
+            "fw_version": fw_version or self.fw_version,
+            "timestamp": _now_iso(),
+        }
+        self.last_button_event = event
+        self.pending_action = None
+
+        for cb in list(self._button_listeners):
+            try:
+                await cb(event)
+            except Exception:
+                pass
+        return False, event
+
+    async def ack_button(self, seq: int) -> None:
+        """Acknowledge a polled physical button trigger back to the ESP32 (`POST /button/ack`)."""
+        if not self.connected or not self.url or self.is_simulated:
+            return
+        try:
+            client = self._get_client()
+            await client.post(
+                f"{self.url}/button/ack",
+                json={"seq": int(seq)},
+                headers=self._headers(),
+                timeout=3.0,
+            )
+        except Exception:
+            pass
+
+    async def poll_once(self) -> Optional[Dict[str, Any]]:
+        """Poll connected real ESP32 `/status` for health telemetry and pending physical button presses."""
+        if not self.connected or not self.url or self.is_simulated:
+            return None
+        try:
+            client = self._get_client()
+            t0 = time.perf_counter()
+            resp = await client.get(f"{self.url}/status", headers=self._headers(), timeout=3.0)
+            resp.raise_for_status()
+            self.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            data = resp.json()
+            self._apply_remote_status(data)
+            self.last_error = None
+
+            if (
+                self.pending_action in ("start_scan", "abort_scan")
+                and self.button_trigger_seq > self._last_handled_seq
+            ):
+                seq = self.button_trigger_seq
+                action = self.pending_action
+                deduped, event = await self.handle_button_trigger(
+                    action,
+                    seq=seq,
+                    source="esp32_poll",
+                    hostname=self.hostname,
+                    ip=self.ip,
+                    fw_version=self.fw_version,
+                )
+                await self.ack_button(seq)
+                if not deduped:
+                    return event
+        except Exception as exc:
+            self.last_error = f"Rig poll error: {exc}"
+        return None
+
+    def start_monitor(self, poll_interval_s: Optional[float] = None) -> asyncio.Task:
+        """Start background health + physical button polling loop (no-op when disconnected/simulated)."""
+        if self._monitor_task is not None and not self._monitor_task.done():
+            return self._monitor_task
+
+        if poll_interval_s is None:
+            try:
+                poll_interval_s = float(os.environ.get("ORBITSCAN_RIG_POLL_SECONDS", "1.5"))
+            except ValueError:
+                poll_interval_s = 1.5
+        interval = max(0.4, min(30.0, float(poll_interval_s)))
+
+        async def _loop() -> None:
+            while True:
+                try:
+                    if self.connected and not self.is_simulated:
+                        await self.poll_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                await asyncio.sleep(interval)
+
+        self._monitor_task = asyncio.create_task(_loop(), name="orbitscan-rig-monitor")
+        return self._monitor_task
+
+    async def stop_monitor(self) -> None:
+        task = self._monitor_task
+        self._monitor_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def discover_rigs(
+        self,
+        *,
+        extra_urls: Optional[List[str]] = None,
+        scan_lan: bool = True,
+        timeout_s: float = 0.55,
+    ) -> Dict[str, Any]:
+        """Auto-discover OrbitScan ESP32 rigs on the local network (saved URL, mDNS, + bounded /24 scan)."""
+        t_start = time.perf_counter()
+        timeout_s = max(0.15, min(3.0, float(timeout_s)))
+
+        if extra_urls is not None and len(extra_urls) > 16:
+            raise ValueError("extra_urls may contain at most 16 URLs")
+
+        candidates: List[str] = []
+        seen_urls: set[str] = set()
+
+        def _add_candidate(raw: Optional[str]) -> None:
+            if not raw:
+                return
+            try:
+                norm = self._normalize_rig_url(raw)
+            except ValueError:
+                return
+            if norm.startswith("mock://") or norm in seen_urls:
+                return
+            seen_urls.add(norm)
+            candidates.append(norm)
+
+        if self.url and not self.is_simulated:
+            _add_candidate(self.url)
+        if self.saved_url and not self.saved_url.startswith("mock://"):
+            _add_candidate(self.saved_url)
+        _add_candidate(os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local"))
+        _add_candidate("http://orbitscan-rig.local")
+        for u in extra_urls or []:
+            _add_candidate(u)
+
+        if scan_lan:
+            lan_ip = detect_lan_ip()
+            try:
+                ip_obj = ipaddress.IPv4Address(lan_ip)
+                if ip_obj.is_private and not ip_obj.is_loopback and not ip_obj.is_link_local:
+                    net = ipaddress.IPv4Network(f"{lan_ip}/24", strict=False)
+                    for host_ip in net.hosts():
+                        if str(host_ip) == lan_ip:
+                            continue
+                        cand = f"http://{host_ip}"
+                        if cand not in seen_urls:
+                            seen_urls.add(cand)
+                            candidates.append(cand)
+            except ValueError:
+                pass
+
+        sem = asyncio.Semaphore(48)
+        discovered: List[Dict[str, Any]] = []
+
+        async def _probe(client: httpx.AsyncClient, base_url: str) -> None:
+            async with sem:
+                t0 = time.perf_counter()
+                try:
+                    # Never send X-OrbitScan-Token during LAN discovery sweeps!
+                    resp = await asyncio.wait_for(
+                        client.get(f"{base_url}/status", timeout=timeout_s),
+                        timeout=timeout_s + 0.2,
+                    )
+                    if resp.status_code != 200:
+                        return
+                    data = resp.json()
+                    if not self._is_valid_rig_status(data):
+                        return
+                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                    discovered.append({
+                        "url": base_url,
+                        "hostname": data.get("hostname") or "orbitscan-rig.local",
+                        "ip": data.get("ip"),
+                        "fw_version": str(data.get("fw_version") or "unknown"),
+                        "motor_type": str(data.get("motor_type") or "28BYJ-48"),
+                        "rssi": data.get("rssi"),
+                        "latency_ms": latency_ms,
+                        "button_ready": bool(
+                            "button_trigger_seq" in data
+                            or "button_pressed" in data
+                            or str(data.get("fw_version") or "").startswith("3.")
+                        ),
+                        "ap_mode": bool(data.get("ap_mode", False)),
+                        "auth_required": bool(data.get("auth_required", False)),
+                    })
+                except Exception:
+                    return
+
+        limits = httpx.Limits(max_connections=56, max_keepalive_connections=0)
+        async with httpx.AsyncClient(timeout=timeout_s, limits=limits) as client:
+            await asyncio.gather(*(_probe(client, u) for u in candidates))
+
+        # Deduplicate rigs reachable via both mDNS hostname and IPv4 address (preferring faster/mDNS)
+        deduped_rigs: List[Dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for rig in sorted(discovered, key=lambda r: (r["latency_ms"], r["url"])):
+            dedupe_id = str(rig.get("ip") or rig["url"])
+            if dedupe_id in seen_keys:
+                continue
+            seen_keys.add(dedupe_id)
+            deduped_rigs.append(rig)
+
+        elapsed_ms = int(round((time.perf_counter() - t_start) * 1000.0))
+        return {
+            "scanned_count": len(candidates),
+            "elapsed_ms": elapsed_ms,
+            "rigs": deduped_rigs,
+        }
+
+    async def set_leds(
+        self,
+        mask: Optional[int] = None,
+        index: Optional[int] = None,
+        all_on: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        if mask is not None:
+            new_mask = int(mask) & 0x0F
+        elif index is not None:
+            new_mask = (1 << int(index)) if 0 <= int(index) < 4 else 0
+        elif all_on is not None:
+            new_mask = 0x0F if all_on else 0x00
+        else:
+            new_mask = self.led_mask
+
+        if self.is_simulated:
+            self.led_mask = new_mask
+            return self.status_dict()
+
+        client = self._get_client()
+        resp = await client.post(
+            f"{self.url}/leds",
+            json={"mask": new_mask},
+            headers=self._headers(),
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        self._apply_remote_status(resp.json())
+        return self.status_dict()
+
+    async def _wait_until_idle(self, client: httpx.AsyncClient, timeout_s: float = 90.0) -> None:
+        """Poll ESP32 GET /status cooperatively while non-blocking motion finishes (keeps /stop instant!)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while self.busy and not self._stop_requested and loop.time() < deadline:
+            await asyncio.sleep(0.12)
+            if self._stop_requested or not self.connected or not self.url:
+                break
+            resp = await client.get(f"{self.url}/status", headers=self._headers(), timeout=5.0)
+            resp.raise_for_status()
+            self._apply_remote_status(resp.json())
+        if self.busy and not self._stop_requested:
+            raise TimeoutError(f"ESP32 rig still busy after {timeout_s:.0f}s")
+
+    async def move(
+        self,
+        turntable_deg: Optional[float] = None,
+        arm_deg: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        if arm_deg is not None and self.elev_mode == "stepper" and not self.arm_homed:
+            raise RigNotHomedError(
+                "Planetary elevation stepper is not homed. Run Home first before moving the arm."
+            )
+
+        async with self._get_lock():
+            self._stop_requested = False
+            self.busy = True
+            try:
+                if self.is_simulated:
+                    await asyncio.sleep(0.08)
+                    if arm_deg is not None:
+                        self.arm_deg = max(15.0, min(65.0, float(arm_deg)))
+                        self.home_switch_triggered = self.arm_deg <= 15.1
+                    if turntable_deg is not None:
+                        self.turntable_deg = float(turntable_deg)
+                    return self.status_dict()
+
+                payload: Dict[str, float] = {}
+                if turntable_deg is not None:
+                    payload["turntable_deg"] = float(turntable_deg)
+                if arm_deg is not None:
+                    payload["arm_deg"] = max(15.0, min(65.0, float(arm_deg)))
+
+                delta_deg = abs(float(turntable_deg) - self.turntable_deg) if turntable_deg is not None else 0.0
+                move_timeout = max(45.0, min(120.0, delta_deg / 6.0 + 20.0))
+                client = self._get_client()
+                resp = await client.post(
+                    f"{self.url}/move",
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=10.0,
+                )
+                if resp.status_code == 409:
+                    self.arm_homed = False
+                    detail = "Elevation stepper is not homed. Run Home first before moving the arm."
+                    try:
+                        err_body = resp.json()
+                        if isinstance(err_body, dict) and err_body.get("error"):
+                            detail = str(err_body["error"])
+                    except Exception:
+                        pass
+                    raise RigNotHomedError(detail)
+                resp.raise_for_status()
+                self._apply_remote_status(resp.json())
+                await self._wait_until_idle(client, timeout_s=move_timeout)
+                return self.status_dict()
+            finally:
+                self.busy = False
+
+    async def probe_arm(self, arm_probe_deg: float) -> Dict[str, Any]:
+        """Safe bounded pre-home direction probe (-3.0..+3.0 deg) for planetary stepper verification without marking arm_homed."""
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        try:
+            delta = float(arm_probe_deg)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("arm_probe_deg must be a finite number between -3.0 and +3.0") from exc
+        if not (-3.0 <= delta <= 3.0) or abs(delta) < 1e-6:
+            raise ValueError("arm_probe_deg must be non-zero and between -3.0 and +3.0 degrees")
+        if self.elev_mode != "stepper":
+            raise ValueError("arm_probe_deg is only available in planetary stepper mode (elev_mode='stepper')")
+
+        async with self._get_lock():
+            self._stop_requested = False
+            self.busy = True
+            try:
+                if self.is_simulated:
+                    await asyncio.sleep(0.06)
+                    self.arm_deg = max(15.0, min(65.0, round(self.arm_deg + delta, 2)))
+                    self.home_switch_triggered = self.arm_deg <= 15.1
+                    # Never set arm_homed=True from a pre-home direction probe!
+                    return self.status_dict()
+
+                client = self._get_client()
+                resp = await client.post(
+                    f"{self.url}/move",
+                    json={"arm_probe_deg": round(delta, 2)},
+                    headers=self._headers(self.url),
+                    timeout=10.0,
+                )
+                resp.raise_for_status()
+                self._apply_remote_status(resp.json())
+                await self._wait_until_idle(client, timeout_s=20.0)
+                return self.status_dict()
+            finally:
+                self.busy = False
+
+    async def step(self, delta_deg: float) -> Dict[str, Any]:
+        return await self.move(turntable_deg=self.turntable_deg + float(delta_deg))
+
+    async def home(self) -> Dict[str, Any]:
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        async with self._get_lock():
+            self._stop_requested = False
+            self.busy = True
+            try:
+                if self.is_simulated:
+                    await asyncio.sleep(0.06)
+                    self.turntable_deg = 0.0
+                    self.arm_deg = 20.0
+                    self.arm_homed = True
+                    self.home_switch_triggered = False
+                    return self.status_dict()
+
+                client = self._get_client()
+                resp = await client.post(f"{self.url}/home", json={}, headers=self._headers(self.url), timeout=10.0)
+                resp.raise_for_status()
+                self._apply_remote_status(resp.json())
+                await self._wait_until_idle(client)
+                return self.status_dict()
+            finally:
+                self.busy = False
+
+    async def stop(self) -> Dict[str, Any]:
+        if not self.connected or not self.url:
+            return self.status_dict()
+        self._stop_requested = True
+        self.busy = False
+        if self.is_simulated:
+            return self.status_dict()
+        try:
+            client = self._get_client()
+            resp = await client.post(f"{self.url}/stop", json={}, headers=self._headers(self.url), timeout=5.0)
+            if resp.status_code == 200:
+                self._apply_remote_status(resp.json())
+        except Exception:
+            pass
+        return self.status_dict()

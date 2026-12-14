@@ -1,0 +1,115 @@
+{
+  "version": "1.2 (ergonomic polish & audit-verified)",
+  "params": {
+    "platter_size": 202.0,
+    "platter_corner_chamfer": 5.0,
+    "platter_top_z": 18.0,
+    "platter_underside_z": 11.0,
+    "base_radius": 76.5,
+    "base_top_z": 10.0,
+    "base_floor_z": 4.0,
+    "bearing_od_pocket": 22.2,
+    "bearing_id_spindle": 7.86,
+    "bearing_shoulder_z": 6.0,
+    "spindle_top_z": 12.6,
+    "race_radius": 66.0,
+    "ball_center_z": 10.5,
+    "ball_dia": 6.0,
+    "detent_count": 24,
+    "skirt_inner_r": 78.2,
+    "skirt_outer_r": 83.2,
+    "skirt_bottom_z": 3.5,
+    "clip_edge_center": 95.5,
+    "clip_slot_tangential": 10.4,
+    "clip_slot_radial": 2.6
+  },
+  "dynamic_360_check": {
+    "max_detent_engagement_mm3": 5.482,
+    "glide_ring_clearance_ok": true,
+    "ball_cage_clearance_ok": true,
+    "all_stls_watertight_on_reload": true,
+    "status": "PASS"
+  },
+  "parts": [
+    {
+      "file": "cad/lazy_susan/stl/01_turntable_base.stl",
+      "filename": "01_turntable_base.stl",
+      "description": "Stationary base w/ 608 spindle, 45\u00b0 V-groove, chamfered spokes, beveled 0\u00b0 arrow, rubber-foot recesses & 90.0\u00b0 click arm",
+      "watertight": true,
+      "triangles": 7382,
+      "dimensions_mm": [
+        153.0,
+        169.9,
+        12.6
+      ],
+      "est_pla_grams_15pct_infill": 56.0
+    },
+    {
+      "file": "cad/lazy_susan/stl/02_turntable_platter.stl",
+      "filename": "02_turntable_platter.stl",
+      "description": "202\u00d7202mm platter (upside-down print) w/ finger-grip scallops, 45\u00b0 rim bevel, debossed 15\u00b0 ticks + cardinals & clip slots",
+      "watertight": true,
+      "triangles": 10312,
+      "dimensions_mm": [
+        202.0,
+        202.0,
+        14.5
+      ],
+      "est_pla_grams_15pct_infill": 105.7
+    },
+    {
+      "file": "cad/lazy_susan/stl/03_glide_ring_zero_hw.stl",
+      "filename": "03_glide_ring_zero_hw.stl",
+      "description": "Optional $0 hardware 6.14mm 45\u00b0 V-glide ring (exact 0.25mm clearance)",
+      "watertight": true,
+      "triangles": 2496,
+      "dimensions_mm": [
+        138.1,
+        138.1,
+        6.14
+      ],
+      "est_pla_grams_15pct_infill": 6.4
+    },
+    {
+      "file": "cad/lazy_susan/stl/04_bushing_608_zero_hw.stl",
+      "filename": "04_bushing_608_zero_hw.stl",
+      "description": "Optional $0 hardware printable 608 bushing",
+      "watertight": true,
+      "triangles": 1400,
+      "dimensions_mm": [
+        21.95,
+        21.95,
+        6.8
+      ],
+      "est_pla_grams_15pct_infill": 1.1
+    },
+    {
+      "file": "cad/lazy_susan/stl/05_mat_edge_clips_x4.stl",
+      "filename": "05_mat_edge_clips_x4.stl",
+      "description": "4\u00d7 compliant snap-hook edge clips (pin 184mm mat margin, clear all ArUco markers)",
+      "watertight": true,
+      "triangles": 160,
+      "dimensions_mm": [
+        43.4,
+        6.3,
+        9.8
+      ],
+      "est_pla_grams_15pct_infill": 0.4
+    },
+    {
+      "file": "cad/lazy_susan/stl/06_ball_cage_6mm_x16.stl",
+      "filename": "06_ball_cage_6mm_x16.stl",
+      "description": "1.4mm 16-ball separator cage keeping 6mm BBs evenly spaced around 360\u00b0 (0.0mm\u00b3 interference)",
+      "watertight": true,
+      "triangles": 2496,
+      "dimensions_mm": [
+        138.05,
+        138.05,
+        1.4
+      ],
+      "est_pla_grams_15pct_infill": 1.5
+    }
+  ],
+  "total_estimated_pla_grams": 171.1,
+  "estimated_filament_cost_usd": 3.08
+}

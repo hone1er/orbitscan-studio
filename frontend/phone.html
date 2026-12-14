@@ -1,0 +1,1719 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="OrbitScan" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='50%25' y='55%25' text-anchor='middle' dominant-baseline='middle' font-family='system-ui' font-weight='900' font-size='28' fill='%2304131f'%3EOS%3C/text%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='180' height='180' rx='40' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-family='system-ui' font-weight='900' font-size='78' fill='%2304131f'%3EOS%3C/text%3E%3C/svg%3E" />
+  <title>OrbitScan Bench Scanner</title>
+  <style>
+    :root {
+      --bg: #080c13;
+      --panel: #0f1623;
+      --panel2: #162133;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #9aa9c1;
+      --cyan: #22d3ee;
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+      --green: #10b981;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      overflow: hidden; overflow-x: clip;
+      overscroll-behavior: none;
+    }
+    .app { display: flex; flex-direction: column; height: 100dvh; }
+
+    /* Top Header */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: max(10px, env(safe-area-inset-top)) 14px 10px;
+      background: rgba(10, 15, 25, 0.94);
+      border-bottom: 1px solid var(--border);
+      gap: 8px; z-index: 12;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .role-badge {
+      padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 11.5px;
+      letter-spacing: 0.03em; text-transform: uppercase; white-space: nowrap;
+    }
+    .role-a { background: rgba(34, 211, 238, 0.16); color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.45); }
+    .role-b { background: rgba(245, 158, 11, 0.16); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.45); }
+    .shot-pill {
+      font-size: 11.5px; font-weight: 700; color: var(--cyan);
+      background: rgba(34, 211, 238, 0.1); border: 1px solid rgba(34, 211, 238, 0.25);
+      padding: 3px 8px; border-radius: 999px; font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .sync-pill {
+      font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+      display: flex; align-items: center; gap: 6px; white-space: nowrap;
+      background: rgba(21, 33, 54, 0.75); border: 1px solid var(--border);
+      padding: 4px 9px; border-radius: 999px; cursor: pointer;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+
+    /* Viewfinder */
+    .viewport {
+      position: relative; flex: 1; background: #000; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    video { width: 100%; height: 100%; object-fit: cover; }
+
+    /* Framing Reticle */
+    .reticle {
+      position: absolute; inset: 0; pointer-events: none;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .reticle-box {
+      width: min(68vw, 310px); aspect-ratio: 1 / 1;
+      border: 1.5px dashed rgba(255, 255, 255, 0.34);
+      border-radius: 20px; position: relative;
+      transition: border-color 180ms ease;
+    }
+    .reticle-box.locked { border-color: rgba(16, 185, 129, 0.75); }
+    .reticle-box::before, .reticle-box::after {
+      content: ""; position: absolute; left: 50%; top: 50%;
+      background: rgba(34, 211, 238, 0.7); transform: translate(-50%, -50%);
+    }
+    .reticle-box::before { width: 24px; height: 1.5px; }
+    .reticle-box::after { width: 1.5px; height: 24px; }
+    .reticle-hint {
+      position: absolute; bottom: -26px; left: 50%; transform: translateX(-50%);
+      font-size: 10.5px; color: rgba(241, 245, 249, 0.78);
+      background: rgba(7, 11, 18, 0.65); padding: 2px 8px; border-radius: 999px;
+      white-space: nowrap; backdrop-filter: blur(6px);
+    }
+
+    /* Flash Overlay */
+    .flash-overlay {
+      position: absolute; inset: 0; pointer-events: none;
+      border: 8px solid transparent; background: transparent;
+      transition: background 110ms ease, border-color 110ms ease;
+    }
+    .flash-overlay.firing {
+      border-color: var(--green);
+      background: rgba(16, 185, 129, 0.24);
+    }
+    .flash-overlay.error {
+      border-color: var(--red);
+      background: rgba(239, 68, 68, 0.18);
+    }
+
+    /* Top HUD Chips */
+    .hud-overlay {
+      position: absolute; left: 10px; right: 10px; top: 10px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 6px;
+      pointer-events: none; z-index: 6;
+    }
+    .hud-group { display: flex; gap: 6px; flex-wrap: wrap; }
+    .hud-chip {
+      background: rgba(7, 11, 18, 0.76); backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      padding: 5px 9px; border-radius: 9px; font-size: 11px; font-weight: 600;
+      font-variant-numeric: tabular-nums; color: #e2e8f0;
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .hud-chip.ok { border-color: rgba(16, 185, 129, 0.5); color: #34d399; }
+    .hud-chip.warn { border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; }
+    .hud-chip.bad { border-color: rgba(239, 68, 68, 0.6); color: #f87171; }
+    .hud-chip.cyan { border-color: rgba(34, 211, 238, 0.5); color: var(--cyan); }
+
+    /* Offline / Reconnect Banner */
+    .conn-banner {
+      position: absolute; left: 12px; right: 12px; top: 52px; z-index: 9;
+      background: rgba(127, 29, 29, 0.92); border: 1px solid rgba(248, 113, 113, 0.6);
+      color: #fee2e2; border-radius: 12px; padding: 9px 12px;
+      display: none; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 12px; backdrop-filter: blur(8px);
+    }
+    .conn-banner.show { display: flex; }
+    .conn-banner button {
+      background: rgba(255, 255, 255, 0.15); border: 1px solid rgba(255, 255, 255, 0.35);
+      color: #fff; padding: 5px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    /* Toast */
+    .toast {
+      position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 8;
+      background: rgba(11, 19, 34, 0.94); border: 1px solid var(--border);
+      border-left: 4px solid var(--cyan);
+      border-radius: 12px; padding: 10px 12px; font-size: 12px;
+      display: none; justify-content: space-between; align-items: center; gap: 10px;
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+    .toast.show { display: flex; }
+    .toast.pass { border-left-color: var(--green); }
+    .toast.warn { border-left-color: var(--amber); }
+    .toast.error { border-left-color: var(--red); color: #fecaca; }
+    .toast-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
+    /* Controls Deck */
+    .controls {
+      background: var(--panel); border-top: 1px solid var(--border);
+      padding: 13px 14px max(16px, env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 10px; z-index: 12;
+    }
+    .row { display: flex; gap: 9px; align-items: center; }
+    select, button {
+      font-family: inherit; font-size: 13px; border-radius: 11px;
+      border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+      padding: 10px 11px; min-height: 42px;
+    }
+    select { flex: 1; min-width: 0; }
+    button { cursor: pointer; font-weight: 600; transition: transform 80ms, opacity 120ms, background 150ms; }
+    button:active:not(:disabled) { transform: scale(0.975); }
+    button:disabled { opacity: 0.48; cursor: not-allowed; }
+    button.secondary { background: var(--panel2); white-space: nowrap; }
+    button.secondary.active {
+      background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan);
+    }
+    button.shutter {
+      background: linear-gradient(135deg, #06b6d4, #2563eb);
+      border: none; font-weight: 800; font-size: 14px; color: #fff;
+      padding: 13px 16px; flex: 1; letter-spacing: -0.01em;
+      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+    }
+    button.shutter.busy {
+      background: linear-gradient(135deg, #0ea5e9, #1d4ed8);
+    }
+    button.shutter.offline {
+      background: linear-gradient(135deg, #475569, #334155);
+      box-shadow: none;
+    }
+
+    .start-gate {
+      position: absolute; inset: 0; z-index: 20;
+      background: radial-gradient(circle at 50% 20%, rgba(18, 30, 52, 0.98), rgba(7, 11, 18, 0.99));
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 20px 18px; text-align: center; gap: 12px; overflow-y: auto;
+    }
+    .start-gate h2 { margin: 0; font-size: 21px; letter-spacing: -0.02em; }
+    .start-gate p { margin: 0; color: var(--muted); font-size: 13px; max-width: 340px; line-height: 1.5; }
+    .bench-form {
+      width: 100%; max-width: 348px; display: flex; flex-direction: column; gap: 10px;
+      text-align: left; background: rgba(15, 22, 35, 0.92); border: 1px solid var(--border);
+      border-radius: 16px; padding: 14px;
+    }
+    .bench-form input, .bench-form select {
+      width: 100%; font-family: inherit; font-size: 16px; border-radius: 10px;
+      border: 1px solid var(--border); background: #09101c; color: var(--text);
+      padding: 10px 12px;
+    }
+    .bench-form label {
+      font-size: 12px; font-weight: 600; color: #cbd5e1; display: flex; flex-direction: column; gap: 5px;
+    }
+    .bench-check {
+      flex-direction: row !important; align-items: center; gap: 9px !important;
+      padding: 9px 11px; border-radius: 10px; background: rgba(16, 185, 129, 0.09);
+      border: 1px solid rgba(16, 185, 129, 0.3); color: #d1fae5 !important; font-size: 12.5px !important;
+    }
+    .bench-check input { width: auto; margin: 0; }
+    .preflight-strip {
+      width: 100%; max-width: 348px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px;
+      font-size: 11px; color: var(--muted);
+    }
+    .preflight-step {
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
+      border-radius: 10px; padding: 7px 6px; line-height: 1.3;
+    }
+    .preflight-step b { color: var(--cyan); display: block; margin-bottom: 2px; }
+    .start-error {
+      display: none; max-width: 348px; padding: 10px 12px; border-radius: 10px;
+      background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca; font-size: 12px; line-height: 1.4;
+    }
+    .start-btn {
+      width: 100%; max-width: 348px;
+      background: linear-gradient(135deg, #10b981, #06b6d4);
+      border: none; color: #04131c; font-weight: 800; font-size: 15.5px;
+      padding: 14px 24px; border-radius: 13px;
+      box-shadow: 0 6px 22px rgba(6, 182, 212, 0.32);
+    }
+    .gate-meta {
+      font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+      padding: 4px 11px; border-radius: 999px; background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+    }
+    /* AutoRig Live Banner & Countdown Overlay */
+    .rig-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: 11px; background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .rig-bar.offline { background: rgba(148, 163, 184, 0.08); border-color: var(--border); }
+    .rig-status-txt { font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    button.auto-scan-btn {
+      background: linear-gradient(135deg, #10b981, #059669); border: none; color: #031912;
+      font-weight: 800; font-size: 13px; padding: 9px 14px; border-radius: 10px; white-space: nowrap;
+      min-height: 38px;
+    }
+    button.auto-scan-btn.stop { background: linear-gradient(135deg, #ef4444, #dc2626); color: #fff; }
+    button.finish-btn {
+      background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.4);
+      color: var(--cyan); font-weight: 700; font-size: 12.5px; padding: 9px 12px; min-height: 38px;
+    }
+    .countdown-overlay, .done-overlay {
+      position: absolute; inset: 0; z-index: 18;
+      background: rgba(7, 11, 18, 0.9); backdrop-filter: blur(10px);
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      padding: 24px; text-align: center; gap: 14px;
+    }
+    .countdown-overlay.show, .done-overlay.show { display: flex; }
+    .countdown-num { font-size: 76px; font-weight: 900; color: var(--cyan); line-height: 1; font-variant-numeric: tabular-nums; }
+    .autoscan-hud {
+      position: absolute; left: 12px; right: 12px; bottom: 14px; z-index: 10;
+      background: rgba(10, 16, 27, 0.94); border: 1px solid rgba(16, 185, 129, 0.45);
+      border-radius: 13px; padding: 11px 13px; display: none; flex-direction: column; gap: 7px;
+      backdrop-filter: blur(10px);
+    }
+    .autoscan-hud.show { display: flex; }
+    .as-prog-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+    .as-prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #22d3ee, #10b981); transition: width 220ms; }
+
+    /* Phase 3: Mobile Rig Sheet, Physical Button Badge & OSS Gate Footer */
+    .btn-armed-pill {
+      display: none; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+      background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45);
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .btn-armed-pill.show { display: inline-flex; }
+    .sheet-backdrop {
+      position: fixed; inset: 0; z-index: 30; background: rgba(4, 8, 15, 0.85);
+      display: none; align-items: flex-end; justify-content: center; backdrop-filter: blur(8px);
+    }
+    .sheet-backdrop.show { display: flex; }
+    .sheet-card {
+      width: 100%; max-width: 480px; max-height: 86dvh; overflow-y: auto;
+      background: var(--panel); border-top: 1px solid var(--border);
+      border-radius: 18px 18px 0 0; padding: 14px 16px max(18px, env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 11px;
+    }
+    .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .sheet-card input {
+      width: 100%; font-family: inherit; font-size: 14px; border-radius: 10px;
+      border: 1px solid var(--border); background: #09101c; color: var(--text); padding: 9px 11px;
+    }
+    .disc-rig-card {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 10px; border-radius: 10px; background: #09101c; border: 1px solid var(--border);
+    }
+    .oss-gate-footer {
+      width: 100%; max-width: 348px; display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted);
+      padding-top: 6px; border-top: 1px solid var(--border);
+    }
+    .oss-gate-footer a { color: #fda4af; text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="topbar-left">
+        <div id="roleBadge" class="role-badge role-a">1-Phone 48MP Scanner</div>
+        <div id="shotPill" class="shot-pill">0 shots</div>
+      </div>
+      <div id="syncPill" class="sync-pill" title="Tap to force clock sync / reconnect">
+        <span id="connDot" class="dot warn"></span>
+        <span id="syncText">Standby</span>
+      </div>
+    </div>
+
+    <div class="viewport">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="reticle">
+        <div id="reticleBox" class="reticle-box">
+          <div id="reticleHint" class="reticle-hint">Keep mat ArUco border visible</div>
+        </div>
+      </div>
+      <div id="flash" class="flash-overlay"></div>
+
+      <div class="hud-overlay">
+        <div class="hud-group">
+          <div class="hud-chip" id="resHud">Camera idle</div>
+          <div class="hud-chip" id="aeafHud">AE/AF: Auto</div>
+        </div>
+        <div class="hud-group">
+          <div class="hud-chip" id="tiltHud">Tilt: --°</div>
+          <div class="hud-chip" id="glareHud">Glare: --%</div>
+        </div>
+      </div>
+
+      <div id="connBanner" class="conn-banner">
+        <span id="connBannerText">Disconnected from Mac Studio. Reconnecting…</span>
+        <button id="btnRetryWS">Retry Now</button>
+      </div>
+
+      <div id="toast" class="toast">
+        <div>
+          <div id="toastText" style="font-weight:700;">Ready</div>
+          <div id="toastSub" class="toast-sub"></div>
+        </div>
+        <span id="toastBadge" style="font-size:11px;font-weight:700;white-space:nowrap;"></span>
+      </div>
+
+      <div id="autoscanHud" class="autoscan-hud">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span id="asHudTitle" style="font-size:12.5px;font-weight:800;color:#34d399;">● Auto-Scan Running</span>
+          <span id="asHudCount" style="font-size:12px;font-weight:700;color:var(--cyan);font-variant-numeric:tabular-nums;">0 / 36</span>
+        </div>
+        <div class="as-prog-track"><div id="asProgFill" class="as-prog-fill"></div></div>
+        <div id="asHudMsg" style="font-size:11.5px;color:var(--muted);">Moving elevation arm…</div>
+      </div>
+
+      <div id="countdownOverlay" class="countdown-overlay">
+        <div style="font-size:14px;font-weight:700;color:#cbd5e1;">Slide iPhone into AutoRig Cradle</div>
+        <div id="countdownNum" class="countdown-num">3</div>
+        <div style="font-size:12.5px;color:var(--muted);max-width:280px;">Loop the silicone band &amp; step back — 360° multi-angle scan starts automatically.</div>
+        <button id="btnCancelCountdown" class="secondary" style="padding:10px 20px;">Cancel</button>
+      </div>
+
+      <div id="doneOverlay" class="done-overlay">
+        <div style="font-size:38px;">✅</div>
+        <h2 id="doneTitle" style="margin:0;font-size:21px;">360° Scan Complete!</h2>
+        <p id="doneDesc" style="margin:0;color:var(--muted);font-size:13.5px;max-width:320px;line-height:1.5;">
+          OrbitScan Studio is building the calibrated millimeter STL and running automated CAD cleanup.
+        </p>
+        <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:310px;margin-top:6px;">
+          <a id="btnTrackOnPhone" href="/" class="start-btn" style="text-decoration:none;text-align:center;">Open 3D Model in Studio →</a>
+          <button id="btnScanNextPart" class="secondary" style="padding:12px 18px;font-size:14px;">+ Scan Another Part</button>
+        </div>
+      </div>
+
+      <div id="startGate" class="start-gate">
+        <div id="gateMeta" class="gate-meta">Bench Mobile Scanner</div>
+        <h2 id="gateTitle">Scan a Part to Millimeter CAD</h2>
+        <p id="gateDesc">Place your part on the calibration mat, enter a name, and tap Start — or press the physical Start button on your motorized rig.</p>
+
+        <div id="benchQuickForm" class="bench-form">
+          <label>
+            Part Name
+            <input id="benchPartName" placeholder="e.g. Mounting Bracket v2" />
+          </label>
+          <label>
+            Calibration Mat Preset
+            <select id="benchMatPresetSelect">
+              <option value="standard" selected>Standard Mat (up to 180 mm)</option>
+              <option value="xl_450">XL Large Parts (up to 450 mm)</option>
+              <option value="macro">Macro Mat (Small parts)</option>
+            </select>
+          </label>
+          <label class="bench-check">
+            <input type="checkbox" id="benchAutoReconChk" checked />
+            <span><b>Auto-Build STL:</b> Reconstruct calibrated millimeter mesh when scan finishes</span>
+          </label>
+        </div>
+
+        <div class="preflight-strip">
+          <div class="preflight-step"><b>1. Prep</b>Tape part flat on ArUco mat</div>
+          <div class="preflight-step"><b>2. Light</b>Ring light ON · CPL glare zero</div>
+          <div class="preflight-step"><b>3. Scan</b>Tap Start · mount in cradle</div>
+        </div>
+
+        <div id="startError" class="start-error"></div>
+        <button class="start-btn" id="btnStart">Start Bench Scan</button>
+        <div style="display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;">
+          <a href="/#cad-agent" style="font-size:12.5px;color:var(--green);text-decoration:none;font-weight:700;">✨ AI Mesh → CAD</a>
+          <a href="/#extensions" style="font-size:12.5px;color:var(--cyan);text-decoration:none;font-weight:600;">Extensions →</a>
+          <button type="button" id="btnOpenRigSheetGate" class="secondary" style="padding:6px 12px;min-height:32px;font-size:12px;">⚡ Rig Setup</button>
+        </div>
+        <div class="oss-gate-footer">
+          <span id="phoneFooterVersion">OrbitScan Studio v3.0.0 · AGPLv3</span>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <a id="phoneFooterRepo" href="https://github.com/hone1er/orbitscan-studio" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">Source ↗</a>
+            <a id="phoneFooterDonate" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">♥ Sponsor</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div id="rigBar" class="rig-bar offline">
+        <div class="rig-status-txt" style="flex:1;min-width:0;">
+          <span id="rigDot" class="dot warn"></span>
+          <span id="rigStatusLabel" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Checking Lazy Susan…</span>
+          <span id="rigBtnArmedPill" class="btn-armed-pill">Btn Armed</span>
+        </div>
+        <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
+          <button id="btnRigAutoScan" class="auto-scan-btn" style="display:none;" aria-label="Start Motorized 360 Auto-Scan">● Start Auto-Scan</button>
+          <button id="btnRigRetry" class="secondary" style="padding:7px 10px;min-height:36px;font-size:11.5px;" aria-label="Open Rig Connection Sheet">⚡ Rig</button>
+          <button id="btnRigTestMobile" class="secondary" style="padding:7px 9px;min-height:36px;font-size:11px;display:none;" aria-label="Test Physical Rig Button">Test Btn</button>
+          <button id="btnFinishBuild" class="finish-btn" style="display:none;">Finish →</button>
+        </div>
+      </div>
+      <div class="row">
+        <select id="cameraSelect" aria-label="Rear Lens"><option value="">Rear Camera (Auto)</option></select>
+        <button class="secondary" id="btnLockAeAf" aria-label="Lock focus and exposure" title="Lock focus & exposure for consistent photogrammetry lighting">AE/AF Lock</button>
+        <button class="secondary" id="btnTorch" aria-label="Toggle camera torch">Torch: Off</button>
+      </div>
+      <div class="row">
+        <button class="shutter" id="btnTriggerBoth" aria-label="Capture photo">Capture Photo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Rig Discovery & Connection Sheet (Phase 3) -->
+  <div id="rigSheet" class="sheet-backdrop" role="dialog" aria-label="ESP32 Rig Connection Panel">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <div style="font-weight:800;font-size:15px;">⚡ ESP32 Rig &amp; Physical Button</div>
+        <button type="button" id="btnCloseRigSheet" class="secondary" style="padding:6px 12px;min-height:34px;font-size:12px;">Close</button>
+      </div>
+      <div style="padding:8px 10px;border-radius:9px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.36);font-size:11px;line-height:1.45;color:#fde68a;">
+        <b>Hardware WIP · Not Yet Bench-Tested:</b> Motorized rigs are CAD-verified &amp; simulated, not yet physically bench-tested — always verify voltages and test direction without a phone mounted.
+      </div>
+      <div id="rigSheetTelemetry" style="font-size:12px;color:var(--muted);">
+        Auto-discover your motorized lazy Susan on local Wi-Fi or connect manually.
+      </div>
+      <div class="row">
+        <button type="button" id="btnPhoneDiscoverRigs" class="auto-scan-btn" style="flex:1;min-height:40px;">🔍 Auto-Discover Rigs</button>
+        <button type="button" id="btnPhoneSimRig" class="secondary" style="min-height:40px;">Simulate</button>
+      </div>
+      <div id="phoneDiscoveredList" style="display:none;flex-direction:column;gap:6px;"></div>
+      <div class="row">
+        <input id="phoneRigUrlInput" value="http://orbitscan-rig.local" placeholder="http://orbitscan-rig.local" aria-label="Manual ESP32 URL" />
+        <button type="button" id="btnPhoneConnectUrl" class="secondary" style="white-space:nowrap;">Connect</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:7px;background:#09101c;border:1px solid var(--border);border-radius:10px;padding:9px 11px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:700;color:var(--text);">Rig Elevation Drive</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span id="phoneRigProfileBadge" style="font-size:11px;font-weight:700;color:var(--cyan);">Compact · Servo 1:1</span>
+            <span id="phoneArmHomedBadge" style="display:none;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(245,158,11,0.18);color:#fbbf24;">Home Required</span>
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" id="btnPhoneProfileCompact" class="secondary" style="flex:1;min-height:36px;font-size:11.5px;">Compact (Servo 1:1)</button>
+          <button type="button" id="btnPhoneProfileXl" class="secondary" style="flex:1;min-height:36px;font-size:11.5px;">AutoRig XL (NEMA 17 · 10:1)</button>
+        </div>
+        <div id="phoneXlGearRatioRow" style="display:none;align-items:center;gap:8px;">
+          <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Gearbox</span>
+          <select id="phoneXlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="flex:1;font-size:12px;padding:6px 8px;">
+            <option value="5.18">PG5 (5.18:1)</option>
+            <option value="10" selected>PG10 (10:1 · Recommended)</option>
+            <option value="13.73">PG14 (13.73:1)</option>
+          </select>
+        </div>
+        <label id="phoneXlDirInvertRow" style="display:none;align-items:center;gap:8px;font-size:11.5px;color:var(--text);cursor:pointer;padding:4px 2px;">
+          <input type="checkbox" id="chkPhoneElevDirInvert" style="width:auto;margin:0;" />
+          <span><b>Invert Elevation Direction</b> <span style="color:var(--muted);">(if -2° probe tilts UP)</span></span>
+        </label>
+        <div id="phoneHomeArmBanner" style="display:none;flex-direction:column;gap:7px;padding:8px 9px;border-radius:9px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.42);font-size:11px;color:#fcd34d;">
+          <span><b>Arm Home Required:</b> Remove phone first — <b>Test -2° Probe</b> should tilt DOWN toward the 15° switch.</span>
+          <div class="row">
+            <button type="button" id="btnPhoneProbeArm" class="secondary" style="flex:1;min-height:34px;font-size:11.5px;">Test -2° Probe</button>
+            <button type="button" id="btnPhoneHomeArm" class="auto-scan-btn" style="flex:1;min-height:34px;font-size:11.5px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#1c1002;">Home Arm Now</button>
+          </div>
+        </div>
+      </div>
+      <div class="row">
+        <button type="button" id="btnPhoneTestRigButton" class="secondary" style="flex:1;min-height:38px;">Test Physical Start Button</button>
+      </div>
+      <details style="background:#09101c;border:1px solid var(--border);border-radius:10px;padding:9px 11px;">
+        <summary style="font-size:12px;font-weight:700;color:var(--cyan);cursor:pointer;">3-Step OrbitScan-Rig-Setup Wi-Fi Guide</summary>
+        <ol style="margin:8px 0 0;padding-left:18px;font-size:11.5px;color:var(--muted);line-height:1.5;">
+          <li>Power on the ESP32 Lazy Susan — join its Wi-Fi hotspot <b>OrbitScan-Rig-Setup</b>.</li>
+          <li>Open <code>http://192.168.4.1</code> and save your LAN Wi-Fi SSID, password &amp; motor type.</li>
+          <li>Rejoin your LAN Wi-Fi and tap <b>Auto-Discover Rigs</b> above.</li>
+        </ol>
+      </details>
+      <div id="phoneTokenRow" style="display:none;flex-direction:column;gap:6px;border-top:1px solid var(--border);padding-top:9px;">
+        <div style="font-size:11.5px;color:var(--amber);font-weight:700;">Server requires LAN API Token (HttpOnly Session Cookie)</div>
+        <div class="row">
+          <input id="phoneApiTokenInput" type="password" placeholder="Enter API token…" aria-label="OrbitScan API Token" />
+          <button type="button" id="btnPhoneSaveToken" class="secondary">Sign In</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="captureCanvas" style="display:none;"></canvas>
+  <canvas id="meterCanvas" width="160" height="120" style="display:none;"></canvas>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    let sessionId = (params.get("session") || "").trim();
+    const role = "single";
+    const deviceName = "iPhone 48MP Scanner";
+    let rigConnected = false;
+    let rigSimulated = false;
+    let autoScanActive = false;
+    let countdownTimer = null;
+    let rigEventSource = null;
+    let rigSseReconnectTimer = null;
+    let rigFallbackPollTimer = null;
+    const seenButtonEventIds = new Set();
+    let buttonListenerPrimed = false;
+
+    const benchQuickForm = document.getElementById("benchQuickForm");
+    const rigBar = document.getElementById("rigBar");
+    const rigDot = document.getElementById("rigDot");
+    const rigStatusLabel = document.getElementById("rigStatusLabel");
+    const rigBtnArmedPill = document.getElementById("rigBtnArmedPill");
+    const btnRigAutoScan = document.getElementById("btnRigAutoScan");
+    const btnRigRetry = document.getElementById("btnRigRetry");
+    const btnRigTestMobile = document.getElementById("btnRigTestMobile");
+    const btnFinishBuild = document.getElementById("btnFinishBuild");
+    const rigSheet = document.getElementById("rigSheet");
+    const rigSheetTelemetry = document.getElementById("rigSheetTelemetry");
+    const phoneDiscoveredList = document.getElementById("phoneDiscoveredList");
+    const autoscanHud = document.getElementById("autoscanHud");
+    const asHudTitle = document.getElementById("asHudTitle");
+    const asHudCount = document.getElementById("asHudCount");
+    const asProgFill = document.getElementById("asProgFill");
+    const asHudMsg = document.getElementById("asHudMsg");
+    const countdownOverlay = document.getElementById("countdownOverlay");
+    const countdownNum = document.getElementById("countdownNum");
+    const doneOverlay = document.getElementById("doneOverlay");
+    const doneTitle = document.getElementById("doneTitle");
+    const doneDesc = document.getElementById("doneDesc");
+
+    const video = document.getElementById("video");
+    const captureCanvas = document.getElementById("captureCanvas");
+    const meterCanvas = document.getElementById("meterCanvas");
+    const flashEl = document.getElementById("flash");
+    const connDot = document.getElementById("connDot");
+    const syncText = document.getElementById("syncText");
+    const connBanner = document.getElementById("connBanner");
+    const connBannerText = document.getElementById("connBannerText");
+    const resHud = document.getElementById("resHud");
+    const aeafHud = document.getElementById("aeafHud");
+    const tiltHud = document.getElementById("tiltHud");
+    const glareHud = document.getElementById("glareHud");
+    const reticleBox = document.getElementById("reticleBox");
+    const reticleHint = document.getElementById("reticleHint");
+    const toast = document.getElementById("toast");
+    const toastText = document.getElementById("toastText");
+    const toastSub = document.getElementById("toastSub");
+    const toastBadge = document.getElementById("toastBadge");
+    const shotPill = document.getElementById("shotPill");
+    const roleBadge = document.getElementById("roleBadge");
+    const cameraSelect = document.getElementById("cameraSelect");
+    const startGate = document.getElementById("startGate");
+    const startError = document.getElementById("startError");
+    const btnStart = document.getElementById("btnStart");
+    const btnTorch = document.getElementById("btnTorch");
+    const btnLockAeAf = document.getElementById("btnLockAeAf");
+    const btnTrigger = document.getElementById("btnTriggerBoth");
+
+    if (sessionId) {
+      document.getElementById("gateMeta").textContent = `Joined Session: ${sessionId}`;
+      document.getElementById("gateTitle").textContent = "1-Phone 48MP Precision Scanner";
+      document.getElementById("gateDesc").textContent = "Tap below to grant camera access, mount in your motorized rig or orbit Low (~20°), Mid (~40°), and High (~58°) rings.";
+      benchQuickForm.style.display = "none";
+      btnStart.textContent = "Start 1-Phone Camera";
+    } else {
+      document.getElementById("gateMeta").textContent = "Standalone Bench Mode · 1-Phone 48MP";
+      benchQuickForm.style.display = "flex";
+      btnStart.textContent = "Start Bench Scan";
+    }
+
+    let stream = null;
+    let cameraStarted = false;
+    let videoTrack = null;
+    let torchOn = false;
+    let aeafLocked = false;
+    let aeafSupported = false;
+    let ws = null;
+    let wsConnected = false;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let clockOffsetMs = 0;
+    let rttMs = 0;
+    let syncSamples = [];
+    let shotsTaken = 0;
+    let isCapturing = false;
+    let wakeLock = null;
+    let audioCtx = null;
+    let toastTimer = null;
+    let orientationAttached = false;
+    const nodeBootTag = Math.random().toString(36).slice(2, 6);
+
+    function playShutterClick(ok = true) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = ok ? "triangle" : "sawtooth";
+        osc.frequency.setValueAtTime(ok ? 1180 : 320, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(ok ? 420 : 180, audioCtx.currentTime + 0.06);
+        gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.065);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.07);
+      } catch (_) {}
+    }
+
+    function showToast(msg, { sub = "", badge = "", tone = "info", sticky = false } = {}) {
+      toastText.textContent = msg;
+      toastSub.textContent = sub;
+      toastSub.style.display = sub ? "block" : "none";
+      toastBadge.textContent = badge;
+      toast.className = "toast show" + (tone !== "info" ? ` ${tone}` : "");
+      shotPill.textContent = `${shotsTaken} shot${shotsTaken === 1 ? "" : "s"}`;
+      if (toastTimer) clearTimeout(toastTimer);
+      if (!sticky) {
+        toastTimer = setTimeout(() => toast.classList.remove("show"), 4200);
+      }
+    }
+
+    function updateShutterButton() {
+      if (!cameraStarted) {
+        btnTrigger.disabled = true;
+        btnTrigger.className = "shutter offline";
+        btnTrigger.textContent = "Tap Start Above";
+        return;
+      }
+      if (isCapturing) {
+        btnTrigger.disabled = true;
+        btnTrigger.className = "shutter busy";
+        btnTrigger.textContent = "Capturing & Uploading…";
+        return;
+      }
+      btnTrigger.disabled = false;
+      btnTrigger.className = "shutter";
+      btnTrigger.textContent = "Capture Photo";
+    }
+
+    function enableTiltHUD() {
+      if (orientationAttached) return;
+      const handleOrientation = (ev) => {
+        if (ev.beta == null) return;
+        // Handle portrait vs landscape cleanly using screen.orientation when available
+        const angle = (screen.orientation && typeof screen.orientation.angle === "number")
+          ? screen.orientation.angle
+          : (typeof window.orientation === "number" ? window.orientation : 0);
+        const tiltRaw = (Math.abs(angle) === 90 && ev.gamma != null) ? Math.abs(ev.gamma) : Math.abs(ev.beta);
+        const elev = Math.max(0, Math.min(90, Math.round(90 - tiltRaw)));
+
+        let label = `${elev}°`;
+        let cls = "hud-chip";
+        let inTarget = false;
+        if (elev >= 12 && elev < 30) {
+          label = `${elev}° LOW ✓`; cls = "hud-chip cyan"; inTarget = true;
+        } else if (elev >= 30 && elev < 48) {
+          label = `${elev}° MID ✓`; cls = "hud-chip warn"; inTarget = true;
+        } else if (elev >= 48 && elev <= 68) {
+          label = `${elev}° HIGH ✓`; cls = "hud-chip ok"; inTarget = true;
+        }
+        tiltHud.textContent = `Tilt: ${label}`;
+        tiltHud.className = cls;
+        reticleBox.classList.toggle("locked", inTarget);
+      };
+
+      const attach = () => {
+        orientationAttached = true;
+        window.addEventListener("deviceorientation", handleOrientation);
+      };
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        DeviceOrientationEvent.requestPermission().then(res => {
+          if (res === "granted") attach();
+          else tiltHud.textContent = "Tilt: Denied";
+        }).catch(() => {
+          tiltHud.textContent = "Tilt: N/A";
+        });
+      } else {
+        attach();
+      }
+    }
+
+    roleBadge.textContent = "1-Phone 48MP Scanner";
+    roleBadge.className = "role-badge role-a";
+    reticleHint.textContent = "Orbit Low (~20°), Mid (~40°), High (~58°) · keep mat visible";
+    updateShutterButton();
+
+    function inspectTrackCapabilities() {
+      if (!videoTrack || !videoTrack.getCapabilities) {
+        aeafSupported = false;
+        aeafHud.textContent = "AE/AF: Safari Auto";
+        aeafHud.className = "hud-chip";
+        btnLockAeAf.disabled = true;
+        btnLockAeAf.title = "Browser does not expose manual AE/AF lock";
+        return;
+      }
+      const caps = videoTrack.getCapabilities() || {};
+      const hasFocus = Array.isArray(caps.focusMode) && caps.focusMode.includes("manual");
+      const hasExp = Array.isArray(caps.exposureMode) && caps.exposureMode.includes("manual");
+      aeafSupported = hasFocus || hasExp;
+      btnLockAeAf.disabled = !aeafSupported;
+      if (aeafSupported) {
+        aeafHud.textContent = aeafLocked ? "AE/AF: LOCKED" : "AE/AF: Auto";
+        aeafHud.className = aeafLocked ? "hud-chip ok" : "hud-chip";
+      } else {
+        aeafHud.textContent = "AE/AF: Auto (iOS)";
+        aeafHud.className = "hud-chip";
+      }
+      if (!caps.torch) {
+        btnTorch.disabled = true;
+        btnTorch.textContent = "Torch: N/A";
+      } else {
+        btnTorch.disabled = false;
+        btnTorch.textContent = torchOn ? "Torch: On" : "Torch: Off";
+      }
+    }
+
+    async function toggleAeAfLock() {
+      if (!videoTrack || !aeafSupported) {
+        showToast("AE/AF manual lock unavailable on this browser", { sub: "iOS Safari manages exposure automatically.", tone: "warn" });
+        return;
+      }
+      const next = !aeafLocked;
+      const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+      const adv = {};
+      if (Array.isArray(caps.focusMode)) adv.focusMode = next && caps.focusMode.includes("manual") ? "manual" : "continuous";
+      if (Array.isArray(caps.exposureMode)) adv.exposureMode = next && caps.exposureMode.includes("manual") ? "manual" : "continuous";
+      if (Array.isArray(caps.whiteBalanceMode)) adv.whiteBalanceMode = next && caps.whiteBalanceMode.includes("manual") ? "manual" : "continuous";
+      try {
+        await videoTrack.applyConstraints({ advanced: [adv] });
+        aeafLocked = next;
+        btnLockAeAf.classList.toggle("active", aeafLocked);
+        btnLockAeAf.textContent = aeafLocked ? "AE/AF: Locked" : "AE/AF Lock";
+        aeafHud.textContent = aeafLocked ? "AE/AF: LOCKED" : "AE/AF: Auto";
+        aeafHud.className = aeafLocked ? "hud-chip ok" : "hud-chip";
+        showToast(aeafLocked ? "Focus & exposure locked" : "Returned to continuous AE/AF", { tone: aeafLocked ? "pass" : "info" });
+      } catch (err) {
+        showToast("Could not lock AE/AF", { sub: err.message, tone: "warn" });
+      }
+    }
+
+    async function requestWakeLock() {
+      if ("wakeLock" in navigator) {
+        try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+      }
+    }
+
+    async function startCamera(deviceId) {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+      }
+      aeafLocked = false;
+      btnLockAeAf.classList.remove("active");
+      btnLockAeAf.textContent = "AE/AF Lock";
+
+      const videoConstraints = {
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
+        frameRate: { ideal: 30 },
+      };
+      if (deviceId) {
+        videoConstraints.deviceId = { exact: deviceId };
+      } else {
+        videoConstraints.facingMode = { ideal: "environment" };
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+      video.srcObject = stream;
+      await video.play();
+
+      videoTrack = stream.getVideoTracks()[0];
+      const settings = videoTrack.getSettings();
+      const resStr = `${settings.width || video.videoWidth}×${settings.height || video.videoHeight}`;
+      resHud.textContent = resStr;
+      resHud.className = "hud-chip ok";
+      inspectTrackCapabilities();
+
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const vids = devices.filter(d => d.kind === "videoinput");
+      if (vids.length > 0 && cameraSelect.options.length <= 1) {
+        cameraSelect.innerHTML = "";
+        vids.forEach((d, idx) => {
+          const opt = document.createElement("option");
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `Camera ${idx + 1}`;
+          if (settings.deviceId && d.deviceId === settings.deviceId) opt.selected = true;
+          cameraSelect.appendChild(opt);
+        });
+      }
+
+      await requestWakeLock();
+      sendDeviceStatus(true);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && stream) requestWakeLock();
+    });
+
+    function sendDeviceStatus(ready) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        type: "device_status",
+        device_name: deviceName,
+        rtt_ms: Math.round(rttMs * 10) / 10,
+        clock_offset_ms: Math.round(clockOffsetMs * 10) / 10,
+        resolution: resHud.textContent,
+        ready: !!ready && !!stream,
+      }));
+    }
+
+    function runClockSyncBurst() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      syncSamples = [];
+      for (let i = 0; i < 8; i++) {
+        setTimeout(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "clock_ping", t0: Date.now() }));
+          }
+        }, i * 85);
+      }
+    }
+
+    function disconnectWS() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try { ws.close(); } catch (_) {}
+        ws = null;
+      }
+      wsConnected = false;
+    }
+
+    function connectWS() {
+      disconnectWS();
+      if (!sessionId) {
+        connDot.className = "dot";
+        syncText.textContent = "No session";
+        connBannerText.textContent = "Missing ?session= ID. Rescan the QR code from Mac Studio.";
+        connBanner.classList.add("show");
+        updateShutterButton();
+        return;
+      }
+      connDot.className = "dot warn";
+      syncText.textContent = "Connecting…";
+      const wsProto = location.protocol === "https:" ? "wss" : "ws";
+      const url = `${wsProto}://${location.host}/ws/${encodeURIComponent(sessionId)}?role=${encodeURIComponent(role)}&device_name=${encodeURIComponent(deviceName)}`;
+      const sock = new WebSocket(url);
+      ws = sock;
+
+      sock.onopen = () => {
+        if (ws !== sock) return;
+        wsConnected = true;
+        reconnectAttempt = 0;
+        connDot.className = "dot ok";
+        syncText.textContent = "Syncing clock…";
+        connBanner.classList.remove("show");
+        updateShutterButton();
+        runClockSyncBurst();
+        sendDeviceStatus(true);
+      };
+
+      sock.onerror = () => {
+        if (ws !== sock) return;
+        connDot.className = "dot";
+      };
+
+      sock.onclose = () => {
+        if (ws !== sock) return;
+        wsConnected = false;
+        connDot.className = "dot";
+        reconnectAttempt += 1;
+        const delayMs = Math.min(8000, 1000 * Math.pow(1.6, Math.min(reconnectAttempt - 1, 5)));
+        syncText.textContent = `Offline (${Math.round(delayMs / 1000)}s)`;
+        connBannerText.textContent = `Lost connection to Mac Studio. Retrying in ${Math.round(delayMs / 1000)}s…`;
+        connBanner.classList.add("show");
+        updateShutterButton();
+        reconnectTimer = setTimeout(connectWS, delayMs);
+      };
+
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (msg.type === "clock_pong") {
+          const t1 = Date.now();
+          const rtt = t1 - msg.t0;
+          const offset = msg.server_time_ms - (t1 - rtt / 2);
+          syncSamples.push({ rtt, offset });
+          if (syncSamples.length >= 4) {
+            const sorted = [...syncSamples].sort((a, b) => a.rtt - b.rtt);
+            const best = sorted.slice(0, Math.min(4, sorted.length));
+            rttMs = best.reduce((s, x) => s + x.rtt, 0) / best.length;
+            clockOffsetMs = best.reduce((s, x) => s + x.offset, 0) / best.length;
+            syncText.textContent = `Synced · ${Math.round(rttMs)}ms`;
+            sendDeviceStatus(true);
+          }
+        } else if (msg.type === "fire_shutter") {
+          scheduleSyncedCapture(msg.pair_id, msg.fire_at_server_ms);
+        } else if (msg.type === "set_torch") {
+          setTorch(!!msg.enabled);
+        } else if (msg.type === "rig_updated") {
+          updateRigBarUI(msg.rig);
+        } else if (msg.type === "rig_button" && msg.event) {
+          handleRigButtonEvent(msg.event);
+        } else if (msg.type === "autoscan_update") {
+          if (msg.rig) updateRigBarUI(msg.rig);
+          handleAutoScanUpdate(msg.auto_scan);
+        }
+      };
+    }
+
+    function updateRigBarUI(rig) {
+      rigConnected = !!(rig && rig.connected);
+      rigSimulated = !!(rig && rig.is_simulated);
+      const btnReady = rigConnected && (rig.button_ready !== false);
+      const ratio = Number(rig?.elevation_gear_ratio ?? 1.0);
+      const elevMode = rig?.elev_mode || (rig?.rig_profile === "xl_450" || ratio >= 2.0 ? "stepper" : "servo");
+      const isXl = rig?.rig_profile === "xl_450" || elevMode === "stepper" || ratio >= 2.0;
+      const ratioStr = Number.isInteger(ratio) ? `${ratio}:1` : `${ratio.toFixed(2).replace(/0$/, "")}:1`;
+      const profileLabel = isXl ? `AutoRig XL · Planetary ${ratioStr}` : `Compact · Servo ${ratioStr}`;
+      const armHomed = Boolean(rig?.arm_homed);
+
+      const profBadge = document.getElementById("phoneRigProfileBadge");
+      if (profBadge) profBadge.textContent = profileLabel;
+      const homedBadge = document.getElementById("phoneArmHomedBadge");
+      if (homedBadge) {
+        homedBadge.style.display = isXl ? "inline-flex" : "none";
+        homedBadge.textContent = armHomed ? "Arm Homed ✓" : "Home Required";
+        homedBadge.style.background = armHomed ? "rgba(16,185,129,0.2)" : "rgba(245,158,11,0.18)";
+        homedBadge.style.color = armHomed ? "#34d399" : "#fbbf24";
+      }
+      document.getElementById("btnPhoneProfileCompact")?.classList.toggle("active", !isXl);
+      document.getElementById("btnPhoneProfileXl")?.classList.toggle("active", isXl);
+      const xlRow = document.getElementById("phoneXlGearRatioRow");
+      if (xlRow) xlRow.style.display = isXl ? "flex" : "none";
+      const dirRow = document.getElementById("phoneXlDirInvertRow");
+      if (dirRow) dirRow.style.display = isXl ? "flex" : "none";
+      const chkDir = document.getElementById("chkPhoneElevDirInvert");
+      if (chkDir) chkDir.checked = Boolean(rig?.elev_dir_invert);
+      const homeBanner = document.getElementById("phoneHomeArmBanner");
+      if (homeBanner) homeBanner.style.display = (rigConnected && isXl && !armHomed) ? "flex" : "none";
+      const xlSel = document.getElementById("phoneXlGearRatioSelect");
+      if (xlSel && isXl) {
+        xlSel.value = Math.abs(ratio - 5.18) < 0.5 ? "5.18" : Math.abs(ratio - 13.73) < 0.8 ? "13.73" : "10";
+      }
+
+      if (rigConnected) {
+        rigBar.className = "rig-bar";
+        rigDot.className = "dot ok";
+        const rssiStr = rig.rssi != null ? ` (${rig.rssi} dBm)` : "";
+        const xlTag = isXl ? ` · XL ${ratioStr}` : "";
+        rigStatusLabel.textContent = rigSimulated ? `Simulated Rig${xlTag}` : `ESP32 Live${xlTag}${rssiStr}`;
+        rigBtnArmedPill.classList.toggle("show", btnReady);
+        btnRigAutoScan.style.display = "inline-block";
+        btnRigTestMobile.style.display = "inline-block";
+        btnRigRetry.textContent = "⚡";
+        rigSheetTelemetry.textContent = `Connected: ${rig.hostname || rig.url || "ESP32"} · ${profileLabel}${isXl ? (armHomed ? " · Arm Homed ✓" : " · Home Required") : ""}${rig.fw_version ? ` · v${rig.fw_version}` : ""}${rssiStr}${rig.latency_ms != null ? ` · ${Math.round(rig.latency_ms)} ms` : ""}${btnReady ? " · GPIO 27 Armed ✓" : ""}`;
+      } else {
+        rigBar.className = "rig-bar offline";
+        rigDot.className = "dot warn";
+        rigStatusLabel.textContent = "Manual Lazy Susan Mode";
+        rigBtnArmedPill.classList.remove("show");
+        btnRigAutoScan.style.display = "none";
+        btnRigTestMobile.style.display = "none";
+        btnRigRetry.textContent = "⚡ Rig";
+        rigSheetTelemetry.textContent = "Not connected yet. Tap Auto-Discover Rigs or enter an IP / mDNS hostname.";
+      }
+      updateFinishButton();
+    }
+
+    function updateFinishButton() {
+      btnFinishBuild.style.display = (!autoScanActive && shotsTaken >= 6) ? "inline-block" : "none";
+    }
+
+    function handleAutoScanUpdate(as) {
+      if (!as) return;
+      autoScanActive = as.status === "running";
+      if (autoScanActive) {
+        autoscanHud.classList.add("show");
+        btnRigAutoScan.textContent = "■ Stop";
+        btnRigAutoScan.className = "auto-scan-btn stop";
+        const pct = as.total_shots ? Math.round((as.completed_shots / as.total_shots) * 100) : 0;
+        asProgFill.style.width = `${pct}%`;
+        asHudTitle.textContent = `● Ring ${as.ring_index || 1}/${as.total_rings || 2} (${Math.round(as.arm_deg || 20)}°)`;
+        asHudCount.textContent = `${as.completed_shots} / ${as.total_shots}`;
+        asHudMsg.textContent = as.message || "Scanning…";
+      } else {
+        autoscanHud.classList.remove("show");
+        btnRigAutoScan.textContent = "● Auto-Scan 360°";
+        btnRigAutoScan.className = "auto-scan-btn";
+        if (as.status === "completed") {
+          doneTitle.textContent = "360° Auto-Scan Complete!";
+          doneDesc.textContent = "OrbitScan Studio is building your calibrated millimeter STL. Open Studio to inspect, measure, or send to an extension.";
+          doneOverlay.classList.add("show");
+        } else if (as.status === "failed") {
+          showToast("Auto-Scan Error", { sub: as.message || "Check ESP32 power", tone: "error" });
+        }
+      }
+      updateFinishButton();
+    }
+
+    async function probeAutoRig(fallbackSim = false) {
+      rigStatusLabel.textContent = "Connecting Lazy Susan…";
+      try {
+        const res = await fetch("/api/rig/auto-connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fallback_simulator: fallbackSim }),
+        });
+        const data = await res.json();
+        updateRigBarUI(data.rig);
+        if (data.connected) {
+          showToast(data.rig?.is_simulated ? "Simulated Rig Ready" : "ESP32 Lazy Susan Connected", {
+            sub: "Tap Auto-Scan 360° for hands-free capture.",
+            tone: "pass",
+          });
+        }
+      } catch (_) {
+        updateRigBarUI({ connected: false });
+      }
+    }
+
+    async function launchRigAutoScanNow() {
+      if (!sessionId) return;
+      if (aeafSupported && !aeafLocked) {
+        await toggleAeAfLock();
+      }
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/start`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            elevation_angles: [18, 38, 58],
+            shots_per_ring: 18,
+            settle_ms: 450,
+            auto_reconstruct: document.getElementById("benchAutoReconChk")?.checked ?? true,
+            auto_connect_rig: true,
+            detail: "full",
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        handleAutoScanUpdate(await res.json());
+      } catch (err) {
+        showToast("Could not start Auto-Scan", { sub: err.message, tone: "error" });
+      }
+    }
+
+    function scheduleSyncedCapture(pairId, fireAtServerMs) {
+      if (!stream || !video.videoWidth) return;
+      if (isCapturing) {
+        showToast("Previous shot still uploading", { sub: "Hold steady a moment before firing again.", tone: "warn" });
+        return;
+      }
+      const targetLocalMs = fireAtServerMs - clockOffsetMs;
+      const waitMs = targetLocalMs - Date.now();
+
+      const execute = () => {
+        while (Date.now() < targetLocalMs && (targetLocalMs - Date.now()) < 20) {}
+        const actualServerMs = Date.now() + clockOffsetMs;
+        const skewMs = actualServerMs - fireAtServerMs;
+        captureAndUpload(pairId, skewMs);
+      };
+
+      if (waitMs > 18) {
+        setTimeout(execute, waitMs - 10);
+      } else {
+        execute();
+      }
+    }
+
+    async function captureAndUpload(pairId, skewMs) {
+      if (isCapturing) return;
+      if (!sessionId) {
+        showToast("Cannot upload: missing session ID", { tone: "error" });
+        return;
+      }
+      if (!stream || !video.videoWidth) {
+        showToast("Camera not ready yet", { tone: "warn" });
+        return;
+      }
+      isCapturing = true;
+      updateShutterButton();
+      try {
+        playShutterClick(true);
+        flashEl.classList.add("firing");
+        setTimeout(() => flashEl.classList.remove("firing"), 180);
+
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        captureCanvas.width = w;
+        captureCanvas.height = h;
+        const ctx = captureCanvas.getContext("2d");
+        ctx.drawImage(video, 0, 0, w, h);
+
+        const blob = await new Promise(resolve => captureCanvas.toBlob(resolve, "image/jpeg", 0.95));
+        if (!blob) throw new Error("Failed to encode JPEG frame");
+
+        showToast(`Uploading ${pairId}…`, { sub: `Skew ${skewMs >= 0 ? "+" : ""}${Math.round(skewMs)}ms · ${(blob.size / 1024).toFixed(0)} KB`, sticky: true });
+
+        const form = new FormData();
+        form.append("file", blob, `${pairId}_${role}.jpg`);
+        form.append("camera_role", role);
+        form.append("pair_id", pairId);
+        form.append("device_name", deviceName);
+        form.append("capture_skew_ms", String(Math.round(skewMs * 10) / 10));
+
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/upload`, {
+          method: "POST",
+          body: form,
+        });
+        if (!resp.ok) {
+          const errJson = await resp.json().catch(() => ({}));
+          throw new Error(errJson.detail || `HTTP ${resp.status}`);
+        }
+        const rec = await resp.json();
+        shotsTaken += 1;
+        updateFinishButton();
+        const mk = rec.analysis?.pose?.detected_markers ?? 0;
+        const el = rec.analysis?.pose?.elevation_deg;
+        const qScore = rec.analysis?.quality_score;
+        const ringTag = el != null ? (el < 35 ? `${el}° Low` : `${el}° High`) : "No pose";
+        const verdict = rec.analysis?.verdict || "pass";
+        const tone = verdict === "reject" ? "error" : verdict === "warn" ? "warn" : "pass";
+        const warnHint = (rec.analysis?.warnings && rec.analysis.warnings[0]) || `${mk} ArUco tags · ${ringTag}`;
+        showToast(`Shot #${shotsTaken} · ${verdict.toUpperCase()}`, {
+          sub: warnHint,
+          badge: qScore != null ? `${qScore}/100` : `${mk} mk`,
+          tone,
+        });
+      } catch (err) {
+        playShutterClick(false);
+        flashEl.classList.add("error");
+        setTimeout(() => flashEl.classList.remove("error"), 220);
+        showToast("Upload failed", { sub: err.message, tone: "error" });
+      } finally {
+        isCapturing = false;
+        updateShutterButton();
+      }
+    }
+
+    async function setTorch(enable) {
+      if (!videoTrack) return;
+      try {
+        const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        if (!caps.torch) {
+          showToast("Torch not supported on this lens", { tone: "warn" });
+          return;
+        }
+        await videoTrack.applyConstraints({ advanced: [{ torch: enable }] });
+        torchOn = enable;
+        btnTorch.textContent = torchOn ? "Torch: On" : "Torch: Off";
+        btnTorch.classList.toggle("active", torchOn);
+      } catch (err) {
+        showToast("Torch toggle failed", { sub: err.message, tone: "warn" });
+      }
+    }
+
+    // Live specular glare meter on center plastic part zone (runs every 450ms)
+    setInterval(() => {
+      if (!stream || !video.videoWidth) return;
+      const mctx = meterCanvas.getContext("2d", { willReadFrequently: true });
+      mctx.drawImage(video, 0, 0, 160, 120);
+      const imgData = mctx.getImageData(40, 30, 80, 60).data;
+      let clipped = 0;
+      const total = 80 * 60;
+      for (let i = 0; i < imgData.length; i += 4) {
+        if (imgData[i] >= 248 && imgData[i + 1] >= 248 && imgData[i + 2] >= 248) clipped++;
+      }
+      const pct = (clipped / total) * 100;
+      glareHud.textContent = `Glare: ${pct.toFixed(1)}%`;
+      glareHud.className = "hud-chip " + (pct > 12 ? "bad" : pct > 6 ? "warn" : "ok");
+    }, 450);
+
+    // Periodic background clock drift refresh
+    setInterval(runClockSyncBurst, 15000);
+
+    btnStart.addEventListener("click", async () => {
+      btnStart.disabled = true;
+      btnStart.textContent = sessionId ? "Starting Camera…" : "Creating Scan Session…";
+      startError.style.display = "none";
+      try {
+        // Standalone downstairs flow: auto-create session with Autopilot config if opened without ?session=
+        if (!sessionId) {
+          const partName = document.getElementById("benchPartName").value.trim() || `Bench Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+          const matPreset = document.getElementById("benchMatPresetSelect").value || "standard";
+          const createRes = await fetch("/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: partName,
+              mat_preset: matPreset,
+              capture_mode: "single",
+            }),
+          });
+          if (!createRes.ok) throw new Error(`Could not create session (HTTP ${createRes.status})`);
+          const created = await createRes.json();
+          sessionId = created.id;
+          document.getElementById("gateMeta").textContent = `Session: ${created.name}`;
+        }
+
+        btnStart.textContent = "Starting Camera…";
+        enableTiltHUD();
+        await startCamera();
+        cameraStarted = true;
+        startGate.style.display = "none";
+        updateShutterButton();
+        connectWS();
+        probeAutoRig(false);
+      } catch (err) {
+        btnStart.disabled = false;
+        btnStart.textContent = "Retry Bench Scan";
+        startError.textContent = `Setup error: ${err.message}. Ensure this page is open over HTTPS on local Wi-Fi and tap Allow for camera.`;
+        startError.style.display = "block";
+      }
+    });
+
+    function startAutoScanWithCountdown() {
+      if (autoScanActive || countdownTimer) return;
+      let sec = 3;
+      countdownNum.textContent = String(sec);
+      countdownOverlay.classList.add("show");
+      playShutterClick(true);
+      countdownTimer = setInterval(() => {
+        sec -= 1;
+        if (sec > 0) {
+          countdownNum.textContent = String(sec);
+          playShutterClick(true);
+        } else {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+          countdownOverlay.classList.remove("show");
+          launchRigAutoScanNow();
+        }
+      }, 1000);
+    }
+
+    async function stopActiveAutoScan() {
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; countdownOverlay.classList.remove("show"); }
+      if (autoScanActive && sessionId) {
+        await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/stop`, { method: "POST" }).catch(() => {});
+      }
+    }
+
+    function handleRigButtonEvent(ev, { silentPrime = false } = {}) {
+      if (!ev || !ev.event_id) return;
+      if (seenButtonEventIds.has(ev.event_id)) return;
+      seenButtonEventIds.add(ev.event_id);
+      if (seenButtonEventIds.size > 80) {
+        const first = seenButtonEventIds.values().next().value;
+        seenButtonEventIds.delete(first);
+      }
+      if (silentPrime) return;
+
+      const label = ev.source === "simulated" ? "Test Rig Button" : "Physical Start Button";
+      if (ev.action === "abort_scan") {
+        playShutterClick(false);
+        showToast(`${label}: Long-Press Abort`, { sub: "Stopping scan & homing rig safely.", tone: "warn" });
+        stopActiveAutoScan();
+      } else if (ev.action === "start_scan") {
+        playShutterClick(true);
+        setTimeout(() => playShutterClick(true), 120);
+        if (!cameraStarted || !sessionId) {
+          showToast(`${label} Pressed!`, { sub: "Tap Start Bench Scan first to enable the camera.", tone: "warn" });
+          return;
+        }
+        showToast(`${label} Pressed!`, { sub: "Starting automated 360° scan sequence…", tone: "pass" });
+        startAutoScanWithCountdown();
+      }
+    }
+
+    async function fetchRigStatusOnce() {
+      try {
+        const res = await fetch("/api/rig/status");
+        if (!res.ok) return;
+        const st = await res.json();
+        updateRigBarUI(st);
+        if (st.last_button_event) {
+          handleRigButtonEvent(st.last_button_event, { silentPrime: !buttonListenerPrimed });
+        }
+        buttonListenerPrimed = true;
+      } catch (_) {}
+    }
+
+    function connectRigEventsSSE() {
+      if (rigSseReconnectTimer) { clearTimeout(rigSseReconnectTimer); rigSseReconnectTimer = null; }
+      if (rigEventSource) { try { rigEventSource.close(); } catch (_) {} rigEventSource = null; }
+      if (typeof EventSource === "undefined") {
+        if (!rigFallbackPollTimer) rigFallbackPollTimer = setInterval(fetchRigStatusOnce, 3500);
+        return;
+      }
+      const es = new EventSource("/api/rig/events");
+      rigEventSource = es;
+
+      es.onopen = () => {
+        if (rigEventSource !== es) return;
+        if (rigFallbackPollTimer) { clearInterval(rigFallbackPollTimer); rigFallbackPollTimer = null; }
+      };
+      es.addEventListener("rig_status", (e) => {
+        try {
+          const st = JSON.parse(e.data);
+          updateRigBarUI(st);
+          if (st.last_button_event && !buttonListenerPrimed) {
+            handleRigButtonEvent(st.last_button_event, { silentPrime: true });
+          }
+          buttonListenerPrimed = true;
+        } catch (_) {}
+      });
+      es.addEventListener("rig_button", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          buttonListenerPrimed = true;
+          handleRigButtonEvent(ev, { silentPrime: false });
+        } catch (_) {}
+      });
+      es.onerror = () => {
+        if (rigEventSource !== es) return;
+        try { es.close(); } catch (_) {}
+        rigEventSource = null;
+        if (!rigFallbackPollTimer) rigFallbackPollTimer = setInterval(fetchRigStatusOnce, 3500);
+        rigSseReconnectTimer = setTimeout(connectRigEventsSSE, 4000);
+      };
+    }
+
+    async function loadPublicConfig() {
+      try {
+        const res = await fetch("/api/config/public");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        document.getElementById("phoneFooterVersion").textContent =
+          `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "3.0.0"} · ${cfg.license || "AGPLv3"}`;
+        const repo = document.getElementById("phoneFooterRepo");
+        if (cfg.repo_url) {
+          repo.href = cfg.repo_url;
+          repo.style.display = "inline";
+        }
+        const don = document.getElementById("phoneFooterDonate");
+        if (cfg.donation_url) {
+          don.href = cfg.donation_url;
+          don.style.display = "inline";
+        }
+        if (cfg.auth_required) {
+          document.getElementById("phoneTokenRow").style.display = "flex";
+        }
+      } catch (_) {}
+    }
+
+    function openRigSheet() {
+      rigSheet.classList.add("show");
+      fetchRigStatusOnce();
+    }
+    function closeRigSheet() { rigSheet.classList.remove("show"); }
+    document.getElementById("btnCloseRigSheet").addEventListener("click", closeRigSheet);
+    rigSheet.addEventListener("click", (e) => { if (e.target === rigSheet) closeRigSheet(); });
+    document.getElementById("btnOpenRigSheetGate").addEventListener("click", openRigSheet);
+    btnRigRetry.addEventListener("click", openRigSheet);
+
+    async function connectRigUrl(url) {
+      rigStatusLabel.textContent = "Connecting rig…";
+      try {
+        const res = await fetch("/api/rig/connect", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const rig = await res.json();
+        updateRigBarUI(rig);
+        showToast(rig.is_simulated ? "Simulated Rig Ready" : "ESP32 Rig Connected", { sub: url, tone: "pass" });
+        closeRigSheet();
+      } catch (err) {
+        showToast("Rig connect failed", { sub: err.message, tone: "error" });
+      }
+    }
+
+    document.getElementById("btnPhoneConnectUrl").addEventListener("click", () => {
+      connectRigUrl(document.getElementById("phoneRigUrlInput").value.trim() || "http://orbitscan-rig.local");
+    });
+    document.getElementById("btnPhoneSimRig").addEventListener("click", () => connectRigUrl("mock://simulator"));
+
+    document.getElementById("btnPhoneDiscoverRigs").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "Scanning LAN…";
+      phoneDiscoveredList.style.display = "flex";
+      phoneDiscoveredList.innerHTML = `<div style="font-size:11.5px;color:var(--muted);">Scanning local Wi-Fi for ESP32 rigs…</div>`;
+      try {
+        const res = await fetch("/api/rig/discover", { method: "POST" });
+        const out = await res.json();
+        const rigs = out.rigs || [];
+        if (!rigs.length) {
+          phoneDiscoveredList.innerHTML = "";
+          const emptyDiv = document.createElement("div");
+          emptyDiv.style.cssText = "font-size:11.5px;color:var(--muted);";
+          emptyDiv.textContent = `No rigs found (${out.scanned_count || 0} checked). Use the 3-step setup guide below or Simulate.`;
+          phoneDiscoveredList.appendChild(emptyDiv);
+        } else {
+          phoneDiscoveredList.innerHTML = "";
+          rigs.forEach(r => {
+            const card = document.createElement("div");
+            card.className = "disc-rig-card";
+            const info = document.createElement("div");
+            info.style.minWidth = "0";
+            const title = document.createElement("div");
+            title.style.cssText = "font-weight:700;font-size:12.5px;";
+            title.textContent = String(r.hostname || r.url || "ESP32");
+            const sub = document.createElement("div");
+            sub.style.cssText = "font-size:11px;color:var(--muted);";
+            sub.textContent = `${r.url || ""}${r.rssi != null ? ` · ${r.rssi} dBm` : ""}${r.button_ready ? " · Button ✓" : ""}`;
+            info.appendChild(title);
+            info.appendChild(sub);
+            const cBtn = document.createElement("button");
+            cBtn.type = "button";
+            cBtn.className = "auto-scan-btn";
+            cBtn.style.cssText = "padding:6px 11px;min-height:34px;font-size:12px;";
+            cBtn.textContent = "Connect";
+            cBtn.addEventListener("click", () => connectRigUrl(r.url));
+            card.appendChild(info);
+            card.appendChild(cBtn);
+            phoneDiscoveredList.appendChild(card);
+          });
+        }
+      } catch (err) {
+        phoneDiscoveredList.innerHTML = "";
+        const errDiv = document.createElement("div");
+        errDiv.style.cssText = "font-size:11.5px;color:#fca5a5;";
+        errDiv.textContent = `Discovery error: ${err?.message || String(err)}`;
+        phoneDiscoveredList.appendChild(errDiv);
+      } finally {
+        btn.disabled = false; btn.textContent = "🔍 Auto-Discover Rigs";
+      }
+    });
+
+    async function fireTestRigButtonMobile() {
+      try {
+        const res = await fetch("/api/rig/simulate-button", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: autoScanActive ? "abort_scan" : "start_scan", press_ms: autoScanActive ? 1600 : 180 }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const out = await res.json();
+        if (out.event) handleRigButtonEvent(out.event);
+        closeRigSheet();
+      } catch (err) {
+        showToast("Test button failed", { sub: err.message, tone: "error" });
+      }
+    }
+    async function setPhoneRigProfile(profile, ratioOverride = null) {
+      const isXl = profile === "xl_450";
+      const elevMode = isXl ? "stepper" : "servo";
+      const ratio = isXl ? Number(ratioOverride || document.getElementById("phoneXlGearRatioSelect")?.value || 10.0) : 1.0;
+      const ratioLabel = Number.isInteger(ratio) ? `${ratio}:1` : `${ratio.toFixed(2).replace(/0$/, "")}:1`;
+      const warnMsg = isXl
+        ? `Only switch to AutoRig XL (Planetary NEMA 17 · ${ratioLabel} + 2nd TMC2209) if your rig physically has the planetary elevation stepper and 15° home microswitch — mismatching the drive mode or gear ratio can slam the phone arm into the frame! You must Home the arm after switching. Continue?`
+        : "Only switch to Compact (Servo 1:1) if your rig physically uses a direct-drive hobby servo without the AutoRig XL planetary NEMA 17 gearbox — mismatching the drive mode can slam the phone arm into the frame! Continue?";
+      if (!window.confirm(warnMsg)) return;
+      try {
+        const res = await fetch("/api/rig/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            rig_profile: profile,
+            elev_mode: elevMode,
+            elevation_gear_ratio: ratio,
+            confirm_hardware: true,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const st = await res.json();
+        updateRigBarUI(st.rig || st);
+        showToast(isXl ? `AutoRig XL (Planetary ${ratioLabel}) Active` : "Compact (Servo 1:1) Active", { tone: "pass" });
+      } catch (err) {
+        showToast("Rig profile update failed", { sub: err.message, tone: "error" });
+      }
+    }
+    document.getElementById("btnPhoneProfileCompact").addEventListener("click", () => setPhoneRigProfile("compact"));
+    document.getElementById("btnPhoneProfileXl").addEventListener("click", () => setPhoneRigProfile("xl_450"));
+    document.getElementById("phoneXlGearRatioSelect").addEventListener("change", (e) => setPhoneRigProfile("xl_450", Number(e.target.value)));
+    document.getElementById("chkPhoneElevDirInvert").addEventListener("change", async (e) => {
+      const chk = e.currentTarget;
+      const nextVal = !!chk.checked;
+      const warnMsg = `Toggle Invert Elevation Direction ${nextVal ? "ON" : "OFF"}? This reverses planetary stepper rotation and clears Arm Homed — remove phone and test -2° Probe first. Continue?`;
+      if (!window.confirm(warnMsg)) {
+        chk.checked = !nextVal;
+        return;
+      }
+      try {
+        const res = await fetch("/api/rig/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ elev_dir_invert: nextVal, confirm_hardware: true }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const st = await res.json();
+        updateRigBarUI(st.rig || st);
+        showToast(`Elevation Direction ${nextVal ? "Inverted" : "Normal"}`, { sub: "Test -2° Probe (no phone) before homing.", tone: "pass" });
+      } catch (err) {
+        chk.checked = !nextVal;
+        showToast("Direction update failed", { sub: err.message, tone: "error" });
+      }
+    });
+    document.getElementById("btnPhoneProbeArm").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "Probing…";
+      try {
+        const res = await fetch("/api/rig/jog", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ arm_probe_deg: -2.0 }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        updateRigBarUI(await res.json());
+        showToast("Tested -2° Probe", { sub: "Should tilt DOWN toward 15° switch. If UP, toggle Invert Direction.", tone: "pass" });
+      } catch (err) {
+        showToast("Direction probe failed", { sub: err.message, tone: "error" });
+      } finally {
+        btn.disabled = false; btn.textContent = "Test -2° Probe";
+      }
+    });
+    document.getElementById("btnPhoneHomeArm").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "Homing Arm…";
+      try {
+        const res = await fetch("/api/rig/jog", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ home: true }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        updateRigBarUI(await res.json());
+        showToast("Arm Homed ✓", { sub: "15° microswitch zero calibrated.", tone: "pass" });
+      } catch (err) {
+        showToast("Home Arm failed", { sub: err.message, tone: "error" });
+      } finally {
+        btn.disabled = false; btn.textContent = "Home Arm Now";
+      }
+    });
+
+    document.getElementById("btnPhoneTestRigButton").addEventListener("click", fireTestRigButtonMobile);
+    btnRigTestMobile.addEventListener("click", fireTestRigButtonMobile);
+
+    document.getElementById("btnPhoneSaveToken").addEventListener("click", async () => {
+      const val = document.getElementById("phoneApiTokenInput").value.trim();
+      if (!val) {
+        showToast("Enter your LAN API token", { tone: "warn" });
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: val }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        document.getElementById("phoneApiTokenInput").value = "";
+        showToast("Signed in via secure session cookie", { tone: "pass" });
+        connectRigEventsSSE();
+        if (sessionId) connectWS();
+      } catch (err) {
+        showToast("Sign-in failed", { sub: err.message, tone: "error" });
+      }
+    });
+
+    btnRigAutoScan.addEventListener("click", async () => {
+      if (autoScanActive) {
+        await stopActiveAutoScan();
+        return;
+      }
+      startAutoScanWithCountdown();
+    });
+
+    loadPublicConfig();
+    fetchRigStatusOnce();
+    connectRigEventsSSE();
+
+    document.getElementById("btnCancelCountdown").addEventListener("click", () => {
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+      countdownOverlay.classList.remove("show");
+    });
+
+    btnFinishBuild.addEventListener("click", async () => {
+      if (!sessionId) return;
+      btnFinishBuild.disabled = true;
+      btnFinishBuild.textContent = "Starting Build…";
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reconstruct`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ detail: "full", sensitivity: "high" }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        doneTitle.textContent = "3D Build Started!";
+        doneDesc.textContent = "OrbitScan Studio is reconstructing your calibrated millimeter STL. Open Studio to inspect, measure, or send to an extension.";
+        doneOverlay.classList.add("show");
+      } catch (err) {
+        showToast("Build could not start", { sub: err.message, tone: "error" });
+      } finally {
+        btnFinishBuild.disabled = false;
+        btnFinishBuild.textContent = "Finish & Build →";
+      }
+    });
+
+    document.getElementById("btnScanNextPart").addEventListener("click", () => {
+      doneOverlay.classList.remove("show");
+      sessionId = "";
+      shotsTaken = 0;
+      shotPill.textContent = "0 shots";
+      document.getElementById("benchPartName").value = "";
+      benchQuickForm.style.display = "flex";
+      btnStart.disabled = false;
+      btnStart.textContent = "Start Bench Scan";
+      startGate.style.display = "flex";
+      disconnectWS();
+    });
+
+    document.getElementById("btnRetryWS").addEventListener("click", connectWS);
+    document.getElementById("syncPill").addEventListener("click", () => {
+      if (wsConnected) {
+        runClockSyncBurst();
+        showToast("Re-syncing shutter clock…", { tone: "info" });
+      } else {
+        connectWS();
+      }
+    });
+
+    cameraSelect.addEventListener("change", () => {
+      if (cameraSelect.value) {
+        startCamera(cameraSelect.value).catch(err => showToast("Lens switch failed", { sub: err.message, tone: "error" }));
+      }
+    });
+
+    btnTorch.addEventListener("click", () => setTorch(!torchOn));
+    btnLockAeAf.addEventListener("click", toggleAeAfLock);
+
+    btnTrigger.addEventListener("click", () => {
+      if (isCapturing) return;
+      const uid = `shot_${nodeBootTag}_${Date.now().toString(36)}_${String(shotsTaken + 1).padStart(3, "0")}`;
+      captureAndUpload(uid, 0);
+    });
+  </script>
+</body>
+</html>

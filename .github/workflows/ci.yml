@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-lint:
+    name: Python ${{ matrix.python-version }} Tests, Ruff Lint & Frontend Syntax
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      ORBITSCAN_DISABLE_BG_LOOPS: "1"
+      ORBITSCAN_SKIP_OSASCRIPT: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "pytest>=8.3.0" "pytest-asyncio>=0.24.0" "ruff==0.17.7"
+
+      - name: Run Ruff linter
+        run: ruff check backend tests cad tools extensions docs/wiring bin
+
+      - name: Run Pytest suite
+        run: pytest -v
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate inline frontend JavaScript
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          for page in (
+              "frontend/index.html",
+              "frontend/phone.html",
+              "docs/wiring/wiring_viewer.html",
+              "cad/motorized_rig/autorig_animation.html",
+              "cad/autorig_xl/autorig_xl_animation.html",
+          ):
+              p = Path(page)
+              if not p.exists():
+                  continue
+              html = p.read_text(encoding="utf-8")
+              scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.S | re.I)
+              for idx, src in enumerate(scripts):
+                  if not src.strip():
+                      continue
+                  with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tmp:
+                      tmp.write(src)
+                      tmp_path = tmp.name
+                  subprocess.run(["node", "--check", tmp_path], check=True)
+                  print(f"OK: {page} script block #{idx + 1}")
+          PY
+
+  pii-and-secret-hygiene:
+    name: PII & Secret Hygiene Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan tracked files for leaked personal paths, secrets & private keys
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          # Patterns built cleanly to avoid self-matching
+          pat_macos_home = re.compile(r"/" + r"Users/[A-Za-z0-9._-]+/")
+          pat_private_key = re.compile(r"-----BEGIN " + r"(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")
+          pat_wifi_secret_file = Path("firmware/esp32_orbitscan_rig/include/secrets.h")
+          pat_aws_key = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
+          pat_gh_token = re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")
+
+          forbidden_files = [
+              pat_wifi_secret_file,
+              Path(".env"),
+          ]
+
+          failures: list[str] = []
+
+          for ff in forbidden_files:
+              if ff.exists():
+                  failures.append(f"Forbidden secret file tracked/present: {ff}")
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          skip_exts = {
+              ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".stl", ".obj",
+              ".ply", ".usdz", ".pdf", ".heic", ".zip", ".tar", ".gz", ".woff", ".woff2",
+          }
+
+          for rel in tracked:
+              p = Path(rel)
+              if not p.is_file() or p.suffix.lower() in skip_exts:
+                  continue
+              if rel.startswith(".certs/") or rel.startswith("scans/"):
+                  failures.append(f"Runtime/secret directory file tracked in git: {rel}")
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for lineno, line in enumerate(text.splitlines(), start=1):
+                  if pat_macos_home.search(line):
+                      failures.append(f"{rel}:{lineno}: personal home directory path detected")
+                  if pat_private_key.search(line):
+                      failures.append(f"{rel}:{lineno}: private key material detected")
+                  if pat_aws_key.search(line) or pat_gh_token.search(line):
+                      failures.append(f"{rel}:{lineno}: potential cloud/git token detected")
+
+          if failures:
+              print("PII / Secret Hygiene Check FAILED:")
+              for f in failures:
+                  print(f"  - {f}")
+              sys.exit(1)
+
+          print(f"PII / Secret Hygiene Check PASSED across {len(tracked)} tracked files.")
+          PY

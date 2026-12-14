@@ -1,0 +1,2454 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""OrbitScan Studio — Single-iPhone Motorized Multi-Angle Precision 3D Scanning Hub.
+
+Provides:
+- Local HTTPS FastAPI + WebSocket server for zero-install iOS Safari 48MP capture
+- Low-latency WebSocket clock & shutter alignment with motorized ESP32 Lazy Susan
+- Real-time optical quality gate (sharpness, specular glare, 6-DoF ArUco pose)
+- 1-Phone 3-Ring Multi-Elevation Coverage Radar (Low ~20° · Mid ~40° · High ~58°)
+- Native Apple Silicon RealityKit PhotogrammetrySession & optional COLMAP orchestration
+- Automatic Ortho-Mesh ArUco Millimeter Calibration, 2-Pass Flip Stitching & CAD STL export
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import functools
+import io
+import json
+import os
+import shutil
+import socket
+import time
+import uuid
+import weakref
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+import urllib.parse
+
+import qrcode
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+
+from backend.cad_agent import router as cad_agent_router
+from backend.cad_cleanup import cleanup_scan_for_cad_print
+from backend.calibration_mat import PRESETS, generate_calibration_mat_files
+from backend.dual_pass_stitch import stitch_dual_pass_meshes
+from backend import extensions
+from backend.extensions import router as extensions_router
+from backend.focus_stack import focus_stack_files
+from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
+from backend.mesh_metrology import calibrate_and_export_mesh
+from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
+from backend import notifier
+from backend.notifier import router as notifier_router
+from backend.photometric_stereo import process_photometric_stereo_files
+from backend.printer_profiles import (
+    check_part_fit,
+    get_printer_by_id,
+    list_printers_payload,
+    save_default_printer,
+)
+from backend.rig_controller import RigController, RigNotHomedError
+from backend.security import (
+    SESSION_COOKIE_NAME,
+    ensure_within_dir,
+    get_api_token,
+    get_rig_token,
+    make_session_cookie_value,
+    parse_cors_origins,
+    read_upload_limited,
+    verify_session_cookie_value,
+    verify_token_match,
+)
+from backend.tls_certs import detect_lan_ip, ensure_tls_certificate
+from backend.vision_pipeline import (
+    analyze_frame,
+    compute_coverage_radar,
+)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SCANS_DIR = ROOT_DIR / "scans"
+CALIBRATIONS_DIR = ROOT_DIR / "calibrations"
+MATS_DIR = ROOT_DIR / "assets" / "calibration_mats"
+CERTS_DIR = ROOT_DIR / ".certs"
+FRONTEND_DIR = ROOT_DIR / "frontend"
+SWIFT_ENGINE_BIN = ROOT_DIR / "swift-engine" / ".build" / "release" / "orbitscan-engine"
+
+SCANS_DIR.mkdir(parents=True, exist_ok=True)
+CALIBRATIONS_DIR.mkdir(parents=True, exist_ok=True)
+MATS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _now_ms() -> float:
+    return time.time() * 1000.0
+
+
+def _ensure_mats_exist() -> None:
+    for preset in ("standard", "macro", "xl_450"):
+        papers = ("letter", "a4", "poster") if preset == "xl_450" else ("letter", "a4")
+        for paper in papers:
+            pdf_path = MATS_DIR / f"orbitscan_mat_{preset}_{paper}.pdf"
+            if not pdf_path.exists():
+                generate_calibration_mat_files(MATS_DIR, preset_name=preset, paper=paper)  # type: ignore[arg-type]
+
+
+ALLOWED_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"})
+
+
+def _sanitize_token(raw: str, max_len: int = 64) -> str:
+    """Restrict form tokens (like pair_id) to safe filename characters."""
+    return "".join(ch for ch in str(raw or "") if ch.isalnum() or ch in ("-", "_"))[:max_len]
+
+
+def _validate_image_extension(filename: Optional[str], default_ext: str = ".jpg") -> str:
+    raw = str(filename or "").strip()
+    ext = Path(raw).suffix.lower() if raw else ""
+    if not ext:
+        return default_ext
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported image extension '{ext}'. Allowed: {', '.join(sorted(ALLOWED_IMAGE_EXTS))}",
+        )
+    return ext
+
+
+def _validate_safe_filename(filename: str) -> str:
+    raw = str(filename or "").strip()
+    if not raw or ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw or raw.startswith("."):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    return raw
+
+
+def _session_dir(session_id: str) -> Path:
+    safe = "".join(ch for ch in session_id if ch.isalnum() or ch in ("-", "_"))
+    if not safe or safe != session_id:
+        raise HTTPException(status_code=400, detail="Invalid session_id")
+    try:
+        return ensure_within_dir(SCANS_DIR, SCANS_DIR / safe)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid session_id") from exc
+
+
+def _load_session(session_id: str) -> Dict:
+    sdir = _session_dir(session_id)
+    meta_path = sdir / "session.json"
+    if not meta_path.exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+    return json.loads(meta_path.read_text())
+
+
+def _save_session(session_id: str, data: Dict) -> None:
+    sdir = _session_dir(session_id)
+    sdir.mkdir(parents=True, exist_ok=True)
+    tmp = sdir / f"session.{uuid.uuid4().hex[:8]}.tmp"
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(sdir / "session.json")
+
+
+@functools.lru_cache(maxsize=64)
+def _render_qr_png(url: str) -> bytes:
+    qr = qrcode.QRCode(border=2, box_size=8)
+    qr.add_data(url)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0f172a", back_color="#ffffff")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _detect_heic_native_depth(path: Path) -> bool:
+    """Return True only if a HEIC/HEIF file actually carries an auxiliary depth image."""
+    if path.suffix.lower() not in (".heic", ".heif"):
+        return False
+    try:
+        import pillow_heif
+
+        hf = pillow_heif.open_heif(str(path))
+        aux = getattr(hf.info, "get", lambda *_: None)("aux") or {}
+        return any("depth" in str(k).lower() for k in aux.keys())
+    except Exception:
+        return False
+
+
+def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
+    """Summarize the best exportable millimeter STL + sharpest reference photos for extension handoff."""
+    sdir = _session_dir(session_id)
+    out_dir = sdir / "output"
+
+    stl_candidates = [
+        ("print_ready_cad_mm.stl", "cad_cleanup"),
+        ("stitched_full_360_mm.stl", "dual_pass_stitch"),
+        ("calibrated_part_mm.stl", "metrology"),
+    ]
+    best_stl = None
+    for fname, source in stl_candidates:
+        cand = out_dir / fname
+        if cand.exists() and cand.is_file():
+            best_stl = {
+                "filename": fname,
+                "source": source,
+                "url": f"/api/sessions/{session_id}/artifacts/{fname}",
+                "size_bytes": cand.stat().st_size,
+            }
+            break
+
+    # Pick verified dimensions matching the best available STL stage
+    dims = None
+    if best_stl is not None:
+        stage_report = data.get(best_stl["source"]) or {}
+        dims = stage_report.get("dimensions_mm")
+    if dims is None:
+        dims = (data.get("metrology") or {}).get("dimensions_mm")
+
+    frames = data.get("frames", [])
+    usable = [f for f in frames if f.get("analysis", {}).get("verdict") != "reject"]
+    pool = usable if usable else frames
+    ranked = sorted(
+        pool,
+        key=lambda f: (
+            int(f.get("analysis", {}).get("quality_score", 0)),
+            float(f.get("analysis", {}).get("quality", {}).get("sharpness_global", 0.0)),
+        ),
+        reverse=True,
+    )[:8]
+
+    reference_photos = [
+        {
+            "id": f.get("id"),
+            "filename": f.get("filename"),
+            "thumb_url": f.get("thumb_url"),
+            "image_url": f.get("image_url"),
+            "camera_role": f.get("camera_role"),
+            "quality_score": f.get("analysis", {}).get("quality_score"),
+        }
+        for f in ranked
+    ]
+
+    calibrated = bool((data.get("metrology") or {}).get("calibrated", False))
+    return {
+        "session_id": session_id,
+        "session_name": data.get("name"),
+        "ready": best_stl is not None,
+        "calibrated": calibrated,
+        "best_stl": best_stl,
+        "dimensions_mm": dims,
+        "reference_photos": reference_photos,
+        "reference_photo_count": len(reference_photos),
+    }
+
+
+class HubState:
+    def __init__(self) -> None:
+        self.lan_ip: str = detect_lan_ip()
+        self.port: int = int(os.environ.get("ORBITSCAN_PORT", "8443"))
+        self.protocol: str = "https"
+        # session_id -> set of WebSocket connections with metadata
+        self.clients: Dict[str, Dict[WebSocket, Dict]] = {}
+        self.active_jobs: Dict[str, Dict] = {}
+        self.rig = RigController()
+        self.auto_scans: Dict[str, Dict] = {}
+        self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
+        # (session_id, pair_id) -> list of uploaded frame dicts + asyncio.Event waiter
+        self.upload_waiters: Dict[tuple[str, str], tuple[asyncio.Event, List[Dict]]] = {}
+        # Per-(event_loop, session_id) asyncio locks to serialize session.json read-modify-write safely
+        self._session_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
+        # Cached Swift engine --check result: (mtime, checked_monotonic, ready)
+        self._swift_check_cache: Optional[tuple[float, float, bool]] = None
+        # Connected SSE queues for /api/rig/events
+        self.rig_sse_queues: Set[asyncio.Queue] = set()
+        self.rig.add_button_listener(self._on_rig_button_event)
+        self.rig.add_status_listener(self._on_rig_status_event)
+
+    async def _push_rig_sse(self, event_name: str, payload: Dict) -> None:
+        msg = (event_name, json.dumps(payload))
+        dead: List[asyncio.Queue] = []
+        for q in list(self.rig_sse_queues):
+            try:
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                q.put_nowait(msg)
+            except Exception:
+                dead.append(q)
+        for q in dead:
+            self.rig_sse_queues.discard(q)
+
+    async def _on_rig_button_event(self, event: Dict) -> None:
+        await self._push_rig_sse("rig_button", event)
+        for sid in list(self.clients.keys()):
+            await self.broadcast(sid, {"type": "rig_button", "event": event})
+
+    async def _on_rig_status_event(self, st: Dict) -> None:
+        await self._push_rig_sse("rig_status", st)
+
+    def session_lock(self, session_id: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        loop_locks = self._session_locks.get(loop)
+        if loop_locks is None:
+            loop_locks = {}
+            self._session_locks[loop] = loop_locks
+        lock = loop_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            loop_locks[session_id] = lock
+        return lock
+
+    async def check_swift_engine_ready(self) -> bool:
+        if not SWIFT_ENGINE_BIN.exists():
+            return False
+        try:
+            mtime = SWIFT_ENGINE_BIN.stat().st_mtime
+        except OSError:
+            return False
+        now = time.monotonic()
+        cached = self._swift_check_cache
+        if cached is not None and cached[0] == mtime and (now - cached[1]) < 60.0:
+            return cached[2]
+
+        ready = False
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(SWIFT_ENGINE_BIN),
+                "--check",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=8.0)
+            ready = proc.returncode == 0
+        except Exception:
+            ready = False
+        self._swift_check_cache = (mtime, now, ready)
+        return ready
+
+    def connected_devices(self, session_id: str) -> List[Dict]:
+        conns = self.clients.get(session_id, {})
+        devices = []
+        for meta in conns.values():
+            if meta.get("role") == "single":
+                devices.append({
+                    "client_id": meta["client_id"],
+                    "role": "single",
+                    "device_name": meta.get("device_name", "iPhone"),
+                    "rtt_ms": meta.get("rtt_ms"),
+                    "clock_offset_ms": meta.get("clock_offset_ms"),
+                    "resolution": meta.get("resolution"),
+                    "ready": meta.get("ready", False),
+                })
+        return devices
+
+    async def broadcast(self, session_id: str, payload: Dict, roles: Optional[Set[str]] = None) -> None:
+        conns = list(self.clients.get(session_id, {}).items())
+        dead: List[WebSocket] = []
+        text = json.dumps(payload)
+
+        async def _send_one(ws: WebSocket) -> None:
+            try:
+                await asyncio.wait_for(ws.send_text(text), timeout=2.5)
+            except Exception:
+                dead.append(ws)
+
+        targets = [ws for ws, meta in conns if roles is None or meta.get("role") in roles]
+        if targets:
+            await asyncio.gather(*(_send_one(ws) for ws in targets))
+        for ws in dead:
+            self.clients.get(session_id, {}).pop(ws, None)
+
+
+hub = HubState()
+
+def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
+    """Compute a plain-English 1-Phone guided next-step prompt (Low → Mid → High → Build)."""
+    frames = data.get("frames", [])
+    usable = [f for f in frames if f.get("analysis", {}).get("verdict") != "reject"]
+    cov = data.get("coverage") or {}
+    low_pct = float(cov.get("coverage_pct_low_el", 0.0))
+    mid_pct = float(cov.get("coverage_pct_mid_el", 0.0))
+    high_pct = float(cov.get("coverage_pct_high_el", 0.0))
+    has_model = bool(data.get("metrology"))
+
+    if has_model:
+        return {
+            "step": 3,
+            "ready_to_build": True,
+            "tone": "success",
+            "headline": "Calibrated Millimeter 3D Model Ready",
+            "hint": "Inspect your part on the 10 mm grid, use the 3D Caliper tool to verify key dimensions, or download calibrated_part_mm.stl.",
+        }
+
+    if len(usable) == 0:
+        if len(connected_devices) == 0:
+            return {
+                "step": 1,
+                "ready_to_build": False,
+                "tone": "info",
+                "headline": "Connect your iPhone (or import 48MP photos)",
+                "hint": "Scan the QR code with your iPhone, or click '+ Import 48MP Photos' to drop photos from AirDrop.",
+            }
+        return {
+            "step": 2,
+            "ready_to_build": False,
+            "tone": "info",
+            "headline": "iPhone connected — start your 360° multi-angle scan!",
+            "hint": "Press the physical Start button on your Lazy Susan (or click Start Motorized 360° Scan), or capture manually at ~20° low → ~40° mid → ~58° high.",
+        }
+
+    if low_pct < 75.0 and len(usable) < 20:
+        return {
+            "step": 2,
+            "ready_to_build": len(usable) >= 12,
+            "tone": "info",
+            "headline": f"Pass 1 (Low ~20°): {int(low_pct)}% around 360° ({len(usable)} sharp shots)",
+            "hint": "Fill the outer cyan ring around the circle, keeping the perimeter ArUco markers visible.",
+        }
+    if mid_pct < 65.0 and len(usable) < 32:
+        return {
+            "step": 2,
+            "ready_to_build": len(usable) >= 14,
+            "tone": "info",
+            "headline": f"Pass 2 (Mid ~40°): Raise your iPhone! ({int(mid_pct)}% mid ring)",
+            "hint": "Tilt up to ~35–45° and orbit around 360° to fill the middle violet ring for clean sidewalls and bevels.",
+        }
+    if high_pct < 65.0:
+        return {
+            "step": 2,
+            "ready_to_build": len(usable) >= 16,
+            "tone": "warn",
+            "headline": f"Pass 3 (High ~58°): Steep top-down ring! ({int(high_pct)}% high ring)",
+            "hint": "Tilt up to ~50–60° and orbit around 360° to fill the inner amber ring for crisp top faces & screw holes.",
+        }
+
+    return {
+        "step": 3,
+        "ready_to_build": True,
+        "tone": "success",
+        "headline": f"Excellent 3-ring coverage! {len(usable)} sharp locked views ready",
+        "hint": "Click 'Build Calibrated Millimeter 3D Model' to run Apple Silicon GPU reconstruction + ArUco metrology.",
+    }
+
+
+MAX_WS_CONNECTIONS = 32
+MAX_SSE_SUBSCRIBERS = 32
+MAX_RIG_DISCOVER_EXTRA_URLS = 16
+DEFAULT_REPO_URL = "https://github.com/hone1er/orbitscan-studio"
+
+
+async def _fetch_jobs_for_status_watcher() -> List[Dict]:
+    """Poll jobs across any live configured extensions for optional status notifications."""
+    exts = await extensions.discover_extensions()
+    live = [e for e in exts if e.get("connected") and e.get("url")]
+    if not live:
+        return []
+    jobs: List[Dict] = []
+    for ext in live:
+        try:
+            res = await extensions.api_extension_jobs(ext["id"])
+            for j in res.get("jobs") or []:
+                if isinstance(j, dict):
+                    jobs.append(j)
+        except Exception:
+            continue
+    return jobs
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    await asyncio.to_thread(_ensure_mats_exist)
+    bg_enabled = (
+        os.environ.get("ORBITSCAN_DISABLE_BG_LOOPS") != "1"
+        and "PYTEST_CURRENT_TEST" not in os.environ
+    )
+    if bg_enabled:
+        notifier.start_status_watcher(_fetch_jobs_for_status_watcher, poll_interval_s=30.0)
+        hub.rig.start_monitor()
+    try:
+        yield
+    finally:
+        await hub.rig.stop_monitor()
+        await notifier.stop_status_watcher()
+        await hub.rig.disconnect()
+
+
+app = FastAPI(title="OrbitScan Studio", version="3.0.0", lifespan=_lifespan)
+_cors_origins = parse_cors_origins()
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-OrbitScan-Token"],
+    )
+
+
+def _extract_request_token(request: Request) -> Optional[str]:
+    """Extract bearer/header token only (never query string, so secrets stay out of access logs)."""
+    hdr = request.headers.get("x-orbitscan-token")
+    if hdr:
+        return hdr.strip()
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return None
+
+
+def _is_authenticated_request(request: Request, api_token: str) -> bool:
+    provided = _extract_request_token(request)
+    if provided and verify_token_match(provided, api_token):
+        return True
+    cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_val and verify_session_cookie_value(cookie_val, api_token):
+        return True
+    return False
+
+
+def _is_allowed_ws_origin(ws: WebSocket) -> bool:
+    """Validate browser WebSocket Origin header to mitigate Cross-Site WebSocket Hijacking (CSWSH)."""
+    origin = ws.headers.get("origin")
+    if not origin:
+        # Native clients (iOS companion, CLI, TestClient) do not send an Origin header.
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin.strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+
+    norm_origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    allowed_cors = {o.rstrip("/").lower() for o in parse_cors_origins()}
+    if norm_origin in allowed_cors:
+        return True
+
+    host_hdr = (ws.headers.get("host") or "").strip().lower()
+    if not host_hdr:
+        return False
+    origin_host = parsed.netloc.lower()
+    if origin_host == host_hdr:
+        return True
+    # Normalize explicit default port (:443 for https, :80 for http)
+    default_port = 443 if parsed.scheme.lower() == "https" else 80
+    origin_port = parsed.port or default_port
+    if ":" in host_hdr and not host_hdr.startswith("["):
+        req_host, req_port_s = host_hdr.rsplit(":", 1)
+        try:
+            req_port = int(req_port_s)
+        except ValueError:
+            return False
+    else:
+        req_host = host_hdr.strip("[]")
+        req_port = default_port
+    return (parsed.hostname or "").lower() == req_host and origin_port == req_port
+
+
+def _extract_host_without_port(host_hdr: str) -> str:
+    raw = str(host_hdr or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end] if end != -1 else raw.strip("[]")
+    if ":" in raw:
+        return raw.rsplit(":", 1)[0]
+    return raw
+
+
+def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
+    """Enforce Host-header allowlist to mitigate DNS rebinding (especially in ORBITSCAN_NO_TLS=1 mode)."""
+    hostname = _extract_host_without_port(host_hdr)
+    if not hostname:
+        return False
+    allowed: Set[str] = {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        hub.lan_ip.lower(),
+        _mdns_hostname().lower(),
+    }
+    raw_sys_host = socket.gethostname().strip().lower()
+    if raw_sys_host:
+        allowed.add(raw_sys_host)
+    for extra in os.environ.get("ORBITSCAN_ALLOWED_HOSTS", "").split(","):
+        clean = _extract_host_without_port(extra)
+        if clean:
+            allowed.add(clean)
+    if hostname in ("testserver", "test") and (client_host == "testclient" or "PYTEST_CURRENT_TEST" in os.environ):
+        return True
+    return hostname in allowed
+
+
+@app.middleware("http")
+async def security_and_auth_middleware(request: Request, call_next):
+    host_hdr = request.headers.get("host", "")
+    client_host = (request.client.host if request.client else "") or ""
+    if host_hdr and not _is_trusted_host(host_hdr, client_host):
+        return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
+
+    path = request.url.path
+    # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
+    api_token = get_api_token()
+    if api_token and request.method != "OPTIONS" and path.startswith("/api/"):
+        public_paths = {"/api/health", "/api/config/public", "/api/auth/session", "/api/auth/logout"}
+        if path not in public_paths:
+            allowed = _is_authenticated_request(request, api_token)
+            if not allowed and path == "/api/rig/button-trigger":
+                rig_tok = get_rig_token()
+                provided = _extract_request_token(request)
+                if rig_tok and verify_token_match(provided, rig_tok):
+                    allowed = True
+            if not allowed:
+                resp = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Unauthorized: valid session cookie, X-OrbitScan-Token, or Bearer token required."},
+                )
+                resp.headers["X-Content-Type-Options"] = "nosniff"
+                resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+                resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+                return resp
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    return response
+
+
+app.include_router(extensions_router)
+app.include_router(notifier_router)
+app.include_router(cad_agent_router)
+
+
+@app.get("/api/health")
+async def health_check() -> Dict:
+    """Lightweight liveness check for OrbitScan Studio."""
+    return {"ok": True, "status": "ok", "version": "3.0.0"}
+
+
+@app.post("/api/auth/session")
+async def create_auth_session(
+    request: Request,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Response:
+    """Exchange a valid ORBITSCAN_API_TOKEN for an HttpOnly SameSite=Strict session cookie."""
+    api_token = get_api_token()
+    if not api_token:
+        return JSONResponse({"ok": True, "auth_required": False})
+    token = str((payload or {}).get("token") or "").strip()
+    if not verify_token_match(token, api_token):
+        raise HTTPException(status_code=401, detail="Invalid API token")
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    resp = JSONResponse({"ok": True, "auth_required": True})
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=make_session_cookie_value(api_token),
+        httponly=True,
+        samesite="strict",
+        secure=is_https,
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def clear_auth_session() -> Response:
+    """Clear the HttpOnly OrbitScan session cookie."""
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/config/public")
+async def public_config() -> Dict:
+    """Safe, unauthenticated public configuration for the OrbitScan Studio UI."""
+    repo_url = os.environ.get("ORBITSCAN_REPO_URL", "").strip() or DEFAULT_REPO_URL
+    return {
+        "project_name": "OrbitScan Studio",
+        "version": "3.0.0",
+        "license": "AGPL-3.0-or-later",
+        "hardware_license": "CERN-OHL-S-v2",
+        "repo_url": repo_url,
+        "donation_url": os.environ.get("ORBITSCAN_DONATION_URL", "").strip(),
+        "auth_required": bool(get_api_token()),
+        "hardware_button_supported": True,
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+async def studio_index() -> HTMLResponse:
+    html_path = FRONTEND_DIR / "index.html"
+    if not html_path.exists():
+        return HTMLResponse("<h1>OrbitScan Studio frontend missing</h1>", status_code=500)
+    return HTMLResponse(html_path.read_text())
+
+
+@app.get("/phone", response_class=HTMLResponse)
+async def phone_capture_page() -> HTMLResponse:
+    html_path = FRONTEND_DIR / "phone.html"
+    if not html_path.exists():
+        return HTMLResponse("<h1>OrbitScan Phone UI missing</h1>", status_code=500)
+    return HTMLResponse(html_path.read_text())
+
+
+def _mdns_hostname() -> str:
+    host = socket.gethostname().strip()
+    if not host:
+        return "localhost"
+    return host if host.endswith(".local") else f"{host}.local"
+
+
+@app.get("/api/system")
+async def system_info() -> Dict:
+    engine_ready = await hub.check_swift_engine_ready()
+    base_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}"
+    mdns_url = f"{hub.protocol}://{_mdns_hostname()}:{hub.port}"
+    lens_profiles = sorted(p.stem for p in CALIBRATIONS_DIR.glob("*.json"))
+    return {
+        "lan_ip": hub.lan_ip,
+        "port": hub.port,
+        "protocol": hub.protocol,
+        "base_url": base_url,
+        "mdns_url": mdns_url,
+        "bench_phone_url": f"{mdns_url}/phone",
+        "bench_phone_ip_url": f"{base_url}/phone",
+        "swift_engine_ready": engine_ready,
+        "swift_engine_path": "swift-engine/.build/release/orbitscan-engine",
+        "metrology_pro": check_metrology_pro_tools(),
+        "lens_profiles": lens_profiles,
+        "default_printer": get_printer_by_id(),
+        "presets": {k: {"label": v.label, "description": v.description, "part_zone_diameter_mm": v.part_zone_diameter_mm, "caliper_bar_mm": v.caliper_bar_mm} for k, v in PRESETS.items()},
+    }
+
+
+@app.get("/api/printers")
+async def get_printers() -> Dict:
+    """List curated popular 3D printer profiles plus persisted default printer."""
+    return list_printers_payload()
+
+
+@app.post("/api/printers/default")
+async def set_default_printer(payload: Dict) -> Dict:
+    """Persist the user's default target 3D printer (including optional custom build volume)."""
+    printer_id = str(payload.get("printer_id") or "").strip()
+    if not printer_id:
+        raise HTTPException(status_code=400, detail="printer_id is required")
+    try:
+        return save_default_printer(printer_id, custom_volume_mm=payload.get("custom_volume_mm"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/printers/check-fit")
+async def check_printer_fit(payload: Dict) -> Dict:
+    """Evaluate exact 3D flat (0°/90°) and rotated XY diagonal print-bed fit for a scanned part."""
+    dims = payload.get("dimensions_mm")
+    if dims is None:
+        raise HTTPException(status_code=400, detail="dimensions_mm is required")
+    try:
+        return check_part_fit(
+            dims,
+            printer_id=payload.get("printer_id"),
+            custom_volume_mm=payload.get("custom_volume_mm"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/bench-qr")
+async def permanent_bench_qr(use_ip: bool = Query(False)) -> Response:
+    """Permanent QR code sticker for the Lazy Susan bench (opens standalone /phone without a hardcoded session)."""
+    host = hub.lan_ip if use_ip else _mdns_hostname()
+    url = f"{hub.protocol}://{host}:{hub.port}/phone"
+    png_bytes = _render_qr_png(url)
+    return Response(content=png_bytes, media_type="image/png")
+
+
+@app.get("/api/qr")
+async def qr_code_image(
+    session_id: str = Query(...),
+    role: Optional[str] = Query(None),  # Accepted for backwards compatibility; always single-phone
+) -> Response:
+    _session_dir(session_id)
+    url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}/phone?session={session_id}"
+    png_bytes = _render_qr_png(url)
+    return Response(content=png_bytes, media_type="image/png")
+
+
+async def _serve_calibration_mat(preset: str, paper: str) -> FileResponse:
+    if preset not in PRESETS:
+        raise HTTPException(status_code=404, detail="Unknown mat preset")
+    if paper not in ("letter", "a4", "poster"):
+        raise HTTPException(status_code=400, detail="paper must be letter, a4, or poster")
+    try:
+        pdf_path = ensure_within_dir(MATS_DIR, MATS_DIR / f"orbitscan_mat_{preset}_{paper}.pdf")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
+    if not pdf_path.exists():
+        await asyncio.to_thread(generate_calibration_mat_files, MATS_DIR, preset, paper)  # type: ignore[arg-type]
+    return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+
+@app.get("/api/calibration-mat")
+async def download_calibration_mat_query(
+    preset: str = Query("standard"),
+    paper: str = Query("letter"),
+) -> FileResponse:
+    return await _serve_calibration_mat(preset, paper)
+
+
+@app.get("/api/calibration-mat/{preset}/{paper}")
+async def download_calibration_mat(preset: str, paper: str = "letter") -> FileResponse:
+    return await _serve_calibration_mat(preset, paper)
+
+
+def _list_sessions_sync() -> List[Dict]:
+    items = []
+    for p in sorted(SCANS_DIR.iterdir(), reverse=True):
+        if not p.is_dir() or p.name.startswith("_"):
+            continue
+        meta_path = p / "session.json"
+        if meta_path.exists():
+            try:
+                data = json.loads(meta_path.read_text())
+                sid = data["id"]
+                handoff = _compute_pipeline_handoff(sid, data)
+                items.append({
+                    "id": sid,
+                    "name": data["name"],
+                    "created_at": data["created_at"],
+                    "mat_preset": data.get("mat_preset", "standard"),
+                    "frame_count": len(data.get("frames", [])),
+                    "has_model": bool(data.get("metrology")) or handoff["ready"],
+                    "best_stl_filename": handoff["best_stl"]["filename"] if handoff["best_stl"] else None,
+                    "dimensions_mm": handoff["dimensions_mm"],
+                    "calibrated": handoff["calibrated"],
+                })
+            except Exception:
+                continue
+    return items
+
+
+@app.get("/api/sessions")
+async def list_sessions() -> List[Dict]:
+    return await asyncio.to_thread(_list_sessions_sync)
+
+
+def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
+    raw = raw if isinstance(raw, dict) else {}
+    fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "extension_id": str(raw.get("extension_id") or "").strip(),
+        "fields": dict(fields),
+        "notes": str(raw.get("notes") or "").strip(),
+        "material": str(raw.get("material") or "PETG").strip() or "PETG",
+        "dry_run": bool(raw.get("dry_run", False)),
+    }
+
+
+@app.post("/api/sessions")
+async def create_session(payload: Dict) -> Dict:
+    name = str(payload.get("name") or f"Plastic Part {datetime.now().strftime('%H:%M')}").strip()
+    mat_preset = str(payload.get("mat_preset") or "standard")
+    if mat_preset not in PRESETS:
+        mat_preset = "standard"
+    capture_mode = "single"
+    try:
+        printer_scale_factor = float(payload.get("printer_scale_factor") or 1.0)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="printer_scale_factor must be a number") from exc
+    if not (0.8 <= printer_scale_factor <= 1.2):
+        printer_scale_factor = 1.0
+    auto_pipeline = _normalize_auto_pipeline(payload.get("auto_pipeline"))
+    session_id = f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    sdir = _session_dir(session_id)
+    (sdir / "frames").mkdir(parents=True, exist_ok=True)
+    (sdir / "thumbs").mkdir(parents=True, exist_ok=True)
+
+    data = {
+        "id": session_id,
+        "name": name,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "mat_preset": mat_preset,
+        "capture_mode": capture_mode,
+        "printer_scale_factor": printer_scale_factor,
+        "auto_pipeline": auto_pipeline,
+        "autopilot_result": None,
+        "pair_counter": 0,
+        "frames": [],
+        "coverage": compute_coverage_radar([]),
+        "reconstruction": {"status": "idle", "progress": 0.0, "log": []},
+        "metrology": None,
+    }
+    _save_session(session_id, data)
+    return data
+
+
+@app.get("/api/sessions/{session_id}")
+async def get_session(session_id: str) -> Dict:
+    data = _load_session(session_id)
+    data["capture_mode"] = "single"
+    data.pop("rig_calibration", None)
+    data["coverage"] = compute_coverage_radar(data.get("frames", []))
+    devices = hub.connected_devices(session_id)
+    data["connected_devices"] = devices
+    data["coaching"] = _compute_scan_coaching(data, devices)
+    data["rig"] = hub.rig.status_dict()
+    data["auto_scan"] = hub.auto_scans.get(session_id)
+    data["pipeline_handoff"] = _compute_pipeline_handoff(session_id, data)
+    if isinstance(data.get("metrology"), dict) and data["metrology"].get("dimensions_mm"):
+        try:
+            data["metrology"]["printer_fit"] = check_part_fit(data["metrology"]["dimensions_mm"])
+        except ValueError:
+            pass
+    if session_id in hub.active_jobs:
+        data["reconstruction"] = hub.active_jobs[session_id]
+    return data
+
+
+@app.get("/api/sessions/{session_id}/handoff")
+async def get_session_pipeline_handoff(session_id: str) -> Dict:
+    """Expose best exportable millimeter STL + sharpest reference photo thumbnails for extension handoff."""
+    data = _load_session(session_id)
+    return _compute_pipeline_handoff(session_id, data)
+
+
+@app.post("/api/sessions/{session_id}/settings")
+async def update_session_settings(session_id: str, payload: Dict) -> Dict:
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["capture_mode"] = "single"
+        data.pop("rig_calibration", None)
+        if "mat_preset" in payload and payload["mat_preset"] in PRESETS:
+            data["mat_preset"] = payload["mat_preset"]
+        if "printer_scale_factor" in payload:
+            try:
+                val = float(payload["printer_scale_factor"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="printer_scale_factor must be a number") from exc
+            if 0.8 <= val <= 1.2:
+                data["printer_scale_factor"] = round(val, 5)
+        if "measured_caliper_mm" in payload:
+            preset = PRESETS[data["mat_preset"]]
+            try:
+                measured = float(payload["measured_caliper_mm"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="measured_caliper_mm must be a number") from exc
+            if measured > 10.0:
+                # If the printed 100mm bar measures 99.6mm, true physical coords are 0.996 * nominal
+                data["printer_scale_factor"] = round(measured / preset.caliper_bar_mm, 5)
+        if "auto_pipeline" in payload and isinstance(payload["auto_pipeline"], dict):
+            merged = dict(data.get("auto_pipeline") or {})
+            merged.update(payload["auto_pipeline"])
+            data["auto_pipeline"] = _normalize_auto_pipeline(merged)
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return data
+
+
+@app.post("/api/sessions/{session_id}/upload")
+async def upload_frame(
+    session_id: str,
+    file: UploadFile = File(...),
+    camera_role: str = Form("single"),
+    pair_id: str = Form(""),
+    device_name: str = Form("iPhone"),
+    capture_skew_ms: float = Form(0.0),
+    depth_file: Optional[UploadFile] = File(None),
+    depth_meta: Optional[str] = Form(None),
+) -> Dict:
+    data = _load_session(session_id)
+    sdir = _session_dir(session_id)
+
+    ext = _validate_image_extension(file.filename, ".jpg")
+
+    frame_id = f"f_{uuid.uuid4().hex[:8]}"
+    # Single-phone architecture: normalize any legacy role string cleanly to "single"
+    role = "single"
+    safe_pair_id = _sanitize_token(pair_id)
+    stem = f"{safe_pair_id}_{role}_{frame_id}" if safe_pair_id else f"{role}_{frame_id}"
+    frame_path = ensure_within_dir(sdir / "frames", sdir / "frames" / f"{stem}{ext}")
+    thumb_path = ensure_within_dir(sdir / "thumbs", sdir / "thumbs" / f"{stem}.jpg")
+
+    raw_bytes = await read_upload_limited(file)
+    await asyncio.to_thread(frame_path.write_bytes, raw_bytes)
+    del raw_bytes
+
+    # Optional native iOS TrueDepth / LiDAR float32 depth sidecar!
+    has_native_depth = False
+    if depth_file is not None and depth_meta:
+        depth_bytes = await read_upload_limited(depth_file)
+        depth_bin_path = ensure_within_dir(sdir / "frames", sdir / "frames" / f"{stem}_depth.bin")
+        depth_json_path = ensure_within_dir(sdir / "frames", sdir / "frames" / f"{stem}_depth.json")
+        await asyncio.to_thread(depth_bin_path.write_bytes, depth_bytes)
+        await asyncio.to_thread(depth_json_path.write_text, depth_meta)
+        has_native_depth = True
+
+    # Single-pass decode: generates thumbnail AND runs fast ArUco + optical analysis in one read!
+    analysis = await asyncio.to_thread(
+        analyze_frame,
+        frame_path,
+        data.get("mat_preset", "standard"),
+        float(data.get("printer_scale_factor", 1.0)),
+        thumb_path,
+    )
+
+    frame_record = {
+        "id": frame_id,
+        "filename": frame_path.name,
+        "thumb_url": f"/api/sessions/{session_id}/thumbs/{thumb_path.name}",
+        "image_url": f"/api/sessions/{session_id}/frames/{frame_path.name}",
+        "camera_role": role,
+        "pair_id": safe_pair_id or None,
+        "device_name": device_name,
+        "capture_skew_ms": round(float(capture_skew_ms), 2),
+        "has_native_depth": has_native_depth,
+        "uploaded_at": datetime.now().isoformat(timespec="seconds"),
+        "analysis": analysis,
+    }
+
+    # Serialize session.json read-modify-write under per-session lock so concurrent burst/focus uploads never clobber!
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["capture_mode"] = "single"
+        data.pop("rig_calibration", None)
+        data["frames"].append(frame_record)
+        data["coverage"] = compute_coverage_radar(data["frames"])
+        _save_session(session_id, data)
+        cov = data["coverage"]
+        frame_count = len(data["frames"])
+
+    await hub.broadcast(session_id, {
+        "type": "frame_added",
+        "frame": frame_record,
+        "coverage": cov,
+        "frame_count": frame_count,
+    })
+
+    # Wake automated ESP32 multi-angle scan orchestrator if waiting for this shot!
+    if safe_pair_id:
+        waiter = hub.upload_waiters.get((session_id, safe_pair_id))
+        if waiter is not None:
+            ev, rec_list = waiter
+            rec_list.append(frame_record)
+            ev.set()
+
+    return frame_record
+
+
+@app.post("/api/sessions/{session_id}/import-batch")
+async def import_batch_photos(
+    session_id: str,
+    files: List[UploadFile] = File(...),
+    camera_role: str = Form("single"),
+    device_name: str = Form("iPhone 48MP Import"),
+) -> Dict:
+    """Import native 48MP HEIC/JPG photos from an iPhone and analyze in parallel across Apple Silicon cores."""
+    data = _load_session(session_id)
+    sdir = _session_dir(session_id)
+    role = "single"
+
+    # Parallel multi-core processing across Apple Silicon performance cores (~5x faster on 48MP HEIC batches!)
+    preset_name = data.get("mat_preset", "standard")
+    scale_factor = float(data.get("printer_scale_factor", 1.0))
+    staged: List[tuple[str, Path, Path, str]] = []
+    for f in files:
+        ext = Path(f.filename or "photo.heic").suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTS:
+            continue
+        frame_id = f"f_{uuid.uuid4().hex[:8]}"
+        stem = f"imp_{role}_{frame_id}"
+        frame_path = ensure_within_dir(sdir / "frames", sdir / "frames" / f"{stem}{ext}")
+        thumb_path = ensure_within_dir(sdir / "thumbs", sdir / "thumbs" / f"{stem}.jpg")
+        raw_bytes = await read_upload_limited(f)
+        await asyncio.to_thread(frame_path.write_bytes, raw_bytes)
+        del raw_bytes
+        staged.append((frame_id, frame_path, thumb_path, ext))
+
+    sem = asyncio.Semaphore(min(6, os.cpu_count() or 4))
+
+    async def _analyze_one(item: tuple[str, Path, Path, str]) -> Dict:
+        frame_id, frame_path, thumb_path, ext = item
+        async with sem:
+            analysis = await asyncio.to_thread(
+                analyze_frame, frame_path, preset_name, scale_factor, thumb_path
+            )
+            has_depth = await asyncio.to_thread(_detect_heic_native_depth, frame_path) if ext in (".heic", ".heif") else False
+        return {
+            "id": frame_id,
+            "filename": frame_path.name,
+            "thumb_url": f"/api/sessions/{session_id}/thumbs/{thumb_path.name}",
+            "image_url": f"/api/sessions/{session_id}/frames/{frame_path.name}",
+            "camera_role": role,
+            "pair_id": None,
+            "device_name": analysis.get("exif", {}).get("Model") or device_name,
+            "capture_skew_ms": 0.0,
+            "has_native_depth": has_depth,
+            "uploaded_at": datetime.now().isoformat(timespec="seconds"),
+            "analysis": analysis,
+        }
+
+    imported = list(await asyncio.gather(*(_analyze_one(item) for item in staged)))
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["capture_mode"] = "single"
+        data.pop("rig_calibration", None)
+        data["frames"].extend(imported)
+        data["coverage"] = compute_coverage_radar(data["frames"])
+        _save_session(session_id, data)
+
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"imported_count": len(imported), "total_frames": len(data["frames"])}
+
+
+@app.delete("/api/sessions/{session_id}/frames/{frame_id}")
+async def delete_frame(session_id: str, frame_id: str) -> Dict:
+    sdir = _session_dir(session_id)
+    files_to_unlink: List[Path] = []
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        kept = []
+        removed = None
+        for f in data["frames"]:
+            if f["id"] == frame_id:
+                removed = f
+                fname = Path(f["filename"]).name
+                stem = Path(fname).stem
+                files_to_unlink.extend([
+                    sdir / "frames" / fname,
+                    sdir / "thumbs" / f"{stem}.jpg",
+                    sdir / "frames" / f"{stem}_depth.bin",
+                    sdir / "frames" / f"{stem}_depth.json",
+                ])
+            else:
+                kept.append(f)
+        if removed is None:
+            raise HTTPException(status_code=404, detail="Frame not found")
+        data["frames"] = kept
+        data["capture_mode"] = "single"
+        data.pop("rig_calibration", None)
+        data["coverage"] = compute_coverage_radar(kept)
+        _save_session(session_id, data)
+
+    def _unlink_all() -> None:
+        for fp in files_to_unlink:
+            try:
+                fp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    await asyncio.to_thread(_unlink_all)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"deleted": frame_id, "remaining": len(kept)}
+
+
+@app.get("/api/sessions/{session_id}/thumbs/{filename}")
+async def serve_thumb(session_id: str, filename: str) -> FileResponse:
+    safe_name = _validate_safe_filename(filename)
+    base_dir = _session_dir(session_id) / "thumbs"
+    try:
+        p = ensure_within_dir(base_dir, base_dir / safe_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid filename") from exc
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    return FileResponse(p)
+
+
+@app.get("/api/sessions/{session_id}/frames/{filename}")
+async def serve_frame(session_id: str, filename: str) -> FileResponse:
+    safe_name = _validate_safe_filename(filename)
+    base_dir = _session_dir(session_id) / "frames"
+    try:
+        p = ensure_within_dir(base_dir, base_dir / safe_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid filename") from exc
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="Frame not found")
+    return FileResponse(p)
+
+
+@app.get("/api/sessions/{session_id}/artifacts/{filename}")
+async def serve_artifact(session_id: str, filename: str) -> FileResponse:
+    safe_name = _validate_safe_filename(filename)
+    sdir = _session_dir(session_id)
+    for sub in ("output", "recon_raw"):
+        sub_dir = sdir / sub
+        try:
+            cand = ensure_within_dir(sub_dir, sub_dir / safe_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid artifact filename") from exc
+        if cand.is_file():
+            return FileResponse(cand, filename=safe_name)
+    raise HTTPException(status_code=404, detail="Artifact not found")
+
+
+@app.get("/api/rig/status")
+async def rig_status() -> Dict:
+    return hub.rig.status_dict()
+
+
+@app.post("/api/rig/config")
+async def rig_config(payload: Dict) -> Dict:
+    """Update ESP32 rig configuration (`rig_profile` / `elev_mode` / `elevation_gear_ratio` / `elev_dir_invert`; requires confirm_hardware=true)."""
+    try:
+        st = await hub.rig.update_config(
+            elevation_gear_ratio=payload.get("elevation_gear_ratio"),
+            rig_profile=payload.get("rig_profile"),
+            elev_mode=payload.get("elev_mode"),
+            elev_dir_invert=payload.get("elev_dir_invert"),
+            confirm_hardware=(payload.get("confirm_hardware") is True),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RigNotHomedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
+@app.get("/api/rig/discover")
+async def rig_discover_get(
+    scan_lan: bool = Query(True),
+    timeout_s: float = Query(0.55),
+) -> Dict:
+    """Auto-discover ESP32 motorized OrbitScan rigs on the local network."""
+    return await hub.rig.discover_rigs(scan_lan=scan_lan, timeout_s=timeout_s)
+
+
+@app.post("/api/rig/discover")
+async def rig_discover_post(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Auto-discover ESP32 motorized OrbitScan rigs (optionally probing caller-supplied URLs)."""
+    payload = payload or {}
+    raw_extra = payload.get("extra_urls")
+    extra_urls = [str(u) for u in raw_extra] if isinstance(raw_extra, list) else None
+    if extra_urls is not None and len(extra_urls) > MAX_RIG_DISCOVER_EXTRA_URLS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"extra_urls may contain at most {MAX_RIG_DISCOVER_EXTRA_URLS} URLs",
+        )
+    scan_lan = bool(payload.get("scan_lan", True))
+    try:
+        timeout_s = float(payload.get("timeout_s", 0.55))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="timeout_s must be a number") from exc
+    try:
+        return await hub.rig.discover_rigs(extra_urls=extra_urls, scan_lan=scan_lan, timeout_s=timeout_s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/rig/connect")
+async def rig_connect(payload: Dict) -> Dict:
+    default_host = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
+    url = str(payload.get("url") or f"http://{default_host}").strip()
+    token = payload.get("token")
+    callback_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}/api/rig/button-trigger"
+    try:
+        st = await hub.rig.connect(url, token=token, studio_callback_url=callback_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RigNotHomedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
+@app.post("/api/rig/auto-connect")
+async def rig_auto_connect(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Zero-friction rig discovery for bench scanning: reuses live rig or probes configured/mDNS rig."""
+    payload = payload or {}
+    if hub.rig.connected:
+        return {"connected": True, "already_connected": True, "rig": hub.rig.status_dict(), "message": "Motorized rig ready."}
+
+    default_host = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
+    target_url = str(payload.get("url") or f"http://{default_host}").strip()
+    callback_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}/api/rig/button-trigger"
+    try:
+        st = await asyncio.wait_for(
+            hub.rig.connect(target_url, studio_callback_url=callback_url),
+            timeout=2.5,
+        )
+        for sid in list(hub.clients.keys()):
+            await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+        return {"connected": True, "already_connected": False, "rig": st, "message": f"Connected to {target_url}."}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        if payload.get("fallback_simulator"):
+            st = await hub.rig.connect("mock://simulator")
+            for sid in list(hub.clients.keys()):
+                await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+            return {"connected": True, "already_connected": False, "rig": st, "message": "Connected to simulated rig."}
+        return {
+            "connected": False,
+            "already_connected": False,
+            "rig": hub.rig.status_dict(),
+            "message": f"ESP32 rig not detected at {target_url} ({exc}). You can still scan manually or power on the rig.",
+        }
+
+
+@app.post("/api/rig/button-trigger")
+async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
+    """Receive physical GPIO 27 push-button webhook from ESP32 (`start_scan` or `abort_scan`)."""
+    rig_tok = get_rig_token()
+    if rig_tok:
+        provided = _extract_request_token(request)
+        api_tok = get_api_token()
+        if not verify_token_match(provided, rig_tok) and not (api_tok and verify_token_match(provided, api_tok)):
+            raise HTTPException(status_code=401, detail="Invalid rig token")
+
+    action = str(payload.get("action") or "start_scan").strip().lower()
+    seq_raw = payload.get("seq")
+    try:
+        seq = int(seq_raw) if seq_raw is not None else None
+        press_ms = int(payload.get("press_ms") or 0)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="seq and press_ms must be integers") from exc
+
+    try:
+        deduped, event = await hub.rig.handle_button_trigger(
+            action,
+            seq=seq,
+            press_ms=press_ms,
+            source="esp32_push",
+            hostname=payload.get("hostname"),
+            ip=payload.get("ip"),
+            fw_version=payload.get("fw_version"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"ok": True, "deduplicated": deduped, "event": event}
+
+
+@app.post("/api/rig/simulate-button")
+async def rig_simulate_button(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Simulate a physical Lazy Susan Start Scan / Abort Scan button press for UI & test verification."""
+    payload = payload or {}
+    action = str(payload.get("action") or "start_scan").strip().lower()
+    try:
+        press_ms = int(payload.get("press_ms") or (180 if action == "start_scan" else 1800))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="press_ms must be an integer") from exc
+    try:
+        deduped, event = await hub.rig.handle_button_trigger(
+            action,
+            press_ms=press_ms,
+            source="simulated",
+            hostname=hub.rig.hostname or "orbitscan-rig-sim.local",
+            ip=hub.rig.ip or "127.0.0.1",
+            fw_version=hub.rig.fw_version,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "deduplicated": deduped, "event": event}
+
+
+@app.get("/api/rig/events")
+async def rig_events_sse(request: Request, once: bool = Query(False)) -> StreamingResponse:
+    """Server-Sent Events stream pushing live ESP32 rig status and physical Start Scan button triggers."""
+    if not once and len(hub.rig_sse_queues) >= MAX_SSE_SUBSCRIBERS:
+        raise HTTPException(status_code=503, detail="Too many active rig event streams")
+    q: asyncio.Queue = asyncio.Queue(maxsize=32)
+    hub.rig_sse_queues.add(q)
+
+    async def _stream():
+        try:
+            init_payload = json.dumps(hub.rig.status_dict())
+            yield f"event: rig_status\ndata: {init_payload}\n\n"
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev_name, ev_data = await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield f"event: {ev_name}\ndata: {ev_data}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            hub.rig_sse_queues.discard(q)
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/rig/disconnect")
+async def rig_disconnect() -> Dict:
+    st = await hub.rig.disconnect()
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
+@app.post("/api/rig/jog")
+async def rig_jog(payload: Dict) -> Dict:
+    if not hub.rig.connected:
+        raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
+    try:
+        if payload.get("home"):
+            st = await hub.rig.home()
+        elif payload.get("stop"):
+            st = await hub.rig.stop()
+        elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
+            try:
+                probe_val = float(payload["arm_probe_deg"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
+            st = await hub.rig.probe_arm(probe_val)
+        elif "delta_deg" in payload:
+            st = await hub.rig.step(float(payload["delta_deg"]))
+        else:
+            st = await hub.rig.move(
+                turntable_deg=payload.get("turntable_deg"),
+                arm_deg=payload.get("arm_deg"),
+            )
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RigNotHomedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
+@app.post("/api/rig/leds")
+async def rig_leds(payload: Dict) -> Dict:
+    """Control the 4-LED directional photometric stereo ring on the ESP32 rig."""
+    if not hub.rig.connected:
+        raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
+    try:
+        st = await hub.rig.set_leds(
+            mask=payload.get("mask"),
+            index=payload.get("index"),
+            all_on=payload.get("all"),
+        )
+    except RigNotHomedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
+@app.post("/api/sessions/{session_id}/calibrate-lens")
+async def calibrate_session_lens(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Self-calibrate exact camera intrinsics K + lens distortion from the session's ArUco mat photos."""
+    payload = payload or {}
+    data = _load_session(session_id)
+    sdir = _session_dir(session_id)
+
+    profile_name = str(payload.get("profile_name") or f"lens_{session_id}").strip()
+    usable_paths = [
+        sdir / "frames" / f["filename"]
+        for f in data.get("frames", [])
+        if f.get("analysis", {}).get("verdict") != "reject"
+        and (sdir / "frames" / f["filename"]).exists()
+    ]
+    if len(usable_paths) < 4:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Need at least 4 sharp multi-angle mat photos to calibrate lens distortion (found {len(usable_paths)}).",
+        )
+
+    try:
+        profile = await asyncio.to_thread(
+            calibrate_lens_from_mat_images,
+            usable_paths,
+            profile_name,
+            CALIBRATIONS_DIR,
+            data.get("mat_preset", "standard"),
+            float(data.get("printer_scale_factor", 1.0)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["lens_profile"] = profile
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return profile
+
+
+@app.post("/api/sessions/{session_id}/upload-focus-bracket")
+async def upload_focus_bracket(
+    session_id: str,
+    files: List[UploadFile] = File(...),
+    camera_role: str = Form("single"),
+    pair_id: str = Form(""),
+    device_name: str = Form("iPhone 48MP Focus Stack"),
+    align: bool = Form(True),
+) -> Dict:
+    """Fuse 2–7 focus-bracketed macro shots into one crisp all-in-focus frame & add to session."""
+    if len(files) < 2 or len(files) > 9:
+        raise HTTPException(status_code=400, detail="Provide between 2 and 9 focus-bracketed images.")
+    data = _load_session(session_id)
+    sdir = _session_dir(session_id)
+
+    frame_id = f"fs_{uuid.uuid4().hex[:8]}"
+    role = "single"
+    safe_pair_id = _sanitize_token(pair_id)
+    bracket_dir = sdir / "brackets" / frame_id
+    bracket_dir.mkdir(parents=True, exist_ok=True)
+
+    bracket_paths: List[Path] = []
+    for idx, f in enumerate(files):
+        ext = _validate_image_extension(f.filename, ".jpg")
+        p = ensure_within_dir(bracket_dir, bracket_dir / f"plane_{idx:02d}{ext}")
+        raw_bytes = await read_upload_limited(f)
+        await asyncio.to_thread(p.write_bytes, raw_bytes)
+        del raw_bytes
+        bracket_paths.append(p)
+
+    stem = f"{safe_pair_id}_{role}_{frame_id}" if safe_pair_id else f"{role}_{frame_id}"
+    stacked_path = ensure_within_dir(sdir / "frames", sdir / "frames" / f"{stem}.jpg")
+    thumb_path = ensure_within_dir(sdir / "thumbs", sdir / "thumbs" / f"{stem}.jpg")
+
+    stack_stats = await asyncio.to_thread(focus_stack_files, bracket_paths, stacked_path, align)
+    analysis = await asyncio.to_thread(
+        analyze_frame,
+        stacked_path,
+        data.get("mat_preset", "standard"),
+        float(data.get("printer_scale_factor", 1.0)),
+        thumb_path,
+    )
+
+    frame_record = {
+        "id": frame_id,
+        "filename": stacked_path.name,
+        "thumb_url": f"/api/sessions/{session_id}/thumbs/{thumb_path.name}",
+        "image_url": f"/api/sessions/{session_id}/frames/{stacked_path.name}",
+        "camera_role": role,
+        "pair_id": safe_pair_id or None,
+        "device_name": device_name,
+        "capture_skew_ms": 0.0,
+        "has_native_depth": False,
+        "is_focus_stacked": True,
+        "focus_stack": stack_stats,
+        "uploaded_at": datetime.now().isoformat(timespec="seconds"),
+        "analysis": analysis,
+    }
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["capture_mode"] = "single"
+        data.pop("rig_calibration", None)
+        data["frames"].append(frame_record)
+        data["coverage"] = compute_coverage_radar(data["frames"])
+        _save_session(session_id, data)
+        cov = data["coverage"]
+        frame_count = len(data["frames"])
+
+    await hub.broadcast(session_id, {
+        "type": "frame_added",
+        "frame": frame_record,
+        "coverage": cov,
+        "frame_count": frame_count,
+    })
+    return frame_record
+
+
+@app.post("/api/sessions/{session_id}/photometric-stereo")
+async def run_session_photometric_stereo(
+    session_id: str,
+    files: List[UploadFile] = File(...),
+    ring_angle_deg: float = Form(38.0),
+) -> Dict:
+    """Solve 4-LED directional Photometric Stereo for tangent normal map, glare-free albedo, and micro-relief."""
+    if len(files) < 3 or len(files) > 8:
+        raise HTTPException(status_code=400, detail="Provide 3–8 directional LED images (4 LEDs recommended: Top, Right, Bottom, Left).")
+    _load_session(session_id)
+    sdir = _session_dir(session_id)
+
+    run_id = f"ps_{uuid.uuid4().hex[:6]}"
+    ps_in = sdir / "photometric" / run_id
+    ps_in.mkdir(parents=True, exist_ok=True)
+    ps_paths: List[Path] = []
+    for idx, f in enumerate(files):
+        ext = _validate_image_extension(f.filename, ".jpg")
+        p = ensure_within_dir(ps_in, ps_in / f"led_{idx:02d}{ext}")
+        raw_bytes = await read_upload_limited(f)
+        await asyncio.to_thread(p.write_bytes, raw_bytes)
+        del raw_bytes
+        ps_paths.append(p)
+
+    out_dir = sdir / "output"
+    try:
+        stats = await asyncio.to_thread(
+            process_photometric_stereo_files,
+            ps_paths,
+            out_dir,
+            run_id,
+            float(ring_angle_deg),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    stats["urls"] = {
+        "albedo": f"/api/sessions/{session_id}/artifacts/{Path(stats['outputs']['albedo']).name}",
+        "normals": f"/api/sessions/{session_id}/artifacts/{Path(stats['outputs']['normals']).name}",
+        "relief": f"/api/sessions/{session_id}/artifacts/{Path(stats['outputs']['relief']).name}",
+    }
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["photometric_stereo"] = stats
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return stats
+
+
+@app.post("/api/sessions/{session_id}/cad-cleanup")
+async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Run Taubin volume-preserving denoising, orthogonal planar snapping, and metric screw-hole re-boring."""
+    payload = payload or {}
+    _load_session(session_id)
+    sdir = _session_dir(session_id)
+    raw_input_name = str(payload.get("input_filename") or "calibrated_part_mm.stl")
+    input_name = _validate_safe_filename(raw_input_name)
+    if not input_name.lower().endswith(".stl"):
+        raise HTTPException(status_code=400, detail="input_filename must be a .stl file")
+    out_dir = sdir / "output"
+    try:
+        in_stl = ensure_within_dir(out_dir, out_dir / input_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid input_filename") from exc
+    if not in_stl.is_file():
+        raise HTTPException(status_code=404, detail=f"Source STL '{input_name}' not found. Build a 3D model first.")
+
+    try:
+        taubin_iters = max(0, min(30, int(payload.get("taubin_iterations", 6))))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="taubin_iterations must be an integer") from exc
+
+    out_stl = sdir / "output" / "print_ready_cad_mm.stl"
+    try:
+        report = await asyncio.to_thread(
+            cleanup_scan_for_cad_print,
+            in_stl,
+            out_stl,
+            taubin_iterations=taubin_iters,
+            snap_planes=bool(payload.get("snap_planes", True)),
+            rebore_metric_holes=bool(payload.get("rebore_metric_holes", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["cad_cleanup"] = report
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return report
+
+
+@app.post("/api/sessions/{session_id}/stitch-flip")
+async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
+    """Align & merge a flipped bottom-pass scan onto this session's top-pass scan via Trimmed SVD ICP + CSG union."""
+    flip_sid = str(payload.get("flip_session_id") or "").strip()
+    if not flip_sid:
+        raise HTTPException(status_code=400, detail="flip_session_id is required")
+    if flip_sid == session_id:
+        raise HTTPException(status_code=400, detail="Choose a different session for the flipped Pass B scan.")
+
+    _load_session(session_id)
+    _load_session(flip_sid)
+
+    pass_a_stl = _session_dir(session_id) / "output" / "calibrated_part_mm.stl"
+    pass_b_stl = _session_dir(flip_sid) / "output" / "calibrated_part_mm.stl"
+    if not pass_a_stl.exists():
+        raise HTTPException(status_code=404, detail="Current session does not have calibrated_part_mm.stl yet.")
+    if not pass_b_stl.exists():
+        raise HTTPException(status_code=404, detail=f"Flipped session '{flip_sid}' does not have calibrated_part_mm.stl yet.")
+
+    out_stl = _session_dir(session_id) / "output" / "stitched_full_360_mm.stl"
+    try:
+        report = await asyncio.to_thread(
+            stitch_dual_pass_meshes,
+            pass_a_stl,
+            pass_b_stl,
+            out_stl,
+            flip_pass_b=bool(payload.get("flip_pass_b", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report["flip_session_id"] = flip_sid
+    report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["dual_pass_stitch"] = report
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return report
+
+
+@app.post("/api/sessions/{session_id}/auto-scan/start")
+async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Hands-free ESP32 Automated 360° Multi-Angle Scan!
+
+    Sweeps the motorized elevation arm across each requested angle ring,
+    steps the motorized Lazy Susan 360°, pauses to eliminate vibration,
+    triggers the connected iPhone(s) + verifies sharpness, and optionally
+    launches Apple Silicon 3D reconstruction automatically at the end.
+    """
+    payload = payload or {}
+    _load_session(session_id)
+    if not hub.rig.connected and payload.get("auto_connect_rig", True):
+        try:
+            st = await asyncio.wait_for(hub.rig.connect("http://orbitscan-rig.local"), timeout=2.5)
+            for sid in list(hub.clients.keys()):
+                await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+        except Exception:
+            pass
+    if not hub.rig.connected:
+        raise HTTPException(status_code=400, detail="ESP32 motorized rig is offline. Power on orbitscan-rig.local or tap Simulate Rig.")
+
+    prev_task = hub.auto_scan_tasks.get(session_id)
+    if prev_task and not prev_task.done():
+        raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+
+    angles_raw = payload.get("elevation_angles") or [20.0, 50.0]
+    elevation_angles = [max(12.0, min(68.0, float(a))) for a in angles_raw]
+    shots_per_ring = max(6, min(36, int(payload.get("shots_per_ring") or 18)))
+    settle_ms = max(0, min(3000, int(payload.get("settle_ms", 450))))
+    upload_timeout_s = max(1.0, min(30.0, float(payload.get("upload_timeout_s", 12.0))))
+    auto_reconstruct = bool(payload.get("auto_reconstruct", True))
+    recon_detail = str(payload.get("detail") or "full")
+
+    total_shots = len(elevation_angles) * shots_per_ring
+    state = {
+        "status": "running",
+        "stop_requested": False,
+        "elevation_angles": elevation_angles,
+        "shots_per_ring": shots_per_ring,
+        "ring_index": 0,
+        "total_rings": len(elevation_angles),
+        "completed_shots": 0,
+        "total_shots": total_shots,
+        "arm_deg": hub.rig.arm_deg,
+        "turntable_deg": hub.rig.turntable_deg,
+        "message": f"Starting automated 360° scan ({len(elevation_angles)} rings × {shots_per_ring} shots)...",
+    }
+    hub.auto_scans[session_id] = state
+    task = asyncio.create_task(
+        _run_auto_scan_loop(
+            session_id=session_id,
+            elevation_angles=elevation_angles,
+            shots_per_ring=shots_per_ring,
+            settle_ms=settle_ms,
+            upload_timeout_s=upload_timeout_s,
+            auto_reconstruct=auto_reconstruct,
+            recon_detail=recon_detail,
+        )
+    )
+    hub.auto_scan_tasks[session_id] = task
+    return state
+
+
+@app.post("/api/sessions/{session_id}/auto-scan/stop")
+async def stop_auto_scan(session_id: str) -> Dict:
+    state = hub.auto_scans.get(session_id)
+    if state:
+        state["stop_requested"] = True
+        state["message"] = "Stopping Auto-Scan safely..."
+    await hub.rig.stop()
+    await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
+    return state or {"status": "idle"}
+
+
+async def _run_auto_scan_loop(
+    session_id: str,
+    elevation_angles: List[float],
+    shots_per_ring: int,
+    settle_ms: int,
+    upload_timeout_s: float,
+    auto_reconstruct: bool,
+    recon_detail: str,
+) -> None:
+    state = hub.auto_scans[session_id]
+
+    async def push() -> None:
+        state["arm_deg"] = hub.rig.arm_deg
+        state["turntable_deg"] = hub.rig.turntable_deg
+        await hub.broadcast(session_id, {
+            "type": "autoscan_update",
+            "auto_scan": state,
+            "rig": hub.rig.status_dict(),
+        })
+
+    try:
+        step_deg = 360.0 / float(shots_per_ring)
+        if hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
+            state["message"] = "Homing planetary NEMA 17 elevation arm to 15° limit switch..."
+            await push()
+        await hub.rig.home()
+        if hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
+            raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
+        await push()
+
+        for ring_idx, arm_deg in enumerate(elevation_angles):
+            if state["stop_requested"]:
+                break
+            state["ring_index"] = ring_idx + 1
+            state["message"] = f"Moving iPhone elevation arm to {arm_deg:.0f}° (Ring {ring_idx + 1}/{len(elevation_angles)})..."
+            await push()
+            await hub.rig.move(arm_deg=arm_deg)
+            await asyncio.sleep(max(0.15, settle_ms / 1000.0))
+
+            for step_idx in range(shots_per_ring):
+                if state["stop_requested"]:
+                    break
+                target_angle = round(step_idx * step_deg, 2)
+                state["message"] = f"Ring {ring_idx + 1}/{len(elevation_angles)} ({arm_deg:.0f}°) · Turntable {target_angle:.0f}°..."
+                await push()
+                await hub.rig.move(turntable_deg=target_angle)
+                if settle_ms > 0:
+                    await asyncio.sleep(settle_ms / 1000.0)
+
+                # Trigger connected iPhone & wait for upload (retry once if blurry!)
+                connected = hub.connected_devices(session_id)
+                for attempt in range(2):
+                    async with hub.session_lock(session_id):
+                        data = _load_session(session_id)
+                        data["pair_counter"] = int(data.get("pair_counter", 0)) + 1
+                        pair_id = f"auto_r{ring_idx + 1}_{data['pair_counter']:03d}"
+                        _save_session(session_id, data)
+
+                    if len(connected) == 0:
+                        # Dry-run simulator mode with no phone connected yet
+                        await asyncio.sleep(0.05)
+                        break
+
+                    ev = asyncio.Event()
+                    received: List[Dict] = []
+                    hub.upload_waiters[(session_id, pair_id)] = (ev, received)
+                    try:
+                        await hub.broadcast(
+                            session_id,
+                            {
+                                "type": "fire_shutter",
+                                "pair_id": pair_id,
+                                "capture_mode": "single",
+                                "fire_at_server_ms": _now_ms() + 90,
+                                "server_now_ms": _now_ms(),
+                            },
+                            roles={"single", "studio"},
+                        )
+                        try:
+                            await asyncio.wait_for(ev.wait(), timeout=upload_timeout_s)
+                        except asyncio.TimeoutError:
+                            state["message"] = f"Timed out waiting for iPhone upload at {target_angle:.0f}° — continuing..."
+                            break
+                        # Auto-retry once if the frame came back blurry!
+                        if attempt == 0 and received and all(r.get("analysis", {}).get("verdict") == "reject" for r in received):
+                            state["message"] = f"Blur detected at {target_angle:.0f}° — waiting extra 350ms and retrying..."
+                            await push()
+                            await asyncio.sleep(0.35)
+                            continue
+                        break
+                    finally:
+                        hub.upload_waiters.pop((session_id, pair_id), None)
+
+                state["completed_shots"] += 1
+                await push()
+
+        if state["stop_requested"]:
+            state["status"] = "stopped"
+            state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
+            await push()
+            return
+
+        await hub.rig.home()
+        state["status"] = "completed"
+        state["message"] = f"360° Multi-Angle Capture Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)!"
+        await push()
+
+        # Automatically kick off Apple Silicon GPU 3D reconstruction if enough sharp photos exist!
+        if auto_reconstruct:
+            data = _load_session(session_id)
+            usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
+            if len(usable) >= 6:
+                state["message"] = "Capture done — launching Apple Silicon GPU 3D reconstruction automatically!"
+                await push()
+                await start_reconstruction(session_id, {"detail": recon_detail, "sensitivity": "high"})
+    except Exception as exc:
+        state["status"] = "failed"
+        state["message"] = f"Auto-Scan error: {exc}"
+        await hub.rig.stop()
+        await push()
+
+
+@app.post("/api/sessions/{session_id}/reconstruct")
+async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    payload = payload or {}
+    data = _load_session(session_id)
+
+    active = hub.active_jobs.get(session_id)
+    if active and active.get("status") == "running":
+        raise HTTPException(status_code=409, detail="A 3D reconstruction is already running for this session.")
+
+    engine = str(payload.get("engine") or "realitykit").lower()
+    if engine not in ("realitykit", "colmap"):
+        engine = "realitykit"
+    if engine == "realitykit" and not SWIFT_ENGINE_BIN.exists():
+        raise HTTPException(status_code=500, detail="Swift photogrammetry engine binary not built")
+    if engine == "colmap" and not check_metrology_pro_tools()["colmap_available"]:
+        raise HTTPException(
+            status_code=400,
+            detail="COLMAP is not installed on this Mac. Run `brew install colmap` or use Apple Silicon RealityKit GPU.",
+        )
+
+    detail = str(payload.get("detail") or "full")
+    if detail not in ("preview", "reduced", "medium", "full", "raw"):
+        detail = "full"
+    sensitivity = "high" if payload.get("sensitivity", "high") == "high" else "normal"
+    include_rejected = bool(payload.get("include_rejected", False))
+    use_lens_undistort = bool(payload.get("use_lens_undistort", True))
+    try:
+        z_crop_mm = max(0.0, min(50.0, float(payload.get("z_crop_mm", 0.45))))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
+
+    # Auto-detect whether calibration mat markers were used; keep masking OFF when mat is present
+    # so RealityKit reconstructs the mat for exact ortho ArUco millimeter metrology!
+    frames_with_mat = sum(
+        1 for f in data["frames"]
+        if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
+    )
+    has_mat = frames_with_mat >= 3
+    object_masking = bool(payload.get("object_masking", not has_mat))
+
+    # Auto-exclude blurry frames (unless user overrides)
+    selected_frames = [
+        f for f in data["frames"]
+        if include_rejected or f.get("analysis", {}).get("verdict") != "reject"
+    ]
+    if len(selected_frames) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Need at least 6 sharp photos for 3D reconstruction (have {len(selected_frames)} usable). Capture 24–60 multi-angle shots for best part accuracy.",
+        )
+
+    job = {
+        "status": "running",
+        "stage": "staging",
+        "progress": 0.02,
+        "engine": engine,
+        "detail": detail,
+        "usable_frames": len(selected_frames),
+        "log": [f"Staging {len(selected_frames)} sharp frames ({engine} | {'ArUco mat metrology mode' if has_mat else 'masked mode'})..."],
+    }
+    hub.active_jobs[session_id] = job
+    asyncio.create_task(
+        _run_reconstruction_pipeline(
+            session_id=session_id,
+            selected_frames=selected_frames,
+            engine=engine,
+            detail=detail,
+            sensitivity=sensitivity,
+            object_masking=object_masking,
+            use_lens_undistort=use_lens_undistort,
+            z_crop_mm=z_crop_mm,
+        )
+    )
+    return job
+
+
+async def _run_reconstruction_pipeline(
+    session_id: str,
+    selected_frames: List[Dict],
+    engine: str,
+    detail: str,
+    sensitivity: str,
+    object_masking: bool,
+    use_lens_undistort: bool,
+    z_crop_mm: float,
+) -> None:
+    sdir = _session_dir(session_id)
+    stage_dir = sdir / "recon_input"
+    raw_out = sdir / "recon_raw"
+    final_out = sdir / "output"
+    job = hub.active_jobs[session_id]
+
+    async def push_job() -> None:
+        await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
+
+    try:
+        def _reset_dirs() -> None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            shutil.rmtree(raw_out, ignore_errors=True)
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            raw_out.mkdir(parents=True, exist_ok=True)
+            final_out.mkdir(parents=True, exist_ok=True)
+
+        await asyncio.to_thread(_reset_dirs)
+
+        data = _load_session(session_id)
+        lens_profile = data.get("lens_profile") if use_lens_undistort else None
+        staged_names: Dict[str, str] = {}
+        stage_sem = asyncio.Semaphore(min(6, os.cpu_count() or 4))
+
+        async def _stage_one(f: Dict) -> tuple[bool, bool]:
+            src = sdir / "frames" / f["filename"]
+            if not src.exists():
+                return False, False
+            did_undist = False
+            did_depth = False
+            async with stage_sem:
+                if lens_profile and engine == "realitykit":
+                    dst = stage_dir / f"{src.stem}.jpg"
+                    await asyncio.to_thread(undistort_image_with_profile, src, lens_profile, dst)
+                    did_undist = True
+                else:
+                    dst = stage_dir / f["filename"]
+                    await asyncio.to_thread(shutil.copy2, src, dst)
+                staged_names[f["id"]] = dst.name
+                stem = src.stem
+                for extra in (f"{stem}_depth.bin", f"{stem}_depth.json"):
+                    ep = sdir / "frames" / extra
+                    if ep.exists():
+                        await asyncio.to_thread(shutil.copy2, ep, stage_dir / extra)
+                        did_depth = True
+            return did_undist, did_depth
+
+        stage_results = await asyncio.gather(*(_stage_one(f) for f in selected_frames))
+        undist_count = sum(1 for u, _ in stage_results if u)
+        has_any_depth_sidecar = any(d for _, d in stage_results)
+
+        if undist_count > 0:
+            job["log"].append(
+                f"Applied calibrated lens distortion correction ({lens_profile.get('profile_name')}, RMS {lens_profile.get('rms_reproj_px')} px) to {undist_count} frames."
+            )
+            await push_job()
+
+        if engine == "colmap":
+            job["stage"] = "colmap"
+            job["progress"] = 0.15
+            job["log"].append("Running local COLMAP Metrology Pro pipeline (OPENCV calibrated intrinsics + PatchMatch + Screened Poisson)...")
+            await push_job()
+            colmap_res = await asyncio.to_thread(
+                run_colmap_metrology_pipeline,
+                stage_dir,
+                raw_out / "colmap",
+                lens_profile=lens_profile,
+            )
+            (raw_out / "obj").mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copy2, colmap_res["mesh_path"], raw_out / "obj" / "colmap_mesh.ply")
+            job["progress"] = 0.85
+            job["log"].append(f"COLMAP dense mesh complete: {colmap_res['mesh_path']}")
+            await push_job()
+        else:
+            # Run Apple Silicon GPU PhotogrammetrySession CLI
+            job["stage"] = "photogrammetry"
+            job["progress"] = 0.12
+            job["log"].append(f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={sensitivity})...")
+            await push_job()
+
+            cmd = [
+                str(SWIFT_ENGINE_BIN),
+                "--input-dir", str(stage_dir),
+                "--output-dir", str(raw_out),
+                "--detail", detail,
+                "--sensitivity", sensitivity,
+                "--ordering", "unordered",
+                "--masking", "true" if object_masking else "false",
+            ]
+            if has_any_depth_sidecar:
+                cmd.append("--use-depth-sidecars")
+
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+            assert proc.stdout is not None
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    ev = json.loads(text)
+                except Exception:
+                    job["log"].append(text)
+                    await push_job()
+                    continue
+
+                etype = ev.get("event")
+                if etype == "progress":
+                    frac = float(ev.get("fraction", 0.0))
+                    job["progress"] = round(0.12 + 0.73 * frac, 3)
+                    await push_job()
+                elif etype == "error":
+                    job["log"].append(f"Engine error: {ev.get('message')}")
+                    await push_job()
+                elif etype in ("started", "artifact_ready", "completed", "notice"):
+                    job["log"].append(json.dumps(ev))
+                    await push_job()
+
+            rc = await proc.wait()
+            if rc != 0:
+                err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
+                raise RuntimeError(f"RealityKit engine exited with code {rc}: {err_txt[:400]}")
+
+        # Step 2: Ortho Top-Down Mesh ArUco Metrology & CAD STL/OBJ Export!
+        job["stage"] = "metrology"
+        job["progress"] = 0.88
+        job["log"].append("Running RANSAC plane leveling, Ortho-Mesh ArUco millimeter metrology, and turntable cropping...")
+        await push_job()
+
+        data = _load_session(session_id)
+        report = await asyncio.to_thread(
+            calibrate_and_export_mesh,
+            raw_out / "obj",
+            final_out,
+            preset_name=data.get("mat_preset", "standard"),
+            printer_scale_factor=float(data.get("printer_scale_factor", 1.0)),
+            z_crop_mm=z_crop_mm,
+        )
+
+        # Copy USDZ if generated
+        raw_usdz = raw_out / "raw_model.usdz"
+        if raw_usdz.exists():
+            await asyncio.to_thread(shutil.copy2, raw_usdz, final_out / "preview_model.usdz")
+            report["outputs"]["usdz"] = str(final_out / "preview_model.usdz")
+
+        # Auto-attach print-bed fit against current default 3D printer
+        if report.get("dimensions_mm"):
+            try:
+                report["printer_fit"] = check_part_fit(report["dimensions_mm"])
+            except ValueError:
+                pass
+
+        async with hub.session_lock(session_id):
+            data = _load_session(session_id)
+            data["metrology"] = report
+            job["status"] = "completed"
+            job["stage"] = "done"
+            job["progress"] = 1.0
+            job["log"].append(
+                f"Done! Calibrated={report['calibrated']} | Part size: "
+                f"{report['dimensions_mm']['x']} × {report['dimensions_mm']['y']} × {report['dimensions_mm']['z']} mm"
+                + (f" | ArUco RMS error: ±{report['rms_error_mm']} mm" if report.get("rms_error_mm") is not None else "")
+            )
+            data["reconstruction"] = job
+            _save_session(session_id, data)
+        await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
+
+        # Zero-Touch Autopilot: Auto-run CAD Cleanup + optional Extension handoff!
+        auto_pl = data.get("auto_pipeline") or {}
+        if auto_pl.get("enabled"):
+            await _dispatch_autopilot(session_id)
+
+    except Exception as exc:
+        job["status"] = "failed"
+        job["stage"] = "error"
+        job["error"] = str(exc)
+        job["log"].append(f"FAILED: {exc}")
+        try:
+            async with hub.session_lock(session_id):
+                data = _load_session(session_id)
+                data["reconstruction"] = job
+                _save_session(session_id, data)
+        except Exception:
+            pass
+        await push_job()
+
+
+async def _dispatch_autopilot(session_id: str) -> Dict:
+    """Zero-Touch Autopilot: Run CAD Feature Cleanup -> Optional Extension Handoff -> Notify User."""
+    sdir = _session_dir(session_id)
+    data = _load_session(session_id)
+    auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
+
+    # 1. Run Scan-to-Print CAD Feature Cleanup automatically if calibrated_part_mm.stl exists
+    in_stl = sdir / "output" / "calibrated_part_mm.stl"
+    out_stl = sdir / "output" / "print_ready_cad_mm.stl"
+    cad_report = None
+    if in_stl.exists():
+        try:
+            cad_report = await asyncio.to_thread(
+                cleanup_scan_for_cad_print,
+                in_stl,
+                out_stl,
+                taubin_iterations=6,
+                snap_planes=True,
+                rebore_metric_holes=True,
+            )
+            cad_report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
+            async with hub.session_lock(session_id):
+                d = _load_session(session_id)
+                d["cad_cleanup"] = cad_report
+                _save_session(session_id, d)
+        except Exception as exc:
+            cad_report = {"error": str(exc)}
+
+    data = _load_session(session_id)
+    handoff = _compute_pipeline_handoff(session_id, data)
+
+    # 2. If an external extension_id is configured on the session, dispatch cleanly via the Extension Host
+    ext_id = auto_pl.get("extension_id") or ""
+    ext_result: Dict[str, Any]
+    if ext_id and not auto_pl.get("dry_run"):
+        fields = dict(auto_pl.get("fields") or {})
+        fields.setdefault("part", data.get("name") or session_id)
+        if auto_pl.get("material"):
+            fields.setdefault("material", auto_pl["material"])
+        if auto_pl.get("notes"):
+            fields.setdefault("notes", auto_pl["notes"])
+        try:
+            ext_result = await extensions.api_run_extension(
+                ext_id,
+                {"session_id": session_id, "fields": fields, "include_photos": True},
+            )
+        except HTTPException as exc:
+            ext_result = {"ok": False, "extension_id": ext_id, "error": str(exc.detail)}
+        except Exception as exc:
+            ext_result = {"ok": False, "extension_id": ext_id, "error": str(exc)}
+    else:
+        ext_result = {
+            "ok": True,
+            "dry_run": bool(auto_pl.get("dry_run")),
+            "extension_id": ext_id or None,
+            "status": "ready_for_export",
+            "handoff": handoff,
+            "message": "CAD cleanup complete; calibrated STL and reference photos ready for export or extension handoff.",
+        }
+
+    summary = {
+        "dispatched_at": datetime.now().isoformat(timespec="seconds"),
+        "cad_cleanup_ok": bool(cad_report and not cad_report.get("error")),
+        "handoff": handoff,
+        "extension": ext_result,
+    }
+    async with hub.session_lock(session_id):
+        d = _load_session(session_id)
+        d["autopilot_result"] = summary
+        _save_session(session_id, d)
+
+    await hub.broadcast(session_id, {"type": "autopilot_dispatched", "result": summary})
+    if ext_result.get("ok") and ext_result.get("job_id"):
+        job_id = str(ext_result["job_id"])
+        status = str(ext_result.get("status") or "queued")
+        track_url = f"{hub.protocol}://{_mdns_hostname()}:{hub.port}/#extensions"
+        await notifier.notify_event(
+            "queue_started" if status == "queued" else "handoff",
+            job_id,
+            f"OrbitScan Autopilot: {data.get('name')}",
+            f"3D scan cleaned & sent to extension '{ext_id}' ({status}).",
+            url=track_url,
+            dedupe_key=f"autopilot:{session_id}:{job_id}",
+        )
+    return summary
+
+
+@app.post("/api/sessions/{session_id}/dispatch-autopilot")
+async def trigger_session_autopilot(session_id: str) -> Dict:
+    """Manually trigger CAD Cleanup + optional Extension handoff for a completed scan."""
+    _load_session(session_id)
+    return await _dispatch_autopilot(session_id)
+
+
+@app.websocket("/ws/{session_id}")
+async def websocket_endpoint(
+    ws: WebSocket,
+    session_id: str,
+    role: str = Query("studio"),
+    device_name: str = Query("Mac Studio"),
+) -> None:
+    ws_host = ws.headers.get("host", "")
+    ws_client = (ws.client.host if ws.client else "") or ""
+    if ws_host and not _is_trusted_host(ws_host, ws_client):
+        await ws.close(code=1008)
+        return
+    if not _is_allowed_ws_origin(ws):
+        await ws.close(code=1008)
+        return
+
+    api_token = get_api_token()
+    if api_token:
+        hdr_tok = ws.headers.get("x-orbitscan-token")
+        auth = ws.headers.get("authorization", "")
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else None
+        provided = hdr_tok or bearer
+        cookie_val = ws.cookies.get(SESSION_COOKIE_NAME)
+        authed = bool(
+            (provided and verify_token_match(provided, api_token))
+            or (cookie_val and verify_session_cookie_value(cookie_val, api_token))
+        )
+        if not authed:
+            await ws.close(code=1008)
+            return
+
+    total_ws = sum(len(conns) for conns in hub.clients.values())
+    if total_ws >= MAX_WS_CONNECTIONS:
+        await ws.close(code=1013)
+        return
+
+    try:
+        _session_dir(session_id)
+    except HTTPException:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    client_id = uuid.uuid4().hex[:8]
+    # Single-phone architecture: only "studio" and "single" roles exist (normalize legacy roles cleanly)
+    norm_role = "studio" if role == "studio" else "single"
+    meta = {
+        "client_id": client_id,
+        "role": norm_role,
+        "device_name": device_name,
+        "rtt_ms": None,
+        "clock_offset_ms": None,
+        "resolution": None,
+        "ready": norm_role == "studio",
+    }
+    hub.clients.setdefault(session_id, {})[ws] = meta
+
+    await hub.broadcast(session_id, {
+        "type": "devices_updated",
+        "devices": hub.connected_devices(session_id),
+    })
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            mtype = msg.get("type")
+
+            if mtype == "clock_ping":
+                await ws.send_text(json.dumps({
+                    "type": "clock_pong",
+                    "t0": msg.get("t0"),
+                    "server_time_ms": _now_ms(),
+                }))
+            elif mtype == "device_status":
+                meta["device_name"] = str(msg.get("device_name") or meta["device_name"])
+                meta["rtt_ms"] = msg.get("rtt_ms")
+                meta["clock_offset_ms"] = msg.get("clock_offset_ms")
+                meta["resolution"] = msg.get("resolution")
+                meta["ready"] = bool(msg.get("ready", True))
+                await hub.broadcast(session_id, {
+                    "type": "devices_updated",
+                    "devices": hub.connected_devices(session_id),
+                })
+            elif mtype == "trigger_capture":
+                # Low-latency 1-phone shutter trigger
+                try:
+                    async with hub.session_lock(session_id):
+                        data = _load_session(session_id)
+                        lead_ms = max(40, min(2000, int(msg.get("lead_ms", 90))))
+                        data["pair_counter"] = int(data.get("pair_counter", 0)) + 1
+                        pair_id = f"shot_{data['pair_counter']:03d}"
+                        _save_session(session_id, data)
+                except HTTPException:
+                    continue
+
+                fire_at = _now_ms() + lead_ms
+                await hub.broadcast(
+                    session_id,
+                    {
+                        "type": "fire_shutter",
+                        "pair_id": pair_id,
+                        "capture_mode": "single",
+                        "fire_at_server_ms": fire_at,
+                        "server_now_ms": _now_ms(),
+                    },
+                    roles={"single", "studio"},
+                )
+            elif mtype == "set_torch":
+                await hub.broadcast(
+                    session_id,
+                    {"type": "set_torch", "enabled": bool(msg.get("enabled", False))},
+                    roles={"single"},
+                )
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        hub.clients.get(session_id, {}).pop(ws, None)
+        await hub.broadcast(session_id, {
+            "type": "devices_updated",
+            "devices": hub.connected_devices(session_id),
+        })
+
+
+def run_server() -> None:
+    import uvicorn
+
+    host = os.environ.get("ORBITSCAN_HOST", "0.0.0.0").strip() or "0.0.0.0"
+    port = int(os.environ.get("ORBITSCAN_PORT", "8443"))
+    no_tls = os.environ.get("ORBITSCAN_NO_TLS", "0") == "1"
+    lan_ip = detect_lan_ip()
+    hub.lan_ip = lan_ip
+    hub.port = port
+
+    if no_tls:
+        hub.protocol = "http"
+        print(f"\n  OrbitScan Studio running at http://{lan_ip}:{port} (TLS disabled)\n")
+        uvicorn.run(app, host=host, port=port, log_level="info")
+    else:
+        cert_path, key_path, lan_ip = ensure_tls_certificate(CERTS_DIR, lan_ip=lan_ip)
+        hub.lan_ip = lan_ip
+        hub.protocol = "https"
+        print("\n" + "=" * 72)
+        print("  OrbitScan Studio v3.0 — Single-iPhone Motorized 3D Scanning Hub")
+        print(f"  Mac Studio UI : https://localhost:{port}  (or https://{lan_ip}:{port})")
+        print("  iPhone Scanner: Scan the QR code on Studio UI (or open /phone)")
+        print("  Note: On first visit, accept the local self-signed TLS certificate.")
+        print("=" * 72 + "\n")
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            ssl_certfile=str(cert_path),
+            ssl_keyfile=str(key_path),
+            log_level="info",
+        )
+
+
+if __name__ == "__main__":
+    run_server()

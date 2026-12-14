@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1067" width="1600" height="1067" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<defs>
+<filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.10"/></filter>
+</defs>
+<rect x="0" y="0" width="1600" height="1067" fill="#F8FAFC"/>
+<rect x="0" y="0" width="1600" height="86" fill="#0F172A"/>
+<rect x="0" y="82" width="1600" height="4" fill="#0EA5B7"/>
+<text x="34" y="39" font-size="25" font-weight="800" fill="#F8FAFC">Beginner Visual Wiring Guide — Silent Pro Build (NEMA 17 + TMC2209)</text>
+<text x="34" y="65" font-size="13.5" font-weight="500" fill="#94A3B8">Follow Steps 1 → 6 in order. Match the wire colors &amp; pin labels — zero electronics degree required!</text>
+<rect x="1310" y="21" width="256" height="42" rx="21" fill="#1E293B" stroke="#0EA5B7" stroke-width="1.8"/>
+<text x="1438" y="47" text-anchor="middle" font-size="13.5" font-weight="800" fill="#38BDF8">AUTORIG v3.0 · SILENT PRO</text>
+<rect x="28" y="102" width="520" height="62" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.2"/>
+<text x="44" y="128" font-size="13.5" font-weight="900" fill="#991B1B">⚠ STEP 2 FIRST: SET BUCKS &amp; MOTOR TYPE BEFORE 12V!</text>
+<text x="44" y="150" font-size="11.8" font-weight="600" fill="#334155">Dial XL4015=6.00V, MP1584=5.00V, Vref≈0.8V &amp; pick NEMA17 via USB first!</text>
+<rect x="564" y="102" width="496" height="62" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2.2"/>
+<text x="580" y="128" font-size="13.5" font-weight="900" fill="#5B21B6">⚡ CRITICAL: VIO → 3V3 (NOT 5V!) &amp; EN → GPIO 23!</text>
+<text x="580" y="150" font-size="11.8" font-weight="600" fill="#334155">Tie TMC2209 VIO+MS1+MS2 to 3V3 + add 10kΩ pull-up EN→3V3.</text>
+<rect x="1076" y="102" width="496" height="62" rx="10" fill="#F1F5F9" stroke="#0F172A" stroke-width="2.2"/>
+<text x="1092" y="128" font-size="13.5" font-weight="900" fill="#0F172A">⚫ CONNECT ALL BLACK GROUNDS TOGETHER!</text>
+<text x="1092" y="150" font-size="11.8" font-weight="600" fill="#334155">Never plug USB + VIN together without a VBUS diode. C1 on 6V rail ONLY!</text>
+<g filter="url(#cardShadow)"><rect x="34" y="208" width="160" height="106" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2"/></g>
+<text x="114" y="238" text-anchor="middle" font-size="14" font-weight="900" fill="#F8FAFC">12V 3A Power</text>
+<text x="114" y="256" text-anchor="middle" font-size="11" fill="#94A3B8">DC Barrel Jack</text>
+<rect x="102.0" y="265.0" width="82.0" height="22" rx="5" fill="#DC2626"/>
+<text x="143.0" y="280.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">+12V Red</text>
+<rect x="102.0" y="289.0" width="82.0" height="22" rx="5" fill="#334155"/>
+<text x="143.0" y="304.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND Blk</text>
+<circle cx="42.0" cy="208.0" r="16" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.5"/>
+<text x="42.0" y="213.5" text-anchor="middle" font-size="15" font-weight="900" fill="#FFFFFF">1</text>
+<g filter="url(#cardShadow)"><rect x="252" y="200" width="194" height="130" rx="12" fill="#1D4ED8" stroke="#1E3A8A" stroke-width="2"/></g>
+<text x="349" y="226" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">XL4015 5A Buck #1</text>
+<text x="349" y="244" text-anchor="middle" font-size="11.5" font-weight="800" fill="#FDE047">DIAL TO 6.00V!</text>
+<rect x="331" y="254" width="36" height="22" rx="3" fill="#2563EB" stroke="#93C5FD" stroke-width="1.2"/>
+<circle cx="349" cy="265" r="7" fill="#EAB308" stroke="#854D0E" stroke-width="1.5"/>
+<line x1="345" y1="265" x2="353" y2="265" stroke="#854D0E" stroke-width="2"/>
+<rect x="260.0" y="263.0" width="46.0" height="22" rx="5" fill="#DC2626"/>
+<text x="283.0" y="278.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IN+</text>
+<rect x="260.0" y="295.0" width="46.0" height="22" rx="5" fill="#0F172A"/>
+<text x="283.0" y="310.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IN−</text>
+<rect x="384.0" y="263.0" width="54.0" height="22" rx="5" fill="#EA580C"/>
+<text x="411.0" y="278.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">6.0V</text>
+<rect x="384.0" y="295.0" width="54.0" height="22" rx="5" fill="#0F172A"/>
+<text x="411.0" y="310.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND</text>
+<circle cx="260.0" cy="200.0" r="16" fill="#EA580C" stroke="#FFFFFF" stroke-width="2.5"/>
+<text x="260.0" y="205.5" text-anchor="middle" font-size="15" font-weight="900" fill="#FFFFFF">2</text>
+<g filter="url(#cardShadow)"><rect x="252" y="388" width="194" height="126" rx="12" fill="#0F766E" stroke="#115E59" stroke-width="2"/></g>
+<text x="349" y="414" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">MP1584 Buck #2</text>
+<text x="349" y="432" text-anchor="middle" font-size="11.5" font-weight="800" fill="#FEF08A">DIAL TO 5.00V!</text>
+<circle cx="349" cy="456" r="7" fill="#EAB308" stroke="#854D0E" stroke-width="1.5"/>
+<line x1="345" y1="456" x2="353" y2="456" stroke="#854D0E" stroke-width="2"/>
+<rect x="260.0" y="453.0" width="46.0" height="22" rx="5" fill="#DC2626"/>
+<text x="283.0" y="468.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IN+</text>
+<rect x="260.0" y="483.0" width="46.0" height="22" rx="5" fill="#0F172A"/>
+<text x="283.0" y="498.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IN−</text>
+<rect x="384.0" y="453.0" width="54.0" height="22" rx="5" fill="#DC2626"/>
+<text x="411.0" y="468.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">5.0V</text>
+<rect x="384.0" y="483.0" width="54.0" height="22" rx="5" fill="#0F172A"/>
+<text x="411.0" y="498.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND</text>
+<g filter="url(#cardShadow)"><rect x="34" y="556" width="412" height="72" rx="12" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/></g>
+<text x="240" y="584" text-anchor="middle" font-size="14" font-weight="900" fill="#FFFFFF">COMMON BLACK GROUND HUB (Wago 5-Way Nut)</text>
+<text x="240" y="608" text-anchor="middle" font-size="11.5" fill="#CBD5E1">12V (−) + Buck #1 + Buck #2 + ESP32 + TMC2209 + Servo + Button</text>
+<rect x="34" y="656" width="412" height="92" rx="12" fill="#FFFFFF" stroke="#EA580C" stroke-width="2.0"/>
+<rect x="50" y="668" width="38" height="58" rx="7" fill="#1E293B" stroke="#0F172A" stroke-width="2"/>
+<rect x="74" y="670" width="11" height="54" rx="3" fill="#E2E8F0"/>
+<text x="79.5" y="690" text-anchor="middle" font-size="14" font-weight="900" fill="#0F172A">−</text>
+<text x="79.5" y="712" text-anchor="middle" font-size="14" font-weight="900" fill="#0F172A">−</text>
+<text x="62" y="702" text-anchor="middle" font-size="15" font-weight="900" fill="#F87171">+</text>
+<text x="96" y="691" font-size="11.5" font-weight="800" fill="#0F172A">2200µF 25V Bulk Cap (C1 · ≥16V)</text>
+<text x="96" y="707" font-size="10.5" fill="#475569">Wire across Buck #1 6.0V (+) &amp; GND (−) ONLY!</text>
+<text x="96" y="721" font-size="9.5" font-weight="700" fill="#DC2626">White stripe = GND (−)</text>
+<text x="96" y="738" font-size="10.2" font-weight="700" fill="#0F172A">Stops voltage dips when DS3225/35 lifts an iPhone!</text>
+<g filter="url(#cardShadow)">
+<rect x="532" y="224" width="264" height="444" rx="14" fill="#1E293B" stroke="#0F172A" stroke-width="2.5"/>
+</g>
+<rect x="600" y="246" width="128" height="84" rx="6" fill="#CBD5E1" stroke="#64748B" stroke-width="1.5"/>
+<text x="664" y="282" text-anchor="middle" font-size="12.5" font-weight="900" fill="#1E293B">ESP32-WROOM-32</text>
+<text x="664" y="300" text-anchor="middle" font-size="10" font-weight="700" fill="#475569">DevKitC (Not WROVER)</text>
+<rect x="634" y="646" width="60" height="24" rx="5" fill="#94A3B8" stroke="#475569" stroke-width="1.5"/>
+<text x="664" y="662" text-anchor="middle" font-size="9.5" font-weight="800" fill="#0F172A">USB-C</text>
+<circle cx="542" cy="366" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="554.0" y="355.0" width="80.0" height="22" rx="5" fill="#DC2626"/>
+<text x="594.0" y="370.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">VIN (5V)</text>
+<circle cx="542" cy="416" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="554.0" y="405.0" width="80.0" height="22" rx="5" fill="#7C3AED"/>
+<text x="594.0" y="420.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">3V3 (VIO)</text>
+<circle cx="542" cy="598" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="554.0" y="587.0" width="80.0" height="22" rx="5" fill="#0F172A"/>
+<text x="594.0" y="602.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND</text>
+<circle cx="786" cy="366" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="658.0" y="355.0" width="116.0" height="22" rx="5" fill="#2563EB"/>
+<text x="716.0" y="370.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GPIO 26 · STEP</text>
+<circle cx="786" cy="408" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="658.0" y="397.0" width="116.0" height="22" rx="5" fill="#16A34A"/>
+<text x="716.0" y="412.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GPIO 25 · DIR</text>
+<circle cx="786" cy="450" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="658.0" y="439.0" width="116.0" height="22" rx="5" fill="#0284C7"/>
+<text x="716.0" y="454.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GPIO 23 · EN</text>
+<circle cx="786" cy="506" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="658.0" y="495.0" width="116.0" height="22" rx="5" fill="#9333EA"/>
+<text x="716.0" y="510.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GPIO 18 · SERVO</text>
+<circle cx="786" cy="556" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="658.0" y="545.0" width="116.0" height="22" rx="5" fill="#0EA5B7"/>
+<text x="716.0" y="560.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GPIO 27 · BTN</text>
+<circle cx="786" cy="608" r="5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+<rect x="658.0" y="597.0" width="116.0" height="22" rx="5" fill="#64748B"/>
+<text x="716.0" y="612.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IO 16/17/19/21</text>
+<circle cx="542.0" cy="224.0" r="16" fill="#7C3AED" stroke="#FFFFFF" stroke-width="2.5"/>
+<text x="542.0" y="229.5" text-anchor="middle" font-size="15" font-weight="900" fill="#FFFFFF">3</text>
+<g filter="url(#cardShadow)"><rect x="920" y="206" width="224" height="262" rx="12" fill="#581C87" stroke="#3B0764" stroke-width="2.2"/></g>
+<text x="1032" y="232" text-anchor="middle" font-size="14" font-weight="900" fill="#FFFFFF">TMC2209 Stepper Driver</text>
+<text x="1032" y="250" text-anchor="middle" font-size="10.5" font-weight="700" fill="#E9D5FF">Silent 1/16 Mode (MS1+MS2→3V3)</text>
+<rect x="1004" y="264" width="56" height="54" rx="5" fill="#0EA5E9" stroke="#0369A1" stroke-width="1.5"/>
+<line x1="1012" y1="266" x2="1012" y2="316" stroke="#E0F2FE" stroke-width="2"/>
+<line x1="1021" y1="266" x2="1021" y2="316" stroke="#E0F2FE" stroke-width="2"/>
+<line x1="1030" y1="266" x2="1030" y2="316" stroke="#E0F2FE" stroke-width="2"/>
+<line x1="1039" y1="266" x2="1039" y2="316" stroke="#E0F2FE" stroke-width="2"/>
+<line x1="1048" y1="266" x2="1048" y2="316" stroke="#E0F2FE" stroke-width="2"/>
+<line x1="1057" y1="266" x2="1057" y2="316" stroke="#E0F2FE" stroke-width="2"/>
+<circle cx="930.0" cy="206.0" r="16" fill="#2563EB" stroke="#FFFFFF" stroke-width="2.5"/>
+<text x="930.0" y="211.5" text-anchor="middle" font-size="15" font-weight="900" fill="#FFFFFF">4</text>
+<rect x="926.0" y="279.0" width="60.0" height="22" rx="5" fill="#2563EB"/>
+<text x="956.0" y="294.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">STEP</text>
+<rect x="926.0" y="315.0" width="60.0" height="22" rx="5" fill="#16A34A"/>
+<text x="956.0" y="330.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">DIR</text>
+<rect x="926.0" y="351.0" width="86.0" height="22" rx="5" fill="#0284C7"/>
+<text x="969.0" y="366.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">EN+10k→3V3</text>
+<rect x="926.0" y="393.0" width="82.0" height="22" rx="5" fill="#7C3AED"/>
+<text x="967.0" y="408.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">VIO+MS1/2</text>
+<rect x="926.0" y="433.0" width="60.0" height="22" rx="5" fill="#0F172A"/>
+<text x="956.0" y="448.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND</text>
+<rect x="1064.0" y="271.0" width="74.0" height="22" rx="5" fill="#DC2626"/>
+<text x="1101.0" y="286.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">VMOT 12V</text>
+<rect x="1074.0" y="303.0" width="64.0" height="22" rx="5" fill="#0F172A"/>
+<text x="1106.0" y="318.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND_M</text>
+<rect x="1078.0" y="345.0" width="60.0" height="22" rx="5" fill="#1E40AF"/>
+<text x="1108.0" y="360.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">1B/1A</text>
+<rect x="1078.0" y="385.0" width="60.0" height="22" rx="5" fill="#15803D"/>
+<text x="1108.0" y="400.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">2A/2B</text>
+<rect x="1220" y="206" width="346" height="82" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.8"/>
+<rect x="1234" y="218" width="38" height="58" rx="7" fill="#1E293B" stroke="#0F172A" stroke-width="2"/>
+<rect x="1258" y="220" width="11" height="54" rx="3" fill="#E2E8F0"/>
+<text x="1263.5" y="240" text-anchor="middle" font-size="14" font-weight="900" fill="#0F172A">−</text>
+<text x="1263.5" y="262" text-anchor="middle" font-size="14" font-weight="900" fill="#0F172A">−</text>
+<text x="1246" y="252" text-anchor="middle" font-size="15" font-weight="900" fill="#F87171">+</text>
+<text x="1280" y="241" font-size="11.5" font-weight="800" fill="#0F172A">100µF 25V Motor Cap (C2)</text>
+<text x="1280" y="257" font-size="10.5" fill="#475569">Plug right onto TMC2209 VMOT &amp; GND_M!</text>
+<text x="1280" y="271" font-size="9.5" font-weight="700" fill="#DC2626">White stripe = GND (−)</text>
+<g filter="url(#cardShadow)"><rect x="1256" y="314" width="310" height="154" rx="14" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/></g>
+<circle cx="1334" cy="391" r="46" fill="#94A3B8" stroke="#475569" stroke-width="2"/>
+<circle cx="1334" cy="391" r="14" fill="#E2E8F0" stroke="#0F172A" stroke-width="2"/>
+<text x="1474" y="352" text-anchor="middle" font-size="15.5" font-weight="900" fill="#FFFFFF">1.8° NEMA 17 Stepper</text>
+<text x="1474" y="374" text-anchor="middle" font-size="11.5" fill="#94A3B8">200 Steps/Rev · Vref ≈ 0.8V</text>
+<text x="1474" y="402" text-anchor="middle" font-size="11" font-weight="700" fill="#60A5FA">Coil A → 1A / 1B</text>
+<text x="1474" y="422" text-anchor="middle" font-size="11" font-weight="700" fill="#4ADE80">Coil B → 2A / 2B</text>
+<text x="1474" y="448" text-anchor="middle" font-size="10" font-weight="700" fill="#FCA5A5">Never unplug with 12V ON!</text>
+<g filter="url(#cardShadow)"><rect x="920" y="514" width="316" height="162" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2.2"/></g>
+<rect x="932" y="556" width="292" height="32" rx="4" fill="#1D4ED8"/>
+<text x="1078" y="542" text-anchor="middle" font-size="14.5" font-weight="900" fill="#FFFFFF">DS3235 / DS3225 Elevation Servo</text>
+<text x="1078" y="577" text-anchor="middle" font-size="11.5" font-weight="800" fill="#DBEAFE">270° Digital · Runs on 6.0V Rail</text>
+<rect x="928.0" y="597.0" width="138.0" height="22" rx="5" fill="#9333EA"/>
+<text x="997.0" y="612.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">Orange → GPIO 18</text>
+<rect x="928.0" y="625.0" width="138.0" height="22" rx="5" fill="#EA580C"/>
+<text x="997.0" y="640.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">Red → 6.0V Buck #1</text>
+<rect x="928.0" y="651.0" width="138.0" height="22" rx="5" fill="#334155"/>
+<text x="997.0" y="666.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">Brown → Black GND</text>
+<circle cx="930.0" cy="514.0" r="16" fill="#9333EA" stroke="#FFFFFF" stroke-width="2.5"/>
+<text x="930.0" y="519.5" text-anchor="middle" font-size="15" font-weight="900" fill="#FFFFFF">5</text>
+<g filter="url(#cardShadow)"><rect x="1266" y="514" width="300" height="162" rx="12" fill="#ECFEFF" stroke="#0EA5B7" stroke-width="2.4"/></g>
+<circle cx="1334" cy="592" r="34" fill="#CBD5E1" stroke="#475569" stroke-width="2.5"/>
+<circle cx="1334" cy="592" r="24" fill="#0EA5B7" stroke="#0E7490" stroke-width="2"/>
+<text x="1334" y="596" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">START</text>
+<text x="1464" y="544" text-anchor="middle" font-size="14" font-weight="900" fill="#0F172A">Ø12mm Start Button</text>
+<text x="1464" y="564" text-anchor="middle" font-size="11" fill="#0E7490">Snaps into Pod Lid Bezel</text>
+<text x="1384" y="594" font-size="11.5" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>
+<text x="1384" y="615" font-size="11.5" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>
+<text x="1384" y="640" font-size="10.2" fill="#334155">Short tap: Start 360° Scan</text>
+<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Abort &amp; Home</text>
+<circle cx="1276.0" cy="514.0" r="16" fill="#0EA5B7" stroke="#FFFFFF" stroke-width="2.5"/>
+<text x="1276.0" y="519.5" text-anchor="middle" font-size="15" font-weight="900" fill="#FFFFFF">6</text>
+<rect x="532" y="732" width="1034" height="238" rx="14" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.8" stroke-dasharray="8,5"/>
+<text x="556" y="764" font-size="15" font-weight="900" fill="#0369A1">OPTIONAL ADD-ON: 4-LED Photometric Stereo Halo (Skip if using natural/studio room lighting)</text>
+<text x="556" y="788" font-size="11.8" fill="#334155">5mm LEDs use 2N2222A + 1kΩ/100Ω on 5V (for 1W LEDs use AO3400/IRLB8721 + 100kΩ gate pull-downs + separate 5V rail; LEDs boot OFF):</text>
+<rect x="556" y="806" width="234" height="106" rx="10" fill="#F0F9FF" stroke="#38BDF8" stroke-width="1.5"/>
+<text x="570" y="830" font-size="13" font-weight="900" fill="#0F172A">Top LED</text>
+<text x="776" y="830" text-anchor="end" font-size="12" font-weight="800" fill="#0284C7">GPIO 16</text>
+<text x="570" y="856" font-size="11.2" fill="#334155">• 1kΩ → 2N2222A Base</text>
+<text x="570" y="876" font-size="11.2" fill="#334155">• 100Ω → +5.0V</text>
+<text x="570" y="896" font-size="11.2" fill="#334155">• Emitter → Black GND</text>
+<rect x="806" y="806" width="234" height="106" rx="10" fill="#F0F9FF" stroke="#38BDF8" stroke-width="1.5"/>
+<text x="820" y="830" font-size="13" font-weight="900" fill="#0F172A">Right LED</text>
+<text x="1026" y="830" text-anchor="end" font-size="12" font-weight="800" fill="#0284C7">GPIO 17</text>
+<text x="820" y="856" font-size="11.2" fill="#334155">• 1kΩ → 2N2222A Base</text>
+<text x="820" y="876" font-size="11.2" fill="#334155">• 100Ω → +5.0V</text>
+<text x="820" y="896" font-size="11.2" fill="#334155">• Emitter → Black GND</text>
+<rect x="1056" y="806" width="234" height="106" rx="10" fill="#F0F9FF" stroke="#38BDF8" stroke-width="1.5"/>
+<text x="1070" y="830" font-size="13" font-weight="900" fill="#0F172A">Bottom LED</text>
+<text x="1276" y="830" text-anchor="end" font-size="12" font-weight="800" fill="#0284C7">GPIO 19</text>
+<text x="1070" y="856" font-size="11.2" fill="#334155">• 1kΩ → 2N2222A Base</text>
+<text x="1070" y="876" font-size="11.2" fill="#334155">• 100Ω → +5.0V</text>
+<text x="1070" y="896" font-size="11.2" fill="#334155">• Emitter → Black GND</text>
+<rect x="1306" y="806" width="234" height="106" rx="10" fill="#F0F9FF" stroke="#38BDF8" stroke-width="1.5"/>
+<text x="1320" y="830" font-size="13" font-weight="900" fill="#0F172A">Left LED</text>
+<text x="1526" y="830" text-anchor="end" font-size="12" font-weight="800" fill="#0284C7">GPIO 21</text>
+<text x="1320" y="856" font-size="11.2" fill="#334155">• 1kΩ → 2N2222A Base</text>
+<text x="1320" y="876" font-size="11.2" fill="#334155">• 100Ω → +5.0V</text>
+<text x="1320" y="896" font-size="11.2" fill="#334155">• Emitter → Black GND</text>
+<text x="556" y="944" font-size="11.5" font-weight="700" fill="#0F766E">✓ Setup Order: Power ESP32 via USB FIRST, join WPA2 "OrbitScan-Rig-Setup" (password on Serial), pick NEMA 17, unplug USB, THEN plug 12V!</text>
+<polyline points="194.0,276.0 224.0,276.0 224.0,464.0 252.0,464.0" fill="none" stroke="#F8FAFC" stroke-width="8.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="194.0,276.0 224.0,276.0 224.0,464.0 252.0,464.0" fill="none" stroke="#DC2626" stroke-width="5.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="224.0,274.0 252.0,274.0" fill="none" stroke="#F8FAFC" stroke-width="8.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="224.0,274.0 252.0,274.0" fill="none" stroke="#DC2626" stroke-width="5.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="224.0,274.0 224.0,184.0 1180.0,184.0 1180.0,282.0 1144.0,282.0" fill="none" stroke="#F8FAFC" stroke-width="8.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="224.0,274.0 224.0,184.0 1180.0,184.0 1180.0,282.0 1144.0,282.0" fill="none" stroke="#DC2626" stroke-width="5.2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="224.0" cy="274.0" r="5.5" fill="#DC2626" stroke="#FFFFFF" stroke-width="2"/>
+<polyline points="446.0,274.0 474.0,274.0 474.0,686.0 886.0,686.0 886.0,636.0 920.0,636.0" fill="none" stroke="#F8FAFC" stroke-width="8.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="446.0,274.0 474.0,274.0 474.0,686.0 886.0,686.0 886.0,636.0 920.0,636.0" fill="none" stroke="#EA580C" stroke-width="5.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="474.0,686.0 446.0,686.0" fill="none" stroke="#F8FAFC" stroke-width="7.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="474.0,686.0 446.0,686.0" fill="none" stroke="#EA580C" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="474.0" cy="686.0" r="5.5" fill="#EA580C" stroke="#FFFFFF" stroke-width="2"/>
+<polyline points="446.0,464.0 496.0,464.0 496.0,366.0 532.0,366.0" fill="none" stroke="#F8FAFC" stroke-width="8.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="446.0,464.0 496.0,464.0 496.0,366.0 532.0,366.0" fill="none" stroke="#DC2626" stroke-width="5.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="532.0,416.0 512.0,416.0 512.0,202.0 826.0,202.0 826.0,404.0 920.0,404.0" fill="none" stroke="#F8FAFC" stroke-width="8.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="532.0,416.0 512.0,416.0 512.0,202.0 826.0,202.0 826.0,404.0 920.0,404.0" fill="none" stroke="#7C3AED" stroke-width="4.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="194.0,300.0 208.0,300.0 208.0,556.0" fill="none" stroke="#F8FAFC" stroke-width="8.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="194.0,300.0 208.0,300.0 208.0,556.0" fill="none" stroke="#0F172A" stroke-width="5.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="252.0,306.0 236.0,306.0 236.0,556.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="252.0,306.0 236.0,306.0 236.0,556.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="252.0,494.0 236.0,494.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="252.0,494.0 236.0,494.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="236.0" cy="494.0" r="5.5" fill="#0F172A" stroke="#FFFFFF" stroke-width="2"/>
+<polyline points="532.0,598.0 446.0,598.0" fill="none" stroke="#F8FAFC" stroke-width="8.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="532.0,598.0 446.0,598.0" fill="none" stroke="#0F172A" stroke-width="4.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="240.0,628.0 240.0,656.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="240.0,628.0 240.0,656.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,366.0 856.0,366.0 856.0,290.0 920.0,290.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,366.0 856.0,366.0 856.0,290.0 920.0,290.0" fill="none" stroke="#2563EB" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,408.0 872.0,408.0 872.0,326.0 920.0,326.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,408.0 872.0,408.0 872.0,326.0 920.0,326.0" fill="none" stroke="#16A34A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,450.0 888.0,450.0 888.0,362.0 920.0,362.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,450.0 888.0,450.0 888.0,362.0 920.0,362.0" fill="none" stroke="#0284C7" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1144.0,356.0 1256.0,356.0" fill="none" stroke="#F8FAFC" stroke-width="8.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1144.0,356.0 1256.0,356.0" fill="none" stroke="#1E40AF" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1144.0,396.0 1256.0,396.0" fill="none" stroke="#F8FAFC" stroke-width="8.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1144.0,396.0 1256.0,396.0" fill="none" stroke="#15803D" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,506.0 856.0,506.0 856.0,608.0 920.0,608.0" fill="none" stroke="#F8FAFC" stroke-width="7.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,506.0 856.0,506.0 856.0,608.0 920.0,608.0" fill="none" stroke="#9333EA" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,556.0 832.0,556.0 832.0,706.0 1334.0,706.0 1334.0,676.0" fill="none" stroke="#F8FAFC" stroke-width="8.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,556.0 832.0,556.0 832.0,706.0 1334.0,706.0 1334.0,676.0" fill="none" stroke="#0EA5B7" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="994" width="1544" height="54" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="48" y="1026" font-size="12.5" font-weight="900" fill="#0F172A">WIRE COLOR KEY:</text>
+<line x1="192.0" y1="1021" x2="220.0" y2="1021" stroke="#DC2626" stroke-width="6" stroke-linecap="round"/>
+<text x="228.0" y="1026" font-size="12" font-weight="700" fill="#334155">+12V / +5.0V Power</text>
+<line x1="386.9" y1="1021" x2="414.9" y2="1021" stroke="#EA580C" stroke-width="6" stroke-linecap="round"/>
+<text x="422.9" y="1026" font-size="12" font-weight="700" fill="#334155">+6.0V Servo Power</text>
+<line x1="581.7" y1="1021" x2="609.7" y2="1021" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+<text x="617.7" y="1026" font-size="12" font-weight="700" fill="#334155">GND (Common Black)</text>
+<line x1="776.6" y1="1021" x2="804.6" y2="1021" stroke="#7C3AED" stroke-width="6" stroke-linecap="round"/>
+<text x="812.6" y="1026" font-size="12" font-weight="700" fill="#334155">3.3V VIO (NOT 5V!)</text>
+<line x1="971.4" y1="1021" x2="999.4" y2="1021" stroke="#2563EB" stroke-width="6" stroke-linecap="round"/>
+<text x="1007.4" y="1026" font-size="12" font-weight="700" fill="#334155">Stepper Signals</text>
+<line x1="1166.3" y1="1021" x2="1194.3" y2="1021" stroke="#9333EA" stroke-width="6" stroke-linecap="round"/>
+<text x="1202.3" y="1026" font-size="12" font-weight="700" fill="#334155">Servo PWM (IO 18)</text>
+<line x1="1361.1" y1="1021" x2="1389.1" y2="1021" stroke="#0EA5B7" stroke-width="6" stroke-linecap="round"/>
+<text x="1397.1" y="1026" font-size="12" font-weight="700" fill="#334155">Start Button (IO 27)</text>
+</svg>

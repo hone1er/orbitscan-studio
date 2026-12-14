@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to **OrbitScan Studio** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [3.0.0] — Open-Source Public Release
+
+### Added
+- **Universal AI Mesh-to-CAD Studio, MCP Server & Agent Skills (`backend/mcp_mesh_tools.py`, `backend/cad_adapters.py`, `backend/cad_agent.py`, `bin/orbitscan-mcp`, `skills/mesh-to-cad/`):**
+  - Added deterministic JSON-RPC 2.0 MCP server + direct CLI (`bin/orbitscan-mcp`) exposing 6 `trimesh`/`numpy`-backed reverse-engineering tools (`inspect_scan_mesh`, `slice_cross_sections`, `detect_primitive_features`, `compare_cad_to_scan`, `qa_printability`, `render_comparison_views`).
+  - Added **CAD-Agnostic Adapter Registry** supporting **SolidCraft MCP**, **Autodesk Fusion 360**, **FreeCAD**, **OpenSCAD**, **Build123d / CadQuery**, and local-only **Custom MCP / CLI** tools, plus 1-click universal `mcp.json` generation (`GET /api/cad-agent/mcp-config`).
+  - Added **Multi-Provider AI Model Connector** supporting Cloud (`OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`, `Custom OpenAI`), Local (`Ollama`, `LM Studio`, `llama.cpp/vLLM` with live `127.0.0.1` model discovery), and `External Agent` handoff bundles (Claude Code, Codex, Gemini CLI, Cursor, Antigravity).
+  - Hardened Mesh-to-CAD security: loopback/API-token `403` gate on mutating `/api/cad-agent/*` POSTs, `TrustedHostMiddleware` (`ORBITSCAN_ALLOWED_HOSTS`), zero executable paths over HTTP (`400`), opt-in `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` isolated subprocess execution (stripped env + timeout + POSIX RLIMITs), OpenSCAD `import`/`include`/`use` sanitization, and `0600` masked API key storage cleared on provider/`base_url` change.
+  - Added universal agent skills bundle (`skills/mesh-to-cad/{SKILL,TOOLS,CAD_ADAPTERS}.md`, `AGENTS.md`, `CLAUDE.md`) and a 4-step **Guided Onboarding Wizard** + **3-Step Workflow Bar** + **Mesh → CAD** Studio panel.
+- **Standalone MPL-2.0 Native iOS Companion Repository (`https://github.com/hone1er/orbitscan-ios` + `docs/IOS_COMPANION.md`):**
+  - Extracted the native SwiftUI iOS Companion App (48 MP HEIF/ProRAW, manual ISO/shutter/focus/WB lock, optional LiDAR depth, `CMMotionManager` pitch/roll, Bonjour `_orbitscan._tcp` discovery, QR pairing) into its own **MPL-2.0** repository for full Apple App Store & TestFlight compatibility while keeping core OrbitScan Studio under AGPL-3.0-or-later and hardware under CERN-OHL-S v2.0.
+- **Hardware WIP Transparency:** Added clear **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested)** warnings across `README.md`, `HIGH_PRECISION_BUILD_PARTS.md`, `BENCH_QUICKSTART.md`, both `BOM_AND_WIRING.md` files, `docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`, and the web UI.
+- **OrbitScan AutoRig XL (450 mm Large-Part Edition — Dual-Stepper Planetary NEMA 17, `cad/autorig_xl/`):**
+  - Full large-format open-hardware scanner capable of scanning lightweight plastic parts up to **450 mm long** (motorcycle floorboards, fairings, trim panels, housings) with **28 modular support-free watertight STLs** (`max 209.5 × 208.0 mm`, `0.000 mm³` collisions — printable on any `220 × 220 mm+` 3D printer, validated via `--printer` CLI flag).
+  - Features a **Ø520 mm interlocking platter** (1-piece 82T drive hub + 8× 45° dovetail rim wedges + 4× perimeter 608ZZ stabilizer rollers at `R = 215 mm`), **coaxial all-metal planetary-geared NEMA 17 (`PG10` 10:1 / `PG14` 14:1, 3.0+ N·m) + 2nd TMC2209 + `KW11-3Z` 15.0° home microswitch** (zero hobby servo, zero printed elevation gears, no 6 V buck needed — powered by ONE `12 V 5 A` PSU!), `R = 415 mm` 3-piece modular U-yoke arms with keyed Ø8 mm D-shaft clamp, rotatable **Landscape / Portrait iPhone cradle** (`622 mm` HFOV on 1× wide lens), dedicated Dual-Stepper wiring diagrams (`docs/wiring/schematic_xl_dual_stepper.{svg,png}` & `beginner_wiring_xl_dual_stepper.{svg,png}`), interactive WebGL viewer (`autorig_xl_animation.html`), Studio renders, and full BOM (`cad/autorig_xl/BOM_AND_WIRING.md`).
+  - Added dual-mode ESP32 elevation firmware (`elev_mode`: `"servo"` Compact vs `"stepper"` AutoRig XL on `GPIO 18/22/13` + `GPIO 14` home switch w/ `≥ 5 ms` debounce & `100 nF` EMI cap, configurable `elevation_gear_ratio` `1.0..27.0` for PG5/PG10/PG14, mandatory `HTTP 409` homing interlock, bounded pre-home `arm_probe_deg` `±3°` direction probe at `3°/s`, gentle `3°/s` first-home seek, NVS `elev_dir_invert` toggle, `confirm_hardware: true` config interlock, holding `ELEV_EN` on `/stop`) and backend/UI controls (`POST /api/rig/config`, `POST /api/rig/jog`, `GET /api/rig/status`).
+- **Multi-Printer Profile Registry & Live Print-Bed Fit Checking (`backend/printer_profiles.py`):**
+  - Added **14 curated popular 3D printers** (Bambu Lab H2S / H2D / H2C / X1C / P1S / A1 / A1 Mini, Prusa MK4S / CORE One / XL, Creality Ender 3 / K1 Max / K2 Plus, Voron 2.4 350, Elegoo Neptune 4 Max, QIDI Plus4, Anycubic Kobra 3 Max) + **Custom** build volume persisted to `scans/_printer_config.json` (with `ORBITSCAN_DEFAULT_PRINTER` env var fallback).
+  - Added `GET /api/printers`, `POST /api/printers/default`, `POST /api/printers/check-fit` (0°/90° flat + 45° XY-diagonal fit solver), Studio header/sidebar/modal printer selectors, and automatic **Print-Bed Fit Badges** on reconstructed STLs.
+- **Large-Part `xl_450` Tiled Calibration Mats (`backend/calibration_mat.py`):**
+  - Added `xl_450` preset (`Ø450 mm` clear scan zone, `24×` 26 mm ArUco markers on Ø484 mm ring, `200 mm` caliper bar) generating home-printable **3×3 Tiled US Letter & A4 PDFs** (9 overlap tiles with alignment crosshairs + Page 10 assembly map) plus single-sheet `540 × 540 mm` **Poster PDFs** via `GET /api/calibration-mat?preset=xl_450&paper=letter|a4|poster`.
+- **Dual Strong-Copyleft Open-Source Licensing:**
+  - Software & firmware licensed under **GNU AGPL-3.0-or-later** (`LICENSE`) so networked and modified forks remain open source, with SPDX headers across source files and a default AGPL §13 source link in the UI footer.
+  - 3D-printable hardware CAD/STL files, CAD generators, calibration mats, and wiring schematics licensed under verbatim **CERN-OHL-S v2.0** (`HARDWARE_LICENSE`).
+- **Generic Open-Source Extension Host (`backend/extensions.py` + `docs/EXTENSIONS.md`):**
+  - Plug-in HTTP/manifest extension architecture configured via `ORBITSCAN_EXTENSION_URLS` or local `extensions/*/manifest.json` manifests (`GET /api/extensions`, `POST /api/extensions/{id}/run`, job polling, artifact download proxy, and interactive replies).
+  - Ships with a runnable open-source reference example in `extensions/webhook_example/` so makers can connect slicers, print farms, or standalone companion integrations.
+- **Physical Start-Scan Push Button on Motorized Lazy Susan (AutoRig v3.0):**
+  - Added Ø12.2 mm recessed chamfered panel-mount push-button bezel on `12_electronics_pod_lid.stl` (zero collisions, 100% support-free).
+  - Wired momentary push button on **ESP32 GPIO 27** (`INPUT_PULLUP`, 50 ms debounce): short press (`< 1.2 s`) triggers automated 360° scan (`start_scan`), long press (`>= 1.5 s`) safely aborts and homes the rig (`abort_scan`), and holding during power-up (`>= 2 s`) enters WPA2 SoftAP setup mode.
+  - Added real-time backend push & polling integration (`POST /api/rig/button-trigger`, `GET /api/rig/events` SSE stream, `POST /api/rig/simulate-button`) with automatic toast & WebAudio confirmation in both Desktop Studio and Bench Mobile views.
+- **ESP32 Firmware v3.0.0, Dedicated TMC2209 EN Pin & Illustrated Wiring Schematics:**
+  - Dedicated **`GPIO 23`** for TMC2209 `EN` (driven `HIGH`/disabled first thing in `setup()` + 10 kΩ pull-up to `3V3`), eliminating any GPIO 33 conflict with ULN2003; LEDs default OFF at boot.
+  - Added **WPA2-protected SoftAP Captive-Portal Wi-Fi Setup Mode** (`OrbitScan-Rig-Setup` at `192.168.4.1`) saving SSID, password, motor type, and optional `X-OrbitScan-Token` to NVS `Preferences`, with JSON `Content-Type` CSRF enforcement and unauthenticated `/stop` e-stop.
+  - Added 4 publication-grade wiring diagrams (`docs/wiring/schematic_*.{svg,png}` & `beginner_wiring_*.{svg,png}`), an interactive HTML viewer (`docs/wiring/wiring_viewer.html`), and a step-by-step illustrated assembly guide (`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`).
+  - Added `GET /api/rig/discover` & `POST /api/rig/discover` smart LAN rig auto-discovery plus unified Connection Panel UI with auto-reconnect.
+- **Security Hardening & CI Hygiene:**
+  - `POST /api/auth/session` (`HttpOnly; SameSite=Strict` cookie auth, zero query-string tokens), WebSocket `Origin` validation, leaf-only TLS certs (`ca=False`, `serverAuth` EKU, `0600` key permissions), strict path-traversal guards, SSRF filtering, scoped `ORBITSCAN_RIG_TOKEN` (never sent on LAN sweeps), hardened HTTP headers, upload size/extension caps, and GitHub Actions CI (`pytest`, pinned `ruff`, Python 3.11/3.12 matrix, `node --check`, and automated PII/secret hygiene gate).
+
+### Highlights Carried Into v3.0.0
+- **AutoRig v3.0 Studio Edition CAD (23 Watertight Support-Free STLs):** Enclosed louvered electronics pod, curved pinion safety shroud, sculpted servo rear cap, arched towers, tapered ribbed gimbal arms, coaxial 4-LED photometric stereo halo, and interactive WebGL assembly viewer.
+- **High-Precision Metrology Pipeline:** Printable ArUco calibration mats (`Standard` & `Macro`), OpenCV lens calibration, 48 MP HEIC focus stacking, 4-LED photometric stereo normal extraction, 1-phone 2-pass upside-down ICP stitching, ortho-mesh ArUco SVD scaling, and Taubin + metric screw-hole (`M2–M8`) CAD cleanup.
+- **Bench Mobile Mode:** Zero-install iPhone Safari capture (`/phone`), permanent bench QR card, always-on macOS LaunchAgent installer, and optional `ntfy.sh` push alerts.
+
+### Changed
+- **Streamlined Single-iPhone Multi-Angle Architecture:** Focused the full stack (backend, Studio UI, Bench Mobile `/phone`, and iOS Companion) exclusively on single-iPhone automated multi-angle scanning with a **3-Ring Multi-Elevation Coverage Radar** (`low_el` `<30°`, `mid_el` `30°–48°`, `high_el` `≥48°`), paired with **1-Phone 2-Pass Top + Bottom Flip ICP Stitching** for complete 360° solid geometry.
+- **Decoupled Core from External Store Workflows:** Extracted downstream automation integrations out of core into the generic Extension Host API so OrbitScan Studio remains clean, general-purpose open source.
+- Scrubbed all personal paths, hostnames, and private references across backend, frontend, CAD manifests, firmware, tests, and documentation; converted all references to portable repository-relative paths.
