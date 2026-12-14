@@ -2807,6 +2807,26 @@ async def _run_reconstruction_pipeline(
             _save_session(session_id, data)
         await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
 
+        # Notify via macOS Notification Center, ntfy, and webhooks even if the browser is closed
+        try:
+            part_name = str(data.get("name") or session_id)
+            dims = report.get("dimensions_mm") or {}
+            dim_str = (
+                f"{dims['x']} × {dims['y']} × {dims['z']} mm"
+                if all(dims.get(k) is not None for k in ("x", "y", "z"))
+                else "STL ready"
+            )
+            cal_txt = "Calibrated" if report.get("calibrated") else "Uncalibrated — 1-click rescale ready"
+            await notifier.notify_event(
+                "recon_complete",
+                session_id,
+                f"OrbitScan: {part_name} STL ready",
+                f"{dim_str} ({cal_txt}). Open OrbitScan Studio to inspect or export.",
+                dedupe_key=f"{session_id}:recon_complete:{int(job.get('started_at') or 0)}",
+            )
+        except Exception:
+            pass
+
         # Zero-Touch Autopilot: Auto-run CAD Cleanup + optional Extension handoff!
         auto_pl = data.get("auto_pipeline") or {}
         if auto_pl.get("enabled"):
@@ -2853,14 +2873,28 @@ async def _run_reconstruction_pipeline(
             )
             job["log"].append(f"FAILED: {exc}")
         _update_elapsed()
+        part_name = session_id
         try:
             async with hub.session_lock(session_id):
                 data = _load_session(session_id)
+                part_name = str(data.get("name") or session_id)
                 data["reconstruction"] = job
                 _save_session(session_id, data)
         except Exception:
             pass
         await push_job()
+        if not job.get("cancelled"):
+            try:
+                err_snip = str(exc)[:180] or "3D reconstruction failed — check OrbitScan Studio for details."
+                await notifier.notify_event(
+                    "recon_failed",
+                    session_id,
+                    f"OrbitScan Build Failed: {part_name}",
+                    err_snip,
+                    dedupe_key=f"{session_id}:recon_failed:{int(job.get('started_at') or 0)}",
+                )
+            except Exception:
+                pass
 
 
 async def _dispatch_autopilot(session_id: str) -> Dict:
