@@ -1,0 +1,125 @@
+{
+  "id": "cnc-cam-prep",
+  "name": "CNC Stock, 2D DXF/SVG & CAM Prep",
+  "version": "1.0.0",
+  "category": "cam",
+  "description": "Prepares scanned or CAD parts for CNC milling, laser cutting, or waterjet: sizes raw billet/plate stock, slices true millimeter 2D DXF & SVG cut profiles, and generates a G54 CAM setup sheet with material speeds & feeds.",
+  "icon": "🛠️",
+  "url": "http://127.0.0.1:8540",
+  "standalone_url": "http://127.0.0.1:8540",
+  "supports_reply": false,
+  "inputs": [
+    {
+      "name": "stl_base64",
+      "type": "mesh",
+      "required": true,
+      "description": "Calibrated .stl, .3mf, or .obj mesh to extract stock size & 2D cut profiles"
+    },
+    {
+      "name": "artifacts_in",
+      "type": "artifacts",
+      "required": false,
+      "description": "Optional forwarded artifacts from upstream DFM or CAD steps"
+    },
+    {
+      "name": "upstream",
+      "type": "json",
+      "required": false,
+      "description": "Optional upstream outputs merged into CAM_SETUP_SHEET.txt"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "recommended_stock_mm",
+      "type": "string",
+      "description": "Recommended raw billet/plate stock size in mm (X x Y x Z)"
+    },
+    {
+      "name": "dxf_file",
+      "type": "string",
+      "description": "Generated 2D millimeter DXF R12 cut profile filename (profile_2d.dxf)"
+    },
+    {
+      "name": "svg_file",
+      "type": "string",
+      "description": "Generated 2D millimeter SVG blueprint filename (blueprint_2d.svg)"
+    },
+    {
+      "name": "contour_segments",
+      "type": "number",
+      "description": "Number of 2D millimeter profile segments extracted from the mesh cross-section"
+    },
+    {
+      "name": "cam_summary",
+      "type": "string",
+      "description": "Concise 1-line CAM & stock summary ready to forward into quoting or webhook steps"
+    },
+    {
+      "name": "staged_model",
+      "type": "string",
+      "description": "Forwarded 3D mesh filename"
+    }
+  ],
+  "events": [
+    "job.completed",
+    "job.cam_ready"
+  ],
+  "fields": [
+    {
+      "name": "stock_material",
+      "label": "Stock Material",
+      "type": "select",
+      "options": [
+        "6061-T6 Aluminum",
+        "Delrin / POM",
+        "Cast Acrylic",
+        "Birch Plywood / MDF",
+        "1018 Mild Steel"
+      ],
+      "default": "6061-T6 Aluminum"
+    },
+    {
+      "name": "workholding",
+      "label": "Workholding / Fixture",
+      "type": "select",
+      "options": [
+        "Kurt / Precision Vise (+6 mm Z grip)",
+        "Vacuum / Spoilboard Plate (2D Profile)",
+        "Soft Jaws (2-Op Flip)",
+        "Laser / Waterjet Sheet (No Z grip)"
+      ],
+      "default": "Kurt / Precision Vise (+6 mm Z grip)"
+    },
+    {
+      "name": "xy_allowance_mm",
+      "label": "XY Perimeter Stock Allowance (mm/side)",
+      "type": "number",
+      "default": 3
+    },
+    {
+      "name": "z_facing_mm",
+      "label": "Top Z Facing Allowance (mm)",
+      "type": "number",
+      "default": 1.5
+    },
+    {
+      "name": "slice_height_pct",
+      "label": "2D Profile Slice Height (% of Z)",
+      "type": "number",
+      "default": 50
+    },
+    {
+      "name": "g54_origin",
+      "label": "G54 Work Coordinate Origin",
+      "type": "select",
+      "options": ["Top-Center of Stock", "Top-Front-Left Corner"],
+      "default": "Top-Center of Stock"
+    },
+    {
+      "name": "notes",
+      "label": "Machinist / CAM Notes",
+      "type": "textarea",
+      "placeholder": "Optional critical bore callouts, surface finish, or upstream notes"
+    }
+  ]
+}

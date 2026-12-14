@@ -1,0 +1,124 @@
+{
+  "id": "production-batch",
+  "name": "Production Batch Nesting & Job Traveler",
+  "version": "1.0.0",
+  "category": "production",
+  "description": "Nests multiple copies of a calibrated part onto multi-copy .3mf print plates for print farms, generates serialized shop-floor Job Travelers with caliper QC checkpoints, and exports lot labels CSV.",
+  "icon": "🏭",
+  "url": "http://127.0.0.1:8545",
+  "standalone_url": "http://127.0.0.1:8545",
+  "supports_reply": false,
+  "inputs": [
+    {
+      "name": "stl_base64",
+      "type": "mesh",
+      "required": true,
+      "description": "Calibrated .stl, .3mf, or .obj mesh to nest into production batch .3mf plates"
+    },
+    {
+      "name": "artifacts_in",
+      "type": "artifacts",
+      "required": false,
+      "description": "Optional forwarded artifacts from upstream DFM or quoting steps"
+    },
+    {
+      "name": "upstream",
+      "type": "json",
+      "required": false,
+      "description": "Optional upstream outputs (e.g., unit_cost_usd, dfm_verdict) embedded into the Job Traveler"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "lot_id",
+      "type": "string",
+      "description": "Generated production lot identifier (e.g., LOT-04A2B1)"
+    },
+    {
+      "name": "batch_qty",
+      "type": "number",
+      "description": "Total production units scheduled in this lot"
+    },
+    {
+      "name": "parts_per_plate",
+      "type": "number",
+      "description": "Maximum copies nested onto a single printer build plate"
+    },
+    {
+      "name": "plate_count",
+      "type": "number",
+      "description": "Total .3mf print plates generated to fulfill the batch"
+    },
+    {
+      "name": "first_plate_3mf",
+      "type": "string",
+      "description": "Filename of the primary nested production plate (batch_plate_01.3mf)"
+    },
+    {
+      "name": "estimated_filament_g",
+      "type": "number",
+      "description": "Estimated total filament required across the full batch in grams"
+    },
+    {
+      "name": "batch_summary",
+      "type": "string",
+      "description": "Concise 1-line production summary ready for slicer notes, webhooks, or store inventory sync"
+    }
+  ],
+  "events": [
+    "job.completed",
+    "job.batch_ready"
+  ],
+  "fields": [
+    {
+      "name": "batch_qty",
+      "label": "Production Batch Quantity",
+      "type": "number",
+      "default": 12
+    },
+    {
+      "name": "printer_bed",
+      "label": "Target Farm Printer Bed",
+      "type": "select",
+      "options": [
+        "Bambu Lab H2D / H2C (325x320x320)",
+        "Bambu Lab X1C / P1S / A1 (256x256x256)",
+        "Bambu Lab A1 Mini (180x180x180)",
+        "Prusa MK4S (250x210x220)",
+        "Generic 220x220x250 Bed",
+        "Large Format 350x350x350 (Voron / K2)"
+      ],
+      "default": "Bambu Lab H2D / H2C (325x320x320)"
+    },
+    {
+      "name": "part_spacing_mm",
+      "label": "Part-to-Part Spacing (mm)",
+      "type": "number",
+      "default": 6
+    },
+    {
+      "name": "bed_margin_mm",
+      "label": "Bed Edge Margin (mm)",
+      "type": "number",
+      "default": 8
+    },
+    {
+      "name": "qc_tolerance_mm",
+      "label": "Caliper QC Tolerance (±mm)",
+      "type": "number",
+      "default": 0.2
+    },
+    {
+      "name": "lot_prefix",
+      "label": "Lot / Serial Prefix",
+      "type": "text",
+      "default": "LOT"
+    },
+    {
+      "name": "notes",
+      "label": "Shop-Floor / Upstream Notes",
+      "type": "textarea",
+      "placeholder": "Optional assembly, material batch, or upstream DFM/quote notes"
+    }
+  ]
+}

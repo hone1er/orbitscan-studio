@@ -35,6 +35,7 @@ calibrations/
 simulation_output/
 extensions/**/_example_jobs/
 extensions/**/_slicer_jobs/
+extensions/**/_*_jobs/
 *.log
 *.plist
 

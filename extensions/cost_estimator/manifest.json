@@ -1,0 +1,142 @@
+{
+  "id": "cost-estimator",
+  "name": "Manufacturing Cost & Margin Estimator",
+  "version": "1.0.0",
+  "category": "quoting",
+  "description": "Calculates true part mass, cycle/print time, material + machine + labor unit cost, volume price breaks (Qty 1–100), and suggested retail pricing for FDM, SLA, SLS/MJF, and 3-Axis CNC manufacturing.",
+  "icon": "💰",
+  "url": "http://127.0.0.1:8535",
+  "standalone_url": "http://127.0.0.1:8535",
+  "supports_reply": false,
+  "inputs": [
+    {
+      "name": "stl_base64",
+      "type": "mesh",
+      "required": true,
+      "description": "Calibrated .stl, .3mf, or .obj mesh for volume & surface-area costing"
+    },
+    {
+      "name": "artifacts_in",
+      "type": "artifacts",
+      "required": false,
+      "description": "Optional forwarded artifacts from upstream DFM or CAD steps"
+    },
+    {
+      "name": "upstream",
+      "type": "json",
+      "required": false,
+      "description": "Optional upstream outputs (e.g., dfm-inspector supports_recommended)"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "unit_cost_usd",
+      "type": "number",
+      "description": "Fully burdened unit manufacturing cost at the selected batch quantity (USD)"
+    },
+    {
+      "name": "suggested_price_usd",
+      "type": "number",
+      "description": "Suggested retail unit price at the configured target gross margin (USD)"
+    },
+    {
+      "name": "mass_grams",
+      "type": "number",
+      "description": "Estimated finished part mass in grams"
+    },
+    {
+      "name": "cycle_time_hours",
+      "type": "number",
+      "description": "Estimated machine print or machining cycle time per part in hours"
+    },
+    {
+      "name": "material",
+      "type": "string",
+      "description": "Selected manufacturing material"
+    },
+    {
+      "name": "quote_summary",
+      "type": "string",
+      "description": "Concise 1-line quote summary ready to map into slicer notes, webhooks, or store drafts"
+    },
+    {
+      "name": "quoted_model",
+      "type": "string",
+      "description": "Forwarded mesh artifact filename"
+    }
+  ],
+  "events": [
+    "job.completed",
+    "job.quoted"
+  ],
+  "fields": [
+    {
+      "name": "process",
+      "label": "Manufacturing Process",
+      "type": "select",
+      "options": ["FDM 3D Printing", "SLA Resin", "SLS / MJF Nylon", "3-Axis CNC Milling"],
+      "default": "FDM 3D Printing"
+    },
+    {
+      "name": "material",
+      "label": "Material",
+      "type": "select",
+      "options": [
+        "PETG",
+        "PLA+",
+        "PETG-CF",
+        "ASA",
+        "PA-CF (Nylon Carbon)",
+        "TPU 95A",
+        "Tough SLA Resin",
+        "PA12 Nylon (SLS/MJF)",
+        "6061-T6 Aluminum (CNC)",
+        "Delrin / POM (CNC)",
+        "304 Stainless Steel (CNC)"
+      ],
+      "default": "PETG"
+    },
+    {
+      "name": "batch_qty",
+      "label": "Batch Quantity",
+      "type": "number",
+      "default": 10
+    },
+    {
+      "name": "infill_pct",
+      "label": "FDM Infill (%)",
+      "type": "number",
+      "default": 20
+    },
+    {
+      "name": "wall_loops",
+      "label": "FDM Wall Loops",
+      "type": "number",
+      "default": 4
+    },
+    {
+      "name": "machine_rate_usd_hr",
+      "label": "Machine Rate ($/hr)",
+      "type": "number",
+      "default": 2.5
+    },
+    {
+      "name": "labor_rate_usd_hr",
+      "label": "Operator Labor Rate ($/hr)",
+      "type": "number",
+      "default": 28
+    },
+    {
+      "name": "target_margin_pct",
+      "label": "Target Gross Margin (%)",
+      "type": "number",
+      "default": 60
+    },
+    {
+      "name": "notes",
+      "label": "Quote / Upstream Notes",
+      "type": "textarea",
+      "placeholder": "Optional customer quote notes or mapped DFM summary"
+    }
+  ]
+}
