@@ -367,6 +367,87 @@ def evaluate_alignment_metrics(
     return metrics, d_c2r, d_r2c
 
 
+def _render_benchmark_fallback_cv2(
+    render_path: Path,
+    rp: np.ndarray,
+    cp: np.ndarray,
+    err_c: np.ndarray,
+    report: Dict[str, Any],
+    vmax: float,
+) -> None:
+    """Pure OpenCV/Pillow multi-view orthographic error-map fallback when matplotlib is unavailable."""
+    import cv2
+    from PIL import Image
+
+    w, h = 1440, 880
+    canvas = np.full((h, w, 3), (11, 17, 32), dtype=np.uint8)
+    views = [
+        ("Top (X-Y)", 0, 1, 0),
+        ("Side (X-Z)", 0, 2, 1),
+        ("End (Y-Z)", 1, 2, 2),
+    ]
+    panel_w, panel_h = 440, 320
+    margin_x, gap_x = 30, 30
+    row_ys = [70, 420]
+
+    def _draw_panel(pts: np.ndarray, ax0: int, ax1: int, x0: int, y0: int, title: str, colors: np.ndarray) -> None:
+        cv2.rectangle(canvas, (x0, y0), (x0 + panel_w, y0 + panel_h), (17, 24, 39), -1)
+        cv2.rectangle(canvas, (x0, y0), (x0 + panel_w, y0 + panel_h), (51, 65, 85), 1)
+        cv2.putText(canvas, title, (x0 + 10, y0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (226, 232, 240), 1, cv2.LINE_AA)
+        if len(pts) == 0:
+            return
+        px = pts[:, ax0]
+        py = pts[:, ax1]
+        xmin, xmax = float(px.min()), float(px.max())
+        ymin, ymax = float(py.min()), float(py.max())
+        span = max(xmax - xmin, ymax - ymin, 1e-3)
+        cx = 0.5 * (xmin + xmax)
+        cy = 0.5 * (ymin + ymax)
+        pad = 28
+        scale = min(panel_w - 2 * pad, panel_h - 46 - pad) / span
+        u = np.round(x0 + panel_w * 0.5 + (px - cx) * scale).astype(np.int32)
+        v = np.round(y0 + 34 + (panel_h - 34) * 0.5 - (py - cy) * scale).astype(np.int32)
+        valid = (u >= x0 + 2) & (u < x0 + panel_w - 2) & (v >= y0 + 28) & (v < y0 + panel_h - 2)
+        u_v, v_v, c_v = u[valid], v[valid], colors[valid]
+        canvas[v_v, u_v] = c_v
+
+    ref_colors = np.tile(np.array([[56, 189, 248]], dtype=np.uint8), (len(rp), 1))
+    norm_err = np.clip((err_c / max(vmax, 1e-3)) * 255.0, 0, 255).astype(np.uint8)
+    cmap_bgr = cv2.applyColorMap(norm_err.reshape(-1, 1), cv2.COLORMAP_TURBO).reshape(-1, 3)
+    cand_colors = cmap_bgr[:, ::-1]  # BGR -> RGB
+
+    cv2.putText(
+        canvas,
+        "OrbitScan Photogrammetry Benchmark (Similarity-Aligned Error Map)",
+        (margin_x, 42),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.85,
+        (248, 250, 252),
+        2,
+        cv2.LINE_AA,
+    )
+
+    for label, ax0, ax1, col in views:
+        x0 = margin_x + col * (panel_w + gap_x)
+        _draw_panel(rp, ax0, ax1, x0, row_ys[0], f"Reference - {label}", ref_colors)
+        _draw_panel(cp, ax0, ax1, x0, row_ys[1], f"Candidate (0-{vmax:.0f} mm) - {label}", cand_colors)
+
+    sim = report["similarity_icp"]
+    rig = report["rigid_metric_icp"]
+    cstats = report["candidate"]
+    ar = report["aspect_ratio"]
+    lines = [
+        f"Watertight: {cstats['watertight']} | Faces: {cstats['faces']:,} | OBB Aspect Err: {ar['aspect_ratio_mean_err_pct']:.1f}% | Est Scale: {sim['scale_factor']:.4f}x",
+        f"Similarity ICP: Chamfer {sim['chamfer_mm']:.2f} mm | P50 {sim['p50_mm']:.2f} mm | P95 {sim['p95_mm']:.2f} mm | F@2mm {sim['fscore_2mm_pct']:.1f}% | F@5mm {sim['fscore_5mm_pct']:.1f}% | Comp@5mm {sim['completeness_5mm_pct']:.1f}%",
+        f"Rigid Metric ICP: Chamfer {rig['chamfer_mm']:.2f} mm | P50 {rig['p50_mm']:.2f} mm | P95 {rig['p95_mm']:.2f} mm | F@5mm {rig['fscore_5mm_pct']:.1f}% | Comp@5mm {rig['completeness_5mm_pct']:.1f}%",
+    ]
+    for idx, line in enumerate(lines):
+        cv2.putText(canvas, line, (margin_x, 780 + idx * 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (203, 213, 225), 1, cv2.LINE_AA)
+
+    render_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(canvas).save(str(render_path), format="PNG")
+
+
 def render_benchmark_comparison(
     render_path: Path,
     ref_pts: np.ndarray,
@@ -375,11 +456,6 @@ def render_benchmark_comparison(
     report: Dict[str, Any],
 ) -> None:
     """Save a crisp multi-view diagnostic PNG comparing reference vs similarity-aligned candidate."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
     # PCA-orient reference so longest axis is X, second is Y, third is Z for readable plots
     center, _, basis = _pca_basis(ref_pts)
     ref_p = (ref_pts - center) @ basis
@@ -391,6 +467,16 @@ def render_benchmark_comparison(
     rp = ref_p[::step_r]
     cp = cand_p[::step_c]
     err_c = d_c2r_sim[::step_c]
+    vmax = max(10.0, min(50.0, float(np.percentile(err_c, 95))))
+
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        _render_benchmark_fallback_cv2(render_path, rp, cp, err_c, report, vmax)
+        return
 
     fig = plt.figure(figsize=(16, 10), dpi=140, facecolor="#0b1120")
     fig.suptitle("OrbitScan Photogrammetry Benchmark (Similarity-Aligned Error Map)", color="#f8fafc", fontsize=15, fontweight="bold", y=0.97)
@@ -400,7 +486,6 @@ def render_benchmark_comparison(
         ("Side View (X-Z)", 0, 2, 2),
         ("End View (Y-Z)", 1, 2, 3),
     ]
-    vmax = max(10.0, min(50.0, float(np.percentile(err_c, 95))))
 
     for title, ax0, ax1, col_idx in views:
         # Row 1: Reference (cyan)
