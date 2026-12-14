@@ -31,7 +31,9 @@ chmod +x start_orbitscan.sh
 ./start_orbitscan.sh
 ```
 
-Open **`https://localhost:8443`** in your desktop browser. The built-in **4-Step Onboarding Wizard** guides you through picking your capture hardware & 3D printer profile, connecting your iPhone, and optionally wiring an AI model + CAD software.
+Open **`https://localhost:8443`** in your desktop browser. The built-in **3-Step Onboarding Wizard** walks you through **Step 1: Scan Mode & Target 3D Printer** → **Step 2: AI & CAD (Optional)** → **Step 3: Connect iPhone & Scan** (connecting your iPhone last, right when you are ready to shoot, with clear `On Your Mac` vs `On Your iPhone` cues).
+
+> **Background Rebuilds & Completion Alerts:** Photogrammetry runs locally on your Mac even if you switch browser tabs or lock your iPhone. Enable optional browser push notifications, macOS Notification Center alerts, mutable completion chimes, or `ntfy.sh` alerts in the **Alerts** modal so you know the moment your mesh finishes.
 
 > **Always-on macOS LaunchAgent (optional):** Run `bash tools/service/install_service.sh` so OrbitScan Studio stays available in the background on port `8443` (remove anytime via `bash tools/service/uninstall_service.sh`).
 
@@ -61,7 +63,7 @@ Shoot 36–80 sharp photos around your part using the native iPhone Camera app (
 
 | Mode | Hardware Needed | Best For |
 |---|---|---|
-| **Handheld (No-Mat)** | **Just your iPhone** (`$0`) | Quick scans of larger objects, field capture, or trying OrbitScan Studio in 2 minutes (verify/scale via a caliper reference measurement in the 3D Measure tool) |
+| **Handheld (No-Mat)** | **Just your iPhone** (`$0`) | Quick scans of larger objects, field capture, or trying OrbitScan Studio in 2 minutes (lock true-mm scale afterward with 1-Click **Set 1 Known Dimension (mm)** in the 3D Viewport) |
 | **Calibrated ArUco Mat + Manual Turntable** | Printed paper mat (`macro` 60 mm / `standard` 110 mm / `xl_450` 450 mm) + optional `$0` 3D-printed Lazy Susan or `$0` Upgradeable Manual Test Unit | Repeatable true-millimeter plastic-part scans (`target ±0.1–0.3 mm` in synthetic benchmarks) with 3-ring coverage radar & 2-pass top/bottom flip stitching |
 | **Motorized AutoRig Compact / XL *(WIP · Untested HW)*** | 3D-printed rig + ESP32-WROOM-32 + motors ([`HIGH_PRECISION_BUILD_PARTS.md`](../HIGH_PRECISION_BUILD_PARTS.md)) | Hands-free 1-button multi-elevation sweeps *(see Hardware WIP warnings & [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](wiring/ASSEMBLY_AND_WIRING_GUIDE.md) before wiring)* |
 
