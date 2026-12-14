@@ -97,7 +97,7 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
             "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
         ],
         "hardware_status": "ready",
-        "summary": "Zero-electronics manual turntable with 608ZZ center bearing, 16× 6 mm BBs, and 90° click detents.",
+        "summary": "Zero-electronics manual turntable with 608ZZ center bearing, 16× 6 mm steel balls/BBs, and 24-position (15°) click detents.",
         "exclude_files": {
             "03_glide_ring_zero_hw.stl",
             "04_bushing_608_zero_hw.stl",

@@ -75,7 +75,7 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
     assert len(data_h2d["kits"]) == len(VARIANT_ORDER)
     xl_kit = next(k for k in data_h2d["kits"] if k["id"] == "xl_dual_stepper")
     assert xl_kit["fits_printer"] is True
-    assert xl_kit["plate_count"] == 11
+    assert xl_kit["plate_count"] == 12
     assert xl_kit["total_pieces"] == 42
 
     r_mini = client.get("/api/printers/kits?printer_id=bambu_a1_mini")

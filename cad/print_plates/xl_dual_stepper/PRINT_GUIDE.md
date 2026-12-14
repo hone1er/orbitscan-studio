@@ -1,7 +1,7 @@
 # Print Guide — AutoRig XL (450 mm · Dual-TMC2209 NEMA 17 + Planetary Elev)
 
 > **Target Bed:** 220×220 mm Bed (`220 × 220 mm`)  
-> **Total Plates:** `18` · **Total Printed Pieces:** `42` · **Est. Filament:** `2235.0 g` (`~$40.23` @ $18/kg)  
+> **Total Plates:** `19` · **Total Printed Pieces:** `42` · **Est. Filament:** `2375.2 g` (`~$42.75` @ $18/kg)  
 > **Recommended Slicer Settings:** 0.20 mm layer height · 4 walls · 20–25% gyroid infill · 0 supports · PETG recommended for both NEMA 17 mounts & yoke hub.
 
 > [!WARNING]
@@ -18,24 +18,25 @@
 
 | Plate File | Pieces | Est. PLA | Max Z | Parts Included |
 | :--- | :---: | :---: | :---: | :--- |
-| `plate_01.3mf` | 1 | 115.9 g | 18.2 mm | `02a_xl_platter_hub_82t.stl` |
-| `plate_02.3mf` | 1 | 317.7 g | 38.6 mm | `01_pedestal_base.stl` |
-| `plate_03.3mf` | 3 | 97.7 g | 34.0 mm | `02b_xl_platter_rim_wedge_x8.stl`, `05c_xl_arm_tip_x2.stl`, `05d2_xl_spacer_idler_26mm.stl` |
-| `plate_04.3mf` | 2 | 96.6 g | 34.0 mm | `02b_xl_platter_rim_wedge_x8.stl`, `05c_xl_arm_tip_x2.stl` |
-| `plate_05.3mf` | 1 | 70.8 g | 6.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_06.3mf` | 1 | 70.8 g | 6.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_07.3mf` | 1 | 70.8 g | 6.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_08.3mf` | 1 | 70.8 g | 6.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_09.3mf` | 1 | 70.8 g | 6.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_10.3mf` | 1 | 70.8 g | 6.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_11.3mf` | 2 | 80.6 g | 34.5 mm | `11_xl_optical_led_ring_mount.stl`, `05h_xl_crossbar_end_x2.stl` |
-| `plate_12.3mf` | 3 | 125.3 g | 20.5 mm | `06_xl_iphone_cradle_landscape.stl`, `05g_xl_crossbar_center.stl`, `05h_xl_crossbar_end_x2.stl` |
-| `plate_13.3mf` | 3 | 114.0 g | 36.8 mm | `08_ball_cage_6mm_x16.stl`, `04a1_xl_rail_inner_x2.stl`, `05a_xl_yoke_arm_inner.stl` |
-| `plate_14.3mf` | 3 | 176.6 g | 44.0 mm | `04b_xl_tower_stepper_pg.stl`, `04a1_xl_rail_inner_x2.stl`, `05a2_xl_arm_hub_idler.stl` |
-| `plate_15.3mf` | 4 | 194.7 g | 48.0 mm | `04c_xl_tower_idler.stl`, `07_electronics_pod.stl`, `07b_xl_pod_extension_arm.stl`, `14_xl_nema17_rear_collar.stl` |
-| `plate_16.3mf` | 3 | 131.3 g | 18.0 mm | `04a2_xl_rail_outer_x2.stl`, `12_electronics_pod_lid.stl`, `05b_xl_arm_mid_x2.stl` |
-| `plate_17.3mf` | 4 | 206.7 g | 37.0 mm | `04a2_xl_rail_outer_x2.stl`, `05b_xl_arm_mid_x2.stl`, `04d_xl_perimeter_roller_pod_x4.stl` (**×2**) |
-| `plate_18.3mf` | 7 | 153.1 g | 38.0 mm | `04d_xl_perimeter_roller_pod_x4.stl` (**×2**), `09_nema17_riser_feet_x6.stl`, `01b_stepper_bridge_plate.stl`, `13_pinion_gear_shroud.stl`, `01c_nema17_drop_spacer.stl`, `03b_pinion_16t_nema17.stl` |
+| `plate_01.3mf` | 1 | 131.1 g | 19.2 mm | `02a_xl_platter_hub_82t.stl` |
+| `plate_02.3mf` | 1 | 316.5 g | 38.6 mm | `01_pedestal_base.stl` |
+| `plate_03.3mf` | 2 | 42.3 g | 38.0 mm | `11_xl_optical_led_ring_mount.stl`, `05d2_xl_spacer_idler_26mm.stl` |
+| `plate_04.3mf` | 2 | 108.4 g | 34.0 mm | `02b_xl_platter_rim_wedge_x8.stl`, `05c_xl_arm_tip_x2.stl` |
+| `plate_05.3mf` | 2 | 108.4 g | 34.0 mm | `02b_xl_platter_rim_wedge_x8.stl`, `05c_xl_arm_tip_x2.stl` |
+| `plate_06.3mf` | 1 | 82.6 g | 7.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_07.3mf` | 1 | 82.6 g | 7.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_08.3mf` | 1 | 82.6 g | 7.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_09.3mf` | 1 | 82.6 g | 7.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_10.3mf` | 1 | 82.6 g | 7.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_11.3mf` | 1 | 82.6 g | 7.0 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_12.3mf` | 3 | 148.3 g | 36.8 mm | `06_xl_iphone_cradle_landscape.stl`, `05a_xl_yoke_arm_inner.stl`, `05h_xl_crossbar_end_x2.stl` |
+| `plate_13.3mf` | 3 | 79.3 g | 22.0 mm | `08_ball_cage_6mm_x16.stl`, `05g_xl_crossbar_center.stl`, `07b_xl_pod_extension_arm.stl` |
+| `plate_14.3mf` | 5 | 168.7 g | 44.0 mm | `04b_xl_tower_stepper_pg.stl`, `05a2_xl_arm_hub_idler.stl`, `07_electronics_pod.stl`, `01c_nema17_drop_spacer.stl`, `03b_pinion_16t_nema17.stl` |
+| `plate_15.3mf` | 3 | 141.7 g | 48.0 mm | `04c_xl_tower_idler.stl`, `12_electronics_pod_lid.stl`, `05h_xl_crossbar_end_x2.stl` |
+| `plate_16.3mf` | 4 | 188.7 g | 37.0 mm | `04a1_xl_rail_inner_x2.stl`, `05b_xl_arm_mid_x2.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl` (**×2**) |
+| `plate_17.3mf` | 4 | 188.7 g | 37.0 mm | `04a1_xl_rail_inner_x2.stl`, `05b_xl_arm_mid_x2.stl`, `04d_xl_perimeter_roller_pod_x4.stl` (**×2**) |
+| `plate_18.3mf` | 5 | 166.5 g | 38.0 mm | `04a2_xl_rail_outer_x2.stl`, `09_nema17_riser_feet_x6.stl`, `14_xl_nema17_rear_collar.stl`, `01b_stepper_bridge_plate.stl`, `13_pinion_gear_shroud.stl` |
+| `plate_19.3mf` | 1 | 91.0 g | 18.0 mm | `04a2_xl_rail_outer_x2.stl` |
 
 ## Re-Packing for a Larger Build Plate (e.g., Bambu H2D 325×320 mm or P1S/X1C 256×256 mm)
 

@@ -15,7 +15,7 @@
     "max_platter_vs_pinion_360_mm3": 0.0,
     "max_pinion_vs_shroud_360_mm3": 0.0,
     "max_yoke_vs_rig_15_to_65_mm3": 0.0,
-    "min_cradle_desk_clearance_mm": 10.17,
+    "min_cradle_desk_clearance_mm": 36.44,
     "all_stls_watertight_on_reload": true,
     "all_stls_fit_220x220_bed": true,
     "status": "PASS"
@@ -27,14 +27,14 @@
       "qty": 1,
       "description": "Studio pedestal base (shadow-line collar, rounded ears, 0mm\u00b2 ceiling overhang, 4\u00d7 rubber-foot rings, 53.5mm motor bay)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 14.1,
-      "triangles": 10170,
+      "flat_overhang_mm2": 38.1,
+      "triangles": 10192,
       "dimensions_mm": [
         209.5,
         204.0,
         38.6
       ],
-      "est_pla_grams": 316.8
+      "est_pla_grams": 316.5
     },
     {
       "file": "cad/motorized_rig/stl/01b_stepper_bridge_plate.stl",
@@ -43,13 +43,13 @@
       "description": "3mm rounded stepper bridge plate (+1.5mm clear of pedestal, \u00d822.6mm NEMA17 pilot + 28BYJ-48)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1144,
+      "triangles": 2056,
       "dimensions_mm": [
         55.0,
         60.0,
         3.0
       ],
-      "est_pla_grams": 4.4
+      "est_pla_grams": 4.3
     },
     {
       "file": "cad/motorized_rig/stl/01c_nema17_drop_spacer.stl",
@@ -102,8 +102,8 @@
       "qty": 1,
       "description": "True 20\u00b0 involute 16T pinion w/ exact NEMA 17 single-D bore + M3 set-screw",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 14.3,
-      "triangles": 1296,
+      "flat_overhang_mm2": 10.4,
+      "triangles": 1268,
       "dimensions_mm": [
         35.57,
         35.57,
@@ -118,13 +118,13 @@
       "description": "-Y Sculpted outrigger rail (R=11mm swept nose, underside wire channel, zip-tie notch, 2\u00d7 rubber-foot rings)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 2324,
+      "triangles": 2336,
       "dimensions_mm": [
         191.0,
         89.5,
         18.0
       ],
-      "est_pla_grams": 90.6
+      "est_pla_grams": 90.5
     },
     {
       "file": "cad/motorized_rig/stl/04a_outrigger_rail_right.stl",
@@ -133,13 +133,13 @@
       "description": "+Y Sculpted outrigger rail (R=11mm swept nose, underside wire channel, zip-tie notch, 2\u00d7 rubber-foot rings)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 2324,
+      "triangles": 2336,
       "dimensions_mm": [
         191.0,
         89.5,
         18.0
       ],
-      "est_pla_grams": 90.6
+      "est_pla_grams": 90.5
     },
     {
       "file": "cad/motorized_rig/stl/04b_tower_servo.stl",
@@ -152,9 +152,9 @@
       "dimensions_mm": [
         92.0,
         96.0,
-        34.0
+        25.5
       ],
-      "est_pla_grams": 36.4
+      "est_pla_grams": 33.2
     },
     {
       "file": "cad/motorized_rig/stl/04c_tower_idler.stl",
@@ -208,13 +208,13 @@
       "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1124,
+      "triangles": 1316,
       "dimensions_mm": [
         150.0,
         34.0,
         10.0
       ],
-      "est_pla_grams": 44.9
+      "est_pla_grams": 44.7
     },
     {
       "file": "cad/motorized_rig/stl/05d_idler_spacer_8mm.stl",
@@ -225,11 +225,11 @@
       "flat_overhang_mm2": 0.0,
       "triangles": 288,
       "dimensions_mm": [
-        12.4,
-        12.4,
+        11.6,
+        11.6,
         8.0
       ],
-      "est_pla_grams": 0.3
+      "est_pla_grams": 0.2
     },
     {
       "file": "cad/motorized_rig/stl/06_iphone_cradle_magsafe.stl",
@@ -238,13 +238,13 @@
       "description": "Rounded open-screen & open-camera universal cradle (82\u00d715mm fits cased Pro Max, 0mm\u00b2 overhangs)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1342,
+      "triangles": 1444,
       "dimensions_mm": [
-        134.0,
-        154.0,
-        18.0
+        138.0,
+        152.0,
+        21.0
       ],
-      "est_pla_grams": 36.0
+      "est_pla_grams": 43.3
     },
     {
       "file": "cad/motorized_rig/stl/07_electronics_pod.stl",
@@ -252,14 +252,14 @@
       "qty": 1,
       "description": "Rounded R=8mm bolt-on electronics enclosure w/ 4\u00d7 M3 lid bosses, -Y harness slot, USB-C & 2\u00d7 rubber-foot rings",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 24.5,
-      "triangles": 1486,
+      "flat_overhang_mm2": 24.8,
+      "triangles": 1434,
       "dimensions_mm": [
         70.0,
         114.0,
-        22.0
+        30.0
       ],
-      "est_pla_grams": 38.0
+      "est_pla_grams": 46.4
     },
     {
       "file": "cad/motorized_rig/stl/08_ball_cage_6mm_x16.stl",
@@ -268,11 +268,11 @@
       "description": "1.4mm narrow 16-ball separator cage (R=64\u00b13.05mm, 0.000mm\u00b3 clearance verified)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 2496,
+      "triangles": 3008,
       "dimensions_mm": [
-        134.05,
-        134.05,
-        1.4
+        137.4,
+        137.4,
+        0.8
       ],
       "est_pla_grams": 1.4
     },
@@ -283,13 +283,13 @@
       "description": "Optional 6\u00d7 38mm tapered riser feet (open ear + outrigger M4 bolts for NEMA 17)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1440,
+      "triangles": 1920,
       "dimensions_mm": [
-        74.0,
-        48.0,
+        97.0,
+        47.0,
         38.0
       ],
-      "est_pla_grams": 35.5
+      "est_pla_grams": 47.4
     },
     {
       "file": "cad/motorized_rig/stl/10_mat_edge_clips_x4.stl",
@@ -298,10 +298,10 @@
       "description": "4\u00d7 compliant snap-hook mat clips for 02_geared_platter exterior slots",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 160,
+      "triangles": 240,
       "dimensions_mm": [
-        43.4,
-        6.3,
+        44.0,
+        6.65,
         9.8
       ],
       "est_pla_grams": 0.4
@@ -317,9 +317,9 @@
       "dimensions_mm": [
         196.0,
         164.0,
-        26.5
+        30.0
       ],
-      "est_pla_grams": 42.4
+      "est_pla_grams": 44.6
     },
     {
       "file": "cad/motorized_rig/stl/12_electronics_pod_lid.stl",
@@ -327,14 +327,14 @@
       "qty": 1,
       "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 17.9,
-      "triangles": 2354,
+      "flat_overhang_mm2": 0.3,
+      "triangles": 2250,
       "dimensions_mm": [
         70.0,
         114.0,
         4.6
       ],
-      "est_pla_grams": 16.8
+      "est_pla_grams": 17.1
     },
     {
       "file": "cad/motorized_rig/stl/13_pinion_gear_shroud.stl",
@@ -342,14 +342,14 @@
       "qty": 1,
       "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 8.3,
-      "triangles": 1154,
+      "flat_overhang_mm2": 4.0,
+      "triangles": 2242,
       "dimensions_mm": [
         54.0,
         60.0,
         12.4
       ],
-      "est_pla_grams": 10.4
+      "est_pla_grams": 9.9
     },
     {
       "file": "cad/motorized_rig/stl/14_servo_rear_cap.stl",
@@ -357,14 +357,14 @@
       "qty": 1,
       "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 19.0,
-      "triangles": 1144,
+      "flat_overhang_mm2": 19.1,
+      "triangles": 1978,
       "dimensions_mm": [
-        66.0,
+        72.0,
         28.0,
         34.3
       ],
-      "est_pla_grams": 9.8
+      "est_pla_grams": 9.9
     },
     {
       "file": "cad/motorized_rig/stl/15_zero_hw_glide_ring_r64.stl",
@@ -407,9 +407,9 @@
       "dimensions_mm": [
         68.5,
         59.0,
-        31.6
+        23.1
       ],
-      "est_pla_grams": 16.1
+      "est_pla_grams": 14.2
     },
     {
       "file": "cad/motorized_rig/stl/18_manual_hardware_kit_zero_hw.stl",
@@ -418,15 +418,15 @@
       "description": "Optional $0 Hardware Manual Kit (48 parts): M3-clearing tilt knob, 2\u00d7 horizontal keyed axles, 4-peg coupler, 2\u00d7 lock pins, M8 pin+washer & 35\u00d7 exact-length octagonal M4 + 5\u00d7 M3 snap pins (0% supports)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 6670,
+      "triangles": 6856,
       "dimensions_mm": [
         184.19,
         183.89,
         13.3
       ],
-      "est_pla_grams": 21.9
+      "est_pla_grams": 22.6
     }
   ],
-  "total_estimated_pla_grams": 960.6,
-  "estimated_filament_cost_usd": 17.29
+  "total_estimated_pla_grams": 974.3,
+  "estimated_filament_cost_usd": 17.54
 }

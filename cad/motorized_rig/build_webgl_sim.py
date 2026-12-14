@@ -92,13 +92,13 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     # 1. 28BYJ-48 stepper body + blue wire housing
     m_28byj_can = _cyl(19.0, 13.8, cx_m + 8.0, 0.0, 5.0, segs=28)
     m_28byj_hump = _box(7.8, 14.8, 16.5, cx_m + 21.8, 0.0, 13.5)
-    # 2. DS3225 servo body + blue anodized middle heatsink + 25T aluminum horn
-    m_servo_body = _box(40.0, 39.0, 20.0, 10.0, -163.5, z_piv)
-    m_servo_mid = _box(40.4, 14.0, 20.4, 10.0, -172.0, z_piv)
+    # 2. DS3225/DS3235 servo body (40.5mm deep) + blue anodized middle heatsink + 25T aluminum horn
+    m_servo_body = _box(40.0, 40.5, 20.0, 10.0, -155.75, z_piv)
+    m_servo_mid = _box(40.4, 14.0, 20.4, 10.0, -162.0, z_piv)
     m_horn = (
         m3d.Manifold.cylinder(5.2, 9.8, 9.8, quality=28)
         .rotate([-90.0, 0.0, 0.0])
-        .translate([0.0, -143.3, z_piv])
+        .translate([0.0, -135.5, z_piv])
     )
     # 3. 608ZZ chrome steel idler bearing + M8 stainless pivot bolt
     m_608 = (
@@ -114,20 +114,20 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     m_esp_pcb = _box(52.0, 28.0, 2.2, 134.5 + 35.0, -32.0, 7.0) + _box(40.0, 36.0, 2.2, 134.5 + 35.0, 20.0, 7.0)
     m_esp_rf = _box(18.0, 16.0, 3.2, 134.5 + 22.0, -32.0, 9.5)
 
-    # 4b. Physical Ø12mm Start Scan Momentary Push Button seated in 12_electronics_pod_lid bezel!
+    # 4b. Physical Ø12mm Start Scan Momentary Push Button seated in 12_electronics_pod_lid bezel (30mm pod -> lid top Z=33.4)!
     btn_lx, btn_ly = g.PARAMS["start_button_local_xy"]
     btn_wx, btn_wy = 134.5 + btn_lx, btn_ly
     m_btn_collar = (
         m3d.Manifold.cylinder(1.7, 6.0, 7.4, quality=32)
-        .translate([btn_wx, btn_wy, 25.5])
+        .translate([btn_wx, btn_wy, 33.4])
     )
     m_btn_barrel = (
         m3d.Manifold.cylinder(14.5, 5.7, 5.7, quality=24)
-        .translate([btn_wx, btn_wy, 11.0])
+        .translate([btn_wx, btn_wy, 18.9])
     )
     m_btn_cap = (
-        m3d.Manifold.cylinder(2.0, 5.3, 5.3, quality=32).translate([btn_wx, btn_wy, 27.1])
-        + m3d.Manifold.cylinder(0.7, 5.3, 4.5, quality=32).translate([btn_wx, btn_wy, 29.1])
+        m3d.Manifold.cylinder(2.0, 5.3, 5.3, quality=32).translate([btn_wx, btn_wy, 35.0])
+        + m3d.Manifold.cylinder(0.7, 5.3, 4.5, quality=32).translate([btn_wx, btn_wy, 37.0])
     )
     # 5. Seated 4x Mat Edge Clips on Platter (Group 2)
     clip_prof = [
@@ -180,10 +180,10 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     ])
     test_part = (p_base + p_wall + p_gus + p_boss) - p_holes
 
-    # 8. Realistic iPhone 17 Pro seated inside 06_iphone_cradle_magsafe (Group 4)
-    # Exact position from preview_autorig.scad: center at (-arm_r + 10.2, 0, z_piv - 45)
-    ph_x = -arm_r + 10.2
-    ph_z = z_piv - 45.0
+    # 8. Realistic Cased iPhone 17 Pro Max seated inside raised 06_iphone_cradle_magsafe (Group 4)
+    # Raised +28mm shelf keeps straight USB-C cable >= +14.5mm clear of desk at 15°!
+    ph_x = -arm_r + 12.2
+    ph_z = z_piv - 17.0
     phone_body = (
         g.rounded_rect_prism(75.0, 151.0, 9.2, r=10.0, z0=0.0, segs=8)
         .rotate([90.0, 0.0, 0.0])
@@ -204,7 +204,7 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     ])
 
     # 9. 4 Cardinal Photometric Stereo LEDs seated directly in 11_optical_led_ring_mount sockets (Groups 6..9)
-    # Halo front face is at X = -168.5, centered at (Y=0, Z=88), LED sockets at R = 73.5mm
+    # Halo front face is at X = -159.0 (30mm standoff), centered at (Y=0, Z=88), LED sockets at R = 73.5mm
     led_meshes = []
     for idx, deg in enumerate((0.0, 90.0, 180.0, 270.0)):
         rad = math.radians(deg)
@@ -213,7 +213,7 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         led_dome = (
             m3d.Manifold.cylinder(4.5, 4.2, 3.2, quality=16)
             .rotate([0.0, 90.0, 0.0])
-            .translate([-168.8, ly, lz])
+            .translate([-159.0, ly, lz])
         )
         led_meshes.append((f"led_{idx}", 6 + idx, c_led, led_dome))
 

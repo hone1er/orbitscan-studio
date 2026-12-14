@@ -10,22 +10,22 @@
   ],
   "plate_count": 7,
   "total_pieces": 23,
-  "total_est_pla_grams": 1002.8,
+  "total_est_pla_grams": 1028.3,
   "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20\u201325% gyroid infill \u00b7 0 supports \u00b7 PETG recommended for NEMA 17 bridge & spacer.",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/compact_silent_pro/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 101.6,
+      "size_kb": 101.8,
       "piece_count": 1,
-      "est_pla_grams": 316.8,
+      "est_pla_grams": 316.5,
       "max_z_mm": 38.6,
       "parts": [
         {
           "filename": "01_pedestal_base.stl",
           "qty_on_plate": 1,
-          "grams_each": 316.8,
+          "grams_each": 316.5,
           "dims_mm": [
             209.5,
             204.0,
@@ -61,19 +61,19 @@
       "plate": 3,
       "file": "cad/print_plates/compact_silent_pro/plate_03.3mf",
       "filename": "plate_03.3mf",
-      "size_kb": 70.0,
+      "size_kb": 70.6,
       "piece_count": 3,
-      "est_pla_grams": 69.1,
-      "max_z_mm": 26.5,
+      "est_pla_grams": 71.3,
+      "max_z_mm": 30.0,
       "parts": [
         {
           "filename": "11_optical_led_ring_mount.stl",
           "qty_on_plate": 1,
-          "grams_each": 42.4,
+          "grams_each": 44.6,
           "dims_mm": [
             196.0,
             164.0,
-            26.5
+            30.0
           ],
           "description": "Sculpted coaxial 4-LED Photometric Stereo & Ring-Light halo w/ tangentially faired standoff bosses"
         },
@@ -93,8 +93,8 @@
           "qty_on_plate": 1,
           "grams_each": 0.4,
           "dims_mm": [
-            43.4,
-            6.3,
+            44.0,
+            6.7,
             9.8
           ],
           "description": "4\u00d7 compliant snap-hook mat clips for 02_geared_platter exterior slots"
@@ -105,32 +105,21 @@
       "plate": 4,
       "file": "cad/print_plates/compact_silent_pro/plate_04.3mf",
       "filename": "plate_04.3mf",
-      "size_kb": 47.6,
-      "piece_count": 4,
-      "est_pla_grams": 109.9,
+      "size_kb": 57.1,
+      "piece_count": 5,
+      "est_pla_grams": 101.8,
       "max_z_mm": 34.3,
       "parts": [
         {
           "filename": "06_iphone_cradle_magsafe.stl",
           "qty_on_plate": 1,
-          "grams_each": 36.0,
+          "grams_each": 43.3,
           "dims_mm": [
-            134.0,
-            154.0,
-            18.0
+            138.0,
+            152.0,
+            21.0
           ],
           "description": "Rounded open-screen & open-camera universal cradle (82\u00d715mm fits cased Pro Max, 0mm\u00b2 overhangs)"
-        },
-        {
-          "filename": "07_electronics_pod.stl",
-          "qty_on_plate": 1,
-          "grams_each": 38.0,
-          "dims_mm": [
-            70.0,
-            114.0,
-            22.0
-          ],
-          "description": "Rounded R=8mm bolt-on electronics enclosure w/ 4\u00d7 M3 lid bosses, -Y harness slot, USB-C & 2\u00d7 rubber-foot rings"
         },
         {
           "filename": "05b_yoke_arm_idler.stl",
@@ -144,15 +133,37 @@
           "description": "+Y Tapered sculpted U-yoke arm (R=16.5mm hub, 3\u00d7 recessed truss styling pockets, M8 pivot bore)"
         },
         {
+          "filename": "05c_yoke_crossbar_half_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 22.4,
+          "dims_mm": [
+            150.0,
+            34.0,
+            10.0
+          ],
+          "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
+        },
+        {
           "filename": "14_servo_rear_cap.stl",
           "qty_on_plate": 1,
-          "grams_each": 9.8,
+          "grams_each": 9.9,
           "dims_mm": [
-            66.0,
+            72.0,
             28.0,
             34.3
           ],
           "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
+        },
+        {
+          "filename": "05d_idler_spacer_8mm.stl",
+          "qty_on_plate": 1,
+          "grams_each": 0.2,
+          "dims_mm": [
+            11.6,
+            11.6,
+            8.0
+          ],
+          "description": "8.0mm M8 shoulder spacer bridging +Y idler arm (Y=138) to 608 inner race (Y=146)"
         }
       ]
     },
@@ -160,9 +171,9 @@
       "plate": 5,
       "file": "cad/print_plates/compact_silent_pro/plate_05.3mf",
       "filename": "plate_05.3mf",
-      "size_kb": 73.6,
+      "size_kb": 82.4,
       "piece_count": 5,
-      "est_pla_grams": 76.5,
+      "est_pla_grams": 82.2,
       "max_z_mm": 38.0,
       "parts": [
         {
@@ -170,22 +181,11 @@
           "qty_on_plate": 1,
           "grams_each": 1.4,
           "dims_mm": [
-            134.1,
-            134.1,
-            1.4
+            137.4,
+            137.4,
+            0.8
           ],
           "description": "1.4mm narrow 16-ball separator cage (R=64\u00b13.05mm, 0.000mm\u00b3 clearance verified)"
-        },
-        {
-          "filename": "12_electronics_pod_lid.stl",
-          "qty_on_plate": 1,
-          "grams_each": 16.8,
-          "dims_mm": [
-            70.0,
-            114.0,
-            4.6
-          ],
-          "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
         },
         {
           "filename": "05c_yoke_crossbar_half_x2.stl",
@@ -201,24 +201,35 @@
         {
           "filename": "09_nema17_riser_feet_x6.stl",
           "qty_on_plate": 1,
-          "grams_each": 35.5,
+          "grams_each": 47.4,
           "dims_mm": [
-            74.0,
-            48.0,
+            97.0,
+            47.0,
             38.0
           ],
           "description": "Optional 6\u00d7 38mm tapered riser feet (open ear + outrigger M4 bolts for NEMA 17)"
         },
         {
-          "filename": "05d_idler_spacer_8mm.stl",
+          "filename": "01b_stepper_bridge_plate.stl",
           "qty_on_plate": 1,
-          "grams_each": 0.3,
+          "grams_each": 4.3,
           "dims_mm": [
-            12.4,
-            12.4,
-            8.0
+            55.0,
+            60.0,
+            3.0
           ],
-          "description": "8.0mm M8 shoulder spacer bridging +Y idler arm (Y=138) to 608 inner race (Y=146)"
+          "description": "3mm rounded stepper bridge plate (+1.5mm clear of pedestal, \u00d822.6mm NEMA17 pilot + 28BYJ-48)"
+        },
+        {
+          "filename": "01c_nema17_drop_spacer.stl",
+          "qty_on_plate": 1,
+          "grams_each": 6.8,
+          "dims_mm": [
+            42.0,
+            42.0,
+            10.0
+          ],
+          "description": "Optional 10mm rounded NEMA17 spacer (keeps 24mm shaft 2.2mm below platter deck)"
         }
       ]
     },
@@ -226,15 +237,15 @@
       "plate": 6,
       "file": "cad/print_plates/compact_silent_pro/plate_06.3mf",
       "filename": "plate_06.3mf",
-      "size_kb": 44.0,
+      "size_kb": 44.3,
       "piece_count": 2,
-      "est_pla_grams": 181.2,
+      "est_pla_grams": 181.0,
       "max_z_mm": 18.0,
       "parts": [
         {
           "filename": "04a_outrigger_rail_left.stl",
           "qty_on_plate": 1,
-          "grams_each": 90.6,
+          "grams_each": 90.5,
           "dims_mm": [
             191.0,
             89.5,
@@ -245,7 +256,7 @@
         {
           "filename": "04a_outrigger_rail_right.stl",
           "qty_on_plate": 1,
-          "grams_each": 90.6,
+          "grams_each": 90.5,
           "dims_mm": [
             191.0,
             89.5,
@@ -259,19 +270,19 @@
       "plate": 7,
       "file": "cad/print_plates/compact_silent_pro/plate_07.3mf",
       "filename": "plate_07.3mf",
-      "size_kb": 72.4,
-      "piece_count": 7,
-      "est_pla_grams": 146.3,
+      "size_kb": 91.0,
+      "piece_count": 6,
+      "est_pla_grams": 172.5,
       "max_z_mm": 34.0,
       "parts": [
         {
           "filename": "04b_tower_servo.stl",
           "qty_on_plate": 1,
-          "grams_each": 36.4,
+          "grams_each": 33.2,
           "dims_mm": [
             92.0,
             96.0,
-            34.0
+            25.5
           ],
           "description": "-Y Sculpted arch-topped DS3218 servo tower (arched A-frame, pillar wire channel + 2\u00d7 zip-tie notches, Y=-154 stackup)"
         },
@@ -287,48 +298,37 @@
           "description": "+Y Sculpted arch-topped 608 idler tower (debossed 0\u00b0\u201360\u00b0 elevation dial, beveled bearing hub, open M4 bolts)"
         },
         {
-          "filename": "05c_yoke_crossbar_half_x2.stl",
+          "filename": "07_electronics_pod.stl",
           "qty_on_plate": 1,
-          "grams_each": 22.4,
+          "grams_each": 46.4,
           "dims_mm": [
-            150.0,
-            34.0,
-            10.0
+            70.0,
+            114.0,
+            30.0
           ],
-          "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
+          "description": "Rounded R=8mm bolt-on electronics enclosure w/ 4\u00d7 M3 lid bosses, -Y harness slot, USB-C & 2\u00d7 rubber-foot rings"
         },
         {
-          "filename": "01b_stepper_bridge_plate.stl",
+          "filename": "12_electronics_pod_lid.stl",
           "qty_on_plate": 1,
-          "grams_each": 4.4,
+          "grams_each": 17.1,
           "dims_mm": [
-            55.0,
-            60.0,
-            3.0
+            70.0,
+            114.0,
+            4.6
           ],
-          "description": "3mm rounded stepper bridge plate (+1.5mm clear of pedestal, \u00d822.6mm NEMA17 pilot + 28BYJ-48)"
+          "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
         },
         {
           "filename": "13_pinion_gear_shroud.stl",
           "qty_on_plate": 1,
-          "grams_each": 10.4,
+          "grams_each": 9.9,
           "dims_mm": [
             54.0,
             60.0,
             12.4
           ],
           "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
-        },
-        {
-          "filename": "01c_nema17_drop_spacer.stl",
-          "qty_on_plate": 1,
-          "grams_each": 6.8,
-          "dims_mm": [
-            42.0,
-            42.0,
-            10.0
-          ],
-          "description": "Optional 10mm rounded NEMA17 spacer (keeps 24mm shaft 2.2mm below platter deck)"
         },
         {
           "filename": "03b_pinion_16t_nema17.stl",

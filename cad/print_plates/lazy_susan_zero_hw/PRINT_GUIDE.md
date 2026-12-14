@@ -1,7 +1,7 @@
 # Print Guide — Manual Lazy Susan ($0 Hardware · 100% Printable)
 
 > **Target Bed:** 220×220 mm Bed (`220 × 220 mm`)  
-> **Total Plates:** `3` · **Total Printed Pieces:** `5` · **Est. Filament:** `169.6 g` (`~$3.05` @ $18/kg)  
+> **Total Plates:** `3` · **Total Printed Pieces:** `5` · **Est. Filament:** `170.1 g` (`~$3.06` @ $18/kg)  
 > **Recommended Slicer Settings:** 0.20 mm layer height (0.16 mm recommended for glide ring & bushing) · 3 walls · 15–20% infill · 0 supports.
 
 ## How to Print (1-Click Slicer Workflow)
@@ -16,7 +16,7 @@
 | Plate File | Pieces | Est. PLA | Max Z | Parts Included |
 | :--- | :---: | :---: | :---: | :--- |
 | `plate_01.3mf` | 1 | 105.7 g | 14.5 mm | `02_turntable_platter.stl` |
-| `plate_02.3mf` | 3 | 57.5 g | 12.6 mm | `01_turntable_base.stl`, `04_bushing_608_zero_hw.stl`, `05_mat_edge_clips_x4.stl` |
+| `plate_02.3mf` | 3 | 58.0 g | 12.6 mm | `01_turntable_base.stl`, `04_bushing_608_zero_hw.stl`, `05_mat_edge_clips_x4.stl` |
 | `plate_03.3mf` | 1 | 6.4 g | 6.1 mm | `03_glide_ring_zero_hw.stl` |
 
 ## Re-Packing for a Larger Build Plate (e.g., Bambu H2D 325×320 mm or P1S/X1C 256×256 mm)
