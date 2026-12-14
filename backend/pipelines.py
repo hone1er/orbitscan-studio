@@ -1,0 +1,1189 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Customizable Multi-Extension Pipeline Choreography Engine for OrbitScan Studio.
+
+Provides:
+- Atomic JSON persistence for pipeline definitions (`scans/_pipelines.json`) and
+  recent execution history (`scans/_pipeline_runs.json`, last 50 runs) serialized
+  with per-event-loop `asyncio.Lock`.
+- Sequential multi-step workflow execution (1..12 steps) across any HTTP extension,
+  supporting static fields, dot-path `input_mappings`, upstream artifact forwarding,
+  upstream mesh promotion (`.stl`/`.3mf`/`.obj`), trigger gates (`pipeline_start`,
+  `prev_completed`, `prev_artifact_ready`, `prev_any_finished`), async polling,
+  fallback `outputs` normalization, and interactive `waiting_input` pause/resume.
+- FastAPI router mounted at `/api/pipelines`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from copy import deepcopy
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+import urllib.parse
+import uuid
+import weakref
+
+from fastapi import APIRouter, Body, HTTPException
+
+from backend import extensions
+from backend.security import ensure_within_dir
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SCANS_DIR = ROOT_DIR / "scans"
+
+MAX_PIPELINE_STEPS = 12
+MAX_RUN_HISTORY = 50
+DEFAULT_STEP_TIMEOUT_S = 45.0
+MIN_STEP_TIMEOUT_S = 5.0
+MAX_STEP_TIMEOUT_S = 300.0
+POLL_INTERVAL_S = 0.5
+
+IN_PROGRESS_STATUSES = frozenset({"queued", "running", "pending", "in_progress", "processing", "started"})
+PAUSED_STATUSES = frozenset({"need_help", "needs_input", "waiting", "waiting_input", "paused"})
+SUCCESS_STATUSES = frozenset({"completed", "done", "success", "handoff", "ready"})
+FAILED_STATUSES = frozenset({"failed", "error", "aborted", "cancelled"})
+
+VALID_PIPELINE_TRIGGERS = frozenset({"manual", "on_scan_complete", "on_cad_complete"})
+VALID_STEP_TRIGGERS = frozenset({"pipeline_start", "prev_completed", "prev_artifact_ready", "prev_any_finished"})
+MESH_EXTENSIONS = frozenset({".stl", ".3mf", ".obj"})
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_MISSING = object()
+
+_STORE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+_RUNS: Dict[str, Dict[str, Any]] = {}
+_RUN_TASKS: Dict[str, asyncio.Task] = {}
+
+router = APIRouter(prefix="/api/pipelines", tags=["pipelines"])
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _pipelines_path() -> Path:
+    return SCANS_DIR / "_pipelines.json"
+
+
+def _runs_path() -> Path:
+    return SCANS_DIR / "_pipeline_runs.json"
+
+
+def _get_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _STORE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _STORE_LOCKS[loop] = lock
+    return lock
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex[:8]}.tmp"
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _validate_pipeline_id(raw_id: Any) -> str:
+    val = str(raw_id or "").strip()
+    if not val:
+        return f"pipe_{uuid.uuid4().hex[:8]}"
+    if not _SAFE_ID_RE.match(val):
+        raise HTTPException(
+            status_code=400,
+            detail="Pipeline id must match ^[A-Za-z0-9_-]{1,64}$",
+        )
+    return val
+
+
+def _validate_step_id(raw_id: Any, index: int) -> str:
+    val = str(raw_id or "").strip()
+    if not val:
+        return f"step_{index + 1}"
+    if not _SAFE_ID_RE.match(val):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Step {index + 1} step_id must match ^[A-Za-z0-9_-]{{1,64}}$",
+        )
+    return val
+
+
+def _normalize_artifact_filter(raw: Any) -> List[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, list):
+        parts = [str(p).strip() for p in raw if str(p).strip()]
+    else:
+        raise HTTPException(status_code=400, detail="artifact_filter must be a list of file extensions")
+    out: List[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        ext = p.lower()
+        if not ext.startswith("."):
+            ext = f".{ext}"
+        if not re.match(r"^\.[a-z0-9]{1,16}$", ext):
+            raise HTTPException(status_code=400, detail=f"Invalid artifact extension filter: {p}")
+        if ext not in seen:
+            seen.add(ext)
+            out.append(ext)
+    return out
+
+
+def _normalize_input_mappings(raw: Any, step_index: int) -> List[Dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail=f"Step {step_index + 1} input_mappings must be a list")
+    mappings: List[Dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source") or "").strip()
+        target_field = str(item.get("target_field") or "").strip()
+        mode = str(item.get("mode") or "field").strip().lower()
+        if not source or not target_field:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Step {step_index + 1} input_mappings entries require non-empty source and target_field",
+            )
+        if mode not in ("field", "artifact"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Step {step_index + 1} mapping mode must be 'field' or 'artifact'",
+            )
+        mappings.append({
+            "source": source,
+            "target_field": target_field,
+            "mode": mode,
+        })
+    return mappings
+
+
+def normalize_pipeline_payload(raw: Dict[str, Any], *, existing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="Pipeline payload must be a JSON object")
+
+    pipeline_id = _validate_pipeline_id(raw.get("id"))
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Pipeline name is required")
+    description = str(raw.get("description") or "").strip()
+
+    raw_trig = raw.get("trigger")
+    if raw_trig is None:
+        trig_type = "manual"
+    elif isinstance(raw_trig, str):
+        trig_type = raw_trig.strip() or "manual"
+    elif isinstance(raw_trig, dict):
+        trig_type = str(raw_trig.get("type") or "manual").strip()
+    else:
+        raise HTTPException(status_code=400, detail="Invalid pipeline trigger specification")
+    if trig_type not in VALID_PIPELINE_TRIGGERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported pipeline trigger '{trig_type}'. Allowed: {', '.join(sorted(VALID_PIPELINE_TRIGGERS))}",
+        )
+
+    raw_steps = raw.get("steps")
+    if not isinstance(raw_steps, list) or not (1 <= len(raw_steps) <= MAX_PIPELINE_STEPS):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Pipeline must contain between 1 and {MAX_PIPELINE_STEPS} steps",
+        )
+
+    steps: List[Dict[str, Any]] = []
+    seen_step_ids: set[str] = set()
+    for idx, rs in enumerate(raw_steps):
+        if not isinstance(rs, dict):
+            raise HTTPException(status_code=400, detail=f"Step {idx + 1} must be an object")
+        step_id = _validate_step_id(rs.get("step_id"), idx)
+        if step_id in seen_step_ids:
+            raise HTTPException(status_code=400, detail=f"Duplicate step_id '{step_id}'")
+        seen_step_ids.add(step_id)
+
+        raw_ext_id = str(rs.get("extension_id") or "").strip().lower()
+        if not raw_ext_id:
+            raise HTTPException(status_code=400, detail=f"Step {idx + 1} extension_id is required")
+        ext_id = extensions._safe_id(raw_ext_id, "extension_id")
+
+        default_trigger = "pipeline_start" if idx == 0 else "prev_completed"
+        trigger_on = str(rs.get("trigger_on") or default_trigger).strip()
+        if trigger_on not in VALID_STEP_TRIGGERS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Step {idx + 1} invalid trigger_on '{trigger_on}'",
+            )
+
+        include_session_stl = bool(rs.get("include_session_stl", idx == 0))
+        include_photos = bool(rs.get("include_photos", True))
+        forward_upstream_artifacts = bool(rs.get("forward_upstream_artifacts", idx >= 1))
+        promote_upstream_mesh = bool(rs.get("promote_upstream_mesh", True))
+        artifact_filter = _normalize_artifact_filter(rs.get("artifact_filter"))
+        fields = dict(rs.get("fields")) if isinstance(rs.get("fields"), dict) else {}
+        input_mappings = _normalize_input_mappings(rs.get("input_mappings"), idx)
+
+        try:
+            raw_timeout = float(rs.get("timeout_s", DEFAULT_STEP_TIMEOUT_S))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Step {idx + 1} timeout_s must be a number") from exc
+        timeout_s = max(MIN_STEP_TIMEOUT_S, min(MAX_STEP_TIMEOUT_S, raw_timeout))
+
+        steps.append({
+            "step_id": step_id,
+            "extension_id": ext_id,
+            "label": str(rs.get("label") or "").strip(),
+            "trigger_on": trigger_on,
+            "include_session_stl": include_session_stl,
+            "include_photos": include_photos,
+            "forward_upstream_artifacts": forward_upstream_artifacts,
+            "promote_upstream_mesh": promote_upstream_mesh,
+            "artifact_filter": artifact_filter,
+            "fields": fields,
+            "input_mappings": input_mappings,
+            "timeout_s": timeout_s,
+        })
+
+    now_iso = _now_iso()
+    created_at = str(existing.get("created_at") or now_iso) if existing else now_iso
+    return {
+        "id": pipeline_id,
+        "name": name,
+        "description": description,
+        "trigger": {"type": trig_type},
+        "steps": steps,
+        "created_at": created_at,
+        "updated_at": now_iso,
+    }
+
+
+def _load_pipelines_sync() -> List[Dict[str, Any]]:
+    p = _pipelines_path()
+    if not p.is_file():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("pipelines"), list):
+            return [x for x in raw["pipelines"] if isinstance(x, dict) and x.get("id")]
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict) and x.get("id")]
+    except Exception:
+        pass
+    return []
+
+
+def _save_pipelines_sync(pipelines: List[Dict[str, Any]]) -> None:
+    _atomic_write_json(_pipelines_path(), {"pipelines": pipelines})
+
+
+def _load_runs_sync() -> List[Dict[str, Any]]:
+    p = _runs_path()
+    if not p.is_file():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("runs"), list):
+            return [x for x in raw["runs"] if isinstance(x, dict) and x.get("run_id")]
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict) and x.get("run_id")]
+    except Exception:
+        pass
+    return []
+
+
+def _save_runs_sync(runs: List[Dict[str, Any]]) -> None:
+    _atomic_write_json(_runs_path(), {"runs": runs[:MAX_RUN_HISTORY]})
+
+
+async def list_pipelines() -> List[Dict[str, Any]]:
+    async with _get_lock():
+        return _load_pipelines_sync()
+
+
+async def get_pipeline(pipeline_id: str) -> Optional[Dict[str, Any]]:
+    clean_id = _validate_pipeline_id(pipeline_id)
+    async with _get_lock():
+        for pl in _load_pipelines_sync():
+            if pl.get("id") == clean_id:
+                return pl
+    return None
+
+
+async def save_pipeline(raw: Dict[str, Any]) -> Dict[str, Any]:
+    async with _get_lock():
+        items = _load_pipelines_sync()
+        raw_id = str(raw.get("id") or "").strip() if isinstance(raw, dict) else ""
+        existing = next((x for x in items if raw_id and x.get("id") == raw_id), None)
+        normalized = normalize_pipeline_payload(raw, existing=existing)
+        updated = [x for x in items if x.get("id") != normalized["id"]]
+        updated.insert(0, normalized)
+        _save_pipelines_sync(updated)
+        return normalized
+
+
+async def delete_pipeline(pipeline_id: str) -> bool:
+    clean_id = _validate_pipeline_id(pipeline_id)
+    async with _get_lock():
+        items = _load_pipelines_sync()
+        kept = [x for x in items if x.get("id") != clean_id]
+        if len(kept) == len(items):
+            return False
+        _save_pipelines_sync(kept)
+        return True
+
+
+async def _persist_run_snapshot(run: Dict[str, Any]) -> None:
+    snap = deepcopy(run)
+    _RUNS[snap["run_id"]] = snap
+    if len(_RUNS) > MAX_RUN_HISTORY * 2:
+        # Keep in-memory cache bounded cleanly
+        oldest_keys = list(_RUNS.keys())[:-MAX_RUN_HISTORY]
+        for k in oldest_keys:
+            if k not in _RUN_TASKS:
+                _RUNS.pop(k, None)
+    async with _get_lock():
+        disk_runs = _load_runs_sync()
+        kept = [r for r in disk_runs if r.get("run_id") != snap["run_id"]]
+        kept.insert(0, snap)
+        _save_runs_sync(kept[:MAX_RUN_HISTORY])
+
+
+async def list_runs(limit: int = MAX_RUN_HISTORY) -> List[Dict[str, Any]]:
+    async with _get_lock():
+        disk_runs = _load_runs_sync()
+    merged: Dict[str, Dict[str, Any]] = {}
+    for r in disk_runs:
+        merged[r["run_id"]] = r
+    for rid, r in _RUNS.items():
+        merged[rid] = deepcopy(r)
+    ordered = sorted(
+        merged.values(),
+        key=lambda r: (str(r.get("created_at") or ""), str(r.get("run_id") or "")),
+        reverse=True,
+    )
+    return ordered[: max(1, min(MAX_RUN_HISTORY, int(limit)))]
+
+
+async def get_run(run_id: str) -> Optional[Dict[str, Any]]:
+    clean_id = _validate_pipeline_id(run_id)
+    if clean_id in _RUNS:
+        return deepcopy(_RUNS[clean_id])
+    async with _get_lock():
+        for r in _load_runs_sync():
+            if r.get("run_id") == clean_id:
+                return r
+    return None
+
+
+def _resolve_dot_path(context: Dict[str, Any], path: str) -> Any:
+    """Safely resolve a dot-path over dicts and integer-indexed lists; returns _MISSING if absent."""
+    parts = [p for p in str(path or "").strip().split(".") if p]
+    if not parts:
+        return _MISSING
+    cur: Any = context
+    for part in parts:
+        if part.startswith("_"):
+            return _MISSING
+        if isinstance(cur, dict):
+            if part not in cur:
+                return _MISSING
+            cur = cur[part]
+        elif isinstance(cur, (list, tuple)):
+            if not part.isdigit():
+                return _MISSING
+            idx = int(part)
+            if idx < 0 or idx >= len(cur):
+                return _MISSING
+            cur = cur[idx]
+        else:
+            return _MISSING
+    return cur
+
+
+def _load_session_context(session_id: Optional[str]) -> Dict[str, Any]:
+    if not session_id:
+        return {"id": None, "name": None, "dimensions_mm": None}
+    safe_sid = extensions._safe_id(session_id, "session_id")
+    try:
+        sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / safe_sid)
+        meta_path = sdir / "session.json"
+        if meta_path.is_file():
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            dims = None
+            for k in ("cad_cleanup", "dual_pass_stitch", "metrology"):
+                if isinstance(data.get(k), dict) and data[k].get("dimensions_mm") is not None:
+                    dims = data[k].get("dimensions_mm")
+                    break
+            return {
+                "id": safe_sid,
+                "name": data.get("name") or safe_sid,
+                "dimensions_mm": dims,
+            }
+    except Exception:
+        pass
+    return {"id": safe_sid, "name": safe_sid, "dimensions_mm": None}
+
+
+def _filter_artifacts(artifacts: List[Dict[str, Any]], artifact_filter: List[str]) -> List[Dict[str, Any]]:
+    if not artifact_filter:
+        return [a for a in artifacts if isinstance(a, dict) and (a.get("relpath") or a.get("name"))]
+    allowed = set(artifact_filter)
+    out: List[Dict[str, Any]] = []
+    for a in artifacts:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or a.get("relpath") or "").strip()
+        if not name:
+            continue
+        if Path(name).suffix.lower() in allowed:
+            out.append(a)
+    return out
+
+
+def _normalize_step_outputs(
+    job_id: Optional[str],
+    status: str,
+    detail: Dict[str, Any],
+    raw_result: Dict[str, Any],
+    artifacts: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    if isinstance(detail.get("outputs"), dict):
+        return dict(detail["outputs"])
+    if isinstance(raw_result.get("outputs"), dict):
+        return dict(raw_result["outputs"])
+    art_names = [str(a.get("name") or a.get("relpath") or "") for a in artifacts if a.get("name") or a.get("relpath")]
+    return {
+        "job_id": job_id,
+        "status": status,
+        "message": str(detail.get("message") or raw_result.get("message") or ""),
+        "primary_artifact": art_names[0] if art_names else None,
+        "artifacts": art_names,
+    }
+
+
+def _build_step_result_skeleton(step: Dict[str, Any], index: int) -> Dict[str, Any]:
+    return {
+        "step_index": index,
+        "step_id": step["step_id"],
+        "extension_id": step["extension_id"],
+        "label": step.get("label") or step["extension_id"],
+        "trigger_on": step["trigger_on"],
+        "status": "pending",
+        "raw_status": None,
+        "job_id": None,
+        "message": "",
+        "inputs_sent": {},
+        "outputs": {},
+        "artifacts": [],
+        "events_emitted": [],
+        "error": None,
+        "started_at": None,
+        "finished_at": None,
+    }
+
+
+def _skip_step_result(res: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    now_iso = _now_iso()
+    res["status"] = "skipped"
+    res["raw_status"] = "skipped"
+    res["message"] = reason
+    res["error"] = reason
+    res["started_at"] = res["started_at"] or now_iso
+    res["finished_at"] = now_iso
+    res["events_emitted"].append("step.skipped")
+    return res
+
+
+def _sanitize_step_artifacts(
+    ext_id: str,
+    job_id: Optional[str],
+    raw_artifacts: Any,
+) -> List[Dict[str, Any]]:
+    if not isinstance(raw_artifacts, list):
+        return []
+    clean_job: Optional[str] = None
+    if job_id:
+        try:
+            clean_job = extensions._safe_id(str(job_id), "job_id")
+        except HTTPException:
+            clean_job = None
+    safe_list: List[Dict[str, Any]] = []
+    for art in raw_artifacts:
+        if not isinstance(art, dict):
+            continue
+        rel = str(art.get("relpath") or art.get("name") or "").strip()
+        if not rel:
+            continue
+        try:
+            safe_rel = extensions._safe_artifact_relpath(rel)
+        except HTTPException:
+            continue
+        entry: Dict[str, Any] = {
+            **art,
+            "name": str(art.get("name") or Path(safe_rel).name),
+            "relpath": safe_rel,
+        }
+        if clean_job:
+            entry["proxy_url"] = (
+                f"/api/extensions/{ext_id}/jobs/{clean_job}/artifacts/{urllib.parse.quote(safe_rel, safe='/')}"
+            )
+        else:
+            entry.pop("proxy_url", None)
+        safe_list.append(entry)
+    return safe_list
+
+
+def _finalize_step_detail(
+    step_res: Dict[str, Any],
+    job_id: Optional[str],
+    cur_status: str,
+    detail: Dict[str, Any],
+    raw_result: Dict[str, Any],
+) -> None:
+    ext_id = str(step_res.get("extension_id") or "")
+    artifacts = _sanitize_step_artifacts(ext_id, str(job_id) if job_id else None, detail.get("artifacts"))
+    step_res["raw_status"] = cur_status
+    step_res["job_id"] = job_id
+    step_res["artifacts"] = artifacts
+    step_res["message"] = str(detail.get("message") or raw_result.get("message") or step_res.get("message") or "")
+    step_res["outputs"] = _normalize_step_outputs(job_id, cur_status, detail, raw_result, artifacts)
+    step_res["status"] = "completed"
+    step_res["finished_at"] = _now_iso()
+    if "step.completed" not in step_res["events_emitted"]:
+        step_res["events_emitted"].append("step.completed")
+    if artifacts and "step.artifact_ready" not in step_res["events_emitted"]:
+        step_res["events_emitted"].append("step.artifact_ready")
+
+
+async def _poll_until_settled(
+    ext_id: str,
+    job_id: str,
+    initial_status: str,
+    initial_detail: Optional[Dict[str, Any]],
+    timeout_s: float,
+) -> Tuple[str, Dict[str, Any], Optional[str]]:
+    """Poll extension job until it leaves IN_PROGRESS_STATUSES or timeout_s expires."""
+    cur_status = initial_status
+    detail: Dict[str, Any] = dict(initial_detail) if isinstance(initial_detail, dict) else {}
+    deadline = time.monotonic() + float(timeout_s)
+
+    while cur_status in IN_PROGRESS_STATUSES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return cur_status, detail, f"Step timed out after {timeout_s:.1f}s while status='{cur_status}'"
+        await asyncio.sleep(min(POLL_INTERVAL_S, max(0.05, remaining)))
+        try:
+            detail = await extensions.fetch_extension_job_detail(ext_id, job_id)
+        except HTTPException as exc:
+            return "failed", detail, str(exc.detail)
+        except Exception as exc:
+            return "failed", detail, str(exc)
+        cur_status = str(detail.get("status") or cur_status).strip().lower()
+
+    return cur_status, detail, None
+
+
+async def _fetch_upstream_artifacts(
+    prev_res: Dict[str, Any],
+    artifact_filter: List[str],
+    *,
+    extra_names: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Fetch matching artifacts from previous step's extension job within MAX_PIPELINE_ARTIFACTS_BYTES."""
+    prev_ext_id = str(prev_res.get("extension_id") or "")
+    prev_job_id = str(prev_res.get("job_id") or "")
+    raw_arts = [a for a in (prev_res.get("artifacts") or []) if isinstance(a, dict)]
+    if not prev_ext_id or not prev_job_id or not raw_arts:
+        return [], 0
+
+    selected = _filter_artifacts(raw_arts, artifact_filter)
+    selected_rels = {str(a.get("relpath") or a.get("name")) for a in selected}
+    if extra_names:
+        for a in raw_arts:
+            nm = str(a.get("name") or "")
+            rl = str(a.get("relpath") or nm)
+            if (nm in extra_names or rl in extra_names) and rl not in selected_rels:
+                selected.append(a)
+                selected_rels.add(rl)
+
+    fetched: List[Dict[str, Any]] = []
+    total_bytes = 0
+    for art in selected:
+        raw_rel = str(art.get("relpath") or art.get("name") or "").strip()
+        if not raw_rel:
+            continue
+        safe_rel = extensions._safe_artifact_relpath(raw_rel)
+        remaining = extensions.MAX_PIPELINE_ARTIFACTS_BYTES - total_bytes
+        if remaining <= 0:
+            raise HTTPException(
+                status_code=413,
+                detail="Upstream artifacts exceed 80 MB pipeline transfer limit.",
+            )
+        content, _ct, safe_name = await extensions.fetch_extension_job_artifact(
+            prev_ext_id,
+            prev_job_id,
+            safe_rel,
+            max_bytes=remaining,
+        )
+        total_bytes += len(content)
+        if total_bytes > extensions.MAX_PIPELINE_ARTIFACTS_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Upstream artifacts exceed 80 MB pipeline transfer limit.",
+            )
+        fetched.append({
+            "name": str(art.get("name") or safe_name),
+            "relpath": safe_rel,
+            "kind": str(art.get("kind") or "artifact"),
+            "size_bytes": len(content),
+            "base64": base64.b64encode(content).decode("ascii"),
+            "source_step_id": prev_res.get("step_id"),
+            "source_extension_id": prev_ext_id,
+        })
+    return fetched, total_bytes
+
+
+async def _execute_steps_from(
+    run: Dict[str, Any],
+    pipeline: Dict[str, Any],
+    start_index: int,
+    *,
+    fields_by_step: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    steps = pipeline["steps"]
+    step_results: List[Dict[str, Any]] = run["step_results"]
+    session_id = run.get("session_id")
+    session_ctx = _load_session_context(session_id)
+    trigger_ctx = {"event": run.get("trigger_event") or pipeline.get("trigger", {}).get("type", "manual")}
+    fields_override_map = fields_by_step if isinstance(fields_by_step, dict) else {}
+
+    for i in range(start_index, len(steps)):
+        step = steps[i]
+        step_res = step_results[i]
+
+        # 1. Trigger gate checks
+        if i == 0:
+            if step["trigger_on"] != "pipeline_start":
+                reason = "Step 1 requires trigger_on='pipeline_start'"
+                _skip_step_result(step_res, reason)
+                for j in range(1, len(steps)):
+                    _skip_step_result(step_results[j], "Skipped because Step 1 was skipped")
+                run["status"] = "completed"
+                run["finished_at"] = _now_iso()
+                run["updated_at"] = _now_iso()
+                await _persist_run_snapshot(run)
+                return run
+        else:
+            prev_res = step_results[i - 1]
+            trig = step["trigger_on"]
+            if trig == "prev_completed":
+                if prev_res.get("status") != "completed":
+                    _skip_step_result(
+                        step_res,
+                        f"Skipped because previous step '{prev_res.get('step_id')}' ended with status '{prev_res.get('status')}'",
+                    )
+                    await _persist_run_snapshot(run)
+                    continue
+            elif trig == "prev_artifact_ready":
+                if prev_res.get("status") != "completed":
+                    _skip_step_result(
+                        step_res,
+                        f"Skipped because previous step '{prev_res.get('step_id')}' ended with status '{prev_res.get('status')}'",
+                    )
+                    await _persist_run_snapshot(run)
+                    continue
+                matching = _filter_artifacts(prev_res.get("artifacts") or [], step.get("artifact_filter") or [])
+                if not matching:
+                    _skip_step_result(step_res, "Previous step produced no matching artifacts")
+                    await _persist_run_snapshot(run)
+                    continue
+            elif trig == "prev_any_finished":
+                if prev_res.get("status") not in {"completed", "failed", "skipped"}:
+                    _skip_step_result(step_res, "Previous step has not finished")
+                    await _persist_run_snapshot(run)
+                    continue
+
+        step_res["status"] = "running"
+        step_res["started_at"] = step_res["started_at"] or _now_iso()
+        run["current_step_index"] = i
+        run["updated_at"] = _now_iso()
+        await _persist_run_snapshot(run)
+
+        try:
+            prev_res = step_results[i - 1] if i > 0 else None
+            # Resolve fields: static step defaults + run-time fields_by_step + input_mappings
+            resolved_fields: Dict[str, Any] = dict(step.get("fields") or {})
+            for override_key in (step["step_id"], str(i)):
+                extra = fields_override_map.get(override_key)
+                if isinstance(extra, dict):
+                    resolved_fields.update(extra)
+
+            dot_ctx: Dict[str, Any] = {
+                "session": session_ctx,
+                "trigger": trigger_ctx,
+            }
+            if prev_res is not None:
+                dot_ctx["prev"] = {
+                    "outputs": prev_res.get("outputs") or {},
+                    "message": prev_res.get("message"),
+                    "job_id": prev_res.get("job_id"),
+                    "status": prev_res.get("status"),
+                    "artifacts": prev_res.get("artifacts") or [],
+                }
+
+            artifact_mode_names: List[str] = []
+            artifact_mode_mappings: List[Dict[str, Any]] = []
+            for mapping in step.get("input_mappings") or []:
+                val = _resolve_dot_path(dot_ctx, mapping["source"])
+                if val is _MISSING or val is None:
+                    # Preserve existing static fields[target_field]
+                    continue
+                if mapping["mode"] == "field":
+                    resolved_fields[mapping["target_field"]] = val
+                elif mapping["mode"] == "artifact":
+                    art_ref = val.get("relpath") or val.get("name") if isinstance(val, dict) else str(val).strip()
+                    if art_ref:
+                        artifact_mode_names.append(art_ref)
+                        artifact_mode_mappings.append({
+                            "target_field": mapping["target_field"],
+                            "art_ref": art_ref,
+                        })
+
+            artifacts_in: List[Dict[str, Any]] = []
+            if prev_res is not None and (step.get("forward_upstream_artifacts") or artifact_mode_names):
+                art_filter = step.get("artifact_filter") or []
+                artifacts_in, _ = await _fetch_upstream_artifacts(
+                    prev_res,
+                    art_filter if step.get("forward_upstream_artifacts") else [],
+                    extra_names=artifact_mode_names or None,
+                )
+                if not step.get("forward_upstream_artifacts") and artifact_mode_names:
+                    # Only keep explicitly mapped artifacts
+                    ref_set = set(artifact_mode_names)
+                    artifacts_in = [
+                        a for a in artifacts_in if a["name"] in ref_set or a["relpath"] in ref_set
+                    ]
+
+            promoted_mesh: Optional[Dict[str, str]] = None
+            # Artifact-mode mappings can explicitly choose an artifact and populate target_field
+            for am in artifact_mode_mappings:
+                matched_art = next(
+                    (
+                        a for a in artifacts_in
+                        if a["name"] == am["art_ref"]
+                        or a["relpath"] == am["art_ref"]
+                        or a["name"] == Path(am["art_ref"]).name
+                    ),
+                    None,
+                )
+                if matched_art is not None:
+                    tf = am["target_field"]
+                    if tf not in ("stl_filename", "stl_base64", "model_base64", "artifacts_in"):
+                        resolved_fields[tf] = matched_art["name"]
+                    if Path(matched_art["name"]).suffix.lower() in MESH_EXTENSIONS and promoted_mesh is None:
+                        promoted_mesh = {
+                            "stl_filename": matched_art["name"],
+                            "stl_base64": matched_art["base64"],
+                            "model_base64": matched_art["base64"],
+                        }
+
+            if promoted_mesh is None and step.get("promote_upstream_mesh") and artifacts_in:
+                for a in artifacts_in:
+                    if Path(a["name"]).suffix.lower() in MESH_EXTENSIONS:
+                        promoted_mesh = {
+                            "stl_filename": a["name"],
+                            "stl_base64": a["base64"],
+                            "model_base64": a["base64"],
+                        }
+                        break
+
+            upstream_payload: Optional[Dict[str, Any]] = None
+            if prev_res is not None:
+                upstream_payload = {
+                    "step_id": prev_res.get("step_id"),
+                    "extension_id": prev_res.get("extension_id"),
+                    "job_id": prev_res.get("job_id"),
+                    "status": prev_res.get("status"),
+                    "message": prev_res.get("message") or "",
+                    "outputs": dict(prev_res.get("outputs") or {}),
+                    "artifacts": [
+                        {
+                            "name": a.get("name"),
+                            "relpath": a.get("relpath"),
+                            "kind": a.get("kind"),
+                            "size_bytes": a.get("size_bytes"),
+                        }
+                        for a in (prev_res.get("artifacts") or [])
+                    ],
+                }
+
+            dispatch_payload: Dict[str, Any] = {
+                "fields": resolved_fields,
+                "include_photos": bool(step.get("include_photos", True)),
+                "include_session_stl": bool(step.get("include_session_stl", i == 0)),
+            }
+            if session_id:
+                dispatch_payload["session_id"] = session_id
+            elif session_ctx.get("dimensions_mm") is not None:
+                dispatch_payload["dimensions_mm"] = session_ctx["dimensions_mm"]
+            if upstream_payload is not None:
+                dispatch_payload["upstream"] = upstream_payload
+            if artifacts_in:
+                dispatch_payload["artifacts_in"] = artifacts_in
+            if promoted_mesh is not None:
+                dispatch_payload.update(promoted_mesh)
+
+            step_res["inputs_sent"] = {
+                "fields": resolved_fields,
+                "include_session_stl": dispatch_payload["include_session_stl"],
+                "include_photos": dispatch_payload["include_photos"],
+                "promoted_mesh_filename": promoted_mesh["stl_filename"] if promoted_mesh else None,
+                "artifacts_in_names": [a["name"] for a in artifacts_in],
+                "upstream_step_id": prev_res.get("step_id") if prev_res else None,
+            }
+
+            dispatch_res = await extensions.dispatch_extension_run(step["extension_id"], dispatch_payload)
+            raw_result = dispatch_res.get("result") if isinstance(dispatch_res.get("result"), dict) else {}
+            job_id = dispatch_res.get("job_id")
+            cur_status = str(dispatch_res.get("status") or raw_result.get("status") or "queued").strip().lower()
+            detail: Dict[str, Any] = (
+                dict(raw_result["job"])
+                if isinstance(raw_result.get("job"), dict)
+                else dict(raw_result)
+            )
+            step_res["job_id"] = job_id
+
+            if cur_status in IN_PROGRESS_STATUSES and job_id:
+                cur_status, detail, poll_err = await _poll_until_settled(
+                    step["extension_id"],
+                    str(job_id),
+                    cur_status,
+                    detail,
+                    step["timeout_s"],
+                )
+                if poll_err:
+                    step_res["status"] = "failed"
+                    step_res["raw_status"] = cur_status
+                    step_res["error"] = poll_err
+                    step_res["message"] = poll_err
+                    step_res["finished_at"] = _now_iso()
+                    step_res["events_emitted"].append("step.failed")
+                    await _persist_run_snapshot(run)
+                    continue
+
+            if cur_status in PAUSED_STATUSES:
+                if job_id:
+                    try:
+                        detail = await extensions.fetch_extension_job_detail(step["extension_id"], str(job_id))
+                    except Exception:
+                        pass
+                step_res["status"] = "waiting_input"
+                step_res["raw_status"] = cur_status
+                step_res["artifacts"] = _sanitize_step_artifacts(
+                    step["extension_id"],
+                    str(job_id) if job_id else None,
+                    detail.get("artifacts"),
+                )
+                step_res["message"] = str(
+                    detail.get("message") or raw_result.get("message") or "Extension paused waiting for input"
+                )
+                step_res["outputs"] = _normalize_step_outputs(
+                    job_id, cur_status, detail, raw_result, step_res["artifacts"]
+                )
+                if "step.waiting_input" not in step_res["events_emitted"]:
+                    step_res["events_emitted"].append("step.waiting_input")
+
+                run["status"] = "waiting_input"
+                run["paused_step_index"] = i
+                run["paused_job_id"] = job_id
+                run["updated_at"] = _now_iso()
+                await _persist_run_snapshot(run)
+                return run
+
+            if cur_status in FAILED_STATUSES or not dispatch_res.get("ok", True):
+                err_msg = str(
+                    detail.get("error")
+                    or detail.get("message")
+                    or raw_result.get("error")
+                    or raw_result.get("message")
+                    or f"Extension exited with status '{cur_status}'"
+                )
+                step_res["status"] = "failed"
+                step_res["raw_status"] = cur_status
+                step_res["error"] = err_msg
+                step_res["message"] = err_msg
+                step_res["finished_at"] = _now_iso()
+                step_res["events_emitted"].append("step.failed")
+                await _persist_run_snapshot(run)
+                continue
+
+            # Terminal success: fetch job detail if not already fetched via polling
+            if job_id and (
+                not isinstance(detail.get("artifacts"), list)
+                or (not isinstance(detail.get("outputs"), dict) and not isinstance(raw_result.get("outputs"), dict))
+            ):
+                try:
+                    fetched_detail = await extensions.fetch_extension_job_detail(step["extension_id"], str(job_id))
+                    if isinstance(fetched_detail, dict):
+                        detail = fetched_detail
+                except Exception:
+                    pass
+            elif job_id and isinstance(detail.get("artifacts"), list):
+                detail["artifacts"] = _sanitize_step_artifacts(
+                    step["extension_id"],
+                    str(job_id),
+                    detail["artifacts"],
+                )
+
+            _finalize_step_detail(step_res, job_id, cur_status, detail, raw_result)
+            await _persist_run_snapshot(run)
+
+        except HTTPException as exc:
+            step_res["status"] = "failed"
+            step_res["raw_status"] = "error"
+            step_res["error"] = str(exc.detail)
+            step_res["message"] = str(exc.detail)
+            step_res["finished_at"] = _now_iso()
+            step_res["events_emitted"].append("step.failed")
+            await _persist_run_snapshot(run)
+        except Exception as exc:
+            step_res["status"] = "failed"
+            step_res["raw_status"] = "error"
+            step_res["error"] = str(exc)
+            step_res["message"] = str(exc)
+            step_res["finished_at"] = _now_iso()
+            step_res["events_emitted"].append("step.failed")
+            await _persist_run_snapshot(run)
+
+    failed_step = next((s for s in step_results if s.get("status") == "failed"), None)
+    if failed_step is not None:
+        run["status"] = "failed"
+        run["error"] = failed_step.get("error") or f"Step '{failed_step.get('step_id')}' failed"
+    else:
+        run["status"] = "completed"
+        run["error"] = None
+    run["paused_step_index"] = None
+    run["paused_job_id"] = None
+    run["finished_at"] = _now_iso()
+    run["updated_at"] = _now_iso()
+    await _persist_run_snapshot(run)
+    return run
+
+
+async def execute_pipeline_by_id(
+    pipeline_id: str,
+    *,
+    session_id: Optional[str] = None,
+    fields_by_step: Optional[Dict[str, Any]] = None,
+    wait: bool = True,
+    trigger_event: Optional[str] = None,
+) -> Dict[str, Any]:
+    pipeline = await get_pipeline(pipeline_id)
+    if pipeline is None:
+        raise HTTPException(status_code=404, detail=f"Pipeline '{pipeline_id}' not found")
+
+    clean_sid = extensions._safe_id(session_id, "session_id") if session_id else None
+    run_id = f"prun_{uuid.uuid4().hex[:10]}"
+    now_iso = _now_iso()
+    run: Dict[str, Any] = {
+        "run_id": run_id,
+        "pipeline_id": pipeline["id"],
+        "pipeline_name": pipeline["name"],
+        "session_id": clean_sid,
+        "trigger_event": str(trigger_event or pipeline.get("trigger", {}).get("type") or "manual"),
+        "status": "running",
+        "current_step_index": 0,
+        "paused_step_index": None,
+        "paused_job_id": None,
+        "error": None,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "finished_at": None,
+        "pipeline_snapshot": deepcopy(pipeline),
+        "step_results": [_build_step_result_skeleton(s, idx) for idx, s in enumerate(pipeline["steps"])],
+    }
+    await _persist_run_snapshot(run)
+
+    if wait:
+        return await _execute_steps_from(run, pipeline, 0, fields_by_step=fields_by_step)
+
+    task = asyncio.create_task(
+        _execute_steps_from(run, pipeline, 0, fields_by_step=fields_by_step),
+        name=f"orbitscan-pipeline-{run_id}",
+    )
+    _RUN_TASKS[run_id] = task
+    task.add_done_callback(lambda _t, rid=run_id: _RUN_TASKS.pop(rid, None))
+    return deepcopy(run)
+
+
+async def resume_pipeline_run(
+    run_id: str,
+    *,
+    reply_message: Optional[str] = None,
+    fields_by_step: Optional[Dict[str, Any]] = None,
+    wait: bool = True,
+) -> Dict[str, Any]:
+    run = await get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Pipeline run '{run_id}' not found")
+    if run.get("status") != "waiting_input":
+        raise HTTPException(status_code=409, detail=f"Pipeline run '{run_id}' is not paused waiting for input")
+
+    pipeline = run.get("pipeline_snapshot")
+    if not isinstance(pipeline, dict):
+        pipeline = await get_pipeline(str(run.get("pipeline_id") or ""))
+    if not isinstance(pipeline, dict):
+        raise HTTPException(status_code=404, detail="Pipeline definition for run no longer exists")
+
+    idx = run.get("paused_step_index")
+    if not isinstance(idx, int) or idx < 0 or idx >= len(pipeline["steps"]):
+        raise HTTPException(status_code=409, detail="Paused step index is invalid")
+
+    step = pipeline["steps"][idx]
+    step_res = run["step_results"][idx]
+    job_id = str(run.get("paused_job_id") or step_res.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(status_code=409, detail="Paused step has no job_id to resume")
+
+    clean_reply = str(reply_message or "").strip()
+    if clean_reply:
+        await extensions.reply_extension_job(step["extension_id"], job_id, clean_reply)
+
+    async def _finish_resume() -> Dict[str, Any]:
+        run["status"] = "running"
+        run["updated_at"] = _now_iso()
+        await _persist_run_snapshot(run)
+
+        detail = await extensions.fetch_extension_job_detail(step["extension_id"], job_id)
+        cur_status = str(detail.get("status") or "").strip().lower()
+        if cur_status in IN_PROGRESS_STATUSES:
+            cur_status, detail, poll_err = await _poll_until_settled(
+                step["extension_id"],
+                job_id,
+                cur_status,
+                detail,
+                step["timeout_s"],
+            )
+            if poll_err:
+                step_res["status"] = "failed"
+                step_res["raw_status"] = cur_status
+                step_res["error"] = poll_err
+                step_res["message"] = poll_err
+                step_res["finished_at"] = _now_iso()
+                step_res["events_emitted"].append("step.failed")
+                run["paused_step_index"] = None
+                run["paused_job_id"] = None
+                await _persist_run_snapshot(run)
+                return await _execute_steps_from(run, pipeline, idx + 1, fields_by_step=fields_by_step)
+
+        if cur_status in PAUSED_STATUSES:
+            step_res["status"] = "waiting_input"
+            step_res["raw_status"] = cur_status
+            step_res["message"] = str(detail.get("message") or "Still waiting for input")
+            run["status"] = "waiting_input"
+            run["updated_at"] = _now_iso()
+            await _persist_run_snapshot(run)
+            return run
+
+        if cur_status in FAILED_STATUSES:
+            err_msg = str(detail.get("error") or detail.get("message") or f"Extension failed ({cur_status})")
+            step_res["status"] = "failed"
+            step_res["raw_status"] = cur_status
+            step_res["error"] = err_msg
+            step_res["message"] = err_msg
+            step_res["finished_at"] = _now_iso()
+            step_res["events_emitted"].append("step.failed")
+        else:
+            _finalize_step_detail(step_res, job_id, cur_status or "completed", detail, detail)
+
+        run["paused_step_index"] = None
+        run["paused_job_id"] = None
+        await _persist_run_snapshot(run)
+        return await _execute_steps_from(run, pipeline, idx + 1, fields_by_step=fields_by_step)
+
+    if wait:
+        return await _finish_resume()
+
+    task = asyncio.create_task(_finish_resume(), name=f"orbitscan-pipeline-resume-{run_id}")
+    _RUN_TASKS[run_id] = task
+    task.add_done_callback(lambda _t, rid=run_id: _RUN_TASKS.pop(rid, None))
+    return deepcopy(run)
+
+
+@router.get("")
+async def api_list_pipelines() -> Dict[str, Any]:
+    pipelines = await list_pipelines()
+    runs = await list_runs()
+    return {"pipelines": pipelines, "runs": runs}
+
+
+@router.post("")
+async def api_save_pipeline(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    pipeline = await save_pipeline(payload)
+    return {"ok": True, "pipeline": pipeline}
+
+
+@router.get("/runs")
+async def api_list_pipeline_runs() -> Dict[str, Any]:
+    return {"runs": await list_runs()}
+
+
+@router.get("/runs/{run_id}")
+async def api_get_pipeline_run(run_id: str) -> Dict[str, Any]:
+    run = await get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
+    return run
+
+
+@router.post("/runs/{run_id}/resume")
+async def api_resume_pipeline_run(
+    run_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    payload = payload or {}
+    reply_message = payload.get("reply_message")
+    if reply_message is None:
+        reply_message = payload.get("message")
+    fields_by_step = payload.get("fields_by_step") if isinstance(payload.get("fields_by_step"), dict) else None
+    wait = bool(payload.get("wait", True))
+    return await resume_pipeline_run(
+        run_id,
+        reply_message=str(reply_message) if reply_message is not None else None,
+        fields_by_step=fields_by_step,
+        wait=wait,
+    )
+
+
+@router.delete("/{pipeline_id}")
+async def api_delete_pipeline(pipeline_id: str) -> Dict[str, Any]:
+    deleted = await delete_pipeline(pipeline_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    return {"ok": True, "deleted": pipeline_id}
+
+
+@router.post("/{pipeline_id}/run")
+async def api_run_pipeline(
+    pipeline_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    payload = payload or {}
+    session_id = str(payload.get("session_id") or "").strip() or None
+    fields_by_step = payload.get("fields_by_step") if isinstance(payload.get("fields_by_step"), dict) else None
+    wait = bool(payload.get("wait", True))
+    trigger_event = str(payload.get("trigger_event") or "").strip() or None
+    return await execute_pipeline_by_id(
+        pipeline_id,
+        session_id=session_id,
+        fields_by_step=fields_by_step,
+        wait=wait,
+        trigger_event=trigger_event,
+    )

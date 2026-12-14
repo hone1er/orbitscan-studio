@@ -1,6 +1,6 @@
 # Bambu Studio & 3D Printer Slicer Connector
 
-First-party open-source OrbitScan Studio extension that bridges calibrated millimeter scans, parametric CAD outputs, and pre-packed AutoRig `.3mf` plates directly to **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer**.
+First-party open-source OrbitScan Studio extension that bridges calibrated millimeter scans, parametric CAD outputs, upstream pipeline artifacts, and pre-packed AutoRig `.3mf` plates directly to **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer**.
 
 ## Quick Start
 
@@ -14,7 +14,13 @@ First-party open-source OrbitScan Studio extension that bridges calibrated milli
      ```bash
      export ORBITSCAN_EXTENSION_URLS="http://127.0.0.1:8520"
      ```
-3. In OrbitScan Studio's **Extensions** tab, pick your printer preset (`Bambu Lab H2D / H2C`, `X1C / P1S`, `A1`, `A1 Mini`, or `Generic 220×220`), filament (`PETG`, `PLA`, `PETG-CF`, `ASA`, `TPU`), layer height, walls, and gyroid infill, then click **Run** to stage and open the model straight in Bambu Studio!
+3. In OrbitScan Studio's **Extensions** tab, pick your printer preset (`Bambu Lab H2D / H2C`, `X1C / P1S`, `A1`, `A1 Mini`, or `Generic 220×220`), filament (`PETG`, `PLA`, `PETG-CF`, `ASA`, `TPU`), layer height, walls, and gyroid infill, then click **Run** (or wire it into a multi-step pipeline) to stage and open the model straight in Bambu Studio!
+
+## Pipeline Chaining Support
+
+- **Declared Manifest Contract:** `category: "slicer"`, `inputs` (`model_base64`, `artifacts_in`, `upstream`), `outputs` (`staged_model`, `slicer_profile`, `print_notes`, `slicer_used`, `launched`), and `events` (`job.completed`, `job.staged`).
+- **Upstream Mesh & Metadata Consumption:** Automatically prefers an upstream `.stl`, `.3mf`, or `.obj` from `artifacts_in` when present (falling back to `model_base64` / `stl_base64`), and merges `upstream.outputs.summary_text`, `upstream.message`, and `fields.notes` into `PRINT_NOTES.txt` and `slicer_profile.json`.
+- **Downstream Handoff:** Emits structured `outputs` in both `POST /run` and `GET /jobs/{job_id}` so downstream automation/archival steps (such as `webhook-example`) receive `staged_model`, `slicer_profile`, `print_notes`, `slicer_used`, and `launched`.
 
 ## Supported Slicers (Auto-Detected)
 

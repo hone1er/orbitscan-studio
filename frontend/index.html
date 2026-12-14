@@ -46,13 +46,14 @@
     /* Top App Navigation Bar */
     .topnav {
       position: sticky; top: 0; z-index: 40;
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 11px 20px;
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; row-gap: 8px; column-gap: 12px;
+      padding: 11px 18px; min-width: 0; max-width: 100%;
       background: rgba(10, 15, 25, 0.88);
       backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
       border-bottom: 1px solid var(--border);
     }
-    .nav-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
+    .nav-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 0 1 auto; }
     .nav-logo {
       width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
       background: linear-gradient(135deg, #22d3ee, #2563eb);
@@ -66,12 +67,13 @@
     .nav-tabs {
       display: inline-flex; gap: 5px; padding: 4px; border-radius: 13px;
       background: rgba(10, 16, 27, 0.85); border: 1px solid var(--border);
+      min-width: 0; max-width: 100%; flex: 0 1 auto;
     }
     .nav-tab {
       border: none; background: transparent; color: var(--muted);
       padding: 7px 14px; border-radius: 9px; font-size: 13px; font-weight: 700;
       cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
-      transition: background 160ms, color 160ms;
+      transition: background 160ms, color 160ms; white-space: nowrap;
     }
     .nav-tab:hover { color: var(--text); }
     .nav-tab.active {
@@ -86,12 +88,12 @@
     .tab-pill.warn { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
     .tab-pill.live { background: rgba(16, 185, 129, 0.18); color: #34d399; }
 
-    .nav-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+    .nav-status { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; flex: 0 1 auto; }
     .status-chip {
-      font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 999px;
+      font-size: 12px; font-weight: 600; padding: 6px 11px; border-radius: 999px;
       background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.22);
-      color: var(--cyan); display: inline-flex; align-items: center; gap: 7px;
-      white-space: nowrap;
+      color: var(--cyan); display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap; flex-shrink: 0;
     }
     .status-chip.ok { background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.28); color: #34d399; }
     .status-chip.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.34); color: #fbbf24; }
@@ -535,6 +537,15 @@
       font-size: 12.5px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
     }
 
+    @media (max-width: 1380px) {
+      .topnav { padding: 10px 14px; column-gap: 8px; row-gap: 8px; }
+      .nav-tab { padding: 6px 10px; font-size: 12.5px; gap: 5px; }
+      .status-chip { padding: 5px 9px; font-size: 11.5px; }
+      .alerts-nav-btn { padding: 5px 9px; font-size: 11.5px; gap: 5px; }
+    }
+    @media (max-width: 1280px) {
+      .nav-sub { display: none; }
+    }
     @media (max-width: 1180px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
       .sidebar, .ext-sidebar { max-height: none; position: static; border-right: none; border-bottom: 1px solid var(--border); }
@@ -585,9 +596,8 @@
       .oss-footer { flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; }
     }
 
-    .nav-status { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; justify-content: flex-end; }
+    .nav-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
     .nav-tab { white-space: nowrap; }
-    @media (max-width: 1120px) { .nav-status { flex-wrap: wrap; } }
     html, body { overflow-x: clip; }
     .btn-armed-chip {
       display: none; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
@@ -740,6 +750,119 @@
       padding: 13px 20px; border-top: 1px solid var(--border); background: #0e1625;
     }
 
+    /* Print Kit Version Filter Pills & Multi-Step Pipeline Builder */
+    .kit-filter-bar { display: flex; flex-wrap: wrap; gap: 7px; }
+    .kit-filter-pill {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      background: var(--input); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+    }
+    .kit-filter-pill:hover { border-color: var(--border-hi); color: var(--text); }
+    .kit-filter-pill.active {
+      background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.55); color: var(--cyan);
+    }
+
+    .pipe-panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--shadow);
+    }
+    .pipe-step-card {
+      background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border); border-radius: 13px;
+      padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .pipe-step-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .pipe-mapping-row {
+      display: grid; grid-template-columns: 1fr auto 1fr auto auto; gap: 8px; align-items: center;
+    }
+    .pipe-run-step {
+      background: rgba(10, 16, 27, 0.65); border: 1px solid var(--border); border-radius: 11px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .pipe-run-step.waiting { border-color: rgba(245, 158, 11, 0.58); background: rgba(245, 158, 11, 0.08); }
+    .pipe-run-step.completed { border-color: rgba(16, 185, 129, 0.4); }
+    .pipe-run-step.failed { border-color: rgba(239, 68, 68, 0.45); }
+    .pipe-resume-box {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(15, 23, 42, 0.94));
+      border: 1px solid rgba(245, 158, 11, 0.5); border-radius: 12px;
+      padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+      .cad-t3-box {
+      background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 11px; padding: 11px 13px; display: flex; flex-direction: column; gap: 7px;
+      font-size: 12px;
+    }
+
+    /* Transport Switcher, USB-C Status & Connection Diagnostics */
+    .transport-switch {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+      background: var(--input); padding: 4px; border-radius: 10px;
+      border: 1px solid var(--border); width: 100%;
+    }
+    .transport-btn {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      padding: 6px 6px; border-radius: 7px; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; white-space: nowrap; text-align: center;
+    }
+    .transport-btn:hover { color: var(--text); }
+    .transport-btn.active {
+      background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.45); color: var(--cyan);
+    }
+    .transport-btn.usb-active.active {
+      background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.48); color: #34d399;
+    }
+    .usb-status-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+      width: 100%;
+    }
+    .usb-tip-box {
+      width: 100%; text-align: left; font-size: 11.5px; line-height: 1.45;
+      padding: 9px 11px; border-radius: 10px;
+      background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.32); color: #d1fae5;
+    }
+    .usb-tip-box.waiting {
+      background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.36); color: #fde68a;
+    }
+    .qr-usb-placeholder {
+      width: 100%; max-width: 176px; min-height: 124px; margin: 2px auto;
+      padding: 12px 10px; border-radius: 10px; border: 1px dashed rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.06); color: #fde68a;
+      display: none; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      font-size: 11.5px; text-align: center; line-height: 1.4;
+    }
+    .diag-panel {
+      display: none; flex-direction: column; gap: 10px; text-align: left;
+      padding: 12px 14px; border-radius: 11px;
+      background: rgba(10, 16, 27, 0.78); border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .diag-panel.show { display: flex; }
+    .diag-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 8px;
+    }
+    .diag-cell {
+      padding: 8px 10px; border-radius: 9px; background: var(--input); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .diag-cell .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+    .diag-cell .v { font-size: 12px; font-weight: 700; color: var(--text); word-break: break-word; }
+    .diag-rec {
+      padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border);
+      background: rgba(15, 23, 38, 0.75); line-height: 1.45; font-size: 11.5px; color: var(--muted);
+    }
+    .diag-rec.warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.08); color: #fde68a; }
+    .diag-rec b { color: var(--text); }
+
+    @media (max-width: 1380px) {
+      .topnav { padding: 10px 14px; column-gap: 8px; row-gap: 8px; }
+      .nav-tab { padding: 6px 10px; font-size: 12.5px; gap: 5px; }
+      .status-chip { padding: 5px 9px; font-size: 11.5px; }
+      .alerts-nav-btn { padding: 5px 9px; font-size: 11.5px; gap: 5px; }
+    }
+    @media (max-width: 1280px) {
+      .nav-sub { display: none; }
+    }
     @media (max-width: 1180px) {
       .cad-grid-2, .cad-work-grid { grid-template-columns: 1fr; }
     }
@@ -753,6 +876,7 @@
       .cad-wrap { padding: 14px 14px max(36px, env(safe-area-inset-bottom)); gap: 14px; }
       .cad-stage-track { grid-template-columns: repeat(2, 1fr); }
       .cad-adapter-grid { grid-template-columns: repeat(2, 1fr); }
+      .pipe-mapping-row { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -855,11 +979,28 @@
               <span class="label-a">1-Phone Multi-Angle</span>
               <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);">Low (~20°) · Mid (~40°) · High (~58°)</div>
+            <div class="usb-status-row">
+              <span id="sidebarUsbBadge" class="badge b-muted">No USB-C</span>
+              <button type="button" id="btnSidebarRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:26px;" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
+            </div>
+            <div class="transport-switch" role="group" aria-label="iPhone Connection Transport">
+              <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
+              <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
+              <button type="button" class="transport-btn" data-transport="mdns">.local</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);">Scan with iPhone Camera — tap <b>Trust</b> once if prompted</div>
             <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
+            <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
+              <div style="font-weight:800;color:#fbbf24;">USB-C waiting for 169.254.x.x / 172.20.10.x</div>
+              <div>Just plug in USB-C + tap Trust on your iPhone (Personal Hotspot optional for <code>172.20.10.x</code>), then tap ↻</div>
+            </div>
+            <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
             <div id="statusPhone" class="status-line">Scan QR with your iPhone…</div>
           </div>
-          <button id="btnImportSidebar" class="ghost sm" aria-label="Import 48MP Photos from disk">+ Import 48MP Photos</button>
+          <div class="row" style="gap:8px;">
+            <button id="btnImportSidebar" class="ghost sm" aria-label="Import 48MP Photos from disk">+ Import 48MP Photos</button>
+            <button type="button" id="btnSidebarConnHelp" class="ghost sm" style="flex:0 0 auto;" title="Open connection diagnostics &amp; USB-C setup help">Connection Help</button>
+          </div>
           <div id="lanUrlHint" style="font-size:11.5px;color:var(--muted);word-break:break-all;"></div>
         </div>
 
@@ -953,7 +1094,7 @@
             <div id="matDownloadHint" style="font-size:11px;color:var(--muted);">
               Print at <b>100% Actual Size</b>. Measure the bottom caliper bar to eliminate printer stretch.
             </div>
-            <a class="link-btn primary" href="/api/bench-qr" target="_blank" title="Print & tape this permanent QR to your Lazy Susan so you can scan downstairs without visiting your Mac">
+            <a id="sidebarBenchQrPrintLink" class="link-btn primary" href="/api/bench-qr?transport=wifi" target="_blank" title="Print & tape this permanent QR to your Lazy Susan so you can scan downstairs without visiting your Mac">
               Print Permanent Bench QR Sticker ↗
             </a>
             <div class="row">
@@ -1070,7 +1211,7 @@
 
         <!-- Reconstruction + 3D CAD Caliper Viewer -->
         <div class="recon-grid">
-          <div class="panel">
+          <div class="panel" id="buildCard">
             <div class="panel-title">
               <span>3. Build Calibrated Millimeter STL</span>
               <span id="reconStatusTag" class="badge b-muted">Idle</span>
@@ -1078,14 +1219,34 @@
             <div class="row">
               <label for="reconDetail" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">Mesh Detail</label>
               <select id="reconDetail">
-                <option value="raw">Raw (Max CAD Detail)</option>
-                <option value="full" selected>Full (Recommended)</option>
-                <option value="medium">Medium (Faster)</option>
-                <option value="preview">Preview (Quick Check)</option>
+                <option value="raw">Raw (Max CAD Detail · ~90s)</option>
+                <option value="full" selected>Full (High Detail · ~40s)</option>
+                <option value="medium">Balanced (Medium · ~15s)</option>
+                <option value="preview">Preview (Quick Check · ~8s)</option>
               </select>
             </div>
-            <button class="emerald" id="btnReconstruct" style="padding:11px 14px;font-size:13.5px;">Build Calibrated Millimeter STL</button>
+            <div class="row" style="gap:8px;">
+              <button class="emerald" id="btnReconstruct" style="padding:11px 14px;font-size:13.5px;flex:1;">Build Calibrated Millimeter STL</button>
+              <button type="button" class="danger" id="btnCancelRecon" style="display:none;flex:0 0 auto;padding:11px 14px;font-size:13px;">Cancel Build</button>
+            </div>
+            <div id="reconStatus" style="display:none;flex-direction:column;gap:5px;padding:9px 11px;border-radius:10px;background:rgba(10,16,27,0.72);border:1px solid var(--border);font-size:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span id="reconStageText" style="font-weight:700;color:var(--cyan);">Staging…</span>
+                <span id="reconPctText" style="font-weight:800;color:var(--green);font-variant-numeric:tabular-nums;">0%</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;">
+                <span id="reconElapsedText">Elapsed: 0s</span>
+                <span id="reconEtaText"></span>
+              </div>
+            </div>
             <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+            <div id="reconRecoveryBox" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.4);font-size:12px;">
+              <div id="reconErrorText" style="color:#fecaca;font-weight:700;"></div>
+              <div id="reconRecoveryHint" style="color:#fde68a;font-size:11.5px;line-height:1.45;"></div>
+              <div class="row-auto">
+                <button type="button" class="amber sm" id="btnRetryBalancedRecon">↻ Retry (Fast Balanced)</button>
+              </div>
+            </div>
             <div id="reconLog" class="log-box">Ready. Capture 24–60 crisp views on the calibration mat, then click Build.</div>
 
             <details class="drawer subtle">
@@ -1307,7 +1468,8 @@
                   <option value="openrouter">OpenRouter</option>
                   <option value="custom_openai">Custom OpenAI-Compatible (HTTPS)</option>
                 </optgroup>
-                <optgroup label="External Coding Agents">
+                <optgroup label="External Coding Agents &amp; Harnesses">
+                  <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
                   <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini / Cursor)</option>
                 </optgroup>
               </select>
@@ -1366,6 +1528,14 @@
           <div id="cadAdapterNoteBox" class="panel-sub" style="padding:10px 12px;gap:6px;font-size:11.5px;color:var(--muted);">
             <div id="cadAdapterNoteTitle" style="font-weight:700;color:var(--text);">SolidCraft MCP (Default)</div>
             <div id="cadAdapterNoteBody">First-class MCP parametric CAD server. Combine with <code>bin/orbitscan-mcp</code> in your agent's <code>mcp.json</code>.</div>
+          </div>
+
+          <div class="field" id="cadMcpUrlRow" style="display:none;">
+            <label for="cadMcpUrl">
+              <span>HTTP MCP Endpoint URL (optional override)</span>
+              <span class="badge b-muted" style="font-size:10px;">cad_settings.mcp_url</span>
+            </label>
+            <input id="cadMcpUrl" type="url" placeholder="Optional HTTP MCP URL (e.g. http://127.0.0.1:8765/mcp)" aria-label="CAD HTTP MCP Endpoint URL" />
           </div>
 
           <div class="row-auto" style="justify-content:space-between;">
@@ -1446,6 +1616,8 @@
             Select a scan session on the left and click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
           </div>
 
+          <div id="cadT3DetailBox" class="cad-t3-box" style="display:none;"></div>
+
           <div id="cadComparisonBox" style="display:none;flex-direction:column;gap:8px;">
             <div class="section-kicker">4-View Visual Comparison (Click to Enlarge)</div>
             <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
@@ -1491,6 +1663,92 @@
         <div class="row-auto" style="gap:9px;">
           <a id="extDocsLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">Extension Docs ↗</a>
           <button id="btnRefreshExtensions" class="sm primary">↻ Refresh Extensions</button>
+        </div>
+      </div>
+
+      <!-- Multi-Step Workflow Pipelines Builder & Runner -->
+      <div id="extPipelinesPanel" class="pipe-panel">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
+          <div>
+            <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+              <span style="font-size:16px;font-weight:800;letter-spacing:-0.02em;">Multi-Step Workflow Pipelines</span>
+              <span id="pipeBuilderBadge" class="badge b-a">Sequential Choreography</span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-top:3px;">
+              Chain any connected extensions sequentially: route upstream outputs and artifacts (<code>.stl</code>/<code>.3mf</code>/reports) into downstream steps.
+            </div>
+          </div>
+          <div class="row-auto" style="gap:7px;">
+            <button type="button" id="btnPipeTplWebhookBambu" class="sm ghost">Template: Webhook Prep → Bambu Slicer</button>
+            <button type="button" id="btnPipeTplBambuWebhook" class="sm ghost">Template: Bambu Slicer → Webhook Log</button>
+            <button type="button" id="btnPipeNew" class="sm primary">+ New Pipeline</button>
+          </div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="pipeSelect">Saved Pipelines</label>
+            <select id="pipeSelect" aria-label="Saved Pipelines"></select>
+          </div>
+          <div class="field">
+            <label for="pipeSessionSelect">Scan Session for Pipeline Run</label>
+            <select id="pipeSessionSelect" aria-label="Scan Session for Pipeline Run"></select>
+          </div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="pipeNameInput">Pipeline Name</label>
+            <input id="pipeNameInput" placeholder="e.g. QA Prep → Bambu Slicer" aria-label="Pipeline Name" />
+          </div>
+          <div class="field">
+            <label for="pipeTriggerSelect">Pipeline Trigger</label>
+            <select id="pipeTriggerSelect" aria-label="Pipeline Trigger">
+              <option value="manual">Manual Run</option>
+              <option value="on_scan_complete">On Scan Complete</option>
+              <option value="on_cad_complete">On CAD Complete</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div class="panel-title">
+            <span>Pipeline Steps</span>
+            <button type="button" id="btnPipeAddStep" class="sm">+ Add Step</button>
+          </div>
+          <div id="pipeStepsList" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </div>
+
+        <div class="row-auto" style="justify-content:space-between;padding-top:4px;">
+          <div class="row-auto" style="gap:8px;">
+            <button type="button" id="btnPipeSave" class="primary sm">Save Pipeline</button>
+            <button type="button" id="btnPipeDelete" class="danger sm">Delete Pipeline</button>
+            <span id="pipeSaveStatus" style="font-size:12px;color:var(--muted);"></span>
+          </div>
+          <button type="button" id="btnPipeRun" class="accent-cta">▶ Run Pipeline on Session</button>
+        </div>
+
+        <div id="pipeRunCard" class="panel-sub" style="display:none;">
+          <div class="panel-title">
+            <div class="row-auto" style="gap:8px;">
+              <span>Live Pipeline Run</span>
+              <span id="pipeRunStatusBadge" class="badge b-muted">Idle</span>
+            </div>
+            <div class="row-auto" style="gap:8px;">
+              <select id="pipeRunSelect" aria-label="Pipeline Run History" style="min-width:220px;padding:5px 9px;font-size:12px;"></select>
+              <button type="button" id="btnRefreshPipeRun" class="sm ghost">↻ Refresh</button>
+            </div>
+          </div>
+          <div id="pipeRunMeta" style="font-size:12px;color:var(--muted);"></div>
+          <div id="pipeResumeBox" class="pipe-resume-box" style="display:none;">
+            <div style="font-weight:700;font-size:13px;color:#fbbf24;">Pipeline Paused — Extension Needs Your Input</div>
+            <div id="pipeResumePrompt" style="font-size:12px;color:#fde68a;"></div>
+            <div class="row">
+              <input id="pipeResumeReplyInput" placeholder="Type reply to resume pipeline…" aria-label="Reply to paused pipeline step" />
+              <button type="button" id="btnPipeResumeRun" class="amber sm" style="flex:0 0 auto;white-space:nowrap;">Reply &amp; Resume →</button>
+            </div>
+          </div>
+          <div id="pipeRunStepsList" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
       </div>
 
@@ -1819,16 +2077,30 @@
         <div class="panel-sub">
           <div class="panel-title">
             <span>2. iPhone Bench Scanner Link</span>
-            <span id="connSseBadge" class="badge b-muted">SSE Connecting…</span>
+            <div class="row-auto" style="gap:6px;">
+              <span id="connUsbBadge" class="badge b-muted">No USB-C</span>
+              <span id="connSseBadge" class="badge b-muted">SSE Connecting…</span>
+            </div>
+          </div>
+          <div class="transport-switch" role="group" aria-label="Bench Scanner Transport">
+            <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
+            <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
+            <button type="button" class="transport-btn" data-transport="mdns">.local</button>
           </div>
           <div class="bench-link-grid">
-            <img id="connBenchQrImg" src="/api/bench-qr?use_ip=true" alt="Permanent iPhone Bench QR" />
+            <div style="display:flex;flex-direction:column;align-items:center;">
+              <img id="connBenchQrImg" src="/api/bench-qr?transport=wifi" alt="Permanent iPhone Bench QR" />
+              <div id="connBenchUsbPlaceholder" class="qr-usb-placeholder" style="width:112px;min-height:112px;max-width:112px;margin:0;font-size:10.5px;">
+                <div style="font-weight:800;color:#fbbf24;">USB-C waiting</div>
+                <div>169.254 / 172.20.10</div>
+              </div>
+            </div>
             <div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
               <div style="font-size:12.5px;color:var(--text);font-weight:600;">Scan with your iPhone Camera (Safari) to launch Bench Mode directly.</div>
               <div id="connBenchUrl" style="font-size:11.5px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
               <div class="row-auto">
                 <button type="button" id="btnCopyBenchUrl" class="sm">Copy Bench URL</button>
-                <a class="link-btn sm" href="/api/bench-qr?use_ip=true" target="_blank">Print QR Sticker ↗</a>
+                <a id="connBenchQrPrintLink" class="link-btn sm" href="/api/bench-qr?transport=wifi" target="_blank">Print QR Sticker ↗</a>
               </div>
               <details class="drawer subtle">
                 <summary style="padding:6px 9px;font-size:11.5px;color:var(--muted);">
@@ -1841,6 +2113,15 @@
               </details>
             </div>
           </div>
+          <div id="connUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
+          <div class="row-auto" style="justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding-top:10px;">
+            <span style="font-size:11.5px;color:var(--muted);">Wi-Fi hanging in Safari? Check listener, firewall, TLS SANs &amp; USB-C:</span>
+            <div class="row-auto" style="gap:6px;">
+              <button type="button" id="btnConnRefreshNet" class="sm ghost">↻ Refresh</button>
+              <button type="button" id="btnConnDiagnostics" class="sm primary">Run Connection Diagnostics</button>
+            </div>
+          </div>
+          <div id="connDiagPanel" class="diag-panel" aria-live="polite"></div>
         </div>
 
         <!-- Target 3D Printer & Default Build Volume -->
@@ -1925,6 +2206,12 @@
           <select id="modalSlicerSelect" aria-label="Local Slicer Application" style="max-width:190px;">
             <option value="auto">Auto Slicer</option>
           </select>
+        </div>
+        <div id="printKitFilterBar" class="kit-filter-bar" role="tablist" aria-label="Hardware Version Filter">
+          <button type="button" class="kit-filter-pill active" data-kit-filter="all">All Versions</button>
+          <button type="button" class="kit-filter-pill" data-kit-filter="manual">Manual ($0 HW / Bearing)</button>
+          <button type="button" class="kit-filter-pill" data-kit-filter="compact">AutoRig Compact</button>
+          <button type="button" class="kit-filter-pill" data-kit-filter="xl">AutoRig XL</button>
         </div>
         <div id="printModalKitsList" style="display:flex;flex-direction:column;gap:10px;">
           <div style="font-size:12px;color:var(--muted);">Loading print-ready kits…</div>
@@ -2018,10 +2305,31 @@
             </div>
             <div class="panel-sub" style="padding:13px 14px;align-items:center;text-align:center;">
               <div style="font-weight:800;font-size:13px;color:var(--green);">Instant Mobile Safari (Zero Install)</div>
-              <img id="onboardQrImg" src="/api/bench-qr?use_ip=true" alt="iPhone Bench Mode QR" style="width:136px;height:136px;border-radius:9px;background:#fff;padding:6px;" />
+              <div class="usb-status-row" style="justify-content:center;">
+                <span id="onboardUsbBadge" class="badge b-muted">No USB-C</span>
+                <button type="button" id="btnOnboardRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:26px;" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
+              </div>
+              <div class="transport-switch" role="group" aria-label="Onboarding iPhone Transport">
+                <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
+                <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
+                <button type="button" class="transport-btn" data-transport="mdns">.local</button>
+              </div>
+              <img id="onboardQrImg" src="/api/bench-qr?transport=wifi" alt="iPhone Bench Mode QR" style="width:136px;height:136px;border-radius:9px;background:#fff;padding:6px;" />
+              <div id="onboardQrUsbPlaceholder" class="qr-usb-placeholder" style="width:136px;min-height:136px;max-width:136px;margin:0;font-size:11px;">
+                <div style="font-weight:800;color:#fbbf24;">USB-C waiting</div>
+                <div>Plug in USB-C + tap Trust on iPhone (<code>169.254.x.x</code> / <code>172.20.10.x</code>)</div>
+              </div>
               <div id="onboardBenchUrl" style="font-size:11px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
-              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). On macOS with Firewall enabled, allow Python incoming connections.</div>
+              <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
+              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). If Wi-Fi hangs, switch to <b>USB-C Direct</b> or run diagnostics below.</div>
             </div>
+          </div>
+          <div class="panel-sub" style="padding:11px 13px;">
+            <div class="row-auto" style="justify-content:space-between;align-items:center;">
+              <span style="font-size:12px;font-weight:700;color:var(--text);">Network &amp; USB-C Connection Diagnostics</span>
+              <button type="button" id="btnOnboardDiagnostics" class="sm primary">Run Connection Diagnostics</button>
+            </div>
+            <div id="onboardDiagPanel" class="diag-panel" aria-live="polite"></div>
           </div>
         </div>
 
@@ -2041,6 +2349,7 @@
                 <option value="anthropic">Anthropic Claude</option>
                 <option value="google_gemini">Google Gemini</option>
                 <option value="openrouter">OpenRouter</option>
+                <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
                 <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini)</option>
               </select>
             </div>
@@ -2179,13 +2488,19 @@
     let measureGroup = null;
     let raycaster = null;
 
-    // Extensions Tab state
+    // Extensions & Multi-Step Pipelines Tab state
     let extensionsList = [];
     let selectedExtId = null;
     let extJobs = [];
     let selectedExtJobId = null;
     let extAutoPoll = null;
     let notificationsData = null;
+
+    let pipelinesList = [];
+    let pipelineRunsList = [];
+    let activePipelineDraft = null;
+    let activePipelineRunId = null;
+    let activePipelineRunPoll = null;
 
     // Multi-Printer & Build-Volume Fit state
     let printersCatalog = [];
@@ -2201,6 +2516,22 @@
     let cadJobPollTimer = null;
     let onboardingStep = 1;
     let onboardingHwChoice = "manual";
+
+    // Network Transport & USB-C Direct Link state
+    let systemNetInfo = null;
+    let activeTransport = "wifi"; // "wifi" | "usb" | "mdns"
+    let userPickedTransport = false;
+    let systemNetRefreshInFlight = false;
+    let lastPhoneConnected = false;
+
+    // Reconstruction live progress & elapsed timer state
+    const reconJobState = {
+      sessionId: null,
+      startedAtMs: null,
+      maxProgressPct: 0,
+      timer: null,
+      status: "idle",
+    };
 
     const sessionSelect = document.getElementById("sessionSelect");
     const filmstrip = document.getElementById("filmstrip");
@@ -2326,7 +2657,7 @@
       if (isCad) {
         fetchCadAgentStatus();
       } else if (isExt) {
-        fetchExtensions();
+        fetchExtensions().then(() => fetchPipelines());
         updateExtSessionSummary();
       } else if (renderer && camera) {
         resizeStudioViewer();
@@ -2356,6 +2687,8 @@
       }
       const sel = document.getElementById("extSessionSelect");
       if (sel) sel.value = currentSession.id;
+      const pipeSel = document.getElementById("pipeSessionSelect");
+      if (pipeSel) pipeSel.value = currentSession.id;
       switchTab("extensions");
       updateExtSessionSummary();
       showToast("Ready for Extension", `Session "${currentSession.name}" selected for export.`, "ok");
@@ -2629,6 +2962,7 @@
 
     function renderDevices(devices) {
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
+      lastPhoneConnected = Boolean(phone);
       const elStatus = document.getElementById("statusPhone");
       const cue = document.getElementById("phoneReadinessCue");
       const obPhone = document.getElementById("onboardPhoneStatus");
@@ -2636,13 +2970,21 @@
         elStatus.className = "status-line online";
         elStatus.textContent = `● Connected · ${phone.resolution || "48MP Ready"} · ${phone.rtt_ms ?? "--"}ms`;
         cue.className = "badge b-pass";
-        cue.textContent = phone.resolution || "Ready ✓";
+        cue.textContent = "Phone Connected ✓";
         if (obPhone) { obPhone.className = "badge b-pass"; obPhone.textContent = `iPhone Connected ✓ (${phone.resolution || "48MP"})`; }
       } else {
         elStatus.className = "status-line";
         elStatus.textContent = "Scan QR with your iPhone…";
-        cue.className = "badge b-muted";
-        cue.textContent = "Standby";
+        if (systemNetInfo?.usb_ip) {
+          cue.className = "badge b-pass";
+          cue.textContent = "USB-C Instant Link ✓";
+        } else if (systemNetInfo?.lan_ip && systemNetInfo.lan_ip !== "127.0.0.1") {
+          cue.className = "badge b-a";
+          cue.textContent = "Wi-Fi Ready";
+        } else {
+          cue.className = "badge b-muted";
+          cue.textContent = "Standby";
+        }
         if (obPhone) { obPhone.className = "badge b-muted"; obPhone.textContent = "Waiting for iPhone…"; }
       }
     }
@@ -2678,6 +3020,7 @@
         clearStudioMesh();
         reconLog.textContent = "Ready. Capture 24–60 crisp views on the calibration mat, then click Build.";
         progressFill.style.width = "0%";
+        resetReconMonitor();
       }
       currentSession = s;
 
@@ -2689,7 +3032,7 @@
         `1-Phone 3-Ring Precision · ${matLabel} · Scale ${Number(s.printer_scale_factor).toFixed(4)}×`;
       document.getElementById("scaleFactorLabel").textContent = `${Number(s.printer_scale_factor).toFixed(4)}×`;
       syncMatDownloadLinks(s.mat_preset || "standard");
-      document.getElementById("qrPhone").src = `/api/qr?session_id=${encodeURIComponent(s.id)}`;
+      syncTransportUI();
 
       renderDevices(s.connected_devices || []);
       renderCoaching(s.coaching);
@@ -2833,17 +3176,160 @@
       }
     }
 
+    function formatDurationSec(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${m}m ${rem}s`;
+    }
+
+    function stopReconElapsedTimer() {
+      if (reconJobState.timer) {
+        clearInterval(reconJobState.timer);
+        reconJobState.timer = null;
+      }
+    }
+
+    function resetReconMonitor() {
+      stopReconElapsedTimer();
+      reconJobState.sessionId = currentSession?.id || null;
+      reconJobState.startedAtMs = null;
+      reconJobState.maxProgressPct = 0;
+      reconJobState.status = "idle";
+      document.getElementById("reconStatus").style.display = "none";
+      document.getElementById("reconRecoveryBox").style.display = "none";
+      document.getElementById("btnCancelRecon").style.display = "none";
+      document.getElementById("btnReconstruct").disabled = false;
+      const tag = document.getElementById("reconStatusTag");
+      tag.textContent = "Idle";
+      tag.className = "badge b-muted";
+    }
+
+    function updateReconElapsedText() {
+      const el = document.getElementById("reconElapsedText");
+      if (!el || !reconJobState.startedAtMs) return;
+      const elapsed = Math.max(0, Math.round((Date.now() - reconJobState.startedAtMs) / 1000));
+      el.textContent = `Elapsed: ${formatDurationSec(elapsed)}`;
+    }
+
+    function parseStartedAtMs(raw) {
+      if (raw == null || raw === "") return NaN;
+      if (typeof raw === "number") {
+        return Number.isFinite(raw) ? (raw < 1e12 ? raw * 1000 : raw) : NaN;
+      }
+      const s = String(raw).trim();
+      if (!s) return NaN;
+      if (/^\d+(\.\d+)?$/.test(s)) {
+        const num = Number(s);
+        return Number.isFinite(num) ? (num < 1e12 ? num * 1000 : num) : NaN;
+      }
+      return Date.parse(s);
+    }
+
     function renderJob(job) {
-      progressFill.style.width = `${Math.round((job.progress || 0) * 100)}%`;
+      if (!job) {
+        resetReconMonitor();
+        return;
+      }
+      const status = String(job.status || "idle").toLowerCase();
+      const running = status === "running";
+      const sid = currentSession?.id || null;
+      const rawPct = Math.max(0, Math.min(100, Math.round((Number(job.progress) || 0) * 100)));
+      const rawElapsed = job.elapsed_s ?? job.elapsed_seconds;
+      const serverElapsed = rawElapsed != null ? Number(rawElapsed) : NaN;
+      const parsedStart = parseStartedAtMs(job.started_at);
+
+      let pct = rawPct;
+      if (running) {
+        const sameActiveRun = reconJobState.sessionId === sid && reconJobState.status === "running";
+        if (!sameActiveRun) {
+          reconJobState.sessionId = sid;
+          reconJobState.maxProgressPct = rawPct;
+          reconJobState.startedAtMs = Number.isFinite(parsedStart)
+            ? parsedStart
+            : (Date.now() - (Number.isFinite(serverElapsed) ? serverElapsed * 1000 : 0));
+        } else {
+          reconJobState.maxProgressPct = Math.max(reconJobState.maxProgressPct, rawPct);
+        }
+        reconJobState.status = "running";
+        pct = reconJobState.maxProgressPct;
+        if (!reconJobState.timer) {
+          reconJobState.timer = setInterval(updateReconElapsedText, 1000);
+        }
+      } else {
+        stopReconElapsedTimer();
+        reconJobState.sessionId = sid;
+        reconJobState.status = status;
+        pct = status === "completed" ? 100 : rawPct;
+        reconJobState.maxProgressPct = pct;
+      }
+
+      progressFill.style.width = `${pct}%`;
       if (job.log && job.log.length) {
         reconLog.textContent = job.log.slice(-14).join("\n");
         reconLog.scrollTop = reconLog.scrollHeight;
       }
-      const running = job.status === "running";
+
+      const stageMap = {
+        staging: "Staging 48MP Frames…",
+        photogrammetry: "Building 3D Mesh (RealityKit GPU)…",
+        colmap: "Reconstructing 3D Mesh (COLMAP)…",
+        metrology: "Calibrating Millimeter Scale…",
+        done: "Calibrated STL Ready ✓",
+        cancelled: "Build Cancelled",
+        error: "Build Failed",
+      };
+      const stageLabel = stageMap[job.stage] || (status === "completed" ? "Calibrated STL Ready ✓" : status === "cancelled" ? "Build Cancelled" : status === "failed" ? "Build Failed" : "Processing…");
+
+      const statusBox = document.getElementById("reconStatus");
+      if (running || status === "completed" || status === "failed" || status === "cancelled") {
+        statusBox.style.display = "flex";
+        document.getElementById("reconStageText").textContent = stageLabel;
+        document.getElementById("reconStageText").style.color = (status === "failed") ? "#fca5a5" : (status === "cancelled" ? "#fbbf24" : (status === "completed" ? "#34d399" : "var(--cyan)"));
+        document.getElementById("reconPctText").textContent = `${pct}%`;
+        if (running) {
+          updateReconElapsedText();
+        } else if (rawElapsed != null && Number.isFinite(serverElapsed)) {
+          document.getElementById("reconElapsedText").textContent = `Elapsed: ${formatDurationSec(serverElapsed)}`;
+        } else if (Number.isFinite(parsedStart)) {
+          const fallbackElapsed = Math.max(0, Math.round((Date.now() - parsedStart) / 1000));
+          document.getElementById("reconElapsedText").textContent = `Elapsed: ${formatDurationSec(fallbackElapsed)}`;
+        } else if (reconJobState.startedAtMs) {
+          updateReconElapsedText();
+        }
+        const etaEl = document.getElementById("reconEtaText");
+        if (running && job.eta_seconds != null && Number.isFinite(Number(job.eta_seconds))) {
+          etaEl.textContent = `ETA: ~${formatDurationSec(Math.max(0, Math.round(Number(job.eta_seconds))))}`;
+        } else {
+          etaEl.textContent = "";
+        }
+      } else {
+        statusBox.style.display = "none";
+      }
+
+      const recBox = document.getElementById("reconRecoveryBox");
+      if (status === "failed" || status === "cancelled") {
+        recBox.style.display = "flex";
+        document.getElementById("reconErrorText").textContent =
+          job.error || (status === "cancelled" ? "3D build was cancelled." : "3D reconstruction failed.");
+        document.getElementById("reconRecoveryHint").textContent =
+          job.recovery_hint || "Try Balanced (Medium) detail, clean blurry frames, or add more multi-angle overlap shots.";
+      } else {
+        recBox.style.display = "none";
+      }
+
       document.getElementById("btnReconstruct").disabled = running;
+      const cancelBtn = document.getElementById("btnCancelRecon");
+      cancelBtn.style.display = running ? "inline-flex" : "none";
+      if (!running) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = "Cancel Build";
+      }
+
       const tag = document.getElementById("reconStatusTag");
-      tag.textContent = (job.status || "idle").toUpperCase();
-      tag.className = "badge " + (running ? "b-a" : job.status === "completed" ? "b-pass" : job.status === "failed" ? "b-reject" : "b-muted");
+      tag.textContent = status.toUpperCase();
+      tag.className = "badge " + (running ? "b-a" : status === "completed" ? "b-pass" : status === "cancelled" ? "b-warn" : status === "failed" ? "b-reject" : "b-muted");
     }
 
     function renderMetrology(m, sid, forceViewerReload = false) {
@@ -3126,6 +3612,19 @@
         });
         extSel.value = (prev && list.some(x => x.id === prev)) ? prev : (selectedId || list[0]?.id || "");
         updateExtSessionSummary();
+      }
+
+      const pipeSel = document.getElementById("pipeSessionSelect");
+      if (pipeSel) {
+        const prev = pipeSel.value;
+        pipeSel.innerHTML = "";
+        list.forEach(item => {
+          const opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · STL ✓" : ""})`;
+          pipeSel.appendChild(opt);
+        });
+        pipeSel.value = (prev && list.some(x => x.id === prev)) ? prev : (selectedId || list[0]?.id || "");
       }
 
       const cadSel = document.getElementById("cadScanSelect");
@@ -3412,13 +3911,20 @@
       else startMotorizedAutoScan(false);
     });
 
-    document.getElementById("btnReconstruct").addEventListener("click", async () => {
+    async function startReconstructionWithDetail(detailOverride = null) {
       if (!currentSession) return;
+      const detail = detailOverride || document.getElementById("reconDetail").value;
+      if (detailOverride) {
+        document.getElementById("reconDetail").value = detailOverride;
+      }
+      reconJobState.maxProgressPct = 0;
+      reconJobState.startedAtMs = Date.now();
+      reconJobState.status = "idle";
       const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           engine: document.getElementById("reconEngine").value,
-          detail: document.getElementById("reconDetail").value,
+          detail,
           sensitivity: "high",
           z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
           use_lens_undistort: document.getElementById("chkLensUndistort").checked,
@@ -3430,8 +3936,29 @@
         return;
       }
       renderJob(await res.json());
-      showToast("GPU Reconstruction started", "Building calibrated millimeter mesh…", "info");
-    });
+      showToast("GPU Reconstruction started", `Building calibrated millimeter mesh (${detail})…`, "info");
+    }
+
+    document.getElementById("btnReconstruct").addEventListener("click", () => startReconstructionWithDetail());
+
+    document.getElementById("btnRetryBalancedRecon").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Retrying…", () => startReconstructionWithDetail("medium")));
+
+    document.getElementById("btnCancelRecon").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Cancelling…", async () => {
+      if (!currentSession) return;
+      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct/cancel`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Cancel failed", err.detail || res.statusText, "error");
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (data && (data.job || data.status)) {
+        renderJob(data.job || data);
+      }
+      showToast("Build cancelled", "You can adjust detail or retry with Balanced (Medium) anytime.", "warn");
+    }));
 
     // Pro Tools Handlers
     document.getElementById("btnCalibrateLens").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Calibrating…", async () => {
@@ -3987,11 +4514,806 @@
     }
 
     document.getElementById("btnRefreshExtensions").addEventListener("click", (e) =>
-      withButtonBusy(e.currentTarget, "Refreshing…", fetchExtensions));
+      withButtonBusy(e.currentTarget, "Refreshing…", async () => {
+        await fetchExtensions();
+        await fetchPipelines();
+      }));
     document.getElementById("btnRefreshExtJobs").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", async () => {
         if (selectedExtId) await fetchExtensionJobs(selectedExtId);
       }));
+
+    // -----------------------------------------------------------------------
+    // MULTI-STEP EXTENSION PIPELINE BUILDER & RUNNER (/api/pipelines)
+    // -----------------------------------------------------------------------
+    function getDefaultExtensionIdForStep(fallback = "webhook-example") {
+      const live = extensionsList.find(e => e.connected);
+      return live?.id || extensionsList[0]?.id || fallback;
+    }
+
+    function getExtensionMeta(extId) {
+      return extensionsList.find(e => e.id === extId) || null;
+    }
+
+    function makeBlankStep(index, extId = null) {
+      const chosenId = extId || getDefaultExtensionIdForStep();
+      const ext = getExtensionMeta(chosenId);
+      const defaults = {};
+      if (ext && Array.isArray(ext.fields)) {
+        ext.fields.forEach(f => {
+          if (f.default !== undefined) defaults[f.name] = f.default;
+        });
+      }
+      return {
+        step_id: `step_${index + 1}`,
+        extension_id: chosenId,
+        label: "",
+        trigger_on: index === 0 ? "pipeline_start" : "prev_completed",
+        include_session_stl: index === 0,
+        include_photos: true,
+        forward_upstream_artifacts: index > 0,
+        promote_upstream_mesh: index > 0,
+        fields: defaults,
+        input_mappings: [],
+      };
+    }
+
+    function makeBlankPipeline() {
+      return {
+        id: "",
+        name: "Custom Extension Pipeline",
+        description: "",
+        trigger: { type: "manual" },
+        steps: [makeBlankStep(0)],
+      };
+    }
+
+    function applyPipelineTemplate(kind) {
+      if (kind === "webhook-to-bambu") {
+        activePipelineDraft = {
+          id: "",
+          name: "Webhook Prep → Bambu Slicer",
+          description: "Enrich scan report & forward promoted mesh into Bambu Studio / Slicer",
+          trigger: { type: "manual" },
+          steps: [
+            {
+              ...makeBlankStep(0, "webhook-example"),
+              step_id: "step_1",
+              trigger_on: "pipeline_start",
+              include_session_stl: true,
+              forward_upstream_artifacts: false,
+              promote_upstream_mesh: false,
+              fields: { material: "PETG", tag: "qa-verified", include_upstream_summary: true },
+              input_mappings: [],
+            },
+            {
+              ...makeBlankStep(1, "bambu-studio"),
+              step_id: "step_2",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { slicer: "auto", action: "open_in_slicer", material: "PETG" },
+              input_mappings: [{ source: "prev.outputs.summary_text", target_field: "notes", mode: "field" }],
+            },
+          ],
+        };
+      } else {
+        activePipelineDraft = {
+          id: "",
+          name: "Bambu Slicer → Webhook Log",
+          description: "Stage mesh in Bambu Studio / Slicer, then log staged outputs via Webhook",
+          trigger: { type: "manual" },
+          steps: [
+            {
+              ...makeBlankStep(0, "bambu-studio"),
+              step_id: "step_1",
+              trigger_on: "pipeline_start",
+              include_session_stl: true,
+              forward_upstream_artifacts: false,
+              promote_upstream_mesh: false,
+              fields: { slicer: "auto", action: "open_in_slicer", material: "PETG" },
+              input_mappings: [],
+            },
+            {
+              ...makeBlankStep(1, "webhook-example"),
+              step_id: "step_2",
+              trigger_on: "prev_completed",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { material: "PETG", tag: "bambu-staged", include_upstream_summary: true },
+              input_mappings: [{ source: "prev.outputs.staged_model", target_field: "note", mode: "field" }],
+            },
+          ],
+        };
+      }
+      renderPipelineEditor();
+      showToast("Template Loaded", `${activePipelineDraft.name} ready — click Save Pipeline or Run Pipeline.`, "ok");
+    }
+
+    function renderPipelineSelector() {
+      const sel = document.getElementById("pipeSelect");
+      if (!sel) return;
+      const curId = activePipelineDraft?.id || "";
+      sel.innerHTML = "";
+      const draftOpt = document.createElement("option");
+      draftOpt.value = "";
+      draftOpt.textContent = curId ? "+ Unsaved New Draft…" : (activePipelineDraft?.name ? `Draft: ${activePipelineDraft.name}` : "New Draft Pipeline");
+      sel.appendChild(draftOpt);
+      pipelinesList.forEach(pl => {
+        const opt = document.createElement("option");
+        opt.value = pl.id;
+        opt.textContent = `${pl.name} (${(pl.steps || []).length} step${(pl.steps || []).length === 1 ? "" : "s"})`;
+        sel.appendChild(opt);
+      });
+      sel.value = curId && pipelinesList.some(p => p.id === curId) ? curId : "";
+    }
+
+    function buildMappingRowElement(step, idx, mapIdx, mapping) {
+      const prevStep = idx > 0 ? activePipelineDraft.steps[idx - 1] : null;
+      const prevExt = prevStep ? getExtensionMeta(prevStep.extension_id) : null;
+      const curExt = getExtensionMeta(step.extension_id);
+
+      const row = document.createElement("div");
+      row.className = "pipe-mapping-row";
+
+      const srcSel = document.createElement("select");
+      srcSel.setAttribute("aria-label", `Step ${idx + 1} mapping source`);
+      const srcChoices = [];
+      if (prevExt && Array.isArray(prevExt.outputs)) {
+        prevExt.outputs.forEach(o => {
+          srcChoices.push({ value: `prev.outputs.${o.name}`, label: `prev.outputs.${o.name}` });
+        });
+      }
+      srcChoices.push(
+        { value: "prev.message", label: "prev.message" },
+        { value: "prev.job_id", label: "prev.job_id" },
+        { value: "prev.artifacts.0.name", label: "prev.artifacts.0.name (Artifact)" },
+        { value: "session.name", label: "session.name" }
+      );
+      if (mapping.source && !srcChoices.some(c => c.value === mapping.source)) {
+        srcChoices.unshift({ value: mapping.source, label: mapping.source });
+      }
+      srcChoices.forEach(c => {
+        const opt = document.createElement("option");
+        opt.value = c.value;
+        opt.textContent = c.label;
+        srcSel.appendChild(opt);
+      });
+      srcSel.value = mapping.source || srcChoices[0]?.value || "prev.message";
+
+      const arrow = document.createElement("span");
+      arrow.textContent = "→";
+      arrow.style.cssText = "color:var(--cyan);font-weight:800;text-align:center;";
+
+      const tgtSel = document.createElement("select");
+      tgtSel.setAttribute("aria-label", `Step ${idx + 1} target field`);
+      const tgtChoices = [];
+      if (curExt && Array.isArray(curExt.fields)) {
+        curExt.fields.forEach(f => tgtChoices.push({ value: f.name, label: `${f.label || f.name} (${f.name})` }));
+      }
+      if (!tgtChoices.length) {
+        tgtChoices.push({ value: "note", label: "note" }, { value: "notes", label: "notes" });
+      }
+      if (mapping.target_field && !tgtChoices.some(c => c.value === mapping.target_field)) {
+        tgtChoices.unshift({ value: mapping.target_field, label: mapping.target_field });
+      }
+      tgtChoices.forEach(c => {
+        const opt = document.createElement("option");
+        opt.value = c.value;
+        opt.textContent = c.label;
+        tgtSel.appendChild(opt);
+      });
+      tgtSel.value = mapping.target_field || tgtChoices[0]?.value || "note";
+
+      const modeSel = document.createElement("select");
+      modeSel.setAttribute("aria-label", `Step ${idx + 1} mapping mode`);
+      modeSel.innerHTML = `<option value="field">Field</option><option value="artifact">Artifact</option>`;
+      modeSel.value = mapping.mode === "artifact" ? "artifact" : "field";
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "sm danger";
+      delBtn.textContent = "×";
+      delBtn.title = "Remove mapping";
+
+      srcSel.addEventListener("change", () => {
+        mapping.source = srcSel.value;
+        if (srcSel.value.startsWith("prev.artifacts.") && modeSel.value !== "artifact") {
+          modeSel.value = "artifact";
+          mapping.mode = "artifact";
+        }
+      });
+      tgtSel.addEventListener("change", () => { mapping.target_field = tgtSel.value; });
+      modeSel.addEventListener("change", () => { mapping.mode = modeSel.value; });
+      delBtn.addEventListener("click", () => {
+        step.input_mappings.splice(mapIdx, 1);
+        renderPipelineSteps();
+      });
+
+      row.appendChild(srcSel);
+      row.appendChild(arrow);
+      row.appendChild(tgtSel);
+      row.appendChild(modeSel);
+      row.appendChild(delBtn);
+      return row;
+    }
+
+    function renderPipelineSteps() {
+      if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
+      const listEl = document.getElementById("pipeStepsList");
+      if (!listEl) return;
+      listEl.innerHTML = "";
+
+      const steps = activePipelineDraft.steps || [];
+      steps.forEach((step, idx) => {
+        step.step_id = step.step_id || `step_${idx + 1}`;
+        const ext = getExtensionMeta(step.extension_id);
+        const card = document.createElement("div");
+        card.className = "pipe-step-card";
+        card.dataset.stepIndex = String(idx);
+
+        // Header
+        const head = document.createElement("div");
+        head.className = "pipe-step-head";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "row-auto";
+        titleWrap.style.gap = "8px";
+        titleWrap.innerHTML = `<span class="badge b-a">Step ${idx + 1}</span><strong>${escHtml(ext?.name || step.extension_id)}</strong>`;
+
+        const btns = document.createElement("div");
+        btns.className = "row-auto";
+        btns.style.gap = "6px";
+
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "sm ghost";
+        upBtn.textContent = "↑";
+        upBtn.disabled = idx === 0;
+        upBtn.title = "Move step up";
+        upBtn.addEventListener("click", () => {
+          if (idx <= 0) return;
+          const tmp = steps[idx - 1];
+          steps[idx - 1] = steps[idx];
+          steps[idx] = tmp;
+          if (idx - 1 === 0) steps[0].trigger_on = "pipeline_start";
+          renderPipelineSteps();
+        });
+
+        const downBtn = document.createElement("button");
+        downBtn.type = "button";
+        downBtn.className = "sm ghost";
+        downBtn.textContent = "↓";
+        downBtn.disabled = idx >= steps.length - 1;
+        downBtn.title = "Move step down";
+        downBtn.addEventListener("click", () => {
+          if (idx >= steps.length - 1) return;
+          const tmp = steps[idx + 1];
+          steps[idx + 1] = steps[idx];
+          steps[idx] = tmp;
+          if (idx === 0) steps[0].trigger_on = "pipeline_start";
+          renderPipelineSteps();
+        });
+
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "sm danger";
+        rmBtn.textContent = "Remove";
+        rmBtn.disabled = steps.length <= 1;
+        rmBtn.addEventListener("click", () => {
+          if (steps.length <= 1) return;
+          steps.splice(idx, 1);
+          if (steps[0]) steps[0].trigger_on = "pipeline_start";
+          renderPipelineSteps();
+        });
+
+        btns.appendChild(upBtn);
+        btns.appendChild(downBtn);
+        btns.appendChild(rmBtn);
+        head.appendChild(titleWrap);
+        head.appendChild(btns);
+        card.appendChild(head);
+
+        // Extension picker + Trigger picker
+        const topGrid = document.createElement("div");
+        topGrid.className = "field-grid-2";
+
+        const extField = document.createElement("div");
+        extField.className = "field";
+        const extLbl = document.createElement("label");
+        extLbl.textContent = "Extension";
+        const extSel = document.createElement("select");
+        extSel.setAttribute("aria-label", `Step ${idx + 1} Extension`);
+        const extOptions = [...extensionsList];
+        if (step.extension_id && !extOptions.some(e => e.id === step.extension_id)) {
+          extOptions.unshift({ id: step.extension_id, name: `${step.extension_id} (offline)`, connected: false });
+        }
+        extOptions.forEach(e => {
+          const opt = document.createElement("option");
+          opt.value = e.id;
+          opt.textContent = `${e.icon || "🔌"} ${e.name || e.id}${e.connected ? "" : " (Offline)"}`;
+          extSel.appendChild(opt);
+        });
+        extSel.value = step.extension_id;
+        extSel.addEventListener("change", () => {
+          step.extension_id = extSel.value;
+          const nextExt = getExtensionMeta(step.extension_id);
+          const nextFields = {};
+          if (nextExt && Array.isArray(nextExt.fields)) {
+            nextExt.fields.forEach(f => {
+              if (f.default !== undefined) nextFields[f.name] = f.default;
+            });
+          }
+          step.fields = nextFields;
+          renderPipelineSteps();
+        });
+        extField.appendChild(extLbl);
+        extField.appendChild(extSel);
+
+        const trigField = document.createElement("div");
+        trigField.className = "field";
+        const trigLbl = document.createElement("label");
+        trigLbl.textContent = "Trigger";
+        const trigSel = document.createElement("select");
+        trigSel.setAttribute("aria-label", `Step ${idx + 1} Trigger`);
+        const trigOpts = idx === 0
+          ? [{ value: "pipeline_start", label: "Start (Pipeline Start)" }]
+          : [
+              { value: "prev_completed", label: "When Previous Completes" },
+              { value: "prev_artifact_ready", label: "When Previous Produces Artifact" },
+              { value: "prev_any_finished", label: "When Previous Finishes (Any)" },
+              { value: "pipeline_start", label: "Start" },
+            ];
+        trigOpts.forEach(o => {
+          const opt = document.createElement("option");
+          opt.value = o.value;
+          opt.textContent = o.label;
+          trigSel.appendChild(opt);
+        });
+        if (idx === 0) step.trigger_on = "pipeline_start";
+        trigSel.value = step.trigger_on || (idx === 0 ? "pipeline_start" : "prev_completed");
+        trigSel.addEventListener("change", () => { step.trigger_on = trigSel.value; });
+        trigField.appendChild(trigLbl);
+        trigField.appendChild(trigSel);
+
+        topGrid.appendChild(extField);
+        topGrid.appendChild(trigField);
+        card.appendChild(topGrid);
+
+        // Pass previous artifact/mesh + Include session STL toggles
+        const toggleGrid = document.createElement("div");
+        toggleGrid.className = "row-auto";
+        toggleGrid.style.gap = "10px";
+
+        const stlLabel = document.createElement("label");
+        stlLabel.className = "check-pill";
+        stlLabel.style.cssText = "padding:7px 11px;font-size:12px;";
+        const stlChk = document.createElement("input");
+        stlChk.type = "checkbox";
+        stlChk.checked = Boolean(step.include_session_stl);
+        stlChk.addEventListener("change", () => { step.include_session_stl = stlChk.checked; });
+        stlLabel.appendChild(stlChk);
+        stlLabel.appendChild(document.createTextNode("Include session STL"));
+        toggleGrid.appendChild(stlLabel);
+
+        if (idx > 0) {
+          const upLabel = document.createElement("label");
+          upLabel.className = "check-pill";
+          upLabel.style.cssText = "padding:7px 11px;font-size:12px;";
+          const upChk = document.createElement("input");
+          upChk.type = "checkbox";
+          upChk.checked = Boolean(step.forward_upstream_artifacts || step.promote_upstream_mesh);
+          upChk.addEventListener("change", () => {
+            step.forward_upstream_artifacts = upChk.checked;
+            step.promote_upstream_mesh = upChk.checked;
+          });
+          upLabel.appendChild(upChk);
+          upLabel.appendChild(document.createTextNode("Pass previous artifact/mesh"));
+          toggleGrid.appendChild(upLabel);
+        }
+        card.appendChild(toggleGrid);
+
+        // Simple "Map previous output -> field" section for steps >= 2
+        if (idx > 0) {
+          const mapWrap = document.createElement("div");
+          mapWrap.style.cssText = "display:flex;flex-direction:column;gap:7px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid var(--border);";
+          const mapHead = document.createElement("div");
+          mapHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;";
+          mapHead.innerHTML = `<span style="font-size:11.5px;font-weight:700;color:var(--muted);">Map previous output → field</span>`;
+          const addMapBtn = document.createElement("button");
+          addMapBtn.type = "button";
+          addMapBtn.className = "sm ghost";
+          addMapBtn.textContent = "+ Map Output";
+          addMapBtn.addEventListener("click", () => {
+            if (!Array.isArray(step.input_mappings)) step.input_mappings = [];
+            const prevExt = getExtensionMeta(steps[idx - 1].extension_id);
+            const firstOut = prevExt?.outputs?.[0]?.name;
+            const defaultSrc = firstOut ? `prev.outputs.${firstOut}` : "prev.message";
+            const defaultTgt = ext?.fields?.find(f => f.type === "textarea" || f.type === "text")?.name || ext?.fields?.[0]?.name || "note";
+            step.input_mappings.push({ source: defaultSrc, target_field: defaultTgt, mode: "field" });
+            renderPipelineSteps();
+          });
+          mapHead.appendChild(addMapBtn);
+          mapWrap.appendChild(mapHead);
+
+          const mappings = Array.isArray(step.input_mappings) ? step.input_mappings : [];
+          if (!mappings.length) {
+            const hint = document.createElement("div");
+            hint.style.cssText = "font-size:11px;color:var(--muted);";
+            hint.textContent = "Optional: route an upstream output or artifact into a field below.";
+            mapWrap.appendChild(hint);
+          } else {
+            mappings.forEach((mp, mapIdx) => {
+              mapWrap.appendChild(buildMappingRowElement(step, idx, mapIdx, mp));
+            });
+          }
+          card.appendChild(mapWrap);
+        }
+
+        // Inline extension fields
+        const extFields = Array.isArray(ext?.fields) ? ext.fields : [];
+        if (extFields.length) {
+          const fieldsGrid = document.createElement("div");
+          fieldsGrid.className = "field-grid-2";
+          if (!step.fields || typeof step.fields !== "object") step.fields = {};
+
+          extFields.forEach((f, fIdx) => {
+            const fname = String(f.name || `field_${fIdx}`);
+            const ftype = String(f.type || "text").toLowerCase();
+            const fWrap = document.createElement("div");
+            fWrap.className = "field";
+            if (ftype === "textarea") fWrap.style.gridColumn = "1 / -1";
+            const curVal = step.fields[fname] !== undefined ? step.fields[fname] : f.default;
+
+            if (ftype === "checkbox") {
+              const lbl = document.createElement("label");
+              lbl.className = "check-pill";
+              const inp = document.createElement("input");
+              inp.type = "checkbox";
+              inp.checked = Boolean(curVal);
+              step.fields[fname] = inp.checked;
+              inp.addEventListener("change", () => { step.fields[fname] = inp.checked; });
+              lbl.appendChild(inp);
+              lbl.appendChild(document.createTextNode(f.label || fname));
+              fWrap.appendChild(lbl);
+            } else {
+              const lbl = document.createElement("label");
+              lbl.textContent = `${f.label || fname}${f.required ? " *" : ""}`;
+              fWrap.appendChild(lbl);
+              let ctrl;
+              if (ftype === "select" && Array.isArray(f.options)) {
+                ctrl = document.createElement("select");
+                f.options.forEach(ov => {
+                  const opt = document.createElement("option");
+                  if (ov && typeof ov === "object") {
+                    opt.value = String(ov.value ?? "");
+                    opt.textContent = String(ov.label ?? ov.value ?? "");
+                  } else {
+                    opt.value = String(ov);
+                    opt.textContent = String(ov);
+                  }
+                  ctrl.appendChild(opt);
+                });
+                ctrl.value = curVal != null ? String(curVal) : (ctrl.options[0]?.value || "");
+                step.fields[fname] = ctrl.value;
+                ctrl.addEventListener("change", () => { step.fields[fname] = ctrl.value; });
+              } else if (ftype === "textarea") {
+                ctrl = document.createElement("textarea");
+                ctrl.rows = 2;
+                ctrl.placeholder = f.placeholder || "";
+                ctrl.value = curVal != null ? String(curVal) : "";
+                ctrl.addEventListener("input", () => { step.fields[fname] = ctrl.value; });
+              } else {
+                ctrl = document.createElement("input");
+                ctrl.type = ftype === "number" ? "number" : "text";
+                if (ftype === "number") ctrl.step = "any";
+                ctrl.placeholder = f.placeholder || "";
+                ctrl.value = curVal != null ? String(curVal) : "";
+                ctrl.addEventListener("input", () => {
+                  step.fields[fname] = ftype === "number" ? (ctrl.value === "" ? null : Number(ctrl.value)) : ctrl.value;
+                });
+              }
+              fWrap.appendChild(ctrl);
+            }
+            fieldsGrid.appendChild(fWrap);
+          });
+          card.appendChild(fieldsGrid);
+        }
+
+        listEl.appendChild(card);
+      });
+    }
+
+    function renderPipelineEditor() {
+      if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
+      const nameEl = document.getElementById("pipeNameInput");
+      const trigEl = document.getElementById("pipeTriggerSelect");
+      if (nameEl) nameEl.value = activePipelineDraft.name || "";
+      if (trigEl) trigEl.value = activePipelineDraft.trigger?.type || "manual";
+      renderPipelineSelector();
+      renderPipelineSteps();
+    }
+
+    function renderPipelineRun(run) {
+      const card = document.getElementById("pipeRunCard");
+      const badge = document.getElementById("pipeRunStatusBadge");
+      const metaEl = document.getElementById("pipeRunMeta");
+      const resumeBox = document.getElementById("pipeResumeBox");
+      const resumePrompt = document.getElementById("pipeResumePrompt");
+      const stepsEl = document.getElementById("pipeRunStepsList");
+      if (!card || !run) return;
+
+      card.style.display = "flex";
+      activePipelineRunId = run.run_id;
+      badge.className = "badge " + extStatusBadgeClass(run.status);
+      badge.textContent = String(run.status || "running").toUpperCase();
+
+      metaEl.innerHTML = `Run <code>${escHtml(run.run_id)}</code> · Pipeline: <b>${escHtml(run.pipeline_name || run.pipeline_id)}</b>${run.session_id ? ` · Session: <code>${escHtml(run.session_id)}</code>` : ""}${run.error ? ` · <span style="color:#fca5a5;">${escHtml(run.error)}</span>` : ""}`;
+
+      if (run.status === "waiting_input") {
+        const pausedStep = (run.step_results || [])[run.paused_step_index ?? 0];
+        resumeBox.style.display = "flex";
+        resumePrompt.textContent = pausedStep?.message || `Step ${(run.paused_step_index ?? 0) + 1} (${pausedStep?.extension_id || "extension"}) is paused waiting for your reply.`;
+      } else {
+        resumeBox.style.display = "none";
+      }
+
+      stepsEl.innerHTML = "";
+      (run.step_results || []).forEach(sr => {
+        const item = document.createElement("div");
+        const cls = sr.status === "waiting_input" ? "waiting" : sr.status === "completed" ? "completed" : sr.status === "failed" ? "failed" : "";
+        item.className = `pipe-run-step ${cls}`;
+
+        const outEntries = Object.entries(sr.outputs || {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
+        const outHtml = outEntries.length
+          ? `<div style="font-size:11.5px;color:#cbd5e1;display:flex;flex-wrap:wrap;gap:6px;">${outEntries.map(([k, v]) =>
+              `<span class="badge b-muted" style="max-width:100%;white-space:normal;">${escHtml(k)}: ${escHtml(typeof v === "object" ? JSON.stringify(v) : String(v))}</span>`
+            ).join("")}</div>`
+          : "";
+
+        const arts = Array.isArray(sr.artifacts) ? sr.artifacts : [];
+        const artHtml = arts.length
+          ? `<div class="ext-artifacts">${arts.map(a =>
+              `<a class="link-btn sm emerald" href="${escHtml(a.proxy_url || "#")}" download="${escHtml(a.name || "artifact")}">↓ ${escHtml(a.name || "artifact")}</a>`
+            ).join("")}</div>`
+          : "";
+
+        const sentMeta = sr.inputs_sent || {};
+        const sentTags = [];
+        if (sentMeta.promoted_mesh_filename) sentTags.push(`Promoted mesh: ${sentMeta.promoted_mesh_filename}`);
+        if (Array.isArray(sentMeta.artifacts_in_names) && sentMeta.artifacts_in_names.length) {
+          sentTags.push(`Forwarded: ${sentMeta.artifacts_in_names.join(", ")}`);
+        }
+
+        item.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:700;font-size:13px;">Step ${(sr.step_index ?? 0) + 1} · ${escHtml(sr.extension_id)}</span>
+            <span class="badge ${extStatusBadgeClass(sr.status)}">${escHtml(sr.status || "pending")}</span>
+          </div>
+          ${sr.message ? `<div style="font-size:12px;color:var(--muted);">${escHtml(sr.message)}</div>` : ""}
+          ${sentTags.length ? `<div style="font-size:11px;color:var(--cyan);">${escHtml(sentTags.join(" · "))}</div>` : ""}
+          ${outHtml}
+          ${artHtml}
+        `;
+        stepsEl.appendChild(item);
+      });
+    }
+
+    function renderPipelineRunsDropdown() {
+      const sel = document.getElementById("pipeRunSelect");
+      if (!sel) return;
+      sel.innerHTML = "";
+      if (!pipelineRunsList.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No pipeline runs yet";
+        sel.appendChild(opt);
+        return;
+      }
+      pipelineRunsList.forEach(r => {
+        const opt = document.createElement("option");
+        opt.value = r.run_id;
+        opt.textContent = `${r.pipeline_name || r.pipeline_id} · ${r.status} (${r.run_id})`;
+        sel.appendChild(opt);
+      });
+      if (activePipelineRunId && pipelineRunsList.some(r => r.run_id === activePipelineRunId)) {
+        sel.value = activePipelineRunId;
+      }
+    }
+
+    function stopPipelineRunPoll() {
+      if (activePipelineRunPoll) {
+        clearTimeout(activePipelineRunPoll);
+        activePipelineRunPoll = null;
+      }
+    }
+
+    async function pollPipelineRun(runId) {
+      stopPipelineRunPoll();
+      if (!runId) return;
+      try {
+        const res = await fetch(`/api/pipelines/runs/${encodeURIComponent(runId)}`);
+        if (!res.ok) return;
+        const run = await res.json();
+        const idx = pipelineRunsList.findIndex(r => r.run_id === run.run_id);
+        if (idx >= 0) pipelineRunsList[idx] = run;
+        else pipelineRunsList.unshift(run);
+        renderPipelineRunsDropdown();
+        renderPipelineRun(run);
+        if (run.status === "running") {
+          activePipelineRunPoll = setTimeout(() => pollPipelineRun(runId), 650);
+        }
+      } catch (_) {}
+    }
+
+    async function fetchPipelines() {
+      try {
+        const res = await fetch("/api/pipelines");
+        if (!res.ok) return;
+        const data = await res.json();
+        pipelinesList = Array.isArray(data.pipelines) ? data.pipelines : [];
+        pipelineRunsList = Array.isArray(data.runs) ? data.runs : [];
+        if (!activePipelineDraft) {
+          activePipelineDraft = pipelinesList[0] ? JSON.parse(JSON.stringify(pipelinesList[0])) : makeBlankPipeline();
+        } else if (activePipelineDraft.id) {
+          const refreshed = pipelinesList.find(p => p.id === activePipelineDraft.id);
+          if (refreshed) activePipelineDraft = JSON.parse(JSON.stringify(refreshed));
+        }
+        renderPipelineEditor();
+        renderPipelineRunsDropdown();
+        const targetRun = (activePipelineRunId && pipelineRunsList.find(r => r.run_id === activePipelineRunId)) || pipelineRunsList[0];
+        if (targetRun) {
+          renderPipelineRun(targetRun);
+          if (targetRun.status === "running") pollPipelineRun(targetRun.run_id);
+        }
+      } catch (err) {
+        console.warn("Failed to load pipelines:", err);
+      }
+    }
+
+    function collectPipelinePayloadFromUI() {
+      if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
+      const name = (document.getElementById("pipeNameInput")?.value || "").trim() || "Custom Extension Pipeline";
+      const trigType = document.getElementById("pipeTriggerSelect")?.value || "manual";
+      const steps = (activePipelineDraft.steps || []).map((st, idx) => ({
+        step_id: st.step_id || `step_${idx + 1}`,
+        extension_id: st.extension_id,
+        label: st.label || "",
+        trigger_on: idx === 0 ? "pipeline_start" : (st.trigger_on || "prev_completed"),
+        include_session_stl: Boolean(st.include_session_stl),
+        include_photos: st.include_photos !== false,
+        forward_upstream_artifacts: idx > 0 ? Boolean(st.forward_upstream_artifacts) : false,
+        promote_upstream_mesh: idx > 0 ? Boolean(st.promote_upstream_mesh) : false,
+        fields: st.fields && typeof st.fields === "object" ? st.fields : {},
+        input_mappings: idx > 0 && Array.isArray(st.input_mappings) ? st.input_mappings : [],
+      }));
+      const payload = {
+        name,
+        description: activePipelineDraft.description || "",
+        trigger: { type: trigType },
+        steps,
+      };
+      if (activePipelineDraft.id) payload.id = activePipelineDraft.id;
+      return payload;
+    }
+
+    async function saveCurrentPipeline() {
+      const statusEl = document.getElementById("pipeSaveStatus");
+      const payload = collectPipelinePayloadFromUI();
+      const res = await fetch("/api/pipelines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        if (statusEl) statusEl.textContent = `Save failed: ${err.detail || res.statusText}`;
+        showToast("Pipeline save failed", err.detail || res.statusText, "error");
+        return null;
+      }
+      const data = await res.json();
+      activePipelineDraft = JSON.parse(JSON.stringify(data.pipeline));
+      await fetchPipelines();
+      if (statusEl) statusEl.textContent = `Saved (${activePipelineDraft.id})`;
+      showToast("Pipeline saved", activePipelineDraft.name, "ok");
+      return activePipelineDraft;
+    }
+
+    document.getElementById("pipeSelect")?.addEventListener("change", (e) => {
+      const id = e.target.value;
+      if (!id) {
+        activePipelineDraft = makeBlankPipeline();
+      } else {
+        const found = pipelinesList.find(p => p.id === id);
+        activePipelineDraft = found ? JSON.parse(JSON.stringify(found)) : makeBlankPipeline();
+      }
+      renderPipelineEditor();
+    });
+    document.getElementById("btnPipeNew")?.addEventListener("click", () => {
+      activePipelineDraft = makeBlankPipeline();
+      renderPipelineEditor();
+    });
+    document.getElementById("btnPipeTplWebhookBambu")?.addEventListener("click", () => applyPipelineTemplate("webhook-to-bambu"));
+    document.getElementById("btnPipeTplBambuWebhook")?.addEventListener("click", () => applyPipelineTemplate("bambu-to-webhook"));
+    document.getElementById("btnPipeAddStep")?.addEventListener("click", () => {
+      if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
+      const nextIdx = activePipelineDraft.steps.length;
+      const defaultExt = nextIdx === 1 && activePipelineDraft.steps[0]?.extension_id === "webhook-example"
+        ? "bambu-studio"
+        : getDefaultExtensionIdForStep();
+      activePipelineDraft.steps.push(makeBlankStep(nextIdx, defaultExt));
+      renderPipelineSteps();
+    });
+    document.getElementById("btnPipeSave")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Saving…", saveCurrentPipeline));
+    document.getElementById("btnPipeDelete")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Deleting…", async () => {
+      if (!activePipelineDraft?.id) {
+        activePipelineDraft = makeBlankPipeline();
+        renderPipelineEditor();
+        return;
+      }
+      const res = await fetch(`/api/pipelines/${encodeURIComponent(activePipelineDraft.id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Delete failed", err.detail || res.statusText, "error");
+        return;
+      }
+      showToast("Pipeline deleted", activePipelineDraft.name, "warn");
+      activePipelineDraft = null;
+      await fetchPipelines();
+    }));
+    document.getElementById("btnPipeRun")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Running…", async () => {
+      const saved = await saveCurrentPipeline();
+      if (!saved?.id) return;
+      const sid = document.getElementById("pipeSessionSelect")?.value || currentSession?.id || null;
+      const res = await fetch(`/api/pipelines/${encodeURIComponent(saved.id)}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sid, wait: false }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Pipeline run failed", err.detail || res.statusText, "error");
+        return;
+      }
+      const run = await res.json();
+      activePipelineRunId = run.run_id;
+      pipelineRunsList.unshift(run);
+      renderPipelineRunsDropdown();
+      renderPipelineRun(run);
+      document.getElementById("pipeRunCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      showToast("Pipeline started", `${saved.name} (${run.run_id})`, "ok");
+      pollPipelineRun(run.run_id);
+    }));
+    document.getElementById("pipeRunSelect")?.addEventListener("change", (e) => {
+      const rid = e.target.value;
+      if (rid) pollPipelineRun(rid);
+    });
+    document.getElementById("btnRefreshPipeRun")?.addEventListener("click", () => {
+      if (activePipelineRunId) pollPipelineRun(activePipelineRunId);
+    });
+    document.getElementById("btnPipeResumeRun")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Resuming…", async () => {
+      if (!activePipelineRunId) return;
+      const reply = document.getElementById("pipeResumeReplyInput")?.value.trim() || "";
+      const res = await fetch(`/api/pipelines/runs/${encodeURIComponent(activePipelineRunId)}/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reply_message: reply, wait: false }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Resume failed", err.detail || res.statusText, "error");
+        return;
+      }
+      const inp = document.getElementById("pipeResumeReplyInput");
+      if (inp) inp.value = "";
+      const run = await res.json();
+      renderPipelineRun(run);
+      showToast("Pipeline resumed", run.run_id, "ok");
+      pollPipelineRun(run.run_id);
+    }));
 
     // -----------------------------------------------------------------------
     // ALWAYS-ON SERVICE & PUSH ALERTS MODAL
@@ -4140,6 +5462,7 @@
     document.getElementById("btnConnectionsModal").addEventListener("click", () => {
       connectionsModal.classList.add("show");
       fetchRigStatusOnce();
+      refreshSystemNetworkInfo();
     });
 
     async function fetchPublicConfig() {
@@ -4223,7 +5546,10 @@
 
     document.getElementById("btnCopyBenchUrl").addEventListener("click", async () => {
       const url = document.getElementById("connBenchUrl").textContent.trim();
-      if (!url || url.startsWith("Detecting")) return;
+      if (!url || url.startsWith("Detecting") || url.startsWith("USB-C waiting")) {
+        showToast("No active Bench URL yet", "Plug USB-C + tap Trust on iPhone (Hotspot optional) or switch to Wi-Fi.", "warn");
+        return;
+      }
       try {
         await navigator.clipboard.writeText(url);
         showToast("Copied Bench URL", url, "ok");
@@ -4231,6 +5557,349 @@
         showToast("Bench URL", url, "info", 6000);
       }
     });
+
+    // -----------------------------------------------------------------------
+    // TRANSPORT SWITCHER (Wi-Fi / USB-C Direct / .local) & DIAGNOSTICS
+    // -----------------------------------------------------------------------
+    function getUsbStatusMeta(info) {
+      if (info?.usb_ip) {
+        return {
+          badgeCls: "badge b-pass",
+          badgeText: "USB-C Detected ✓",
+          waiting: false,
+          tipHtml: `<b>USB-C Direct Active (${escHtml(info.usb_ip)}):</b> Zero-router tethered link ready. Scan QR or open this URL in iOS Safari.`,
+        };
+      }
+      if (info?.usb_device_connected) {
+        return {
+          badgeCls: "badge b-warn",
+          badgeText: "Plugged in — tap Trust (or Hotspot)",
+          waiting: true,
+          tipHtml: `<b>iPhone detected over USB-C — waiting for 169.254.x.x / 172.20.10.x:</b><br>Just plug in USB-C + tap <b>Trust</b> on your iPhone (Personal Hotspot optional for <code>172.20.10.x</code>), then tap <b>↻</b>.`,
+        };
+      }
+      return {
+        badgeCls: "badge b-muted",
+        badgeText: "No USB-C",
+        waiting: true,
+        tipHtml: `<b>USB-C Direct Setup (Zero Wi-Fi):</b><br>Just plug in USB-C + tap <b>Trust</b> on your iPhone (Personal Hotspot optional for <code>172.20.10.x</code>).`,
+      };
+    }
+
+    function getTransportPhoneUrl(transport, info) {
+      if (!info) return "";
+      const tObj = info.transports?.[transport];
+      if (tObj && tObj.phone_url) return tObj.phone_url;
+      if (transport === "usb") return info.usb_phone_url || "";
+      if (transport === "mdns") return info.bench_phone_url || (info.mdns_url ? `${info.mdns_url}/phone` : "");
+      return info.bench_phone_ip_url || (info.base_url ? `${info.base_url}/phone` : "");
+    }
+
+    function syncTransportUI() {
+      const usbMeta = getUsbStatusMeta(systemNetInfo);
+      const usbReady = Boolean(systemNetInfo?.usb_ip);
+      if (!userPickedTransport) {
+        if (usbReady) {
+          activeTransport = "usb";
+        } else if (activeTransport === "usb") {
+          activeTransport = "wifi";
+        }
+      }
+      const isUsbWaiting = activeTransport === "usb" && !usbReady;
+
+      const cue = document.getElementById("phoneReadinessCue");
+      if (cue && !lastPhoneConnected) {
+        if (usbReady) {
+          cue.className = "badge b-pass";
+          cue.textContent = "USB-C Instant Link ✓";
+        } else if (systemNetInfo?.lan_ip && systemNetInfo.lan_ip !== "127.0.0.1") {
+          cue.className = "badge b-a";
+          cue.textContent = "Wi-Fi Ready";
+        }
+      }
+
+      document.querySelectorAll(".transport-btn").forEach(btn => {
+        const t = btn.dataset.transport;
+        btn.classList.toggle("active", t === activeTransport);
+        btn.classList.toggle("usb-active", t === "usb" && usbReady);
+      });
+
+      ["sidebarUsbBadge", "onboardUsbBadge", "connUsbBadge"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.className = usbMeta.badgeCls;
+          el.textContent = usbMeta.badgeText;
+        }
+      });
+
+      ["sidebarUsbTip", "onboardUsbTip", "connUsbTip"].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (activeTransport === "usb" || (!usbReady && systemNetInfo?.usb_device_connected)) {
+          el.style.display = "block";
+          el.className = "usb-tip-box" + (usbMeta.waiting ? " waiting" : "");
+          el.innerHTML = usbMeta.tipHtml;
+        } else {
+          el.style.display = "none";
+        }
+      });
+
+      const qrPhone = document.getElementById("qrPhone");
+      const qrPhonePh = document.getElementById("qrPhoneUsbPlaceholder");
+      const obQr = document.getElementById("onboardQrImg");
+      const obPh = document.getElementById("onboardQrUsbPlaceholder");
+      const connQr = document.getElementById("connBenchQrImg");
+      const connPh = document.getElementById("connBenchUsbPlaceholder");
+
+      if (isUsbWaiting) {
+        if (qrPhone) { qrPhone.style.display = "none"; qrPhone.removeAttribute("src"); }
+        if (qrPhonePh) qrPhonePh.style.display = "flex";
+        if (obQr) { obQr.style.display = "none"; obQr.removeAttribute("src"); }
+        if (obPh) obPh.style.display = "flex";
+        if (connQr) { connQr.style.display = "none"; connQr.removeAttribute("src"); }
+        if (connPh) connPh.style.display = "flex";
+
+        const waitMsg = systemNetInfo?.usb_device_connected
+          ? "USB-C waiting for 169.254.x.x / 172.20.10.x — tap Trust on iPhone (Hotspot optional)"
+          : "USB-C waiting for 169.254.x.x / 172.20.10.x — plug USB-C + tap Trust (Hotspot optional)";
+        const lanHint = document.getElementById("lanUrlHint");
+        const obUrl = document.getElementById("onboardBenchUrl");
+        const connUrl = document.getElementById("connBenchUrl");
+        if (lanHint) lanHint.textContent = waitMsg;
+        if (obUrl) obUrl.textContent = waitMsg;
+        if (connUrl) connUrl.textContent = waitMsg;
+      } else {
+        if (qrPhonePh) qrPhonePh.style.display = "none";
+        if (obPh) obPh.style.display = "none";
+        if (connPh) connPh.style.display = "none";
+
+        const benchQrSrc = `/api/bench-qr?transport=${encodeURIComponent(activeTransport)}`;
+        const sessionQrSrc = currentSession?.id
+          ? `/api/qr?session_id=${encodeURIComponent(currentSession.id)}&transport=${encodeURIComponent(activeTransport)}`
+          : benchQrSrc;
+
+        if (qrPhone) {
+          qrPhone.style.display = "block";
+          if (qrPhone.getAttribute("src") !== sessionQrSrc) qrPhone.src = sessionQrSrc;
+        }
+        if (obQr) {
+          obQr.style.display = "block";
+          if (obQr.getAttribute("src") !== benchQrSrc) obQr.src = benchQrSrc;
+        }
+        if (connQr) {
+          connQr.style.display = "block";
+          if (connQr.getAttribute("src") !== benchQrSrc) connQr.src = benchQrSrc;
+        }
+
+        const activeUrl = getTransportPhoneUrl(activeTransport, systemNetInfo);
+        const prefix = activeTransport === "usb" ? "USB-C URL" : (activeTransport === "mdns" ? ".local URL" : "Bench URL");
+        if (activeUrl) {
+          const lanHint = document.getElementById("lanUrlHint");
+          const obUrl = document.getElementById("onboardBenchUrl");
+          const connUrl = document.getElementById("connBenchUrl");
+          if (lanHint) lanHint.textContent = `${prefix}: ${activeUrl}`;
+          if (obUrl) obUrl.textContent = activeUrl;
+          if (connUrl) connUrl.textContent = activeUrl;
+        }
+      }
+
+      const printTransport = isUsbWaiting ? "wifi" : activeTransport;
+      const connPrint = document.getElementById("connBenchQrPrintLink");
+      if (connPrint) connPrint.href = `/api/bench-qr?transport=${encodeURIComponent(printTransport)}`;
+      const sidePrint = document.getElementById("sidebarBenchQrPrintLink");
+      if (sidePrint) sidePrint.href = `/api/bench-qr?transport=${encodeURIComponent(printTransport)}`;
+    }
+
+    async function refreshSystemNetworkInfo({ toastOnComplete = false } = {}) {
+      if (systemNetRefreshInFlight) return systemNetInfo;
+      systemNetRefreshInFlight = true;
+      try {
+        const res = await fetch("/api/system");
+        if (!res.ok) return null;
+        const sys = await res.json();
+        const prevUsbIp = systemNetInfo?.usb_ip || null;
+        systemNetInfo = sys;
+        const badge = document.getElementById("engineBadge");
+        if (badge) {
+          badge.className = "status-chip " + (sys.swift_engine_ready ? "ok" : "bad");
+          badge.innerHTML = `<span class="dot-sm"></span>${sys.swift_engine_ready ? "GPU Ready" : "Swift Engine Missing"}`;
+        }
+        syncTransportUI();
+        if (!prevUsbIp && sys.usb_ip && !toastOnComplete) {
+          showToast("USB-C Instant Link Ready ✓", `Auto-switched QR code to direct USB-C (${sys.usb_ip}).`, "ok");
+        } else if (toastOnComplete) {
+          showToast(
+            sys.usb_ip ? "USB-C Direct Ready" : "Network Interfaces Refreshed",
+            sys.usb_ip ? `Detected iPhone USB-C at ${sys.usb_ip}` : `Wi-Fi LAN IP: ${sys.lan_ip || "127.0.0.1"}`,
+            sys.usb_ip ? "ok" : "info"
+          );
+        }
+        return sys;
+      } catch (_) {
+        return null;
+      } finally {
+        systemNetRefreshInFlight = false;
+      }
+    }
+    const fetchSystemInfo = refreshSystemNetworkInfo;
+
+    function setActiveTransport(transport, { userInitiated = false } = {}) {
+      if (!["wifi", "usb", "mdns"].includes(transport)) return;
+      if (userInitiated) userPickedTransport = true;
+      activeTransport = transport;
+      syncTransportUI();
+      if (transport === "usb") {
+        refreshSystemNetworkInfo();
+      }
+    }
+
+    document.querySelectorAll(".transport-btn").forEach(btn => {
+      btn.addEventListener("click", () => setActiveTransport(btn.dataset.transport || "wifi", { userInitiated: true }));
+    });
+    document.getElementById("btnSidebarConnHelp")?.addEventListener("click", () => {
+      connectionsModal.classList.add("show");
+      fetchRigStatusOnce();
+      refreshSystemNetworkInfo();
+      runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
+    });
+    document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true })));
+    document.getElementById("btnOnboardRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true })));
+    document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", () => refreshSystemNetworkInfo({ toastOnComplete: true })));
+
+    const MACOS_FIREWALL_FIX_CMD = 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode off && open "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"';
+
+    function renderDiagnosticsHtml(d) {
+      const probes = d.listener_probes || {};
+      const probeHtml = Object.entries(probes).map(([host, ok]) =>
+        `<span class="badge ${ok ? "b-pass" : "b-reject"}" style="margin:2px 4px 2px 0;">${escHtml(host)}:${escHtml(d.port)} ${ok ? "✓" : "✕"}</span>`
+      ).join("") || `<span style="color:var(--muted);">No probes</span>`;
+
+      const fwText = d.firewall_enabled === true ? "Enabled (check Python rule)" : (d.firewall_enabled === false ? "Disabled ✓" : "N/A");
+      const stealthText = d.stealth_mode === true ? "Stealth ON ⚠" : (d.stealth_mode === false ? "Stealth Off ✓" : "N/A");
+      const fwCls = (d.firewall_enabled === true || d.stealth_mode === true) ? "color:#fbbf24;" : "color:#34d399;";
+
+      const usbText = d.usb_ip
+        ? `Active (${escHtml(d.usb_ip)}) ✓`
+        : (d.usb_device_connected ? "Plugged in — tap Trust (Hotspot optional)" : "Not detected");
+      const usbMuxText = d.usbmuxd_available ? "usbmuxd ready" : "usbmuxd inactive";
+
+      const missingSans = Array.isArray(d.missing_cert_sans) ? d.missing_cert_sans : [];
+      const sanCount = Array.isArray(d.cert_sans) ? d.cert_sans.length : 0;
+      const sanHtml = d.protocol !== "https"
+        ? "HTTP mode (no TLS cert)"
+        : (missingSans.length
+            ? `<span style="color:#fbbf24;">Missing SANs: ${escHtml(missingSans.join(", "))}</span>`
+            : `<span style="color:#34d399;">All active IPs in TLS cert (${sanCount} SANs) ✓</span>`);
+
+      const wifiBlockedOrRisk = Boolean(
+        d.firewall_enabled === true
+        || d.stealth_mode === true
+        || (d.lan_ip && probes[d.lan_ip] === false)
+        || !d.usb_ip
+      );
+      const fastestFixBanner = (!d.usb_ip && wifiBlockedOrRisk)
+        ? `<div class="diag-rec" style="border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.1);color:#d1fae5;">
+             <b style="color:#34d399;">⚡ Fastest Fix:</b> Plug in a USB-C cable between Mac &amp; iPhone (connects automatically in 2 seconds, zero Wi-Fi setup).
+           </div>`
+        : "";
+
+      const recs = Array.isArray(d.recommendations) ? d.recommendations : [];
+      const recsHtml = recs.map(r => {
+        const showFwCopy = (r.id === "macos_firewall") && (d.firewall_enabled === true || d.stealth_mode === true);
+        return `
+          <div class="diag-rec ${r.severity === "warn" ? "warn" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+              <div><b>${r.severity === "warn" ? "⚠ " : "• "}${escHtml(r.title || "")}:</b> ${escHtml(r.detail || "")}</div>
+              ${showFwCopy ? `<button type="button" class="sm ghost btn-copy-fw-fix" style="flex-shrink:0;">Copy Wi-Fi Firewall Fix</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <b style="color:var(--cyan);">Connection Diagnostics (${escHtml((d.protocol || "https").toUpperCase())} · Port ${escHtml(d.port)})</b>
+          <span class="badge b-pass">${escHtml((d.all_local_ips || []).length)} Local IP(s)</span>
+        </div>
+        ${fastestFixBanner}
+        <div class="diag-grid">
+          <div class="diag-cell">
+            <span class="k">Listener Reachability</span>
+            <div class="v">${probeHtml}</div>
+          </div>
+          <div class="diag-cell">
+            <span class="k">Firewall / Stealth</span>
+            <div class="v" style="${fwCls}">${escHtml(fwText)} · ${escHtml(stealthText)}</div>
+          </div>
+          <div class="diag-cell">
+            <span class="k">USB-C Direct Link</span>
+            <div class="v">${usbText}</div>
+            <div style="font-size:10.5px;color:var(--muted);">${escHtml(usbMuxText)}</div>
+          </div>
+          <div class="diag-cell">
+            <span class="k">TLS Certificate SANs</span>
+            <div class="v">${sanHtml}</div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">${recsHtml}</div>
+      `;
+    }
+
+    async function runConnectionDiagnostics(triggerBtn) {
+      return withButtonBusy(triggerBtn, "Running Diagnostics…", async () => {
+        const panels = ["connDiagPanel", "onboardDiagPanel"]
+          .map(id => document.getElementById(id))
+          .filter(Boolean);
+        panels.forEach(p => {
+          p.classList.add("show");
+          p.innerHTML = `<div style="color:var(--muted);">Probing local listeners, TLS certificate SANs, macOS firewall, and USB-C interfaces…</div>`;
+        });
+        try {
+          const res = await fetch("/api/network/diagnostics");
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const diag = await res.json();
+          if (systemNetInfo) {
+            systemNetInfo = {
+              ...systemNetInfo,
+              lan_ip: diag.lan_ip ?? systemNetInfo.lan_ip,
+              usb_ip: diag.usb_ip ?? null,
+              usb_device_connected: Boolean(diag.usb_device_connected),
+              all_local_ips: diag.all_local_ips || systemNetInfo.all_local_ips || [],
+              interfaces: diag.interfaces || systemNetInfo.interfaces || [],
+            };
+          }
+          await refreshSystemNetworkInfo();
+          const html = renderDiagnosticsHtml(diag);
+          panels.forEach(p => {
+            p.classList.add("show");
+            p.innerHTML = html;
+            p.querySelectorAll(".btn-copy-fw-fix").forEach(btn => {
+              btn.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(MACOS_FIREWALL_FIX_CMD);
+                  showToast("Copied Wi-Fi Firewall Fix", "Paste in Terminal, or toggle Stealth Mode off in System Settings → Firewall.", "ok", 5500);
+                } catch (_) {
+                  showToast("Firewall Fix Command", MACOS_FIREWALL_FIX_CMD, "info", 7000);
+                }
+              });
+            });
+          });
+          showToast(
+            diag.usb_ip ? "Diagnostics: USB-C & LAN Checked" : "Connection Diagnostics Complete",
+            diag.missing_cert_sans?.length ? "Restart server to include new IP in TLS cert." : "Check recommendations below if Safari hangs.",
+            (diag.firewall_enabled || diag.stealth_mode || diag.missing_cert_sans?.length) ? "warn" : "ok"
+          );
+        } catch (err) {
+          panels.forEach(p => {
+            p.classList.add("show");
+            p.innerHTML = `<div style="color:#fca5a5;">Diagnostics error: ${escHtml(err.message)}</div>`;
+          });
+          showToast("Diagnostics failed", err.message, "error");
+        }
+      });
+    }
+    document.getElementById("btnConnDiagnostics")?.addEventListener("click", (e) => runConnectionDiagnostics(e.currentTarget));
+    document.getElementById("btnOnboardDiagnostics")?.addEventListener("click", (e) => runConnectionDiagnostics(e.currentTarget));
 
     async function discoverLanRigs(triggerBtn) {
       return withButtonBusy(triggerBtn, "Scanning LAN…", async () => {
@@ -4458,6 +6127,33 @@
 
     let _printKitsReqSeq = 0;
     let detectedLocalSlicers = [];
+    let activePrintKitFilter = "all";
+    let lastPrintKitsResponse = null;
+    let lastPrintKitsQuery = "";
+
+    function kitMatchesFilter(kitId, filter) {
+      const id = String(kitId || "");
+      if (!filter || filter === "all") return true;
+      if (filter === "manual") return id === "compact_manual_zero_hw" || id.startsWith("lazy_susan_");
+      if (filter === "compact") return id.startsWith("compact_");
+      if (filter === "xl") return id.startsWith("xl_");
+      return true;
+    }
+
+    function setPrintKitFilter(filter) {
+      activePrintKitFilter = filter || "all";
+      document.querySelectorAll("#printKitFilterBar .kit-filter-pill").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.kitFilter === activePrintKitFilter);
+      });
+      const modalList = document.getElementById("printModalKitsList");
+      if (modalList && lastPrintKitsResponse) {
+        renderPrintKits(modalList, lastPrintKitsResponse.kits || [], lastPrintKitsQuery, activePrintKitFilter);
+      }
+    }
+
+    document.querySelectorAll("#printKitFilterBar .kit-filter-pill").forEach(btn => {
+      btn.addEventListener("click", () => setPrintKitFilter(btn.dataset.kitFilter || "all"));
+    });
 
     async function fetchLocalSlicers() {
       try {
@@ -4545,12 +6241,17 @@
         if (!res.ok || seq !== _printKitsReqSeq) return;
         const data = await res.json();
         if (seq !== _printKitsReqSeq) return;
+        lastPrintKitsResponse = data;
+        lastPrintKitsQuery = params.toString();
         const pr = data.printer || {};
         const bv = Array.isArray(pr.build_volume_mm) ? pr.build_volume_mm : [220, 220, 220];
         if (badgeEl) {
           badgeEl.textContent = `${Math.round(bv[0])}×${Math.round(bv[1])} mm`;
         }
-        listEls.forEach(el => renderPrintKits(el, data.kits || [], params.toString()));
+        const connList = document.getElementById("printKitsList");
+        if (connList) renderPrintKits(connList, data.kits || [], lastPrintKitsQuery, "all");
+        const modalList = document.getElementById("printModalKitsList");
+        if (modalList) renderPrintKits(modalList, data.kits || [], lastPrintKitsQuery, activePrintKitFilter);
       } catch (err) {
         if (seq === _printKitsReqSeq) {
           listEls.forEach(el => { el.textContent = "Could not load print kits."; });
@@ -4558,18 +6259,19 @@
       }
     }
 
-    function renderPrintKits(container, kits, queryStr) {
+    function renderPrintKits(container, kits, queryStr, filter = "all") {
       container.textContent = "";
-      if (!Array.isArray(kits) || kits.length === 0) {
+      const filteredKits = Array.isArray(kits) ? kits.filter(k => kitMatchesFilter(k.id, filter)) : [];
+      if (filteredKits.length === 0) {
         const empty = document.createElement("div");
         empty.style.cssText = "font-size:11.5px;color:var(--muted);";
-        empty.textContent = "No print kits available.";
+        empty.textContent = "No print kits match this hardware filter.";
         container.appendChild(empty);
         return;
       }
       const installedSlicer = detectedLocalSlicers.find(s => s.installed);
       const slicerLabel = installedSlicer ? installedSlicer.name : "Slicer";
-      kits.forEach((kit) => {
+      filteredKits.forEach((kit) => {
         const card = document.createElement("div");
         card.style.cssText = "border:1px solid var(--border);border-radius:10px;padding:10px 11px;background:rgba(15,23,42,0.55);display:flex;flex-direction:column;gap:7px;";
 
@@ -4619,14 +6321,28 @@
           }
 
           const dlLink = document.createElement("a");
+          dlLink.className = "link-btn primary";
           dlLink.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/download?${queryStr}`;
-          dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 9px;border-radius:8px;font-size:11.5px;font-weight:700;background:var(--accent);color:#fff;";
+          dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;background:linear-gradient(135deg,#0891b2,var(--blue));border:none;color:#fff;";
           dlLink.textContent = "⬇ Download Kit (.zip)";
           actionsWrap.appendChild(dlLink);
 
           topRow.appendChild(actionsWrap);
         }
         card.appendChild(topRow);
+
+        if (kit.summary) {
+          const summaryEl = document.createElement("div");
+          summaryEl.style.cssText = "font-size:11.5px;color:#cbd5e1;line-height:1.4;";
+          summaryEl.textContent = kit.summary;
+          card.appendChild(summaryEl);
+        }
+        if (kit.slicer_notes) {
+          const notesEl = document.createElement("div");
+          notesEl.style.cssText = "font-size:11px;color:var(--muted);line-height:1.38;padding:5px 8px;border-radius:7px;background:rgba(10,16,27,0.55);border:1px solid var(--border);";
+          notesEl.innerHTML = `<b style="color:var(--cyan);">Slicer:</b> ${escHtml(kit.slicer_notes)}`;
+          card.appendChild(notesEl);
+        }
 
         if (kit.fits_printer && Array.isArray(kit.plates) && kit.plates.length > 0) {
           const details = document.createElement("details");
@@ -4669,7 +6385,8 @@
       });
     }
 
-    function openPrintScannerModal() {
+    function openPrintScannerModal(initialFilter = null) {
+      if (initialFilter) setPrintKitFilter(initialFilter);
       const m = document.getElementById("printScannerModal");
       if (m) m.classList.add("show");
       fetchLocalSlicers().then(() => fetchPrintKits());
@@ -4678,11 +6395,12 @@
       const m = document.getElementById("printScannerModal");
       if (m) m.classList.remove("show");
     }
-    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", openPrintScannerModal);
-    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", openPrintScannerModal);
+    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all"));
+    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all"));
     document.getElementById("btnOnboardPrintScanner")?.addEventListener("click", () => {
+      const hwToFilter = { manual: "manual", compact: "compact", xl_450: "xl" };
       closeOnboardingModal(false);
-      openPrintScannerModal();
+      openPrintScannerModal(hwToFilter[onboardingHwChoice] || "all");
     });
     document.getElementById("btnClosePrintScanner")?.addEventListener("click", closePrintScannerModal);
     document.getElementById("printScannerModal")?.addEventListener("click", (e) => {
@@ -4950,6 +6668,9 @@
       document.getElementById("btnOnboardBack").style.visibility = onboardingStep > 1 ? "visible" : "hidden";
       document.getElementById("btnOnboardNext").style.display = onboardingStep < 4 ? "inline-flex" : "none";
       document.getElementById("btnOnboardFinish").style.display = onboardingStep === 4 ? "inline-flex" : "none";
+      if (onboardingStep === 2) {
+        refreshSystemNetworkInfo();
+      }
     }
 
     function openOnboardingModal(step = 1) {
@@ -5010,13 +6731,20 @@
           statusEl.textContent = "Sign in with ORBITSCAN_API_TOKEN (or use localhost) to run live connection tests.";
           return;
         }
-        const out = await res.json();
-        const aiTxt = out.ai?.message || (out.ai?.ok ? "AI Ready ✓" : "AI offline");
-        const cadTxt = out.cad?.message || (out.cad?.available ? "CAD Detected ✓" : "CAD MCP Ready");
-        statusEl.textContent = `${out.ok ? "✓" : "•"} ${aiTxt} · ${cadTxt}`;
+        const out = await res.json().catch(() => ({ ok: false }));
+        if (!res.ok) {
+          statusEl.textContent = `Check failed: ${out.detail || `HTTP ${res.status}`}`;
+          return;
+        }
+        const aiOk = Boolean(out.ai?.ok ?? out.ok);
+        const cadOk = Boolean(out.cad?.ok ?? out.cad?.available);
+        const aiTxt = out.ai?.message || (aiOk ? "AI Ready ✓" : "AI offline");
+        const cadTxt = out.cad?.message || (cadOk ? "CAD Detected ✓" : "CAD unavailable");
+        statusEl.textContent = `${aiOk ? "✓" : "✕"} ${aiTxt} · ${cadOk ? "✓" : "✕"} ${cadTxt}`;
         document.getElementById("cadAiProvider").value = provider;
         selectedCadAdapter = adapter;
         syncCadProviderFields();
+        renderCadAdapters();
       } catch (err) {
         statusEl.textContent = `Check failed: ${err.message}`;
       }
@@ -5050,18 +6778,19 @@
       const isCloud = CLOUD_PROVIDERS.has(provId);
       const isLocal = LOCAL_PROVIDERS.has(provId);
       const isExt = provId === "external_agent";
+      const isHarness = provId === "t3_code";
 
       document.getElementById("cadAiApiKeyRow").style.display = isCloud ? "flex" : "none";
-      document.getElementById("cadAiBaseUrlRow").style.display = isExt ? "none" : "flex";
+      document.getElementById("cadAiBaseUrlRow").style.display = (isExt || isHarness) ? "none" : "flex";
       document.getElementById("btnDetectLocalModels").style.display = isLocal ? "inline-flex" : "none";
 
       const badge = document.getElementById("cadAiKindBadge");
-      badge.className = "badge " + (isLocal ? "b-pass" : isExt ? "b-b" : "b-a");
-      badge.textContent = isLocal ? "Local · Private" : isExt ? "External CLI Agent" : "Cloud API";
+      badge.className = "badge " + (isLocal || isHarness ? "b-pass" : isExt ? "b-b" : "b-a");
+      badge.textContent = isHarness ? "Local CLI Harness" : isLocal ? "Local · Private" : isExt ? "External CLI Agent" : "Cloud API";
 
       const provMeta = (cadAgentStatus?.providers || []).find(p => p.id === provId);
       if (provMeta && !fromStatus) {
-        if (provMeta.default_base_url) document.getElementById("cadAiBaseUrl").value = provMeta.default_base_url;
+        document.getElementById("cadAiBaseUrl").value = provMeta.default_base_url || "";
         if (provMeta.default_model) document.getElementById("cadAiModel").value = provMeta.default_model;
       }
       const dl = document.getElementById("cadAiModelList");
@@ -5074,7 +6803,33 @@
         });
       }
     }
-    document.getElementById("cadAiProvider").addEventListener("change", () => syncCadProviderFields(false));
+    document.getElementById("cadAiProvider").addEventListener("change", () => {
+      syncCadProviderFields(false);
+      const resEl = document.getElementById("cadTestResult");
+      if (resEl) resEl.textContent = "";
+    });
+
+    function getSelectedCadAdapterObj() {
+      return (cadAgentStatus?.cad_adapters || []).find(a => a.id === selectedCadAdapter) || null;
+    }
+
+    function adapterSupportsMcpUrl(adapterObj) {
+      const k = String(adapterObj?.kind || "").toLowerCase();
+      return k === "mcp" || k === "hybrid";
+    }
+
+    function syncCadAdapterMcpUrlField(adapterObj, hydrateFromConfig = false) {
+      const row = document.getElementById("cadMcpUrlRow");
+      const inp = document.getElementById("cadMcpUrl");
+      if (!row || !inp) return;
+      const show = adapterSupportsMcpUrl(adapterObj);
+      row.style.display = show ? "flex" : "none";
+      if (!show) return;
+      inp.placeholder = adapterObj?.default_mcp?.url || "Optional HTTP MCP URL (e.g. http://127.0.0.1:8765/mcp)";
+      if (hydrateFromConfig) {
+        inp.value = cadAgentStatus?.config?.cad_settings?.mcp_url || "";
+      }
+    }
 
     function updateCadAdapterNote(adapterObj) {
       const titleEl = document.getElementById("cadAdapterNoteTitle");
@@ -5123,11 +6878,22 @@
           if (obSel) obSel.value = ad.id;
           renderCadAdapters();
           updateCadAdapterNote(ad);
+          const isSavedAdapter = ad.id === cadAgentStatus?.config?.cad_adapter;
+          syncCadAdapterMcpUrlField(ad, isSavedAdapter);
+          if (!isSavedAdapter) {
+            const mcpInp = document.getElementById("cadMcpUrl");
+            if (mcpInp) mcpInp.value = "";
+          }
+          const resEl = document.getElementById("cadTestResult");
+          if (resEl) resEl.textContent = "";
         });
         grid.appendChild(card);
       });
       const selObj = adapters.find(a => a.id === selectedCadAdapter) || adapters[0];
-      if (selObj) updateCadAdapterNote(selObj);
+      if (selObj) {
+        updateCadAdapterNote(selObj);
+        syncCadAdapterMcpUrlField(selObj, false);
+      }
     }
 
     function formatExtentsMm(ext) {
@@ -5221,6 +6987,63 @@
         ? parts.join(" &nbsp;·&nbsp; ")
         : `Job <b>${escHtml(job.part_name || job.scan_id || job.id)}</b> (${escHtml(job.ai_provider || "")} → ${escHtml(job.cad_adapter || "")}) · Stage: <b>${escHtml(job.stage || job.status || "running")}</b>`;
 
+      const t3Box = document.getElementById("cadT3DetailBox");
+      if (t3Box) {
+        if (job.t3_command || job.thread_link || job.thread_id) {
+          t3Box.style.display = "flex";
+          t3Box.innerHTML = "";
+          const hdr = document.createElement("div");
+          hdr.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;";
+          const title = document.createElement("span");
+          title.style.fontWeight = "700";
+          title.textContent = job.thread_id ? `T3 Code Thread (${job.thread_id})` : "T3 Code Harness Command";
+          hdr.appendChild(title);
+
+          if (job.thread_link) {
+            const safeLink = /^(https?|t3):\/\//i.test(String(job.thread_link).trim());
+            if (safeLink) {
+              const a = document.createElement("a");
+              a.className = "link-btn sm primary";
+              a.href = String(job.thread_link).trim();
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.textContent = "Open T3 Thread ↗";
+              hdr.appendChild(a);
+            } else {
+              const sp = document.createElement("code");
+              sp.textContent = String(job.thread_link);
+              hdr.appendChild(sp);
+            }
+          }
+          t3Box.appendChild(hdr);
+
+          if (job.t3_command) {
+            const cmdRow = document.createElement("div");
+            cmdRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;";
+            const codeEl = document.createElement("code");
+            codeEl.className = "ext-code";
+            codeEl.style.cssText = "flex:1;min-width:0;padding:8px 10px;font-size:11.5px;";
+            codeEl.textContent = job.t3_command;
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "sm ghost";
+            copyBtn.textContent = "Copy Cmd";
+            copyBtn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(job.t3_command);
+                showToast("Copied T3 command", "", "ok");
+              } catch (_) {}
+            });
+            cmdRow.appendChild(codeEl);
+            cmdRow.appendChild(copyBtn);
+            t3Box.appendChild(cmdRow);
+          }
+        } else {
+          t3Box.style.display = "none";
+          t3Box.innerHTML = "";
+        }
+      }
+
       const compImg = document.getElementById("cadComparisonPreviewImg");
       const compBox = document.getElementById("cadComparisonBox");
       const pngUrl = job.analysis?.comparison_png_url || (job.artifacts || []).find(a => String(a.name || "").endsWith(".png"))?.url;
@@ -5250,12 +7073,24 @@
       logEl.scrollTop = logEl.scrollHeight;
     }
 
+    function stopCadAgentJobPoll() {
+      if (cadJobPollTimer) {
+        clearTimeout(cadJobPollTimer);
+        cadJobPollTimer = null;
+      }
+    }
+
     async function selectCadAgentJob(jobId) {
       if (!jobId) return;
+      stopCadAgentJobPoll();
       try {
         const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(jobId)}`);
         if (!res.ok) return;
-        renderCadJobDetail(await res.json());
+        const job = await res.json();
+        renderCadJobDetail(job);
+        if (String(job.status || "").toLowerCase() === "running") {
+          cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 800);
+        }
       } catch (_) {}
     }
 
@@ -5299,6 +7134,7 @@
 
         syncCadProviderFields(true);
         renderCadAdapters();
+        syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
         renderCadJobsList(data.recent_jobs || []);
       } catch (err) {
         if (chip) {
@@ -5347,6 +7183,11 @@
         base_url: document.getElementById("cadAiBaseUrl").value.trim(),
         cad_adapter: selectedCadAdapter,
       };
+      const adObj = getSelectedCadAdapterObj();
+      if (adapterSupportsMcpUrl(adObj)) {
+        const mcpUrl = document.getElementById("cadMcpUrl")?.value.trim() || "";
+        payload.cad_settings = mcpUrl ? { mcp_url: mcpUrl } : {};
+      }
       const apiKey = document.getElementById("cadAiApiKey").value.trim();
       if (apiKey) payload.api_key = apiKey;
       const res = await fetch("/api/cad-agent/config", {
@@ -5388,6 +7229,11 @@
         base_url: document.getElementById("cadAiBaseUrl").value.trim(),
         cad_adapter: selectedCadAdapter,
       };
+      const adObj = getSelectedCadAdapterObj();
+      if (adapterSupportsMcpUrl(adObj)) {
+        const mcpUrl = document.getElementById("cadMcpUrl")?.value.trim() || "";
+        payload.cad_settings = mcpUrl ? { mcp_url: mcpUrl } : {};
+      }
       const apiKey = document.getElementById("cadAiApiKey").value.trim();
       if (apiKey) payload.api_key = apiKey;
       const res = await fetch("/api/cad-agent/test-connection", {
@@ -5397,10 +7243,19 @@
       });
       if (handleCadAgentForbidden(res)) { outEl.textContent = "Loopback or API token required."; return; }
       const out = await res.json().catch(() => ({ ok: false }));
-      const aiMsg = out.ai?.message || (out.ai?.ok ? "AI reachable ✓" : "AI unreachable");
-      const cadMsg = out.cad?.message || (out.cad?.available ? "CAD ready ✓" : "CAD MCP ready");
-      outEl.textContent = `${out.ok ? "✓" : "•"} ${aiMsg} · ${cadMsg}`;
-      showToast(out.ok ? "Connection verified" : "Connection check", `${aiMsg} · ${cadMsg}`, out.ok ? "ok" : "warn");
+      if (!res.ok) {
+        const errTxt = out.detail || `HTTP ${res.status}`;
+        outEl.innerHTML = `<span style="color:#fca5a5;">✕ ${escHtml(errTxt)}</span>`;
+        showToast("Connection test failed", errTxt, "error");
+        return;
+      }
+      const aiOk = Boolean(out.ai?.ok ?? out.ok);
+      const cadOk = Boolean(out.cad?.ok ?? out.cad?.available);
+      const aiMsg = out.ai?.message || (aiOk ? "AI reachable ✓" : "AI unreachable");
+      const cadMsg = out.cad?.message || (cadOk ? "CAD ready ✓" : "CAD unavailable");
+      outEl.innerHTML = `<span style="color:${aiOk ? "#34d399" : "#fbbf24"};">${aiOk ? "✓" : "✕"} AI:</span> ${escHtml(aiMsg)} &nbsp;·&nbsp; <span style="color:${cadOk ? "#34d399" : "#fbbf24"};">${cadOk ? "✓" : "✕"} CAD:</span> ${escHtml(cadMsg)}`;
+      const bothOk = aiOk && cadOk;
+      showToast(bothOk ? "AI & CAD verified" : (aiOk ? "AI verified · check CAD" : "Connection check"), `${aiMsg} · ${cadMsg}`, bothOk ? "ok" : "warn");
     }));
 
     async function openMcpConfigModal() {
@@ -5523,9 +7378,10 @@
       }
       const out = await res.json();
       if (out.job) renderCadJobDetail(out.job);
-      else if (out.job_id) await selectCadAgentJob(out.job_id);
+      const jid = out.job_id || out.job?.id;
       await fetchCadAgentStatus();
-      showToast("AI Mesh → CAD Started", `Job ${out.job_id || ""} queued with ${payload.ai_provider} → ${payload.cad_adapter}.`, "ok");
+      if (jid) await selectCadAgentJob(jid);
+      showToast("AI Mesh → CAD Started", `Job ${jid || ""} queued with ${payload.ai_provider} → ${payload.cad_adapter}.`, "ok");
     }));
 
     // -----------------------------------------------------------------------
@@ -5546,14 +7402,11 @@
         }
         authSignedIn = true;
         const sys = await sysResp.json();
+        systemNetInfo = sys;
         const badge = document.getElementById("engineBadge");
         badge.className = "status-chip " + (sys.swift_engine_ready ? "ok" : "bad");
         badge.innerHTML = `<span class="dot-sm"></span>${sys.swift_engine_ready ? "GPU Ready" : "Swift Engine Missing"}`;
-        const benchUrl = sys.bench_phone_ip_url || (sys.base_url + "/phone");
-        document.getElementById("lanUrlHint").textContent = `Bench URL: ${benchUrl}`;
-        document.getElementById("connBenchUrl").textContent = benchUrl;
-        const obBenchUrlEl = document.getElementById("onboardBenchUrl");
-        if (obBenchUrlEl) obBenchUrlEl.textContent = benchUrl;
+        syncTransportUI();
       } catch (err) {
         showToast("System check failed", err.message, "error");
       }
@@ -5571,7 +7424,7 @@
       await applyHashRoute();
 
       await refreshSessionList();
-      await Promise.all([fetchPrinters(), fetchCadAgentStatus(), fetchExtensions(), fetchNotificationsConfig(), fetchRigStatusOnce()]);
+      await Promise.all([fetchPrinters(), fetchCadAgentStatus(), fetchExtensions().then(() => fetchPipelines()), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
 
       // Auto-open 4-step onboarding wizard once on first visit (persisted in localStorage)
@@ -5591,6 +7444,16 @@
           selectCadAgentJob(activeCadJobId);
         }
       }, 8000);
+
+      // Lightweight 4s background USB-C & network interface refresh while Scan tab / Connections / Onboarding Step 2 is open
+      setInterval(() => {
+        if (document.visibilityState !== "visible" || !authSignedIn) return;
+        const connOpen = connectionsModal.classList.contains("show");
+        const obStep2Open = onboardingModal.classList.contains("show") && onboardingStep === 2;
+        if (activeTab === "scan" || connOpen || obStep2Open) {
+          fetchSystemInfo();
+        }
+      }, 4000);
     }
 
     boot();

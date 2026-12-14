@@ -15,11 +15,15 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import functools
+import inspect
 import io
+import ipaddress
 import json
 import os
 import shutil
 import socket
+import subprocess
+import sys
 import time
 import uuid
 import weakref
@@ -48,6 +52,8 @@ from backend.mesh_metrology import calibrate_and_export_mesh
 from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
 from backend import notifier
 from backend.notifier import router as notifier_router
+from backend import pipelines
+from backend.pipelines import router as pipelines_router
 from backend.photometric_stereo import process_photometric_stereo_files
 from backend.print_kits import (
     detect_local_slicers,
@@ -74,7 +80,14 @@ from backend.security import (
     verify_session_cookie_value,
     verify_token_match,
 )
-from backend.tls_certs import detect_lan_ip, ensure_tls_certificate
+from backend.tls_certs import (
+    build_reloading_ssl_context,
+    detect_lan_ip,
+    detect_network_interfaces,
+    ensure_tls_certificate,
+    probe_usbmuxd_status,
+    read_cert_sans,
+)
 from backend.vision_pipeline import (
     analyze_frame,
     compute_coverage_radar,
@@ -255,11 +268,18 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
 class HubState:
     def __init__(self) -> None:
         self.lan_ip: str = detect_lan_ip()
+        self.usb_ip: Optional[str] = None
+        self.usb_device_connected: bool = False
+        self.all_local_ips: List[str] = [self.lan_ip] if self.lan_ip and self.lan_ip != "127.0.0.1" else []
+        self.interfaces: List[Dict[str, Any]] = []
+        self._net_cache_at: Optional[float] = None
         self.port: int = int(os.environ.get("ORBITSCAN_PORT", "8443"))
         self.protocol: str = "https"
         # session_id -> set of WebSocket connections with metadata
         self.clients: Dict[str, Dict[WebSocket, Dict]] = {}
         self.active_jobs: Dict[str, Dict] = {}
+        self.active_procs: Dict[str, asyncio.subprocess.Process] = {}
+        self.active_tasks: Dict[str, asyncio.Task] = {}
         self.rig = RigController()
         self.auto_scans: Dict[str, Dict] = {}
         self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
@@ -273,6 +293,26 @@ class HubState:
         self.rig_sse_queues: Set[asyncio.Queue] = set()
         self.rig.add_button_listener(self._on_rig_button_event)
         self.rig.add_status_listener(self._on_rig_status_event)
+
+    def refresh_network_state(self, force: bool = False) -> Dict[str, Any]:
+        """Refresh active Wi-Fi / Ethernet / USB-C network state with a 2.0s monotonic TTL."""
+        now = time.monotonic()
+        if not force and self._net_cache_at is not None and (now - self._net_cache_at) < 2.0:
+            return {
+                "lan_ip": self.lan_ip,
+                "usb_ip": self.usb_ip,
+                "usb_device_connected": self.usb_device_connected,
+                "all_local_ips": list(self.all_local_ips),
+                "interfaces": list(self.interfaces),
+            }
+        net = detect_network_interfaces()
+        self.lan_ip = str(net.get("lan_ip") or detect_lan_ip())
+        self.usb_ip = net.get("usb_ip")
+        self.usb_device_connected = bool(net.get("usb_device_connected", False))
+        self.all_local_ips = list(net.get("all_local_ips") or [])
+        self.interfaces = list(net.get("interfaces") or [])
+        self._net_cache_at = time.monotonic()
+        return net
 
     async def _push_rig_sse(self, event_name: str, payload: Dict) -> None:
         msg = (event_name, json.dumps(payload))
@@ -557,23 +597,70 @@ def _is_allowed_ws_origin(ws: WebSocket) -> bool:
     return (parsed.hostname or "").lower() == req_host and origin_port == req_port
 
 
+def _is_valid_tcp_port(port_s: str) -> bool:
+    if not port_s or not port_s.isascii() or not port_s.isdigit():
+        return False
+    port_num = int(port_s)
+    return 1 <= port_num <= 65535
+
+
 def _extract_host_without_port(host_hdr: str) -> str:
-    raw = str(host_hdr or "").strip().lower()
-    if not raw:
+    raw_in = str(host_hdr or "")
+    if not raw_in:
         return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in (" ", "@", "/", "?", "#") for ch in raw_in):
+        return ""
+    raw = raw_in.lower()
     if raw.startswith("["):
         end = raw.find("]")
-        return raw[1:end] if end != -1 else raw.strip("[]")
-    if ":" in raw:
-        return raw.rsplit(":", 1)[0]
-    return raw
+        if end <= 1:
+            return ""
+        inner = raw[1:end]
+        rest = raw[end + 1:]
+        if rest:
+            if not rest.startswith(":") or not _is_valid_tcp_port(rest[1:]):
+                return ""
+        if "%" in inner:
+            addr_part, zone_part = inner.split("%", 1)
+            if not zone_part:
+                return ""
+        else:
+            addr_part = inner
+        try:
+            ipaddress.IPv6Address(addr_part)
+        except ValueError:
+            return ""
+        return addr_part
+
+    if "]" in raw:
+        return ""
+
+    colon_count = raw.count(":")
+    if colon_count == 0:
+        if "%" in raw:
+            return ""
+        return raw
+    if colon_count == 1:
+        host_part, port_s = raw.split(":", 1)
+        if not host_part or "%" in host_part or not _is_valid_tcp_port(port_s):
+            return ""
+        return host_part
+
+    # Bare IPv6 literal (with optional %zone)
+    if "%" in raw:
+        addr_part, zone_part = raw.split("%", 1)
+        if not zone_part:
+            return ""
+    else:
+        addr_part = raw
+    try:
+        ipaddress.IPv6Address(addr_part)
+    except ValueError:
+        return ""
+    return addr_part
 
 
-def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
-    """Enforce Host-header allowlist to mitigate DNS rebinding (especially in ORBITSCAN_NO_TLS=1 mode)."""
-    hostname = _extract_host_without_port(host_hdr)
-    if not hostname:
-        return False
+def _allowed_hosts_set() -> Set[str]:
     allowed: Set[str] = {
         "localhost",
         "127.0.0.1",
@@ -581,16 +668,38 @@ def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
         hub.lan_ip.lower(),
         _mdns_hostname().lower(),
     }
+    if hub.usb_ip:
+        allowed.add(hub.usb_ip.lower())
+    for lip in hub.all_local_ips:
+        if lip:
+            allowed.add(lip.lower())
     raw_sys_host = socket.gethostname().strip().lower()
     if raw_sys_host:
         allowed.add(raw_sys_host)
     for extra in os.environ.get("ORBITSCAN_ALLOWED_HOSTS", "").split(","):
-        clean = _extract_host_without_port(extra)
+        clean = _extract_host_without_port(extra.strip())
         if clean:
             allowed.add(clean)
+    return allowed
+
+
+def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
+    """Enforce Host-header allowlist to mitigate DNS rebinding (especially in ORBITSCAN_NO_TLS=1 mode)."""
+    hostname = _extract_host_without_port(host_hdr)
+    if not hostname:
+        return False
     if hostname in ("testserver", "test") and (client_host == "testclient" or "PYTEST_CURRENT_TEST" in os.environ):
         return True
-    return hostname in allowed
+    allowed = _allowed_hosts_set()
+    if hostname in allowed:
+        return True
+    # If an IP literal arrives (e.g. newly plugged USB-C iPhone 172.20.10.x), refresh network interfaces respecting TTL
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    hub.refresh_network_state()
+    return hostname in _allowed_hosts_set()
 
 
 @app.middleware("http")
@@ -632,6 +741,7 @@ async def security_and_auth_middleware(request: Request, call_next):
 
 
 app.include_router(extensions_router)
+app.include_router(pipelines_router)
 app.include_router(notifier_router)
 app.include_router(cad_agent_router)
 
@@ -719,24 +829,196 @@ def _mdns_hostname() -> str:
 
 @app.get("/api/system")
 async def system_info() -> Dict:
+    await asyncio.to_thread(hub.refresh_network_state)
     engine_ready = await hub.check_swift_engine_ready()
     base_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}"
-    mdns_url = f"{hub.protocol}://{_mdns_hostname()}:{hub.port}"
+    mdns_host = _mdns_hostname()
+    mdns_url = f"{hub.protocol}://{mdns_host}:{hub.port}"
+    usb_phone_url = f"{hub.protocol}://{hub.usb_ip}:{hub.port}/phone" if hub.usb_ip else None
     lens_profiles = sorted(p.stem for p in CALIBRATIONS_DIR.glob("*.json"))
     return {
         "lan_ip": hub.lan_ip,
+        "usb_ip": hub.usb_ip,
+        "usb_phone_url": usb_phone_url,
+        "usb_device_connected": hub.usb_device_connected,
+        "all_local_ips": list(hub.all_local_ips),
+        "interfaces": list(hub.interfaces),
         "port": hub.port,
         "protocol": hub.protocol,
         "base_url": base_url,
         "mdns_url": mdns_url,
         "bench_phone_url": f"{mdns_url}/phone",
         "bench_phone_ip_url": f"{base_url}/phone",
+        "transports": {
+            "wifi": {
+                "available": bool(hub.lan_ip and hub.lan_ip != "127.0.0.1"),
+                "host": hub.lan_ip,
+                "phone_url": f"{base_url}/phone",
+                "qr_url": "/api/bench-qr?transport=wifi",
+            },
+            "usb": {
+                "available": bool(hub.usb_ip),
+                "device_connected": bool(hub.usb_device_connected),
+                "host": hub.usb_ip,
+                "phone_url": usb_phone_url,
+                "qr_url": "/api/bench-qr?transport=usb",
+            },
+            "mdns": {
+                "available": True,
+                "host": mdns_host,
+                "phone_url": f"{mdns_url}/phone",
+                "qr_url": "/api/bench-qr?transport=mdns",
+            },
+        },
         "swift_engine_ready": engine_ready,
         "swift_engine_path": "swift-engine/.build/release/orbitscan-engine",
         "metrology_pro": check_metrology_pro_tools(),
         "lens_profiles": lens_profiles,
         "default_printer": get_printer_by_id(),
         "presets": {k: {"label": v.label, "description": v.description, "part_zone_diameter_mm": v.part_zone_diameter_mm, "caliper_bar_mm": v.caliper_bar_mm} for k, v in PRESETS.items()},
+    }
+
+
+def _probe_tcp_listener(host: str, port: int, timeout_s: float = 0.35) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout_s):
+            return True
+    except OSError:
+        return False
+
+
+def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool]]:
+    if sys.platform != "darwin":
+        return None, None
+    fw_bin = "/usr/libexec/ApplicationFirewall/socketfilterfw"
+    if not Path(fw_bin).exists():
+        return None, None
+    try:
+        res = subprocess.run(
+            [fw_bin, "--getglobalstate", "--getstealthmode"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            shell=False,
+        )
+        out = (res.stdout or "") + "\n" + (res.stderr or "")
+        fw_enabled: Optional[bool] = None
+        stealth: Optional[bool] = None
+        for line in out.splitlines():
+            low = line.strip().lower()
+            if not low:
+                continue
+            if "stealth" in low:
+                if "is on" in low or "enabled" in low or "state = 1" in low or "state = 2" in low:
+                    stealth = True
+                elif "is off" in low or "disabled" in low or "state = 0" in low:
+                    stealth = False
+            elif "firewall" in low or "globalstate" in low or "state =" in low:
+                if "is on" in low or "enabled" in low or "state = 1" in low or "state = 2" in low:
+                    fw_enabled = True
+                elif "is off" in low or "disabled" in low or "state = 0" in low:
+                    fw_enabled = False
+        return fw_enabled, stealth
+    except Exception:
+        return None, None
+
+
+@app.get("/api/network/diagnostics")
+async def network_diagnostics() -> Dict[str, Any]:
+    """Run non-blocking local listener, TLS SAN, macOS firewall, and USB-C diagnostics."""
+    await asyncio.to_thread(hub.refresh_network_state, True)
+
+    probe_hosts: List[str] = ["127.0.0.1"]
+    for h in (hub.lan_ip, hub.usb_ip):
+        if h and h not in probe_hosts:
+            probe_hosts.append(h)
+
+    def _run_probes() -> Dict[str, bool]:
+        return {h: _probe_tcp_listener(h, hub.port, 0.35) for h in probe_hosts}
+
+    listener_probes = await asyncio.to_thread(_run_probes)
+    cert_sans = read_cert_sans(CERTS_DIR / "orbitscan.crt") if hub.protocol == "https" else []
+    missing_cert_sans = [
+        ip for ip in hub.all_local_ips if cert_sans and ip not in cert_sans
+    ]
+    fw_enabled, stealth_mode = await asyncio.to_thread(_probe_macos_firewall)
+    usbmuxd_available, _ = await asyncio.to_thread(probe_usbmuxd_status)
+
+    recommendations: List[Dict[str, str]] = [
+        {
+            "id": "macos_local_network",
+            "severity": "info",
+            "title": "macOS Local Network Permission",
+            "detail": (
+                "If Safari on your iPhone times out over Wi-Fi, open macOS System Settings -> "
+                "Privacy & Security -> Local Network and allow your Terminal / Python / OrbitScan app."
+            ),
+        },
+        {
+            "id": "macos_firewall",
+            "severity": "warn" if (fw_enabled is True or stealth_mode is True) else "info",
+            "title": "macOS Application Firewall & Stealth Mode",
+            "detail": (
+                "macOS Firewall or Stealth Mode is enabled and may drop incoming LAN/mDNS packets from your iPhone. "
+                "Allow incoming connections for Python/OrbitScan or disable Stealth Mode in System Settings -> Network -> Firewall."
+                if (fw_enabled is True or stealth_mode is True)
+                else "Keep macOS Firewall configured to allow incoming connections to Python/OrbitScan on port "
+                f"{hub.port} (and leave Stealth Mode off for .local mDNS discovery)."
+            ),
+        },
+        {
+            "id": "wifi_client_isolation",
+            "severity": "info",
+            "title": "Router Wi-Fi Client / AP Isolation",
+            "detail": (
+                "Ensure both your Mac and iPhone are on the same Wi-Fi SSID and that router 'AP Isolation' / "
+                "'Guest Network' isolation is disabled so devices can reach each other directly."
+            ),
+        },
+        {
+            "id": "usb_c_direct",
+            "severity": "info" if hub.usb_ip else ("warn" if hub.usb_device_connected else "info"),
+            "title": "USB-C Direct Link Fallback (Zero Wi-Fi)",
+            "detail": (
+                f"USB-C iPhone link is active at {hub.usb_ip} — select 'USB-C Direct' in the QR switcher for direct tethered capture."
+                if hub.usb_ip
+                else (
+                    "iPhone detected over USB-C! Tap 'Trust This Computer' on your iPhone for an automatic 169.254.x.x USB-C Ethernet link, or enable Personal Hotspot (172.20.10.x)."
+                    if hub.usb_device_connected
+                    else "Plug your iPhone directly into your Mac via USB-C and tap Trust (automatic 169.254.x.x link) or enable Personal Hotspot (172.20.10.x) for a reliable connection even on isolated Wi-Fi."
+                )
+            ),
+        },
+    ]
+    if missing_cert_sans:
+        recommendations.insert(
+            0,
+            {
+                "id": "cert_sans_mismatch",
+                "severity": "warn",
+                "title": "TLS Certificate Missing New Network IP",
+                "detail": (
+                    f"Restart OrbitScan Studio so the local HTTPS certificate regenerates with SANs for: {', '.join(missing_cert_sans)}."
+                ),
+            },
+        )
+
+    return {
+        "ok": True,
+        "protocol": hub.protocol,
+        "port": hub.port,
+        "lan_ip": hub.lan_ip,
+        "usb_ip": hub.usb_ip,
+        "usb_device_connected": hub.usb_device_connected,
+        "usbmuxd_available": usbmuxd_available,
+        "all_local_ips": list(hub.all_local_ips),
+        "interfaces": list(hub.interfaces),
+        "listener_probes": listener_probes,
+        "cert_sans": cert_sans,
+        "missing_cert_sans": missing_cert_sans,
+        "firewall_enabled": fw_enabled,
+        "stealth_mode": stealth_mode,
+        "recommendations": recommendations,
     }
 
 
@@ -895,10 +1177,37 @@ async def download_printer_kit_zip(
     )
 
 
+async def _resolve_transport_host(transport: str, *, auto_host: str) -> str:
+    mode = str(transport or "auto").strip().lower()
+    if mode == "auto":
+        return auto_host
+    if mode == "wifi":
+        await asyncio.to_thread(hub.refresh_network_state)
+        return hub.lan_ip
+    if mode == "mdns":
+        return _mdns_hostname()
+    if mode == "usb":
+        await asyncio.to_thread(hub.refresh_network_state)
+        if not hub.usb_ip:
+            raise HTTPException(
+                status_code=400,
+                detail="USB-C iPhone network interface not active yet. Plug in USB-C and tap Trust on your iPhone (auto 169.254.x.x) or enable Personal Hotspot (172.20.10.x).",
+            )
+        return hub.usb_ip
+    raise HTTPException(
+        status_code=400,
+        detail=f"Unknown transport '{transport}'. Expected auto, wifi, usb, or mdns.",
+    )
+
+
 @app.get("/api/bench-qr")
-async def permanent_bench_qr(use_ip: bool = Query(False)) -> Response:
+async def permanent_bench_qr(
+    use_ip: bool = Query(False),
+    transport: str = Query("auto"),
+) -> Response:
     """Permanent QR code sticker for the Lazy Susan bench (opens standalone /phone without a hardcoded session)."""
-    host = hub.lan_ip if use_ip else _mdns_hostname()
+    auto_host = hub.lan_ip if use_ip else _mdns_hostname()
+    host = await _resolve_transport_host(transport, auto_host=auto_host)
     url = f"{hub.protocol}://{host}:{hub.port}/phone"
     png_bytes = _render_qr_png(url)
     return Response(content=png_bytes, media_type="image/png")
@@ -908,9 +1217,11 @@ async def permanent_bench_qr(use_ip: bool = Query(False)) -> Response:
 async def qr_code_image(
     session_id: str = Query(...),
     role: Optional[str] = Query(None),  # Accepted for backwards compatibility; always single-phone
+    transport: str = Query("auto"),
 ) -> Response:
     _session_dir(session_id)
-    url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}/phone?session={session_id}"
+    host = await _resolve_transport_host(transport, auto_host=hub.lan_ip)
+    url = f"{hub.protocol}://{host}:{hub.port}/phone?session={session_id}"
     png_bytes = _render_qr_png(url)
     return Response(content=png_bytes, media_type="image/png")
 
@@ -980,6 +1291,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     return {
         "enabled": bool(raw.get("enabled", False)),
         "extension_id": str(raw.get("extension_id") or "").strip(),
+        "pipeline_id": str(raw.get("pipeline_id") or "").strip(),
         "fields": dict(fields),
         "notes": str(raw.get("notes") or "").strip(),
         "material": str(raw.get("material") or "PETG").strip() or "PETG",
@@ -2101,10 +2413,16 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         "engine": engine,
         "detail": detail,
         "usable_frames": len(selected_frames),
+        "started_at": time.time(),
+        "elapsed_s": 0.0,
+        "eta_seconds": None,
+        "engine_stage": "staging",
+        "cancelled": False,
+        "recovery_hint": None,
         "log": [f"Staging {len(selected_frames)} sharp frames ({engine} | {'ArUco mat metrology mode' if has_mat else 'masked mode'})..."],
     }
     hub.active_jobs[session_id] = job
-    asyncio.create_task(
+    task = asyncio.create_task(
         _run_reconstruction_pipeline(
             session_id=session_id,
             selected_frames=selected_frames,
@@ -2116,7 +2434,100 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
             z_crop_mm=z_crop_mm,
         )
     )
+    hub.active_tasks[session_id] = task
+    task.add_done_callback(lambda _t, sid=session_id: hub.active_tasks.pop(sid, None))
     return job
+
+
+@app.post("/api/sessions/{session_id}/reconstruct/cancel")
+async def cancel_reconstruction(session_id: str) -> Dict:
+    """Cancel an active 3D reconstruction job and terminate its subprocess cleanly."""
+    _load_session(session_id)
+    job = hub.active_jobs.get(session_id)
+    proc = hub.active_procs.pop(session_id, None)
+    task = hub.active_tasks.get(session_id)
+
+    is_running = bool(
+        (job and job.get("status") == "running")
+        or (proc is not None and proc.returncode is None)
+        or (task is not None and not task.done())
+    )
+    if not is_running:
+        return job or {
+            "status": "idle",
+            "cancelled": False,
+            "message": "No active reconstruction running for this session.",
+        }
+
+    if job is None:
+        job = {"status": "cancelled", "stage": "cancelled", "progress": 0.0, "log": []}
+        hub.active_jobs[session_id] = job
+
+    job["cancelled"] = True
+    job["status"] = "cancelled"
+    job["stage"] = "cancelled"
+    job["error"] = "Cancelled by user"
+    job["eta_seconds"] = None
+    if job.get("started_at") is not None:
+        job["elapsed_s"] = round(max(0.0, time.time() - float(job["started_at"])), 1)
+    if "Cancelled by user." not in (job.get("log") or []):
+        job.setdefault("log", []).append("Cancelled by user.")
+
+    if proc is not None and proc.returncode is None:
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
+            except Exception:
+                pass
+
+    if task is not None and not task.done():
+        task.cancel()
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["reconstruction"] = job
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
+    return job
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Use zero-copy APFS/POSIX hardlink when possible, falling back to shutil.copy2."""
+    try:
+        if dst.exists():
+            dst.unlink()
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count: int) -> str:
+    low = (exc_msg or "").lower()
+    if "stalled" in low or "timeout" in low or "timed out" in low:
+        return (
+            f"Photogrammetry timed out at '{detail}' detail with {usable_count} photos. "
+            "Retry with 'Medium' or 'Reduced' detail, or capture 20+ evenly spaced overlapping angles."
+        )
+    if any(tok in low for tok in ("feature", "overlap", "mesh", "empty", "match", "point", "align", "model")):
+        return (
+            f"Not enough matched surface features across {usable_count} photos. "
+            "Capture 24–48 overlapping angles across Low (~20°), Mid (~40°), and High (~58°) rings with soft even lighting, "
+            "add matte chalk/scanning spray on glossy plastic, or retry with 'Medium' detail."
+        )
+    return (
+        f"Retry with 'Medium' or 'Reduced' detail (currently '{detail}' with {usable_count} frames), "
+        "verify at least 20 sharp overlapping angles with visible ArUco mat markers, and check lighting."
+    )
 
 
 async def _run_reconstruction_pipeline(
@@ -2134,8 +2545,20 @@ async def _run_reconstruction_pipeline(
     raw_out = sdir / "recon_raw"
     final_out = sdir / "output"
     job = hub.active_jobs[session_id]
+    if job.get("started_at") is None:
+        job["started_at"] = time.time()
+    job.setdefault("elapsed_s", 0.0)
+    job.setdefault("eta_seconds", None)
+    job.setdefault("cancelled", False)
+
+    def _update_elapsed() -> None:
+        job["elapsed_s"] = round(max(0.0, time.time() - float(job["started_at"])), 1)
+
+    def _set_progress(val: float) -> None:
+        job["progress"] = round(max(float(job.get("progress") or 0.0), float(val)), 3)
 
     async def push_job() -> None:
+        _update_elapsed()
         await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
     try:
@@ -2166,13 +2589,13 @@ async def _run_reconstruction_pipeline(
                     did_undist = True
                 else:
                     dst = stage_dir / f["filename"]
-                    await asyncio.to_thread(shutil.copy2, src, dst)
+                    await asyncio.to_thread(_link_or_copy, src, dst)
                 staged_names[f["id"]] = dst.name
                 stem = src.stem
                 for extra in (f"{stem}_depth.bin", f"{stem}_depth.json"):
                     ep = sdir / "frames" / extra
                     if ep.exists():
-                        await asyncio.to_thread(shutil.copy2, ep, stage_dir / extra)
+                        await asyncio.to_thread(_link_or_copy, ep, stage_dir / extra)
                         did_depth = True
             return did_undist, did_depth
 
@@ -2188,7 +2611,8 @@ async def _run_reconstruction_pipeline(
 
         if engine == "colmap":
             job["stage"] = "colmap"
-            job["progress"] = 0.15
+            job["engine_stage"] = "colmap"
+            _set_progress(0.15)
             job["log"].append("Running local COLMAP Metrology Pro pipeline (OPENCV calibrated intrinsics + PatchMatch + Screened Poisson)...")
             await push_job()
             colmap_res = await asyncio.to_thread(
@@ -2199,13 +2623,14 @@ async def _run_reconstruction_pipeline(
             )
             (raw_out / "obj").mkdir(parents=True, exist_ok=True)
             await asyncio.to_thread(shutil.copy2, colmap_res["mesh_path"], raw_out / "obj" / "colmap_mesh.ply")
-            job["progress"] = 0.85
+            _set_progress(0.85)
             job["log"].append(f"COLMAP dense mesh complete: {colmap_res['mesh_path']}")
             await push_job()
         else:
             # Run Apple Silicon GPU PhotogrammetrySession CLI
             job["stage"] = "photogrammetry"
-            job["progress"] = 0.12
+            job["engine_stage"] = "photogrammetry"
+            _set_progress(0.12)
             job["log"].append(f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={sensitivity})...")
             await push_job()
 
@@ -2226,42 +2651,118 @@ async def _run_reconstruction_pipeline(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
+            hub.active_procs[session_id] = proc
+            stall_timeout_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
+            last_event_at = time.monotonic()
+            engine_completed = False
 
-            assert proc.stdout is not None
-            while True:
-                line = await proc.stdout.readline()
-                if not line:
-                    break
-                text = line.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-                try:
-                    ev = json.loads(text)
-                except Exception:
-                    job["log"].append(text)
-                    await push_job()
-                    continue
+            try:
+                assert proc.stdout is not None
+                while True:
+                    if job.get("cancelled"):
+                        raise asyncio.CancelledError()
+                    try:
+                        line = await asyncio.wait_for(proc.stdout.readline(), timeout=4.0)
+                    except asyncio.TimeoutError:
+                        _update_elapsed()
+                        if job.get("cancelled"):
+                            raise asyncio.CancelledError() from None
+                        if engine_completed:
+                            job["log"].append("Engine finished outputs; proceeding to metrology.")
+                            await push_job()
+                            if proc.returncode is None:
+                                try:
+                                    proc.terminate()
+                                except ProcessLookupError:
+                                    pass
+                                try:
+                                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                                except asyncio.TimeoutError:
+                                    try:
+                                        proc.kill()
+                                    except ProcessLookupError:
+                                        pass
+                                    await proc.wait()
+                            break
+                        if (time.monotonic() - last_event_at) >= stall_timeout_s:
+                            if proc.returncode is None:
+                                try:
+                                    proc.terminate()
+                                except ProcessLookupError:
+                                    pass
+                                try:
+                                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                                except asyncio.TimeoutError:
+                                    try:
+                                        proc.kill()
+                                    except ProcessLookupError:
+                                        pass
+                                    await proc.wait()
+                            raise RuntimeError(
+                                "Photogrammetry stalled — retry with 'Reduced/Medium' detail or capture more overlapping angles."
+                            ) from None
+                        await push_job()
+                        continue
 
-                etype = ev.get("event")
-                if etype == "progress":
-                    frac = float(ev.get("fraction", 0.0))
-                    job["progress"] = round(0.12 + 0.73 * frac, 3)
-                    await push_job()
-                elif etype == "error":
-                    job["log"].append(f"Engine error: {ev.get('message')}")
-                    await push_job()
-                elif etype in ("started", "artifact_ready", "completed", "notice"):
-                    job["log"].append(json.dumps(ev))
-                    await push_job()
+                    if not line:
+                        break
+                    last_event_at = time.monotonic()
+                    _update_elapsed()
+                    text = line.decode("utf-8", errors="replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        ev = json.loads(text)
+                    except Exception:
+                        job["log"].append(text)
+                        await push_job()
+                        continue
 
-            rc = await proc.wait()
-            if rc != 0:
-                err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
-                raise RuntimeError(f"RealityKit engine exited with code {rc}: {err_txt[:400]}")
+                    etype = ev.get("event")
+                    if etype == "progress":
+                        frac = max(0.0, min(1.0, float(ev.get("fraction", 0.0))))
+                        _set_progress(0.12 + 0.73 * frac)
+                        await push_job()
+                    elif etype == "progress_info":
+                        eta_val = ev.get("eta_seconds")
+                        if eta_val is None:
+                            eta_val = ev.get("estimatedRemainingSeconds")
+                        if eta_val is not None:
+                            try:
+                                job["eta_seconds"] = round(max(0.0, float(eta_val)), 1)
+                            except (TypeError, ValueError):
+                                pass
+                        eng_stage = ev.get("stage") or ev.get("processing_stage") or ev.get("engine_stage")
+                        if eng_stage:
+                            job["engine_stage"] = str(eng_stage)
+                        await push_job()
+                    elif etype == "error":
+                        job["log"].append(f"Engine error: {ev.get('message')}")
+                        await push_job()
+                    elif etype in ("started", "artifact_ready", "completed", "notice"):
+                        if etype == "completed":
+                            engine_completed = True
+                            _set_progress(0.86)
+                            job["eta_seconds"] = 0.0
+                        job["log"].append(json.dumps(ev))
+                        await push_job()
+
+                rc = await proc.wait()
+                if job.get("cancelled"):
+                    raise asyncio.CancelledError()
+                if rc != 0 and not engine_completed:
+                    err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
+                    raise RuntimeError(f"RealityKit engine exited with code {rc}: {err_txt[:400]}")
+            finally:
+                hub.active_procs.pop(session_id, None)
+
+        if job.get("cancelled"):
+            raise asyncio.CancelledError()
 
         # Step 2: Ortho Top-Down Mesh ArUco Metrology & CAD STL/OBJ Export!
         job["stage"] = "metrology"
-        job["progress"] = 0.88
+        job["engine_stage"] = "metrology"
+        _set_progress(0.88)
         job["log"].append("Running RANSAC plane leveling, Ortho-Mesh ArUco millimeter metrology, and turntable cropping...")
         await push_job()
 
@@ -2293,7 +2794,10 @@ async def _run_reconstruction_pipeline(
             data["metrology"] = report
             job["status"] = "completed"
             job["stage"] = "done"
-            job["progress"] = 1.0
+            job["engine_stage"] = "done"
+            job["eta_seconds"] = 0.0
+            _update_elapsed()
+            _set_progress(1.0)
             job["log"].append(
                 f"Done! Calibrated={report['calibrated']} | Part size: "
                 f"{report['dimensions_mm']['x']} × {report['dimensions_mm']['y']} × {report['dimensions_mm']['z']} mm"
@@ -2308,11 +2812,47 @@ async def _run_reconstruction_pipeline(
         if auto_pl.get("enabled"):
             await _dispatch_autopilot(session_id)
 
+    except asyncio.CancelledError:
+        proc_left = hub.active_procs.pop(session_id, None)
+        if proc_left is not None and proc_left.returncode is None:
+            try:
+                proc_left.terminate()
+            except ProcessLookupError:
+                pass
+        job["cancelled"] = True
+        job["status"] = "cancelled"
+        job["stage"] = "cancelled"
+        job["error"] = job.get("error") or "Cancelled by user"
+        job["eta_seconds"] = None
+        _update_elapsed()
+        if "Cancelled by user." not in (job.get("log") or []):
+            job["log"].append("Cancelled by user.")
+        try:
+            async with hub.session_lock(session_id):
+                data = _load_session(session_id)
+                data["reconstruction"] = job
+                _save_session(session_id, data)
+        except Exception:
+            pass
+        await push_job()
+
     except Exception as exc:
-        job["status"] = "failed"
-        job["stage"] = "error"
-        job["error"] = str(exc)
-        job["log"].append(f"FAILED: {exc}")
+        if job.get("cancelled"):
+            job["status"] = "cancelled"
+            job["stage"] = "cancelled"
+            job["error"] = job.get("error") or "Cancelled by user"
+        else:
+            job["status"] = "failed"
+            job["stage"] = "error"
+            job["error"] = str(exc)
+            job["eta_seconds"] = None
+            job["recovery_hint"] = _build_reconstruction_recovery_hint(
+                str(exc),
+                detail,
+                len(selected_frames),
+            )
+            job["log"].append(f"FAILED: {exc}")
+        _update_elapsed()
         try:
             async with hub.session_lock(session_id):
                 data = _load_session(session_id)
@@ -2354,10 +2894,42 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
     data = _load_session(session_id)
     handoff = _compute_pipeline_handoff(session_id, data)
 
-    # 2. If an external extension_id is configured on the session, dispatch cleanly via the Extension Host
+    # 2. If a multi-step pipeline_id or single extension_id is configured, dispatch cleanly
+    pipeline_id = auto_pl.get("pipeline_id") or ""
     ext_id = auto_pl.get("extension_id") or ""
+    pipe_run: Optional[Dict[str, Any]] = None
     ext_result: Dict[str, Any]
-    if ext_id and not auto_pl.get("dry_run"):
+    if pipeline_id and not auto_pl.get("dry_run"):
+        try:
+            pipe_run = await pipelines.execute_pipeline_by_id(
+                pipeline_id,
+                session_id=session_id,
+                wait=True,
+                trigger_event="on_scan_complete",
+            )
+        except HTTPException as exc:
+            pipe_run = {
+                "run_id": f"err_{uuid.uuid4().hex[:8]}",
+                "pipeline_id": pipeline_id,
+                "status": "failed",
+                "error": str(exc.detail),
+                "step_results": [],
+            }
+        except Exception as exc:
+            pipe_run = {
+                "run_id": f"err_{uuid.uuid4().hex[:8]}",
+                "pipeline_id": pipeline_id,
+                "status": "failed",
+                "error": str(exc),
+                "step_results": [],
+            }
+        step_results = pipe_run.get("step_results") or []
+        ext_result = dict(step_results[-1]) if step_results else {
+            "ok": pipe_run.get("status") == "completed",
+            "status": pipe_run.get("status"),
+            "error": pipe_run.get("error"),
+        }
+    elif ext_id and not auto_pl.get("dry_run"):
         fields = dict(auto_pl.get("fields") or {})
         fields.setdefault("part", data.get("name") or session_id)
         if auto_pl.get("material"):
@@ -2378,27 +2950,40 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
             "ok": True,
             "dry_run": bool(auto_pl.get("dry_run")),
             "extension_id": ext_id or None,
+            "pipeline_id": pipeline_id or None,
             "status": "ready_for_export",
             "handoff": handoff,
             "message": "CAD cleanup complete; calibrated STL and reference photos ready for export or extension handoff.",
         }
 
-    summary = {
+    summary: Dict[str, Any] = {
         "dispatched_at": datetime.now().isoformat(timespec="seconds"),
         "cad_cleanup_ok": bool(cad_report and not cad_report.get("error")),
         "handoff": handoff,
         "extension": ext_result,
     }
+    if pipe_run is not None:
+        summary["pipeline"] = pipe_run
     async with hub.session_lock(session_id):
         d = _load_session(session_id)
         d["autopilot_result"] = summary
         _save_session(session_id, d)
 
     await hub.broadcast(session_id, {"type": "autopilot_dispatched", "result": summary})
-    if ext_result.get("ok") and ext_result.get("job_id"):
+    track_url = f"{hub.protocol}://{_mdns_hostname()}:{hub.port}/#extensions"
+    if pipe_run is not None:
+        run_id = str(pipe_run.get("run_id") or pipeline_id)
+        await notifier.notify_event(
+            "handoff" if pipe_run.get("status") == "completed" else "extension_error",
+            run_id,
+            f"OrbitScan Autopilot Pipeline: {data.get('name')}",
+            f"3D scan cleaned & pipeline '{pipe_run.get('pipeline_name') or pipeline_id}' finished ({pipe_run.get('status')}).",
+            url=track_url,
+            dedupe_key=f"autopilot:{session_id}:{run_id}",
+        )
+    elif ext_result.get("ok") and ext_result.get("job_id"):
         job_id = str(ext_result["job_id"])
         status = str(ext_result.get("status") or "queued")
-        track_url = f"{hub.protocol}://{_mdns_hostname()}:{hub.port}/#extensions"
         await notifier.notify_event(
             "queue_started" if status == "queued" else "handoff",
             job_id,
@@ -2553,8 +3138,8 @@ def run_server() -> None:
     host = os.environ.get("ORBITSCAN_HOST", "0.0.0.0").strip() or "0.0.0.0"
     port = int(os.environ.get("ORBITSCAN_PORT", "8443"))
     no_tls = os.environ.get("ORBITSCAN_NO_TLS", "0") == "1"
-    lan_ip = detect_lan_ip()
-    hub.lan_ip = lan_ip
+    hub.refresh_network_state(force=True)
+    lan_ip = hub.lan_ip
     hub.port = port
 
     if no_tls:
@@ -2562,23 +3147,43 @@ def run_server() -> None:
         print(f"\n  OrbitScan Studio running at http://{lan_ip}:{port} (TLS disabled)\n")
         uvicorn.run(app, host=host, port=port, log_level="info")
     else:
-        cert_path, key_path, lan_ip = ensure_tls_certificate(CERTS_DIR, lan_ip=lan_ip)
+        cert_path, key_path, lan_ip = ensure_tls_certificate(
+            CERTS_DIR,
+            lan_ip=lan_ip,
+            extra_ips=hub.all_local_ips,
+        )
         hub.lan_ip = lan_ip
         hub.protocol = "https"
         print("\n" + "=" * 72)
         print("  OrbitScan Studio v3.0 — Single-iPhone Motorized 3D Scanning Hub")
         print(f"  Mac Studio UI : https://localhost:{port}  (or https://{lan_ip}:{port})")
+        if hub.usb_ip:
+            print(f"  USB-C Direct  : https://{hub.usb_ip}:{port}/phone")
         print("  iPhone Scanner: Scan the QR code on Studio UI (or open /phone)")
         print("  Note: On first visit, accept the local self-signed TLS certificate.")
         print("=" * 72 + "\n")
-        uvicorn.run(
-            app,
-            host=host,
-            port=port,
-            ssl_certfile=str(cert_path),
-            ssl_keyfile=str(key_path),
-            log_level="info",
-        )
+        uvicorn_kwargs: Dict[str, Any] = {
+            "host": host,
+            "port": port,
+            "ssl_certfile": str(cert_path),
+            "ssl_keyfile": str(key_path),
+            "log_level": "info",
+        }
+        if "ssl_context_factory" in inspect.signature(uvicorn.Config.__init__).parameters:
+            def _get_ips() -> tuple[str, List[str]]:
+                hub.refresh_network_state()
+                return hub.lan_ip, list(hub.all_local_ips)
+
+            def _ssl_context_factory(_cfg: Any, default_factory: Any) -> Any:
+                return build_reloading_ssl_context(
+                    CERTS_DIR,
+                    _get_ips,
+                    base_context_factory=default_factory,
+                )
+
+            uvicorn_kwargs["ssl_context_factory"] = _ssl_context_factory
+
+        uvicorn.run(app, **uvicorn_kwargs)
 
 
 if __name__ == "__main__":

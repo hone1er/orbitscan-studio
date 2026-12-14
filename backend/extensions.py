@@ -38,6 +38,7 @@ EXTENSIONS_DIR = ROOT_DIR / "extensions"
 MAX_EXTENSIONS = 16
 MAX_REF_PHOTOS = 4
 MAX_STL_EMBED_BYTES = 80 * 1024 * 1024
+MAX_PIPELINE_ARTIFACTS_BYTES = 80 * 1024 * 1024
 SAFE_ARTIFACT_CONTENT_TYPES = frozenset({
     "model/stl",
     "application/octet-stream",
@@ -109,17 +110,30 @@ def _normalize_manifest(raw: Dict[str, Any], *, url: Optional[str], connected: b
         ch for ch in str(raw.get("id") or "extension").strip().lower() if ch.isalnum() or ch in ("-", "_")
     ) or "extension"
     fields = raw.get("fields") if isinstance(raw.get("fields"), list) else []
+    inputs = raw.get("inputs") if isinstance(raw.get("inputs"), list) else []
+    outputs = raw.get("outputs") if isinstance(raw.get("outputs"), list) else []
+    raw_events = raw.get("events")
+    events = (
+        [str(e).strip() for e in raw_events if str(e).strip()]
+        if isinstance(raw_events, list)
+        else ["job.completed", "job.failed"]
+    )
+    category = str(raw.get("category") or "general").strip() or "general"
     return {
         "id": ext_id,
         "name": str(raw.get("name") or ext_id),
         "version": str(raw.get("version") or "1.0.0"),
         "description": str(raw.get("description") or ""),
         "icon": str(raw.get("icon") or "🔌"),
+        "category": category,
         "url": url,
         "connected": connected,
         "standalone_url": str(raw.get("standalone_url") or url or "") or None,
         "supports_reply": bool(raw.get("supports_reply", False)),
         "fields": fields,
+        "inputs": inputs,
+        "outputs": outputs,
+        "events": events,
     }
 
 
@@ -199,7 +213,12 @@ async def _resolve_live_extension(ext_id: str) -> Dict[str, Any]:
     return match
 
 
-def _collect_session_payload(session_id: str, *, include_photos: bool = True) -> Dict[str, Any]:
+def _collect_session_payload(
+    session_id: str,
+    *,
+    include_photos: bool = True,
+    require_stl: bool = True,
+) -> Dict[str, Any]:
     safe_sid = _safe_id(session_id, "session_id")
     try:
         sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / safe_sid)
@@ -225,15 +244,20 @@ def _collect_session_payload(session_id: str, *, include_photos: bool = True) ->
             stl_source = src
             break
 
+    stl_filename: Optional[str] = None
+    stl_base64: Optional[str] = None
     if stl_path is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Session does not have an exported millimeter STL yet. Build a 3D model first.",
-        )
-
-    size = stl_path.stat().st_size
-    if size > MAX_STL_EMBED_BYTES:
-        raise HTTPException(status_code=413, detail="Exported STL exceeds extension payload limit (80 MB).")
+        if require_stl:
+            raise HTTPException(
+                status_code=400,
+                detail="Session does not have an exported millimeter STL yet. Build a 3D model first.",
+            )
+    else:
+        size = stl_path.stat().st_size
+        if size > MAX_STL_EMBED_BYTES:
+            raise HTTPException(status_code=413, detail="Exported STL exceeds extension payload limit (80 MB).")
+        stl_filename = stl_path.name
+        stl_base64 = base64.b64encode(stl_path.read_bytes()).decode("ascii")
 
     dims = None
     if stl_source and isinstance(data.get(stl_source), dict):
@@ -269,35 +293,107 @@ def _collect_session_payload(session_id: str, *, include_photos: bool = True) ->
     return {
         "session_id": safe_sid,
         "session_name": data.get("name") or safe_sid,
-        "stl_filename": stl_path.name,
-        "stl_base64": base64.b64encode(stl_path.read_bytes()).decode("ascii"),
+        "stl_filename": stl_filename,
+        "stl_base64": stl_base64,
         "dimensions_mm": dims,
         "calibrated": bool((data.get("metrology") or {}).get("calibrated", False)),
         "reference_photos": photos,
     }
 
 
-@router.get("")
-async def api_list_extensions() -> Dict[str, Any]:
-    return {"extensions": await discover_extensions()}
+def _sanitize_artifacts_in(raw_items: List[Any]) -> List[Dict[str, Any]]:
+    sanitized: List[Dict[str, Any]] = []
+    total_bytes = 0
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_rel = str(item.get("relpath") or item.get("name") or "").strip()
+        if not raw_rel:
+            continue
+        safe_rel = _safe_artifact_relpath(raw_rel)
+        safe_name = Path(safe_rel).name
+        b64_val = item.get("base64")
+        decoded_len = 0
+        if b64_val is not None:
+            if not isinstance(b64_val, str):
+                raise HTTPException(status_code=400, detail="Artifact base64 payload must be a string")
+            try:
+                decoded = base64.b64decode(b64_val, validate=True)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid base64 artifact '{safe_name}'") from exc
+            decoded_len = len(decoded)
+            total_bytes += decoded_len
+            if total_bytes > MAX_PIPELINE_ARTIFACTS_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Forwarded pipeline artifacts exceed 80 MB payload limit.",
+                )
+        entry: Dict[str, Any] = {
+            "name": safe_name,
+            "relpath": safe_rel,
+            "kind": str(item.get("kind") or "artifact"),
+            "size_bytes": int(item.get("size_bytes") or decoded_len),
+        }
+        if b64_val is not None:
+            entry["base64"] = b64_val
+        if item.get("source_step_id"):
+            entry["source_step_id"] = str(item["source_step_id"])
+        if item.get("source_extension_id"):
+            entry["source_extension_id"] = str(item["source_extension_id"])
+        sanitized.append(entry)
+    return sanitized
 
 
-@router.post("/{ext_id}/run")
-async def api_run_extension(ext_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Dispatch a run payload to a live extension (shared by REST route & multi-step pipelines)."""
     payload = payload or {}
     ext = await _resolve_live_extension(ext_id)
     fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else {}
     include_photos = bool(payload.get("include_photos", True))
+    include_session_stl = bool(payload.get("include_session_stl", True))
 
-    outbound: Dict[str, Any] = {"fields": fields}
+    promoted_b64 = payload.get("stl_base64") or payload.get("model_base64")
+    promoted_name_raw = str(payload.get("stl_filename") or payload.get("filename") or "").strip()
+    has_promoted_mesh = bool(promoted_b64)
+
+    outbound: Dict[str, Any] = {"fields": dict(fields)}
     session_id = str(payload.get("session_id") or "").strip()
     if session_id:
         session_bundle = await asyncio.to_thread(
             _collect_session_payload,
             session_id,
             include_photos=include_photos,
+            require_stl=(include_session_stl and not has_promoted_mesh),
         )
+        if not include_session_stl and not has_promoted_mesh:
+            session_bundle["stl_filename"] = None
+            session_bundle["stl_base64"] = None
         outbound.update(session_bundle)
+
+    if has_promoted_mesh:
+        if not isinstance(promoted_b64, str):
+            raise HTTPException(status_code=400, detail="Promoted mesh payload must be a base64 string")
+        try:
+            decoded_mesh = base64.b64decode(promoted_b64, validate=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid base64 promoted mesh payload") from exc
+        if len(decoded_mesh) > MAX_STL_EMBED_BYTES:
+            raise HTTPException(status_code=413, detail="Promoted mesh exceeds extension payload limit (80 MB).")
+        safe_mesh_name = (
+            _safe_artifact_relpath(Path(promoted_name_raw).name) if promoted_name_raw else "upstream_model.stl"
+        )
+        outbound["stl_filename"] = Path(safe_mesh_name).name
+        outbound["stl_base64"] = promoted_b64
+        outbound["model_base64"] = promoted_b64
+
+    if isinstance(payload.get("upstream"), dict) and payload["upstream"]:
+        outbound["upstream"] = payload["upstream"]
+
+    if isinstance(payload.get("artifacts_in"), list) and payload["artifacts_in"]:
+        outbound["artifacts_in"] = _sanitize_artifacts_in(payload["artifacts_in"])
+
+    if payload.get("dimensions_mm") is not None and outbound.get("dimensions_mm") is None:
+        outbound["dimensions_mm"] = payload.get("dimensions_mm")
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
@@ -323,22 +419,8 @@ async def api_run_extension(ext_id: str, payload: Optional[Dict[str, Any]] = Bod
     }
 
 
-@router.get("/{ext_id}/jobs")
-async def api_extension_jobs(ext_id: str) -> Dict[str, Any]:
-    ext = await _resolve_live_extension(ext_id)
-    try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.get(f"{ext['url']}/jobs")
-            resp.raise_for_status()
-            data = resp.json()
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extension jobs fetch failed: {exc}") from exc
-    jobs = data.get("jobs", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-    return {"extension_id": ext["id"], "jobs": jobs}
-
-
-@router.get("/{ext_id}/jobs/{job_id}")
-async def api_extension_job_detail(ext_id: str, job_id: str) -> Dict[str, Any]:
+async def fetch_extension_job_detail(ext_id: str, job_id: str) -> Dict[str, Any]:
+    """Fetch and normalize job details + artifact proxy URLs from a live extension."""
     ext = await _resolve_live_extension(ext_id)
     clean_job = _safe_id(job_id, "job_id")
     try:
@@ -360,31 +442,68 @@ async def api_extension_job_detail(ext_id: str, job_id: str) -> Dict[str, Any]:
         rel = str(art.get("relpath") or art.get("name") or "").strip()
         if not rel:
             continue
+        try:
+            safe_rel = _safe_artifact_relpath(rel)
+        except HTTPException:
+            continue
         artifacts.append({
             **art,
-            "proxy_url": f"/api/extensions/{ext['id']}/jobs/{clean_job}/artifacts/{urllib.parse.quote(rel, safe='/')}",
+            "relpath": safe_rel,
+            "proxy_url": f"/api/extensions/{ext['id']}/jobs/{clean_job}/artifacts/{urllib.parse.quote(safe_rel, safe='/')}",
         })
     detail["extension_id"] = ext["id"]
     detail["artifacts"] = artifacts
     return detail
 
 
-@router.post("/{ext_id}/jobs/{job_id}/reply")
-async def api_extension_job_reply(
+async def fetch_extension_job_artifact(
     ext_id: str,
     job_id: str,
-    payload: Dict[str, Any] = Body(...),
-) -> Dict[str, Any]:
+    name: str,
+    *,
+    max_bytes: int = MAX_PIPELINE_ARTIFACTS_BYTES,
+) -> tuple[bytes, str, str]:
+    """Fetch artifact bytes, safe content-type, and safe filename from a live extension."""
     ext = await _resolve_live_extension(ext_id)
     clean_job = _safe_id(job_id, "job_id")
-    message = str(payload.get("message") or "").strip()
-    if not message:
+    safe_rel = _safe_artifact_relpath(name)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"{ext['url']}/jobs/{urllib.parse.quote(clean_job)}/artifacts/{urllib.parse.quote(safe_rel, safe='/')}"
+            )
+            if resp.status_code == 404:
+                raise HTTPException(status_code=404, detail="Artifact not found")
+            resp.raise_for_status()
+            if len(resp.content) > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Extension artifact exceeds 80 MB pipeline payload limit.",
+                )
+            raw_ct = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+            safe_ct = raw_ct if raw_ct in SAFE_ARTIFACT_CONTENT_TYPES else "application/octet-stream"
+            safe_name = "".join(
+                ch for ch in Path(safe_rel).name if ch.isalnum() or ch in ("-", "_", ".")
+            ).lstrip(".") or "artifact.bin"
+            return resp.content, safe_ct, safe_name
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Extension artifact fetch failed: {exc}") from exc
+
+
+async def reply_extension_job(ext_id: str, job_id: str, message: str) -> Dict[str, Any]:
+    """Send a reply message to an interactive extension job."""
+    ext = await _resolve_live_extension(ext_id)
+    clean_job = _safe_id(job_id, "job_id")
+    clean_msg = str(message or "").strip()
+    if not clean_msg:
         raise HTTPException(status_code=400, detail="message must not be empty")
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             resp = await client.post(
                 f"{ext['url']}/jobs/{urllib.parse.quote(clean_job)}/reply",
-                json={"message": message},
+                json={"message": clean_msg},
             )
             if resp.status_code >= 400:
                 raise HTTPException(
@@ -401,39 +520,58 @@ async def api_extension_job_reply(
         "ok": True,
         "extension_id": ext["id"],
         "job_id": clean_job,
-        "message_sent": message,
+        "message_sent": clean_msg,
         "result": res,
     }
 
 
+@router.get("")
+async def api_list_extensions() -> Dict[str, Any]:
+    return {"extensions": await discover_extensions()}
+
+
+@router.post("/{ext_id}/run")
+async def api_run_extension(ext_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    return await dispatch_extension_run(ext_id, payload)
+
+
+@router.get("/{ext_id}/jobs")
+async def api_extension_jobs(ext_id: str) -> Dict[str, Any]:
+    ext = await _resolve_live_extension(ext_id)
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(f"{ext['url']}/jobs")
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Extension jobs fetch failed: {exc}") from exc
+    jobs = data.get("jobs", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    return {"extension_id": ext["id"], "jobs": jobs}
+
+
+@router.get("/{ext_id}/jobs/{job_id}")
+async def api_extension_job_detail(ext_id: str, job_id: str) -> Dict[str, Any]:
+    return await fetch_extension_job_detail(ext_id, job_id)
+
+
+@router.post("/{ext_id}/jobs/{job_id}/reply")
+async def api_extension_job_reply(
+    ext_id: str,
+    job_id: str,
+    payload: Dict[str, Any] = Body(...),
+) -> Dict[str, Any]:
+    return await reply_extension_job(ext_id, job_id, str(payload.get("message") or ""))
+
+
 @router.get("/{ext_id}/jobs/{job_id}/artifacts/{name:path}")
 async def api_extension_job_artifact(ext_id: str, job_id: str, name: str) -> Response:
-    ext = await _resolve_live_extension(ext_id)
-    clean_job = _safe_id(job_id, "job_id")
-    safe_rel = _safe_artifact_relpath(name)
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(
-                f"{ext['url']}/jobs/{urllib.parse.quote(clean_job)}/artifacts/{urllib.parse.quote(safe_rel, safe='/')}"
-            )
-            if resp.status_code == 404:
-                raise HTTPException(status_code=404, detail="Artifact not found")
-            resp.raise_for_status()
-            raw_ct = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-            safe_ct = raw_ct if raw_ct in SAFE_ARTIFACT_CONTENT_TYPES else "application/octet-stream"
-            safe_name = "".join(
-                ch for ch in Path(safe_rel).name if ch.isalnum() or ch in ("-", "_", ".")
-            ).lstrip(".") or "artifact.bin"
-            return Response(
-                content=resp.content,
-                media_type=safe_ct,
-                headers={
-                    "Content-Disposition": f'attachment; filename="{safe_name}"',
-                    "Content-Security-Policy": "sandbox",
-                    "X-Content-Type-Options": "nosniff",
-                },
-            )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extension artifact fetch failed: {exc}") from exc
+    content, safe_ct, safe_name = await fetch_extension_job_artifact(ext_id, job_id, name)
+    return Response(
+        content=content,
+        media_type=safe_ct,
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

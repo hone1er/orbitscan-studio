@@ -319,19 +319,22 @@ struct OrbitScanEngineMain {
             exit(1)
         }
 
-        // Request BOTH textured OBJ folder (for ArUco ortho metrology + CAD export) AND USDZ preview
+        // Request textured OBJ folder at full requested detail (for ArUco ortho metrology + STL/CAD export)
+        // AND lightweight USDZ preview so RealityKit never meshes full/high detail twice.
+        let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
         let requests: [PhotogrammetrySession.Request] = [
             .modelFile(url: objDir, detail: opts.detail),
-            .modelFile(url: usdzURL, detail: opts.detail)
+            .modelFile(url: usdzURL, detail: usdzDetail)
         ]
 
         var completedCount = 0
         var invalidSamples = 0
         var skippedSamples = 0
+        var maxFraction: Double = 0.0
 
         let outputTask = Task {
             do {
-                for try await output in session.outputs {
+                outputLoop: for try await output in session.outputs {
                     switch output {
                     case .processingComplete:
                         emitJSON([
@@ -341,6 +344,7 @@ struct OrbitScanEngineMain {
                             "invalid_samples": invalidSamples,
                             "skipped_samples": skippedSamples
                         ])
+                        break outputLoop
                     case .requestError(_, let err):
                         emitJSON(["event": "error", "message": "Request error: \(err)"])
                     case .requestComplete(_, let result):
@@ -353,9 +357,12 @@ struct OrbitScanEngineMain {
                             ])
                         }
                     case .requestProgress(_, let fraction):
+                        let clamped = min(1.0, max(0.0, fraction))
+                        let overall = min(1.0, (Double(completedCount) + clamped) / Double(max(1, requests.count)))
+                        maxFraction = max(maxFraction, overall)
                         emitJSON([
                             "event": "progress",
-                            "fraction": min(1.0, max(0.0, fraction))
+                            "fraction": maxFraction
                         ])
                     case .inputComplete:
                         emitJSON(["event": "input_complete"])
@@ -369,6 +376,7 @@ struct OrbitScanEngineMain {
                         emitJSON(["event": "notice", "message": "Automatic downsampling applied for memory headroom"])
                     case .processingCancelled:
                         emitJSON(["event": "cancelled"])
+                        break outputLoop
                     case .requestProgressInfo(_, let info):
                         var payload: [String: Any] = ["event": "progress_info"]
                         if let eta = info.estimatedRemainingTime {

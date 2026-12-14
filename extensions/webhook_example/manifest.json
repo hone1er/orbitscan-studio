@@ -1,12 +1,64 @@
 {
   "id": "webhook-example",
   "name": "Webhook / Slicer Export Example",
-  "version": "1.0.0",
-  "description": "Minimal reference extension showing how to receive calibrated STLs from OrbitScan Studio and forward them to a slicer, print farm, or custom webhook.",
+  "version": "1.1.0",
+  "category": "automation",
+  "description": "Reference extension showing how to receive calibrated STLs or upstream pipeline artifacts/outputs, enrich reports, and chain seamlessly with downstream extensions.",
   "icon": "🧩",
   "url": "http://127.0.0.1:8510",
   "standalone_url": "http://127.0.0.1:8510",
   "supports_reply": true,
+  "inputs": [
+    {
+      "name": "stl_base64",
+      "type": "mesh",
+      "required": false,
+      "description": "Optional calibrated STL/3MF/OBJ mesh from session or upstream step"
+    },
+    {
+      "name": "artifacts_in",
+      "type": "artifacts",
+      "required": false,
+      "description": "Optional forwarded artifacts from an upstream pipeline step"
+    },
+    {
+      "name": "upstream",
+      "type": "json",
+      "required": false,
+      "description": "Structured metadata and outputs from the previous pipeline step"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "summary_text",
+      "type": "string",
+      "description": "Formatted job and upstream summary text suitable for downstream notes"
+    },
+    {
+      "name": "report_filename",
+      "type": "string",
+      "description": "Generated JSON pipeline report filename (pipeline_report.json)"
+    },
+    {
+      "name": "forwarded_model",
+      "type": "string",
+      "description": "Filename of the forwarded or promoted 3D mesh artifact, if present"
+    },
+    {
+      "name": "tag",
+      "type": "string",
+      "description": "Workflow QA/release tag applied to this export"
+    },
+    {
+      "name": "upstream_job_id",
+      "type": "string",
+      "description": "Job ID of the upstream step when chained in a pipeline"
+    }
+  ],
+  "events": [
+    "job.completed",
+    "job.artifact_ready"
+  ],
   "fields": [
     {
       "name": "material",
@@ -20,6 +72,19 @@
       "label": "Print / Export Note",
       "type": "text",
       "placeholder": "e.g., 4 perimeters, 25% gyroid infill"
+    },
+    {
+      "name": "tag",
+      "label": "Workflow Tag",
+      "type": "text",
+      "default": "qa-verified",
+      "placeholder": "e.g., qa-verified, batch-04"
+    },
+    {
+      "name": "include_upstream_summary",
+      "label": "Include Upstream Summary",
+      "type": "checkbox",
+      "default": true
     }
   ]
 }
