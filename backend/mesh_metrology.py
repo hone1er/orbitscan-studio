@@ -13,15 +13,19 @@ and PLY files with a quantitative metrology report.
 from __future__ import annotations
 
 import json
+import math
 import threading
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import cv2
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 import trimesh
 from PIL import Image
 
+from backend.cad_cleanup import close_mesh_watertight
 from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary
 
 _TLS = threading.local()
@@ -384,6 +388,443 @@ def solve_umeyama_2d(src_xy: np.ndarray, dst_xy: np.ndarray) -> Tuple[float, np.
     return scale, R, t, rms, max_err
 
 
+def _sample_face_albedo_lab(
+    faces: np.ndarray,
+    uv: Optional[np.ndarray],
+    albedo_rgb: Optional[np.ndarray],
+) -> Optional[np.ndarray]:
+    """Sample mean CIE LAB color per triangle from UV coordinates and albedo texture."""
+    if uv is None or albedo_rgb is None or len(faces) == 0:
+        return None
+    if len(uv) <= int(faces.max()):
+        return None
+    tex_h, tex_w = albedo_rgb.shape[:2]
+    if tex_h < 2 or tex_w < 2:
+        return None
+    face_uv = np.mean(uv[faces], axis=1)  # (F, 2)
+    px = np.clip(np.round(np.clip(face_uv[:, 0], 0.0, 1.0) * (tex_w - 1)).astype(np.int32), 0, tex_w - 1)
+    py = np.clip(np.round((1.0 - np.clip(face_uv[:, 1], 0.0, 1.0)) * (tex_h - 1)).astype(np.int32), 0, tex_h - 1)
+    rgb_f = albedo_rgb[py, px]  # (F, 3) uint8
+    lab_f = cv2.cvtColor(rgb_f.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
+    return lab_f
+
+
+def _face_normals_and_areas(verts: np.ndarray, faces: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute unit face normals and triangle areas."""
+    fv = verts[faces]
+    cross = np.cross(fv[:, 1] - fv[:, 0], fv[:, 2] - fv[:, 0])
+    lens = np.linalg.norm(cross, axis=1)
+    areas = 0.5 * lens
+    normals = cross / np.maximum(lens[:, None], 1e-12)
+    return normals, areas
+
+
+def _connected_face_components(n_verts: int, faces: np.ndarray) -> Tuple[int, np.ndarray]:
+    """Partition triangles into connected components via vertex adjacency graph."""
+    if len(faces) == 0:
+        return 0, np.empty(0, dtype=np.int32)
+    u = np.concatenate([faces[:, 0], faces[:, 1], faces[:, 2]])
+    v = np.concatenate([faces[:, 1], faces[:, 2], faces[:, 0]])
+    rows = np.concatenate([u, v])
+    cols = np.concatenate([v, u])
+    data = np.ones(len(rows), dtype=np.int8)
+    adj = csr_matrix((data, (rows, cols)), shape=(n_verts, n_verts))
+    n_comp, v_labels = connected_components(adj, directed=False)
+    f_labels = v_labels[faces[:, 0]]
+    return int(n_comp), f_labels
+
+
+def extract_handheld_foreground_mesh(
+    verts_leveled_mm: np.ndarray,
+    faces: np.ndarray,
+    *,
+    uv: Optional[np.ndarray] = None,
+    albedo_rgb: Optional[np.ndarray] = None,
+    close_watertight: bool = True,
+    taubin_iterations: int = 4,
+) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+    """Surgically remove background support planes (carpet/table/floor), extract the
+    salient central 3D foreground object, and close it into a watertight solid.
+
+    Used for uncalibrated handheld scans (`calibrated == False`) instead of blind
+    turntable-radius cropping.
+    """
+    verts = np.asarray(verts_leveled_mm, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64)
+    if len(faces) < 4 or len(verts) < 4:
+        empty = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+        return empty, {"support_plane_removed": False, "components_evaluated": 0, "closure_method": "none"}
+
+    face_lab = _sample_face_albedo_lab(faces, uv, albedo_rgb)
+    f_normals, f_areas = _face_normals_and_areas(verts, faces)
+    f_verts = verts[faces]
+    f_z_mean = np.mean(f_verts[:, :, 2], axis=1)
+    f_z_max = np.max(f_verts[:, :, 2], axis=1)
+    f_xy_mean = np.mean(f_verts[:, :, :2], axis=1)
+    f_nz_abs = np.abs(f_normals[:, 2])
+
+    bbox_ext = verts.max(axis=0) - verts.min(axis=0)
+    bbox_diag = float(np.linalg.norm(bbox_ext))
+    total_area = max(float(np.sum(f_areas)), 1e-9)
+
+    # Pass 1: Determine whether an extended horizontal support plane (carpet/table/floor) exists at Z ~= 0
+    cand_band = max(2.5, 0.016 * bbox_diag)
+    plane_cand = (np.abs(f_z_mean) <= cand_band) & (f_nz_abs >= 0.65)
+    plane_area_frac = float(np.sum(f_areas[plane_cand])) / total_area
+    plane_face_frac = float(np.mean(plane_cand))
+
+    elev_thresh = max(6.0, 0.025 * bbox_diag)
+    elev_mask = f_z_mean > elev_thresh
+    support_plane_detected = False
+    if int(np.sum(plane_cand)) >= 20 and int(np.sum(elev_mask)) >= 20 and plane_area_frac >= 0.16:
+        p_xy = f_xy_mean[plane_cand]
+        e_xy = f_xy_mean[elev_mask]
+        p_span = p_xy.max(axis=0) - p_xy.min(axis=0)
+        e_span = e_xy.max(axis=0) - e_xy.min(axis=0)
+        p_xy_area = max(float(p_span[0] * p_span[1]), 1e-6)
+        e_xy_area = max(float(e_span[0] * e_span[1]), 1e-6)
+        p_xy_diag = float(np.hypot(p_span[0], p_span[1]))
+        e_xy_diag = max(float(np.hypot(e_span[0], e_span[1])), 1e-6)
+        if p_xy_area >= 1.35 * e_xy_area or p_xy_diag >= 1.18 * e_xy_diag or plane_face_frac >= 0.28:
+            support_plane_detected = True
+
+    plane_lab_median: Optional[np.ndarray] = None
+    scene_xy_center = np.mean(verts[:, :2], axis=0)
+    scene_xy_radius = max(float(np.percentile(np.hypot(verts[:, 0] - scene_xy_center[0], verts[:, 1] - scene_xy_center[1]), 92)), 1e-3)
+    keep_mask = np.ones(len(faces), dtype=bool)
+    z_cut_applied = 0.0
+
+    if support_plane_detected:
+        p_z = f_z_mean[plane_cand]
+        plane_z0 = float(np.median(p_z))
+        mad_z = float(np.median(np.abs(p_z - plane_z0)))
+        # Adaptive roughness sigma: ~0.6mm for smooth desks, ~3-6mm for plush carpet
+        sigma_z = float(np.clip(1.4826 * mad_z, 0.55, max(2.0, 0.015 * bbox_diag)))
+
+        w_plane = f_areas[plane_cand]
+        w_sum = max(float(np.sum(w_plane)), 1e-9)
+        scene_xy_center = np.sum(f_xy_mean[plane_cand] * w_plane[:, None], axis=0) / w_sum
+        r_plane = np.hypot(f_xy_mean[plane_cand, 0] - scene_xy_center[0], f_xy_mean[plane_cand, 1] - scene_xy_center[1])
+        scene_xy_radius = max(float(np.percentile(r_plane, 92)), 1e-3)
+
+        if face_lab is not None:
+            plane_lab_median = np.median(face_lab[plane_cand], axis=0)
+
+        # Normal-aware Pass-1 plane cut: aggressively removes horizontal carpet/table fibers
+        # while preserving vertical object sidewalls down close to the contact line
+        horiz_margin = max(2.2, min(8.5, 3.0 * sigma_z))
+        wall_margin = max(1.0, min(3.8, 1.3 * sigma_z))
+        z_cut_applied = horiz_margin
+
+        is_flat_floor = (f_nz_abs >= 0.58) & (f_z_mean <= plane_z0 + horiz_margin)
+        is_below_floor = f_z_max <= plane_z0 + wall_margin
+        is_low_skirt = f_z_mean <= plane_z0 + wall_margin
+        keep_mask = ~(is_flat_floor | is_below_floor | is_low_skirt)
+
+        # Pass 2: Secondary RANSAC check on any residual warped/tilted carpet apron near floor level
+        rem_idx = np.flatnonzero(keep_mask)
+        if len(rem_idx) >= 200:
+            rem_z = f_z_mean[rem_idx]
+            z_span_rem = max(float(np.percentile(rem_z, 98) - plane_z0), 1e-3)
+            low_rem = rem_idx[(rem_z <= plane_z0 + max(horiz_margin * 2.4, 0.14 * z_span_rem)) & (f_nz_abs[rem_idx] >= 0.68)]
+            if len(low_rem) >= max(80, int(0.18 * len(rem_idx))):
+                low_pts = verts[np.unique(faces[low_rem].reshape(-1))]
+                n2, d2 = fit_dominant_mat_plane_ransac(low_pts, iterations=180, seed=101)
+                if abs(float(n2[2])) >= 0.85:
+                    f_dist2 = np.abs(np.mean(verts[faces[rem_idx]], axis=1) @ n2 + d2)
+                    in2 = (f_dist2 <= max(2.0, 2.5 * sigma_z)) & (f_nz_abs[rem_idx] >= 0.65)
+                    # Only strip if it's predominantly in the outer apron or matches support color
+                    in2_idx = rem_idx[in2]
+                    if len(in2_idx) >= 50:
+                        r2 = np.hypot(f_xy_mean[in2_idx, 0] - scene_xy_center[0], f_xy_mean[in2_idx, 1] - scene_xy_center[1])
+                        outer_frac = float(np.mean(r2 > 0.45 * scene_xy_radius))
+                        color_close = True
+                        if face_lab is not None and plane_lab_median is not None:
+                            de2 = float(np.linalg.norm(np.median(face_lab[in2_idx], axis=0) - plane_lab_median))
+                            color_close = de2 < 22.0
+                        if outer_frac >= 0.55 and color_close:
+                            keep_mask[in2_idx] = False
+
+    surv_faces = faces[keep_mask]
+    surv_lab = face_lab[keep_mask] if face_lab is not None else None
+    if len(surv_faces) < 4:
+        surv_faces = faces
+        surv_lab = face_lab
+
+    # Weld coincident 3D vertices BEFORE connected-component partitioning!
+    # RealityKit textured OBJs split vertices across UV seams; without spatial welding,
+    # a single solid object fractures into separate UV-chart components.
+    used_v, inv_v = np.unique(surv_faces.reshape(-1), return_inverse=True)
+    raw_c_verts = verts[used_v]
+    raw_c_faces = inv_v.reshape(-1, 3)
+    weld_eps = max(1e-4, 1e-5 * bbox_diag)
+    v_keys = np.round(raw_c_verts / weld_eps).astype(np.int64)
+    _, first_v, weld_inv = np.unique(v_keys, axis=0, return_index=True, return_inverse=True)
+    c_verts = raw_c_verts[first_v].copy()
+    c_faces = weld_inv[raw_c_faces]
+    c_normals, c_areas = _face_normals_and_areas(c_verts, c_faces)
+
+    n_comp, f_comp = _connected_face_components(len(c_verts), c_faces)
+    comp_counts = np.bincount(f_comp, minlength=n_comp)
+    min_faces = max(20, int(0.0008 * len(c_faces)))
+
+    best_comp = -1
+    best_score = -1.0
+    evaluated = 0
+    for cid in range(n_comp):
+        cnt = int(comp_counts[cid])
+        if cnt < min_faces:
+            continue
+        evaluated += 1
+        cmask = f_comp == cid
+        cf = c_faces[cmask]
+        cv_idx = np.unique(cf.reshape(-1))
+        cv = c_verts[cv_idx]
+        comp_area = float(np.sum(c_areas[cmask]))
+
+        # 1. Centrality to scene center (user aims camera at the target part)
+        comp_xy = cv[:, :2].mean(axis=0)
+        dist_xy = float(np.hypot(comp_xy[0] - scene_xy_center[0], comp_xy[1] - scene_xy_center[1]))
+        centrality = math.exp(-2.4 * ((dist_xy / max(scene_xy_radius, 1e-3)) ** 2))
+
+        # 2. Outer-rim penalty (rejects curled carpet perimeters & background room walls)
+        if support_plane_detected:
+            v_r = np.hypot(cv[:, 0] - scene_xy_center[0], cv[:, 1] - scene_xy_center[1])
+            rim_frac = float(np.mean(v_r > 0.72 * scene_xy_radius))
+            rim_factor = max(0.05, 1.0 - 0.92 * rim_frac)
+        else:
+            rim_factor = 1.0
+
+        # 3. 3D elevation & compactness above support plane
+        z_lo, z_hi = np.percentile(cv[:, 2], [2, 98])
+        z_span = max(0.0, float(z_hi - z_lo))
+        xy_ext = cv[:, :2].max(axis=0) - cv[:, :2].min(axis=0)
+        xy_diag = max(float(np.hypot(xy_ext[0], xy_ext[1])), 1e-3)
+        elev_ratio = min(1.0, (z_span / xy_diag) / 0.14)
+
+        # 4. Normal diversity (3D parts have varied normals; residual flat sheets have parallel normals)
+        cn = c_normals[cmask]
+        ca = c_areas[cmask]
+        mean_n = np.sum(cn * ca[:, None], axis=0) / max(comp_area, 1e-9)
+        mean_n_len = float(np.linalg.norm(mean_n))
+        normal_div = min(1.0, (1.0 - mean_n_len) * 2.4 + 0.22)
+
+        # 5. Albedo/LAB color contrast against support plane (when textured)
+        color_factor = 1.0
+        if surv_lab is not None and plane_lab_median is not None:
+            comp_lab = np.median(surv_lab[cmask], axis=0)
+            delta_e = float(np.linalg.norm(comp_lab - plane_lab_median))
+            color_factor = 1.0 + 2.2 * min(1.0, delta_e / 32.0)
+
+        size_factor = (max(comp_area, 1e-3) ** 0.32) * math.log1p(cnt)
+        score = size_factor * centrality * rim_factor * (0.30 + 0.70 * elev_ratio) * normal_div * color_factor
+
+        if score > best_score:
+            best_score = score
+            best_comp = cid
+
+    if best_comp < 0:
+        best_comp = int(np.argmax(comp_counts))
+
+    win_mask = f_comp == best_comp
+    win_faces = c_faces[win_mask]
+    win_lab = surv_lab[win_mask] if surv_lab is not None else None
+
+    # Surgical collar trim: strip any carpet/table-colored skirt fused onto the part's bottom
+    if support_plane_detected and win_lab is not None and plane_lab_median is not None and len(win_faces) >= 80:
+        wv_idx = np.unique(win_faces.reshape(-1))
+        wz_min = float(c_verts[wv_idx, 2].min())
+        wz_max = float(c_verts[wv_idx, 2].max())
+        wz_span = max(wz_max - wz_min, 1e-3)
+        wf_z = np.mean(c_verts[win_faces, 2], axis=1)
+        upper_mask = wf_z >= wz_min + 0.25 * wz_span
+        if int(np.sum(upper_mask)) >= 25:
+            part_lab_median = np.median(win_lab[upper_mask], axis=0)
+            part_plane_de = float(np.linalg.norm(part_lab_median - plane_lab_median))
+            if part_plane_de >= 18.0:
+                d_to_plane = np.linalg.norm(win_lab - plane_lab_median[None, :], axis=1)
+                d_to_part = np.linalg.norm(win_lab - part_lab_median[None, :], axis=1)
+                collar = (wf_z <= wz_min + 0.16 * wz_span) & (d_to_plane < 0.70 * d_to_part)
+                if int(np.sum(~collar)) >= max(40, int(0.45 * len(win_faces))):
+                    win_faces = win_faces[~collar]
+
+    final_v_idx, final_inv = np.unique(win_faces.reshape(-1), return_inverse=True)
+    part_mesh = trimesh.Trimesh(
+        vertices=c_verts[final_v_idx].copy(),
+        faces=final_inv.reshape(-1, 3),
+        process=True,
+    )
+
+    # Keep largest component after collar trim
+    comps = part_mesh.split(only_watertight=False)
+    if len(comps) > 1:
+        comps.sort(key=lambda m: len(m.faces), reverse=True)
+        part_mesh = comps[0]
+
+    # Rigidly align handheld part's XY yaw to its principal horizontal axes & center at XY=(0,0)
+    # so exported STL sits straight on the 3D printer build plate and AABB matches true L x W x H!
+    pv = np.asarray(part_mesh.vertices, dtype=np.float64).copy()
+    xy_mean = pv[:, :2].mean(axis=0)
+    xy_centered = pv[:, :2] - xy_mean
+    cov_xy = (xy_centered.T @ xy_centered) / max(len(pv), 1)
+    ev, evec = np.linalg.eigh(cov_xy)
+    ord_xy = np.argsort(ev)[::-1]
+    R_xy_pca = evec[:, ord_xy]
+    if np.linalg.det(R_xy_pca) < 0:
+        R_xy_pca[:, 1] *= -1.0
+    pv[:, :2] = xy_centered @ R_xy_pca
+    part_mesh.vertices = pv
+
+    closure_info: Dict[str, Any] = {"closure_method": "none", "is_watertight": bool(part_mesh.is_watertight)}
+    if close_watertight:
+        part_mesh, closure_info = close_mesh_watertight(
+            part_mesh,
+            taubin_iterations=taubin_iterations,
+        )
+    else:
+        min_z = float(part_mesh.vertices[:, 2].min())
+        part_mesh.vertices[:, 2] -= min_z
+
+    diag = {
+        "support_plane_removed": bool(support_plane_detected),
+        "support_z_margin_mm": round(float(z_cut_applied), 3),
+        "components_evaluated": int(evaluated),
+        "selected_component_score": round(float(best_score), 3) if best_score > 0 else 0.0,
+        "closure_method": closure_info["closure_method"],
+        "is_watertight": bool(part_mesh.is_watertight),
+    }
+    return part_mesh, diag
+
+
+def rescale_session_mesh(
+    output_dir: Path,
+    *,
+    known_dimension_mm: float,
+    axis: str = "longest",
+    measured_mm: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Uniformly rescale a reconstructed session mesh to match a known physical dimension (mm).
+
+    Updates `calibrated_part_mm.{stl,obj,ply}` and `metrology_report.json` cleanly.
+    """
+    if not isinstance(known_dimension_mm, (int, float)) or not math.isfinite(float(known_dimension_mm)):
+        raise ValueError("known_dimension_mm must be a finite positive number")
+    known_mm = float(known_dimension_mm)
+    if known_mm <= 0.05 or known_mm > 50_000.0:
+        raise ValueError("known_dimension_mm must be between 0.05 and 50000 mm")
+
+    axis_norm = str(axis or "longest").strip().lower()
+    if axis_norm not in ("longest", "x", "y", "z"):
+        raise ValueError("axis must be one of: longest, x, y, z")
+
+    stl_path = output_dir / "calibrated_part_mm.stl"
+    if not stl_path.exists():
+        raise FileNotFoundError("No reconstructed STL found in session output directory")
+
+    mesh = trimesh.load(str(stl_path), force="mesh")
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise ValueError("Reconstructed STL mesh is empty or invalid")
+
+    prev_ext = np.asarray(mesh.extents, dtype=np.float64)
+    prev_dims = {
+        "x": round(float(prev_ext[0]), 2),
+        "y": round(float(prev_ext[1]), 2),
+        "z": round(float(prev_ext[2]), 2),
+    }
+
+    if measured_mm is not None:
+        if not isinstance(measured_mm, (int, float)) or not math.isfinite(float(measured_mm)) or float(measured_mm) <= 1e-4:
+            raise ValueError("measured_mm must be a finite positive number")
+        ref_dim = float(measured_mm)
+    elif axis_norm == "longest":
+        try:
+            obb_box = mesh.bounding_box_oriented
+            prim = getattr(obb_box, "primitive", None)
+            obb_ext = np.asarray(prim.extents if prim is not None else obb_box.extents, dtype=np.float64)
+            ref_dim = float(np.max(obb_ext))
+        except Exception:
+            ref_dim = float(np.max(prev_ext))
+    elif axis_norm == "x":
+        ref_dim = float(prev_ext[0])
+    elif axis_norm == "y":
+        ref_dim = float(prev_ext[1])
+    else:
+        ref_dim = float(prev_ext[2])
+
+    if not math.isfinite(ref_dim) or ref_dim <= 1e-6:
+        raise ValueError(f"Current mesh extent along '{axis_norm}' is zero; cannot rescale")
+
+    scale_mult = known_mm / ref_dim
+    if not math.isfinite(scale_mult) or scale_mult <= 1e-4 or scale_mult >= 1e4:
+        raise ValueError("Computed scale factor is outside safe bounds (1e-4 .. 1e4)")
+
+    # Rescale around XY centroid while keeping resting base cleanly seated at Z = 0
+    v = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    xy_c = v[:, :2].mean(axis=0)
+    z_min = float(v[:, 2].min())
+    v[:, :2] = (v[:, :2] - xy_c) * scale_mult + xy_c
+    v[:, 2] = (v[:, 2] - z_min) * scale_mult
+    mesh.vertices = v
+
+    obj_path = output_dir / "calibrated_part_mm.obj"
+    ply_path = output_dir / "calibrated_part_mm.ply"
+    mesh.export(stl_path)
+    mesh.export(obj_path)
+    mesh.export(ply_path)
+
+    new_ext = np.asarray(mesh.extents, dtype=np.float64)
+    new_dims = {
+        "x": round(float(new_ext[0]), 2),
+        "y": round(float(new_ext[1]), 2),
+        "z": round(float(new_ext[2]), 2),
+    }
+    vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 3) if mesh.is_watertight else None
+    area_cm2 = round(float(mesh.area) / 100.0, 2)
+
+    report_path = output_dir / "metrology_report.json"
+    report: Dict[str, Any] = {}
+    if report_path.exists():
+        try:
+            report = json.loads(report_path.read_text())
+        except Exception:
+            report = {}
+
+    prev_scale = float(report.get("scale_factor_applied") or 1000.0)
+    report.update({
+        "calibrated": True,
+        "calibration_method": "handheld_known_dimension",
+        "scale_factor_applied": round(prev_scale * scale_mult, 6),
+        "rescale_multiplier": round(scale_mult, 6),
+        "known_dimension_calibration": {
+            "known_dimension_mm": round(known_mm, 3),
+            "axis": axis_norm,
+            "measured_mm": round(ref_dim, 3),
+            "multiplier": round(scale_mult, 6),
+        },
+        "dimensions_mm": new_dims,
+        "triangle_count": int(len(mesh.faces)),
+        "vertex_count": int(len(mesh.vertices)),
+        "is_watertight": bool(mesh.is_watertight),
+        "volume_cm3": vol_cm3,
+        "surface_area_cm2": area_cm2,
+        "outputs": {
+            **(report.get("outputs") or {}),
+            "stl": str(stl_path),
+            "obj": str(obj_path),
+            "ply": str(ply_path),
+        },
+    })
+    report_path.write_text(json.dumps(report, indent=2))
+
+    return {
+        "ok": True,
+        "scale_factor": round(scale_mult, 6),
+        "previous_dimensions_mm": prev_dims,
+        "dimensions_mm": new_dims,
+        "metrology": report,
+    }
+
+
 def calibrate_and_export_mesh(
     raw_mesh_path: Path,
     output_dir: Path,
@@ -507,47 +948,63 @@ def calibrate_and_export_mesh(
     full_obj_path = output_dir / "calibrated_with_mat.obj"
     full_calibrated.export(full_obj_path)
 
-    # 4. Crop away the calibration mat cleanly (below z_crop_mm and outside part placement radius)
-    part_radius_mm = (layout["part_zone_diameter_mm"] / 2.0) * 1.12  # Slight 12% margin around placement circle
-    face_verts_mm = verts_mm[faces]
-    face_z_max = np.max(face_verts_mm[:, :, 2], axis=1)
-    face_r_min = np.min(np.hypot(face_verts_mm[:, :, 0], face_verts_mm[:, :, 1]), axis=1)
-
-    keep_mask = face_z_max > z_crop_mm
-    if calibrated and crop_outside_mat_zone:
-        keep_mask &= face_r_min <= part_radius_mm
-
-    if int(np.sum(keep_mask)) >= 4:
-        cropped_faces = faces[keep_mask]
-        # Remap vertex indices cleanly
-        used_verts, inv_idx = np.unique(cropped_faces.reshape(-1), return_inverse=True)
-        part_verts = verts_mm[used_verts].copy()
-        part_faces = inv_idx.reshape(-1, 3)
-
-        part_mesh = trimesh.Trimesh(vertices=part_verts, faces=part_faces, process=True)
-
-        # Keep largest connected component to remove stray floating noise specks
-        if keep_largest_component:
-            comps = part_mesh.split(only_watertight=False)
-            if len(comps) > 1:
-                comps.sort(key=lambda m: len(m.faces), reverse=True)
-                part_mesh = comps[0]
-
-        # Clamp resting base cleanly to Z = 0.0 mm
-        min_z = float(part_mesh.vertices[:, 2].min())
-        part_mesh.vertices[:, 2] -= min_z
+    # 4. Separate target object from calibration mat OR handheld background surface
+    handheld_diag: Optional[Dict[str, Any]] = None
+    if not calibrated:
+        # Handheld / no-mat path: NEVER apply blind turntable-radius cropping!
+        # Run surgical multi-pass RANSAC support-plane removal, salient foreground
+        # extraction (centrality + elevation + normal diversity + color contrast),
+        # and guaranteed watertight solid closure.
+        part_mesh, handheld_diag = extract_handheld_foreground_mesh(
+            verts_mm,
+            faces,
+            uv=uv,
+            albedo_rgb=albedo_rgb,
+            close_watertight=True,
+            taubin_iterations=4,
+        )
     else:
-        part_mesh = full_calibrated.copy()
-        min_z = float(part_mesh.vertices[:, 2].min())
-        part_mesh.vertices[:, 2] -= min_z
+        # Calibrated ArUco mat path: crop cleanly below z_crop_mm and outside part placement radius
+        part_radius_mm = (layout["part_zone_diameter_mm"] / 2.0) * 1.12  # Slight 12% margin around placement circle
+        face_verts_mm = verts_mm[faces]
+        face_z_max = np.max(face_verts_mm[:, :, 2], axis=1)
+        face_r_min = np.min(np.hypot(face_verts_mm[:, :, 0], face_verts_mm[:, :, 1]), axis=1)
 
-    # Fix normals & attempt gentle hole repair
-    try:
-        trimesh.repair.fix_normals(part_mesh)
-        if not part_mesh.is_watertight:
-            trimesh.repair.fill_holes(part_mesh)
-    except Exception:
-        pass
+        keep_mask = face_z_max > z_crop_mm
+        if crop_outside_mat_zone:
+            keep_mask &= face_r_min <= part_radius_mm
+
+        if int(np.sum(keep_mask)) >= 4:
+            cropped_faces = faces[keep_mask]
+            # Remap vertex indices cleanly
+            used_verts, inv_idx = np.unique(cropped_faces.reshape(-1), return_inverse=True)
+            part_verts = verts_mm[used_verts].copy()
+            part_faces = inv_idx.reshape(-1, 3)
+
+            part_mesh = trimesh.Trimesh(vertices=part_verts, faces=part_faces, process=True)
+
+            # Keep largest connected component to remove stray floating noise specks
+            if keep_largest_component:
+                comps = part_mesh.split(only_watertight=False)
+                if len(comps) > 1:
+                    comps.sort(key=lambda m: len(m.faces), reverse=True)
+                    part_mesh = comps[0]
+
+            # Clamp resting base cleanly to Z = 0.0 mm
+            min_z = float(part_mesh.vertices[:, 2].min())
+            part_mesh.vertices[:, 2] -= min_z
+        else:
+            part_mesh = full_calibrated.copy()
+            min_z = float(part_mesh.vertices[:, 2].min())
+            part_mesh.vertices[:, 2] -= min_z
+
+        # Fix normals & attempt gentle hole repair
+        try:
+            trimesh.repair.fix_normals(part_mesh)
+            if not part_mesh.is_watertight:
+                trimesh.repair.fill_holes(part_mesh)
+        except Exception:
+            pass
 
     # 5. Export CAD-ready millimeter STL, OBJ, and PLY
     stl_path = output_dir / "calibrated_part_mm.stl"
@@ -564,7 +1021,7 @@ def calibrate_and_export_mesh(
 
     report = {
         "calibrated": calibrated,
-        "calibration_method": "ortho_mesh_aruco_metrology" if calibrated else "uncalibrated_default_meters_to_mm",
+        "calibration_method": "ortho_mesh_aruco_metrology" if calibrated else "uncalibrated_handheld_foreground_extract",
         "preset": preset_name,
         "printer_scale_factor": printer_scale_factor,
         "markers_detected_on_mesh": markers_found,
@@ -572,6 +1029,7 @@ def calibrate_and_export_mesh(
         "scale_factor_applied": round(float(scale_mm_per_unit), 6),
         "rms_error_mm": round(float(rms_error_mm), 4) if rms_error_mm is not None else None,
         "max_error_mm": round(float(max_error_mm), 4) if max_error_mm is not None else None,
+        "handheld_extraction": handheld_diag,
         "dimensions_mm": {
             "x": round(float(extents[0]), 2),
             "y": round(float(extents[1]), 2),
