@@ -73,7 +73,9 @@ def compute_mesh_stats(mesh: trimesh.Trimesh) -> Dict[str, Any]:
     """Compute intrinsic topology, extent, and OBB stats for a mesh."""
     aabb = np.sort(np.asarray(mesh.extents, dtype=np.float64))[::-1]
     try:
-        obb_raw = np.asarray(mesh.bounding_box_oriented.extents, dtype=np.float64)
+        obb_box = mesh.bounding_box_oriented
+        prim = getattr(obb_box, "primitive", None)
+        obb_raw = np.asarray(prim.extents if prim is not None else obb_box.extents, dtype=np.float64)
         obb = np.sort(obb_raw)[::-1]
     except Exception:
         obb = aabb.copy()
