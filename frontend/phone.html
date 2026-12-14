@@ -214,6 +214,9 @@
     button:active:not(:disabled) { transform: scale(0.975); }
     button:disabled { opacity: 0.48; cursor: not-allowed; }
     button.secondary { background: var(--panel2); white-space: nowrap; }
+    .controls .camera-row { gap: 7px; }
+    .controls .camera-row select { flex: 1 1 154px; min-width: 148px; font-size: 12.5px; padding: 9px 36px 9px 10px; }
+    .controls .camera-row button.secondary { flex: 0 0 auto; font-size: 12px; padding: 9px 9px; }
     button.secondary.active {
       background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan);
     }
@@ -536,7 +539,8 @@
             <label>
               Scan Mode / Mat Preset
               <select id="benchMatPresetSelect">
-                <option value="standard" selected>Standard Mat / Handheld (No Mat)</option>
+                <option value="handheld" selected>Handheld (No Mat · Anywhere)</option>
+                <option value="standard">Standard Mat (up to 180 mm)</option>
                 <option value="xl_450">XL Large Parts (up to 450 mm)</option>
                 <option value="macro">Macro Mat (Small parts)</option>
               </select>
@@ -548,9 +552,9 @@
           </div>
 
           <div class="preflight-strip">
-            <div class="preflight-step"><b>1. Prep</b>Tape part flat on ArUco mat</div>
-            <div class="preflight-step"><b>2. Light</b>Ring light ON · CPL glare zero</div>
-            <div class="preflight-step"><b>3. Scan</b>Tap Start · mount in cradle</div>
+            <div class="preflight-step" id="preflightStep1"><b>1. Surface</b>Place part on textured matte surface</div>
+            <div class="preflight-step" id="preflightStep2"><b>2. Orbit 360°</b>Walk smoothly at low, mid &amp; high angles</div>
+            <div class="preflight-step" id="preflightStep3"><b>3. Overlap</b>Overlap shots by 60–70% (24–48 pics)</div>
           </div>
 
           <div id="startError" class="start-error"></div>
@@ -585,8 +589,8 @@
           <button id="btnFinishBuild" class="finish-btn" style="display:none;">Finish &amp; Build →</button>
         </div>
       </div>
-      <div class="row">
-        <select id="cameraSelect" aria-label="Rear Lens"><option value="">Rear Camera (Auto)</option></select>
+      <div class="row camera-row">
+        <select id="cameraSelect" aria-label="Rear Lens"><option value="">Rear Lens (Auto)</option></select>
         <button class="secondary" id="btnLockAeAf" aria-label="Lock focus and exposure" title="Lock focus & exposure for consistent photogrammetry lighting">AE/AF Lock</button>
         <button class="secondary" id="btnTorch" aria-label="Toggle camera torch">Torch: Off</button>
       </div>
@@ -1543,6 +1547,21 @@
     // Periodic background clock drift refresh
     setInterval(runClockSyncBurst, 15000);
 
+    function syncPhoneScanModeTips() {
+      const mode = document.getElementById("benchMatPresetSelect")?.value || "handheld";
+      const s1 = document.getElementById("preflightStep1");
+      const s2 = document.getElementById("preflightStep2");
+      const s3 = document.getElementById("preflightStep3");
+      const rHint = document.getElementById("reticleHint");
+      const isHandheld = mode === "handheld";
+      if (s1) s1.innerHTML = isHandheld ? "<b>1. Surface</b>Place part on textured matte surface" : "<b>1. Prep</b>Tape part flat on ArUco mat";
+      if (s2) s2.innerHTML = isHandheld ? "<b>2. Orbit 360°</b>Walk smoothly at low, mid &amp; high angles" : "<b>2. Light</b>Even lighting · minimize specular glare";
+      if (s3) s3.innerHTML = isHandheld ? "<b>3. Overlap</b>Overlap shots by 60–70% (24–48 pics)" : "<b>3. Scan</b>Tap Start · capture 3 elevation rings";
+      if (rHint) rHint.textContent = isHandheld ? "Keep whole part centered · overlap 60–70%" : "Keep mat ArUco border visible";
+    }
+    document.getElementById("benchMatPresetSelect")?.addEventListener("change", syncPhoneScanModeTips);
+    syncPhoneScanModeTips();
+
     btnStart.addEventListener("click", async () => {
       btnStart.disabled = true;
       btnStart.textContent = sessionId ? "Starting Camera…" : "Creating Scan Session…";
@@ -1551,7 +1570,8 @@
         // Standalone downstairs flow: auto-create session with Autopilot config if opened without ?session=
         if (!sessionId) {
           const partName = document.getElementById("benchPartName").value.trim() || `Bench Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-          const matPreset = document.getElementById("benchMatPresetSelect").value || "standard";
+          const rawMode = document.getElementById("benchMatPresetSelect").value || "handheld";
+          const matPreset = rawMode === "handheld" ? "standard" : rawMode;
           const createRes = await fetch("/api/sessions", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
