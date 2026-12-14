@@ -1,7 +1,7 @@
 # Print Guide — Manual Lazy Susan (608ZZ Bearing + 6mm BBs)
 
 > **Target Bed:** 220×220 mm Bed (`220 × 220 mm`)  
-> **Total Plates:** `3` · **Total Printed Pieces:** `4` · **Est. Filament:** `163.6 g` (`~$2.94` @ $18/kg)  
+> **Total Plates:** `3` · **Total Printed Pieces:** `4` · **Est. Filament:** `164.0 g` (`~$2.95` @ $18/kg)  
 > **Recommended Slicer Settings:** 0.20 mm layer height · 3 walls · 15–20% gyroid infill · 0 supports · PLA or PETG.
 
 ## How to Print (1-Click Slicer Workflow)
@@ -16,8 +16,8 @@
 | Plate File | Pieces | Est. PLA | Max Z | Parts Included |
 | :--- | :---: | :---: | :---: | :--- |
 | `plate_01.3mf` | 1 | 105.7 g | 14.5 mm | `02_turntable_platter.stl` |
-| `plate_02.3mf` | 2 | 56.4 g | 12.6 mm | `01_turntable_base.stl`, `05_mat_edge_clips_x4.stl` |
-| `plate_03.3mf` | 1 | 1.5 g | 1.4 mm | `06_ball_cage_6mm_x16.stl` |
+| `plate_02.3mf` | 2 | 56.9 g | 12.6 mm | `01_turntable_base.stl`, `05_mat_edge_clips_x4.stl` |
+| `plate_03.3mf` | 1 | 1.4 g | 0.8 mm | `06_ball_cage_6mm_x16.stl` |
 
 ## Re-Packing for a Larger Build Plate (e.g., Bambu H2D 325×320 mm or P1S/X1C 256×256 mm)
 

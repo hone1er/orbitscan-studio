@@ -10,14 +10,14 @@
   ],
   "plate_count": 3,
   "total_pieces": 5,
-  "total_est_pla_grams": 169.6,
+  "total_est_pla_grams": 170.1,
   "slicer_notes": "0.20 mm layer height (0.16 mm recommended for glide ring & bushing) \u00b7 3 walls \u00b7 15\u201320% infill \u00b7 0 supports.",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/lazy_susan_zero_hw/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 105.1,
+      "size_kb": 105.4,
       "piece_count": 1,
       "est_pla_grams": 105.7,
       "max_z_mm": 14.5,
@@ -39,18 +39,18 @@
       "plate": 2,
       "file": "cad/print_plates/lazy_susan_zero_hw/plate_02.3mf",
       "filename": "plate_02.3mf",
-      "size_kb": 91.9,
+      "size_kb": 93.4,
       "piece_count": 3,
-      "est_pla_grams": 57.5,
+      "est_pla_grams": 58.0,
       "max_z_mm": 12.6,
       "parts": [
         {
           "filename": "01_turntable_base.stl",
           "qty_on_plate": 1,
-          "grams_each": 56.0,
+          "grams_each": 56.5,
           "dims_mm": [
             153.0,
-            169.9,
+            187.9,
             12.6
           ],
           "description": "Stationary base w/ 608 spindle, 45\u00b0 V-groove, chamfered spokes, beveled 0\u00b0 arrow, rubber-foot recesses & 90.0\u00b0 click arm"
@@ -71,8 +71,8 @@
           "qty_on_plate": 1,
           "grams_each": 0.4,
           "dims_mm": [
-            43.4,
-            6.3,
+            44.0,
+            6.7,
             9.8
           ],
           "description": "4\u00d7 compliant snap-hook edge clips (pin 184mm mat margin, clear all ArUco markers)"

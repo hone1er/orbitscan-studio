@@ -10,22 +10,22 @@
   ],
   "plate_count": 7,
   "total_pieces": 17,
-  "total_est_pla_grams": 879.9,
+  "total_est_pla_grams": 882.0,
   "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20% gyroid infill \u00b7 0 supports \u00b7 PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4\u00d716/20 steel screws anytime!",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 101.6,
+      "size_kb": 101.9,
       "piece_count": 1,
-      "est_pla_grams": 316.8,
+      "est_pla_grams": 316.5,
       "max_z_mm": 38.6,
       "parts": [
         {
           "filename": "01_pedestal_base.stl",
           "qty_on_plate": 1,
-          "grams_each": 316.8,
+          "grams_each": 316.5,
           "dims_mm": [
             209.5,
             204.0,
@@ -61,15 +61,15 @@
       "plate": 3,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_03.3mf",
       "filename": "plate_03.3mf",
-      "size_kb": 87.0,
+      "size_kb": 89.0,
       "piece_count": 4,
-      "est_pla_grams": 24.7,
+      "est_pla_grams": 25.3,
       "max_z_mm": 13.3,
       "parts": [
         {
           "filename": "18_manual_hardware_kit_zero_hw.stl",
           "qty_on_plate": 1,
-          "grams_each": 21.9,
+          "grams_each": 22.6,
           "dims_mm": [
             184.2,
             183.9,
@@ -93,8 +93,8 @@
           "qty_on_plate": 1,
           "grams_each": 0.4,
           "dims_mm": [
-            43.4,
-            6.3,
+            44.0,
+            6.7,
             9.8
           ],
           "description": "4\u00d7 compliant snap-hook mat clips for 02_geared_platter exterior slots"
@@ -102,10 +102,10 @@
         {
           "filename": "05d_idler_spacer_8mm.stl",
           "qty_on_plate": 1,
-          "grams_each": 0.3,
+          "grams_each": 0.2,
           "dims_mm": [
-            12.4,
-            12.4,
+            11.6,
+            11.6,
             8.0
           ],
           "description": "8.0mm M8 shoulder spacer bridging +Y idler arm (Y=138) to 608 inner race (Y=146)"
@@ -116,19 +116,19 @@
       "plate": 4,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_04.3mf",
       "filename": "plate_04.3mf",
-      "size_kb": 32.0,
+      "size_kb": 34.7,
       "piece_count": 3,
-      "est_pla_grams": 84.8,
+      "est_pla_grams": 92.0,
       "max_z_mm": 22.0,
       "parts": [
         {
           "filename": "06_iphone_cradle_magsafe.stl",
           "qty_on_plate": 1,
-          "grams_each": 36.0,
+          "grams_each": 43.3,
           "dims_mm": [
-            134.0,
-            154.0,
-            18.0
+            138.0,
+            152.0,
+            21.0
           ],
           "description": "Rounded open-screen & open-camera universal cradle (82\u00d715mm fits cased Pro Max, 0mm\u00b2 overhangs)"
         },
@@ -160,10 +160,10 @@
       "plate": 5,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_05.3mf",
       "filename": "plate_05.3mf",
-      "size_kb": 52.2,
+      "size_kb": 52.4,
       "piece_count": 3,
-      "est_pla_grams": 48.4,
-      "max_z_mm": 31.6,
+      "est_pla_grams": 46.5,
+      "max_z_mm": 23.1,
       "parts": [
         {
           "filename": "15_zero_hw_glide_ring_r64.stl",
@@ -190,11 +190,11 @@
         {
           "filename": "17_manual_servo_bay_adapter.stl",
           "qty_on_plate": 1,
-          "grams_each": 16.1,
+          "grams_each": 14.2,
           "dims_mm": [
             68.5,
             59.0,
-            31.6
+            23.1
           ],
           "description": "Optional $0 Hardware Manual Kit: Drop-in tilt pivot & 15\u00b0/30\u00b0/45\u00b0/60\u00b0 lock hub for 04b_tower_servo (pop out to motorize!)"
         }
@@ -204,15 +204,15 @@
       "plate": 6,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_06.3mf",
       "filename": "plate_06.3mf",
-      "size_kb": 44.0,
+      "size_kb": 44.3,
       "piece_count": 2,
-      "est_pla_grams": 181.2,
+      "est_pla_grams": 181.0,
       "max_z_mm": 18.0,
       "parts": [
         {
           "filename": "04a_outrigger_rail_left.stl",
           "qty_on_plate": 1,
-          "grams_each": 90.6,
+          "grams_each": 90.5,
           "dims_mm": [
             191.0,
             89.5,
@@ -223,7 +223,7 @@
         {
           "filename": "04a_outrigger_rail_right.stl",
           "qty_on_plate": 1,
-          "grams_each": 90.6,
+          "grams_each": 90.5,
           "dims_mm": [
             191.0,
             89.5,
@@ -237,19 +237,19 @@
       "plate": 7,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_07.3mf",
       "filename": "plate_07.3mf",
-      "size_kb": 33.3,
+      "size_kb": 35.1,
       "piece_count": 3,
-      "est_pla_grams": 121.0,
+      "est_pla_grams": 117.7,
       "max_z_mm": 34.0,
       "parts": [
         {
           "filename": "04b_tower_servo.stl",
           "qty_on_plate": 1,
-          "grams_each": 36.4,
+          "grams_each": 33.2,
           "dims_mm": [
             92.0,
             96.0,
-            34.0
+            25.5
           ],
           "description": "-Y Sculpted arch-topped DS3218 servo tower (arched A-frame, pillar wire channel + 2\u00d7 zip-tie notches, Y=-154 stackup)"
         },

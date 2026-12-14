@@ -43,10 +43,10 @@ PARAMS = {
     # Stationary base
     "base_radius": 76.5,
     "base_top_z": 10.0,
-    "base_floor_z": 4.0,
+    "base_floor_z": 4.2,
 
     # Center 608 Bearing / Printable Bushing interface (22mm OD x 8mm ID x 7mm H)
-    "bearing_od_pocket": 22.20,
+    "bearing_od_pocket": 22.35,
     "bearing_id_spindle": 7.86,
     "bearing_shoulder_z": 6.0,       # 608 spans Z = 6.0 -> 13.0 mm
     "spindle_top_z": 12.6,
@@ -174,6 +174,7 @@ def build_base() -> m3d.Manifold:
     z_sp_top = PARAMS["spindle_top_z"]
     cham = 0.7
 
+    z_floor = PARAMS["base_floor_z"]
     profile = [
         (0.0, 0.0), (r_base - 1.0, 0.0), (r_base, 1.0),
         (r_base, z_top - 1.0), (r_base - 1.0, z_top),
@@ -182,19 +183,20 @@ def build_base() -> m3d.Manifold:
         (r_race - half_floor, z_groove_floor),
         (r_race - half_top, z_top),
         (r_race - half_top - 4.0, z_top),
-        (r_race - half_top - 7.0, 4.2),
-        (6.8, 4.2), (6.5, z_sh),
+        (r_race - half_top - 7.0, z_floor),
+        (6.2, z_floor), (5.8, z_sh),  # Ø11.6mm shoulder stays strictly inside 608ZZ Ø12.0mm inner race (zero shield rub!)
         (r_spindle, z_sh), (r_spindle, z_sp_top - cham), (r_spindle - cham, z_sp_top), (0.0, z_sp_top),
     ]
     base = revolve_profile(profile, segments=144)
 
-    # 4 non-slip rubber-foot recesses on bottom (Ø12.4mm x 0.8mm deep + 0.4mm bottom lead-in chamfer)
-    # Fits standard 10–12mm adhesive silicone bumper pads cleanly with zero lateral shear!
+    # 4 non-slip rubber-foot alignment rings on bottom (45° V-grooves at Ø12mm -> 0.0 mm² flat overhang!)
+    # Locates standard 10–12mm adhesive silicone bumper pads cleanly with zero bridge sag!
     foot_cuts = []
+    ring_v_prof = [(5.5, 0.0), (6.5, 0.0), (6.0, 0.5)]
+    foot_ring_proto = revolve_profile(ring_v_prof, segments=36)
     for d in (45, 135, 225, 315):
         fx, fy = 56.0 * math.cos(math.radians(d)), 56.0 * math.sin(math.radians(d))
-        foot_cuts.append(m3d.Manifold.cylinder(0.9, 6.2, 6.2, quality=36).translate([fx, fy, -0.1]))
-        foot_cuts.append(m3d.Manifold.cylinder(0.5, 6.7, 6.2, quality=36).translate([fx, fy, -0.1]))
+        foot_cuts.append(foot_ring_proto.translate([fx, fy, -0.05]))
     base = base - union_all(foot_cuts)
 
     # 6 lightening cutouts in dish with crisp 45° top & bottom edge chamfers
@@ -229,23 +231,25 @@ def build_base() -> m3d.Manifold:
     base = base + arm + anchor + nib_bridge + nib
 
     # Sleek Beveled 0° Reference Index Pointer Tab at -Y (exact 180° opposite 90° click nib -> exact 0.00° alignment!)
-    pointer_base = [
-        (0.0, -(r_base + 14.5)),
-        (2.4, -(r_base + 11.0)),
-        (6.0, -(r_base - 2.0)),
-        (-6.0, -(r_base - 2.0)),
-        (-2.4, -(r_base + 11.0)),
+    # Low-profile 2.0mm pass-under bridge clears $0 gravity-seated platter skirt (Z=3.255mm) by +1.25mm,
+    # then rises cleanly OUTSIDE the 202mm platter rim (Y = -102..-109mm) so 0° home is always visible from above!
+    bridge_bar = m3d.Manifold.cube([12.0, 32.0, 2.0], center=True).translate([0.0, -(r_base + 14.0), 1.0])
+    tip_base = [
+        (0.0, -109.0),
+        (5.5, -102.0),
+        (-5.5, -102.0),
     ]
-    pointer_top = [
-        (0.0, -(r_base + 13.0)),
-        (1.4, -(r_base + 10.2)),
-        (4.8, -(r_base - 2.0)),
-        (-4.8, -(r_base - 2.0)),
-        (-1.4, -(r_base + 10.2)),
+    tip_top = [
+        (0.0, -107.2),
+        (3.8, -102.5),
+        (-3.8, -102.5),
     ]
-    pointer_pts = [[x, y, 0.0] for x, y in pointer_base] + [[x, y, 2.2] for x, y in pointer_base] + [[x, y, 3.2] for x, y in pointer_top]
-    pointer = m3d.Manifold.hull_points(pointer_pts)
-    base = base + pointer
+    pointer_tip = m3d.Manifold.hull_points(
+        [[x, y, 0.0] for x, y in tip_base]
+        + [[x, y, 4.5] for x, y in tip_base]
+        + [[x, y, 6.0] for x, y in tip_top]
+    )
+    base = base + bridge_bar + pointer_tip
     return base
 
 
@@ -362,8 +366,8 @@ def build_platter() -> Tuple[m3d.Manifold, m3d.Manifold]:
         ang_rad = math.radians(deg - 90.0)
         r_edge = ray_distance_to_chamfered_square(ang_rad, half_s, cham)
         if i % 6 == 0:
-            # Cardinal pointer chevron on outer lip (R = 97.7..100.3mm, cleanly outside clip slot at 94.2..96.8!)
-            tri_pts = [(97.7, -2.0), (100.3, 0.0), (97.7, 2.0)]
+            # Cardinal pointer chevron on outer lip (R = 97.6..99.4mm -> >=1.6mm solid wall to outer rim!)
+            tri_pts = [(97.6, -1.8), (99.4, 0.0), (97.6, 1.8)]
             chev = (
                 m3d.Manifold.extrude(m3d.CrossSection([tri_pts]), tick_depth + 0.5)
                 .rotate([0.0, 0.0, deg - 90.0])
@@ -374,15 +378,15 @@ def build_platter() -> Tuple[m3d.Manifold, m3d.Manifold]:
                 # Extra flanking home-index bars at 0° (-Y) so 0° home is unmistakable at a glance!
                 for dx_home in (-3.6, 3.6):
                     hbar = (
-                        m3d.Manifold.cube([2.4, 1.1, tick_depth + 0.5], center=True)
-                        .translate([98.9, dx_home, z_top - tick_depth / 2.0 + 0.25])
+                        m3d.Manifold.cube([2.0, 1.1, tick_depth + 0.5], center=True)
+                        .translate([98.5, dx_home, z_top - tick_depth / 2.0 + 0.25])
                         .rotate([0.0, 0.0, deg - 90.0])
                     )
                     tick_cuts.append(hbar)
         else:
-            # 15° intermediate tick bar inset cleanly from outer rim (3.4mm long x 1.3mm wide)
-            tick_len = 3.8 if (i % 3 == 0) else 2.8  # Longer ticks at 45° diagonals!
-            r_mid = r_edge - 1.2 - tick_len / 2.0
+            # 15° intermediate tick bar inset cleanly >=1.6mm inside finger-grip scallops (zero paper-thin slivers!)
+            tick_len = 3.2 if (i % 3 == 0) else 2.2  # Longer ticks at 45° diagonals!
+            r_mid = r_edge - 2.6 - tick_len / 2.0
             tbar = (
                 m3d.Manifold.cube([tick_len, 1.3, tick_depth + 0.5], center=True)
                 .translate([r_mid, 0.0, z_top - tick_depth / 2.0 + 0.25])
@@ -457,27 +461,33 @@ def build_zero_hw_608_bushing() -> m3d.Manifold:
 
 
 def build_mat_edge_clips_set() -> m3d.Manifold:
-    """Part 5 — FIXED (C8): 4 compliant snap-hook edge clips (prints flat on side, 0% supports!).
+    """Part 5 — Compliant Split-Stem Snap-Hook Edge Clips (prints flat on 9.8mm side, 0% supports!).
 
     Inserts cleanly into the 10.4 x 2.6 mm exterior slots at ±95.5mm (3.5mm outside paper edge),
-    latches underneath the 3.8mm platter deck with a 0.45mm barb, and reaches 5.5mm inward
-    (to 90.0mm) to pin the outer 2.0mm white paper border while staying 4.0mm clear of ArUco markers!
+    flexes smoothly (<1.5% PLA strain via central U-slot relief) and latches underneath the 3.8mm
+    platter deck with a flat catch shelf while holding 2.3mm of outer white paper border flat!
     """
     clips = []
     # 2D side-profile extruded 9.8mm wide -> prints flat on its 9.8mm side face with ZERO overhangs!
     # X = radial (0 = slot center, +X = inward over paper mat), Y = vertical (0 = deck top, -3.8 = deck bottom)
+    # Cap thickness = 1.35mm (>=1.2mm / 3+ perimeters!), outer heel = 2.2mm for rock-solid bed adhesion!
     profile_2d = [
-        (-1.5, 1.1),     # Outer back top
-        (5.8, 1.1),      # Inner paper-hold tip top (reaches 95.5 - 5.8 = 89.7 mm -> holds 2.3mm of paper!)
-        (5.8, 0.15),     # Gentle 0.15mm paper pinch gap
-        (1.15, 0.0),     # Stem front enters 2.6mm slot
-        (1.15, -4.6),    # Stem bottom front
-        (0.5, -5.2),     # Lead-in chamfer
-        (-1.15, -5.2),   # Lead-in chamfer back
-        (-1.60, -4.4),   # 0.45mm snap barb tip catches under 3.8mm deck!
-        (-1.15, -3.95),  # Barb ledge
-        (-1.15, 0.0),    # Stem back
-        (-1.5, 0.0),     # Cap outer lip
+        (-2.2, 1.45),    # Outer back top
+        (5.8, 1.45),     # Inner paper-hold tip top (reaches 89.7 mm -> holds 2.3mm of paper!)
+        (5.8, 0.10),     # Snug 0.10mm paper pinch gap
+        (1.15, 0.0),     # Rigid front stem wall enters 2.6mm slot
+        (1.15, -4.8),    # Front stem bottom
+        (0.35, -5.2),    # Front lead-in chamfer
+        (0.25, -5.2),    # Right side of central compliance slot
+        (0.25, -0.6),    # Top of compliance flex slot (L_flex = 4.2mm -> <1.5% PLA strain!)
+        (-0.35, -0.6),   # Left side of compliance flex slot
+        (-0.35, -5.2),   # Flexible barb arm inner edge
+        (-1.05, -5.2),   # Barb lead-in chamfer
+        (-1.50, -4.35),  # 0.35mm snap barb peak
+        (-1.50, -3.88),  # Flat retention catch shelf (zero rattle under 3.80mm deck!)
+        (-1.15, -3.88),  # Stem back
+        (-1.15, 0.0),    # Under cap outer heel
+        (-2.2, 0.0),     # Cap outer heel
     ]
     one_clip = m3d.Manifold.extrude(m3d.CrossSection([list(reversed(profile_2d))]), 9.8)
     for i in range(4):
@@ -486,13 +496,16 @@ def build_mat_edge_clips_set() -> m3d.Manifold:
 
 
 def build_ball_cage_6mm() -> m3d.Manifold:
-    """Part 6 — FIXED (NEW-C1 & M3): 1.4mm-tall narrow separator cage sitting cleanly inside the
-    45° V-grooves (R = 66 ± 3.05 mm < ±3.743 mm groove opening, 0.000 mm³ collision w/ base & platter!).
+    """Part 6 — Continuous 1-Piece Thrust Ball Separator Cage (0.80mm thin, 1.48mm continuous inner/outer bands!).
+
+    Sits cleanly inside the 1.00mm axial gap (Z = 10.10..10.90 mm) between base (Z_top=10.0) and platter
+    (Z_under=11.0), capturing all 16× 6.0mm steel balls (or 5.95mm BBs) at their equators with ZERO
+    disconnected shards (`components == 1`) and >=1.48mm solid walls around every Ø6.44mm pocket!
     """
     r_race = PARAMS["race_radius"]
-    h = 1.4
-    outer = m3d.Manifold.cylinder(h, r_race + 3.05, r_race + 3.05, quality=128)
-    inner = m3d.Manifold.cylinder(h + 2.0, r_race - 3.05, r_race - 3.05, quality=128).translate([0.0, 0.0, -1.0])
+    h = 0.80
+    outer = m3d.Manifold.cylinder(h, r_race + 4.70, r_race + 4.70, quality=144)
+    inner = m3d.Manifold.cylinder(h + 2.0, r_race - 4.70, r_race - 4.70, quality=144).translate([0.0, 0.0, -1.0])
     ring = outer - inner
     pockets = [
         m3d.Manifold.cylinder(h + 2.0, 3.22, 3.22, quality=28)
@@ -523,11 +536,12 @@ def generate_all() -> Dict:
     glide_ov_plat = float((platter_asm_mf ^ glide_seated).volume())
     assert glide_ov_base < 0.01 and glide_ov_plat < 0.01, f"Glide ring collision: base={glide_ov_base}, plat={glide_ov_plat}"
 
-    # Verify ball cage sits cleanly centered at ball_center_z = 10.5 with ZERO base/platter collision!
-    cage_seated = cage_mf.translate([0.0, 0.0, PARAMS["ball_center_z"] - 0.7])
+    # Verify ball cage sits cleanly centered at ball_center_z = 10.5 (Z = 10.10..10.90) with ZERO base/platter collision!
+    cage_seated = cage_mf.translate([0.0, 0.0, PARAMS["ball_center_z"] - 0.4])
     cage_ov_base = float((base_mf ^ cage_seated).volume())
     cage_ov_plat = float((platter_asm_mf ^ cage_seated).volume())
     assert cage_ov_base < 0.01 and cage_ov_plat < 0.01, f"Ball cage collision: base={cage_ov_base}, plat={cage_ov_plat}"
+    assert len(manifold_to_trimesh(cage_mf).split(only_watertight=False)) == 1, "Ball cage must be 1 continuous solid ring!"
 
     parts = [
         ("01_turntable_base.stl", base_mf, "Stationary base w/ 608 spindle, 45° V-groove, chamfered spokes, beveled 0° arrow, rubber-foot recesses & 90.0° click arm"),
@@ -535,7 +549,7 @@ def generate_all() -> Dict:
         ("03_glide_ring_zero_hw.stl", glide_mf, "Optional $0 hardware 6.14mm 45° V-glide ring (exact 0.25mm clearance)"),
         ("04_bushing_608_zero_hw.stl", bushing_mf, "Optional $0 hardware printable 608 bushing"),
         ("05_mat_edge_clips_x4.stl", clips_mf, "4× compliant snap-hook edge clips (pin 184mm mat margin, clear all ArUco markers)"),
-        ("06_ball_cage_6mm_x16.stl", cage_mf, "1.4mm 16-ball separator cage keeping 6mm BBs evenly spaced around 360° (0.0mm³ interference)"),
+        ("06_ball_cage_6mm_x16.stl", cage_mf, "0.8mm continuous 1-piece 16-ball separator cage keeping 6mm BBs evenly spaced around 360° (0.0mm³ interference)"),
     ]
 
     report_parts = []

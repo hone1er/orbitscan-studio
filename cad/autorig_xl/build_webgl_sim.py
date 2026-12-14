@@ -79,7 +79,7 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     _, pod_print = compact.build_electronics_pod()
     _, lid_print = compact.build_electronics_pod_lid()
     pod_asm = pod_print.translate([pod_x, 0.0, 0.0])
-    lid_asm = lid_print.translate([0.0, 0.0, -4.6]).rotate([180.0, 0.0, 0.0]).translate([pod_x + 35.0, 0.0, 22.1])
+    lid_asm = lid_print.translate([0.0, 0.0, -4.6]).rotate([180.0, 0.0, 0.0]).translate([pod_x + 35.0, 0.0, 30.1])
     pod_ext_asm, _ = xl.build_xl_pod_extension_arm()
 
     hub_asm, _ = xl.build_xl_platter_hub_82t()
@@ -88,7 +88,7 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     wedges_odd = compact.union_all([wedge_asm.rotate([0.0, 0.0, i * 90.0 + 45.0]) for i in range(4)])
 
     rails_in_asm, _, rails_out_asm, _ = xl.build_xl_outrigger_rails()
-    rollers_asm, _ = xl.build_xl_perimeter_roller_pods()
+    rollers_asm, _, _ = xl.build_xl_perimeter_roller_pods()
     tower_pg_asm, _ = xl.build_xl_tower_stepper_pg()
     tower_i_asm, _ = xl.build_xl_tower_idler()
     rear_collar_asm, _ = xl.build_xl_nema17_rear_collar()
@@ -98,13 +98,13 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     cradle_asm, _ = xl.build_xl_iphone_cradle_landscape()
     halo_asm, _ = xl.build_xl_optical_led_ring_mount()
 
-    # Physical Start Scan button on outboard pod lid
+    # Physical Start Scan button on outboard pod lid (30mm pod -> lid top Z=33.4)
     btn_lx, btn_ly = compact.PARAMS["start_button_local_xy"]
     btn_wx, btn_wy = pod_x + btn_lx, btn_ly
-    m_btn_collar = m3d.Manifold.cylinder(1.7, 6.0, 7.4, quality=24).translate([btn_wx, btn_wy, 25.5])
+    m_btn_collar = m3d.Manifold.cylinder(1.7, 6.0, 7.4, quality=24).translate([btn_wx, btn_wy, 33.4])
     m_btn_cap = (
-        m3d.Manifold.cylinder(2.0, 5.3, 5.3, quality=24).translate([btn_wx, btn_wy, 27.1])
-        + m3d.Manifold.cylinder(0.7, 5.3, 4.5, quality=24).translate([btn_wx, btn_wy, 29.1])
+        m3d.Manifold.cylinder(2.0, 5.3, 5.3, quality=24).translate([btn_wx, btn_wy, 35.0])
+        + m3d.Manifold.cylinder(0.7, 5.3, 4.5, quality=24).translate([btn_wx, btn_wy, 37.0])
     )
 
     # 4x Chrome 608ZZ perimeter rollers + Coaxial Planetary NEMA 17 (PG10) + KW11-3Z home switch
@@ -148,29 +148,29 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     ])
     test_part = ((fb_base + fb_ribs) - fb_holes).rotate([0.0, 0.0, 22.0])
 
-    # Landscape iPhone 17 Pro seated inside XL cradle (Group 4)
-    ph_x = -(arm_r - 0.2) + 10.0
+    # Landscape Cased iPhone 17 Pro Max seated inside XL cradle (Group 4)
+    ph_x = -(arm_r - 0.2) + 12.2
     phone_body = (
-        compact.rounded_rect_prism(160.0, 77.0, 9.2, r=10.0, z0=0.0, segs=6)
+        compact.rounded_rect_prism(166.0, 81.0, 11.2, r=10.0, z0=0.0, segs=6)
         .rotate([90.0, 0.0, 0.0])
         .rotate([0.0, 0.0, 90.0])
-        .translate([ph_x - 4.6, 0.0, z_piv])
+        .translate([ph_x - 5.6, 0.0, z_piv])
     )
-    phone_screen = _box(1.0, 152.0, 70.0, ph_x - 4.8, 0.0, z_piv)
-    cam_bump = _box(2.6, 34.0, 34.0, ph_x + 5.2, 54.0, z_piv + 16.0)
+    phone_screen = _box(1.0, 156.0, 73.0, ph_x - 5.8, 0.0, z_piv)
+    cam_bump = _box(2.6, 34.0, 34.0, ph_x + 6.2, 56.0, z_piv + 14.0)
     cam_lenses = compact.union_all([
-        m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 6.4, 62.0, z_piv + 24.0]),
-        m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 6.4, 62.0, z_piv + 8.0]),
-        m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 6.4, 46.0, z_piv + 16.0]),
+        m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 7.4, 64.0, z_piv + 22.0]),
+        m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 7.4, 64.0, z_piv + 6.0]),
+        m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 7.4, 48.0, z_piv + 14.0]),
     ])
 
-    # 4 Cardinal Photometric Stereo LEDs on XL optical halo (Groups 6..9)
+    # 4 Cardinal Photometric Stereo LEDs on XL optical halo (R=84.5mm, 38mm standoff, Groups 6..9)
     led_meshes = []
     for idx, deg in enumerate((0.0, 90.0, 180.0, 270.0)):
         rad = math.radians(deg)
-        ly = 73.5 * math.sin(rad)
-        lz = z_piv + 73.5 * math.cos(rad)
-        dome = m3d.Manifold.cylinder(4.5, 4.2, 3.2, quality=14).rotate([0.0, 90.0, 0.0]).translate([-(arm_r - 34.2), ly, lz])
+        ly = 84.5 * math.sin(rad)
+        lz = z_piv + 84.5 * math.cos(rad)
+        dome = m3d.Manifold.cylinder(4.5, 4.2, 3.2, quality=14).rotate([0.0, 90.0, 0.0]).translate([-(arm_r - 44.2), ly, lz])
         led_meshes.append((f"led_{idx}", 6 + idx, c_led, dome))
 
     scene: List[Tuple[str, int, List[float], m3d.Manifold]] = [
