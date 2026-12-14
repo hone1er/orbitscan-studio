@@ -61,6 +61,8 @@ EVENT_TOGGLE_KEY: Dict[str, str] = {
     "need_help": "notify_need_help",
     "handoff": "notify_handoff",
     "scan_complete": "notify_handoff",
+    "recon_complete": "notify_handoff",
+    "recon_failed": "notify_need_help",
     "extension_complete": "notify_handoff",
     "extension_error": "notify_need_help",
     "queue_started": "notify_queue",
@@ -70,6 +72,8 @@ EVENT_SUBTITLE: Dict[str, str] = {
     "need_help": "Action / Input Needed",
     "handoff": "3D Model & Export Ready",
     "scan_complete": "3D Scan Complete",
+    "recon_complete": "3D STL Ready",
+    "recon_failed": "3D Reconstruction Failed",
     "extension_complete": "Extension Job Finished",
     "extension_error": "Extension Job Error",
     "queue_started": "Job Started",
@@ -80,6 +84,8 @@ EVENT_NTFY_TAGS: Dict[str, str] = {
     "need_help": "question",
     "handoff": "white_check_mark",
     "scan_complete": "white_check_mark",
+    "recon_complete": "white_check_mark",
+    "recon_failed": "warning",
     "extension_complete": "package",
     "extension_error": "warning",
     "queue_started": "rocket",
@@ -262,7 +268,7 @@ async def _send_ntfy_notification(
         endpoint = f"{safe_server}/{topic}"
     except ValueError as exc:
         return {"attempted": False, "ok": False, "error": str(exc)[:200]}
-    priority = "high" if event_type in ("need_help", "extension_error") else "default"
+    priority = "high" if event_type in ("need_help", "extension_error", "recon_failed") else "default"
     headers = {
         "Title": _sanitize_header(title),
         "Priority": priority,
@@ -691,4 +697,18 @@ async def api_test_notification(payload: Optional[Dict[str, Any]] = Body(default
         "event": event,
         "config": load_config(),
         "recent_events": state["recent_events"],
+    }
+
+
+@router.post("/clear")
+async def api_clear_notification_history() -> Dict[str, Any]:
+    """Clear the recent alerts history log while preserving notification configuration."""
+    async with _get_lock():
+        state = load_state()
+        state["recent_events"] = []
+        save_state(state)
+    return {
+        "ok": True,
+        "config": load_config(),
+        "recent_events": [],
     }
