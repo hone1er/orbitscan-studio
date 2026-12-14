@@ -10,22 +10,22 @@
   ],
   "plate_count": 7,
   "total_pieces": 23,
-  "total_est_pla_grams": 1004.6,
+  "total_est_pla_grams": 1002.8,
   "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20\u201325% gyroid infill \u00b7 0 supports \u00b7 PETG recommended for NEMA 17 bridge & spacer.",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/compact_silent_pro/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 83.2,
+      "size_kb": 101.6,
       "piece_count": 1,
-      "est_pla_grams": 317.7,
+      "est_pla_grams": 316.8,
       "max_z_mm": 38.6,
       "parts": [
         {
           "filename": "01_pedestal_base.stl",
           "qty_on_plate": 1,
-          "grams_each": 317.7,
+          "grams_each": 316.8,
           "dims_mm": [
             209.5,
             204.0,
@@ -41,13 +41,13 @@
       "filename": "plate_02.3mf",
       "size_kb": 99.6,
       "piece_count": 1,
-      "est_pla_grams": 103.1,
+      "est_pla_grams": 103.0,
       "max_z_mm": 16.0,
       "parts": [
         {
           "filename": "02_geared_platter.stl",
           "qty_on_plate": 1,
-          "grams_each": 103.1,
+          "grams_each": 103.0,
           "dims_mm": [
             202.0,
             202.0,
@@ -226,15 +226,15 @@
       "plate": 6,
       "file": "cad/print_plates/compact_silent_pro/plate_06.3mf",
       "filename": "plate_06.3mf",
-      "size_kb": 35.0,
+      "size_kb": 44.0,
       "piece_count": 2,
-      "est_pla_grams": 182.0,
+      "est_pla_grams": 181.2,
       "max_z_mm": 18.0,
       "parts": [
         {
           "filename": "04a_outrigger_rail_left.stl",
           "qty_on_plate": 1,
-          "grams_each": 91.0,
+          "grams_each": 90.6,
           "dims_mm": [
             191.0,
             89.5,
@@ -245,7 +245,7 @@
         {
           "filename": "04a_outrigger_rail_right.stl",
           "qty_on_plate": 1,
-          "grams_each": 91.0,
+          "grams_each": 90.6,
           "dims_mm": [
             191.0,
             89.5,

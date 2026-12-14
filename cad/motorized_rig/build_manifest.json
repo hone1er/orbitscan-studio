@@ -27,14 +27,14 @@
       "qty": 1,
       "description": "Studio pedestal base (shadow-line collar, rounded ears, 0mm\u00b2 ceiling overhang, 4\u00d7 rubber-foot rings, 53.5mm motor bay)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 13.5,
-      "triangles": 8250,
+      "flat_overhang_mm2": 14.1,
+      "triangles": 10170,
       "dimensions_mm": [
         209.5,
         204.0,
         38.6
       ],
-      "est_pla_grams": 317.7
+      "est_pla_grams": 316.8
     },
     {
       "file": "cad/motorized_rig/stl/01b_stepper_bridge_plate.stl",
@@ -79,7 +79,7 @@
         202.0,
         16.0
       ],
-      "est_pla_grams": 103.1
+      "est_pla_grams": 103.0
     },
     {
       "file": "cad/motorized_rig/stl/03a_pinion_16t_28byj48.stl",
@@ -118,13 +118,13 @@
       "description": "-Y Sculpted outrigger rail (R=11mm swept nose, underside wire channel, zip-tie notch, 2\u00d7 rubber-foot rings)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1812,
+      "triangles": 2324,
       "dimensions_mm": [
         191.0,
         89.5,
         18.0
       ],
-      "est_pla_grams": 91.0
+      "est_pla_grams": 90.6
     },
     {
       "file": "cad/motorized_rig/stl/04a_outrigger_rail_right.stl",
@@ -133,13 +133,13 @@
       "description": "+Y Sculpted outrigger rail (R=11mm swept nose, underside wire channel, zip-tie notch, 2\u00d7 rubber-foot rings)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1812,
+      "triangles": 2324,
       "dimensions_mm": [
         191.0,
         89.5,
         18.0
       ],
-      "est_pla_grams": 91.0
+      "est_pla_grams": 90.6
     },
     {
       "file": "cad/motorized_rig/stl/04b_tower_servo.stl",
@@ -392,9 +392,9 @@
       "dimensions_mm": [
         51.95,
         21.95,
-        6.8
+        6.3
       ],
-      "est_pla_grams": 2.2
+      "est_pla_grams": 2.1
     },
     {
       "file": "cad/motorized_rig/stl/17_manual_servo_bay_adapter.stl",
@@ -403,30 +403,30 @@
       "description": "Optional $0 Hardware Manual Kit: Drop-in tilt pivot & 15\u00b0/30\u00b0/45\u00b0/60\u00b0 lock hub for 04b_tower_servo (pop out to motorize!)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1708,
+      "triangles": 1740,
       "dimensions_mm": [
-        65.5,
-        53.0,
+        68.5,
+        59.0,
         31.6
       ],
-      "est_pla_grams": 14.4
+      "est_pla_grams": 16.1
     },
     {
       "file": "cad/motorized_rig/stl/18_manual_hardware_kit_zero_hw.stl",
       "filename": "18_manual_hardware_kit_zero_hw.stl",
       "qty": 1,
-      "description": "Optional $0 Hardware Manual Kit: Knurled tilt knob, lock pins, M8 idler pin & 18\u00d7 flat-printed M4/M3 snap pins (0% supports)",
+      "description": "Optional $0 Hardware Manual Kit (48 parts): M3-clearing tilt knob, 2\u00d7 horizontal keyed axles, 4-peg coupler, 2\u00d7 lock pins, M8 pin+washer & 35\u00d7 exact-length octagonal M4 + 5\u00d7 M3 snap pins (0% supports)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 2788,
+      "triangles": 6670,
       "dimensions_mm": [
-        145.96,
-        118.86,
-        49.4
+        184.19,
+        183.89,
+        13.3
       ],
-      "est_pla_grams": 16.1
+      "est_pla_grams": 21.9
     }
   ],
-  "total_estimated_pla_grams": 962.3,
-  "estimated_filament_cost_usd": 17.32
+  "total_estimated_pla_grams": 960.6,
+  "estimated_filament_cost_usd": 17.29
 }

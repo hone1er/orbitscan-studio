@@ -10,22 +10,22 @@
   ],
   "plate_count": 7,
   "total_pieces": 17,
-  "total_est_pla_grams": 874.2,
+  "total_est_pla_grams": 879.9,
   "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20% gyroid infill \u00b7 0 supports \u00b7 PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4\u00d716/20 steel screws anytime!",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 83.2,
+      "size_kb": 101.6,
       "piece_count": 1,
-      "est_pla_grams": 317.7,
+      "est_pla_grams": 316.8,
       "max_z_mm": 38.6,
       "parts": [
         {
           "filename": "01_pedestal_base.stl",
           "qty_on_plate": 1,
-          "grams_each": 317.7,
+          "grams_each": 316.8,
           "dims_mm": [
             209.5,
             204.0,
@@ -41,13 +41,13 @@
       "filename": "plate_02.3mf",
       "size_kb": 99.6,
       "piece_count": 1,
-      "est_pla_grams": 103.1,
+      "est_pla_grams": 103.0,
       "max_z_mm": 16.0,
       "parts": [
         {
           "filename": "02_geared_platter.stl",
           "qty_on_plate": 1,
-          "grams_each": 103.1,
+          "grams_each": 103.0,
           "dims_mm": [
             202.0,
             202.0,
@@ -61,9 +61,64 @@
       "plate": 3,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_03.3mf",
       "filename": "plate_03.3mf",
-      "size_kb": 61.6,
-      "piece_count": 6,
-      "est_pla_grams": 87.7,
+      "size_kb": 87.0,
+      "piece_count": 4,
+      "est_pla_grams": 24.7,
+      "max_z_mm": 13.3,
+      "parts": [
+        {
+          "filename": "18_manual_hardware_kit_zero_hw.stl",
+          "qty_on_plate": 1,
+          "grams_each": 21.9,
+          "dims_mm": [
+            184.2,
+            183.9,
+            13.3
+          ],
+          "description": "Optional $0 Hardware Manual Kit (48 parts): M3-clearing tilt knob, 2\u00d7 horizontal keyed axles, 4-peg coupler, 2\u00d7 lock pins, M8 pin+washer & 35\u00d7 exact-length octagonal M4 + 5\u00d7 M3 snap pins (0% supports)"
+        },
+        {
+          "filename": "16_zero_hw_608_bushing_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 2.1,
+          "dims_mm": [
+            52.0,
+            21.9,
+            6.3
+          ],
+          "description": "Optional $0 Hardware Manual Kit: 2\u00d7 printable 608 bushings (1\u00d7 turntable spindle, 1\u00d7 +Y idler tower)"
+        },
+        {
+          "filename": "10_mat_edge_clips_x4.stl",
+          "qty_on_plate": 1,
+          "grams_each": 0.4,
+          "dims_mm": [
+            43.4,
+            6.3,
+            9.8
+          ],
+          "description": "4\u00d7 compliant snap-hook mat clips for 02_geared_platter exterior slots"
+        },
+        {
+          "filename": "05d_idler_spacer_8mm.stl",
+          "qty_on_plate": 1,
+          "grams_each": 0.3,
+          "dims_mm": [
+            12.4,
+            12.4,
+            8.0
+          ],
+          "description": "8.0mm M8 shoulder spacer bridging +Y idler arm (Y=138) to 608 inner race (Y=146)"
+        }
+      ]
+    },
+    {
+      "plate": 4,
+      "file": "cad/print_plates/compact_manual_zero_hw/plate_04.3mf",
+      "filename": "plate_04.3mf",
+      "size_kb": 32.0,
+      "piece_count": 3,
+      "est_pla_grams": 84.8,
       "max_z_mm": 22.0,
       "parts": [
         {
@@ -98,49 +153,16 @@
             10.0
           ],
           "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
-        },
-        {
-          "filename": "16_zero_hw_608_bushing_x2.stl",
-          "qty_on_plate": 1,
-          "grams_each": 2.2,
-          "dims_mm": [
-            52.0,
-            21.9,
-            6.8
-          ],
-          "description": "Optional $0 Hardware Manual Kit: 2\u00d7 printable 608 bushings (1\u00d7 turntable spindle, 1\u00d7 +Y idler tower)"
-        },
-        {
-          "filename": "10_mat_edge_clips_x4.stl",
-          "qty_on_plate": 1,
-          "grams_each": 0.4,
-          "dims_mm": [
-            43.4,
-            6.3,
-            9.8
-          ],
-          "description": "4\u00d7 compliant snap-hook mat clips for 02_geared_platter exterior slots"
-        },
-        {
-          "filename": "05d_idler_spacer_8mm.stl",
-          "qty_on_plate": 1,
-          "grams_each": 0.3,
-          "dims_mm": [
-            12.4,
-            12.4,
-            8.0
-          ],
-          "description": "8.0mm M8 shoulder spacer bridging +Y idler arm (Y=138) to 608 inner race (Y=146)"
         }
       ]
     },
     {
-      "plate": 4,
-      "file": "cad/print_plates/compact_manual_zero_hw/plate_04.3mf",
-      "filename": "plate_04.3mf",
-      "size_kb": 51.9,
+      "plate": 5,
+      "file": "cad/print_plates/compact_manual_zero_hw/plate_05.3mf",
+      "filename": "plate_05.3mf",
+      "size_kb": 52.2,
       "piece_count": 3,
-      "est_pla_grams": 46.7,
+      "est_pla_grams": 48.4,
       "max_z_mm": 31.6,
       "parts": [
         {
@@ -168,10 +190,10 @@
         {
           "filename": "17_manual_servo_bay_adapter.stl",
           "qty_on_plate": 1,
-          "grams_each": 14.4,
+          "grams_each": 16.1,
           "dims_mm": [
-            65.5,
-            53.0,
+            68.5,
+            59.0,
             31.6
           ],
           "description": "Optional $0 Hardware Manual Kit: Drop-in tilt pivot & 15\u00b0/30\u00b0/45\u00b0/60\u00b0 lock hub for 04b_tower_servo (pop out to motorize!)"
@@ -179,51 +201,18 @@
       ]
     },
     {
-      "plate": 5,
-      "file": "cad/print_plates/compact_manual_zero_hw/plate_05.3mf",
-      "filename": "plate_05.3mf",
-      "size_kb": 35.0,
-      "piece_count": 2,
-      "est_pla_grams": 38.5,
-      "max_z_mm": 49.4,
-      "parts": [
-        {
-          "filename": "18_manual_hardware_kit_zero_hw.stl",
-          "qty_on_plate": 1,
-          "grams_each": 16.1,
-          "dims_mm": [
-            146.0,
-            118.9,
-            49.4
-          ],
-          "description": "Optional $0 Hardware Manual Kit: Knurled tilt knob, lock pins, M8 idler pin & 18\u00d7 flat-printed M4/M3 snap pins (0% supports)"
-        },
-        {
-          "filename": "05c_yoke_crossbar_half_x2.stl",
-          "qty_on_plate": 1,
-          "grams_each": 22.4,
-          "dims_mm": [
-            150.0,
-            34.0,
-            10.0
-          ],
-          "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
-        }
-      ]
-    },
-    {
       "plate": 6,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_06.3mf",
       "filename": "plate_06.3mf",
-      "size_kb": 35.0,
+      "size_kb": 44.0,
       "piece_count": 2,
-      "est_pla_grams": 182.0,
+      "est_pla_grams": 181.2,
       "max_z_mm": 18.0,
       "parts": [
         {
           "filename": "04a_outrigger_rail_left.stl",
           "qty_on_plate": 1,
-          "grams_each": 91.0,
+          "grams_each": 90.6,
           "dims_mm": [
             191.0,
             89.5,
@@ -234,7 +223,7 @@
         {
           "filename": "04a_outrigger_rail_right.stl",
           "qty_on_plate": 1,
-          "grams_each": 91.0,
+          "grams_each": 90.6,
           "dims_mm": [
             191.0,
             89.5,
@@ -248,9 +237,9 @@
       "plate": 7,
       "file": "cad/print_plates/compact_manual_zero_hw/plate_07.3mf",
       "filename": "plate_07.3mf",
-      "size_kb": 23.3,
-      "piece_count": 2,
-      "est_pla_grams": 98.5,
+      "size_kb": 33.3,
+      "piece_count": 3,
+      "est_pla_grams": 121.0,
       "max_z_mm": 34.0,
       "parts": [
         {
@@ -274,6 +263,17 @@
             34.0
           ],
           "description": "+Y Sculpted arch-topped 608 idler tower (debossed 0\u00b0\u201360\u00b0 elevation dial, beveled bearing hub, open M4 bolts)"
+        },
+        {
+          "filename": "05c_yoke_crossbar_half_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 22.4,
+          "dims_mm": [
+            150.0,
+            34.0,
+            10.0
+          ],
+          "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
         }
       ]
     }

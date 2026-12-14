@@ -1,7 +1,7 @@
 # Print Guide — AutoRig Compact — $0 HW Manual Test Unit (Upgradeable to Motorized!)
 
 > **Target Bed:** 220×220 mm Bed (`220 × 220 mm`)  
-> **Total Plates:** `7` · **Total Printed Pieces:** `17` · **Est. Filament:** `874.2 g` (`~$15.74` @ $18/kg)  
+> **Total Plates:** `7` · **Total Printed Pieces:** `17` · **Est. Filament:** `879.9 g` (`~$15.84` @ $18/kg)  
 > **Recommended Slicer Settings:** 0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4×16/20 steel screws anytime!
 
 > [!WARNING]
@@ -18,13 +18,13 @@
 
 | Plate File | Pieces | Est. PLA | Max Z | Parts Included |
 | :--- | :---: | :---: | :---: | :--- |
-| `plate_01.3mf` | 1 | 317.7 g | 38.6 mm | `01_pedestal_base.stl` |
-| `plate_02.3mf` | 1 | 103.1 g | 16.0 mm | `02_geared_platter.stl` |
-| `plate_03.3mf` | 6 | 87.7 g | 22.0 mm | `06_iphone_cradle_magsafe.stl`, `05a_yoke_arm_servo.stl`, `05c_yoke_crossbar_half_x2.stl`, `16_zero_hw_608_bushing_x2.stl`, `10_mat_edge_clips_x4.stl`, `05d_idler_spacer_8mm.stl` |
-| `plate_04.3mf` | 3 | 46.7 g | 31.6 mm | `15_zero_hw_glide_ring_r64.stl`, `05b_yoke_arm_idler.stl`, `17_manual_servo_bay_adapter.stl` |
-| `plate_05.3mf` | 2 | 38.5 g | 49.4 mm | `18_manual_hardware_kit_zero_hw.stl`, `05c_yoke_crossbar_half_x2.stl` |
-| `plate_06.3mf` | 2 | 182.0 g | 18.0 mm | `04a_outrigger_rail_left.stl`, `04a_outrigger_rail_right.stl` |
-| `plate_07.3mf` | 2 | 98.5 g | 34.0 mm | `04b_tower_servo.stl`, `04c_tower_idler.stl` |
+| `plate_01.3mf` | 1 | 316.8 g | 38.6 mm | `01_pedestal_base.stl` |
+| `plate_02.3mf` | 1 | 103.0 g | 16.0 mm | `02_geared_platter.stl` |
+| `plate_03.3mf` | 4 | 24.7 g | 13.3 mm | `18_manual_hardware_kit_zero_hw.stl`, `16_zero_hw_608_bushing_x2.stl`, `10_mat_edge_clips_x4.stl`, `05d_idler_spacer_8mm.stl` |
+| `plate_04.3mf` | 3 | 84.8 g | 22.0 mm | `06_iphone_cradle_magsafe.stl`, `05a_yoke_arm_servo.stl`, `05c_yoke_crossbar_half_x2.stl` |
+| `plate_05.3mf` | 3 | 48.4 g | 31.6 mm | `15_zero_hw_glide_ring_r64.stl`, `05b_yoke_arm_idler.stl`, `17_manual_servo_bay_adapter.stl` |
+| `plate_06.3mf` | 2 | 181.2 g | 18.0 mm | `04a_outrigger_rail_left.stl`, `04a_outrigger_rail_right.stl` |
+| `plate_07.3mf` | 3 | 121.0 g | 34.0 mm | `04b_tower_servo.stl`, `04c_tower_idler.stl`, `05c_yoke_crossbar_half_x2.stl` |
 
 ## Re-Packing for a Larger Build Plate (e.g., Bambu H2D 325×320 mm or P1S/X1C 256×256 mm)
 

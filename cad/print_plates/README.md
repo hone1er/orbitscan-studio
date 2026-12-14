@@ -6,11 +6,11 @@ Every folder below contains pre-filtered, pre-duplicated (`×2`/`×4`/`×8`), su
 
 | Version | Status | Plates (`220×220`) | Pieces | Est. PLA | Open Folder |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **AutoRig Compact — $0 HW Manual Test Unit (Upgradeable to Motorized!)** | WIP · Untested HW | `7` | `17` | `874.2 g` | [`compact_manual_zero_hw/PRINT_GUIDE.md`](compact_manual_zero_hw/PRINT_GUIDE.md) |
+| **AutoRig Compact — $0 HW Manual Test Unit (Upgradeable to Motorized!)** | WIP · Untested HW | `7` | `17` | `879.9 g` | [`compact_manual_zero_hw/PRINT_GUIDE.md`](compact_manual_zero_hw/PRINT_GUIDE.md) |
 | **Manual Lazy Susan ($0 Hardware · 100% Printable)** | Ready Now | `3` | `5` | `169.6 g` | [`lazy_susan_zero_hw/PRINT_GUIDE.md`](lazy_susan_zero_hw/PRINT_GUIDE.md) |
 | **Manual Lazy Susan (608ZZ Bearing + 6mm BBs)** | Ready Now | `3` | `4` | `163.6 g` | [`lazy_susan_bearing/PRINT_GUIDE.md`](lazy_susan_bearing/PRINT_GUIDE.md) |
-| **AutoRig Compact (202 mm · Standard 28BYJ-48 + Servo)** | WIP · Untested HW | `7` | `21` | `962.4 g` | [`compact_standard/PRINT_GUIDE.md`](compact_standard/PRINT_GUIDE.md) |
-| **AutoRig Compact (202 mm · Silent Pro NEMA 17 + TMC2209)** | WIP · Untested HW | `7` | `23` | `1004.6 g` | [`compact_silent_pro/PRINT_GUIDE.md`](compact_silent_pro/PRINT_GUIDE.md) |
+| **AutoRig Compact (202 mm · Standard 28BYJ-48 + Servo)** | WIP · Untested HW | `7` | `21` | `960.6 g` | [`compact_standard/PRINT_GUIDE.md`](compact_standard/PRINT_GUIDE.md) |
+| **AutoRig Compact (202 mm · Silent Pro NEMA 17 + TMC2209)** | WIP · Untested HW | `7` | `23` | `1002.8 g` | [`compact_silent_pro/PRINT_GUIDE.md`](compact_silent_pro/PRINT_GUIDE.md) |
 | **AutoRig XL (450 mm · 28BYJ-48 Turntable + Planetary NEMA 17 Elev)** | WIP · Untested HW | `18` | `40` | `2192.8 g` | [`xl_standard/PRINT_GUIDE.md`](xl_standard/PRINT_GUIDE.md) |
 | **AutoRig XL (450 mm · Dual-TMC2209 NEMA 17 + Planetary Elev)** | WIP · Untested HW | `18` | `42` | `2235.0 g` | [`xl_dual_stepper/PRINT_GUIDE.md`](xl_dual_stepper/PRINT_GUIDE.md) |
 
