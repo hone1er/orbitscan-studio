@@ -26,8 +26,9 @@ Instead of importing individual STLs and duplicating `×2`/`×4`/`×8` parts by 
 
 | Version | Universal `220×220` Plates | `256×256` (P1S/X1C/A1) | `325×320` (H2D/H2C) | Pieces | Ready-to-Print Folder |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Manual Lazy Susan (608ZZ Bearing)** | `3` | `3` | `2` | `4` | [`cad/print_plates/lazy_susan_bearing/`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
-| **Manual Lazy Susan ($0 Hardware)** | `3` | `3` | `2` | `5` | [`cad/print_plates/lazy_susan_zero_hw/`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) |
+| **★ AutoRig Compact — $0 HW Manual Test Unit (w/ Locking Phone Arm · Upgradeable!)** | `7` | `5` | `3` | `17` | [`cad/print_plates/compact_manual_zero_hw/`](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual Lazy Susan ($0 Hardware · Pocket Turntable Only)** | `3` | `3` | `2` | `5` | [`cad/print_plates/lazy_susan_zero_hw/`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) |
+| **Manual Lazy Susan (608ZZ Bearing · Pocket Turntable Only)** | `3` | `3` | `2` | `4` | [`cad/print_plates/lazy_susan_bearing/`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
 | **AutoRig Compact — Standard** | `7` | `6` | `4` | `21` | [`cad/print_plates/compact_standard/`](cad/print_plates/compact_standard/PRINT_GUIDE.md) |
 | **AutoRig Compact — Silent Pro** | `7` | `6` | `4` | `23` | [`cad/print_plates/compact_silent_pro/`](cad/print_plates/compact_silent_pro/PRINT_GUIDE.md) |
 | **AutoRig XL — Standard Turntable** | `18` | `14` | `11` | `40` | [`cad/print_plates/xl_standard/`](cad/print_plates/xl_standard/PRINT_GUIDE.md) |

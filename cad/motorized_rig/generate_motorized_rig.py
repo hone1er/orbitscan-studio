@@ -1126,6 +1126,225 @@ def build_nema17_riser_feet() -> m3d.Manifold:
     return union_all(feet)
 
 
+def build_zero_hw_glide_ring_r64() -> m3d.Manifold:
+    """Part 15 ($0 Hardware Manual Kit): Exact 6.14mm 45° V-glide ring for AutoRig Compact's R=64mm raceway.
+
+    Drop-in replacement for 16× 6mm BBs + ball cage so you can build & test the shared AutoRig Compact
+    chassis with $0 hardware, then swap in 6mm BBs later when motorizing.
+    """
+    r_race = PARAMS["race_radius"]  # 64.0 mm
+    dr_flat = 1.05
+    h_total = 6.14
+    h_bevel = 2.00
+    dr_mid = dr_flat + h_bevel  # 3.05 mm
+    profile = [
+        (r_race - dr_flat, 0.0),
+        (r_race + dr_flat, 0.0),
+        (r_race + dr_mid, h_bevel),
+        (r_race + dr_mid, h_total - h_bevel),
+        (r_race + dr_flat, h_total),
+        (r_race - dr_flat, h_total),
+        (r_race - dr_mid, h_total - h_bevel),
+        (r_race - dr_mid, h_bevel),
+    ]
+    ring = revolve_profile(profile, segments=144)
+    cuts = [
+        m3d.Manifold.cube([7.0, 1.2, 0.5], center=True)
+        .translate([r_race, 0.0, h_total])
+        .rotate([0.0, 0.0, i * 30.0])
+        for i in range(12)
+    ]
+    return ring - union_all(cuts)
+
+
+def build_zero_hw_608_bushings() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 16 ($0 Hardware Manual Kit): 2× drop-in printable 608 bearing replacement bushings.
+
+    1× seats on the turntable center spindle (01 -> 02), 1× seats in the +Y idler tower (04c).
+    Returns (single_bushing_local, pair_print_plate).
+    """
+    r_out = 21.95 / 2.0
+    r_in = 8.20 / 2.0
+    h = 6.8
+    ch = 0.6
+    profile = [
+        (r_in + ch, 0.0),
+        (r_out - ch, 0.0),
+        (r_out, ch),
+        (r_out, h - ch),
+        (r_out - ch, h),
+        (r_in + ch, h),
+        (r_in, h - ch),
+        (r_in, ch),
+    ]
+    single = revolve_profile(profile, segments=72)
+    grooves = [
+        m3d.Manifold.cylinder(h + 1.0, 0.65, 0.65, quality=16)
+        .translate([r_in * math.cos(math.radians(i * 60)), r_in * math.sin(math.radians(i * 60)), -0.5])
+        for i in range(6)
+    ]
+    one = single - union_all(grooves)
+    pair = one.translate([-15.0, 0.0, 0.0]) + one.translate([15.0, 0.0, 0.0])
+    return one, pair
+
+
+def build_manual_servo_bay_adapter() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 17 ($0 Hardware Manual Kit): Drop-in Manual Tilt Pivot & 15°/30°/45°/60° Index Hub.
+
+    Slides cleanly into 04b_tower_servo's 40.8×20.6mm DS3225 servo pocket so you can lock your
+    iPhone U-yoke arm at rock-solid 15° / 30° / 45° / 60° scan rings with ZERO servo, then pop it
+    out and bolt in the DS3225/DS3235 servo whenever you upgrade to motorized!
+    Prints flat on its Y=-170 rear flange face (0.0 mm² unsupported overhang).
+    """
+    z_piv = PARAMS["pivot_z"]  # 88.0 mm
+    sx_off = PARAMS["servo_spline_x_offset"]  # +10.0 mm
+
+    # Local print coords: X = world X, Y_loc = world Z - z_piv, Z_loc = world Y - (-170.0)
+    # 1. Rear flange (Z_loc = 0..5.8mm -> world Y = -170.0..-164.2mm, clears 04b rear face at Y=-164!)
+    flange_rect = rounded_rect_prism(58.0, 26.0, 5.8, r=5.0, z0=0.0, segs=8).translate([sx_off, 0.0, 0.0])
+    # Circular outer index dial centered on pivot (X=0, Y_loc=0, R=26.5mm -> clears M3 holes by >=1.75mm wall!)
+    dial_disc = m3d.Manifold.cylinder(5.8, 26.5, 26.5, quality=64)
+    rear_flange = flange_rect + dial_disc
+
+    # 2. Pocket plug (Z_loc = 5.6..16.4mm -> world Y = -164.4..-153.6mm; 40.2×20.0mm fits 40.8×20.6mm pocket!)
+    plug = rounded_rect_prism(40.2, 20.0, 10.8, r=2.0, z0=5.6, segs=6).translate([sx_off, 0.0, 0.0])
+
+    # 3. Front coaxial pivot boss (Z_loc = 16.2..31.6mm -> world Y = -153.8..-138.4mm, +0.2mm clear of 04b & +0.4mm clear of 05a!)
+    #    Uses a 45° base flare from R=9.8mm (strictly inside pocket) to R=12.2mm so unsupported overhang = 0.0 mm²!
+    front_cone = m3d.Manifold.cylinder(2.4, 9.8, 12.2, quality=56).translate([0.0, 0.0, 16.2])
+    front_boss = m3d.Manifold.cylinder(13.0, 12.2, 11.5, quality=56).translate([0.0, 0.0, 18.6])
+
+    body = rear_flange + plug + front_cone + front_boss
+
+    # Through pivot bore (Ø8.30mm at X=0, Y_loc=0) + 4× M3 servo holes + 4× elevation index holes (15°/30°/45°/60°)
+    # After rotate([-90, 0, 0]), +Y_loc maps to -Z_world, so y_loc = -18.5*sin(elev) places the arc on +Z (upward)!
+    cuts_world_aligned: List[m3d.Manifold] = [
+        m3d.Manifold.cylinder(36.0, 4.15, 4.15, quality=40).translate([0.0, 0.0, -2.0])
+    ]
+    for bx in (sx_off - 24.75, sx_off + 24.75):
+        for by in (-5.0, 5.0):
+            cuts_world_aligned.append(m3d.Manifold.cylinder(10.0, 1.65, 1.65, quality=20).translate([bx, by, -1.0]))
+    for elev_deg in (15.0, 30.0, 45.0, 60.0):
+        rad = math.radians(elev_deg)
+        hx = -21.0 * math.cos(rad)
+        hy = -21.0 * math.sin(rad)
+        cuts_world_aligned.append(m3d.Manifold.cylinder(10.0, 2.15, 2.15, quality=24).translate([hx, hy, -1.0]))
+
+    adapter_print = body - union_all(cuts_world_aligned)
+    adapter_asm = adapter_print.rotate([-90.0, 0.0, 0.0]).translate([0.0, -170.0, z_piv])
+    return adapter_asm, adapter_print
+
+
+def build_manual_hardware_kit() -> m3d.Manifold:
+    """Part 18 ($0 Hardware Manual Kit): Complete support-free flat-printed fasteners, pivot pins & tilt knob!
+
+    Prints 100% flat on its side (horizontal layer lines = ~3× stronger shear/bending strength than
+    vertical pins, 0.0 mm² overhang!) and includes:
+      - Manual Tilt Knob & Keyed Axle (engages 05a_yoke_arm_servo's Ø6.4mm bore + 2× horn slots, with
+        R=18.5mm lock-pin hole matching 17_manual_servo_bay_adapter's 15°/30°/45°/60° index arc!)
+      - 2× Knurled Ø3.95mm Elevation Index Lock Pins (1 active + 1 spare)
+      - 1× Heavy-Duty Printable M8 Idler Pivot Pin (Ø7.90mm flat-sided) + snap collar for +Y idler tower
+      - 18× Flat-Printed M4 Split-Barb Snap Assembly Pins (for all 16 M4 frame joints + 2 spares; optional
+        if you prefer standard M4×16/20 steel screws)
+      - 4× Flat-Printed M3 Snap Pins (to retain 17_manual_servo_bay_adapter onto 04b_tower_servo)
+    """
+    kit_parts: List[m3d.Manifold] = []
+
+    # 1. Manual Tilt Knob Hub (prints upright at Z=0: Ø52mm knurled grip rim w/ R=21.0mm lock hole +
+    #    Ø7.88mm axle shaft 32mm tall + Ø6.05mm D-flat tip 10mm tall)
+    knob_base = m3d.Manifold.cylinder(8.0, 26.0, 26.0, quality=48)
+    # 12 ergonomic finger flutes around knob rim
+    flutes = [
+        m3d.Manifold.cylinder(10.0, 2.3, 2.3, quality=16)
+        .translate([26.4 * math.cos(math.radians(i * 30.0)), 26.4 * math.sin(math.radians(i * 30.0)), -1.0])
+        for i in range(12)
+    ]
+    # Index lock hole at (-21.0, 0) matching 17_manual_servo_bay_adapter's 15°/30°/45°/60° arc!
+    lock_hole = m3d.Manifold.cylinder(12.0, 2.15, 2.15, quality=24).translate([-21.0, 0.0, -1.0])
+    # Stepped coaxial axle: Ø7.88mm through adapter (Z=8..39.5), Ø6.05mm through 05a arm (Z=39.5..49.5)
+    axle_main = m3d.Manifold.cylinder(31.8, 3.94, 3.94, quality=36).translate([0.0, 0.0, 7.8])
+    axle_tip = m3d.Manifold.cylinder(10.0, 3.02, 2.90, quality=32).translate([0.0, 0.0, 39.4])
+    # Keyed Drive Coupler Disc (presses onto D-flat axle tip inside 05a_yoke_arm_servo, pins into 2× horn slots!)
+    # Clean stepped shaft (Ø7.88mm through adapter, Ø6.05mm D-flat tip into coupler) -> 0.0 mm² overhang!
+    shaft_d_cut = m3d.Manifold.cube([10.0, 4.0, 14.0], center=True).translate([0.0, 3.8, 44.5])
+    knob_simple = (knob_base - union_all(flutes) - lock_hole) + axle_main + (axle_tip - shaft_d_cut)
+    kit_parts.append(knob_simple.translate([-52.0, 26.0, 0.0]))
+
+    # Keyed Drive Coupler Disc (presses onto D-flat axle tip inside 05a_yoke_arm_servo, pins into 2× horn slots!)
+    coupler = m3d.Manifold.cylinder(3.2, 11.5, 11.5, quality=40)
+    c_pegs = [
+        m3d.Manifold.cylinder(8.5, 1.48, 1.40, quality=20)
+        .translate([7.5 * math.cos(math.radians(a)), 7.5 * math.sin(math.radians(a)), 3.0])
+        for a in (45.0, 225.0)
+    ]
+    c_bore = m3d.Manifold.cylinder(6.0, 3.16, 3.16, quality=32).translate([0.0, 0.0, -1.0]) - m3d.Manifold.cube(
+        [10.0, 4.0, 8.0], center=True
+    ).translate([0.0, 3.95, 2.0])
+    coupler_part = (coupler + union_all(c_pegs)) - c_bore
+    kit_parts.append(coupler_part.translate([-52.0, -18.0, 0.0]))
+
+    # 2. 2× Knurled Ø3.95mm Elevation Angle Lock Pins (print flat on side for maximum shear strength!)
+    def _flat_pin(dia: float, shank_len: float, head_w: float, head_len: float, split_barb: bool = False) -> m3d.Manifold:
+        """Horizontal-print flat-sided pin (exact 0mm² overhang, ~3× stronger than vertical pins)."""
+        r = dia / 2.0
+        h_flat = dia * 0.84  # Slightly flat top/bottom so it sits 100% flat on bed with zero overhang!
+        # 2D profile in XY extruded by h_flat in Z:
+        if split_barb:
+            # Split-tip barb widens by +0.30mm at tip to snap cleanly behind M4/M3 flange
+            pts = [
+                (-head_len, -head_w / 2.0),
+                (0.0, -head_w / 2.0),
+                (0.0, -r),
+                (shank_len - 3.2, -r),
+                (shank_len - 2.6, -r - 0.30),
+                (shank_len, -r * 0.65),
+                (shank_len, r * 0.65),
+                (shank_len - 2.6, r + 0.30),
+                (shank_len - 3.2, r),
+                (0.0, r),
+                (0.0, head_w / 2.0),
+                (-head_len, head_w / 2.0),
+            ]
+            pin = m3d.Manifold.extrude(m3d.CrossSection([pts]), h_flat)
+            # Relief slot down the tip so the two barb halves flex smoothly during insertion
+            slot = m3d.Manifold.cube([9.0, 0.95, h_flat + 2.0], center=True).translate([shank_len - 4.0, 0.0, h_flat / 2.0])
+            return pin - slot
+        pts = [
+            (-head_len, -head_w / 2.0),
+            (0.0, -head_w / 2.0),
+            (0.0, -r),
+            (shank_len - 1.2, -r),
+            (shank_len, -r * 0.65),
+            (shank_len, r * 0.65),
+            (shank_len - 1.2, r),
+            (0.0, r),
+            (0.0, head_w / 2.0),
+            (-head_len, head_w / 2.0),
+        ]
+        return m3d.Manifold.extrude(m3d.CrossSection([pts]), h_flat)
+
+    for py in (40.0, 24.0):
+        kit_parts.append(_flat_pin(3.95, 22.0, 11.0, 9.0, split_barb=False).translate([-8.0, py, 0.0]))
+
+    # 3. Heavy-Duty Printable M8 Idler Pivot Pin (Ø7.88mm × 42mm shank, split-barb snap retention!)
+    kit_parts.append(_flat_pin(7.88, 42.0, 14.0, 7.0, split_barb=True).translate([-8.0, 4.0, 0.0]))
+
+    # 4. 18× Flat-Printed M4 Structural Split-Barb Snap Pins (Ø4.02mm × 22mm shank; 2 rows × 9, >=6mm clear!)
+    m4_pin = _flat_pin(4.02, 22.0, 8.2, 4.0, split_barb=True)
+    for row in range(2):
+        for col in range(9):
+            px = -20.0 + col * 10.5
+            py = -32.0 - row * 31.0
+            kit_parts.append(m4_pin.rotate([0.0, 0.0, 90.0]).translate([px, py, 0.0]))
+
+    # 5. 4× Flat-Printed M3 Servo-Adapter Snap Pins (Ø3.05mm × 17mm shank)
+    m3_pin = _flat_pin(3.05, 17.0, 6.8, 3.5, split_barb=True)
+    for idx in range(4):
+        kit_parts.append(m3_pin.translate([50.0, 40.0 - idx * 11.0, 0.0]))
+
+    return union_all(kit_parts)
+
+
 def generate_all() -> Dict:
     pedestal_mf = build_pedestal_base()
     bridge_asm, bridge_print = build_stepper_bridge_plate()
@@ -1151,6 +1370,10 @@ def generate_all() -> Dict:
     cage_mf = build_ball_cage_6mm()
     risers_mf = build_nema17_riser_feet()
     clips_mf = build_mat_edge_clips_set()
+    glide_r64_mf = build_zero_hw_glide_ring_r64()
+    bushing_one_mf, bushings_pair_mf = build_zero_hw_608_bushings()
+    manual_adapter_asm, manual_adapter_print = build_manual_servo_bay_adapter()
+    manual_hw_kit_mf = build_manual_hardware_kit()
 
     # =========================================================================
     # EXHAUSTIVE AUTOMATED ENGINEERING VERIFICATION (NO BLIND SPOTS!)
@@ -1205,10 +1428,25 @@ def generate_all() -> Dict:
             assert float((nut_s ^ tower_servo_asm).volume()) < 0.05, f"Blocked servo tower bolt at ({bx}, {-by})!"
             assert float((nut_i ^ tower_idler_asm).volume()) < 0.05, f"Blocked idler tower bolt at ({bx}, {by})!"
 
-    # 5. 16-ball cage clearance vs pedestal & platter!
+    # 5. 16-ball cage AND $0 hardware V-glide ring + printable 608 bushings + manual servo-bay adapter fit checks!
     cage_seated = cage_mf.translate([0.0, 0.0, PARAMS["ball_center_z"] - 0.7])
     assert float((cage_seated ^ pedestal_mf).volume()) < 0.01, "Ball cage collides with pedestal!"
     assert float((cage_seated ^ platter_asm).volume()) < 0.01, "Ball cage collides with platter!"
+
+    glide_seated = glide_r64_mf.translate([0.0, 0.0, PARAMS["ball_center_z"] - 3.07])
+    assert float((glide_seated ^ pedestal_mf).volume()) < 0.01, "$0 glide ring collides with pedestal!"
+    assert float((glide_seated ^ platter_asm).volume()) < 0.01, "$0 glide ring collides with platter!"
+
+    bushing_turntable = bushing_one_mf.translate([0.0, 0.0, PARAMS["bearing_shoulder_z"] + 0.1])
+    assert float((bushing_turntable ^ pedestal_mf).volume()) < 0.01, "$0 turntable 608 bushing collides with pedestal!"
+    assert float((bushing_turntable ^ platter_asm).volume()) < 0.01, "$0 turntable 608 bushing collides with platter!"
+
+    bushing_idler = bushing_one_mf.rotate([-90.0, 0.0, 0.0]).translate([0.0, 145.6, PARAMS["pivot_z"]])
+    assert float((bushing_idler ^ tower_idler_asm).volume()) < 0.01, "$0 idler 608 bushing collides with idler tower!"
+
+    assert float((manual_adapter_asm ^ tower_servo_asm).volume()) < 0.05, "$0 manual tilt adapter collides with servo tower!"
+    assert float((manual_adapter_asm ^ arm_servo_asm).volume()) < 0.05, "$0 manual tilt adapter collides with yoke arm!"
+    assert float((manual_adapter_asm ^ platter_asm.rotate([0.0, 0.0, 45.0])).volume()) < 0.05, "$0 manual tilt adapter collides with rotating platter!"
 
     # 6. Dynamic 360° platter + involute pinion + pinion shroud + 15°–65° U-yoke + virtual cased iPhone 17 Pro Max!
     static_rig = union_all([m for _, m in static_named])
@@ -1286,6 +1524,10 @@ def generate_all() -> Dict:
         ("12_electronics_pod_lid.stl", pod_lid_print, "NEW v3.0 Flush chamfered louvered electronics pod lid w/ Ø12.2mm Start Scan button bezel, status-LED viewport & 4× countersunk M3 mounts"),
         ("13_pinion_gear_shroud.stl", shroud_print, "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"),
         ("14_servo_rear_cap.stl", servo_cap_print, "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"),
+        ("15_zero_hw_glide_ring_r64.stl", glide_r64_mf, "Optional $0 Hardware Manual Kit: R=64mm 45° V-glide ring (drops into shared 01/02 raceway, 0.25mm clearance)"),
+        ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, "Optional $0 Hardware Manual Kit: 2× printable 608 bushings (1× turntable spindle, 1× +Y idler tower)"),
+        ("17_manual_servo_bay_adapter.stl", manual_adapter_print, "Optional $0 Hardware Manual Kit: Drop-in tilt pivot & 15°/30°/45°/60° lock hub for 04b_tower_servo (pop out to motorize!)"),
+        ("18_manual_hardware_kit_zero_hw.stl", manual_hw_kit_mf, "Optional $0 Hardware Manual Kit: Knurled tilt knob, lock pins, M8 idler pin & 18× flat-printed M4/M3 snap pins (0% supports)"),
     ]
 
     report_parts = []
@@ -1306,9 +1548,17 @@ def generate_all() -> Dict:
         assert reloaded.is_watertight and reloaded.is_volume, f"Reloaded {fname} failed strict watertightness!"
 
         vol_cm3 = float(tm.volume) / 1000.0
-        mult = 2 if "_x2" in fname else 1
+        mult = 2 if fname == "05c_yoke_crossbar_half_x2.stl" else 1
         est_g = vol_cm3 * fill_factor * pla_g_per_cm3 * mult
-        if fname not in ("01c_nema17_drop_spacer.stl", "03b_pinion_16t_nema17.stl", "09_nema17_riser_feet_x6.stl"):
+        if fname not in (
+            "01c_nema17_drop_spacer.stl",
+            "03b_pinion_16t_nema17.stl",
+            "09_nema17_riser_feet_x6.stl",
+            "15_zero_hw_glide_ring_r64.stl",
+            "16_zero_hw_608_bushing_x2.stl",
+            "17_manual_servo_bay_adapter.stl",
+            "18_manual_hardware_kit_zero_hw.stl",
+        ):
             total_solid_cm3 += vol_cm3 * mult
         report_parts.append({
             "file": out_path.relative_to(REPO_ROOT).as_posix(),
@@ -1332,6 +1582,7 @@ def generate_all() -> Dict:
             "ds3218_y_stackup_and_rear_cap_ok": True,
             "all_8_tower_m4_nut_clearances_ok": True,
             "ball_cage_clearance_ok": True,
+            "zero_hw_manual_kit_clearance_ok": True,
             "cased_pro_max_cradle_fit_ok": True,
             "optical_led_ring_clearance_ok": True,
             "start_button_pod_and_pcb_clearance_ok": True,

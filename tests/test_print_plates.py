@@ -20,6 +20,7 @@ from cad.build_print_plates import (
 
 def test_all_variants_pack_cleanly_across_bed_sizes() -> None:
     expected_pieces = {
+        "compact_manual_zero_hw": 17,
         "lazy_susan_bearing": 4,
         "lazy_susan_zero_hw": 5,
         "compact_standard": 21,

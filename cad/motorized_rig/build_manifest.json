@@ -7,6 +7,7 @@
     "ds3218_y_stackup_and_rear_cap_ok": true,
     "all_8_tower_m4_nut_clearances_ok": true,
     "ball_cage_clearance_ok": true,
+    "zero_hw_manual_kit_clearance_ok": true,
     "cased_pro_max_cradle_fit_ok": true,
     "optical_led_ring_clearance_ok": true,
     "start_button_pod_and_pcb_clearance_ok": true,
@@ -364,6 +365,66 @@
         34.3
       ],
       "est_pla_grams": 9.8
+    },
+    {
+      "file": "cad/motorized_rig/stl/15_zero_hw_glide_ring_r64.stl",
+      "filename": "15_zero_hw_glide_ring_r64.stl",
+      "qty": 1,
+      "description": "Optional $0 Hardware Manual Kit: R=64mm 45\u00b0 V-glide ring (drops into shared 01/02 raceway, 0.25mm clearance)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 2496,
+      "dimensions_mm": [
+        134.1,
+        134.1,
+        6.14
+      ],
+      "est_pla_grams": 6.2
+    },
+    {
+      "file": "cad/motorized_rig/stl/16_zero_hw_608_bushing_x2.stl",
+      "filename": "16_zero_hw_608_bushing_x2.stl",
+      "qty": 1,
+      "description": "Optional $0 Hardware Manual Kit: 2\u00d7 printable 608 bushings (1\u00d7 turntable spindle, 1\u00d7 +Y idler tower)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 2800,
+      "dimensions_mm": [
+        51.95,
+        21.95,
+        6.8
+      ],
+      "est_pla_grams": 2.2
+    },
+    {
+      "file": "cad/motorized_rig/stl/17_manual_servo_bay_adapter.stl",
+      "filename": "17_manual_servo_bay_adapter.stl",
+      "qty": 1,
+      "description": "Optional $0 Hardware Manual Kit: Drop-in tilt pivot & 15\u00b0/30\u00b0/45\u00b0/60\u00b0 lock hub for 04b_tower_servo (pop out to motorize!)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 1708,
+      "dimensions_mm": [
+        65.5,
+        53.0,
+        31.6
+      ],
+      "est_pla_grams": 14.4
+    },
+    {
+      "file": "cad/motorized_rig/stl/18_manual_hardware_kit_zero_hw.stl",
+      "filename": "18_manual_hardware_kit_zero_hw.stl",
+      "qty": 1,
+      "description": "Optional $0 Hardware Manual Kit: Knurled tilt knob, lock pins, M8 idler pin & 18\u00d7 flat-printed M4/M3 snap pins (0% supports)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 2788,
+      "dimensions_mm": [
+        145.96,
+        118.86,
+        49.4
+      ],
+      "est_pla_grams": 16.1
     }
   ],
   "total_estimated_pla_grams": 962.3,

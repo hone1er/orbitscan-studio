@@ -59,6 +59,33 @@ DEFAULT_MARGIN_MM = 4.0
 # ─────────────────────────────────────────────────────────────────────────────
 
 VARIANTS: Dict[str, Dict[str, Any]] = {
+    "compact_manual_zero_hw": {
+        "id": "compact_manual_zero_hw",
+        "name": "AutoRig Compact — $0 HW Manual Test Unit (Upgradeable to Motorized!)",
+        "short_name": "Manual Rig ($0 HW · Upgradeable ★)",
+        "cad_subdir": "motorized_rig",
+        "manifest": "cad/motorized_rig/build_manifest.json",
+        "mat_pdfs": [
+            "assets/calibration_mats/orbitscan_mat_standard_letter.pdf",
+            "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
+        ],
+        "hardware_status": "wip_untested",
+        "summary": "RECOMMENDED TEST UNIT: 100% 3D-printable $0 hardware turntable + 15°/30°/45°/60° locking iPhone U-yoke arm sharing the exact AutoRig Compact chassis so you keep ~95% of your plastic when upgrading to motorized!",
+        "exclude_files": {
+            "01b_stepper_bridge_plate.stl",
+            "01c_nema17_drop_spacer.stl",
+            "03a_pinion_16t_28byj48.stl",
+            "03b_pinion_16t_nema17.stl",
+            "07_electronics_pod.stl",
+            "08_ball_cage_6mm_x16.stl",
+            "09_nema17_riser_feet_x6.stl",
+            "11_optical_led_ring_mount.stl",
+            "12_electronics_pod_lid.stl",
+            "13_pinion_gear_shroud.stl",
+            "14_servo_rear_cap.stl",
+        },
+        "slicer_notes": "0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4×16/20 steel screws anytime!",
+    },
     "lazy_susan_bearing": {
         "id": "lazy_susan_bearing",
         "name": "Manual Lazy Susan (608ZZ Bearing + 6mm BBs)",
@@ -110,6 +137,10 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
             "01c_nema17_drop_spacer.stl",
             "03b_pinion_16t_nema17.stl",
             "09_nema17_riser_feet_x6.stl",
+            "15_zero_hw_glide_ring_r64.stl",
+            "16_zero_hw_608_bushing_x2.stl",
+            "17_manual_servo_bay_adapter.stl",
+            "18_manual_hardware_kit_zero_hw.stl",
         },
         "slicer_notes": "0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (PETG recommended for motor mounts).",
     },
@@ -127,6 +158,10 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
         "summary": "202 mm automated 2-axis scanner upgraded with silent 1.8° NEMA 17 + TMC2209 turntable drive and DS3225/DS3235 servo.",
         "exclude_files": {
             "03a_pinion_16t_28byj48.stl",
+            "15_zero_hw_glide_ring_r64.stl",
+            "16_zero_hw_608_bushing_x2.stl",
+            "17_manual_servo_bay_adapter.stl",
+            "18_manual_hardware_kit_zero_hw.stl",
         },
         "slicer_notes": "0.20 mm layer height · 3–4 walls · 20–25% gyroid infill · 0 supports · PETG recommended for NEMA 17 bridge & spacer.",
     },
@@ -147,6 +182,10 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
             "01c_nema17_drop_spacer.stl",
             "03b_pinion_16t_nema17.stl",
             "09_nema17_riser_feet_x6.stl",
+            "15_zero_hw_glide_ring_r64.stl",
+            "16_zero_hw_608_bushing_x2.stl",
+            "17_manual_servo_bay_adapter.stl",
+            "18_manual_hardware_kit_zero_hw.stl",
         },
         "slicer_notes": "0.20 mm layer height · 4 walls · 20–25% gyroid infill · 0 supports · PETG or PLA+ recommended for yoke arms & stepper tower.",
     },
@@ -165,14 +204,19 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
         "summary": "Flagship Ø520 mm large-part scanner with Dual-TMC2209 silent NEMA 17 turntable + coaxial PG10/PG14 planetary NEMA 17 elevation.",
         "exclude_files": {
             "03a_pinion_16t_28byj48.stl",
+            "15_zero_hw_glide_ring_r64.stl",
+            "16_zero_hw_608_bushing_x2.stl",
+            "17_manual_servo_bay_adapter.stl",
+            "18_manual_hardware_kit_zero_hw.stl",
         },
         "slicer_notes": "0.20 mm layer height · 4 walls · 20–25% gyroid infill · 0 supports · PETG recommended for both NEMA 17 mounts & yoke hub.",
     },
 }
 
 VARIANT_ORDER = [
-    "lazy_susan_bearing",
+    "compact_manual_zero_hw",
     "lazy_susan_zero_hw",
+    "lazy_susan_bearing",
     "compact_standard",
     "compact_silent_pro",
     "xl_standard",
