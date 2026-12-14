@@ -221,9 +221,14 @@ def detect_adapter_status(
         available = p is not None
         detected_label = Path(p).name if p else None
     elif adapter_id == "freecad":
+        custom_url = str(settings.get("mcp_url") or "").strip()
         p = _find_freecad()
-        available = p is not None
-        detected_label = Path(p).name if p else None
+        if custom_url:
+            available = True
+            detected_label = f"{Path(p).name} + MCP HTTP" if p else "MCP HTTP configured"
+        else:
+            available = p is not None
+            detected_label = Path(p).name if p else None
     elif adapter_id == "build123d":
         mod = _find_build123d()
         available = mod is not None

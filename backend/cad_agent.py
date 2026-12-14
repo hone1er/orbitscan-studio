@@ -2,8 +2,8 @@
 """Multi-Provider AI Model Connector & CAD-Agnostic Mesh-to-CAD Agent Orchestrator.
 
 Supports Cloud (OpenAI, Anthropic, Google Gemini, OpenRouter, Custom OpenAI-compatible),
-Local (Ollama, LM Studio, llama.cpp / vLLM), and External Agent Handoff (Claude Code,
-Codex, Gemini CLI, Cursor, Antigravity).
+Local (Ollama, LM Studio, llama.cpp / vLLM), T3 Code Local CLI Harness (`t3_code`),
+and External Agent Handoff (Claude Code, Codex, Gemini CLI, Cursor, Antigravity).
 
 Security controls:
   - All mutating POST routes enforce strict `application/json` (HTTP 415 otherwise) AND
@@ -24,6 +24,9 @@ import asyncio
 import json
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import time
 import urllib.parse
 import uuid
@@ -70,7 +73,7 @@ router = APIRouter(prefix="/api/cad-agent", tags=["cad-agent"])
 class ProviderSpec:
     id: str
     name: str
-    kind: str  # "cloud" | "local" | "external"
+    kind: str  # "cloud" | "local" | "external" | "harness"
     default_model: str
     default_base_url: str
     requires_api_key: bool
@@ -86,6 +89,20 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         default_base_url="",
         requires_api_key=False,
         models=("external-mcp-agent",),
+    ),
+    "t3_code": ProviderSpec(
+        id="t3_code",
+        name="T3 Code Harness (Local CLI · Antigravity / Claude / Codex)",
+        kind="harness",
+        default_model="antigravity:gemini-4-neon",
+        default_base_url="",
+        requires_api_key=False,
+        models=(
+            "antigravity:gemini-4-neon",
+            "antigravity:gemini-4-carbon",
+            "claudeAgent:claude-opus-5-5",
+            "claudeAgent:claude-sonnet-5-5",
+        ),
     ),
     "ollama": ProviderSpec(
         id="ollama",
@@ -187,7 +204,7 @@ def _validate_provider_url(provider_id: str, raw_url: str) -> str:
     if spec is None:
         raise ValueError(f"Unknown ai_provider '{provider_id}'")
     url = str(raw_url or "").strip().rstrip("/")
-    if spec.kind == "external":
+    if spec.kind in ("external", "harness"):
         return ""
     if not url:
         return spec.default_base_url
@@ -196,8 +213,83 @@ def _validate_provider_url(provider_id: str, raw_url: str) -> str:
         parsed = urllib.parse.urlparse(valid)
         if parsed.scheme.lower() != "https":
             raise ValueError("Cloud AI provider base_url must use https://")
+        if provider_id == "google_gemini":
+            host = (parsed.hostname or "").strip().lower()
+            if host != "generativelanguage.googleapis.com":
+                raise ValueError(
+                    "Google Gemini must strictly use the official Gemini Developer API host "
+                    "'generativelanguage.googleapis.com' (unofficial OAuth/Cloud Code/proxy/Vertex URLs are rejected for TOS safety)."
+                )
+            if parsed.port not in (None, 443):
+                raise ValueError("Google Gemini base_url must not use a non-standard port")
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError("Google Gemini base_url must not contain userinfo credentials")
+            if parsed.query or parsed.fragment or "?" in valid or "#" in valid:
+                raise ValueError("Google Gemini base_url must not contain query parameters or fragments")
+            clean_path = parsed.path.rstrip("/")
+            if (
+                not re.fullmatch(r"/v1(?:beta|alpha)?(?:/.*)?", clean_path)
+                or ";" in clean_path
+                or ".." in clean_path.split("/")
+            ):
+                raise ValueError("Google Gemini base_url path must be '/v1' or '/v1beta' (e.g. https://generativelanguage.googleapis.com/v1beta)")
         return valid
     return validate_outbound_url(url, allow_loopback=True).rstrip("/")
+
+
+_T3_ALLOWED_ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "T3CODE_HOME")
+
+
+def _find_t3_bin() -> Optional[str]:
+    """Locate the local T3 Code CLI (`t3`) binary (never configurable via HTTP)."""
+    env_bin = os.environ.get("ORBITSCAN_T3_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin).expanduser()
+        if p.is_file() and os.access(str(p), os.X_OK):
+            return str(p)
+        return shutil.which(env_bin)
+    found = shutil.which("t3")
+    if found:
+        return found
+    for cand in (Path.home() / ".local" / "bin" / "t3", Path.home() / ".t3" / "bin" / "t3"):
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+    return None
+
+
+def _parse_t3_model(model: str) -> Tuple[Optional[str], str]:
+    """Split 'provider:model' into (provider, model_slug) or (None, model)."""
+    clean = str(model or "").strip()
+    if ":" in clean:
+        prov, slug = clean.split(":", 1)
+        p_clean = prov.strip()
+        s_clean = slug.strip()
+        if p_clean and s_clean:
+            return p_clean, s_clean
+        return None, s_clean or p_clean
+    return None, clean
+
+
+def _t3_subprocess_env() -> Dict[str, str]:
+    """Build a sanitized environment for `t3` CLI subprocesses.
+
+    Preserves only safe runtime variables so `t3` can reach local `~/.t3/` state,
+    while strictly stripping all `ORBITSCAN_*` and `*_API_KEY`, `*_TOKEN`, `*_SECRET` variables.
+    """
+    env: Dict[str, str] = {}
+    for key in _T3_ALLOWED_ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None and val != "":
+            env[key] = val
+    if "PATH" not in env:
+        env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    if "LANG" not in env:
+        env["LANG"] = "C.UTF-8"
+    for k in list(env.keys()):
+        ku = k.upper()
+        if ku.startswith("ORBITSCAN_") or ku.endswith(("_API_KEY", "_TOKEN", "_SECRET")):
+            env.pop(k, None)
+    return env
 
 
 def _load_raw_config() -> Dict[str, Any]:
@@ -375,6 +467,7 @@ def _render_handoff_markdown(
     real_measurement_mm: str,
     notes: str,
     analysis: Dict[str, Any],
+    cad_settings: Optional[Dict[str, Any]] = None,
 ) -> str:
     insp = analysis.get("inspection") or {}
     ext = insp.get("extents_mm") or {}
@@ -382,7 +475,7 @@ def _render_handoff_markdown(
     qa = analysis.get("printability") or {}
     circles = feats.get("circular_features") or []
     wall = feats.get("wall_thickness_mm") or {}
-    mcp_cfg = build_universal_mcp_config(cad_adapter)
+    mcp_cfg = build_universal_mcp_config(cad_adapter, cad_settings)
 
     lines = [
         f"# OrbitScan Studio — Mesh-to-CAD Handoff (`{scan_id}`)",
@@ -430,6 +523,7 @@ def _run_deterministic_analysis_sync(
     notes: str = "",
     real_measurement_mm: str = "",
     cad_adapter: str = "solidcraft",
+    cad_settings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     out_dir = ensure_within_dir(SCANS_DIR, sdir / "output")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -468,6 +562,7 @@ def _run_deterministic_analysis_sync(
         real_measurement_mm=real_measurement_mm,
         notes=notes,
         analysis=bundle,
+        cad_settings=cad_settings,
     )
     handoff_path.write_text(handoff_md, encoding="utf-8")
 
@@ -627,6 +722,7 @@ async def _run_cad_agent_job(
             notes=notes,
             real_measurement_mm=real_measurement_mm,
             cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
         )
         job["analysis"] = {
             "inspection": analysis["inspection"],
@@ -649,9 +745,10 @@ async def _run_cad_agent_job(
             "url": f"/api/cad-agent/jobs/{job_id}/artifacts/mcp.json",
         })
 
-        # External Agent mode or MCP-only adapter: handoff bundle is complete and ready immediately!
+        # External Agent mode or MCP-only adapter (except T3 Code harness which drives MCP via mcp.json):
+        # handoff bundle is complete and ready immediately!
         adapter_spec = ADAPTER_SPECS[cad_adapter]
-        if ai_provider == "external_agent" or adapter_spec.kind == "mcp":
+        if ai_provider == "external_agent" or (adapter_spec.kind == "mcp" and ai_provider != "t3_code"):
             job["stage"] = "handoff_ready"
             job["progress"] = 1.0
             job["status"] = "completed"
@@ -664,6 +761,175 @@ async def _run_cad_agent_job(
                 f"{reason}: generated mesh_analysis.json, comparison_views.png, agent_handoff.md, and mcp.json. "
                 "Open in Claude Code, Codex, Gemini CLI, Cursor, or Antigravity to run the CAD rebuild!"
             )
+            return
+
+        if ai_provider == "t3_code":
+            t3_bin = _find_t3_bin()
+            prov, model_slug = _parse_t3_model(model)
+            handoff_prompt = (
+                f"Reverse-engineer the 3D scan in '{analysis['mesh_path']}' (session '{scan_id}', part '{part_name}') "
+                f"into a watertight parametric CAD solid using adapter '{cad_adapter}' (target material: {material or 'PETG'}). "
+                f"Read 'skills/mesh-to-cad/SKILL.md', 'scans/{scan_id}/output/agent_handoff.md', and "
+                f"'scans/{scan_id}/cad_job/{job_id}/mcp.json'. "
+                f"Export the rebuilt millimeter STL to '{job_dir / 'rebuilt_cad_mm.stl'}' and verify with compare_cad_to_scan and qa_printability."
+            )
+            cmd = [t3_bin or "t3", "thread", "start"]
+            if prov and model_slug:
+                cmd.extend(["--provider", prov, "--model", model_slug])
+            elif model_slug:
+                cmd.extend(["--model", model_slug])
+            cmd.extend([
+                "--title",
+                f"OrbitScan CAD: {part_name}",
+                "--wait",
+                "--json",
+                str(ROOT_DIR),
+                handoff_prompt,
+            ])
+            job["t3_command"] = shlex.join(cmd)
+
+            if not is_cad_code_exec_enabled():
+                job["stage"] = "handoff_ready"
+                job["progress"] = 1.0
+                job["status"] = "completed"
+                job["log"].append(
+                    "T3 Code handoff bundle ready (autonomous `t3 thread start` execution is disabled by default). "
+                    "Set ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 to run T3 Code automatically, or execute `t3_command` manually."
+                )
+                return
+
+            if not t3_bin:
+                raise RuntimeError(
+                    "T3 Code CLI ('t3') not found on PATH or ~/.local/bin/t3. Install T3 Code or set ORBITSCAN_T3_BIN."
+                )
+
+            job["stage"] = "generating_cad"
+            job["progress"] = 0.45
+            job["log"].append(f"Launching T3 Code thread via '{Path(t3_bin).name}' ({model})...")
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                cmd,
+                cwd=str(ROOT_DIR),
+                env=_t3_subprocess_env(),
+                capture_output=True,
+                text=True,
+                timeout=120,
+                shell=False,
+            )
+            if proc.returncode != 0:
+                err_detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:500]
+                raise RuntimeError(f"T3 Code execution failed: {err_detail}")
+
+            raw_stdout = (proc.stdout or "").strip()
+            parsed_t3: Dict[str, Any] = {}
+            if raw_stdout:
+                try:
+                    maybe = json.loads(raw_stdout)
+                    if isinstance(maybe, dict):
+                        parsed_t3 = maybe
+                except json.JSONDecodeError:
+                    for line in reversed(raw_stdout.splitlines()):
+                        sline = line.strip()
+                        if sline.startswith("{") and sline.endswith("}"):
+                            try:
+                                maybe = json.loads(sline)
+                                if isinstance(maybe, dict):
+                                    parsed_t3 = maybe
+                                    break
+                            except json.JSONDecodeError:
+                                continue
+
+            thread_id = parsed_t3.get("threadId") or parsed_t3.get("thread_id")
+            thread_link = parsed_t3.get("link") or parsed_t3.get("thread_link")
+            if thread_id:
+                job["thread_id"] = str(thread_id)
+            if thread_link:
+                job["thread_link"] = str(thread_link)
+
+            reply_text = str(parsed_t3.get("reply") or "").strip()
+            if not reply_text and isinstance(parsed_t3.get("messages"), list):
+                msg_parts = []
+                for m in parsed_t3["messages"]:
+                    if isinstance(m, dict):
+                        txt = m.get("text") or m.get("content") or ""
+                        if txt:
+                            msg_parts.append(str(txt))
+                    elif isinstance(m, str):
+                        msg_parts.append(m)
+                reply_text = "\n\n".join(msg_parts).strip()
+            if not reply_text:
+                reply_text = raw_stdout
+
+            (job_dir / "ai_response.md").write_text(reply_text, encoding="utf-8")
+            job["artifacts"].append({
+                "name": "ai_response.md",
+                "url": f"/api/cad-agent/jobs/{job_id}/artifacts/ai_response.md",
+            })
+
+            rebuilt_stl: Optional[Path] = None
+            preferred_stl = job_dir / "rebuilt_cad_mm.stl"
+            cand_stls = [preferred_stl] if preferred_stl.exists() else sorted(job_dir.glob("*.stl"))
+            for cand in cand_stls:
+                if cand.is_symlink():
+                    raise ValueError("T3 Code produced a symlinked STL output file; rejected for security.")
+                if cand.is_file() and cand.stat().st_size > 0:
+                    rebuilt_stl = ensure_within_dir(job_dir, cand)
+                    break
+
+            if rebuilt_stl is None and adapter_spec.kind in ("cli", "hybrid") and reply_text:
+                lang_hints = ("openscad", "scad") if cad_adapter == "openscad" else ("python", "py")
+                script = _extract_code_block(reply_text, lang_hints)
+                if script:
+                    job["stage"] = "executing_cad"
+                    job["progress"] = 0.72
+                    job["log"].append(f"Executing CAD script from T3 Code response via '{cad_adapter}'...")
+                    exec_res = await asyncio.to_thread(
+                        execute_cad_script,
+                        cad_adapter,
+                        script,
+                        job_dir,
+                        output_stl_name="rebuilt_cad_mm.stl",
+                        cad_settings=cad_settings,
+                        timeout_s=90,
+                    )
+                    raw_rebuilt = Path(exec_res["output_stl"])
+                    if raw_rebuilt.is_symlink():
+                        raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
+                    rebuilt_stl = ensure_within_dir(job_dir, raw_rebuilt)
+
+            if rebuilt_stl is not None:
+                out_stl_copy = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm.stl")
+                out_stl_copy.write_bytes(rebuilt_stl.read_bytes())
+
+                job["stage"] = "deviation_audit"
+                job["progress"] = 0.9
+                job["log"].append("Running ICP surface deviation audit + printability QA + 4-view Scan vs CAD render...")
+                deviation = await asyncio.to_thread(compare_cad_to_scan, str(mesh_path), str(rebuilt_stl))
+                cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
+                cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
+                await asyncio.to_thread(render_comparison_views, str(mesh_path), str(rebuilt_stl), str(cmp_png))
+
+                job["deviation"] = deviation
+                job["printability"] = cad_qa
+                job["artifacts"].extend([
+                    {"name": rebuilt_stl.name, "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{rebuilt_stl.name}"},
+                    {"name": "cad_vs_scan_views.png", "url": f"/api/cad-agent/jobs/{job_id}/artifacts/cad_vs_scan_views.png"},
+                ])
+                job["stage"] = "done"
+                job["progress"] = 1.0
+                job["status"] = "completed"
+                job["log"].append(
+                    f"Completed via T3 Code! Grade={deviation['grade']} | P95={deviation['p95_mm']} mm | "
+                    f"Within 0.5mm={deviation['within_050mm_pct']}% | Printable={cad_qa['printable']}"
+                )
+            else:
+                job["stage"] = "handoff_ready"
+                job["progress"] = 1.0
+                job["status"] = "completed"
+                t_info = f"thread {job.get('thread_id')}" if job.get("thread_id") else "T3 thread"
+                job["log"].append(
+                    f"T3 Code {t_info} finished (saved ai_response.md). Review thread output for CAD deliverables."
+                )
             return
 
         # Direct AI model -> CLI CAD script execution path
@@ -897,14 +1163,138 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
     cad_adapter = str(payload.get("cad_adapter") or cur["cad_adapter"]).strip().lower()
     if cad_adapter not in ADAPTER_SPECS:
         raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
-    cad_info = detect_adapter_status(cad_adapter, cur.get("cad_settings"))
+
+    if "cad_settings" in payload:
+        try:
+            http_cad_settings = validate_cad_settings_http(cad_adapter, payload.get("cad_settings"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        preserved_local = {
+            k: v
+            for k, v in (cur.get("cad_settings") or {}).items()
+            if str(k).strip().lower() not in ALLOWED_HTTP_CAD_SETTINGS_KEYS
+        }
+        eff_cad_settings = {**preserved_local, **http_cad_settings}
+    else:
+        eff_cad_settings = dict(cur.get("cad_settings") or {})
+
+    cad_info = detect_adapter_status(cad_adapter, eff_cad_settings)
 
     t0 = time.perf_counter()
     ai_ok = False
     ai_msg = ""
+    ai_extra: Dict[str, Any] = {}
     if ai_provider == "external_agent":
         ai_ok = True
         ai_msg = "External AI Agent handoff ready (zero API key required)."
+    elif ai_provider == "t3_code":
+        t3_bin = _find_t3_bin()
+        if not t3_bin:
+            ai_ok = False
+            ai_msg = "T3 Code CLI ('t3') not found on PATH or ~/.local/bin/t3. Install T3 Code or set ORBITSCAN_T3_BIN."
+            ai_extra = {"t3_version": None, "server_reachable": False, "thread_count": None}
+        else:
+            t3_env = _t3_subprocess_env()
+            try:
+                ver_proc = await asyncio.to_thread(
+                    subprocess.run,
+                    [t3_bin, "--version"],
+                    env=t3_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                    shell=False,
+                )
+                if ver_proc.returncode != 0:
+                    err_txt = (ver_proc.stderr or ver_proc.stdout or f"exit {ver_proc.returncode}").strip()[:180]
+                    ai_ok = False
+                    ai_msg = f"T3 Code CLI check failed: {err_txt}"
+                    ai_extra = {"t3_version": None, "server_reachable": False, "thread_count": None}
+                else:
+                    t3_version = ((ver_proc.stdout or ver_proc.stderr or "").strip().splitlines() or ["t3"])[0].strip()
+                    ai_ok = True
+                    server_reachable = False
+                    thread_count: Optional[int] = None
+
+                    def _probe_t3_server() -> Tuple[bool, Optional[int]]:
+                        try:
+                            p_proj = subprocess.run(
+                                [t3_bin, "thread", "list", "--project", str(ROOT_DIR), "--json"],
+                                env=t3_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=4.0,
+                                shell=False,
+                            )
+                            if p_proj.returncode == 0:
+                                cnt: Optional[int] = None
+                                try:
+                                    parsed = json.loads(p_proj.stdout or "[]")
+                                    if isinstance(parsed, list):
+                                        cnt = len(parsed)
+                                    elif isinstance(parsed, dict) and isinstance(parsed.get("threads"), list):
+                                        cnt = len(parsed["threads"])
+                                except json.JSONDecodeError:
+                                    pass
+                                return True, cnt
+                        except Exception:
+                            pass
+
+                        try:
+                            p_all = subprocess.run(
+                                [t3_bin, "thread", "list", "--json"],
+                                env=t3_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=4.0,
+                                shell=False,
+                            )
+                            if p_all.returncode == 0:
+                                cnt_all: Optional[int] = None
+                                try:
+                                    parsed = json.loads(p_all.stdout or "[]")
+                                    if isinstance(parsed, list):
+                                        cnt_all = len(parsed)
+                                    elif isinstance(parsed, dict) and isinstance(parsed.get("threads"), list):
+                                        cnt_all = len(parsed["threads"])
+                                except json.JSONDecodeError:
+                                    pass
+                                return True, cnt_all
+                        except Exception:
+                            pass
+
+                        try:
+                            p_stat = subprocess.run(
+                                [t3_bin, "status"],
+                                env=t3_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=4.0,
+                                shell=False,
+                            )
+                            if p_stat.returncode == 0:
+                                return True, None
+                        except Exception:
+                            pass
+                        return False, None
+
+                    server_reachable, thread_count = await asyncio.to_thread(_probe_t3_server)
+                    if server_reachable:
+                        if thread_count is not None:
+                            ai_msg = f"{t3_version} CLI ready (server live, {thread_count} project thread(s))."
+                        else:
+                            ai_msg = f"{t3_version} CLI ready (server live)."
+                    else:
+                        ai_msg = f"{t3_version} CLI detected; start T3 Code app or 't3 serve' for live threads."
+                    ai_extra = {
+                        "t3_version": t3_version,
+                        "server_reachable": server_reachable,
+                        "thread_count": thread_count,
+                    }
+            except Exception as exc:
+                ai_ok = False
+                ai_msg = f"T3 Code CLI probe failed: {str(exc)[:180]}"
+                ai_extra = {"t3_version": None, "server_reachable": False, "thread_count": None}
     elif p_spec.requires_api_key and not eff_key:
         ai_ok = False
         ai_msg = f"No API key configured for {p_spec.name}."
@@ -936,15 +1326,74 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
             ai_msg = f"Connection failed: {str(exc)[:180]}"
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    active_mcp_url = str(eff_cad_settings.get("mcp_url") or ADAPTER_SPECS[cad_adapter].default_mcp_url or "").strip()
+    cad_ok = bool(cad_info["available"])
     cad_msg = (
         f"{cad_info['name']} ready ({cad_info['detected_path']})"
         if cad_info["available"]
         else f"{cad_info['name']} not detected locally"
     )
+    if ADAPTER_SPECS[cad_adapter].kind in ("mcp", "hybrid") and active_mcp_url:
+        try:
+            validated_mcp_url = validate_outbound_url(active_mcp_url, allow_loopback=True)
+        except ValueError as exc:
+            cad_ok = False
+            cad_msg = f"{cad_info['name']} invalid mcp_url: {exc}"
+        else:
+            init_payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "orbitscan-studio", "version": "3.0.0"},
+                },
+            }
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    r = await client.post(
+                        validated_mcp_url,
+                        json=init_payload,
+                        headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+                    )
+                    if r.status_code in (404, 405, 501) or r.status_code >= 500:
+                        try:
+                            r_get = await client.get(validated_mcp_url)
+                            if r_get.status_code < r.status_code:
+                                r = r_get
+                        except Exception:
+                            pass
+                    cad_ok = r.status_code < 500
+                    if cad_ok:
+                        cad_msg = f"{cad_info['name']} MCP endpoint reachable at {validated_mcp_url} (HTTP {r.status_code})"
+                    else:
+                        cad_msg = f"{cad_info['name']} MCP endpoint returned HTTP {r.status_code} at {validated_mcp_url}"
+            except Exception as exc:
+                cad_ok = False
+                cad_msg = f"{cad_info['name']} MCP endpoint not reachable at {validated_mcp_url}: {str(exc)[:140]}"
+
+    ai_result: Dict[str, Any] = {
+        "ok": ai_ok,
+        "provider": ai_provider,
+        "message": ai_msg,
+        "latency_ms": latency_ms,
+        **ai_extra,
+    }
+    cad_result: Dict[str, Any] = {
+        "ok": cad_ok,
+        "adapter": cad_adapter,
+        "available": cad_info["available"],
+        "message": cad_msg,
+    }
+    if active_mcp_url:
+        cad_result["mcp_url"] = active_mcp_url
+
     return {
         "ok": ai_ok,
-        "ai": {"ok": ai_ok, "provider": ai_provider, "message": ai_msg, "latency_ms": latency_ms},
-        "cad": {"ok": cad_info["available"], "adapter": cad_adapter, "available": cad_info["available"], "message": cad_msg},
+        "ai": ai_result,
+        "cad": cad_result,
     }
 
 
@@ -979,6 +1428,7 @@ async def api_cad_agent_analyze(
             notes=str(payload.get("notes") or ""),
             real_measurement_mm=str(payload.get("real_measurement_mm") or ""),
             cad_adapter=cad_adapter,
+            cad_settings=dict(cur.get("cad_settings") or {}),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1030,6 +1480,9 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "printability": None,
         "artifacts": [],
         "handoff_md_url": None,
+        "t3_command": None,
+        "thread_id": None,
+        "thread_link": None,
         "error": None,
     }
     _JOBS[job_id] = job

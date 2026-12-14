@@ -960,8 +960,8 @@ def _handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     method = str(msg.get("method") or "")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
 
-    # Notifications have no id -> no response
-    if method.startswith("notifications/"):
+    # Notifications have no id (or use notifications/*) -> no response
+    if req_id is None or method.startswith("notifications/"):
         return None
 
     try:
@@ -1005,6 +1005,16 @@ def _handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         }
 
 
+def _write_stdio_response(stdout: Any, resp: Dict[str, Any], use_cl: bool) -> None:
+    encoded = json.dumps(resp).encode("utf-8")
+    if use_cl:
+        header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+        stdout.write(header + encoded)
+    else:
+        stdout.write(encoded + b"\n")
+    stdout.flush()
+
+
 def run_mcp_stdio_server() -> None:
     """Run JSON-RPC 2.0 MCP server over stdin/stdout (supports newline JSON and Content-Length framing)."""
     stdin = sys.stdin.buffer
@@ -1020,11 +1030,22 @@ def run_mcp_stdio_server() -> None:
         use_cl = False
         if stripped.lower().startswith(b"content-length:"):
             use_cl = True
-            length = int(stripped.split(b":", 1)[1].strip())
+            try:
+                length = int(stripped.split(b":", 1)[1].strip())
+            except ValueError:
+                length = -1
             while True:
                 hdr = stdin.readline()
                 if not hdr or hdr.strip() == b"":
                     break
+            if length < 0 or length > MAX_MESH_BYTES:
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Invalid Content-Length header"},
+                }
+                _write_stdio_response(stdout, err_resp, use_cl=True)
+                continue
             body_bytes = stdin.read(length)
             raw_text = body_bytes.decode("utf-8", errors="replace")
         else:
@@ -1038,22 +1059,14 @@ def run_mcp_stdio_server() -> None:
                 "id": None,
                 "error": {"code": -32700, "message": "Parse error"},
             }
-            payload = (json.dumps(err_resp) + "\n").encode("utf-8")
-            stdout.write(payload)
-            stdout.flush()
+            _write_stdio_response(stdout, err_resp, use_cl=use_cl)
             continue
 
         if not isinstance(msg, dict):
             continue
         resp = _handle_jsonrpc_message(msg)
         if resp is not None:
-            encoded = json.dumps(resp).encode("utf-8")
-            if use_cl:
-                header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
-                stdout.write(header + encoded)
-            else:
-                stdout.write(encoded + b"\n")
-            stdout.flush()
+            _write_stdio_response(stdout, resp, use_cl=use_cl)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

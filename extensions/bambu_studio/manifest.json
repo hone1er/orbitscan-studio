@@ -1,12 +1,64 @@
 {
   "id": "bambu-studio",
   "name": "Bambu Studio & Slicer Connector",
-  "version": "1.0.0",
-  "description": "Send calibrated scans, parametric CAD outputs, or pre-packed AutoRig .3mf plates straight to Bambu Studio, OrcaSlicer, or PrusaSlicer with recommended filament and wall settings.",
+  "version": "1.1.0",
+  "category": "slicer",
+  "description": "Send calibrated scans, parametric CAD outputs, upstream pipeline artifacts, or pre-packed AutoRig .3mf plates straight to Bambu Studio, OrcaSlicer, or PrusaSlicer with recommended filament and wall settings.",
   "icon": "🖨️",
   "url": "http://127.0.0.1:8520",
   "standalone_url": "http://127.0.0.1:8520",
   "supports_reply": true,
+  "inputs": [
+    {
+      "name": "model_base64",
+      "type": "mesh",
+      "required": false,
+      "description": "Calibrated .stl, .3mf, or .obj mesh (session or upstream-promoted)"
+    },
+    {
+      "name": "artifacts_in",
+      "type": "artifacts",
+      "required": false,
+      "description": "Optional forwarded artifacts from an upstream step (prefers .stl/.3mf/.obj)"
+    },
+    {
+      "name": "upstream",
+      "type": "json",
+      "required": false,
+      "description": "Optional upstream step metadata and outputs merged into PRINT_NOTES.txt"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "staged_model",
+      "type": "string",
+      "description": "Filename of the staged 3D model (.stl/.3mf/.obj)"
+    },
+    {
+      "name": "slicer_profile",
+      "type": "string",
+      "description": "Generated slicer profile JSON filename (slicer_profile.json)"
+    },
+    {
+      "name": "print_notes",
+      "type": "string",
+      "description": "Generated print notes text filename (PRINT_NOTES.txt)"
+    },
+    {
+      "name": "slicer_used",
+      "type": "string",
+      "description": "Selected or detected local slicer application"
+    },
+    {
+      "name": "launched",
+      "type": "boolean",
+      "description": "Whether a local slicer GUI process was launched"
+    }
+  ],
+  "events": [
+    "job.completed",
+    "job.staged"
+  ],
   "fields": [
     {
       "name": "slicer",
@@ -62,6 +114,12 @@
       "type": "select",
       "options": ["open_in_slicer", "stage_only"],
       "default": "open_in_slicer"
+    },
+    {
+      "name": "notes",
+      "label": "Print / Upstream Notes",
+      "type": "textarea",
+      "placeholder": "Optional notes or mapped upstream summary"
     }
   ]
 }

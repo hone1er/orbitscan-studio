@@ -50,12 +50,60 @@ OrbitScan Studio exposes these generic routes (mounted by [`backend/extensions.p
 
 | Method & Path | Purpose |
 |---|---|
-| `GET /api/extensions` | Lists all configured/discovered extensions with live connection status and UI field schemas |
-| `POST /api/extensions/{ext_id}/run` | Sends the selected session's calibrated STL + metadata + form `fields` to the extension |
+| `GET /api/extensions` | Lists all configured/discovered extensions with live connection status, UI `fields`, `inputs`, `outputs`, and `events` |
+| `POST /api/extensions/{ext_id}/run` | Sends the selected session's calibrated STL + metadata + form `fields` (plus optional `upstream`/`artifacts_in`) to the extension |
 | `GET /api/extensions/{ext_id}/jobs` | Lists jobs tracked by the extension |
-| `GET /api/extensions/{ext_id}/jobs/{job_id}` | Fetches detailed job status, logs, open questions, and artifact proxy URLs |
+| `GET /api/extensions/{ext_id}/jobs/{job_id}` | Fetches detailed job status, logs, open questions, structured `outputs`, and artifact proxy URLs |
 | `POST /api/extensions/{ext_id}/jobs/{job_id}/reply` | Sends a human reply (`{"message": "..."}`) to an interactive extension job |
 | `GET /api/extensions/{ext_id}/jobs/{job_id}/artifacts/{name}` | Streams downloadable output artifacts safely through the OrbitScan host |
+
+### Multi-Step Pipeline Choreography Endpoints (`backend/pipelines.py`)
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /api/pipelines` | Lists all saved multi-step pipelines and the 50 most recent pipeline runs |
+| `POST /api/pipelines` | Creates or updates a customizable 1–12 step extension pipeline |
+| `DELETE /api/pipelines/{pipeline_id}` | Deletes a saved pipeline definition |
+| `POST /api/pipelines/{pipeline_id}/run` | Runs a pipeline sequentially (`wait=true` or background `wait=false`) with optional `session_id` and `fields_by_step` |
+| `GET /api/pipelines/runs` | Lists recent pipeline execution records |
+| `GET /api/pipelines/runs/{run_id}` | Returns step-by-step execution status, `inputs_sent`, `outputs`, `artifacts`, `events_emitted`, and errors |
+| `POST /api/pipelines/runs/{run_id}/resume` | Sends an optional `reply_message` to a paused (`waiting_input`) step and resumes remaining steps |
+
+---
+
+## Multi-Step Extension Pipelines (Workflow Choreography)
+
+OrbitScan Studio lets you chain multiple HTTP extensions sequentially across any reverse-engineering workflow—not limited to 3D printing (e.g., QA sign-off → CAD/slicer staging, slicer staging → PDM/webhook archival, inspection → notification).
+
+### Step Trigger Gates (`trigger_on`)
+
+- **`pipeline_start`** *(required on Step 1)* — Runs immediately when the pipeline starts.
+- **`prev_completed`** — Runs only when the immediately preceding step finished with `completed`.
+- **`prev_artifact_ready`** — Runs only when the previous step completed **and** produced at least 1 artifact matching `artifact_filter` (e.g. `[".stl", ".3mf"]`); otherwise skips cleanly.
+- **`prev_any_finished`** — Runs regardless of whether the previous step completed, failed, or was skipped (useful for cleanup/alerting steps).
+
+### Input Mappings & Upstream Artifact Routing
+
+Each step can route data from the previous step or session into its own `fields` or artifacts:
+
+- **`input_mappings`**: List of `{"source": "...", "target_field": "...", "mode": "field" | "artifact"}`:
+  - Supported dot-paths: `prev.outputs.*`, `prev.message`, `prev.job_id`, `prev.status`, `prev.artifacts.<idx>.name`, `session.id`, `session.name`, `session.dimensions_mm`, `trigger.event`.
+  - If a `source` resolves to `None` or is missing, any static `fields[target_field]` default is preserved cleanly.
+- **`forward_upstream_artifacts`** (`bool`, default `true` for step ≥ 2): Downloads matching artifacts from the previous step (capped at 80 MB total) and sends them in `artifacts_in`.
+- **`promote_upstream_mesh`** (`bool`, default `true`): If forwarded artifacts include a `.stl`, `.3mf`, or `.obj`, promotes it to `stl_base64`/`model_base64`/`stl_filename`, overriding the raw session STL for that step.
+
+### Interactive Pause & Resume (`waiting_input`)
+
+If an extension step returns a paused status (`need_help`, `needs_input`, `waiting`, `waiting_input`, or `paused`), the pipeline saves state at `paused_step_index` and transitions the run to `waiting_input`. Call `POST /api/pipelines/runs/{run_id}/resume` with `{"reply_message": "..."}` to reply to the paused extension job and continue executing downstream steps.
+
+### Bidirectional Chaining Examples (`webhook-example` ↔ `bambu-studio`)
+
+1. **QA Prep → Slicer Staging (`webhook-example` → `bambu-studio`):**
+   - Step 1 (`webhook-example`) tags the session STL (`tag="qa-verified"`), generates `summary.txt` + `pipeline_report.json`, and returns `outputs.summary_text`.
+   - Step 2 (`bambu-studio`, `trigger_on="prev_artifact_ready"`, `input_mappings: [{"source": "prev.outputs.summary_text", "target_field": "notes", "mode": "field"}]`) promotes the forwarded `.stl` and merges `summary_text` into `PRINT_NOTES.txt` and `slicer_profile.json`.
+2. **Slicer Staging → Webhook / Archival Log (`bambu-studio` → `webhook-example`):**
+   - Step 1 (`bambu-studio`) stages the model and generates `slicer_profile.json` + `PRINT_NOTES.txt`, emitting `outputs.staged_model` and `outputs.slicer_used`.
+   - Step 2 (`webhook-example`) receives all staged artifacts in `artifacts_in` and logs them into `summary.txt` + `pipeline_report.json`.
 
 ---
 
@@ -72,10 +120,21 @@ Describes the extension and the form fields OrbitScan Studio should render in th
   "id": "my-slicer-hook",
   "name": "My Slicer & Print Farm",
   "version": "1.0.0",
+  "category": "slicer",
   "description": "Auto-slice calibrated STLs and upload 3MF plates to my printer.",
   "icon": "🖨️",
   "standalone_url": "http://127.0.0.1:8500",
   "supports_reply": false,
+  "inputs": [
+    {"name": "stl_base64", "type": "mesh", "required": false},
+    {"name": "artifacts_in", "type": "artifacts", "required": false},
+    {"name": "upstream", "type": "json", "required": false}
+  ],
+  "outputs": [
+    {"name": "summary_text", "type": "string"},
+    {"name": "staged_model", "type": "string"}
+  ],
+  "events": ["job.completed", "job.artifact_ready"],
   "fields": [
     {
       "name": "material",
@@ -94,25 +153,28 @@ Describes the extension and the form fields OrbitScan Studio should render in th
 }
 ```
 
-Supported field `type` values: `"text"`, `"select"`, `"textarea"`, `"checkbox"`, `"number"`.
+Supported field `type` values: `"text"`, `"select"`, `"textarea"`, `"checkbox"`, `"number"`. The optional `category`, `inputs`, `outputs`, and `events` fields allow OrbitScan Studio's pipeline builder to advertise compatible downstream field mappings and trigger rules (existing manifests without these fields continue to work seamlessly).
 
 ### 2. `POST /run`
 
-Receives the scan bundle from OrbitScan Studio (including `session_id`, best STL path/payload, `dimensions_mm`, sharpest reference photos if requested, and the user-supplied `fields` dictionary) and returns:
+Receives the scan bundle from OrbitScan Studio (including `session_id`, best STL path/payload or upstream-promoted mesh, `dimensions_mm`, sharpest reference photos if requested, the user-supplied `fields` dictionary, plus optional `upstream` metadata and `artifacts_in` from prior pipeline steps) and returns:
 
 ```json
 {
   "ok": true,
   "job_id": "job_20261213_001",
   "status": "queued",
-  "message": "Queued for slicing"
+  "message": "Queued for slicing",
+  "outputs": {
+    "summary_text": "Part ready for slicing"
+  }
 }
 ```
 
 ### 3. `GET /jobs` & `GET /jobs/{job_id}`
 
 - **`GET /jobs`** returns `{"jobs": [{job_id, title, status, stage, progress, created_at, updated_at, message, needs_reply, open_questions, external_url}]}`.
-- **`GET /jobs/{job_id}`** returns detailed status, `log` lines, optional `messages`, and `artifacts: [{name, kind, size_bytes}]`.
+- **`GET /jobs/{job_id}`** returns detailed status, `log` lines, optional `messages`, optional structured `outputs` dict (if omitted, OrbitScan synthesizes a fallback `outputs` dict from `job_id`, `status`, `message`, and `artifacts`), and `artifacts: [{name, kind, size_bytes}]`.
 
 ### 4. `POST /jobs/{job_id}/reply` *(optional, when `supports_reply: true`)*
 

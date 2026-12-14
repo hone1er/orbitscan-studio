@@ -67,9 +67,21 @@ Use `GET /api/cad-agent/mcp-config` (or click **Copy Universal `mcp.json`** in O
 
 ---
 
-## Security & Execution Boundaries
+## Security, Gemini TOS Compliance & AI Harness Boundaries
 
+### Official Google Gemini & Antigravity ("agy") TOS Policy
+- **Google Gemini (`google_gemini`):** Strictly enforces the official Gemini Developer API endpoint (`https://generativelanguage.googleapis.com/v1beta` with `x-goog-api-key`). Non-official hosts (including `aiplatform.googleapis.com`, unofficial OAuth/Cloud Code endpoints, proxy hosts, userinfo URLs, or custom ports) are rejected with HTTP `400`. Never configure browser cookies or unofficial OAuth tokens.
+- **Antigravity (`agy`) — Two Supported Paths:**
+  1. **Universal MCP Handoff (`external_agent`):** Export `mcp.json` (`GET /api/cad-agent/mcp-config`) + `agent_handoff.md` and connect Antigravity IDE directly to `./bin/orbitscan-mcp` over stdio alongside your chosen CAD MCP server.
+  2. **T3 Code Harness (`t3_code`):** Select **T3 Code Harness** with a `provider:model` target such as `antigravity:gemini-4-neon`, `antigravity:gemini-4-carbon`, `claudeAgent:claude-opus-5-5`, or `claudeAgent:claude-sonnet-5-5`. OrbitScan probes the local `t3` CLI (`t3 --version`, `t3 thread list --project <repo> --json`, `t3 status`) and generates the positional command:
+     ```bash
+     t3 thread start --provider antigravity --model gemini-4-neon --title "OrbitScan CAD: <part>" --wait --json <repo_dir> "<handoff_prompt>"
+     ```
+     Autonomous execution of `t3 thread start` is **OFF by default** (completing safely at `handoff_ready` with `t3_command`) and runs only when `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` is set in your local environment. Subprocesses receive a sanitized environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `T3CODE_HOME`) with all `ORBITSCAN_*`, `*_API_KEY`, `*_TOKEN`, and `*_SECRET` variables stripped. Optionally set `ORBITSCAN_T3_BIN` locally if `t3` is installed outside `PATH` / `~/.local/bin/t3`.
+
+### Execution & Network Controls
 - **Loopback / API Token Gate:** Mutating endpoints (`POST /api/cad-agent/config`, `/run`, `/test-connection`, `/analyze/{scan_id}`) return **HTTP `403`** unless the request comes directly from loopback (`127.0.0.1` / `::1`) OR `ORBITSCAN_API_TOKEN` is configured and authenticated.
-- **Model-Written Python CAD Execution (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=1`):** Executing LLM-generated Python CAD scripts (`build123d` / `CadQuery` / headless `FreeCAD`) is **OFF by default**. Enabling `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` explicitly opts in to executing model-written code inside an isolated subprocess (never `exec()` in-process) with `cwd` confined to a per-job directory under `scans/<id>/cad_job/`, a stripped environment (zero `*_API_KEY` or `ORBITSCAN_*` tokens), strict timeout (`60–120 s`), and a POSIX `RLIMIT_CPU` cap.
+- **Live MCP URL Probing (`cad_settings.mcp_url`):** For `mcp` and `hybrid` adapters (`solidcraft`, `fusion360`, `freecad`, `custom_mcp`), `POST /api/cad-agent/test-connection` validates `mcp_url` via `validate_outbound_url(..., allow_loopback=True)` and probes the live endpoint (`POST` JSON-RPC `initialize` with `GET` fallback) to report `cad.ok`.
+- **Model-Written Python CAD Execution (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=1`):** Executing LLM-generated Python CAD scripts (`build123d` / `CadQuery` / headless `FreeCAD`) or autonomous `t3 thread start` runs is **OFF by default**. Enabling `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` explicitly opts in to executing model-written code inside an isolated subprocess (never `exec()` in-process) with `cwd` confined to a per-job directory under `scans/<id>/cad_job/`, a stripped environment (zero `*_API_KEY` or `ORBITSCAN_*` tokens), strict timeout (`60–120 s`), and a POSIX `RLIMIT_CPU` cap.
 - **OpenSCAD Sandboxing:** OpenSCAD scripts run with `shell=False`, `cwd` locked to the job directory, fixed `-o` output path, timeout, and static rejection of `import`/`include`/`use`/`surface` directives referencing absolute paths or `..` (including named `file=` arguments).
 - **API Key Hygiene:** Provider keys are stored atomically (`0600`) in `scans/_cad_agent_config.json`, never returned by `GET` endpoints (only `api_key_configured` + masked `api_key_hint`), and automatically cleared if `base_url` or `ai_provider` changes so keys can never be redirected to a different host.

@@ -48,8 +48,9 @@ MANIFEST_PATH = HERE / "manifest.json"
 JOBS_DIR = Path(os.environ.get("BAMBU_EXT_JOBS_DIR", str(HERE / "_slicer_jobs"))).resolve()
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 MAX_MODEL_BYTES = 120 * 1024 * 1024  # 120 MB cap
+MESH_EXTS = (".stl", ".3mf", ".obj")
 
-app = FastAPI(title="OrbitScan Bambu Studio & Slicer Connector", version="1.0.0")
+app = FastAPI(title="OrbitScan Bambu Studio & Slicer Connector", version="1.1.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 # Strictly allowlisted slicer definitions (never arbitrary commands over HTTP)
@@ -96,6 +97,12 @@ def _safe_within(base: Path, target: Path) -> Path:
     if not resolved_target.is_relative_to(resolved_base):
         raise ValueError("Path escapes jobs directory")
     return resolved_target
+
+
+def _safe_filename(raw_name: str, fallback: str = "artifact.bin") -> str:
+    clean = Path(str(raw_name or "").replace("\\", "/")).name
+    clean = "".join(ch for ch in clean if ch.isalnum() or ch in ("-", "_", ".")).lstrip(".")
+    return clean or fallback
 
 
 def detect_installed_slicers() -> List[Dict[str, Any]]:
@@ -250,22 +257,64 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     jdir = _safe_within(JOBS_DIR, JOBS_DIR / job_id)
     jdir.mkdir(parents=True, exist_ok=True)
 
-    artifacts: List[Dict[str, Any]] = []
-    staged_model: Optional[Path] = None
+    upstream = payload.get("upstream") if isinstance(payload.get("upstream"), dict) else {}
+    upstream_outputs = upstream.get("outputs") if isinstance(upstream.get("outputs"), dict) else {}
+    raw_arts_in = payload.get("artifacts_in") if isinstance(payload.get("artifacts_in"), list) else []
 
+    artifacts: List[Dict[str, Any]] = []
+    seen_names: set[str] = set()
+    staged_model: Optional[Path] = None
+    total_bytes = 0
+    upstream_artifacts_saved: List[str] = []
+
+    # 1. Inspect artifacts_in first (preferring upstream .stl/.3mf/.obj mesh artifact when present)
+    for art in raw_arts_in:
+        if not isinstance(art, dict):
+            continue
+        raw_name = str(art.get("name") or art.get("relpath") or "").strip()
+        b64_art = art.get("base64")
+        if not raw_name or not b64_art:
+            continue
+        safe_name = _safe_filename(raw_name)
+        if safe_name in ("slicer_profile.json", "PRINT_NOTES.txt") or safe_name in seen_names:
+            safe_name = f"upstream_{safe_name}"
+        try:
+            art_bytes = base64.b64decode(b64_art, validate=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 artifact '{safe_name}'") from exc
+        total_bytes += len(art_bytes)
+        if total_bytes > MAX_MODEL_BYTES:
+            raise HTTPException(status_code=413, detail="Model/artifact payload exceeds 120 MB safety limit")
+        dst = _safe_within(jdir, jdir / safe_name)
+        dst.write_bytes(art_bytes)
+        seen_names.add(safe_name)
+        upstream_artifacts_saved.append(safe_name)
+        is_mesh = safe_name.lower().endswith(MESH_EXTS)
+        artifacts.append({
+            "name": safe_name,
+            "relpath": safe_name,
+            "kind": "mesh" if is_mesh else str(art.get("kind") or "artifact"),
+            "size_bytes": len(art_bytes),
+        })
+        if is_mesh and staged_model is None:
+            staged_model = dst
+
+    # 2. Fallback to model_base64 / stl_base64 if no upstream mesh artifact was staged
     b64_data = payload.get("model_base64") or payload.get("stl_base64")
-    if b64_data:
-        raw_name = Path(str(payload.get("stl_filename") or payload.get("filename") or "part_mm.stl")).name
-        if not raw_name.lower().endswith((".stl", ".3mf", ".obj")):
+    if staged_model is None and b64_data:
+        raw_name = _safe_filename(str(payload.get("stl_filename") or payload.get("filename") or "part_mm.stl"), "part_mm.stl")
+        if not raw_name.lower().endswith(MESH_EXTS):
             raw_name = "part_mm.stl"
         try:
-            raw_bytes = base64.b64decode(b64_data)
+            raw_bytes = base64.b64decode(b64_data, validate=True)
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Invalid base64 model payload") from exc
-        if len(raw_bytes) > MAX_MODEL_BYTES:
+        total_bytes += len(raw_bytes)
+        if total_bytes > MAX_MODEL_BYTES:
             raise HTTPException(status_code=413, detail="Model exceeds 120 MB safety limit")
         dst = _safe_within(jdir, jdir / raw_name)
         dst.write_bytes(raw_bytes)
+        seen_names.add(raw_name)
         staged_model = dst
         artifacts.append({
             "name": raw_name,
@@ -274,9 +323,14 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
             "size_bytes": len(raw_bytes),
         })
 
-    profile = {
+    upstream_summary_text = str(upstream_outputs.get("summary_text") or "").strip()
+    upstream_message = str(upstream.get("message") or "").strip()
+    field_notes = str(fields.get("notes") or "").strip()
+
+    profile: Dict[str, Any] = {
         "job_id": job_id,
         "title": title,
+        "staged_model": staged_model.name if staged_model else None,
         "printer_preset": str(fields.get("printer_preset") or "Bambu Lab H2D / H2C (325x320)"),
         "material": str(fields.get("material") or "PETG"),
         "layer_height_mm": str(fields.get("layer_height_mm") or "0.20"),
@@ -285,8 +339,21 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "dimensions_mm": payload.get("dimensions_mm"),
         "slicer_requested": str(fields.get("slicer") or "auto"),
     }
+    if upstream:
+        profile["upstream"] = {
+            "step_id": upstream.get("step_id"),
+            "extension_id": upstream.get("extension_id"),
+            "job_id": upstream.get("job_id"),
+            "message": upstream_message,
+            "summary_text": upstream_summary_text,
+        }
+    if field_notes:
+        profile["notes"] = field_notes
+    if upstream_artifacts_saved:
+        profile["upstream_artifacts"] = upstream_artifacts_saved
+
     profile_bytes = (json.dumps(profile, indent=2) + "\n").encode("utf-8")
-    (jdir / "slicer_profile.json").write_bytes(profile_bytes)
+    _safe_within(jdir, jdir / "slicer_profile.json").write_bytes(profile_bytes)
     artifacts.append({
         "name": "slicer_profile.json",
         "relpath": "slicer_profile.json",
@@ -299,22 +366,45 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     if staged_model is not None and action == "open_in_slicer":
         launch_info = launch_in_local_slicer(staged_model, profile["slicer_requested"])
 
-    notes_txt = (
-        f"OrbitScan -> Bambu Studio / Slicer Job ({job_id})\n"
-        f"Model: {staged_model.name if staged_model else 'None'}\n"
-        f"Printer: {profile['printer_preset']}\n"
-        f"Recommended Settings: {profile['material']} · {profile['layer_height_mm']} mm layer · "
-        f"{profile['walls']} walls · {profile['infill_pct']}% gyroid infill\n"
-        f"Dispatch: {launch_info.get('message')}\n"
-    )
+    notes_lines = [
+        f"OrbitScan -> Bambu Studio / Slicer Job ({job_id})",
+        f"Model: {staged_model.name if staged_model else 'None'}",
+        f"Printer: {profile['printer_preset']}",
+        (
+            f"Recommended Settings: {profile['material']} · {profile['layer_height_mm']} mm layer · "
+            f"{profile['walls']} walls · {profile['infill_pct']}% gyroid infill"
+        ),
+        f"Dispatch: {launch_info.get('message')}",
+    ]
+    if field_notes:
+        notes_lines.append(f"Notes: {field_notes}")
+    if upstream:
+        notes_lines.append(
+            f"Upstream: {upstream.get('extension_id') or '-'} (job={upstream.get('job_id') or '-'})"
+        )
+        if upstream_message:
+            notes_lines.append(f"Upstream Message: {upstream_message}")
+        if upstream_summary_text:
+            notes_lines.append("Upstream Summary:\n" + upstream_summary_text)
+
+    notes_txt = "\n".join(notes_lines) + "\n"
     notes_bytes = notes_txt.encode("utf-8")
-    (jdir / "PRINT_NOTES.txt").write_bytes(notes_bytes)
+    _safe_within(jdir, jdir / "PRINT_NOTES.txt").write_bytes(notes_bytes)
     artifacts.append({
         "name": "PRINT_NOTES.txt",
         "relpath": "PRINT_NOTES.txt",
         "kind": "report",
         "size_bytes": len(notes_bytes),
     })
+
+    slicer_used = str(launch_info.get("slicer") or profile["slicer_requested"])
+    outputs = {
+        "staged_model": staged_model.name if staged_model else None,
+        "slicer_profile": "slicer_profile.json",
+        "print_notes": "PRINT_NOTES.txt",
+        "slicer_used": slicer_used,
+        "launched": bool(launch_info.get("launched", False)),
+    }
 
     stage_label = f"Opened in {launch_info['slicer']}" if launch_info.get("launched") else "Staged for Slicer"
     job = {
@@ -328,6 +418,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "needs_reply": False,
         "launch": launch_info,
         "profile": profile,
+        "outputs": outputs,
         "messages": [{"role": "assistant", "text": notes_txt.strip()}],
         "artifacts": artifacts,
     }
@@ -337,6 +428,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "job_id": job_id,
         "status": "completed",
         "message": job["message"],
+        "outputs": outputs,
         "job": job,
     }
 
@@ -369,9 +461,10 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
 
 @app.get("/jobs/{job_id}/artifacts/{name}")
 async def get_artifact(job_id: str, name: str) -> FileResponse:
-    safe_name = Path(name).name
+    safe_job = _safe_filename(job_id)
+    safe_name = _safe_filename(name)
     try:
-        cand = _safe_within(JOBS_DIR, JOBS_DIR / job_id / safe_name)
+        cand = _safe_within(JOBS_DIR, JOBS_DIR / safe_job / safe_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid artifact path") from exc
     if not cand.is_file():

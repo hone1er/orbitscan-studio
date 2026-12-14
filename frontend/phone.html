@@ -58,7 +58,29 @@
       font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
       display: flex; align-items: center; gap: 6px; white-space: nowrap;
       background: rgba(21, 33, 54, 0.75); border: 1px solid var(--border);
-      padding: 4px 9px; border-radius: 999px; cursor: pointer;
+      padding: 6px 11px; min-height: 40px; border-radius: 999px; cursor: pointer;
+    }
+    .topbar-right {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+    }
+    .transport-pill {
+      font-size: 10.5px; font-weight: 700; white-space: nowrap;
+      padding: 4px 9px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(21, 33, 54, 0.78); color: var(--cyan);
+    }
+    .transport-pill.usb {
+      background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.45); color: #34d399;
+    }
+    .transport-pill.mdns {
+      background: rgba(59, 130, 246, 0.16); border-color: rgba(59, 130, 246, 0.45); color: #93c5fd;
+    }
+    .gate-pills {
+      display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap;
+    }
+    @media (max-width: 420px) {
+      .topbar { flex-wrap: wrap; }
+      .role-badge { font-size: 10.5px; padding: 3px 8px; }
+      .sync-pill { padding: 6px 9px; min-height: 40px; font-size: 10.5px; }
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
     .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
@@ -184,10 +206,37 @@
     }
     button.shutter {
       background: linear-gradient(135deg, #06b6d4, #2563eb);
-      border: none; font-weight: 800; font-size: 14px; color: #fff;
-      padding: 13px 16px; flex: 1; letter-spacing: -0.01em;
-      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+      border: none; font-weight: 800; font-size: 16px; color: #fff;
+      padding: 16px 20px; min-height: 68px; min-width: 68px; border-radius: 16px;
+      flex: 1; letter-spacing: -0.01em;
+      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.4);
     }
+    .ring-coach-pill {
+      position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 6;
+      background: rgba(7, 11, 18, 0.78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(34, 211, 238, 0.35); color: #e2e8f0;
+      padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      white-space: nowrap; pointer-events: none;
+    }
+    .ring-coach-pill.cyan { border-color: rgba(34, 211, 238, 0.7); color: var(--cyan); }
+    .ring-coach-pill.warn { border-color: rgba(245, 158, 11, 0.7); color: #fbbf24; }
+    .ring-coach-pill.ok { border-color: rgba(16, 185, 129, 0.7); color: #34d399; }
+    .build-progress-box {
+      width: 100%; max-width: 310px;
+      background: rgba(15, 22, 35, 0.92); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px 14px;
+      display: none; flex-direction: column; gap: 7px; text-align: left;
+    }
+    .build-progress-box.show { display: flex; }
+    .upload-queue-pill {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 11px; border-radius: 10px; font-size: 11.5px; font-weight: 700;
+      background: rgba(34, 211, 238, 0.09); border: 1px solid rgba(34, 211, 238, 0.28); color: var(--cyan);
+      font-variant-numeric: tabular-nums;
+    }
+    .upload-queue-pill.show { display: flex; }
+    .upload-queue-pill.done { background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.34); color: #34d399; }
+    .upload-queue-pill.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.4); color: #fbbf24; }
     button.shutter.busy {
       background: linear-gradient(135deg, #0ea5e9, #1d4ed8);
     }
@@ -199,8 +248,13 @@
     .start-gate {
       position: absolute; inset: 0; z-index: 20;
       background: radial-gradient(circle at 50% 20%, rgba(18, 30, 52, 0.98), rgba(7, 11, 18, 0.99));
-      display: flex; flex-direction: column; align-items: center; justify-content: center;
-      padding: 20px 18px; text-align: center; gap: 12px; overflow-y: auto;
+      display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+      padding: max(18px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+      text-align: center; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    }
+    .start-gate-inner {
+      width: 100%; max-width: 360px; margin: auto 0;
+      display: flex; flex-direction: column; align-items: center; gap: 12px;
     }
     .start-gate h2 { margin: 0; font-size: 21px; letter-spacing: -0.02em; }
     .start-gate p { margin: 0; color: var(--muted); font-size: 13px; max-width: 340px; line-height: 1.5; }
@@ -251,21 +305,34 @@
     }
     /* AutoRig Live Banner & Countdown Overlay */
     .rig-bar {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       padding: 8px 10px; border-radius: 11px; background: rgba(16, 185, 129, 0.08);
       border: 1px solid rgba(16, 185, 129, 0.3);
     }
     .rig-bar.offline { background: rgba(148, 163, 184, 0.08); border-color: var(--border); }
-    .rig-status-txt { font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .rig-status-txt {
+      font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 6px;
+      flex: 1 1 160px; min-width: 0;
+    }
+    .rig-actions {
+      display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end;
+      flex: 0 1 auto;
+    }
+    @media (max-width: 420px) {
+      .rig-status-txt { flex: 1 1 100%; }
+      .rig-actions { width: 100%; justify-content: flex-start; }
+      .rig-actions > button { flex: 1 1 auto; min-height: 40px; }
+    }
     button.auto-scan-btn {
       background: linear-gradient(135deg, #10b981, #059669); border: none; color: #031912;
       font-weight: 800; font-size: 13px; padding: 9px 14px; border-radius: 10px; white-space: nowrap;
-      min-height: 38px;
+      min-height: 40px;
     }
     button.auto-scan-btn.stop { background: linear-gradient(135deg, #ef4444, #dc2626); color: #fff; }
     button.finish-btn {
       background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.4);
-      color: var(--cyan); font-weight: 700; font-size: 12.5px; padding: 9px 12px; min-height: 38px;
+      color: var(--cyan); font-weight: 700; font-size: 12.5px; padding: 9px 12px; min-height: 40px;
+      white-space: nowrap;
     }
     .countdown-overlay, .done-overlay {
       position: absolute; inset: 0; z-index: 18;
@@ -327,9 +394,12 @@
         <div id="roleBadge" class="role-badge role-a">1-Phone 48MP Scanner</div>
         <div id="shotPill" class="shot-pill">0 shots</div>
       </div>
-      <div id="syncPill" class="sync-pill" title="Tap to force clock sync / reconnect">
-        <span id="connDot" class="dot warn"></span>
-        <span id="syncText">Standby</span>
+      <div class="topbar-right">
+        <span id="transportPill" class="transport-pill">Wi-Fi LAN</span>
+        <div id="syncPill" class="sync-pill" title="Tap to force clock sync / reconnect">
+          <span id="connDot" class="dot warn"></span>
+          <span id="syncText">Standby</span>
+        </div>
       </div>
     </div>
 
@@ -352,6 +422,7 @@
           <div class="hud-chip" id="glareHud">Glare: --%</div>
         </div>
       </div>
+      <div id="ringCoachPill" class="ring-coach-pill">Low ~20° · Mid ~40° · High ~58°</div>
 
       <div id="connBanner" class="conn-banner">
         <span id="connBannerText">Disconnected from Mac Studio. Reconnecting…</span>
@@ -388,54 +459,68 @@
         <p id="doneDesc" style="margin:0;color:var(--muted);font-size:13.5px;max-width:320px;line-height:1.5;">
           OrbitScan Studio is building the calibrated millimeter STL and running automated CAD cleanup.
         </p>
+        <div id="doneBuildProgressBox" class="build-progress-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span id="doneBuildStatusLabel" style="font-size:12.5px;font-weight:800;color:var(--cyan);">Building 3D Model…</span>
+            <span id="doneBuildPct" style="font-size:12px;font-weight:800;color:var(--green);font-variant-numeric:tabular-nums;">0%</span>
+          </div>
+          <div class="as-prog-track"><div id="doneBuildFill" class="as-prog-fill"></div></div>
+          <div id="doneBuildSub" style="font-size:11.5px;color:var(--muted);">Waiting for Apple Silicon / COLMAP pipeline…</div>
+        </div>
         <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:310px;margin-top:6px;">
+          <button id="btnDoneBuildNow" class="secondary" style="display:none;padding:12px 18px;font-size:14px;border-color:rgba(16,185,129,0.5);color:#34d399;">Build Millimeter STL Now →</button>
           <a id="btnTrackOnPhone" href="/" class="start-btn" style="text-decoration:none;text-align:center;">Open 3D Model in Studio →</a>
           <button id="btnScanNextPart" class="secondary" style="padding:12px 18px;font-size:14px;">+ Scan Another Part</button>
         </div>
       </div>
 
       <div id="startGate" class="start-gate">
-        <div id="gateMeta" class="gate-meta">Bench Mobile Scanner</div>
-        <h2 id="gateTitle">Scan a Part to Millimeter CAD</h2>
-        <p id="gateDesc">Place your part on the calibration mat, enter a name, and tap Start — or press the physical Start button on your motorized rig.</p>
+        <div class="start-gate-inner">
+          <div class="gate-pills">
+            <div id="gateMeta" class="gate-meta">Bench Mobile Scanner</div>
+            <div id="gateTransportPill" class="transport-pill">Wi-Fi LAN</div>
+          </div>
+          <h2 id="gateTitle">Scan a Part to Millimeter CAD</h2>
+          <p id="gateDesc">Place your part on the calibration mat, enter a name, and tap Start — or press the physical Start button on your motorized rig.</p>
 
-        <div id="benchQuickForm" class="bench-form">
-          <label>
-            Part Name
-            <input id="benchPartName" placeholder="e.g. Mounting Bracket v2" />
-          </label>
-          <label>
-            Calibration Mat Preset
-            <select id="benchMatPresetSelect">
-              <option value="standard" selected>Standard Mat (up to 180 mm)</option>
-              <option value="xl_450">XL Large Parts (up to 450 mm)</option>
-              <option value="macro">Macro Mat (Small parts)</option>
-            </select>
-          </label>
-          <label class="bench-check">
-            <input type="checkbox" id="benchAutoReconChk" checked />
-            <span><b>Auto-Build STL:</b> Reconstruct calibrated millimeter mesh when scan finishes</span>
-          </label>
-        </div>
+          <div id="benchQuickForm" class="bench-form">
+            <label>
+              Part Name
+              <input id="benchPartName" placeholder="e.g. Mounting Bracket v2" />
+            </label>
+            <label>
+              Calibration Mat Preset
+              <select id="benchMatPresetSelect">
+                <option value="standard" selected>Standard Mat (up to 180 mm)</option>
+                <option value="xl_450">XL Large Parts (up to 450 mm)</option>
+                <option value="macro">Macro Mat (Small parts)</option>
+              </select>
+            </label>
+            <label class="bench-check">
+              <input type="checkbox" id="benchAutoReconChk" checked />
+              <span><b>Auto-Build STL:</b> Reconstruct calibrated millimeter mesh when scan finishes</span>
+            </label>
+          </div>
 
-        <div class="preflight-strip">
-          <div class="preflight-step"><b>1. Prep</b>Tape part flat on ArUco mat</div>
-          <div class="preflight-step"><b>2. Light</b>Ring light ON · CPL glare zero</div>
-          <div class="preflight-step"><b>3. Scan</b>Tap Start · mount in cradle</div>
-        </div>
+          <div class="preflight-strip">
+            <div class="preflight-step"><b>1. Prep</b>Tape part flat on ArUco mat</div>
+            <div class="preflight-step"><b>2. Light</b>Ring light ON · CPL glare zero</div>
+            <div class="preflight-step"><b>3. Scan</b>Tap Start · mount in cradle</div>
+          </div>
 
-        <div id="startError" class="start-error"></div>
-        <button class="start-btn" id="btnStart">Start Bench Scan</button>
-        <div style="display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;">
-          <a href="/#cad-agent" style="font-size:12.5px;color:var(--green);text-decoration:none;font-weight:700;">✨ AI Mesh → CAD</a>
-          <a href="/#extensions" style="font-size:12.5px;color:var(--cyan);text-decoration:none;font-weight:600;">Extensions →</a>
-          <button type="button" id="btnOpenRigSheetGate" class="secondary" style="padding:6px 12px;min-height:32px;font-size:12px;">⚡ Rig Setup</button>
-        </div>
-        <div class="oss-gate-footer">
-          <span id="phoneFooterVersion">OrbitScan Studio v3.0.0 · AGPLv3</span>
-          <div style="display:flex;gap:10px;align-items:center;">
-            <a id="phoneFooterRepo" href="https://github.com/hone1er/orbitscan-studio" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">Source ↗</a>
-            <a id="phoneFooterDonate" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">♥ Sponsor</a>
+          <div id="startError" class="start-error"></div>
+          <button class="start-btn" id="btnStart">Start Bench Scan</button>
+          <div style="display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;">
+            <a href="/#cad-agent" style="font-size:12.5px;color:var(--green);text-decoration:none;font-weight:700;padding:8px 4px;">✨ AI Mesh → CAD</a>
+            <a href="/#extensions" style="font-size:12.5px;color:var(--cyan);text-decoration:none;font-weight:600;padding:8px 4px;">Extensions →</a>
+            <button type="button" id="btnOpenRigSheetGate" class="secondary" style="padding:8px 14px;min-height:40px;font-size:12.5px;">⚡ Rig Setup</button>
+          </div>
+          <div class="oss-gate-footer">
+            <span id="phoneFooterVersion">OrbitScan Studio v3.0.0 · AGPLv3</span>
+            <div style="display:flex;gap:10px;align-items:center;">
+              <a id="phoneFooterRepo" href="https://github.com/hone1er/orbitscan-studio" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">Source ↗</a>
+              <a id="phoneFooterDonate" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">♥ Sponsor</a>
+            </div>
           </div>
         </div>
       </div>
@@ -443,16 +528,16 @@
 
     <div class="controls">
       <div id="rigBar" class="rig-bar offline">
-        <div class="rig-status-txt" style="flex:1;min-width:0;">
+        <div class="rig-status-txt">
           <span id="rigDot" class="dot warn"></span>
           <span id="rigStatusLabel" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Checking Lazy Susan…</span>
           <span id="rigBtnArmedPill" class="btn-armed-pill">Btn Armed</span>
         </div>
-        <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
+        <div class="rig-actions">
           <button id="btnRigAutoScan" class="auto-scan-btn" style="display:none;" aria-label="Start Motorized 360 Auto-Scan">● Start Auto-Scan</button>
-          <button id="btnRigRetry" class="secondary" style="padding:7px 10px;min-height:36px;font-size:11.5px;" aria-label="Open Rig Connection Sheet">⚡ Rig</button>
-          <button id="btnRigTestMobile" class="secondary" style="padding:7px 9px;min-height:36px;font-size:11px;display:none;" aria-label="Test Physical Rig Button">Test Btn</button>
-          <button id="btnFinishBuild" class="finish-btn" style="display:none;">Finish →</button>
+          <button id="btnRigRetry" class="secondary" style="padding:8px 12px;min-height:40px;font-size:12px;" aria-label="Open Rig Connection Sheet">⚡ Rig</button>
+          <button id="btnRigTestMobile" class="secondary" style="padding:8px 11px;min-height:40px;font-size:12px;display:none;" aria-label="Test Physical Rig Button">Test Btn</button>
+          <button id="btnFinishBuild" class="finish-btn" style="display:none;">Finish &amp; Build →</button>
         </div>
       </div>
       <div class="row">
@@ -460,6 +545,7 @@
         <button class="secondary" id="btnLockAeAf" aria-label="Lock focus and exposure" title="Lock focus & exposure for consistent photogrammetry lighting">AE/AF Lock</button>
         <button class="secondary" id="btnTorch" aria-label="Toggle camera torch">Torch: Off</button>
       </div>
+      <div id="uploadQueuePill" class="upload-queue-pill" aria-live="polite"></div>
       <div class="row">
         <button class="shutter" id="btnTriggerBoth" aria-label="Capture photo">Capture Photo</button>
       </div>
@@ -471,7 +557,7 @@
     <div class="sheet-card">
       <div class="sheet-head">
         <div style="font-weight:800;font-size:15px;">⚡ ESP32 Rig &amp; Physical Button</div>
-        <button type="button" id="btnCloseRigSheet" class="secondary" style="padding:6px 12px;min-height:34px;font-size:12px;">Close</button>
+        <button type="button" id="btnCloseRigSheet" class="secondary" style="padding:8px 14px;min-height:40px;font-size:12.5px;">Close</button>
       </div>
       <div style="padding:8px 10px;border-radius:9px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.36);font-size:11px;line-height:1.45;color:#fde68a;">
         <b>Hardware WIP · Not Yet Bench-Tested:</b> Motorized rigs are CAD-verified &amp; simulated, not yet physically bench-tested — always verify voltages and test direction without a phone mounted.
@@ -497,8 +583,8 @@
           </div>
         </div>
         <div class="row">
-          <button type="button" id="btnPhoneProfileCompact" class="secondary" style="flex:1;min-height:36px;font-size:11.5px;">Compact (Servo 1:1)</button>
-          <button type="button" id="btnPhoneProfileXl" class="secondary" style="flex:1;min-height:36px;font-size:11.5px;">AutoRig XL (NEMA 17 · 10:1)</button>
+          <button type="button" id="btnPhoneProfileCompact" class="secondary" style="flex:1;min-height:40px;font-size:12px;">Compact (Servo 1:1)</button>
+          <button type="button" id="btnPhoneProfileXl" class="secondary" style="flex:1;min-height:40px;font-size:12px;">AutoRig XL (NEMA 17 · 10:1)</button>
         </div>
         <div id="phoneXlGearRatioRow" style="display:none;align-items:center;gap:8px;">
           <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Gearbox</span>
@@ -515,13 +601,13 @@
         <div id="phoneHomeArmBanner" style="display:none;flex-direction:column;gap:7px;padding:8px 9px;border-radius:9px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.42);font-size:11px;color:#fcd34d;">
           <span><b>Arm Home Required:</b> Remove phone first — <b>Test -2° Probe</b> should tilt DOWN toward the 15° switch.</span>
           <div class="row">
-            <button type="button" id="btnPhoneProbeArm" class="secondary" style="flex:1;min-height:34px;font-size:11.5px;">Test -2° Probe</button>
-            <button type="button" id="btnPhoneHomeArm" class="auto-scan-btn" style="flex:1;min-height:34px;font-size:11.5px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#1c1002;">Home Arm Now</button>
+            <button type="button" id="btnPhoneProbeArm" class="secondary" style="flex:1;min-height:40px;font-size:12px;">Test -2° Probe</button>
+            <button type="button" id="btnPhoneHomeArm" class="auto-scan-btn" style="flex:1;min-height:40px;font-size:12px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#1c1002;">Home Arm Now</button>
           </div>
         </div>
       </div>
       <div class="row">
-        <button type="button" id="btnPhoneTestRigButton" class="secondary" style="flex:1;min-height:38px;">Test Physical Start Button</button>
+        <button type="button" id="btnPhoneTestRigButton" class="secondary" style="flex:1;min-height:40px;">Test Physical Start Button</button>
       </div>
       <details style="background:#09101c;border:1px solid var(--border);border-radius:10px;padding:9px 11px;">
         <summary style="font-size:12px;font-weight:700;color:var(--cyan);cursor:pointer;">3-Step OrbitScan-Rig-Setup Wi-Fi Guide</summary>
@@ -636,7 +722,14 @@
     let rttMs = 0;
     let syncSamples = [];
     let shotsTaken = 0;
+    let shotSequence = 0;
     let isCapturing = false;
+    const UPLOAD_CONCURRENCY = 2;
+    const UPLOAD_MAX_RETRIES = 2;
+    const uploadQueue = [];
+    let activeUploadWorkers = 0;
+    let failedUploadsCount = 0;
+    let uploadIdleResolvers = [];
     let wakeLock = null;
     let audioCtx = null;
     let toastTimer = null;
@@ -684,12 +777,48 @@
       if (isCapturing) {
         btnTrigger.disabled = true;
         btnTrigger.className = "shutter busy";
-        btnTrigger.textContent = "Capturing & Uploading…";
+        btnTrigger.textContent = "Snapping Frame…";
         return;
       }
       btnTrigger.disabled = false;
       btnTrigger.className = "shutter";
       btnTrigger.textContent = "Capture Photo";
+    }
+
+    function updateUploadQueueUI() {
+      const pill = document.getElementById("uploadQueuePill");
+      if (!pill) return;
+      const inFlight = uploadQueue.length + activeUploadWorkers;
+      if (inFlight > 0) {
+        pill.className = "upload-queue-pill show";
+        pill.innerHTML = `<span>● Saving ${inFlight} photo${inFlight === 1 ? "" : "s"}…</span><span>${shotsTaken} saved</span>`;
+      } else if (failedUploadsCount > 0) {
+        pill.className = "upload-queue-pill show warn";
+        pill.innerHTML = `<span>⚠ ${shotsTaken} saved · ${failedUploadsCount} failed</span><span>Keep shooting or retry</span>`;
+      } else if (shotsTaken > 0) {
+        pill.className = "upload-queue-pill show done";
+        pill.innerHTML = `<span>All ${shotsTaken} shot${shotsTaken === 1 ? "" : "s"} saved ✓</span><span>Ready</span>`;
+      } else {
+        pill.className = "upload-queue-pill";
+        pill.innerHTML = "";
+      }
+      updateFinishButton();
+    }
+
+    function waitForPendingUploads() {
+      if (uploadQueue.length === 0 && activeUploadWorkers === 0) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        uploadIdleResolvers.push(resolve);
+      });
+    }
+
+    function notifyIfUploadsIdle() {
+      if (uploadQueue.length === 0 && activeUploadWorkers === 0 && uploadIdleResolvers.length > 0) {
+        const waiters = uploadIdleResolvers.splice(0, uploadIdleResolvers.length);
+        waiters.forEach(fn => { try { fn(); } catch (_) {} });
+      }
     }
 
     function enableTiltHUD() {
@@ -716,6 +845,22 @@
         tiltHud.textContent = `Tilt: ${label}`;
         tiltHud.className = cls;
         reticleBox.classList.toggle("locked", inTarget);
+        const coachEl = document.getElementById("ringCoachPill");
+        if (coachEl) {
+          if (elev >= 12 && elev < 30) {
+            coachEl.textContent = `Low Ring (${elev}°) ✓ · target ~20°`;
+            coachEl.className = "ring-coach-pill cyan";
+          } else if (elev >= 30 && elev < 48) {
+            coachEl.textContent = `Mid Ring (${elev}°) ✓ · target ~40°`;
+            coachEl.className = "ring-coach-pill warn";
+          } else if (elev >= 48 && elev <= 68) {
+            coachEl.textContent = `High Ring (${elev}°) ✓ · target ~58°`;
+            coachEl.className = "ring-coach-pill ok";
+          } else {
+            coachEl.textContent = "Low ~20° · Mid ~40° · High ~58°";
+            coachEl.className = "ring-coach-pill";
+          }
+        }
       };
 
       const attach = () => {
@@ -737,6 +882,34 @@
     roleBadge.textContent = "1-Phone 48MP Scanner";
     roleBadge.className = "role-badge role-a";
     reticleHint.textContent = "Orbit Low (~20°), Mid (~40°), High (~58°) · keep mat visible";
+
+    function detectTransportInfo(hostname = location.hostname || "") {
+      const h = String(hostname).trim().toLowerCase();
+      if (/^(172\.20\.10\.|169\.254\.)/.test(h)) {
+        return { id: "usb", label: "USB-C Direct", cls: "transport-pill usb" };
+      }
+      if (/\.local$/.test(h)) {
+        return { id: "mdns", label: ".local (mDNS)", cls: "transport-pill mdns" };
+      }
+      return { id: "wifi", label: "Wi-Fi LAN", cls: "transport-pill" };
+    }
+
+    function renderTransportPills() {
+      const info = detectTransportInfo();
+      const topPill = document.getElementById("transportPill");
+      const gatePill = document.getElementById("gateTransportPill");
+      if (topPill) {
+        topPill.textContent = info.label;
+        topPill.className = info.cls;
+        topPill.title = `Connected via ${info.label} (${location.hostname || "local"})`;
+      }
+      if (gatePill) {
+        gatePill.textContent = info.label;
+        gatePill.className = info.cls;
+      }
+    }
+    renderTransportPills();
+
     updateShutterButton();
 
     function inspectTrackCapabilities() {
@@ -846,7 +1019,13 @@
     }
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && stream) requestWakeLock();
+      if (document.visibilityState === "visible") {
+        if (stream) requestWakeLock();
+        if (sessionId && !wsConnected) connectWS();
+      }
+    });
+    window.addEventListener("online", () => {
+      if (sessionId && !wsConnected) connectWS();
     });
 
     function sendDeviceStatus(ready) {
@@ -911,7 +1090,7 @@
         wsConnected = true;
         reconnectAttempt = 0;
         connDot.className = "dot ok";
-        syncText.textContent = "Syncing clock…";
+        syncText.textContent = "Connected to Mac ✓";
         connBanner.classList.remove("show");
         updateShutterButton();
         runClockSyncBurst();
@@ -929,8 +1108,8 @@
         connDot.className = "dot";
         reconnectAttempt += 1;
         const delayMs = Math.min(8000, 1000 * Math.pow(1.6, Math.min(reconnectAttempt - 1, 5)));
-        syncText.textContent = `Offline (${Math.round(delayMs / 1000)}s)`;
-        connBannerText.textContent = `Lost connection to Mac Studio. Retrying in ${Math.round(delayMs / 1000)}s…`;
+        syncText.textContent = "Reconnecting…";
+        connBannerText.textContent = `Reconnecting to Mac Studio in ${Math.round(delayMs / 1000)}s…`;
         connBanner.classList.add("show");
         updateShutterButton();
         reconnectTimer = setTimeout(connectWS, delayMs);
@@ -950,7 +1129,9 @@
             const best = sorted.slice(0, Math.min(4, sorted.length));
             rttMs = best.reduce((s, x) => s + x.rtt, 0) / best.length;
             clockOffsetMs = best.reduce((s, x) => s + x.offset, 0) / best.length;
-            syncText.textContent = `Synced · ${Math.round(rttMs)}ms`;
+            syncText.textContent = "Connected to Mac ✓";
+            const pillEl = document.getElementById("syncPill");
+            if (pillEl) pillEl.title = `Connected to Mac (${Math.round(rttMs)}ms RTT) — tap to re-sync`;
             sendDeviceStatus(true);
           }
         } else if (msg.type === "fire_shutter") {
@@ -964,6 +1145,8 @@
         } else if (msg.type === "autoscan_update") {
           if (msg.rig) updateRigBarUI(msg.rig);
           handleAutoScanUpdate(msg.auto_scan);
+        } else if (msg.type === "reconstruction_update" || msg.type === "reconstruction_complete") {
+          handleReconstructionEvent(msg);
         }
       };
     }
@@ -1027,9 +1210,17 @@
       updateFinishButton();
     }
 
-    function updateFinishButton() {
-      btnFinishBuild.style.display = (!autoScanActive && shotsTaken >= 6) ? "inline-block" : "none";
+    function isAutoReconEnabled() {
+      const chk = document.getElementById("benchAutoReconChk");
+      return chk ? !!chk.checked : true;
     }
+
+    function updateFinishButton() {
+      const pending = uploadQueue.length + activeUploadWorkers;
+      btnFinishBuild.style.display = (!autoScanActive && (shotsTaken + pending) >= 6) ? "inline-block" : "none";
+      btnFinishBuild.textContent = isAutoReconEnabled() ? "Finish & Build →" : "Finish Scan →";
+    }
+    document.getElementById("benchAutoReconChk")?.addEventListener("change", updateFinishButton);
 
     function handleAutoScanUpdate(as) {
       if (!as) return;
@@ -1048,8 +1239,18 @@
         btnRigAutoScan.textContent = "● Auto-Scan 360°";
         btnRigAutoScan.className = "auto-scan-btn";
         if (as.status === "completed") {
-          doneTitle.textContent = "360° Auto-Scan Complete!";
-          doneDesc.textContent = "OrbitScan Studio is building your calibrated millimeter STL. Open Studio to inspect, measure, or send to an extension.";
+          const autoBuild = isAutoReconEnabled();
+          const btnBuildNow = document.getElementById("btnDoneBuildNow");
+          if (btnBuildNow) btnBuildNow.style.display = autoBuild ? "none" : "block";
+          doneTitle.textContent = autoBuild ? "360° Auto-Scan Complete!" : "360° Auto-Scan Saved!";
+          doneDesc.textContent = autoBuild
+            ? "OrbitScan Studio is building your calibrated millimeter STL. Live progress updates below:"
+            : "All 360° frames are captured and saved (Auto-Build STL is off). Tap Build Millimeter STL Now or open Studio.";
+          if (autoBuild) {
+            showBuildProgress(5, "Building 3D Model…", "Starting reconstruction on Mac Studio…");
+          } else {
+            hideBuildProgress();
+          }
           doneOverlay.classList.add("show");
         } else if (as.status === "failed") {
           showToast("Auto-Scan Error", { sub: as.message || "Check ESP32 power", tone: "error" });
@@ -1110,7 +1311,7 @@
     function scheduleSyncedCapture(pairId, fireAtServerMs) {
       if (!stream || !video.videoWidth) return;
       if (isCapturing) {
-        showToast("Previous shot still uploading", { sub: "Hold steady a moment before firing again.", tone: "warn" });
+        showToast("Camera snapping previous frame", { sub: "Hold steady a moment.", tone: "warn" });
         return;
       }
       const targetLocalMs = fireAtServerMs - clockOffsetMs;
@@ -1130,6 +1331,85 @@
       }
     }
 
+    async function uploadSingleFrameTask(item) {
+      const form = new FormData();
+      form.append("file", item.blob, `${item.pairId}_${role}.jpg`);
+      form.append("camera_role", role);
+      form.append("pair_id", item.pairId);
+      form.append("device_name", deviceName);
+      form.append("capture_skew_ms", String(Math.round(item.skewMs * 10) / 10));
+
+      const resp = await fetch(`/api/sessions/${encodeURIComponent(item.targetSessionId)}/upload`, {
+        method: "POST",
+        body: form,
+      });
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        const err = new Error(errJson.detail || `HTTP ${resp.status}`);
+        err.httpStatus = resp.status;
+        throw err;
+      }
+      return resp.json();
+    }
+
+    async function runUploadWorker() {
+      activeUploadWorkers += 1;
+      updateUploadQueueUI();
+      try {
+        while (uploadQueue.length > 0) {
+          const item = uploadQueue.shift();
+          if (!item) continue;
+          updateUploadQueueUI();
+          try {
+            const rec = await uploadSingleFrameTask(item);
+            shotsTaken += 1;
+            shotPill.textContent = `${shotsTaken} shot${shotsTaken === 1 ? "" : "s"}`;
+            const mk = rec.analysis?.pose?.detected_markers ?? 0;
+            const el = rec.analysis?.pose?.elevation_deg;
+            const qScore = rec.analysis?.quality_score;
+            const ringTag = el != null ? (el < 35 ? `${el}° Low` : `${el}° High`) : "No pose";
+            const verdict = rec.analysis?.verdict || "pass";
+            const tone = verdict === "reject" ? "error" : verdict === "warn" ? "warn" : "pass";
+            const warnHint = (rec.analysis?.warnings && rec.analysis.warnings[0]) || `${mk} ArUco tags · ${ringTag}`;
+            showToast(`Shot #${shotsTaken} · ${verdict.toUpperCase()}`, {
+              sub: warnHint,
+              badge: qScore != null ? `${qScore}/100` : `${mk} mk`,
+              tone,
+            });
+          } catch (err) {
+            const status = err?.httpStatus;
+            const isTransient = !status || status >= 500 || status === 408 || status === 429;
+            if (isTransient && item.attempt < UPLOAD_MAX_RETRIES) {
+              item.attempt += 1;
+              await new Promise(r => setTimeout(r, 450 * item.attempt));
+              uploadQueue.unshift(item);
+              updateUploadQueueUI();
+              continue;
+            }
+            failedUploadsCount += 1;
+            playShutterClick(false);
+            flashEl.classList.add("error");
+            setTimeout(() => flashEl.classList.remove("error"), 220);
+            showToast("Photo upload failed (skipped)", {
+              sub: `${err.message} — keep shooting or check Mac link.`,
+              tone: "warn",
+            });
+          }
+          updateUploadQueueUI();
+        }
+      } finally {
+        activeUploadWorkers = Math.max(0, activeUploadWorkers - 1);
+        updateUploadQueueUI();
+        notifyIfUploadsIdle();
+      }
+    }
+
+    function pumpUploadQueue() {
+      while (activeUploadWorkers < UPLOAD_CONCURRENCY && uploadQueue.length > 0) {
+        runUploadWorker();
+      }
+    }
+
     async function captureAndUpload(pairId, skewMs) {
       if (isCapturing) return;
       if (!sessionId) {
@@ -1140,10 +1420,15 @@
         showToast("Camera not ready yet", { tone: "warn" });
         return;
       }
+      if (uploadQueue.length + activeUploadWorkers >= 12) {
+        showToast("Upload queue busy", { sub: "Waiting 1s for Mac to catch up…", tone: "warn" });
+        return;
+      }
       isCapturing = true;
       updateShutterButton();
       try {
         playShutterClick(true);
+        try { navigator.vibrate?.(15); } catch (_) {}
         flashEl.classList.add("firing");
         setTimeout(() => flashEl.classList.remove("firing"), 180);
 
@@ -1157,43 +1442,20 @@
         const blob = await new Promise(resolve => captureCanvas.toBlob(resolve, "image/jpeg", 0.95));
         if (!blob) throw new Error("Failed to encode JPEG frame");
 
-        showToast(`Uploading ${pairId}…`, { sub: `Skew ${skewMs >= 0 ? "+" : ""}${Math.round(skewMs)}ms · ${(blob.size / 1024).toFixed(0)} KB`, sticky: true });
-
-        const form = new FormData();
-        form.append("file", blob, `${pairId}_${role}.jpg`);
-        form.append("camera_role", role);
-        form.append("pair_id", pairId);
-        form.append("device_name", deviceName);
-        form.append("capture_skew_ms", String(Math.round(skewMs * 10) / 10));
-
-        const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/upload`, {
-          method: "POST",
-          body: form,
+        uploadQueue.push({
+          blob,
+          pairId,
+          skewMs,
+          targetSessionId: sessionId,
+          attempt: 0,
         });
-        if (!resp.ok) {
-          const errJson = await resp.json().catch(() => ({}));
-          throw new Error(errJson.detail || `HTTP ${resp.status}`);
-        }
-        const rec = await resp.json();
-        shotsTaken += 1;
-        updateFinishButton();
-        const mk = rec.analysis?.pose?.detected_markers ?? 0;
-        const el = rec.analysis?.pose?.elevation_deg;
-        const qScore = rec.analysis?.quality_score;
-        const ringTag = el != null ? (el < 35 ? `${el}° Low` : `${el}° High`) : "No pose";
-        const verdict = rec.analysis?.verdict || "pass";
-        const tone = verdict === "reject" ? "error" : verdict === "warn" ? "warn" : "pass";
-        const warnHint = (rec.analysis?.warnings && rec.analysis.warnings[0]) || `${mk} ArUco tags · ${ringTag}`;
-        showToast(`Shot #${shotsTaken} · ${verdict.toUpperCase()}`, {
-          sub: warnHint,
-          badge: qScore != null ? `${qScore}/100` : `${mk} mk`,
-          tone,
-        });
+        updateUploadQueueUI();
+        pumpUploadQueue();
       } catch (err) {
         playShutterClick(false);
         flashEl.classList.add("error");
         setTimeout(() => flashEl.classList.remove("error"), 220);
-        showToast("Upload failed", { sub: err.message, tone: "error" });
+        showToast("Capture failed", { sub: err.message, tone: "error" });
       } finally {
         isCapturing = false;
         updateShutterButton();
@@ -1474,7 +1736,7 @@
             const cBtn = document.createElement("button");
             cBtn.type = "button";
             cBtn.className = "auto-scan-btn";
-            cBtn.style.cssText = "padding:6px 11px;min-height:34px;font-size:12px;";
+            cBtn.style.cssText = "padding:8px 12px;min-height:40px;font-size:12px;";
             cBtn.textContent = "Connect";
             cBtn.addEventListener("click", () => connectRigUrl(r.url));
             card.appendChild(info);
@@ -1652,11 +1914,89 @@
       countdownOverlay.classList.remove("show");
     });
 
-    btnFinishBuild.addEventListener("click", async () => {
+    function showBuildProgress(pct, label, sub = "", tone = "running") {
+      const box = document.getElementById("doneBuildProgressBox");
+      const lbl = document.getElementById("doneBuildStatusLabel");
+      const pctEl = document.getElementById("doneBuildPct");
+      const fill = document.getElementById("doneBuildFill");
+      const subEl = document.getElementById("doneBuildSub");
+      if (!box) return;
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      box.classList.add("show");
+      if (lbl) {
+        lbl.textContent = label;
+        lbl.style.color = tone === "error" ? "#f87171" : (tone === "done" ? "#34d399" : "var(--cyan)");
+      }
+      if (pctEl) {
+        pctEl.textContent = `${clamped}%`;
+        pctEl.style.color = tone === "error" ? "#f87171" : "#34d399";
+      }
+      if (fill) {
+        fill.style.width = `${clamped}%`;
+        fill.style.background = tone === "error"
+          ? "linear-gradient(90deg, #ef4444, #dc2626)"
+          : "linear-gradient(90deg, #22d3ee, #10b981)";
+      }
+      if (subEl && sub !== undefined) subEl.textContent = sub;
+    }
+
+    function hideBuildProgress() {
+      const box = document.getElementById("doneBuildProgressBox");
+      if (box) box.classList.remove("show");
+    }
+
+    function handleReconstructionEvent(msg) {
+      const job = msg?.job || {};
+      const pct = Math.max(0, Math.min(100, Math.round((Number(job.progress) || 0) * 100)));
+      const logs = Array.isArray(job.log) ? job.log : [];
+      const lastLog = logs.length ? String(logs[logs.length - 1]) : "";
+
+      if (msg.type === "reconstruction_complete" || job.status === "completed") {
+        const dims = msg.metrology?.dimensions_mm;
+        const rms = msg.metrology?.rms_error_mm;
+        const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Calibrated millimeter STL ready";
+        const rmsTxt = rms != null ? ` · ArUco ±${rms} mm` : "";
+        const btnBuildNow = document.getElementById("btnDoneBuildNow");
+        if (btnBuildNow) btnBuildNow.style.display = "none";
+        doneTitle.textContent = "3D Model Ready on Mac!";
+        doneDesc.textContent = `${dimTxt}${rmsTxt}. Open Studio on your Mac or tap below to inspect & export.`;
+        showBuildProgress(100, "3D Model Ready on Mac!", `${dimTxt}${rmsTxt}`, "done");
+        doneOverlay.classList.add("show");
+        playShutterClick(true);
+        try { navigator.vibrate?.([15, 50, 25]); } catch (_) {}
+        return;
+      }
+
+      if (job.status === "failed" || job.status === "cancelled") {
+        const isCancelled = job.status === "cancelled";
+        doneTitle.textContent = isCancelled ? "3D Build Cancelled" : "3D Build Failed";
+        doneDesc.textContent = job.recovery_hint || job.error || "Check Mac Studio logs and try again.";
+        showBuildProgress(pct || 0, isCancelled ? "Build Cancelled" : "Build Failed", job.error || lastLog || "Check Mac Studio logs", "error");
+        doneOverlay.classList.add("show");
+        return;
+      }
+
+      const stageMap = {
+        colmap: "Reconstructing 3D Mesh…",
+        photogrammetry: "Building 3D Model…",
+        metrology: "Calibrating Millimeter Scale…",
+      };
+      const stageLabel = stageMap[job.stage] || "Building 3D Model…";
+      doneTitle.textContent = `${stageLabel} ${pct}%`;
+      doneDesc.textContent = "Keep this page open or return to Studio — progress updates live.";
+      showBuildProgress(pct, `${stageLabel} ${pct}%`, lastLog || "Processing frames on Mac…", "running");
+      doneOverlay.classList.add("show");
+    }
+
+    async function startReconstructionFromPhone(triggerBtn) {
       if (!sessionId) return;
-      btnFinishBuild.disabled = true;
-      btnFinishBuild.textContent = "Starting Build…";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = (uploadQueue.length + activeUploadWorkers > 0) ? "Finishing Uploads…" : "Starting Build…";
+      }
       try {
+        await waitForPendingUploads();
+        if (triggerBtn) triggerBtn.textContent = "Starting Build…";
         const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reconstruct`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1666,22 +2006,55 @@
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `HTTP ${res.status}`);
         }
-        doneTitle.textContent = "3D Build Started!";
-        doneDesc.textContent = "OrbitScan Studio is reconstructing your calibrated millimeter STL. Open Studio to inspect, measure, or send to an extension.";
+        const btnBuildNow = document.getElementById("btnDoneBuildNow");
+        if (btnBuildNow) btnBuildNow.style.display = "none";
+        doneTitle.textContent = "Building 3D Model… 5%";
+        doneDesc.textContent = "OrbitScan Studio is reconstructing your calibrated millimeter STL. Live progress updates below:";
+        showBuildProgress(5, "Building 3D Model… 5%", "Preparing 48MP frames on Mac…", "running");
         doneOverlay.classList.add("show");
       } catch (err) {
         showToast("Build could not start", { sub: err.message, tone: "error" });
       } finally {
-        btnFinishBuild.disabled = false;
-        btnFinishBuild.textContent = "Finish & Build →";
+        if (triggerBtn) triggerBtn.disabled = false;
+        updateFinishButton();
       }
+    }
+
+    document.getElementById("btnDoneBuildNow")?.addEventListener("click", (e) => {
+      startReconstructionFromPhone(e.currentTarget);
+    });
+
+    btnFinishBuild.addEventListener("click", async () => {
+      if (!sessionId) return;
+      if (!isAutoReconEnabled()) {
+        btnFinishBuild.disabled = true;
+        if (uploadQueue.length + activeUploadWorkers > 0) {
+          btnFinishBuild.textContent = "Finishing Uploads…";
+          await waitForPendingUploads();
+        }
+        btnFinishBuild.disabled = false;
+        updateFinishButton();
+        const btnBuildNow = document.getElementById("btnDoneBuildNow");
+        if (btnBuildNow) btnBuildNow.style.display = "block";
+        hideBuildProgress();
+        doneTitle.textContent = "Scan Saved!";
+        doneDesc.textContent = `Saved ${shotsTaken} frame${shotsTaken === 1 ? "" : "s"} in Studio (Auto-Build STL is off). Tap Build Millimeter STL Now or open Studio.`;
+        doneOverlay.classList.add("show");
+        return;
+      }
+      await startReconstructionFromPhone(btnFinishBuild);
     });
 
     document.getElementById("btnScanNextPart").addEventListener("click", () => {
       doneOverlay.classList.remove("show");
+      hideBuildProgress();
+      uploadQueue.length = 0;
+      failedUploadsCount = 0;
       sessionId = "";
       shotsTaken = 0;
+      shotSequence = 0;
       shotPill.textContent = "0 shots";
+      updateUploadQueueUI();
       document.getElementById("benchPartName").value = "";
       benchQuickForm.style.display = "flex";
       btnStart.disabled = false;
@@ -1711,7 +2084,8 @@
 
     btnTrigger.addEventListener("click", () => {
       if (isCapturing) return;
-      const uid = `shot_${nodeBootTag}_${Date.now().toString(36)}_${String(shotsTaken + 1).padStart(3, "0")}`;
+      shotSequence += 1;
+      const uid = `shot_${nodeBootTag}_${Date.now().toString(36)}_${String(shotSequence).padStart(3, "0")}`;
       captureAndUpload(uid, 0);
     });
   </script>
