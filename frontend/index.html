@@ -1321,7 +1321,7 @@
           <div class="panel" id="buildCard">
             <div class="panel-title">
               <div class="row-auto" style="gap:7px;">
-                <span>3. Build Calibrated Millimeter STL</span>
+                <span id="buildCardTitle">3. Build Calibrated Millimeter STL</span>
                 <span class="role-pill role-mac">🖥 On Your Mac</span>
               </div>
               <span id="reconStatusTag" class="badge b-muted">Idle</span>
@@ -1440,7 +1440,7 @@
           <div class="panel" id="viewportPanel" style="padding:14px;">
             <div class="panel-title" style="padding:1px 3px;">
               <div class="row-auto" style="gap:7px;">
-                <span>Calibrated 3D CAD Viewport (1 Grid = 10 mm)</span>
+                <span id="viewportCardTitle">Calibrated 3D CAD Viewport (1 Grid = 10 mm)</span>
                 <span class="role-pill role-mac">🖥 On Your Mac</span>
               </div>
               <div class="viewer-toolbar">
@@ -3408,6 +3408,21 @@
     }
     document.getElementById("matDownloadPreset").addEventListener("change", (e) => syncMatDownloadLinks(e.target.value));
 
+    function syncScanCardHeadings(isUncalibratedHandheld) {
+      const buildTitle = document.getElementById("buildCardTitle");
+      const vpTitle = document.getElementById("viewportCardTitle");
+      if (buildTitle) {
+        buildTitle.textContent = isUncalibratedHandheld
+          ? "3. Build 3D STL Mesh"
+          : "3. Build Calibrated Millimeter STL";
+      }
+      if (vpTitle) {
+        vpTitle.textContent = isUncalibratedHandheld
+          ? "3D CAD Viewport (Scale Pending)"
+          : "Calibrated 3D CAD Viewport (1 Grid = 10 mm)";
+      }
+    }
+
     function renderSession(s, { switchedSession = false } = {}) {
       if (switchedSession) {
         clearStudioMesh();
@@ -3433,6 +3448,7 @@
       document.getElementById("scaleFactorLabel").textContent = isUncalibratedMesh
         ? "Unscaled"
         : `${Number(s.printer_scale_factor).toFixed(4)}×`;
+      syncScanCardHeadings(isHandheldNoMat && !(s.metrology && s.metrology.calibrated));
       syncMatDownloadLinks(s.mat_preset || "standard");
       syncTransportUI();
 
@@ -3761,6 +3777,7 @@
       box.style.display = "flex";
       const badge = document.getElementById("metCalBadge");
       const isCalibrated = Boolean(m.calibrated);
+      syncScanCardHeadings(!isCalibrated);
       if (isCalibrated) {
         badge.textContent = m.calibration_method === "handheld_known_dimension"
           ? "CALIBRATED (1-Dim Snap)"
@@ -6413,6 +6430,11 @@
                 }
               });
             });
+            if (p.offsetParent !== null) {
+              requestAnimationFrame(() => {
+                try { p.scrollIntoView({ behavior: "smooth", block: "end" }); } catch (_) {}
+              });
+            }
           });
           showToast(
             diag.usb_ip ? "Diagnostics: USB-C & LAN Checked" : "Connection Diagnostics Complete",

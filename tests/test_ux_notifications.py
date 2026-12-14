@@ -130,7 +130,7 @@ def test_mac_vs_iphone_role_badges_bg_reassurance_and_rescale_ui() -> None:
     assert "pollActiveReconstructionStatus" in idx
     assert 'id="btnClearAlertLog"' in idx
 
-    # 1-Click Uncalibrated Handheld Rescale card
+    # 1-Click Uncalibrated Handheld Rescale card + dynamic handheld card headings
     assert 'id="uncalibratedRescaleCard"' in idx
     assert "Set 1 Known Dimension (mm)" in idx
     assert 'id="rescaleAxisSelect"' in idx
@@ -139,6 +139,20 @@ def test_mac_vs_iphone_role_badges_bg_reassurance_and_rescale_ui() -> None:
     assert 'id="rescaleKnownMm"' in idx
     assert 'id="btnApplyRescale"' in idx
     assert "/rescale" in idx
+    assert 'id="buildCardTitle"' in idx
+    assert 'id="viewportCardTitle"' in idx
+    assert "syncScanCardHeadings" in idx
+    assert "3D CAD Viewport (Scale Pending)" in idx
+    assert 'block: "end"' in idx
+
+    # /phone handheld-adaptive preflight tips + compact non-clipping camera row
+    assert 'value="handheld"' in phone
+    assert "syncPhoneScanModeTips" in phone
+    assert 'id="preflightStep1"' in phone
+    assert 'id="preflightStep2"' in phone
+    assert 'id="preflightStep3"' in phone
+    assert "Rear Lens (Auto)" in phone
+    assert ".controls .camera-row" in phone
 
 
 def test_notifier_recon_events_and_clear_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
