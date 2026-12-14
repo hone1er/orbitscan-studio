@@ -374,3 +374,63 @@ def test_reconstruction_worker_emits_recon_complete_and_recon_failed_notificatio
     assert "Heater Cover" in events_called[0]["title"]
     assert "RealityKit GPU out of memory" in events_called[0]["body"]
     server.hub.active_jobs.pop(sid, None)
+
+
+def _css_media_blocks(html: str, condition: str) -> List[str]:
+    """Every @media (<condition>) block body, with nested braces balanced."""
+    blocks: List[str] = []
+    pos = 0
+    while (match := re.search(rf"@media\s*\({re.escape(condition)}\)\s*\{{", html[pos:])) is not None:
+        start = pos + match.end()
+        depth = 1
+        for idx in range(start, len(html)):
+            if html[idx] == "{":
+                depth += 1
+            elif html[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(html[start:idx])
+                    pos = idx + 1
+                    break
+        else:
+            raise AssertionError(f"Unclosed @media ({condition}) block")
+    return blocks
+
+
+def _css_declarations(css: str, selector: str) -> Dict[str, str]:
+    match = re.search(rf"{re.escape(selector)}\s*\{{([^}}]*)\}}", css, re.DOTALL)
+    assert match is not None, f"Missing {selector} rule"
+    declarations: Dict[str, str] = {}
+    for part in match.group(1).split(";"):
+        if ":" in part:
+            key, value = part.split(":", 1)
+            declarations[key.strip()] = value.strip()
+    return declarations
+
+
+def _px(value: str) -> float:
+    match = re.match(r"([\d.]+)px$", value.strip())
+    assert match is not None, f"Expected a px value, got {value!r}"
+    return float(match.group(1))
+
+
+def test_phone_start_gate_cta_clear_of_controls_on_narrow_viewports() -> None:
+    """Static proxy for 390x844: the wrapped preflight tips must not push the Start CTA under the controls deck."""
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    media = next(
+        (block for block in _css_media_blocks(html, "max-width: 420px") if ".start-gate-inner" in block),
+        None,
+    )
+    assert media is not None, "Missing a max-width: 420px Start Gate block"
+
+    # Bottom clearance inside the scroll container keeps the CTA above .controls.
+    gate = _css_declarations(media, ".start-gate")
+    assert gate["padding-bottom"].startswith("max(16px")
+
+    # The stack is compacted enough to recover the reported overlap.
+    assert _px(_css_declarations(media, ".start-gate-inner")["gap"]) <= 9
+    form = _css_declarations(media, ".bench-form")
+    assert _px(form["padding"]) <= 12
+    assert _px(form["gap"]) <= 8
+    assert _px(_css_declarations(media, ".preflight-step")["padding"].split()[0]) <= 6
+    assert _px(_css_declarations(media, ".start-btn")["padding"].split()[0]) <= 12
