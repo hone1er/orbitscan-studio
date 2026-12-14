@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import CoreGraphics
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreMotion
 import CoreVideo
 import Foundation
 import ImageIO
 import RealityKit
+import Vision
 
 struct EngineOptions {
     var inputDir: URL
@@ -13,6 +16,8 @@ struct EngineOptions {
     var sensitivity: PhotogrammetrySession.Configuration.FeatureSensitivity = .high
     var ordering: PhotogrammetrySession.Configuration.SampleOrdering = .unordered
     var objectMasking: Bool = false
+    var visionMask: Bool = false
+    var maskDilateFrac: Double = 0.015
     var useDepthSidecars: Bool = false
     var checkOnly: Bool = false
 }
@@ -48,6 +53,8 @@ func parseArgs() -> EngineOptions? {
     var sensitivityStr = "high"
     var orderingStr = "unordered"
     var masking = false
+    var visionMask = false
+    var maskDilateFrac = 0.015
     var useDepth = false
 
     var i = 0
@@ -69,6 +76,18 @@ func parseArgs() -> EngineOptions? {
                 masking = (args[i + 1].lowercased() == "true" || args[i + 1] == "1")
                 i += 1
             }
+        case "--vision-mask":
+            if i + 1 < args.count {
+                visionMask = (args[i + 1].lowercased() == "true" || args[i + 1] == "1")
+                i += 1
+            }
+        case "--mask-dilate":
+            if i + 1 < args.count {
+                if let val = Double(args[i + 1]), val.isFinite {
+                    maskDilateFrac = max(0.0, min(0.10, val))
+                }
+                i += 1
+            }
         case "--use-depth-sidecars":
             useDepth = true
         default:
@@ -80,7 +99,7 @@ func parseArgs() -> EngineOptions? {
     guard let inP = inputPath, let outP = outputPath else {
         emitJSON([
             "event": "error",
-            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--use-depth-sidecars]"
+            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars]"
         ])
         return nil
     }
@@ -105,52 +124,238 @@ func parseArgs() -> EngineOptions? {
         detail: detail,
         sensitivity: sensitivity,
         ordering: ordering,
-        objectMasking: masking,
+        objectMasking: masking || visionMask,
+        visionMask: visionMask,
+        maskDilateFrac: maskDilateFrac,
         useDepthSidecars: useDepth
     )
 }
 
-func loadImageAsPixelBuffer(url: URL) -> CVPixelBuffer? {
-    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-        return nil
+final class VisionMaskGenerator {
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    func loadOrientedImageAndMetadata(url: URL) -> (CVPixelBuffer, CIImage, [String: Any])? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+
+        var metadata: [String: Any] = [:]
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
+            metadata = props
+            // Pixels are rendered upright via applyOrientationProperty, so reset Orientation to 1
+            metadata[kCGImagePropertyOrientation as String] = 1
+            if var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+                tiff[kCGImagePropertyTIFFOrientation as String] = 1
+                metadata[kCGImagePropertyTIFFDictionary as String] = tiff
+            }
+        }
+
+        guard let ciImgRaw = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+            return nil
+        }
+        // Shift extent origin to (0, 0) cleanly
+        let extent = ciImgRaw.extent
+        let width = Int(extent.width.rounded())
+        let height = Int(extent.height.rounded())
+        guard width > 0, height > 0 else { return nil }
+
+        let ciImg = ciImgRaw.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+
+        var pb: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            attrs as CFDictionary,
+            &pb
+        )
+        guard status == kCVReturnSuccess, let pixelBuffer = pb else { return nil }
+
+        ciContext.render(
+            ciImg,
+            to: pixelBuffer,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        return (pixelBuffer, ciImg, metadata)
     }
-    let width = cgImage.width
-    let height = cgImage.height
-    var pb: CVPixelBuffer?
-    let attrs: [String: Any] = [
-        kCVPixelBufferCGImageCompatibilityKey as String: true,
-        kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-        kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-    ]
-    let status = CVPixelBufferCreate(
-        kCFAllocatorDefault,
-        width,
-        height,
-        kCVPixelFormatType_32BGRA,
-        attrs as CFDictionary,
-        &pb
-    )
-    guard status == kCVReturnSuccess, let pixelBuffer = pb else { return nil }
-    CVPixelBufferLockBaseAddress(pixelBuffer, [])
-    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
 
-    guard let baseAddr = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
-    let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-    guard let ctx = CGContext(
-        data: baseAddr,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: bytesPerRow,
-        space: colorSpace,
-        bitmapInfo: bitmapInfo
-    ) else { return nil }
+    @available(macOS 14.0, *)
+    private func selectCentralInstances(observation: VNInstanceMaskObservation) -> IndexSet {
+        let all = observation.allInstances
+        if all.count <= 1 {
+            return all
+        }
+        let instPB = observation.instanceMask
+        CVPixelBufferLockBaseAddress(instPB, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(instPB, .readOnly) }
 
-    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-    return pixelBuffer
+        let w = CVPixelBufferGetWidth(instPB)
+        let h = CVPixelBufferGetHeight(instPB)
+        let bpr = CVPixelBufferGetBytesPerRow(instPB)
+        guard let base = CVPixelBufferGetBaseAddress(instPB)?.assumingMemoryBound(to: UInt8.self),
+              w > 0, h > 0 else {
+            return all
+        }
+
+        var countById: [Int: Int] = [:]
+        var sumXById: [Int: Double] = [:]
+        var sumYById: [Int: Double] = [:]
+        var borderById: [Int: Int] = [:]
+
+        let borderMarginX = max(2, Int(Double(w) * 0.03))
+        let borderMarginY = max(2, Int(Double(h) * 0.03))
+
+        for y in 0..<h {
+            let rowPtr = base.advanced(by: y * bpr)
+            let isBorderY = (y < borderMarginY || y >= h - borderMarginY)
+            for x in 0..<w {
+                let id = Int(rowPtr[x])
+                if id == 0 { continue }
+                countById[id, default: 0] += 1
+                sumXById[id, default: 0.0] += Double(x) / Double(w)
+                sumYById[id, default: 0.0] += Double(y) / Double(h)
+                if isBorderY || x < borderMarginX || x >= w - borderMarginX {
+                    borderById[id, default: 0] += 1
+                }
+            }
+        }
+
+        let totalPx = Double(w * h)
+        var scores: [(id: Int, score: Double, cx: Double, cy: Double, areaFrac: Double)] = []
+        for id in all {
+            let cnt = countById[id] ?? 0
+            if cnt < 16 { continue }
+            let cx = (sumXById[id] ?? 0.5) / Double(cnt)
+            let cy = (sumYById[id] ?? 0.5) / Double(cnt)
+            let distSq = (cx - 0.5) * (cx - 0.5) + (cy - 0.5) * (cy - 0.5)
+            let areaFrac = Double(cnt) / totalPx
+            let borderFrac = Double(borderById[id] ?? 0) / Double(cnt)
+            // Favor instances near frame center and penalize background objects hugging frame edges
+            let score = exp(-5.0 * distSq) * sqrt(max(areaFrac, 1e-6)) * max(0.15, 1.0 - 0.75 * borderFrac)
+            scores.append((id: id, score: score, cx: cx, cy: cy, areaFrac: areaFrac))
+        }
+
+        guard let best = scores.max(by: { $0.score < $1.score }) else {
+            return all
+        }
+
+        var selected = IndexSet()
+        selected.insert(best.id)
+        // Include secondary instances only if they are genuinely central and close to the primary subject
+        for item in scores where item.id != best.id {
+            let dToBest = hypot(item.cx - best.cx, item.cy - best.cy)
+            let dToCenter = hypot(item.cx - 0.5, item.cy - 0.5)
+            if dToCenter < 0.25 && dToBest < 0.25 && item.score >= best.score * 0.35 {
+                selected.insert(item.id)
+            }
+        }
+        return selected
+    }
+
+    func generateObjectMask(for ciImg: CIImage, dilateFrac: Double) -> CVPixelBuffer? {
+        guard #available(macOS 14.0, *) else {
+            return nil
+        }
+
+        let width = Int(ciImg.extent.width.rounded())
+        let height = Int(ciImg.extent.height.rounded())
+        guard width > 0, height > 0 else { return nil }
+
+        let handler = VNImageRequestHandler(ciImage: ciImg, options: [:])
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+        guard let obs = request.results?.first, !obs.allInstances.isEmpty else {
+            return nil
+        }
+
+        let chosen = selectCentralInstances(observation: obs)
+        guard !chosen.isEmpty else { return nil }
+
+        guard let floatMaskPB = try? obs.generateScaledMaskForImage(forInstances: chosen, from: handler) else {
+            return nil
+        }
+
+        var maskCI = CIImage(cvPixelBuffer: floatMaskPB)
+        let mx = maskCI.extent
+        if mx.width != CGFloat(width) || mx.height != CGFloat(height) {
+            maskCI = maskCI.transformed(by: CGAffineTransform(
+                scaleX: CGFloat(width) / max(mx.width, 1.0),
+                y: CGFloat(height) / max(mx.height, 1.0)
+            ))
+        }
+        maskCI = maskCI.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+
+        // Gentle morphological dilation preserves thin flanges/rims without admitting background clutter
+        let dilateRadius = Float(Double(min(width, height)) * dilateFrac)
+        if dilateRadius >= 1.0 {
+            let dilate = CIFilter.morphologyMaximum()
+            dilate.inputImage = maskCI
+            dilate.radius = min(dilateRadius, 80.0)
+            if let dilated = dilate.outputImage {
+                maskCI = dilated.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+        }
+
+        var outPB: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_OneComponent8,
+            attrs as CFDictionary,
+            &outPB
+        )
+        guard status == kCVReturnSuccess, let u8Mask = outPB else {
+            return nil
+        }
+
+        ciContext.render(
+            maskCI,
+            to: u8Mask,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            colorSpace: CGColorSpaceCreateDeviceGray()
+        )
+
+        // Binarize to clean 0 / 255 mask and validate coverage bounds
+        CVPixelBufferLockBaseAddress(u8Mask, [])
+        defer { CVPixelBufferUnlockBaseAddress(u8Mask, []) }
+        guard let base = CVPixelBufferGetBaseAddress(u8Mask)?.assumingMemoryBound(to: UInt8.self) else {
+            return nil
+        }
+        let bpr = CVPixelBufferGetBytesPerRow(u8Mask)
+        var fgCount = 0
+        for y in 0..<height {
+            let row = base.advanced(by: y * bpr)
+            for x in 0..<width {
+                if row[x] >= 96 {
+                    row[x] = 255
+                    fgCount += 1
+                } else {
+                    row[x] = 0
+                }
+            }
+        }
+        let fgFrac = Double(fgCount) / Double(max(1, width * height))
+        // Reject degenerate masks (< 0.4% or > 92% of frame)
+        if fgFrac < 0.004 || fgFrac > 0.92 {
+            return nil
+        }
+        return u8Mask
+    }
 }
 
 func loadDepthFloat32PixelBuffer(binURL: URL, width: Int, height: Int) -> CVPixelBuffer? {
@@ -191,34 +396,62 @@ func loadDepthFloat32PixelBuffer(binURL: URL, width: Int, height: Int) -> CVPixe
     return pixelBuffer
 }
 
-struct DepthAugmentedSampleSequence: Sequence {
+struct AugmentedSampleSequence: Sequence {
     let urls: [URL]
     let inputDir: URL
+    let useDepthSidecars: Bool
+    let useVisionMask: Bool
+    let maskDilateFrac: Double
 
     struct Iterator: IteratorProtocol {
         let urls: [URL]
         let inputDir: URL
+        let useDepthSidecars: Bool
+        let useVisionMask: Bool
+        let maskDilateFrac: Double
+        let maskGen = VisionMaskGenerator()
         var index: Int = 0
+        var maskedCount: Int = 0
 
         mutating func next() -> PhotogrammetrySample? {
             while index < urls.count {
                 let currentIdx = index
                 let url = urls[currentIdx]
                 index += 1
-                guard let imgBuffer = loadImageAsPixelBuffer(url: url) else { continue }
+                guard let (imgBuffer, ciImg, metadata) = maskGen.loadOrientedImageAndMetadata(url: url) else {
+                    continue
+                }
                 var sample = PhotogrammetrySample(id: currentIdx, image: imgBuffer)
+                if !metadata.isEmpty {
+                    sample.metadata = metadata
+                }
 
-                let stem = url.deletingPathExtension().lastPathComponent
-                let binURL = inputDir.appendingPathComponent("\(stem)_depth.bin")
-                let metaURL = inputDir.appendingPathComponent("\(stem)_depth.json")
-                if let metaData = try? Data(contentsOf: metaURL),
-                   let meta = try? JSONDecoder().decode(DepthSidecarMeta.self, from: metaData) {
-                    if let depthPB = loadDepthFloat32PixelBuffer(binURL: binURL, width: meta.width, height: meta.height) {
-                        sample.depthDataMap = depthPB
+                if useVisionMask {
+                    if let maskPB = maskGen.generateObjectMask(for: ciImg, dilateFrac: maskDilateFrac) {
+                        sample.objectMask = maskPB
+                        maskedCount += 1
                     }
-                    if let g = meta.gravity, g.count == 3 {
-                        sample.gravity = CMAcceleration(x: g[0], y: g[1], z: g[2])
+                }
+
+                if useDepthSidecars {
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    let binURL = inputDir.appendingPathComponent("\(stem)_depth.bin")
+                    let metaURL = inputDir.appendingPathComponent("\(stem)_depth.json")
+                    if let metaData = try? Data(contentsOf: metaURL),
+                       let meta = try? JSONDecoder().decode(DepthSidecarMeta.self, from: metaData) {
+                        if let depthPB = loadDepthFloat32PixelBuffer(binURL: binURL, width: meta.width, height: meta.height) {
+                            sample.depthDataMap = depthPB
+                        }
+                        if let g = meta.gravity, g.count == 3 {
+                            sample.gravity = CMAcceleration(x: g[0], y: g[1], z: g[2])
+                        }
                     }
+                }
+                if index == urls.count && useVisionMask {
+                    emitJSON([
+                        "event": "notice",
+                        "message": "Vision foreground masking applied to \(maskedCount)/\(urls.count) frames"
+                    ])
                 }
                 return sample
             }
@@ -227,11 +460,22 @@ struct DepthAugmentedSampleSequence: Sequence {
     }
 
     func makeIterator() -> Iterator {
-        Iterator(urls: urls, inputDir: inputDir)
+        Iterator(
+            urls: urls,
+            inputDir: inputDir,
+            useDepthSidecars: useDepthSidecars,
+            useVisionMask: useVisionMask,
+            maskDilateFrac: maskDilateFrac
+        )
     }
 }
 
-func buildDepthAugmentedSequence(from inputDir: URL) -> (DepthAugmentedSampleSequence, Int, Int) {
+func buildAugmentedSequence(
+    from inputDir: URL,
+    useDepthSidecars: Bool,
+    useVisionMask: Bool,
+    maskDilateFrac: Double
+) -> (AugmentedSampleSequence, Int, Int) {
     let fm = FileManager.default
     let exts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff"]
     let urls = ((try? fm.contentsOfDirectory(at: inputDir, includingPropertiesForKeys: nil)) ?? [])
@@ -239,16 +483,28 @@ func buildDepthAugmentedSequence(from inputDir: URL) -> (DepthAugmentedSampleSeq
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
     var depthCount = 0
-    for u in urls {
-        let stem = u.deletingPathExtension().lastPathComponent
-        let binURL = inputDir.appendingPathComponent("\(stem)_depth.bin")
-        let metaURL = inputDir.appendingPathComponent("\(stem)_depth.json")
-        if fm.fileExists(atPath: binURL.path) && fm.fileExists(atPath: metaURL.path) {
-            depthCount += 1
+    if useDepthSidecars {
+        for u in urls {
+            let stem = u.deletingPathExtension().lastPathComponent
+            let binURL = inputDir.appendingPathComponent("\(stem)_depth.bin")
+            let metaURL = inputDir.appendingPathComponent("\(stem)_depth.json")
+            if fm.fileExists(atPath: binURL.path) && fm.fileExists(atPath: metaURL.path) {
+                depthCount += 1
+            }
         }
     }
 
-    return (DepthAugmentedSampleSequence(urls: urls, inputDir: inputDir), urls.count, depthCount)
+    return (
+        AugmentedSampleSequence(
+            urls: urls,
+            inputDir: inputDir,
+            useDepthSidecars: useDepthSidecars,
+            useVisionMask: useVisionMask,
+            maskDilateFrac: maskDilateFrac
+        ),
+        urls.count,
+        depthCount
+    )
 }
 
 @main
@@ -259,9 +515,14 @@ struct OrbitScanEngineMain {
         }
 
         if opts.checkOnly {
+            var visionSupported = false
+            if #available(macOS 14.0, *) {
+                visionSupported = true
+            }
             emitJSON([
                 "event": "check",
                 "supported": PhotogrammetrySession.isSupported,
+                "vision_masking_supported": visionSupported,
                 "platform": "macOS Apple Silicon RealityKit"
             ])
             exit(PhotogrammetrySession.isSupported ? 0 : 1)
@@ -295,14 +556,29 @@ struct OrbitScanEngineMain {
 
         let session: PhotogrammetrySession
         do {
-            if opts.useDepthSidecars {
-                let (seq, total, depthCount) = buildDepthAugmentedSequence(from: opts.inputDir)
+            if opts.useDepthSidecars || opts.visionMask {
+                let (seq, total, depthCount) = buildAugmentedSequence(
+                    from: opts.inputDir,
+                    useDepthSidecars: opts.useDepthSidecars,
+                    useVisionMask: opts.visionMask,
+                    maskDilateFrac: opts.maskDilateFrac
+                )
+                let modeName: String
+                if opts.useDepthSidecars && opts.visionMask {
+                    modeName = "vision_masked_depth_sequence"
+                } else if opts.visionMask {
+                    modeName = "vision_masked_sequence"
+                } else {
+                    modeName = "depth_augmented_sequence"
+                }
                 emitJSON([
                     "event": "started",
-                    "mode": "depth_augmented_sequence",
+                    "mode": modeName,
                     "image_count": total,
                     "depth_sidecar_count": depthCount,
-                    "object_masking": opts.objectMasking
+                    "object_masking": opts.objectMasking,
+                    "vision_mask": opts.visionMask,
+                    "mask_dilate": opts.maskDilateFrac
                 ])
                 session = try PhotogrammetrySession(input: seq, configuration: config)
             } else {
@@ -310,7 +586,8 @@ struct OrbitScanEngineMain {
                     "event": "started",
                     "mode": "directory",
                     "input_dir": opts.inputDir.path,
-                    "object_masking": opts.objectMasking
+                    "object_masking": opts.objectMasking,
+                    "vision_mask": false
                 ])
                 session = try PhotogrammetrySession(input: opts.inputDir, configuration: config)
             }
