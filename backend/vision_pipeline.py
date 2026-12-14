@@ -9,7 +9,7 @@ import functools
 import math
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -499,3 +499,162 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
 
 
 compute_coverage_summary = compute_coverage_radar
+
+
+def enhance_handheld_image(
+    rgb: np.ndarray,
+    *,
+    auto_only: bool = True,
+    clahe_clip_limit: float = 1.8,
+    clahe_blend: float = 0.50,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """Geometry-preserving low-light & low-texture enhancement for handheld photogrammetry.
+
+    Applies gentle edge-preserving bilateral denoising (suppressing dark-room ISO grain),
+    smooth shadow/midtone gamma lift when underexposed, and mild blended LAB-L CLAHE
+    local contrast recovery so white, black, or matte plastic gains trackable micro-texture
+    without geometric warping or harsh halos.
+    """
+    arr = np.asarray(rgb, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        raise ValueError("Expected RGB uint8 image with shape (H, W, 3)")
+    if arr.shape[2] > 3:
+        arr = arr[:, :, :3]
+
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    before_luma = float(np.mean(gray))
+    before_std = float(np.std(gray))
+    dark_crush_pct = float(np.mean(gray <= 12) * 100.0)
+
+    is_dim = before_luma < 118.0
+    is_flat = before_std < 38.0
+    needs_enhance = is_dim or is_flat or dark_crush_pct > 5.0
+
+    if auto_only and not needs_enhance:
+        return arr, {
+            "enhanced": False,
+            "before_luma": round(before_luma, 1),
+            "after_luma": round(before_luma, 1),
+            "before_std": round(before_std, 1),
+            "after_std": round(before_std, 1),
+            "gamma": 1.0,
+        }
+
+    # 1. Edge-preserving denoise to suppress high-ISO indoor speckle without softening CAD edges
+    denoised = cv2.bilateralFilter(arr, d=5, sigmaColor=20, sigmaSpace=20)
+
+    # 2. Operate strictly on CIE LAB luminance so chromaticity/white-balance stays natural
+    lab = cv2.cvtColor(denoised, cv2.COLOR_RGB2LAB)
+    l_chan, a_chan, b_chan = cv2.split(lab)
+
+    gamma = 1.0
+    if before_luma < 118.0:
+        mean_l = max(22.0, min(118.0, float(np.mean(l_chan))))
+        target_l = 128.0
+        gamma = float(np.clip(math.log(target_l / 255.0) / math.log(mean_l / 255.0), 0.64, 1.0))
+        lut = np.clip(np.round(((np.arange(256, dtype=np.float64) / 255.0) ** gamma) * 255.0), 0, 255).astype(np.uint8)
+        l_lifted = cv2.LUT(l_chan, lut)
+    else:
+        l_lifted = l_chan
+
+    # 3. Mild LAB-L CLAHE blended gently to recover micro-texture on white/black plastic
+    clahe = cv2.createCLAHE(clipLimit=float(max(0.5, clahe_clip_limit)), tileGridSize=(8, 8))
+    l_eq = clahe.apply(l_lifted)
+    alpha = float(np.clip(clahe_blend, 0.0, 1.0))
+    l_out = cv2.addWeighted(l_eq, alpha, l_lifted, 1.0 - alpha, 0.0)
+
+    out_rgb = cv2.cvtColor(cv2.merge([l_out, a_chan, b_chan]), cv2.COLOR_LAB2RGB)
+    out_gray = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2GRAY)
+
+    return out_rgb, {
+        "enhanced": True,
+        "before_luma": round(before_luma, 1),
+        "after_luma": round(float(np.mean(out_gray)), 1),
+        "before_std": round(before_std, 1),
+        "after_std": round(float(np.std(out_gray)), 1),
+        "gamma": round(gamma, 3),
+    }
+
+
+def preprocess_handheld_frame_file(
+    src_path: Path,
+    dst_path: Path,
+    *,
+    auto_only: bool = True,
+    jpeg_quality: int = 95,
+) -> Dict[str, Any]:
+    """Load a handheld frame, apply geometry-preserving enhancement if needed, and save with EXIF."""
+    with Image.open(src_path) as im:
+        exif_obj = im.getexif()
+        im_oriented = ImageOps.exif_transpose(im).convert("RGB")
+        rgb = np.asarray(im_oriented, dtype=np.uint8)
+        # Pixels are now upright; reset EXIF Orientation tag to 1 so RealityKit never double-rotates
+        exif_bytes: Optional[bytes] = None
+        if exif_obj:
+            try:
+                exif_obj[274] = 1  # Orientation = Normal
+                exif_bytes = exif_obj.tobytes()
+            except Exception:
+                exif_bytes = None
+
+    enhanced_rgb, info = enhance_handheld_image(rgb, auto_only=auto_only)
+    if not info["enhanced"]:
+        return info
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    out_im = Image.fromarray(enhanced_rgb)
+    save_kwargs: Dict[str, Any] = {"format": "JPEG", "quality": int(jpeg_quality), "subsampling": 0}
+    if exif_bytes:
+        save_kwargs["exif"] = exif_bytes
+    out_im.save(dst_path, **save_kwargs)
+    return info
+
+
+def filter_handheld_frame_outliers(
+    frames: List[Dict],
+    *,
+    min_keep: int = 12,
+    rel_sharpness_floor: float = 0.28,
+) -> Tuple[List[Dict], List[Dict]]:
+    """Filter severe blur or exposure outliers from handheld scan frames.
+
+    Always retains at least `min(min_keep, len(frames))` frames ranked by sharpness
+    and exposure balance so photogrammetry never starves for overlapping views.
+    """
+    if not frames:
+        return [], []
+
+    sharps = [
+        float(f.get("analysis", {}).get("quality", {}).get("sharpness_global", 100.0))
+        for f in frames
+    ]
+    med_sharp = float(np.median(sharps)) if sharps else 100.0
+    sharp_cutoff = max(28.0, med_sharp * float(rel_sharpness_floor))
+
+    kept: List[Dict] = []
+    dropped: List[Dict] = []
+    for f in frames:
+        analysis = f.get("analysis") or {}
+        q = analysis.get("quality") or {}
+        sharp = float(q.get("sharpness_global", 100.0))
+        luma = float(q.get("mean_luma", 120.0))
+        verdict = analysis.get("verdict")
+        if verdict == "reject" or sharp < sharp_cutoff or luma < 12.0 or luma > 248.0:
+            dropped.append(f)
+        else:
+            kept.append(f)
+
+    floor_keep = min(int(min_keep), len(frames))
+    if len(kept) < floor_keep and dropped:
+        def _rank_key(item: Dict) -> Tuple[float, float]:
+            q = (item.get("analysis") or {}).get("quality") or {}
+            luma = float(q.get("mean_luma", 120.0))
+            luma_pen = -abs(luma - 128.0)
+            return (float(q.get("sharpness_global", 0.0)), luma_pen)
+
+        dropped_sorted = sorted(dropped, key=_rank_key, reverse=True)
+        need = floor_keep - len(kept)
+        kept.extend(dropped_sorted[:need])
+        dropped = dropped_sorted[need:]
+
+    return kept, dropped

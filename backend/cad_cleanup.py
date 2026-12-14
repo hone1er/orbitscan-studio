@@ -30,7 +30,9 @@ from typing import Any
 
 import manifold3d as m3d
 import numpy as np
+from scipy.ndimage import binary_dilation, binary_fill_holes, distance_transform_edt, gaussian_filter
 from scipy.sparse import csr_matrix
+from scipy.spatial import cKDTree
 import trimesh
 
 
@@ -509,4 +511,455 @@ def cleanup_scan_for_cad_print(
         "before_volume_mm3": round(before_vol, 2) if before_vol is not None else None,
         "volume_mm3": round(after_vol, 2) if after_vol is not None else None,
         "volume_change_pct": vol_change_pct,
+    }
+
+
+def _ear_clip_triangulate_2d(poly_xy: np.ndarray) -> list[tuple[int, int, int]]:
+    """Triangulate a simple 2D polygon (possibly non-convex) using ear clipping."""
+    n = len(poly_xy)
+    if n < 3:
+        return []
+    if n == 3:
+        return [(0, 1, 2)]
+
+    # Signed area to enforce CCW winding
+    x = poly_xy[:, 0]
+    y = poly_xy[:, 1]
+    signed_area = 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+    indices = list(range(n))
+    if signed_area < 0:
+        indices.reverse()
+
+    def _cross2d(o: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+        return float((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+
+    def _point_in_tri(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> bool:
+        c1 = _cross2d(a, b, p)
+        c2 = _cross2d(b, c, p)
+        c3 = _cross2d(c, a, p)
+        return (c1 >= -1e-10) and (c2 >= -1e-10) and (c3 >= -1e-10)
+
+    tris: list[tuple[int, int, int]] = []
+    guard = 0
+    max_guard = n * n + 16
+    while len(indices) > 3 and guard < max_guard:
+        guard += 1
+        ear_found = False
+        m = len(indices)
+        for i in range(m):
+            i_prev = indices[(i - 1) % m]
+            i_curr = indices[i]
+            i_next = indices[(i + 1) % m]
+            p_prev = poly_xy[i_prev]
+            p_curr = poly_xy[i_curr]
+            p_next = poly_xy[i_next]
+            if _cross2d(p_prev, p_curr, p_next) <= 1e-10:
+                continue
+            has_inside = False
+            for j in indices:
+                if j in (i_prev, i_curr, i_next):
+                    continue
+                if _point_in_tri(poly_xy[j], p_prev, p_curr, p_next):
+                    has_inside = True
+                    break
+            if not has_inside:
+                tris.append((i_prev, i_curr, i_next))
+                del indices[i]
+                ear_found = True
+                break
+        if not ear_found:
+            # Degenerate/slightly self-touching loop fallback: clip sharpest convex vertex
+            best_i = 0
+            best_cross = -float("inf")
+            for i in range(m):
+                cr = _cross2d(
+                    poly_xy[indices[(i - 1) % m]],
+                    poly_xy[indices[i]],
+                    poly_xy[indices[(i + 1) % m]],
+                )
+                if cr > best_cross:
+                    best_cross = cr
+                    best_i = i
+            tris.append((indices[(best_i - 1) % m], indices[best_i], indices[(best_i + 1) % m]))
+            del indices[best_i]
+
+    if len(indices) == 3:
+        tris.append((indices[0], indices[1], indices[2]))
+    return tris
+
+
+def _find_open_boundary_loops(faces: np.ndarray) -> list[list[int]]:
+    """Trace closed directed open-boundary vertex loops from triangle faces."""
+    if len(faces) == 0:
+        return []
+    directed_edges = np.vstack([
+        faces[:, [0, 1]],
+        faces[:, [1, 2]],
+        faces[:, [2, 0]],
+    ])
+    undirected = np.sort(directed_edges, axis=1)
+    n_v = int(faces.max()) + 1
+    keys = undirected[:, 0].astype(np.int64) * n_v + undirected[:, 1].astype(np.int64)
+    _, idx, counts = np.unique(keys, return_index=True, return_counts=True)
+    boundary_dir = directed_edges[idx[counts == 1]]
+    if len(boundary_dir) == 0:
+        return []
+
+    # Boundary hole winding is the reverse of existing half-edges
+    adj: dict[int, list[int]] = {}
+    for u, v in boundary_dir:
+        adj.setdefault(int(v), []).append(int(u))
+
+    visited_edges: set[tuple[int, int]] = set()
+    loops: list[list[int]] = []
+    for start_v, nbrs in adj.items():
+        for nxt in nbrs:
+            if (start_v, nxt) in visited_edges:
+                continue
+            loop = [start_v]
+            curr = nxt
+            visited_edges.add((start_v, nxt))
+            steps = 0
+            limit = len(boundary_dir) + 2
+            while curr != start_v and steps < limit:
+                loop.append(curr)
+                steps += 1
+                next_candidates = [w for w in adj.get(curr, []) if (curr, w) not in visited_edges]
+                if not next_candidates:
+                    break
+                w = next_candidates[0]
+                visited_edges.add((curr, w))
+                curr = w
+            if curr == start_v and len(loop) >= 3:
+                loops.append(loop)
+    return loops
+
+
+def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Close open boundary loops (including non-convex planar bases) via 2D ear clipping."""
+    m = mesh.copy()
+    verts = np.asarray(m.vertices, dtype=np.float64).copy()
+    faces = np.asarray(m.faces, dtype=np.int64)
+    loops = _find_open_boundary_loops(faces)
+    if not loops:
+        return m
+
+    z_min = float(verts[:, 2].min())
+    z_span = max(float(verts[:, 2].max() - z_min), 1e-6)
+    new_faces: list[list[int]] = []
+
+    for loop in loops:
+        if len(loop) < 3 or len(loop) > 2500:
+            continue
+        pts = verts[loop]
+        # Snap near-base loops cleanly onto flat z_min build-plate plane
+        if float(np.percentile(pts[:, 2], 90) - z_min) <= 0.04 * z_span:
+            verts[loop, 2] = z_min
+            poly_2d = verts[loop, :2]
+            tris = _ear_clip_triangulate_2d(poly_2d)
+            for a, b, c in tris:
+                # Outward normal points -Z for bottom cap (CW in XY)
+                new_faces.append([loop[a], loop[c], loop[b]])
+        else:
+            # Project onto best-fit PCA plane of the loop
+            center = pts.mean(axis=0)
+            _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
+            poly_2d = (pts - center) @ vt[:2].T
+            tris = _ear_clip_triangulate_2d(poly_2d)
+            for a, b, c in tris:
+                new_faces.append([loop[a], loop[b], loop[c]])
+
+    if not new_faces:
+        return m
+
+    all_faces = np.vstack([faces, np.asarray(new_faces, dtype=np.int64)])
+    out = trimesh.Trimesh(vertices=verts, faces=all_faces, process=True)
+    try:
+        trimesh.repair.fix_winding(out)
+        trimesh.repair.fix_normals(out)
+    except Exception:
+        pass
+    return out
+
+
+def _level_set_watertight_solid(
+    mesh: trimesh.Trimesh,
+    *,
+    max_grid_dim: int = 180,
+    max_total_voxels: int = 650_000,
+    seal_bottom_z: bool = False,
+    smooth_sigma: float = 0.75,
+) -> trimesh.Trimesh:
+    """Guaranteed watertight manifold solidification via PCA-aligned BCC level-set SDF."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+
+    # Align XY to principal horizontal axes (keeping Z vertical so bottom build-plate stays flat!)
+    xy_center = verts[:, :2].mean(axis=0)
+    xy_c = verts[:, :2] - xy_center
+    cov2 = (xy_c.T @ xy_c) / max(len(verts), 1)
+    eigvals, eigvecs = np.linalg.eigh(cov2)
+    order = np.argsort(eigvals)[::-1]
+    R2 = eigvecs[:, order]
+    if np.linalg.det(R2) < 0:
+        R2[:, 1] *= -1.0
+
+    R3 = np.eye(3, dtype=np.float64)
+    R3[:2, :2] = R2
+    origin_shift = np.array([xy_center[0], xy_center[1], float(verts[:, 2].min())], dtype=np.float64)
+    v_local = (verts - origin_shift) @ R3
+
+    # Dense area-weighted surface point cloud for accurate distance field
+    areas = np.asarray(mesh.area_faces, dtype=np.float64)
+    total_area = float(np.sum(areas))
+    rng = np.random.default_rng(42)
+    n_samples = min(150_000, max(40_000, len(faces) * 4))
+    if total_area > 1e-12:
+        probs = areas / total_area
+        f_idx = rng.choice(len(faces), size=n_samples, replace=True, p=probs)
+        tris = v_local[faces[f_idx]]
+        r1 = np.sqrt(rng.random(n_samples))
+        r2 = rng.random(n_samples)
+        surf_pts = (
+            tris[:, 0] * (1.0 - r1)[:, None]
+            + tris[:, 1] * (r1 * (1.0 - r2))[:, None]
+            + tris[:, 2] * (r1 * r2)[:, None]
+        )
+        surf_pts = np.vstack([surf_pts, v_local])
+    else:
+        surf_pts = v_local
+
+    bmin = v_local.min(axis=0)
+    bmax = v_local.max(axis=0)
+    span = np.maximum(bmax - bmin, 1e-3)
+    longest = float(np.max(span))
+
+    # Pick voxel pitch respecting both max_grid_dim and max_total_voxels
+    pad_vox = 4
+    pitch = longest / float(max(36, max_grid_dim - 2 * pad_vox))
+    dims = np.ceil(span / pitch).astype(int) + 2 * pad_vox
+    if int(np.prod(dims)) > max_total_voxels:
+        scale_up = (float(np.prod(dims)) / float(max_total_voxels)) ** (1.0 / 3.0)
+        pitch *= scale_up
+        dims = np.ceil(span / pitch).astype(int) + 2 * pad_vox
+    dims = np.maximum(dims, 12)
+    nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
+
+    grid_origin = bmin - pad_vox * pitch
+    # Rasterize surface points into binary wall occupancy
+    ijk = np.floor((surf_pts - grid_origin) / pitch + 0.5).astype(int)
+    ijk[:, 0] = np.clip(ijk[:, 0], 1, nx - 2)
+    ijk[:, 1] = np.clip(ijk[:, 1], 1, ny - 2)
+    ijk[:, 2] = np.clip(ijk[:, 2], 1, nz - 2)
+
+    wall = np.zeros((nx, ny, nz), dtype=bool)
+    wall[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+
+    # Seal tiny 1-voxel pinholes & optionally seal bottom XY footprint before 3D interior fill
+    wall_sealed = binary_dilation(wall, iterations=1)
+    if seal_bottom_z:
+        z_bot = int(np.clip(pad_vox, 1, nz - 2))
+        z_band = np.any(wall_sealed[:, :, z_bot : min(nz - 1, z_bot + 3)], axis=2)
+        if np.any(z_band):
+            z_filled = binary_fill_holes(z_band)
+            wall_sealed[:, :, z_bot] |= z_filled
+
+    filled_3d = binary_fill_holes(wall_sealed)
+    dist_in = distance_transform_edt(filled_3d)
+    dist_out = distance_transform_edt(~filled_3d)
+    # Subtract 0.85 voxel from 1-voxel dilation so the zero-crossing hugs the true scanned surface
+    sdf_grid = (dist_in - dist_out - 0.85).astype(np.float32)
+
+    # Refine near the zero-crossing with exact cKDTree surface distance for sub-voxel fidelity
+    near_band = np.abs(sdf_grid) <= 2.5
+    if np.any(near_band):
+        bx, by, bz = np.nonzero(near_band)
+        world_near = np.column_stack([
+            grid_origin[0] + bx * pitch,
+            grid_origin[1] + by * pitch,
+            grid_origin[2] + bz * pitch,
+        ])
+        tree = cKDTree(surf_pts)
+        d_exact, _ = tree.query(world_near, workers=-1)
+        d_vox = (d_exact / pitch).astype(np.float32)
+        interior_core = filled_3d & (~wall_sealed)
+        is_in = interior_core[bx, by, bz]
+        # Give open thin shells a tight, faithful half-thickness (~0.75 voxel) while keeping enclosed solids full
+        shell_sdf = np.float32(0.75) - d_vox
+        refined = np.where(is_in, np.maximum(d_vox, 0.75), shell_sdf)
+        sdf_grid[bx, by, bz] = 0.35 * sdf_grid[bx, by, bz] + 0.65 * refined
+
+    # Ensure outer border is strictly outside (-2.0) so level_set always closes completely
+    sdf_grid[0, :, :] = -2.0
+    sdf_grid[-1, :, :] = -2.0
+    sdf_grid[:, 0, :] = -2.0
+    sdf_grid[:, -1, :] = -2.0
+    sdf_grid[:, :, 0] = -2.0
+    sdf_grid[:, :, -1] = -2.0
+
+    sdf_smooth = gaussian_filter(sdf_grid, sigma=float(smooth_sigma)).astype(np.float32)
+    g_list = sdf_smooth.ravel().tolist()
+    s0 = ny * nz
+    s1 = nz
+
+    def _sdf_fn(x: float, y: float, z: float) -> float:
+        ix = int(x)
+        iy = int(y)
+        iz = int(z)
+        if ix < 0 or ix >= nx - 1 or iy < 0 or iy >= ny - 1 or iz < 0 or iz >= nz - 1:
+            return -2.0
+        fx = x - ix
+        fy = y - iy
+        fz = z - iz
+        base = ix * s0 + iy * s1 + iz
+        c000 = g_list[base]
+        c001 = g_list[base + 1]
+        c010 = g_list[base + s1]
+        c011 = g_list[base + s1 + 1]
+        c100 = g_list[base + s0]
+        c101 = g_list[base + s0 + 1]
+        c110 = g_list[base + s0 + s1]
+        c111 = g_list[base + s0 + s1 + 1]
+        c00 = c000 + (c001 - c000) * fz
+        c01 = c010 + (c011 - c010) * fz
+        c10 = c100 + (c101 - c100) * fz
+        c11 = c110 + (c111 - c110) * fz
+        c0 = c00 + (c01 - c00) * fy
+        c1 = c10 + (c11 - c10) * fy
+        return c0 + (c1 - c0) * fx
+
+    mf = m3d.Manifold.level_set(
+        _sdf_fn,
+        [0.0, 0.0, 0.0, float(nx - 1), float(ny - 1), float(nz - 1)],
+        1.0,
+    )
+    if mf.is_empty() or mf.num_tri() < 4:
+        return mesh
+
+    # Keep only largest manifold component if level_set produced stray islands
+    parts = mf.decompose()
+    if len(parts) > 1:
+        parts.sort(key=lambda p: abs(p.volume()), reverse=True)
+        mf = parts[0]
+
+    mm = mf.to_mesh()
+    v_grid = np.asarray(mm.vert_properties[:, :3], dtype=np.float64)
+    f_out = np.asarray(mm.tri_verts, dtype=np.int64)
+    v_local_out = grid_origin + v_grid * pitch
+    v_world_out = (v_local_out @ R3.T) + origin_shift
+
+    # Separate any coincident bow-tie vertices from BCC marching-tetrahedra slightly
+    # along their own local manifold vertex normal so float32 STL export & reload never
+    # welds two opposite saddle sheets into a non-manifold count-4 edge!
+    out0 = trimesh.Trimesh(vertices=v_world_out, faces=f_out, process=False)
+    v_f32_key = np.round(v_world_out.astype(np.float32) * 1e4).astype(np.int64)
+    _, inv_k, cnt_k = np.unique(v_f32_key, axis=0, return_inverse=True, return_counts=True)
+    dup_mask = cnt_k[inv_k] > 1
+    if np.any(dup_mask):
+        vn = np.asarray(out0.vertex_normals, dtype=np.float64)
+        v_world_out[dup_mask] -= vn[dup_mask] * (0.06 * pitch)
+
+    # Use process=False so trimesh preserves manifold3d's exact 2-manifold vertex indexing!
+    out = trimesh.Trimesh(vertices=v_world_out, faces=f_out, process=False)
+    if out.is_watertight and out.volume < 0:
+        out.invert()
+    return out
+
+
+def _is_watertight_after_stl_f32(mesh: trimesh.Trimesh) -> bool:
+    """Verify watertightness survives float32 STL coordinate quantization."""
+    if not mesh.is_watertight or len(mesh.faces) < 4:
+        return False
+    v32 = np.asarray(mesh.vertices, dtype=np.float32).astype(np.float64)
+    reloaded = trimesh.Trimesh(vertices=v32, faces=np.asarray(mesh.faces, dtype=np.int64), process=True)
+    return bool(reloaded.is_watertight)
+
+
+def close_mesh_watertight(
+    mesh: trimesh.Trimesh,
+    *,
+    taubin_iterations: int = 4,
+    max_grid_dim: int = 180,
+) -> tuple[trimesh.Trimesh, dict[str, Any]]:
+    """Close an open or non-manifold scanned mesh into a watertight 3D-printable solid.
+
+    Strategy:
+      1. Clean vertices/faces, fix normals & direct trimesh hole fill.
+      2. Direct planar base capping + 2D ear-clipping on open boundary loops (zero distortion).
+      3. Guaranteed Manifold3D BCC level-set solidification fallback if still non-watertight.
+      4. Gentle crease-preserving Taubin smoothing + Z=0 build-plate seating, verified for float32 STL reload.
+    """
+    m = mesh.copy()
+    m.merge_vertices()
+    m.update_faces(m.nondegenerate_faces())
+    m.update_faces(m.unique_faces())
+    m.remove_unreferenced_vertices()
+
+    comps = m.split(only_watertight=False)
+    if len(comps) > 1:
+        comps.sort(key=lambda c: len(c.faces), reverse=True)
+        m = comps[0]
+
+    try:
+        trimesh.repair.fix_winding(m)
+        trimesh.repair.fix_normals(m)
+    except Exception:
+        pass
+
+    method = "already_watertight" if _is_watertight_after_stl_f32(m) else "open"
+    if method == "open":
+        try:
+            trimesh.repair.fill_holes(m)
+            trimesh.repair.fix_normals(m)
+        except Exception:
+            pass
+        if _is_watertight_after_stl_f32(m):
+            method = "trimesh_fill_holes"
+
+    if method == "open":
+        capped = _cap_open_boundary_loops(m)
+        if _is_watertight_after_stl_f32(capped):
+            m = capped
+            method = "planar_earclip_cap"
+
+    if method == "open":
+        for sigma in (0.75, 0.95, 1.25):
+            solid = _level_set_watertight_solid(
+                m,
+                max_grid_dim=max_grid_dim,
+                seal_bottom_z=False,
+                smooth_sigma=sigma,
+            )
+            if _is_watertight_after_stl_f32(solid):
+                m = solid
+                method = "manifold_level_set_solid"
+                break
+            if solid.is_watertight and not m.is_watertight:
+                m = solid
+                method = "manifold_level_set_solid"
+
+    if taubin_iterations > 0 and len(m.faces) >= 4:
+        sm_v = taubin_smooth_vertices(
+            m.vertices,
+            m.faces,
+            iterations=taubin_iterations,
+            lamb=0.45,
+            mu=-0.48,
+            crease_angle_deg=34.0,
+        )
+        sm_mesh = trimesh.Trimesh(vertices=sm_v, faces=m.faces.copy(), process=False)
+        if _is_watertight_after_stl_f32(sm_mesh) or not _is_watertight_after_stl_f32(m):
+            m = sm_mesh
+
+    if m.is_watertight and m.volume < 0:
+        m.invert()
+
+    z_min = float(m.vertices[:, 2].min())
+    m.vertices[:, 2] -= z_min
+
+    return m, {
+        "closure_method": method,
+        "is_watertight": bool(_is_watertight_after_stl_f32(m)),
+        "faces": int(len(m.faces)),
+        "vertices": int(len(m.vertices)),
     }

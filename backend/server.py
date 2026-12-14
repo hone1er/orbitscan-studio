@@ -48,7 +48,7 @@ from backend import extensions
 from backend.extensions import router as extensions_router
 from backend.focus_stack import focus_stack_files
 from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
-from backend.mesh_metrology import calibrate_and_export_mesh
+from backend.mesh_metrology import calibrate_and_export_mesh, rescale_session_mesh
 from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
 from backend import notifier
 from backend.notifier import router as notifier_router
@@ -91,6 +91,8 @@ from backend.tls_certs import (
 from backend.vision_pipeline import (
     analyze_frame,
     compute_coverage_radar,
+    filter_handheld_frame_outliers,
+    preprocess_handheld_frame_file,
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -421,15 +423,30 @@ def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
     low_pct = float(cov.get("coverage_pct_low_el", 0.0))
     mid_pct = float(cov.get("coverage_pct_mid_el", 0.0))
     high_pct = float(cov.get("coverage_pct_high_el", 0.0))
-    has_model = bool(data.get("metrology"))
+    metrology = data.get("metrology")
+    has_model = bool(metrology)
+    frames_with_mat = sum(
+        1 for f in frames
+        if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
+    )
+    is_handheld_mode = len(usable) > 0 and frames_with_mat == 0
 
     if has_model:
+        is_cal = bool(isinstance(metrology, dict) and metrology.get("calibrated"))
+        if is_cal:
+            return {
+                "step": 3,
+                "ready_to_build": True,
+                "tone": "success",
+                "headline": "Calibrated Millimeter 3D Model Ready",
+                "hint": "Inspect your part on the 10 mm grid, use the 3D Caliper tool to verify key dimensions, or download calibrated_part_mm.stl.",
+            }
         return {
             "step": 3,
             "ready_to_build": True,
-            "tone": "success",
-            "headline": "Calibrated Millimeter 3D Model Ready",
-            "hint": "Inspect your part on the 10 mm grid, use the 3D Caliper tool to verify key dimensions, or download calibrated_part_mm.stl.",
+            "tone": "info",
+            "headline": "Handheld 3D Model Ready — Set 1 Known Dimension (mm)",
+            "hint": "Watertight foreground mesh extracted without an ArUco mat. Enter 1 known dimension in millimeters to lock exact 1:1 CAD scale.",
         }
 
     if len(usable) == 0:
@@ -446,7 +463,32 @@ def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
             "ready_to_build": False,
             "tone": "info",
             "headline": "iPhone connected — start your 360° multi-angle scan!",
-            "hint": "Press the physical Start button on your Lazy Susan (or click Start Motorized 360° Scan), or capture manually at ~20° low → ~40° mid → ~58° high.",
+            "hint": "Press the physical Start button on your Lazy Susan (or click Start Motorized 360° Scan), or orbit handheld at low, mid, and high angles.",
+        }
+
+    if is_handheld_mode:
+        if len(usable) < 12:
+            return {
+                "step": 2,
+                "ready_to_build": len(usable) >= 6,
+                "tone": "info",
+                "headline": f"Handheld Mode (No Mat): {len(usable)} sharp shots captured",
+                "hint": "Orbit smoothly 360° around your part at low, mid, and high angles (24–45 shots recommended for crisp watertight geometry).",
+            }
+        if len(usable) < 24:
+            return {
+                "step": 2,
+                "ready_to_build": True,
+                "tone": "info",
+                "headline": f"Handheld Mode: {len(usable)} sharp shots — ready to build or add high angles",
+                "hint": "Add a few steep top-down shots for crisp details, or click 'Build 3D Model' now and lock mm scale with 1 known dimension.",
+            }
+        return {
+            "step": 3,
+            "ready_to_build": True,
+            "tone": "success",
+            "headline": f"Handheld Mode Ready! {len(usable)} sharp multi-angle shots captured",
+            "hint": "Click 'Build 3D Model' for automatic background removal & watertight STL closure, then set 1 known dimension (mm) to lock exact scale.",
         }
 
     if low_pct < 75.0 and len(usable) < 20:
@@ -2071,6 +2113,62 @@ async def run_session_photometric_stereo(
     return stats
 
 
+@app.post("/api/sessions/{session_id}/rescale")
+async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """1-Click handheld scale calibration: snap mesh to exact millimeters from one known dimension."""
+    payload = payload or {}
+    _load_session(session_id)
+    sdir = _session_dir(session_id)
+    out_dir = sdir / "output"
+
+    raw_known = payload.get("known_dimension_mm")
+    if raw_known is None or isinstance(raw_known, bool):
+        raise HTTPException(status_code=400, detail="known_dimension_mm is required and must be a finite positive number")
+    try:
+        known_mm = float(raw_known)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="known_dimension_mm must be a number") from exc
+
+    axis = str(payload.get("axis") or "longest").strip().lower()
+    raw_measured = payload.get("measured_mm")
+    measured_mm: Optional[float] = None
+    if raw_measured is not None:
+        if isinstance(raw_measured, bool):
+            raise HTTPException(status_code=400, detail="measured_mm must be a finite positive number")
+        try:
+            measured_mm = float(raw_measured)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="measured_mm must be a number") from exc
+
+    try:
+        result = await asyncio.to_thread(
+            rescale_session_mesh,
+            out_dir,
+            known_dimension_mm=known_mm,
+            axis=axis,
+            measured_mm=measured_mm,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report = result["metrology"]
+    if report.get("dimensions_mm"):
+        try:
+            report["printer_fit"] = check_part_fit(report["dimensions_mm"])
+        except ValueError:
+            pass
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["metrology"] = report
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return result
+
+
 @app.post("/api/sessions/{session_id}/cad-cleanup")
 async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
     """Run Taubin volume-preserving denoising, orthogonal planar snapping, and metric screw-hole re-boring."""
@@ -2386,26 +2484,51 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
 
-    # Auto-detect whether calibration mat markers were used; keep masking OFF when mat is present
-    # so RealityKit reconstructs the mat for exact ortho ArUco millimeter metrology!
+    # Auto-detect whether calibration mat markers were used.
+    # In calibrated ArUco mat mode, keep masking OFF so RealityKit reconstructs the mat
+    # for exact ortho ArUco millimeter metrology.
+    # In handheld (no-mat) mode, keep RealityKit masking OFF by default so textured
+    # background surfaces (carpet/tables) provide rock-solid SfM camera alignment even
+    # on low-texture white/black plastic, upgrade default 'full' -> 'raw' for dense
+    # foreground face budget, and let our surgical 3D plane-removal + foreground extractor
+    # isolate a clean watertight solid!
     frames_with_mat = sum(
         1 for f in data["frames"]
         if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
     )
     has_mat = frames_with_mat >= 3
-    object_masking = bool(payload.get("object_masking", not has_mat))
+    handheld_mode = not has_mat
+    if handheld_mode and engine == "realitykit" and detail == "full" and payload.get("detail") is None:
+        detail = "raw"
+    elif handheld_mode and engine == "realitykit" and detail == "full" and bool(payload.get("handheld_high_density", True)):
+        detail = "raw"
+    vision_mask = bool(payload.get("vision_mask", False))
+    object_masking = bool(payload.get("object_masking", vision_mask))
+    enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
 
     # Auto-exclude blurry frames (unless user overrides)
     selected_frames = [
         f for f in data["frames"]
         if include_rejected or f.get("analysis", {}).get("verdict") != "reject"
     ]
+    outlier_dropped = 0
+    if handheld_mode and not include_rejected and len(selected_frames) > 12:
+        selected_frames, dropped_outliers = filter_handheld_frame_outliers(selected_frames, min_keep=12)
+        outlier_dropped = len(dropped_outliers)
     if len(selected_frames) < 6:
         raise HTTPException(
             status_code=400,
             detail=f"Need at least 6 sharp photos for 3D reconstruction (have {len(selected_frames)} usable). Capture 24–60 multi-angle shots for best part accuracy.",
         )
 
+    mode_label = (
+        "ArUco mat metrology mode"
+        if has_mat
+        else ("handheld Vision-masked mode" if vision_mask else "handheld Pro mode (auto low-light enhance + dense foreground extract)")
+    )
+    stage_note = f"Staging {len(selected_frames)} sharp frames ({engine} | {mode_label})"
+    if outlier_dropped > 0:
+        stage_note += f" [filtered {outlier_dropped} blur/exposure outlier(s)]"
     job = {
         "status": "running",
         "stage": "staging",
@@ -2419,7 +2542,7 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         "engine_stage": "staging",
         "cancelled": False,
         "recovery_hint": None,
-        "log": [f"Staging {len(selected_frames)} sharp frames ({engine} | {'ArUco mat metrology mode' if has_mat else 'masked mode'})..."],
+        "log": [stage_note + "..."],
     }
     hub.active_jobs[session_id] = job
     task = asyncio.create_task(
@@ -2430,6 +2553,8 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
             detail=detail,
             sensitivity=sensitivity,
             object_masking=object_masking,
+            vision_mask=vision_mask,
+            enhance_low_light=enhance_low_light,
             use_lens_undistort=use_lens_undistort,
             z_crop_mm=z_crop_mm,
         )
@@ -2539,6 +2664,8 @@ async def _run_reconstruction_pipeline(
     object_masking: bool,
     use_lens_undistort: bool,
     z_crop_mm: float,
+    vision_mask: bool = False,
+    enhance_low_light: bool = False,
 ) -> None:
     sdir = _session_dir(session_id)
     stage_dir = sdir / "recon_input"
@@ -2576,17 +2703,29 @@ async def _run_reconstruction_pipeline(
         staged_names: Dict[str, str] = {}
         stage_sem = asyncio.Semaphore(min(6, os.cpu_count() or 4))
 
-        async def _stage_one(f: Dict) -> tuple[bool, bool]:
+        async def _stage_one(f: Dict) -> tuple[bool, bool, bool]:
             src = sdir / "frames" / f["filename"]
             if not src.exists():
-                return False, False
+                return False, False, False
             did_undist = False
+            did_enhance = False
             did_depth = False
             async with stage_sem:
                 if lens_profile and engine == "realitykit":
                     dst = stage_dir / f"{src.stem}.jpg"
                     await asyncio.to_thread(undistort_image_with_profile, src, lens_profile, dst)
                     did_undist = True
+                    if enhance_low_light:
+                        e_info = await asyncio.to_thread(preprocess_handheld_frame_file, dst, dst, auto_only=True)
+                        did_enhance = bool(e_info.get("enhanced"))
+                elif enhance_low_light and engine == "realitykit":
+                    dst = stage_dir / f"{src.stem}.jpg"
+                    e_info = await asyncio.to_thread(preprocess_handheld_frame_file, src, dst, auto_only=True)
+                    if e_info.get("enhanced"):
+                        did_enhance = True
+                    else:
+                        dst = stage_dir / f["filename"]
+                        await asyncio.to_thread(_link_or_copy, src, dst)
                 else:
                     dst = stage_dir / f["filename"]
                     await asyncio.to_thread(_link_or_copy, src, dst)
@@ -2597,15 +2736,21 @@ async def _run_reconstruction_pipeline(
                     if ep.exists():
                         await asyncio.to_thread(_link_or_copy, ep, stage_dir / extra)
                         did_depth = True
-            return did_undist, did_depth
+            return did_undist, did_enhance, did_depth
 
         stage_results = await asyncio.gather(*(_stage_one(f) for f in selected_frames))
-        undist_count = sum(1 for u, _ in stage_results if u)
-        has_any_depth_sidecar = any(d for _, d in stage_results)
+        undist_count = sum(1 for u, _, _ in stage_results if u)
+        enhance_count = sum(1 for _, e, _ in stage_results if e)
+        has_any_depth_sidecar = any(d for _, _, d in stage_results)
 
         if undist_count > 0:
             job["log"].append(
                 f"Applied calibrated lens distortion correction ({lens_profile.get('profile_name')}, RMS {lens_profile.get('rms_reproj_px')} px) to {undist_count} frames."
+            )
+            await push_job()
+        if enhance_count > 0:
+            job["log"].append(
+                f"Applied geometry-preserving low-light/LAB-CLAHE texture recovery to {enhance_count} dim handheld frames."
             )
             await push_job()
 
@@ -2642,6 +2787,7 @@ async def _run_reconstruction_pipeline(
                 "--sensitivity", sensitivity,
                 "--ordering", "unordered",
                 "--masking", "true" if object_masking else "false",
+                "--vision-mask", "true" if vision_mask else "false",
             ]
             if has_any_depth_sidecar:
                 cmd.append("--use-depth-sidecars")
