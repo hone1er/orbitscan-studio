@@ -1,5 +1,5 @@
 name: Feature Request
-description: Suggest an enhancement for OrbitScan Studio, metrology tools, or AutoRig
+description: Suggest an enhancement for OrbitScan Studio, Mesh-to-CAD, extensions, or open-hardware rigs
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
@@ -8,11 +8,12 @@ body:
     attributes:
       label: Area
       options:
-        - Scanning & Capture UX
+        - Scanning & Capture UX (Handheld / Mobile / USB-C)
         - Photogrammetry & Metrology Accuracy
-        - CAD Cleanup & Export Formats
-        - AutoRig Motorized Hardware / ESP32 Firmware
-        - Bench Automation / Integrations
+        - AI Mesh-to-CAD / MCP Server / CAD Adapters
+        - Extensions & Multi-Step Pipelines
+        - 1-Click Print Plates / Printer Profiles
+        - AutoRig Compact / AutoRig XL / Manual Rig CAD & ESP32 Firmware
         - Documentation & Community
     validations:
       required: true

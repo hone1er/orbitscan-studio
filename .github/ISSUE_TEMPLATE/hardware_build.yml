@@ -1,38 +1,44 @@
 name: Hardware Build & CAD Feedback
-description: Report a 3D print fitment issue, wiring question, or hardware remix for AutoRig v3.0
+description: Report a 3D print fitment issue, wiring question, bench-test result, or hardware remix
 title: "[Hardware]: "
 labels: ["hardware", "cad"]
 body:
   - type: markdown
     attributes:
       value: |
-        Use this template for AutoRig v3.0 Studio Edition 3D printing, mechanical clearances, ESP32 wiring, or optical rig questions.
+        Use this template for 3D printing fitment, `.3mf` print plates, mechanical clearances, ESP32 wiring, or physical bench-test feedback.
+        **Note:** Motorized AutoRig Compact & AutoRig XL are active open-hardware WIP designs (CAD-verified & simulated, not yet physically bench-tested). Real-world test build notes and photos are especially appreciated!
 
   - type: dropdown
     id: build_tier
     attributes:
-      label: Build Tier
+      label: Hardware Variant
       options:
-        - Standard (28BYJ-48 + ULN2003 + DS3225 Servo)
-        - Pro Silent (NEMA 17 + TMC2209 + DS3225 Servo)
-        - Manual Lazy Susan / Custom Rig
+        - Manual Lazy Susan ($0 Zero-Hardware / 608ZZ Bearing)
+        - AutoRig Compact — $0 HW Upgradeable Manual Test Unit (compact_manual_zero_hw)
+        - AutoRig Compact (202 mm) — Standard (28BYJ-48 + ULN2003 + Servo)
+        - AutoRig Compact (202 mm) — Silent Pro (NEMA 17 + TMC2209 + Servo)
+        - AutoRig XL (450 mm) — Standard Turntable + Planetary NEMA 17 Elevation
+        - AutoRig XL (450 mm) — Dual-TMC2209 Silent Pro + Planetary NEMA 17 Elevation
+        - Custom Rig / Optics / Calibration Mat
     validations:
       required: true
 
   - type: input
     id: stl_part
     attributes:
-      label: Affected STL part(s) or schematic section
-      placeholder: "e.g. 12_electronics_pod_lid.stl, 03a_pinion_16t_28byj48.stl, GPIO 27 button"
+      label: Affected STL / `.3mf` plate or schematic section
+      placeholder: "e.g. compact_manual_zero_hw/plate_03.3mf, 12_electronics_pod_lid.stl, GPIO 14 home switch"
 
   - type: textarea
     id: printer_settings
     attributes:
       label: Printer & Slicer Settings
       placeholder: |
-        - Printer model:
+        - Printer model & bed size:
+        - Slicer (Bambu Studio / OrcaSlicer / PrusaSlicer / Cura):
         - Filament material (e.g. Matte PLA, PETG):
-        - Layer height & perimeters:
+        - Layer height, walls & infill:
         - Measured hole/tolerance discrepancy (if any):
     validations:
       required: true
@@ -41,6 +47,6 @@ body:
     id: details
     attributes:
       label: Details & Photos
-      description: Describe the fitment, assembly, wiring, or optical issue and attach photos if possible.
+      description: Describe the fitment, assembly, wiring, or bench-test observation and attach photos if possible.
     validations:
       required: true
