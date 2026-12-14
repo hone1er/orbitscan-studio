@@ -698,3 +698,17 @@ async def api_test_notification(payload: Optional[Dict[str, Any]] = Body(default
         "config": load_config(),
         "recent_events": state["recent_events"],
     }
+
+
+@router.post("/clear")
+async def api_clear_notification_history() -> Dict[str, Any]:
+    """Clear the recent alerts history log while preserving notification configuration."""
+    async with _get_lock():
+        state = load_state()
+        state["recent_events"] = []
+        save_state(state)
+    return {
+        "ok": True,
+        "config": load_config(),
+        "recent_events": [],
+    }

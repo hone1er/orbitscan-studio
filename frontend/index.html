@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="OrbitScan Studio" />
@@ -47,32 +48,32 @@
     .topnav {
       position: sticky; top: 0; z-index: 40;
       display: flex; align-items: center; justify-content: space-between;
-      flex-wrap: wrap; row-gap: 8px; column-gap: 12px;
-      padding: 11px 18px; min-width: 0; max-width: 100%;
+      flex-wrap: wrap; row-gap: 8px; column-gap: 10px;
+      padding: 10px 14px; min-width: 0; max-width: 100%;
       background: rgba(10, 15, 25, 0.88);
       backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
       border-bottom: 1px solid var(--border);
     }
-    .nav-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 0 1 auto; }
+    .nav-brand { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 0 1 auto; }
     .nav-logo {
-      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
       background: linear-gradient(135deg, #22d3ee, #2563eb);
       display: flex; align-items: center; justify-content: center;
-      font-weight: 900; font-size: 14px; color: #04131f;
+      font-weight: 900; font-size: 13.5px; color: #04131f;
       box-shadow: 0 6px 18px rgba(34, 211, 238, 0.22);
     }
-    .nav-title { font-size: 15.5px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
-    .nav-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+    .nav-title { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
+    .nav-sub { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
     .nav-tabs {
-      display: inline-flex; gap: 5px; padding: 4px; border-radius: 13px;
+      display: inline-flex; gap: 4px; padding: 4px; border-radius: 13px;
       background: rgba(10, 16, 27, 0.85); border: 1px solid var(--border);
       min-width: 0; max-width: 100%; flex: 0 1 auto;
     }
     .nav-tab {
       border: none; background: transparent; color: var(--muted);
-      padding: 7px 14px; border-radius: 9px; font-size: 13px; font-weight: 700;
-      cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 11px; border-radius: 9px; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
       transition: background 160ms, color 160ms; white-space: nowrap;
     }
     .nav-tab:hover { color: var(--text); }
@@ -131,6 +132,7 @@
       font-size: 13.5px; font-weight: 700; text-transform: none;
       letter-spacing: -0.01em; color: var(--text);
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      flex-wrap: wrap;
     }
     .section-kicker {
       font-size: 11px; font-weight: 700; text-transform: uppercase;
@@ -142,6 +144,19 @@
       border: 1px solid var(--border); background: var(--input); color: var(--text);
       padding: 10px 13px;
     }
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      background-color: var(--input);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239aa9c1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 12px center;
+      background-size: 14px 14px;
+      padding-right: 36px;
+      cursor: pointer;
+    }
+    select:hover { border-color: var(--border-hi); }
     textarea { resize: vertical; min-height: 76px; line-height: 1.5; }
     input:focus, select:focus, textarea:focus {
       outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.14);
@@ -194,7 +209,11 @@
       user-select: none; font-weight: 700; font-size: 13.5px; color: var(--text);
     }
     details.drawer > summary::-webkit-details-marker { display: none; }
-    details.drawer > summary .chev { color: var(--muted); transition: transform 160ms ease; font-size: 11px; }
+    details.drawer > summary .chev {
+      color: var(--muted); transition: transform 160ms ease; font-size: 11px;
+      margin-left: 8px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px;
+    }
     details.drawer[open] > summary .chev { transform: rotate(90deg); }
     details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
     .drawer-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
@@ -276,6 +295,7 @@
     .drop-active { outline: 2px dashed var(--cyan); outline-offset: -4px; background: rgba(34, 211, 238, 0.06) !important; }
     .filmstrip {
       display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+      grid-auto-rows: max-content; align-content: start;
       gap: 14px; max-height: 410px; overflow-y: auto; padding-right: 4px;
     }
     .filmstrip-empty {
@@ -286,10 +306,11 @@
     .frame-card {
       background: var(--input); border: 1px solid var(--border); border-radius: 12px;
       overflow: hidden; position: relative; display: flex; flex-direction: column;
+      min-height: 186px; flex-shrink: 0;
     }
     .frame-card.reject { border-color: rgba(239, 68, 68, 0.65); }
     .frame-card.warn { border-color: rgba(245, 158, 11, 0.55); }
-    .frame-card img { width: 100%; height: 118px; object-fit: cover; display: block; background: #000; }
+    .frame-card img { width: 100%; height: 118px; flex-shrink: 0; object-fit: cover; display: block; background: #000; }
     .frame-meta { padding: 9px 10px; font-size: 11.5px; display: flex; flex-direction: column; gap: 4px; }
     .del-btn {
       position: absolute; top: 7px; right: 7px; width: 24px; height: 24px; padding: 0;
@@ -328,7 +349,7 @@
     }
 
     /* 3D Viewer */
-    .viewer-toolbar { display: flex; gap: 8px; align-items: center; }
+    .viewer-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .viewer-toolbar button { padding: 6px 12px; font-size: 12px; }
     .viewer-toolbar button.active { background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); }
     .viewer-box {
@@ -344,9 +365,12 @@
       font-variant-numeric: tabular-nums; display: none; pointer-events: none;
     }
     .viewer-hud {
-      position: absolute; left: 14px; bottom: 12px; right: 14px; z-index: 4;
+      position: absolute; left: 10px; bottom: 10px; right: 10px; z-index: 4;
       display: flex; justify-content: space-between; align-items: center;
-      pointer-events: none; font-size: 12px; color: var(--muted);
+      flex-wrap: wrap; gap: 4px 12px;
+      background: rgba(7, 11, 18, 0.74); backdrop-filter: blur(6px);
+      border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px;
+      padding: 6px 10px; pointer-events: none; font-size: 11.5px; color: var(--muted);
     }
 
     .link-btn {
@@ -473,12 +497,19 @@
     .toast-item {
       pointer-events: auto; background: rgba(15, 23, 38, 0.96);
       border: 1px solid var(--border-hi); border-left: 4px solid var(--cyan);
-      border-radius: 12px; padding: 13px 16px; box-shadow: 0 14px 34px rgba(0,0,0,0.5);
+      border-radius: 12px; padding: 12px 14px; box-shadow: 0 14px 34px rgba(0,0,0,0.5);
       backdrop-filter: blur(12px); animation: slideIn 180ms ease;
     }
     .toast-item.ok { border-left-color: var(--green); }
     .toast-item.warn { border-left-color: var(--amber); }
     .toast-item.error { border-left-color: var(--red); }
+    .toast-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .toast-close {
+      background: transparent; border: none; color: var(--muted);
+      padding: 0 4px; min-height: 20px; font-size: 15px; line-height: 1;
+      border-radius: 6px; cursor: pointer; flex-shrink: 0;
+    }
+    .toast-close:hover { color: #fff; background: rgba(148, 163, 184, 0.18); filter: none; }
     .toast-item .t-title { font-weight: 700; font-size: 13.5px; }
     .toast-item .t-body { font-size: 12.5px; color: var(--muted); margin-top: 3px; word-break: break-word; }
     @keyframes slideIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
@@ -496,9 +527,11 @@
       box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
     }
     .modal-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-      padding: 15px 20px; border-bottom: 1px solid var(--border); background: #0e1625;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap;
+      padding: 14px 18px; border-bottom: 1px solid var(--border); background: #0e1625;
     }
+    .modal-head > :first-child { min-width: 0; flex: 1 1 auto; }
+    .modal-head > button { flex-shrink: 0; }
     .modal-body { overflow: auto; padding: 18px; display: flex; justify-content: center; align-items: center; }
     .modal-body img { max-width: 86vw; max-height: 76vh; border-radius: 10px; }
 
@@ -537,14 +570,14 @@
       font-size: 12.5px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
     }
 
-    @media (max-width: 1380px) {
-      .topnav { padding: 10px 14px; column-gap: 8px; row-gap: 8px; }
-      .nav-tab { padding: 6px 10px; font-size: 12.5px; gap: 5px; }
-      .status-chip { padding: 5px 9px; font-size: 11.5px; }
-      .alerts-nav-btn { padding: 5px 9px; font-size: 11.5px; gap: 5px; }
-    }
-    @media (max-width: 1280px) {
+    @media (max-width: 1480px) {
       .nav-sub { display: none; }
+    }
+    @media (max-width: 1380px) {
+      .topnav { padding: 9px 12px; column-gap: 7px; row-gap: 7px; }
+      .nav-tab { padding: 6px 10px; font-size: 12px; gap: 5px; }
+      .status-chip { padding: 5px 8px; font-size: 11px; }
+      .alerts-nav-btn { padding: 5px 8px; font-size: 11px; gap: 4px; }
     }
     @media (max-width: 1180px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
@@ -577,7 +610,8 @@
       .coach-banner, .header-bar { padding: 14px 16px; }
 
       /* Prevent iOS Safari input zoom + make touch targets generous */
-      input, select, textarea { font-size: 16px; padding: 11px 12px; }
+      input, textarea { font-size: 16px; padding: 11px 12px; }
+      select { font-size: 16px; padding: 11px 36px 11px 12px; background-position: right 12px center; }
       button { min-height: 40px; }
       button.sm { min-height: 34px; }
       .capture-btn { width: 100%; }
@@ -588,6 +622,11 @@
 
       .viewer-box { height: 300px; }
       .filmstrip { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+      .badge, .role-pill { white-space: normal; text-align: left; }
+      details.drawer, .panel-sub, .pro-grid > * { min-width: 0; max-width: 100%; }
+      .pro-grid .row { flex-wrap: wrap; }
+      .pro-grid .row > button { flex: 1 1 88px; }
+      #onboardPrinterSelect { width: 100%; flex: 1 1 100%; min-width: 0 !important; }
 
       .modal-backdrop { padding: 10px; align-items: flex-end; }
       .modal-card, .alerts-card { width: 100%; max-width: 100%; max-height: 92dvh; border-radius: 16px; }
@@ -725,21 +764,21 @@
       cursor: pointer; display: block; max-height: 360px; object-fit: contain;
     }
 
-    /* 4-Step Guided Onboarding Wizard Modal */
-    .onboard-card { width: min(780px, 95vw); max-height: 92vh; }
-    .onboard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: #0b1220; }
+    /* 3-Step Guided Onboarding Wizard Modal */
+    .onboard-card { width: min(800px, 95vw); max-height: 92vh; }
+    .onboard-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: #0b1220; }
     .onboard-step-pill {
-      padding: 6px 8px; border-radius: 9px; font-size: 11.5px; font-weight: 700; text-align: center;
+      padding: 8px 10px; border-radius: 9px; font-size: 12px; font-weight: 700; text-align: center;
       background: var(--input); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
     }
     .onboard-step-pill.active { border-color: rgba(34, 211, 238, 0.55); color: var(--cyan); background: rgba(34, 211, 238, 0.12); }
     .onboard-step-pill.done { border-color: rgba(16, 185, 129, 0.45); color: #34d399; background: rgba(16, 185, 129, 0.1); }
     .onboard-pane { display: none; flex-direction: column; gap: 14px; }
     .onboard-pane.active { display: flex; }
-    .onboard-hw-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .onboard-hw-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
     .onboard-hw-card {
       background: var(--input); border: 1.5px solid var(--border); border-radius: 12px;
-      padding: 13px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; text-align: left;
+      padding: 13px 14px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; text-align: left;
       transition: border-color 140ms, background 140ms;
     }
     .onboard-hw-card:hover { border-color: var(--border-hi); }
@@ -749,6 +788,63 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
       padding: 13px 20px; border-top: 1px solid var(--border); background: #0e1625;
     }
+
+    /* Mac vs iPhone Role Clarity Badges */
+    .role-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      letter-spacing: 0.01em; white-space: nowrap; flex-shrink: 0;
+    }
+    .role-mac {
+      background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(129, 140, 248, 0.38); color: #c7d2fe;
+    }
+    .role-iphone {
+      background: rgba(34, 211, 238, 0.13); border: 1px solid rgba(34, 211, 238, 0.38); color: #67e8f9;
+    }
+    .role-flow-strip {
+      display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
+      padding: 9px 12px; border-radius: 10px; font-size: 11.5px; color: var(--muted);
+      background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border);
+    }
+
+    /* Background Processing Reassurance & Completion Banners */
+    .recon-bg-banner {
+      display: none; flex-direction: column; gap: 8px;
+      padding: 11px 13px; border-radius: 11px;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.09), rgba(16, 185, 129, 0.08));
+      border: 1px solid rgba(34, 211, 238, 0.36); color: #e2e8f0; font-size: 12px; line-height: 1.45;
+    }
+    .recon-bg-banner.show { display: flex; }
+    .recon-bg-head { display: flex; align-items: flex-start; gap: 8px; }
+    .recon-pulse {
+      width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); flex-shrink: 0; margin-top: 4px;
+      box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.65); animation: reconPulse 1.8s infinite;
+    }
+    @keyframes reconPulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.65); }
+      70% { box-shadow: 0 0 0 8px rgba(34, 211, 238, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0); }
+    }
+    .recon-done-banner {
+      display: none; flex-direction: column; gap: 8px;
+      padding: 12px 14px; border-radius: 11px;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(34, 211, 238, 0.08));
+      border: 1px solid rgba(16, 185, 129, 0.48); color: #ecfdf5; font-size: 12.5px; line-height: 1.45;
+    }
+    .recon-done-banner.show { display: flex; }
+
+    /* 1-Click Uncalibrated Handheld Rescale Card */
+    .rescale-card {
+      display: none; flex-direction: column; gap: 9px;
+      padding: 12px 14px; border-radius: 11px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.11), rgba(15, 23, 42, 0.9));
+      border: 1px solid rgba(245, 158, 11, 0.45); font-size: 12px;
+    }
+    .rescale-card.show { display: flex; }
+    .rescale-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .rescale-row select { flex: 1 1 155px; min-width: 140px; }
+    .rescale-row input { flex: 1 1 130px; min-width: 120px; }
+    .rescale-row button { flex: 0 0 auto; white-space: nowrap; }
 
     /* Print Kit Version Filter Pills & Multi-Step Pipeline Builder */
     .kit-filter-bar { display: flex; flex-wrap: wrap; gap: 7px; }
@@ -854,14 +950,14 @@
     .diag-rec.warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.08); color: #fde68a; }
     .diag-rec b { color: var(--text); }
 
-    @media (max-width: 1380px) {
-      .topnav { padding: 10px 14px; column-gap: 8px; row-gap: 8px; }
-      .nav-tab { padding: 6px 10px; font-size: 12.5px; gap: 5px; }
-      .status-chip { padding: 5px 9px; font-size: 11.5px; }
-      .alerts-nav-btn { padding: 5px 9px; font-size: 11.5px; gap: 5px; }
-    }
-    @media (max-width: 1280px) {
+    @media (max-width: 1480px) {
       .nav-sub { display: none; }
+    }
+    @media (max-width: 1380px) {
+      .topnav { padding: 9px 12px; column-gap: 7px; row-gap: 7px; }
+      .nav-tab { padding: 6px 10px; font-size: 12px; gap: 5px; }
+      .status-chip { padding: 5px 8px; font-size: 11px; }
+      .alerts-nav-btn { padding: 5px 8px; font-size: 11px; gap: 4px; }
     }
     @media (max-width: 1180px) {
       .cad-grid-2, .cad-work-grid { grid-template-columns: 1fr; }
@@ -872,7 +968,9 @@
       .nav-tab .tab-pill { display: none; }
       #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
       .workflow-bar, .onboard-hw-grid, .onboard-split { grid-template-columns: 1fr; }
-      .onboard-steps { grid-template-columns: repeat(2, 1fr); padding: 10px 12px; }
+      .onboard-steps { grid-template-columns: 1fr; padding: 10px 12px; gap: 6px; }
+      .onboard-step-pill { padding: 7px 10px; text-align: left; }
+      .rescale-row select, .rescale-row input, .rescale-row button { width: 100%; flex: 1 1 100%; }
       .cad-wrap { padding: 14px 14px max(36px, env(safe-area-inset-bottom)); gap: 14px; }
       .cad-stage-track { grid-template-columns: repeat(2, 1fr); }
       .cad-adapter-grid { grid-template-columns: repeat(2, 1fr); }
@@ -911,7 +1009,7 @@
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
       </button>
-      <button id="btnOpenOnboarding" class="alerts-nav-btn" aria-label="Open Guided Setup Wizard" title="Guided 4-Step Setup Wizard">
+      <button id="btnOpenOnboarding" class="alerts-nav-btn" aria-label="Open Guided Setup Wizard" title="Guided 3-Step Setup Wizard">
         <span>🧭</span><span class="guide-lbl">Setup Guide</span>
       </button>
       <button id="btnConnectionsModal" class="alerts-nav-btn" aria-label="Open Rig and iPhone Connections Panel" title="ESP32 Motorized Rig Auto-Discovery & iPhone Bench Link">
@@ -940,8 +1038,8 @@
           <select id="sessionSelect" aria-label="Active Scan Session"></select>
           <input id="newSessionName" placeholder="New part name (e.g. Bracket v2)" />
           <div class="row">
-            <select id="newMatPreset" style="max-width:136px;" aria-label="Calibration Mat Preset">
-              <option value="standard">Standard</option>
+            <select id="newMatPreset" style="max-width:158px;" aria-label="Calibration Mat Preset">
+              <option value="standard">Standard / Handheld</option>
               <option value="xl_450">XL 450 mm</option>
               <option value="macro">Macro</option>
             </select>
@@ -971,7 +1069,10 @@
         <!-- Connect iPhone (1-Phone 48MP Scanner) -->
         <div class="panel">
           <div class="panel-title">
-            <span>1. iPhone 48MP Scanner</span>
+            <div class="row-auto" style="gap:7px;">
+              <span>1. iPhone 48MP Scanner</span>
+              <span class="role-pill role-iphone">📱 On Your iPhone</span>
+            </div>
             <span id="wsStudioBadge" class="status-line">Live</span>
           </div>
           <div class="qr-card" id="cardPhoneScanner">
@@ -1153,8 +1254,10 @@
 
           <div class="header-bar">
             <div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span style="font-size:18px;font-weight:800;letter-spacing:-0.02em;" id="activeSessionTitle">Loading session…</span>
+                <span class="role-pill role-mac" title="Session control, GPU 3D reconstruction, and CAD run locally on your Mac">🖥 On Your Mac</span>
+                <span class="role-pill role-iphone" title="Your iPhone captures 48MP photos over USB-C or Wi-Fi">📱 Camera on iPhone</span>
                 <button type="button" id="headerPrinterPill" class="printer-header-pill" title="Click to change Target 3D Printer or set default">🖨 Target Printer…</button>
                 <span id="physicalBtnChip" class="btn-armed-chip" title="ESP32 GPIO 27 Start Button Armed — Short press starts 360° scan, Long press (>=1.5s) aborts & homes"><span class="dot-sm"></span>Physical Button Armed</span>
               </div>
@@ -1163,7 +1266,7 @@
             <div class="row-auto">
               <button class="motor-hero-btn" id="btnHeroMotorizedScan" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
-              <select id="intervalSec" style="width:104px;" aria-label="Auto turntable interval">
+              <select id="intervalSec" style="width:122px;" aria-label="Auto turntable interval">
                 <option value="3">Every 3s</option>
                 <option value="4" selected>Every 4s</option>
                 <option value="6">Every 6s</option>
@@ -1213,7 +1316,10 @@
         <div class="recon-grid">
           <div class="panel" id="buildCard">
             <div class="panel-title">
-              <span>3. Build Calibrated Millimeter STL</span>
+              <div class="row-auto" style="gap:7px;">
+                <span>3. Build Calibrated Millimeter STL</span>
+                <span class="role-pill role-mac">🖥 On Your Mac</span>
+              </div>
               <span id="reconStatusTag" class="badge b-muted">Idle</span>
             </div>
             <div class="row">
@@ -1228,6 +1334,30 @@
             <div class="row" style="gap:8px;">
               <button class="emerald" id="btnReconstruct" style="padding:11px 14px;font-size:13.5px;flex:1;">Build Calibrated Millimeter STL</button>
               <button type="button" class="danger" id="btnCancelRecon" style="display:none;flex:0 0 auto;padding:11px 14px;font-size:13px;">Cancel Build</button>
+            </div>
+            <!-- Calm Background Processing Reassurance Banner -->
+            <div id="reconBgBanner" class="recon-bg-banner" role="status" aria-live="polite">
+              <div class="recon-bg-head">
+                <span class="recon-pulse" aria-hidden="true"></span>
+                <div>
+                  <div style="font-weight:700;color:#e0f2fe;">Processing on your Mac in the background — safe to switch tabs or close this window. We'll notify you when your STL is ready.</div>
+                  <div style="font-size:11px;color:var(--muted);margin-top:2px;">Reloading or reopening this page automatically resumes live progress or shows your finished 3D model.</div>
+                </div>
+              </div>
+              <div class="row-auto" style="gap:7px;">
+                <button type="button" id="btnEnableBrowserNotif" class="sm ghost">🔔 Enable Browser Alerts</button>
+                <button type="button" id="btnToggleReconChime" class="sm ghost">🔊 Chime On</button>
+              </div>
+            </div>
+            <!-- Prominent Completion Banner -->
+            <div id="reconDoneBanner" class="recon-done-banner" role="status" aria-live="polite">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div>
+                  <div id="reconDoneTitle" style="font-weight:800;color:#34d399;">✓ 3D STL Ready!</div>
+                  <div id="reconDoneBody" style="font-size:11.5px;color:#d1fae5;margin-top:2px;"></div>
+                </div>
+                <button type="button" id="btnDismissReconDone" class="sm ghost" aria-label="Dismiss completion banner" style="padding:3px 8px;min-height:26px;">✕</button>
+              </div>
             </div>
             <div id="reconStatus" style="display:none;flex-direction:column;gap:5px;padding:9px 11px;border-radius:10px;background:rgba(10,16,27,0.72);border:1px solid var(--border);font-size:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1289,6 +1419,7 @@
                 <div id="metPrinterFitBadge" style="font-weight:800;">Checking build-volume fit…</div>
                 <div id="metPrinterFitDetail" style="font-size:11.5px;opacity:0.9;"></div>
               </div>
+              <button type="button" class="amber sm" id="btnJumpToRescale" style="display:none;">📏 Set 1 Known Dimension (mm) to Calibrate Scale</button>
               <button class="accent-cta" id="btnSendToCadMetrology">✨ Convert to Parametric CAD (AI Mesh → CAD)</button>
               <button class="ghost sm" id="btnSendToExtMetrology">→ Send Calibrated STL to Extension</button>
               <div class="row">
@@ -1302,13 +1433,43 @@
             </div>
           </div>
 
-          <div class="panel" style="padding:11px;">
+          <div class="panel" id="viewportPanel" style="padding:14px;">
             <div class="panel-title" style="padding:1px 3px;">
-              <span>Calibrated 3D CAD Viewport (1 Grid = 10 mm)</span>
+              <div class="row-auto" style="gap:7px;">
+                <span>Calibrated 3D CAD Viewport (1 Grid = 10 mm)</span>
+                <span class="role-pill role-mac">🖥 On Your Mac</span>
+              </div>
               <div class="viewer-toolbar">
                 <button id="btnMeasureTool" title="Click two points on the 3D part to measure distance in mm">Measure (mm)</button>
                 <button id="btnClearMeasure" style="display:none;">Clear</button>
                 <span id="viewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No model yet</span>
+              </div>
+            </div>
+            <!-- 1-Click Uncalibrated Handheld Rescale Card -->
+            <div id="uncalibratedRescaleCard" class="rescale-card" role="region" aria-label="Set 1 Known Dimension to Calibrate Scale">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="font-weight:800;color:#fde68a;">📏 Set 1 Known Dimension (mm)</div>
+                <span class="badge b-warn">Uncalibrated Handheld Scan</span>
+              </div>
+              <div id="rescaleHintText" style="font-size:11.5px;color:#e2e8f0;line-height:1.45;">
+                No ArUco mat was detected. Measure one real dimension on your part with a ruler or caliper to snap this STL to exact 1:1 millimeter scale.
+              </div>
+              <div class="rescale-row">
+                <select id="rescaleAxisSelect" aria-label="Dimension Axis to Scale">
+                  <option value="longest" selected>Longest Side (Auto)</option>
+                  <option value="x">X Axis (Width)</option>
+                  <option value="y">Y Axis (Depth)</option>
+                  <option value="z">Z Axis (Height)</option>
+                </select>
+                <input id="rescaleKnownMm" type="number" min="0.1" max="5000" step="0.1" placeholder="Known size (mm)" aria-label="Known real-world dimension in millimeters" />
+                <button type="button" id="btnApplyRescale" class="amber">Snap to mm Scale</button>
+              </div>
+              <div id="rescaleCaliperRow" class="row-auto" style="display:none;justify-content:space-between;gap:8px;">
+                <span id="rescaleCaliperLabel" style="font-size:11.5px;color:var(--cyan);">3D Caliper measured span ready</span>
+                <label class="check-pill" style="padding:5px 10px;font-size:11.5px;">
+                  <input type="checkbox" id="chkUseCaliperSpan" />
+                  <span>Scale using 3D Caliper span</span>
+                </label>
               </div>
             </div>
             <div id="viewer3d" class="viewer-box">
@@ -1735,7 +1896,7 @@
               <span id="pipeRunStatusBadge" class="badge b-muted">Idle</span>
             </div>
             <div class="row-auto" style="gap:8px;">
-              <select id="pipeRunSelect" aria-label="Pipeline Run History" style="min-width:220px;padding:5px 9px;font-size:12px;"></select>
+              <select id="pipeRunSelect" aria-label="Pipeline Run History" style="min-width:220px;padding:6px 34px 6px 10px;font-size:12px;"></select>
               <button type="button" id="btnRefreshPipeRun" class="sm ghost">↻ Refresh</button>
             </div>
           </div>
@@ -1935,12 +2096,39 @@
           </div>
         </div>
 
+        <!-- Browser Web Notifications & Completion Chime -->
+        <div class="panel-sub">
+          <div class="panel-title">
+            <span>Browser Alerts &amp; Completion Chime</span>
+            <span id="notifBrowserStatus" class="badge b-muted">Not Enabled</span>
+          </div>
+          <div class="field-grid-2">
+            <div class="toggle-row">
+              <div>
+                <div style="font-weight:700;font-size:12px;">Browser Pop-up Alerts</div>
+                <div style="font-size:10.5px;color:var(--muted);">Notify when tab is backgrounded</div>
+              </div>
+              <button type="button" id="btnModalEnableBrowserNotif" class="sm primary">Enable</button>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div style="font-weight:700;font-size:12px;">STL Completion Chime</div>
+                <div style="font-size:10.5px;color:var(--muted);">Subtle Web Audio alert tone</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="notifChimeEnabled" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
         <!-- Event Toggles -->
         <div class="field">
           <label>Notify On Events</label>
           <div class="event-check-grid">
-            <label class="check-pill"><input type="checkbox" id="notifNeedHelp" checked /> Extension Needs Input / Error</label>
-            <label class="check-pill"><input type="checkbox" id="notifHandoff" checked /> 3D Scan / Extension Complete</label>
+            <label class="check-pill"><input type="checkbox" id="notifNeedHelp" checked /> Build Failed / Needs Input</label>
+            <label class="check-pill"><input type="checkbox" id="notifHandoff" checked /> 3D STL Ready / Extension Complete</label>
           </div>
         </div>
 
@@ -1979,7 +2167,10 @@
         <div class="panel-sub">
           <div class="panel-title">
             <span>Recent Alerts</span>
-            <span id="alertsRecentCount" style="color:var(--muted);">0 events</span>
+            <div class="row-auto" style="gap:8px;">
+              <span id="alertsRecentCount" style="color:var(--muted);">0 events</span>
+              <button type="button" id="btnClearAlertLog" class="sm ghost" style="padding:3px 9px;min-height:26px;font-size:11px;">Clear History</button>
+            </div>
           </div>
           <div id="alertsRecentList" class="alert-log-list">
             <div style="font-size:11.5px;color:var(--muted);text-align:center;padding:10px;">No alerts triggered yet.</div>
@@ -2220,49 +2411,58 @@
     </div>
   </div>
 
-  <!-- 4-Step Guided Onboarding Wizard Modal -->
+  <!-- 3-Step Guided Onboarding Wizard Modal (Connect iPhone LAST, right before first scan) -->
   <div id="onboardingModal" class="modal-backdrop" role="dialog" aria-label="OrbitScan Studio Guided Setup">
     <div class="modal-card onboard-card">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
           <span style="font-weight:800;font-size:14.5px;">🧭 Welcome to OrbitScan Studio</span>
-          <span class="badge b-a">Quick Setup</span>
+          <span class="badge b-a">3-Step Quick Setup</span>
         </div>
         <button type="button" id="btnOnboardSkip" class="sm ghost">Skip Setup</button>
       </div>
 
       <div class="onboard-steps" role="tablist">
-        <button type="button" class="onboard-step-pill active" data-ob-step="1">1. Hardware &amp; Printer</button>
-        <button type="button" class="onboard-step-pill" data-ob-step="2">2. Connect iPhone</button>
-        <button type="button" class="onboard-step-pill" data-ob-step="3">3. AI &amp; CAD</button>
-        <button type="button" class="onboard-step-pill" data-ob-step="4">4. Ready to Scan</button>
+        <button type="button" class="onboard-step-pill active" data-ob-step="1">1. Scan Mode &amp; Printer</button>
+        <button type="button" class="onboard-step-pill" data-ob-step="2">2. AI &amp; CAD (Optional)</button>
+        <button type="button" class="onboard-step-pill" data-ob-step="3">3. Connect iPhone &amp; Scan</button>
       </div>
 
       <div class="alerts-body" style="padding:18px 20px;">
-        <!-- Step 1: Hardware & Printer -->
+        <!-- Step 1: Scan Mode & Printer -->
         <div class="onboard-pane active" data-ob-pane="1">
-          <div>
-            <div style="font-weight:800;font-size:15px;">Choose Your Scanning Rig &amp; Target 3D Printer</div>
-            <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Start immediately with a manual turntable, or select an open-source motorized AutoRig build.</div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:800;font-size:15px;">Choose Your Scan Mode &amp; Target 3D Printer</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Scan anywhere handheld with zero mat, use a $0 manual turntable, or build an open-source motorized AutoRig.</div>
+            </div>
+            <span class="role-pill role-mac">🖥 On Your Mac</span>
           </div>
           <div class="onboard-hw-grid">
-            <button type="button" class="onboard-hw-card selected" data-hw-choice="manual">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span style="font-weight:800;font-size:13px;color:var(--text);">Manual Lazy Susan</span>
+            <button type="button" class="onboard-hw-card selected" data-hw-choice="handheld">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:800;font-size:13px;color:var(--text);">Handheld (No Mat · Anywhere)</span>
                 <span class="badge b-pass">Ready Now</span>
               </div>
-              <div style="font-size:11.5px;color:var(--muted);">Zero electronics. Rotate part on the printed ArUco calibration mat and capture with your iPhone.</div>
+              <div style="font-size:11.5px;color:var(--muted);">No calibration mat or turntable needed. Shoot 24–48 overlapping angles anywhere, then snap scale with 1 known mm dimension.</div>
+            </button>
+            <button type="button" class="onboard-hw-card" data-hw-choice="manual">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:800;font-size:13px;color:var(--text);">Manual Lazy Susan ($0)</span>
+                <span class="badge b-pass">Ready Now</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);">Zero electronics. Rotate your part on the printed ArUco calibration mat for automatic sub-millimeter scale.</div>
             </button>
             <button type="button" class="onboard-hw-card" data-hw-choice="compact">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span style="font-weight:800;font-size:13px;color:var(--text);">AutoRig Compact (202 mm)</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:800;font-size:13px;color:var(--text);">AutoRig Compact (202&nbsp;mm)</span>
                 <span class="badge b-warn">WIP · Untested</span>
               </div>
               <div style="font-size:11.5px;color:var(--muted);">CAD-verified &amp; simulated — bench-test without a phone mounted first.</div>
             </button>
             <button type="button" class="onboard-hw-card" data-hw-choice="xl_450">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span style="font-weight:800;font-size:13px;color:var(--text);">AutoRig XL (450 mm)</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:800;font-size:13px;color:var(--text);">AutoRig XL (450&nbsp;mm)</span>
                 <span class="badge b-warn">WIP · Untested</span>
               </div>
               <div style="font-size:11.5px;color:var(--muted);">Planetary NEMA 17 + 3×3 tiled 450 mm mat. CAD-verified &amp; simulated — bench-test without a phone mounted first.</div>
@@ -2273,71 +2473,22 @@
               <span>Target 3D Printer (Build-Volume Fit Checks)</span>
               <span id="onboardPrinterBadge" class="badge b-pass">Default ✓</span>
             </div>
-            <div class="row">
-              <select id="onboardPrinterSelect" aria-label="Onboarding Target 3D Printer" style="flex:1;"></select>
-              <button type="button" id="btnOnboardSavePrinter" class="sm primary" style="flex:0 0 auto;">★ Set Default</button>
-              <button type="button" id="btnOnboardPrintScanner" class="sm ghost" style="flex:0 0 auto;">🖨 Print Plates</button>
+            <div class="row-auto" style="gap:8px;">
+              <select id="onboardPrinterSelect" aria-label="Onboarding Target 3D Printer" style="flex:1;min-width:200px;"></select>
+              <button type="button" id="btnOnboardSavePrinter" class="sm primary">★ Set Default</button>
+              <button type="button" id="btnOnboardPrintScanner" class="sm ghost">🖨 Print Plates</button>
             </div>
           </div>
         </div>
 
-        <!-- Step 2: Connect iPhone -->
+        <!-- Step 2: AI Model & CAD Software (Optional) -->
         <div class="onboard-pane" data-ob-pane="2">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
             <div>
-              <div style="font-weight:800;font-size:15px;">Connect Your iPhone 48MP Camera</div>
-              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Use the open-source Native iOS App for 48MP ProRAW + LiDAR, or launch instantly in Mobile Safari.</div>
+              <div style="font-weight:800;font-size:15px;">Connect AI &amp; CAD Software (Optional)</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Want parametric CAD rebuilds after scanning? Pick a local/cloud AI provider &amp; CAD adapter now, or skip and configure anytime later.</div>
             </div>
-            <span id="onboardPhoneStatus" class="badge b-muted">Waiting for iPhone…</span>
-          </div>
-          <div class="onboard-split">
-            <div class="panel-sub" style="padding:13px 14px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span style="font-weight:800;font-size:13px;color:var(--cyan);">Native iOS App (orbitscan-ios)</span>
-                <span class="badge b-a">MPL-2.0</span>
-              </div>
-              <ul class="tips" style="margin-top:4px;">
-                <li><b>48MP HEIF / ProRAW</b> + manual ISO, shutter &amp; focus lock</li>
-                <li><b>LiDAR depth map</b> + motion gravity/pitch metadata</li>
-                <li><b>Bonjour auto-discovery</b> &amp; QR pairing</li>
-              </ul>
-              <a class="link-btn sm primary" href="https://github.com/hone1er/orbitscan-ios" target="_blank" rel="noopener noreferrer">Get orbitscan-ios on GitHub ↗</a>
-            </div>
-            <div class="panel-sub" style="padding:13px 14px;align-items:center;text-align:center;">
-              <div style="font-weight:800;font-size:13px;color:var(--green);">Instant Mobile Safari (Zero Install)</div>
-              <div class="usb-status-row" style="justify-content:center;">
-                <span id="onboardUsbBadge" class="badge b-muted">No USB-C</span>
-                <button type="button" id="btnOnboardRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:26px;" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
-              </div>
-              <div class="transport-switch" role="group" aria-label="Onboarding iPhone Transport">
-                <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
-                <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
-                <button type="button" class="transport-btn" data-transport="mdns">.local</button>
-              </div>
-              <img id="onboardQrImg" src="/api/bench-qr?transport=wifi" alt="iPhone Bench Mode QR" style="width:136px;height:136px;border-radius:9px;background:#fff;padding:6px;" />
-              <div id="onboardQrUsbPlaceholder" class="qr-usb-placeholder" style="width:136px;min-height:136px;max-width:136px;margin:0;font-size:11px;">
-                <div style="font-weight:800;color:#fbbf24;">USB-C waiting</div>
-                <div>Plug in USB-C + tap Trust on iPhone (<code>169.254.x.x</code> / <code>172.20.10.x</code>)</div>
-              </div>
-              <div id="onboardBenchUrl" style="font-size:11px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
-              <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
-              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). If Wi-Fi hangs, switch to <b>USB-C Direct</b> or run diagnostics below.</div>
-            </div>
-          </div>
-          <div class="panel-sub" style="padding:11px 13px;">
-            <div class="row-auto" style="justify-content:space-between;align-items:center;">
-              <span style="font-size:12px;font-weight:700;color:var(--text);">Network &amp; USB-C Connection Diagnostics</span>
-              <button type="button" id="btnOnboardDiagnostics" class="sm primary">Run Connection Diagnostics</button>
-            </div>
-            <div id="onboardDiagPanel" class="diag-panel" aria-live="polite"></div>
-          </div>
-        </div>
-
-        <!-- Step 3: AI Model & CAD Software -->
-        <div class="onboard-pane" data-ob-pane="3">
-          <div>
-            <div style="font-weight:800;font-size:15px;">Connect Your AI Model &amp; CAD Software (Optional)</div>
-            <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Use local Ollama / LM Studio models, Cloud APIs, or your favorite external AI coding agent with SolidCraft, Fusion 360, FreeCAD, OpenSCAD, or Build123d.</div>
+            <span class="role-pill role-mac">🖥 On Your Mac</span>
           </div>
           <div class="field-grid-2">
             <div class="field">
@@ -2366,22 +2517,85 @@
               </select>
             </div>
           </div>
-          <div class="row-auto" style="justify-content:space-between;">
-            <span id="onboardTestStatus" style="font-size:12px;color:var(--muted);">Configure keys or copy <code>mcp.json</code> anytime in the <b>Mesh → CAD</b> tab.</span>
-            <button type="button" id="btnOnboardTestConn" class="sm primary">Test Connection</button>
+          <div class="row-auto" style="justify-content:space-between;gap:10px;">
+            <span id="onboardTestStatus" style="font-size:12px;color:var(--muted);flex:1;min-width:200px;">Configure keys or copy <code>mcp.json</code> anytime in the <b>Mesh → CAD</b> tab.</span>
+            <div class="row-auto" style="gap:8px;">
+              <button type="button" id="btnOnboardTestConn" class="sm primary">Test Connection</button>
+              <button type="button" id="btnOnboardSkipAi" class="sm ghost">Skip for Later →</button>
+            </div>
           </div>
         </div>
 
-        <!-- Step 4: Ready to Scan -->
-        <div class="onboard-pane" data-ob-pane="4">
-          <div>
-            <div style="font-weight:800;font-size:15px;">Quick 3-Point Prep Checklist</div>
-            <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">These three checks guarantee crisp, millimeter-accurate 3D reconstructions on the first try:</div>
+        <!-- Step 3: Connect iPhone & Start First Scan (LAST, right when ready to shoot) -->
+        <div class="onboard-pane" data-ob-pane="3">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:800;font-size:15px;">Connect Your iPhone &amp; Start Your First Scan</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">You're ready to shoot! Connect via USB-C Direct or Wi-Fi QR, take 24–48 overlapping angles, and your Mac builds the watertight STL in the background.</div>
+            </div>
+            <div class="row-auto" style="gap:6px;">
+              <span class="role-pill role-iphone">📱 On Your iPhone</span>
+              <span id="onboardPhoneStatus" class="badge b-muted">Waiting for iPhone…</span>
+            </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:9px;">
-            <label class="check-pill"><input type="checkbox" id="obChkCenter" checked /> <b>1. Part Centered on Mat:</b> Place your part squarely inside the ArUco calibration zone.</label>
-            <label class="check-pill"><input type="checkbox" id="obChkMarkers" checked /> <b>2. ArUco Markers Visible:</b> Keep perimeter tags flat, unblocked, and printed at 100% scale.</label>
-            <label class="check-pill"><input type="checkbox" id="obChkLight" checked /> <b>3. Even Diffused Lighting:</b> Avoid harsh glare; lightly dust glossy black plastics with dry shampoo.</label>
+          <div class="role-flow-strip">
+            <span class="role-pill role-iphone">📱 iPhone</span>
+            <span>captures 48MP photos</span>
+            <span style="color:var(--cyan);font-weight:800;">→</span>
+            <span class="role-pill role-mac">🖥 Mac</span>
+            <span>reconstructs watertight STL in the background &amp; notifies you</span>
+          </div>
+          <div class="onboard-split">
+            <div class="panel-sub" style="padding:13px 14px;align-items:center;text-align:center;">
+              <div style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:800;font-size:13px;color:var(--green);">Instant Mobile Safari (Zero Install)</span>
+              </div>
+              <div class="usb-status-row" style="justify-content:center;">
+                <span id="onboardUsbBadge" class="badge b-muted">No USB-C</span>
+                <button type="button" id="btnOnboardRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:26px;" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
+              </div>
+              <div class="transport-switch" role="group" aria-label="Onboarding iPhone Transport">
+                <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
+                <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
+                <button type="button" class="transport-btn" data-transport="mdns">.local</button>
+              </div>
+              <img id="onboardQrImg" src="/api/bench-qr?transport=wifi" alt="iPhone Bench Mode QR" style="width:136px;height:136px;border-radius:9px;background:#fff;padding:6px;" />
+              <div id="onboardQrUsbPlaceholder" class="qr-usb-placeholder" style="width:136px;min-height:136px;max-width:136px;margin:0;font-size:11px;">
+                <div style="font-weight:800;color:#fbbf24;">USB-C waiting</div>
+                <div>Plug in USB-C + tap Trust on iPhone (<code>169.254.x.x</code> / <code>172.20.10.x</code>)</div>
+              </div>
+              <div id="onboardBenchUrl" style="font-size:11px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
+              <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
+              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). If Wi-Fi hangs, switch to <b>USB-C Direct</b>.</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="panel-sub" style="padding:13px 14px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="font-weight:800;font-size:13px;color:var(--cyan);">Native iOS App (orbitscan-ios)</span>
+                  <span class="badge b-a">MPL-2.0</span>
+                </div>
+                <ul class="tips" style="margin-top:4px;">
+                  <li><b>48MP HEIF / ProRAW</b> + manual ISO, shutter &amp; focus lock</li>
+                  <li><b>LiDAR depth map</b> + motion gravity/pitch metadata</li>
+                  <li><b>QR / LAN / Bonjour</b> instant pairing</li>
+                </ul>
+                <a class="link-btn sm primary" href="https://github.com/hone1er/orbitscan-ios" target="_blank" rel="noopener noreferrer">Get orbitscan-ios on GitHub ↗</a>
+              </div>
+              <div class="panel-sub" style="padding:11px 13px;gap:7px;">
+                <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Prep</div>
+                <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.4;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
+                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <b>1. Clear Framing:</b> Keep the whole part centered in view.</label>
+                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</label>
+                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkLight" checked /> <b>3. Even Lighting:</b> Avoid harsh glare; dust glossy black plastic lightly.</label>
+              </div>
+            </div>
+          </div>
+          <div class="panel-sub" style="padding:11px 13px;">
+            <div class="row-auto" style="justify-content:space-between;align-items:center;">
+              <span style="font-size:12px;font-weight:700;color:var(--text);">Network &amp; USB-C Connection Diagnostics</span>
+              <button type="button" id="btnOnboardDiagnostics" class="sm primary">Run Connection Diagnostics</button>
+            </div>
+            <div id="onboardDiagPanel" class="diag-panel" aria-live="polite"></div>
           </div>
         </div>
       </div>
@@ -2390,7 +2604,7 @@
         <button type="button" id="btnOnboardBack" class="ghost sm">← Back</button>
         <div class="row-auto" style="gap:8px;">
           <button type="button" id="btnOnboardNext" class="primary">Next →</button>
-          <button type="button" id="btnOnboardFinish" class="accent-cta" style="display:none;padding:9px 18px;font-size:13.5px;">Start Scanning →</button>
+          <button type="button" id="btnOnboardFinish" class="accent-cta" style="display:none;padding:9px 18px;font-size:13.5px;">Start First Scan →</button>
         </div>
       </div>
     </div>
@@ -2515,7 +2729,10 @@
     let activeCadJobId = null;
     let cadJobPollTimer = null;
     let onboardingStep = 1;
-    let onboardingHwChoice = "manual";
+    let onboardingHwChoice = "handheld";
+    let lastMeasuredCaliperMm = null;
+    let reconChimeMuted = (() => { try { return localStorage.getItem("orbitscan_chime_muted") === "1"; } catch (_) { return false; } })();
+    let lastNotifiedReconKey = (() => { try { return sessionStorage.getItem("orbitscan_last_notified_recon") || ""; } catch (_) { return ""; } })();
 
     // Network Transport & USB-C Direct Link state
     let systemNetInfo = null;
@@ -2551,7 +2768,11 @@
       const stack = document.getElementById("toastStack");
       const item = document.createElement("div");
       item.className = `toast-item ${tone}`;
-      item.innerHTML = `<div class="t-title">${escHtml(title)}</div>${body ? `<div class="t-body">${escHtml(body)}</div>` : ""}`;
+      item.innerHTML = `<div class="toast-head"><div class="t-title">${escHtml(title)}</div><button type="button" class="toast-close" aria-label="Dismiss notification">×</button></div>${body ? `<div class="t-body">${escHtml(body)}</div>` : ""}`;
+      item.querySelector(".toast-close")?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        item.remove();
+      });
       item.addEventListener("click", () => item.remove());
       stack.appendChild(item);
       setTimeout(() => { if (item.parentNode) item.remove(); }, durationMs);
@@ -2603,6 +2824,156 @@
     function playButtonChime(isAbort = false) {
       playStudioBeep(isAbort ? 440 : 784);
       setTimeout(() => playStudioBeep(isAbort ? 294 : 1175), 110);
+    }
+
+    function playReconCompleteChime() {
+      if (reconChimeMuted) return;
+      playStudioBeep(523.25); // C5
+      setTimeout(() => playStudioBeep(659.25), 115); // E5
+      setTimeout(() => playStudioBeep(783.99), 230); // G5
+    }
+
+    function playReconFailedChime() {
+      if (reconChimeMuted) return;
+      playStudioBeep(349.23); // F4
+      setTimeout(() => playStudioBeep(261.63), 160); // C4
+    }
+
+    function syncBrowserNotificationControls() {
+      const supported = typeof window !== "undefined" && "Notification" in window;
+      const perm = supported ? Notification.permission : "unsupported";
+      const btnInline = document.getElementById("btnEnableBrowserNotif");
+      const btnModal = document.getElementById("btnModalEnableBrowserNotif");
+      const badgeModal = document.getElementById("notifBrowserStatus");
+      if (btnInline) {
+        if (!supported) {
+          btnInline.textContent = "🔕 Alerts Unsupported";
+          btnInline.disabled = true;
+        } else if (perm === "granted") {
+          btnInline.textContent = "🔔 Browser Alerts On";
+          btnInline.className = "sm ghost";
+          btnInline.style.borderColor = "rgba(16, 185, 129, 0.45)";
+          btnInline.style.color = "#34d399";
+        } else if (perm === "denied") {
+          btnInline.textContent = "🔕 Blocked in Browser";
+          btnInline.className = "sm ghost";
+          btnInline.style.borderColor = "rgba(245, 158, 11, 0.4)";
+          btnInline.style.color = "#fbbf24";
+        } else {
+          btnInline.textContent = "🔔 Enable Browser Alerts";
+          btnInline.className = "sm primary";
+          btnInline.style.borderColor = "";
+          btnInline.style.color = "";
+        }
+      }
+      if (badgeModal) {
+        if (!supported) {
+          badgeModal.className = "badge b-muted";
+          badgeModal.textContent = "Unsupported";
+        } else if (perm === "granted") {
+          badgeModal.className = "badge b-pass";
+          badgeModal.textContent = "Enabled ✓";
+        } else if (perm === "denied") {
+          badgeModal.className = "badge b-warn";
+          badgeModal.textContent = "Blocked";
+        } else {
+          badgeModal.className = "badge b-muted";
+          badgeModal.textContent = "Not Enabled";
+        }
+      }
+      if (btnModal) {
+        btnModal.disabled = !supported || perm === "granted";
+        btnModal.textContent = !supported ? "N/A" : perm === "granted" ? "Enabled ✓" : perm === "denied" ? "Blocked" : "Enable";
+      }
+      const btnChime = document.getElementById("btnToggleReconChime");
+      if (btnChime) {
+        btnChime.textContent = reconChimeMuted ? "🔇 Chime Muted" : "🔊 Chime On";
+      }
+      const chkChime = document.getElementById("notifChimeEnabled");
+      if (chkChime) chkChime.checked = !reconChimeMuted;
+    }
+
+    async function requestBrowserNotificationPermission() {
+      if (typeof window === "undefined" || !("Notification" in window)) {
+        showToast("Browser notifications unavailable", "Your Mac will still deliver native macOS Notification Center alerts.", "info");
+        return;
+      }
+      if (Notification.permission === "granted") {
+        showToast("Browser alerts already enabled", "You'll be notified automatically when an STL finishes or fails.", "ok");
+        syncBrowserNotificationControls();
+        return;
+      }
+      if (Notification.permission === "denied") {
+        showToast("Browser notifications blocked", "Allow notifications for this site in browser settings — macOS alerts still work in the background.", "warn", 6000);
+        syncBrowserNotificationControls();
+        return;
+      }
+      try {
+        const perm = await Notification.requestPermission();
+        syncBrowserNotificationControls();
+        if (perm === "granted") {
+          showToast("Browser alerts enabled", "You'll be notified when your STL is ready even if this tab is in the background.", "ok");
+        } else {
+          showToast("Browser alerts not enabled", "macOS Notification Center alerts will still fire from your Mac.", "info");
+        }
+      } catch (_) {
+        syncBrowserNotificationControls();
+      }
+    }
+
+    function setReconChimeMuted(muted) {
+      reconChimeMuted = Boolean(muted);
+      try { localStorage.setItem("orbitscan_chime_muted", reconChimeMuted ? "1" : "0"); } catch (_) {}
+      syncBrowserNotificationControls();
+    }
+
+    function fireBrowserReconNotification(kind, title, body) {
+      try {
+        if (typeof window === "undefined" || !("Notification" in window)) return;
+        if (Notification.permission !== "granted") return;
+        const n = new Notification(title, {
+          body,
+          tag: `orbitscan-recon-${kind}-${currentSession?.id || "active"}`,
+          silent: reconChimeMuted,
+        });
+        n.onclick = () => {
+          try { window.focus(); } catch (_) {}
+          n.close();
+        };
+      } catch (_) {}
+    }
+
+    function notifyReconOutcome(kind, job, metrology, sid) {
+      const partName = currentSession?.name || sid || "3D Part";
+      const runStamp = job?.started_at ? String(Math.floor(Number(job.started_at) || 0)) : (job?.status || kind);
+      const dedupeKey = `${sid || currentSession?.id || "s"}:${kind}:${runStamp}`;
+      if (lastNotifiedReconKey === dedupeKey) return;
+      lastNotifiedReconKey = dedupeKey;
+      try { sessionStorage.setItem("orbitscan_last_notified_recon", dedupeKey); } catch (_) {}
+
+      const doneBanner = document.getElementById("reconDoneBanner");
+      if (kind === "complete") {
+        const dims = metrology?.dimensions_mm;
+        const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Watertight STL ready";
+        const calTxt = metrology?.calibrated ? "Calibrated mm" : "Uncalibrated — 1-click rescale ready";
+        const title = `STL Ready: ${partName}`;
+        const body = `${dimTxt} (${calTxt}). Inspect in 3D, download STL, or convert to CAD.`;
+        if (doneBanner) {
+          document.getElementById("reconDoneTitle").textContent = `✓ ${title}`;
+          document.getElementById("reconDoneBody").textContent = body;
+          doneBanner.classList.add("show");
+        }
+        playReconCompleteChime();
+        showToast(title, body, "ok", 7000);
+        fireBrowserReconNotification("complete", `OrbitScan: ${title}`, body);
+      } else if (kind === "failed") {
+        const errMsg = job?.error || "3D reconstruction failed — check logs or retry Balanced mode.";
+        const title = `STL Build Failed: ${partName}`;
+        if (doneBanner) doneBanner.classList.remove("show");
+        playReconFailedChime();
+        showToast(title, errMsg, "error", 7000);
+        fireBrowserReconNotification("failed", `OrbitScan: ${title}`, errMsg);
+      }
     }
 
     // Lightbox & Modals
@@ -2794,6 +3165,13 @@
           const dist = p1.distanceTo(p2);
           const dx = Math.abs(p2.x - p1.x), dy = Math.abs(p2.z - p1.z), dz = Math.abs(p2.y - p1.y);
           ro.innerHTML = `<b>Distance: ${dist.toFixed(2)} mm</b> &nbsp; (ΔX ${dx.toFixed(1)} · ΔY ${dy.toFixed(1)} · ΔZ ${dz.toFixed(1)} mm)`;
+          lastMeasuredCaliperMm = dist;
+          const calRow = document.getElementById("rescaleCaliperRow");
+          const calLbl = document.getElementById("rescaleCaliperLabel");
+          if (calRow && calLbl) {
+            calLbl.textContent = `3D Caliper span: ${dist.toFixed(2)} mm`;
+            calRow.style.display = "flex";
+          }
         }
       });
 
@@ -2821,6 +3199,11 @@
       }
       document.getElementById("caliperReadout").style.display = "none";
       document.getElementById("btnClearMeasure").style.display = "none";
+      lastMeasuredCaliperMm = null;
+      const calRow = document.getElementById("rescaleCaliperRow");
+      const calChk = document.getElementById("chkUseCaliperSpan");
+      if (calRow) calRow.style.display = "none";
+      if (calChk) calChk.checked = false;
     }
 
     function clearStudioMesh() {
@@ -2886,12 +3269,18 @@
     // -----------------------------------------------------------------------
     // TAB 1: SCAN STUDIO RENDERING & HANDLERS
     // -----------------------------------------------------------------------
-    function renderCoaching(coaching) {
+    function renderCoaching(coaching, sessionObj = currentSession) {
       if (!coaching) return;
       const banner = document.getElementById("coachBanner");
-      banner.className = "coach-banner" + (coaching.tone === "success" ? " success" : coaching.tone === "warn" ? " warn" : "");
-      document.getElementById("coachHeadline").textContent = coaching.headline;
-      document.getElementById("coachHint").textContent = coaching.hint;
+      const isUncalibratedDone = Boolean(sessionObj?.metrology && sessionObj.metrology.calibrated === false);
+      const tone = isUncalibratedDone ? "warn" : coaching.tone;
+      banner.className = "coach-banner" + (tone === "success" ? " success" : tone === "warn" ? " warn" : "");
+      document.getElementById("coachHeadline").textContent = isUncalibratedDone
+        ? "Uncalibrated Handheld STL Ready — Set 1 Known Dimension (mm)"
+        : coaching.headline;
+      document.getElementById("coachHint").textContent = isUncalibratedDone
+        ? "No ArUco mat was detected. Use the 1-Click 'Set 1 Known Dimension (mm)' card above the 3D Viewport to snap exact 1:1 millimeter scale."
+        : coaching.hint;
       const s = coaching.step || 1;
       [document.getElementById("step1Pill"), document.getElementById("step2Pill"), document.getElementById("step3Pill")].forEach((p, idx) => {
         const n = idx + 1;
@@ -3025,19 +3414,31 @@
       currentSession = s;
 
       document.getElementById("activeSessionTitle").textContent = s.name;
-      const matLabel = s.mat_preset === "xl_450"
-        ? "XL 450 mm Mat (Ø450 mm)"
-        : s.mat_preset === "macro" ? "Macro Mat" : "Standard Mat";
-      document.getElementById("activeSessionSub").textContent =
-        `1-Phone 3-Ring Precision · ${matLabel} · Scale ${Number(s.printer_scale_factor).toFixed(4)}×`;
-      document.getElementById("scaleFactorLabel").textContent = `${Number(s.printer_scale_factor).toFixed(4)}×`;
+      const isUncalibratedMesh = Boolean(s.metrology && s.metrology.calibrated === false);
+      const framesForMode = s.frames || [];
+      const anyMarkers = framesForMode.some(f => (f.analysis?.pose?.detected_markers || 0) > 0);
+      const isHandheldNoMat = isUncalibratedMesh || (framesForMode.length > 0 && !anyMarkers);
+      const matLabel = isHandheldNoMat
+        ? "Handheld (No Mat · 1-Click Rescale)"
+        : s.mat_preset === "xl_450"
+          ? "XL 450 mm Mat (Ø450 mm)"
+          : s.mat_preset === "macro" ? "Macro Mat" : "Standard Mat";
+      document.getElementById("activeSessionSub").textContent = isHandheldNoMat
+        ? `1-Phone Handheld Capture · ${matLabel}`
+        : `1-Phone 3-Ring Precision · ${matLabel} · Scale ${Number(s.printer_scale_factor).toFixed(4)}×`;
+      document.getElementById("scaleFactorLabel").textContent = isUncalibratedMesh
+        ? "Unscaled"
+        : `${Number(s.printer_scale_factor).toFixed(4)}×`;
       syncMatDownloadLinks(s.mat_preset || "standard");
       syncTransportUI();
 
       renderDevices(s.connected_devices || []);
-      renderCoaching(s.coaching);
+      renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
       drawRadar(s.coverage);
+      if (isHandheldNoMat && Math.round(s.coverage?.overall_coverage_pct || 0) === 0) {
+        document.getElementById("coveragePct").textContent = `Handheld · ${framesForMode.length} shots`;
+      }
 
       const cov = s.coverage || {};
       const frames = s.frames || [];
@@ -3107,6 +3508,10 @@
         document.getElementById("metPrinterFitBox").style.display = "none";
         document.getElementById("viewerFitHud").style.display = "none";
         document.getElementById("orthoDebugLink").style.display = "none";
+        const rescaleCard = document.getElementById("uncalibratedRescaleCard");
+        if (rescaleCard) rescaleCard.classList.remove("show");
+        const btnJump = document.getElementById("btnJumpToRescale");
+        if (btnJump) btnJump.style.display = "none";
         const fallbackStl = s.cad_cleanup?.download_url || s.dual_pass_stitch?.download_url;
         if (fallbackStl) {
           loadSTLIntoViewer(fallbackStl, switchedSession);
@@ -3199,6 +3604,8 @@
       reconJobState.status = "idle";
       document.getElementById("reconStatus").style.display = "none";
       document.getElementById("reconRecoveryBox").style.display = "none";
+      document.getElementById("reconBgBanner")?.classList.remove("show");
+      document.getElementById("reconDoneBanner")?.classList.remove("show");
       document.getElementById("btnCancelRecon").style.display = "none";
       document.getElementById("btnReconstruct").disabled = false;
       const tag = document.getElementById("reconStatusTag");
@@ -3233,6 +3640,7 @@
         return;
       }
       const status = String(job.status || "idle").toLowerCase();
+      const prevStatus = reconJobState.status;
       const running = status === "running";
       const sid = currentSession?.id || null;
       const rawPct = Math.max(0, Math.min(100, Math.round((Number(job.progress) || 0) * 100)));
@@ -3271,16 +3679,18 @@
         reconLog.scrollTop = reconLog.scrollHeight;
       }
 
+      const isUncalibrated = Boolean(currentSession?.metrology && currentSession.metrology.calibrated === false);
+      const doneText = isUncalibrated ? "Handheld STL Ready (Set 1 Dimension)" : "Calibrated STL Ready ✓";
       const stageMap = {
         staging: "Staging 48MP Frames…",
         photogrammetry: "Building 3D Mesh (RealityKit GPU)…",
         colmap: "Reconstructing 3D Mesh (COLMAP)…",
         metrology: "Calibrating Millimeter Scale…",
-        done: "Calibrated STL Ready ✓",
+        done: doneText,
         cancelled: "Build Cancelled",
         error: "Build Failed",
       };
-      const stageLabel = stageMap[job.stage] || (status === "completed" ? "Calibrated STL Ready ✓" : status === "cancelled" ? "Build Cancelled" : status === "failed" ? "Build Failed" : "Processing…");
+      const stageLabel = stageMap[job.stage] || (status === "completed" ? doneText : status === "cancelled" ? "Build Cancelled" : status === "failed" ? "Build Failed" : "Processing…");
 
       const statusBox = document.getElementById("reconStatus");
       if (running || status === "completed" || status === "failed" || status === "cancelled") {
@@ -3320,6 +3730,12 @@
       }
 
       document.getElementById("btnReconstruct").disabled = running;
+      const bgBanner = document.getElementById("reconBgBanner");
+      if (bgBanner) bgBanner.classList.toggle("show", running);
+      if (running) {
+        document.getElementById("reconDoneBanner")?.classList.remove("show");
+        syncBrowserNotificationControls();
+      }
       const cancelBtn = document.getElementById("btnCancelRecon");
       cancelBtn.style.display = running ? "inline-flex" : "none";
       if (!running) {
@@ -3330,14 +3746,38 @@
       const tag = document.getElementById("reconStatusTag");
       tag.textContent = status.toUpperCase();
       tag.className = "badge " + (running ? "b-a" : status === "completed" ? "b-pass" : status === "cancelled" ? "b-warn" : status === "failed" ? "b-reject" : "b-muted");
+
+      if (prevStatus === "running" && status === "failed") {
+        notifyReconOutcome("failed", job, null, sid);
+      }
     }
 
     function renderMetrology(m, sid, forceViewerReload = false) {
       const box = document.getElementById("metrologyBox");
       box.style.display = "flex";
       const badge = document.getElementById("metCalBadge");
-      badge.textContent = m.calibrated ? `CALIBRATED (${m.markers_detected_on_mesh}/${m.markers_total} mk)` : "UNSCALED";
-      badge.className = "badge " + (m.calibrated ? "b-pass" : "b-warn");
+      const isCalibrated = Boolean(m.calibrated);
+      if (isCalibrated) {
+        badge.textContent = m.calibration_method === "handheld_known_dimension"
+          ? "CALIBRATED (1-Dim Snap)"
+          : `CALIBRATED (${m.markers_detected_on_mesh}/${m.markers_total} mk)`;
+      } else {
+        badge.textContent = "UNCALIBRATED";
+      }
+      badge.className = "badge " + (isCalibrated ? "b-pass" : "b-warn");
+
+      const rescaleCard = document.getElementById("uncalibratedRescaleCard");
+      const btnJumpRescale = document.getElementById("btnJumpToRescale");
+      if (rescaleCard) {
+        rescaleCard.classList.toggle("show", !isCalibrated);
+        if (!isCalibrated && m.dimensions_mm) {
+          const hint = document.getElementById("rescaleHintText");
+          if (hint) {
+            hint.textContent = `Current unscaled size: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm. Measure one real dimension with a ruler or caliper to snap exact 1:1 mm scale.`;
+          }
+        }
+      }
+      if (btnJumpRescale) btnJumpRescale.style.display = isCalibrated ? "none" : "inline-flex";
 
       document.getElementById("metDims").textContent = `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`;
       document.getElementById("metRms").textContent = m.rms_error_mm != null ? `±${m.rms_error_mm} mm` : "N/A";
@@ -3345,7 +3785,9 @@
       document.getElementById("metVol").textContent = `${m.is_watertight ? "Solid" : "Open"} · ${m.volume_cm3 != null ? m.volume_cm3 + " cm³" : "--"}`;
 
       const stlUrl = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.stl`;
-      document.getElementById("dlStl").href = stlUrl;
+      const dlStl = document.getElementById("dlStl");
+      dlStl.href = stlUrl;
+      dlStl.textContent = isCalibrated ? "Download STL (mm)" : "Download STL (Unscaled)";
       document.getElementById("dlObj").href = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.obj`;
       const dlUsdz = document.getElementById("dlUsdz");
       if (m.outputs?.usdz) {
@@ -3354,7 +3796,9 @@
       } else {
         dlUsdz.style.display = "none";
       }
-      document.getElementById("viewerDimsHud").textContent = `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`;
+      document.getElementById("viewerDimsHud").textContent = isCalibrated
+        ? `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`
+        : `Unscaled: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} (Set 1 dim)`;
       lastMetrologyDims = m.dimensions_mm;
       if (m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
         renderPrinterFit(m.printer_fit);
@@ -3562,8 +4006,11 @@
           renderJob(msg.job);
         } else if (msg.type === "reconstruction_complete") {
           renderJob(msg.job);
-          renderMetrology(msg.metrology, sid, true);
-          showToast("Calibrated 3D Model Ready", "Inspect in 3D, download STL, or send to an Extension.", "ok");
+          if (msg.metrology) {
+            if (currentSession) currentSession.metrology = msg.metrology;
+            renderMetrology(msg.metrology, sid, true);
+          }
+          notifyReconOutcome("complete", msg.job, msg.metrology, sid);
         }
       };
     }
@@ -3575,6 +4022,7 @@
         return;
       }
       const s = await resp.json();
+      try { localStorage.setItem("orbitscan_last_session_id", s.id); } catch (_) {}
       renderSession(s, { switchedSession: switched || currentSession?.id !== s.id });
       connectStudioWS(sid);
     }
@@ -3650,7 +4098,11 @@
         })).json();
         return refreshSessionList(created.id);
       }
-      const target = selectId || list[0].id;
+      let savedSid = null;
+      try { savedSid = localStorage.getItem("orbitscan_last_session_id"); } catch (_) {}
+      const target = selectId
+        || (savedSid && list.some(item => item.id === savedSid) ? savedSid : null)
+        || list[0].id;
       populateSessionDropdowns(list, target);
       sessionSelect.value = target;
       await loadSession(target, true);
@@ -3958,6 +4410,63 @@
         renderJob(data.job || data);
       }
       showToast("Build cancelled", "You can adjust detail or retry with Balanced (Medium) anytime.", "warn");
+    }));
+
+    // Browser Notifications, Chime Toggle & 1-Click Handheld Rescale Handlers
+    document.getElementById("btnEnableBrowserNotif")?.addEventListener("click", requestBrowserNotificationPermission);
+    document.getElementById("btnModalEnableBrowserNotif")?.addEventListener("click", requestBrowserNotificationPermission);
+    document.getElementById("btnToggleReconChime")?.addEventListener("click", () => {
+      setReconChimeMuted(!reconChimeMuted);
+      showToast(reconChimeMuted ? "Completion chime muted" : "Completion chime enabled", "Browser and macOS alerts remain configurable anytime.", "info", 2800);
+    });
+    document.getElementById("notifChimeEnabled")?.addEventListener("change", (e) => {
+      setReconChimeMuted(!e.currentTarget.checked);
+    });
+    document.getElementById("btnDismissReconDone")?.addEventListener("click", () => {
+      document.getElementById("reconDoneBanner")?.classList.remove("show");
+    });
+    document.getElementById("btnJumpToRescale")?.addEventListener("click", () => {
+      const card = document.getElementById("uncalibratedRescaleCard");
+      const inp = document.getElementById("rescaleKnownMm");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (inp) setTimeout(() => inp.focus(), 220);
+    });
+    document.getElementById("btnApplyRescale")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Rescaling…", async () => {
+      if (!currentSession) return;
+      const rawVal = Number(document.getElementById("rescaleKnownMm").value);
+      if (!Number.isFinite(rawVal) || rawVal <= 0 || rawVal > 10000) {
+        showToast("Enter a valid dimension", "Provide a positive real-world measurement in millimeters (e.g. 120.5).", "warn");
+        return;
+      }
+      const axis = document.getElementById("rescaleAxisSelect")?.value || "longest";
+      const payload = { known_dimension_mm: rawVal, axis };
+      const useCaliper = document.getElementById("chkUseCaliperSpan")?.checked;
+      if (useCaliper && Number.isFinite(lastMeasuredCaliperMm) && lastMeasuredCaliperMm > 0) {
+        payload.measured_mm = Number(lastMeasuredCaliperMm.toFixed(3));
+      }
+      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/rescale`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Rescale failed", err.detail || `HTTP ${res.status}`, "error");
+        return;
+      }
+      const out = await res.json();
+      const updatedMet = out.metrology || out;
+      if (updatedMet && updatedMet.dimensions_mm) {
+        currentSession.metrology = updatedMet;
+        renderMetrology(updatedMet, currentSession.id, true);
+      } else {
+        await loadSession(currentSession.id, false);
+      }
+      document.getElementById("rescaleKnownMm").value = "";
+      const dims = updatedMet?.dimensions_mm || out.dimensions_mm;
+      const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Exact mm scale applied";
+      const sfTxt = out.scale_factor != null ? ` (${Number(out.scale_factor).toFixed(4)}×)` : "";
+      showToast("Scale Calibrated ✓", `${dimTxt}${sfTxt}. STL updated and reloaded in 3D viewer.`, "ok", 6000);
     }));
 
     // Pro Tools Handlers
@@ -5373,7 +5882,7 @@
         logList.innerHTML = `<div style="font-size:11.5px;color:var(--muted);text-align:center;padding:10px;">No alerts fired yet. Click "Send Test Alert" to verify macOS &amp; iPhone push.</div>`;
       } else {
         logList.innerHTML = events.slice(0, 12).map(ev => {
-          const tCls = ev.event_type === "extension_error" ? "b-reject"
+          const tCls = (ev.event_type === "extension_error" || ev.event_type === "recon_failed") ? "b-reject"
             : ev.event_type === "need_help" ? "b-warn"
             : ev.event_type === "test" ? "b-a" : "b-pass";
           return `
@@ -5451,6 +5960,20 @@
         renderNotificationsState(notificationsData);
       }
       showToast("Test alert sent", "Check macOS Notification Center (and ntfy if configured).", "ok");
+    }));
+
+    document.getElementById("btnClearAlertLog")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Clearing…", async () => {
+      const res = await fetch("/api/notifications/clear", { method: "POST" });
+      if (!res.ok) {
+        showToast("Could not clear alerts", `HTTP ${res.status}`, "error");
+        return;
+      }
+      const out = await res.json();
+      if (notificationsData) {
+        notificationsData.recent_events = out.recent_events || [];
+        renderNotificationsState(notificationsData);
+      }
+      showToast("Alert history cleared", "Recent alert log is now empty.", "ok", 2800);
     }));
 
     // -----------------------------------------------------------------------
@@ -5853,6 +6376,9 @@
         panels.forEach(p => {
           p.classList.add("show");
           p.innerHTML = `<div style="color:var(--muted);">Probing local listeners, TLS certificate SANs, macOS firewall, and USB-C interfaces…</div>`;
+          if (p.offsetParent !== null) {
+            try { p.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
+          }
         });
         try {
           const res = await fetch("/api/network/diagnostics");
@@ -6398,7 +6924,7 @@
     document.getElementById("btnOpenPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all"));
     document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all"));
     document.getElementById("btnOnboardPrintScanner")?.addEventListener("click", () => {
-      const hwToFilter = { manual: "manual", compact: "compact", xl_450: "xl" };
+      const hwToFilter = { handheld: "all", manual: "manual", compact: "compact", xl_450: "xl" };
       closeOnboardingModal(false);
       openPrintScannerModal(hwToFilter[onboardingHwChoice] || "all");
     });
@@ -6653,10 +7179,10 @@
     }
 
     // -----------------------------------------------------------------------
-    // 4-STEP GUIDED ONBOARDING WIZARD
+    // 3-STEP GUIDED ONBOARDING WIZARD (CONNECT IPHONE LAST)
     // -----------------------------------------------------------------------
     function setOnboardingStep(step) {
-      onboardingStep = Math.max(1, Math.min(4, step));
+      onboardingStep = Math.max(1, Math.min(3, step));
       document.querySelectorAll(".onboard-step-pill").forEach(btn => {
         const n = Number(btn.dataset.obStep);
         btn.classList.toggle("active", n === onboardingStep);
@@ -6666,9 +7192,9 @@
         p.classList.toggle("active", Number(p.dataset.obPane) === onboardingStep);
       });
       document.getElementById("btnOnboardBack").style.visibility = onboardingStep > 1 ? "visible" : "hidden";
-      document.getElementById("btnOnboardNext").style.display = onboardingStep < 4 ? "inline-flex" : "none";
-      document.getElementById("btnOnboardFinish").style.display = onboardingStep === 4 ? "inline-flex" : "none";
-      if (onboardingStep === 2) {
+      document.getElementById("btnOnboardNext").style.display = onboardingStep < 3 ? "inline-flex" : "none";
+      document.getElementById("btnOnboardFinish").style.display = onboardingStep === 3 ? "inline-flex" : "none";
+      if (onboardingStep === 3) {
         refreshSystemNetworkInfo();
       }
     }
@@ -6685,8 +7211,23 @@
       }
     }
 
+    function syncOnboardingPrepHint() {
+      const hint = document.getElementById("obPrepModeHint");
+      if (!hint) return;
+      if (onboardingHwChoice === "handheld") {
+        hint.textContent = "Handheld mode: no mat needed — shoot 24–48 overlapping angles around your part, then snap exact mm scale with 1 known dimension.";
+      } else if (onboardingHwChoice === "xl_450") {
+        hint.textContent = "AutoRig XL (450 mm): place part on the 3×3 tiled XL ArUco mat and verify arm homing without a phone mounted first.";
+      } else if (onboardingHwChoice === "compact") {
+        hint.textContent = "AutoRig Compact (202 mm): place part inside the Standard ArUco mat and verify motor direction without a phone mounted first.";
+      } else {
+        hint.textContent = "Manual Lazy Susan ($0): place your part on the printed Standard ArUco mat and rotate in 2–3 elevation rings.";
+      }
+    }
+
     document.getElementById("btnOpenOnboarding").addEventListener("click", () => openOnboardingModal(1));
     document.getElementById("btnOnboardSkip").addEventListener("click", () => closeOnboardingModal(true));
+    document.getElementById("btnOnboardSkipAi")?.addEventListener("click", () => setOnboardingStep(3));
     onboardingModal.addEventListener("click", (e) => { if (e.target === onboardingModal) closeOnboardingModal(true); });
     document.querySelectorAll(".onboard-step-pill").forEach(btn => {
       btn.addEventListener("click", () => setOnboardingStep(Number(btn.dataset.obStep)));
@@ -6696,16 +7237,21 @@
     document.getElementById("btnOnboardFinish").addEventListener("click", () => {
       closeOnboardingModal(true);
       switchTab("scan");
-      showToast("Ready to Scan", "Capture your 360° orbit on the calibration mat, then convert to CAD.", "ok");
+      const msg = onboardingHwChoice === "handheld"
+        ? "Shoot 24–48 overlapping angles on your iPhone, then build your STL in the background on your Mac."
+        : "Capture your 360° orbit on the calibration mat, then build your calibrated millimeter STL.";
+      showToast("Ready for Your First Scan", msg, "ok");
     });
 
     document.querySelectorAll(".onboard-hw-card").forEach(card => {
       card.addEventListener("click", () => {
-        onboardingHwChoice = card.dataset.hwChoice || "manual";
+        onboardingHwChoice = card.dataset.hwChoice || "handheld";
         document.querySelectorAll(".onboard-hw-card").forEach(c => c.classList.toggle("selected", c === card));
+        try { localStorage.setItem("orbitscan_scan_mode", onboardingHwChoice); } catch (_) {}
         const presetSel = document.getElementById("newMatPreset");
         if (presetSel) presetSel.value = onboardingHwChoice === "xl_450" ? "xl_450" : "standard";
         syncMatDownloadLinks(onboardingHwChoice === "xl_450" ? "xl_450" : "standard");
+        syncOnboardingPrepHint();
       });
     });
 
@@ -6836,8 +7382,10 @@
       const bodyEl = document.getElementById("cadAdapterNoteBody");
       const badgeEl = document.getElementById("cadSelectedAdapterBadge");
       if (!adapterObj) return;
-      badgeEl.textContent = adapterObj.name || adapterObj.id;
-      titleEl.textContent = `${adapterObj.name || adapterObj.id} (${String(adapterObj.kind || "mcp").toUpperCase()})`;
+      const rawName = String(adapterObj.name || adapterObj.id);
+      const kindUpper = String(adapterObj.kind || "mcp").toUpperCase();
+      badgeEl.textContent = rawName;
+      titleEl.textContent = rawName.toUpperCase().includes(`(${kindUpper})`) ? rawName : `${rawName} (${kindUpper})`;
       let note = adapterObj.description || "";
       if (adapterObj.id === "custom_mcp" || adapterObj.id === "custom_cli") {
         note += " Configured via local environment variables / config file for security (executable paths are never accepted over HTTP).";
@@ -7427,12 +7975,42 @@
       await Promise.all([fetchPrinters(), fetchCadAgentStatus(), fetchExtensions().then(() => fetchPipelines()), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
 
-      // Auto-open 4-step onboarding wizard once on first visit (persisted in localStorage)
+      syncBrowserNotificationControls();
+      syncOnboardingPrepHint();
+
+      // Auto-open 3-step onboarding wizard once on first visit (persisted in localStorage)
       try {
         if (!localStorage.getItem("orbitscan_onboarded_v1") && !location.hash) {
           openOnboardingModal(1);
         }
       } catch (_) {}
+
+      // Seamlessly sync active reconstruction progress when returning from another tab or after WS hiccup
+      async function pollActiveReconstructionStatus() {
+        if (!authSignedIn || !currentSession?.id || reconJobState.status !== "running") return;
+        try {
+          const sid = currentSession.id;
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
+          if (!resp.ok) return;
+          const fresh = await resp.json();
+          if (currentSession?.id !== sid) return;
+          const prevStatus = reconJobState.status;
+          if (fresh.reconstruction) renderJob(fresh.reconstruction);
+          if (fresh.metrology && fresh.reconstruction?.status === "completed") {
+            currentSession.metrology = fresh.metrology;
+            renderMetrology(fresh.metrology, sid, prevStatus === "running");
+            if (prevStatus === "running") {
+              notifyReconOutcome("complete", fresh.reconstruction, fresh.metrology, sid);
+            }
+          }
+        } catch (_) {}
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          pollActiveReconstructionStatus();
+        }
+      });
 
       // Gentle background refresh when Mesh -> CAD or Extensions tab is open
       extAutoPoll = setInterval(() => {
@@ -7445,12 +8023,16 @@
         }
       }, 8000);
 
-      // Lightweight 4s background USB-C & network interface refresh while Scan tab / Connections / Onboarding Step 2 is open
+      // Lightweight 4s background USB-C & network interface refresh + active recon safety poll
       setInterval(() => {
-        if (document.visibilityState !== "visible" || !authSignedIn) return;
+        if (!authSignedIn) return;
+        if (reconJobState.status === "running") {
+          pollActiveReconstructionStatus();
+        }
+        if (document.visibilityState !== "visible") return;
         const connOpen = connectionsModal.classList.contains("show");
-        const obStep2Open = onboardingModal.classList.contains("show") && onboardingStep === 2;
-        if (activeTab === "scan" || connOpen || obStep2Open) {
+        const obStep3Open = onboardingModal.classList.contains("show") && onboardingStep === 3;
+        if (activeTab === "scan" || connOpen || obStep3Open) {
           fetchSystemInfo();
         }
       }, 4000);

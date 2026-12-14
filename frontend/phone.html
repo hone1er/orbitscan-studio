@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="OrbitScan" />
@@ -196,7 +197,19 @@
       border: 1px solid var(--border); background: var(--panel2); color: var(--text);
       padding: 10px 11px; min-height: 42px;
     }
-    select { flex: 1; min-width: 0; }
+    select {
+      flex: 1; min-width: 0;
+      appearance: none;
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      background-color: var(--panel2);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239aa9c1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 12px center;
+      background-size: 14px 14px;
+      padding-right: 36px;
+      cursor: pointer;
+    }
     button { cursor: pointer; font-weight: 600; transition: transform 80ms, opacity 120ms, background 150ms; }
     button:active:not(:disabled) { transform: scale(0.975); }
     button:disabled { opacity: 0.48; cursor: not-allowed; }
@@ -246,12 +259,32 @@
     }
 
     .start-gate {
-      position: absolute; inset: 0; z-index: 20;
-      background: radial-gradient(circle at 50% 20%, rgba(18, 30, 52, 0.98), rgba(7, 11, 18, 0.99));
+      position: absolute; inset: 0; z-index: 25;
+      background: radial-gradient(circle at 50% 18%, #121e34, #070b12 72%);
       display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
       padding: max(18px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
       text-align: center; overflow-y: auto; -webkit-overflow-scrolling: touch;
     }
+    .role-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      letter-spacing: 0.01em; white-space: nowrap;
+    }
+    .role-iphone {
+      background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.42); color: #67e8f9;
+    }
+    .role-mac {
+      background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.42); color: #c7d2fe;
+    }
+    .phone-bg-banner {
+      display: none; width: 100%; max-width: 320px; text-align: left;
+      padding: 10px 12px; border-radius: 11px; font-size: 11.5px; line-height: 1.45;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.12), rgba(16, 185, 129, 0.09));
+      border: 1px solid rgba(34, 211, 238, 0.4); color: #e0f2fe;
+      flex-direction: column; gap: 5px;
+    }
+    .phone-bg-banner.show { display: flex; }
+    .app.gate-open #transportPill { display: none; }
     .start-gate-inner {
       width: 100%; max-width: 360px; margin: auto 0;
       display: flex; flex-direction: column; align-items: center; gap: 12px;
@@ -263,10 +296,16 @@
       text-align: left; background: rgba(15, 22, 35, 0.92); border: 1px solid var(--border);
       border-radius: 16px; padding: 14px;
     }
-    .bench-form input, .bench-form select {
+    .bench-form input {
       width: 100%; font-family: inherit; font-size: 16px; border-radius: 10px;
       border: 1px solid var(--border); background: #09101c; color: var(--text);
       padding: 10px 12px;
+    }
+    .bench-form select {
+      width: 100%; font-family: inherit; font-size: 16px; border-radius: 10px;
+      border: 1px solid var(--border); background-color: #09101c; color: var(--text);
+      padding: 10px 36px 10px 12px;
+      background-position: right 12px center;
     }
     .bench-form label {
       font-size: 12px; font-weight: 600; color: #cbd5e1; display: flex; flex-direction: column; gap: 5px;
@@ -388,10 +427,10 @@
   </style>
 </head>
 <body>
-  <div class="app">
+  <div class="app gate-open" id="phoneAppRoot">
     <div class="topbar">
       <div class="topbar-left">
-        <div id="roleBadge" class="role-badge role-a">1-Phone 48MP Scanner</div>
+        <div id="roleBadge" class="role-badge role-a">📱 On Your iPhone</div>
         <div id="shotPill" class="shot-pill">0 shots</div>
       </div>
       <div class="topbar-right">
@@ -455,10 +494,15 @@
 
       <div id="doneOverlay" class="done-overlay">
         <div style="font-size:38px;">✅</div>
+        <span class="role-pill role-mac">🖥 Processing on Your Mac</span>
         <h2 id="doneTitle" style="margin:0;font-size:21px;">360° Scan Complete!</h2>
         <p id="doneDesc" style="margin:0;color:var(--muted);font-size:13.5px;max-width:320px;line-height:1.5;">
-          OrbitScan Studio is building the calibrated millimeter STL and running automated CAD cleanup.
+          OrbitScan Studio on your Mac is building your 3D STL model in the background.
         </p>
+        <div id="phoneBgBanner" class="phone-bg-banner" role="status" aria-live="polite">
+          <div style="font-weight:700;">Processing on your Mac in the background — safe to lock your iPhone or switch apps.</div>
+          <div style="font-size:11px;color:var(--muted);">Your Mac will notify you when your STL is ready.</div>
+        </div>
         <div id="doneBuildProgressBox" class="build-progress-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span id="doneBuildStatusLabel" style="font-size:12.5px;font-weight:800;color:var(--cyan);">Building 3D Model…</span>
@@ -477,11 +521,12 @@
       <div id="startGate" class="start-gate">
         <div class="start-gate-inner">
           <div class="gate-pills">
-            <div id="gateMeta" class="gate-meta">Bench Mobile Scanner</div>
+            <span class="role-pill role-iphone">📱 On Your iPhone</span>
+            <div id="gateMeta" class="gate-meta">Streams to 🖥 Mac</div>
             <div id="gateTransportPill" class="transport-pill">Wi-Fi LAN</div>
           </div>
           <h2 id="gateTitle">Scan a Part to Millimeter CAD</h2>
-          <p id="gateDesc">Place your part on the calibration mat, enter a name, and tap Start — or press the physical Start button on your motorized rig.</p>
+          <p id="gateDesc">Shoot handheld anywhere (no mat required) or use an ArUco calibration mat — photos stream to your Mac for background STL reconstruction.</p>
 
           <div id="benchQuickForm" class="bench-form">
             <label>
@@ -489,9 +534,9 @@
               <input id="benchPartName" placeholder="e.g. Mounting Bracket v2" />
             </label>
             <label>
-              Calibration Mat Preset
+              Scan Mode / Mat Preset
               <select id="benchMatPresetSelect">
-                <option value="standard" selected>Standard Mat (up to 180 mm)</option>
+                <option value="standard" selected>Standard Mat / Handheld (No Mat)</option>
                 <option value="xl_450">XL Large Parts (up to 450 mm)</option>
                 <option value="macro">Macro Mat (Small parts)</option>
               </select>
@@ -588,7 +633,7 @@
         </div>
         <div id="phoneXlGearRatioRow" style="display:none;align-items:center;gap:8px;">
           <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Gearbox</span>
-          <select id="phoneXlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="flex:1;font-size:12px;padding:6px 8px;">
+          <select id="phoneXlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="flex:1;font-size:12px;padding:6px 34px 6px 10px;">
             <option value="5.18">PG5 (5.18:1)</option>
             <option value="10" selected>PG10 (10:1 · Recommended)</option>
             <option value="13.73">PG14 (13.73:1)</option>
@@ -1527,6 +1572,7 @@
         await startCamera();
         cameraStarted = true;
         startGate.style.display = "none";
+        document.getElementById("phoneAppRoot")?.classList.remove("gate-open");
         updateShutterButton();
         connectWS();
         probeAutoRig(false);
@@ -1954,10 +2000,11 @@
       if (msg.type === "reconstruction_complete" || job.status === "completed") {
         const dims = msg.metrology?.dimensions_mm;
         const rms = msg.metrology?.rms_error_mm;
-        const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Calibrated millimeter STL ready";
+        const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "3D STL ready";
         const rmsTxt = rms != null ? ` · ArUco ±${rms} mm` : "";
         const btnBuildNow = document.getElementById("btnDoneBuildNow");
         if (btnBuildNow) btnBuildNow.style.display = "none";
+        document.getElementById("phoneBgBanner")?.classList.remove("show");
         doneTitle.textContent = "3D Model Ready on Mac!";
         doneDesc.textContent = `${dimTxt}${rmsTxt}. Open Studio on your Mac or tap below to inspect & export.`;
         showBuildProgress(100, "3D Model Ready on Mac!", `${dimTxt}${rmsTxt}`, "done");
@@ -1969,6 +2016,7 @@
 
       if (job.status === "failed" || job.status === "cancelled") {
         const isCancelled = job.status === "cancelled";
+        document.getElementById("phoneBgBanner")?.classList.remove("show");
         doneTitle.textContent = isCancelled ? "3D Build Cancelled" : "3D Build Failed";
         doneDesc.textContent = job.recovery_hint || job.error || "Check Mac Studio logs and try again.";
         showBuildProgress(pct || 0, isCancelled ? "Build Cancelled" : "Build Failed", job.error || lastLog || "Check Mac Studio logs", "error");
@@ -1982,8 +2030,9 @@
         metrology: "Calibrating Millimeter Scale…",
       };
       const stageLabel = stageMap[job.stage] || "Building 3D Model…";
+      document.getElementById("phoneBgBanner")?.classList.add("show");
       doneTitle.textContent = `${stageLabel} ${pct}%`;
-      doneDesc.textContent = "Keep this page open or return to Studio — progress updates live.";
+      doneDesc.textContent = "Your Mac is processing this scan in the background — safe to lock your phone or switch apps.";
       showBuildProgress(pct, `${stageLabel} ${pct}%`, lastLog || "Processing frames on Mac…", "running");
       doneOverlay.classList.add("show");
     }
@@ -2008,8 +2057,9 @@
         }
         const btnBuildNow = document.getElementById("btnDoneBuildNow");
         if (btnBuildNow) btnBuildNow.style.display = "none";
+        document.getElementById("phoneBgBanner")?.classList.add("show");
         doneTitle.textContent = "Building 3D Model… 5%";
-        doneDesc.textContent = "OrbitScan Studio is reconstructing your calibrated millimeter STL. Live progress updates below:";
+        doneDesc.textContent = "Processing on your Mac in the background — safe to lock your iPhone or switch apps.";
         showBuildProgress(5, "Building 3D Model… 5%", "Preparing 48MP frames on Mac…", "running");
         doneOverlay.classList.add("show");
       } catch (err) {
@@ -2060,6 +2110,8 @@
       btnStart.disabled = false;
       btnStart.textContent = "Start Bench Scan";
       startGate.style.display = "flex";
+      document.getElementById("phoneAppRoot")?.classList.add("gate-open");
+      document.getElementById("phoneBgBanner")?.classList.remove("show");
       disconnectWS();
     });
 
