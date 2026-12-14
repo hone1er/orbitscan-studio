@@ -2279,13 +2279,15 @@
     const connectionsModal = document.getElementById("connectionsModal");
     const onboardingModal = document.getElementById("onboardingModal");
     const mcpConfigModal = document.getElementById("mcpConfigModal");
+    const printScannerModal = document.getElementById("printScannerModal");
 
     function anyModalOpen() {
       return imageModal.classList.contains("show")
         || alertsModal.classList.contains("show")
         || connectionsModal.classList.contains("show")
         || onboardingModal.classList.contains("show")
-        || mcpConfigModal.classList.contains("show");
+        || mcpConfigModal.classList.contains("show")
+        || (printScannerModal && printScannerModal.classList.contains("show"));
     }
 
     function openLightbox(url, title) {
@@ -3205,7 +3207,7 @@
 
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); return; }
+      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); return; }
       if (activeTab !== "scan" || anyModalOpen()) return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
@@ -4668,17 +4670,17 @@
 
     function openPrintScannerModal() {
       const m = document.getElementById("printScannerModal");
-      if (m) m.classList.add("open");
+      if (m) m.classList.add("show");
       fetchLocalSlicers().then(() => fetchPrintKits());
     }
     function closePrintScannerModal() {
       const m = document.getElementById("printScannerModal");
-      if (m) m.classList.remove("open");
+      if (m) m.classList.remove("show");
     }
     document.getElementById("btnOpenPrintScanner")?.addEventListener("click", openPrintScannerModal);
     document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", openPrintScannerModal);
     document.getElementById("btnOnboardPrintScanner")?.addEventListener("click", () => {
-      closeOnboardingWizard(false);
+      closeOnboardingModal(false);
       openPrintScannerModal();
     });
     document.getElementById("btnClosePrintScanner")?.addEventListener("click", closePrintScannerModal);
