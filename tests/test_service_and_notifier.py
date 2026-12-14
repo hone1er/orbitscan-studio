@@ -120,6 +120,7 @@ def test_osascript_safe_argv_and_channel_delivery_and_dedupe(isolated_notifier: 
             captured_http.append({"url": url, "content": content, "headers": headers, "json": json})
             return httpx.Response(200, request=httpx.Request("POST", url))
 
+    monkeypatch.setattr(notifier.sys, "platform", "darwin")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 
@@ -287,6 +288,7 @@ def test_get_service_status_parses_launchctl(isolated_notifier: Path, monkeypatc
     async def _fake_exec(*args, **kwargs):
         return _FakeProc()
 
+    monkeypatch.setattr(notifier.sys, "platform", "darwin")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
     st = asyncio.run(notifier.get_service_status())
     assert st["installed"] is True
