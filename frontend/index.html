@@ -626,7 +626,8 @@
       details.drawer, .panel-sub, .pro-grid > * { min-width: 0; max-width: 100%; }
       .pro-grid .row { flex-wrap: wrap; }
       .pro-grid .row > button { flex: 1 1 88px; }
-      #onboardPrinterSelect { width: 100%; flex: 1 1 100%; min-width: 0 !important; }
+      .onboard-printer-row select { flex: 1 1 100%; width: 100%; }
+      .onboard-printer-row button { flex: 1 1 auto; }
 
       .modal-backdrop { padding: 10px; align-items: flex-end; }
       .modal-card, .alerts-card { width: 100%; max-width: 100%; max-height: 92dvh; border-radius: 16px; }
@@ -784,6 +785,9 @@
     .onboard-hw-card:hover { border-color: var(--border-hi); }
     .onboard-hw-card.selected { border-color: var(--cyan); background: rgba(34, 211, 238, 0.08); }
     .onboard-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .onboard-printer-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .onboard-printer-row select { flex: 1 1 240px; min-width: 0; }
+    .onboard-printer-row button { flex: 0 0 auto; white-space: nowrap; }
     .onboard-footer {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
       padding: 13px 20px; border-top: 1px solid var(--border); background: #0e1625;
@@ -1038,8 +1042,8 @@
           <select id="sessionSelect" aria-label="Active Scan Session"></select>
           <input id="newSessionName" placeholder="New part name (e.g. Bracket v2)" />
           <div class="row">
-            <select id="newMatPreset" style="max-width:158px;" aria-label="Calibration Mat Preset">
-              <option value="standard">Standard / Handheld</option>
+            <select id="newMatPreset" style="max-width:166px;" aria-label="Calibration Mat Preset">
+              <option value="standard">Standard / No Mat</option>
               <option value="xl_450">XL 450 mm</option>
               <option value="macro">Macro</option>
             </select>
@@ -2473,8 +2477,8 @@
               <span>Target 3D Printer (Build-Volume Fit Checks)</span>
               <span id="onboardPrinterBadge" class="badge b-pass">Default ✓</span>
             </div>
-            <div class="row-auto" style="gap:8px;">
-              <select id="onboardPrinterSelect" aria-label="Onboarding Target 3D Printer" style="flex:1;min-width:200px;"></select>
+            <div class="onboard-printer-row">
+              <select id="onboardPrinterSelect" aria-label="Onboarding Target 3D Printer"></select>
               <button type="button" id="btnOnboardSavePrinter" class="sm primary">★ Set Default</button>
               <button type="button" id="btnOnboardPrintScanner" class="sm ghost">🖨 Print Plates</button>
             </div>
@@ -2584,9 +2588,9 @@
               <div class="panel-sub" style="padding:11px 13px;gap:7px;">
                 <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Prep</div>
                 <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.4;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
-                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <b>1. Clear Framing:</b> Keep the whole part centered in view.</label>
-                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</label>
-                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkLight" checked /> <b>3. Even Lighting:</b> Avoid harsh glare; dust glossy black plastic lightly.</label>
+                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <span><b>1. Clear Framing:</b> Keep the whole part centered in view.</span></label>
+                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <span><b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</span></label>
+                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkLight" checked /> <span><b>3. Even Lighting:</b> Avoid harsh glare; dust glossy black plastic lightly.</span></label>
               </div>
             </div>
           </div>
