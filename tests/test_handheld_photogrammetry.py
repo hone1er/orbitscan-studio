@@ -14,6 +14,7 @@ Covers:
 
 from __future__ import annotations
 
+import builtins
 import json
 from pathlib import Path
 
@@ -119,8 +120,8 @@ def _make_synthetic_carpet_scene(tmp_path: Path) -> Path:
     return obj_dir
 
 
-def test_benchmark_tool_rigid_and_similarity_alignment(tmp_path: Path) -> None:
-    """Benchmark CLI accurately measures rigid identity and similarity-recovered scale."""
+def test_benchmark_tool_rigid_and_similarity_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Benchmark CLI accurately measures rigid identity, similarity scale, and no-matplotlib PNG fallback."""
     ref = trimesh.creation.box(extents=(120.0, 45.0, 30.0))
     ref_path = tmp_path / "ref.stl"
     ref.export(ref_path)
@@ -145,6 +146,21 @@ def test_benchmark_tool_rigid_and_similarity_alignment(tmp_path: Path) -> None:
     assert rep["similarity_icp"]["completeness_5mm_pct"] > 99.0
     assert rep["rigid_metric_icp"]["chamfer_mm"] > 10.0  # Unscaled 2x mesh fails metric rigid ICP
     assert render_path.is_file() and render_path.stat().st_size > 5000
+
+    # Verify OpenCV/Pillow render fallback works cleanly even when matplotlib is not installed (CI)
+    real_import = builtins.__import__
+
+    def _block_matplotlib(name, *args, **kwargs):
+        if name == "matplotlib" or name.startswith("matplotlib."):
+            raise ImportError("Simulated missing matplotlib in CI")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_matplotlib)
+    fallback_png = tmp_path / "bench_no_mpl.png"
+    benchmark_meshes(cand_path, ref_path, samples=2000, icp_iters=15, render_path=fallback_png)
+    assert fallback_png.is_file() and fallback_png.stat().st_size > 5000
+    with Image.open(fallback_png) as img:
+        assert img.size == (1440, 880)
 
 
 def test_handheld_photo_enhancement_and_outlier_filtering(tmp_path: Path) -> None:
