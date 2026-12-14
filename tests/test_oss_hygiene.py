@@ -200,6 +200,7 @@ def test_oss_governance_and_licenses_present() -> None:
         "CLAUDE.md",
         "docs/EXTENSIONS.md",
         "docs/IOS_COMPANION.md",
+        "docs/SETUP_GUIDE.md",
         "skills/mesh-to-cad/SKILL.md",
         "skills/mesh-to-cad/TOOLS.md",
         "skills/mesh-to-cad/CAD_ADAPTERS.md",
@@ -209,10 +210,25 @@ def test_oss_governance_and_licenses_present() -> None:
         ".github/FUNDING.yml",
         ".github/workflows/ci.yml",
         ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".github/ISSUE_TEMPLATE/feature_request.yml",
+        ".github/ISSUE_TEMPLATE/hardware_build.yml",
     ]
     for rel in required_files:
         p = ROOT / rel
         assert p.is_file() and p.stat().st_size > 20, f"Missing or empty OSS file: {rel}"
+
+    import yaml
+
+    for tpl in (
+        ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".github/ISSUE_TEMPLATE/feature_request.yml",
+        ".github/ISSUE_TEMPLATE/hardware_build.yml",
+    ):
+        parsed = yaml.safe_load((ROOT / tpl).read_text(encoding="utf-8"))
+        assert isinstance(parsed, dict) and parsed.get("name") and isinstance(parsed.get("body"), list), (
+            f"Invalid GitHub issue template YAML: {tpl}"
+        )
 
     # Hardware WIP / Not Yet Bench-Tested disclaimer must appear in all hardware & root quickstart docs
     wip_docs = [
@@ -321,3 +337,62 @@ def test_no_legacy_dual_phone_or_private_store_strings_in_core() -> None:
                         violations.append(f"{rel}:{lineno} [{label}] {line.strip()[:120]}")
 
     assert not violations, "Legacy / private-store string(s) found:\n" + "\n".join(violations[:40])
+
+
+def test_all_relative_markdown_links_resolve() -> None:
+    """Verify 100% of relative Markdown links across tracked `.md` files resolve cleanly."""
+    link_re = re.compile(r"!?\[([^\]]*)\]\(([^)]+)\)")
+    broken: List[str] = []
+    md_count = 0
+
+    for path in _iter_trackable_text_files(ROOT):
+        if path.suffix.lower() != ".md":
+            continue
+        md_count += 1
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        in_fence = False
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for _label, raw_target in link_re.findall(line):
+                target = raw_target.strip()
+                if not target or target.startswith(("http://", "https://", "mailto:", "#", "data:")):
+                    continue
+                target_path = target.split()[0].split("#", 1)[0]
+                if not target_path:
+                    continue
+                resolved = (path.parent / target_path).resolve()
+                if not resolved.exists():
+                    broken.append(f"{rel}:{lineno} -> {target}")
+
+    assert md_count >= 25, f"Expected >=25 tracked markdown files, found {md_count}"
+    assert not broken, "Broken relative Markdown link(s) found:\n" + "\n".join(broken[:40])
+
+
+def test_spdx_headers_present_and_accurate() -> None:
+    """Ensure every tracked source file declares the correct SPDX license identifier."""
+    code_exts = {".py", ".sh", ".swift", ".cpp", ".h", ".c", ".hpp"}
+    violations: List[str] = []
+    checked = 0
+
+    for path in _iter_trackable_text_files(ROOT):
+        rel = path.relative_to(ROOT).as_posix()
+        if path.suffix.lower() not in code_exts and rel != "bin/orbitscan-mcp":
+            continue
+        if path.name == "__init__.py" and path.stat().st_size == 0:
+            continue
+        checked += 1
+        head = "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[:10])
+        is_hardware = rel.startswith(("cad/", "docs/wiring/", "assets/calibration_mats/"))
+        expected = "CERN-OHL-S-2.0" if is_hardware else "AGPL-3.0-or-later"
+        if "SPDX-License-Identifier:" not in head:
+            violations.append(f"{rel}: missing SPDX-License-Identifier (expected {expected})")
+        elif expected not in head:
+            violations.append(f"{rel}: wrong SPDX-License-Identifier (expected {expected})")
+
+    assert checked >= 30, f"Expected >=30 source files checked for SPDX, found {checked}"
+    assert not violations, "SPDX header violation(s) found:\n" + "\n".join(violations[:40])
