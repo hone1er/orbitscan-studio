@@ -17,4 +17,27 @@ PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
 if [ ! -x "$PYTHON_BIN" ]; then
   PYTHON_BIN="$(command -v python3 || command -v python)"
 fi
+
+PORT="${ORBITSCAN_PORT:-8443}"
+if [ -f "$ROOT_DIR/.env" ] && [ -z "${ORBITSCAN_PORT:-}" ]; then
+  ENV_PORT="$(grep -E '^ORBITSCAN_PORT=' "$ROOT_DIR/.env" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\''' || true)"
+  if [ -n "$ENV_PORT" ]; then
+    PORT="$ENV_PORT"
+  fi
+fi
+
+if command -v lsof >/dev/null 2>&1; then
+  EXISTING_PID="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || true)"
+  if [ -n "$EXISTING_PID" ]; then
+    echo ""
+    echo "ERROR: Port $PORT is already in use by PID $EXISTING_PID."
+    echo "  • If OrbitScan Studio is running as a macOS background service, stop it with:"
+    echo "      bash tools/service/uninstall_service.sh"
+    echo "  • Or run this copy on another port:"
+    echo "      ORBITSCAN_PORT=$((PORT + 1)) ./start_orbitscan.sh"
+    echo ""
+    exit 1
+  fi
+fi
+
 exec "$PYTHON_BIN" -m backend.server
