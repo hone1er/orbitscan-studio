@@ -1,0 +1,121 @@
+{
+  "id": "dfm-inspector",
+  "name": "DFM & Printability Inspector",
+  "version": "1.0.0",
+  "category": "quality",
+  "description": "Automated Design-for-Manufacturing gate: verifies watertightness, build-volume fit, overhangs, bed adhesion stability, minimum feature thickness, and optional engineer sign-off before slicing or quoting.",
+  "icon": "🔍",
+  "url": "http://127.0.0.1:8530",
+  "standalone_url": "http://127.0.0.1:8530",
+  "supports_reply": true,
+  "inputs": [
+    {
+      "name": "stl_base64",
+      "type": "mesh",
+      "required": true,
+      "description": "Calibrated .stl, .3mf, or .obj mesh to audit for manufacturability"
+    },
+    {
+      "name": "artifacts_in",
+      "type": "artifacts",
+      "required": false,
+      "description": "Optional upstream artifacts forwarded from a prior pipeline step"
+    },
+    {
+      "name": "upstream",
+      "type": "json",
+      "required": false,
+      "description": "Optional upstream metadata merged into the DFM audit report"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "dfm_verdict",
+      "type": "string",
+      "description": "Overall DFM verdict: PASS, WARN, or FAIL"
+    },
+    {
+      "name": "supports_recommended",
+      "type": "boolean",
+      "description": "Whether support structures are recommended for the selected process"
+    },
+    {
+      "name": "brim_recommended",
+      "type": "boolean",
+      "description": "Whether a bed-adhesion brim is recommended based on aspect ratio and contact area"
+    },
+    {
+      "name": "fits_bed",
+      "type": "boolean",
+      "description": "Whether the part fits the target printer build volume (flat or 45° diagonal)"
+    },
+    {
+      "name": "overhang_pct",
+      "type": "number",
+      "description": "Percentage of total surface area exceeding the overhang angle threshold"
+    },
+    {
+      "name": "summary_text",
+      "type": "string",
+      "description": "Concise 1-line DFM engineering summary ready to forward into downstream steps"
+    },
+    {
+      "name": "verified_model",
+      "type": "string",
+      "description": "Filename of the forwarded verified mesh artifact"
+    }
+  ],
+  "events": [
+    "job.completed",
+    "job.waiting_input",
+    "job.dfm_passed",
+    "job.dfm_warn"
+  ],
+  "fields": [
+    {
+      "name": "process",
+      "label": "Manufacturing Process",
+      "type": "select",
+      "options": ["FDM 3D Printing", "SLA Resin", "SLS / MJF Nylon", "3-Axis CNC Milling"],
+      "default": "FDM 3D Printing"
+    },
+    {
+      "name": "printer_bed",
+      "label": "Target Build Volume",
+      "type": "select",
+      "options": [
+        "Bambu Lab H2D / H2C (325x320x320)",
+        "Bambu Lab X1C / P1S / A1 (256x256x256)",
+        "Bambu Lab A1 Mini (180x180x180)",
+        "Prusa MK4S (250x210x220)",
+        "Generic 220x220x250 Bed",
+        "Large Format 350x350x350 (Voron / K2)"
+      ],
+      "default": "Bambu Lab H2D / H2C (325x320x320)"
+    },
+    {
+      "name": "overhang_limit_deg",
+      "label": "Max Unsupported Overhang (°)",
+      "type": "number",
+      "default": 50
+    },
+    {
+      "name": "min_wall_mm",
+      "label": "Min Feature / Wall Thickness (mm)",
+      "type": "number",
+      "default": 0.8
+    },
+    {
+      "name": "require_signoff_on_warn",
+      "label": "Pause Pipeline for Engineer Sign-Off on Warnings",
+      "type": "checkbox",
+      "default": false
+    },
+    {
+      "name": "notes",
+      "label": "Inspection / Tolerance Notes",
+      "type": "textarea",
+      "placeholder": "Optional critical dimensions or fit notes"
+    }
+  ]
+}

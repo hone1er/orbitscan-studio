@@ -1844,8 +1844,11 @@
             </div>
           </div>
           <div class="row-auto" style="gap:7px;">
-            <button type="button" id="btnPipeTplWebhookBambu" class="sm ghost">Template: Webhook Prep → Bambu Slicer</button>
-            <button type="button" id="btnPipeTplBambuWebhook" class="sm ghost">Template: Bambu Slicer → Webhook Log</button>
+            <button type="button" id="btnPipeTplDfmQuoteBambu" class="sm ghost">🔍 DFM → 💰 Quote → 🖨️ Slicer</button>
+            <button type="button" id="btnPipeTplDfmBatchBambu" class="sm ghost">🔍 DFM → 🏭 Batch .3mf → 🖨️ Slicer</button>
+            <button type="button" id="btnPipeTplDfmCncQuote" class="sm ghost">🔍 DFM → 🛠️ CNC DXF → 💰 Quote</button>
+            <button type="button" id="btnPipeTplWebhookBambu" class="sm ghost">Webhook → Slicer</button>
+            <button type="button" id="btnPipeTplBambuWebhook" class="sm ghost">Slicer → Webhook</button>
             <button type="button" id="btnPipeNew" class="sm primary">+ New Pipeline</button>
           </div>
         </div>
@@ -5099,7 +5102,124 @@
     }
 
     function applyPipelineTemplate(kind) {
-      if (kind === "webhook-to-bambu") {
+      if (kind === "dfm-quote-bambu") {
+        activePipelineDraft = {
+          id: "",
+          name: "DFM Audit → Cost Quote → Bambu Slicer",
+          description: "Inspect printability, calculate unit cost & margin, then stage in Bambu Studio / Slicer",
+          trigger: { type: "manual" },
+          steps: [
+            {
+              ...makeBlankStep(0, "dfm-inspector"),
+              step_id: "step_1",
+              trigger_on: "pipeline_start",
+              include_session_stl: true,
+              forward_upstream_artifacts: false,
+              promote_upstream_mesh: false,
+              fields: { process: "FDM 3D Printing", overhang_limit_deg: 50, min_wall_mm: 0.8, require_signoff_on_warn: false },
+              input_mappings: [],
+            },
+            {
+              ...makeBlankStep(1, "cost-estimator"),
+              step_id: "step_2",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { process: "FDM 3D Printing", material: "PETG", batch_qty: 10, target_margin_pct: 60 },
+              input_mappings: [{ source: "prev.outputs.summary_text", target_field: "notes", mode: "field" }],
+            },
+            {
+              ...makeBlankStep(2, "bambu-studio"),
+              step_id: "step_3",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { slicer: "auto", action: "open_in_slicer", material: "PETG" },
+              input_mappings: [{ source: "prev.outputs.quote_summary", target_field: "notes", mode: "field" }],
+            },
+          ],
+        };
+      } else if (kind === "dfm-batch-bambu") {
+        activePipelineDraft = {
+          id: "",
+          name: "DFM Audit → Batch Nesting (.3mf) → Bambu Slicer",
+          description: "Verify DFM, nest a multi-copy production .3mf plate & Job Traveler, then open the full nested plate in Slicer",
+          trigger: { type: "manual" },
+          steps: [
+            {
+              ...makeBlankStep(0, "dfm-inspector"),
+              step_id: "step_1",
+              trigger_on: "pipeline_start",
+              include_session_stl: true,
+              forward_upstream_artifacts: false,
+              promote_upstream_mesh: false,
+              fields: { process: "FDM 3D Printing", overhang_limit_deg: 50, min_wall_mm: 0.8, require_signoff_on_warn: false },
+              input_mappings: [],
+            },
+            {
+              ...makeBlankStep(1, "production-batch"),
+              step_id: "step_2",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { batch_qty: 12, part_spacing_mm: 6, bed_margin_mm: 8, qc_tolerance_mm: 0.2, lot_prefix: "LOT" },
+              input_mappings: [{ source: "prev.outputs.summary_text", target_field: "notes", mode: "field" }],
+            },
+            {
+              ...makeBlankStep(2, "bambu-studio"),
+              step_id: "step_3",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { slicer: "auto", action: "open_in_slicer", material: "PETG" },
+              input_mappings: [{ source: "prev.outputs.batch_summary", target_field: "notes", mode: "field" }],
+            },
+          ],
+        };
+      } else if (kind === "dfm-cnc-quote") {
+        activePipelineDraft = {
+          id: "",
+          name: "CNC DFM → Stock & 2D DXF Prep → CNC Cost Quote",
+          description: "Audit 3-axis CNC undercuts, generate billet stock + 2D DXF/SVG blueprint, and calculate CNC machining quote",
+          trigger: { type: "manual" },
+          steps: [
+            {
+              ...makeBlankStep(0, "dfm-inspector"),
+              step_id: "step_1",
+              trigger_on: "pipeline_start",
+              include_session_stl: true,
+              forward_upstream_artifacts: false,
+              promote_upstream_mesh: false,
+              fields: { process: "3-Axis CNC Milling", overhang_limit_deg: 45, min_wall_mm: 1.0, require_signoff_on_warn: false },
+              input_mappings: [],
+            },
+            {
+              ...makeBlankStep(1, "cnc-cam-prep"),
+              step_id: "step_2",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { stock_material: "6061-T6 Aluminum", xy_allowance_mm: 3, z_facing_mm: 1.5, slice_height_pct: 50 },
+              input_mappings: [{ source: "prev.outputs.summary_text", target_field: "notes", mode: "field" }],
+            },
+            {
+              ...makeBlankStep(2, "cost-estimator"),
+              step_id: "step_3",
+              trigger_on: "prev_artifact_ready",
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { process: "3-Axis CNC Milling", material: "6061-T6 Aluminum (CNC)", batch_qty: 10, target_margin_pct: 55 },
+              input_mappings: [{ source: "prev.outputs.cam_summary", target_field: "notes", mode: "field" }],
+            },
+          ],
+        };
+      } else if (kind === "webhook-to-bambu") {
         activePipelineDraft = {
           id: "",
           name: "Webhook Prep → Bambu Slicer",
@@ -5765,6 +5885,9 @@
       activePipelineDraft = makeBlankPipeline();
       renderPipelineEditor();
     });
+    document.getElementById("btnPipeTplDfmQuoteBambu")?.addEventListener("click", () => applyPipelineTemplate("dfm-quote-bambu"));
+    document.getElementById("btnPipeTplDfmBatchBambu")?.addEventListener("click", () => applyPipelineTemplate("dfm-batch-bambu"));
+    document.getElementById("btnPipeTplDfmCncQuote")?.addEventListener("click", () => applyPipelineTemplate("dfm-cnc-quote"));
     document.getElementById("btnPipeTplWebhookBambu")?.addEventListener("click", () => applyPipelineTemplate("webhook-to-bambu"));
     document.getElementById("btnPipeTplBambuWebhook")?.addEventListener("click", () => applyPipelineTemplate("bambu-to-webhook"));
     document.getElementById("btnPipeAddStep")?.addEventListener("click", () => {

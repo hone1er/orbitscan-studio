@@ -20,27 +20,31 @@ OrbitScan automatically fetches each extension's manifest, renders its declared 
 
 ---
 
-## Included & Official Extensions
+## Included & Official Manufacturing Extensions
 
-### 1. Bambu Studio & Slicer Connector (`extensions/bambu_studio/`) — Included
+Start all 6 bundled local extensions in one command (they bind strictly to `127.0.0.1` and are auto-discovered by OrbitScan Studio):
 
-First-party open-source connector in [`extensions/bambu_studio/`](../extensions/bambu_studio/) that bridges calibrated scans, parametric CAD outputs, and AutoRig `.3mf` plates straight to **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer**:
+```bash
+.venv/bin/python extensions/run_all.py
+# Or print the exact ORBITSCAN_EXTENSION_URLS line for your .env:
+.venv/bin/python extensions/run_all.py --print-env
+```
 
-- [`extensions/bambu_studio/manifest.json`](../extensions/bambu_studio/manifest.json) — Printer presets (`H2D/H2C`, `X1C/P1S`, `A1`, `A1 Mini`, `Generic 220×220`), filament, layer height, walls, infill, and direct slicer launch fields
-- [`extensions/bambu_studio/server.py`](../extensions/bambu_studio/server.py) — Localhost-only FastAPI bridge (`127.0.0.1:8520`) with allowlisted slicer auto-detection and optional env-only Bambu LAN-Mode config
-- [`extensions/bambu_studio/README.md`](../extensions/bambu_studio/README.md) — Quick start and Bambu LAN-Mode setup
+| # | Extension | Port | Category | What It Does & Artifacts Produced |
+|---|---|---:|---|---|
+| 1 | **[DFM & Printability Inspector](../extensions/dfm_inspector/)** (`dfm-inspector`) | `8530` | `quality` | Checks manifold/watertightness, flat & 45° bed fit, overhang & undercut area, bed-contact stability (brim recommendation), and minimum wall thickness across FDM, SLA, SLS/MJF, and 3-Axis CNC. Supports interactive engineer sign-off (`waiting_input` pause/resume). Exports `dfm_report.json`, `DFM_CHECKLIST.txt`, and `verified_*.stl`. |
+| 2 | **[Manufacturing Cost & Margin Estimator](../extensions/cost_estimator/)** (`cost-estimator`) | `8535` | `quoting` | Physics-based mass, cycle/print time, unit cost, Qty `1 / 5 / 10 / 25 / 100` volume price breaks, and target-margin retail/wholesale pricing for FDM, SLA, SLS/MJF, and 3-Axis CNC (`6061 Aluminum`, `Delrin`, `304 Stainless`). Exports `manufacturing_quote.json`, `QUOTE_BREAKDOWN.csv`, and `QUOTE_SUMMARY.txt`. |
+| 3 | **[CNC Stock, 2D DXF/SVG & CAM Prep](../extensions/cnc_cam_prep/)** (`cnc-cam-prep`) | `8540` | `cam` | Sizes standard raw billet/plate stock (XY allowance, facing, vise grip), slices real millimeter cross-section contours into CAD-ready ASCII DXF R12 (`profile_2d.dxf`) + technical SVG blueprint (`blueprint_2d.svg`), and generates a G54 `CAM_SETUP_SHEET.txt` with material speeds & feeds. |
+| 4 | **[Production Batch Nesting & Traveler](../extensions/production_batch/)** (`production-batch`) | `8545` | `production` | Optimally nests `1–500` copies onto slicer-ready multi-instance `.3mf` plates (`batch_plate_01.3mf`, …), exports a serialized shop-floor `JOB_TRAVELER.txt` with caliper QC tolerance checkpoints (`±mm`), `LOT_LABELS.csv`, and `batch_manifest.json`. Promotes `batch_plate_01.3mf` straight into `bambu-studio`! |
+| 5 | **[Bambu Studio & Slicer Connector](../extensions/bambu_studio/)** (`bambu-studio`) | `8520` | `slicer` | Stages calibrated STLs, upstream nested `.3mf` plates, or AutoRig plates and launches allowlisted local **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer** with filament/wall/infill settings and optional env-only Bambu LAN-Mode config. |
+| 6 | **[Minimal Webhook Reference](../extensions/webhook_example/)** (`webhook-example`) | `8510` | `general` | Minimal FastAPI reference extension demonstrating the full OrbitScan Extension Contract, artifact forwarding, and webhook/archival logging. |
+| 7 | **[Shopify Print-to-Store Pipeline](https://github.com/hone1er/orbitscan-shopify-extension)** *(Separate OSS Repo)* | `8500` | `commerce` | Standalone **and** OrbitScan Studio plugin (`AGPL-3.0-or-later`) for turning calibrated scans and quotes into sliced print files and staged Shopify listings (`ORBITSCAN_EXTENSION_URLS=http://127.0.0.1:8500`). |
 
-### 2. Shopify Print-to-Store Pipeline (`orbitscan-shopify-extension`) — Separate Open-Source Repo
+### Built-In Manufacturing Pipeline Templates (1-Click in Studio UI)
 
-Standalone **and** OrbitScan Studio plugin repo at **[https://github.com/hone1er/orbitscan-shopify-extension](https://github.com/hone1er/orbitscan-shopify-extension)** (`AGPL-3.0-or-later`) for turning calibrated scans into sliced print files and staged Shopify store listings. Run it on `http://127.0.0.1:8500` and set `ORBITSCAN_EXTENSION_URLS="http://127.0.0.1:8500"`!
-
-### 3. Minimal Webhook Reference Extension (`extensions/webhook_example/`) — Included
-
-OrbitScan also ships with a minimal, runnable open-source example extension in [`extensions/webhook_example/`](../extensions/webhook_example/):
-
-- [`extensions/webhook_example/manifest.json`](../extensions/webhook_example/manifest.json) — Example manifest declaring extension metadata and UI fields
-- [`extensions/webhook_example/server.py`](../extensions/webhook_example/server.py) — Tiny FastAPI reference server implementing the full Extension Contract
-- [`extensions/webhook_example/README.md`](../extensions/webhook_example/README.md) — Instructions for running and adapting it for your own slicer or print-farm workflow
+1. **🔍 DFM Audit → 💰 Cost Quote → 🖨️ Bambu Slicer:** Audits printability, feeds `supports_recommended` + DFM summary into cost/margin estimation, and opens the verified mesh in Bambu Studio with the quote attached to `PRINT_NOTES.txt`.
+2. **🔍 DFM Audit → 🏭 Batch Nesting (`.3mf`) → 🖨️ Bambu Slicer:** Audits printability, packs a multi-copy production `.3mf` plate + serialized `JOB_TRAVELER.txt`, and automatically promotes `batch_plate_01.3mf` directly into Bambu Studio.
+3. **🔍 CNC DFM → 🛠️ CNC Stock & 2D DXF Prep → 💰 CNC Cost Quote:** Audits 3-axis undercuts, generates raw billet sizing + `profile_2d.dxf` + `blueprint_2d.svg` + `CAM_SETUP_SHEET.txt`, and calculates CNC volume price breaks.
 
 ---
 
