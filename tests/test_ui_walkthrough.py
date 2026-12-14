@@ -166,3 +166,38 @@ def test_ui_api_parity_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
         assert r_pipes.status_code == 200
         pipes_data = r_pipes.json()
         assert "pipelines" in pipes_data and "runs" in pipes_data
+
+
+def test_ui_ux_audit_fixes_regression() -> None:
+    """Guard against regressions across mobile /phone, WCAG AA, grid overflow, CAD stages, and Extensions UX."""
+    idx_html = INDEX_HTML.read_text(encoding="utf-8")
+    ph_html = PHONE_HTML.read_text(encoding="utf-8")
+
+    # 1. Mobile /phone pinch-zoom enabled (WCAG 1.4.4), controls hidden on gate/done, scrollable done overlay, Escape on rigSheet
+    assert "user-scalable=no" not in ph_html
+    assert ".app.gate-open .controls" in ph_html
+    assert "overflow-y: auto" in ph_html
+    assert 'id="syncPill"' in ph_html and '<button type="button" id="syncPill"' in ph_html
+    assert 'aria-modal="true"' in ph_html
+    assert "e.key === \"Escape\"" in ph_html or "e.key === 'Escape'" in ph_html
+
+    # 2. Desktop semantic headings, WCAG focus-visible & dark AA primary gradient, minmax(0, 1fr) grid fix
+    assert "<h1 " in idx_html
+    assert ":focus-visible" in idx_html
+    assert "minmax(0, 1fr) minmax(0, 1fr)" in idx_html
+    assert "#0369a1" in idx_html and "#0369a1" in ph_html
+    assert 'role="tabpanel"' in idx_html
+    assert 'aria-modal="true"' in idx_html
+
+    # 3. Extensions offline launcher references extensions/run_all.py (not dead port 8500)
+    assert "extensions/run_all.py" in idx_html
+    assert "ORBITSCAN_EXTENSION_URLS=http://127.0.0.1:8500" not in idx_html
+    assert "btnCopyRunAllExt" in idx_html
+
+    # 4. CAD stage track does not mark all 5 stages done on Analyze Mesh ("features", "done")
+    stage_fn = _extract_js_function(idx_html, "renderCadStageTrack")
+    assert "isPartialDone" in stage_fn
+
+    # 5. Toast stack capped to avoid covering right-side forms
+    toast_fn = _extract_js_function(idx_html, "showToast")
+    assert "stack.children.length >= 3" in toast_fn
