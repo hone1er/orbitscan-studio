@@ -341,6 +341,12 @@ def test_network_diagnostics_probes_listeners_sans_firewall_and_recommendations(
     monkeypatch.setattr(server_mod, "CERTS_DIR", cert_dir, raising=False)
 
     orig_run = subprocess.run
+    orig_path_exists = Path.exists
+
+    def _fake_path_exists(self: Path) -> bool:
+        if str(self) == "/usr/libexec/ApplicationFirewall/socketfilterfw":
+            return True
+        return orig_path_exists(self)
 
     def _fake_diag_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if "socketfilterfw" in cmd[0]:
@@ -352,6 +358,7 @@ def test_network_diagnostics_probes_listeners_sans_firewall_and_recommendations(
             )
         return orig_run(cmd, **kwargs)
 
+    monkeypatch.setattr(server_mod.Path, "exists", _fake_path_exists)
     monkeypatch.setattr(server_mod.subprocess, "run", _fake_diag_run)
 
     # Bind a real ephemeral loopback listener so listener reachability probe succeeds on 127.0.0.1
