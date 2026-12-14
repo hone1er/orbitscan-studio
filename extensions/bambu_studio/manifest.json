@@ -1,0 +1,67 @@
+{
+  "id": "bambu-studio",
+  "name": "Bambu Studio & Slicer Connector",
+  "version": "1.0.0",
+  "description": "Send calibrated scans, parametric CAD outputs, or pre-packed AutoRig .3mf plates straight to Bambu Studio, OrcaSlicer, or PrusaSlicer with recommended filament and wall settings.",
+  "icon": "🖨️",
+  "url": "http://127.0.0.1:8520",
+  "standalone_url": "http://127.0.0.1:8520",
+  "supports_reply": true,
+  "fields": [
+    {
+      "name": "slicer",
+      "label": "Target Slicer",
+      "type": "select",
+      "options": ["auto", "Bambu Studio", "OrcaSlicer", "PrusaSlicer"],
+      "default": "auto"
+    },
+    {
+      "name": "printer_preset",
+      "label": "Printer Profile",
+      "type": "select",
+      "options": [
+        "Bambu Lab H2D / H2C (325x320)",
+        "Bambu Lab X1C / P1S / P1P (256x256)",
+        "Bambu Lab A1 (256x256)",
+        "Bambu Lab A1 Mini (180x180)",
+        "Generic 220x220 Bed"
+      ],
+      "default": "Bambu Lab H2D / H2C (325x320)"
+    },
+    {
+      "name": "material",
+      "label": "Filament Material",
+      "type": "select",
+      "options": ["PETG", "PLA", "PLA+", "PETG-CF", "ASA", "TPU"],
+      "default": "PETG"
+    },
+    {
+      "name": "layer_height_mm",
+      "label": "Layer Height (mm)",
+      "type": "select",
+      "options": ["0.20", "0.16", "0.24", "0.12"],
+      "default": "0.20"
+    },
+    {
+      "name": "walls",
+      "label": "Wall Loops (Perimeters)",
+      "type": "select",
+      "options": ["4", "3", "5", "2"],
+      "default": "4"
+    },
+    {
+      "name": "infill_pct",
+      "label": "Gyroid Infill (%)",
+      "type": "select",
+      "options": ["20", "15", "25", "40", "100"],
+      "default": "20"
+    },
+    {
+      "name": "action",
+      "label": "Dispatch Action",
+      "type": "select",
+      "options": ["open_in_slicer", "stage_only"],
+      "default": "open_in_slicer"
+    }
+  ]
+}

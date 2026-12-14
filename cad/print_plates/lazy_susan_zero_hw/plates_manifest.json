@@ -1,0 +1,105 @@
+{
+  "variant_id": "lazy_susan_zero_hw",
+  "name": "Manual Lazy Susan ($0 Hardware \u00b7 100% Printable)",
+  "short_name": "Manual Lazy Susan ($0 HW)",
+  "hardware_status": "ready",
+  "bed_mm": [
+    220.0,
+    220.0,
+    220.0
+  ],
+  "plate_count": 3,
+  "total_pieces": 5,
+  "total_est_pla_grams": 169.6,
+  "slicer_notes": "0.20 mm layer height (0.16 mm recommended for glide ring & bushing) \u00b7 3 walls \u00b7 15\u201320% infill \u00b7 0 supports.",
+  "plates": [
+    {
+      "plate": 1,
+      "file": "cad/print_plates/lazy_susan_zero_hw/plate_01.3mf",
+      "filename": "plate_01.3mf",
+      "size_kb": 105.1,
+      "piece_count": 1,
+      "est_pla_grams": 105.7,
+      "max_z_mm": 14.5,
+      "parts": [
+        {
+          "filename": "02_turntable_platter.stl",
+          "qty_on_plate": 1,
+          "grams_each": 105.7,
+          "dims_mm": [
+            202.0,
+            202.0,
+            14.5
+          ],
+          "description": "202\u00d7202mm platter (upside-down print) w/ finger-grip scallops, 45\u00b0 rim bevel, debossed 15\u00b0 ticks + cardinals & clip slots"
+        }
+      ]
+    },
+    {
+      "plate": 2,
+      "file": "cad/print_plates/lazy_susan_zero_hw/plate_02.3mf",
+      "filename": "plate_02.3mf",
+      "size_kb": 91.9,
+      "piece_count": 3,
+      "est_pla_grams": 57.5,
+      "max_z_mm": 12.6,
+      "parts": [
+        {
+          "filename": "01_turntable_base.stl",
+          "qty_on_plate": 1,
+          "grams_each": 56.0,
+          "dims_mm": [
+            153.0,
+            169.9,
+            12.6
+          ],
+          "description": "Stationary base w/ 608 spindle, 45\u00b0 V-groove, chamfered spokes, beveled 0\u00b0 arrow, rubber-foot recesses & 90.0\u00b0 click arm"
+        },
+        {
+          "filename": "04_bushing_608_zero_hw.stl",
+          "qty_on_plate": 1,
+          "grams_each": 1.1,
+          "dims_mm": [
+            21.9,
+            21.9,
+            6.8
+          ],
+          "description": "Optional $0 hardware printable 608 bushing"
+        },
+        {
+          "filename": "05_mat_edge_clips_x4.stl",
+          "qty_on_plate": 1,
+          "grams_each": 0.4,
+          "dims_mm": [
+            43.4,
+            6.3,
+            9.8
+          ],
+          "description": "4\u00d7 compliant snap-hook edge clips (pin 184mm mat margin, clear all ArUco markers)"
+        }
+      ]
+    },
+    {
+      "plate": 3,
+      "file": "cad/print_plates/lazy_susan_zero_hw/plate_03.3mf",
+      "filename": "plate_03.3mf",
+      "size_kb": 25.4,
+      "piece_count": 1,
+      "est_pla_grams": 6.4,
+      "max_z_mm": 6.1,
+      "parts": [
+        {
+          "filename": "03_glide_ring_zero_hw.stl",
+          "qty_on_plate": 1,
+          "grams_each": 6.4,
+          "dims_mm": [
+            138.1,
+            138.1,
+            6.1
+          ],
+          "description": "Optional $0 hardware 6.14mm 45\u00b0 V-glide ring (exact 0.25mm clearance)"
+        }
+      ]
+    }
+  ]
+}

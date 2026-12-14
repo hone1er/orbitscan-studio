@@ -29,11 +29,14 @@ from typing import Any, Dict, List, Optional, Set
 import urllib.parse
 
 import qrcode
-from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from backend.cad_agent import router as cad_agent_router
+from backend.cad_agent import (
+    _require_cad_agent_mutation_gate,
+    router as cad_agent_router,
+)
 from backend.cad_cleanup import cleanup_scan_for_cad_print
 from backend.calibration_mat import PRESETS, generate_calibration_mat_files
 from backend.dual_pass_stitch import stitch_dual_pass_meshes
@@ -46,6 +49,13 @@ from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_m
 from backend import notifier
 from backend.notifier import router as notifier_router
 from backend.photometric_stereo import process_photometric_stereo_files
+from backend.print_kits import (
+    detect_local_slicers,
+    generate_print_kit_zip,
+    generate_single_plate_3mf,
+    list_print_kits,
+    open_plate_in_local_slicer,
+)
 from backend.printer_profiles import (
     check_part_fit,
     get_printer_by_id,
@@ -762,6 +772,127 @@ async def check_printer_fit(payload: Dict) -> Dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/printers/kits")
+async def get_printer_kits(
+    printer_id: Optional[str] = Query(None),
+    bed_x_mm: Optional[float] = Query(None),
+    bed_y_mm: Optional[float] = Query(None),
+    bed_z_mm: Optional[float] = Query(None),
+) -> Dict:
+    """List ready-to-print multi-plate .3mf kits dynamically packed for the selected 3D printer."""
+    try:
+        return await asyncio.to_thread(
+            list_print_kits,
+            printer_id=printer_id,
+            bed_x_mm=bed_x_mm,
+            bed_y_mm=bed_y_mm,
+            bed_z_mm=bed_z_mm,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/printers/kits/{variant_id}/plate/{plate_num}.3mf")
+async def download_printer_kit_plate(
+    variant_id: str,
+    plate_num: int,
+    printer_id: Optional[str] = Query(None),
+    bed_x_mm: Optional[float] = Query(None),
+    bed_y_mm: Optional[float] = Query(None),
+    bed_z_mm: Optional[float] = Query(None),
+) -> Response:
+    """Stream a single pre-arranged multi-object .3mf build plate for the chosen hardware variant."""
+    try:
+        filename, raw = await asyncio.to_thread(
+            generate_single_plate_3mf,
+            variant_id,
+            plate_num,
+            printer_id=printer_id,
+            bed_x_mm=bed_x_mm,
+            bed_y_mm=bed_y_mm,
+            bed_z_mm=bed_z_mm,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (IndexError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return Response(
+        content=raw,
+        media_type="model/3mf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/api/printers/slicers")
+async def get_installed_slicers() -> Dict:
+    """List allowlisted local 3D slicers (Bambu Studio, OrcaSlicer, PrusaSlicer) detected on this host."""
+    return {"slicers": await asyncio.to_thread(detect_local_slicers)}
+
+
+@app.post("/api/printers/kits/{variant_id}/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+async def open_printer_kit_in_slicer(variant_id: str, payload: Dict = Body(...)) -> Dict:
+    """Generate a .3mf build plate for the selected printer and open it in Bambu Studio / OrcaSlicer / PrusaSlicer."""
+    plate_num = int(payload.get("plate") or 1)
+    slicer_id = str(payload.get("slicer") or "auto").strip()
+    try:
+        return await asyncio.to_thread(
+            open_plate_in_local_slicer,
+            variant_id,
+            plate_num,
+            slicer_id=slicer_id,
+            printer_id=payload.get("printer_id"),
+            bed_x_mm=payload.get("bed_x_mm"),
+            bed_y_mm=payload.get("bed_y_mm"),
+            bed_z_mm=payload.get("bed_z_mm"),
+            scans_dir=SCANS_DIR,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (IndexError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/printers/kits/{variant_id}/download")
+async def download_printer_kit_zip(
+    variant_id: str,
+    printer_id: Optional[str] = Query(None),
+    bed_x_mm: Optional[float] = Query(None),
+    bed_y_mm: Optional[float] = Query(None),
+    bed_z_mm: Optional[float] = Query(None),
+    include_stls: bool = Query(True),
+    include_mat: bool = Query(True),
+) -> Response:
+    """Stream an all-in-one Print-Ready .zip kit (.3mf plates + exact STLs + PRINT_GUIDE.md + mat PDF)."""
+    try:
+        filename, raw = await asyncio.to_thread(
+            generate_print_kit_zip,
+            variant_id,
+            printer_id=printer_id,
+            bed_x_mm=bed_x_mm,
+            bed_y_mm=bed_y_mm,
+            bed_z_mm=bed_z_mm,
+            include_stls=include_stls,
+            include_mat=include_mat,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return Response(
+        content=raw,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.get("/api/bench-qr")

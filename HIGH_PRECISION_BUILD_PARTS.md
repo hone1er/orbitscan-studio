@@ -20,6 +20,21 @@ OrbitScan offers two open-hardware rigs that share the **same ESP32-WROOM-32 ele
 | **AutoRig Compact (202 mm) — Standard** *(28BYJ-48 + ULN2003 + 1:1 DS3235/DS3225)* | **~$63** *(~$46 excl. 0.96 kg PLA)* | **~$60** *(~$48 if you own calipers)* | **~$123** *(~$106 excl. PLA)* |
 | **AutoRig Compact (202 mm) — Silent Pro** *(1.8° NEMA 17 + TMC2209 + 1:1 DS3235/DS3225)* | **~$80** *(~$62 excl. 1.01 kg PLA)* | **~$60** *(~$48 if you own calipers)* | **~$140** *(~$122 excl. PLA)* |
 
+### 1-Click Ready-to-Print `.3mf` Plate Bundles ([`cad/print_plates/`](cad/print_plates/README.md))
+
+Instead of importing individual STLs and duplicating `×2`/`×4`/`×8` parts by hand, open the pre-packed **`.3mf` plates** below in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** (every part is pre-filtered to its exact version, duplicated, dropped flat on `Z=0`, spaced with zero collisions, and requires **0 supports**):
+
+| Version | Universal `220×220` Plates | `256×256` (P1S/X1C/A1) | `325×320` (H2D/H2C) | Pieces | Ready-to-Print Folder |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Manual Lazy Susan (608ZZ Bearing)** | `3` | `3` | `2` | `4` | [`cad/print_plates/lazy_susan_bearing/`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
+| **Manual Lazy Susan ($0 Hardware)** | `3` | `3` | `2` | `5` | [`cad/print_plates/lazy_susan_zero_hw/`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) |
+| **AutoRig Compact — Standard** | `7` | `6` | `4` | `21` | [`cad/print_plates/compact_standard/`](cad/print_plates/compact_standard/PRINT_GUIDE.md) |
+| **AutoRig Compact — Silent Pro** | `7` | `6` | `4` | `23` | [`cad/print_plates/compact_silent_pro/`](cad/print_plates/compact_silent_pro/PRINT_GUIDE.md) |
+| **AutoRig XL — Standard Turntable** | `18` | `14` | `11` | `40` | [`cad/print_plates/xl_standard/`](cad/print_plates/xl_standard/PRINT_GUIDE.md) |
+| **AutoRig XL — Dual-Stepper Pro** | `18` | `14` | `11` | `42` | [`cad/print_plates/xl_dual_stepper/`](cad/print_plates/xl_dual_stepper/PRINT_GUIDE.md) |
+
+> **Auto-pack for YOUR exact printer bed:** Open OrbitScan Studio → **Connections → Target 3D Printer → 1-Click Print-Ready `.3mf` Kits → Download Kit (.zip)** (bundles your custom-packed `.3mf` plates + exact variant STLs + `PRINT_GUIDE.md` + calibration mat PDFs), or run `.venv/bin/python cad/build_print_plates.py --variant <id> --bed <WxD>`.
+
 ---
 
 ## 0. AutoRig XL (450 mm Large-Part Edition) — Dual-Stepper Planetary NEMA 17 Summary

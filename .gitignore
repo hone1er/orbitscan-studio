@@ -33,6 +33,8 @@ firmware/esp32_orbitscan_rig/include/secrets.h
 scans/
 calibrations/
 simulation_output/
+extensions/**/_example_jobs/
+extensions/**/_slicer_jobs/
 *.log
 *.plist
 

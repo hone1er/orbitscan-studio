@@ -20,9 +20,23 @@ OrbitScan automatically fetches each extension's manifest, renders its declared 
 
 ---
 
-## Included Reference Extension (`extensions/webhook_example/`)
+## Included & Official Extensions
 
-OrbitScan ships with a minimal, runnable open-source example extension in [`extensions/webhook_example/`](../extensions/webhook_example/):
+### 1. Bambu Studio & Slicer Connector (`extensions/bambu_studio/`) — Included
+
+First-party open-source connector in [`extensions/bambu_studio/`](../extensions/bambu_studio/) that bridges calibrated scans, parametric CAD outputs, and AutoRig `.3mf` plates straight to **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer**:
+
+- [`extensions/bambu_studio/manifest.json`](../extensions/bambu_studio/manifest.json) — Printer presets (`H2D/H2C`, `X1C/P1S`, `A1`, `A1 Mini`, `Generic 220×220`), filament, layer height, walls, infill, and direct slicer launch fields
+- [`extensions/bambu_studio/server.py`](../extensions/bambu_studio/server.py) — Localhost-only FastAPI bridge (`127.0.0.1:8520`) with allowlisted slicer auto-detection and optional env-only Bambu LAN-Mode config
+- [`extensions/bambu_studio/README.md`](../extensions/bambu_studio/README.md) — Quick start and Bambu LAN-Mode setup
+
+### 2. Shopify Print-to-Store Pipeline (`orbitscan-shopify-extension`) — Separate Open-Source Repo
+
+Standalone **and** OrbitScan Studio plugin repo at **[https://github.com/hone1er/orbitscan-shopify-extension](https://github.com/hone1er/orbitscan-shopify-extension)** (`AGPL-3.0-or-later`) for turning calibrated scans into sliced print files and staged Shopify store listings. Run it on `http://127.0.0.1:8500` and set `ORBITSCAN_EXTENSION_URLS="http://127.0.0.1:8500"`!
+
+### 3. Minimal Webhook Reference Extension (`extensions/webhook_example/`) — Included
+
+OrbitScan also ships with a minimal, runnable open-source example extension in [`extensions/webhook_example/`](../extensions/webhook_example/):
 
 - [`extensions/webhook_example/manifest.json`](../extensions/webhook_example/manifest.json) — Example manifest declaring extension metadata and UI fields
 - [`extensions/webhook_example/server.py`](../extensions/webhook_example/server.py) — Tiny FastAPI reference server implementing the full Extension Contract

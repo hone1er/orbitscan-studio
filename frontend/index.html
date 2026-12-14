@@ -747,7 +747,7 @@
       .nav-tabs { grid-template-columns: repeat(3, 1fr); }
       .nav-tab { padding: 8px 6px; font-size: 12px; gap: 5px; }
       .nav-tab .tab-pill { display: none; }
-      #btnOpenOnboarding span.guide-lbl { display: none; }
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
       .workflow-bar, .onboard-hw-grid, .onboard-split { grid-template-columns: 1fr; }
       .onboard-steps { grid-template-columns: repeat(2, 1fr); padding: 10px 12px; }
       .cad-wrap { padding: 14px 14px max(36px, env(safe-area-inset-bottom)); gap: 14px; }
@@ -784,6 +784,9 @@
 
     <div class="nav-status">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
+      <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
+        <span>🖨</span><span class="guide-lbl">Print Rig</span>
+      </button>
       <button id="btnOpenOnboarding" class="alerts-nav-btn" aria-label="Open Guided Setup Wizard" title="Guided 4-Step Setup Wizard">
         <span>🧭</span><span class="guide-lbl">Setup Guide</span>
       </button>
@@ -838,6 +841,7 @@
             <span id="printerVolumeLine" style="font-size:11.5px;color:var(--muted);">Loading printer profiles…</span>
             <button type="button" id="btnSetDefaultPrinter" class="sm primary" style="white-space:nowrap;" title="Save this printer as your persistent default">★ Set Default</button>
           </div>
+          <button type="button" id="btnSidebarPrintScanner" class="ghost sm" style="width:100%;margin-top:2px;">🖨 Print Your Scanner (.3mf Plates)</button>
         </div>
 
         <!-- Connect iPhone (1-Phone 48MP Scanner) -->
@@ -1857,6 +1861,25 @@
           <div id="connPrinterNotes" style="font-size:11.5px;color:var(--muted);">
             Choose your 3D printer to check flat &amp; 45° diagonal bed fit automatically after every scan.
           </div>
+
+          <!-- 1-Click Print-Ready Multi-Plate .3mf Kits -->
+          <details id="printKitsDrawer" class="drawer subtle" style="margin-top:10px;" open>
+            <summary style="padding:8px 10px;font-size:12px;">
+              <div class="row-auto" style="gap:8px;">
+                <span>📦 1-Click Print-Ready .3mf Kits</span>
+                <span id="printKitsPrinterBadge" class="badge b-a">Auto-packed</span>
+              </div>
+              <span class="chev">▶</span>
+            </summary>
+            <div class="drawer-body" style="padding:10px;display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:11.5px;color:var(--muted);">
+                Pre-filtered to each rig version, auto-duplicated (<code>×2</code>/<code>×4</code>/<code>×8</code>), laid flat on <code>Z=0</code>, and packed for your selected printer bed. Open any <code>.3mf</code> in Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura and hit Slice (0 supports).
+              </div>
+              <div id="printKitsList" style="display:flex;flex-direction:column;gap:8px;">
+                <div style="font-size:11.5px;color:var(--muted);">Loading print-ready kits…</div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <!-- Optional LAN API Token Auth -->
@@ -1879,6 +1902,33 @@
             </div>
           </div>
         </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Print Your Scanner (.3mf Plates & Direct Slicer Launcher) Modal -->
+  <div id="printScannerModal" class="modal-backdrop" role="dialog" aria-label="Print Your OrbitScan Scanner">
+    <div class="modal-card" style="max-width:760px;">
+      <div class="modal-head">
+        <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+          <span style="font-weight:800;font-size:14.5px;">🖨 Print Your OrbitScan Scanner</span>
+          <span id="printModalSlicerBadge" class="badge b-muted">Detecting Slicer…</span>
+        </div>
+        <button type="button" id="btnClosePrintScanner" class="sm ghost">✕ Close</button>
+      </div>
+      <div class="alerts-body" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+        <div style="font-size:12.5px;color:var(--muted);line-height:1.45;">
+          Pick your printer bed size below — OrbitScan automatically filters to each rig version's exact parts, duplicates multi-copy pieces (<code>×2</code>/<code>×4</code>/<code>×8</code>), lays everything flat on <code>Z=0</code> with zero overlaps, and builds ready-to-slice <strong><code>.3mf</code> plates</strong> (0 supports needed).
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;">
+          <select id="modalPrintKitPrinterSelect" aria-label="Printer for Print-Ready Kits" style="flex:1;min-width:220px;"></select>
+          <select id="modalSlicerSelect" aria-label="Local Slicer Application" style="max-width:190px;">
+            <option value="auto">Auto Slicer</option>
+          </select>
+        </div>
+        <div id="printModalKitsList" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="font-size:12px;color:var(--muted);">Loading print-ready kits…</div>
+        </div>
       </div>
     </div>
   </div>
@@ -1939,6 +1989,7 @@
             <div class="row">
               <select id="onboardPrinterSelect" aria-label="Onboarding Target 3D Printer" style="flex:1;"></select>
               <button type="button" id="btnOnboardSavePrinter" class="sm primary" style="flex:0 0 auto;">★ Set Default</button>
+              <button type="button" id="btnOnboardPrintScanner" class="sm ghost" style="flex:0 0 auto;">🖨 Print Plates</button>
             </div>
           </div>
         </div>
@@ -4338,7 +4389,7 @@
         if (!grouped.has(brand)) grouped.set(brand, []);
         grouped.get(brand).push(p);
       });
-      ["printerSelect", "connPrinterSelect", "onboardPrinterSelect"].forEach(selId => {
+      ["printerSelect", "connPrinterSelect", "onboardPrinterSelect", "modalPrintKitPrinterSelect"].forEach(selId => {
         const sel = document.getElementById(selId);
         if (!sel) return;
         sel.innerHTML = "";
@@ -4365,7 +4416,7 @@
       const isCustom = p.id === "custom";
       const bv = isCustom ? customPrinterVol : (p.build_volume_mm || [300, 300, 300]);
 
-      ["printerSelect", "connPrinterSelect", "onboardPrinterSelect"].forEach(id => {
+      ["printerSelect", "connPrinterSelect", "onboardPrinterSelect", "modalPrintKitPrinterSelect"].forEach(id => {
         const el = document.getElementById(id);
         if (el && el.value !== p.id) el.value = p.id;
       });
@@ -4399,7 +4450,247 @@
         ].filter(Boolean);
         connNotes.textContent = parts.join(" · ");
       }
+      fetchPrintKits();
     }
+
+    let _printKitsReqSeq = 0;
+    let detectedLocalSlicers = [];
+
+    async function fetchLocalSlicers() {
+      try {
+        const res = await fetch("/api/printers/slicers");
+        if (!res.ok) return;
+        const data = await res.json();
+        detectedLocalSlicers = Array.isArray(data.slicers) ? data.slicers : [];
+        const installed = detectedLocalSlicers.filter(s => s.installed);
+        const badge = document.getElementById("printModalSlicerBadge");
+        if (badge) {
+          if (installed.length > 0) {
+            badge.className = "badge b-pass";
+            badge.textContent = `${installed[0].name} Ready ✓`;
+          } else {
+            badge.className = "badge b-muted";
+            badge.textContent = "Download .3mf / .zip";
+          }
+        }
+        const sel = document.getElementById("modalSlicerSelect");
+        if (sel) {
+          sel.textContent = "";
+          const autoOpt = document.createElement("option");
+          autoOpt.value = "auto";
+          autoOpt.textContent = installed.length > 0 ? `Auto (${installed[0].name})` : "Auto Slicer";
+          sel.appendChild(autoOpt);
+          detectedLocalSlicers.forEach(s => {
+            const opt = document.createElement("option");
+            opt.value = s.id;
+            opt.textContent = s.installed ? `${s.name} ✓` : `${s.name} (not found)`;
+            sel.appendChild(opt);
+          });
+        }
+      } catch (_) {}
+    }
+
+    async function openPlateInSlicer(variantId, plateNum, btnEl) {
+      const slicerSel = document.getElementById("modalSlicerSelect");
+      const body = {
+        plate: plateNum,
+        slicer: slicerSel ? slicerSel.value : "auto",
+      };
+      if (activePrinterId === "custom") {
+        body.bed_x_mm = customPrinterVol[0];
+        body.bed_y_mm = customPrinterVol[1];
+        body.bed_z_mm = customPrinterVol[2];
+      } else if (activePrinterId) {
+        body.printer_id = activePrinterId;
+      }
+      const prevText = btnEl ? btnEl.textContent : "";
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Opening…"; }
+      try {
+        const res = await fetch(`/api/printers/kits/${encodeURIComponent(variantId)}/open-in-slicer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Slicer Launch Blocked", data.detail || `HTTP ${res.status} — download the .3mf file directly.`, "warn");
+          return;
+        }
+        showToast(data.launched ? `Opened in ${data.slicer}` : "Plate Staged", data.message || `Plate ${plateNum} ready.`, data.launched ? "ok" : "warn");
+      } catch (err) {
+        showToast("Slicer Launch Failed", String(err?.message || err), "error");
+      } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevText; }
+      }
+    }
+
+    async function fetchPrintKits() {
+      const listEls = [document.getElementById("printKitsList"), document.getElementById("printModalKitsList")].filter(Boolean);
+      const badgeEl = document.getElementById("printKitsPrinterBadge");
+      if (listEls.length === 0) return;
+      const seq = ++_printKitsReqSeq;
+      try {
+        const params = new URLSearchParams();
+        if (activePrinterId === "custom") {
+          params.set("bed_x_mm", String(customPrinterVol[0]));
+          params.set("bed_y_mm", String(customPrinterVol[1]));
+          params.set("bed_z_mm", String(customPrinterVol[2]));
+        } else if (activePrinterId) {
+          params.set("printer_id", activePrinterId);
+        }
+        const res = await fetch(`/api/printers/kits?${params.toString()}`);
+        if (!res.ok || seq !== _printKitsReqSeq) return;
+        const data = await res.json();
+        if (seq !== _printKitsReqSeq) return;
+        const pr = data.printer || {};
+        const bv = Array.isArray(pr.build_volume_mm) ? pr.build_volume_mm : [220, 220, 220];
+        if (badgeEl) {
+          badgeEl.textContent = `${Math.round(bv[0])}×${Math.round(bv[1])} mm`;
+        }
+        listEls.forEach(el => renderPrintKits(el, data.kits || [], params.toString()));
+      } catch (err) {
+        if (seq === _printKitsReqSeq) {
+          listEls.forEach(el => { el.textContent = "Could not load print kits."; });
+        }
+      }
+    }
+
+    function renderPrintKits(container, kits, queryStr) {
+      container.textContent = "";
+      if (!Array.isArray(kits) || kits.length === 0) {
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:11.5px;color:var(--muted);";
+        empty.textContent = "No print kits available.";
+        container.appendChild(empty);
+        return;
+      }
+      const installedSlicer = detectedLocalSlicers.find(s => s.installed);
+      const slicerLabel = installedSlicer ? installedSlicer.name : "Slicer";
+      kits.forEach((kit) => {
+        const card = document.createElement("div");
+        card.style.cssText = "border:1px solid var(--border);border-radius:10px;padding:10px 11px;background:rgba(15,23,42,0.55);display:flex;flex-direction:column;gap:7px;";
+
+        const topRow = document.createElement("div");
+        topRow.style.cssText = "display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.style.cssText = "display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;";
+
+        const titleLine = document.createElement("div");
+        titleLine.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+
+        const titleSpan = document.createElement("strong");
+        titleSpan.style.fontSize = "12.5px";
+        titleSpan.textContent = kit.short_name || kit.name;
+        titleLine.appendChild(titleSpan);
+
+        const statusBadge = document.createElement("span");
+        statusBadge.className = kit.hardware_status === "ready" ? "badge b-pass" : "badge b-warn";
+        statusBadge.textContent = kit.hardware_status === "ready" ? "Ready" : "WIP · Untested";
+        titleLine.appendChild(statusBadge);
+        titleWrap.appendChild(titleLine);
+
+        const metaLine = document.createElement("div");
+        metaLine.style.cssText = "font-size:11px;color:var(--muted);";
+        if (kit.fits_printer) {
+          metaLine.textContent = `${kit.plate_count} plates · ${kit.total_pieces} pcs · ${kit.total_est_pla_grams} g PLA (~$${kit.est_filament_cost_usd})`;
+        } else {
+          metaLine.style.color = "#fbbf24";
+          metaLine.textContent = kit.fit_error || "Exceeds selected printer bed size";
+        }
+        titleWrap.appendChild(metaLine);
+        topRow.appendChild(titleWrap);
+
+        if (kit.fits_printer) {
+          const actionsWrap = document.createElement("div");
+          actionsWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+
+          if (installedSlicer) {
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "sm ghost";
+            openBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:5px 8px;";
+            openBtn.textContent = `🖨 Open P1 in ${slicerLabel}`;
+            openBtn.addEventListener("click", () => openPlateInSlicer(kit.id, 1, openBtn));
+            actionsWrap.appendChild(openBtn);
+          }
+
+          const dlLink = document.createElement("a");
+          dlLink.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/download?${queryStr}`;
+          dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 9px;border-radius:8px;font-size:11.5px;font-weight:700;background:var(--accent);color:#fff;";
+          dlLink.textContent = "⬇ Download Kit (.zip)";
+          actionsWrap.appendChild(dlLink);
+
+          topRow.appendChild(actionsWrap);
+        }
+        card.appendChild(topRow);
+
+        if (kit.fits_printer && Array.isArray(kit.plates) && kit.plates.length > 0) {
+          const details = document.createElement("details");
+          details.style.cssText = "font-size:11px;color:var(--muted);";
+          const sum = document.createElement("summary");
+          sum.style.cssText = "cursor:pointer;user-select:none;";
+          sum.textContent = `Individual .3mf plates (${kit.plates.length}) — click to download or launch in ${slicerLabel}`;
+          details.appendChild(sum);
+
+          const chips = document.createElement("div");
+          chips.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;";
+          kit.plates.forEach((pl) => {
+            const pill = document.createElement("div");
+            pill.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:rgba(30,41,59,0.8);font-size:10.5px;";
+            const tooltip = (pl.parts || []).map(pt => `${pt.filename}${pt.qty_on_plate > 1 ? ` ×${pt.qty_on_plate}` : ""}`).join(", ");
+            pill.title = tooltip;
+
+            const a = document.createElement("a");
+            a.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/plate/${pl.plate}.3mf?${queryStr}`;
+            a.style.cssText = "text-decoration:none;color:var(--text);font-weight:600;";
+            a.textContent = `⬇ Plate ${pl.plate} (${pl.piece_count} pcs · ${pl.est_pla_grams}g)`;
+            pill.appendChild(a);
+
+            if (installedSlicer) {
+              const launchBtn = document.createElement("button");
+              launchBtn.type = "button";
+              launchBtn.style.cssText = "border:none;background:rgba(56,189,248,0.18);color:var(--cyan);border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer;font-weight:700;";
+              launchBtn.textContent = "Open";
+              launchBtn.title = `Open Plate ${pl.plate} directly in ${slicerLabel}`;
+              launchBtn.addEventListener("click", () => openPlateInSlicer(kit.id, pl.plate, launchBtn));
+              pill.appendChild(launchBtn);
+            }
+            chips.appendChild(pill);
+          });
+          details.appendChild(chips);
+          card.appendChild(details);
+        }
+
+        container.appendChild(card);
+      });
+    }
+
+    function openPrintScannerModal() {
+      const m = document.getElementById("printScannerModal");
+      if (m) m.classList.add("open");
+      fetchLocalSlicers().then(() => fetchPrintKits());
+    }
+    function closePrintScannerModal() {
+      const m = document.getElementById("printScannerModal");
+      if (m) m.classList.remove("open");
+    }
+    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", openPrintScannerModal);
+    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", openPrintScannerModal);
+    document.getElementById("btnOnboardPrintScanner")?.addEventListener("click", () => {
+      closeOnboardingWizard(false);
+      openPrintScannerModal();
+    });
+    document.getElementById("btnClosePrintScanner")?.addEventListener("click", closePrintScannerModal);
+    document.getElementById("printScannerModal")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) closePrintScannerModal();
+    });
+    document.getElementById("modalPrintKitPrinterSelect")?.addEventListener("change", (e) => {
+      activePrinterId = e.target.value;
+      syncPrinterUI();
+      checkPrinterFitForActivePart();
+    });
+    fetchLocalSlicers();
 
     function renderPrinterFit(fit) {
       const box = document.getElementById("metPrinterFitBox");

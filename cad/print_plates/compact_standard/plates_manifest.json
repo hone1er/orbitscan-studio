@@ -1,0 +1,325 @@
+{
+  "variant_id": "compact_standard",
+  "name": "AutoRig Compact (202 mm \u00b7 Standard 28BYJ-48 + Servo)",
+  "short_name": "AutoRig Compact (Standard)",
+  "hardware_status": "wip_untested",
+  "bed_mm": [
+    220.0,
+    220.0,
+    220.0
+  ],
+  "plate_count": 7,
+  "total_pieces": 21,
+  "total_est_pla_grams": 962.4,
+  "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20% gyroid infill \u00b7 0 supports \u00b7 PLA+ or PETG (PETG recommended for motor mounts).",
+  "plates": [
+    {
+      "plate": 1,
+      "file": "cad/print_plates/compact_standard/plate_01.3mf",
+      "filename": "plate_01.3mf",
+      "size_kb": 83.2,
+      "piece_count": 1,
+      "est_pla_grams": 317.7,
+      "max_z_mm": 38.6,
+      "parts": [
+        {
+          "filename": "01_pedestal_base.stl",
+          "qty_on_plate": 1,
+          "grams_each": 317.7,
+          "dims_mm": [
+            209.5,
+            204.0,
+            38.6
+          ],
+          "description": "Studio pedestal base (shadow-line collar, rounded ears, 0mm\u00b2 ceiling overhang, 4\u00d7 rubber-foot rings, 53.5mm motor bay)"
+        }
+      ]
+    },
+    {
+      "plate": 2,
+      "file": "cad/print_plates/compact_standard/plate_02.3mf",
+      "filename": "plate_02.3mf",
+      "size_kb": 99.6,
+      "piece_count": 1,
+      "est_pla_grams": 103.1,
+      "max_z_mm": 16.0,
+      "parts": [
+        {
+          "filename": "02_geared_platter.stl",
+          "qty_on_plate": 1,
+          "grams_each": 103.1,
+          "dims_mm": [
+            202.0,
+            202.0,
+            16.0
+          ],
+          "description": "202\u00d7202mm Studio platter (R=14mm rounded corners, 45\u00b0 mat reveal V-groove, 45\u00b0 rim bevel, 0\u00b0 chevron, 82T involute gear)"
+        }
+      ]
+    },
+    {
+      "plate": 3,
+      "file": "cad/print_plates/compact_standard/plate_03.3mf",
+      "filename": "plate_03.3mf",
+      "size_kb": 70.0,
+      "piece_count": 3,
+      "est_pla_grams": 69.1,
+      "max_z_mm": 26.5,
+      "parts": [
+        {
+          "filename": "11_optical_led_ring_mount.stl",
+          "qty_on_plate": 1,
+          "grams_each": 42.4,
+          "dims_mm": [
+            196.0,
+            164.0,
+            26.5
+          ],
+          "description": "Sculpted coaxial 4-LED Photometric Stereo & Ring-Light halo w/ tangentially faired standoff bosses"
+        },
+        {
+          "filename": "05a_yoke_arm_servo.stl",
+          "qty_on_plate": 1,
+          "grams_each": 26.3,
+          "dims_mm": [
+            211.5,
+            34.0,
+            22.0
+          ],
+          "description": "-Y Tapered sculpted U-yoke arm (R=16.5mm hub, slotted 25T horn mount, 3\u00d7 zip-tie slots & top wire channel)"
+        },
+        {
+          "filename": "10_mat_edge_clips_x4.stl",
+          "qty_on_plate": 1,
+          "grams_each": 0.4,
+          "dims_mm": [
+            43.4,
+            6.3,
+            9.8
+          ],
+          "description": "4\u00d7 compliant snap-hook mat clips for 02_geared_platter exterior slots"
+        }
+      ]
+    },
+    {
+      "plate": 4,
+      "file": "cad/print_plates/compact_standard/plate_04.3mf",
+      "filename": "plate_04.3mf",
+      "size_kb": 47.6,
+      "piece_count": 4,
+      "est_pla_grams": 109.9,
+      "max_z_mm": 34.3,
+      "parts": [
+        {
+          "filename": "06_iphone_cradle_magsafe.stl",
+          "qty_on_plate": 1,
+          "grams_each": 36.0,
+          "dims_mm": [
+            134.0,
+            154.0,
+            18.0
+          ],
+          "description": "Rounded open-screen & open-camera universal cradle (82\u00d715mm fits cased Pro Max, 0mm\u00b2 overhangs)"
+        },
+        {
+          "filename": "07_electronics_pod.stl",
+          "qty_on_plate": 1,
+          "grams_each": 38.0,
+          "dims_mm": [
+            70.0,
+            114.0,
+            22.0
+          ],
+          "description": "Rounded R=8mm bolt-on electronics enclosure w/ 4\u00d7 M3 lid bosses, -Y harness slot, USB-C & 2\u00d7 rubber-foot rings"
+        },
+        {
+          "filename": "05b_yoke_arm_idler.stl",
+          "qty_on_plate": 1,
+          "grams_each": 26.1,
+          "dims_mm": [
+            211.5,
+            34.0,
+            22.0
+          ],
+          "description": "+Y Tapered sculpted U-yoke arm (R=16.5mm hub, 3\u00d7 recessed truss styling pockets, M8 pivot bore)"
+        },
+        {
+          "filename": "14_servo_rear_cap.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.8,
+          "dims_mm": [
+            66.0,
+            28.0,
+            34.3
+          ],
+          "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
+        }
+      ]
+    },
+    {
+      "plate": 5,
+      "file": "cad/print_plates/compact_standard/plate_05.3mf",
+      "filename": "plate_05.3mf",
+      "size_kb": 71.3,
+      "piece_count": 5,
+      "est_pla_grams": 45.4,
+      "max_z_mm": 10.0,
+      "parts": [
+        {
+          "filename": "08_ball_cage_6mm_x16.stl",
+          "qty_on_plate": 1,
+          "grams_each": 1.4,
+          "dims_mm": [
+            134.1,
+            134.1,
+            1.4
+          ],
+          "description": "1.4mm narrow 16-ball separator cage (R=64\u00b13.05mm, 0.000mm\u00b3 clearance verified)"
+        },
+        {
+          "filename": "12_electronics_pod_lid.stl",
+          "qty_on_plate": 1,
+          "grams_each": 16.8,
+          "dims_mm": [
+            70.0,
+            114.0,
+            4.6
+          ],
+          "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
+        },
+        {
+          "filename": "05c_yoke_crossbar_half_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 22.4,
+          "dims_mm": [
+            150.0,
+            34.0,
+            10.0
+          ],
+          "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
+        },
+        {
+          "filename": "01b_stepper_bridge_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 4.4,
+          "dims_mm": [
+            55.0,
+            60.0,
+            3.0
+          ],
+          "description": "3mm rounded stepper bridge plate (+1.5mm clear of pedestal, \u00d822.6mm NEMA17 pilot + 28BYJ-48)"
+        },
+        {
+          "filename": "05d_idler_spacer_8mm.stl",
+          "qty_on_plate": 1,
+          "grams_each": 0.3,
+          "dims_mm": [
+            12.4,
+            12.4,
+            8.0
+          ],
+          "description": "8.0mm M8 shoulder spacer bridging +Y idler arm (Y=138) to 608 inner race (Y=146)"
+        }
+      ]
+    },
+    {
+      "plate": 6,
+      "file": "cad/print_plates/compact_standard/plate_06.3mf",
+      "filename": "plate_06.3mf",
+      "size_kb": 35.0,
+      "piece_count": 2,
+      "est_pla_grams": 182.0,
+      "max_z_mm": 18.0,
+      "parts": [
+        {
+          "filename": "04a_outrigger_rail_left.stl",
+          "qty_on_plate": 1,
+          "grams_each": 91.0,
+          "dims_mm": [
+            191.0,
+            89.5,
+            18.0
+          ],
+          "description": "-Y Sculpted outrigger rail (R=11mm swept nose, underside wire channel, zip-tie notch, 2\u00d7 rubber-foot rings)"
+        },
+        {
+          "filename": "04a_outrigger_rail_right.stl",
+          "qty_on_plate": 1,
+          "grams_each": 91.0,
+          "dims_mm": [
+            191.0,
+            89.5,
+            18.0
+          ],
+          "description": "+Y Sculpted outrigger rail (R=11mm swept nose, underside wire channel, zip-tie notch, 2\u00d7 rubber-foot rings)"
+        }
+      ]
+    },
+    {
+      "plate": 7,
+      "file": "cad/print_plates/compact_standard/plate_07.3mf",
+      "filename": "plate_07.3mf",
+      "size_kb": 54.5,
+      "piece_count": 5,
+      "est_pla_grams": 135.2,
+      "max_z_mm": 34.0,
+      "parts": [
+        {
+          "filename": "04b_tower_servo.stl",
+          "qty_on_plate": 1,
+          "grams_each": 36.4,
+          "dims_mm": [
+            92.0,
+            96.0,
+            34.0
+          ],
+          "description": "-Y Sculpted arch-topped DS3218 servo tower (arched A-frame, pillar wire channel + 2\u00d7 zip-tie notches, Y=-154 stackup)"
+        },
+        {
+          "filename": "04c_tower_idler.stl",
+          "qty_on_plate": 1,
+          "grams_each": 62.1,
+          "dims_mm": [
+            92.0,
+            96.0,
+            34.0
+          ],
+          "description": "+Y Sculpted arch-topped 608 idler tower (debossed 0\u00b0\u201360\u00b0 elevation dial, beveled bearing hub, open M4 bolts)"
+        },
+        {
+          "filename": "05c_yoke_crossbar_half_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 22.4,
+          "dims_mm": [
+            150.0,
+            34.0,
+            10.0
+          ],
+          "description": "Rounded half-lap crossbar (print 2\u00d7; M4 mounts for arms \u00b1122, optical halo \u00b188, cradle \u00b156 & 2\u00d7 cable slots)"
+        },
+        {
+          "filename": "13_pinion_gear_shroud.stl",
+          "qty_on_plate": 1,
+          "grams_each": 10.4,
+          "dims_mm": [
+            54.0,
+            60.0,
+            12.4
+          ],
+          "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
+        },
+        {
+          "filename": "03a_pinion_16t_28byj48.stl",
+          "qty_on_plate": 1,
+          "grams_each": 3.9,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T pinion w/ exact 28BYJ-48 double-D bore (3.14mm flats)"
+        }
+      ]
+    }
+  ]
+}
