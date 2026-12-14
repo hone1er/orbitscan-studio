@@ -76,11 +76,11 @@ chmod +x start_orbitscan.sh
 
 ### 3. Pick Mode → Scan → Build Watertight STL → CAD / Extensions
 
-1. **Open `https://localhost:8443`** — the 4-Step **Onboarding Wizard** configures your hardware mode, default 3D printer, iPhone link (**USB-C Direct** or **Local Wi-Fi**), and optional AI/CAD connector.
+1. **Open `https://localhost:8443`** — the **3-Step Onboarding Wizard** configures your Scan Mode & Default 3D Printer (Step 1), optional AI & CAD Connector (Step 2), and **Connect iPhone Last** (Step 3: **USB-C Direct** or **Local Wi-Fi**) right when you're ready to shoot.
 2. **Choose your capture mode:**
-   - **Handheld (No-Mat):** Just walk around your part with iPhone Safari (`/phone`), `orbitscan-ios`, or drop 48 MP AirDrop photos (`+ Import 48MP Photos`).
+   - **Handheld (No-Mat):** Just walk around your part with iPhone Safari (`/phone`), `orbitscan-ios`, or drop 48 MP AirDrop photos (`+ Import 48MP Photos`) — then enter **1 Known Dimension (mm)** in the 3D Viewport to lock true-millimeter scale.
    - **Calibrated ArUco Mat (`macro` / `standard` / `xl_450`):** Print a mat at 100% scale on matte cardstock and shoot on a manual turntable or motorized rig.
-3. **Build & Verify:** Click **Build Calibrated Millimeter 3D Model**, check the **3D Caliper (mm)** and **Print-Bed Fit Badge**, and run **CAD Cleanup** to export a watertight `print_ready_cad_mm.stl`.
+3. **Build & Verify (Runs Safely in the Background):** Click **Build Calibrated Millimeter 3D Model** — reconstruction continues on your Mac even if you switch tabs or lock your phone, with optional browser/macOS/`ntfy.sh` **Completion Notifications** and mutable audio chimes. Verify with the **3D Caliper (mm)** and **Print-Bed Fit Badge**, then run **CAD Cleanup** to export a watertight `print_ready_cad_mm.stl`.
 4. **Go Further:** Open **Mesh → CAD** to rebuild an editable parametric `.STEP`/`.STL` solid, or open **Extensions & Pipelines** to send straight to Bambu Studio, Shopify, or your custom webhook!
 
 ---
