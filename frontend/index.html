@@ -16,8 +16,8 @@
       --card: #111826;
       --card2: #172133;
       --input: #0a101b;
-      --border: rgba(148, 163, 184, 0.14);
-      --border-hi: rgba(148, 163, 184, 0.28);
+      --border: rgba(148, 163, 184, 0.30);
+      --border-hi: rgba(148, 163, 184, 0.50);
       --text: #f1f5f9;
       --muted: #9aa9c1;
       --cyan: #22d3ee;
@@ -30,12 +30,14 @@
       --shadow: 0 10px 30px rgba(0, 0, 0, 0.24);
     }
     * { box-sizing: border-box; }
+    ::placeholder { color: #94a3b8; opacity: 1; }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
     html, body {
       margin: 0; padding: 0; background: var(--bg); color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
       font-size: 14px; line-height: 1.55;
       -webkit-font-smoothing: antialiased;
-      overflow-x: hidden;
+      overflow-x: clip;
     }
 
     /* Subtle scrollbars */
@@ -57,7 +59,7 @@
     .nav-brand { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 0 1 auto; }
     .nav-logo {
       width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
-      background: linear-gradient(135deg, #22d3ee, #2563eb);
+      background: linear-gradient(135deg, #22d3ee, #38bdf8);
       display: flex; align-items: center; justify-content: center;
       font-weight: 900; font-size: 13.5px; color: #04131f;
       box-shadow: 0 6px 18px rgba(34, 211, 238, 0.22);
@@ -83,16 +85,17 @@
     }
     .tab-pill {
       font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
-      background: rgba(148, 163, 184, 0.14); color: var(--muted);
+      background: rgba(148, 163, 184, 0.16); color: #cbd5e1;
       font-variant-numeric: tabular-nums;
     }
+    .nav-tab.active .tab-pill { background: rgba(15, 23, 42, 0.6); color: #f1f5f9; }
     .tab-pill.warn { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
     .tab-pill.live { background: rgba(16, 185, 129, 0.18); color: #34d399; }
 
     .nav-status { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; flex: 0 1 auto; }
     .status-chip {
-      font-size: 12px; font-weight: 600; padding: 6px 11px; border-radius: 999px;
-      background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.22);
+      font-size: 12px; font-weight: 600; padding: 6px 11px; min-height: 32px; border-radius: 999px;
+      background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.28);
       color: var(--cyan); display: inline-flex; align-items: center; gap: 6px;
       white-space: nowrap; flex-shrink: 0;
     }
@@ -142,9 +145,10 @@
     input, select, textarea, button {
       font-family: inherit; font-size: 13.5px; border-radius: 10px;
       border: 1px solid var(--border); background: var(--input); color: var(--text);
-      padding: 10px 13px;
+      padding: 10px 13px; max-width: 100%; min-width: 0;
     }
     select {
+      width: 100%; text-overflow: ellipsis;
       appearance: none;
       -webkit-appearance: none;
       -moz-appearance: none;
@@ -159,7 +163,7 @@
     select:hover { border-color: var(--border-hi); }
     textarea { resize: vertical; min-height: 76px; line-height: 1.5; }
     input:focus, select:focus, textarea:focus {
-      outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.14);
+      outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.22);
     }
     button {
       cursor: pointer; font-weight: 600;
@@ -169,7 +173,7 @@
     button:active:not(:disabled) { transform: scale(0.988); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary {
-      background: linear-gradient(135deg, #0891b2, #2563eb); border: none; color: #fff; font-weight: 700;
+      background: linear-gradient(135deg, #0369a1, #1d4ed8); border: none; color: #fff; font-weight: 700;
     }
     button.emerald {
       background: linear-gradient(135deg, #10b981, #059669); border: none; color: #031912; font-weight: 800;
@@ -190,12 +194,13 @@
     .row { display: flex; gap: 10px; align-items: center; }
     .row > * { flex: 1; min-width: 0; }
     .row-auto { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }
+    .field:has(> .check-pill) { justify-content: flex-end; }
     .field label {
       font-size: 12.5px; font-weight: 600; color: #cbd5e1;
       display: flex; justify-content: space-between; align-items: center; gap: 8px;
     }
-    .field-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .field-grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 
     /* Collapsible details */
     details.drawer {
@@ -281,7 +286,10 @@
 
     /* Scan Grid */
     .grid-2 { display: grid; grid-template-columns: 348px 1fr; gap: 22px; }
-    .recon-grid { display: grid; grid-template-columns: 400px 1fr; gap: 22px; }
+    .recon-grid { display: grid; grid-template-columns: minmax(340px, 400px) minmax(420px, 1fr); gap: 22px; align-items: start; }
+    @media (min-width: 1181px) {
+      #viewportPanel { position: sticky; top: 80px; }
+    }
     .pro-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
     .radar-wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; }
     .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; width: 100%; }
@@ -421,8 +429,11 @@
     }
     .ext-card {
       background: rgba(10, 16, 27, 0.65); border: 1px solid var(--border); border-radius: 13px;
-      padding: 14px; display: flex; gap: 12px; align-items: flex-start; cursor: pointer;
-      transition: border-color 140ms, background 140ms;
+      padding: 12px 13px; display: flex; gap: 11px; align-items: flex-start; cursor: pointer;
+      transition: border-color 140ms, background 140ms; width: 100%; text-align: left; color: var(--text);
+    }
+    .ext-desc-clamp {
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     }
     .ext-card:hover { border-color: var(--border-hi); background: rgba(23, 33, 51, 0.72); }
     .ext-card.selected {
@@ -479,9 +490,10 @@
     .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
     .switch input { opacity: 0; width: 0; height: 0; }
     .slider {
-      position: absolute; cursor: pointer; inset: 0; background: #263652;
+      position: absolute; cursor: pointer; inset: 0; background: #3b4f73;
       border-radius: 999px; transition: background 180ms;
     }
+    .switch input:focus-visible + .slider { outline: 2px solid var(--cyan); outline-offset: 2px; }
     .slider::before {
       content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px;
       background: #fff; border-radius: 50%; transition: transform 180ms;
@@ -537,7 +549,7 @@
 
     /* Nav Alerts Button */
     .alerts-nav-btn {
-      font-size: 12px; font-weight: 700; padding: 6px 11px; border-radius: 999px;
+      font-size: 12px; font-weight: 700; padding: 6px 11px; min-height: 32px; border-radius: 999px;
       background: var(--card2); border: 1px solid var(--border); color: var(--text);
       display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap;
     }
@@ -576,18 +588,22 @@
     @media (max-width: 1380px) {
       .topnav { padding: 9px 12px; column-gap: 7px; row-gap: 7px; }
       .nav-tab { padding: 6px 10px; font-size: 12px; gap: 5px; }
-      .status-chip { padding: 5px 8px; font-size: 11px; }
-      .alerts-nav-btn { padding: 5px 8px; font-size: 11px; gap: 4px; }
+      .status-chip { padding: 5px 8px; font-size: 11px; min-height: 32px; }
+      .alerts-nav-btn { padding: 5px 9px; font-size: 11px; gap: 4px; min-height: 32px; }
     }
-    @media (max-width: 1180px) {
+    @media (max-width: 1260px) {
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+      #engineBadge { display: none; }
+    }
+    @media (max-width: 1080px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
       .sidebar, .ext-sidebar { max-height: none; position: static; border-right: none; border-bottom: 1px solid var(--border); }
       .ext-list { max-height: 320px; }
       .grid-2, .recon-grid, .pro-grid, .event-check-grid { grid-template-columns: 1fr; }
     }
 
-    /* Mobile-First Polish (iPhone 375px–768px) */
-    @media (max-width: 768px) {
+    /* Mobile-First Polish (iPhone 375px–740px; preserves full labels on iPad 768px) */
+    @media (max-width: 740px) {
       .topnav {
         flex-wrap: wrap; gap: 10px;
         padding: max(10px, env(safe-area-inset-top)) 14px 12px;
@@ -636,9 +652,6 @@
       .oss-footer { flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; }
     }
 
-    .nav-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
-    .nav-tab { white-space: nowrap; }
-    html, body { overflow-x: clip; }
     .btn-armed-chip {
       display: none; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
       font-size: 11.5px; font-weight: 700; white-space: nowrap;
@@ -652,8 +665,8 @@
       box-shadow: 0 4px 16px rgba(16, 185, 129, 0.25);
     }
     .motor-hero-btn.running {
-      background: linear-gradient(135deg, #ef4444, #dc2626); color: #fff;
-      box-shadow: 0 4px 16px rgba(239, 68, 68, 0.28);
+      background: linear-gradient(135deg, #b91c1c, #991b1b); color: #fff;
+      box-shadow: 0 4px 16px rgba(185, 28, 28, 0.35);
     }
     .conn-card { width: min(720px, 95vw); max-height: 92vh; }
     .discovered-list { display: flex; flex-direction: column; gap: 7px; }
@@ -745,7 +758,9 @@
       background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border); border-radius: 11px;
       padding: 10px 11px; cursor: pointer; display: flex; flex-direction: column; gap: 5px;
       transition: border-color 140ms, background 140ms; text-align: left;
+      min-width: 0; max-width: 100%;
     }
+    #cadAnalysisSummary { display: block !important; line-height: 1.55; }
     .cad-adapter-card:hover { border-color: var(--border-hi); }
     .cad-adapter-card.selected {
       border-color: rgba(34, 211, 238, 0.65); background: rgba(34, 211, 238, 0.1);
@@ -954,30 +969,25 @@
     .diag-rec.warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.08); color: #fde68a; }
     .diag-rec b { color: var(--text); }
 
-    @media (max-width: 1480px) {
-      .nav-sub { display: none; }
+    .pipe-panel .row-auto button.sm {
+      min-height: 34px; display: inline-flex; align-items: center; gap: 5px;
     }
-    @media (max-width: 1380px) {
-      .topnav { padding: 9px 12px; column-gap: 7px; row-gap: 7px; }
-      .nav-tab { padding: 6px 10px; font-size: 12px; gap: 5px; }
-      .status-chip { padding: 5px 8px; font-size: 11px; }
-      .alerts-nav-btn { padding: 5px 8px; font-size: 11px; gap: 4px; }
-    }
-    @media (max-width: 1180px) {
+    @media (max-width: 1080px) {
       .cad-grid-2, .cad-work-grid { grid-template-columns: 1fr; }
     }
-    @media (max-width: 768px) {
+    @media (max-width: 740px) {
       .nav-tabs { grid-template-columns: repeat(3, 1fr); }
-      .nav-tab { padding: 8px 6px; font-size: 12px; gap: 5px; }
+      .nav-tab { padding: 8px 6px; font-size: 12px; gap: 5px; min-height: 44px; }
       .nav-tab .tab-pill { display: none; }
       #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+      #btnOpenOnboarding, #btnOpenPrintScanner { min-width: 44px; min-height: 44px; justify-content: center; }
       .workflow-bar, .onboard-hw-grid, .onboard-split { grid-template-columns: 1fr; }
       .onboard-steps { grid-template-columns: 1fr; padding: 10px 12px; gap: 6px; }
       .onboard-step-pill { padding: 7px 10px; text-align: left; }
       .rescale-row select, .rescale-row input, .rescale-row button { width: 100%; flex: 1 1 100%; }
       .cad-wrap { padding: 14px 14px max(36px, env(safe-area-inset-bottom)); gap: 14px; }
       .cad-stage-track { grid-template-columns: repeat(2, 1fr); }
-      .cad-adapter-grid { grid-template-columns: repeat(2, 1fr); }
+      .cad-adapter-grid { grid-template-columns: 1fr; }
       .pipe-mapping-row { grid-template-columns: 1fr; }
     }
   </style>
@@ -988,21 +998,21 @@
     <div class="nav-brand">
       <div class="nav-logo">OS</div>
       <div>
-        <div class="nav-title">OrbitScan Studio</div>
+        <h1 class="nav-title" style="margin:0;">OrbitScan Studio</h1>
         <div class="nav-sub">Single-iPhone Sub-mm 3D Scanner &amp; CAD</div>
       </div>
     </div>
 
-    <nav class="nav-tabs" role="tablist">
-      <button id="tabBtnScan" class="nav-tab active" role="tab" aria-selected="true">
+    <nav class="nav-tabs" role="tablist" aria-label="OrbitScan Studio Workspaces">
+      <button id="tabBtnScan" class="nav-tab active" role="tab" aria-selected="true" aria-controls="viewScan">
         <span>1. Scan</span>
         <span id="scanShotPill" class="tab-pill">0 shots</span>
       </button>
-      <button id="tabBtnCadAgent" class="nav-tab" role="tab" aria-selected="false">
+      <button id="tabBtnCadAgent" class="nav-tab" role="tab" aria-selected="false" aria-controls="viewCadAgent">
         <span>2. Mesh → CAD</span>
         <span id="cadAgentTabPill" class="tab-pill">AI</span>
       </button>
-      <button id="tabBtnExtensions" class="nav-tab" role="tab" aria-selected="false">
+      <button id="tabBtnExtensions" class="nav-tab" role="tab" aria-selected="false" aria-controls="viewExtensions">
         <span>3. Extensions</span>
         <span id="extCountPill" class="tab-pill">0</span>
       </button>
@@ -1030,7 +1040,7 @@
   <!-- =================================================================== -->
   <!-- TAB 1: SCAN STUDIO                                                  -->
   <!-- =================================================================== -->
-  <section id="viewScan" class="view-pane active">
+  <section id="viewScan" class="view-pane active" role="tabpanel" aria-labelledby="tabBtnScan">
     <div class="scan-layout">
       <aside class="sidebar">
         <!-- Session -->
@@ -1040,15 +1050,54 @@
             <span id="scaleFactorLabel" style="color:var(--cyan);font-size:12px;">1.0000×</span>
           </div>
           <select id="sessionSelect" aria-label="Active Scan Session"></select>
-          <input id="newSessionName" placeholder="New part name (e.g. Bracket v2)" />
-          <div class="row">
-            <select id="newMatPreset" style="max-width:166px;" aria-label="Calibration Mat Preset">
-              <option value="standard">Standard / No Mat</option>
+          <input id="newSessionName" aria-label="New part name" placeholder="New part name (e.g. Bracket v2)" />
+          <div class="row" style="gap:8px;">
+            <select id="newMatPreset" style="flex:1 1 auto;min-width:0;" aria-label="Calibration Mat Preset">
+              <option value="standard">Handheld / Standard Mat</option>
               <option value="xl_450">XL 450 mm</option>
               <option value="macro">Macro</option>
             </select>
-            <button class="primary" id="btnNewSession">+ New Session</button>
+            <button class="primary" id="btnNewSession" style="flex:0 0 auto;white-space:nowrap;">+ New</button>
           </div>
+        </div>
+
+        <!-- Connect iPhone (1-Phone 48MP Scanner) — ABOVE Target Printer so QR is visible above the fold! -->
+        <div class="panel">
+          <div class="panel-title">
+            <div class="row-auto" style="gap:7px;">
+              <span>1. iPhone 48MP Scanner</span>
+              <span class="role-pill role-iphone">📱 On Your iPhone</span>
+            </div>
+            <span id="wsStudioBadge" class="status-line">Live</span>
+          </div>
+          <div class="qr-card" id="cardPhoneScanner">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span class="label-a">1-Phone Multi-Angle</span>
+              <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
+            </div>
+            <div class="usb-status-row">
+              <span id="sidebarUsbBadge" class="badge b-muted">No USB-C</span>
+              <button type="button" id="btnSidebarRefreshNet" class="ghost sm" style="padding:3px 9px;font-size:11px;min-height:28px;" aria-label="Refresh Wi-Fi and USB-C interfaces" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
+            </div>
+            <div class="transport-switch" role="group" aria-label="iPhone Connection Transport">
+              <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
+              <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
+              <button type="button" class="transport-btn" data-transport="mdns">.local</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);">Scan with iPhone Camera — tap <b>Trust</b> once if prompted</div>
+            <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
+            <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
+              <div style="font-weight:800;color:#fbbf24;">USB-C waiting for 169.254.x.x / 172.20.10.x</div>
+              <div>Plug in USB-C + tap Trust on iPhone (Personal Hotspot optional), then tap ↻</div>
+            </div>
+            <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
+            <div id="statusPhone" class="status-line">Scan QR with your iPhone…</div>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button id="btnImportSidebar" class="ghost sm" aria-label="Import 48MP Photos from disk">+ Import 48MP Photos</button>
+            <button type="button" id="btnSidebarConnHelp" class="ghost sm" style="flex:0 0 auto;" title="Open connection diagnostics &amp; USB-C setup help">Connection Help</button>
+          </div>
+          <div id="lanUrlHint" style="font-size:11.5px;color:var(--muted);overflow-wrap:anywhere;"></div>
         </div>
 
         <!-- Target 3D Printer & Default Persistence -->
@@ -1068,45 +1117,6 @@
             <button type="button" id="btnSetDefaultPrinter" class="sm primary" style="white-space:nowrap;" title="Save this printer as your persistent default">★ Set Default</button>
           </div>
           <button type="button" id="btnSidebarPrintScanner" class="ghost sm" style="width:100%;margin-top:2px;">🖨 Print Your Scanner (.3mf Plates)</button>
-        </div>
-
-        <!-- Connect iPhone (1-Phone 48MP Scanner) -->
-        <div class="panel">
-          <div class="panel-title">
-            <div class="row-auto" style="gap:7px;">
-              <span>1. iPhone 48MP Scanner</span>
-              <span class="role-pill role-iphone">📱 On Your iPhone</span>
-            </div>
-            <span id="wsStudioBadge" class="status-line">Live</span>
-          </div>
-          <div class="qr-card" id="cardPhoneScanner">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <span class="label-a">1-Phone Multi-Angle</span>
-              <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
-            </div>
-            <div class="usb-status-row">
-              <span id="sidebarUsbBadge" class="badge b-muted">No USB-C</span>
-              <button type="button" id="btnSidebarRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:26px;" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
-            </div>
-            <div class="transport-switch" role="group" aria-label="iPhone Connection Transport">
-              <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
-              <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
-              <button type="button" class="transport-btn" data-transport="mdns">.local</button>
-            </div>
-            <div style="font-size:11.5px;color:var(--muted);">Scan with iPhone Camera — tap <b>Trust</b> once if prompted</div>
-            <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
-            <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
-              <div style="font-weight:800;color:#fbbf24;">USB-C waiting for 169.254.x.x / 172.20.10.x</div>
-              <div>Just plug in USB-C + tap Trust on your iPhone (Personal Hotspot optional for <code>172.20.10.x</code>), then tap ↻</div>
-            </div>
-            <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
-            <div id="statusPhone" class="status-line">Scan QR with your iPhone…</div>
-          </div>
-          <div class="row" style="gap:8px;">
-            <button id="btnImportSidebar" class="ghost sm" aria-label="Import 48MP Photos from disk">+ Import 48MP Photos</button>
-            <button type="button" id="btnSidebarConnHelp" class="ghost sm" style="flex:0 0 auto;" title="Open connection diagnostics &amp; USB-C setup help">Connection Help</button>
-          </div>
-          <div id="lanUrlHint" style="font-size:11.5px;color:var(--muted);word-break:break-all;"></div>
         </div>
 
         <!-- ESP32 Motorized Rig (Collapsible until needed) -->
@@ -1203,7 +1213,7 @@
               Print Permanent Bench QR Sticker ↗
             </a>
             <div class="row">
-              <input id="caliperInput" type="number" step="0.1" placeholder="Measured bar (mm)" />
+              <input id="caliperInput" type="number" step="0.1" aria-label="Measured caliper bar length in mm" placeholder="Measured bar (mm)" />
               <button id="btnApplyCaliper" style="max-width:86px;">Apply</button>
             </div>
             <ul class="tips" style="border-top:1px solid var(--border);padding-top:8px;">
@@ -1259,7 +1269,7 @@
           <div class="header-bar">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span style="font-size:18px;font-weight:800;letter-spacing:-0.02em;" id="activeSessionTitle">Loading session…</span>
+                <h2 style="margin:0;font-size:18px;font-weight:800;letter-spacing:-0.02em;" id="activeSessionTitle">Loading session…</h2>
                 <span class="role-pill role-mac" title="Session control, GPU 3D reconstruction, and CAD run locally on your Mac">🖥 On Your Mac</span>
                 <span class="role-pill role-iphone" title="Your iPhone captures 48MP photos over USB-C or Wi-Fi">📱 Camera on iPhone</span>
                 <button type="button" id="headerPrinterPill" class="printer-header-pill" title="Click to change Target 3D Printer or set default">🖨 Target Printer…</button>
@@ -1268,7 +1278,7 @@
               <div style="font-size:12.5px;color:var(--muted);margin-top:2px;" id="activeSessionSub">1-Phone Multi-Angle Precision · Space to capture · R for 360° Auto-Scan</div>
             </div>
             <div class="row-auto">
-              <button class="motor-hero-btn" id="btnHeroMotorizedScan" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
+              <button class="motor-hero-btn" id="btnHeroMotorizedScan" style="display:none;" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
               <select id="intervalSec" style="width:122px;" aria-label="Auto turntable interval">
                 <option value="3">Every 3s</option>
@@ -1276,7 +1286,7 @@
                 <option value="6">Every 6s</option>
               </select>
               <button id="btnAutoBurst">Auto Turntable: Off</button>
-              <button id="btnTestRigButtonHero" class="sm ghost" aria-label="Test physical lazy Susan start button" title="Simulate pressing the physical GPIO 27 Start Button on the lazy Susan">Test Rig Button</button>
+              <button id="btnTestRigButtonHero" class="sm ghost" style="display:none;" aria-label="Test physical lazy Susan start button" title="Simulate pressing the physical GPIO 27 Start Button on the lazy Susan">Test Rig Button</button>
               <button id="btnImportA" class="ghost" aria-label="Import 48MP photos">+ Import 48MP Photos</button>
               <input type="file" id="fileInputA" multiple accept="image/*,.heic,.heif" style="display:none;" />
             </div>
@@ -1567,7 +1577,7 @@
                   <span id="stitchBadge" class="badge b-b">Top + Bottom</span>
                 </div>
                 <div class="row">
-                  <select id="flipSessionSelect"><option value="">Select flipped Pass B session…</option></select>
+                  <select id="flipSessionSelect" aria-label="Flipped Pass B scan session"><option value="">Select flipped Pass B session…</option></select>
                   <button class="primary" id="btnStitchFlip" style="max-width:120px;">Stitch 360°</button>
                 </div>
                 <div id="stitchSummary" style="font-size:11.5px;color:var(--muted);">
@@ -1588,13 +1598,13 @@
   <!-- =================================================================== -->
   <!-- TAB 2: AI MESH → CAD STUDIO (CLOUD / LOCAL AI + CAD-AGNOSTIC MCP)   -->
   <!-- =================================================================== -->
-  <section id="viewCadAgent" class="view-pane">
+  <section id="viewCadAgent" class="view-pane" role="tabpanel" aria-labelledby="tabBtnCadAgent">
     <div class="cad-wrap">
       <!-- Header Ribbon -->
       <div class="ext-ribbon">
         <div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span style="font-size:17px;font-weight:800;letter-spacing:-0.02em;">AI Mesh → CAD Studio</span>
+            <h2 style="margin:0;font-size:17px;font-weight:800;letter-spacing:-0.02em;">AI Mesh → CAD Studio</h2>
             <span id="cadAgentStatusChip" class="status-chip"><span class="dot-sm"></span>Loading AI &amp; CAD connectors…</span>
             <span id="cadAgentSkillBadge" class="badge b-muted">skills/mesh-to-cad/SKILL.md</span>
           </div>
@@ -1753,9 +1763,9 @@
             <textarea id="cadNotes" rows="3" placeholder="Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…"></textarea>
           </div>
 
-          <div class="row">
-            <button type="button" id="btnAnalyzeMesh" class="primary">Analyze Mesh</button>
-            <button type="button" id="btnRunCadAgent" class="accent-cta">✨ Run AI Mesh → CAD</button>
+          <div class="row" style="align-items:stretch;">
+            <button type="button" id="btnAnalyzeMesh" class="primary" style="white-space:nowrap;">Analyze Mesh</button>
+            <button type="button" id="btnRunCadAgent" class="accent-cta" style="white-space:nowrap;">✨ AI Mesh → CAD</button>
           </div>
           <div style="font-size:11.5px;color:var(--muted);">
             <b>Analyze Mesh</b> runs deterministic <code>trimesh</code> inspection, cross-sections, feature detection, printability QA, and 4-view renders locally in seconds.
@@ -1812,22 +1822,53 @@
   <!-- =================================================================== -->
   <!-- TAB 3: OPEN-SOURCE EXTENSIONS & POST-EXPORT PIPELINES               -->
   <!-- =================================================================== -->
-  <section id="viewExtensions" class="view-pane">
+  <section id="viewExtensions" class="view-pane" role="tabpanel" aria-labelledby="tabBtnExtensions">
     <div class="ext-wrap">
       <!-- Header Ribbon -->
       <div class="ext-ribbon">
         <div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span style="font-size:17px;font-weight:800;letter-spacing:-0.02em;">Extensions &amp; Post-Export Pipelines</span>
+            <h2 style="margin:0;font-size:17px;font-weight:800;letter-spacing:-0.02em;">Extensions &amp; Post-Export Pipelines</h2>
             <span id="extStatusChip" class="status-chip"><span class="dot-sm"></span>Checking extensions…</span>
           </div>
           <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">
-            Connect external HTTP extensions (slicers, print-farm hooks, custom CAD bots, or companion automation apps) via <code>ORBITSCAN_EXTENSION_URLS</code>.
+            Chain 6 built-in manufacturing extensions (DFM, Cost/Margin, CNC DXF/SVG, Batch .3mf Nesting, Bambu Slicer, Webhook) or plug in external HTTP apps via <code>ORBITSCAN_EXTENSION_URLS</code>.
           </div>
         </div>
         <div class="row-auto" style="gap:9px;">
           <a id="extDocsLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">Extension Docs ↗</a>
           <button id="btnRefreshExtensions" class="sm primary">↻ Refresh Extensions</button>
+        </div>
+      </div>
+
+      <!-- Quick-Start Banner (shown at TOP when 0 extensions are live so users immediately see how to launch them!) -->
+      <div id="extEmptyState" class="ext-empty" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div style="font-size:16px;font-weight:800;color:var(--text);">Start Your Local Manufacturing Extensions (1 Command)</div>
+            <div style="font-size:13px;color:var(--muted);margin-top:4px;max-width:740px;">
+              6 built-in extensions were discovered locally (<code>dfm-inspector</code>, <code>cost-estimator</code>, <code>cnc-cam-prep</code>, <code>production-batch</code>, <code>bambu-studio</code>, <code>webhook-example</code>) — start them locally on <code>127.0.0.1</code>, then click <b>Refresh Extensions</b>.
+            </div>
+          </div>
+          <button type="button" id="btnCopyRunAllExt" class="sm primary">📋 Copy Launch Command</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <div style="font-size:12px;font-weight:700;color:#cbd5e1;">Launch all 6 local manufacturing extensions (ports 8510–8545):</div>
+          <code class="ext-code">.venv/bin/python extensions/run_all.py</code>
+        </div>
+        <div class="ext-idea-grid">
+          <div class="ext-idea-card">
+            <div style="font-weight:700;font-size:13px;color:var(--cyan);">🔍 DFM &amp; 💰 Cost Estimator (8530 / 8535)</div>
+            <div style="font-size:12px;color:var(--muted);">Audit overhangs, bed fit &amp; wall thickness, then calculate FDM/SLA/SLS/CNC unit cost &amp; volume price breaks.</div>
+          </div>
+          <div class="ext-idea-card">
+            <div style="font-weight:700;font-size:13px;color:var(--green);">🏭 Batch .3mf &amp; 🖨️ Bambu Slicer (8545 / 8520)</div>
+            <div style="font-size:12px;color:var(--muted);">Auto-nest multi-copy <code>.3mf</code> farm plates + serialized Job Travelers and open directly in Bambu Studio / OrcaSlicer.</div>
+          </div>
+          <div class="ext-idea-card">
+            <div style="font-weight:700;font-size:13px;color:var(--amber);">🛠️ CNC DXF/SVG &amp; 🔗 Webhooks (8540 / 8510)</div>
+            <div style="font-size:12px;color:var(--muted);">Size raw stock, export millimeter DXF R12 / SVG blueprints, or connect storefront &amp; custom HTTP extensions.</div>
+          </div>
         </div>
       </div>
 
@@ -1920,34 +1961,6 @@
         </div>
       </div>
 
-      <!-- Open-Source Empty State (shown when 0 extensions are connected) -->
-      <div id="extEmptyState" class="ext-empty" style="display:none;">
-        <div>
-          <div style="font-size:16px;font-weight:800;color:var(--text);">No Extensions Connected Yet</div>
-          <div style="font-size:13px;color:var(--muted);margin-top:4px;max-width:740px;">
-            OrbitScan Studio keeps the core scanner 100% open-source and vendor-neutral. Plug in any HTTP extension to automatically receive your calibrated millimeter STL, dimensions, and sharpest photos.
-          </div>
-        </div>
-        <div class="ext-idea-grid">
-          <div class="ext-idea-card">
-            <div style="font-weight:700;font-size:13px;color:var(--cyan);">1. Built-in Webhook Example</div>
-            <div style="font-size:12px;color:var(--muted);">Run the included reference server in <code>extensions/webhook_example/</code> to test end-to-end STL export, job logs, and downloadable artifacts.</div>
-          </div>
-          <div class="ext-idea-card">
-            <div style="font-weight:700;font-size:13px;color:var(--green);">2. Slicer &amp; Print-Farm Hooks</div>
-            <div style="font-size:12px;color:var(--muted);">Forward calibrated STLs straight into OrcaSlicer, PrusaSlicer, OctoPrint, or Moonraker with custom filament and tolerance fields.</div>
-          </div>
-          <div class="ext-idea-card">
-            <div style="font-weight:700;font-size:13px;color:var(--amber);">3. Companion Automation Apps</div>
-            <div style="font-size:12px;color:var(--muted);">Connect optional external CAD replication, quoting, or e-commerce automation services using the standard <code>/manifest.json</code> contract.</div>
-          </div>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:7px;">
-          <div style="font-size:12px;font-weight:700;color:#cbd5e1;">Quick Start — connect a local extension server:</div>
-          <code class="ext-code">ORBITSCAN_EXTENSION_URLS=http://127.0.0.1:8500 .venv/bin/python -m backend.server</code>
-        </div>
-      </div>
-
       <!-- Connected / Discovered Extensions Workspace -->
       <div id="extWorkspace" class="ext-grid" style="display:none;">
         <!-- Left Sidebar: Extension List -->
@@ -1977,11 +1990,15 @@
             </div>
 
             <!-- Offline hint when a local manifest exists on disk but isn't running yet -->
-            <div id="extOfflineNotice" class="panel-sub" style="display:none;border-color:rgba(245,158,11,0.4);">
-              <div style="font-weight:700;font-size:13px;color:#fbbf24;">Extension Not Running Yet</div>
-              <div style="font-size:12.5px;color:var(--muted);">
-                This extension manifest was discovered locally, but no live server URL is connected. Start its HTTP server and add its URL to <code>ORBITSCAN_EXTENSION_URLS</code>, then click <b>Refresh Extensions</b>.
+            <div id="extOfflineNotice" class="panel-sub" style="display:none;border-color:rgba(245,158,11,0.45);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="font-weight:700;font-size:13px;color:#fbbf24;">Extension Not Running Yet</div>
+                <button type="button" id="btnCopySingleExtCmd" class="sm ghost">📋 Copy Start Command</button>
               </div>
+              <div id="extOfflineNoticeDetail" style="font-size:12.5px;color:var(--muted);">
+                Start this local extension server, then click <b>Refresh Extensions</b>.
+              </div>
+              <code id="extOfflineCmdCode" class="ext-code" style="font-size:11.5px;">.venv/bin/python extensions/run_all.py</code>
             </div>
 
             <!-- Active Extension Run Form -->
@@ -2034,16 +2051,16 @@
   </section>
 
   <!-- Toast Notification Stack -->
-  <div id="toastStack" class="toast-stack"></div>
+  <div id="toastStack" class="toast-stack" role="status" aria-live="polite"></div>
 
   <!-- Full-Screen Image Lightbox Modal -->
-  <div id="imageModal" class="modal-backdrop">
+  <div id="imageModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Full Image Preview">
     <div class="modal-card">
       <div class="modal-head">
         <span id="modalTitle" style="font-weight:700;font-size:13px;">Preview</span>
         <div class="row-auto">
           <a id="modalOpenRaw" class="link-btn sm" target="_blank" style="padding:4px 9px;font-size:11.5px;">Open Full Image ↗</a>
-          <button id="btnCloseModal" class="sm">Close</button>
+          <button id="btnCloseModal" class="sm ghost">✕ Close</button>
         </div>
       </div>
       <div class="modal-body">
@@ -2053,14 +2070,14 @@
   </div>
 
   <!-- Always-On Service & Push Alerts Modal -->
-  <div id="alertsModal" class="modal-backdrop">
+  <div id="alertsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Always-On Service and Push Alerts">
     <div class="modal-card alerts-card">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
           <span style="font-weight:800;font-size:14px;">🔔 Always-On Service &amp; Push Alerts</span>
           <span id="alertsModalStatusBadge" class="badge b-muted">Checking…</span>
         </div>
-        <button id="btnCloseAlerts" class="sm">Close</button>
+        <button id="btnCloseAlerts" class="sm ghost">✕ Close</button>
       </div>
 
       <div class="alerts-body">
@@ -2087,7 +2104,7 @@
               <div style="font-size:10.5px;color:var(--muted);">Master notification switch</div>
             </div>
             <label class="switch">
-              <input type="checkbox" id="notifEnabled" checked />
+              <input type="checkbox" id="notifEnabled" aria-label="Enable Alerts" checked />
               <span class="slider"></span>
             </label>
           </div>
@@ -2097,7 +2114,7 @@
               <div style="font-size:10.5px;color:var(--muted);">Native banner + Glass chime</div>
             </div>
             <label class="switch">
-              <input type="checkbox" id="notifMacos" checked />
+              <input type="checkbox" id="notifMacos" aria-label="macOS Notification Center" checked />
               <span class="slider"></span>
             </label>
           </div>
@@ -2123,7 +2140,7 @@
                 <div style="font-size:10.5px;color:var(--muted);">Subtle Web Audio alert tone</div>
               </div>
               <label class="switch">
-                <input type="checkbox" id="notifChimeEnabled" checked />
+                <input type="checkbox" id="notifChimeEnabled" aria-label="STL Completion Chime" checked />
                 <span class="slider"></span>
               </label>
             </div>
@@ -2164,12 +2181,6 @@
           </div>
         </div>
 
-        <!-- Save & Test Actions -->
-        <div class="row-auto" style="justify-content:flex-end;">
-          <button type="button" id="btnSendTestAlert">Send Test Alert</button>
-          <button type="button" id="btnSaveNotifConfig" class="primary">Save Settings</button>
-        </div>
-
         <!-- Recent Alerts Log -->
         <div class="panel-sub">
           <div class="panel-title">
@@ -2184,18 +2195,24 @@
           </div>
         </div>
       </div>
+
+      <!-- Sticky Footer so Save Settings is always visible without scrolling -->
+      <div class="onboard-footer" style="justify-content:flex-end;">
+        <button type="button" id="btnSendTestAlert" class="sm">Send Test Alert</button>
+        <button type="button" id="btnSaveNotifConfig" class="primary sm">Save Settings</button>
+      </div>
     </div>
   </div>
 
   <!-- Unified Rig & Bench Connections Modal (Phase 3) -->
-  <div id="connectionsModal" class="modal-backdrop">
+  <div id="connectionsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Hardware Rig and Bench Connections">
     <div class="modal-card conn-card">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
           <span style="font-weight:800;font-size:14.5px;">⚡ Hardware Rig &amp; Bench Connections</span>
           <span id="connRigStatusBadge" class="badge b-muted">Rig Offline</span>
         </div>
-        <button id="btnCloseConnections" class="sm" aria-label="Close Connections Panel">Close</button>
+        <button id="btnCloseConnections" class="sm ghost" aria-label="Close Connections Panel">✕ Close</button>
       </div>
 
       <div class="alerts-body">
@@ -2386,7 +2403,7 @@
   </div>
 
   <!-- Print Your Scanner (.3mf Plates & Direct Slicer Launcher) Modal -->
-  <div id="printScannerModal" class="modal-backdrop" role="dialog" aria-label="Print Your OrbitScan Scanner">
+  <div id="printScannerModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Print Your OrbitScan Scanner">
     <div class="modal-card" style="max-width:760px;">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
@@ -2406,10 +2423,10 @@
           </select>
         </div>
         <div id="printKitFilterBar" class="kit-filter-bar" role="tablist" aria-label="Hardware Version Filter">
-          <button type="button" class="kit-filter-pill active" data-kit-filter="all">All Versions</button>
-          <button type="button" class="kit-filter-pill" data-kit-filter="manual">Manual ($0 HW / Bearing)</button>
-          <button type="button" class="kit-filter-pill" data-kit-filter="compact">AutoRig Compact</button>
-          <button type="button" class="kit-filter-pill" data-kit-filter="xl">AutoRig XL</button>
+          <button type="button" role="tab" aria-selected="true" class="kit-filter-pill active" data-kit-filter="all">All Versions</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="manual">Manual ($0 HW / Bearing)</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="compact">AutoRig Compact</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="xl">AutoRig XL</button>
         </div>
         <div id="printModalKitsList" style="display:flex;flex-direction:column;gap:10px;">
           <div style="font-size:12px;color:var(--muted);">Loading print-ready kits…</div>
@@ -2419,7 +2436,7 @@
   </div>
 
   <!-- 3-Step Guided Onboarding Wizard Modal (Connect iPhone LAST, right before first scan) -->
-  <div id="onboardingModal" class="modal-backdrop" role="dialog" aria-label="OrbitScan Studio Guided Setup">
+  <div id="onboardingModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="OrbitScan Studio Guided Setup">
     <div class="modal-card onboard-card">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
@@ -2429,10 +2446,10 @@
         <button type="button" id="btnOnboardSkip" class="sm ghost">Skip Setup</button>
       </div>
 
-      <div class="onboard-steps" role="tablist">
-        <button type="button" class="onboard-step-pill active" data-ob-step="1">1. Scan Mode &amp; Printer</button>
-        <button type="button" class="onboard-step-pill" data-ob-step="2">2. AI &amp; CAD (Optional)</button>
-        <button type="button" class="onboard-step-pill" data-ob-step="3">3. Connect iPhone &amp; Scan</button>
+      <div class="onboard-steps" role="tablist" aria-label="Setup Steps">
+        <button type="button" role="tab" aria-selected="true" class="onboard-step-pill active" data-ob-step="1">1. Scan Mode &amp; Printer</button>
+        <button type="button" role="tab" aria-selected="false" class="onboard-step-pill" data-ob-step="2">2. AI &amp; CAD (Optional)</button>
+        <button type="button" role="tab" aria-selected="false" class="onboard-step-pill" data-ob-step="3">3. Connect iPhone &amp; Scan</button>
       </div>
 
       <div class="alerts-body" style="padding:18px 20px;">
@@ -2559,7 +2576,7 @@
               </div>
               <div class="usb-status-row" style="justify-content:center;">
                 <span id="onboardUsbBadge" class="badge b-muted">No USB-C</span>
-                <button type="button" id="btnOnboardRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:26px;" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
+                <button type="button" id="btnOnboardRefreshNet" class="ghost sm" style="padding:3px 8px;font-size:11px;min-height:28px;" aria-label="Refresh Wi-Fi and USB-C interfaces" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
               </div>
               <div class="transport-switch" role="group" aria-label="Onboarding iPhone Transport">
                 <button type="button" class="transport-btn active" data-transport="wifi">Wi-Fi</button>
@@ -2575,29 +2592,30 @@
               <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
               <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). If Wi-Fi hangs, switch to <b>USB-C Direct</b>.</div>
             </div>
-            <div style="display:flex;flex-direction:column;gap:10px;">
-              <div class="panel-sub" style="padding:13px 14px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span style="font-weight:800;font-size:13px;color:var(--cyan);">Native iOS App (orbitscan-ios)</span>
-                  <span class="badge b-a">MPL-2.0</span>
-                </div>
-                <ul class="tips" style="margin-top:4px;">
-                  <li><b>48MP HEIF / ProRAW</b> + manual ISO, shutter &amp; focus lock</li>
-                  <li><b>LiDAR depth map</b> + motion gravity/pitch metadata</li>
-                  <li><b>QR / LAN / Bonjour</b> instant pairing</li>
-                </ul>
-                <a class="link-btn sm primary" href="https://github.com/hone1er/orbitscan-ios" target="_blank" rel="noopener noreferrer">Get orbitscan-ios on GitHub ↗</a>
-              </div>
-              <div class="panel-sub" style="padding:11px 13px;gap:7px;">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div class="panel-sub" style="padding:10px 12px;gap:6px;">
                 <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Prep</div>
-                <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.4;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
-                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <span><b>1. Clear Framing:</b> Keep the whole part centered in view.</span></label>
-                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <span><b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</span></label>
-                <label class="check-pill" style="padding:7px 10px;font-size:11.5px;"><input type="checkbox" id="obChkLight" checked /> <span><b>3. Even Lighting:</b> Avoid harsh glare; dust glossy black plastic lightly.</span></label>
+                <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.35;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
+                <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <span><b>1. Clear Framing:</b> Keep the whole part centered in view.</span></label>
+                <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <span><b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</span></label>
+                <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkLight" checked /> <span><b>3. Even Lighting:</b> Avoid harsh glare; dust glossy black plastic lightly.</span></label>
               </div>
+              <details class="drawer subtle" style="border-radius:11px;">
+                <summary style="padding:9px 12px;font-size:12px;">
+                  <span>📱 Optional Native iOS App (<code>orbitscan-ios</code> · ProRAW + LiDAR)</span>
+                  <span class="chev">▶</span>
+                </summary>
+                <div class="drawer-body" style="padding:10px 12px;gap:8px;">
+                  <ul class="tips" style="margin:0;">
+                    <li><b>48MP HEIF / ProRAW</b> + manual ISO, shutter &amp; focus lock</li>
+                    <li><b>LiDAR depth map</b> + motion gravity/pitch metadata &amp; Bonjour pairing</li>
+                  </ul>
+                  <a class="link-btn sm primary" href="https://github.com/hone1er/orbitscan-ios" target="_blank" rel="noopener noreferrer">Get orbitscan-ios on GitHub ↗</a>
+                </div>
+              </details>
             </div>
           </div>
-          <div class="panel-sub" style="padding:11px 13px;">
+          <div class="panel-sub" style="padding:9px 12px;">
             <div class="row-auto" style="justify-content:space-between;align-items:center;">
               <span style="font-size:12px;font-weight:700;color:var(--text);">Network &amp; USB-C Connection Diagnostics</span>
               <button type="button" id="btnOnboardDiagnostics" class="sm primary">Run Connection Diagnostics</button>
@@ -2618,14 +2636,14 @@
   </div>
 
   <!-- Universal mcp.json Configuration Modal -->
-  <div id="mcpConfigModal" class="modal-backdrop" role="dialog" aria-label="Universal MCP Configuration">
+  <div id="mcpConfigModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Universal MCP Configuration">
     <div class="modal-card conn-card">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
           <span style="font-weight:800;font-size:14.5px;">📋 Universal Agent <code>mcp.json</code></span>
           <span class="badge b-pass">orbitscan-mesh + CAD MCP</span>
         </div>
-        <button type="button" id="btnCloseMcpModal" class="sm">Close</button>
+        <button type="button" id="btnCloseMcpModal" class="sm ghost">✕ Close</button>
       </div>
       <div class="alerts-body">
         <div style="font-size:12.5px;color:var(--muted);">
@@ -2773,8 +2791,17 @@
 
     function showToast(title, body = "", tone = "info", durationMs = 4500) {
       const stack = document.getElementById("toastStack");
+      if (!stack) return;
+      // Deduplicate by title & cap stack to 3 visible toasts so forms stay unobstructed
+      Array.from(stack.children).forEach(existing => {
+        if (existing.dataset.toastTitle === String(title)) existing.remove();
+      });
+      while (stack.children.length >= 3) {
+        stack.firstElementChild?.remove();
+      }
       const item = document.createElement("div");
       item.className = `toast-item ${tone}`;
+      item.dataset.toastTitle = String(title);
       item.innerHTML = `<div class="toast-head"><div class="t-title">${escHtml(title)}</div><button type="button" class="toast-close" aria-label="Dismiss notification">×</button></div>${body ? `<div class="t-body">${escHtml(body)}</div>` : ""}`;
       item.querySelector(".toast-close")?.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -3498,7 +3525,7 @@
           const card = document.createElement("div");
           card.className = `frame-card ${verdict}`;
           card.innerHTML = `
-            <button class="del-btn" title="Delete frame" data-id="${escHtml(f.id)}">×</button>
+            <button class="del-btn" aria-label="Delete frame" title="Delete frame" data-id="${escHtml(f.id)}">×</button>
             <img src="${escHtml(f.thumb_url)}" loading="lazy" alt="Frame" />
             <div class="frame-meta">
               <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -3970,10 +3997,16 @@
         recBtn.className = autoScanRunning ? "danger" : "emerald";
 
         const heroBtn = document.getElementById("btnHeroMotorizedScan");
-        heroBtn.classList.toggle("running", autoScanRunning);
-        heroBtn.textContent = autoScanRunning
-          ? `■ Stop 360° Scan (${autoScan.completed_shots}/${autoScan.total_shots})`
-          : "● Start Motorized 360° Scan [R]";
+        const heroTestBtn = document.getElementById("btnTestRigButtonHero");
+        const showRigHero = Boolean(rig?.connected || autoScanRunning);
+        if (heroBtn) {
+          heroBtn.style.display = showRigHero ? "inline-flex" : "none";
+          heroBtn.classList.toggle("running", autoScanRunning);
+          heroBtn.textContent = autoScanRunning
+            ? `■ Stop 360° Scan (${autoScan.completed_shots}/${autoScan.total_shots})`
+            : "● Start Motorized 360° Scan [R]";
+        }
+        if (heroTestBtn) heroTestBtn.style.display = showRigHero ? "inline-flex" : "none";
       }
     }
 
@@ -4703,16 +4736,20 @@
       if (summaryEl) summaryEl.textContent = `${extensionsList.length} found`;
       listEl.innerHTML = "";
       extensionsList.forEach(ext => {
-        const card = document.createElement("div");
+        const card = document.createElement("button");
+        card.type = "button";
         card.className = "ext-card" + (ext.id === selectedExtId ? " selected" : "");
+        card.setAttribute("aria-pressed", ext.id === selectedExtId ? "true" : "false");
+        const portLabel = ext.url ? ext.url.replace(/^https?:\/\//i, "") : "";
         card.innerHTML = `
           <div class="ext-icon">${escHtml(ext.icon || "🔌")}</div>
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <span style="font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(ext.name || ext.id)}</span>
+              <span style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escHtml(ext.name || ext.id)}">${escHtml(ext.name || ext.id)}</span>
               <span class="badge ${ext.connected ? "b-pass" : "b-muted"}">${ext.connected ? "Live" : "Offline"}</span>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);line-height:1.4;">${escHtml(ext.description || ext.url || "HTTP extension")}</div>
+            <div class="ext-desc-clamp" style="font-size:11.5px;color:var(--muted);line-height:1.38;">${escHtml(ext.description || ext.url || "HTTP extension")}</div>
+            ${portLabel ? `<div style="font-size:10.5px;color:var(--cyan);font-family:ui-monospace,monospace;">${escHtml(portLabel)}</div>` : ""}
           </div>
         `;
         card.addEventListener("click", () => selectExtension(ext.id, true));
@@ -4816,6 +4853,15 @@
       }
 
       document.getElementById("extOfflineNotice").style.display = ext.connected ? "none" : "flex";
+      if (!ext.connected) {
+        const detailEl = document.getElementById("extOfflineNoticeDetail");
+        const cmdEl = document.getElementById("extOfflineCmdCode");
+        const singleCmd = `.venv/bin/python extensions/run_all.py --only ${ext.id}`;
+        if (detailEl) {
+          detailEl.innerHTML = `Expected endpoint: <code>${escHtml(ext.url || "http://127.0.0.1:8530")}</code>. Start this extension (or launch all 6 via <code>extensions/run_all.py</code>), then click <b>Refresh Extensions</b>.`;
+        }
+        if (cmdEl) cmdEl.textContent = singleCmd;
+      }
       document.getElementById("extRunFormWrap").style.display = ext.connected ? "flex" : "none";
       document.getElementById("extJobsCard").style.display = ext.connected ? "flex" : "none";
       document.getElementById("extRunStatusMsg").textContent = "";
@@ -4926,10 +4972,12 @@
       }
       listEl.innerHTML = "";
       extJobs.forEach(j => {
-        const card = document.createElement("div");
+        const card = document.createElement("button");
+        card.type = "button";
         card.className = "ext-job-card"
           + (j.job_id === selectedExtJobId ? " selected" : "")
           + (j.needs_reply ? " needs-reply" : "");
+        card.style.cssText = "width:100%;text-align:left;color:var(--text);";
         const pct = typeof j.progress === "number" ? ` · ${Math.round(j.progress)}%` : "";
         card.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -5214,7 +5262,7 @@
               include_session_stl: false,
               forward_upstream_artifacts: true,
               promote_upstream_mesh: true,
-              fields: { process: "3-Axis CNC Milling", material: "6061-T6 Aluminum (CNC)", batch_qty: 10, target_margin_pct: 55 },
+              fields: { process: "3-Axis CNC Milling", material: "6061-T6 Aluminum (CNC)", batch_qty: 10, machine_rate_usd_hr: 75, target_margin_pct: 55 },
               input_mappings: [{ source: "prev.outputs.cam_summary", target_field: "notes", mode: "field" }],
             },
           ],
@@ -5422,6 +5470,7 @@
         upBtn.className = "sm ghost";
         upBtn.textContent = "↑";
         upBtn.disabled = idx === 0;
+        upBtn.setAttribute("aria-label", `Move step ${idx + 1} up`);
         upBtn.title = "Move step up";
         upBtn.addEventListener("click", () => {
           if (idx <= 0) return;
@@ -5437,6 +5486,7 @@
         downBtn.className = "sm ghost";
         downBtn.textContent = "↓";
         downBtn.disabled = idx >= steps.length - 1;
+        downBtn.setAttribute("aria-label", `Move step ${idx + 1} down`);
         downBtn.title = "Move step down";
         downBtn.addEventListener("click", () => {
           if (idx >= steps.length - 1) return;
@@ -5609,19 +5659,23 @@
           fieldsGrid.className = "field-grid-2";
           if (!step.fields || typeof step.fields !== "object") step.fields = {};
 
+          const isCncProcess = String(step.fields.process || "").toLowerCase().includes("cnc");
           extFields.forEach((f, fIdx) => {
             const fname = String(f.name || `field_${fIdx}`);
+            if (isCncProcess && ["infill_pct", "wall_loops", "printer_bed"].includes(fname)) return;
             const ftype = String(f.type || "text").toLowerCase();
             const fWrap = document.createElement("div");
             fWrap.className = "field";
             if (ftype === "textarea") fWrap.style.gridColumn = "1 / -1";
             const curVal = step.fields[fname] !== undefined ? step.fields[fname] : f.default;
+            const fieldDomId = `pipeStep_${idx}_${fname.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
             if (ftype === "checkbox") {
               const lbl = document.createElement("label");
               lbl.className = "check-pill";
               const inp = document.createElement("input");
               inp.type = "checkbox";
+              inp.id = fieldDomId;
               inp.checked = Boolean(curVal);
               step.fields[fname] = inp.checked;
               inp.addEventListener("change", () => { step.fields[fname] = inp.checked; });
@@ -5630,6 +5684,7 @@
               fWrap.appendChild(lbl);
             } else {
               const lbl = document.createElement("label");
+              lbl.htmlFor = fieldDomId;
               lbl.textContent = `${f.label || fname}${f.required ? " *" : ""}`;
               fWrap.appendChild(lbl);
               let ctrl;
@@ -5648,7 +5703,10 @@
                 });
                 ctrl.value = curVal != null ? String(curVal) : (ctrl.options[0]?.value || "");
                 step.fields[fname] = ctrl.value;
-                ctrl.addEventListener("change", () => { step.fields[fname] = ctrl.value; });
+                ctrl.addEventListener("change", () => {
+                  step.fields[fname] = ctrl.value;
+                  if (fname === "process") renderPipelineSteps();
+                });
               } else if (ftype === "textarea") {
                 ctrl = document.createElement("textarea");
                 ctrl.rows = 2;
@@ -5665,6 +5723,8 @@
                   step.fields[fname] = ftype === "number" ? (ctrl.value === "" ? null : Number(ctrl.value)) : ctrl.value;
                 });
               }
+              ctrl.id = fieldDomId;
+              ctrl.setAttribute("aria-label", `${f.label || fname} (Step ${idx + 1})`);
               fWrap.appendChild(ctrl);
             }
             fieldsGrid.appendChild(fWrap);
@@ -5917,7 +5977,38 @@
       activePipelineDraft = null;
       await fetchPipelines();
     }));
+    document.getElementById("btnCopyRunAllExt")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(".venv/bin/python extensions/run_all.py");
+        showToast("Copied launch command", "Run in terminal, then click Refresh Extensions.", "ok");
+      } catch (_) {
+        showToast("Launch command", ".venv/bin/python extensions/run_all.py", "info");
+      }
+    });
+    document.getElementById("btnCopySingleExtCmd")?.addEventListener("click", async () => {
+      const cmd = document.getElementById("extOfflineCmdCode")?.textContent || ".venv/bin/python extensions/run_all.py";
+      try {
+        await navigator.clipboard.writeText(cmd);
+        showToast("Copied start command", cmd, "ok");
+      } catch (_) {
+        showToast("Start command", cmd, "info");
+      }
+    });
     document.getElementById("btnPipeRun")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Running…", async () => {
+      // Preflight: warn cleanly if any pipeline step targets an offline extension!
+      const offlineIds = (activePipelineDraft?.steps || [])
+        .map(s => s.extension_id)
+        .filter((eid, i, arr) => eid && arr.indexOf(eid) === i)
+        .filter(eid => !extensionsList.some(ext => ext.id === eid && ext.connected));
+      if (offlineIds.length > 0) {
+        showToast(
+          "Start offline extensions first",
+          `Offline: ${offlineIds.join(", ")}. Run: .venv/bin/python extensions/run_all.py`,
+          "warn",
+          6500
+        );
+        return;
+      }
       const saved = await saveCurrentPipeline();
       if (!saved?.id) return;
       const sid = document.getElementById("pipeSessionSelect")?.value || currentSession?.id || null;
@@ -6128,6 +6219,8 @@
     connectionsModal.addEventListener("click", (e) => { if (e.target === connectionsModal) closeConnectionsModal(); });
     document.getElementById("btnConnectionsModal").addEventListener("click", () => {
       connectionsModal.classList.add("show");
+      const body = connectionsModal.querySelector(".alerts-body");
+      if (body) body.scrollTop = 0;
       fetchRigStatusOnce();
       refreshSystemNetworkInfo();
     });
@@ -6332,9 +6425,11 @@
         const lanHint = document.getElementById("lanUrlHint");
         const obUrl = document.getElementById("onboardBenchUrl");
         const connUrl = document.getElementById("connBenchUrl");
+        const statusPh = document.getElementById("statusPhone");
         if (lanHint) lanHint.textContent = waitMsg;
         if (obUrl) obUrl.textContent = waitMsg;
         if (connUrl) connUrl.textContent = waitMsg;
+        if (statusPh && !statusPh.classList.contains("online")) statusPh.textContent = "Waiting for USB-C iPhone link…";
       } else {
         if (qrPhonePh) qrPhonePh.style.display = "none";
         if (obPh) obPh.style.display = "none";
@@ -6818,7 +6913,9 @@
     function setPrintKitFilter(filter) {
       activePrintKitFilter = filter || "all";
       document.querySelectorAll("#printKitFilterBar .kit-filter-pill").forEach(btn => {
-        btn.classList.toggle("active", btn.dataset.kitFilter === activePrintKitFilter);
+        const isAct = btn.dataset.kitFilter === activePrintKitFilter;
+        btn.classList.toggle("active", isAct);
+        btn.setAttribute("aria-selected", isAct ? "true" : "false");
       });
       const modalList = document.getElementById("printModalKitsList");
       if (modalList && lastPrintKitsResponse) {
@@ -6990,7 +7087,7 @@
             openBtn.type = "button";
             openBtn.className = "sm ghost";
             openBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:5px 8px;";
-            openBtn.textContent = `🖨 Open P1 in ${slicerLabel}`;
+            openBtn.textContent = `🖨 Open Plate 1 in ${slicerLabel}`;
             openBtn.addEventListener("click", () => openPlateInSlicer(kit.id, 1, openBtn));
             actionsWrap.appendChild(openBtn);
           }
@@ -6998,7 +7095,7 @@
           const dlLink = document.createElement("a");
           dlLink.className = "link-btn primary";
           dlLink.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/download?${queryStr}`;
-          dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;background:linear-gradient(135deg,#0891b2,var(--blue));border:none;color:#fff;";
+          dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;background:linear-gradient(135deg,#0369a1,#1d4ed8);border:none;color:#fff;";
           dlLink.textContent = "⬇ Download Kit (.zip)";
           actionsWrap.appendChild(dlLink);
 
@@ -7060,22 +7157,32 @@
       });
     }
 
-    function openPrintScannerModal(initialFilter = null) {
+    let returnToOnboardingAfterPrintModal = false;
+    function openPrintScannerModal(initialFilter = null, fromOnboarding = false) {
+      returnToOnboardingAfterPrintModal = Boolean(fromOnboarding);
       if (initialFilter) setPrintKitFilter(initialFilter);
       const m = document.getElementById("printScannerModal");
-      if (m) m.classList.add("show");
+      if (m) {
+        m.classList.add("show");
+        const body = m.querySelector(".alerts-body");
+        if (body) body.scrollTop = 0;
+      }
       fetchLocalSlicers().then(() => fetchPrintKits());
     }
     function closePrintScannerModal() {
       const m = document.getElementById("printScannerModal");
       if (m) m.classList.remove("show");
+      if (returnToOnboardingAfterPrintModal) {
+        returnToOnboardingAfterPrintModal = false;
+        openOnboardingModal(1);
+      }
     }
-    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all"));
-    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all"));
+    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all", false));
+    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all", false));
     document.getElementById("btnOnboardPrintScanner")?.addEventListener("click", () => {
       const hwToFilter = { handheld: "all", manual: "manual", compact: "compact", xl_450: "xl" };
       closeOnboardingModal(false);
-      openPrintScannerModal(hwToFilter[onboardingHwChoice] || "all");
+      openPrintScannerModal(hwToFilter[onboardingHwChoice] || "all", true);
     });
     document.getElementById("btnClosePrintScanner")?.addEventListener("click", closePrintScannerModal);
     document.getElementById("printScannerModal")?.addEventListener("click", (e) => {
@@ -7334,8 +7441,10 @@
       onboardingStep = Math.max(1, Math.min(3, step));
       document.querySelectorAll(".onboard-step-pill").forEach(btn => {
         const n = Number(btn.dataset.obStep);
-        btn.classList.toggle("active", n === onboardingStep);
+        const isAct = n === onboardingStep;
+        btn.classList.toggle("active", isAct);
         btn.classList.toggle("done", n < onboardingStep);
+        btn.setAttribute("aria-selected", isAct ? "true" : "false");
       });
       document.querySelectorAll(".onboard-pane").forEach(p => {
         p.classList.toggle("active", Number(p.dataset.obPane) === onboardingStep);
@@ -7351,6 +7460,9 @@
     function openOnboardingModal(step = 1) {
       setOnboardingStep(step);
       onboardingModal.classList.add("show");
+      const body = onboardingModal.querySelector(".alerts-body");
+      if (body) body.scrollTop = 0;
+      document.getElementById("btnOnboardNext")?.focus();
     }
 
     function closeOnboardingModal(markDone = true) {
@@ -7483,6 +7595,18 @@
       badge.className = "badge " + (isLocal || isHarness ? "b-pass" : isExt ? "b-b" : "b-a");
       badge.textContent = isHarness ? "Local CLI Harness" : isLocal ? "Local · Private" : isExt ? "External CLI Agent" : "Cloud API";
 
+      const baseUrlInput = document.getElementById("cadAiBaseUrl");
+      if (baseUrlInput) {
+        const isGemini = provId === "google_gemini";
+        baseUrlInput.readOnly = isGemini;
+        baseUrlInput.title = isGemini ? "Pinned to official Google Gemini API (generativelanguage.googleapis.com/v1beta)" : "";
+      }
+      const discEl = document.getElementById("cadLocalDiscoveryStatus");
+      if (discEl && !isLocal) {
+        discEl.style.display = "none";
+        discEl.textContent = "";
+      }
+
       const provMeta = (cadAgentStatus?.providers || []).find(p => p.id === provId);
       if (provMeta && !fromStatus) {
         document.getElementById("cadAiBaseUrl").value = provMeta.default_base_url || "";
@@ -7560,14 +7684,16 @@
         const card = document.createElement("button");
         card.type = "button";
         card.className = "cad-adapter-card" + (ad.id === selectedCadAdapter ? " selected" : "");
-        const availCls = ad.available ? "b-pass" : (ad.kind === "mcp" ? "b-a" : "b-muted");
-        const availTxt = ad.available ? "Detected ✓" : (ad.kind === "mcp" ? "MCP Ready" : "Install / Path");
+        const isLocalCli = ad.kind === "cli" || ad.kind === "python";
+        const availCls = ad.available ? (isLocalCli ? "b-pass" : "b-a") : (ad.kind === "mcp" ? "b-a" : "b-muted");
+        const availTxt = ad.available ? (isLocalCli ? "Detected ✓" : "MCP Ready") : (ad.kind === "mcp" ? "MCP Ready" : "Install / Path");
+        const cleanDesc = String(ad.description || "").replace(/`/g, "");
         card.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;width:100%;">
             <span style="font-weight:700;font-size:12.5px;color:var(--text);">${escHtml(ad.name || ad.id)}</span>
-            <span class="badge ${availCls}" style="font-size:10px;">${escHtml(availTxt)}</span>
+            <span class="badge ${availCls}" style="font-size:10px;flex-shrink:0;">${escHtml(availTxt)}</span>
           </div>
-          <div style="font-size:11px;color:var(--muted);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escHtml(ad.description || "")}</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escHtml(cleanDesc)}</div>
         `;
         card.addEventListener("click", () => {
           selectedCadAdapter = ad.id;
@@ -7621,13 +7747,17 @@
         export: 4, handoff_ready: 4,
         done: 5, completed: 5, ready: 5,
       };
-      const curIdx = stageMap[String(stage || status || "").toLowerCase()] ?? -1;
-      const isErr = ["error", "failed"].includes(String(status || "").toLowerCase());
-      const isDone = ["completed", "done", "handoff_ready"].includes(String(status || "").toLowerCase());
+      const stageKey = String(stage || status || "").toLowerCase();
+      const statusKey = String(status || "").toLowerCase();
+      const curIdx = stageMap[stageKey] ?? -1;
+      const isErr = ["error", "failed"].includes(statusKey);
+      const isFullyDone = ["completed", "handoff_ready"].includes(statusKey) || (statusKey === "done" && (curIdx >= 4 || stageKey === "done"));
+      const isPartialDone = statusKey === "done" && curIdx >= 0 && curIdx < 4;
       document.querySelectorAll("#cadStageTrack .cad-stage-node").forEach((node, idx) => {
         node.className = "cad-stage-node";
-        if (isDone) node.classList.add("done");
+        if (isFullyDone) node.classList.add("done");
         else if (isErr && idx === Math.max(0, curIdx)) node.classList.add("error");
+        else if (isPartialDone && idx <= curIdx) node.classList.add("done");
         else if (idx < curIdx) node.classList.add("done");
         else if (idx === curIdx) node.classList.add("active");
       });
@@ -7645,8 +7775,10 @@
       }
       listEl.innerHTML = "";
       arr.slice(0, 10).forEach(j => {
-        const row = document.createElement("div");
+        const row = document.createElement("button");
+        row.type = "button";
         row.className = "ext-job-card" + (j.id === activeCadJobId ? " selected" : "");
+        row.style.cssText = "width:100%;text-align:left;color:var(--text);";
         row.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span style="font-weight:700;font-size:12.5px;">${escHtml(j.part_name || j.scan_id || j.id)}</span>
