@@ -4,8 +4,10 @@ OrbitScan Studio works with your iPhone in **two complementary ways** — choose
 
 | Capture Mode | Install Required? | License | Key Capabilities |
 |---|---|---|---|
-| **Native iOS Companion App** ([`hone1er/orbitscan-ios`](https://github.com/hone1er/orbitscan-ios)) | Xcode / TestFlight | **MPL-2.0** *(App Store compatible)* | Full **48 MP HEIF** capture (with ProRAW-paired HEIC upload), manual **ISO / shutter / focus / white-balance lock**, optional **LiDAR depth maps** (`AVDepthData`), **`CMMotionManager` gravity/pitch/roll metadata**, QR & `.local`/LAN IP pairing (plus Bonjour browser ready for mDNS-advertised hosts), and WebSocket AutoRig shutter sync |
-| **Instant Mobile Safari (`/phone`)** *(built into OrbitScan Studio)* | **Zero install!** | **AGPL-3.0-or-later** | Open `https://<your-mac>.local:8443/phone` on any iPhone, add to Home Screen, 3-Ring Tilt HUD, live AutoRig XL/Compact connection, and 1-press physical Start-Scan button sync |
+| **Native iOS Companion App** ([`hone1er/orbitscan-ios`](https://github.com/hone1er/orbitscan-ios)) | Xcode / TestFlight | **MPL-2.0** *(App Store compatible)* | Full **48 MP HEIF** capture (with ProRAW-paired HEIC upload), manual **ISO / shutter / focus / white-balance lock**, optional **LiDAR depth maps** (`AVDepthData`), **`CMMotionManager` gravity/pitch/roll metadata**, QR & `.local`/LAN IP/USB-C pairing (plus Bonjour browser), and WebSocket AutoRig shutter sync |
+| **Instant Mobile Safari (`/phone`)** *(built into OrbitScan Studio)* | **Zero install!** | **AGPL-3.0-or-later** | Open `https://<lan-ip-or-usb-ip>:8443/phone` (or `.local`) on any iPhone, add to Home Screen, Handheld or 3-Ring Tilt HUD, live AutoRig XL/Compact connection, and 1-press physical Start-Scan button sync |
+
+> Need help pairing over **Apple Silicon USB-C Direct Tether** or local Wi-Fi? See [**`docs/SETUP_GUIDE.md`**](SETUP_GUIDE.md).
 
 ---
 

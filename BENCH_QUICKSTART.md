@@ -10,7 +10,10 @@
 ## One-Time Setup (5 Minutes, Done Once)
 
 1. **Start OrbitScan Studio on Your Mac**: Run `./start_orbitscan.sh` (or install the optional always-on macOS LaunchAgent via `tools/service/install_service.sh`) so your Mac stays ready on port `8443`. Pick your **Target 3D Printer** in the sidebar and click **★ Set Default** so every finished scan automatically checks flat & 45° diagonal print-bed fit.
-2. **Add Bench Mode to iPhone Home Screen**: Open `https://<your-mac>.local:8443/phone` in Safari on your iPhone → tap **Share → Add to Home Screen** (`OrbitScan`). *(Accept the local self-signed HTTPS warning once on first visit.)*
+2. **Connect Your iPhone (USB-C Direct or Wi-Fi Home Screen)**:
+   - **Wi-Fi Bench Mode:** Scan the Studio QR code (direct LAN IP) or open `https://<your-mac>.local:8443/phone` in Safari → tap **Share → Add to Home Screen** (`OrbitScan`). *(Accept the local self-signed HTTPS warning once on first visit.)*
+   - **Apple Silicon USB-C Direct Tether:** Plug your iPhone into your Mac via USB-C and use the auto-detected **USB-C Direct** link in OrbitScan Studio for zero-congestion transfers (see [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md)).
+   - **No Motorized Rig Yet?** Start right away in **Handheld (No-Mat)** mode or print the **`$0` Upgradeable Manual Test Unit** ([`compact_manual_zero_hw`](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) — `879.9 g` PLA, 15°/30°/45°/60° locking phone arm, upgradeable to Motorized Compact later!).
 3. **Connect the Motorized Lazy Susan (Zero-Code Wi-Fi Setup)**:
    - Complete the pre-wiring multimeter voltage checks in [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) first!
    - On first boot (or anytime you **hold the physical Start-Scan button for `≥ 2 s` while powering on**), join the WPA2 **`OrbitScan-Rig-Setup`** Wi-Fi network from your phone (setup password printed on serial), open `http://192.168.4.1`, and enter your local Wi-Fi credentials, motor type (`28BYJ-48` or `NEMA17`), and elevation drive (**`Compact Servo 1:1`** or **`AutoRig XL Planetary NEMA 17 · PG10 10:1 / PG14 14:1`**).

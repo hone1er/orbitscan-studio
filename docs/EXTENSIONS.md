@@ -1,8 +1,8 @@
 # OrbitScan Studio — Extensions & Post-Export Pipelines
 
-OrbitScan Studio stays intentionally lean and vendor-neutral: its core focuses exclusively on **sub-millimeter 3D scanning, ArUco metrology, and print-ready CAD cleanup**.
+OrbitScan Studio stays intentionally lean and vendor-neutral: its core focuses exclusively on **sub-millimeter 3D scanning, ArUco metrology, print-ready CAD cleanup, and AI Mesh-to-CAD**.
 
-Whenever you want to automate what happens *after* a scan finishes—sending a cleaned STL to a slicer, uploading to a print farm (OctoPrint / Bambu / Prusa Connect), posting a webhook, running a custom CAD script, or connecting a standalone companion service such as **`orbitscan-shopify-extension`**—you can plug in an **HTTP Extension** using OrbitScan's open Extension Contract.
+Whenever you want to automate what happens *after* a scan finishes—sending a cleaned STL to **Bambu Studio / OrcaSlicer / PrusaSlicer**, uploading to a print farm (OctoPrint / Bambu / Prusa Connect), posting a webhook, running a custom CAD script, or connecting a standalone companion service such as **`orbitscan-shopify-extension`**—you can plug in one or more **HTTP Extensions** and chain them into multi-step pipelines using OrbitScan's open Extension Contract. *(New to OrbitScan Studio? Start with [`docs/SETUP_GUIDE.md`](SETUP_GUIDE.md).)*
 
 ---
 

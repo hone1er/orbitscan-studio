@@ -27,7 +27,8 @@ Fully audit-verified **Studio Edition** commercial desktop scanner chassis: **en
 
 > **Illustrated Step-by-Step Build & Wiring Diagrams:**
 > - **[Complete Assembly & Wiring Walkthrough (`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`)](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md)** — plain-English mechanical assembly order, multimeter buck check, TMC2209 `Vref` tuning, smoke test & phone Wi-Fi setup.
-> - **[Interactive Diagram Viewer (`docs/wiring/wiring_viewer.html`)](../../docs/wiring/wiring_viewer.html)** — zoomable tab switcher across all 4 guides.
+> - **[Interactive Diagram Viewer (`docs/wiring/wiring_viewer.html`)](../../docs/wiring/wiring_viewer.html)** — zoomable tab switcher across all 6 guides (AutoRig XL Dual-Stepper, Compact Silent Pro, and Compact Standard).
+> - **Want a `$0` Hardware Manual Test Build First?** `cad/motorized_rig/stl/` also includes 4 zero-hardware upgradeable manual parts (`15_zero_hw_glide_ring_r64.stl`, `16_zero_hw_608_bushing_x2.stl`, `17_manual_servo_bay_adapter.stl`, `18_manual_hardware_kit_zero_hw.stl`) pre-packed in [`cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md`](../print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) (`879.9 g` PLA, 15°/30°/45°/60° locking phone arm) that upgrade directly into this motorized rig later!
 > - **Beginner Visual Guides:** [Silent Pro 1.8° NEMA 17 (`PNG`)](../../docs/wiring/beginner_wiring_silent_pro.png) · [Standard 28BYJ-48 (`PNG`)](../../docs/wiring/beginner_wiring_standard.png)
 > - **Engineering Schematics (KiCad / IEEE):** [Silent Pro 1.8° NEMA 17 (`SVG` / `PNG`)](../../docs/wiring/schematic_silent_pro_nema17.png) · [Standard 28BYJ-48 (`SVG` / `PNG`)](../../docs/wiring/schematic_standard_28byj48.png)
 
