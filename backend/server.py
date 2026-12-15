@@ -805,6 +805,38 @@ async def security_and_auth_middleware(request: Request, call_next):
     if host_hdr and not _is_trusted_host(host_hdr, client_host):
         return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
 
+    # Cross-site request forgery (CSRF) protection on all mutating HTTP methods
+    if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-site mutating request rejected (Sec-Fetch-Site: cross-site)."},
+            )
+        origin_hdr = (request.headers.get("origin") or "").strip()
+        if origin_hdr:
+            if origin_hdr.lower() == "null":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-site mutating request rejected (Origin: null)."},
+                )
+            try:
+                origin_host = (urllib.parse.urlparse(origin_hdr).hostname or "").strip().lower()
+            except ValueError:
+                origin_host = ""
+            req_host = _extract_host_without_port(host_hdr)
+            origin_ok = bool(origin_host) and _is_trusted_host(origin_host, client_host)
+            if origin_ok and req_host and origin_host != req_host:
+                # Allow localhost <-> 127.0.0.1 loopback alias only when both are loopback
+                loopbacks = {"localhost", "127.0.0.1", "::1"}
+                if not (origin_host in loopbacks and req_host in loopbacks):
+                    origin_ok = False
+            if not origin_ok:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-site mutating request rejected (untrusted Origin header)."},
+                )
+
     path = request.url.path
     # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
     api_token = get_api_token()
