@@ -854,22 +854,28 @@ def _project_and_draw_meshes(
     all_tris: List[np.ndarray] = []
     all_shade: List[np.ndarray] = []
     all_rgb: List[np.ndarray] = []
+    all_z_bias: List[np.ndarray] = []
     per_mesh_cap = max(8000, max_faces // max(1, len(mesh_specs)))
-    for mesh, rgb in mesh_specs:
+    for mesh_idx, (mesh, rgb) in enumerate(mesh_specs):
         t, s, c = _collect_projected_tris(mesh, view_rot, rgb, global_center, max_faces=per_mesh_cap)
         if len(t):
             all_tris.append(t)
             all_shade.append(s)
             all_rgb.append(c)
+            # Slight depth tie-break bias in favor of the overlay CAD mesh (mesh_idx > 0) so coplanar
+            # matching faces render cleanly as Amber CAD while protruding scan differences still show in Cyan.
+            bias = (1e-3 * global_scale * mesh_idx) if len(mesh_specs) > 1 else 0.0
+            all_z_bias.append(np.full(len(t), bias, dtype=np.float64))
 
     if not all_tris:
         return
     tris = np.concatenate(all_tris, axis=0)
     shade = np.concatenate(all_shade, axis=0)
     rgb = np.concatenate(all_rgb, axis=0)
+    z_bias = np.concatenate(all_z_bias, axis=0)
 
     # Back-to-front painter's sort across all meshes together so scan/CAD overlaps sort accurately by depth
-    z_avg = tris[:, :, 2].mean(axis=1)
+    z_avg = tris[:, :, 2].mean(axis=1) + z_bias
     order = np.argsort(z_avg)
 
     px_scale = min(w, h) * 0.80 / max(global_scale, 1e-3)

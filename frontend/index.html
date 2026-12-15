@@ -1580,6 +1580,10 @@
                 <span class="role-pill role-mac">🖥 On Your Mac</span>
               </div>
               <div class="viewer-toolbar">
+                <div id="viewerModelToggle" class="seg-group" style="display:none;" role="group" aria-label="Switch 3D Viewport between Rebuilt CAD and Raw Scan">
+                  <button type="button" id="btnViewCadModel" class="sm active" title="Show latest AI-rebuilt / revised CAD solid">Rebuilt CAD</button>
+                  <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
+                </div>
                 <button id="btnMeasureTool" title="Click two points on the 3D part to measure distance in mm">Measure (mm)</button>
                 <button id="btnClearMeasure" style="display:none;">Clear</button>
                 <span id="viewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No model yet</span>
@@ -1981,9 +1985,13 @@
 
           <div id="cadComparisonBox" style="display:none;flex-direction:column;gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div class="section-kicker">Visual CAD Inspection &amp; Comparison (Click Image to Enlarge)</div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div class="section-kicker">Visual CAD Inspection &amp; Comparison (Click Image to Enlarge)</div>
+                <span id="cadComparisonRevBadge" class="badge b-pass" style="display:none;">Updated</span>
+              </div>
               <button type="button" id="btnOpenAnnotateFromPreview" class="sm ghost" style="padding:4px 10px;font-size:11.5px;">✏️ Annotate &amp; Request Changes</button>
             </div>
+            <div id="cadComparisonViewTabs" style="display:none;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Switch CAD inspection render view"></div>
             <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
           </div>
 
@@ -3623,6 +3631,43 @@
       document.getElementById("viewerDimsHud").textContent = "Millimeter Scale (1:1)";
     }
 
+    let viewerModelMode = "cad"; // "cad" (prefer promoted rebuilt_cad_mm.stl) | "scan" (raw scan)
+    let selectedCadPreviewViewName = null;
+
+    function syncViewerModelToggleUI(hasPromotedCad, revCount = 0) {
+      const grp = document.getElementById("viewerModelToggle");
+      const btnCad = document.getElementById("btnViewCadModel");
+      const btnScan = document.getElementById("btnViewScanModel");
+      if (!grp || !btnCad || !btnScan) return;
+      if (!hasPromotedCad) {
+        grp.style.display = "none";
+        return;
+      }
+      grp.style.display = "inline-flex";
+      btnCad.textContent = revCount > 0 ? `Rebuilt CAD (Rev #${revCount})` : "Rebuilt CAD";
+      btnCad.classList.toggle("active", viewerModelMode !== "scan");
+      btnScan.classList.toggle("active", viewerModelMode === "scan");
+    }
+
+    document.getElementById("btnViewCadModel")?.addEventListener("click", () => {
+      viewerModelMode = "cad";
+      if (currentSession?.metrology) {
+        renderMetrology(currentSession.metrology, currentSession.id, true, currentSession.cad_rebuild);
+      } else if (currentSession?.cad_rebuild?.stl_url) {
+        syncViewerModelToggleUI(true, Number(currentSession.cad_rebuild.revision_count || 0));
+        loadSTLIntoViewer(currentSession.cad_rebuild.stl_url, true);
+      }
+    });
+    document.getElementById("btnViewScanModel")?.addEventListener("click", () => {
+      viewerModelMode = "scan";
+      if (currentSession?.metrology) {
+        renderMetrology(currentSession.metrology, currentSession.id, true, currentSession.cad_rebuild);
+      } else if (currentSession?.id) {
+        syncViewerModelToggleUI(Boolean(currentSession?.cad_rebuild?.stl_url), Number(currentSession?.cad_rebuild?.revision_count || 0));
+        loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/calibrated_part_mm.stl`, true);
+      }
+    });
+
     function loadSTLIntoViewer(rawUrl, force = false) {
       if (!THREE || !STLLoader || !scene) {
         pendingStudioStlUrl = rawUrl;
@@ -3832,6 +3877,7 @@
 
     function renderSession(s, { switchedSession = false } = {}) {
       if (switchedSession) {
+        viewerModelMode = "cad";
         clearStudioMesh();
         reconLog.textContent = "Ready. Capture 24–60 crisp views on the calibration mat, then click Build.";
         progressFill.style.width = "0%";
@@ -3957,7 +4003,7 @@
 
       if (s.reconstruction) renderJob(s.reconstruction);
       if (s.metrology) {
-        renderMetrology(s.metrology, s.id, switchedSession);
+        renderMetrology(s.metrology, s.id, switchedSession, s.cad_rebuild);
       } else {
         lastMetrologyDims = null;
         document.getElementById("metrologyBox").style.display = "none";
@@ -3968,10 +4014,16 @@
         if (rescaleCard) rescaleCard.classList.remove("show");
         const btnJump = document.getElementById("btnJumpToRescale");
         if (btnJump) btnJump.style.display = "none";
-        const fallbackStl = s.cad_cleanup?.download_url || s.dual_pass_stitch?.download_url;
+        const hasPromotedCad = Boolean(s.cad_rebuild?.promoted && s.cad_rebuild?.stl_url);
+        syncViewerModelToggleUI(hasPromotedCad, Number(s.cad_rebuild?.revision_count || 0));
+        const fallbackStl = (hasPromotedCad && viewerModelMode !== "scan")
+          ? s.cad_rebuild.stl_url
+          : (s.cad_cleanup?.download_url || s.dual_pass_stitch?.download_url);
         if (fallbackStl) {
           loadSTLIntoViewer(fallbackStl, switchedSession);
-          const dims = s.cad_cleanup?.dimensions_mm || s.dual_pass_stitch?.dimensions_mm;
+          const dims = (hasPromotedCad && viewerModelMode !== "scan" && s.cad_rebuild?.dimensions_mm)
+            ? s.cad_rebuild.dimensions_mm
+            : (s.cad_cleanup?.dimensions_mm || s.dual_pass_stitch?.dimensions_mm);
           if (dims) {
             document.getElementById("viewerDimsHud").textContent = `${dims.x} × ${dims.y} × ${dims.z} mm`;
             lastMetrologyDims = dims;
@@ -4213,7 +4265,11 @@
       }
     }
 
-    function renderMetrology(m, sid, forceViewerReload = false) {
+    function renderMetrology(m, sid, forceViewerReload = false, cadRebuild = null) {
+      const effCad = cadRebuild || currentSession?.cad_rebuild || null;
+      const hasPromotedCad = Boolean(effCad?.promoted && effCad?.stl_url);
+      const revCount = Number(effCad?.revision_count || 0);
+      syncViewerModelToggleUI(hasPromotedCad, revCount);
       const box = document.getElementById("metrologyBox");
       box.style.display = "flex";
       const badge = document.getElementById("metCalBadge");
@@ -4272,10 +4328,14 @@
       document.getElementById("metTris").textContent = Number.isFinite(Number(triCount)) ? Number(triCount).toLocaleString() : "--";
       document.getElementById("metVol").textContent = `${isWatertight ? "Solid" : "Open"} · ${m.volume_cm3 != null ? m.volume_cm3 + " cm³" : "--"}`;
 
-      const stlUrl = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.stl`;
+      const rawScanStlUrl = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.stl`;
+      const showRebuiltCad = hasPromotedCad && viewerModelMode !== "scan";
+      const stlUrl = showRebuiltCad ? effCad.stl_url : rawScanStlUrl;
       const dlStl = document.getElementById("dlStl");
       dlStl.href = stlUrl;
-      dlStl.textContent = (isCalibrated || isImportedMesh) ? "Download STL (mm)" : "Download STL (Unscaled)";
+      dlStl.textContent = showRebuiltCad
+        ? (revCount > 0 ? `Download Revised CAD STL (Rev #${revCount})` : "Download Rebuilt CAD STL (mm)")
+        : ((isCalibrated || isImportedMesh) ? "Download STL (mm)" : "Download STL (Unscaled)");
       const dlObj = document.getElementById("dlObj");
       if (dlObj) {
         if (m.outputs?.obj || !isImportedMesh) {
@@ -4292,12 +4352,15 @@
       } else {
         dlUsdz.style.display = "none";
       }
-      document.getElementById("viewerDimsHud").textContent = isCalibrated
-        ? `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`
-        : isImportedMesh
-          ? `Imported: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`
-          : `Unscaled: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} (Set 1 dim)`;
-      lastMetrologyDims = m.dimensions_mm;
+      const activeDims = (showRebuiltCad && effCad?.dimensions_mm) ? effCad.dimensions_mm : m.dimensions_mm;
+      document.getElementById("viewerDimsHud").textContent = showRebuiltCad
+        ? `CAD${revCount > 0 ? ` Rev #${revCount}` : ""}: ${activeDims.x} × ${activeDims.y} × ${activeDims.z} mm`
+        : isCalibrated
+          ? `${activeDims.x} × ${activeDims.y} × ${activeDims.z} mm`
+          : isImportedMesh
+            ? `Imported: ${activeDims.x} × ${activeDims.y} × ${activeDims.z} mm`
+            : `Unscaled: ${activeDims.x} × ${activeDims.y} × ${activeDims.z} (Set 1 dim)`;
+      lastMetrologyDims = activeDims;
       if (m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
         renderPrinterFit(m.printer_fit);
       } else {
@@ -8948,26 +9011,78 @@
 
       const compImg = document.getElementById("cadComparisonPreviewImg");
       const compBox = document.getElementById("cadComparisonBox");
+      const compTabs = document.getElementById("cadComparisonViewTabs");
+      const compRevBadge = document.getElementById("cadComparisonRevBadge");
       const artList = Array.isArray(job.artifacts) ? job.artifacts : [];
-      const preferredPngs = [
-        "cad_vs_scan_compare.png",
-        "rebuilt_cad_mm_corners.png",
-        "cad_vs_scan_views.png",
-        "cad_corners.png",
+      const revNum = Number(job.revision_count || 0);
+      if (compRevBadge) {
+        if (revNum > 0) {
+          compRevBadge.style.display = "inline-flex";
+          compRevBadge.textContent = `Rev #${revNum} · Updated`;
+        } else {
+          compRevBadge.style.display = "none";
+        }
+      }
+
+      // Build ordered clean comparison views: Rebuilt CAD first (crystal clear latest part), then CAD vs Scan Overlay, then Comparison Views
+      const viewDefs = [
+        { name: "rebuilt_cad_mm_corners.png", label: "Rebuilt CAD (8-Corner)" },
+        { name: "rebuilt_cad_mm_views.png", label: revNum > 0 ? `Rebuilt CAD (Rev #${revNum})` : "Rebuilt CAD (4-View)" },
+        { name: "cad_vs_scan_compare.png", label: "CAD vs Scan Compare" },
+        { name: "cad_vs_scan_views.png", label: "CAD vs Scan Overlay" },
+        { name: "comparison_views.png", label: "Comparison Views" },
+        { name: "cad_corners.png", label: "CAD Corners" },
       ];
-      let cmpArt = null;
-      for (const pname of preferredPngs) {
-        cmpArt = artList.find(a => String(a.name || "").toLowerCase() === pname);
-        if (cmpArt) break;
+      const availableViews = [];
+      for (const vd of viewDefs) {
+        const found = artList.find(a => String(a.name || "").toLowerCase() === vd.name);
+        if (found && found.url) {
+          availableViews.push({ name: found.name, label: vd.label, url: found.url });
+        }
       }
-      if (!cmpArt) {
-        cmpArt = artList.find(a => String(a.name || "").toLowerCase().endsWith(".png") && !String(a.name || "").toLowerCase().startsWith("annotated_markup_") && String(a.name || "") !== "comparison_views.png")
+      if (!availableViews.length) {
+        const fallbackArt = artList.find(a => String(a.name || "").toLowerCase().endsWith(".png") && !String(a.name || "").toLowerCase().startsWith("annotated_markup_") && !String(a.name || "").toLowerCase().includes("_indexed.png"))
           || artList.find(a => String(a.name || "").toLowerCase().endsWith(".png"));
+        if (fallbackArt?.url) {
+          availableViews.push({ name: fallbackArt.name, label: fallbackArt.name, url: fallbackArt.url });
+        } else if (job.analysis?.comparison_png_url) {
+          availableViews.push({ name: "comparison_views.png", label: "Comparison Views", url: job.analysis.comparison_png_url });
+        }
       }
-      const pngUrl = cmpArt?.url || job.analysis?.comparison_png_url;
+
+      const activeView = availableViews.find(v => v.name.toLowerCase() === String(selectedCadPreviewViewName || "").toLowerCase())
+        || availableViews[0]
+        || null;
+      const pngUrl = activeView?.url || null;
+      if (compTabs) {
+        if (availableViews.length > 1) {
+          compTabs.style.display = "flex";
+          compTabs.innerHTML = "";
+          availableViews.forEach(v => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "sm " + (activeView && v.name === activeView.name ? "primary" : "ghost");
+            b.style.padding = "4px 10px";
+            b.style.fontSize = "11.5px";
+            b.textContent = v.label;
+            b.addEventListener("click", () => {
+              selectedCadPreviewViewName = v.name;
+              compImg.src = cacheBustUrl(v.url);
+              compImg.onclick = () => openLightbox(compImg.src, v.label);
+              compTabs.querySelectorAll("button").forEach(btn => {
+                btn.className = "sm " + (btn === b ? "primary" : "ghost");
+              });
+            });
+            compTabs.appendChild(b);
+          });
+        } else {
+          compTabs.style.display = "none";
+          compTabs.innerHTML = "";
+        }
+      }
       if (pngUrl) {
         compImg.src = cacheBustUrl(pngUrl);
-        compImg.onclick = () => openLightbox(compImg.src, cmpArt?.name || "Visual CAD Comparison");
+        compImg.onclick = () => openLightbox(compImg.src, activeView?.label || "Visual CAD Comparison");
         compBox.style.display = "flex";
       }
 
@@ -8985,9 +9100,11 @@
             viewBtn.className = "sm primary";
             viewBtn.textContent = "👁 Preview Rebuilt CAD in 3D Viewport";
             viewBtn.addEventListener("click", () => {
+              viewerModelMode = "cad";
               switchTab("scan");
               loadSTLIntoViewer(rebuiltStlUrl, true);
-              showToast("Loaded Rebuilt CAD", "Inspecting rebuilt millimeter CAD solid in the 3D Viewport.", "ok");
+              syncViewerModelToggleUI(true, Number(job.revision_count || 0));
+              showToast("Loaded Rebuilt CAD", "Inspecting latest rebuilt millimeter CAD solid in the 3D Viewport.", "ok");
             });
             quickBox.appendChild(viewBtn);
           }
@@ -9059,13 +9176,34 @@
         if (!res.ok) return;
         const job = await res.json();
         const prevStatus = lastDisplayedCadJob?.id === job.id ? String(lastDisplayedCadJob.status || "").toLowerCase() : null;
-        renderCadJobDetail(job);
+        const prevRev = lastDisplayedCadJob?.id === job.id ? Number(lastDisplayedCadJob.revision_count || 0) : null;
         const st = String(job.status || "").toLowerCase();
+        const curRev = Number(job.revision_count || 0);
+        const justFinished = st === "completed" && (
+          (prevStatus && ["running", "waiting_input", "handoff_ready"].includes(prevStatus))
+          || (prevRev !== null && curRev !== prevRev)
+        );
+        if (justFinished) {
+          // Automatically focus the clean latest Rebuilt CAD view when a build or revision finishes
+          selectedCadPreviewViewName = null;
+        }
+        renderCadJobDetail(job);
         if (st === "running" || st === "waiting_input") {
           cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 1500);
-        } else if (prevStatus && ["running", "waiting_input", "handoff_ready"].includes(prevStatus) && st !== prevStatus) {
+        } else if (justFinished || (prevStatus && ["running", "waiting_input", "handoff_ready"].includes(prevStatus) && st !== prevStatus)) {
           // Only refresh status once on terminal transition, NEVER repeatedly overwrite dirty form inputs!
           fetchCadAgentStatus(false);
+          if (justFinished && job.scan_id) {
+            viewerModelMode = "cad";
+            const rebuiltUrl = job.rebuilt_stl_url
+              || (Array.isArray(job.artifacts) ? job.artifacts.find(a => String(a.name || "").toLowerCase() === "rebuilt_cad_mm.stl")?.url : null);
+            if (currentSession && currentSession.id === job.scan_id) {
+              await loadSession(job.scan_id, true);
+            }
+            if (rebuiltUrl) {
+              loadSTLIntoViewer(rebuiltUrl, true);
+            }
+          }
         }
       } catch (_) {}
     }

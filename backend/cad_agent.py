@@ -1401,6 +1401,21 @@ async def _finalize_rebuilt_cad_job(
                 dst = ensure_within_dir(SCANS_DIR, out_dir / extra_name)
                 dst.write_bytes(ep.read_bytes())
                 promoted_extra[extra_name] = str(dst)
+        # Keep session-level comparison_views.png, cad_vs_scan_views.png, and rebuilt_cad_mm_views.png
+        # synced to the latest accepted CAD build / revision (backing up the raw scan view once).
+        try:
+            out_cmp_png = ensure_within_dir(SCANS_DIR, out_dir / "comparison_views.png")
+            out_scan_only = ensure_within_dir(SCANS_DIR, out_dir / "scan_only_views.png")
+            if out_cmp_png.is_file() and not out_cmp_png.is_symlink() and not out_scan_only.exists():
+                out_scan_only.write_bytes(out_cmp_png.read_bytes())
+            if cmp_png.is_file() and not cmp_png.is_symlink():
+                cmp_bytes = cmp_png.read_bytes()
+                out_cmp_png.write_bytes(cmp_bytes)
+                ensure_within_dir(SCANS_DIR, out_dir / "cad_vs_scan_views.png").write_bytes(cmp_bytes)
+            if cad_only_png.is_file() and not cad_only_png.is_symlink():
+                ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm_views.png").write_bytes(cad_only_png.read_bytes())
+        except Exception:
+            pass
     # R3 Item 10: On a failed retry, NEVER delete a previously accepted promoted rebuilt_cad_mm.*!
     # Stale CAD files are only cleared when the underlying scan itself changes (reconstruct/rescale/stitch-flip).
 
@@ -1434,6 +1449,7 @@ async def _finalize_rebuilt_cad_job(
                 "watertight": cad_qa.get("watertight"),
                 "printable": cad_qa.get("printable"),
                 "deviation": deviation,
+                "revision_count": int(job.get("revision_count") or 0),
                 "promoted_files": list(promoted_extra.keys()),
                 "completed_at": _now_iso(),
             }

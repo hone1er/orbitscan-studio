@@ -1456,14 +1456,22 @@ def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
         assert final_j["status"] == "completed", f"Revision failed: {final_j.get('error')} | log={final_j.get('log')}"
         assert final_j["promoted"] is True
         assert (job_dir / "rebuilt_cad_mm_views.png").is_file()
+        assert (out_dir / "rebuilt_cad_mm_views.png").is_file()
+        assert (out_dir / "cad_vs_scan_views.png").is_file()
+        assert (out_dir / "comparison_views.png").is_file()
+        sess_meta = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+        assert sess_meta["cad_rebuild"]["revision_count"] == 1
+        assert sess_meta["cad_rebuild"]["promoted"] is True
         assert any("inlineData" in p for p in seen_req["parts"]), "Annotated PNG was not attached to Gemini request!"
         text_part = next(p["text"] for p in seen_req["parts"] if "text" in p)
         assert "Make the bushing 10 mm tall" in text_part
         assert "model_solidcraft.json" in text_part
 
-    # 3. Verify frontend filters annotated_markup_* and handles live_direct / live_cli
+    # 3. Verify frontend filters annotated_markup_*, handles live_direct, and updates 3D viewport + comparison views
     idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
     assert '!n.startsWith("annotated_markup_")' in idx_txt
     assert 'out.mode === "live_direct"' in idx_txt
+    assert 'id="viewerModelToggle"' in idx_txt
+    assert 'id="cadComparisonViewTabs"' in idx_txt
 
 

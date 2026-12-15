@@ -212,6 +212,9 @@ _DERIVED_OUTPUT_FILES = (
     "preview.stl",
     "mesh_analysis.json",
     "comparison_views.png",
+    "cad_vs_scan_views.png",
+    "rebuilt_cad_mm_views.png",
+    "scan_only_views.png",
     "agent_handoff.md",
 )
 
