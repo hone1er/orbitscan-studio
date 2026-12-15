@@ -1916,31 +1916,40 @@ def _import_existing_mesh_sync(
     _invalidate_derived_outputs(out_dir)
     cad_stl = ensure_within_dir(out_dir, out_dir / "print_ready_cad_mm.stl")
     cal_stl = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.stl")
+    cal_obj = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.obj")
     mesh.export(str(cad_stl), file_type="stl")
     shutil.copy2(cad_stl, cal_stl)
+    mesh.export(str(cal_obj), file_type="obj")
 
     ext = [round(float(v), 2) for v in mesh.extents]
     dims = {"x": ext[0], "y": ext[1], "z": ext[2]}
     watertight = bool(mesh.is_watertight)
     vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2) if watertight else None
+    tri_count = int(len(mesh.faces))
+    vert_count = int(len(mesh.vertices))
 
     report: Dict[str, Any] = {
         "calibrated": False,
         "scale_verified": False,
+        "calibration_method": "imported_mesh_native_units",
         "scale_source": "auto_meters_to_mm" if auto_scaled_from_meters else "imported_mesh_mm",
         "auto_scaled_from_meters": auto_scaled_from_meters,
         "import_scale_factor": scale_factor,
         "raw_extents": raw_extents,
         "dimensions_mm": dims,
         "watertight": watertight,
-        "vertices": int(len(mesh.vertices)),
-        "faces": int(len(mesh.faces)),
+        "is_watertight": watertight,
+        "vertices": vert_count,
+        "vertex_count": vert_count,
+        "faces": tri_count,
+        "triangle_count": tri_count,
         "volume_cm3": vol_cm3,
         "rms_error_mm": None,
         "imported_filename": raw_path.name,
         "outputs": {
             "cad_stl": str(cad_stl),
             "stl": str(cal_stl),
+            "obj": str(cal_obj),
             "imported_raw": str(raw_path),
         },
     }
@@ -3373,7 +3382,19 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 
 
 def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count: int) -> str:
-    low = (exc_msg or "").lower()
+    msg = (exc_msg or "").strip()
+    low = msg.lower()
+    if "colmap" in low and ("cuda" in low or "hip" in low or "macos" in low or "not installed" in low):
+        return (
+            "COLMAP dense PatchMatch stereo requires an NVIDIA CUDA or AMD HIP GPU. "
+            "Switch Reconstruction Engine back to Apple Silicon RealityKit GPU in Engine & Metrology Options."
+        )
+    if "exited with code" in low or "signal" in low or "segfault" in low or "killed" in low or "memory" in low:
+        return (
+            f"The reconstruction engine terminated unexpectedly ({msg[:220]}). "
+            "Check macOS GPU/memory headroom, close heavy GPU apps, or retry with 'Medium' or 'Reduced' detail. "
+            "Your previous calibrated STL (if any) was preserved."
+        )
     if "stalled" in low or "timeout" in low or "timed out" in low:
         return (
             f"Photogrammetry timed out at '{detail}' detail with {usable_count} photos. "
@@ -3386,8 +3407,8 @@ def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count:
             "add matte chalk/scanning spray on glossy plastic, or retry with 'Medium' detail."
         )
     return (
-        f"Retry with 'Medium' or 'Reduced' detail (currently '{detail}' with {usable_count} frames), "
-        "verify at least 20 sharp overlapping angles with visible ArUco mat markers, and check lighting."
+        f"Reconstruction failed ({msg[:220] or 'unknown error'}). "
+        f"Retry with 'Medium' or 'Reduced' detail (currently '{detail}' with {usable_count} frames) and inspect the build log."
     )
 
 

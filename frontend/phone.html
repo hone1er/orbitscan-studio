@@ -322,11 +322,15 @@
       font-size: 12px; font-weight: 600; color: #cbd5e1; display: flex; flex-direction: column; gap: 5px;
     }
     .bench-check {
-      flex-direction: row !important; align-items: center; gap: 9px !important;
-      padding: 9px 11px; border-radius: 10px; background: rgba(16, 185, 129, 0.09);
+      flex-direction: row !important; align-items: center; gap: 11px !important;
+      padding: 10px 12px; min-height: 44px; cursor: pointer;
+      border-radius: 10px; background: rgba(16, 185, 129, 0.09);
       border: 1px solid rgba(16, 185, 129, 0.3); color: #d1fae5 !important; font-size: 12.5px !important;
     }
-    .bench-check input { width: auto; margin: 0; }
+    .bench-check input {
+      width: 24px; height: 24px; min-width: 24px; margin: 0;
+      accent-color: #10b981; cursor: pointer; flex: 0 0 auto;
+    }
     .preflight-strip {
       width: 100%; max-width: 348px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px;
       font-size: 11px; color: var(--muted);
@@ -1215,6 +1219,8 @@
           setTorch(!!msg.enabled);
         } else if (msg.type === "rig_updated") {
           updateRigBarUI(msg.rig);
+        } else if (msg.type === "rig_stop_failed") {
+          showToast("🚨 STOP FAILED — CUT POWER!", { sub: msg.error || "Rig did not confirm halt. Unplug power immediately!", tone: "bad", durationMs: 12000 });
         } else if (msg.type === "rig_button" && msg.event) {
           handleRigButtonEvent(msg.event);
         } else if (msg.type === "autoscan_update") {
@@ -1684,7 +1690,15 @@
     async function stopActiveAutoScan() {
       if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; countdownOverlay.classList.remove("show"); }
       if (autoScanActive && sessionId) {
-        await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/stop`, { method: "POST" }).catch(() => {});
+        try {
+          const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/stop`, { method: "POST" });
+          if (!r.ok) {
+            const err = await r.json().catch(() => ({ detail: `HTTP ${r.status}` }));
+            showToast("🚨 STOP FAILED — CUT POWER!", { sub: err.detail || "Unplug rig power immediately!", tone: "bad", durationMs: 12000 });
+          }
+        } catch (err) {
+          showToast("🚨 STOP FAILED — CUT POWER!", { sub: err.message || "Unplug rig power immediately!", tone: "bad", durationMs: 12000 });
+        }
       }
     }
 
@@ -1757,6 +1771,12 @@
           const ev = JSON.parse(e.data);
           buttonListenerPrimed = true;
           handleRigButtonEvent(ev, { silentPrime: false });
+        } catch (_) {}
+      });
+      es.addEventListener("rig_stop_failed", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          showToast("🚨 STOP FAILED — CUT POWER!", { sub: ev.error || "Unplug rig power immediately!", tone: "bad", durationMs: 12000 });
         } catch (_) {}
       });
       es.onerror = () => {
