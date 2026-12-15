@@ -990,6 +990,42 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
         else:
             other_loops.append(loop)
 
+    # Promote rough lower-half through-hole rims sitting strictly inside an outer base loop
+    # so jagged scan hole edges never get misclassified and cause solid capping or level-set collapse.
+    if base_loops and other_loops:
+        outer_base_polys: list[Polygon] = []
+        for bl in base_loops:
+            try:
+                bp = Polygon([(float(verts[v, 0]), float(verts[v, 1])) for v in bl])
+                if not bp.is_valid:
+                    bp = bp.buffer(0)
+                if not bp.is_empty and bp.area > 1e-6:
+                    outer_base_polys.append(bp)
+            except Exception:
+                pass
+        if outer_base_polys:
+            remaining_other: list[list[int]] = []
+            for ol in other_loops:
+                pts = verts[ol]
+                z_rel = pts[:, 2] - z_min
+                promoted = False
+                if float(np.median(z_rel)) <= 0.42 * z_span and float(np.percentile(z_rel, 90)) <= 0.55 * z_span:
+                    try:
+                        op = Polygon([(float(verts[v, 0]), float(verts[v, 1])) for v in ol])
+                        if not op.is_valid:
+                            op = op.buffer(0)
+                        if not op.is_empty and op.area > 1e-8:
+                            rep = op.representative_point()
+                            if any(bp.area > op.area * 1.01 and bp.contains(rep) for bp in outer_base_polys):
+                                verts[ol, 2] = z_min
+                                base_loops.append(ol)
+                                promoted = True
+                    except Exception:
+                        pass
+                if not promoted:
+                    remaining_other.append(ol)
+            other_loops = remaining_other
+
     # Group base loops by 2D containment depth so inner through-holes are punched out of outer base rings!
     if base_loops:
         polys: list[Polygon | None] = []
@@ -1360,6 +1396,15 @@ def close_mesh_watertight(
         # Only trust `capped_ref.volume` when `capped_ref` is actually watertight (open-mesh
         # signed tetrahedron volume is arbitrary); otherwise guard against voxel collapse via bbox.
         ref_bbox_vol = float(np.prod(np.maximum(m.extents, 1e-6)))
+        ref_area = float(m.area) if np.isfinite(m.area) else 0.0
+        ref_longest = float(np.max(np.maximum(m.extents, 1e-6)))
+        ref_pitch = ref_longest / float(max(36, max_grid_dim - 8))
+        ref_verts = np.asarray(m.vertices, dtype=np.float64)
+        if len(ref_verts) > 384:
+            step = max(1, len(ref_verts) // 384)
+            ref_sample = ref_verts[::step][:384]
+        else:
+            ref_sample = ref_verts
         ref_cap_vol = (
             abs(float(capped_ref.volume))
             if (capped_ref is not None and capped_ref.is_watertight and np.isfinite(capped_ref.volume))
@@ -1375,9 +1420,19 @@ def close_mesh_watertight(
             )
             solid_vol = abs(float(solid.volume)) if (solid.is_watertight and np.isfinite(solid.volume)) else 0.0
             solid_bbox_vol = float(np.prod(np.maximum(solid.extents, 1e-6))) if len(solid.vertices) else 0.0
-            if solid_vol < min_acceptable_vol or solid_bbox_vol < 0.30 * ref_bbox_vol:
-                # Reject collapsed level-set speck (R4 Item 5)
+            solid_area = float(solid.area) if (len(solid.faces) and np.isfinite(solid.area)) else 0.0
+            if (
+                solid_vol < min_acceptable_vol
+                or solid_bbox_vol < 0.30 * ref_bbox_vol
+                or (ref_area > 1e-3 and solid_area < 0.65 * ref_area)
+            ):
+                # Reject collapsed level-set fragment (R4 Item 5 / R5 Medium #2)
                 continue
+            if len(ref_sample) >= 8 and len(solid.vertices) >= 4:
+                d_recall, _ = cKDTree(np.asarray(solid.vertices, dtype=np.float64)).query(ref_sample)
+                if float(np.percentile(d_recall, 90)) > max(3.5 * ref_pitch, 0.08 * ref_longest):
+                    # Reject partial level-set that eroded away a major section of the input surface
+                    continue
             if _is_watertight_after_stl_f32(solid):
                 m = solid
                 method = "manifold_level_set_solid"

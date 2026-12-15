@@ -1841,4 +1841,114 @@ def test_round4_items_7_8_9_11_and_lows(tmp_path: Path) -> None:
     assert "if (finished || runSeq !== cameraOpenSeq)" in phone_txt
 
 
+# ---------------------------------------------------------------------------
+# Round-5 Audit Regressions (Blocker #1, Medium #2, Low #3, Low #4)
+# ---------------------------------------------------------------------------
+
+
+def test_round5_blocker1_requirements_dontask_and_post_stl_idle_finalize(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 1. requirements.txt includes pymeshlab and libigl required by meshkit QA
+    req_txt = Path("requirements.txt").read_text(encoding="utf-8").lower()
+    assert "pymeshlab" in req_txt
+    assert "libigl" in req_txt
+
+    # 2. All Claude Code CLI calls use --permission-mode dontAsk and `--` before prompt (never acceptEdits)
+    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    assert '"acceptEdits"' not in src
+    assert src.count('"dontAsk"') >= 3
+
+    # 3. Post-STL idle watchdog: if a CLI writes a valid rebuilt_cad_mm.stl and then stalls/hangs,
+    #    _stream_cli_subprocess terminates the stalled process group and returns normally to finalize!
+    monkeypatch.setenv("ORBITSCAN_CLI_POST_STL_IDLE_S", "2")
+    stl_out = tmp_path / "rebuilt_cad_mm.stl"
+    stall_script = tmp_path / "write_then_hang.py"
+    stall_script.write_text(
+        "import sys, time, trimesh\n"
+        f"trimesh.creation.box(extents=[20.0, 20.0, 10.0]).export({str(stl_out)!r})\n"
+        "print('STL_WRITTEN', flush=True)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    job = {"id": "job_post_stl_stall", "status": "running", "log": [], "cancel_requested": False}
+    t0 = time.monotonic()
+    lines = asyncio.run(
+        cad_agent._stream_cli_subprocess(
+            cmd=[sys.executable, str(stall_script)],
+            run_env=os.environ.copy(),
+            job=job,
+            job_dir=tmp_path,
+            provider_label="Claude Code",
+        )
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 12.0, f"Post-STL idle watchdog took too long ({elapsed:.1f}s)"
+    assert any("STL_WRITTEN" in ln for ln in lines)
+    assert any("finalizing CAD job" in ln for ln in job["log"])
+    assert stl_out.is_file() and stl_out.stat().st_size > 100
+
+
+def test_round5_medium2_low3_low4_rough_hole_rim_tool_proof_and_uncalibrated_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from shapely.geometry import Point, Polygon
+
+    # Medium #2: Rough lower-half through-hole rims stay open with ~100% volume (never collapse to 3-25%)
+    outer = Polygon([(-50, -50), (50, -50), (50, 50), (-50, 50)])
+    centers = [(-25, -20), (0, -20), (25, -20), (-25, 20), (0, 20), (25, 20)]
+    poly = outer
+    for cx, cy in centers:
+        poly = poly.difference(Point(cx, cy).buffer(5.0, quad_segs=16))
+    solid = trimesh.creation.extrude_polygon(poly, 8.0)
+    keep = solid.face_normals[:, 2] > -0.95
+    open_m = trimesh.Trimesh(vertices=solid.vertices.copy(), faces=solid.faces[keep], process=True)
+    v = open_m.vertices.copy()
+    hole_low = (v[:, 2] < 0.2) & (np.abs(v[:, 0]) < 48.0) & (np.abs(v[:, 1]) < 48.0)
+    rng = np.random.default_rng(11)
+    v[hole_low, 2] += rng.uniform(1.8, 3.8, size=int(hole_low.sum()))  # up to 47.5% of thickness!
+    rough = trimesh.Trimesh(vertices=v, faces=open_m.faces, process=True)
+    closed, info = close_mesh_watertight(rough, taubin_iterations=0)
+    assert info["is_watertight"] is True
+    assert 0.90 <= closed.volume / solid.volume <= 1.10, f"Rough-rim plate volume collapsed: {closed.volume}/{solid.volume}"
+    _, idx_ray, _ = closed.ray.intersects_location(
+        np.array([[cx, cy, -5.0] for cx, cy in centers]),
+        np.tile([0.0, 0.0, 1.0], (len(centers), 1)),
+    )
+    assert len(set(idx_ray.tolist())) == 0, "Rough-rim through-hole was capped!"
+
+    # Low #4: Uncalibrated / imported mesh handoff MUST NOT claim "(use calibrated ArUco scale)"
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    sid = "scan_imported_uncal"
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mesh_p = out_dir / "imported.stl"
+    trimesh.creation.box(extents=[25.0, 20.0, 10.0]).export(mesh_p)
+    (sdir / "session.json").write_text(
+        json.dumps({"id": sid, "name": "Imported Bracket", "metrology": {"calibrated": False}}),
+        encoding="utf-8",
+    )
+    cad_agent._run_deterministic_analysis_sync(sid, sdir, mesh_p, part_name="Imported Bracket")
+    handoff_uncal = (out_dir / "agent_handoff.md").read_text(encoding="utf-8")
+    assert "(use calibrated ArUco scale)" not in handoff_uncal
+    assert "uncalibrated imported/handheld mesh" in handoff_uncal
+
+    # Calibrated ArUco session DOES say "(use calibrated ArUco scale)"
+    (sdir / "session.json").write_text(
+        json.dumps({"id": sid, "name": "Calibrated Bracket", "metrology": {"calibrated": True}}),
+        encoding="utf-8",
+    )
+    cad_agent._run_deterministic_analysis_sync(sid, sdir, mesh_p, part_name="Calibrated Bracket")
+    handoff_cal = (out_dir / "agent_handoff.md").read_text(encoding="utf-8")
+    assert "(use calibrated ArUco scale)" in handoff_cal
+
+    # Low #3: Both Claude Code and OpenCode /test-connection require real MCP heartbeat proof (tool_ok=True)
+    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    assert 'agent_name="claude-code-ping"' in src
+    assert 'agent_name="opencode-ping"' in src
+    assert src.count("OrbitScan MCP heartbeat tool") >= 2
+
+
+
 
