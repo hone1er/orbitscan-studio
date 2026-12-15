@@ -9157,16 +9157,35 @@
       const stageKey = String(stage || status || "").toLowerCase();
       const statusKey = String(status || "").toLowerCase();
       const isWaitingAgent = statusKey === "handoff_ready" || statusKey === "waiting_for_agent" || Boolean(job?.waiting_for_agent);
-      const isQaHeld = statusKey === "completed" && job && job.promoted === false;
+      const isQaHeld = (statusKey === "completed" || statusKey === "failed") && job && job.promoted === false && job.deviation;
       const curIdx = isWaitingAgent ? 1 : (stageMap[stageKey] ?? -1);
       const isErr = ["error", "failed"].includes(statusKey);
-      // R3 Item 1: NEVER light up all 5 stages green unless CAD actually completed & passed QA!
-      const isFullyDone = !isWaitingAgent && !isQaHeld && statusKey === "completed" && (stageKey === "done" || curIdx >= 5);
+      // R6 Blocker #3: Stage 4 (Indep. Review) and Stage 5 (Verified Export) MUST reflect real review/bundle verdicts!
+      const hasReviewMeta = job && (job.review_verdict !== undefined || job.review_passed !== undefined);
+      const reviewVerdict = String(job?.review_verdict || "").toLowerCase();
+      const reviewPassed = hasReviewMeta ? Boolean(job.review_passed) : true;
+      const reviewFailed = hasReviewMeta && (reviewVerdict === "changes" || reviewVerdict === "fail");
+      const hasBundleMeta = job && (job.verified_export !== undefined || job.bundle_verified !== undefined);
+      const exportVerified = hasBundleMeta
+        ? Boolean(job.verified_export ?? (job.promoted && job.bundle_verified && reviewPassed))
+        : (job ? job.promoted !== false : true);
+      const isCompleted = !isWaitingAgent && !isQaHeld && statusKey === "completed" && (stageKey === "done" || curIdx >= 5);
       const isPartialDone = statusKey === "done" && curIdx >= 0 && curIdx < 4;
       document.querySelectorAll("#cadStageTrack .cad-stage-node").forEach((node, idx) => {
         node.className = "cad-stage-node";
-        if (isFullyDone) node.classList.add("done");
-        else if (isQaHeld) {
+        if (isCompleted) {
+          if (idx <= 2) {
+            node.classList.add("done");
+          } else if (idx === 3) {
+            if (reviewPassed) node.classList.add("done");
+            else if (reviewFailed) node.classList.add("error");
+            else node.classList.add("active");
+          } else if (idx === 4) {
+            if (exportVerified) node.classList.add("done");
+            else if (reviewFailed) node.classList.add("error");
+            else node.classList.add("active");
+          }
+        } else if (isQaHeld) {
           if (idx < 2) node.classList.add("done");
           else if (idx === 2) node.classList.add("error");
         } else if (isWaitingAgent) {

@@ -30,6 +30,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -963,9 +964,14 @@ class _JobCancelledError(RuntimeError):
     """Raised when a running CAD Agent job or revision is cancelled by the user."""
 
 
-def _build_claude_allowed_tools(mcp_json_path: Optional[Path] = None, mcp_cfg: Optional[Dict[str, Any]] = None) -> str:
+def _build_claude_allowed_tools(
+    mcp_json_path: Optional[Path] = None,
+    mcp_cfg: Optional[Dict[str, Any]] = None,
+    cad_adapter: Optional[str] = None,
+) -> str:
     """Build a narrow `--allowedTools` list for Claude Code: only the job's MCP servers, OrbitScan's
-    own `./bin/*` CLI wrappers, and local file read/write tools (NEVER `bypassPermissions`)."""
+    own `./bin/*` CLI wrappers, the selected CAD adapter's CLI tool, and local file read/write tools
+    (NEVER `bypassPermissions`)."""
     servers: list[str] = []
     cfg_data: Optional[Dict[str, Any]] = mcp_cfg
     if cfg_data is None and mcp_json_path is not None and mcp_json_path.is_file() and not mcp_json_path.is_symlink():
@@ -989,13 +995,33 @@ def _build_claude_allowed_tools(mcp_json_path: Optional[Path] = None, mcp_cfg: O
         "Bash(./bin/meshkit:*)",
         "Bash(./bin/orbitscan-mcp:*)",
         "Bash(./bin/solidcraft:*)",
+        "Bash(.venv/bin/python:*)",
         "Read",
         "Edit",
         "Write",
         "Glob",
         "Grep",
     ])
-    return ",".join(allowed)
+    adapter_key = str(cad_adapter or "").strip().lower()
+    if adapter_key == "openscad":
+        allowed.append("Bash(openscad:*)")
+        mac_scad = Path("/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD")
+        if mac_scad.is_file():
+            allowed.append(f"Bash({mac_scad}:*)")
+    elif adapter_key == "freecad":
+        allowed.extend(["Bash(freecadcmd:*)", "Bash(FreeCADCmd:*)"])
+        for mac_fc in (
+            Path("/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd"),
+            Path("/Applications/FreeCAD.app/Contents/MacOS/FreeCADCmd"),
+        ):
+            if mac_fc.is_file():
+                allowed.append(f"Bash({mac_fc}:*)")
+    elif adapter_key == "custom_cli":
+        custom_cmd = os.environ.get("ORBITSCAN_CUSTOM_CLI_CMD", "").strip()
+        if custom_cmd and "\n" not in custom_cmd and "," not in custom_cmd:
+            allowed.append(f"Bash({custom_cmd}:*)")
+    # Preserve order while deduplicating
+    return ",".join(dict.fromkeys(allowed))
 
 
 async def _kill_process_group(proc: asyncio.subprocess.Process, grace_s: float = 2.5) -> None:
@@ -1049,9 +1075,11 @@ async def _stream_cli_subprocess(
     job_dir: Path,
     provider_label: str,
     is_opencode_json: bool = False,
+    is_claude_stream_json: bool = False,
 ) -> list[str]:
     """Run a direct CLI agent (Claude Code / OpenCode) in its own process group with chunked stdout
-    (no 64 KB line crash), concurrent stderr drain (no pipe deadlock), and process-group cancellation."""
+    (no 64 KB line crash), concurrent stderr drain (no pipe deadlock), live JSON event streaming,
+    and process-group cancellation."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(ROOT_DIR),
@@ -1084,8 +1112,10 @@ async def _stream_cli_subprocess(
 
     stderr_task = asyncio.create_task(_drain_stderr())
     timeout_s = max(120, int(os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S", "2400") or "2400"))
-    post_stl_idle_s = max(2.0, float(os.environ.get("ORBITSCAN_CLI_POST_STL_IDLE_S", "120") or "120"))
-    no_output_idle_s = max(5.0, float(os.environ.get("ORBITSCAN_CLI_IDLE_TIMEOUT_S", "300") or "300"))
+    # With live stream-json/opencode-json, real tool calls emit events continuously; generous idle
+    # allowances prevent cutting off long single tool calls (SolidCraft booleans, Blender renders, reviews).
+    post_stl_idle_s = max(2.0, float(os.environ.get("ORBITSCAN_CLI_POST_STL_IDLE_S", "360") or "360"))
+    no_output_idle_s = max(5.0, float(os.environ.get("ORBITSCAN_CLI_IDLE_TIMEOUT_S", "600") or "600"))
     deadline = time.monotonic() + timeout_s
     out_lines: list[str] = []
     line_buf = bytearray()
@@ -1096,7 +1126,7 @@ async def _stream_cli_subprocess(
     finished_via_watchdog = False
 
     def _refresh_stl_watchdog() -> bool:
-        """Track rebuilt_cad_mm.stl freshness; return True if a valid STL is ready and CLI is idle."""
+        """Track rebuilt_cad_mm.stl freshness; return True if a valid STL is ready and CLI is truly idle."""
         nonlocal last_stl_sig, stl_idle_since
         now_m = time.monotonic()
         if stl_path.is_file():
@@ -1122,7 +1152,31 @@ async def _stream_cli_subprocess(
         job["last_activity_at"] = _now_iso()
         job["last_activity_epoch"] = now_ts
         display_txt = line_txt
-        if is_opencode_json and line_txt.startswith("{"):
+        if is_claude_stream_json and line_txt.startswith("{"):
+            try:
+                ev = json.loads(line_txt)
+                ev_type = str(ev.get("type") or "")
+                if ev_type == "assistant":
+                    msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                    content = msg.get("content") if isinstance(msg.get("content"), list) else []
+                    parts: list[str] = []
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        btype = block.get("type")
+                        if btype == "tool_use" and block.get("name"):
+                            parts.append(f"[Tool] {block['name']}")
+                        elif btype == "text" and block.get("text"):
+                            parts.append(str(block["text"]).strip())
+                    display_txt = " | ".join(p for p in parts if p)
+                elif ev_type == "result":
+                    res_txt = str(ev.get("result") or "").strip()
+                    display_txt = res_txt if res_txt else ""
+                else:
+                    display_txt = ""
+            except Exception:
+                display_txt = ""
+        elif is_opencode_json and line_txt.startswith("{"):
             try:
                 ev = json.loads(line_txt)
                 part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
@@ -1207,11 +1261,6 @@ async def _stream_cli_subprocess(
         await stderr_task
         err_txt = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
         if rc != 0:
-            if stl_path.is_file() and stl_path.stat().st_size > 100 and not job.get("cancel_requested"):
-                job["log"].append(
-                    f"[{provider_label}] CLI exited with code {rc} after writing rebuilt_cad_mm.stl — validating produced STL."
-                )
-                return out_lines
             raise RuntimeError(f"{provider_label} exited with code {rc}: {(err_txt or ' '.join(out_lines[-3:]))[:400]}")
         return out_lines
     finally:
@@ -1714,14 +1763,78 @@ async def _finalize_rebuilt_cad_job(
     cad_only_png = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
     await asyncio.to_thread(render_comparison_views, str(rebuilt_stl), None, str(cad_only_png))
 
-    # M2: Never promote a FAIL-graded or unprintable CAD rebuild as the session's best STL!
-    # For intentional user-requested annotated revisions (which may deliberately modify geometry away
-    # from the raw scan), gate promotion on watertightness + printability while still recording scan deviation.
+    # M2 & R6 High/Blocker #1/#3: Never promote or mark `completed` a FAIL-graded, unprintable,
+    # non-watertight, or source-less OpenSCAD rebuild; inspect real review/bundle verdicts on disk.
     grade_upper = str(deviation.get("grade") or "").upper()
+    _non_cad_jsons = {"job_state.json", "mcp.json", "opencode.json", "spec.json", "review.json", "mesh_analysis.json"}
+    editable_sources: list[str] = []
+    for cand in sorted(job_dir.iterdir()):
+        if not cand.is_file() or cand.is_symlink():
+            continue
+        suf = cand.suffix.lower()
+        if suf in (".scad", ".sc", ".step", ".stp", ".py") or (suf == ".json" and cand.name not in _non_cad_jsons):
+            editable_sources.append(cand.name)
+    job["editable_sources"] = editable_sources
+    missing_openscad_src = (
+        cad_adapter == "openscad"
+        and not any(name.lower().endswith(".scad") for name in editable_sources)
+    )
+    job["editable_source_missing"] = missing_openscad_src
+
     if is_user_revision:
-        passed_qa = bool(cad_qa.get("printable", True)) and bool(cad_qa.get("watertight", True))
+        passed_qa = bool(cad_qa.get("printable", True)) and bool(cad_qa.get("watertight", True)) and not missing_openscad_src
     else:
-        passed_qa = grade_upper != "FAIL" and bool(cad_qa.get("printable", True))
+        passed_qa = (
+            grade_upper != "FAIL"
+            and bool(cad_qa.get("printable", True))
+            and bool(cad_qa.get("watertight", True))
+            and not missing_openscad_src
+        )
+
+    # Read REAL independent review verdict & verify_bundle state from job_dir/run (R6 Blocker #3)
+    req_review = bool(job.get("require_review", True))
+    review_verdict = "skipped" if not req_review else "missing"
+    bundle_verified = False
+    bundle_blocking: list[str] = []
+    run_dir = job_dir / "run"
+    if run_dir.is_dir():
+        ledger_jsonl = run_dir / "ledger.jsonl"
+        if ledger_jsonl.is_file():
+            try:
+                reviews: list[Dict[str, Any]] = []
+                for ln in ledger_jsonl.read_text(encoding="utf-8").splitlines():
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    ev = json.loads(ln)
+                    if isinstance(ev, dict) and ev.get("event") == "review":
+                        reviews.append(ev)
+                if reviews:
+                    review_verdict = str(reviews[-1].get("verdict") or "missing").lower()
+            except Exception:
+                pass
+        try:
+            meshkit_src = str(ROOT_DIR / "tools" / "meshkit" / "src")
+            if meshkit_src not in sys.path:
+                sys.path.insert(0, meshkit_src)
+            from meshkit.bundle import verify_deliverables_bundle
+
+            b_rep = await asyncio.to_thread(
+                verify_deliverables_bundle,
+                str(job_dir),
+                run_dir=str(run_dir),
+                require_review=req_review,
+            )
+            bundle_verified = bool(b_rep.get("ok"))
+            bundle_blocking = [str(x) for x in (b_rep.get("blocking") or [])]
+        except Exception:
+            bundle_verified = False
+    review_passed = True if not req_review else (review_verdict == "pass")
+    job["review_verdict"] = review_verdict
+    job["review_passed"] = review_passed
+    job["bundle_verified"] = bundle_verified
+    job["bundle_blocking"] = bundle_blocking
+    job["verified_export"] = bool(passed_qa and review_passed and (bundle_verified if run_dir.is_dir() else True))
     promoted_extra: Dict[str, str] = {}
     out_stl_copy = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm.stl")
     if passed_qa:
@@ -1799,14 +1912,20 @@ async def _finalize_rebuilt_cad_job(
     except Exception:
         pass
 
-    job["stage"] = "done"
-    job["progress"] = 1.0
-    job["status"] = "completed"
     if passed_qa:
-        job["latest_activity"] = "Completed CAD rebuild & verification"
+        job["stage"] = "done"
+        job["progress"] = 1.0
+        job["status"] = "completed"
+        job["error"] = None
+        rev_suffix = "" if review_passed else f" | Indep. Review={review_verdict}"
+        job["latest_activity"] = (
+            "Completed CAD rebuild & verification"
+            if review_passed
+            else f"CAD rebuild finished (Grade={grade_upper}), but independent review is '{review_verdict}'"
+        )
         job["log"].append(
             f"Completed via {label}! Grade={deviation['grade']} | CAD→Scan med={deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm | "
-            f"P95={deviation['p95_mm']} mm | Printable={cad_qa['printable']} ({len(job['artifacts'])} artifacts)"
+            f"P95={deviation['p95_mm']} mm | Printable={cad_qa['printable']}{rev_suffix} ({len(job['artifacts'])} artifacts)"
         )
         try:
             from backend import pipelines as _pipelines
@@ -1821,10 +1940,19 @@ async def _finalize_rebuilt_cad_job(
         except Exception:
             pass
     else:
-        job["latest_activity"] = f"CAD rebuild failed QA (Grade={grade_upper}, Printable={cad_qa.get('printable')}) — not promoted"
+        fail_reason = (
+            "OpenSCAD adapter selected, but no editable .scad source file was produced."
+            if missing_openscad_src
+            else f"CAD rebuild failed QA (Grade={grade_upper}, Watertight={cad_qa.get('watertight')}, Printable={cad_qa.get('printable')})"
+        )
+        job["stage"] = "deviation_audit"
+        job["progress"] = 1.0
+        job["status"] = "failed"
+        job["error"] = fail_reason
+        job["latest_activity"] = f"{fail_reason} — not promoted"
         job["log"].append(
-            f"QA GATE HELD via {label}: Grade={grade_upper}, Printable={cad_qa.get('printable')}, "
-            f"P95={deviation['p95_mm']} mm, Max={deviation['max_mm']} mm. Rebuilt CAD kept in job artifacts for review/revision and NOT promoted to session handoff or on_cad_complete pipelines."
+            f"QA GATE FAILED via {label}: {fail_reason} | "
+            f"P95={deviation['p95_mm']} mm, Max={deviation['max_mm']} mm. Rebuilt CAD kept in job artifacts for inspection and NOT promoted."
         )
     _save_job_state(job_dir, job)
 
@@ -2106,6 +2234,7 @@ async def _run_cli_revision_job(
     revision_num: int,
     extra_env: Optional[Dict[str, str]] = None,
     is_opencode_json: bool = False,
+    is_claude_stream_json: bool = False,
     stashed_stl: Optional[Path] = None,
 ) -> None:
     """Stream an annotated change-request revision through Claude Code or OpenCode CLI."""
@@ -2124,6 +2253,7 @@ async def _run_cli_revision_job(
             job_dir=job_dir,
             provider_label=provider_label,
             is_opencode_json=is_opencode_json,
+            is_claude_stream_json=is_claude_stream_json,
         )
 
         reply_text = "\n".join(out_lines).strip()
@@ -2340,6 +2470,7 @@ async def _run_cad_agent_job(
             cmd: list[str],
             extra_env: Optional[Dict[str, str]] = None,
             is_opencode_json: bool = False,
+            is_claude_stream_json: bool = False,
         ) -> None:
             cli_env = _t3_subprocess_env()
             if extra_env:
@@ -2357,6 +2488,7 @@ async def _run_cad_agent_job(
                 job_dir=job_dir,
                 provider_label=provider_label,
                 is_opencode_json=is_opencode_json,
+                is_claude_stream_json=is_claude_stream_json,
             )
 
             reply_text = "\n".join(out_lines).strip()
@@ -2424,10 +2556,14 @@ async def _run_cad_agent_job(
         if ai_provider == "claude_code":
             claude_bin = _find_claude_bin()
             handoff_prompt = _build_autonomous_handoff_prompt()
-            allowed_tools = _build_claude_allowed_tools(job_dir / "mcp.json")
+            allowed_tools = _build_claude_allowed_tools(job_dir / "mcp.json", cad_adapter=cad_adapter)
             cmd = [
                 claude_bin or "claude",
                 "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--strict-mcp-config",
                 "--mcp-config",
                 str(job_dir / "mcp.json"),
                 "--permission-mode",
@@ -2453,7 +2589,7 @@ async def _run_cad_agent_job(
                 return
             if not claude_bin:
                 raise RuntimeError("Claude Code CLI ('claude') not found on PATH or ~/.local/bin/claude.")
-            await _run_direct_cli_agent(provider_label="Claude Code", cmd=cmd)
+            await _run_direct_cli_agent(provider_label="Claude Code", cmd=cmd, is_claude_stream_json=True)
             return
 
         if ai_provider == "opencode":
@@ -3025,11 +3161,24 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                     ver_str = ((ver_proc.stdout or ver_proc.stderr or "").strip().splitlines() or ["claude"])[0].strip()
                     ai_extra["cli_version"] = ver_str
                     if do_ping:
-                        # Exercise 1 real OrbitScan MCP tool call with the exact narrow --allowedTools list!
-                        def _run_claude_tool_ping() -> Tuple[int, str, str, bool]:
+                        # Exercise 1 real OrbitScan MCP tool call + selected CAD adapter tool with --strict-mcp-config!
+                        def _run_claude_tool_ping() -> Tuple[int, str, str, bool, bool]:
                             bundle = build_universal_mcp_config(cad_adapter, eff_cad_settings)
                             mcp_cfg = bundle["mcp_json"]
-                            allowed = _build_claude_allowed_tools(mcp_cfg=mcp_cfg)
+                            allowed = _build_claude_allowed_tools(mcp_cfg=mcp_cfg, cad_adapter=cad_adapter)
+                            has_cad_mcp = f"cad-{cad_adapter}" in (mcp_cfg.get("mcpServers") or {})
+                            if has_cad_mcp and cad_adapter == "solidcraft":
+                                cad_check_prompt = (
+                                    ' Also call mcp__cad-solidcraft__find_commands with query="box". '
+                                    'If BOTH calls succeed without permission errors, reply with only: OK_CAD'
+                                )
+                            elif cad_adapter == "openscad":
+                                cad_check_prompt = (
+                                    ' Also run `openscad --version` via Bash. '
+                                    'If BOTH calls succeed without permission errors, reply with only: OK_CAD'
+                                )
+                            else:
+                                cad_check_prompt = ' Reply with only: OK_CAD'
                             with tempfile.TemporaryDirectory(prefix="orbitscan-claude-ping-") as td:
                                 mcp_p = Path(td) / "mcp.json"
                                 mcp_p.write_text(json.dumps(mcp_cfg, indent=2), encoding="utf-8")
@@ -3040,7 +3189,8 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                     "--output-format",
                                     "text",
                                     "--max-turns",
-                                    "3",
+                                    "4",
+                                    "--strict-mcp-config",
                                     "--mcp-config",
                                     str(mcp_p),
                                     "--permission-mode",
@@ -3052,7 +3202,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                     ping_cmd.extend(["--model", req_model])
                                 ping_cmd.extend([
                                     "--",
-                                    'Call mcp__orbitscan-mesh__heartbeat_mcp_agent with agent_name="claude-code-ping" and reply with only: OK',
+                                    'Call mcp__orbitscan-mesh__heartbeat_mcp_agent with agent_name="claude-code-ping".' + cad_check_prompt,
                                 ])
                                 ping_env = dict(cli_env)
                                 ping_env["ORBITSCAN_SCANS_DIR"] = str(SCANS_DIR)
@@ -3075,23 +3225,29 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                             tool_verified = True
                                     except Exception:
                                         pass
-                                return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip(), tool_verified
+                                out_txt = (p.stdout or "").strip()
+                                cad_tool_ok = ("OK_CAD" in out_txt) and ("denied" not in out_txt.lower())
+                                return p.returncode, out_txt, (p.stderr or "").strip(), tool_verified, cad_tool_ok
 
-                        rc_c, reply_txt, err_c, tool_ok = await asyncio.to_thread(_run_claude_tool_ping)
+                        rc_c, reply_txt, err_c, tool_ok, cad_tool_ok = await asyncio.to_thread(_run_claude_tool_ping)
                         if rc_c == 0 and reply_txt:
                             ai_extra["reply_preview"] = reply_txt[:120]
                             ai_extra["mcp_tool_verified"] = tool_ok
-                            if tool_ok:
+                            ai_extra["cad_tool_verified"] = cad_tool_ok
+                            if tool_ok and cad_tool_ok:
                                 ai_ok = True
-                                ai_msg = f"Claude Code ({ver_str}) verified auth + MCP tool call: {reply_txt[:80]}"
-                            elif "permission" in reply_txt.lower() or "denied" in reply_txt.lower():
-                                ai_ok = False
-                                ai_msg = f"Claude Code ({ver_str}) replied without tool permission: {reply_txt[:140]}"
-                            else:
+                                ai_msg = f"Claude Code ({ver_str}) verified auth + OrbitScan MCP + {cad_adapter} tool call: {reply_txt[:80]}"
+                            elif not tool_ok:
                                 ai_ok = False
                                 ai_msg = (
                                     f"Claude Code ({ver_str}) replied ({reply_txt[:60]}), but did not execute the "
                                     f"OrbitScan MCP heartbeat tool — check MCP server configuration."
+                                )
+                            else:
+                                ai_ok = False
+                                ai_msg = (
+                                    f"Claude Code ({ver_str}) reached OrbitScan MCP, but the '{cad_adapter}' CAD tool "
+                                    f"check failed or was denied: {reply_txt[:140]}"
                                 )
                         else:
                             err_d = (err_c or reply_txt or f"exit {rc_c}").strip()[:200]
@@ -3932,10 +4088,14 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             stashed_stl = _stash_pre_revision_stl(job_dir, revision_num)
             if target_provider == "claude_code":
                 cli_label = f"Claude Code ({target_model})" if target_model else "Claude Code"
-                allowed_tools = _build_claude_allowed_tools(job_dir / "mcp.json")
+                allowed_tools = _build_claude_allowed_tools(job_dir / "mcp.json", cad_adapter=target_adapter)
                 cli_cmd = [
                     cli_bin,
                     "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--strict-mcp-config",
                     "--mcp-config",
                     str(job_dir / "mcp.json"),
                     "--permission-mode",
@@ -3948,6 +4108,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 cli_cmd.extend(["--", change_prompt])
                 cli_extra_env = None
                 is_oc_json = False
+                is_claude_json = True
             else:
                 cli_label = f"OpenCode ({target_model})" if target_model else "OpenCode"
                 cli_cmd = [cli_bin, "run", "--standalone", "--auto", "--format", "json"]
@@ -3956,6 +4117,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 cli_cmd.append(change_prompt)
                 cli_extra_env = {"OPENCODE_CONFIG": str(job_dir / "opencode.json")}
                 is_oc_json = True
+                is_claude_json = False
 
             job["status"] = "running"
             job["stage"] = "generating_cad"
@@ -3983,6 +4145,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                     revision_num=revision_num,
                     extra_env=cli_extra_env,
                     is_opencode_json=is_oc_json,
+                    is_claude_stream_json=is_claude_json,
                     stashed_stl=stashed_stl,
                 ),
                 name=f"orbitscan-cad-clirev-{clean_id}-{revision_num}",
