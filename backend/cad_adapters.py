@@ -144,8 +144,56 @@ ADAPTER_SPECS: Dict[str, CadAdapterSpec] = {
 }
 
 
-def is_cad_code_exec_enabled() -> bool:
-    return os.environ.get("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "").strip() == "1"
+def _active_scans_dir(scans_dir: Optional[Path] = None) -> Path:
+    if scans_dir is not None:
+        return scans_dir
+    cad_agent_mod = sys.modules.get("backend.cad_agent")
+    if cad_agent_mod is not None and hasattr(cad_agent_mod, "SCANS_DIR"):
+        return Path(cad_agent_mod.SCANS_DIR)
+    return ROOT_DIR / "scans"
+
+
+def cad_code_exec_source(scans_dir: Optional[Path] = None) -> str:
+    """Return why local CAD/agent execution is enabled or disabled.
+
+    Priority:
+      1. ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 -> 'env_enabled'
+      2. ORBITSCAN_ALLOW_CAD_CODE_EXEC=0 -> 'env_disabled' (hard admin lock)
+      3. Local opt-in consent stored in scans/_cad_agent_config.json -> 'ui_consent'
+      4. Default on fresh install -> 'default_off'
+    """
+    raw_env = os.environ.get("ORBITSCAN_ALLOW_CAD_CODE_EXEC")
+    if raw_env is not None and raw_env.strip() != "":
+        return "env_enabled" if raw_env.strip() == "1" else "env_disabled"
+    cfg_path = _active_scans_dir(scans_dir) / "_cad_agent_config.json"
+    if cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("allow_local_agent_exec") is True:
+                return "ui_consent"
+        except Exception:
+            pass
+    return "default_off"
+
+
+def is_cad_code_exec_enabled(scans_dir: Optional[Path] = None) -> bool:
+    return cad_code_exec_source(scans_dir) in ("env_enabled", "ui_consent")
+
+
+def _find_solidcraft_bin() -> Optional[str]:
+    cand = Path(os.environ.get("ORBITSCAN_SOLIDCRAFT_BIN", "/Applications/SolidCraft.app/Contents/MacOS/SolidCraft"))
+    if cand.is_file() and os.access(str(cand), os.X_OK):
+        return str(cand)
+    return None
+
+
+def adapter_supports_direct_script(adapter_id: str, cad_settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return True iff OrbitScan can execute LLM-generated scripts directly for this CAD adapter."""
+    if adapter_id in ("openscad", "freecad", "build123d", "custom_cli"):
+        return True
+    if adapter_id == "solidcraft":
+        return _find_solidcraft_bin() is not None
+    return False
 
 
 def _find_openscad() -> Optional[str]:
@@ -282,6 +330,7 @@ def detect_adapter_status(
         "detected_path": detected_label,
         "requires_code_exec_opt_in": spec.requires_code_exec_opt_in,
         "code_exec_enabled": (not spec.requires_code_exec_opt_in) or is_cad_code_exec_enabled(),
+        "supports_direct_script": adapter_supports_direct_script(adapter_id, settings),
         "default_mcp": default_mcp,
     }
 
@@ -328,25 +377,40 @@ def validate_cad_settings_http(adapter_id: str, settings: Optional[Dict[str, Any
     return clean
 
 
+def _resolve_project_python() -> str:
+    venv_py = ROOT_DIR / ".venv" / "bin" / "python"
+    if venv_py.is_file() and os.access(str(venv_py), os.X_OK):
+        return str(venv_py)
+    return sys.executable or "python3"
+
+
 def build_universal_mcp_config(
     cad_adapter: str = "solidcraft",
     cad_settings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Generate a ready-to-drop universal `mcp.json` combining `orbitscan-mesh` + selected CAD MCP server."""
+    """Generate a ready-to-drop universal `mcp.json` (plus OpenCode `opencode.json` schema) using absolute runtime paths."""
     if cad_adapter not in ADAPTER_SPECS:
         cad_adapter = "solidcraft"
     spec = ADAPTER_SPECS[cad_adapter]
     settings = cad_settings if isinstance(cad_settings, dict) else {}
 
+    py_exe = _resolve_project_python()
+    orbitscan_mcp_script = str((ROOT_DIR / "bin" / "orbitscan-mcp").resolve())
+    meshkit_src_dir = str((ROOT_DIR / "tools" / "meshkit" / "src").resolve())
+    root_str = str(ROOT_DIR.resolve())
+
     servers: Dict[str, Any] = {
         "orbitscan-mesh": {
-            "command": "python3",
-            "args": ["bin/orbitscan-mcp"],
-            "description": "OrbitScan Studio deterministic 3D mesh inspection, slicing, feature detection, ICP comparison, printability QA, and 4-view rendering.",
+            "command": py_exe,
+            "args": [orbitscan_mcp_script],
+            "cwd": root_str,
+            "description": "OrbitScan Studio deterministic 3D mesh inspection, slicing, feature detection, ICP comparison, printability QA, 4-view rendering, and live CAD job coordination.",
         },
         "orbitscan-meshkit": {
-            "command": "bash",
-            "args": ["bin/meshkit-mcp"],
+            "command": py_exe,
+            "args": ["-m", "meshkit.mcp_server"],
+            "env": {"PYTHONPATH": meshkit_src_dir},
+            "cwd": root_str,
             "description": "OrbitScan MeshKit 50+ deterministic tools: scan_triage, scan_clean, scan_level, deviation_audit, cross_sections, qa_preflight, qa_thickness, qa_dfam, step_export, sc_run/sc_stl_to_step, render_sheet, render_compare, ledger, review_packet, and verify_bundle.",
         },
     }
@@ -360,14 +424,37 @@ def build_universal_mcp_config(
         if url:
             servers[server_key] = {"url": url}
         elif cmd:
-            servers[server_key] = {"command": cmd, "args": [str(a) for a in args]}
+            resolved_cmd = shutil.which(cmd) or cmd
+            servers[server_key] = {"command": resolved_cmd, "args": [str(a) for a in args]}
+
+    # Also build OpenCode's native `mcp` config schema (local command array / remote url)
+    opencode_mcp: Dict[str, Any] = {}
+    for s_name, s_cfg in servers.items():
+        if "url" in s_cfg:
+            opencode_mcp[s_name] = {
+                "type": "remote",
+                "url": s_cfg["url"],
+                "enabled": True,
+            }
+        else:
+            entry: Dict[str, Any] = {
+                "type": "local",
+                "command": [s_cfg["command"], *(s_cfg.get("args") or [])],
+                "enabled": True,
+            }
+            if isinstance(s_cfg.get("env"), dict) and s_cfg["env"]:
+                entry["environment"] = dict(s_cfg["env"])
+            opencode_mcp[s_name] = entry
 
     mcp_json = {"mcpServers": servers}
+    opencode_json = {"mcp": opencode_mcp}
     return {
         "cad_adapter": cad_adapter,
         "mcp_json": mcp_json,
         "mcp_json_text": json.dumps(mcp_json, indent=2),
-        "cli_command": "./bin/meshkit scan_triage scans/<session_id>/output/print_ready_cad_mm.stl",
+        "opencode_mcp_json": opencode_json,
+        "opencode_mcp_json_text": json.dumps(opencode_json, indent=2),
+        "cli_command": f"{py_exe} {orbitscan_mcp_script} --cli inspect_scan_mesh --args '{{\"mesh_path\": \"scans/<session_id>/output/calibrated_part_mm.stl\"}}'",
         "skill_paths": [
             "skills/scan-to-print-pipeline/SKILL.md",
             "skills/mesh-to-cad/SKILL.md",
@@ -384,20 +471,51 @@ def build_universal_mcp_config(
     }
 
 
-def _assert_safe_openscad_ref(ref: str) -> None:
+def _assert_safe_openscad_ref(ref: str, *, had_escape: bool = False) -> None:
+    if had_escape:
+        raise ValueError(
+            "Unsafe OpenSCAD file path containing backslash escape sequence rejected "
+            "(only plain relative paths are allowed)."
+        )
     clean = ref.strip()
     if not clean:
         return
     if (
         clean.startswith(("/", "\\", "~"))
+        or "\\" in clean
         or ".." in clean.replace("\\", "/").split("/")
         or re.match(r"^[A-Za-z]:", clean)
-        or "\x00" in clean
+        or any(ord(ch) < 32 for ch in clean)
     ):
         raise ValueError(
             f"Unsafe OpenSCAD include/use/import/surface path rejected: '{clean}' "
-            "(absolute paths and '..' traversal are forbidden)."
+            "(absolute paths, escapes, and '..' traversal are forbidden)."
         )
+
+
+def _decode_openscad_escape(text: str, pos: int) -> tuple[str, int]:
+    """Decode an OpenSCAD string escape starting at `pos` (index of `\\`). Returns (decoded_char, next_index)."""
+    n = len(text)
+    if pos + 1 >= n:
+        return "\\", n
+    esc = text[pos + 1]
+    simple = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}
+    if esc in simple:
+        return simple[esc], pos + 2
+    if esc == "x" and pos + 4 <= n:
+        hx = text[pos + 2 : pos + 4]
+        if all(c in "0123456789abcdefABCDEF" for c in hx):
+            return chr(int(hx, 16)), pos + 4
+    if esc == "u" and pos + 6 <= n:
+        hx = text[pos + 2 : pos + 6]
+        if all(c in "0123456789abcdefABCDEF" for c in hx):
+            return chr(int(hx, 16)), pos + 6
+    if esc == "U" and pos + 8 <= n:
+        hx = text[pos + 2 : pos + 8]
+        if all(c in "0123456789abcdefABCDEF" for c in hx):
+            code = int(hx, 16)
+            return (chr(code) if 0 <= code <= 0x10FFFF else "\ufffd"), pos + 8
+    return esc, pos + 2
 
 
 def _tokenize_openscad(text: str) -> List[tuple[str, str]]:
@@ -420,22 +538,24 @@ def _tokenize_openscad(text: str) -> List[tuple[str, str]]:
             end = text.find("*/", i + 2)
             i = n if end == -1 else end + 2
             continue
-        # Double-quoted string literal with backslash escapes
+        # Double-quoted string literal with full OpenSCAD escape decoding (\xHH, \uHHHH, \UHHHHHH)
         if ch == '"':
             j = i + 1
             buf: List[str] = []
+            had_esc = False
             while j < n:
                 c = text[j]
                 if c == "\\" and j + 1 < n:
-                    buf.append(text[j + 1])
-                    j += 2
+                    had_esc = True
+                    dec, j = _decode_openscad_escape(text, j)
+                    buf.append(dec)
                     continue
                 if c == '"':
                     j += 1
                     break
                 buf.append(c)
                 j += 1
-            tokens.append(("STRING", "".join(buf)))
+            tokens.append(("STRING_ESC" if had_esc else "STRING", "".join(buf)))
             i = j
             continue
         # Angle-bracket path immediately following include/use
@@ -535,16 +655,16 @@ def sanitize_openscad_script(script_text: str) -> None:
                 raise ValueError(f"Ambiguous positional and file= arguments in OpenSCAD {val}() rejected.")
 
             target_expr = file_kw_args[0] if file_kw_args else (positional_args[0] if positional_args else [])
-            if len(target_expr) != 1 or target_expr[0][0] != "STRING":
+            if len(target_expr) != 1 or target_expr[0][0] not in ("STRING", "STRING_ESC"):
                 raise ValueError(
                     f"Unsafe dynamic OpenSCAD {val}() argument rejected: "
                     "only a single static relative string literal is allowed."
                 )
-            _assert_safe_openscad_ref(target_expr[0][1])
-            # Also check every string literal inside the call for traversal/absolute paths
+            _assert_safe_openscad_ref(target_expr[0][1], had_escape=(target_expr[0][0] == "STRING_ESC"))
+            # Also check every string literal inside the call for traversal/absolute paths/escapes
             for tk_kind, tk_val in arg_tokens:
-                if tk_kind == "STRING":
-                    _assert_safe_openscad_ref(tk_val)
+                if tk_kind in ("STRING", "STRING_ESC"):
+                    _assert_safe_openscad_ref(tk_val, had_escape=(tk_kind == "STRING_ESC"))
             i = j + 1
             continue
         i += 1
@@ -616,6 +736,37 @@ def execute_cad_script(
         src_path = (work_dir / "model_build123d.py").resolve()
         src_path.write_text(script_text, encoding="utf-8")
         cmd = [sys.executable, str(src_path), str(out_stl)]
+    elif adapter_id == "solidcraft":
+        sc_bin = _find_solidcraft_bin()
+        if not sc_bin:
+            raise RuntimeError("SolidCraft.app CLI binary is not installed locally.")
+        # Validate JSON recipe and reject arbitrary file paths outside work_dir
+        try:
+            parsed_recipe = json.loads(script_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"SolidCraft CLI recipe must be valid JSON: {exc}") from exc
+        if not isinstance(parsed_recipe, (list, dict)):
+            raise ValueError("SolidCraft CLI recipe must be a JSON object or command list.")
+        # Reject file.* commands attempting path traversal / external reads
+        def _check_sc_obj(obj: Any) -> None:
+            if isinstance(obj, dict):
+                cmd_name = str(obj.get("command") or obj.get("cmd") or "").lower()
+                if cmd_name.startswith("file."):
+                    for k in ("path", "file", "filename", "in", "out"):
+                        v = obj.get(k)
+                        if isinstance(v, str) and (v.startswith(("/", "\\", "~")) or ".." in v.replace("\\", "/").split("/")):
+                            raise ValueError(f"Unsafe SolidCraft file path rejected: {v}")
+                for v in obj.values():
+                    _check_sc_obj(v)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _check_sc_obj(item)
+
+        _check_sc_obj(parsed_recipe)
+        src_path = (work_dir / "model_solidcraft.json").resolve()
+        src_path.write_text(json.dumps(parsed_recipe, indent=2), encoding="utf-8")
+        out_step = (work_dir / "rebuilt_cad_mm.step").resolve()
+        cmd = [sc_bin, "--cli", "run", str(src_path), "--out", str(out_stl), "--out", str(out_step)]
     elif adapter_id == "custom_cli":
         env_cli = _local_env_custom_cli()
         if env_cli:
