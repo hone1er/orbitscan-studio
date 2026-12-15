@@ -41,6 +41,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
+    cancel_jobs_for_scan,
     router as cad_agent_router,
 )
 from backend.cad_cleanup import cleanup_scan_for_cad_print
@@ -848,6 +849,45 @@ def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
     return hostname in _allowed_hosts_set()
 
 
+def _normalize_origin_tuple(raw: str) -> Optional[tuple[str, str, int]]:
+    """Parse an Origin URL into (scheme, lowercase_host, effective_port)."""
+    try:
+        parsed = urllib.parse.urlparse(raw.strip())
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, int(port))
+
+
+def _configured_cors_origin_tuples() -> Set[tuple[str, str, int]]:
+    out: Set[tuple[str, str, int]] = set()
+    for raw in os.environ.get("ORBITSCAN_CORS_ORIGINS", "").split(","):
+        if not raw.strip():
+            continue
+        tup = _normalize_origin_tuple(raw)
+        if tup is not None:
+            out.add(tup)
+    return out
+
+
+def _extract_host_and_port(host_hdr: str, scheme: str) -> tuple[str, int]:
+    default_port = 443 if scheme == "https" else 80
+    raw = (host_hdr or "").strip()
+    if not raw:
+        return ("", default_port)
+    try:
+        parsed = urllib.parse.urlparse(f"{scheme}://{raw}")
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port or default_port
+        return (host, int(port))
+    except ValueError:
+        return (_extract_host_without_port(raw), default_port)
+
+
 @app.middleware("http")
 async def security_and_auth_middleware(request: Request, call_next):
     host_hdr = request.headers.get("host", "")
@@ -855,37 +895,44 @@ async def security_and_auth_middleware(request: Request, call_next):
     if host_hdr and not _is_trusted_host(host_hdr, client_host):
         return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
 
-    # Cross-site request forgery (CSRF) protection on all mutating HTTP methods
+    # Cross-site request forgery (CSRF) protection on all mutating HTTP methods (M6: exact scheme/host/port + CORS allowlist)
     if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
         sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
-        if sec_fetch_site == "cross-site":
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "Cross-site mutating request rejected (Sec-Fetch-Site: cross-site)."},
-            )
         origin_hdr = (request.headers.get("origin") or "").strip()
-        if origin_hdr:
-            if origin_hdr.lower() == "null":
+        cors_allowed = _configured_cors_origin_tuples()
+        origin_tup = _normalize_origin_tuple(origin_hdr) if origin_hdr and origin_hdr.lower() != "null" else None
+        explicitly_allowed_cors = origin_tup is not None and origin_tup in cors_allowed
+
+        if not explicitly_allowed_cors:
+            if sec_fetch_site == "cross-site":
                 return JSONResponse(
                     status_code=403,
-                    content={"detail": "Cross-site mutating request rejected (Origin: null)."},
+                    content={"detail": "Cross-site mutating request rejected (Sec-Fetch-Site: cross-site)."},
                 )
-            try:
-                origin_host = (urllib.parse.urlparse(origin_hdr).hostname or "").strip().lower()
-            except ValueError:
-                origin_host = ""
-            req_host = _extract_host_without_port(host_hdr)
-            origin_ok = bool(origin_host) and _is_trusted_host(origin_host, client_host)
-            if origin_ok and req_host and origin_host != req_host:
-                # Allow localhost <-> 127.0.0.1 loopback alias only when both are loopback
-                loopbacks = {"localhost", "127.0.0.1", "::1"}
-                if not (origin_host in loopbacks and req_host in loopbacks):
-                    origin_ok = False
-            if not origin_ok:
-                return JSONResponse(
-                    status_code=403,
-                    content={"detail": "Cross-site mutating request rejected (untrusted Origin header)."},
-                )
+            if origin_hdr:
+                if origin_hdr.lower() == "null" or origin_tup is None:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-site mutating request rejected (invalid or null Origin)."},
+                    )
+                o_scheme, o_host, o_port = origin_tup
+                req_scheme = (request.url.scheme or "http").lower()
+                req_host, req_port = _extract_host_and_port(host_hdr, req_scheme)
+                origin_ok = _is_trusted_host(o_host, client_host)
+                if origin_ok and req_host:
+                    same_host = o_host == req_host
+                    if not same_host:
+                        loopbacks = {"localhost", "127.0.0.1", "::1"}
+                        same_host = o_host in loopbacks and req_host in loopbacks
+                    same_port = o_port == req_port
+                    same_scheme = o_scheme == req_scheme
+                    if not (same_host and same_port and same_scheme):
+                        origin_ok = False
+                if not origin_ok:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-site mutating request rejected (untrusted Origin header)."},
+                    )
 
     path = request.url.path
     # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
@@ -1542,9 +1589,18 @@ async def get_session(session_id: str) -> Dict:
 @app.delete("/api/sessions/{session_id}")
 async def delete_session(session_id: str) -> Dict:
     """Delete a scan session and all of its frames/artifacts safely after cancelling active jobs."""
+    # H7: Strictly reject internal/underscore folders (e.g., _print_plates) and require an actual session.json!
+    if not session_id or session_id.startswith(("_", ".")) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", session_id):
+        raise HTTPException(status_code=400, detail="Invalid session_id")
     sdir = _session_dir(session_id)
-    if not sdir.exists():
+    if not sdir.is_dir() or not (sdir / "session.json").is_file():
         raise HTTPException(status_code=404, detail="Session not found")
+
+    # M3: Cancel any running CAD agent jobs for this session BEFORE deleting files
+    try:
+        await cancel_jobs_for_scan(session_id)
+    except Exception:
+        pass
 
     # Stop any running auto-scan for this session
     auto = hub.auto_scans.get(session_id)
@@ -3330,6 +3386,7 @@ async def _run_reconstruction_pipeline(
     stage_dir = sdir / "recon_input"
     raw_out = sdir / "recon_raw"
     final_out = sdir / "output"
+    staged_out = sdir / f"output_staging_{uuid.uuid4().hex[:8]}"
     job = hub.active_jobs[session_id]
     if job.get("started_at") is None:
         job["started_at"] = time.time()
@@ -3348,26 +3405,17 @@ async def _run_reconstruction_pipeline(
         await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
     try:
+        # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
+        # NEVER destroys the previous good calibrated model in `output/`!
         def _reset_dirs() -> None:
             shutil.rmtree(stage_dir, ignore_errors=True)
             shutil.rmtree(raw_out, ignore_errors=True)
+            shutil.rmtree(staged_out, ignore_errors=True)
             stage_dir.mkdir(parents=True, exist_ok=True)
             raw_out.mkdir(parents=True, exist_ok=True)
-            final_out.mkdir(parents=True, exist_ok=True)
-            _invalidate_derived_outputs(final_out)
-            cal_old = final_out / "calibrated_part_mm.stl"
-            if cal_old.is_file() or cal_old.is_symlink():
-                try:
-                    cal_old.unlink()
-                except OSError:
-                    pass
+            staged_out.mkdir(parents=True, exist_ok=True)
 
         await asyncio.to_thread(_reset_dirs)
-        async with hub.session_lock(session_id):
-            d_clear = _load_session(session_id)
-            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
-                d_clear.pop(stale_key, None)
-            _save_session(session_id, d_clear)
 
         data = _load_session(session_id)
         lens_profile = data.get("lens_profile") if use_lens_undistort else None
@@ -3609,7 +3657,7 @@ async def _run_reconstruction_pipeline(
         report = await asyncio.to_thread(
             calibrate_and_export_mesh,
             raw_out / "obj",
-            final_out,
+            staged_out,
             preset_name=data.get("mat_preset", "standard"),
             printer_scale_factor=float(data.get("printer_scale_factor", 1.0)),
             z_crop_mm=z_crop_mm,
@@ -3618,7 +3666,7 @@ async def _run_reconstruction_pipeline(
         # Copy USDZ if generated
         raw_usdz = raw_out / "raw_model.usdz"
         if raw_usdz.exists():
-            await asyncio.to_thread(shutil.copy2, raw_usdz, final_out / "preview_model.usdz")
+            await asyncio.to_thread(shutil.copy2, raw_usdz, staged_out / "preview_model.usdz")
             report["outputs"]["usdz"] = str(final_out / "preview_model.usdz")
 
         # Auto-attach print-bed fit against current default 3D printer
@@ -3628,8 +3676,34 @@ async def _run_reconstruction_pipeline(
             except ValueError:
                 pass
 
+        # Atomically promote staged_out -> final_out ONLY now that reconstruction & metrology succeeded (H4)
+        def _commit_staged_output() -> None:
+            old_backup = sdir / f"output_prev_{uuid.uuid4().hex[:8]}"
+            if final_out.exists():
+                final_out.rename(old_backup)
+            try:
+                staged_out.rename(final_out)
+            except Exception:
+                if old_backup.exists() and not final_out.exists():
+                    old_backup.rename(final_out)
+                raise
+            shutil.rmtree(old_backup, ignore_errors=True)
+            outs = report.get("outputs")
+            if isinstance(outs, dict):
+                for k, v in list(outs.items()):
+                    if isinstance(v, str) and v:
+                        outs[k] = str(final_out / Path(v).name)
+            try:
+                (final_out / "metrology_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+
+        await asyncio.to_thread(_commit_staged_output)
+
         async with hub.session_lock(session_id):
             data = _load_session(session_id)
+            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
+                data.pop(stale_key, None)
             data["metrology"] = report
             job["status"] = "completed"
             job["stage"] = "done"
@@ -3753,6 +3827,9 @@ async def _run_reconstruction_pipeline(
                 )
             except Exception:
                 pass
+    finally:
+        if staged_out.exists():
+            await asyncio.to_thread(shutil.rmtree, staged_out, True)
 
 
 async def _dispatch_autopilot(session_id: str) -> Dict:

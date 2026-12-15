@@ -181,13 +181,40 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
 }
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
+_JOB_TASKS: Dict[str, asyncio.Task] = {}
 _ACTIVE_JOB_TASK: Optional[asyncio.Task] = None
 _PERSISTED_JOBS_LOADED: bool = False
 
 
+async def cancel_jobs_for_scan(scan_id: str) -> int:
+    """Cancel any active CAD agent jobs belonging to `scan_id` (used before deleting a session, M3)."""
+    cancelled = 0
+    for jid, job in list(_JOBS.items()):
+        if str(job.get("scan_id") or "") != str(scan_id):
+            continue
+        if str(job.get("status") or "").lower() in ("running", "queued", "waiting_input"):
+            job["status"] = "cancelled"
+            job["stage"] = "cancelled"
+            job["error"] = "Session deleted"
+            cancelled += 1
+        task = _JOB_TASKS.pop(jid, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+        _JOBS.pop(jid, None)
+    return cancelled
+
+
 def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
-    """Persist job state atomically to `job_dir/job_state.json` so completed jobs survive restarts."""
+    """Persist job state atomically to `job_dir/job_state.json` if the parent scan session still exists."""
     try:
+        # Guard against resurrecting a deleted scan session directory (M3)
+        session_dir = job_dir.parent.parent
+        if not (session_dir / "session.json").is_file():
+            return
         job_dir.mkdir(parents=True, exist_ok=True)
         state_path = ensure_within_dir(job_dir, job_dir / "job_state.json")
         tmp_path = state_path.with_suffix(".tmp")
@@ -2015,6 +2042,8 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         ),
         name=f"orbitscan-cad-agent-{job_id}",
     )
+    _JOB_TASKS[job_id] = _ACTIVE_JOB_TASK
+    _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=job_id: _JOB_TASKS.pop(jid, None))
     return {"ok": True, "job_id": job_id, "job": job}
 
 
@@ -2250,6 +2279,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             ),
             name=f"orbitscan-cad-rev-{clean_id}-{revision_num}",
         )
+        _JOB_TASKS[clean_id] = _ACTIVE_JOB_TASK
+        _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=clean_id: _JOB_TASKS.pop(jid, None))
         return {
             "ok": True,
             "mode": "live_t3",

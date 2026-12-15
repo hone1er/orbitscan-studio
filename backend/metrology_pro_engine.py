@@ -341,42 +341,49 @@ def run_colmap_metrology_pipeline(
     def _run(args: list[str], step_name: str) -> None:
         if cancel_check and cancel_check():
             raise RuntimeError("Cancelled by user.")
-        proc = subprocess.Popen(
-            [colmap_bin, *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if on_proc_change:
-            on_proc_change(proc)
-        deadline = time.monotonic() + 1800.0
-        try:
-            while proc.poll() is None:
-                if cancel_check and cancel_check():
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=2.0)
-                    except Exception:
+        # Stream stdout/stderr directly to a log file instead of PIPE so verbose COLMAP
+        # output (> 64 KB) can NEVER fill the OS pipe buffer and deadlock (H5).
+        log_path = workspace_dir / f"colmap_{step_name}.log"
+        with open(log_path, "w", encoding="utf-8", errors="replace") as log_fh:
+            proc = subprocess.Popen(
+                [colmap_bin, *args],
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+            )
+            if on_proc_change:
+                on_proc_change(proc)
+            deadline = time.monotonic() + 1800.0
+            try:
+                while proc.poll() is None:
+                    if cancel_check and cancel_check():
+                        try:
+                            proc.terminate()
+                            proc.wait(timeout=2.0)
+                        except Exception:
+                            try:
+                                proc.kill()
+                                proc.wait(timeout=1.0)
+                            except Exception:
+                                pass
+                        raise RuntimeError("Cancelled by user.")
+                    if time.monotonic() >= deadline:
                         try:
                             proc.kill()
                             proc.wait(timeout=1.0)
                         except Exception:
                             pass
-                    raise RuntimeError("Cancelled by user.")
-                if time.monotonic() >= deadline:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
-                    raise RuntimeError(f"COLMAP {step_name} timed out after 1800s.")
-                time.sleep(0.25)
-            out_txt, err_txt = proc.communicate()
-            if proc.returncode != 0:
-                raise RuntimeError(f"COLMAP {step_name} failed: {(err_txt or out_txt)[-600:]}")
-        finally:
-            if on_proc_change:
-                on_proc_change(None)
+                        raise RuntimeError(f"COLMAP {step_name} timed out after 1800s.")
+                    time.sleep(0.25)
+                rc = proc.wait()
+            finally:
+                if on_proc_change:
+                    on_proc_change(None)
+        if rc != 0:
+            try:
+                tail = log_path.read_text(encoding="utf-8", errors="replace")[-600:]
+            except OSError:
+                tail = ""
+            raise RuntimeError(f"COLMAP {step_name} failed: {tail}")
 
     _run(
         [
