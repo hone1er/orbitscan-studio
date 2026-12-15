@@ -184,18 +184,31 @@ def analyze_mesh_dfm(
             step = max(1, len(centers) // 600)
             extra_pts = centers[::step]
             extra_n = fn_all[::step]
+        n_extra = len(extra_pts)
         all_pts = np.vstack([np.asarray(pts, dtype=np.float64), extra_pts])
         all_n = np.vstack([fn_all[fidx], extra_n])
+        n_surf = len(pts)
         eps = 1e-3
         origins = all_pts - all_n * eps
         dirs = -all_n
         locs, idx_ray, _ = mesh.ray.intersects_location(origins, dirs, multiple_hits=False)
         if len(idx_ray) > 0:
             hit_dists = np.linalg.norm(locs - all_pts[idx_ray], axis=1)
-            valid = hit_dists[hit_dists > 0.02]
+            valid_mask = hit_dists > 0.02
+            valid = hit_dists[valid_mask]
+            ray_candidates: list[float] = []
             if len(valid) >= 3:
-                # Use 2nd percentile so a localized thin fin on a bulky base is caught reliably
-                ray_min_wall_mm = float(np.percentile(valid, 2))
+                # 2nd percentile of all hits catches general thin walls
+                ray_candidates.append(float(np.percentile(valid, 2)))
+            # Also inspect face-center rays separately so a small-area protruding thin fin
+            # on a massive block isn't drowned out by area-weighted surface samples
+            if n_extra > 0:
+                fc_mask = valid_mask & (idx_ray >= n_surf)
+                fc_valid = hit_dists[fc_mask]
+                if len(fc_valid) >= 2:
+                    ray_candidates.append(float(np.partition(fc_valid, 1)[1]))
+            if ray_candidates:
+                ray_min_wall_mm = min(ray_candidates)
     except Exception:
         ray_min_wall_mm = None
 

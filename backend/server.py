@@ -2749,6 +2749,14 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 status_code=409,
                 detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
             )
+    for other_sid, other_st in list(hub.auto_scans.items()):
+        if isinstance(other_st, dict) and other_st.get("status") == "running":
+            if other_sid == session_id:
+                raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
+            )
 
     angles_raw = payload.get("elevation_angles")
     if angles_raw is None:
@@ -2763,11 +2771,19 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             fv = float(a)
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers") from exc
-        if not math.isfinite(fv):
-            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers")
+        if not math.isfinite(fv) or fv < 0.0 or fv > 90.0:
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite degrees between 0 and 90")
         elevation_angles.append(max(12.0, min(68.0, fv)))
 
-    def _parse_bounded_num(key: str, default: float, lo: float, hi: float, *, as_int: bool = False):
+    def _parse_bounded_num(
+        key: str,
+        default: float,
+        lo: float,
+        hi: float,
+        *,
+        as_int: bool = False,
+        reject_below: Optional[float] = None,
+    ):
         raw = payload.get(key)
         if raw is None:
             return int(default) if as_int else float(default)
@@ -2779,12 +2795,14 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             raise HTTPException(status_code=400, detail=f"{key} must be a valid number") from exc
         if not math.isfinite(val):
             raise HTTPException(status_code=400, detail=f"{key} must be finite")
+        if reject_below is not None and val < reject_below:
+            raise HTTPException(status_code=400, detail=f"{key} must be >= {reject_below}")
         clamped = max(lo, min(hi, val))
         return int(round(clamped)) if as_int else float(clamped)
 
-    shots_per_ring = _parse_bounded_num("shots_per_ring", 18, 6, 36, as_int=True)
-    settle_ms = _parse_bounded_num("settle_ms", 450, 0, 3000, as_int=True)
-    upload_timeout_s = _parse_bounded_num("upload_timeout_s", 12.0, 1.0, 30.0, as_int=False)
+    shots_per_ring = _parse_bounded_num("shots_per_ring", 18, 6, 36, as_int=True, reject_below=1.0)
+    settle_ms = _parse_bounded_num("settle_ms", 450, 0, 3000, as_int=True, reject_below=0.0)
+    upload_timeout_s = _parse_bounded_num("upload_timeout_s", 12.0, 0.2, 30.0, as_int=False, reject_below=0.05)
     auto_reconstruct = bool(payload.get("auto_reconstruct", True))
     dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
