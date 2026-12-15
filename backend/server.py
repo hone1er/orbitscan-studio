@@ -1555,6 +1555,28 @@ def _list_sessions_sync() -> List[Dict]:
                 data = json.loads(meta_path.read_text())
                 sid = data["id"]
                 handoff = _compute_pipeline_handoff(sid, data)
+                out_dir = p / "output"
+                thumb_url: Optional[str] = None
+                for art_name in ("rebuilt_cad_mm_views.png", "cad_vs_scan_views.png", "comparison_views.png"):
+                    if (out_dir / art_name).is_file():
+                        thumb_url = f"/api/sessions/{sid}/artifacts/{art_name}"
+                        break
+                if not thumb_url:
+                    frames = data.get("frames") or []
+                    if frames and isinstance(frames[0], dict):
+                        t_name = str(frames[0].get("thumb") or "").strip()
+                        if t_name and (p / "thumbs" / Path(t_name).name).is_file():
+                            thumb_url = f"/api/sessions/{sid}/thumbs/{Path(t_name).name}"
+                    if not thumb_url and (p / "thumbs").is_dir():
+                        first_t = next((f.name for f in sorted((p / "thumbs").iterdir()) if f.is_file()), None)
+                        if first_t:
+                            thumb_url = f"/api/sessions/{sid}/thumbs/{first_t}"
+                cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+                cad_job_id = str(cad_rb.get("job_id") or "").strip() or None
+                if not cad_job_id and (p / "cad_job").is_dir():
+                    job_dirs = sorted((d.name for d in (p / "cad_job").iterdir() if d.is_dir()), reverse=True)
+                    if job_dirs:
+                        cad_job_id = job_dirs[0]
                 items.append({
                     "id": sid,
                     "name": data["name"],
@@ -1562,7 +1584,12 @@ def _list_sessions_sync() -> List[Dict]:
                     "mat_preset": data.get("mat_preset", "standard"),
                     "frame_count": len(data.get("frames", [])),
                     "has_model": bool(data.get("metrology")) or handoff["ready"],
-                    "has_cad_rebuild": bool(data.get("cad_rebuild")) or (p / "output" / "rebuilt_cad_mm.stl").is_file(),
+                    "has_cad_rebuild": bool(cad_rb) or (out_dir / "rebuilt_cad_mm.stl").is_file(),
+                    "cad_grade": cad_rb.get("grade"),
+                    "cad_job_id": cad_job_id,
+                    "cad_adapter": cad_rb.get("cad_adapter"),
+                    "revision_count": int(cad_rb.get("revision_count") or 0),
+                    "thumbnail_url": thumb_url,
                     "reference_photo_count": len(data.get("reference_photos") or []),
                     "best_stl_filename": handoff["best_stl"]["filename"] if handoff["best_stl"] else None,
                     "dimensions_mm": handoff["dimensions_mm"],

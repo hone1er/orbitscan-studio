@@ -1145,6 +1145,9 @@
 
     <div class="nav-status">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
+      <button id="btnOpenPartHistory" class="alerts-nav-btn" aria-label="Open Part History Library" title="Browse Saved Parts, CAD Rebuilds & Load Back Into Workflow">
+        <span>📚</span><span class="guide-lbl">History</span><span id="partHistoryNavCount" class="tab-pill" style="margin-left:2px;">0</span>
+      </button>
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
       </button>
@@ -1908,9 +1911,12 @@
           </div>
 
           <div class="field">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap;">
               <label for="cadScanSelect" style="margin:0;">Calibrated Scan Session</label>
-              <button type="button" id="btnImportMeshCad" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Upload an existing .obj / .stl / .ply / .3mf scan directly into a new session">📦 Import .obj / .stl</button>
+              <div class="row-auto" style="gap:5px;">
+                <button type="button" id="btnCadOpenHistory" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Browse visual part history & load an older part">📚 Part History</button>
+                <button type="button" id="btnImportMeshCad" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Upload an existing .obj / .stl / .ply / .3mf scan directly into a new session">📦 Import .obj / .stl</button>
+              </div>
             </div>
             <select id="cadScanSelect" aria-label="Scan Session for CAD Conversion"></select>
           </div>
@@ -2985,6 +2991,34 @@
           <button type="button" id="btnOnboardNext" class="primary">Next →</button>
           <button type="button" id="btnOnboardFinish" class="accent-cta" style="display:none;padding:9px 18px;font-size:13.5px;">Start First Scan →</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Part History Library & Workflow Loader Modal -->
+  <div id="partHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Part History Library">
+    <div class="modal-card" style="max-width:960px;width:94vw;max-height:88vh;display:flex;flex-direction:column;">
+      <div class="modal-head">
+        <div class="row-auto" style="gap:8px;">
+          <span style="font-weight:800;font-size:15px;">📚 Part History &amp; Saved Workflows</span>
+          <span id="partHistoryModalCount" class="badge b-a">0 parts</span>
+        </div>
+        <div class="row-auto" style="gap:6px;">
+          <button type="button" id="btnRefreshPartHistory" class="sm ghost">↻ Refresh</button>
+          <button type="button" id="btnClosePartHistory" class="sm ghost">✕ Close</button>
+        </div>
+      </div>
+      <div class="alerts-body" style="gap:12px;overflow-y:auto;">
+        <div class="row-auto" style="gap:8px;flex-wrap:wrap;justify-content:space-between;">
+          <input id="partHistorySearch" type="search" placeholder="Search by part name or scan ID…" aria-label="Search part history" style="flex:1;min-width:210px;" />
+          <div class="row-auto" id="partHistoryFilters" style="gap:5px;flex-wrap:wrap;">
+            <button type="button" class="sm primary" data-ph-filter="all">All</button>
+            <button type="button" class="sm ghost" data-ph-filter="cad">✨ CAD Rebuilt</button>
+            <button type="button" class="sm ghost" data-ph-filter="mesh">📐 3D Mesh</button>
+            <button type="button" class="sm ghost" data-ph-filter="draft">📷 Photos / Draft</button>
+          </div>
+        </div>
+        <div id="partHistoryGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:12px;"></div>
       </div>
     </div>
   </div>
@@ -4776,6 +4810,7 @@
         || (savedSid && list.some(item => item.id === savedSid) ? savedSid : null)
         || list[0].id;
       populateSessionDropdowns(list, target);
+      updatePartHistoryNavCount();
       sessionSelect.value = target;
       await loadSession(target, true);
     }
@@ -4878,6 +4913,198 @@
     }));
 
     sessionSelect.addEventListener("change", () => loadSession(sessionSelect.value, true));
+
+    // Part History Library Modal — browse past scans/CAD rebuilds and load any part back into any tab
+    const partHistoryModal = document.getElementById("partHistoryModal");
+    let partHistoryFilter = "all";
+
+    function updatePartHistoryNavCount() {
+      const cnt = Array.isArray(allSessions) ? allSessions.length : 0;
+      const navEl = document.getElementById("partHistoryNavCount");
+      if (navEl) navEl.textContent = String(cnt);
+      const modalEl = document.getElementById("partHistoryModalCount");
+      if (modalEl) modalEl.textContent = `${cnt} ${cnt === 1 ? "part" : "parts"}`;
+    }
+
+    function formatHistoryDate(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
+      return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    }
+
+    async function loadPartIntoWorkflow(sid, targetTab = "auto", preferredJobId = null) {
+      if (!sid) return;
+      partHistoryModal?.classList.remove("show");
+      await loadSession(sid, true);
+      const cadSel = document.getElementById("cadScanSelect");
+      if (cadSel && Array.from(cadSel.options).some(o => o.value === sid)) {
+        cadSel.value = sid;
+        cadSel.dispatchEvent(new Event("change"));
+      }
+      const extSel = document.getElementById("extScanSelect");
+      if (extSel && Array.from(extSel.options).some(o => o.value === sid)) {
+        extSel.value = sid;
+      }
+      const sessObj = allSessions.find(s => s.id === sid);
+      const jobs = Array.isArray(cadAgentStatus?.recent_jobs) ? cadAgentStatus.recent_jobs : [];
+      const matchingJob = (preferredJobId && jobs.find(j => j.id === preferredJobId))
+        || jobs.find(j => j.scan_id === sid)
+        || null;
+      const dest = targetTab === "auto"
+        ? ((sessObj?.has_cad_rebuild || matchingJob) ? "cad" : "scan")
+        : targetTab;
+      switchTab(dest);
+      if (matchingJob && matchingJob.id) {
+        await selectCadAgentJob(matchingJob.id);
+      } else if (preferredJobId) {
+        await selectCadAgentJob(preferredJobId);
+      }
+      showToast(
+        "Part Loaded",
+        `Loaded "${sessObj?.name || sid}" into ${dest === "cad" ? "Mesh → CAD" : dest === "extensions" ? "Extensions" : "Scan"} workspace.`,
+        "ok",
+        3800
+      );
+    }
+
+    function renderPartHistoryGrid() {
+      updatePartHistoryNavCount();
+      const grid = document.getElementById("partHistoryGrid");
+      if (!grid) return;
+      const q = (document.getElementById("partHistorySearch")?.value || "").trim().toLowerCase();
+      const items = (allSessions || []).filter(s => {
+        if (partHistoryFilter === "cad" && !s.has_cad_rebuild) return false;
+        if (partHistoryFilter === "mesh" && !s.has_model) return false;
+        if (partHistoryFilter === "draft" && (s.has_model || s.has_cad_rebuild)) return false;
+        if (q) {
+          const hay = `${s.name || ""} ${s.id || ""} ${s.best_stl_filename || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (!items.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1;padding:28px 16px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:12px;">
+          ${allSessions.length ? "No saved parts match your filter." : "No saved parts yet — capture a scan or import a mesh to start building your part library."}
+        </div>`;
+        return;
+      }
+      grid.innerHTML = "";
+      for (const s of items) {
+        const isCurrent = currentSession && currentSession.id === s.id;
+        const dims = s.dimensions_mm
+          ? `${Number(s.dimensions_mm.x).toFixed(1)} × ${Number(s.dimensions_mm.y).toFixed(1)} × ${Number(s.dimensions_mm.z).toFixed(1)} mm`
+          : "";
+        const badges = [];
+        if (s.has_cad_rebuild) {
+          const g = s.cad_grade ? ` · ${escHtml(s.cad_grade)}` : "";
+          const rv = s.revision_count > 0 ? ` · Rev #${s.revision_count}` : "";
+          const cls = s.cad_grade === "FAIL" ? "b-fail" : s.cad_grade === "WARN" ? "b-warn" : "b-pass";
+          badges.push(`<span class="badge ${cls}">✨ CAD Rebuilt${g}${rv}</span>`);
+        }
+        if (s.has_model) {
+          badges.push(`<span class="badge b-a">📐 3D Mesh</span>`);
+        }
+        if (s.calibrated) {
+          badges.push(`<span class="badge b-pass">ArUco mm</span>`);
+        }
+        if (s.frame_count > 0) {
+          badges.push(`<span class="badge b-muted">📷 ${s.frame_count} shots</span>`);
+        }
+        if (s.reference_photo_count > 0) {
+          badges.push(`<span class="badge b-muted">🖼 ${s.reference_photo_count} ref</span>`);
+        }
+        if (!badges.length) {
+          badges.push(`<span class="badge b-muted">Empty Draft</span>`);
+        }
+
+        const card = document.createElement("div");
+        card.style.cssText = `display:flex;flex-direction:column;gap:9px;padding:11px;border-radius:12px;background:rgba(15,23,42,0.86);border:1px solid ${isCurrent ? "rgba(56,189,248,0.75)" : "var(--border)"};`;
+        const thumbHtml = s.thumbnail_url
+          ? `<img src="${escHtml(s.thumbnail_url)}?v=${encodeURIComponent(s.created_at || "")}" alt="${escHtml(s.name)}" loading="lazy" style="width:100%;height:132px;object-fit:cover;border-radius:8px;background:#0b1120;border:1px solid rgba(148,163,184,0.16);" />`
+          : `<div style="width:100%;height:132px;border-radius:8px;background:linear-gradient(135deg,rgba(30,41,59,0.7),rgba(15,23,42,0.9));border:1px solid rgba(148,163,184,0.14);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--muted);font-size:12px;"><span style="font-size:26px;opacity:0.65;">🧊</span><span>${s.has_model ? "3D Mesh Ready" : "No preview render yet"}</span></div>`;
+
+        card.innerHTML = `
+          <div style="position:relative;">
+            ${thumbHtml}
+            ${isCurrent ? `<span class="badge b-pass" style="position:absolute;top:7px;left:7px;background:rgba(6,78,59,0.92);">Loaded</span>` : ""}
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+            <div style="min-width:0;">
+              <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escHtml(s.name)}">${escHtml(s.name)}</div>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${escHtml(formatHistoryDate(s.created_at))}${dims ? ` · ${escHtml(dims)}` : ""}</div>
+            </div>
+            <button type="button" class="sm ghost btn-ph-del" title="Delete saved part" style="padding:3px 7px;font-size:11px;color:#fca5a5;">🗑</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">${badges.join("")}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:2px;">
+            <button type="button" class="sm primary btn-ph-load" style="flex:1;">Load Part</button>
+            <button type="button" class="sm ghost btn-ph-cad">Mesh → CAD</button>
+            <button type="button" class="sm ghost btn-ph-ext">Extensions</button>
+          </div>
+        `;
+        card.querySelector(".btn-ph-load").addEventListener("click", () => loadPartIntoWorkflow(s.id, "auto", s.cad_job_id));
+        card.querySelector(".btn-ph-cad").addEventListener("click", () => loadPartIntoWorkflow(s.id, "cad", s.cad_job_id));
+        card.querySelector(".btn-ph-ext").addEventListener("click", () => loadPartIntoWorkflow(s.id, "extensions", s.cad_job_id));
+        card.querySelector(".btn-ph-del").addEventListener("click", async () => {
+          if (!window.confirm(`Delete "${s.name}" and all its scans, CAD jobs, and exports? This cannot be undone.`)) return;
+          const res = await fetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            showToast("Delete failed", err.detail || `HTTP ${res.status}`, "error");
+            return;
+          }
+          showToast("Part deleted", `Removed "${s.name}".`, "ok");
+          if (currentSession && currentSession.id === s.id) currentSession = null;
+          await refreshSessionList();
+          if (!currentSession && allSessions.length) await loadSession(allSessions[0].id, true);
+          renderPartHistoryGrid();
+        });
+        grid.appendChild(card);
+      }
+    }
+
+    async function refreshPartHistoryData() {
+      try {
+        const res = await fetch("/api/sessions");
+        if (res.ok) {
+          const list = await res.json();
+          if (Array.isArray(list)) {
+            populateSessionDropdowns(list, currentSession?.id || sessionSelect.value);
+            updatePartHistoryNavCount();
+          }
+        }
+      } catch (_) {}
+      await fetchCadAgentStatus(false);
+    }
+
+    async function openPartHistoryModal() {
+      partHistoryModal?.classList.add("show");
+      await refreshPartHistoryData();
+      renderPartHistoryGrid();
+      document.getElementById("partHistorySearch")?.focus();
+    }
+
+    document.getElementById("btnOpenPartHistory")?.addEventListener("click", openPartHistoryModal);
+    document.getElementById("btnCadOpenHistory")?.addEventListener("click", openPartHistoryModal);
+    document.getElementById("btnClosePartHistory")?.addEventListener("click", () => partHistoryModal?.classList.remove("show"));
+    document.getElementById("btnRefreshPartHistory")?.addEventListener("click", async (e) => withButtonBusy(e.currentTarget, "Refreshing…", async () => {
+      await refreshPartHistoryData();
+      renderPartHistoryGrid();
+    }));
+    partHistoryModal?.addEventListener("click", (e) => {
+      if (e.target === partHistoryModal) partHistoryModal.classList.remove("show");
+    });
+    document.getElementById("partHistorySearch")?.addEventListener("input", renderPartHistoryGrid);
+    document.querySelectorAll("#partHistoryFilters button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        partHistoryFilter = btn.dataset.phFilter || "all";
+        document.querySelectorAll("#partHistoryFilters button").forEach(b => {
+          b.className = b === btn ? "sm primary" : "sm ghost";
+        });
+        renderPartHistoryGrid();
+      });
+    });
 
     // UX4: Delete selected scan session cleanly via DELETE /api/sessions/{id}
     document.getElementById("btnDeleteSession")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", async () => {
