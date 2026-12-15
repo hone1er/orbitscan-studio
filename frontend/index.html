@@ -592,10 +592,15 @@
       .alerts-nav-btn { padding: 5px 9px; font-size: 11px; gap: 4px; min-height: 32px; }
     }
     @media (max-width: 1260px) {
-      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
       #engineBadge { display: none; }
     }
-    @media (max-width: 1080px) {
+    @media (max-width: 1140px) {
+      .scan-layout { grid-template-columns: 295px minmax(0, 1fr); }
+    }
+    @media (max-width: 920px) {
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+    }
+    @media (max-width: 860px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
       .sidebar, .ext-sidebar { max-height: none; position: static; border-right: none; border-bottom: 1px solid var(--border); }
       .ext-list { max-height: 320px; }
@@ -753,7 +758,25 @@
     }
     .cad-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
     .cad-work-grid { display: grid; grid-template-columns: 420px 1fr; gap: 20px; align-items: start; }
-    .cad-adapter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 9px; }
+    .cad-adapter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 9px; }
+    .scan-next-bar {
+      display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 12px 15px; border-radius: 12px;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.13), rgba(56, 189, 248, 0.10));
+      border: 1px solid rgba(16, 185, 129, 0.42);
+    }
+    .pipe-flow-strip {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 9px 12px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .pipe-flow-node {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.32); color: var(--text); font-weight: 700; font-size: 11.5px;
+    }
+    .pipe-flow-arrow { color: var(--cyan); font-weight: 800; font-size: 13px; }
     .cad-adapter-card {
       background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border); border-radius: 11px;
       padding: 10px 11px; cursor: pointer; display: flex; flex-direction: column; gap: 5px;
@@ -1368,6 +1391,18 @@
           </div>
         </div>
 
+        <!-- Ready Mesh / Next-Step Handoff Bar (appears immediately above fold once scan/import STL exists) -->
+        <div id="scanNextStepBar" class="scan-next-bar" role="region" aria-label="Next step for active 3D mesh">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+            <span id="scanNextStepBadge" class="badge b-pass">3D Mesh Ready ✓</span>
+            <span id="scanNextStepInfo" style="font-size:12.5px;color:var(--text);font-weight:700;">Calibrated millimeter mesh ready</span>
+          </div>
+          <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btnScanBarToCad" class="sm accent-cta" style="padding:7px 14px;font-size:12.5px;">✨ Convert to Parametric CAD</button>
+            <button type="button" id="btnScanBarToExt" class="sm ghost">🚀 Send to Extensions</button>
+          </div>
+        </div>
+
         <!-- Coverage Radar + Filmstrip -->
         <div class="grid-2">
           <div class="panel radar-wrap">
@@ -1688,12 +1723,22 @@
           </div>
         </div>
         <div class="row-auto" style="gap:9px;">
+          <button type="button" id="btnToggleCadConnectors" class="sm ghost">⚙ Configure AI / CAD</button>
           <button type="button" id="btnOpenMcpModal" class="sm primary">📋 Copy Universal mcp.json</button>
           <button type="button" id="btnRefreshCadAgent" class="sm ghost">↻ Refresh</button>
         </div>
       </div>
 
-      <!-- Top Row: AI Model Connector + CAD Program Connector -->
+      <!-- Collapsible AI & CAD Connector Drawer (open automatically on cold start; collapses once saved so Workspace is front & center!) -->
+      <details id="cadConnectorsDrawer" class="drawer">
+        <summary style="padding:11px 14px;font-size:12.5px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span style="font-weight:800;color:var(--text);">AI &amp; CAD Connector Settings</span>
+            <span id="cadConnectorSummaryPill" class="badge b-a">Configure AI Provider &amp; CAD Program</span>
+          </div>
+          <span class="chev">▶</span>
+        </summary>
+        <div class="drawer-body" style="padding:12px;">
       <div class="cad-grid-2">
         <!-- 1. AI Model Connector Card -->
         <div class="panel">
@@ -1706,6 +1751,10 @@
             <div class="field">
               <label for="cadAiProvider">AI Provider</label>
               <select id="cadAiProvider" aria-label="AI Provider">
+                <optgroup label="External Coding Agents &amp; Harnesses">
+                  <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
+                  <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini / Cursor)</option>
+                </optgroup>
                 <optgroup label="Local Models (Private · Zero API Cost)">
                   <option value="ollama">Ollama (Local · 127.0.0.1:11434)</option>
                   <option value="lmstudio">LM Studio (Local · 127.0.0.1:1234)</option>
@@ -1718,10 +1767,6 @@
                   <option value="openrouter">OpenRouter</option>
                   <option value="custom_openai">Custom OpenAI-Compatible (HTTPS)</option>
                 </optgroup>
-                <optgroup label="External Coding Agents &amp; Harnesses">
-                  <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
-                  <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini / Cursor)</option>
-                </optgroup>
               </select>
             </div>
             <div class="field">
@@ -1729,8 +1774,9 @@
                 <span>Model</span>
                 <button type="button" id="btnDetectLocalModels" class="ghost sm" style="padding:2px 8px;font-size:11px;min-height:22px;">🔍 Detect Local</button>
               </label>
-              <input id="cadAiModel" list="cadAiModelList" placeholder="e.g. qwen2.5-coder:14b or gpt-4o" aria-label="AI Model Name" />
+              <input id="cadAiModel" list="cadAiModelList" placeholder="e.g. antigravity:gemini-4-neon or gpt-4o" aria-label="AI Model Name" />
               <datalist id="cadAiModelList"></datalist>
+              <div id="cadModelQuickChips" class="cad-model-chips"></div>
             </div>
           </div>
 
@@ -1796,8 +1842,10 @@
           </div>
         </div>
       </div>
+        </div>
+      </details>
 
-      <!-- Bottom Row: Convert Scan to CAD Form + Live Pipeline / Visual Comparison -->
+      <!-- Active Mesh -> CAD Workspace (Front & Center Above the Fold!) -->
       <div class="cad-work-grid">
         <!-- Convert Scan to CAD Form -->
         <div class="panel">
@@ -2016,8 +2064,11 @@
             <button type="button" id="btnPipeTplWebhookBambu" class="sm ghost">Webhook → Slicer</button>
             <button type="button" id="btnPipeTplBambuWebhook" class="sm ghost">Slicer → Webhook</button>
             <button type="button" id="btnPipeNew" class="sm primary">+ New Pipeline</button>
+            <button type="button" id="btnPipeRunTop" class="sm accent-cta" style="padding:6px 13px;font-size:12px;">▶ Run Pipeline</button>
           </div>
         </div>
+
+        <div id="pipeFlowPreview" class="pipe-flow-strip" aria-label="Visual pipeline flow"></div>
 
         <div class="field-grid-2">
           <div class="field">
@@ -3298,12 +3349,53 @@
     document.getElementById("wfStepScan").addEventListener("click", () => switchTab("scan"));
     document.getElementById("wfStepCad").addEventListener("click", () => sendCurrentSessionToCadAgent());
 
+    function resetCadJobPanelForSession(scanId) {
+      const targetSid = String(scanId || "").trim();
+      const jobs = Array.isArray(cadAgentStatus?.recent_jobs) ? cadAgentStatus.recent_jobs : [];
+      const liveJob = jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
+      if (liveJob && liveJob.id) {
+        selectCadAgentJob(liveJob.id);
+        return;
+      }
+      const match = targetSid ? jobs.find(j => j.scan_id === targetSid) : null;
+      if (match && match.id) {
+        selectCadAgentJob(match.id);
+        return;
+      }
+      stopCadAgentJobPoll();
+      activeCadJobId = null;
+      activeCadJobObj = null;
+      const idEl = document.getElementById("cadActiveJobId");
+      if (idEl) idEl.textContent = "Ready";
+      const badge = document.getElementById("cadJobStatusBadge");
+      if (badge) { badge.className = "badge b-muted"; badge.textContent = "Ready"; }
+      renderCadStageTrack("", "");
+      document.getElementById("cadLiveBanner")?.classList.remove("show");
+      const sumEl = document.getElementById("cadAnalysisSummary");
+      if (sumEl) {
+        sumEl.innerHTML = `Ready to rebuild <b>${escHtml(document.getElementById("cadPartName")?.value || targetSid || "your scan")}</b>. Click <b>Analyze Mesh</b> for a fast 4-view inspection or <b>✨ AI Mesh → CAD</b> to start the full parametric rebuild.`;
+      }
+      const t3Box = document.getElementById("cadT3DetailBox");
+      if (t3Box) { t3Box.style.display = "none"; t3Box.innerHTML = ""; }
+      const replyBox = document.getElementById("cadReplyBox");
+      if (replyBox) replyBox.style.display = "none";
+      const compBox = document.getElementById("cadComparisonBox");
+      if (compBox) compBox.style.display = "none";
+      const quickBox = document.getElementById("cadQuickActions");
+      if (quickBox) { quickBox.style.display = "none"; quickBox.innerHTML = ""; }
+      const artBox = document.getElementById("cadArtifactLinks");
+      if (artBox) { artBox.style.display = "none"; artBox.innerHTML = ""; }
+      const logEl = document.getElementById("cadJobLog");
+      if (logEl) logEl.textContent = "Ready.";
+    }
+
     function sendCurrentSessionToCadAgent() {
       if (currentSession) {
         const sel = document.getElementById("cadScanSelect");
         if (sel) sel.value = currentSession.id;
         const nameEl = document.getElementById("cadPartName");
-        if (nameEl && !nameEl.value.trim()) nameEl.value = currentSession.name || "";
+        if (nameEl) nameEl.value = currentSession.name || "";
+        resetCadJobPanelForSession(currentSession.id);
       }
       switchTab("cad-agent");
     }
@@ -3324,8 +3416,28 @@
 
     document.getElementById("btnSendToCadMetrology").addEventListener("click", sendCurrentSessionToCadAgent);
     document.getElementById("btnSendToCadClean").addEventListener("click", sendCurrentSessionToCadAgent);
+    document.getElementById("btnScanBarToCad")?.addEventListener("click", sendCurrentSessionToCadAgent);
+    document.getElementById("btnScanBarToExt")?.addEventListener("click", sendCurrentSessionToExtension);
     document.getElementById("btnSendToExtMetrology").addEventListener("click", sendCurrentSessionToExtension);
     document.getElementById("btnSendToExtCad").addEventListener("click", sendCurrentSessionToExtension);
+    document.getElementById("btnToggleCadConnectors")?.addEventListener("click", () => {
+      const dr = document.getElementById("cadConnectorsDrawer");
+      if (dr) {
+        dr.dataset.userToggled = "1";
+        dr.open = !dr.open;
+        if (dr.open) dr.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+    document.getElementById("btnPipeRunTop")?.addEventListener("click", () => {
+      document.getElementById("btnPipeRun")?.click();
+    });
+    document.getElementById("cadScanSelect")?.addEventListener("change", (e) => {
+      const sid = e.currentTarget.value;
+      const sess = (allSessions || []).find(x => x.id === sid);
+      const nameEl = document.getElementById("cadPartName");
+      if (nameEl && sess?.name) nameEl.value = sess.name;
+      resetCadJobPanelForSession(sid);
+    });
 
     // -----------------------------------------------------------------------
     // Three.js Helpers (with strict GPU memory disposal)
@@ -3716,8 +3828,31 @@
       const cov = s.coverage || {};
       const frames = s.frames || [];
       const totalMarkers = s.mat_preset === "xl_450" ? 24 : 20;
+      const hasModel = Boolean(s.has_model || s.cad_rebuild?.stl_url || s.reconstruction?.stl_url);
+      const hasRebuiltCad = Boolean(s.cad_rebuild?.stl_url);
       document.getElementById("statShots").textContent = String(frames.length);
-      document.getElementById("scanShotPill").textContent = `${frames.length} shot${frames.length === 1 ? "" : "s"}`;
+      document.getElementById("scanShotPill").textContent = hasRebuiltCad
+        ? "CAD ✓"
+        : (frames.length === 0 && hasModel ? "STL ✓" : `${frames.length} shot${frames.length === 1 ? "" : "s"}`);
+
+      const nextBar = document.getElementById("scanNextStepBar");
+      if (nextBar) {
+        if (hasModel) {
+          nextBar.style.display = "flex";
+          const dims = s.cad_rebuild?.dimensions_mm || s.metrology?.dimensions_mm || s.reconstruction?.metrology?.dimensions_mm;
+          const dimStr = dims ? ` (${dims.x} × ${dims.y} × ${dims.z} mm)` : "";
+          const badgeEl = document.getElementById("scanNextStepBadge");
+          const infoEl = document.getElementById("scanNextStepInfo");
+          if (badgeEl) badgeEl.textContent = hasRebuiltCad ? "Rebuilt CAD Ready ✓" : "3D Mesh Ready ✓";
+          if (infoEl) {
+            infoEl.textContent = hasRebuiltCad
+              ? `${s.name || "Part"}${dimStr} — inspect, annotate, or run downstream manufacturing extensions.`
+              : `${s.name || "Scanned Part"}${dimStr} — ready for AI Mesh → CAD parametric rebuild.`;
+          }
+        } else {
+          nextBar.style.display = "none";
+        }
+      }
       document.getElementById("statRings").textContent =
         `${Math.round(cov.coverage_pct_low_el ?? 0)}% · ${Math.round(cov.coverage_pct_mid_el ?? 0)}% · ${Math.round(cov.coverage_pct_high_el ?? 0)}%`;
       document.getElementById("statDistance").textContent = cov.mean_distance_mm != null ? `${cov.mean_distance_mm} mm` : "-- mm";
@@ -4338,7 +4473,9 @@
           opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · Calibrated STL ✓" : ""})`;
           extSel.appendChild(opt);
         });
-        extSel.value = (prev && list.some(x => x.id === prev)) ? prev : (selectedId || list[0]?.id || "");
+        extSel.value = (selectedId && list.some(x => x.id === selectedId))
+          ? selectedId
+          : ((prev && list.some(x => x.id === prev)) ? prev : (list[0]?.id || ""));
         updateExtSessionSummary();
       }
 
@@ -4352,7 +4489,9 @@
           opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · STL ✓" : ""})`;
           pipeSel.appendChild(opt);
         });
-        pipeSel.value = (prev && list.some(x => x.id === prev)) ? prev : (selectedId || list[0]?.id || "");
+        pipeSel.value = (selectedId && list.some(x => x.id === selectedId))
+          ? selectedId
+          : ((prev && list.some(x => x.id === prev)) ? prev : (list[0]?.id || ""));
       }
 
       const cadSel = document.getElementById("cadScanSelect");
@@ -4365,7 +4504,9 @@
           opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · STL ✓" : ""})`;
           cadSel.appendChild(opt);
         });
-        cadSel.value = (prev && list.some(x => x.id === prev)) ? prev : (selectedId || list[0]?.id || "");
+        cadSel.value = (selectedId && list.some(x => x.id === selectedId))
+          ? selectedId
+          : ((prev && list.some(x => x.id === prev)) ? prev : (list[0]?.id || ""));
       }
     }
 
@@ -5675,6 +5816,20 @@
       listEl.innerHTML = "";
 
       const steps = activePipelineDraft.steps || [];
+      const flowEl = document.getElementById("pipeFlowPreview");
+      if (flowEl) {
+        if (!steps.length) {
+          flowEl.innerHTML = `<span style="color:var(--muted);">No pipeline steps yet — pick a quick template above or click <b>+ Add Step</b>.</span>`;
+        } else {
+          const nodes = [`<span class="pipe-flow-node" style="border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.12);">📦 Finished CAD / Scan</span>`];
+          steps.forEach((st, i) => {
+            const em = getExtensionMeta(st.extension_id);
+            const lbl = em?.name || st.extension_id || `Step ${i + 1}`;
+            nodes.push(`<span class="pipe-flow-arrow">→</span><span class="pipe-flow-node">${i + 1}. ${escHtml(lbl)}</span>`);
+          });
+          flowEl.innerHTML = nodes.join("");
+        }
+      }
       steps.forEach((step, idx) => {
         step.step_id = step.step_id || `step_${idx + 1}`;
         const ext = getExtensionMeta(step.extension_id);
@@ -8001,6 +8156,8 @@
         if (provMeta.default_model) document.getElementById("cadAiModel").value = provMeta.default_model;
       }
       const dl = document.getElementById("cadAiModelList");
+      const chipsEl = document.getElementById("cadModelQuickChips");
+      const curModel = (document.getElementById("cadAiModel")?.value || "").trim();
       if (dl && provMeta && Array.isArray(provMeta.models)) {
         dl.innerHTML = "";
         provMeta.models.forEach(m => {
@@ -8008,6 +8165,23 @@
           opt.value = m;
           dl.appendChild(opt);
         });
+      }
+      if (chipsEl) {
+        chipsEl.innerHTML = "";
+        if (provMeta && Array.isArray(provMeta.models) && provMeta.models.length > 1) {
+          provMeta.models.slice(0, 5).forEach(m => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "cad-model-chip" + (m === curModel ? " active" : "");
+            btn.textContent = MODEL_FRIENDLY_LABELS[m] ? MODEL_FRIENDLY_LABELS[m].replace(/\s*\(.*?\)/, "") : m;
+            btn.title = m;
+            btn.addEventListener("click", () => {
+              document.getElementById("cadAiModel").value = m;
+              syncCadProviderFields(true);
+            });
+            chipsEl.appendChild(btn);
+          });
+        }
       }
     }
     document.getElementById("cadAiProvider").addEventListener("change", () => {
@@ -8499,9 +8673,21 @@
         }
         if (chip) {
           chip.className = "status-chip ok";
-          chip.innerHTML = `<span class="dot-sm"></span>${escHtml(cfg.ai_provider || "ollama")} → ${escHtml(cfg.cad_adapter || "solidcraft")}`;
+          chip.innerHTML = `<span class="dot-sm"></span>${escHtml(cfg.ai_provider || "ollama")} · ${escHtml(cfg.model || "")} → ${escHtml(cfg.cad_adapter || "solidcraft")}`;
         }
         if (pill) pill.textContent = cfg.cad_adapter || "AI";
+        const connSummary = document.getElementById("cadConnectorSummaryPill");
+        if (connSummary) {
+          const friendlyM = MODEL_FRIENDLY_LABELS[cfg.model] ? MODEL_FRIENDLY_LABELS[cfg.model].replace(/\s*\(.*?\)/, "") : (cfg.model || "");
+          connSummary.className = "badge " + (data.configured ? "b-pass" : "b-warn");
+          connSummary.textContent = data.configured
+            ? `Connected: ${cfg.ai_provider} (${friendlyM}) → ${cfg.cad_adapter} ✓`
+            : `Not configured yet — pick your AI & CAD software below`;
+        }
+        const connDrawer = document.getElementById("cadConnectorsDrawer");
+        if (connDrawer && !connDrawer.dataset.userToggled) {
+          connDrawer.open = !data.configured;
+        }
 
         syncCadProviderFields(true);
         renderCadAdapters();
@@ -8584,8 +8770,10 @@
         return;
       }
       document.getElementById("cadAiApiKey").value = "";
+      const dr = document.getElementById("cadConnectorsDrawer");
+      if (dr) { dr.dataset.userToggled = "1"; dr.open = false; }
       await fetchCadAgentStatus();
-      showToast("AI & CAD config saved", `${payload.ai_provider} → ${payload.cad_adapter} persisted (0600).`, "ok");
+      showToast("AI & CAD config saved", `${payload.ai_provider} (${payload.model || "default"}) → ${payload.cad_adapter} ready.`, "ok");
     }));
 
     document.getElementById("btnClearCadApiKey").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Clearing…", async () => {
