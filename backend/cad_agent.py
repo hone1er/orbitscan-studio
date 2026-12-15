@@ -545,13 +545,25 @@ def _build_status_payload() -> Dict[str, Any]:
     ]
     _load_persisted_jobs()
     recent_jobs = sorted(_JOBS.values(), key=lambda j: j.get("created_at", ""), reverse=True)[:20]
+    cad_adapters = list_cad_adapters(raw["cad_adapter"], raw.get("cad_settings"))
+    t3_detected = bool(_find_t3_bin())
+    rec_provider = "t3_code" if t3_detected else "external_agent"
+    avail_cad = next((a["id"] for a in cad_adapters if a.get("available")), None)
+    rec_cad = "solidcraft" if any(a["id"] == "solidcraft" and a.get("available") for a in cad_adapters) else (avail_cad or "solidcraft")
     return {
         "config": _public_config_view(raw),
+        "configured": _config_path().is_file(),
         "providers": providers,
-        "cad_adapters": list_cad_adapters(raw["cad_adapter"], raw.get("cad_settings")),
+        "cad_adapters": cad_adapters,
         "skill_available": SKILL_MD_PATH.is_file(),
         "skill_path": "skills/mesh-to-cad/SKILL.md",
         "code_exec_enabled": is_cad_code_exec_enabled(),
+        "detected_local": {
+            "t3_code": t3_detected,
+            "recommended_provider": rec_provider,
+            "recommended_model": PROVIDER_SPECS[rec_provider].default_model,
+            "recommended_cad_adapter": rec_cad,
+        },
         "recent_jobs": recent_jobs,
     }
 

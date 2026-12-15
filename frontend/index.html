@@ -932,6 +932,33 @@
       border-radius: 11px; padding: 11px 13px; display: flex; flex-direction: column; gap: 7px;
       font-size: 12px;
     }
+    .ob-detect-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 12px; border-radius: 10px;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.10), rgba(56, 189, 248, 0.08));
+      border: 1px solid rgba(16, 185, 129, 0.34);
+      font-size: 12px;
+    }
+    .ob-tip-row {
+      display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px;
+      border-radius: 9px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border);
+      font-size: 11.5px; color: var(--muted); line-height: 1.4;
+    }
+    .ob-tip-num {
+      width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: rgba(56, 189, 248, 0.18); color: var(--cyan); font-weight: 800; font-size: 11px;
+    }
+    .cad-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .cad-model-chip {
+      padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      border: 1px solid var(--border); background: var(--input); color: var(--muted);
+      cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+    }
+    .cad-model-chip:hover { color: var(--text); border-color: rgba(56, 189, 248, 0.5); }
+    .cad-model-chip.active {
+      background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.58); color: var(--cyan);
+    }
     .cad-annotate-card { max-width: 1080px; width: min(96vw, 1080px); }
     .cad-annotate-toolbar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -2600,12 +2627,12 @@
       <div class="alerts-body" style="padding:18px 20px;">
         <!-- Step 1: Scan Mode & Printer -->
         <div class="onboard-pane active" data-ob-pane="1">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
-            <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:240px;">
               <div style="font-weight:800;font-size:15px;">Choose Your Scan Mode &amp; Target 3D Printer</div>
-              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Scan anywhere handheld with zero mat, use a $0 manual turntable, or build an open-source motorized AutoRig.</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Scan anywhere handheld with zero mat, use a $0 upgradeable manual turntable, or build a motorized AutoRig.</div>
             </div>
-            <span class="role-pill role-mac">🖥 On Your Mac</span>
+            <span class="role-pill role-mac" style="flex-shrink:0;">🖥 On Your Mac</span>
           </div>
           <div class="onboard-hw-grid">
             <button type="button" class="onboard-hw-card selected" data-hw-choice="handheld">
@@ -2644,35 +2671,56 @@
             </div>
             <div class="onboard-printer-row">
               <select id="onboardPrinterSelect" aria-label="Onboarding Target 3D Printer"></select>
-              <button type="button" id="btnOnboardSavePrinter" class="sm primary">★ Set Default</button>
-              <button type="button" id="btnOnboardPrintScanner" class="sm ghost">🖨 Print Plates</button>
+              <button type="button" id="btnOnboardSavePrinter" class="sm ghost">★ Save Default</button>
+              <button type="button" id="btnOnboardPrintScanner" class="sm primary">🖨 Print Plates</button>
             </div>
           </div>
         </div>
 
         <!-- Step 2: AI Model & CAD Software (Optional) -->
         <div class="onboard-pane" data-ob-pane="2">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
-            <div>
-              <div style="font-weight:800;font-size:15px;">Connect AI &amp; CAD Software (Optional)</div>
-              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Want parametric CAD rebuilds after scanning? Pick a local/cloud AI provider &amp; CAD adapter now, or skip and configure anytime later.</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:240px;">
+              <div style="font-weight:800;font-size:15px;">Connect AI Agent &amp; CAD Software</div>
+              <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">Choose which AI model/harness rebuilds your scans into parametric CAD, and which CAD program it targets.</div>
             </div>
-            <span class="role-pill role-mac">🖥 On Your Mac</span>
+            <span class="role-pill role-mac" style="flex-shrink:0;">🖥 On Your Mac</span>
           </div>
+
+          <div id="onboardAutoDetectBar" class="ob-detect-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <span style="font-weight:800;color:var(--green);">Detected on this Mac:</span>
+              <span id="onboardDetectBadges" style="display:inline-flex;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--text);">Scanning local tools…</span>
+            </div>
+            <button type="button" id="btnOnboardUseRecommended" class="sm primary" style="white-space:nowrap;">✨ Use Recommended Setup</button>
+          </div>
+
           <div class="field-grid-2">
             <div class="field">
-              <label for="onboardAiProvider">AI Provider</label>
+              <label for="onboardAiProvider">AI Provider / Harness</label>
               <select id="onboardAiProvider" aria-label="Onboarding AI Provider">
-                <option value="ollama">Ollama (Local)</option>
-                <option value="lmstudio">LM Studio (Local)</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic Claude</option>
-                <option value="google_gemini">Google Gemini</option>
-                <option value="openrouter">OpenRouter</option>
                 <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
                 <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini)</option>
+                <option value="ollama">Ollama (Local)</option>
+                <option value="lmstudio">LM Studio (Local)</option>
+                <option value="openai">OpenAI (Cloud)</option>
+                <option value="anthropic">Anthropic Claude (Cloud)</option>
+                <option value="google_gemini">Google Gemini (Cloud)</option>
+                <option value="openrouter">OpenRouter (Cloud)</option>
               </select>
             </div>
+            <div class="field">
+              <label for="onboardAiModel">AI Model</label>
+              <select id="onboardAiModel" aria-label="Onboarding AI Model"></select>
+            </div>
+          </div>
+
+          <div id="onboardApiKeyRow" class="field" style="display:none;">
+            <label for="onboardAiApiKey">API Key (stored locally with 0600 permissions)</label>
+            <input id="onboardAiApiKey" type="password" autocomplete="off" placeholder="Paste API key for your chosen cloud provider…" />
+          </div>
+
+          <div class="field-grid-2">
             <div class="field">
               <label for="onboardCadAdapter">CAD Program</label>
               <select id="onboardCadAdapter" aria-label="Onboarding CAD Software">
@@ -2685,8 +2733,6 @@
                 <option value="custom_cli">Custom CLI CAD Tool</option>
               </select>
             </div>
-          </div>
-          <div class="field-grid-2">
             <div class="field">
               <label for="onboardDefaultNextStep">Default Next Step After Scan</label>
               <select id="onboardDefaultNextStep" aria-label="Default Next Step After Scan">
@@ -2694,15 +2740,22 @@
                 <option value="manual">👁 Inspect in 3D Viewport Only</option>
               </select>
             </div>
-            <div class="field" style="justify-content:center;gap:6px;padding-top:16px;">
-              <label class="check-pill" style="padding:6px 10px;font-size:11.5px;">
-                <input type="checkbox" id="onboardRequireReview" checked />
-                <span>Require Independent CAD Reviewer Gate</span>
-              </label>
-            </div>
           </div>
-          <div class="row-auto" style="justify-content:space-between;gap:10px;">
-            <span id="onboardTestStatus" style="font-size:12px;color:var(--muted);flex:1;min-width:200px;">Configure keys or copy <code>mcp.json</code> anytime in the <b>Mesh → CAD</b> tab.</span>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <label class="check-pill" style="padding:6px 11px;font-size:11.5px;">
+              <input type="checkbox" id="onboardRequireReview" checked />
+              <span>Require Independent CAD Reviewer Gate (Recommended)</span>
+            </label>
+            <span id="onboardExecModeBadge" class="badge b-a" style="font-size:11px;">Checking execution mode…</span>
+          </div>
+
+          <div id="onboardExecHintBox" class="panel-sub" style="display:none;padding:9px 12px;font-size:11.5px;color:#fde68a;border-color:rgba(245,158,11,0.42);background:rgba(245,158,11,0.08);line-height:1.45;">
+            <b>Handoff Mode Active:</b> For security, live 1-click in-app execution is opt-in. To let OrbitScan launch T3 Code threads automatically inside the app, start OrbitScan with: <code style="user-select:all;">ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 ./start_studio.sh</code>
+          </div>
+
+          <div class="row-auto" style="justify-content:space-between;gap:10px;padding-top:2px;">
+            <span id="onboardTestStatus" style="font-size:12px;color:var(--muted);flex:1;min-width:200px;">Click <b>Test Connection</b> to verify your AI &amp; CAD stack before scanning.</span>
             <div class="row-auto" style="gap:8px;">
               <button type="button" id="btnOnboardTestConn" class="sm primary">Test Connection</button>
               <button type="button" id="btnOnboardSkipAi" class="sm ghost">Skip for Later →</button>
@@ -2753,15 +2806,21 @@
               <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). If Wi-Fi hangs, switch to <b>USB-C Direct</b>.</div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;">
-              <div class="panel-sub" style="padding:10px 12px;gap:6px;">
+              <div class="panel-sub" style="padding:11px 12px;gap:7px;">
+                <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Tips</div>
+                <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.38;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
+                <div class="ob-tip-row"><span class="ob-tip-num">1</span><span><b style="color:var(--text);">Clear Framing:</b> Keep the whole part centered in view.</span></div>
+                <div class="ob-tip-row"><span class="ob-tip-num">2</span><span><b style="color:var(--text);">2–3 Elevation Rings:</b> Orbit low (~20°), mid (~40°), and high (~58°).</span></div>
+                <div class="ob-tip-row"><span class="ob-tip-num">3</span><span><b style="color:var(--text);">Even Lighting:</b> Avoid harsh glare; lightly dust glossy black plastic.</span></div>
+              </div>
+              <div class="panel-sub" style="padding:10px 12px;gap:7px;border-color:rgba(56,189,248,0.34);background:rgba(56,189,248,0.06);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Prep</div>
-                  <button type="button" id="btnOnboardImportMesh" class="sm ghost" style="padding:3px 9px;font-size:11px;">📦 Or Import Existing Scan (.obj/.stl)</button>
+                  <div>
+                    <div style="font-weight:700;font-size:12px;color:var(--text);">Already have a 3D scan?</div>
+                    <div style="font-size:11px;color:var(--muted);">Skip phone capture and jump straight to AI Mesh → CAD.</div>
+                  </div>
+                  <button type="button" id="btnOnboardImportMesh" class="sm primary">📦 Import .obj / .stl</button>
                 </div>
-                <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.35;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
-                <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <span><b>1. Clear Framing:</b> Keep the whole part centered in view.</span></label>
-                <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <span><b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</span></label>
-                <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkLight" checked /> <span><b>3. Even Lighting:</b> Avoid harsh glare; dust glossy black plastic lightly.</span></label>
               </div>
               <details class="drawer subtle" style="border-radius:11px;">
                 <summary style="padding:9px 12px;font-size:12px;">
@@ -7608,6 +7667,112 @@
     // -----------------------------------------------------------------------
     // 3-STEP GUIDED ONBOARDING WIZARD (CONNECT IPHONE LAST)
     // -----------------------------------------------------------------------
+    const MODEL_FRIENDLY_LABELS = {
+      "antigravity:gemini-4-neon": "Gemini 4 Neon (Fast · Recommended)",
+      "antigravity:claude-opus-5-5": "Claude Opus 5.5 (Deep CAD Reasoning)",
+      "antigravity:gemini-4-carbon": "Gemini 4 Carbon",
+      "claudeAgent:claude-opus-5-5": "Claude Code Opus 5.5",
+      "claudeAgent:claude-sonnet-5-5": "Claude Code Sonnet 5.5",
+      "external-mcp-agent": "External MCP Agent (Claude Code / Codex / Cursor)",
+    };
+
+    function formatModelLabel(slug) {
+      return MODEL_FRIENDLY_LABELS[slug] ? `${MODEL_FRIENDLY_LABELS[slug]} — ${slug}` : slug;
+    }
+
+    function syncOnboardingStep2UI(preferDetected = false) {
+      const data = cadAgentStatus;
+      const aiSel = document.getElementById("onboardAiProvider");
+      const modelSel = document.getElementById("onboardAiModel");
+      const cadSel = document.getElementById("onboardCadAdapter");
+      const keyRow = document.getElementById("onboardApiKeyRow");
+      const badgesEl = document.getElementById("onboardDetectBadges");
+      const recBtn = document.getElementById("btnOnboardUseRecommended");
+      const execBadge = document.getElementById("onboardExecModeBadge");
+      const execHint = document.getElementById("onboardExecHintBox");
+      if (!aiSel || !modelSel || !cadSel) return;
+
+      const det = data?.detected_local || {};
+      const adapters = Array.isArray(data?.cad_adapters) ? data.cad_adapters : [];
+
+      if (badgesEl) {
+        const pills = [];
+        if (det.t3_code) pills.push(`<span class="badge b-pass">T3 Code CLI ✓</span>`);
+        const availCads = adapters.filter(a => a.available);
+        availCads.slice(0, 3).forEach(a => pills.push(`<span class="badge b-pass">${escHtml(a.name)} ✓</span>`));
+        if (!pills.length) pills.push(`<span class="badge b-muted">Cloud API / External MCP Ready</span>`);
+        badgesEl.innerHTML = pills.join(" ");
+      }
+      if (recBtn) {
+        const recProv = det.recommended_provider || "t3_code";
+        const recCad = det.recommended_cad_adapter || "solidcraft";
+        recBtn.textContent = recProv === "t3_code"
+          ? `✨ Use Recommended (T3 + Neon + ${recCad === "solidcraft" ? "SolidCraft" : recCad})`
+          : `✨ Use Recommended (${recCad})`;
+      }
+
+      // Label detected CAD programs cleanly inside dropdown
+      Array.from(cadSel.options).forEach(opt => {
+        const ad = adapters.find(a => a.id === opt.value);
+        if (ad) {
+          opt.textContent = ad.available ? `${ad.name} — Detected ✓` : ad.name;
+        }
+      });
+
+      // On cold start (not yet saved), auto-preselect detected local stack if requested
+      if (preferDetected && data && data.configured === false) {
+        if (det.recommended_provider && Array.from(aiSel.options).some(o => o.value === det.recommended_provider)) {
+          aiSel.value = det.recommended_provider;
+        }
+        if (det.recommended_cad_adapter && Array.from(cadSel.options).some(o => o.value === det.recommended_cad_adapter)) {
+          cadSel.value = det.recommended_cad_adapter;
+        }
+      }
+
+      const provId = aiSel.value || "t3_code";
+      const provObj = (data?.providers || []).find(p => p.id === provId);
+      const models = provObj?.models?.length ? provObj.models : [provObj?.default_model || "antigravity:gemini-4-neon"];
+      const prevModel = modelSel.value;
+      modelSel.innerHTML = "";
+      models.forEach(m => {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = formatModelLabel(m);
+        modelSel.appendChild(opt);
+      });
+      if (prevModel && models.includes(prevModel)) {
+        modelSel.value = prevModel;
+      } else if (data?.config?.ai_provider === provId && data?.config?.model && models.includes(data.config.model)) {
+        modelSel.value = data.config.model;
+      } else {
+        modelSel.value = models[0];
+      }
+
+      if (keyRow) {
+        keyRow.style.display = provObj?.requires_api_key ? "flex" : "none";
+      }
+
+      const codeExec = Boolean(data?.code_exec_enabled);
+      if (execBadge) {
+        if (provId === "t3_code" && codeExec) {
+          execBadge.className = "badge b-pass";
+          execBadge.textContent = "⚡ Live 1-Click In-App Execution Active";
+        } else if (provId === "t3_code") {
+          execBadge.className = "badge b-warn";
+          execBadge.textContent = "Handoff Mode (Set ALLOW_CAD_CODE_EXEC=1 for 1-Click)";
+        } else if (provId === "external_agent") {
+          execBadge.className = "badge b-a";
+          execBadge.textContent = "Universal mcp.json Handoff";
+        } else {
+          execBadge.className = "badge b-a";
+          execBadge.textContent = "Direct API / Local Endpoint";
+        }
+      }
+      if (execHint) {
+        execHint.style.display = (provId === "t3_code" && !codeExec) ? "block" : "none";
+      }
+    }
+
     function setOnboardingStep(step) {
       onboardingStep = Math.max(1, Math.min(3, step));
       document.querySelectorAll(".onboard-step-pill").forEach(btn => {
@@ -7623,6 +7788,9 @@
       document.getElementById("btnOnboardBack").style.visibility = onboardingStep > 1 ? "visible" : "hidden";
       document.getElementById("btnOnboardNext").style.display = onboardingStep < 3 ? "inline-flex" : "none";
       document.getElementById("btnOnboardFinish").style.display = onboardingStep === 3 ? "inline-flex" : "none";
+      if (onboardingStep === 2) {
+        syncOnboardingStep2UI(true);
+      }
       if (onboardingStep === 3) {
         refreshSystemNetworkInfo();
       }
@@ -7653,7 +7821,7 @@
       } else if (onboardingHwChoice === "compact") {
         hint.textContent = "AutoRig Compact (202 mm): place part inside the Standard ArUco mat and verify motor direction without a phone mounted first.";
       } else {
-        hint.textContent = "Manual Lazy Susan ($0): place your part on the printed Standard ArUco mat and rotate in 2–3 elevation rings.";
+        hint.textContent = "Manual Upgradeable Lazy Susan ($0): place your part on the printed Standard ArUco mat and spin by hand across 2–3 elevation angles.";
       }
     }
 
@@ -7665,18 +7833,37 @@
       btn.addEventListener("click", () => setOnboardingStep(Number(btn.dataset.obStep)));
     });
     document.getElementById("btnOnboardBack").addEventListener("click", () => setOnboardingStep(onboardingStep - 1));
+    document.getElementById("onboardAiProvider")?.addEventListener("change", () => syncOnboardingStep2UI(false));
+    document.getElementById("onboardCadAdapter")?.addEventListener("change", () => syncOnboardingStep2UI(false));
+    document.getElementById("btnOnboardUseRecommended")?.addEventListener("click", async () => {
+      const det = cadAgentStatus?.detected_local || {};
+      const aiSel = document.getElementById("onboardAiProvider");
+      const modelSel = document.getElementById("onboardAiModel");
+      const cadSel = document.getElementById("onboardCadAdapter");
+      if (aiSel) aiSel.value = det.recommended_provider || "t3_code";
+      if (cadSel) cadSel.value = det.recommended_cad_adapter || "solidcraft";
+      syncOnboardingStep2UI(false);
+      if (modelSel && det.recommended_model) modelSel.value = det.recommended_model;
+      document.getElementById("btnOnboardTestConn")?.click();
+    });
+
     document.getElementById("btnOnboardNext").addEventListener("click", async () => {
       if (onboardingStep === 2) {
         const provider = document.getElementById("onboardAiProvider")?.value;
+        const model = document.getElementById("onboardAiModel")?.value;
+        const apiKey = (document.getElementById("onboardAiApiKey")?.value || "").trim();
         const adapter = document.getElementById("onboardCadAdapter")?.value;
         const nextStep = document.getElementById("onboardDefaultNextStep")?.value || "cad_agent";
         const reqRev = Boolean(document.getElementById("onboardRequireReview")?.checked ?? true);
         if (provider && adapter) {
           try {
+            const cfgBody = { ai_provider: provider, cad_adapter: adapter };
+            if (model) cfgBody.model = model;
+            if (apiKey) cfgBody.api_key = apiKey;
             await fetch("/api/cad-agent/config", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ai_provider: provider, cad_adapter: adapter }),
+              body: JSON.stringify(cfgBody),
             });
             await fetchCadAgentStatus();
           } catch (_) {}
@@ -7710,26 +7897,34 @@
       activePrinterId = e.target.value;
       syncPrinterUI();
       checkPrinterFitForActivePart();
+      saveDefaultPrinter(document.getElementById("btnOnboardSavePrinter"), false);
     });
     document.getElementById("btnOnboardSavePrinter").addEventListener("click", (e) => saveDefaultPrinter(e.currentTarget, false));
 
     document.getElementById("btnOnboardTestConn").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Testing…", async () => {
       const provider = document.getElementById("onboardAiProvider").value;
+      const model = document.getElementById("onboardAiModel")?.value || "";
+      const apiKey = (document.getElementById("onboardAiApiKey")?.value || "").trim();
       const adapter = document.getElementById("onboardCadAdapter").value;
       const statusEl = document.getElementById("onboardTestStatus");
+      statusEl.style.color = "var(--muted)";
       statusEl.textContent = "Testing AI & CAD connectivity…";
       try {
+        const testBody = { ai_provider: provider, cad_adapter: adapter };
+        if (apiKey) testBody.api_key = apiKey;
         const res = await fetch("/api/cad-agent/test-connection", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ai_provider: provider, cad_adapter: adapter }),
+          body: JSON.stringify(testBody),
         });
         if (res.status === 403) {
+          statusEl.style.color = "#fbbf24";
           statusEl.textContent = "Sign in with ORBITSCAN_API_TOKEN (or use localhost) to run live connection tests.";
           return;
         }
         const out = await res.json().catch(() => ({ ok: false }));
         if (!res.ok) {
+          statusEl.style.color = "#fca5a5";
           statusEl.textContent = `Check failed: ${out.detail || `HTTP ${res.status}`}`;
           return;
         }
@@ -7737,12 +7932,15 @@
         const cadOk = Boolean(out.cad?.ok ?? out.cad?.available);
         const aiTxt = out.ai?.message || (aiOk ? "AI Ready ✓" : "AI offline");
         const cadTxt = out.cad?.message || (cadOk ? "CAD Detected ✓" : "CAD unavailable");
+        statusEl.style.color = (aiOk && cadOk) ? "#34d399" : "#fbbf24";
         statusEl.textContent = `${aiOk ? "✓" : "✕"} ${aiTxt} · ${cadOk ? "✓" : "✕"} ${cadTxt}`;
         document.getElementById("cadAiProvider").value = provider;
+        if (model) document.getElementById("cadAiModel").value = model;
         selectedCadAdapter = adapter;
         syncCadProviderFields();
         renderCadAdapters();
       } catch (err) {
+        statusEl.style.color = "#fca5a5";
         statusEl.textContent = `Check failed: ${err.message}`;
       }
     }));
@@ -8309,10 +8507,15 @@
         renderCadAdapters();
         syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
         renderCadJobsList(data.recent_jobs || []);
-        // Automatically attach to any live running/waiting job (or show the latest completed CAD job on reload)
+        if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
+          syncOnboardingStep2UI(true);
+        }
+        // Only auto-attach to a live running/waiting job, or a completed job matching the currently selected scan session
         if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {
           const liveJob = data.recent_jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
-          const targetJob = liveJob || data.recent_jobs[0];
+          const curScanId = document.getElementById("cadScanSelect")?.value || currentSession?.id || "";
+          const matchingJob = curScanId ? data.recent_jobs.find(j => j.scan_id === curScanId) : null;
+          const targetJob = liveJob || matchingJob;
           if (targetJob && targetJob.id) selectCadAgentJob(targetJob.id);
         }
       } catch (err) {
@@ -8713,14 +8916,14 @@
         opt.textContent = a.name;
         sel.appendChild(opt);
       });
-      modal.classList.add("open");
+      modal.classList.add("show");
       if (pngArts.length) {
         loadCadAnnotateRender(pngArts[0].url, pngArts[0].name);
       }
     }
 
     function closeCadAnnotateModal() {
-      document.getElementById("cadAnnotateModal")?.classList.remove("open");
+      document.getElementById("cadAnnotateModal")?.classList.remove("show");
     }
 
     document.getElementById("btnOpenAnnotateFromPreview")?.addEventListener("click", () => openCadAnnotateModal(activeCadJobObj));
@@ -8852,6 +9055,7 @@
     // Direct 3D Mesh Import (.obj / .stl / .ply / .3mf) from Tab 1 or Tab 2
     async function handleImportExistingMesh(file) {
       if (!file) return;
+      closeOnboardingModal(true);
       let baseName = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Imported Scan";
       if (/^[0-9a-f\s]{28,}/i.test(baseName) || baseName.length > 42) {
         baseName = "Imported 3D Scan";
