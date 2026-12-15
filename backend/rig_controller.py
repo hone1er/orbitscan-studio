@@ -73,7 +73,9 @@ class RigController:
         self.last_error: Optional[str] = None
 
         self._auth_token: Optional[str] = None
+        self._auth_token_host: Optional[str] = None
         self._last_handled_seq: int = 0
+        self._recent_btn_seqs: Dict[int, float] = {}
         self._sim_seq: int = 0
         self._client: Optional[httpx.AsyncClient] = None
         self._motion_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
@@ -162,11 +164,17 @@ class RigController:
         return bool(cfg_host) and target_host == cfg_host
 
     def _headers(self, target_url: Optional[str] = None) -> Dict[str, str]:
-        """Return rig auth header ONLY for a verified connected/saved rig; scope env token to ORBITSCAN_RIG_HOST."""
+        """Return rig auth header ONLY for a verified connected/saved rig whose host matches the token's bound host."""
         effective_url = target_url if target_url is not None else self.url
         if not self._is_trusted_rig_url(effective_url):
             return {}
-        if self._auth_token:
+        target_host: Optional[str] = None
+        if effective_url and not effective_url.startswith("mock://"):
+            try:
+                target_host = (urllib.parse.urlparse(effective_url).hostname or "").strip().lower() or None
+            except ValueError:
+                target_host = None
+        if self._auth_token and self._auth_token_host and target_host == self._auth_token_host:
             return {"X-OrbitScan-Token": self._auth_token}
         env_token = get_rig_token()
         if env_token and self._matches_configured_rig_host(effective_url):
@@ -232,8 +240,21 @@ class RigController:
     ) -> Dict[str, Any]:
         self.last_error = None
         clean = self._normalize_rig_url(url)
+        target_host: Optional[str] = None
+        if not clean.startswith("mock://"):
+            try:
+                target_host = (urllib.parse.urlparse(clean).hostname or "").strip().lower() or None
+            except ValueError:
+                target_host = None
+
+        # Strictly bind any interactive rig token to its target host so Host A's token can NEVER leak to Host B!
         if token is not None:
-            self._auth_token = str(token).strip() or None
+            clean_tok = str(token).strip() or None
+            self._auth_token = clean_tok
+            self._auth_token_host = target_host if clean_tok else None
+        elif target_host != self._auth_token_host:
+            self._auth_token = None
+            self._auth_token_host = None
 
         if clean.startswith("mock://"):
             self.url = "mock://simulator"
@@ -283,7 +304,7 @@ class RigController:
             if studio_callback_url:
                 try:
                     cfg_payload: Dict[str, Any] = {"studio_callback_url": studio_callback_url}
-                    if self._auth_token:
+                    if self._auth_token and self._auth_token_host and target_host == self._auth_token_host:
                         cfg_payload["auth_token"] = self._auth_token
                     cfg_resp = await client.post(
                         f"{clean}/config",
@@ -531,8 +552,14 @@ class RigController:
             self._sim_seq += 1
             eff_seq = int(seq) if seq is not None else self._sim_seq
         else:
+            now_mono = time.monotonic()
+            # Prune expired entries from rolling dedupe window (120s TTL, max 64 entries) so a rig reboot
+            # or spoofed huge sequence number can NEVER permanently block subsequent presses or aborts!
+            self._recent_btn_seqs = {
+                s_k: ts for s_k, ts in self._recent_btn_seqs.items() if (now_mono - ts) < 120.0
+            }
             eff_seq = int(seq) if seq is not None else (self._last_handled_seq + 1)
-            if seq is not None and eff_seq > 0 and eff_seq <= self._last_handled_seq:
+            if seq is not None and eff_seq > 0 and eff_seq in self._recent_btn_seqs:
                 existing = self.last_button_event or {
                     "event_id": f"btn_dup_{eff_seq}",
                     "action": clean_action,
@@ -545,8 +572,13 @@ class RigController:
                     "timestamp": _now_iso(),
                 }
                 return True, existing
-            self._last_handled_seq = max(self._last_handled_seq, eff_seq)
-            self.button_trigger_seq = max(self.button_trigger_seq, eff_seq)
+            if eff_seq > 0:
+                if len(self._recent_btn_seqs) >= 64:
+                    oldest = min(self._recent_btn_seqs, key=lambda k: self._recent_btn_seqs[k])
+                    self._recent_btn_seqs.pop(oldest, None)
+                self._recent_btn_seqs[eff_seq] = now_mono
+            self._last_handled_seq = eff_seq
+            self.button_trigger_seq = eff_seq
 
         event = {
             "event_id": f"btn_{uuid.uuid4().hex[:8]}",
@@ -826,7 +858,8 @@ class RigController:
             )
 
         async with self._get_lock():
-            self._stop_requested = False
+            if self._stop_requested:
+                raise RuntimeError("Rig motion aborted because an emergency stop was requested.")
             self.busy = True
             try:
                 if self.is_simulated:
@@ -884,7 +917,8 @@ class RigController:
             raise ValueError("arm_probe_deg is only available in planetary stepper mode (elev_mode='stepper')")
 
         async with self._get_lock():
-            self._stop_requested = False
+            if self._stop_requested:
+                raise RuntimeError("Rig motion aborted because an emergency stop was requested.")
             self.busy = True
             try:
                 if self.is_simulated:
@@ -915,7 +949,8 @@ class RigController:
         if not self.connected or not self.url:
             raise RuntimeError("ESP32 rig is not connected")
         async with self._get_lock():
-            self._stop_requested = False
+            if self._stop_requested:
+                raise RuntimeError("Rig motion aborted because an emergency stop was requested.")
             self.busy = True
             try:
                 if self.is_simulated:
@@ -936,17 +971,25 @@ class RigController:
                 self.busy = False
 
     async def stop(self) -> Dict[str, Any]:
-        if not self.connected or not self.url:
-            return self.status_dict()
         self._stop_requested = True
-        self.busy = False
+        if not self.connected or not self.url:
+            self.busy = False
+            return self.status_dict()
         if self.is_simulated:
+            self.busy = False
+            self.last_error = None
             return self.status_dict()
         try:
             client = self._get_client()
             resp = await client.post(f"{self.url}/stop", json={}, headers=self._headers(self.url), timeout=5.0)
-            if resp.status_code == 200:
-                self._apply_remote_status(resp.json())
-        except Exception:
-            pass
-        return self.status_dict()
+            if resp.status_code != 200:
+                detail = (resp.text or f"HTTP {resp.status_code}").strip()[:200]
+                self.last_error = f"ESP32 emergency stop failed (HTTP {resp.status_code}): {detail}"
+                raise RuntimeError(self.last_error)
+            self._apply_remote_status(resp.json())
+            self.busy = False
+            self.last_error = None
+            return self.status_dict()
+        except Exception as exc:
+            self.last_error = f"ESP32 emergency stop failed: {exc}"
+            raise RuntimeError(self.last_error) from exc

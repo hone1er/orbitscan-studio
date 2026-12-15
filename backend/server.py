@@ -19,6 +19,7 @@ import inspect
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -372,6 +373,20 @@ class HubState:
             self.rig_sse_queues.discard(q)
 
     async def _on_rig_button_event(self, event: Dict) -> None:
+        # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
+        if str(event.get("action") or "").strip().lower() == "abort_scan":
+            for _sid, state in list(self.auto_scans.items()):
+                if isinstance(state, dict) and state.get("status") == "running":
+                    state["stop_requested"] = True
+                    state["message"] = "Physical abort button pressed — stopping Auto-Scan immediately..."
+            try:
+                await self.rig.stop()
+            except Exception:
+                pass
+            rig_st = self.rig.status_dict()
+            for sid, state in list(self.auto_scans.items()):
+                if isinstance(state, dict) and state.get("stop_requested"):
+                    await self.broadcast(sid, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
         await self._push_rig_sse("rig_button", event)
         for sid in list(self.clients.keys()):
             await self.broadcast(sid, {"type": "rig_button", "event": event})
@@ -2121,11 +2136,26 @@ async def rig_auto_connect(payload: Optional[Dict] = Body(default=None)) -> Dict
 async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
     """Receive physical GPIO 27 push-button webhook from ESP32 (`start_scan` or `abort_scan`)."""
     rig_tok = get_rig_token()
+    api_tok = get_api_token()
+    provided = _extract_request_token(request)
     if rig_tok:
-        provided = _extract_request_token(request)
-        api_tok = get_api_token()
         if not verify_token_match(provided, rig_tok) and not (api_tok and verify_token_match(provided, api_tok)):
             raise HTTPException(status_code=401, detail="Invalid rig token")
+    elif hub.rig.connected and not hub.rig.is_simulated:
+        # When no shared token is configured, only accept pushes from loopback or the connected rig's own IP!
+        peer = (request.client.host if request.client else "") or ""
+        allowed_peers = {"127.0.0.1", "::1", "testclient"}
+        if hub.rig.ip:
+            allowed_peers.add(str(hub.rig.ip).strip())
+        if hub.rig.url:
+            try:
+                url_host = (urllib.parse.urlparse(hub.rig.url).hostname or "").strip()
+                if url_host:
+                    allowed_peers.add(url_host)
+            except ValueError:
+                pass
+        if peer and peer not in allowed_peers:
+            raise HTTPException(status_code=403, detail="Button trigger rejected from untrusted source IP")
 
     action = str(payload.get("action") or "start_scan").strip().lower()
     seq_raw = payload.get("seq")
@@ -2223,23 +2253,25 @@ async def rig_jog(payload: Dict) -> Dict:
     if not hub.rig.connected:
         raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
     try:
-        if payload.get("home"):
-            st = await hub.rig.home()
-        elif payload.get("stop"):
+        if payload.get("stop"):
             st = await hub.rig.stop()
-        elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
-            try:
-                probe_val = float(payload["arm_probe_deg"])
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
-            st = await hub.rig.probe_arm(probe_val)
-        elif "delta_deg" in payload:
-            st = await hub.rig.step(float(payload["delta_deg"]))
         else:
-            st = await hub.rig.move(
-                turntable_deg=payload.get("turntable_deg"),
-                arm_deg=payload.get("arm_deg"),
-            )
+            hub.rig._stop_requested = False
+            if payload.get("home"):
+                st = await hub.rig.home()
+            elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
+                try:
+                    probe_val = float(payload["arm_probe_deg"])
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
+                st = await hub.rig.probe_arm(probe_val)
+            elif "delta_deg" in payload:
+                st = await hub.rig.step(float(payload["delta_deg"]))
+            else:
+                st = await hub.rig.move(
+                    turntable_deg=payload.get("turntable_deg"),
+                    arm_deg=payload.get("arm_deg"),
+                )
     except HTTPException:
         raise
     except ValueError as exc:
@@ -2613,27 +2645,69 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     if not hub.rig.connected:
         raise HTTPException(status_code=400, detail="ESP32 motorized rig is offline. Power on orbitscan-rig.local or tap Simulate Rig.")
 
-    prev_task = hub.auto_scan_tasks.get(session_id)
-    if prev_task and not prev_task.done():
-        raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+    # Enforce a rig-wide lock so two sessions can NEVER drive the same motorized rig simultaneously!
+    for other_sid, other_task in list(hub.auto_scan_tasks.items()):
+        if other_task and not other_task.done():
+            if other_sid == session_id:
+                raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
+            )
 
-    angles_raw = payload.get("elevation_angles") or [20.0, 50.0]
-    elevation_angles = [max(12.0, min(68.0, float(a))) for a in angles_raw]
-    shots_per_ring = max(6, min(36, int(payload.get("shots_per_ring") or 18)))
-    settle_ms = max(0, min(3000, int(payload.get("settle_ms", 450))))
-    upload_timeout_s = max(1.0, min(30.0, float(payload.get("upload_timeout_s", 12.0))))
+    angles_raw = payload.get("elevation_angles")
+    if angles_raw is None:
+        angles_raw = [20.0, 50.0]
+    if not isinstance(angles_raw, list) or len(angles_raw) == 0 or len(angles_raw) > 12:
+        raise HTTPException(status_code=400, detail="elevation_angles must be a non-empty list of 1..12 numbers")
+    elevation_angles: List[float] = []
+    for a in angles_raw:
+        if isinstance(a, bool):
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers")
+        try:
+            fv = float(a)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers") from exc
+        if not math.isfinite(fv):
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers")
+        elevation_angles.append(max(12.0, min(68.0, fv)))
+
+    def _parse_bounded_num(key: str, default: float, lo: float, hi: float, *, as_int: bool = False):
+        raw = payload.get(key)
+        if raw is None:
+            return int(default) if as_int else float(default)
+        if isinstance(raw, bool):
+            raise HTTPException(status_code=400, detail=f"{key} must be a valid number")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"{key} must be a valid number") from exc
+        if not math.isfinite(val):
+            raise HTTPException(status_code=400, detail=f"{key} must be finite")
+        clamped = max(lo, min(hi, val))
+        return int(round(clamped)) if as_int else float(clamped)
+
+    shots_per_ring = _parse_bounded_num("shots_per_ring", 18, 6, 36, as_int=True)
+    settle_ms = _parse_bounded_num("settle_ms", 450, 0, 3000, as_int=True)
+    upload_timeout_s = _parse_bounded_num("upload_timeout_s", 12.0, 1.0, 30.0, as_int=False)
     auto_reconstruct = bool(payload.get("auto_reconstruct", True))
+    dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
+
+    # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
+    hub.rig._stop_requested = False
 
     total_shots = len(elevation_angles) * shots_per_ring
     state = {
         "status": "running",
         "stop_requested": False,
+        "dry_run": dry_run,
         "elevation_angles": elevation_angles,
         "shots_per_ring": shots_per_ring,
         "ring_index": 0,
         "total_rings": len(elevation_angles),
         "completed_shots": 0,
+        "captured_photos": 0,
         "total_shots": total_shots,
         "arm_deg": hub.rig.arm_deg,
         "turntable_deg": hub.rig.turntable_deg,
@@ -2649,6 +2723,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             upload_timeout_s=upload_timeout_s,
             auto_reconstruct=auto_reconstruct,
             recon_detail=recon_detail,
+            dry_run=dry_run,
         )
     )
     hub.auto_scan_tasks[session_id] = task
@@ -2661,8 +2736,14 @@ async def stop_auto_scan(session_id: str) -> Dict:
     if state:
         state["stop_requested"] = True
         state["message"] = "Stopping Auto-Scan safely..."
-    await hub.rig.stop()
-    await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
+    try:
+        rig_st = await hub.rig.stop()
+    except Exception as exc:
+        if state:
+            state["stop_error"] = str(exc)
+        await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
+        raise HTTPException(status_code=502, detail=f"Rig emergency stop failed: {exc}") from exc
+    await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     return state or {"status": "idle"}
 
 
@@ -2674,6 +2755,7 @@ async def _run_auto_scan_loop(
     upload_timeout_s: float,
     auto_reconstruct: bool,
     recon_detail: str,
+    dry_run: bool = False,
 ) -> None:
     state = hub.auto_scans[session_id]
 
@@ -2749,6 +2831,8 @@ async def _run_auto_scan_loop(
                         except asyncio.TimeoutError:
                             state["message"] = f"Timed out waiting for iPhone upload at {target_angle:.0f}° — continuing..."
                             break
+                        if received:
+                            state["captured_photos"] = int(state.get("captured_photos") or 0) + len(received)
                         # Auto-retry once if the frame came back blurry!
                         if attempt == 0 and received and all(r.get("analysis", {}).get("verdict") == "reject" for r in received):
                             state["message"] = f"Blur detected at {target_angle:.0f}° — waiting extra 350ms and retrying..."
@@ -2759,18 +2843,37 @@ async def _run_auto_scan_loop(
                     finally:
                         hub.upload_waiters.pop((session_id, pair_id), None)
 
+                if state["stop_requested"] or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    break
                 state["completed_shots"] += 1
                 await push()
 
-        if state["stop_requested"]:
+        if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
             await push()
             return
 
+        if int(state.get("captured_photos") or 0) == 0 and not dry_run:
+            state["status"] = "failed"
+            state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
+            state["message"] = (
+                f"Auto-Scan failed: 0 photos captured across {state['completed_shots']} positions. "
+                "Connect your iPhone scanner (or pass dry_run=true for a motion-only test)."
+            )
+            await push()
+            return
+
         await hub.rig.home()
         state["status"] = "completed"
-        state["message"] = f"360° Multi-Angle Capture Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)!"
+        if dry_run and int(state.get("captured_photos") or 0) == 0:
+            state["message"] = f"360° Motion Dry-Run Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)."
+        else:
+            state["message"] = (
+                f"360° Multi-Angle Capture Complete ({state['captured_photos']} photos across "
+                f"{state['completed_shots']} positions, {len(elevation_angles)} rings)!"
+            )
         await push()
 
         # Automatically kick off Apple Silicon GPU 3D reconstruction if enough sharp photos exist!
