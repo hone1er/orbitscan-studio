@@ -1476,4 +1476,43 @@ def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
     assert 'id="cadPreviewRevisingOverlay"' in idx_txt
     assert 'id="viewportRevisingBadge"' in idx_txt
 
+    # 4. External MCP agent claim_cad_job + submit_cad_result must clear waiting_for_agent & promote renders
+    from backend import mcp_mesh_tools
+
+    mcp_job_id = "cad_20261215_mcprev"
+    mcp_job_dir = scans_dir / sid / "cad_job" / mcp_job_id
+    mcp_job_dir.mkdir(parents=True, exist_ok=True)
+    cad_agent._save_job_state(
+        mcp_job_dir,
+        {
+            "id": mcp_job_id,
+            "scan_id": sid,
+            "part_name": "Bushing MCP",
+            "ai_provider": "external_agent",
+            "cad_adapter": "solidcraft",
+            "status": "handoff_ready",
+            "stage": "handoff_ready",
+            "waiting_for_agent": True,
+            "revision_count": 1,
+            "pending_revision_file": "change_request_1.md",
+            "log": [],
+            "artifacts": [],
+        },
+    )
+    claimed = mcp_mesh_tools.claim_cad_job(mcp_job_id, agent_name="cursor-mcp")
+    assert claimed["ok"] is True
+    assert claimed["revision_count"] == 1
+    claimed_state = json.loads((mcp_job_dir / "job_state.json").read_text(encoding="utf-8"))
+    assert claimed_state["waiting_for_agent"] is False
+
+    mcp_stl = tmp_path / "mcp_revised.stl"
+    trimesh.creation.cylinder(radius=11.0, height=11.0, sections=32).export(mcp_stl)
+    sub_res = mcp_mesh_tools.submit_cad_result(mcp_job_id, str(mcp_stl), summary="Applied rev 1", agent_name="cursor-mcp")
+    assert sub_res["promoted"] is True
+    sub_state = json.loads((mcp_job_dir / "job_state.json").read_text(encoding="utf-8"))
+    assert sub_state["waiting_for_agent"] is False
+    assert sub_state["pending_revision_file"] is None
+    assert (mcp_job_dir / "rebuilt_cad_mm_views.png").is_file()
+    assert (scans_dir / sid / "output" / "comparison_views.png").is_file()
+
 

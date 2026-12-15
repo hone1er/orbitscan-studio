@@ -9308,7 +9308,10 @@
         renderCadJobDetail(job);
         if (st === "running" || st === "waiting_input") {
           cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 1500);
-        } else if (justFinished || (prevStatus && ["running", "waiting_input", "handoff_ready"].includes(prevStatus) && st !== prevStatus)) {
+        } else if (st === "handoff_ready" || st === "waiting_for_agent") {
+          // Poll gently while waiting for an external MCP agent to claim or submit a revision
+          cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 3000);
+        } else if (justFinished || (prevStatus && ["running", "waiting_input", "handoff_ready", "waiting_for_agent"].includes(prevStatus) && st !== prevStatus)) {
           // Only refresh status once on terminal transition, NEVER repeatedly overwrite dirty form inputs!
           fetchCadAgentStatus(false);
           if (justFinished && job.scan_id) {

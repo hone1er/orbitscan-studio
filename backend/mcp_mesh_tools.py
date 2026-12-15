@@ -1103,9 +1103,11 @@ def claim_cad_job(job_id: str, agent_name: str = "external-mcp-agent") -> Dict[s
     sdir, job_dir, job = _locate_cad_job_state(job_id)
     now_iso = _dt.now().isoformat(timespec="seconds")
     job["status"] = "running"
+    job["waiting_for_agent"] = False
     job["stage"] = "generating_cad"
     job["progress"] = max(float(job.get("progress") or 0.2), 0.35)
     job["claimed_by"] = str(agent_name or "external-mcp-agent")[:120]
+    job["started_epoch"] = _time.time()
     job["last_activity_at"] = now_iso
     job["last_activity_epoch"] = _time.time()
     job["latest_activity"] = f"Claimed by MCP agent '{job['claimed_by']}'"
@@ -1119,6 +1121,9 @@ def claim_cad_job(job_id: str, agent_name: str = "external-mcp-agent") -> Dict[s
         "handoff_md_path": str(sdir / "output" / "agent_handoff.md"),
         "analysis_json_path": str(sdir / "output" / "mesh_analysis.json"),
         "target_stl_path": str(job_dir / "rebuilt_cad_mm.stl"),
+        "revision_count": int(job.get("revision_count") or 0),
+        "pending_revision_file": str(job_dir / job["pending_revision_file"]) if job.get("pending_revision_file") else None,
+        "pending_revision_image": str(job_dir / job["pending_revision_image"]) if job.get("pending_revision_image") else None,
     }
 
 
@@ -1142,6 +1147,7 @@ def report_cad_progress(
     if progress is not None:
         job["progress"] = max(0.0, min(0.95, float(progress)))
     job["status"] = "running"
+    job["waiting_for_agent"] = False
     job["last_activity_at"] = now_iso
     job["last_activity_epoch"] = _time.time()
     if clean_msg:
@@ -1204,9 +1210,15 @@ def submit_cad_result(
     cad_qa = qa_printability(str(dst_stl))
     cmp_png = job_dir / "cad_vs_scan_views.png"
     render_comparison_views(str(eval_scan), str(dst_stl), str(cmp_png))
+    cad_only_png = job_dir / "rebuilt_cad_mm_views.png"
+    render_comparison_views(str(dst_stl), None, str(cad_only_png))
 
     grade_upper = str(deviation.get("grade") or "").upper()
-    passed_qa = grade_upper != "FAIL" and bool(cad_qa.get("printable", True))
+    is_user_revision = int(job.get("revision_count") or 0) > 0
+    if is_user_revision:
+        passed_qa = bool(cad_qa.get("printable", True)) and bool(cad_qa.get("watertight", True))
+    else:
+        passed_qa = grade_upper != "FAIL" and bool(cad_qa.get("printable", True))
     promoted_extra: List[str] = []
     if passed_qa:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1216,11 +1228,27 @@ def submit_cad_result(
             if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
                 _shutil.copy2(ep, out_dir / extra_name)
                 promoted_extra.append(extra_name)
+        try:
+            out_cmp_png = out_dir / "comparison_views.png"
+            out_scan_only = out_dir / "scan_only_views.png"
+            if out_cmp_png.is_file() and not out_cmp_png.is_symlink() and not out_scan_only.exists():
+                _shutil.copy2(out_cmp_png, out_scan_only)
+            if cmp_png.is_file() and not cmp_png.is_symlink():
+                _shutil.copy2(cmp_png, out_cmp_png)
+                _shutil.copy2(cmp_png, out_dir / "cad_vs_scan_views.png")
+            if cad_only_png.is_file() and not cad_only_png.is_symlink():
+                _shutil.copy2(cad_only_png, out_dir / "rebuilt_cad_mm_views.png")
+        except Exception:
+            pass
 
     now_iso = _dt.now().isoformat(timespec="seconds")
     job["deviation"] = deviation
     job["printability"] = cad_qa
     job["promoted"] = passed_qa
+    job["waiting_for_agent"] = False
+    job["pending_revision_prompt"] = None
+    job["pending_revision_file"] = None
+    job["pending_revision_image"] = None
     job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{job_id}/artifacts/rebuilt_cad_mm.stl"
     job["stage"] = "done"
     job["progress"] = 1.0
@@ -1272,6 +1300,7 @@ def submit_cad_result(
                 "watertight": cad_qa.get("watertight"),
                 "printable": cad_qa.get("printable"),
                 "deviation": deviation,
+                "revision_count": int(job.get("revision_count") or 0),
                 "promoted_files": promoted_extra,
                 "completed_at": now_iso,
             }
