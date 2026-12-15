@@ -82,7 +82,7 @@ def compute_manufacturing_quote(
     area_cm2 = max(float(metrics["surface_area_cm2"]), 0.2)
     dims = metrics["dimensions_mm"]
     qty = max(1, min(10000, int(batch_qty)))
-    margin_frac = max(0.05, min(0.90, float(target_margin_pct) / 100.0))
+    margin_frac = max(0.0, min(0.90, float(target_margin_pct) / 100.0))
 
     if process == "3-Axis CNC Milling":
         # Raw billet includes +10 mm XY and +12 mm Z vise grip / facing stock
@@ -123,7 +123,7 @@ def compute_manufacturing_quote(
         wall_t_cm = max(1, int(wall_loops)) * 0.042  # 0.42 mm extrusion width per loop
         shell_cm3 = min(vol_cm3, area_cm2 * wall_t_cm * 0.85)
         interior_cm3 = max(0.0, vol_cm3 - shell_cm3)
-        infill_frac = max(0.05, min(1.0, float(infill_pct) / 100.0))
+        infill_frac = max(0.0, min(1.0, float(infill_pct) / 100.0))
         extruded_cm3 = shell_cm3 + interior_cm3 * infill_frac
         waste_mult = 1.24 if supports_needed else 1.08  # purge line + optional supports
         part_mass_g = extruded_cm3 * density
@@ -131,7 +131,7 @@ def compute_manufacturing_quote(
         material_cost_unit = (consumed_mass_g / 1000.0) * cost_per_kg
         flow_mm3_s = max(3.0, mat["flow_mm3_s"] * 0.65)  # average incl. travel/retraction/accels
         cycle_hours = max(0.15, ((extruded_cm3 * waste_mult * 1000.0) / flow_mm3_s) / 3600.0)
-        effective_machine_rate = max(0.5, float(machine_rate_usd_hr))
+        effective_machine_rate = max(0.0, float(machine_rate_usd_hr))
         setup_hours_batch = 0.15
         post_proc_min_unit = 3.5 if supports_needed else 1.5
         scrap_factor = 1.06
@@ -143,8 +143,8 @@ def compute_manufacturing_quote(
         efficiency = 1.0 if q <= 1 else (0.94 if q < 10 else (0.88 if q < 25 else 0.82))
         machine_unit = cycle_hours * effective_machine_rate * efficiency
         subtotal = (material_cost_unit + machine_unit + setup_unit + post_unit) * scrap_factor
-        suggested_retail = subtotal / (1.0 - margin_frac)
-        wholesale = subtotal / (1.0 - max(0.20, margin_frac * 0.55))
+        suggested_retail = subtotal / (1.0 - margin_frac) if margin_frac > 0.0 else subtotal
+        wholesale = subtotal / (1.0 - max(0.0, margin_frac * 0.55)) if margin_frac > 0.0 else subtotal
         return {
             "qty": q,
             "material_usd": round(material_cost_unit, 2),
@@ -170,6 +170,7 @@ def compute_manufacturing_quote(
         "process": process,
         "material": material,
         "batch_qty": qty,
+        "infill_pct": round(float(infill_pct), 1),
         "supports_assumed": supports_needed,
         "mass_grams": round(part_mass_g, 2),
         "cycle_time_hours": round(cycle_hours, 2),
@@ -217,15 +218,24 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     upstream = payload.get("upstream") if isinstance(payload.get("upstream"), dict) else {}
     up_out = upstream.get("outputs") if isinstance(upstream.get("outputs"), dict) else {}
 
+    def _num_field(key: str, default: float) -> float:
+        raw = fields.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return default
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return default
+
     session_name = str(payload.get("session_name") or payload.get("session_id") or "Part").strip()
     process = str(fields.get("process") or "FDM 3D Printing")
     material = str(fields.get("material") or "PETG")
-    batch_qty = int(float(fields.get("batch_qty") or 10))
-    infill_pct = float(fields.get("infill_pct") or 20)
-    wall_loops = int(float(fields.get("wall_loops") or 4))
-    machine_rate = float(fields.get("machine_rate_usd_hr") or 2.5)
-    labor_rate = float(fields.get("labor_rate_usd_hr") or 28.0)
-    target_margin = float(fields.get("target_margin_pct") or 60.0)
+    batch_qty = int(_num_field("batch_qty", 10))
+    infill_pct = _num_field("infill_pct", 20.0)
+    wall_loops = int(_num_field("wall_loops", 4))
+    machine_rate = _num_field("machine_rate_usd_hr", 2.5)
+    labor_rate = _num_field("labor_rate_usd_hr", 28.0)
+    target_margin = _num_field("target_margin_pct", 60.0)
     notes = str(fields.get("notes") or "").strip()
     supports_needed = bool(up_out.get("supports_recommended", False))
 

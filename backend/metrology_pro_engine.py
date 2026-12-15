@@ -20,26 +20,63 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import subprocess
+import sys
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
 
 # COLMAP camera model IDs (from COLMAP src/colmap/sensor/models.h)
 COLMAP_MODEL_PINHOLE = 1
-COLMAP_MODEL_OPENCV = 4  # params: fx, fy, cx, cy, k1, k2, p1, p2
+COLMAP_MODEL_OPENCV = 4       # params: fx, fy, cx, cy, k1, k2, p1, p2
+COLMAP_MODEL_FULL_OPENCV = 6  # params: fx, fy, cx, cy, k1, k2, p1, p2, k3, k4, k5, k6
+
+
+def _detect_colmap_dense_gpu_support(colmap_bin: str | None) -> tuple[bool, str | None]:
+    """Return whether COLMAP PatchMatch dense stereo has required CUDA/HIP GPU support.
+
+    COLMAP's `patch_match_stereo` requires CUDA or HIP and is not supported on
+    Apple Silicon / macOS builds (where Metal is not supported by COLMAP).
+    """
+    if not colmap_bin:
+        return False, "COLMAP binary is not installed."
+    if sys.platform == "darwin":
+        return (
+            False,
+            "COLMAP patch_match_stereo requires an NVIDIA CUDA or AMD HIP GPU and is unsupported on macOS. "
+            "Use Apple Silicon RealityKit GPU for dense meshing, or install OpenMVS (DensifyPointCloud + ReconstructMesh).",
+        )
+    has_gpu_cli = bool(shutil.which("nvidia-smi") or shutil.which("rocminfo"))
+    if not has_gpu_cli:
+        return (
+            False,
+            "No NVIDIA CUDA (nvidia-smi) or AMD HIP (rocminfo) GPU detected for COLMAP patch_match_stereo.",
+        )
+    return True, None
 
 
 def check_metrology_pro_tools() -> dict[str, Any]:
-    """Detect locally installed COLMAP and OpenMVS binaries."""
+    """Detect locally installed COLMAP and OpenMVS binaries and dense stereo GPU readiness."""
     colmap_bin = shutil.which("colmap")
     openmvs_densify = shutil.which("DensifyPointCloud")
     openmvs_mesh = shutil.which("ReconstructMesh")
+    openmvs_available = openmvs_densify is not None and openmvs_mesh is not None
+    dense_gpu_supported, dense_warning = _detect_colmap_dense_gpu_support(colmap_bin)
+    dense_backend = (
+        "colmap_cuda"
+        if dense_gpu_supported
+        else ("openmvs" if (colmap_bin and openmvs_available) else "unsupported_no_cuda")
+    )
     return {
         "colmap_available": colmap_bin is not None,
         "colmap_path": colmap_bin,
-        "openmvs_available": (openmvs_densify is not None and openmvs_mesh is not None),
+        "colmap_dense_gpu_supported": dense_gpu_supported,
+        "colmap_dense_ready": bool(colmap_bin is not None and dense_gpu_supported),
+        "dense_backend": dense_backend,
+        "dense_warning": dense_warning if not dense_gpu_supported else None,
+        "openmvs_available": openmvs_available,
         "openmvs_densify_path": openmvs_densify,
         "openmvs_mesh_path": openmvs_mesh,
         "install_hint": "brew install colmap" if colmap_bin is None else None,
@@ -110,16 +147,44 @@ def write_colmap_seeded_database(
         k2 = float(dist[1]) if len(dist) > 1 else 0.0
         p1 = float(dist[2]) if len(dist) > 2 else 0.0
         p2 = float(dist[3]) if len(dist) > 3 else 0.0
-        params = np.array(
-            [float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]), k1, k2, p1, p2],
-            dtype=np.float64,
-        )
-        model_id = COLMAP_MODEL_OPENCV
+        has_higher_order = len(dist) > 4 and bool(np.any(np.abs(dist[4:8]) > 1e-12))
+        if has_higher_order:
+            k3 = float(dist[4]) if len(dist) > 4 else 0.0
+            k4 = float(dist[5]) if len(dist) > 5 else 0.0
+            k5 = float(dist[6]) if len(dist) > 6 else 0.0
+            k6 = float(dist[7]) if len(dist) > 7 else 0.0
+            params = np.array(
+                [
+                    float(K[0, 0]),
+                    float(K[1, 1]),
+                    float(K[0, 2]),
+                    float(K[1, 2]),
+                    k1,
+                    k2,
+                    p1,
+                    p2,
+                    k3,
+                    k4,
+                    k5,
+                    k6,
+                ],
+                dtype=np.float64,
+            )
+            model_id = COLMAP_MODEL_FULL_OPENCV
+            camera_model_name = "FULL_OPENCV"
+        else:
+            params = np.array(
+                [float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]), k1, k2, p1, p2],
+                dtype=np.float64,
+            )
+            model_id = COLMAP_MODEL_OPENCV
+            camera_model_name = "OPENCV"
         prior_focal = 1
     else:
         fx = 0.85 * max(width, height)
         params = np.array([fx, fx, width / 2.0, height / 2.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         model_id = COLMAP_MODEL_OPENCV
+        camera_model_name = "OPENCV"
         prior_focal = 0
 
     conn = sqlite3.connect(str(db_path))
@@ -211,7 +276,9 @@ def write_colmap_seeded_database(
 
     return {
         "database_path": str(db_path),
-        "camera_model": "OPENCV",
+        "camera_model": camera_model_name,
+        "camera_model_id": model_id,
+        "distortion_coeffs_count": len(params) - 4,
         "image_size": [width, height],
         "prior_focal_length": bool(prior_focal),
         "image_count": len(image_names),
@@ -226,17 +293,25 @@ def run_colmap_metrology_pipeline(
     lens_profile: dict[str, Any] | None = None,
     pose_priors: dict[str, dict[str, Any]] | None = None,
     poisson_depth: int = 11,
+    cancel_check: Callable[[], bool] | None = None,
+    on_proc_change: Callable[[subprocess.Popen | None], None] | None = None,
 ) -> dict[str, Any]:
     """
     Execute a calibrated local COLMAP sparse + dense + Screened Poisson mesh
-    reconstruction. Raises RuntimeError with clear install instructions if
-    `colmap` is not installed locally.
+    reconstruction. Raises RuntimeError with clear guidance if `colmap` is not
+    installed or lacks CUDA/HIP GPU support for `patch_match_stereo`.
     """
     tools = check_metrology_pro_tools()
     if not tools["colmap_available"]:
         raise RuntimeError(
-            "COLMAP is not installed on this Mac. Install it with `brew install colmap` "
+            "COLMAP is not installed on this machine. Install it with `brew install colmap` "
             "or switch the Reconstruction Engine back to `Apple Silicon RealityKit GPU`."
+        )
+    if not tools["colmap_dense_gpu_supported"]:
+        raise RuntimeError(
+            tools.get("dense_warning")
+            or "COLMAP dense PatchMatch stereo requires an NVIDIA CUDA or AMD HIP GPU. "
+            "Switch the Reconstruction Engine to `Apple Silicon RealityKit GPU`."
         )
 
     colmap_bin = str(tools["colmap_path"])
@@ -264,14 +339,44 @@ def run_colmap_metrology_pipeline(
     )
 
     def _run(args: list[str], step_name: str) -> None:
-        proc = subprocess.run(
+        if cancel_check and cancel_check():
+            raise RuntimeError("Cancelled by user.")
+        proc = subprocess.Popen(
             [colmap_bin, *args],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=1800,
         )
-        if proc.returncode != 0:
-            raise RuntimeError(f"COLMAP {step_name} failed: {proc.stderr[-600:] or proc.stdout[-600:]}")
+        if on_proc_change:
+            on_proc_change(proc)
+        deadline = time.monotonic() + 1800.0
+        try:
+            while proc.poll() is None:
+                if cancel_check and cancel_check():
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+                    raise RuntimeError("Cancelled by user.")
+                if time.monotonic() >= deadline:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+                    raise RuntimeError(f"COLMAP {step_name} timed out after 1800s.")
+                time.sleep(0.25)
+            out_txt, err_txt = proc.communicate()
+            if proc.returncode != 0:
+                raise RuntimeError(f"COLMAP {step_name} failed: {(err_txt or out_txt)[-600:]}")
+        finally:
+            if on_proc_change:
+                on_proc_change(None)
 
     _run(
         [
@@ -279,7 +384,7 @@ def run_colmap_metrology_pipeline(
             "--database_path", str(db_path),
             "--image_path", str(image_dir),
             "--ImageReader.single_camera", "1",
-            "--ImageReader.camera_model", "OPENCV",
+            "--ImageReader.camera_model", str(seed_info["camera_model"]),
         ],
         "feature_extractor",
     )

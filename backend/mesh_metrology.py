@@ -857,6 +857,7 @@ def calibrate_and_export_mesh(
     detector = _get_aruco_detector(layout["dictionary"])
 
     calibrated = False
+    calibration_warning: Optional[str] = None
     markers_found = 0
     scale_mm_per_unit = 1000.0  # Default assumption if RealityKit meters -> mm
     R_xy = np.eye(2, dtype=np.float64)
@@ -920,7 +921,27 @@ def calibrate_and_export_mesh(
                 src_np = np.asarray(src_xy, dtype=np.float64)
                 dst_np = np.asarray(dst_xy, dtype=np.float64)
                 scale_mm_per_unit, R_xy, t_xy, rms_error_mm, max_error_mm = solve_umeyama_2d(src_np, dst_np)
-                calibrated = bool(scale_mm_per_unit > 0 and rms_error_mm is not None and rms_error_mm < 5.0)
+                # Require at least 4 matched markers and <= 2.0 mm RMS to mark true-mm calibrated
+                if matched >= 4 and scale_mm_per_unit > 0 and rms_error_mm is not None and rms_error_mm <= 2.0:
+                    calibrated = True
+                else:
+                    calibrated = False
+                    reasons = []
+                    if matched < 4:
+                        reasons.append(f"only {matched} markers detected (need >= 4)")
+                    if rms_error_mm is None or rms_error_mm > 2.0:
+                        reasons.append(
+                            f"RMS error {rms_error_mm:.2f} mm exceeds 2.0 mm limit"
+                            if rms_error_mm is not None
+                            else "invalid RMS"
+                        )
+                    calibration_warning = (
+                        "ArUco calibration not verified ("
+                        + "; ".join(reasons)
+                        + "). Use 1-click known-dimension rescale or re-shoot with >= 4 sharp mat markers visible."
+                    )
+            elif matched > 0:
+                calibration_warning = f"Only {matched} ArUco marker detected (need >= 4 for verified millimeter scale)."
 
             cv2.aruco.drawDetectedMarkers(debug_img, corners, ids, (0, 220, 90))
             label = (
@@ -1021,6 +1042,7 @@ def calibrate_and_export_mesh(
 
     report = {
         "calibrated": calibrated,
+        "calibration_warning": calibration_warning,
         "calibration_method": "ortho_mesh_aruco_metrology" if calibrated else "uncalibrated_handheld_foreground_extract",
         "preset": preset_name,
         "printer_scale_factor": printer_scale_factor,

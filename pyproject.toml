@@ -55,11 +55,17 @@ dependencies = [
     "reportlab>=4.2.0",
     "qrcode>=7.4.2",
     "PyYAML>=6.0.2",
+    "matplotlib>=3.8.0",
+    "scikit-image>=0.22.0",
+    "shapely>=2.0.0",
+    "rtree>=1.2.0",
+    "lxml>=5.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
     "ruff==0.17.7",
 ]
 cad = [

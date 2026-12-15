@@ -146,10 +146,10 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         id="anthropic",
         name="Anthropic Claude (Cloud)",
         kind="cloud",
-        default_model="claude-sonnet-4-20250514",
+        default_model="claude-sonnet-4-6",
         default_base_url="https://api.anthropic.com",
         requires_api_key=True,
-        models=("claude-sonnet-4-20250514", "claude-opus-4-20250514", "claude-3-5-haiku-latest"),
+        models=("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"),
     ),
     "google_gemini": ProviderSpec(
         id="google_gemini",
@@ -164,10 +164,10 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         id="openrouter",
         name="OpenRouter (Cloud)",
         kind="cloud",
-        default_model="anthropic/claude-sonnet-4",
+        default_model="anthropic/claude-sonnet-4.6",
         default_base_url="https://openrouter.ai/api/v1",
         requires_api_key=True,
-        models=("anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro", "qwen/qwen3-coder"),
+        models=("anthropic/claude-sonnet-4.6", "openai/gpt-4o", "google/gemini-2.5-pro", "qwen/qwen3-coder"),
     ),
     "custom_openai": ProviderSpec(
         id="custom_openai",
@@ -740,13 +740,17 @@ async def _call_ai_provider_for_cad_script(
                 },
                 json={
                     "model": model,
-                    "max_tokens": 4096,
+                    "max_tokens": 16384,
                     "system": system_prompt,
                     "messages": [{"role": "user", "content": user_prompt}],
                 },
             )
             resp.raise_for_status()
             data = resp.json()
+            if data.get("stop_reason") == "max_tokens":
+                raise RuntimeError(
+                    "Anthropic response was truncated (stop_reason=max_tokens); refusing to run incomplete CAD script."
+                )
             blocks = data.get("content") or []
             return "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict))
 
@@ -1038,6 +1042,18 @@ async def _finalize_rebuilt_cad_job(
         f"Completed via {label}! Grade={deviation['grade']} | CAD→Scan med={deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm | "
         f"P95={deviation['p95_mm']} mm | Printable={cad_qa['printable']} ({len(job['artifacts'])} artifacts)"
     )
+    try:
+        from backend import pipelines as _pipelines
+
+        triggered = await _pipelines.trigger_pipelines_for_event("on_cad_complete", scan_id, wait=False)
+        if triggered:
+            job["triggered_pipeline_runs"] = [
+                {"run_id": r.get("run_id"), "pipeline_id": r.get("pipeline_id"), "status": r.get("status")}
+                for r in triggered
+            ]
+            job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
+    except Exception:
+        pass
     _save_job_state(job_dir, job)
 
 

@@ -1489,6 +1489,61 @@ async def get_session(session_id: str) -> Dict:
     return data
 
 
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(session_id: str) -> Dict:
+    """Delete a scan session and all of its frames/artifacts safely after cancelling active jobs."""
+    sdir = _session_dir(session_id)
+    if not sdir.exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    # Stop any running auto-scan for this session
+    auto = hub.auto_scans.get(session_id)
+    if auto and auto.get("status") == "running":
+        auto["stop_requested"] = True
+        auto["status"] = "stopped"
+        if hub.rig.connected:
+            try:
+                await hub.rig.stop()
+            except Exception:
+                pass
+    auto_task = hub.auto_scan_tasks.pop(session_id, None)
+    if auto_task is not None and not auto_task.done():
+        auto_task.cancel()
+
+    # Cancel any running reconstruction job/subprocess for this session
+    job = hub.active_jobs.get(session_id)
+    if job and job.get("status") == "running":
+        job["cancelled"] = True
+        job["status"] = "cancelled"
+    proc = hub.active_procs.pop(session_id, None)
+    if proc is not None and proc.returncode is None:
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            if isinstance(proc, asyncio.subprocess.Process):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            else:
+                await asyncio.to_thread(proc.wait, 2.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    task = hub.active_tasks.pop(session_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+    async with hub.session_lock(session_id):
+        await asyncio.to_thread(shutil.rmtree, sdir)
+        hub.active_jobs.pop(session_id, None)
+        hub.auto_scans.pop(session_id, None)
+        hub.clients.pop(session_id, None)
+
+    return {"ok": True, "deleted": session_id}
+
+
 @app.get("/api/sessions/{session_id}/handoff")
 async def get_session_pipeline_handoff(session_id: str) -> Dict:
     """Expose best exportable millimeter STL + sharpest reference photo thumbnails for extension handoff."""
@@ -1619,6 +1674,9 @@ async def upload_frame(
     return frame_record
 
 
+MAX_BATCH_UPLOAD_FILES = max(1, int(os.environ.get("ORBITSCAN_MAX_BATCH_FILES", "200")))
+
+
 @app.post("/api/sessions/{session_id}/import-batch")
 async def import_batch_photos(
     session_id: str,
@@ -1628,6 +1686,11 @@ async def import_batch_photos(
 ) -> Dict:
     """Import native 48MP HEIC/JPG photos from an iPhone and analyze in parallel across Apple Silicon cores."""
     data = _load_session(session_id)
+    if len(files) > MAX_BATCH_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch upload limit exceeded ({len(files)} files; max {MAX_BATCH_UPLOAD_FILES} per request).",
+        )
     sdir = _session_dir(session_id)
     role = "single"
 
@@ -2937,11 +3000,19 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         engine = "realitykit"
     if engine == "realitykit" and not SWIFT_ENGINE_BIN.exists():
         raise HTTPException(status_code=500, detail="Swift photogrammetry engine binary not built")
-    if engine == "colmap" and not check_metrology_pro_tools()["colmap_available"]:
-        raise HTTPException(
-            status_code=400,
-            detail="COLMAP is not installed on this Mac. Run `brew install colmap` or use Apple Silicon RealityKit GPU.",
-        )
+    if engine == "colmap":
+        colmap_tools = check_metrology_pro_tools()
+        if not colmap_tools["colmap_available"]:
+            raise HTTPException(
+                status_code=400,
+                detail="COLMAP is not installed on this machine. Run `brew install colmap` or use Apple Silicon RealityKit GPU.",
+            )
+        if not colmap_tools["colmap_dense_gpu_supported"]:
+            raise HTTPException(
+                status_code=400,
+                detail=colmap_tools.get("dense_warning")
+                or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
+            )
 
     detail = str(payload.get("detail") or "full")
     if detail not in ("preview", "reduced", "medium", "full", "raw"):
@@ -3074,14 +3145,20 @@ async def cancel_reconstruction(session_id: str) -> Dict:
         except ProcessLookupError:
             pass
         try:
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
-        except asyncio.TimeoutError:
+            if isinstance(proc, asyncio.subprocess.Process):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            else:
+                await asyncio.to_thread(proc.wait, 2.0)
+        except Exception:
             try:
                 proc.kill()
             except ProcessLookupError:
                 pass
             try:
-                await asyncio.wait_for(proc.wait(), timeout=1.0)
+                if isinstance(proc, asyncio.subprocess.Process):
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                else:
+                    await asyncio.to_thread(proc.wait, 1.0)
             except Exception:
                 pass
 
@@ -3240,13 +3317,22 @@ async def _run_reconstruction_pipeline(
             job["stage"] = "colmap"
             job["engine_stage"] = "colmap"
             _set_progress(0.15)
-            job["log"].append("Running local COLMAP Metrology Pro pipeline (OPENCV calibrated intrinsics + PatchMatch + Screened Poisson)...")
+            job["log"].append("Running local COLMAP Metrology Pro pipeline (calibrated intrinsics + PatchMatch + Screened Poisson)...")
             await push_job()
+
+            def _track_colmap_proc(p: Any) -> None:
+                if p is None:
+                    hub.active_procs.pop(session_id, None)
+                else:
+                    hub.active_procs[session_id] = p
+
             colmap_res = await asyncio.to_thread(
                 run_colmap_metrology_pipeline,
                 stage_dir,
                 raw_out / "colmap",
                 lens_profile=lens_profile,
+                cancel_check=lambda: bool(job.get("cancelled")),
+                on_proc_change=_track_colmap_proc,
             )
             (raw_out / "obj").mkdir(parents=True, exist_ok=True)
             await asyncio.to_thread(shutil.copy2, colmap_res["mesh_path"], raw_out / "obj" / "colmap_mesh.ply")
@@ -3283,6 +3369,9 @@ async def _run_reconstruction_pipeline(
             stall_timeout_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
             last_event_at = time.monotonic()
             engine_completed = False
+            terminated_after_complete = False
+            engine_errors: List[str] = []
+            artifact_ready_count = 0
 
             try:
                 assert proc.stdout is not None
@@ -3295,10 +3384,11 @@ async def _run_reconstruction_pipeline(
                         _update_elapsed()
                         if job.get("cancelled"):
                             raise asyncio.CancelledError() from None
-                        if engine_completed:
+                        if engine_completed and not engine_errors:
                             job["log"].append("Engine finished outputs; proceeding to metrology.")
                             await push_job()
                             if proc.returncode is None:
+                                terminated_after_complete = True
                                 try:
                                     proc.terminate()
                                 except ProcessLookupError:
@@ -3364,11 +3454,15 @@ async def _run_reconstruction_pipeline(
                         if eng_stage:
                             job["engine_stage"] = str(eng_stage)
                         await push_job()
-                    elif etype == "error":
-                        job["log"].append(f"Engine error: {ev.get('message')}")
+                    elif etype in ("error", "failed"):
+                        msg = str(ev.get("message") or "Photogrammetry engine failed")
+                        engine_errors.append(msg)
+                        job["log"].append(f"Engine error: {msg}")
                         await push_job()
                     elif etype in ("started", "artifact_ready", "completed", "notice"):
-                        if etype == "completed":
+                        if etype == "artifact_ready":
+                            artifact_ready_count += 1
+                        if etype == "completed" and not engine_errors:
                             engine_completed = True
                             _set_progress(0.86)
                             job["eta_seconds"] = 0.0
@@ -3378,9 +3472,14 @@ async def _run_reconstruction_pipeline(
                 rc = await proc.wait()
                 if job.get("cancelled"):
                     raise asyncio.CancelledError()
-                if rc != 0 and not engine_completed:
+                if engine_errors:
+                    raise RuntimeError(f"RealityKit engine reported error: {'; '.join(engine_errors)[:400]}")
+                if rc != 0 and not terminated_after_complete:
                     err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
                     raise RuntimeError(f"RealityKit engine exited with code {rc}: {err_txt[:400]}")
+                has_raw_obj = any((raw_out / "obj").glob("*.obj")) if (raw_out / "obj").is_dir() else False
+                if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
+                    raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
             finally:
                 hub.active_procs.pop(session_id, None)
 
@@ -3457,8 +3556,27 @@ async def _run_reconstruction_pipeline(
 
         # Zero-Touch Autopilot: Auto-run CAD Cleanup + optional Extension handoff!
         auto_pl = data.get("auto_pipeline") or {}
+        already_triggered_pipelines: set[str] = set()
         if auto_pl.get("enabled"):
+            if auto_pl.get("pipeline_id") and not auto_pl.get("dry_run"):
+                already_triggered_pipelines.add(str(auto_pl["pipeline_id"]))
             await _dispatch_autopilot(session_id)
+
+        # Fire any saved multi-step pipelines configured with trigger="on_scan_complete"
+        try:
+            triggered_runs = await pipelines.trigger_pipelines_for_event(
+                "on_scan_complete",
+                session_id,
+                wait=False,
+                exclude_ids=already_triggered_pipelines,
+            )
+            if triggered_runs:
+                await hub.broadcast(
+                    session_id,
+                    {"type": "pipelines_triggered", "trigger_event": "on_scan_complete", "runs": triggered_runs},
+                )
+        except Exception:
+            pass
 
     except asyncio.CancelledError:
         proc_left = hub.active_procs.pop(session_id, None)
