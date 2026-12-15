@@ -760,6 +760,30 @@
       transition: border-color 140ms, background 140ms; text-align: left;
       min-width: 0; max-width: 100%;
     }
+    .cad-live-banner {
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.14), rgba(99, 102, 241, 0.14));
+      border: 1px solid rgba(56, 189, 248, 0.42);
+    }
+    .cad-live-banner.show { display: flex; }
+    .cad-pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: #22d3ee;
+      box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.7);
+      animation: cadPulse 1.5s infinite;
+      flex-shrink: 0;
+    }
+    @keyframes cadPulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.7); }
+      70% { box-shadow: 0 0 0 9px rgba(34, 211, 238, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0); }
+    }
     #cadAnalysisSummary { display: block !important; line-height: 1.55; }
     .cad-adapter-card:hover { border-color: var(--border-hi); }
     .cad-adapter-card.selected {
@@ -907,6 +931,28 @@
       background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35);
       border-radius: 11px; padding: 11px 13px; display: flex; flex-direction: column; gap: 7px;
       font-size: 12px;
+    }
+    .cad-annotate-card { max-width: 1080px; width: min(96vw, 1080px); }
+    .cad-annotate-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 14px; background: rgba(15, 23, 42, 0.85); border-bottom: 1px solid var(--border);
+    }
+    .cad-annotate-colors { display: flex; align-items: center; gap: 6px; }
+    .cad-ink-btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--input);
+      color: var(--text); font-size: 11.5px; font-weight: 700; cursor: pointer;
+    }
+    .cad-ink-btn.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45); }
+    .cad-ink-swatch { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+    .cad-annotate-stage {
+      position: relative; background: #090e1a; display: flex; align-items: center; justify-content: center;
+      padding: 12px; max-height: 54vh; overflow: auto;
+    }
+    #cadAnnotateCanvas {
+      max-width: 100%; max-height: 50vh; width: auto; height: auto;
+      border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.35);
+      cursor: crosshair; touch-action: none; display: block;
     }
 
     /* Transport Switcher, USB-C Status & Connection Diagnostics */
@@ -1288,7 +1334,9 @@
               <button id="btnAutoBurst">Auto Turntable: Off</button>
               <button id="btnTestRigButtonHero" class="sm ghost" style="display:none;" aria-label="Test physical lazy Susan start button" title="Simulate pressing the physical GPIO 27 Start Button on the lazy Susan">Test Rig Button</button>
               <button id="btnImportA" class="ghost" aria-label="Import 48MP photos">+ Import 48MP Photos</button>
+              <button id="btnImportMeshScan" class="ghost" aria-label="Import existing 3D scan mesh (.obj, .stl, .ply, .3mf)" title="Import an existing 3D scan (.obj / .stl / .ply / .3mf) directly into the Scan-to-CAD pipeline">📦 Import Mesh</button>
               <input type="file" id="fileInputA" multiple accept="image/*,.heic,.heif" style="display:none;" />
+              <input type="file" id="fileInputMesh" accept=".obj,.stl,.ply,.3mf" style="display:none;" />
             </div>
           </div>
         </div>
@@ -1732,7 +1780,10 @@
           </div>
 
           <div class="field">
-            <label for="cadScanSelect">Calibrated Scan Session</label>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+              <label for="cadScanSelect" style="margin:0;">Calibrated Scan Session</label>
+              <button type="button" id="btnImportMeshCad" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Upload an existing .obj / .stl / .ply / .3mf scan directly into a new session">📦 Import .obj / .stl</button>
+            </div>
             <select id="cadScanSelect" aria-label="Scan Session for CAD Conversion"></select>
           </div>
 
@@ -1763,12 +1814,27 @@
             <textarea id="cadNotes" rows="3" placeholder="Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…"></textarea>
           </div>
 
+          <div class="field" style="gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label style="margin:0;">Reference Photos (Optional · Caliper / Detail Shots)</label>
+              <button type="button" id="btnAttachRefPhotos" class="sm ghost" style="padding:3px 9px;font-size:11.5px;">📸 Attach Photos</button>
+              <input type="file" id="fileInputRefPhotos" multiple accept="image/*,.heic,.heif" style="display:none;" />
+            </div>
+            <div id="cadRefPhotosStatus" style="font-size:11.5px;color:var(--muted);">No reference photos attached (optional — AI reads geometry straight from the scan).</div>
+          </div>
+
+          <label class="check-pill" style="padding:8px 11px;font-size:12px;">
+            <input type="checkbox" id="cadRequireReview" checked />
+            <span><b>Independent Reviewer Gate</b> — fresh reviewer audits renders, QA &amp; hashes before final export</span>
+          </label>
+
           <div class="row" style="align-items:stretch;">
             <button type="button" id="btnAnalyzeMesh" class="primary" style="white-space:nowrap;">Analyze Mesh</button>
             <button type="button" id="btnRunCadAgent" class="accent-cta" style="white-space:nowrap;">✨ AI Mesh → CAD</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted);">
-            <b>Analyze Mesh</b> runs deterministic <code>trimesh</code> inspection, cross-sections, feature detection, printability QA, and 4-view renders locally in seconds.
+          <div style="font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:5px;">
+            <div><b>Analyze Mesh</b> runs deterministic <code>trimesh</code> inspection, cross-sections, feature detection, printability QA, and 4-view renders locally in seconds.</div>
+            <div id="cadExecModeHint" style="display:none;"></div>
           </div>
         </div>
 
@@ -1780,11 +1846,29 @@
           </div>
 
           <div id="cadStageTrack" class="cad-stage-track">
-            <div class="cad-stage-node" data-stage="inspect"><span>1</span><span>Inspect</span></div>
-            <div class="cad-stage-node" data-stage="features"><span>2</span><span>Slice &amp; Features</span></div>
-            <div class="cad-stage-node" data-stage="rebuild"><span>3</span><span>CAD Rebuild</span></div>
-            <div class="cad-stage-node" data-stage="audit"><span>4</span><span>Deviation Audit</span></div>
-            <div class="cad-stage-node" data-stage="export"><span>5</span><span>Export</span></div>
+            <div class="cad-stage-node" data-stage="inspect"><span>1</span><span>Triage &amp; Spec</span></div>
+            <div class="cad-stage-node" data-stage="rebuild"><span>2</span><span>CAD Rebuild</span></div>
+            <div class="cad-stage-node" data-stage="audit"><span>3</span><span>QA &amp; Deviation</span></div>
+            <div class="cad-stage-node" data-stage="review"><span>4</span><span>Indep. Review</span></div>
+            <div class="cad-stage-node" data-stage="export"><span>5</span><span>Verified Export</span></div>
+          </div>
+
+          <div id="cadLiveBanner" class="cad-live-banner" role="status" aria-live="polite">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span class="cad-pulse-dot" aria-hidden="true"></span>
+                <span id="cadLiveTitle" style="font-weight:800;font-size:13px;color:var(--text);">AI CAD Agent Actively Working…</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span id="cadLiveElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
+                <span id="cadLiveHeartbeat" class="badge b-muted" style="font-family:ui-monospace,monospace;">Heartbeat live</span>
+                <button type="button" id="btnCancelCadJob" class="sm ghost" style="padding:3px 9px;font-size:11px;color:#fca5a5;">Cancel</button>
+              </div>
+            </div>
+            <div id="cadLiveActivity" style="font-size:12px;color:var(--cyan);font-weight:600;line-height:1.4;">Analyzing scan &amp; running CAD tools…</div>
+            <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+              ⏳ <b>Heads up:</b> Complex curved parts, multi-pass deviation refinement, Blender renders, and independent QA review can take <b>5–25+ minutes</b> depending on part complexity and scan quality. It is safe to switch tabs — this job continues running in the background.
+            </div>
           </div>
 
           <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
@@ -1793,10 +1877,24 @@
 
           <div id="cadT3DetailBox" class="cad-t3-box" style="display:none;"></div>
 
+          <div id="cadReplyBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
+            <div style="font-weight:700;font-size:12.5px;color:var(--amber);">Agent Needs Your Input</div>
+            <div id="cadReplyQuestion" style="font-size:12px;color:var(--text);white-space:pre-wrap;line-height:1.45;"></div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input id="cadReplyInput" placeholder="Type your answer and press Send…" aria-label="Reply to CAD agent" style="flex:1;" />
+              <button type="button" id="btnSendCadReply" class="sm primary">Send Reply</button>
+            </div>
+          </div>
+
           <div id="cadComparisonBox" style="display:none;flex-direction:column;gap:8px;">
-            <div class="section-kicker">4-View Visual Comparison (Click to Enlarge)</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="section-kicker">Visual CAD Inspection &amp; Comparison (Click Image to Enlarge)</div>
+              <button type="button" id="btnOpenAnnotateFromPreview" class="sm ghost" style="padding:4px 10px;font-size:11.5px;">✏️ Annotate &amp; Request Changes</button>
+            </div>
             <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
           </div>
+
+          <div id="cadQuickActions" style="display:none;gap:8px;flex-wrap:wrap;"></div>
 
           <div id="cadArtifactLinks" class="ext-artifacts" style="display:none;"></div>
 
@@ -2424,12 +2522,59 @@
         </div>
         <div id="printKitFilterBar" class="kit-filter-bar" role="tablist" aria-label="Hardware Version Filter">
           <button type="button" role="tab" aria-selected="true" class="kit-filter-pill active" data-kit-filter="all">All Versions</button>
-          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="manual">Manual ($0 HW / Bearing)</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="manual">Manual ($0 HW · Upgradeable)</button>
           <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="compact">AutoRig Compact</button>
           <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="xl">AutoRig XL</button>
         </div>
         <div id="printModalKitsList" style="display:flex;flex-direction:column;gap:10px;">
           <div style="font-size:12px;color:var(--muted);">Loading print-ready kits…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Visual Annotation & Change-Request Studio Modal -->
+  <div id="cadAnnotateModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Annotate CAD Render and Request Changes">
+    <div class="modal-card cad-annotate-card">
+      <div class="modal-head">
+        <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+          <span style="font-weight:800;font-size:14.5px;">✏️ Annotate Result &amp; Request CAD Changes</span>
+          <span id="cadAnnotateJobBadge" class="badge b-a">Ready</span>
+        </div>
+        <button type="button" id="btnCloseCadAnnotate" class="sm ghost">Close</button>
+      </div>
+      <div class="cad-annotate-toolbar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label for="cadAnnotateImageSelect" style="font-size:11.5px;color:var(--muted);font-weight:700;">Render:</label>
+          <select id="cadAnnotateImageSelect" aria-label="Select render to annotate" style="max-width:260px;font-size:12px;padding:5px 28px 5px 10px;"></select>
+        </div>
+        <div class="cad-annotate-colors" role="group" aria-label="Markup ink color">
+          <button type="button" class="cad-ink-btn active" data-ink="#ff1e2d"><span class="cad-ink-swatch" style="background:#ff1e2d;"></span>Red (Fix)</button>
+          <button type="button" class="cad-ink-btn" data-ink="#ffe600"><span class="cad-ink-swatch" style="background:#ffe600;"></span>Yellow (Adjust)</button>
+          <button type="button" class="cad-ink-btn" data-ink="#00e5ff"><span class="cad-ink-swatch" style="background:#00e5ff;"></span>Cyan (Note)</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <label for="cadAnnotateWidth" style="font-size:11.5px;color:var(--muted);">Pen</label>
+          <input id="cadAnnotateWidth" type="range" min="3" max="14" value="6" style="width:74px;" aria-label="Pen thickness" />
+          <button type="button" id="btnCadAnnotateUndo" class="sm ghost">↩ Undo</button>
+          <button type="button" id="btnCadAnnotateClear" class="sm ghost">Clear</button>
+        </div>
+      </div>
+      <div class="cad-annotate-stage">
+        <canvas id="cadAnnotateCanvas" aria-label="CAD annotation drawing canvas"></canvas>
+      </div>
+      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border);background:var(--card);">
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+          Circle or point to any area directly on the render above (Red / Yellow / Cyan marks are automatically detected and mapped to <b>exact 3D CAD coordinates</b> on multi-view sheets), then describe the change you want below.
+        </div>
+        <textarea id="cadAnnotateNotes" rows="3" placeholder="Example: Circle #1 — make the front mounting boss 3 mm taller and widen the screw slot by 1.5 mm. Circle #2 — thicken the underside rib to 3.2 mm..." style="width:100%;font-size:12.5px;"></textarea>
+        <div id="cadAnnotateResultBox" class="panel-sub" style="display:none;padding:10px 12px;font-size:12px;line-height:1.45;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span id="cadAnnotateHint" style="font-size:11.5px;color:var(--muted);">Draw directly with mouse, trackpad, or touch.</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btnCopyChangePrompt" class="sm ghost" style="display:none;">Copy Revision Prompt</button>
+            <button type="button" id="btnSubmitCadAnnotation" class="sm primary">✨ Send Annotated Changes to AI Agent</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2472,10 +2617,10 @@
             </button>
             <button type="button" class="onboard-hw-card" data-hw-choice="manual">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span style="font-weight:800;font-size:13px;color:var(--text);">Manual Lazy Susan ($0)</span>
+                <span style="font-weight:800;font-size:13px;color:var(--text);">Manual Upgradeable Lazy Susan ($0)</span>
                 <span class="badge b-pass">Ready Now</span>
               </div>
-              <div style="font-size:11.5px;color:var(--muted);">Zero electronics. Rotate your part on the printed ArUco calibration mat for automatic sub-millimeter scale.</div>
+              <div style="font-size:11.5px;color:var(--muted);">100% 3D-printable hand-spin turntable + 15°/30°/45°/60° locking iPhone mount. Upgrade to motorized later keeping ~95% of your printed plastic!</div>
             </button>
             <button type="button" class="onboard-hw-card" data-hw-choice="compact">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -2541,6 +2686,21 @@
               </select>
             </div>
           </div>
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="onboardDefaultNextStep">Default Next Step After Scan</label>
+              <select id="onboardDefaultNextStep" aria-label="Default Next Step After Scan">
+                <option value="cad_agent" selected>✨ AI Mesh → CAD Workflow (Default)</option>
+                <option value="manual">👁 Inspect in 3D Viewport Only</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content:center;gap:6px;padding-top:16px;">
+              <label class="check-pill" style="padding:6px 10px;font-size:11.5px;">
+                <input type="checkbox" id="onboardRequireReview" checked />
+                <span>Require Independent CAD Reviewer Gate</span>
+              </label>
+            </div>
+          </div>
           <div class="row-auto" style="justify-content:space-between;gap:10px;">
             <span id="onboardTestStatus" style="font-size:12px;color:var(--muted);flex:1;min-width:200px;">Configure keys or copy <code>mcp.json</code> anytime in the <b>Mesh → CAD</b> tab.</span>
             <div class="row-auto" style="gap:8px;">
@@ -2594,7 +2754,10 @@
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;">
               <div class="panel-sub" style="padding:10px 12px;gap:6px;">
-                <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Prep</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div style="font-weight:700;font-size:12px;color:var(--text);">Quick First-Scan Prep</div>
+                  <button type="button" id="btnOnboardImportMesh" class="sm ghost" style="padding:3px 9px;font-size:11px;">📦 Or Import Existing Scan (.obj/.stl)</button>
+                </div>
                 <div id="obPrepModeHint" style="font-size:11.5px;color:var(--cyan);line-height:1.35;">Handheld mode: no mat needed — shoot 24–48 angles around your part, then snap scale with 1 known mm dimension.</div>
                 <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkCenter" checked /> <span><b>1. Clear Framing:</b> Keep the whole part centered in view.</span></label>
                 <label class="check-pill" style="padding:6px 9px;font-size:11.5px;"><input type="checkbox" id="obChkMarkers" checked /> <span><b>2. Overlap (2–3 Rings):</b> Orbit low (~20°), mid (~40°), and high (~58°).</span></label>
@@ -2752,6 +2915,7 @@
     let cadAgentStatus = null;
     let selectedCadAdapter = "solidcraft";
     let activeCadJobId = null;
+    let activeCadJobObj = null;
     let cadJobPollTimer = null;
     let onboardingStep = 1;
     let onboardingHwChoice = "handheld";
@@ -4216,7 +4380,7 @@
 
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); return; }
+      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); return; }
       if (activeTab !== "scan" || anyModalOpen()) return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
@@ -4664,13 +4828,20 @@
         return;
       }
       const hasCurrent = currentSession && currentSession.id === sid;
-      const dims = hasCurrent && currentSession.metrology?.dimensions_mm
-        ? `${currentSession.metrology.dimensions_mm.x} × ${currentSession.metrology.dimensions_mm.y} × ${currentSession.metrology.dimensions_mm.z} mm`
-        : null;
+      const dims = hasCurrent && (currentSession.cad_rebuild?.dimensions_mm || currentSession.metrology?.dimensions_mm)
+        ? (() => {
+            const d = currentSession.cad_rebuild?.dimensions_mm || currentSession.metrology?.dimensions_mm;
+            return `${d.x} × ${d.y} × ${d.z} mm`;
+          })()
+        : (item.dimensions_mm ? `${item.dimensions_mm.x} × ${item.dimensions_mm.y} × ${item.dimensions_mm.z} mm` : null);
+      const hasCad = Boolean(item.has_cad_rebuild || (hasCurrent && currentSession.cad_rebuild));
+      const badgeText = hasCad
+        ? "Rebuilt CAD Ready (rebuilt_cad_mm.stl) ✓"
+        : (item.has_model ? "Calibrated STL Ready ✓" : "No STL Built Yet");
       box.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <span><b style="color:var(--text);">${escHtml(item.name || sid)}</b> · ${item.frame_count || 0} photos${dims ? ` · <b style="color:var(--cyan);">${escHtml(dims)}</b>` : ""}</span>
-          <span class="badge ${item.has_model ? "b-pass" : "b-warn"}">${item.has_model ? "Calibrated STL Ready ✓" : "No STL Built Yet"}</span>
+          <span class="badge ${hasCad || item.has_model ? "b-pass" : "b-warn"}">${escHtml(badgeText)}</span>
         </div>
       `;
     }
@@ -6904,7 +7075,7 @@
     function kitMatchesFilter(kitId, filter) {
       const id = String(kitId || "");
       if (!filter || filter === "all") return true;
-      if (filter === "manual") return id === "compact_manual_zero_hw" || id.startsWith("lazy_susan_");
+      if (filter === "manual") return id === "compact_manual_zero_hw";
       if (filter === "compact") return id.startsWith("compact_");
       if (filter === "xl") return id.startsWith("xl_");
       return true;
@@ -7494,7 +7665,26 @@
       btn.addEventListener("click", () => setOnboardingStep(Number(btn.dataset.obStep)));
     });
     document.getElementById("btnOnboardBack").addEventListener("click", () => setOnboardingStep(onboardingStep - 1));
-    document.getElementById("btnOnboardNext").addEventListener("click", () => setOnboardingStep(onboardingStep + 1));
+    document.getElementById("btnOnboardNext").addEventListener("click", async () => {
+      if (onboardingStep === 2) {
+        const provider = document.getElementById("onboardAiProvider")?.value;
+        const adapter = document.getElementById("onboardCadAdapter")?.value;
+        const nextStep = document.getElementById("onboardDefaultNextStep")?.value || "cad_agent";
+        const reqRev = Boolean(document.getElementById("onboardRequireReview")?.checked ?? true);
+        if (provider && adapter) {
+          try {
+            await fetch("/api/cad-agent/config", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ai_provider: provider, cad_adapter: adapter }),
+            });
+            await fetchCadAgentStatus();
+          } catch (_) {}
+        }
+        saveWorkflowPreferences({ default_next_step: nextStep, require_independent_review: reqRev });
+      }
+      setOnboardingStep(onboardingStep + 1);
+    });
     document.getElementById("btnOnboardFinish").addEventListener("click", () => {
       closeOnboardingModal(true);
       switchTab("scan");
@@ -7740,10 +7930,10 @@
 
     function renderCadStageTrack(stage, status) {
       const stageMap = {
-        queued: 0, inspect: 0, analyzing: 0, analyzing_mesh: 0,
-        slice: 1, features: 1,
-        rebuild: 2, cad: 2, generating_cad: 2, executing_cad: 2, handoff: 2,
-        audit: 3, compare: 3, qa: 3, deviation_audit: 3,
+        queued: 0, inspect: 0, analyzing: 0, analyzing_mesh: 0, slice: 0, features: 0,
+        rebuild: 1, cad: 1, generating_cad: 1, executing_cad: 1, handoff: 1,
+        audit: 2, compare: 2, qa: 2, deviation_audit: 2,
+        review: 3, independent_review: 3,
         export: 4, handoff_ready: 4,
         done: 5, completed: 5, ready: 5,
       };
@@ -7800,21 +7990,85 @@
       badge.textContent = String(job.status || "running").toUpperCase();
       renderCadStageTrack(job.stage, job.status);
 
+      const liveBanner = document.getElementById("cadLiveBanner");
+      const stLower = String(job.status || "").toLowerCase();
+      if (liveBanner) {
+        if (stLower === "running" || stLower === "waiting_input") {
+          liveBanner.classList.add("show");
+          const createdMs = job.started_epoch
+            ? Number(job.started_epoch) * 1000
+            : (job.created_at ? Date.parse(job.created_at) : Date.now());
+          const elapsedSec = job.elapsed_seconds != null
+            ? Math.max(0, Number(job.elapsed_seconds))
+            : Math.max(0, Math.floor((Date.now() - (Number.isFinite(createdMs) ? createdMs : Date.now())) / 1000));
+          const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+          const secs = String(elapsedSec % 60).padStart(2, "0");
+          const elEl = document.getElementById("cadLiveElapsed");
+          if (elEl) elEl.textContent = `Elapsed ${mins}:${secs}`;
+          const hbEl = document.getElementById("cadLiveHeartbeat");
+          if (hbEl) {
+            const stepsTxt = job.agent_step_count ? ` · ${job.agent_step_count} steps` : "";
+            const filesTxt = job.workspace_file_count ? ` · ${job.workspace_file_count} files` : "";
+            hbEl.textContent = stLower === "waiting_input" ? "Waiting for your reply" : `Active${stepsTxt}${filesTxt}`;
+          }
+          const titleEl = document.getElementById("cadLiveTitle");
+          if (titleEl) {
+            const stageNames = {
+              queued: "Starting Pipeline…",
+              analyzing_mesh: "Stage 1: Triaging & Slicing Scan…",
+              generating_cad: "Stage 2: AI Agent Rebuilding Parametric CAD…",
+              executing_cad: "Stage 2: Generating & Refining CAD Geometry…",
+              deviation_audit: "Stage 3: Running QA & Scan Deviation Audit…",
+              independent_review: "Stage 4: Independent Fresh-Agent Review…",
+            };
+            titleEl.textContent = stLower === "waiting_input"
+              ? "Agent Paused — Waiting for Your Answer"
+              : (stageNames[String(job.stage || "").toLowerCase()] || "AI CAD Agent Actively Working…");
+          }
+          const actEl = document.getElementById("cadLiveActivity");
+          if (actEl) {
+            const lastLog = (Array.isArray(job.log) && job.log.length) ? job.log[job.log.length - 1] : "";
+            actEl.textContent = job.latest_activity || lastLog || "Running CAD reverse-engineering tools…";
+          }
+        } else {
+          liveBanner.classList.remove("show");
+        }
+      }
+
+      activeCadJobObj = job;
       const sumEl = document.getElementById("cadAnalysisSummary");
-      const dimsText = formatExtentsMm(job.analysis?.inspection?.extents_mm);
+      const cadDimsText = formatExtentsMm(job.printability?.extents_mm);
+      const scanDimsText = formatExtentsMm(job.analysis?.inspection?.extents_mm);
       const dev = job.deviation;
       const qa = job.printability || job.analysis?.printability;
       const parts = [];
-      if (dimsText) parts.push(`Extents: <b>${escHtml(dimsText)} mm</b>`);
+      if (cadDimsText) {
+        parts.push(`CAD Extents: <b>${escHtml(cadDimsText)} mm</b>`);
+      } else if (scanDimsText) {
+        parts.push(`Scan Extents: <b>${escHtml(scanDimsText)} mm</b>`);
+      }
       if (qa) {
         const fitTxt = formatBedFitText(qa);
         parts.push(`Printability: <b>${qa.watertight ? "Watertight ✓" : "Open mesh"}</b> · ${escHtml(fitTxt)}`);
       }
-      if (dev && dev.p95_mm != null) parts.push(`CAD Deviation P95: <b>${Number(dev.p95_mm).toFixed(2)} mm</b> (${escHtml(dev.grade || "checked")})`);
+      if (dev && dev.p95_mm != null) {
+        const medTxt = dev.cad_to_scan_median_mm != null ? `CAD→Scan med ${Number(dev.cad_to_scan_median_mm).toFixed(2)} mm · ` : "";
+        parts.push(`Deviation: <b>${medTxt}P95 ${Number(dev.p95_mm).toFixed(2)} mm</b> (${escHtml(dev.grade || "checked")})`);
+      }
       if (job.error) parts.push(`<span style="color:#fca5a5;">Error: ${escHtml(job.error)}</span>`);
       sumEl.innerHTML = parts.length
         ? parts.join(" &nbsp;·&nbsp; ")
         : `Job <b>${escHtml(job.part_name || job.scan_id || job.id)}</b> (${escHtml(job.ai_provider || "")} → ${escHtml(job.cad_adapter || "")}) · Stage: <b>${escHtml(job.stage || job.status || "running")}</b>`;
+
+      const replyBox = document.getElementById("cadReplyBox");
+      if (replyBox) {
+        if (String(job.status || "").toLowerCase() === "waiting_input" && job.pending_question) {
+          replyBox.style.display = "flex";
+          document.getElementById("cadReplyQuestion").textContent = job.pending_question;
+        } else {
+          replyBox.style.display = "none";
+        }
+      }
 
       const t3Box = document.getElementById("cadT3DetailBox");
       if (t3Box) {
@@ -7848,7 +8102,7 @@
 
           if (job.t3_command) {
             const cmdRow = document.createElement("div");
-            cmdRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;";
+            cmdRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;";
             const codeEl = document.createElement("code");
             codeEl.className = "ext-code";
             codeEl.style.cssText = "flex:1;min-width:0;padding:8px 10px;font-size:11.5px;";
@@ -7865,7 +8119,18 @@
             });
             cmdRow.appendChild(codeEl);
             cmdRow.appendChild(copyBtn);
-            t3Box.appendChild(cmdRow);
+            if (job.thread_link || job.thread_id) {
+              const det = document.createElement("details");
+              det.style.cssText = "font-size:11.5px;color:var(--muted);";
+              const sm = document.createElement("summary");
+              sm.style.cssText = "cursor:pointer;user-select:none;font-weight:600;";
+              sm.textContent = "Show CLI Command";
+              det.appendChild(sm);
+              det.appendChild(cmdRow);
+              t3Box.appendChild(det);
+            } else {
+              t3Box.appendChild(cmdRow);
+            }
           }
         } else {
           t3Box.style.display = "none";
@@ -7875,11 +8140,80 @@
 
       const compImg = document.getElementById("cadComparisonPreviewImg");
       const compBox = document.getElementById("cadComparisonBox");
-      const pngUrl = job.analysis?.comparison_png_url || (job.artifacts || []).find(a => String(a.name || "").endsWith(".png"))?.url;
+      const artList = Array.isArray(job.artifacts) ? job.artifacts : [];
+      const preferredPngs = [
+        "cad_vs_scan_compare.png",
+        "rebuilt_cad_mm_corners.png",
+        "cad_vs_scan_views.png",
+        "cad_corners.png",
+      ];
+      let cmpArt = null;
+      for (const pname of preferredPngs) {
+        cmpArt = artList.find(a => String(a.name || "").toLowerCase() === pname);
+        if (cmpArt) break;
+      }
+      if (!cmpArt) {
+        cmpArt = artList.find(a => String(a.name || "").toLowerCase().endsWith(".png") && !String(a.name || "").toLowerCase().startsWith("annotated_markup_") && String(a.name || "") !== "comparison_views.png")
+          || artList.find(a => String(a.name || "").toLowerCase().endsWith(".png"));
+      }
+      const pngUrl = cmpArt?.url || job.analysis?.comparison_png_url;
       if (pngUrl) {
         compImg.src = cacheBustUrl(pngUrl);
-        compImg.onclick = () => openLightbox(compImg.src, "4-View Mesh Comparison");
+        compImg.onclick = () => openLightbox(compImg.src, cmpArt?.name || "Visual CAD Comparison");
         compBox.style.display = "flex";
+      }
+
+      const quickBox = document.getElementById("cadQuickActions");
+      const rebuiltStlUrl = job.rebuilt_stl_url
+        || artList.find(a => String(a.name || "").toLowerCase() === "rebuilt_cad_mm.stl")?.url
+        || artList.find(a => String(a.name || "").toLowerCase().endsWith(".stl"))?.url;
+      if (quickBox) {
+        if (rebuiltStlUrl || pngUrl) {
+          quickBox.style.display = "flex";
+          quickBox.innerHTML = "";
+          if (rebuiltStlUrl) {
+            const viewBtn = document.createElement("button");
+            viewBtn.type = "button";
+            viewBtn.className = "sm primary";
+            viewBtn.textContent = "👁 Preview Rebuilt CAD in 3D Viewport";
+            viewBtn.addEventListener("click", () => {
+              switchTab("scan");
+              loadSTLIntoViewer(rebuiltStlUrl, true);
+              showToast("Loaded Rebuilt CAD", "Inspecting rebuilt millimeter CAD solid in the 3D Viewport.", "ok");
+            });
+            quickBox.appendChild(viewBtn);
+          }
+          if (pngUrl) {
+            const annBtn = document.createElement("button");
+            annBtn.type = "button";
+            annBtn.className = "sm ghost";
+            annBtn.textContent = "✏️ Annotate & Request Changes";
+            annBtn.addEventListener("click", () => openCadAnnotateModal(job));
+            quickBox.appendChild(annBtn);
+          }
+          if (rebuiltStlUrl) {
+            const extBtn = document.createElement("button");
+            extBtn.type = "button";
+            extBtn.className = "sm ghost";
+            extBtn.textContent = "🚀 Send Rebuilt CAD to Extensions";
+            extBtn.addEventListener("click", async () => {
+              if (job.scan_id) {
+                await refreshSessionList(job.scan_id);
+                const eSel = document.getElementById("extSessionSelect");
+                const pSel = document.getElementById("pipeSessionSelect");
+                if (eSel) eSel.value = job.scan_id;
+                if (pSel) pSel.value = job.scan_id;
+                updateExtSessionSummary();
+              }
+              switchTab("extensions");
+              showToast("Rebuilt CAD Ready in Extensions", "Extensions & Pipelines will now run directly on your finished rebuilt_cad_mm.stl.", "ok");
+            });
+            quickBox.appendChild(extBtn);
+          }
+        } else {
+          quickBox.style.display = "none";
+          quickBox.innerHTML = "";
+        }
       }
 
       const artBox = document.getElementById("cadArtifactLinks");
@@ -7917,8 +8251,11 @@
         if (!res.ok) return;
         const job = await res.json();
         renderCadJobDetail(job);
-        if (String(job.status || "").toLowerCase() === "running") {
-          cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 800);
+        const st = String(job.status || "").toLowerCase();
+        if (st === "running" || st === "waiting_input") {
+          cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 1500);
+        } else {
+          fetchCadAgentStatus();
         }
       } catch (_) {}
     }
@@ -7955,6 +8292,13 @@
           skillBadge.className = "badge " + (data.skill_available ? "b-pass" : "b-muted");
           skillBadge.textContent = data.skill_available ? "Skill Ready ✓" : (data.skill_path || "skills/mesh-to-cad/SKILL.md");
         }
+        const execHint = document.getElementById("cadExecModeHint");
+        if (execHint) {
+          execHint.style.display = "block";
+          execHint.innerHTML = data.code_exec_enabled
+            ? `<span style="color:var(--green);font-weight:700;">⚡ Autonomous CAD &amp; T3 Code execution enabled</span> — clicking <b>AI Mesh → CAD</b> launches and streams the live agent end-to-end.`
+            : `<span style="color:var(--muted);">📋 Safe handoff mode (default): generates <code>agent_handoff.md</code> + <code>mcp.json</code>. Start server with <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=1</code> for 1-click autonomous T3 / CLI CAD builds.</span>`;
+        }
         if (chip) {
           chip.className = "status-chip ok";
           chip.innerHTML = `<span class="dot-sm"></span>${escHtml(cfg.ai_provider || "ollama")} → ${escHtml(cfg.cad_adapter || "solidcraft")}`;
@@ -7965,6 +8309,12 @@
         renderCadAdapters();
         syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
         renderCadJobsList(data.recent_jobs || []);
+        // Automatically attach to any live running/waiting job (or show the latest completed CAD job on reload)
+        if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {
+          const liveJob = data.recent_jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
+          const targetJob = liveJob || data.recent_jobs[0];
+          if (targetJob && targetJob.id) selectCadAgentJob(targetJob.id);
+        }
       } catch (err) {
         if (chip) {
           chip.className = "status-chip warn";
@@ -8193,6 +8543,7 @@
         cad_adapter: selectedCadAdapter,
         ai_provider: document.getElementById("cadAiProvider").value,
         model: document.getElementById("cadAiModel").value.trim() || undefined,
+        require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
       };
       const res = await fetch("/api/cad-agent/run", {
         method: "POST",
@@ -8212,6 +8563,424 @@
       if (jid) await selectCadAgentJob(jid);
       showToast("AI Mesh → CAD Started", `Job ${jid || ""} queued with ${payload.ai_provider} → ${payload.cad_adapter}.`, "ok");
     }));
+
+    // Interactive reply to a waiting T3 Code CAD thread
+    document.getElementById("btnSendCadReply")?.addEventListener("click", async () => {
+      const inp = document.getElementById("cadReplyInput");
+      const msg = (inp?.value || "").trim();
+      if (!msg || !activeCadJobId) return;
+      const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobId)}/reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg }),
+      });
+      if (handleCadAgentForbidden(res)) return;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Reply failed", err.detail || res.statusText, "error");
+        return;
+      }
+      inp.value = "";
+      const out = await res.json();
+      if (out.job) renderCadJobDetail(out.job);
+      showToast("Reply sent to agent", "Agent resumed working on your CAD model.", "ok");
+    });
+
+    // Cancel an active CAD agent job cleanly
+    document.getElementById("btnCancelCadJob")?.addEventListener("click", async () => {
+      if (!activeCadJobId) return;
+      const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobId)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (handleCadAgentForbidden(res)) return;
+      if (res.ok) {
+        const out = await res.json();
+        if (out.job) renderCadJobDetail(out.job);
+        showToast("Cancel requested", "Stopping active CAD Agent job…", "warn");
+      }
+    });
+
+    // =========================================================================
+    // In-App Visual Annotation & Change-Request Studio (Canvas Markup -> 3D Coords)
+    // =========================================================================
+    const cadAnnState = {
+      job: null,
+      baseImg: null,
+      baseName: "",
+      inkColor: "#ff1e2d",
+      penWidth: 6,
+      strokes: [],
+      drawing: false,
+      curStroke: null,
+      lastPrompt: "",
+    };
+
+    function redrawCadAnnotateCanvas() {
+      const canvas = document.getElementById("cadAnnotateCanvas");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (cadAnnState.baseImg) {
+        ctx.drawImage(cadAnnState.baseImg, 0, 0, canvas.width, canvas.height);
+      }
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const st of cadAnnState.strokes) {
+        if (!st.pts || st.pts.length < 2) continue;
+        ctx.strokeStyle = st.color;
+        ctx.lineWidth = st.width;
+        ctx.beginPath();
+        ctx.moveTo(st.pts[0][0], st.pts[0][1]);
+        for (let i = 1; i < st.pts.length; i++) {
+          ctx.lineTo(st.pts[i][0], st.pts[i][1]);
+        }
+        ctx.stroke();
+      }
+    }
+
+    function loadCadAnnotateRender(url, name) {
+      const canvas = document.getElementById("cadAnnotateCanvas");
+      const hint = document.getElementById("cadAnnotateHint");
+      if (!canvas || !url) return;
+      cadAnnState.baseName = name || "";
+      cadAnnState.strokes = [];
+      if (hint) hint.textContent = `Loading ${name || "render"}…`;
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        canvas.width = img.naturalWidth || 1200;
+        canvas.height = img.naturalHeight || 900;
+        cadAnnState.baseImg = img;
+        redrawCadAnnotateCanvas();
+        if (hint) hint.textContent = `Loaded ${name || "render"} (${canvas.width}×${canvas.height} px) — circle areas to change, then describe edits below.`;
+      };
+      img.onerror = () => {
+        if (hint) hint.textContent = "Could not load render image.";
+      };
+      img.src = cacheBustUrl(url);
+    }
+
+    function openCadAnnotateModal(job) {
+      const targetJob = job || activeCadJobObj;
+      if (!targetJob || !targetJob.id) {
+        showToast("No CAD Job Selected", "Run or select a Mesh → CAD job first to annotate its renders.", "warn");
+        return;
+      }
+      cadAnnState.job = targetJob;
+      cadAnnState.strokes = [];
+      cadAnnState.lastPrompt = "";
+
+      const modal = document.getElementById("cadAnnotateModal");
+      const sel = document.getElementById("cadAnnotateImageSelect");
+      const badge = document.getElementById("cadAnnotateJobBadge");
+      const notesEl = document.getElementById("cadAnnotateNotes");
+      const resBox = document.getElementById("cadAnnotateResultBox");
+      const copyBtn = document.getElementById("btnCopyChangePrompt");
+      if (!modal || !sel) return;
+
+      if (badge) badge.textContent = targetJob.part_name || targetJob.id;
+      if (notesEl) notesEl.value = "";
+      if (resBox) { resBox.style.display = "none"; resBox.innerHTML = ""; }
+      if (copyBtn) copyBtn.style.display = "none";
+
+      const artList = Array.isArray(targetJob.artifacts) ? targetJob.artifacts : [];
+      const pngArts = artList.filter(a => {
+        const n = String(a.name || "").toLowerCase();
+        return n.endsWith(".png") && !n.includes("_indexed.png");
+      });
+      // Prioritize multi-view sheets with .camera.json 3D unprojection support first
+      const rankPng = (name) => {
+        const n = String(name || "").toLowerCase();
+        if (n === "rebuilt_cad_mm_corners.png") return 0;
+        if (n === "cad_vs_scan_compare.png") return 1;
+        if (n === "cad_vs_scan_views.png") return 2;
+        if (n === "cross_sections_x.png") return 3;
+        if (n.startsWith("annotated_markup_")) return 9;
+        return 5;
+      };
+      pngArts.sort((a, b) => rankPng(a.name) - rankPng(b.name));
+      if (!pngArts.length && targetJob.analysis?.comparison_png_url) {
+        pngArts.push({ name: "comparison_views.png", url: targetJob.analysis.comparison_png_url });
+      }
+      sel.innerHTML = "";
+      pngArts.forEach(a => {
+        const opt = document.createElement("option");
+        opt.value = a.url;
+        opt.dataset.name = a.name;
+        opt.textContent = a.name;
+        sel.appendChild(opt);
+      });
+      modal.classList.add("open");
+      if (pngArts.length) {
+        loadCadAnnotateRender(pngArts[0].url, pngArts[0].name);
+      }
+    }
+
+    function closeCadAnnotateModal() {
+      document.getElementById("cadAnnotateModal")?.classList.remove("open");
+    }
+
+    document.getElementById("btnOpenAnnotateFromPreview")?.addEventListener("click", () => openCadAnnotateModal(activeCadJobObj));
+    document.getElementById("btnCloseCadAnnotate")?.addEventListener("click", closeCadAnnotateModal);
+    document.getElementById("cadAnnotateModal")?.addEventListener("click", (e) => {
+      if (e.target && e.target.id === "cadAnnotateModal") closeCadAnnotateModal();
+    });
+    document.getElementById("cadAnnotateImageSelect")?.addEventListener("change", (e) => {
+      const sel = e.currentTarget;
+      const opt = sel.options[sel.selectedIndex];
+      if (opt) loadCadAnnotateRender(opt.value, opt.dataset.name || opt.textContent);
+    });
+    document.querySelectorAll(".cad-ink-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".cad-ink-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        cadAnnState.inkColor = btn.dataset.ink || "#ff1e2d";
+      });
+    });
+    document.getElementById("cadAnnotateWidth")?.addEventListener("input", (e) => {
+      cadAnnState.penWidth = Math.max(2, Number(e.currentTarget.value) || 6);
+    });
+    document.getElementById("btnCadAnnotateUndo")?.addEventListener("click", () => {
+      cadAnnState.strokes.pop();
+      redrawCadAnnotateCanvas();
+    });
+    document.getElementById("btnCadAnnotateClear")?.addEventListener("click", () => {
+      cadAnnState.strokes = [];
+      redrawCadAnnotateCanvas();
+    });
+
+    (function initCadAnnotateCanvasEvents() {
+      const canvas = document.getElementById("cadAnnotateCanvas");
+      if (!canvas) return;
+      const getPt = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / Math.max(1, rect.width);
+        const scaleY = canvas.height / Math.max(1, rect.height);
+        return [(ev.clientX - rect.left) * scaleX, (ev.clientY - rect.top) * scaleY];
+      };
+      canvas.addEventListener("pointerdown", (ev) => {
+        if (!cadAnnState.baseImg) return;
+        ev.preventDefault();
+        canvas.setPointerCapture(ev.pointerId);
+        cadAnnState.drawing = true;
+        const pt = getPt(ev);
+        const strokeScale = Math.max(1, canvas.width / 1000);
+        cadAnnState.curStroke = {
+          color: cadAnnState.inkColor,
+          width: Math.max(3, Math.round(cadAnnState.penWidth * strokeScale)),
+          pts: [pt],
+        };
+        cadAnnState.strokes.push(cadAnnState.curStroke);
+      });
+      canvas.addEventListener("pointermove", (ev) => {
+        if (!cadAnnState.drawing || !cadAnnState.curStroke) return;
+        ev.preventDefault();
+        cadAnnState.curStroke.pts.push(getPt(ev));
+        redrawCadAnnotateCanvas();
+      });
+      const endStroke = () => {
+        cadAnnState.drawing = false;
+        cadAnnState.curStroke = null;
+      };
+      canvas.addEventListener("pointerup", endStroke);
+      canvas.addEventListener("pointercancel", endStroke);
+    })();
+
+    document.getElementById("btnCopyChangePrompt")?.addEventListener("click", async () => {
+      if (!cadAnnState.lastPrompt) return;
+      try {
+        await navigator.clipboard.writeText(cadAnnState.lastPrompt);
+        showToast("Copied Revision Prompt", "Paste into your AI CAD agent to apply your annotated edits.", "ok");
+      } catch (_) {}
+    });
+
+    document.getElementById("btnSubmitCadAnnotation")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Sending…", async () => {
+      const job = cadAnnState.job || activeCadJobObj;
+      if (!job || !job.id) return;
+      const notes = (document.getElementById("cadAnnotateNotes")?.value || "").trim();
+      const canvas = document.getElementById("cadAnnotateCanvas");
+      const hasMarks = cadAnnState.strokes.length > 0;
+      if (!notes && !hasMarks) {
+        showToast("Add a Mark or Note", "Circle an area on the render and/or type the change you want.", "warn");
+        return;
+      }
+      const payload = {
+        base_image: cadAnnState.baseName || "",
+        instructions: notes,
+        annotated_png_base64: (hasMarks && canvas && canvas.width > 0) ? canvas.toDataURL("image/png") : "",
+      };
+      const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/request-changes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (handleCadAgentForbidden(res)) return;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Change Request Failed", err.detail || res.statusText, "error");
+        return;
+      }
+      const out = await res.json();
+      cadAnnState.lastPrompt = out.change_prompt || "";
+      const nCallouts = Number(out.markup_report?.callout_count || 0);
+      const resBox = document.getElementById("cadAnnotateResultBox");
+      const copyBtn = document.getElementById("btnCopyChangePrompt");
+      if (out.job) renderCadJobDetail(out.job);
+
+      if (out.mode === "live_t3") {
+        closeCadAnnotateModal();
+        showToast(
+          "Annotated Revision Dispatched",
+          `Detected ${nCallouts} visual callout(s) and sent straight to the live AI CAD agent thread!`,
+          "ok",
+          5000
+        );
+        await selectCadAgentJob(job.id);
+      } else {
+        if (resBox) {
+          resBox.style.display = "block";
+          resBox.innerHTML = `<b>Saved Revision #${escHtml(String(out.revision || 1))}</b> (${nCallouts} callout circle(s) detected &amp; saved to job artifacts). Copy the grounded revision prompt below and paste it into your external AI CAD agent.`;
+        }
+        if (copyBtn) copyBtn.style.display = "inline-flex";
+        showToast("Annotated Revision Saved", `Detected ${nCallouts} visual callout(s) — ready to send to your AI agent.`, "ok");
+      }
+    }));
+
+    // Direct 3D Mesh Import (.obj / .stl / .ply / .3mf) from Tab 1 or Tab 2
+    async function handleImportExistingMesh(file) {
+      if (!file) return;
+      let baseName = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Imported Scan";
+      if (/^[0-9a-f\s]{28,}/i.test(baseName) || baseName.length > 42) {
+        baseName = "Imported 3D Scan";
+      }
+      showToast("Importing 3D Mesh…", `Uploading ${file.name} (auto-checking meter→mm scale)…`, "info", 4000);
+      try {
+        // Create a dedicated clean session for the imported mesh so it stays organized
+        const createRes = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: baseName }),
+        });
+        if (!createRes.ok) throw new Error(`Create session failed (HTTP ${createRes.status})`);
+        const created = await createRes.json();
+        const sid = created.id || created.session?.id;
+        if (!sid) throw new Error("Server did not return a session ID");
+
+        const fd = new FormData();
+        fd.append("file", file, file.name);
+        fd.append("auto_scale_meters", "true");
+        const impRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/import-mesh`, {
+          method: "POST",
+          body: fd,
+        });
+        if (!impRes.ok) {
+          const err = await impRes.json().catch(() => ({ detail: impRes.statusText }));
+          throw new Error(err.detail || `HTTP ${impRes.status}`);
+        }
+        const out = await impRes.json();
+        await refreshSessionList(sid);
+        await loadSession(sid, true);
+        const cadSel = document.getElementById("cadScanSelect");
+        if (cadSel) cadSel.value = sid;
+        const partInp = document.getElementById("cadPartName");
+        if (partInp) partInp.value = baseName;
+        if (out.stl_url) loadSTLIntoViewer(out.stl_url, true);
+
+        const d = out.metrology?.dimensions_mm;
+        const dimTxt = d ? `${d.x} × ${d.y} × ${d.z} mm` : "Ready";
+        const scaleNote = out.auto_scaled_from_meters ? " (auto-scaled m → mm ×1000)" : "";
+        showToast("3D Mesh Imported ✓", `${file.name} → ${dimTxt}${scaleNote}`, "ok", 6000);
+      } catch (err) {
+        showToast("Mesh import failed", err.message || String(err), "error", 6000);
+      }
+    }
+
+    const fileInputMesh = document.getElementById("fileInputMesh");
+    document.getElementById("btnImportMeshScan")?.addEventListener("click", () => fileInputMesh?.click());
+    document.getElementById("btnImportMeshCad")?.addEventListener("click", () => fileInputMesh?.click());
+    document.getElementById("btnOnboardImportMesh")?.addEventListener("click", () => {
+      closeOnboardingModal(true);
+      fileInputMesh?.click();
+    });
+    fileInputMesh?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) await handleImportExistingMesh(f);
+    });
+
+    // Attach optional reference photos to active CAD scan session
+    const fileInputRefPhotos = document.getElementById("fileInputRefPhotos");
+    document.getElementById("btnAttachRefPhotos")?.addEventListener("click", () => fileInputRefPhotos?.click());
+    fileInputRefPhotos?.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (!files.length) return;
+      const sid = document.getElementById("cadScanSelect").value || currentSession?.id;
+      if (!sid) {
+        showToast("Select a scan session first", "Import or select a scan session before attaching reference photos.", "warn");
+        return;
+      }
+      const fd = new FormData();
+      files.forEach(f => fd.append("files", f, f.name));
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/import-reference-photos`, {
+          method: "POST",
+          body: fd,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const out = await res.json();
+        const st = document.getElementById("cadRefPhotosStatus");
+        if (st) {
+          st.innerHTML = `<span style="color:var(--green);font-weight:700;">✓ ${out.total_reference_photos} reference photo(s) attached</span>${out.photos_sheet_url ? ` · <a href="${escHtml(out.photos_sheet_url)}" target="_blank" style="color:var(--cyan);">View Contact Sheet ↗</a>` : ""}`;
+        }
+        showToast("Reference Photos Attached", `Packed ${out.total_reference_photos} reference photo(s) into contact sheet for AI CAD.`, "ok");
+      } catch (err) {
+        showToast("Photo upload failed", err.message || String(err), "error");
+      }
+    });
+
+    // Sync workflow preferences (default next step & independent review gate)
+    async function loadWorkflowPreferences() {
+      try {
+        const res = await fetch("/api/workflow/preferences");
+        if (!res.ok) return;
+        const p = await res.json();
+        const obNext = document.getElementById("onboardDefaultNextStep");
+        if (obNext && p.default_next_step) obNext.value = p.default_next_step;
+        const obRev = document.getElementById("onboardRequireReview");
+        const cadRev = document.getElementById("cadRequireReview");
+        if (obRev) obRev.checked = Boolean(p.require_independent_review ?? true);
+        if (cadRev) cadRev.checked = Boolean(p.require_independent_review ?? true);
+      } catch (_) {}
+    }
+    async function saveWorkflowPreferences(patch) {
+      try {
+        await fetch("/api/workflow/preferences", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+      } catch (_) {}
+    }
+    document.getElementById("onboardDefaultNextStep")?.addEventListener("change", (e) => {
+      saveWorkflowPreferences({ default_next_step: e.target.value });
+    });
+    document.getElementById("onboardRequireReview")?.addEventListener("change", (e) => {
+      const val = Boolean(e.target.checked);
+      const cadRev = document.getElementById("cadRequireReview");
+      if (cadRev) cadRev.checked = val;
+      saveWorkflowPreferences({ require_independent_review: val });
+    });
+    document.getElementById("cadRequireReview")?.addEventListener("change", (e) => {
+      const val = Boolean(e.target.checked);
+      const obRev = document.getElementById("onboardRequireReview");
+      if (obRev) obRev.checked = val;
+      saveWorkflowPreferences({ require_independent_review: val });
+    });
+    loadWorkflowPreferences();
 
     // -----------------------------------------------------------------------
     // Boot

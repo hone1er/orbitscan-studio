@@ -84,8 +84,13 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
     assert xl_mini["fits_printer"] is False
     assert xl_mini["fit_error"]
 
-    # 2. Download single .3mf plate
-    r_plate = client.get("/api/printers/kits/lazy_susan_bearing/plate/1.3mf?printer_id=bambu_h2d_h2c")
+    # 2. Download single .3mf plate for the complete Manual Upgradeable Lazy Susan
+    exposed_ids = {k["id"] for k in data_h2d["kits"]}
+    assert "compact_manual_zero_hw" in exposed_ids
+    assert "lazy_susan_bearing" not in exposed_ids
+    assert "lazy_susan_zero_hw" not in exposed_ids
+
+    r_plate = client.get("/api/printers/kits/compact_manual_zero_hw/plate/1.3mf?printer_id=bambu_h2d_h2c")
     assert r_plate.status_code == 200
     assert r_plate.headers["content-type"].startswith("model/3mf")
     assert "attachment;" in r_plate.headers["content-disposition"]
@@ -93,14 +98,17 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
         assert "3D/3dmodel.model" in zf.namelist()
 
     # 3. Download full ready-to-print .zip kit
-    r_zip = client.get("/api/printers/kits/lazy_susan_bearing/download?printer_id=bambu_h2d_h2c")
+    r_zip = client.get("/api/printers/kits/compact_manual_zero_hw/download?printer_id=bambu_h2d_h2c")
     assert r_zip.status_code == 200
     assert r_zip.headers["content-type"].startswith("application/zip")
     with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
         names = zf.namelist()
         assert any(n.endswith("/plates/plate_01.3mf") for n in names)
         assert any(n.endswith("/PRINT_GUIDE.md") for n in names)
-        assert any(n.endswith("/individual_stls/01_turntable_base.stl") for n in names)
+        assert any(n.endswith("/individual_stls/01_pedestal_base.stl") for n in names)
+        assert any(n.endswith("/individual_stls/02_geared_platter.stl") for n in names)
+        assert any(n.endswith("/individual_stls/15_zero_hw_glide_ring_r64.stl") for n in names)
+        assert any(n.endswith("/individual_stls/17_manual_servo_bay_adapter.stl") for n in names)
         assert any(n.endswith("/calibration_mats/orbitscan_mat_standard_letter.pdf") for n in names)
 
     # 4. Unknown variant returns 404
@@ -114,7 +122,7 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
 
     # TestClient peer is "testclient" (non-loopback) without token -> 403
     r_blocked = client.post(
-        "/api/printers/kits/lazy_susan_bearing/open-in-slicer",
+        "/api/printers/kits/compact_manual_zero_hw/open-in-slicer",
         json={"plate": 1, "printer_id": "bambu_h2d_h2c"},
     )
     assert r_blocked.status_code == 403
