@@ -41,6 +41,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
+    cancel_jobs_for_scan,
     router as cad_agent_router,
 )
 from backend.cad_cleanup import cleanup_scan_for_cad_print
@@ -247,12 +248,23 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
         ("stitched_full_360_mm.stl", "dual_pass_stitch"),
         ("calibrated_part_mm.stl", "metrology"),
     ]
+    cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+    cad_rb_failed = bool(
+        cad_rb.get("promoted") is False
+        or str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
+    )
+    stitch_p = out_dir / "stitched_full_360_mm.stl"
+    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
     best_stl = None
     for fname, source in stl_candidates:
+        if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:
+            continue
         cand = out_dir / fname
         if cand.exists() and cand.is_file():
-            # Never serve an older derived file over a newer calibrated/rescaled scan!
+            # Never serve an older derived file over a newer calibrated/rescaled scan or newer flip-stitch!
             if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
+            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
                 continue
             best_stl = {
                 "filename": fname,
@@ -372,20 +384,70 @@ class HubState:
         for q in dead:
             self.rig_sse_queues.discard(q)
 
+    def active_autoscan_session(self) -> Optional[str]:
+        """Return session_id if any Auto-Scan is actively running on the rig."""
+        for sid, task in list(self.auto_scan_tasks.items()):
+            if task and not task.done():
+                return sid
+        for sid, st in list(self.auto_scans.items()):
+            if isinstance(st, dict) and st.get("status") == "running":
+                return sid
+        return None
+
+    async def emergency_stop_rig(self, attempts: int = 3) -> Dict:
+        """Issue emergency rig stop with rapid retries; raises if all attempts fail."""
+        last_exc: Optional[Exception] = None
+        for idx in range(max(1, int(attempts))):
+            try:
+                return await self.rig.stop()
+            except Exception as exc:
+                last_exc = exc
+                if idx + 1 < attempts:
+                    await asyncio.sleep(0.15)
+        assert last_exc is not None
+        raise last_exc
+
+    async def _broadcast_stop_failure(self, err_text: str, session_id: Optional[str] = None) -> None:
+        alert = {
+            "type": "rig_stop_failed",
+            "session_id": session_id,
+            "error": err_text,
+            "message": "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!",
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        }
+        await self._push_rig_sse("rig_stop_failed", alert)
+        targets = set(self.clients.keys())
+        if session_id:
+            targets.add(session_id)
+        for sid in targets:
+            await self.broadcast(sid, alert)
+
     async def _on_rig_button_event(self, event: Dict) -> None:
         # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
         if str(event.get("action") or "").strip().lower() == "abort_scan":
-            for _sid, state in list(self.auto_scans.items()):
+            affected_sids: List[str] = []
+            for sid, state in list(self.auto_scans.items()):
                 if isinstance(state, dict) and state.get("status") == "running":
                     state["stop_requested"] = True
                     state["message"] = "Physical abort button pressed — stopping Auto-Scan immediately..."
+                    affected_sids.append(sid)
+            stop_err: Optional[str] = None
             try:
-                await self.rig.stop()
-            except Exception:
-                pass
+                await self.emergency_stop_rig(attempts=3)
+            except Exception as exc:
+                stop_err = str(exc)
+                for sid in affected_sids:
+                    st_obj = self.auto_scans.get(sid)
+                    if isinstance(st_obj, dict):
+                        st_obj["stop_failed"] = True
+                        st_obj["stop_error"] = stop_err
+                        st_obj["status"] = "stop_failed"
+                        st_obj["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_err}"
+                        st_obj["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+                await self._broadcast_stop_failure(stop_err, affected_sids[0] if affected_sids else None)
             rig_st = self.rig.status_dict()
             for sid, state in list(self.auto_scans.items()):
-                if isinstance(state, dict) and state.get("stop_requested"):
+                if isinstance(state, dict) and (state.get("stop_requested") or state.get("stop_failed")):
                     await self.broadcast(sid, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
         await self._push_rig_sse("rig_button", event)
         for sid in list(self.clients.keys()):
@@ -798,6 +860,45 @@ def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
     return hostname in _allowed_hosts_set()
 
 
+def _normalize_origin_tuple(raw: str) -> Optional[tuple[str, str, int]]:
+    """Parse an Origin URL into (scheme, lowercase_host, effective_port)."""
+    try:
+        parsed = urllib.parse.urlparse(raw.strip())
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, int(port))
+
+
+def _configured_cors_origin_tuples() -> Set[tuple[str, str, int]]:
+    out: Set[tuple[str, str, int]] = set()
+    for raw in os.environ.get("ORBITSCAN_CORS_ORIGINS", "").split(","):
+        if not raw.strip():
+            continue
+        tup = _normalize_origin_tuple(raw)
+        if tup is not None:
+            out.add(tup)
+    return out
+
+
+def _extract_host_and_port(host_hdr: str, scheme: str) -> tuple[str, int]:
+    default_port = 443 if scheme == "https" else 80
+    raw = (host_hdr or "").strip()
+    if not raw:
+        return ("", default_port)
+    try:
+        parsed = urllib.parse.urlparse(f"{scheme}://{raw}")
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port or default_port
+        return (host, int(port))
+    except ValueError:
+        return (_extract_host_without_port(raw), default_port)
+
+
 @app.middleware("http")
 async def security_and_auth_middleware(request: Request, call_next):
     host_hdr = request.headers.get("host", "")
@@ -805,37 +906,44 @@ async def security_and_auth_middleware(request: Request, call_next):
     if host_hdr and not _is_trusted_host(host_hdr, client_host):
         return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
 
-    # Cross-site request forgery (CSRF) protection on all mutating HTTP methods
+    # Cross-site request forgery (CSRF) protection on all mutating HTTP methods (M6: exact scheme/host/port + CORS allowlist)
     if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
         sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
-        if sec_fetch_site == "cross-site":
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "Cross-site mutating request rejected (Sec-Fetch-Site: cross-site)."},
-            )
         origin_hdr = (request.headers.get("origin") or "").strip()
-        if origin_hdr:
-            if origin_hdr.lower() == "null":
+        cors_allowed = _configured_cors_origin_tuples()
+        origin_tup = _normalize_origin_tuple(origin_hdr) if origin_hdr and origin_hdr.lower() != "null" else None
+        explicitly_allowed_cors = origin_tup is not None and origin_tup in cors_allowed
+
+        if not explicitly_allowed_cors:
+            if sec_fetch_site == "cross-site":
                 return JSONResponse(
                     status_code=403,
-                    content={"detail": "Cross-site mutating request rejected (Origin: null)."},
+                    content={"detail": "Cross-site mutating request rejected (Sec-Fetch-Site: cross-site)."},
                 )
-            try:
-                origin_host = (urllib.parse.urlparse(origin_hdr).hostname or "").strip().lower()
-            except ValueError:
-                origin_host = ""
-            req_host = _extract_host_without_port(host_hdr)
-            origin_ok = bool(origin_host) and _is_trusted_host(origin_host, client_host)
-            if origin_ok and req_host and origin_host != req_host:
-                # Allow localhost <-> 127.0.0.1 loopback alias only when both are loopback
-                loopbacks = {"localhost", "127.0.0.1", "::1"}
-                if not (origin_host in loopbacks and req_host in loopbacks):
-                    origin_ok = False
-            if not origin_ok:
-                return JSONResponse(
-                    status_code=403,
-                    content={"detail": "Cross-site mutating request rejected (untrusted Origin header)."},
-                )
+            if origin_hdr:
+                if origin_hdr.lower() == "null" or origin_tup is None:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-site mutating request rejected (invalid or null Origin)."},
+                    )
+                o_scheme, o_host, o_port = origin_tup
+                req_scheme = (request.url.scheme or "http").lower()
+                req_host, req_port = _extract_host_and_port(host_hdr, req_scheme)
+                origin_ok = _is_trusted_host(o_host, client_host)
+                if origin_ok and req_host:
+                    same_host = o_host == req_host
+                    if not same_host:
+                        loopbacks = {"localhost", "127.0.0.1", "::1"}
+                        same_host = o_host in loopbacks and req_host in loopbacks
+                    same_port = o_port == req_port
+                    same_scheme = o_scheme == req_scheme
+                    if not (same_host and same_port and same_scheme):
+                        origin_ok = False
+                if not origin_ok:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-site mutating request rejected (untrusted Origin header)."},
+                    )
 
     path = request.url.path
     # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
@@ -1492,9 +1600,18 @@ async def get_session(session_id: str) -> Dict:
 @app.delete("/api/sessions/{session_id}")
 async def delete_session(session_id: str) -> Dict:
     """Delete a scan session and all of its frames/artifacts safely after cancelling active jobs."""
+    # H7: Strictly reject internal/underscore folders (e.g., _print_plates) and require an actual session.json!
+    if not session_id or session_id.startswith(("_", ".")) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", session_id):
+        raise HTTPException(status_code=400, detail="Invalid session_id")
     sdir = _session_dir(session_id)
-    if not sdir.exists():
+    if not sdir.is_dir() or not (sdir / "session.json").is_file():
         raise HTTPException(status_code=404, detail="Session not found")
+
+    # M3: Cancel any running CAD agent jobs for this session BEFORE deleting files
+    try:
+        await cancel_jobs_for_scan(session_id)
+    except Exception:
+        pass
 
     # Stop any running auto-scan for this session
     auto = hub.auto_scans.get(session_id)
@@ -1799,31 +1916,40 @@ def _import_existing_mesh_sync(
     _invalidate_derived_outputs(out_dir)
     cad_stl = ensure_within_dir(out_dir, out_dir / "print_ready_cad_mm.stl")
     cal_stl = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.stl")
+    cal_obj = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.obj")
     mesh.export(str(cad_stl), file_type="stl")
     shutil.copy2(cad_stl, cal_stl)
+    mesh.export(str(cal_obj), file_type="obj")
 
     ext = [round(float(v), 2) for v in mesh.extents]
     dims = {"x": ext[0], "y": ext[1], "z": ext[2]}
     watertight = bool(mesh.is_watertight)
     vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2) if watertight else None
+    tri_count = int(len(mesh.faces))
+    vert_count = int(len(mesh.vertices))
 
     report: Dict[str, Any] = {
         "calibrated": False,
         "scale_verified": False,
+        "calibration_method": "imported_mesh_native_units",
         "scale_source": "auto_meters_to_mm" if auto_scaled_from_meters else "imported_mesh_mm",
         "auto_scaled_from_meters": auto_scaled_from_meters,
         "import_scale_factor": scale_factor,
         "raw_extents": raw_extents,
         "dimensions_mm": dims,
         "watertight": watertight,
-        "vertices": int(len(mesh.vertices)),
-        "faces": int(len(mesh.faces)),
+        "is_watertight": watertight,
+        "vertices": vert_count,
+        "vertex_count": vert_count,
+        "faces": tri_count,
+        "triangle_count": tri_count,
         "volume_cm3": vol_cm3,
         "rms_error_mm": None,
         "imported_filename": raw_path.name,
         "outputs": {
             "cad_stl": str(cad_stl),
             "stl": str(cal_stl),
+            "obj": str(cal_obj),
             "imported_raw": str(raw_path),
         },
     }
@@ -2125,6 +2251,12 @@ async def rig_status() -> Dict:
 @app.post("/api/rig/config")
 async def rig_config(payload: Dict) -> Dict:
     """Update ESP32 rig configuration (`rig_profile` / `elev_mode` / `elevation_gear_ratio` / `elev_dir_invert`; requires confirm_hardware=true)."""
+    active_sid = hub.active_autoscan_session()
+    if active_sid:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot change rig config while Auto-Scan is running on session '{active_sid}'. Stop Auto-Scan first.",
+        )
     try:
         st = await hub.rig.update_config(
             elevation_gear_ratio=payload.get("elevation_gear_ratio"),
@@ -2350,8 +2482,21 @@ async def rig_jog(payload: Dict) -> Dict:
         raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
     try:
         if payload.get("stop"):
-            st = await hub.rig.stop()
+            try:
+                st = await hub.emergency_stop_rig(attempts=3)
+            except Exception as exc:
+                await hub._broadcast_stop_failure(str(exc))
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"STOP FAILED: CUT POWER TO RIG IMMEDIATELY ({exc})",
+                ) from exc
         else:
+            active_sid = hub.active_autoscan_session()
+            if active_sid:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot jog or home rig while Auto-Scan is running on session '{active_sid}'. Stop Auto-Scan first.",
+                )
             hub.rig._stop_requested = False
             if payload.get("home"):
                 st = await hub.rig.home()
@@ -2709,11 +2854,21 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # M8: Invalidate any older print_ready_cad_mm.stl derived from Pass A alone so handoff serves the 360° stitch!
+    stale_clean = _session_dir(session_id) / "output" / "print_ready_cad_mm.stl"
+    if stale_clean.is_file() or stale_clean.is_symlink():
+        try:
+            stale_clean.unlink()
+        except OSError:
+            pass
+
     report["flip_session_id"] = flip_sid
     report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
+    report["invalidated_stale_cleanup"] = True
 
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
+        data.pop("cad_cleanup", None)
         data["dual_pass_stitch"] = report
         _save_session(session_id, data)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
@@ -2851,12 +3006,21 @@ async def stop_auto_scan(session_id: str) -> Dict:
         state["stop_requested"] = True
         state["message"] = "Stopping Auto-Scan safely..."
     try:
-        rig_st = await hub.rig.stop()
+        rig_st = await hub.emergency_stop_rig(attempts=3)
     except Exception as exc:
+        err_txt = str(exc)
         if state:
-            state["stop_error"] = str(exc)
+            state["stop_failed"] = True
+            state["stop_error"] = err_txt
+            state["status"] = "stop_failed"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {err_txt}"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+        await hub._broadcast_stop_failure(err_txt, session_id)
         await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
-        raise HTTPException(status_code=502, detail=f"Rig emergency stop failed: {exc}") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=f"STOP FAILED: CUT POWER TO RIG IMMEDIATELY ({err_txt})",
+        ) from exc
     await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     return state or {"status": "idle"}
 
@@ -2963,6 +3127,12 @@ async def _run_auto_scan_loop(
                 state["completed_shots"] += 1
                 await push()
 
+        if state.get("stop_failed"):
+            state["status"] = "stop_failed"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            await push()
+            return
+
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
@@ -2974,7 +3144,7 @@ async def _run_auto_scan_loop(
             state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
             state["message"] = (
                 f"Auto-Scan failed: 0 photos captured across {state['completed_shots']} positions. "
-                "Connect your iPhone scanner (or pass dry_run=true for a motion-only test)."
+                "Connect your iPhone scanner (or enable Motion Dry-Run for a test without photos)."
             )
             await push()
             return
@@ -3001,7 +3171,15 @@ async def _run_auto_scan_loop(
     except Exception as exc:
         state["status"] = "failed"
         state["message"] = f"Auto-Scan error: {exc}"
-        await hub.rig.stop()
+        try:
+            await hub.emergency_stop_rig(attempts=3)
+        except Exception as stop_exc:
+            state["stop_failed"] = True
+            state["stop_error"] = str(stop_exc)
+            state["status"] = "stop_failed"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            await hub._broadcast_stop_failure(str(stop_exc), session_id)
         await push()
 
 
@@ -3204,7 +3382,19 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 
 
 def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count: int) -> str:
-    low = (exc_msg or "").lower()
+    msg = (exc_msg or "").strip()
+    low = msg.lower()
+    if "colmap" in low and ("cuda" in low or "hip" in low or "macos" in low or "not installed" in low):
+        return (
+            "COLMAP dense PatchMatch stereo requires an NVIDIA CUDA or AMD HIP GPU. "
+            "Switch Reconstruction Engine back to Apple Silicon RealityKit GPU in Engine & Metrology Options."
+        )
+    if "exited with code" in low or "signal" in low or "segfault" in low or "killed" in low or "memory" in low:
+        return (
+            f"The reconstruction engine terminated unexpectedly ({msg[:220]}). "
+            "Check macOS GPU/memory headroom, close heavy GPU apps, or retry with 'Medium' or 'Reduced' detail. "
+            "Your previous calibrated STL (if any) was preserved."
+        )
     if "stalled" in low or "timeout" in low or "timed out" in low:
         return (
             f"Photogrammetry timed out at '{detail}' detail with {usable_count} photos. "
@@ -3217,8 +3407,8 @@ def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count:
             "add matte chalk/scanning spray on glossy plastic, or retry with 'Medium' detail."
         )
     return (
-        f"Retry with 'Medium' or 'Reduced' detail (currently '{detail}' with {usable_count} frames), "
-        "verify at least 20 sharp overlapping angles with visible ArUco mat markers, and check lighting."
+        f"Reconstruction failed ({msg[:220] or 'unknown error'}). "
+        f"Retry with 'Medium' or 'Reduced' detail (currently '{detail}' with {usable_count} frames) and inspect the build log."
     )
 
 
@@ -3238,6 +3428,7 @@ async def _run_reconstruction_pipeline(
     stage_dir = sdir / "recon_input"
     raw_out = sdir / "recon_raw"
     final_out = sdir / "output"
+    staged_out = sdir / f"output_staging_{uuid.uuid4().hex[:8]}"
     job = hub.active_jobs[session_id]
     if job.get("started_at") is None:
         job["started_at"] = time.time()
@@ -3256,26 +3447,17 @@ async def _run_reconstruction_pipeline(
         await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
     try:
+        # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
+        # NEVER destroys the previous good calibrated model in `output/`!
         def _reset_dirs() -> None:
             shutil.rmtree(stage_dir, ignore_errors=True)
             shutil.rmtree(raw_out, ignore_errors=True)
+            shutil.rmtree(staged_out, ignore_errors=True)
             stage_dir.mkdir(parents=True, exist_ok=True)
             raw_out.mkdir(parents=True, exist_ok=True)
-            final_out.mkdir(parents=True, exist_ok=True)
-            _invalidate_derived_outputs(final_out)
-            cal_old = final_out / "calibrated_part_mm.stl"
-            if cal_old.is_file() or cal_old.is_symlink():
-                try:
-                    cal_old.unlink()
-                except OSError:
-                    pass
+            staged_out.mkdir(parents=True, exist_ok=True)
 
         await asyncio.to_thread(_reset_dirs)
-        async with hub.session_lock(session_id):
-            d_clear = _load_session(session_id)
-            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
-                d_clear.pop(stale_key, None)
-            _save_session(session_id, d_clear)
 
         data = _load_session(session_id)
         lens_profile = data.get("lens_profile") if use_lens_undistort else None
@@ -3517,7 +3699,7 @@ async def _run_reconstruction_pipeline(
         report = await asyncio.to_thread(
             calibrate_and_export_mesh,
             raw_out / "obj",
-            final_out,
+            staged_out,
             preset_name=data.get("mat_preset", "standard"),
             printer_scale_factor=float(data.get("printer_scale_factor", 1.0)),
             z_crop_mm=z_crop_mm,
@@ -3526,7 +3708,7 @@ async def _run_reconstruction_pipeline(
         # Copy USDZ if generated
         raw_usdz = raw_out / "raw_model.usdz"
         if raw_usdz.exists():
-            await asyncio.to_thread(shutil.copy2, raw_usdz, final_out / "preview_model.usdz")
+            await asyncio.to_thread(shutil.copy2, raw_usdz, staged_out / "preview_model.usdz")
             report["outputs"]["usdz"] = str(final_out / "preview_model.usdz")
 
         # Auto-attach print-bed fit against current default 3D printer
@@ -3536,8 +3718,34 @@ async def _run_reconstruction_pipeline(
             except ValueError:
                 pass
 
+        # Atomically promote staged_out -> final_out ONLY now that reconstruction & metrology succeeded (H4)
+        def _commit_staged_output() -> None:
+            old_backup = sdir / f"output_prev_{uuid.uuid4().hex[:8]}"
+            if final_out.exists():
+                final_out.rename(old_backup)
+            try:
+                staged_out.rename(final_out)
+            except Exception:
+                if old_backup.exists() and not final_out.exists():
+                    old_backup.rename(final_out)
+                raise
+            shutil.rmtree(old_backup, ignore_errors=True)
+            outs = report.get("outputs")
+            if isinstance(outs, dict):
+                for k, v in list(outs.items()):
+                    if isinstance(v, str) and v:
+                        outs[k] = str(final_out / Path(v).name)
+            try:
+                (final_out / "metrology_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+
+        await asyncio.to_thread(_commit_staged_output)
+
         async with hub.session_lock(session_id):
             data = _load_session(session_id)
+            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
+                data.pop(stale_key, None)
             data["metrology"] = report
             job["status"] = "completed"
             job["stage"] = "done"
@@ -3661,6 +3869,9 @@ async def _run_reconstruction_pipeline(
                 )
             except Exception:
                 pass
+    finally:
+        if staged_out.exists():
+            await asyncio.to_thread(shutil.rmtree, staged_out, True)
 
 
 async def _dispatch_autopilot(session_id: str) -> Dict:

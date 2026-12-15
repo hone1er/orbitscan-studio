@@ -1132,6 +1132,18 @@
     </div>
   </header>
 
+  <!-- Persistent Emergency Stop Failure Alert Banner (H2) -->
+  <div id="rigStopFailedBanner" role="alert" aria-live="assertive" style="display:none;margin:10px 16px 0;padding:12px 16px;border-radius:12px;background:rgba(127,29,29,0.95);border:2px solid #ef4444;color:#fef2f2;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;box-shadow:0 8px 24px rgba(239,68,68,0.35);">
+    <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:220px;">
+      <span style="font-size:20px;" aria-hidden="true">🚨</span>
+      <div>
+        <div style="font-weight:900;font-size:13.5px;letter-spacing:0.02em;color:#ffffff;">STOP FAILED — CUT POWER TO MOTORIZED RIG IMMEDIATELY</div>
+        <div id="rigStopFailedDetail" style="font-size:12px;color:#fecaca;margin-top:2px;">The rig did not confirm emergency halt. Unplug 12V/5V power before touching moving parts.</div>
+      </div>
+    </div>
+    <button type="button" id="btnDismissStopAlert" class="sm danger" style="border:1px solid #fca5a5;">I Cut Power · Dismiss</button>
+  </div>
+
   <!-- =================================================================== -->
   <!-- TAB 1: SCAN STUDIO                                                  -->
   <!-- =================================================================== -->
@@ -1144,7 +1156,10 @@
             <span>Scan Session</span>
             <span id="scaleFactorLabel" style="color:var(--cyan);font-size:12px;">1.0000×</span>
           </div>
-          <select id="sessionSelect" aria-label="Active Scan Session"></select>
+          <div class="row" style="gap:6px;">
+            <select id="sessionSelect" aria-label="Active Scan Session" style="flex:1 1 auto;min-width:0;"></select>
+            <button type="button" id="btnDeleteSession" class="ghost sm" title="Delete selected scan session" aria-label="Delete selected scan session" style="flex:0 0 auto;padding:7px 9px;color:#fca5a5;">🗑</button>
+          </div>
           <input id="newSessionName" aria-label="New part name" placeholder="New part name (e.g. Bracket v2)" />
           <div class="row" style="gap:8px;">
             <select id="newMatPreset" style="flex:1 1 auto;min-width:0;" aria-label="Calibration Mat Preset">
@@ -1448,10 +1463,10 @@
             <div class="row">
               <label for="reconDetail" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">Mesh Detail</label>
               <select id="reconDetail">
-                <option value="raw">Raw (Max CAD Detail · ~90s)</option>
-                <option value="full" selected>Full (High Detail · ~40s)</option>
-                <option value="medium">Balanced (Medium · ~15s)</option>
-                <option value="preview">Preview (Quick Check · ~8s)</option>
+                <option value="raw">Raw (Max CAD Detail · ~2–5 min)</option>
+                <option value="full" selected>Full (High Detail · ~1–3 min)</option>
+                <option value="medium">Balanced (Medium · ~30–90s)</option>
+                <option value="preview">Preview (Quick Check · ~15–30s)</option>
               </select>
             </div>
             <div class="row" style="gap:8px;">
@@ -1515,6 +1530,7 @@
                     <option value="colmap">COLMAP Metrology Pro (Local)</option>
                   </select>
                 </div>
+                <div id="colmapDenseWarnBox" style="display:none;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);font-size:11px;color:#fde68a;line-height:1.4;"></div>
                 <div class="row">
                   <label for="zCropMm" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">Mat Crop Z (mm)</label>
                   <input id="zCropMm" type="number" step="0.1" value="0.45" />
@@ -1538,6 +1554,7 @@
                 <div class="stat"><div class="k">Triangles</div><div class="v" id="metTris">--</div></div>
                 <div class="stat"><div class="k">Watertight / Vol</div><div class="v" id="metVol" style="font-size:12.5px;">--</div></div>
               </div>
+              <div id="metWarningBox" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.13);border:1px solid rgba(245,158,11,0.45);font-size:11.5px;color:#fde68a;line-height:1.4;"></div>
               <div id="metPrinterFitBox" class="fit-banner" style="display:none;">
                 <div id="metPrinterFitBadge" style="font-weight:800;">Checking build-volume fit…</div>
                 <div id="metPrinterFitDetail" style="font-size:11.5px;opacity:0.9;"></div>
@@ -1572,7 +1589,7 @@
             <div id="uncalibratedRescaleCard" class="rescale-card" role="region" aria-label="Set 1 Known Dimension to Calibrate Scale">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <div style="font-weight:800;color:#fde68a;">📏 Set 1 Known Dimension (mm)</div>
-                <span class="badge b-warn">Uncalibrated Handheld Scan</span>
+                <span id="rescaleCardBadge" class="badge b-warn">Uncalibrated Handheld Scan</span>
               </div>
               <div id="rescaleHintText" style="font-size:11.5px;color:#e2e8f0;line-height:1.45;">
                 No ArUco mat was detected. Measure one real dimension on your part with a ruler or caliper to snap this STL to exact 1:1 millimeter scale.
@@ -2125,11 +2142,15 @@
           </div>
           <div id="pipeRunMeta" style="font-size:12px;color:var(--muted);"></div>
           <div id="pipeResumeBox" class="pipe-resume-box" style="display:none;">
-            <div style="font-weight:700;font-size:13px;color:#fbbf24;">Pipeline Paused — Extension Needs Your Input</div>
+            <div style="font-weight:700;font-size:13px;color:#fbbf24;">Pipeline Paused — Extension Needs Your Decision</div>
             <div id="pipeResumePrompt" style="font-size:12px;color:#fde68a;"></div>
+            <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btnPipeApproveGate" class="emerald sm">✓ Approve Override &amp; Continue</button>
+              <button type="button" id="btnPipeRejectGate" class="danger sm">✕ Reject &amp; Halt Pipeline</button>
+            </div>
             <div class="row">
-              <input id="pipeResumeReplyInput" placeholder="Type reply to resume pipeline…" aria-label="Reply to paused pipeline step" />
-              <button type="button" id="btnPipeResumeRun" class="amber sm" style="flex:0 0 auto;white-space:nowrap;">Reply &amp; Resume →</button>
+              <input id="pipeResumeReplyInput" placeholder="Optional note or custom reply for non-DFM extensions…" aria-label="Reply to paused pipeline step" />
+              <button type="button" id="btnPipeResumeRun" class="amber sm" style="flex:0 0 auto;white-space:nowrap;">Send Reply →</button>
             </div>
           </div>
           <div id="pipeRunStepsList" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -3982,14 +4003,19 @@
       const st = s.dual_pass_stitch;
       const stSum = document.getElementById("stitchSummary");
       if (st) {
+        const fitWarnTxt = st.fit_warning && Array.isArray(st.warnings) && st.warnings.length
+          ? ` ⚠ ${st.warnings.join(" ")}`
+          : "";
         stSum.textContent =
-          `Stitched! ICP RMS ±${st.icp_rms_mm} mm (${st.merge_method}) · ` +
-          `${st.dimensions_mm.x}×${st.dimensions_mm.y}×${st.dimensions_mm.z} mm · ${st.is_watertight ? "Watertight" : "Open"}`;
+          `Stitched! ICP RMS ±${st.icp_rms_mm} mm (${st.merge_method}${st.fit_quality ? ` · fit ${st.fit_quality}` : ""}) · ` +
+          `${st.dimensions_mm.x}×${st.dimensions_mm.y}×${st.dimensions_mm.z} mm · ${st.is_watertight ? "Watertight" : "Open"}${fitWarnTxt}`;
+        stSum.style.color = st.fit_warning ? "#fde68a" : "";
         const url = st.download_url || `/api/sessions/${encodeURIComponent(s.id)}/artifacts/stitched_full_360_mm.stl`;
         document.getElementById("dlStitchedStl").href = url;
         document.getElementById("stitchLinks").style.display = "flex";
       } else {
         stSum.textContent = "Flip the part upside-down in a second session, then merge both halves via Trimmed SVD ICP + watertight union.";
+        stSum.style.color = "";
         document.getElementById("stitchLinks").style.display = "none";
       }
     }
@@ -4170,39 +4196,73 @@
       box.style.display = "flex";
       const badge = document.getElementById("metCalBadge");
       const isCalibrated = Boolean(m.calibrated);
-      syncScanCardHeadings(!isCalibrated);
+      const isImportedMesh = m.calibration_method === "imported_mesh_native_units" || Boolean(m.imported_filename);
+      syncScanCardHeadings(!isCalibrated && !isImportedMesh);
       if (isCalibrated) {
         badge.textContent = m.calibration_method === "handheld_known_dimension"
           ? "CALIBRATED (1-Dim Snap)"
           : `CALIBRATED (${m.markers_detected_on_mesh}/${m.markers_total} mk)`;
+      } else if (isImportedMesh) {
+        badge.textContent = m.auto_scaled_from_meters ? "IMPORTED (m→mm)" : "IMPORTED (Verify Scale)";
       } else {
         badge.textContent = "UNCALIBRATED";
       }
       badge.className = "badge " + (isCalibrated ? "b-pass" : "b-warn");
 
+      const metWarnBox = document.getElementById("metWarningBox");
+      if (metWarnBox) {
+        const warns = [];
+        if (m.calibration_warning) warns.push(m.calibration_warning);
+        if (currentSession?.dual_pass_stitch?.fit_warning && Array.isArray(currentSession.dual_pass_stitch.warnings)) {
+          warns.push(...currentSession.dual_pass_stitch.warnings);
+        }
+        if (warns.length) {
+          metWarnBox.textContent = "⚠ " + warns.join(" · ");
+          metWarnBox.style.display = "block";
+        } else {
+          metWarnBox.style.display = "none";
+        }
+      }
+
       const rescaleCard = document.getElementById("uncalibratedRescaleCard");
+      const rescaleBadge = document.getElementById("rescaleCardBadge");
       const btnJumpRescale = document.getElementById("btnJumpToRescale");
       if (rescaleCard) {
         rescaleCard.classList.toggle("show", !isCalibrated);
+        if (rescaleBadge) {
+          rescaleBadge.textContent = isImportedMesh ? "Imported Mesh (Native Units)" : "Uncalibrated Handheld Scan";
+        }
         if (!isCalibrated && m.dimensions_mm) {
           const hint = document.getElementById("rescaleHintText");
           if (hint) {
-            hint.textContent = `Current unscaled size: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm. Measure one real dimension with a ruler or caliper to snap exact 1:1 mm scale.`;
+            hint.textContent = isImportedMesh
+              ? `Imported mesh dimensions: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm${m.auto_scaled_from_meters ? " (auto-converted from meters)" : ""}. Verify against a ruler or enter 1 known dimension below if rescaling is needed.`
+              : `Current unscaled size: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm. Measure one real dimension with a ruler or caliper to snap exact 1:1 mm scale.`;
           }
         }
       }
       if (btnJumpRescale) btnJumpRescale.style.display = isCalibrated ? "none" : "inline-flex";
 
+      const triCount = m.triangle_count ?? m.faces;
+      const isWatertight = Boolean(m.is_watertight ?? m.watertight);
       document.getElementById("metDims").textContent = `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`;
       document.getElementById("metRms").textContent = m.rms_error_mm != null ? `±${m.rms_error_mm} mm` : "N/A";
-      document.getElementById("metTris").textContent = Number(m.triangle_count).toLocaleString();
-      document.getElementById("metVol").textContent = `${m.is_watertight ? "Solid" : "Open"} · ${m.volume_cm3 != null ? m.volume_cm3 + " cm³" : "--"}`;
+      document.getElementById("metTris").textContent = Number.isFinite(Number(triCount)) ? Number(triCount).toLocaleString() : "--";
+      document.getElementById("metVol").textContent = `${isWatertight ? "Solid" : "Open"} · ${m.volume_cm3 != null ? m.volume_cm3 + " cm³" : "--"}`;
 
       const stlUrl = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.stl`;
       const dlStl = document.getElementById("dlStl");
       dlStl.href = stlUrl;
-      dlStl.textContent = isCalibrated ? "Download STL (mm)" : "Download STL (Unscaled)";
-      document.getElementById("dlObj").href = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.obj`;
+      dlStl.textContent = (isCalibrated || isImportedMesh) ? "Download STL (mm)" : "Download STL (Unscaled)";
+      const dlObj = document.getElementById("dlObj");
+      if (dlObj) {
+        if (m.outputs?.obj || !isImportedMesh) {
+          dlObj.href = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.obj`;
+          dlObj.style.display = "inline-flex";
+        } else {
+          dlObj.style.display = "none";
+        }
+      }
       const dlUsdz = document.getElementById("dlUsdz");
       if (m.outputs?.usdz) {
         dlUsdz.href = `/api/sessions/${encodeURIComponent(sid)}/artifacts/preview_model.usdz`;
@@ -4212,7 +4272,9 @@
       }
       document.getElementById("viewerDimsHud").textContent = isCalibrated
         ? `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`
-        : `Unscaled: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} (Set 1 dim)`;
+        : isImportedMesh
+          ? `Imported: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`
+          : `Unscaled: ${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} (Set 1 dim)`;
       lastMetrologyDims = m.dimensions_mm;
       if (m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
         renderPrinterFit(m.printer_fit);
@@ -4349,10 +4411,21 @@
       }
 
       if (autoScan) {
+        const prevStatus = lastAutoScanStatus;
+        lastAutoScanStatus = autoScan.status;
         autoScanRunning = autoScan.status === "running";
         const pct = autoScan.total_shots ? Math.round((autoScan.completed_shots / autoScan.total_shots) * 100) : 0;
         document.getElementById("autoScanBar").style.width = `${pct}%`;
-        document.getElementById("autoScanMsg").textContent = autoScan.message || "";
+        const msgEl = document.getElementById("autoScanMsg");
+        msgEl.textContent = autoScan.message || "";
+        msgEl.style.color = (autoScan.stop_failed || autoScan.status === "stop_failed" || autoScan.status === "failed") ? "#fca5a5" : "";
+        if (autoScan.stop_failed || autoScan.status === "stop_failed") {
+          showRigStopFailedAlert(autoScan.stop_error || autoScan.error || "Rig did not confirm emergency halt.");
+        } else if (prevStatus === "running" && autoScan.status === "completed") {
+          showToast("Auto-Scan Complete ✓", autoScan.message || "360° scan finished.", "ok", 6000);
+        } else if (prevStatus === "running" && autoScan.status === "failed") {
+          showToast("Auto-Scan Failed", autoScan.error || autoScan.message || "Auto-Scan did not complete.", "error", 8000);
+        }
         const recBtn = document.getElementById("btnAutoScanRecord");
         recBtn.textContent = autoScanRunning
           ? `■ Stop Auto-Scan (${autoScan.completed_shots}/${autoScan.total_shots})`
@@ -4415,6 +4488,16 @@
           renderDevices(msg.devices || []);
         } else if (msg.type === "rig_updated") {
           renderRigState(msg.rig, null);
+        } else if (msg.type === "rig_stop_failed") {
+          showRigStopFailedAlert(msg.error || msg.message || "Rig did not confirm emergency stop.");
+        } else if (msg.type === "pipelines_triggered" && Array.isArray(msg.runs) && msg.runs.length) {
+          showToast(
+            "Pipeline Triggered",
+            `Started ${msg.runs.length} ${msg.trigger_event || ""} pipeline run(s).`,
+            "info",
+            6000,
+          );
+          fetchPipelines().catch(() => {});
         } else if (msg.type === "rig_button" && msg.event) {
           handleRigButtonEvent(msg.event);
         } else if (msg.type === "autoscan_update") {
@@ -4633,6 +4716,30 @@
 
     sessionSelect.addEventListener("change", () => loadSession(sessionSelect.value, true));
 
+    // UX4: Delete selected scan session cleanly via DELETE /api/sessions/{id}
+    document.getElementById("btnDeleteSession")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", async () => {
+      const sid = sessionSelect.value || currentSession?.id;
+      if (!sid) return;
+      const label = currentSession?.name || sid;
+      if (!window.confirm(`Delete scan session "${label}" and all its frames/exports? This cannot be undone.`)) {
+        return;
+      }
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Delete failed", err.detail || `HTTP ${res.status}`, "error");
+        return;
+      }
+      showToast("Session deleted", `Removed "${label}".`, "ok");
+      currentSession = null;
+      await refreshSessionList();
+      if (allSessions.length > 0) {
+        await loadSession(allSessions[0].id, true);
+      } else {
+        clearStudioMesh();
+      }
+    }));
+
     document.getElementById("btnApplyCaliper").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Saving…", async () => {
       if (!currentSession) return;
       const val = Number(document.getElementById("caliperInput").value);
@@ -4665,6 +4772,7 @@
         const out = await res.json();
         reconLog.textContent = `Imported ${out.imported_count} photo(s) (total ${out.total_frames}).`;
         showToast("Photos imported", `${out.imported_count} frame(s) analyzed.`, "ok");
+        await refreshSessionList(currentSession.id);
         await loadSession(currentSession.id);
       } catch (err) {
         reconLog.textContent = `Import failed: ${err.message}`;
@@ -4741,6 +4849,23 @@
     });
     document.getElementById("armSlider").addEventListener("change", (e) => jogRig({ arm_deg: Number(e.target.value) }));
 
+    let lastAutoScanStatus = null;
+
+    function showRigStopFailedAlert(detail) {
+      const banner = document.getElementById("rigStopFailedBanner");
+      const detailEl = document.getElementById("rigStopFailedDetail");
+      if (detailEl && detail) {
+        detailEl.textContent = `STOP FAILED — CUT POWER IMMEDIATELY! (${detail})`;
+      }
+      if (banner) banner.style.display = "flex";
+      showToast("STOP FAILED — CUT POWER!", detail || "Rig did not confirm emergency halt. Unplug power immediately!", "error", 15000);
+    }
+
+    document.getElementById("btnDismissStopAlert")?.addEventListener("click", () => {
+      const banner = document.getElementById("rigStopFailedBanner");
+      if (banner) banner.style.display = "none";
+    });
+
     async function startMotorizedAutoScan(fromPhysicalButton = false) {
       if (!currentSession) {
         showToast("No active scan session", "Create or select a scan session first.", "warn");
@@ -4753,12 +4878,19 @@
         high:  { elevation_angles: [18, 38, 58], shots_per_ring: 18 },
         ultra: { elevation_angles: [16, 36, 56], shots_per_ring: 24 },
       };
+      const isSimDryRun = Boolean(
+        lastRigSnapshot?.is_simulated && (!currentSession.connected_devices || currentSession.connected_devices.length === 0)
+      );
+      const chosenPreset = isSimDryRun
+        ? { elevation_angles: [20, 48], shots_per_ring: 6 }
+        : (presets[recipe] || presets.high);
       const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(presets[recipe] || presets.high),
-          settle_ms: 450,
-          auto_reconstruct: document.getElementById("chkAutoRecon").checked,
+          ...chosenPreset,
+          settle_ms: isSimDryRun ? 50 : 450,
+          dry_run: isSimDryRun,
+          auto_reconstruct: isSimDryRun ? false : document.getElementById("chkAutoRecon").checked,
           auto_connect_rig: true,
           detail: document.getElementById("reconDetail").value,
         }),
@@ -4770,14 +4902,31 @@
       }
       renderRigState(null, await res.json());
       if (!fromPhysicalButton) {
-        showToast("Motorized 360° Scan Started", "Capturing full multi-angle orbit automatically.", "ok");
+        showToast(
+          isSimDryRun ? "Simulated Motion Dry-Run Started" : "Motorized 360° Scan Started",
+          isSimDryRun
+            ? "Testing 360° rig motion without an iPhone connected (dry-run)."
+            : "Capturing full multi-angle orbit automatically.",
+          "ok",
+        );
       }
     }
 
     async function stopMotorizedAutoScan() {
       if (!currentSession) return;
-      await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/stop`, { method: "POST" });
-      showToast("Stopping Auto-Scan…", "Halting turntable & homing rig safely.", "warn");
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/stop`, { method: "POST" });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showRigStopFailedAlert(err.detail || `HTTP ${res.status}`);
+          return;
+        }
+        const st = await res.json().catch(() => null);
+        if (st) renderRigState(null, st);
+        showToast("Stopping Auto-Scan…", "Rig emergency stop confirmed — halted in place.", "warn");
+      } catch (err) {
+        showRigStopFailedAlert(err.message || "Network error reaching studio backend during emergency stop.");
+      }
     }
 
     document.getElementById("btnAutoScanRecord").addEventListener("click", () => {
@@ -4892,7 +5041,8 @@
       const dims = updatedMet?.dimensions_mm || out.dimensions_mm;
       const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Exact mm scale applied";
       const sfTxt = out.scale_factor != null ? ` (${Number(out.scale_factor).toFixed(4)}×)` : "";
-      showToast("Scale Calibrated ✓", `${dimTxt}${sfTxt}. STL updated and reloaded in 3D viewer.`, "ok", 6000);
+      const staleNote = out.invalidated_derived_files ? " Stale derived STLs were cleared." : "";
+      showToast("Scale Calibrated ✓", `${dimTxt}${sfTxt}. STL updated and reloaded.${staleNote}`, "ok", 6500);
     }));
 
     // Pro Tools Handlers
@@ -5008,8 +5158,17 @@
         return;
       }
       const out = await res.json();
-      document.getElementById("proStatusBadge").textContent = `Stitched (±${out.icp_rms_mm} mm)`;
-      showToast("360° Stitch complete", `ICP RMS ±${out.icp_rms_mm} mm`, "ok");
+      document.getElementById("proStatusBadge").textContent = out.fit_warning
+        ? `Stitched ⚠ (±${out.icp_rms_mm} mm)`
+        : `Stitched (±${out.icp_rms_mm} mm)`;
+      showToast(
+        out.fit_warning ? "360° Stitch Warning" : "360° Stitch complete",
+        out.fit_warning && Array.isArray(out.warnings) && out.warnings.length
+          ? `${out.warnings.join(" ")} (ICP RMS ±${out.icp_rms_mm} mm)`
+          : `ICP RMS ±${out.icp_rms_mm} mm. Previous Pass-A cleanup cleared.`,
+        out.fit_warning ? "warn" : "ok",
+        7000,
+      );
       await loadSession(currentSession.id);
       if (out.download_url) loadSTLIntoViewer(out.download_url, true);
     }));
@@ -5087,6 +5246,16 @@
           emptyEl.style.display = "none";
         }
         wsEl.style.display = extensionsList.length > 0 ? "grid" : "none";
+
+        // UX5: Disable Run Pipeline buttons clearly when zero extensions are online
+        ["btnPipeRun", "btnPipeRunTop"].forEach(btnId => {
+          const btn = document.getElementById(btnId);
+          if (!btn) return;
+          btn.disabled = connectedCount === 0;
+          btn.title = connectedCount === 0
+            ? "Start at least one extension first (e.g. python extensions/run_all.py)"
+            : "Run selected pipeline on active session";
+        });
 
         renderExtensionsList();
         if (extensionsList.length > 0) {
@@ -5433,13 +5602,43 @@
                   `).join("")}
                 </div>
               ` : ""}
-              <textarea id="extReplyInput" rows="2" placeholder="Type your answer or instruction…"></textarea>
+              ${job.needs_reply ? `
+                <div class="row-auto" style="gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <button type="button" id="btnExtApproveDecision" class="emerald sm">✓ Approve Override</button>
+                  <button type="button" id="btnExtRejectDecision" class="danger sm">✕ Reject &amp; Halt</button>
+                </div>
+              ` : ""}
+              <textarea id="extReplyInput" rows="2" placeholder="Optional note or custom reply…"></textarea>
               <div class="row-auto" style="justify-content:flex-end;">
                 <button type="button" id="btnSendExtReply" class="primary sm">Send Reply →</button>
               </div>
             </div>
           ` : ""}
         `;
+
+        const sendExtDecision = async (decisionVal, btnEl) => {
+          await withButtonBusy(btnEl, decisionVal === "approve" ? "Approving…" : "Rejecting…", async () => {
+            const note = (document.getElementById("extReplyInput")?.value || "").trim();
+            const r = await fetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}/reply`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ decision: decisionVal, message: note || decisionVal }),
+            });
+            if (!r.ok) {
+              const err = await r.json().catch(() => ({ detail: r.statusText }));
+              showToast("Decision failed", err.detail || r.statusText, "error");
+              return;
+            }
+            showToast(
+              decisionVal === "approve" ? "Override Approved ✓" : "Gate Rejected",
+              decisionVal === "approve" ? "Extension job approved." : "Extension job rejected and halted.",
+              decisionVal === "approve" ? "ok" : "warn",
+            );
+            await selectExtensionJob(extId, jobId);
+          });
+        };
+        document.getElementById("btnExtApproveDecision")?.addEventListener("click", (ev) => sendExtDecision("approve", ev.currentTarget));
+        document.getElementById("btnExtRejectDecision")?.addEventListener("click", (ev) => sendExtDecision("reject", ev.currentTarget));
 
         const replyBtn = document.getElementById("btnSendExtReply");
         if (replyBtn) {
@@ -6428,26 +6627,39 @@
     document.getElementById("btnRefreshPipeRun")?.addEventListener("click", () => {
       if (activePipelineRunId) pollPipelineRun(activePipelineRunId);
     });
-    document.getElementById("btnPipeResumeRun")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Resuming…", async () => {
+    async function resumePipelineWithPayload(bodyPayload, btnEl, busyLabel) {
       if (!activePipelineRunId) return;
-      const reply = document.getElementById("pipeResumeReplyInput")?.value.trim() || "";
-      const res = await fetch(`/api/pipelines/runs/${encodeURIComponent(activePipelineRunId)}/resume`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reply_message: reply, wait: false }),
+      await withButtonBusy(btnEl, busyLabel, async () => {
+        const res = await fetch(`/api/pipelines/runs/${encodeURIComponent(activePipelineRunId)}/resume`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...bodyPayload, wait: false }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Resume failed", err.detail || res.statusText, "error");
+          return;
+        }
+        const inp = document.getElementById("pipeResumeReplyInput");
+        if (inp) inp.value = "";
+        const run = await res.json();
+        renderPipelineRun(run);
+        showToast("Pipeline updated", run.run_id, "ok");
+        pollPipelineRun(run.run_id);
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Resume failed", err.detail || res.statusText, "error");
-        return;
-      }
-      const inp = document.getElementById("pipeResumeReplyInput");
-      if (inp) inp.value = "";
-      const run = await res.json();
-      renderPipelineRun(run);
-      showToast("Pipeline resumed", run.run_id, "ok");
-      pollPipelineRun(run.run_id);
-    }));
+    }
+    document.getElementById("btnPipeApproveGate")?.addEventListener("click", (e) => {
+      const note = document.getElementById("pipeResumeReplyInput")?.value.trim() || "";
+      resumePipelineWithPayload({ decision: "approve", reply_message: note || "approve" }, e.currentTarget, "Approving…");
+    });
+    document.getElementById("btnPipeRejectGate")?.addEventListener("click", (e) => {
+      const note = document.getElementById("pipeResumeReplyInput")?.value.trim() || "";
+      resumePipelineWithPayload({ decision: "reject", reply_message: note || "reject" }, e.currentTarget, "Rejecting…");
+    });
+    document.getElementById("btnPipeResumeRun")?.addEventListener("click", (e) => {
+      const reply = document.getElementById("pipeResumeReplyInput")?.value.trim() || "";
+      resumePipelineWithPayload({ reply_message: reply }, e.currentTarget, "Resuming…");
+    });
 
     // -----------------------------------------------------------------------
     // ALWAYS-ON SERVICE & PUSH ALERTS MODAL
@@ -7812,6 +8024,12 @@
           handleRigButtonEvent(ev, { silentPrime: false });
         } catch (_) {}
       });
+      es.addEventListener("rig_stop_failed", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          showRigStopFailedAlert(ev.error || ev.message || "Rig did not confirm emergency stop.");
+        } catch (_) {}
+      });
       es.onerror = () => {
         if (rigEventSource !== es) return;
         try { es.close(); } catch (_) {}
@@ -8253,7 +8471,7 @@
         card.className = "cad-adapter-card" + (ad.id === selectedCadAdapter ? " selected" : "");
         const isLocalCli = ad.kind === "cli" || ad.kind === "python";
         const availCls = ad.available ? (isLocalCli ? "b-pass" : "b-a") : (ad.kind === "mcp" ? "b-a" : "b-muted");
-        const availTxt = ad.available ? (isLocalCli ? "Detected ✓" : "MCP Ready") : (ad.kind === "mcp" ? "MCP Ready" : "Install / Path");
+        const availTxt = ad.available ? (isLocalCli ? "Detected ✓" : "MCP Ready ✓") : (ad.kind === "mcp" ? "Setup Needed" : "Install / Path");
         const cleanDesc = String(ad.description || "").replace(/`/g, "");
         card.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;width:100%;">
@@ -9257,15 +9475,20 @@
       }
       showToast("Importing 3D Mesh…", `Uploading ${file.name} (auto-checking meter→mm scale)…`, "info", 4000);
       try {
-        // Create a dedicated clean session for the imported mesh so it stays organized
-        const createRes = await fetch("/api/sessions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: baseName }),
-        });
-        if (!createRes.ok) throw new Error(`Create session failed (HTTP ${createRes.status})`);
-        const created = await createRes.json();
-        const sid = created.id || created.session?.id;
+        // UX4: Reuse the active session if it is completely empty (0 frames & no model yet) to avoid orphan sessions!
+        let sid = null;
+        if (currentSession && !(currentSession.frames?.length) && !currentSession.metrology) {
+          sid = currentSession.id;
+        } else {
+          const createRes = await fetch("/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: baseName }),
+          });
+          if (!createRes.ok) throw new Error(`Create session failed (HTTP ${createRes.status})`);
+          const created = await createRes.json();
+          sid = created.id || created.session?.id;
+        }
         if (!sid) throw new Error("Server did not return a session ID");
 
         const fd = new FormData();
@@ -9403,6 +9626,21 @@
         const badge = document.getElementById("engineBadge");
         badge.className = "status-chip " + (sys.swift_engine_ready ? "ok" : "bad");
         badge.innerHTML = `<span class="dot-sm"></span>${sys.swift_engine_ready ? "GPU Ready" : "Swift Engine Missing"}`;
+        // UX3: Surface COLMAP dense GPU/CUDA warning whenever COLMAP is selected on macOS/no-CUDA
+        const syncColmapWarn = () => {
+          const engSel = document.getElementById("reconEngine");
+          const warnEl = document.getElementById("colmapDenseWarnBox");
+          if (!engSel || !warnEl) return;
+          const dw = sys.metrology_pro?.dense_warning;
+          if (engSel.value === "colmap" && dw) {
+            warnEl.textContent = "⚠ " + dw;
+            warnEl.style.display = "block";
+          } else {
+            warnEl.style.display = "none";
+          }
+        };
+        document.getElementById("reconEngine")?.addEventListener("change", syncColmapWarn);
+        syncColmapWarn();
         syncTransportUI();
       } catch (err) {
         showToast("System check failed", err.message, "error");

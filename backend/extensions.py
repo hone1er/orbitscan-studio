@@ -250,10 +250,21 @@ def _collect_session_payload(
     )
     base_cal = out_dir / "calibrated_part_mm.stl"
     base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
+    stitch_p = out_dir / "stitched_full_360_mm.stl"
+    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
+    cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+    cad_rb_failed = bool(
+        cad_rb.get("promoted") is False
+        or str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
+    )
     for fname, src in candidates:
+        if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:
+            continue
         cand = out_dir / fname
         if cand.is_file():
             if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
+            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
                 continue
             stl_path = ensure_within_dir(out_dir, cand)
             stl_source = src
@@ -527,18 +538,32 @@ async def fetch_extension_job_artifact(
         raise HTTPException(status_code=502, detail=f"Extension artifact fetch failed: {exc}") from exc
 
 
-async def reply_extension_job(ext_id: str, job_id: str, message: str) -> Dict[str, Any]:
-    """Send a reply message to an interactive extension job."""
+async def reply_extension_job(
+    ext_id: str,
+    job_id: str,
+    message: str = "",
+    *,
+    decision: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Send a reply message or structured decision ('approve'|'reject') to an interactive extension job."""
     ext = await _resolve_live_extension(ext_id)
     clean_job = _safe_id(job_id, "job_id")
     clean_msg = str(message or "").strip()
-    if not clean_msg:
-        raise HTTPException(status_code=400, detail="message must not be empty")
+    clean_dec = str(decision or "").strip().lower() or None
+    if clean_dec and clean_dec not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be 'approve' or 'reject'")
+    if not clean_msg and not clean_dec:
+        raise HTTPException(status_code=400, detail="message or decision must not be empty")
+    body: Dict[str, Any] = {}
+    if clean_msg:
+        body["message"] = clean_msg
+    if clean_dec:
+        body["decision"] = clean_dec
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             resp = await client.post(
                 f"{ext['url']}/jobs/{urllib.parse.quote(clean_job)}/reply",
-                json={"message": clean_msg},
+                json=body,
             )
             if resp.status_code >= 400:
                 raise HTTPException(
@@ -595,7 +620,12 @@ async def api_extension_job_reply(
     job_id: str,
     payload: Dict[str, Any] = Body(...),
 ) -> Dict[str, Any]:
-    return await reply_extension_job(ext_id, job_id, str(payload.get("message") or ""))
+    return await reply_extension_job(
+        ext_id,
+        job_id,
+        str(payload.get("message") or ""),
+        decision=str(payload.get("decision") or "").strip() or None,
+    )
 
 
 @router.get("/{ext_id}/jobs/{job_id}/artifacts/{name:path}")

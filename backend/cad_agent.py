@@ -181,13 +181,40 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
 }
 
 _JOBS: Dict[str, Dict[str, Any]] = {}
+_JOB_TASKS: Dict[str, asyncio.Task] = {}
 _ACTIVE_JOB_TASK: Optional[asyncio.Task] = None
 _PERSISTED_JOBS_LOADED: bool = False
 
 
+async def cancel_jobs_for_scan(scan_id: str) -> int:
+    """Cancel any active CAD agent jobs belonging to `scan_id` (used before deleting a session, M3)."""
+    cancelled = 0
+    for jid, job in list(_JOBS.items()):
+        if str(job.get("scan_id") or "") != str(scan_id):
+            continue
+        if str(job.get("status") or "").lower() in ("running", "queued", "waiting_input"):
+            job["status"] = "cancelled"
+            job["stage"] = "cancelled"
+            job["error"] = "Session deleted"
+            cancelled += 1
+        task = _JOB_TASKS.pop(jid, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+        _JOBS.pop(jid, None)
+    return cancelled
+
+
 def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
-    """Persist job state atomically to `job_dir/job_state.json` so completed jobs survive restarts."""
+    """Persist job state atomically to `job_dir/job_state.json` if the parent scan session still exists."""
     try:
+        # Guard against resurrecting a deleted scan session directory (M3)
+        session_dir = job_dir.parent.parent
+        if not (session_dir / "session.json").is_file():
+            return
         job_dir.mkdir(parents=True, exist_ok=True)
         state_path = ensure_within_dir(job_dir, job_dir / "job_state.json")
         tmp_path = state_path.with_suffix(".tmp")
@@ -493,10 +520,14 @@ def _resolve_scan_mesh(scan_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
     out_dir = sdir / "output"
     base_cal = out_dir / "calibrated_part_mm.stl"
     base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
+    stitch_p = out_dir / "stitched_full_360_mm.stl"
+    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
     for fname in ("print_ready_cad_mm.stl", "stitched_full_360_mm.stl", "calibrated_part_mm.stl"):
         cand = out_dir / fname
         if cand.is_file():
             if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
+            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
                 continue
             return sdir, ensure_within_dir(SCANS_DIR, cand), session_data
 
@@ -729,7 +760,9 @@ async def _call_ai_provider_for_cad_script(
     if spec.requires_api_key and not api_key:
         raise RuntimeError(f"API key is required for provider '{provider_id}'")
 
-    async with httpx.AsyncClient(timeout=90.0) as client:
+    # M14: Give long 16k-token CAD script generations generous 300s read timeout
+    timeout = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=15.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
         if provider_id == "anthropic":
             resp = await client.post(
                 f"{eff_url}/v1/messages",
@@ -768,6 +801,10 @@ async def _call_ai_provider_for_cad_script(
             cands = data.get("candidates") or []
             if not cands:
                 return ""
+            if str(cands[0].get("finishReason") or "").upper() == "MAX_TOKENS":
+                raise RuntimeError(
+                    "Google Gemini response was truncated (finishReason=MAX_TOKENS); refusing to run incomplete CAD script."
+                )
             parts = ((cands[0].get("content") or {}).get("parts")) or []
             return "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
 
@@ -785,6 +822,10 @@ async def _call_ai_provider_for_cad_script(
             )
             resp.raise_for_status()
             data = resp.json()
+            if str(data.get("done_reason") or "").lower() == "length":
+                raise RuntimeError(
+                    "Ollama response was truncated (done_reason=length); refusing to run incomplete CAD script."
+                )
             return str((data.get("message") or {}).get("content") or "")
 
         # OpenAI-compatible (openai, openrouter, custom_openai, lmstudio, llamacpp_vllm)
@@ -806,6 +847,10 @@ async def _call_ai_provider_for_cad_script(
         resp.raise_for_status()
         data = resp.json()
         choices = data.get("choices") or []
+        if choices and str(choices[0].get("finish_reason") or "").lower() == "length":
+            raise RuntimeError(
+                f"{provider_id} response was truncated (finish_reason=length); refusing to run incomplete CAD script."
+            )
         if not choices:
             return ""
         return str((choices[0].get("message") or {}).get("content") or "")
@@ -983,18 +1028,7 @@ async def _finalize_rebuilt_cad_job(
     cad_adapter: str,
     label: str = "T3 Code",
 ) -> None:
-    """Promote rebuilt CAD deliverables into session output/, run cleaned-scan deviation & printability QA, and persist."""
-    out_stl_copy = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm.stl")
-    out_stl_copy.write_bytes(rebuilt_stl.read_bytes())
-
-    promoted_extra: Dict[str, str] = {}
-    for extra_name in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl"):
-        ep = job_dir / extra_name
-        if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
-            dst = ensure_within_dir(SCANS_DIR, out_dir / extra_name)
-            dst.write_bytes(ep.read_bytes())
-            promoted_extra[extra_name] = str(dst)
-
+    """Run deviation & printability QA, promote passing CAD deliverables into session output/, and trigger pipelines."""
     eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
     job["stage"] = "deviation_audit"
     job["progress"] = 0.9
@@ -1006,8 +1040,32 @@ async def _finalize_rebuilt_cad_job(
     cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
     await asyncio.to_thread(render_comparison_views, str(eval_scan), str(rebuilt_stl), str(cmp_png))
 
+    # M2: Never promote a FAIL-graded or unprintable CAD rebuild as the session's best STL!
+    grade_upper = str(deviation.get("grade") or "").upper()
+    passed_qa = grade_upper != "FAIL" and bool(cad_qa.get("printable", True))
+    promoted_extra: Dict[str, str] = {}
+    out_stl_copy = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm.stl")
+    if passed_qa:
+        out_stl_copy.write_bytes(rebuilt_stl.read_bytes())
+        for extra_name in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl"):
+            ep = job_dir / extra_name
+            if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
+                dst = ensure_within_dir(SCANS_DIR, out_dir / extra_name)
+                dst.write_bytes(ep.read_bytes())
+                promoted_extra[extra_name] = str(dst)
+    else:
+        # Remove any stale promoted rebuilt_cad_mm.* so handoff falls back to the verified scan/cleaned STL
+        for stale_name in ("rebuilt_cad_mm.stl", "rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf"):
+            sp = out_dir / stale_name
+            if sp.is_file() or sp.is_symlink():
+                try:
+                    sp.unlink()
+                except OSError:
+                    pass
+
     job["deviation"] = deviation
     job["printability"] = cad_qa
+    job["promoted"] = passed_qa
     job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{job_id}/artifacts/{rebuilt_stl.name}"
     _refresh_job_artifacts(job, job_dir, job_id)
 
@@ -1019,8 +1077,14 @@ async def _finalize_rebuilt_cad_job(
                 "job_id": job_id,
                 "part_name": part_name,
                 "cad_adapter": cad_adapter,
-                "stl_filename": "rebuilt_cad_mm.stl",
-                "stl_url": f"/api/sessions/{scan_id}/artifacts/rebuilt_cad_mm.stl",
+                "stl_filename": "rebuilt_cad_mm.stl" if passed_qa else None,
+                "stl_url": (
+                    f"/api/sessions/{scan_id}/artifacts/rebuilt_cad_mm.stl"
+                    if passed_qa
+                    else f"/api/cad-agent/jobs/{job_id}/artifacts/{rebuilt_stl.name}"
+                ),
+                "promoted": passed_qa,
+                "grade": grade_upper,
                 "dimensions_mm": cad_qa.get("extents_mm"),
                 "watertight": cad_qa.get("watertight"),
                 "printable": cad_qa.get("printable"),
@@ -1037,23 +1101,30 @@ async def _finalize_rebuilt_cad_job(
     job["stage"] = "done"
     job["progress"] = 1.0
     job["status"] = "completed"
-    job["latest_activity"] = "Completed CAD rebuild & verification"
-    job["log"].append(
-        f"Completed via {label}! Grade={deviation['grade']} | CAD→Scan med={deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm | "
-        f"P95={deviation['p95_mm']} mm | Printable={cad_qa['printable']} ({len(job['artifacts'])} artifacts)"
-    )
-    try:
-        from backend import pipelines as _pipelines
+    if passed_qa:
+        job["latest_activity"] = "Completed CAD rebuild & verification"
+        job["log"].append(
+            f"Completed via {label}! Grade={deviation['grade']} | CAD→Scan med={deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm | "
+            f"P95={deviation['p95_mm']} mm | Printable={cad_qa['printable']} ({len(job['artifacts'])} artifacts)"
+        )
+        try:
+            from backend import pipelines as _pipelines
 
-        triggered = await _pipelines.trigger_pipelines_for_event("on_cad_complete", scan_id, wait=False)
-        if triggered:
-            job["triggered_pipeline_runs"] = [
-                {"run_id": r.get("run_id"), "pipeline_id": r.get("pipeline_id"), "status": r.get("status")}
-                for r in triggered
-            ]
-            job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
-    except Exception:
-        pass
+            triggered = await _pipelines.trigger_pipelines_for_event("on_cad_complete", scan_id, wait=False)
+            if triggered:
+                job["triggered_pipeline_runs"] = [
+                    {"run_id": r.get("run_id"), "pipeline_id": r.get("pipeline_id"), "status": r.get("status")}
+                    for r in triggered
+                ]
+                job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
+        except Exception:
+            pass
+    else:
+        job["latest_activity"] = f"CAD rebuild failed QA (Grade={grade_upper}, Printable={cad_qa.get('printable')}) — not promoted"
+        job["log"].append(
+            f"QA GATE HELD via {label}: Grade={grade_upper}, Printable={cad_qa.get('printable')}, "
+            f"P95={deviation['p95_mm']} mm, Max={deviation['max_mm']} mm. Rebuilt CAD kept in job artifacts for review/revision and NOT promoted to session handoff or on_cad_complete pipelines."
+        )
     _save_job_state(job_dir, job)
 
 
@@ -1483,31 +1554,20 @@ async def _run_cad_agent_job(
         if raw_rebuilt.is_symlink():
             raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
         rebuilt_stl = ensure_within_dir(job_dir, raw_rebuilt)
-        out_stl_copy = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm.stl")
-        out_stl_copy.write_bytes(rebuilt_stl.read_bytes())
-
-        job["stage"] = "deviation_audit"
-        job["progress"] = 0.9
-        job["log"].append("Running ICP surface deviation audit + printability QA + 4-view Scan vs CAD render...")
-        deviation = await asyncio.to_thread(compare_cad_to_scan, str(mesh_path), str(rebuilt_stl))
-        cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
-        cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
-        await asyncio.to_thread(render_comparison_views, str(mesh_path), str(rebuilt_stl), str(cmp_png))
-
-        job["deviation"] = deviation
-        job["printability"] = cad_qa
-        job["artifacts"].extend([
-            {"name": "rebuilt_cad_mm.stl", "url": f"/api/cad-agent/jobs/{job_id}/artifacts/rebuilt_cad_mm.stl"},
-            {"name": "cad_vs_scan_views.png", "url": f"/api/cad-agent/jobs/{job_id}/artifacts/cad_vs_scan_views.png"},
-        ])
-        job["stage"] = "done"
-        job["progress"] = 1.0
-        job["status"] = "completed"
-        job["log"].append(
-            f"Completed! Grade={deviation['grade']} | P95={deviation['p95_mm']} mm | "
-            f"Within 0.5mm={deviation['within_050mm_pct']}% | Printable={cad_qa['printable']}"
+        # M1 & M2: Use the exact same QA gate, session persistence, and on_cad_complete trigger path as T3 Code!
+        await _finalize_rebuilt_cad_job(
+            job=job,
+            job_id=job_id,
+            scan_id=scan_id,
+            sdir=sdir,
+            out_dir=out_dir,
+            job_dir=job_dir,
+            mesh_path=mesh_path,
+            rebuilt_stl=rebuilt_stl,
+            part_name=part_name,
+            cad_adapter=cad_adapter,
+            label=f"{ai_provider} ({model})",
         )
-        _save_job_state(job_dir, job)
     except Exception as exc:
         job["status"] = "failed"
         job["stage"] = "error"
@@ -2015,6 +2075,8 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         ),
         name=f"orbitscan-cad-agent-{job_id}",
     )
+    _JOB_TASKS[job_id] = _ACTIVE_JOB_TASK
+    _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=job_id: _JOB_TASKS.pop(jid, None))
     return {"ok": True, "job_id": job_id, "job": job}
 
 
@@ -2250,6 +2312,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             ),
             name=f"orbitscan-cad-rev-{clean_id}-{revision_num}",
         )
+        _JOB_TASKS[clean_id] = _ACTIVE_JOB_TASK
+        _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=clean_id: _JOB_TASKS.pop(jid, None))
         return {
             "ok": True,
             "mode": "live_t3",

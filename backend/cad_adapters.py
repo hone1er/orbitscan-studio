@@ -400,32 +400,154 @@ def _assert_safe_openscad_ref(ref: str) -> None:
         )
 
 
+def _tokenize_openscad(text: str) -> List[tuple[str, str]]:
+    """Lex OpenSCAD source into tokens, skipping // and /* */ comments ONLY outside string literals."""
+    tokens: List[tuple[str, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        # Line comment (outside string)
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        # Block comment (outside string)
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        # Double-quoted string literal with backslash escapes
+        if ch == '"':
+            j = i + 1
+            buf: List[str] = []
+            while j < n:
+                c = text[j]
+                if c == "\\" and j + 1 < n:
+                    buf.append(text[j + 1])
+                    j += 2
+                    continue
+                if c == '"':
+                    j += 1
+                    break
+                buf.append(c)
+                j += 1
+            tokens.append(("STRING", "".join(buf)))
+            i = j
+            continue
+        # Angle-bracket path immediately following include/use
+        if ch == "<" and tokens and tokens[-1][0] == "IDENT" and tokens[-1][1] in ("include", "use"):
+            end = text.find(">", i + 1)
+            if end == -1:
+                raise ValueError("Unterminated OpenSCAD include/use <...> directive rejected.")
+            tokens.append(("ANGLE", text[i + 1 : end]))
+            i = end + 1
+            continue
+        # Identifier
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] in ("_", "$")):
+                j += 1
+            tokens.append(("IDENT", text[i:j]))
+            i = j
+            continue
+        # Punctuation / operators
+        tokens.append(("PUNCT", ch))
+        i += 1
+    return tokens
+
+
 def sanitize_openscad_script(script_text: str) -> None:
     """Reject unsafe or dynamic OpenSCAD `include`, `use`, `import(...)`, and `surface(...)` file references.
 
-    Blocks both literal absolute/`..` paths AND variable/expression bypasses like `f="/etc/passwd"; import(f);`.
+    Uses a real character-level lexer so string literals containing `//` or `/*` cannot
+    smuggle past comment stripping, and rejects dynamic arguments, expressions, and
+    duplicate `file=` keyword arguments (M5).
     """
-    text = script_text or ""
-    # Strip comments so commented-out examples don't false-positive while preventing comment smuggling
-    no_comments = re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)
-    for match in _OPENSCAD_ANGLE_RE.finditer(no_comments):
-        _assert_safe_openscad_ref(match.group(1))
-    for call_match in _OPENSCAD_CALL_RE.finditer(no_comments):
-        arg_str = call_match.group(1).strip()
-        if not arg_str:
-            raise ValueError("Empty OpenSCAD import()/surface() call rejected.")
-        # Require the file argument (first positional arg or `file=...`) to be a single static quoted literal!
-        file_kw = re.search(r'\bfile\s*=\s*([^,]+)', arg_str)
-        first_arg = file_kw.group(1).strip() if file_kw else arg_str.split(",", 1)[0].strip()
-        lit = re.fullmatch(r'"([^"]*)"', first_arg)
-        if not lit:
-            raise ValueError(
-                "Unsafe dynamic OpenSCAD import()/surface() argument rejected: "
-                "only static relative string literals are allowed (variables/expressions are forbidden)."
-            )
-        _assert_safe_openscad_ref(lit.group(1))
-        for ref in _OPENSCAD_QUOTED_RE.findall(arg_str):
-            _assert_safe_openscad_ref(ref)
+    tokens = _tokenize_openscad(script_text or "")
+    n = len(tokens)
+    i = 0
+    while i < n:
+        kind, val = tokens[i]
+        if kind == "IDENT" and val in ("include", "use"):
+            if i + 1 < n and tokens[i + 1][0] == "ANGLE":
+                _assert_safe_openscad_ref(tokens[i + 1][1])
+                i += 2
+                continue
+            raise ValueError(f"Malformed OpenSCAD {val} directive rejected.")
+        if kind == "IDENT" and val in ("import", "surface") and i + 1 < n and tokens[i + 1] == ("PUNCT", "("):
+            # Collect balanced (...) token slice
+            depth = 1
+            j = i + 2
+            arg_tokens: List[tuple[str, str]] = []
+            while j < n and depth > 0:
+                tk = tokens[j]
+                if tk == ("PUNCT", "("):
+                    depth += 1
+                elif tk == ("PUNCT", ")"):
+                    depth -= 1
+                    if depth == 0:
+                        break
+                arg_tokens.append(tk)
+                j += 1
+            if depth != 0:
+                raise ValueError(f"Unterminated OpenSCAD {val}() call rejected.")
+            # Split top-level comma-separated arguments
+            args: List[List[tuple[str, str]]] = []
+            cur: List[tuple[str, str]] = []
+            p_depth = 0
+            b_depth = 0
+            for tk in arg_tokens:
+                if tk == ("PUNCT", "("):
+                    p_depth += 1
+                elif tk == ("PUNCT", ")"):
+                    p_depth -= 1
+                elif tk == ("PUNCT", "["):
+                    b_depth += 1
+                elif tk == ("PUNCT", "]"):
+                    b_depth -= 1
+                elif tk == ("PUNCT", ",") and p_depth == 0 and b_depth == 0:
+                    args.append(cur)
+                    cur = []
+                    continue
+                cur.append(tk)
+            if cur:
+                args.append(cur)
+            if not args or all(len(a) == 0 for a in args):
+                raise ValueError(f"Empty OpenSCAD {val}() call rejected.")
+
+            # Validate ALL file= arguments (reject duplicates!) and positional file argument
+            file_kw_args: List[List[tuple[str, str]]] = []
+            positional_args: List[List[tuple[str, str]]] = []
+            for a in args:
+                if len(a) >= 2 and a[0][0] == "IDENT" and a[1] == ("PUNCT", "="):
+                    if a[0][1] == "file":
+                        file_kw_args.append(a[2:])
+                else:
+                    positional_args.append(a)
+
+            if len(file_kw_args) > 1:
+                raise ValueError(f"Duplicate file= argument in OpenSCAD {val}() rejected.")
+            if file_kw_args and positional_args:
+                raise ValueError(f"Ambiguous positional and file= arguments in OpenSCAD {val}() rejected.")
+
+            target_expr = file_kw_args[0] if file_kw_args else (positional_args[0] if positional_args else [])
+            if len(target_expr) != 1 or target_expr[0][0] != "STRING":
+                raise ValueError(
+                    f"Unsafe dynamic OpenSCAD {val}() argument rejected: "
+                    "only a single static relative string literal is allowed."
+                )
+            _assert_safe_openscad_ref(target_expr[0][1])
+            # Also check every string literal inside the call for traversal/absolute paths
+            for tk_kind, tk_val in arg_tokens:
+                if tk_kind == "STRING":
+                    _assert_safe_openscad_ref(tk_val)
+            i = j + 1
+            continue
+        i += 1
 
 
 def _stripped_subprocess_env(work_dir: Path) -> Dict[str, str]:

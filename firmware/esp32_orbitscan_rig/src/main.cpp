@@ -1695,8 +1695,29 @@ void handleSetupPage() {
             "<input name='cb' maxlength='200' value='");
   html += htmlEscape(String(cbUrl));
   html += F("' placeholder='https://your-studio-host:8443/api/rig/button-trigger'>"
-            "<button type='submit'>Save to Flash &amp; Reboot</button>"
-            "</form><p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan; "
+            "<label style='display:flex;align-items:center;gap:8px;margin-top:14px;cursor:pointer'>"
+            "<input type='checkbox' name='confirm_hardware' value='true' style='width:auto;margin:0'");
+  if (g_apMode) html += F(" checked");
+  html += F("> Confirm motor type, elevation drive &amp; direction match physical rig</label>");
+  if (!g_apMode) {
+    html += F("<label>Current API Token (required to save over LAN)</label>"
+              "<input id='lan_auth_token' type='password' maxlength='64' placeholder='Enter current X-OrbitScan-Token'>"
+              "<div id='setup_msg' class='hint' style='color:#fca5a5'></div>");
+  }
+  html += F("<button type='submit'>Save to Flash &amp; Reboot</button>"
+            "</form>");
+  if (!g_apMode) {
+    html += F("<script>"
+              "document.querySelector('form').addEventListener('submit', async function(ev){"
+              "ev.preventDefault(); const f=ev.target; const msg=document.getElementById('setup_msg');"
+              "const tok=(document.getElementById('lan_auth_token').value||'').trim();"
+              "const body=new URLSearchParams(new FormData(f));"
+              "try{const r=await fetch('/setup',{method:'POST',headers:tok?{'X-OrbitScan-Token':tok}:{},body:body});"
+              "const t=await r.text(); msg.style.color=r.ok?'#86efac':'#fca5a5'; msg.textContent=t;}"
+              "catch(e){msg.style.color='#fca5a5'; msg.textContent='Save failed: '+e;}"
+              "});</script>");
+  }
+  html += F("<p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan; "
             "long press (&ge;1.5s) aborts &amp; homes; hold &ge;2s during power-on to re-enter Setup AP.</p></div></body></html>");
 
   server.send(200, "text/html", html);
@@ -1980,6 +2001,9 @@ void setup() {
     server.send(404, "application/json", "{\"error\":\"Not found\"}");
   });
 
+  // Disable WebServer's internal idle delay(1) so handleClient() never injects 1 ms jitter
+  // into microsecond NEMA 17 step timing (M11).
+  server.enableDelay(false);
   server.begin();
   Serial.printf("OrbitScan AutoRig v%s ready (motor=%s, elev=%s@%.2f:1, tmc_en=GPIO%d, elev_en=GPIO%d, home_sw=GPIO%d, btn=GPIO%d, leds=OFF).\n",
                 FW_VERSION, motorTypeName(), elevModeName(), g_elevationGearRatio,

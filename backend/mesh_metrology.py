@@ -1004,11 +1004,22 @@ def calibrate_and_export_mesh(
 
             part_mesh = trimesh.Trimesh(vertices=part_verts, faces=part_faces, process=True)
 
-            # Keep largest connected component to remove stray floating noise specks
+            # Keep largest physical component (effective volume, not triangle count) to drop floating noise specks (M13)
             if keep_largest_component:
                 comps = part_mesh.split(only_watertight=False)
                 if len(comps) > 1:
-                    comps.sort(key=lambda m: len(m.faces), reverse=True)
+                    def _comp_size(c: trimesh.Trimesh) -> tuple[float, float, float]:
+                        if c.is_watertight:
+                            eff_vol = abs(float(c.volume))
+                        else:
+                            try:
+                                eff_vol = float(c.convex_hull.volume) * 0.5
+                            except Exception:
+                                ext = np.asarray(c.extents, dtype=np.float64)
+                                eff_vol = float(ext[0] * ext[1] * ext[2]) * 0.25
+                        return (eff_vol, float(c.area), float(np.linalg.norm(c.extents)) if len(c.vertices) else 0.0)
+
+                    comps.sort(key=_comp_size, reverse=True)
                     part_mesh = comps[0]
 
             # Clamp resting base cleanly to Z = 0.0 mm
@@ -1019,13 +1030,23 @@ def calibrate_and_export_mesh(
             min_z = float(part_mesh.vertices[:, 2].min())
             part_mesh.vertices[:, 2] -= min_z
 
-        # Fix normals & attempt gentle hole repair
+        # H6: Close open mat-resting base into a watertight solid while preserving calibrated geometry
         try:
             trimesh.repair.fix_normals(part_mesh)
             if not part_mesh.is_watertight:
-                trimesh.repair.fill_holes(part_mesh)
+                from backend.cad_cleanup import close_mesh_watertight
+
+                closed_part, _ = close_mesh_watertight(part_mesh, taubin_iterations=0)
+                if closed_part is not None and len(closed_part.faces) >= 4:
+                    part_mesh = closed_part
+                    min_z2 = float(part_mesh.vertices[:, 2].min())
+                    part_mesh.vertices[:, 2] -= min_z2
         except Exception:
-            pass
+            try:
+                if not part_mesh.is_watertight:
+                    trimesh.repair.fill_holes(part_mesh)
+            except Exception:
+                pass
 
     # 5. Export CAD-ready millimeter STL, OBJ, and PLY
     stl_path = output_dir / "calibrated_part_mm.stl"

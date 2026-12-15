@@ -1069,6 +1069,7 @@ async def resume_pipeline_run(
     run_id: str,
     *,
     reply_message: Optional[str] = None,
+    decision: Optional[str] = None,
     fields_by_step: Optional[Dict[str, Any]] = None,
     wait: bool = True,
 ) -> Dict[str, Any]:
@@ -1095,8 +1096,9 @@ async def resume_pipeline_run(
         raise HTTPException(status_code=409, detail="Paused step has no job_id to resume")
 
     clean_reply = str(reply_message or "").strip()
-    if clean_reply:
-        await extensions.reply_extension_job(step["extension_id"], job_id, clean_reply)
+    clean_dec = str(decision or "").strip().lower() or None
+    if clean_reply or clean_dec:
+        await extensions.reply_extension_job(step["extension_id"], job_id, clean_reply, decision=clean_dec)
 
     async def _finish_resume() -> Dict[str, Any]:
         run["status"] = "running"
@@ -1194,11 +1196,13 @@ async def api_resume_pipeline_run(
     reply_message = payload.get("reply_message")
     if reply_message is None:
         reply_message = payload.get("message")
+    decision = str(payload.get("decision") or "").strip().lower() or None
     fields_by_step = payload.get("fields_by_step") if isinstance(payload.get("fields_by_step"), dict) else None
     wait = bool(payload.get("wait", True))
     return await resume_pipeline_run(
         run_id,
         reply_message=str(reply_message) if reply_message is not None else None,
+        decision=decision,
         fields_by_step=fields_by_step,
         wait=wait,
     )

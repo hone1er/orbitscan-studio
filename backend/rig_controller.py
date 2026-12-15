@@ -75,7 +75,7 @@ class RigController:
         self._auth_token: Optional[str] = None
         self._auth_token_host: Optional[str] = None
         self._last_handled_seq: int = 0
-        self._recent_btn_seqs: Dict[int, float] = {}
+        self._recent_btn_seqs: Dict[Tuple[str, int], float] = {}
         self._sim_seq: int = 0
         self._client: Optional[httpx.AsyncClient] = None
         self._motion_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
@@ -553,13 +553,15 @@ class RigController:
             eff_seq = int(seq) if seq is not None else self._sim_seq
         else:
             now_mono = time.monotonic()
-            # Prune expired entries from rolling dedupe window (120s TTL, max 64 entries) so a rig reboot
-            # or spoofed huge sequence number can NEVER permanently block subsequent presses or aborts!
+            # Prune expired entries from rolling dedupe window (120s TTL, max 64 entries)
             self._recent_btn_seqs = {
-                s_k: ts for s_k, ts in self._recent_btn_seqs.items() if (now_mono - ts) < 120.0
+                k: ts for k, ts in self._recent_btn_seqs.items() if (now_mono - ts) < 120.0
             }
             eff_seq = int(seq) if seq is not None else (self._last_handled_seq + 1)
-            if seq is not None and eff_seq > 0 and eff_seq in self._recent_btn_seqs:
+            dedupe_key = (clean_action, eff_seq)
+            # SAFETY (H3): NEVER de-duplicate emergency abort_scan presses!
+            # A rig reboot resetting seq=1 within 120s must NEVER drop a real physical abort.
+            if clean_action != "abort_scan" and seq is not None and eff_seq > 0 and dedupe_key in self._recent_btn_seqs:
                 existing = self.last_button_event or {
                     "event_id": f"btn_dup_{eff_seq}",
                     "action": clean_action,
@@ -572,11 +574,11 @@ class RigController:
                     "timestamp": _now_iso(),
                 }
                 return True, existing
-            if eff_seq > 0:
+            if clean_action != "abort_scan" and eff_seq > 0:
                 if len(self._recent_btn_seqs) >= 64:
                     oldest = min(self._recent_btn_seqs, key=lambda k: self._recent_btn_seqs[k])
                     self._recent_btn_seqs.pop(oldest, None)
-                self._recent_btn_seqs[eff_seq] = now_mono
+                self._recent_btn_seqs[dedupe_key] = now_mono
             self._last_handled_seq = eff_seq
             self.button_trigger_seq = eff_seq
 

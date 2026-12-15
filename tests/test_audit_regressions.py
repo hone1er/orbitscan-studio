@@ -190,17 +190,26 @@ def test_audit_04_dfm_reply_rejects_refusals_and_keeps_questions_waiting(
     assert job["status"] == "waiting_input"
     jid = job["job_id"]
 
-    # Question must keep job paused in waiting_input
-    q = client.post(f"/jobs/{jid}/reply", json={"message": "Why is it failing?"}).json()
-    assert q["status"] == "waiting_input"
+    # All free-form sentences (refusals, negations, questions, ambiguous praise) MUST stay waiting_input (H1)!
+    for tricky in (
+        "Why is it failing?",
+        "I can't approve this",
+        "never approve this",
+        "This is not approved",
+        "Should I approve?",
+        "Approved - no concerns",
+        "No, do not approve this",
+    ):
+        resp = client.post(f"/jobs/{jid}/reply", json={"message": tricky}).json()
+        assert resp["status"] == "waiting_input", f"Free text '{tricky}' must NOT auto-decide: {resp}"
 
-    # Explicit refusal must REJECT and fail, NEVER approve!
-    r = client.post(f"/jobs/{jid}/reply", json={"message": "No, do not approve this"}).json()
+    # Structured decision='reject' must REJECT and fail cleanly
+    r = client.post(f"/jobs/{jid}/reply", json={"decision": "reject", "message": "Wall too thin"}).json()
     assert r["status"] == "failed"
     r_detail = client.get(f"/jobs/{jid}").json()
     assert r_detail["outputs"]["dfm_verdict"] == "REJECTED"
 
-    # Explicit approval on a second job approves override
+    # Structured decision='approve' on a second job approves override
     jid2 = client.post(
         "/run",
         json={
@@ -210,10 +219,23 @@ def test_audit_04_dfm_reply_rejects_refusals_and_keeps_questions_waiting(
             "fields": {"min_wall_mm": 1.2, "require_signoff_on_warn": True},
         },
     ).json()["job_id"]
-    ok = client.post(f"/jobs/{jid2}/reply", json={"message": "approve"}).json()
+    ok = client.post(f"/jobs/{jid2}/reply", json={"decision": "approve", "message": "Engineer override"}).json()
     assert ok["status"] == "completed"
     ok_detail = client.get(f"/jobs/{jid2}").json()
     assert ok_detail["outputs"]["dfm_verdict"] == "APPROVED_OVERRIDE"
+
+    # H8: DFM FAIL (non-watertight open mesh) must return status='failed' by default (halts pipeline!)
+    open_box = trimesh.creation.box(extents=[40.0, 40.0, 20.0])
+    open_box.update_faces(np.arange(len(open_box.faces) - 2))
+    buf_open = io.BytesIO()
+    open_box.export(buf_open, file_type="stl")
+    b64_open = base64.b64encode(buf_open.getvalue()).decode("ascii")
+    r_fail = client.post(
+        "/run",
+        json={"session_id": "s3", "stl_filename": "open.stl", "stl_base64": b64_open, "fields": {}},
+    ).json()
+    assert r_fail["status"] == "failed"
+    assert r_fail["outputs"]["dfm_verdict"] == "FAIL"
 
 
 def test_audit_05_quality_checks_catch_thin_fin_missing_boss_and_bad_stitch(tmp_path: Path) -> None:
@@ -607,3 +629,371 @@ def test_audit_medium_delete_session_batch_limit_and_import_uncalibrated(
     assert r_del.status_code == 200
     assert not (scans_dir / sid).exists()
     assert client.get(f"/api/sessions/{sid}").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Re-Review Regression Tests (H2-H8, M1-M14, UX1-UX8)
+# ---------------------------------------------------------------------------
+
+
+def test_rereview_h2_h3_m10_rig_stop_failure_alert_never_dedupe_abort_and_jog_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+    asyncio.run(server.hub.rig.connect("mock://simulator"))
+
+    # H3: start_scan(seq=1) -> reboot -> abort_scan(seq=1) within 120s MUST NOT be dropped!
+    rig_local = RigController()
+    asyncio.run(rig_local.connect("mock://simulator"))
+    d1, _ = asyncio.run(rig_local.handle_button_trigger(action="start_scan", seq=1, source="esp32_push"))
+    d2, _ = asyncio.run(rig_local.handle_button_trigger(action="abort_scan", seq=1, source="esp32_push"))
+    d3, _ = asyncio.run(rig_local.handle_button_trigger(action="abort_scan", seq=1, source="esp32_push"))
+    assert d1 is False
+    assert d2 is False, "abort_scan(seq=1) after start_scan(seq=1) was wrongly deduplicated!"
+    assert d3 is False, "Consecutive abort_scan presses must NEVER be deduplicated!"
+
+    # M10: Jog and config must return HTTP 409 while an Auto-Scan is running
+    sid = client.post("/api/sessions", json={"name": "Jog Lock Test"}).json()["id"]
+    server.hub.auto_scans[sid] = {"status": "running", "stop_requested": False}
+    try:
+        assert client.post("/api/rig/jog", json={"delta_deg": 15}).status_code == 409
+        assert client.post("/api/rig/jog", json={"home": True}).status_code == 409
+        assert client.post("/api/rig/config", json={"rig_profile": "compact"}).status_code == 409
+
+        # H2: Physical abort_scan with failing rig.stop() MUST retry, NOT swallow error, and set stop_failed!
+        stop_calls = 0
+
+        async def _always_fail_stop() -> dict:
+            nonlocal stop_calls
+            stop_calls += 1
+            raise RuntimeError("ESP32 HTTP 500")
+
+        monkeypatch.setattr(server.hub.rig, "stop", _always_fail_stop)
+        asyncio.run(server.hub._on_rig_button_event({"action": "abort_scan", "seq": 9, "source": "esp32_push"}))
+        assert stop_calls == 3, f"Expected 3 emergency stop retry attempts, got {stop_calls}"
+        assert server.hub.auto_scans[sid]["stop_failed"] is True
+        assert server.hub.auto_scans[sid]["status"] == "stop_failed"
+    finally:
+        server.hub.auto_scans.pop(sid, None)
+
+
+def test_rereview_h4_failed_rebuild_preserves_last_good_stl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+
+    sid = client.post("/api/sessions", json={"name": "Atomic Rebuild Test"}).json()["id"]
+    out_dir = scans_dir / sid / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    good_stl = out_dir / "calibrated_part_mm.stl"
+    trimesh.creation.box(extents=[40.0, 40.0, 20.0]).export(good_stl)
+
+    sdata = server._load_session(sid)
+    sdata["metrology"] = {"calibrated": True, "dimensions_mm": {"x": 40.0, "y": 40.0, "z": 20.0}}
+    server._save_session(sid, sdata)
+
+    # Point SWIFT_ENGINE_BIN to a script that exits with code 3
+    fake_bin = tmp_path / "fake_engine.sh"
+    fake_bin.write_text("#!/bin/sh\necho '{\"event\":\"error\",\"message\":\"GPU OOM\"}' \nexit 3\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(server, "SWIFT_ENGINE_BIN", fake_bin)
+
+    server.hub.active_jobs[sid] = {"status": "running", "progress": 0.0, "log": []}
+    asyncio.run(
+        server._run_reconstruction_pipeline(
+            sid,
+            selected_frames=[],
+            engine="realitykit",
+            detail="preview",
+            sensitivity="high",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+        )
+    )
+    assert server.hub.active_jobs[sid]["status"] == "failed"
+    assert good_stl.is_file(), "Failed rebuild destroyed the previous good calibrated_part_mm.stl!"
+    dl = client.get(f"/api/sessions/{sid}/artifacts/calibrated_part_mm.stl")
+    assert dl.status_code == 200
+    assert server._load_session(sid)["metrology"]["calibrated"] is True
+
+
+def test_rereview_h5_colmap_verbose_output_does_not_deadlock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from backend import metrology_pro_engine as mpe
+
+    # Fake colmap binary that writes > 250 KB to stdout + stderr and exits non-zero cleanly
+    fake_colmap = tmp_path / "fake_colmap.py"
+    fake_colmap.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "sys.stdout.write('X' * 150000 + '\\n')\n"
+        "sys.stderr.write('Y' * 150000 + '\\n')\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    fake_colmap.chmod(0o755)
+
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    for i in range(6):
+        (img_dir / f"img_{i}.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+
+    monkeypatch.setattr(
+        mpe,
+        "check_metrology_pro_tools",
+        lambda: {"colmap_available": True, "colmap_path": str(fake_colmap), "colmap_dense_gpu_supported": True},
+    )
+    with pytest.raises(RuntimeError, match="COLMAP feature_extractor failed"):
+        mpe.run_colmap_metrology_pipeline(img_dir, tmp_path / "ws")
+    assert (tmp_path / "ws" / "colmap_feature_extractor.log").stat().st_size >= 300000
+
+
+def test_rereview_h6_open_bottom_mat_scan_closes_watertight_and_grades_pass(tmp_path: Path) -> None:
+    # Build a 60x40x30 mm box with its bottom face removed (exact model of an open-bottom mat scan!)
+    box = trimesh.creation.box(extents=[60.0, 40.0, 30.0])
+    box.apply_translation([0.0, 0.0, 15.0])  # Z in [0, 30]
+    keep = box.face_normals[:, 2] > -0.9
+    open_scan = trimesh.Trimesh(vertices=box.vertices.copy(), faces=box.faces[keep].copy(), process=True)
+    assert not open_scan.is_watertight
+
+    open_p = tmp_path / "open_mat_scan.stl"
+    cad_p = tmp_path / "perfect_cad.stl"
+    clean_p = tmp_path / "cleaned.stl"
+    open_scan.export(open_p)
+    box.export(cad_p)
+
+    # 1. compare_cad_to_scan against open-bottom scan must grade perfect CAD PASS (not FAIL!)
+    cmp_ok = compare_cad_to_scan(str(open_p), str(cad_p), align_icp=False)
+    assert cmp_ok["open_bottom_scan_detected"] is True
+    assert cmp_ok["grade"] == "PASS", f"Perfect CAD against open-bottom scan should PASS: {cmp_ok}"
+
+    # 2. cleanup_scan_for_cad_print must close the open-bottom scan into a watertight STL!
+    rep = cleanup_scan_for_cad_print(open_p, clean_p)
+    assert rep["is_watertight"] is True
+
+
+def test_rereview_h7_m3_delete_protects_internal_dirs_and_no_cad_orphan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+
+    # H7: _print_plates must NEVER be deletable via DELETE /api/sessions/_print_plates
+    plates_dir = scans_dir / "_print_plates"
+    plates_dir.mkdir(parents=True, exist_ok=True)
+    (plates_dir / "keep.txt").write_text("do not delete", encoding="utf-8")
+    r_bad = client.delete("/api/sessions/_print_plates")
+    assert r_bad.status_code == 400
+    assert (plates_dir / "keep.txt").is_file()
+
+    # Non-session directory (no session.json) must return 404 and stay intact
+    other_dir = scans_dir / "randomfolder"
+    other_dir.mkdir(parents=True, exist_ok=True)
+    assert client.delete("/api/sessions/randomfolder").status_code == 404
+    assert other_dir.is_dir()
+
+    # M3: _save_job_state must NOT resurrect a deleted session directory
+    sid = client.post("/api/sessions", json={"name": "Will Delete"}).json()["id"]
+    job_dir = scans_dir / sid / "cad_job" / "cad_dead"
+    assert client.delete(f"/api/sessions/{sid}").status_code == 200
+    assert not (scans_dir / sid).exists()
+    cad_agent._save_job_state(job_dir, {"id": "cad_dead", "status": "completed"})
+    assert not (scans_dir / sid).exists(), "_save_job_state resurrected a deleted session directory!"
+
+
+def test_rereview_m1_m2_m4_direct_ai_finalize_fail_gate_and_truncation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+
+    # M4: OpenAI-compatible finish_reason='length', Ollama done_reason='length', Gemini MAX_TOKENS all raise
+    orig_client = cad_agent.httpx.AsyncClient
+
+    def _mock_trunc(provider: str, payload: dict) -> None:
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, json=payload))
+        monkeypatch.setattr(cad_agent.httpx, "AsyncClient", lambda *a, **kw: orig_client(*a, transport=transport, **kw))
+        spec = cad_agent.PROVIDER_SPECS[provider]
+        with pytest.raises(RuntimeError, match="truncated"):
+            asyncio.run(
+                cad_agent._call_ai_provider_for_cad_script(
+                    provider, spec.default_model, spec.default_base_url, "test-key", "sys", "user"
+                )
+            )
+
+    _mock_trunc("openai", {"choices": [{"finish_reason": "length", "message": {"content": "cube(["}}]})
+    _mock_trunc("ollama", {"done_reason": "length", "message": {"content": "cube(["}})
+    _mock_trunc("google_gemini", {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "cube(["}]}}]})
+
+    # M2: FAIL-graded CAD must NOT be promoted to output/rebuilt_cad_mm.stl or trigger on_cad_complete
+    sid = client.post("/api/sessions", json={"name": "CAD QA Gate"}).json()["id"]
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_fail"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    scan_stl = out_dir / "calibrated_part_mm.stl"
+    bad_cad = job_dir / "rebuilt_cad_mm.stl"
+    trimesh.creation.box(extents=[60.0, 40.0, 30.0]).export(scan_stl)
+    trimesh.creation.box(extents=[20.0, 20.0, 10.0]).export(bad_cad)  # totally wrong size -> FAIL
+
+    triggered_events: list[str] = []
+
+    async def _fake_trigger(ev: str, scan_id: str, **kw):
+        triggered_events.append(ev)
+        return []
+
+    monkeypatch.setattr(pipelines, "trigger_pipelines_for_event", _fake_trigger)
+    job_obj: dict = {"id": "cad_fail", "scan_id": sid, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=job_obj,
+            job_id="cad_fail",
+            scan_id=sid,
+            sdir=sdir,
+            out_dir=out_dir,
+            job_dir=job_dir,
+            mesh_path=scan_stl,
+            rebuilt_stl=bad_cad,
+            part_name="Box",
+            cad_adapter="openscad",
+            label="openai (gpt-4o)",
+        )
+    )
+    assert job_obj["promoted"] is False
+    assert not (out_dir / "rebuilt_cad_mm.stl").exists()
+    assert triggered_events == []
+    assert client.get(f"/api/sessions/{sid}/handoff").json()["best_stl"]["filename"] == "calibrated_part_mm.stl"
+
+
+def test_rereview_m5_m6_openscad_lexer_and_cors_port_csrf(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolated_scans(monkeypatch, tmp_path)
+    # M5: Comment-in-string smuggling & duplicate file= bypasses must be rejected
+    with pytest.raises(ValueError):
+        cad_adapters.sanitize_openscad_script('x = "//"; import("/etc/passwd");')
+    with pytest.raises(ValueError):
+        cad_adapters.sanitize_openscad_script('x = "/*"; import("/etc/passwd");')
+    with pytest.raises(ValueError):
+        cad_adapters.sanitize_openscad_script('import(file="ok.stl", file="/etc/passwd");')
+    # Legitimate comment + relative literal allowed
+    cad_adapters.sanitize_openscad_script('// ok comment\nimport("scan.stl"); /* block */ cube([10,10,10]);')
+
+    # M6: ORBITSCAN_CORS_ORIGINS allows configured origin on POST; mismatched port on localhost is rejected
+    client = TestClient(server.app)
+    r_bad_port = client.post("/api/sessions", json={"name": "BadPort"}, headers={"Origin": "http://testserver:9999"})
+    assert r_bad_port.status_code == 403
+
+    monkeypatch.setenv("ORBITSCAN_CORS_ORIGINS", "https://allowed.example:8443")
+    r_cors = client.post(
+        "/api/sessions",
+        json={"name": "AllowedCORS"},
+        headers={"Origin": "https://allowed.example:8443", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert r_cors.status_code == 200
+
+
+def test_rereview_m7_m8_m9_m13_wedges_flip_stitch_dual_blind_and_speck(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # M7: Solid 20-deg wedge and 45-deg cone must PASS DFM (no false thin-wall warnings) & be deterministic
+    cone = trimesh.creation.cone(radius=20.0, height=20.0, sections=32)
+    rep1 = dfm_server.analyze_mesh_dfm(
+        cone, process="FDM 3D Printing", printer_bed="Bambu Lab P1S (256x256x256)", overhang_limit_deg=45.0, min_wall_mm=1.2
+    )
+    rep2 = dfm_server.analyze_mesh_dfm(
+        cone, process="FDM 3D Printing", printer_bed="Bambu Lab P1S (256x256x256)", overhang_limit_deg=45.0, min_wall_mm=1.2
+    )
+    assert rep1["estimated_min_wall_mm"] == rep2["estimated_min_wall_mm"]
+    assert rep1["estimated_min_wall_mm"] >= 1.2
+    assert rep1["verdict"] == "PASS"
+
+    v = np.array([[0, 0, 0], [40, 0, 0], [40, 14.5, 0], [0, 0, 30], [40, 0, 30], [40, 14.5, 30]], dtype=float)
+    f = np.array([[0, 2, 1], [3, 4, 5], [0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]])
+    wedge20 = trimesh.Trimesh(vertices=v, faces=f)
+    trimesh.repair.fix_normals(wedge20)
+    rep_w = dfm_server.analyze_mesh_dfm(
+        wedge20, process="FDM 3D Printing", printer_bed="Bambu Lab P1S (256x256x256)", overhang_limit_deg=45.0, min_wall_mm=1.2
+    )
+    assert rep_w["estimated_min_wall_mm"] >= 1.2
+
+    # M9: Two aligned blind M3 holes separated by an 8 mm internal solid web MUST preserve the web!
+    block = trimesh.creation.box(extents=[30.0, 30.0, 20.0])
+    block.apply_translation([0.0, 0.0, 10.0])  # Z in [0, 20]
+    bot_hole = trimesh.creation.cylinder(radius=1.52, height=8.0, sections=48)
+    bot_hole.apply_translation([0.0, 0.0, 2.0])  # cuts Z in [-2, 6]
+    top_hole = trimesh.creation.cylinder(radius=1.52, height=8.0, sections=48)
+    top_hole.apply_translation([0.0, 0.0, 18.0])  # cuts Z in [14, 22]
+    dual_blind = block.difference(bot_hole, engine="manifold").difference(top_hole, engine="manifold")
+    in_dual = tmp_path / "dual_blind.stl"
+    out_dual = tmp_path / "dual_blind_out.stl"
+    dual_blind.export(in_dual)
+    cleanup_scan_for_cad_print(in_dual, out_dual, rebore_metric_holes=True)
+    rebuilt_dual = trimesh.load(out_dual, force="mesh")
+    assert bool(rebuilt_dual.contains([[0.0, 0.0, 10.0]])[0]), "Solid internal web between aligned blind holes was drilled through!"
+
+    # M13: close_mesh_watertight on large open box + tiny 1 mm closed speck MUST keep the 60 mm box!
+    big = trimesh.creation.box(extents=[60.0, 40.0, 30.0])
+    big_open = trimesh.Trimesh(vertices=big.vertices.copy(), faces=big.faces[big.face_normals[:, 2] > -0.9].copy(), process=True)
+    speck = trimesh.creation.box(extents=[1.0, 1.0, 1.0])
+    speck.apply_translation([80.0, 0.0, 0.0])
+    closed_big, _ = close_mesh_watertight(trimesh.util.concatenate([big_open, speck]), taubin_iterations=0)
+    assert closed_big.is_watertight
+    assert float(np.max(closed_big.extents)) > 50.0, f"Tiny 1 mm closed speck beat 60 mm open scan: {closed_big.extents}"
+
+    # M8: stitch-flip invalidates stale print_ready_cad_mm.stl so handoff serves stitched_full_360_mm.stl
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+    s_a = client.post("/api/sessions", json={"name": "Pass A"}).json()["id"]
+    s_b = client.post("/api/sessions", json={"name": "Pass B"}).json()["id"]
+    box_ab = trimesh.creation.box(extents=[40.0, 30.0, 20.0])
+    for sid_i in (s_a, s_b):
+        od = scans_dir / sid_i / "output"
+        od.mkdir(parents=True, exist_ok=True)
+        box_ab.export(od / "calibrated_part_mm.stl")
+    stale_pr = scans_dir / s_a / "output" / "print_ready_cad_mm.stl"
+    box_ab.export(stale_pr)
+    r_st = client.post(f"/api/sessions/{s_a}/stitch-flip", json={"flip_session_id": s_b, "flip_pass_b": False})
+    assert r_st.status_code == 200, r_st.text
+    assert not stale_pr.exists()
+    assert client.get(f"/api/sessions/{s_a}/handoff").json()["best_stl"]["filename"] == "stitched_full_360_mm.stl"
+
+
+def test_rereview_ux1_firmware_and_ui_controls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+
+    # UX1: Imported mesh exposes triangle_count, is_watertight, imported calibration_method, AND working OBJ export
+    sid = client.post("/api/sessions", json={"name": "UX1 Import"}).json()["id"]
+    box = trimesh.creation.box(extents=[80.0, 50.0, 25.0])
+    buf = io.BytesIO()
+    box.export(buf, file_type="stl")
+    imp = client.post(
+        f"/api/sessions/{sid}/import-mesh",
+        files={"file": ("part.stl", buf.getvalue(), "application/octet-stream")},
+    )
+    assert imp.status_code == 200, imp.text
+    met = imp.json()["metrology"]
+    assert met["triangle_count"] == 12
+    assert met["is_watertight"] is True
+    assert met["calibration_method"] == "imported_mesh_native_units"
+    assert client.get(f"/api/sessions/{sid}/artifacts/calibrated_part_mm.obj").status_code == 200
+
+    # M11 & M12 firmware checks + H1/H2/UX4/UX8 frontend controls present
+    fw_txt = Path("firmware/esp32_orbitscan_rig/src/main.cpp").read_text(encoding="utf-8")
+    assert "server.enableDelay(false);" in fw_txt
+    assert "name='confirm_hardware'" in fw_txt
+
+    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    for elem_id in ("rigStopFailedBanner", "btnDeleteSession", "btnPipeApproveGate", "btnPipeRejectGate", "metWarningBox", "colmapDenseWarnBox"):
+        assert elem_id in idx_txt, f"Missing UI element #{elem_id}"
+
+    phone_txt = Path("frontend/phone.html").read_text(encoding="utf-8")
+    assert "width: 24px; height: 24px;" in phone_txt
+    assert "rig_stop_failed" in phone_txt

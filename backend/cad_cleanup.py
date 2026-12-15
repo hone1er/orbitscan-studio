@@ -311,20 +311,55 @@ def _probe_hole_axis_and_depth(
     if not np.any(air_in_wall):
         return {"is_hollow_bore": False}
 
-    air_zs = zs[air_in_wall]
-    hole_z_min = max(z_min, float(np.min(air_zs)))
-    hole_z_max = min(z_max, float(np.max(air_zs)))
-    # Check whether bottom and top ends are open (through-hole) or closed (blind hole)
-    open_bottom = bool(air_mask[0]) and (hole_z_min <= z_min + max(0.8, height / n_z * 1.5))
-    open_top = bool(air_mask[-1]) and (hole_z_max >= z_max - max(0.8, height / n_z * 1.5))
+    # M9: Split axis air samples into contiguous Z cavities so two aligned blind holes
+    # separated by an internal solid web are bored independently without cutting the web!
+    dz = height / max(1, n_z - 1)
+    edge_tol = max(0.8, dz * 1.5)
+    z_intervals: list[dict[str, Any]] = []
+    idx_air = np.flatnonzero(air_in_wall)
+    if len(idx_air) > 0:
+        seg_start = int(idx_air[0])
+        prev_idx = int(idx_air[0])
+        raw_segs: list[tuple[int, int]] = []
+        for idx_i in idx_air[1:]:
+            ii = int(idx_i)
+            if ii > prev_idx + 1:
+                raw_segs.append((seg_start, prev_idx))
+                seg_start = ii
+            prev_idx = ii
+        raw_segs.append((seg_start, prev_idx))
+
+        for s0, s1 in raw_segs:
+            seg_z0 = max(z_min, float(zs[s0]))
+            seg_z1 = min(z_max, float(zs[s1]))
+            seg_open_bot = bool(air_mask[0]) and (seg_z0 <= z_min + edge_tol)
+            seg_open_top = bool(air_mask[-1]) and (seg_z1 >= z_max - edge_tol)
+            # Keep cavities strictly inside air (never intrude into a solid floor/ceiling/web)
+            eff_z0 = z_min if seg_open_bot else seg_z0
+            eff_z1 = z_max if seg_open_top else seg_z1
+            if (eff_z1 - eff_z0) >= 0.4:
+                z_intervals.append({
+                    "z_min_mm": round(eff_z0, 3),
+                    "z_max_mm": round(eff_z1, 3),
+                    "open_bottom": seg_open_bot,
+                    "open_top": seg_open_top,
+                })
+
+    if not z_intervals:
+        return {"is_hollow_bore": False}
+
+    open_bottom = bool(z_intervals[0]["open_bottom"])
+    open_top = bool(z_intervals[-1]["open_top"])
+    is_through = len(z_intervals) == 1 and open_bottom and open_top
 
     return {
         "is_hollow_bore": True,
-        "is_through": bool(open_bottom and open_top),
+        "is_through": is_through,
         "open_bottom": open_bottom,
         "open_top": open_top,
-        "hole_z_min_mm": round(z_min if open_bottom else max(wall_z_min, hole_z_min), 3),
-        "hole_z_max_mm": round(z_max if open_top else min(wall_z_max, hole_z_max), 3),
+        "hole_z_min_mm": z_intervals[0]["z_min_mm"],
+        "hole_z_max_mm": z_intervals[-1]["z_max_mm"],
+        "z_intervals": z_intervals,
     }
 
 
@@ -434,6 +469,7 @@ def detect_vertical_metric_holes(
                     "open_bottom": bool(probe["open_bottom"]),
                     "open_top": bool(probe["open_top"]),
                     "z_span_mm": [probe["hole_z_min_mm"], probe["hole_z_max_mm"]],
+                    "z_intervals": probe.get("z_intervals") or [],
                 }
             )
 
@@ -485,21 +521,30 @@ def _rebore_holes_manifold(
 
             cx, cy = h["center_xy_mm"]
             r = target_d / 2.0
-            span = h.get("z_span_mm") or [z_min, z_max]
-            open_bottom = bool(h.get("open_bottom", h.get("is_through", True)))
-            open_top = bool(h.get("open_top", h.get("is_through", True)))
-            cut_z0 = (z_min - 1.0) if open_bottom else float(span[0])
-            cut_z1 = (z_max + 1.0) if open_top else float(span[1])
-            bore_h = cut_z1 - cut_z0
-            if bore_h <= 0.3:
-                h["action"] = "skipped_shallow"
-                continue
+            intervals = h.get("z_intervals")
+            if not intervals:
+                span = h.get("z_span_mm") or [z_min, z_max]
+                intervals = [{
+                    "z_min_mm": float(span[0]),
+                    "z_max_mm": float(span[1]),
+                    "open_bottom": bool(h.get("open_bottom", h.get("is_through", True))),
+                    "open_top": bool(h.get("open_top", h.get("is_through", True))),
+                }]
 
-            cyl = _make_m3d_cylinder(bore_h, r, segments=64).translate([cx, cy, cut_z0])
-            cand_mf = cur_mf - cyl
-            vol_removed = float(cur_mf.volume() - cand_mf.volume())
-            if cand_mf.status() == m3d.Error.NoError and cand_mf.volume() > 1e-3 and vol_removed > 1e-3:
-                cur_mf = cand_mf
+            hole_cut_any = False
+            for seg in intervals:
+                cut_z0 = (z_min - 1.0) if seg.get("open_bottom") else float(seg["z_min_mm"])
+                cut_z1 = (z_max + 1.0) if seg.get("open_top") else float(seg["z_max_mm"])
+                bore_h = cut_z1 - cut_z0
+                if bore_h <= 0.3:
+                    continue
+                cyl = _make_m3d_cylinder(bore_h, r, segments=64).translate([cx, cy, cut_z0])
+                cand_mf = cur_mf - cyl
+                vol_removed = float(cur_mf.volume() - cand_mf.volume())
+                if cand_mf.status() == m3d.Error.NoError and cand_mf.volume() > 1e-3 and vol_removed > 1e-3:
+                    cur_mf = cand_mf
+                    hole_cut_any = True
+            if hole_cut_any:
                 rebored_count += 1
                 h["action"] = "rebored"
             else:
@@ -573,6 +618,15 @@ def cleanup_scan_for_cad_print(
         detected_holes = detect_vertical_metric_holes(mesh, hole_tol_mm=hole_tol_mm)
         if detected_holes:
             mesh, rebored_count = _rebore_holes_manifold(mesh, detected_holes)
+
+    # H6: Ensure print_ready_cad_mm.stl is watertight even if the input STL had an open mat base
+    if not mesh.is_watertight:
+        try:
+            closed_m, _ = close_mesh_watertight(mesh, taubin_iterations=0)
+            if closed_m is not None and len(closed_m.faces) >= 4:
+                mesh = closed_m
+        except Exception:
+            pass
 
     # Seat part cleanly on Z = 0 build plate
     z_min = float(mesh.bounds[0][2])
@@ -996,11 +1050,20 @@ def close_mesh_watertight(
 
     comps = m.split(only_watertight=False)
     if len(comps) > 1:
+        # M13: Rank by effective physical volume (convex hull fallback for open shells) so a tiny 1 mm
+        # closed speck NEVER beats a large open scan, while a 60 mm cube still beats a dense 16 mm sphere!
         def _comp_physical_size(c: trimesh.Trimesh) -> tuple[float, float, float]:
-            vol = abs(float(c.volume)) if c.is_watertight else 0.0
+            if c.is_watertight:
+                eff_vol = abs(float(c.volume))
+            else:
+                try:
+                    eff_vol = float(c.convex_hull.volume) * 0.5
+                except Exception:
+                    ext = np.asarray(c.extents, dtype=np.float64)
+                    eff_vol = float(ext[0] * ext[1] * ext[2]) * 0.25
             area = float(c.area)
             diag = float(np.linalg.norm(c.extents)) if len(c.vertices) else 0.0
-            return (vol, area, diag)
+            return (eff_vol, area, diag)
 
         comps.sort(key=_comp_physical_size, reverse=True)
         m = comps[0]
