@@ -1784,6 +1784,18 @@ def test_round4_item6_dotenv_loader_and_precedence(
     assert cad_adapters.cad_code_exec_source() == "env_disabled"
     assert cad_adapters.is_cad_code_exec_enabled() is False
 
+    # Copying `.env.example` verbatim must stay OFF by default WITHOUT hard-locking out UI consent
+    monkeypatch.delenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", raising=False)
+    before_keys = set(os.environ.keys())
+    try:
+        example_loaded = load_repo_dotenv(Path(".env.example"))
+        assert "ORBITSCAN_ALLOW_CAD_CODE_EXEC" not in example_loaded
+        assert cad_adapters.cad_code_exec_source(tmp_path / "fresh_scans") == "default_off"
+    finally:
+        for k in list(os.environ.keys()):
+            if k not in before_keys:
+                os.environ.pop(k, None)
+
 
 def test_round4_items_7_8_9_11_and_lows(tmp_path: Path) -> None:
     from PIL import Image
