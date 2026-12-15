@@ -821,9 +821,39 @@
     .cad-stage-node.done { border-color: rgba(16, 185, 129, 0.42); background: rgba(16, 185, 129, 0.1); color: #34d399; }
     .cad-stage-node.active { border-color: rgba(34, 211, 238, 0.55); background: rgba(34, 211, 238, 0.12); color: var(--cyan); }
     .cad-stage-node.error { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
+    .cad-preview-wrap {
+      position: relative; border-radius: 11px; overflow: hidden;
+      border: 1px solid var(--border); background: #050911;
+    }
     .cad-preview-img {
-      width: 100%; border-radius: 11px; border: 1px solid var(--border); background: #050911;
+      width: 100%; border-radius: 11px; border: 0; background: #050911;
       cursor: pointer; display: block; max-height: 360px; object-fit: contain;
+      transition: opacity 0.25s ease, filter 0.25s ease;
+    }
+    .cad-preview-wrap.revising .cad-preview-img {
+      opacity: 0.30; filter: blur(1.5px); pointer-events: none;
+    }
+    .cad-preview-overlay {
+      position: absolute; inset: 0; display: none;
+      flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+      padding: 20px; text-align: center;
+      background: rgba(7, 13, 24, 0.72); backdrop-filter: blur(4px);
+      z-index: 4;
+    }
+    .cad-preview-wrap.revising .cad-preview-overlay { display: flex; }
+    .cad-rev-spinner {
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 3px solid rgba(56, 189, 248, 0.22);
+      border-top-color: var(--cyan);
+      animation: cadSpin 0.85s linear infinite;
+    }
+    @keyframes cadSpin { to { transform: rotate(360deg); } }
+    .cad-rev-pulse-badge {
+      animation: cadPulseBadge 1.5s ease-in-out infinite;
+    }
+    @keyframes cadPulseBadge {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.55; }
     }
 
     /* 3-Step Guided Onboarding Wizard Modal */
@@ -1580,6 +1610,7 @@
                 <span class="role-pill role-mac">🖥 On Your Mac</span>
               </div>
               <div class="viewer-toolbar">
+                <span id="viewportRevisingBadge" class="badge b-warn cad-rev-pulse-badge" style="display:none;">⏳ Revising CAD…</span>
                 <div id="viewerModelToggle" class="seg-group" style="display:none;" role="group" aria-label="Switch 3D Viewport between Rebuilt CAD and Raw Scan">
                   <button type="button" id="btnViewCadModel" class="sm active" title="Show latest AI-rebuilt / revised CAD solid">Rebuilt CAD</button>
                   <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
@@ -1992,7 +2023,16 @@
               <button type="button" id="btnOpenAnnotateFromPreview" class="sm ghost" style="padding:4px 10px;font-size:11.5px;">✏️ Annotate &amp; Request Changes</button>
             </div>
             <div id="cadComparisonViewTabs" style="display:none;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Switch CAD inspection render view"></div>
-            <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
+            <div id="cadPreviewWrap" class="cad-preview-wrap">
+              <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
+              <div id="cadPreviewRevisingOverlay" class="cad-preview-overlay" role="status" aria-live="polite">
+                <div class="cad-rev-spinner" aria-hidden="true"></div>
+                <div id="cadOverlayRevTitle" style="font-size:14px;font-weight:800;color:var(--text);">Waiting for Updated Revision…</div>
+                <div id="cadOverlayRevSub" style="font-size:12px;color:var(--cyan);max-width:480px;line-height:1.45;">Your annotated changes were sent to the AI CAD agent. Preview &amp; 3D viewport will refresh automatically when ready.</div>
+                <div id="cadOverlayRevNotes" style="font-size:11.5px;color:var(--muted);max-width:460px;font-style:italic;display:none;"></div>
+                <span id="cadOverlayRevElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
+              </div>
+            </div>
           </div>
 
           <div id="cadQuickActions" style="display:none;gap:8px;flex-wrap:wrap;"></div>
@@ -8862,7 +8902,25 @@
       badge.textContent = isQaHeld ? "QA HELD (FAIL)" : isWaitingAgent ? "WAITING FOR AGENT" : String(job.status || "running").toUpperCase();
       renderCadStageTrack(job.stage, job.status, job);
 
+      const revNum = Number(job.revision_count || 0);
+      const isRevisionInFlight = revNum > 0 && (stLower === "running" || stLower === "waiting_input");
+      const isRevisionWaitingExternal = revNum > 0 && isWaitingAgent;
+      const agentLabel = job.model
+        ? `${job.ai_provider || "AI Agent"} (${job.model})`
+        : (job.ai_provider || "AI Agent");
+
+      const vpRevBadge = document.getElementById("viewportRevisingBadge");
+      if (vpRevBadge) {
+        if (isRevisionInFlight && (!currentSession || currentSession.id === job.scan_id)) {
+          vpRevBadge.style.display = "inline-flex";
+          vpRevBadge.textContent = `⏳ Revising CAD (Rev #${revNum})…`;
+        } else {
+          vpRevBadge.style.display = "none";
+        }
+      }
+
       const liveBanner = document.getElementById("cadLiveBanner");
+      let formattedElapsed = "Elapsed 00:00";
       if (liveBanner) {
         if (stLower === "running" || stLower === "waiting_input") {
           liveBanner.classList.add("show");
@@ -8874,13 +8932,16 @@
             : Math.max(0, Math.floor((Date.now() - (Number.isFinite(createdMs) ? createdMs : Date.now())) / 1000));
           const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
           const secs = String(elapsedSec % 60).padStart(2, "0");
+          formattedElapsed = `Elapsed ${mins}:${secs}`;
           const elEl = document.getElementById("cadLiveElapsed");
-          if (elEl) elEl.textContent = `Elapsed ${mins}:${secs}`;
+          if (elEl) elEl.textContent = formattedElapsed;
           const hbEl = document.getElementById("cadLiveHeartbeat");
           if (hbEl) {
             const stepsTxt = job.agent_step_count ? ` · ${job.agent_step_count} steps` : "";
             const filesTxt = job.workspace_file_count ? ` · ${job.workspace_file_count} files` : "";
-            hbEl.textContent = stLower === "waiting_input" ? "Waiting for your reply" : `Active${stepsTxt}${filesTxt}`;
+            hbEl.textContent = stLower === "waiting_input"
+              ? "Waiting for your reply"
+              : (isRevisionInFlight ? `Revising #${revNum}${stepsTxt}` : `Active${stepsTxt}${filesTxt}`);
           }
           const titleEl = document.getElementById("cadLiveTitle");
           if (titleEl) {
@@ -8892,14 +8953,21 @@
               deviation_audit: "Stage 3: Running QA & Scan Deviation Audit…",
               independent_review: "Stage 4: Independent Fresh-Agent Review…",
             };
-            titleEl.textContent = stLower === "waiting_input"
-              ? "Agent Paused — Waiting for Your Answer"
-              : (stageNames[String(job.stage || "").toLowerCase()] || "AI CAD Agent Actively Working…");
+            if (stLower === "waiting_input") {
+              titleEl.textContent = "Agent Paused — Waiting for Your Answer";
+            } else if (isRevisionInFlight) {
+              titleEl.textContent = `Waiting for Revision #${revNum} from ${agentLabel}…`;
+            } else {
+              titleEl.textContent = stageNames[String(job.stage || "").toLowerCase()] || "AI CAD Agent Actively Working…";
+            }
           }
           const actEl = document.getElementById("cadLiveActivity");
           if (actEl) {
             const lastLog = (Array.isArray(job.log) && job.log.length) ? job.log[job.log.length - 1] : "";
-            actEl.textContent = job.latest_activity || lastLog || "Running CAD reverse-engineering tools…";
+            const reqNote = job.last_change_request?.instructions
+              ? ` · Request: "${String(job.last_change_request.instructions).slice(0, 120)}"`
+              : "";
+            actEl.textContent = (job.latest_activity || lastLog || "Running CAD reverse-engineering tools…") + (isRevisionInFlight ? reqNote : "");
           }
         } else {
           liveBanner.classList.remove("show");
@@ -9013,14 +9081,63 @@
       const compBox = document.getElementById("cadComparisonBox");
       const compTabs = document.getElementById("cadComparisonViewTabs");
       const compRevBadge = document.getElementById("cadComparisonRevBadge");
+      const previewWrap = document.getElementById("cadPreviewWrap");
+      const previewAnnotateBtn = document.getElementById("btnOpenAnnotateFromPreview");
       const artList = Array.isArray(job.artifacts) ? job.artifacts : [];
-      const revNum = Number(job.revision_count || 0);
       if (compRevBadge) {
-        if (revNum > 0) {
+        if (isRevisionInFlight) {
           compRevBadge.style.display = "inline-flex";
-          compRevBadge.textContent = `Rev #${revNum} · Updated`;
+          compRevBadge.className = "badge b-warn cad-rev-pulse-badge";
+          compRevBadge.textContent = `⏳ Waiting for Rev #${revNum}…`;
+        } else if (isRevisionWaitingExternal) {
+          compRevBadge.style.display = "inline-flex";
+          compRevBadge.className = "badge b-warn";
+          compRevBadge.textContent = `⏳ Rev #${revNum} Waiting for External Agent`;
+        } else if (revNum > 0) {
+          compRevBadge.style.display = "inline-flex";
+          compRevBadge.className = "badge b-pass";
+          compRevBadge.textContent = `✓ Rev #${revNum} · Updated`;
         } else {
           compRevBadge.style.display = "none";
+        }
+      }
+      if (previewAnnotateBtn) {
+        previewAnnotateBtn.disabled = isRevisionInFlight;
+        previewAnnotateBtn.textContent = isRevisionInFlight
+          ? `⏳ Revising #${revNum}…`
+          : "✏️ Annotate & Request Changes";
+      }
+      if (previewWrap) {
+        const showRevOverlay = isRevisionInFlight || isRevisionWaitingExternal;
+        previewWrap.classList.toggle("revising", showRevOverlay);
+        if (showRevOverlay) {
+          const ovTitle = document.getElementById("cadOverlayRevTitle");
+          const ovSub = document.getElementById("cadOverlayRevSub");
+          const ovNotes = document.getElementById("cadOverlayRevNotes");
+          const ovEl = document.getElementById("cadOverlayRevElapsed");
+          if (ovTitle) {
+            ovTitle.textContent = isRevisionWaitingExternal
+              ? `Waiting for External Agent to Apply Revision #${revNum}…`
+              : `Waiting for Revision #${revNum} from ${agentLabel}…`;
+          }
+          if (ovSub) {
+            ovSub.textContent = isRevisionWaitingExternal
+              ? "Revision queued for your external MCP agent. Preview & 3D viewport will update automatically when submitted."
+              : (job.latest_activity || "Recompiling updated CAD solid & renders — preview & 3D viewport will refresh automatically.");
+          }
+          if (ovNotes) {
+            const reqTxt = String(job.last_change_request?.instructions || "").trim();
+            if (reqTxt) {
+              ovNotes.style.display = "block";
+              ovNotes.textContent = `“${reqTxt.slice(0, 180)}${reqTxt.length > 180 ? "…" : ""}”`;
+            } else {
+              ovNotes.style.display = "none";
+            }
+          }
+          if (ovEl) {
+            ovEl.style.display = isRevisionWaitingExternal ? "none" : "inline-flex";
+            ovEl.textContent = formattedElapsed;
+          }
         }
       }
 
@@ -9112,7 +9229,8 @@
             const annBtn = document.createElement("button");
             annBtn.type = "button";
             annBtn.className = "sm ghost";
-            annBtn.textContent = "✏️ Annotate & Request Changes";
+            annBtn.disabled = isRevisionInFlight;
+            annBtn.textContent = isRevisionInFlight ? `⏳ Revising #${revNum}…` : "✏️ Annotate & Request Changes";
             annBtn.addEventListener("click", () => openCadAnnotateModal(job));
             quickBox.appendChild(annBtn);
           }
@@ -9853,10 +9971,11 @@
         const targetLabel = out.provider_label || job.ai_provider || "AI CAD Agent";
         showToast(
           `Revision #${out.revision || 1} Sent to ${targetLabel}`,
-          `Detected ${nCallouts} visual callout(s) and sent your annotated render directly to ${targetLabel} — revising CAD now…`,
+          `Detected ${nCallouts} visual callout(s) — waiting for ${targetLabel} to return the revised part…`,
           "ok",
           6000
         );
+        document.getElementById("cadLiveBanner")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
         await selectCadAgentJob(job.id);
       } else {
         if (resBox) {

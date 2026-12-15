@@ -1473,5 +1473,7 @@ def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
     assert 'out.mode === "live_direct"' in idx_txt
     assert 'id="viewerModelToggle"' in idx_txt
     assert 'id="cadComparisonViewTabs"' in idx_txt
+    assert 'id="cadPreviewRevisingOverlay"' in idx_txt
+    assert 'id="viewportRevisingBadge"' in idx_txt
 
 
