@@ -594,11 +594,10 @@
     @media (max-width: 1260px) {
       #engineBadge { display: none; }
     }
-    @media (max-width: 1140px) {
-      .scan-layout { grid-template-columns: 295px minmax(0, 1fr); }
-    }
-    @media (max-width: 920px) {
+    @media (max-width: 1180px) {
       #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+      .scan-layout { grid-template-columns: 322px minmax(0, 1fr); }
+      .cad-work-grid { grid-template-columns: 360px minmax(0, 1fr); gap: 16px; }
     }
     @media (max-width: 860px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
@@ -1013,8 +1012,8 @@
     }
     .transport-btn {
       border: 1px solid transparent; background: transparent; color: var(--muted);
-      padding: 6px 6px; border-radius: 7px; font-size: 11.5px; font-weight: 700;
-      cursor: pointer; white-space: nowrap; text-align: center;
+      padding: 6px 4px; border-radius: 7px; font-size: 10.5px; font-weight: 700;
+      cursor: pointer; white-space: nowrap; text-align: center; overflow: hidden; text-overflow: ellipsis;
     }
     .transport-btn:hover { color: var(--text); }
     .transport-btn.active {
@@ -1068,7 +1067,7 @@
     .pipe-panel .row-auto button.sm {
       min-height: 34px; display: inline-flex; align-items: center; gap: 5px;
     }
-    @media (max-width: 1080px) {
+    @media (max-width: 900px) {
       .cad-grid-2, .cad-work-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 740px) {
@@ -3828,7 +3827,13 @@
       const cov = s.coverage || {};
       const frames = s.frames || [];
       const totalMarkers = s.mat_preset === "xl_450" ? 24 : 20;
-      const hasModel = Boolean(s.has_model || s.cad_rebuild?.stl_url || s.reconstruction?.stl_url);
+      const hasModel = Boolean(
+        s.has_model
+        || s.cad_rebuild?.stl_url
+        || s.metrology?.outputs?.stl
+        || s.metrology?.outputs?.cad_stl
+        || s.reconstruction?.status === "completed"
+      );
       const hasRebuiltCad = Boolean(s.cad_rebuild?.stl_url);
       document.getElementById("statShots").textContent = String(frames.length);
       document.getElementById("scanShotPill").textContent = hasRebuiltCad
