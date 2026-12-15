@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -973,6 +974,317 @@ def render_comparison_views(
 
 
 # ---------------------------------------------------------------------------
+# 7. External MCP Agent Job Coordination (R3 Item 3)
+# ---------------------------------------------------------------------------
+def _mcp_scans_dir() -> Path:
+    env_dir = os.environ.get("ORBITSCAN_SCANS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    cad_agent_mod = sys.modules.get("backend.cad_agent")
+    if cad_agent_mod is not None and hasattr(cad_agent_mod, "SCANS_DIR"):
+        return Path(cad_agent_mod.SCANS_DIR)
+    return Path(__file__).resolve().parent.parent / "scans"
+
+
+def _mcp_bridge_path() -> Path:
+    return _mcp_scans_dir() / "_mcp_agent_bridge.json"
+
+
+def _record_mcp_heartbeat(agent_name: str, client_version: str = "", method: str = "heartbeat") -> Dict[str, Any]:
+    import time as _time
+    from datetime import datetime as _dt
+
+    scans_dir = _mcp_scans_dir()
+    scans_dir.mkdir(parents=True, exist_ok=True)
+    bridge_path = _mcp_bridge_path()
+    now_epoch = _time.time()
+    now_iso = _dt.now().isoformat(timespec="seconds")
+    clean_name = str(agent_name or "external-mcp-agent").strip()[:120] or "external-mcp-agent"
+    data: Dict[str, Any] = {"agents": {}}
+    if bridge_path.is_file():
+        try:
+            loaded = json.loads(bridge_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("agents"), dict):
+                data = loaded
+        except Exception:
+            pass
+    data["agents"][clean_name] = {
+        "name": clean_name,
+        "version": str(client_version or "")[:64],
+        "last_seen_epoch": now_epoch,
+        "last_seen_at": now_iso,
+        "last_method": method,
+        "pid": os.getpid(),
+    }
+    data["last_agent"] = clean_name
+    data["last_seen_epoch"] = now_epoch
+    data["last_seen_at"] = now_iso
+    tmp = bridge_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(bridge_path)
+    return data["agents"][clean_name]
+
+
+def _locate_cad_job_state(job_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
+    clean = "".join(ch for ch in str(job_id or "").strip() if ch.isalnum() or ch in ("-", "_"))
+    if not clean or clean != str(job_id or "").strip():
+        raise ValueError("Invalid job_id")
+    scans_dir = _mcp_scans_dir()
+    if scans_dir.is_dir():
+        for st_file in scans_dir.glob(f"*/cad_job/{clean}/job_state.json"):
+            if st_file.is_file() and not st_file.is_symlink():
+                job = json.loads(st_file.read_text(encoding="utf-8"))
+                return st_file.parent.parent.parent, st_file.parent, job
+    raise FileNotFoundError(f"CAD job '{clean}' not found under {scans_dir}")
+
+
+def _write_cad_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
+    st_path = job_dir / "job_state.json"
+    tmp = st_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(job, indent=2, default=str), encoding="utf-8")
+    tmp.replace(st_path)
+
+
+def heartbeat_mcp_agent(agent_name: str = "external-mcp-agent", client_version: str = "") -> Dict[str, Any]:
+    """Register a live MCP agent heartbeat so OrbitScan Studio knows an external agent is connected."""
+    rec = _record_mcp_heartbeat(agent_name, client_version=client_version, method="heartbeat_mcp_agent")
+    return {"ok": True, "agent": rec}
+
+
+def list_pending_cad_jobs() -> Dict[str, Any]:
+    """List OrbitScan Mesh-to-CAD jobs waiting for an external MCP agent to claim and rebuild."""
+    _record_mcp_heartbeat("external-mcp-agent", method="list_pending_cad_jobs")
+    scans_dir = _mcp_scans_dir()
+    pending: List[Dict[str, Any]] = []
+    if scans_dir.is_dir():
+        for st_file in sorted(scans_dir.glob("*/cad_job/*/job_state.json"), reverse=True):
+            if st_file.is_symlink() or not st_file.is_file():
+                continue
+            try:
+                job = json.loads(st_file.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            status = str(job.get("status") or "").lower()
+            if status in ("waiting_for_agent", "handoff_ready", "queued", "running"):
+                sdir = st_file.parent.parent.parent
+                out_dir = sdir / "output"
+                pending.append({
+                    "job_id": job.get("id") or st_file.parent.name,
+                    "scan_id": job.get("scan_id") or sdir.name,
+                    "part_name": job.get("part_name"),
+                    "status": status,
+                    "stage": job.get("stage"),
+                    "cad_adapter": job.get("cad_adapter"),
+                    "material": job.get("material"),
+                    "job_dir": str(st_file.parent),
+                    "handoff_md_path": str(out_dir / "agent_handoff.md"),
+                    "analysis_json_path": str(out_dir / "mesh_analysis.json"),
+                    "created_at": job.get("created_at"),
+                })
+    return {"ok": True, "count": len(pending), "jobs": pending}
+
+
+def claim_cad_job(job_id: str, agent_name: str = "external-mcp-agent") -> Dict[str, Any]:
+    """Claim a pending OrbitScan CAD job so OrbitScan Studio shows live progress from this agent."""
+    import time as _time
+    from datetime import datetime as _dt
+
+    _record_mcp_heartbeat(agent_name, method="claim_cad_job")
+    sdir, job_dir, job = _locate_cad_job_state(job_id)
+    now_iso = _dt.now().isoformat(timespec="seconds")
+    job["status"] = "running"
+    job["stage"] = "generating_cad"
+    job["progress"] = max(float(job.get("progress") or 0.2), 0.35)
+    job["claimed_by"] = str(agent_name or "external-mcp-agent")[:120]
+    job["last_activity_at"] = now_iso
+    job["last_activity_epoch"] = _time.time()
+    job["latest_activity"] = f"Claimed by MCP agent '{job['claimed_by']}'"
+    job.setdefault("log", []).append(f"[MCP Agent: {job['claimed_by']}] Claimed job {job_id} and started CAD rebuild.")
+    _write_cad_job_state(job_dir, job)
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "scan_id": sdir.name,
+        "job_dir": str(job_dir),
+        "handoff_md_path": str(sdir / "output" / "agent_handoff.md"),
+        "analysis_json_path": str(sdir / "output" / "mesh_analysis.json"),
+        "target_stl_path": str(job_dir / "rebuilt_cad_mm.stl"),
+    }
+
+
+def report_cad_progress(
+    job_id: str,
+    message: str,
+    stage: str = "",
+    progress: Optional[float] = None,
+    agent_name: str = "external-mcp-agent",
+) -> Dict[str, Any]:
+    """Report live progress from an external MCP agent back into OrbitScan Studio's UI."""
+    import time as _time
+    from datetime import datetime as _dt
+
+    _record_mcp_heartbeat(agent_name, method="report_cad_progress")
+    _, job_dir, job = _locate_cad_job_state(job_id)
+    now_iso = _dt.now().isoformat(timespec="seconds")
+    clean_msg = str(message or "").strip()[:1500]
+    if stage:
+        job["stage"] = str(stage).strip()[:64]
+    if progress is not None:
+        job["progress"] = max(0.0, min(0.95, float(progress)))
+    job["status"] = "running"
+    job["last_activity_at"] = now_iso
+    job["last_activity_epoch"] = _time.time()
+    if clean_msg:
+        first_line = clean_msg.splitlines()[0].strip()[:220]
+        job["latest_activity"] = first_line
+        job["latest_reply"] = clean_msg
+        job.setdefault("log", []).append(f"[MCP Agent] {clean_msg}")
+    _write_cad_job_state(job_dir, job)
+    return {"ok": True, "job_id": job_id, "stage": job.get("stage"), "progress": job.get("progress")}
+
+
+def submit_cad_result(
+    job_id: str,
+    stl_path: str,
+    summary: str = "",
+    step_path: str = "",
+    threemf_path: str = "",
+    agent_name: str = "external-mcp-agent",
+) -> Dict[str, Any]:
+    """Submit rebuilt CAD files for a claimed OrbitScan job; runs deterministic ICP deviation + printability QA."""
+    import shutil as _shutil
+    import time as _time
+    from datetime import datetime as _dt
+
+    _record_mcp_heartbeat(agent_name, method="submit_cad_result")
+    sdir, job_dir, job = _locate_cad_job_state(job_id)
+    src_stl = Path(stl_path).expanduser().resolve()
+    if not src_stl.is_file() or src_stl.stat().st_size == 0:
+        raise FileNotFoundError(f"Submitted STL file not found or empty: {stl_path}")
+
+    dst_stl = (job_dir / "rebuilt_cad_mm.stl").resolve()
+    if src_stl != dst_stl:
+        _shutil.copy2(src_stl, dst_stl)
+    if step_path:
+        src_step = Path(step_path).expanduser().resolve()
+        if src_step.is_file() and src_step.stat().st_size > 0 and src_step != (job_dir / "rebuilt_cad_mm.step").resolve():
+            _shutil.copy2(src_step, job_dir / "rebuilt_cad_mm.step")
+    if threemf_path:
+        src_3mf = Path(threemf_path).expanduser().resolve()
+        if src_3mf.is_file() and src_3mf.stat().st_size > 0 and src_3mf != (job_dir / "rebuilt_cad_mm.3mf").resolve():
+            _shutil.copy2(src_3mf, job_dir / "rebuilt_cad_mm.3mf")
+
+    # Resolve original scan mesh for ICP comparison
+    out_dir = sdir / "output"
+    eval_scan: Optional[Path] = None
+    for cand in (
+        job_dir / "work" / "scan_canonical.stl",
+        job_dir / "work" / "scan_clean.stl",
+        out_dir / "print_ready_cad_mm.stl",
+        out_dir / "stitched_full_360_mm.stl",
+        out_dir / "calibrated_part_mm.stl",
+    ):
+        if cand.is_file() and cand.stat().st_size > 0:
+            eval_scan = cand
+            break
+    if eval_scan is None:
+        raise FileNotFoundError(f"Could not locate reference scan mesh for session '{sdir.name}'")
+
+    deviation = compare_cad_to_scan(str(eval_scan), str(dst_stl))
+    cad_qa = qa_printability(str(dst_stl))
+    cmp_png = job_dir / "cad_vs_scan_views.png"
+    render_comparison_views(str(eval_scan), str(dst_stl), str(cmp_png))
+
+    grade_upper = str(deviation.get("grade") or "").upper()
+    passed_qa = grade_upper != "FAIL" and bool(cad_qa.get("printable", True))
+    promoted_extra: List[str] = []
+    if passed_qa:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _shutil.copy2(dst_stl, out_dir / "rebuilt_cad_mm.stl")
+        for extra_name in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl"):
+            ep = job_dir / extra_name
+            if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
+                _shutil.copy2(ep, out_dir / extra_name)
+                promoted_extra.append(extra_name)
+
+    now_iso = _dt.now().isoformat(timespec="seconds")
+    job["deviation"] = deviation
+    job["printability"] = cad_qa
+    job["promoted"] = passed_qa
+    job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{job_id}/artifacts/rebuilt_cad_mm.stl"
+    job["stage"] = "done"
+    job["progress"] = 1.0
+    job["status"] = "completed"
+    job["last_activity_at"] = now_iso
+    job["last_activity_epoch"] = _time.time()
+    if summary:
+        job["latest_reply"] = str(summary).strip()[:4000]
+        (job_dir / "ai_response.md").write_text(str(summary), encoding="utf-8")
+    # Refresh artifact list
+    known = {a.get("name") for a in job.get("artifacts", []) if isinstance(a, dict)}
+    for fp in sorted(job_dir.iterdir()):
+        if fp.is_file() and not fp.is_symlink() and fp.name not in known and fp.name != "job_state.json":
+            job.setdefault("artifacts", []).append({
+                "name": fp.name,
+                "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{fp.name}",
+            })
+            known.add(fp.name)
+    if passed_qa:
+        job["latest_activity"] = f"Completed via MCP agent '{agent_name}' (Grade={grade_upper})"
+        job.setdefault("log", []).append(
+            f"[MCP Agent: {agent_name}] Submitted verified CAD! Grade={grade_upper}, P95={deviation.get('p95_mm')} mm, Printable={cad_qa.get('printable')}."
+        )
+    else:
+        job["latest_activity"] = f"Submitted CAD held by QA gate (Grade={grade_upper}, Printable={cad_qa.get('printable')})"
+        job.setdefault("log", []).append(
+            f"[MCP Agent: {agent_name}] QA GATE HELD: Grade={grade_upper}, Printable={cad_qa.get('printable')}, P95={deviation.get('p95_mm')} mm — not promoted."
+        )
+    _write_cad_job_state(job_dir, job)
+
+    # Update session.json only when passed_qa (never wipe prior accepted CAD on failed retry!)
+    meta_path = sdir / "session.json"
+    if meta_path.is_file():
+        try:
+            sdata = json.loads(meta_path.read_text(encoding="utf-8"))
+            attempt_rec = {
+                "job_id": job_id,
+                "part_name": job.get("part_name") or sdir.name,
+                "cad_adapter": job.get("cad_adapter") or "solidcraft",
+                "stl_filename": "rebuilt_cad_mm.stl" if passed_qa else None,
+                "stl_url": (
+                    f"/api/sessions/{sdir.name}/artifacts/rebuilt_cad_mm.stl"
+                    if passed_qa
+                    else f"/api/cad-agent/jobs/{job_id}/artifacts/rebuilt_cad_mm.stl"
+                ),
+                "promoted": passed_qa,
+                "grade": grade_upper,
+                "dimensions_mm": cad_qa.get("extents_mm"),
+                "watertight": cad_qa.get("watertight"),
+                "printable": cad_qa.get("printable"),
+                "deviation": deviation,
+                "promoted_files": promoted_extra,
+                "completed_at": now_iso,
+            }
+            sdata["last_cad_attempt"] = attempt_rec
+            if passed_qa or not (isinstance(sdata.get("cad_rebuild"), dict) and sdata["cad_rebuild"].get("promoted")):
+                sdata["cad_rebuild"] = attempt_rec
+            tmp_meta = meta_path.with_suffix(".tmp")
+            tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
+            tmp_meta.replace(meta_path)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "promoted": passed_qa,
+        "grade": grade_upper,
+        "deviation": deviation,
+        "printability": cad_qa,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Tool Registry & Multi-Provider Schemas
 # ---------------------------------------------------------------------------
 TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
@@ -982,6 +1294,11 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "compare_cad_to_scan": compare_cad_to_scan,
     "qa_printability": qa_printability,
     "render_comparison_views": render_comparison_views,
+    "heartbeat_mcp_agent": heartbeat_mcp_agent,
+    "list_pending_cad_jobs": list_pending_cad_jobs,
+    "claim_cad_job": claim_cad_job,
+    "report_cad_progress": report_cad_progress,
+    "submit_cad_result": submit_cad_result,
 }
 
 MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
@@ -1065,6 +1382,65 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
             "required": ["scan_path"],
         },
     },
+    {
+        "name": "heartbeat_mcp_agent",
+        "description": "Register a live heartbeat from an external MCP agent (Claude Code, OpenCode, Cursor, Codex, etc.) so OrbitScan Studio shows Connected status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_name": {"type": "string", "default": "external-mcp-agent"},
+                "client_version": {"type": "string", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "list_pending_cad_jobs",
+        "description": "List OrbitScan Studio Mesh-to-CAD jobs waiting for an external MCP agent to claim and rebuild.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "claim_cad_job",
+        "description": "Claim a pending OrbitScan CAD job and mark it running in OrbitScan Studio's live UI.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "OrbitScan CAD job ID from list_pending_cad_jobs."},
+                "agent_name": {"type": "string", "default": "external-mcp-agent"},
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
+        "name": "report_cad_progress",
+        "description": "Stream a live progress message, stage, and fraction (0..0.95) to OrbitScan Studio's CAD job UI.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "message": {"type": "string"},
+                "stage": {"type": "string", "default": ""},
+                "progress": {"type": "number"},
+                "agent_name": {"type": "string", "default": "external-mcp-agent"},
+            },
+            "required": ["job_id", "message"],
+        },
+    },
+    {
+        "name": "submit_cad_result",
+        "description": "Submit a rebuilt CAD STL (and optional STEP/3MF) for an OrbitScan CAD job; runs ICP deviation + printability QA and promotes passing CAD into the session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "stl_path": {"type": "string", "description": "Path to rebuilt watertight millimeter STL."},
+                "summary": {"type": "string", "default": ""},
+                "step_path": {"type": "string", "default": ""},
+                "threemf_path": {"type": "string", "default": ""},
+                "agent_name": {"type": "string", "default": "external-mcp-agent"},
+            },
+            "required": ["job_id", "stl_path"],
+        },
+    },
 ]
 
 
@@ -1128,6 +1504,15 @@ def _handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     try:
         if method == "initialize":
+            client_info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+            try:
+                _record_mcp_heartbeat(
+                    str(client_info.get("name") or "external-mcp-agent"),
+                    client_version=str(client_info.get("version") or ""),
+                    method="initialize",
+                )
+            except Exception:
+                pass
             result: Any = {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},

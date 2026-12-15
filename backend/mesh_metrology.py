@@ -989,11 +989,31 @@ def calibrate_and_export_mesh(
         part_radius_mm = (layout["part_zone_diameter_mm"] / 2.0) * 1.12  # Slight 12% margin around placement circle
         face_verts_mm = verts_mm[faces]
         face_z_max = np.max(face_verts_mm[:, :, 2], axis=1)
+        face_z_min = np.min(face_verts_mm[:, :, 2], axis=1)
         face_r_min = np.min(np.hypot(face_verts_mm[:, :, 0], face_verts_mm[:, :, 1]), axis=1)
 
         keep_mask = face_z_max > z_crop_mm
         if crop_outside_mat_zone:
             keep_mask &= face_r_min <= part_radius_mm
+
+        # Remove flat upward-facing mat crust left inside through-hole openings (R3 Item 9)
+        if int(np.sum(keep_mask)) >= 4:
+            part_z_hi = float(np.percentile(face_z_max[keep_mask], 98))
+            mat_hole_z_cap = min(1.5, max(z_crop_mm + 0.5, 0.12 * part_z_hi))
+            if part_z_hi > mat_hole_z_cap * 1.5:
+                v0 = face_verts_mm[:, 0, :]
+                v1 = face_verts_mm[:, 1, :]
+                v2 = face_verts_mm[:, 2, :]
+                fn = np.cross(v1 - v0, v2 - v0)
+                fn_norm = np.linalg.norm(fn, axis=1)
+                nz = np.divide(fn[:, 2], fn_norm, out=np.zeros_like(fn_norm), where=fn_norm > 1e-12)
+                is_mat_crust = (
+                    (nz > 0.90)
+                    & (face_z_max <= mat_hole_z_cap)
+                    & (face_z_min <= z_crop_mm + 0.45)
+                )
+                if int(np.sum(keep_mask & ~is_mat_crust)) >= 4:
+                    keep_mask &= ~is_mat_crust
 
         if int(np.sum(keep_mask)) >= 4:
             cropped_faces = faces[keep_mask]

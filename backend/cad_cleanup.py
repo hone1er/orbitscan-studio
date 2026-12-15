@@ -712,7 +712,15 @@ def _ear_clip_triangulate_2d(poly_xy: np.ndarray) -> list[tuple[int, int, int]]:
             for j in indices:
                 if j in (i_prev, i_curr, i_next):
                     continue
-                if _point_in_tri(poly_xy[j], p_prev, p_curr, p_next):
+                pj = poly_xy[j]
+                # Skip duplicate bridge endpoints (identical 2D coordinates to ear vertices)
+                if (
+                    float((pj[0] - p_prev[0]) ** 2 + (pj[1] - p_prev[1]) ** 2) < 1e-18
+                    or float((pj[0] - p_curr[0]) ** 2 + (pj[1] - p_curr[1]) ** 2) < 1e-18
+                    or float((pj[0] - p_next[0]) ** 2 + (pj[1] - p_next[1]) ** 2) < 1e-18
+                ):
+                    continue
+                if _point_in_tri(pj, p_prev, p_curr, p_next):
                     has_inside = True
                     break
             if not has_inside:
@@ -788,8 +796,115 @@ def _find_open_boundary_loops(faces: np.ndarray) -> list[list[int]]:
     return loops
 
 
+def _signed_area_2d(poly_xy: np.ndarray) -> float:
+    if len(poly_xy) < 3:
+        return 0.0
+    x = poly_xy[:, 0]
+    y = poly_xy[:, 1]
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+
+
+def _splice_holes_into_outer_ring(
+    verts_2d: np.ndarray,
+    outer_loop: list[int],
+    hole_loops: list[list[int]],
+) -> list[int]:
+    """Merge 2D inner hole loops into an enclosing outer loop via mutually-visible bridge edges.
+
+    Returns a single simple CCW polygon ring referencing the exact original mesh vertex
+    indices (duplicating only bridge endpoints in opposite directions), so ear clipping
+    triangulates the exact annular solid ring while leaving every through-hole 100% open
+    and keeping the resulting mesh strictly watertight.
+    """
+    from shapely.geometry import LineString, Polygon
+
+    # Ensure outer ring is CCW and every hole ring is CW
+    ring = list(outer_loop)
+    if _signed_area_2d(verts_2d[ring]) < 0:
+        ring.reverse()
+
+    norm_holes: list[list[int]] = []
+    for h in hole_loops:
+        hl = list(h)
+        if _signed_area_2d(verts_2d[hl]) > 0:
+            hl.reverse()
+        norm_holes.append(hl)
+
+    # Sort holes by rightmost vertex X descending (Eberly's guarantee: no other hole lies to the right)
+    norm_holes.sort(key=lambda hl: float(np.max(verts_2d[hl, 0])), reverse=True)
+
+    for hole in norm_holes:
+        h_pts = verts_2d[hole]
+        h_idx_local = int(np.argmax(h_pts[:, 0]))
+        h_vert = hole[h_idx_local]
+        h_pt = verts_2d[h_vert]
+
+        # Build current ring polygon + remaining unmerged hole edges for strict visibility checks
+        ring_coords = [tuple(verts_2d[v]) for v in ring]
+        ring_poly = Polygon(ring_coords)
+        if not ring_poly.is_valid:
+            ring_poly = ring_poly.buffer(0)
+
+        # Find closest outer-ring vertex visible from h_pt (preferring vertices with x >= h_pt[0])
+        candidates: list[tuple[float, int]] = []
+        for r_pos, r_vert in enumerate(ring):
+            r_pt = verts_2d[r_vert]
+            dist = float(np.hypot(r_pt[0] - h_pt[0], r_pt[1] - h_pt[1]))
+            if dist <= 1e-9:
+                continue
+            # Strongly prefer vertices to the right of rightmost hole vertex, fall back to all ring verts
+            bias = 0.0 if r_pt[0] >= h_pt[0] - 1e-6 else 1e6
+            candidates.append((bias + dist, r_pos))
+        candidates.sort(key=lambda item: item[0])
+
+        chosen_pos: int | None = None
+        hole_ring_line = LineString([tuple(verts_2d[v]) for v in hole] + [tuple(verts_2d[hole[0]])])
+        outer_ring_line = LineString(ring_coords + [ring_coords[0]])
+
+        for _, r_pos in candidates:
+            r_vert = ring[r_pos]
+            r_pt = verts_2d[r_vert]
+            seg = LineString([(float(h_pt[0]), float(h_pt[1])), (float(r_pt[0]), float(r_pt[1]))])
+            # Bridge midpoint must lie inside the outer ring and outside the hole
+            mid = seg.interpolate(0.5, normalized=True)
+            hole_poly = Polygon([tuple(verts_2d[v]) for v in hole])
+            if not hole_poly.is_valid:
+                hole_poly = hole_poly.buffer(0)
+            if hole_poly.contains(mid):
+                continue
+            if not (ring_poly.contains(mid) or ring_poly.touches(mid)):
+                continue
+            # Segment must not properly cross either boundary (only touch at its two endpoints)
+            inter_o = seg.intersection(outer_ring_line)
+            if inter_o.geom_type not in ("Point", "MultiPoint"):
+                continue
+            inter_h = seg.intersection(hole_ring_line)
+            if inter_h.geom_type not in ("Point", "MultiPoint"):
+                continue
+            # Ensure no other boundary intersection points along the interior of the segment
+            if inter_o.geom_type == "MultiPoint" and len(inter_o.geoms) > 2:
+                continue
+            if inter_h.geom_type == "MultiPoint" and len(inter_h.geoms) > 2:
+                continue
+            chosen_pos = r_pos
+            break
+
+        if chosen_pos is None and candidates:
+            chosen_pos = candidates[0][1]
+        if chosen_pos is None:
+            continue
+
+        # Splice: ring[:chosen_pos+1] + hole rotated from h_idx_local + [h_vert, ring[chosen_pos]] + ring[chosen_pos+1:]
+        hole_rot = hole[h_idx_local:] + hole[:h_idx_local]
+        ring = ring[: chosen_pos + 1] + hole_rot + [h_vert, ring[chosen_pos]] + ring[chosen_pos + 1 :]
+
+    return ring
+
+
 def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    """Close open boundary loops (including non-convex planar bases) via 2D ear clipping."""
+    """Close open boundary loops cleanly, capping nested base loops as annular rings so through-holes stay open."""
+    from shapely.geometry import Point, Polygon
+
     m = mesh.copy()
     verts = np.asarray(m.vertices, dtype=np.float64).copy()
     faces = np.asarray(m.faces, dtype=np.int64)
@@ -801,26 +916,95 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     z_span = max(float(verts[:, 2].max() - z_min), 1e-6)
     new_faces: list[list[int]] = []
 
+    base_loops: list[list[int]] = []
+    other_loops: list[list[int]] = []
     for loop in loops:
-        if len(loop) < 3 or len(loop) > 2500:
+        if len(loop) < 3 or len(loop) > 4000:
             continue
         pts = verts[loop]
-        # Snap near-base loops cleanly onto flat z_min build-plate plane
         if float(np.percentile(pts[:, 2], 90) - z_min) <= 0.04 * z_span:
             verts[loop, 2] = z_min
-            poly_2d = verts[loop, :2]
-            tris = _ear_clip_triangulate_2d(poly_2d)
-            for a, b, c in tris:
-                # Outward normal points -Z for bottom cap (CW in XY)
-                new_faces.append([loop[a], loop[c], loop[b]])
+            base_loops.append(loop)
         else:
-            # Project onto best-fit PCA plane of the loop
-            center = pts.mean(axis=0)
-            _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
-            poly_2d = (pts - center) @ vt[:2].T
-            tris = _ear_clip_triangulate_2d(poly_2d)
-            for a, b, c in tris:
-                new_faces.append([loop[a], loop[b], loop[c]])
+            other_loops.append(loop)
+
+    # Group base loops by 2D containment depth so inner through-holes are punched out of outer base rings!
+    if base_loops:
+        polys: list[Polygon | None] = []
+        areas: list[float] = []
+        for loop in base_loops:
+            coords = [(float(verts[v, 0]), float(verts[v, 1])) for v in loop]
+            try:
+                p = Polygon(coords)
+                if not p.is_valid:
+                    p = p.buffer(0)
+                area = float(p.area)
+            except Exception:
+                p = None
+                area = abs(_signed_area_2d(verts[loop, :2]))
+            polys.append(p)
+            areas.append(area)
+
+        n_b = len(base_loops)
+        # For each loop, find its smallest strictly-enclosing parent loop
+        parent: list[int | None] = [None] * n_b
+        depth: list[int] = [0] * n_b
+        for i in range(n_b):
+            pi = polys[i]
+            if pi is None or areas[i] <= 1e-8:
+                continue
+            rep = pi.representative_point() if not pi.is_empty else Point(verts[base_loops[i][0], 0], verts[base_loops[i][0], 1])
+            enclosing: list[tuple[float, int]] = []
+            for j in range(n_b):
+                if i == j or polys[j] is None or areas[j] <= areas[i] * 1.001:
+                    continue
+                if polys[j].contains(rep):
+                    enclosing.append((areas[j], j))
+            if enclosing:
+                enclosing.sort(key=lambda t: t[0])
+                parent[i] = enclosing[0][1]
+
+        for i in range(n_b):
+            d = 0
+            cur = parent[i]
+            seen: set[int] = {i}
+            while cur is not None and cur not in seen:
+                seen.add(cur)
+                d += 1
+                cur = parent[cur]
+            depth[i] = d
+
+        # Every even-depth loop is a solid outer boundary; its direct odd-depth children are through-holes!
+        verts_2d = verts[:, :2]
+        for i in range(n_b):
+            if depth[i] % 2 != 0:
+                continue
+            outer_loop = base_loops[i]
+            child_holes = [base_loops[j] for j in range(n_b) if parent[j] == i and depth[j] == depth[i] + 1]
+            if child_holes:
+                merged_ring = _splice_holes_into_outer_ring(verts_2d, outer_loop, child_holes)
+                poly_2d = verts_2d[merged_ring]
+                tris = _ear_clip_triangulate_2d(poly_2d)
+                for a, b, c in tris:
+                    va, vb, vc = merged_ring[a], merged_ring[b], merged_ring[c]
+                    if va == vb or vb == vc or va == vc:
+                        continue
+                    # Outward normal points -Z for bottom cap (CW in XY)
+                    new_faces.append([va, vc, vb])
+            else:
+                poly_2d = verts_2d[outer_loop]
+                tris = _ear_clip_triangulate_2d(poly_2d)
+                for a, b, c in tris:
+                    new_faces.append([outer_loop[a], outer_loop[c], outer_loop[b]])
+
+    for loop in other_loops:
+        pts = verts[loop]
+        center = pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
+        poly_2d = (pts - center) @ vt[:2].T
+        tris = _ear_clip_triangulate_2d(poly_2d)
+        for a, b, c in tris:
+            new_faces.append([loop[a], loop[b], loop[c]])
 
     if not new_faces:
         return m
@@ -1075,6 +1259,14 @@ def close_mesh_watertight(
         pass
 
     method = "already_watertight" if _is_watertight_after_stl_f32(m) else "open"
+    # Run ring-aware planar capping FIRST so nested base through-holes are capped as annular rings
+    # instead of being sealed over individually by trimesh.repair.fill_holes (R3 Item 9)!
+    if method == "open":
+        capped = _cap_open_boundary_loops(m)
+        if _is_watertight_after_stl_f32(capped):
+            m = capped
+            method = "planar_earclip_cap"
+
     if method == "open":
         try:
             trimesh.repair.fill_holes(m)
@@ -1083,12 +1275,6 @@ def close_mesh_watertight(
             pass
         if _is_watertight_after_stl_f32(m):
             method = "trimesh_fill_holes"
-
-    if method == "open":
-        capped = _cap_open_boundary_loops(m)
-        if _is_watertight_after_stl_f32(capped):
-            m = capped
-            method = "planar_earclip_cap"
 
     if method == "open":
         for sigma in (0.75, 0.95, 1.25):

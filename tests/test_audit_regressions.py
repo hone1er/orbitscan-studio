@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -17,7 +18,7 @@ import pytest
 import trimesh
 from fastapi.testclient import TestClient
 
-from backend import cad_adapters, cad_agent, extensions, pipelines, server
+from backend import cad_adapters, cad_agent, cad_cleanup, extensions, mcp_mesh_tools, pipelines, server
 from backend.cad_cleanup import cleanup_scan_for_cad_print, close_mesh_watertight
 from backend.dual_pass_stitch import stitch_dual_pass_meshes
 from backend.mcp_mesh_tools import compare_cad_to_scan
@@ -997,3 +998,316 @@ def test_rereview_ux1_firmware_and_ui_controls(monkeypatch: pytest.MonkeyPatch, 
     phone_txt = Path("frontend/phone.html").read_text(encoding="utf-8")
     assert "width: 24px; height: 24px;" in phone_txt
     assert "rig_stop_failed" in phone_txt
+
+
+# ===========================================================================
+# Round-3 Full Audit Regressions (Items 1-17)
+# ===========================================================================
+
+
+def test_round3_item9_through_hole_ring_cap_stays_open_and_grades_pass(tmp_path: Path) -> None:
+    """Through-hole parts resting open-bottom on a mat MUST close as annular rings (hole stays open, grades PASS)."""
+    from shapely.geometry import Polygon
+
+    outer = [(-30.0, -20.0), (30.0, -20.0), (30.0, 20.0), (-30.0, 20.0)]
+    hole = [(-15.0, -9.0), (15.0, -9.0), (15.0, 9.0), (-15.0, 9.0)]
+    plate_poly = Polygon(outer, [hole])
+    cad_plate = trimesh.creation.extrude_polygon(plate_poly, height=12.0)
+    assert cad_plate.is_watertight
+
+    # Simulate an open-bottom mat scan by stripping all bottom faces at z == 0
+    fn = np.asarray(cad_plate.face_normals)
+    fc = np.asarray(cad_plate.triangles_center)
+    keep = ~((fc[:, 2] <= 0.05) & (fn[:, 2] < -0.9))
+    open_scan = trimesh.Trimesh(vertices=cad_plate.vertices.copy(), faces=cad_plate.faces[keep].copy(), process=True)
+    assert not open_scan.is_watertight
+
+    closed, _ = cad_cleanup.close_mesh_watertight(open_scan, taubin_iterations=0)
+    assert closed.is_watertight, "Annular ring cap failed to produce a watertight solid!"
+
+    # Raycast straight up through the center of the 30x18 mm through-hole: MUST hit ZERO faces!
+    locs, _, _ = closed.ray.intersects_location(
+        ray_origins=np.array([[0.0, 0.0, -5.0]]),
+        ray_directions=np.array([[0.0, 0.0, 1.0]]),
+    )
+    assert len(locs) == 0, f"Through-hole was sealed shut by base cap! Ray hit at {locs}"
+
+    # Exact CAD model must grade PASS against the ring-capped scan!
+    scan_stl = tmp_path / "holed_scan.stl"
+    cad_stl = tmp_path / "holed_cad.stl"
+    closed.export(scan_stl)
+    cad_plate.export(cad_stl)
+    cmp = mcp_mesh_tools.compare_cad_to_scan(str(scan_stl), str(cad_stl))
+    assert cmp["grade"] == "PASS", f"Expected PASS for exact holed CAD vs ring-capped scan, got {cmp}"
+
+
+def test_round3_item10_item12_item13_preserve_good_cad_openscad_escapes_and_bad_origin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    client = TestClient(server.app)
+
+    # Item 13: Out-of-range Origin port MUST return HTTP 403 (not HTTP 500 crash)
+    r_bad_origin = client.post(
+        "/api/sessions",
+        json={"name": "BadOriginPort"},
+        headers={"Origin": "https://127.0.0.1:99999"},
+    )
+    assert r_bad_origin.status_code == 403, f"Expected 403 on out-of-range port Origin, got {r_bad_origin.status_code}"
+
+    # Item 12: OpenSCAD hex/unicode escapes in import/surface MUST be rejected
+    for bad_scad in (
+        r'import("\x2fprivate\x2fetc\x2fpasswd");',
+        r'import("\u002fetc\u002fpasswd");',
+        r'import("\U0000002fetc\U0000002fpasswd");',
+        r'surface("..\x2fsecret.dat");',
+    ):
+        with pytest.raises(ValueError):
+            cad_adapters.sanitize_openscad_script(bad_scad)
+
+    # Item 10: Failed CAD retry MUST NOT delete previously accepted rebuilt_cad_mm.stl
+    sid = client.post("/api/sessions", json={"name": "Preserve Good CAD"}).json()["id"]
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    job1_dir = sdir / "cad_job" / "cad_good"
+    job2_dir = sdir / "cad_job" / "cad_retry_fail"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job1_dir.mkdir(parents=True, exist_ok=True)
+    job2_dir.mkdir(parents=True, exist_ok=True)
+
+    scan_stl = out_dir / "calibrated_part_mm.stl"
+    good_cad = job1_dir / "rebuilt_cad_mm.stl"
+    bad_cad = job2_dir / "rebuilt_cad_mm.stl"
+    trimesh.creation.box(extents=[50.0, 40.0, 20.0]).export(scan_stl)
+    trimesh.creation.box(extents=[50.0, 40.0, 20.0]).export(good_cad)
+    trimesh.creation.box(extents=[12.0, 12.0, 5.0]).export(bad_cad)
+
+    async def _noop_trigger(*a, **kw):
+        return []
+
+    monkeypatch.setattr(pipelines, "trigger_pipelines_for_event", _noop_trigger)
+    j1: dict = {"id": "cad_good", "scan_id": sid, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=j1, job_id="cad_good", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job1_dir, mesh_path=scan_stl, rebuilt_stl=good_cad,
+            part_name="Box", cad_adapter="openscad", label="Test1",
+        )
+    )
+    assert j1["promoted"] is True
+    good_bytes = (out_dir / "rebuilt_cad_mm.stl").read_bytes()
+
+    j2: dict = {"id": "cad_retry_fail", "scan_id": sid, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=j2, job_id="cad_retry_fail", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job2_dir, mesh_path=scan_stl, rebuilt_stl=bad_cad,
+            part_name="Box", cad_adapter="openscad", label="Test2",
+        )
+    )
+    assert j2["promoted"] is False
+    assert (out_dir / "rebuilt_cad_mm.stl").is_file(), "Failed retry deleted previously accepted rebuilt_cad_mm.stl!"
+    assert (out_dir / "rebuilt_cad_mm.stl").read_bytes() == good_bytes
+    sdata = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    assert sdata["cad_rebuild"]["job_id"] == "cad_good"
+    assert sdata["cad_rebuild"]["promoted"] is True
+    assert sdata["last_cad_attempt"]["job_id"] == "cad_retry_fail"
+    assert sdata["last_cad_attempt"]["promoted"] is False
+
+
+def test_round3_item4_item14_mcp_config_abs_paths_and_meshkit_mcp_stdio() -> None:
+    """Universal mcp.json uses absolute paths, includes OpenCode schema, and meshkit-mcp speaks JSON-RPC 2.0."""
+    import subprocess
+
+    cfg = cad_adapters.build_universal_mcp_config("solidcraft")
+    servers = cfg["mcp_json"]["mcpServers"]
+    assert Path(servers["orbitscan-mesh"]["command"]).is_absolute()
+    assert Path(servers["orbitscan-mesh"]["args"][0]).is_absolute()
+    assert Path(servers["orbitscan-meshkit"]["command"]).is_absolute()
+    assert "mcp" in cfg["opencode_mcp_json"]
+    assert cfg["opencode_mcp_json"]["mcp"]["orbitscan-mesh"]["type"] == "local"
+    assert cfg["opencode_mcp_json"]["mcp"]["orbitscan-meshkit"]["type"] == "local"
+
+    # Spawn meshkit-mcp live via the exact command/env emitted in mcp.json!
+    mk = servers["orbitscan-meshkit"]
+    env = dict(os.environ)
+    env.update(mk.get("env") or {})
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    proc = subprocess.run(
+        [mk["command"], *mk["args"]],
+        cwd=mk["cwd"],
+        env=env,
+        input="\n".join(json.dumps(m) for m in msgs) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert proc.returncode == 0, f"meshkit-mcp failed: {proc.stderr}"
+    resps = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    assert [r["id"] for r in resps] == [1, 2]
+    assert len(resps[1]["result"]["tools"]) >= 30
+
+
+def test_round3_items_1_3_5_11_15_16_connector_honesty_consent_dfm_and_rig_recovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "r3-token")
+    monkeypatch.delenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", raising=False)
+    hdr = {"X-OrbitScan-Token": "r3-token"}
+    with TestClient(server.app) as client:
+        # Create session with watertight box
+        sid = client.post("/api/sessions", json={"name": "R3 Connector Box"}, headers=hdr).json()["id"]
+        sdir = scans_dir / sid
+        out_dir = sdir / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        scan_stl = out_dir / "calibrated_part_mm.stl"
+        trimesh.creation.box(extents=[40.0, 30.0, 15.0]).export(scan_stl)
+
+        # Item 1: Direct model + MCP-only adapter (lmstudio + fusion360) MUST be rejected with HTTP 400 (never fake completed!)
+        r_incompat = client.post(
+            "/api/cad-agent/run",
+            json={"scan_id": sid, "ai_provider": "lmstudio", "cad_adapter": "fusion360"},
+            headers=hdr,
+        )
+        assert r_incompat.status_code == 400
+        assert "mcp" in r_incompat.json()["detail"].lower()
+
+        # Item 1 & 3: External MCP agent job stays handoff_ready (waiting_for_agent=True), then MCP tools complete it!
+        r_ext = client.post(
+            "/api/cad-agent/run",
+            json={"scan_id": sid, "ai_provider": "external_agent", "cad_adapter": "solidcraft"},
+            headers=hdr,
+        )
+        assert r_ext.status_code == 200, r_ext.text
+        ext_jid = r_ext.json()["job_id"]
+        job_wait = None
+        for _ in range(120):
+            job_wait = client.get(f"/api/cad-agent/jobs/{ext_jid}", headers=hdr).json()
+            if job_wait["status"] in ("handoff_ready", "completed", "failed"):
+                break
+            time.sleep(0.08)
+        assert job_wait is not None and job_wait["status"] == "handoff_ready"
+        assert job_wait.get("waiting_for_agent") is True
+
+        pending = mcp_mesh_tools.list_pending_cad_jobs()
+        assert any(j["job_id"] == ext_jid for j in pending["jobs"])
+        claimed = mcp_mesh_tools.claim_cad_job(ext_jid, agent_name="claude-code-test")
+        assert claimed["ok"] is True
+        mcp_mesh_tools.report_cad_progress(ext_jid, "Building SolidCraft solid", stage="executing_cad", progress=0.6)
+        sub_stl = tmp_path / "ext_rebuilt.stl"
+        trimesh.creation.box(extents=[40.0, 30.0, 15.0]).export(sub_stl)
+        sub_res = mcp_mesh_tools.submit_cad_result(ext_jid, str(sub_stl), summary="Done via MCP", agent_name="claude-code-test")
+        assert sub_res["promoted"] is True
+        assert sub_res["grade"] == "PASS"
+        job_done = client.get(f"/api/cad-agent/jobs/{ext_jid}", headers=hdr).json()
+        assert job_done["status"] == "completed"
+        assert job_done["promoted"] is True
+
+        # Execution consent endpoint: off by default, requires acknowledged_risk=True, respects env=0 lock
+        assert cad_adapters.is_cad_code_exec_enabled() is False
+        assert client.post("/api/cad-agent/execution-consent", json={"enabled": True}, headers=hdr).status_code == 400
+        r_en = client.post(
+            "/api/cad-agent/execution-consent",
+            json={"enabled": True, "acknowledged_risk": True},
+            headers=hdr,
+        )
+        assert r_en.status_code == 200
+        assert r_en.json()["code_exec_enabled"] is True
+        assert r_en.json()["code_exec_source"] == "ui_consent"
+        monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "0")
+        assert cad_adapters.is_cad_code_exec_enabled() is False
+        assert client.post(
+            "/api/cad-agent/execution-consent",
+            json={"enabled": True, "acknowledged_risk": True},
+            headers=hdr,
+        ).status_code == 409
+        monkeypatch.delenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", raising=False)
+
+        # Item 5: Ollama running without selected model flags missing model & lists installed models
+        class _FakeOllamaResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _MockOllamaMissingModel:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def get(self, url, **kw):
+                return _FakeOllamaResp(200, {"models": [{"name": "llama3.2:latest"}]})
+
+        monkeypatch.setattr(cad_agent.httpx, "AsyncClient", _MockOllamaMissingModel)
+        r_ol = client.post(
+            "/api/cad-agent/test-connection",
+            json={"ai_provider": "ollama", "model": "qwen2.5-coder:14b", "cad_adapter": "openscad"},
+            headers=hdr,
+        )
+        assert r_ol.status_code == 200
+        ol_body = r_ol.json()
+        assert ol_body["ai"]["ok"] is False
+        assert "not installed" in ol_body["ai"]["message"].lower()
+        assert "llama3.2:latest" in ol_body["ai"]["installed_models"]
+
+    # Item 11: Emergency stop alerts immediately on 1st failure, and clears stop_failed + broadcasts recovery on retry success
+    events: list[str] = []
+
+    async def _cap_fail(err: str, session_id=None):
+        events.append("fail")
+
+    async def _cap_rec(session_id=None):
+        events.append("recovered")
+
+    calls = 0
+
+    async def _flaky_stop(timeout_s: float = 2.0):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("timeout")
+        return {"connected": True, "busy": False}
+
+    monkeypatch.setattr(server.hub, "_broadcast_stop_failure", _cap_fail)
+    monkeypatch.setattr(server.hub, "_broadcast_stop_recovered", _cap_rec)
+    monkeypatch.setattr(server.hub.rig, "stop", _flaky_stop)
+    server.hub.auto_scans[sid] = {"status": "stop_failed", "stop_failed": True, "stop_error": "old"}
+    asyncio.run(server.hub.emergency_stop_rig(attempts=3, session_id=sid))
+    assert events == ["fail", "recovered"]
+    assert server.hub.auto_scans[sid]["stop_failed"] is False
+    assert server.hub.auto_scans[sid]["status"] == "stopped"
+
+    # Item 15: DFM FAIL response includes concrete failure reasons in message/summary/open_questions
+    open_box = trimesh.creation.box(extents=[30.0, 30.0, 30.0])
+    open_box = trimesh.Trimesh(vertices=open_box.vertices, faces=open_box.faces[:-1], process=False)
+    dfm_rep = dfm_server.analyze_mesh_dfm(
+        open_box,
+        process="FDM 3D Printing",
+        printer_bed="Bambu Lab H2D / H2C (325x320x320)",
+        overhang_limit_deg=50.0,
+        min_wall_mm=0.8,
+    )
+    assert dfm_rep["verdict"] == "FAIL"
+    assert "FAILURES:" in dfm_rep["summary_text"]
+    assert "watertight" in dfm_rep["summary_text"].lower()
+
+    # Item 16: Imported mesh coaching NEVER claims uncalibrated handheld / missing ArUco mat
+    coach = server._compute_scan_coaching(
+        {"frames": [], "metrology": {"calibrated": False, "calibration_method": "imported_mesh_native_units"}},
+        [],
+    )
+    assert "imported" in coach["headline"].lower()
+    assert "handheld" not in coach["headline"].lower()
+    assert "no aruco mat" not in coach["hint"].lower()
+

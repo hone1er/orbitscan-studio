@@ -249,6 +249,10 @@ def analyze_mesh_dfm(
         "supports=YES" if supports_recommended else "supports=NO",
         "brim=YES" if brim_recommended else "brim=NO",
     ]
+    if failures:
+        summary_parts.append("FAILURES: " + "; ".join(failures))
+    elif warnings:
+        summary_parts.append("WARNINGS: " + "; ".join(warnings))
     return {
         "verdict": verdict,
         "process": process,
@@ -423,6 +427,9 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "status": status,
         "error": error_msg,
         "message": report["summary_text"],
+        "open_questions": open_questions,
+        "failures": report["failures"],
+        "warnings": report["warnings"],
         "decision_options": ["approve", "reject"] if status == "waiting_input" else [],
         "outputs": outputs,
         "artifacts": list_job_artifacts(job_dir),

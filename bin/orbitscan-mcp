@@ -10,12 +10,14 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-# Prefer the repository's local .venv Python when invoked directly via `./bin/orbitscan-mcp`
-_venv_py = ROOT_DIR / ".venv" / "bin" / "python"
+# Prefer the repository's local .venv Python when invoked directly via `./bin/orbitscan-mcp`.
+# Compare sys.prefix (NOT sys.executable.resolve()) because venv python is a symlink to Homebrew/system Python!
+_venv_dir = ROOT_DIR / ".venv"
+_venv_py = _venv_dir / "bin" / "python"
 if (
     _venv_py.is_file()
     and os.environ.get("_ORBITSCAN_MCP_REEXEC") != "1"
-    and Path(sys.executable).resolve() != _venv_py.resolve()
+    and Path(sys.prefix).resolve() != _venv_dir.resolve()
 ):
     os.environ["_ORBITSCAN_MCP_REEXEC"] = "1"
     os.execv(str(_venv_py), [str(_venv_py), *sys.argv])
