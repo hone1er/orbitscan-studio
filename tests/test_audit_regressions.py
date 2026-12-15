@@ -1314,3 +1314,156 @@ def test_round3_items_1_3_5_11_15_16_connector_honesty_consent_dfm_and_rig_recov
     assert "handheld" not in coach["headline"].lower()
     assert "no aruco mat" not in coach["hint"].lower()
 
+
+def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Annotations must detect red/yellow/cyan circles without matplotlib/skimage AND dispatch
+    directly to connected Cloud/Local AI providers (with the annotated PNG attached multimodally)
+    to revise and recompile the CAD model."""
+    import base64
+    import sys
+    from PIL import Image, ImageDraw
+
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "1")
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "test-ann-token")
+    auth_hdr = {"X-OrbitScan-Token": "test-ann-token"}
+    cad_agent._ACTIVE_JOB_TASK = None
+    cad_agent._JOBS.clear()
+    cad_agent._JOB_TASKS.clear()
+
+    # 1. Verify photo_markups works cleanly without matplotlib/skimage & ignores cyan CAD shading via base diff
+    mk_src = str(Path("tools/meshkit/src").resolve())
+    if mk_src not in sys.path:
+        sys.path.insert(0, mk_src)
+    from meshkit.tools import photo_markups
+
+    base_png = tmp_path / "base_render.png"
+    marked_png = tmp_path / "marked_render.png"
+    img = Image.new("RGB", (400, 300), (15, 23, 42))
+    draw = ImageDraw.Draw(img)
+    # Sky-blue CAD part body in center (should NOT trigger a false callout)
+    draw.ellipse([120, 70, 280, 230], fill=(56, 189, 248))
+    img.save(base_png)
+    # User draws two red circles on the render
+    marked = img.copy()
+    mdraw = ImageDraw.Draw(marked)
+    mdraw.ellipse([160, 110, 240, 190], outline=(255, 30, 45), width=6)
+    mdraw.ellipse([300, 200, 360, 260], outline=(255, 30, 45), width=6)
+    marked.save(marked_png)
+
+    rep = photo_markups(str(marked_png), base_image_path=str(base_png), min_area_px=60)
+    assert rep["callout_count"] == 2, f"Expected 2 red callouts, got: {rep}"
+    assert all(c["color"] == "red" for c in rep["callouts"])
+
+    # 2. End-to-end POST /api/cad-agent/jobs/{id}/request-changes on a Google Gemini + SolidCraft job
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", headers=auth_hdr, json={"name": "Annotated Bushing"}).json()["id"]
+        sdir = scans_dir / sid
+        out_dir = sdir / "output"
+        job_id = "cad_20261215_testrev"
+        job_dir = sdir / "cad_job" / job_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        # Seed scan STL, existing SolidCraft script, and base render
+        scan_stl = out_dir / "calibrated_part_mm.stl"
+        trimesh.creation.cylinder(radius=11.0, height=7.0, sections=32).export(scan_stl)
+        (out_dir / "agent_handoff.md").write_text("# Bushing Handoff\nOD=22 mm, H=7 mm\n", encoding="utf-8")
+        (job_dir / "cad_vs_scan_views.png").write_bytes(base_png.read_bytes())
+        (job_dir / "model_solidcraft.json").write_text(
+            json.dumps({"commands": [{"command": "solid.cylinder", "params": {"diameter": 22.0, "height": 7.0}}]}),
+            encoding="utf-8",
+        )
+        cad_agent._save_job_state(
+            job_dir,
+            {
+                "id": job_id,
+                "scan_id": sid,
+                "part_name": "Bushing",
+                "ai_provider": "google_gemini",
+                "model": "gemini-4-neon",
+                "cad_adapter": "solidcraft",
+                "status": "completed",
+                "stage": "done",
+                "progress": 1.0,
+                "log": [],
+                "artifacts": [],
+            },
+        )
+        # Save Google Gemini config with API key
+        r_cfg = client.post(
+            "/api/cad-agent/config",
+            headers=auth_hdr,
+            json={
+                "ai_provider": "google_gemini",
+                "model": "gemini-4-neon",
+                "api_key": "test-gemini-key",
+                "cad_adapter": "solidcraft",
+            },
+        )
+        assert r_cfg.status_code == 200
+
+        # Mock Gemini HTTP call to assert multimodal inlineData PNG + existing script + change instructions were sent
+        seen_req: dict = {}
+        orig_client = cad_agent.httpx.AsyncClient
+
+        def _gemini_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            seen_req["url"] = str(request.url)
+            seen_req["parts"] = body["contents"][0]["parts"]
+            reply = '```json\n{"commands": [{"command": "solid.cylinder", "params": {"diameter": 22.0, "height": 10.0}}]}\n```'
+            return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": reply}]}}]})
+
+        transport = httpx.MockTransport(_gemini_handler)
+        monkeypatch.setattr(cad_agent.httpx, "AsyncClient", lambda *a, **kw: orig_client(*a, transport=transport, **kw))
+        monkeypatch.setattr(cad_agent, "adapter_supports_direct_script", lambda adapter, settings=None: True)
+        monkeypatch.setattr(cad_agent, "get_solidcraft_cli_reference", lambda max_chars=14000: "# SolidCraft ref")
+
+        def _fake_exec(adapter, script, work_dir, output_stl_name="rebuilt_cad_mm.stl", cad_settings=None, timeout_s=90):
+            out_p = Path(work_dir) / output_stl_name
+            # Intentionally taller revised cylinder (10 mm vs original 7 mm) — still watertight & printable!
+            trimesh.creation.cylinder(radius=11.0, height=10.0, sections=32).export(out_p)
+            return {"output_stl": str(out_p)}
+
+        monkeypatch.setattr(cad_agent, "execute_cad_script", _fake_exec)
+
+        marked_b64 = "data:image/png;base64," + base64.b64encode(marked_png.read_bytes()).decode("ascii")
+        res = client.post(
+            f"/api/cad-agent/jobs/{job_id}/request-changes",
+            headers=auth_hdr,
+            json={
+                "base_image": "cad_vs_scan_views.png",
+                "instructions": "Make the bushing 10 mm tall and smooth the inner bore",
+                "annotated_png_base64": marked_b64,
+            },
+        )
+        assert res.status_code == 200, res.text
+        out = res.json()
+        assert out["mode"] == "live_direct", f"Expected direct live dispatch, got: {out}"
+        assert out["markup_report"]["callout_count"] == 2
+
+        # Wait for background revision task to finish
+        import time as _t
+
+        for _ in range(80):
+            j = client.get(f"/api/cad-agent/jobs/{job_id}", headers=auth_hdr).json()
+            if j["status"] in ("completed", "failed"):
+                break
+            _t.sleep(0.05)
+        final_j = client.get(f"/api/cad-agent/jobs/{job_id}", headers=auth_hdr).json()
+        assert final_j["status"] == "completed", f"Revision failed: {final_j.get('error')} | log={final_j.get('log')}"
+        assert final_j["promoted"] is True
+        assert (job_dir / "rebuilt_cad_mm_views.png").is_file()
+        assert any("inlineData" in p for p in seen_req["parts"]), "Annotated PNG was not attached to Gemini request!"
+        text_part = next(p["text"] for p in seen_req["parts"] if "text" in p)
+        assert "Make the bushing 10 mm tall" in text_part
+        assert "model_solidcraft.json" in text_part
+
+    # 3. Verify frontend filters annotated_markup_* and handles live_direct / live_cli
+    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    assert '!n.startsWith("annotated_markup_")' in idx_txt
+    assert 'out.mode === "live_direct"' in idx_txt
+
+

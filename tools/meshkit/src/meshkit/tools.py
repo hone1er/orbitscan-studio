@@ -734,6 +734,7 @@ def photo_markups(
     min_area_px: int = 120,
     pad_px: int = 40,
     sheet_png: str | None = None,
+    base_image_path: str | None = None,
 ) -> dict[str, Any]:
     """Find red/yellow/cyan circles drawn on a photo or render: numbered boxes, optional crops. With sheet_png (the review sheet that was marked or screenshotted) each circle also gets its model point, normal and panel."""
     from meshkit.image_analysis import photo_detect_markups
@@ -745,6 +746,7 @@ def photo_markups(
         crop_dir=crop_dir,
         min_area_px=min_area_px,
         pad_px=pad_px,
+        base_image_path=base_image_path,
     )
     if sheet_png or sidecar_path(image_path).is_file():
         rep.update(locate_callouts(rep["callouts"], image_path, sheet_png))

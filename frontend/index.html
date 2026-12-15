@@ -9549,25 +9549,41 @@
       if (copyBtn) copyBtn.style.display = "none";
 
       const artList = Array.isArray(targetJob.artifacts) ? targetJob.artifacts : [];
-      const pngArts = artList.filter(a => {
+      const cleanPngs = artList.filter(a => {
         const n = String(a.name || "").toLowerCase();
-        return n.endsWith(".png") && !n.includes("_indexed.png");
+        return n.endsWith(".png") && !n.includes("_indexed.png") && !n.startsWith("annotated_markup_");
       });
-      // Prioritize multi-view sheets with .camera.json 3D unprojection support first
+      const pngArts = cleanPngs.length
+        ? cleanPngs
+        : artList.filter(a => {
+            const n = String(a.name || "").toLowerCase();
+            return n.endsWith(".png") && !n.includes("_indexed.png");
+          });
+      // Prioritize clean CAD renders & multi-view sheets with .camera.json 3D unprojection support first
       const rankPng = (name) => {
         const n = String(name || "").toLowerCase();
         if (n === "rebuilt_cad_mm_corners.png") return 0;
-        if (n === "rebuilt_cad_mm_sheet.png") return 1;
-        if (n === "rebuilt_cad_mm_views.png") return 2;
+        if (n === "rebuilt_cad_mm_views.png") return 1;
+        if (n === "rebuilt_cad_mm_sheet.png") return 2;
         if (n === "rebuilt_cad_mm_hero.png") return 3;
         if (n === "cad_vs_scan_views.png") return 4;
         if (n === "cad_vs_scan_compare.png") return 5;
+        if (n === "comparison_views.png") return 6;
         if (n.startsWith("annotated_markup_")) return 9;
-        return 6;
+        return 7;
       };
       pngArts.sort((a, b) => rankPng(a.name) - rankPng(b.name));
       if (!pngArts.length && targetJob.analysis?.comparison_png_url) {
         pngArts.push({ name: "comparison_views.png", url: targetJob.analysis.comparison_png_url });
+      }
+      const submitBtn = document.getElementById("btnSubmitCadAnnotation");
+      if (submitBtn) {
+        const provLabel = targetJob.model
+          ? `${targetJob.ai_provider || "AI Agent"} (${targetJob.model})`
+          : (targetJob.ai_provider || "AI Agent");
+        submitBtn.textContent = (targetJob.ai_provider && targetJob.ai_provider !== "external_agent")
+          ? `✨ Send Changes to ${provLabel}`
+          : "✨ Send Annotated Changes to AI Agent";
       }
       sel.innerHTML = "";
       pngArts.forEach(a => {
@@ -9694,22 +9710,24 @@
       const copyBtn = document.getElementById("btnCopyChangePrompt");
       if (out.job) renderCadJobDetail(out.job);
 
-      if (out.mode === "live_t3") {
+      if (out.mode === "live_t3" || out.mode === "live_direct" || out.mode === "live_cli") {
         closeCadAnnotateModal();
+        const targetLabel = out.provider_label || job.ai_provider || "AI CAD Agent";
         showToast(
-          "Annotated Revision Dispatched",
-          `Detected ${nCallouts} visual callout(s) and sent straight to the live AI CAD agent thread!`,
+          `Revision #${out.revision || 1} Sent to ${targetLabel}`,
+          `Detected ${nCallouts} visual callout(s) and sent your annotated render directly to ${targetLabel} — revising CAD now…`,
           "ok",
-          5000
+          6000
         );
         await selectCadAgentJob(job.id);
       } else {
         if (resBox) {
           resBox.style.display = "block";
-          resBox.innerHTML = `<b>Saved Revision #${escHtml(String(out.revision || 1))}</b> (${nCallouts} callout circle(s) detected &amp; saved to job artifacts). Copy the grounded revision prompt below and paste it into your external AI CAD agent.`;
+          const reason = out.handoff_reason || "Copy the grounded revision prompt below and paste it into your external AI CAD agent.";
+          resBox.innerHTML = `<b>Saved Revision #${escHtml(String(out.revision || 1))}</b> (${nCallouts} callout circle(s) detected &amp; saved to job artifacts). ${escHtml(reason)}`;
         }
         if (copyBtn) copyBtn.style.display = "inline-flex";
-        showToast("Annotated Revision Saved", `Detected ${nCallouts} visual callout(s) — ready to send to your AI agent.`, "ok");
+        showToast("Annotated Revision Saved", `Detected ${nCallouts} visual callout(s) — ${out.handoff_reason || "ready for agent handoff."}`, "ok");
       }
     }));
 

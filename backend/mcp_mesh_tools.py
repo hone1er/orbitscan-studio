@@ -919,8 +919,9 @@ def render_comparison_views(
     # Header bar
     draw.rectangle([0, 0, width, 44], fill=(30, 41, 59))
     ext = scan.extents
+    primary_label = "CAD" if (cad is None and Path(scan_path).name.startswith("rebuilt_cad")) else "Scan"
     title = (
-        f"OrbitScan 4-View Visual QA  |  Scan: {Path(scan_path).name} "
+        f"OrbitScan 4-View Visual QA  |  {primary_label}: {Path(scan_path).name} "
         f"({ext[0]:.1f} x {ext[1]:.1f} x {ext[2]:.1f} mm)"
     )
     if cad is not None:
@@ -1079,6 +1080,9 @@ def list_pending_cad_jobs() -> Dict[str, Any]:
                     "job_dir": str(st_file.parent),
                     "handoff_md_path": str(out_dir / "agent_handoff.md"),
                     "analysis_json_path": str(out_dir / "mesh_analysis.json"),
+                    "revision_count": int(job.get("revision_count") or 0),
+                    "pending_revision_file": job.get("pending_revision_file"),
+                    "pending_revision_image": job.get("pending_revision_image"),
                     "created_at": job.get("created_at"),
                 })
     return {"ok": True, "count": len(pending), "jobs": pending}

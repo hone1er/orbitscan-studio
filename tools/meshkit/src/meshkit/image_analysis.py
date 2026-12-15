@@ -17,16 +17,20 @@ import math
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 from PIL import ExifTags, Image, ImageDraw, ImageOps
 from scipy import ndimage
-from skimage import filters, measure, morphology
 
 from meshkit.io_utils import to_json_safe
+
+
+def _import_plt():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    return plt
 
 _EXIF_NAME_MAP = {tag_id: name for tag_id, name in ExifTags.TAGS.items()}
 
@@ -223,6 +227,7 @@ def photo_measure(
 
     out_path_str = None
     if out_png is not None:
+        plt = _import_plt()
         out_path = Path(out_png)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         fig, ax = plt.subplots(figsize=(max(6.0, min(12.0, w / 120.0)), max(4.5, min(9.0, h / 120.0))), dpi=130)
@@ -280,6 +285,8 @@ def photo_extract_profile(
     Useful for checking side-profile beak angles, scoop curves, and aspect ratios of vintage plastic parts
     against CAD cross-sections.
     """
+    from skimage import filters, measure, morphology
+
     rgb, _ = _load_rgb_image(image_path, auto_orient=auto_orient)
     orig_w, orig_h = rgb.size
 
@@ -407,6 +414,7 @@ def photo_extract_profile(
         result["profile"]["height_mm"] = [round(v * s_mm, 2) for v in prof_h]
 
     if out_png is not None:
+        plt = _import_plt()
         out_p = Path(out_png)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         fig, axes = plt.subplots(1, 2, figsize=(12, 5), dpi=130)
@@ -457,11 +465,14 @@ def photo_detect_markups(
     min_area_px: int = 120,
     pad_px: int = 40,
     auto_orient: bool = True,
+    base_image_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Detect bright user-drawn markup circles/lines (red/magenta/yellow/cyan) on photos or renders.
 
     Groups strokes into numbered callout bounding boxes and optionally saves an indexed overview PNG
     and zoomed-in crops so agents never overlook a circled defect.
+    When `base_image_path` is provided with identical dimensions, restricts detection to pixels that
+    actually changed relative to the clean base render (eliminating false positives from cyan/amber CAD shading).
     """
     rgb, _ = _load_rgb_image(image_path, auto_orient=auto_orient)
     w, h = rgb.size
@@ -470,15 +481,32 @@ def photo_detect_markups(
     sat = hsv[:, :, 1].astype(np.float32) / 255.0
     val = hsv[:, :, 2].astype(np.float32) / 255.0
 
-    # High-saturation bright annotation ink: red/magenta, yellow/orange, or cyan/lime
+    # High-saturation bright annotation ink: red/magenta, yellow/orange, or neon cyan
     red_ink = ((hue <= 18.0) | (hue >= 330.0)) & (sat >= 0.62) & (val >= 0.45)
     yellow_ink = (hue >= 42.0) & (hue <= 68.0) & (sat >= 0.68) & (val >= 0.65)
-    cyan_ink = (hue >= 168.0) & (hue <= 202.0) & (sat >= 0.65) & (val >= 0.55)
+    cyan_ink = (hue >= 168.0) & (hue <= 198.0) & (sat >= 0.85) & (val >= 0.80)
     ink_mask = red_ink | yellow_ink | cyan_ink
+
+    if base_image_path is not None and Path(base_image_path).is_file():
+        try:
+            base_rgb, _ = _load_rgb_image(base_image_path, auto_orient=auto_orient)
+            if base_rgb.size == (w, h):
+                diff = np.abs(
+                    np.asarray(rgb, dtype=np.int16) - np.asarray(base_rgb, dtype=np.int16)
+                ).max(axis=-1)
+                changed = diff >= 25
+                red_ink = red_ink & changed
+                yellow_ink = yellow_ink & changed
+                cyan_ink = cyan_ink & changed
+                ink_mask = ink_mask & changed
+        except Exception:
+            pass
 
     # Dilate slightly so broken hand-drawn strokes forming one circle merge into one region
     dil_rad = max(3, int(round(min(w, h) * 0.008)))
-    grouped = morphology.dilation(ink_mask, morphology.disk(dil_rad))
+    yy, xx = np.ogrid[-dil_rad : dil_rad + 1, -dil_rad : dil_rad + 1]
+    disk_struct = (xx * xx + yy * yy) <= (dil_rad * dil_rad)
+    grouped = ndimage.binary_dilation(ink_mask, structure=disk_struct)
     labeled, n_comp = ndimage.label(grouped)
 
     callouts: list[dict[str, Any]] = []
