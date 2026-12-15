@@ -48,6 +48,7 @@ from backend.cad_adapters import (
     cad_code_exec_source,
     detect_adapter_status,
     execute_cad_script,
+    get_solidcraft_cli_reference,
     is_cad_code_exec_enabled,
     list_cad_adapters,
     validate_cad_settings_http,
@@ -1929,14 +1930,25 @@ async def _run_cad_agent_job(
                 _save_job_state(job_dir, job)
             return
 
-        # Direct AI model -> CLI CAD script execution path
+        # Direct AI model -> CLI CAD script execution path (with SolidCraft ref + compiler-error feedback retry)
         job["stage"] = "generating_cad"
-        job["progress"] = 0.5
-        code_lang_desc = "SolidCraft JSON command script" if cad_adapter == "solidcraft" else adapter_spec.code_language
+        job["progress"] = 0.45
+        code_lang_desc = "SolidCraft CLI JSON command script" if cad_adapter == "solidcraft" else adapter_spec.code_language
+        job["latest_activity"] = f"Requesting parametric {code_lang_desc} from {ai_provider} ({model})…"
         job["log"].append(f"Requesting parametric {code_lang_desc} rebuild from {ai_provider} ({model})...")
 
         skill_text = ""
-        if SKILL_MD_PATH.is_file():
+        if cad_adapter == "solidcraft":
+            sc_ref = await asyncio.to_thread(get_solidcraft_cli_reference, 14000)
+            skill_text = (
+                "SOLIDCRAFT CLI COMMAND-SCRIPT REQUIREMENTS:\n"
+                "- Output ONLY a single fenced ```json code block containing `{\"commands\": [{\"command\": \"<id>\", \"params\": {...}}, ...]}`.\n"
+                "- Every step MUST have a `\"command\"` string (such as `parameters.add`, `sketch.create`, `sketch.circle.center`, `sketch.finish`, `solid.extrude`, `solid.cylinder`, `solid.boolean`, `solid.chamfer`, `solid.fillet`) and a `\"params\"` object.\n"
+                "- Do NOT include `file.export` steps — OrbitScan automatically exports `.stl`, `.step`, and `.sc` via `--out` and `--save`.\n"
+                "- Match the measured scan bounding box and hole/bore diameters in millimeters, centered on the XY origin with base at Z=0.\n\n"
+                + sc_ref
+            )
+        elif SKILL_MD_PATH.is_file():
             skill_text = SKILL_MD_PATH.read_text(encoding="utf-8")[:6000]
 
         sys_prompt = (
@@ -1946,45 +1958,81 @@ async def _run_cad_agent_job(
             + skill_text
         )
         handoff_text = (out_dir / "agent_handoff.md").read_text(encoding="utf-8")
-        ai_text = await _call_ai_provider_for_cad_script(
-            provider_id=ai_provider,
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
-            system_prompt=sys_prompt,
-            user_prompt=handoff_text,
-        )
-        (job_dir / "ai_response.md").write_text(ai_text, encoding="utf-8")
-        job["artifacts"].append({
-            "name": "ai_response.md",
-            "url": f"/api/cad-agent/jobs/{job_id}/artifacts/ai_response.md",
-        })
-
         lang_hints = (
             ("openscad", "scad") if cad_adapter == "openscad"
             else ("json",) if cad_adapter == "solidcraft"
             else ("python", "py")
         )
-        script = _extract_code_block(ai_text, lang_hints)
-        if not script:
-            raise RuntimeError("AI response did not contain a fenced CAD code block.")
 
-        job["stage"] = "executing_cad"
-        job["progress"] = 0.72
-        job["log"].append(f"Executing generated CAD script via '{cad_adapter}' in stripped-env CPU-limited subprocess...")
-        exec_res = await asyncio.to_thread(
-            execute_cad_script,
-            cad_adapter,
-            script,
-            job_dir,
-            output_stl_name="rebuilt_cad_mm.stl",
-            cad_settings=cad_settings,
-            timeout_s=90,
-        )
-        raw_rebuilt = Path(exec_res["output_stl"])
-        if raw_rebuilt.is_symlink():
-            raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
-        rebuilt_stl = ensure_within_dir(job_dir, raw_rebuilt)
+        max_attempts = 3
+        user_prompt = handoff_text
+        rebuilt_stl: Optional[Path] = None
+        last_err: Optional[Exception] = None
+        for attempt in range(1, max_attempts + 1):
+            if attempt > 1:
+                job["stage"] = "generating_cad"
+                job["progress"] = 0.52 + 0.06 * (attempt - 1)
+                job["latest_activity"] = f"Retrying CAD script generation (attempt {attempt}/{max_attempts}) after compiler feedback…"
+                job["log"].append(f"Attempt {attempt}/{max_attempts}: sending compiler error back to {ai_provider} ({model}) for self-correction…")
+            ai_text = await _call_ai_provider_for_cad_script(
+                provider_id=ai_provider,
+                model=model,
+                base_url=base_url,
+                api_key=api_key,
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+            )
+            resp_fname = "ai_response.md" if attempt == 1 else f"ai_response_attempt{attempt}.md"
+            (job_dir / resp_fname).write_text(ai_text, encoding="utf-8")
+            if not any(a.get("name") == resp_fname for a in job["artifacts"]):
+                job["artifacts"].append({
+                    "name": resp_fname,
+                    "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{resp_fname}",
+                })
+
+            script = _extract_code_block(ai_text, lang_hints)
+            if not script:
+                last_err = RuntimeError("AI response did not contain a fenced CAD code block.")
+                user_prompt = (
+                    f"{handoff_text}\n\n"
+                    f"PREVIOUS RESPONSE ERROR: {last_err}\n"
+                    f"Return ONLY a single valid fenced ```{lang_hints[0]} code block."
+                )
+                continue
+
+            job["stage"] = "executing_cad"
+            job["progress"] = 0.72
+            job["latest_activity"] = f"Compiling generated CAD script via '{cad_adapter}' (attempt {attempt}/{max_attempts})…"
+            job["log"].append(f"Executing generated CAD script via '{cad_adapter}' (attempt {attempt}/{max_attempts}) in stripped-env CPU-limited subprocess...")
+            try:
+                exec_res = await asyncio.to_thread(
+                    execute_cad_script,
+                    cad_adapter,
+                    script,
+                    job_dir,
+                    output_stl_name="rebuilt_cad_mm.stl",
+                    cad_settings=cad_settings,
+                    timeout_s=90,
+                )
+                raw_rebuilt = Path(exec_res["output_stl"])
+                if raw_rebuilt.is_symlink():
+                    raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
+                rebuilt_stl = ensure_within_dir(job_dir, raw_rebuilt)
+                break
+            except Exception as exec_exc:
+                last_err = exec_exc
+                job["log"].append(f"Compiler feedback (attempt {attempt}): {str(exec_exc)[:360]}")
+                if attempt < max_attempts:
+                    user_prompt = (
+                        f"{handoff_text}\n\n"
+                        f"Your previous {code_lang_desc} failed to compile in '{cad_adapter}':\n"
+                        f"ERROR: {str(exec_exc)[:1200]}\n\n"
+                        f"Previous script:\n```{lang_hints[0]}\n{script[:4000]}\n```\n\n"
+                        f"Fix the failing step(s) strictly following the command reference and return the complete corrected script in a single fenced ```{lang_hints[0]} code block."
+                    )
+
+        if rebuilt_stl is None:
+            raise last_err or RuntimeError("CAD generation failed after retries.")
         # M1 & M2: Use the exact same QA gate, session persistence, and on_cad_complete trigger path as T3 Code!
         await _finalize_rebuilt_cad_job(
             job=job,
@@ -2776,6 +2824,8 @@ async def api_cad_agent_job_detail(job_id: str) -> Dict[str, Any]:
     job = _get_or_load_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="CAD Agent job not found")
+    if str(job.get("status") or "").lower() in ("running", "waiting_input") and job.get("started_epoch"):
+        job["elapsed_seconds"] = int(max(0.0, time.time() - float(job["started_epoch"])))
     return job
 
 

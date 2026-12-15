@@ -190,6 +190,33 @@ def _find_solidcraft_mcp_cmd() -> Optional[TupleStr]:
     return None
 
 
+_SOLIDCRAFT_REF_CACHE: Optional[str] = None
+
+
+def get_solidcraft_cli_reference(max_chars: int = 12000) -> str:
+    """Read SolidCraft's built-in `solidcraft-modeling reference.md` via local CLI (cached)."""
+    global _SOLIDCRAFT_REF_CACHE
+    if _SOLIDCRAFT_REF_CACHE is not None:
+        return _SOLIDCRAFT_REF_CACHE[:max_chars]
+    sc_bin = _find_solidcraft_bin()
+    if not sc_bin:
+        return ""
+    try:
+        p = subprocess.run(
+            [sc_bin, "--cli", "skill", "solidcraft-modeling", "reference.md"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            shell=False,
+        )
+        if p.returncode == 0 and (p.stdout or "").strip():
+            _SOLIDCRAFT_REF_CACHE = p.stdout.strip()
+            return _SOLIDCRAFT_REF_CACHE[:max_chars]
+    except Exception:
+        pass
+    return ""
+
+
 def _find_solidcraft_bin() -> Optional[str]:
     cand = Path(os.environ.get("ORBITSCAN_SOLIDCRAFT_BIN", "/Applications/SolidCraft.app/Contents/MacOS/SolidCraft"))
     if cand.is_file() and os.access(str(cand), os.X_OK):
@@ -788,7 +815,19 @@ def execute_cad_script(
         src_path = (work_dir / "model_solidcraft.json").resolve()
         src_path.write_text(json.dumps(parsed_recipe, indent=2), encoding="utf-8")
         out_step = (work_dir / "rebuilt_cad_mm.step").resolve()
-        cmd = [sc_bin, "--cli", "run", str(src_path), "--out", str(out_stl), "--out", str(out_step)]
+        out_sc = (work_dir / "rebuilt_cad_mm.sc").resolve()
+        cmd = [
+            sc_bin,
+            "--cli",
+            "run",
+            str(src_path),
+            "--out",
+            str(out_stl),
+            "--out",
+            str(out_step),
+            "--save",
+            str(out_sc),
+        ]
     elif adapter_id == "custom_cli":
         env_cli = _local_env_custom_cli()
         if env_cli:
