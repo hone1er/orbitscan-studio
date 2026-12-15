@@ -1125,8 +1125,11 @@ def test_round3_item4_item14_mcp_config_abs_paths_and_meshkit_mcp_stdio() -> Non
     assert Path(servers["orbitscan-mesh"]["args"][0]).is_absolute()
     assert Path(servers["orbitscan-meshkit"]["command"]).is_absolute()
     assert "mcp" in cfg["opencode_mcp_json"]
-    assert cfg["opencode_mcp_json"]["mcp"]["orbitscan-mesh"]["type"] == "local"
-    assert cfg["opencode_mcp_json"]["mcp"]["orbitscan-meshkit"]["type"] == "local"
+    oc_servers = cfg["opencode_mcp_json"]["mcp"]["servers"]
+    assert oc_servers["orbitscan-mesh"]["type"] == "local"
+    assert oc_servers["orbitscan-meshkit"]["type"] == "local"
+    assert "gemini-4-neon" in cad_agent.PROVIDER_SPECS["google_gemini"].models
+    assert cad_agent.PROVIDER_SPECS["google_gemini"].default_model == "gemini-4-neon"
 
     # Spawn meshkit-mcp live via the exact command/env emitted in mcp.json!
     mk = servers["orbitscan-meshkit"]

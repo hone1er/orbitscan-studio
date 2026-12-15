@@ -8131,6 +8131,11 @@
       "antigravity:gemini-4-neon": "Gemini 4 Neon (Fast · Recommended)",
       "antigravity:claude-opus-5-5": "Claude Opus 5.5 (Deep CAD Reasoning)",
       "antigravity:gemini-4-carbon": "Gemini 4 Carbon",
+      "gemini-4-neon": "Gemini 4 Neon (Fast · Recommended)",
+      "gemini-4-carbon": "Gemini 4 Carbon",
+      "gemini-2.5-pro": "Gemini 2.5 Pro",
+      "gemini-2.5-flash": "Gemini 2.5 Flash",
+      "google/gemini-4-neon": "Gemini 4 Neon (OpenRouter)",
       "claudeAgent:claude-opus-5-5": "Claude Code Opus 5.5",
       "claudeAgent:claude-sonnet-5-5": "Claude Code Sonnet 5.5",
       "external-mcp-agent": "External MCP Agent (Claude Code / Codex / Cursor)",
@@ -8467,6 +8472,15 @@
         const compatSuffix = !compatOk && out.compatibility?.message ? ` · ⚠ ${out.compatibility.message}` : "";
         statusEl.style.color = (aiOk && cadOk && compatOk) ? "#34d399" : "#fbbf24";
         statusEl.textContent = `${aiOk ? "✓" : "✕"} ${aiTxt} · ${cadOk ? "✓" : "✕"} ${cadTxt}${compatSuffix}`;
+        if (Array.isArray(out.ai?.available_models) && out.ai.available_models.length) {
+          const pMeta = (cadAgentStatus?.providers || []).find(p => p.id === provider);
+          if (pMeta) {
+            const merged = [...(pMeta.models || [])];
+            out.ai.available_models.forEach(m => { if (!merged.includes(m)) merged.push(m); });
+            pMeta.models = merged;
+          }
+          syncOnboardingStep2UI(false);
+        }
         if (Array.isArray(out.ai?.installed_models) && out.ai.installed_models.length) {
           cachedLocalModels = cachedLocalModels || { ollama: { models: [] }, lmstudio: { models: [] }, opencode: { models: [] } };
           if (provider === "ollama") cachedLocalModels.ollama = { online: true, models: out.ai.installed_models };

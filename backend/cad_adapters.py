@@ -180,6 +180,16 @@ def is_cad_code_exec_enabled(scans_dir: Optional[Path] = None) -> bool:
     return cad_code_exec_source(scans_dir) in ("env_enabled", "ui_consent")
 
 
+def _find_solidcraft_mcp_cmd() -> Optional[TupleStr]:
+    cand = Path("/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli")
+    if cand.is_file() and os.access(str(cand), os.X_OK):
+        return (str(cand), "mcp")
+    found = shutil.which("solidcraft-cli")
+    if found:
+        return (found, "mcp")
+    return None
+
+
 def _find_solidcraft_bin() -> Optional[str]:
     cand = Path(os.environ.get("ORBITSCAN_SOLIDCRAFT_BIN", "/Applications/SolidCraft.app/Contents/MacOS/SolidCraft"))
     if cand.is_file() and os.access(str(cand), os.X_OK):
@@ -418,8 +428,17 @@ def build_universal_mcp_config(
     if spec.kind in ("mcp", "hybrid"):
         url = str(settings.get("mcp_url") or spec.default_mcp_url or "").strip()
         env_mcp = _local_env_custom_mcp() if cad_adapter == "custom_mcp" else ()
-        cmd = env_mcp[0] if env_mcp else str(spec.default_mcp_command or "").strip()
-        args = list(env_mcp[1:]) if env_mcp else list(spec.default_mcp_args)
+        sc_local_mcp = _find_solidcraft_mcp_cmd() if cad_adapter == "solidcraft" else None
+        cmd = (
+            env_mcp[0] if env_mcp
+            else sc_local_mcp[0] if sc_local_mcp
+            else str(spec.default_mcp_command or "").strip()
+        )
+        args = (
+            list(env_mcp[1:]) if env_mcp
+            else list(sc_local_mcp[1:]) if sc_local_mcp
+            else list(spec.default_mcp_args)
+        )
         server_key = f"cad-{cad_adapter}"
         if url:
             servers[server_key] = {"url": url}
@@ -427,27 +446,30 @@ def build_universal_mcp_config(
             resolved_cmd = shutil.which(cmd) or cmd
             servers[server_key] = {"command": resolved_cmd, "args": [str(a) for a in args]}
 
-    # Also build OpenCode's native `mcp` config schema (local command array / remote url)
-    opencode_mcp: Dict[str, Any] = {}
+    # Also build OpenCode's exact native `mcp.servers` config schema (`opencode mcp add` format)
+    opencode_servers: Dict[str, Any] = {}
     for s_name, s_cfg in servers.items():
         if "url" in s_cfg:
-            opencode_mcp[s_name] = {
+            opencode_servers[s_name] = {
                 "type": "remote",
                 "url": s_cfg["url"],
-                "enabled": True,
+                "disabled": False,
             }
         else:
             entry: Dict[str, Any] = {
                 "type": "local",
                 "command": [s_cfg["command"], *(s_cfg.get("args") or [])],
-                "enabled": True,
+                "disabled": False,
             }
             if isinstance(s_cfg.get("env"), dict) and s_cfg["env"]:
                 entry["environment"] = dict(s_cfg["env"])
-            opencode_mcp[s_name] = entry
+            opencode_servers[s_name] = entry
 
     mcp_json = {"mcpServers": servers}
-    opencode_json = {"mcp": opencode_mcp}
+    opencode_json = {
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {"servers": opencode_servers},
+    }
     return {
         "cad_adapter": cad_adapter,
         "mcp_json": mcp_json,

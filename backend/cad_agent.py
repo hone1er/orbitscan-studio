@@ -181,10 +181,10 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         id="google_gemini",
         name="Google Gemini (Cloud)",
         kind="cloud",
-        default_model="gemini-2.5-pro",
+        default_model="gemini-4-neon",
         default_base_url="https://generativelanguage.googleapis.com/v1beta",
         requires_api_key=True,
-        models=("gemini-2.5-pro", "gemini-2.5-flash"),
+        models=("gemini-4-neon", "gemini-4-carbon", "gemini-2.5-pro", "gemini-2.5-flash"),
     ),
     "openrouter": ProviderSpec(
         id="openrouter",
@@ -193,7 +193,7 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         default_model="anthropic/claude-sonnet-4.6",
         default_base_url="https://openrouter.ai/api/v1",
         requires_api_key=True,
-        models=("anthropic/claude-sonnet-4.6", "openai/gpt-4o", "google/gemini-2.5-pro", "qwen/qwen3-coder"),
+        models=("anthropic/claude-sonnet-4.6", "openai/gpt-4o", "google/gemini-4-neon", "google/gemini-2.5-pro", "qwen/qwen3-coder"),
     ),
     "custom_openai": ProviderSpec(
         id="custom_openai",
@@ -2522,7 +2522,27 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                 elif ai_provider == "google_gemini":
                     r = await client.get(f"{base_url}/models", headers={"x-goog-api-key": eff_key})
                     ai_ok = r.status_code == 200
-                    ai_msg = "Google Gemini API authenticated." if ai_ok else f"Gemini HTTP {r.status_code}"
+                    if ai_ok:
+                        try:
+                            raw_models = (r.json() or {}).get("models") or []
+                            g_models = [
+                                str(m.get("name") or "").removeprefix("models/")
+                                for m in raw_models
+                                if isinstance(m, dict)
+                                and str(m.get("name") or "").removeprefix("models/").startswith("gemini-")
+                                and "generateContent" in (m.get("supportedGenerationMethods") or ["generateContent"])
+                            ]
+                            if g_models:
+                                ai_extra["available_models"] = g_models[:30]
+                        except Exception:
+                            pass
+                        ai_msg = (
+                            f"Google Gemini API authenticated ({len(ai_extra.get('available_models', []))} models available)."
+                            if ai_extra.get("available_models")
+                            else "Google Gemini API authenticated."
+                        )
+                    else:
+                        ai_msg = f"Gemini HTTP {r.status_code}"
                 else:
                     headers = {"authorization": f"Bearer {eff_key}"} if eff_key else {}
                     r = await client.get(f"{base_url}/models", headers=headers)
