@@ -1086,6 +1086,7 @@ def test_round3_item10_item12_item13_preserve_good_cad_openscad_escapes_and_bad_
     bad_cad = job2_dir / "rebuilt_cad_mm.stl"
     trimesh.creation.box(extents=[50.0, 40.0, 20.0]).export(scan_stl)
     trimesh.creation.box(extents=[50.0, 40.0, 20.0]).export(good_cad)
+    (job1_dir / "model.scad").write_text("cube([50,40,20], center=true);\n", encoding="utf-8")
     trimesh.creation.box(extents=[12.0, 12.0, 5.0]).export(bad_cad)
 
     async def _noop_trigger(*a, **kw):
@@ -1948,6 +1949,171 @@ def test_round5_medium2_low3_low4_rough_hole_rim_tool_proof_and_uncalibrated_pro
     assert 'agent_name="claude-code-ping"' in src
     assert 'agent_name="opencode-ping"' in src
     assert src.count("OrbitScan MCP heartbeat tool") >= 2
+
+
+# ---------------------------------------------------------------------------
+# Round-6 Audit Regressions (Blockers #1-#3, High bad-output, Mediums #1-#2)
+# ---------------------------------------------------------------------------
+
+
+def test_round6_blockers_strict_mcp_stream_json_cad_tools_and_honest_qa_review(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Blocker #1: --strict-mcp-config + CAD-adapter-specific CLI allowlist (openscad/freecad/python)
+    allowed_scad = cad_agent._build_claude_allowed_tools(cad_adapter="openscad")
+    assert "Bash(openscad:*)" in allowed_scad
+    assert "Bash(.venv/bin/python:*)" in allowed_scad
+    allowed_fc = cad_agent._build_claude_allowed_tools(cad_adapter="freecad")
+    assert "Bash(freecadcmd:*)" in allowed_fc
+
+    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    assert src.count('"--strict-mcp-config"') >= 3
+    assert src.count('"stream-json"') >= 2
+
+    # Blocker #2: Claude stream-json events reset activity timer & log live tool_use progress
+    stream_script = tmp_path / "claude_stream_stub.py"
+    stream_script.write_text(
+        "import json, sys\n"
+        "print(json.dumps({'type':'assistant','message':{'content':[{'type':'tool_use','name':'mcp__cad-solidcraft__find_commands'}]}}), flush=True)\n"
+        "print(json.dumps({'type':'result','result':'Built part cleanly'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    job_s = {"id": "job_sjson", "status": "running", "log": [], "cancel_requested": False}
+    out = asyncio.run(
+        cad_agent._stream_cli_subprocess(
+            cmd=[sys.executable, str(stream_script)],
+            run_env=os.environ.copy(),
+            job=job_s,
+            job_dir=tmp_path,
+            provider_label="Claude Code",
+            is_claude_stream_json=True,
+        )
+    )
+    assert any("[Tool] mcp__cad-solidcraft__find_commands" in ln for ln in out)
+    assert any("Built part cleanly" in ln for ln in out)
+
+    # High: non-zero CLI exit after writing STL MUST raise RuntimeError (never promote bad output!)
+    bad_cli = tmp_path / "bad_exit_cli.py"
+    bad_stl = tmp_path / "rebuilt_cad_mm.stl"
+    bad_cli.write_text(
+        f"import sys, trimesh; trimesh.creation.box([5,5,5]).export({str(bad_stl)!r}); sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="exited with code 1"):
+        asyncio.run(
+            cad_agent._stream_cli_subprocess(
+                cmd=[sys.executable, str(bad_cli)],
+                run_env=os.environ.copy(),
+                job={"id": "job_badrc", "status": "running", "log": [], "cancel_requested": False},
+                job_dir=tmp_path,
+                provider_label="Claude Code",
+            )
+        )
+
+    # High + Blocker #1 + Blocker #3: FAIL-graded STL or missing .scad source MUST set status=="failed",
+    # and missing/changes review MUST keep review_passed==False & verified_export==False!
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    sid = "scan_r6_gate"
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_r6_01"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    scan_stl = out_dir / "calibrated_part_mm.stl"
+    trimesh.creation.box(extents=[40.0, 40.0, 20.0]).export(scan_stl)
+    (sdir / "session.json").write_text(json.dumps({"id": sid, "name": "R6 Gate Part"}), encoding="utf-8")
+
+    # 1) Wrong-sized STL (FAIL grade) -> status MUST be "failed", promoted MUST be False
+    wrong_stl = job_dir / "rebuilt_cad_mm.stl"
+    trimesh.creation.box(extents=[5.0, 5.0, 5.0]).export(wrong_stl)
+    job_fail = {"id": "cad_r6_01", "scan_id": sid, "status": "running", "require_review": True, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=job_fail, job_id="cad_r6_01", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job_dir, mesh_path=scan_stl, rebuilt_stl=wrong_stl,
+            part_name="R6 Gate Part", cad_adapter="solidcraft", label="Claude Code",
+        )
+    )
+    assert job_fail["status"] == "failed", f"FAIL-graded CAD must fail job, got {job_fail['status']}"
+    assert job_fail["promoted"] is False
+    assert job_fail["review_passed"] is False
+    assert job_fail["verified_export"] is False
+
+    # 2) Accurate STL with openscad adapter but NO .scad source file -> status MUST be "failed"
+    trimesh.creation.box(extents=[40.0, 40.0, 20.0]).export(wrong_stl)
+    job_noscad = {"id": "cad_r6_02", "scan_id": sid, "status": "running", "require_review": True, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=job_noscad, job_id="cad_r6_02", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job_dir, mesh_path=scan_stl, rebuilt_stl=wrong_stl,
+            part_name="R6 Gate Part", cad_adapter="openscad", label="Claude Code",
+        )
+    )
+    assert job_noscad["status"] == "failed"
+    assert job_noscad["editable_source_missing"] is True
+
+    # 3) Accurate STL + .scad source, but NO independent review recorded -> review_passed=False & verified_export=False
+    (job_dir / "model.scad").write_text("cube([40,40,20], center=true);\n", encoding="utf-8")
+    job_norev = {"id": "cad_r6_03", "scan_id": sid, "status": "running", "require_review": True, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=job_norev, job_id="cad_r6_03", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job_dir, mesh_path=scan_stl, rebuilt_stl=wrong_stl,
+            part_name="R6 Gate Part", cad_adapter="openscad", label="Claude Code",
+        )
+    )
+    assert job_norev["status"] == "completed"
+    assert job_norev["review_verdict"] == "missing"
+    assert job_norev["review_passed"] is False
+    assert job_norev["verified_export"] is False
+
+    # Blocker #3 frontend check: renderCadStageTrack checks real review_passed & verified_export
+    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    assert "job.review_passed" in idx_txt
+    assert "job.verified_export" in idx_txt
+
+
+def test_round6_medium1_medium2_bundle_includes_stl_and_noisy_plates_stay_watertight(tmp_path: Path) -> None:
+    from shapely.geometry import Point, Polygon
+
+    # Medium #1: verify_deliverables_bundle includes sibling .stl alongside .3mf
+    meshkit_src = str(Path("tools/meshkit/src").resolve())
+    if meshkit_src not in sys.path:
+        sys.path.insert(0, meshkit_src)
+    from meshkit.bundle import verify_deliverables_bundle
+
+    out_d = tmp_path / "bundle_out"
+    out_d.mkdir()
+    box = trimesh.creation.box(extents=[20.0, 20.0, 10.0])
+    box.export(out_d / "rebuilt_cad_mm.3mf")
+    box.export(out_d / "rebuilt_cad_mm.stl")
+    rep = verify_deliverables_bundle(out_d, prefix="rebuilt_cad_mm", run_dir=None, require_review=False)
+    assert "mesh" in rep["found"] and rep["found"]["mesh"].endswith(".3mf")
+    assert "mesh_stl" in rep["found"] and rep["found"]["mesh_stl"].endswith(".stl")
+    assert any(p.endswith("rebuilt_cad_mm.stl") for p in rep["file_hashes"])
+
+    # Medium #2: 0.12, 0.20, 0.30 mm 3D vertex noise on thin 12-hole plates closes watertight without volume collapse!
+    outer = Polygon([(-50, -50), (50, -50), (50, 50), (-50, 50)])
+    centers = [(-30 + i * 20, -25 + j * 25) for i in range(4) for j in range(3)]
+    poly = outer
+    for cx, cy in centers:
+        poly = poly.difference(Point(cx, cy).buffer(3.5, quad_segs=16))
+    solid = trimesh.creation.extrude_polygon(poly, 8.0)
+    keep = solid.face_normals[:, 2] > -0.95
+    open_m = trimesh.Trimesh(vertices=solid.vertices.copy(), faces=solid.faces[keep], process=True)
+    for sigma in (0.12, 0.20, 0.30):
+        rng = np.random.default_rng(42)
+        v = open_m.vertices.copy() + rng.normal(0.0, sigma, size=open_m.vertices.shape)
+        noisy = trimesh.Trimesh(vertices=v, faces=open_m.faces, process=True)
+        closed, info = close_mesh_watertight(noisy, taubin_iterations=0)
+        assert info["is_watertight"] is True, f"sigma={sigma} not watertight"
+        assert 0.90 <= closed.volume / solid.volume <= 1.25, f"sigma={sigma} collapsed: {closed.volume}/{solid.volume}"
+        _, idx_ray, _ = closed.ray.intersects_location(
+            np.array([[cx, cy, -5.0] for cx, cy in centers]),
+            np.tile([0.0, 0.0, 1.0], (len(centers), 1)),
+        )
+        assert len(set(idx_ray.tolist())) == 0, f"sigma={sigma} capped through-holes!"
+
 
 
 
