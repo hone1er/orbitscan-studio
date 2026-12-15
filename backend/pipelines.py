@@ -894,6 +894,15 @@ async def _execute_steps_from(
                 step_res["message"] = str(
                     detail.get("message") or raw_result.get("message") or "Extension paused waiting for input"
                 )
+                oq = detail.get("open_questions") or raw_result.get("open_questions") or []
+                if isinstance(oq, list):
+                    step_res["open_questions"] = [str(q) for q in oq if str(q).strip()]
+                fails = detail.get("failures") or raw_result.get("failures") or []
+                if isinstance(fails, list):
+                    step_res["failures"] = [str(f) for f in fails if str(f).strip()]
+                warns = detail.get("warnings") or raw_result.get("warnings") or []
+                if isinstance(warns, list):
+                    step_res["warnings"] = [str(w) for w in warns if str(w).strip()]
                 step_res["outputs"] = _normalize_step_outputs(
                     job_id, cur_status, detail, raw_result, step_res["artifacts"]
                 )

@@ -972,7 +972,7 @@ class RigController:
             finally:
                 self.busy = False
 
-    async def stop(self) -> Dict[str, Any]:
+    async def stop(self, timeout_s: float = 2.0) -> Dict[str, Any]:
         self._stop_requested = True
         if not self.connected or not self.url:
             self.busy = False
@@ -983,7 +983,12 @@ class RigController:
             return self.status_dict()
         try:
             client = self._get_client()
-            resp = await client.post(f"{self.url}/stop", json={}, headers=self._headers(self.url), timeout=5.0)
+            resp = await client.post(
+                f"{self.url}/stop",
+                json={},
+                headers=self._headers(self.url),
+                timeout=max(0.5, float(timeout_s)),
+            )
             if resp.status_code != 200:
                 detail = (resp.text or f"HTTP {resp.status_code}").strip()[:200]
                 self.last_error = f"ESP32 emergency stop failed (HTTP {resp.status_code}): {detail}"

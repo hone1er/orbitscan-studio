@@ -394,18 +394,61 @@ class HubState:
                 return sid
         return None
 
-    async def emergency_stop_rig(self, attempts: int = 3) -> Dict:
-        """Issue emergency rig stop with rapid retries; raises if all attempts fail."""
+    async def emergency_stop_rig(
+        self,
+        attempts: int = 3,
+        session_id: Optional[str] = None,
+        timeout_s: float = 1.8,
+    ) -> Dict:
+        """Issue emergency rig stop with fast timeout; alert immediately on first failure while retrying."""
         last_exc: Optional[Exception] = None
+        alerted = False
         for idx in range(max(1, int(attempts))):
             try:
-                return await self.rig.stop()
+                stop_params = inspect.signature(self.rig.stop).parameters
+                if "timeout_s" in stop_params:
+                    st = await self.rig.stop(timeout_s=timeout_s)
+                else:
+                    st = await self.rig.stop()
+                # Clear any prior stop_failed banner/state on successful stop (R3 Item 11)
+                had_failure = alerted
+                for sid, scan_st in list(self.auto_scans.items()):
+                    if isinstance(scan_st, dict) and (session_id is None or sid == session_id):
+                        if scan_st.get("stop_failed") or scan_st.get("status") == "stop_failed":
+                            had_failure = True
+                            scan_st["stop_failed"] = False
+                            scan_st["stop_error"] = None
+                            scan_st["error"] = None
+                            if scan_st.get("status") == "stop_failed":
+                                scan_st["status"] = "stopped"
+                                scan_st["message"] = "Rig emergency stop confirmed — halted safely."
+                if had_failure:
+                    await self._broadcast_stop_recovered(session_id)
+                return st
             except Exception as exc:
                 last_exc = exc
+                if not alerted:
+                    alerted = True
+                    # Warn operator on the FIRST failure (~1.8 s) rather than waiting 15 s (R3 Item 11)
+                    await self._broadcast_stop_failure(str(exc), session_id)
                 if idx + 1 < attempts:
                     await asyncio.sleep(0.15)
         assert last_exc is not None
         raise last_exc
+
+    async def _broadcast_stop_recovered(self, session_id: Optional[str] = None) -> None:
+        ev = {
+            "type": "rig_stop_recovered",
+            "session_id": session_id,
+            "message": "Rig emergency stop confirmed — halted safely.",
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        }
+        await self._push_rig_sse("rig_stop_recovered", ev)
+        targets = set(self.clients.keys())
+        if session_id:
+            targets.add(session_id)
+        for sid in targets:
+            await self.broadcast(sid, ev)
 
     async def _broadcast_stop_failure(self, err_text: str, session_id: Optional[str] = None) -> None:
         alert = {
@@ -433,7 +476,7 @@ class HubState:
                     affected_sids.append(sid)
             stop_err: Optional[str] = None
             try:
-                await self.emergency_stop_rig(attempts=3)
+                await self.emergency_stop_rig(attempts=3, session_id=affected_sids[0] if affected_sids else None)
             except Exception as exc:
                 stop_err = str(exc)
                 for sid in affected_sids:
@@ -444,7 +487,6 @@ class HubState:
                         st_obj["status"] = "stop_failed"
                         st_obj["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_err}"
                         st_obj["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
-                await self._broadcast_stop_failure(stop_err, affected_sids[0] if affected_sids else None)
             rig_st = self.rig.status_dict()
             for sid, state in list(self.auto_scans.items()):
                 if isinstance(state, dict) and (state.get("stop_requested") or state.get("stop_failed")):
@@ -549,6 +591,15 @@ def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
 
     if has_model:
         is_cal = bool(isinstance(metrology, dict) and metrology.get("calibrated"))
+        cal_method = str(metrology.get("calibration_method") or "") if isinstance(metrology, dict) else ""
+        if cal_method == "imported_mesh_native_units":
+            return {
+                "step": 3,
+                "ready_to_build": True,
+                "tone": "success",
+                "headline": "Imported 3D Mesh Ready (Native Millimeters)",
+                "hint": "Inspect your imported mesh on the 10 mm grid, send it straight to AI Mesh → CAD, or use 'Set 1 Known Dimension (mm)' if the file used inches or meters.",
+            }
         if is_cal:
             return {
                 "step": 3,
@@ -864,14 +915,14 @@ def _normalize_origin_tuple(raw: str) -> Optional[tuple[str, str, int]]:
     """Parse an Origin URL into (scheme, lowercase_host, effective_port)."""
     try:
         parsed = urllib.parse.urlparse(raw.strip())
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").strip().lower()
+        if scheme not in ("http", "https") or not host:
+            return None
+        port = parsed.port or (443 if scheme == "https" else 80)
+        return (scheme, host, int(port))
     except ValueError:
         return None
-    scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").strip().lower()
-    if scheme not in ("http", "https") or not host:
-        return None
-    port = parsed.port or (443 if scheme == "https" else 80)
-    return (scheme, host, int(port))
 
 
 def _configured_cors_origin_tuples() -> Set[tuple[str, str, int]]:
@@ -3006,7 +3057,7 @@ async def stop_auto_scan(session_id: str) -> Dict:
         state["stop_requested"] = True
         state["message"] = "Stopping Auto-Scan safely..."
     try:
-        rig_st = await hub.emergency_stop_rig(attempts=3)
+        rig_st = await hub.emergency_stop_rig(attempts=3, session_id=session_id)
     except Exception as exc:
         err_txt = str(exc)
         if state:
@@ -3015,12 +3066,18 @@ async def stop_auto_scan(session_id: str) -> Dict:
             state["status"] = "stop_failed"
             state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {err_txt}"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
-        await hub._broadcast_stop_failure(err_txt, session_id)
         await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
         raise HTTPException(
             status_code=502,
             detail=f"STOP FAILED: CUT POWER TO RIG IMMEDIATELY ({err_txt})",
         ) from exc
+    if state:
+        state["stop_failed"] = False
+        state["stop_error"] = None
+        if state.get("status") == "stop_failed":
+            state["status"] = "stopped"
+            state["error"] = None
+            state["message"] = "Auto-Scan stopped safely."
     await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     return state or {"status": "idle"}
 
@@ -3573,6 +3630,8 @@ async def _run_reconstruction_pipeline(
             engine_completed = False
             terminated_after_complete = False
             engine_errors: List[str] = []
+            non_json_lines: List[str] = []
+            invalid_sample_notes: List[str] = []
             artifact_ready_count = 0
 
             try:
@@ -3634,11 +3693,18 @@ async def _run_reconstruction_pipeline(
                     try:
                         ev = json.loads(text)
                     except Exception:
+                        non_json_lines.append(text)
                         job["log"].append(text)
                         await push_job()
                         continue
 
                     etype = ev.get("event")
+                    if etype == "invalid_sample":
+                        reason = str(ev.get("reason") or "invalid sample")
+                        invalid_sample_notes.append(reason)
+                        job["log"].append(f"Invalid sample ({ev.get('id', '?')}): {reason}")
+                        await push_job()
+                        continue
                     if etype == "progress":
                         frac = max(0.0, min(1.0, float(ev.get("fraction", 0.0))))
                         _set_progress(0.12 + 0.73 * frac)
@@ -3677,8 +3743,25 @@ async def _run_reconstruction_pipeline(
                 if engine_errors:
                     raise RuntimeError(f"RealityKit engine reported error: {'; '.join(engine_errors)[:400]}")
                 if rc != 0 and not terminated_after_complete:
-                    err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
-                    raise RuntimeError(f"RealityKit engine exited with code {rc}: {err_txt[:400]}")
+                    err_txt = (
+                        (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+                        if proc.stderr
+                        else ""
+                    )
+                    cause_parts: List[str] = []
+                    if err_txt:
+                        cause_parts.append(err_txt[:400])
+                    if not cause_parts and non_json_lines:
+                        cause_parts.append(" | ".join(non_json_lines[-3:])[:320])
+                    if invalid_sample_notes:
+                        cause_parts.append(
+                            f"{len(invalid_sample_notes)} invalid sample(s): {'; '.join(invalid_sample_notes[:3])[:220]}"
+                        )
+                    if not cause_parts:
+                        cause_parts.append(
+                            "RealityKit did not report stderr details (check Apple Silicon GPU support, photo sharpness/overlap, or try Balanced/Medium detail)"
+                        )
+                    raise RuntimeError(f"RealityKit engine exited with code {rc}: {'; '.join(cause_parts)}")
                 has_raw_obj = any((raw_out / "obj").glob("*.obj")) if (raw_out / "obj").is_dir() else False
                 if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
                     raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
