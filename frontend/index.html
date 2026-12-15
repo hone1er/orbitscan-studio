@@ -9862,7 +9862,17 @@
         if (resBox) {
           resBox.style.display = "block";
           const reason = out.handoff_reason || "Copy the grounded revision prompt below and paste it into your external AI CAD agent.";
-          resBox.innerHTML = `<b>Saved Revision #${escHtml(String(out.revision || 1))}</b> (${nCallouts} callout circle(s) detected &amp; saved to job artifacts). ${escHtml(reason)}`;
+          const needsExecConsent = /1-Click Agent Execution is OFF/i.test(reason) && cadAgentStatus?.code_exec_source !== "env_disabled";
+          resBox.innerHTML = `<b>Saved Revision #${escHtml(String(out.revision || 1))}</b> (${nCallouts} callout circle(s) detected &amp; saved to job artifacts). ${escHtml(reason)}`
+            + (needsExecConsent ? `<div style="margin-top:8px;"><button type="button" id="btnAnnotateEnableAndSend" class="sm emerald">✓ Allow Local Agent Runs &amp; Send Now</button></div>` : "");
+          if (needsExecConsent) {
+            document.getElementById("btnAnnotateEnableAndSend")?.addEventListener("click", async (ev) => {
+              await grantLocalAgentExecConsent(ev.currentTarget);
+              if (cadAgentStatus?.code_exec_enabled) {
+                document.getElementById("btnSubmitCadAnnotation")?.click();
+              }
+            });
+          }
         }
         if (copyBtn) copyBtn.style.display = "inline-flex";
         showToast("Annotated Revision Saved", `Detected ${nCallouts} visual callout(s) — ${out.handoff_reason || "ready for agent handoff."}`, "ok");
