@@ -359,7 +359,7 @@ def test_cad_connection_test_validates_cad_settings_and_probes_mcp_url(
             )
             assert r_bad.status_code == 400
 
-            # 2. Unreachable mcp_url -> cad.ok is False while top-level ok preserves ai_ok (True)
+            # 2. Before any external MCP agent connects, external_agent reports ai.ok=False (no fake green tick!)
             r_down = client.post(
                 "/api/cad-agent/test-connection",
                 json={
@@ -371,9 +371,28 @@ def test_cad_connection_test_validates_cad_settings_and_probes_mcp_url(
             )
             assert r_down.status_code == 200, r_down.text
             down_data = r_down.json()
-            assert down_data["ok"] is True
-            assert down_data["ai"]["ok"] is True
+            assert down_data["ok"] is False
+            assert down_data["ai"]["ok"] is False
             assert down_data["cad"]["ok"] is False
+
+            # 2b. Once an external MCP agent registers a live heartbeat, ai.ok becomes True while unreachable cad.ok stays False
+            from backend.mcp_mesh_tools import heartbeat_mcp_agent
+
+            heartbeat_mcp_agent("test-mcp-client", client_version="1.0")
+            r_down2 = client.post(
+                "/api/cad-agent/test-connection",
+                json={
+                    "ai_provider": "external_agent",
+                    "cad_adapter": "fusion360",
+                    "cad_settings": {"mcp_url": f"http://127.0.0.1:{closed_port}/mcp"},
+                },
+                headers=hdr,
+            )
+            assert r_down2.status_code == 200, r_down2.text
+            down_data2 = r_down2.json()
+            assert down_data2["ok"] is True
+            assert down_data2["ai"]["ok"] is True
+            assert down_data2["cad"]["ok"] is False
             assert down_data["cad"]["adapter"] == "fusion360"
 
             # 3. Reachable mcp_url -> cad.ok is True and top-level ok tracks ai_ok
@@ -430,9 +449,12 @@ def test_orbitscan_mcp_stdio_handles_notifications_and_all_six_tools(tmp_path: P
     ]
     stdin_payload = "\n".join(json.dumps(m) for m in messages) + "\n"
 
+    sub_env = dict(os.environ)
+    sub_env["ORBITSCAN_SCANS_DIR"] = str(tmp_path / "scans")
     proc = subprocess.run(
         [str(mcp_bin)],
         cwd=str(ROOT),
+        env=sub_env,
         input=stdin_payload,
         capture_output=True,
         text=True,
@@ -452,6 +474,11 @@ def test_orbitscan_mcp_stdio_handles_notifications_and_all_six_tools(tmp_path: P
         "compare_cad_to_scan",
         "qa_printability",
         "render_comparison_views",
+        "heartbeat_mcp_agent",
+        "list_pending_cad_jobs",
+        "claim_cad_job",
+        "report_cad_progress",
+        "submit_cad_result",
     }
 
     call_out = json.loads(responses[2]["result"]["content"][0]["text"])

@@ -1132,8 +1132,8 @@
     </div>
   </header>
 
-  <!-- Persistent Emergency Stop Failure Alert Banner (H2) -->
-  <div id="rigStopFailedBanner" role="alert" aria-live="assertive" style="display:none;margin:10px 16px 0;padding:12px 16px;border-radius:12px;background:rgba(127,29,29,0.95);border:2px solid #ef4444;color:#fef2f2;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;box-shadow:0 8px 24px rgba(239,68,68,0.35);">
+  <!-- Persistent Emergency Stop Failure Alert Banner (H2 / R3 Item 11: fixed viewport overlay) -->
+  <div id="rigStopFailedBanner" role="alert" aria-live="assertive" style="display:none;position:fixed;top:12px;left:16px;right:16px;z-index:9999;padding:12px 16px;border-radius:12px;background:rgba(127,29,29,0.98);border:2px solid #ef4444;color:#fef2f2;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;box-shadow:0 12px 32px rgba(239,68,68,0.45);">
     <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:220px;">
       <span style="font-size:20px;" aria-hidden="true">🚨</span>
       <div>
@@ -1767,9 +1767,11 @@
             <div class="field">
               <label for="cadAiProvider">AI Provider</label>
               <select id="cadAiProvider" aria-label="AI Provider">
-                <optgroup label="External Coding Agents &amp; Harnesses">
-                  <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
-                  <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini / Cursor)</option>
+                <optgroup label="Local Coding Agents &amp; Harnesses (MCP + Skills)">
+                  <option value="claude_code">Claude Code CLI (Direct)</option>
+                  <option value="opencode">OpenCode CLI (Direct)</option>
+                  <option value="t3_code">T3 Code Harness (Antigravity / Claude / OpenCode / Codex)</option>
+                  <option value="external_agent">External MCP Agent (Generic MCP · Cursor / Windsurf / Codex)</option>
                 </optgroup>
                 <optgroup label="Local Models (Private · Zero API Cost)">
                   <option value="ollama">Ollama (Local · 127.0.0.1:11434)</option>
@@ -2770,8 +2772,10 @@
             <div class="field">
               <label for="onboardAiProvider">AI Provider / Harness</label>
               <select id="onboardAiProvider" aria-label="Onboarding AI Provider">
-                <option value="t3_code">T3 Code Harness (Antigravity / Claude / Codex)</option>
-                <option value="external_agent">External Agent CLI (Claude Code / Codex / Gemini)</option>
+                <option value="claude_code">Claude Code CLI (Direct)</option>
+                <option value="opencode">OpenCode CLI (Direct)</option>
+                <option value="t3_code">T3 Code Harness (Antigravity / Claude / OpenCode / Codex)</option>
+                <option value="external_agent">External MCP Agent (Generic MCP)</option>
                 <option value="ollama">Ollama (Local)</option>
                 <option value="lmstudio">LM Studio (Local)</option>
                 <option value="openai">OpenAI (Cloud)</option>
@@ -2821,8 +2825,14 @@
             <span id="onboardExecModeBadge" class="badge b-a" style="font-size:11px;">Checking execution mode…</span>
           </div>
 
-          <div id="onboardExecHintBox" class="panel-sub" style="display:none;padding:9px 12px;font-size:11.5px;color:#fde68a;border-color:rgba(245,158,11,0.42);background:rgba(245,158,11,0.08);line-height:1.45;">
-            <b>Handoff Mode Active:</b> For security, live 1-click in-app execution is opt-in. To let OrbitScan launch T3 Code threads automatically inside the app, start OrbitScan with: <code style="user-select:all;">ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 ./start_studio.sh</code>
+          <div id="onboardExecHintBox" class="panel-sub" style="display:none;padding:9px 12px;font-size:11.5px;color:#fde68a;border-color:rgba(245,158,11,0.42);background:rgba(245,158,11,0.08);line-height:1.45;gap:8px;">
+            <div>
+              <b>Local Execution Consent (Off by Default):</b> OrbitScan only launches local agent CLIs or CAD compilers when you explicitly authorize it.
+            </div>
+            <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btnOnboardEnableExec" class="sm emerald">✓ Allow Local Agent Runs on This Mac</button>
+              <span id="onboardExecConsentNote" style="font-size:11px;color:var(--muted);">Or start via <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 ./start_studio.sh</code></span>
+            </div>
           </div>
 
           <div class="row-auto" style="justify-content:space-between;gap:10px;padding-top:2px;">
@@ -2940,12 +2950,16 @@
       </div>
       <div class="alerts-body">
         <div style="font-size:12.5px;color:var(--muted);">
-          Drop this into <b>Claude Code</b>, <b>Codex</b>, <b>Gemini CLI</b>, <b>Cursor</b>, or <b>Antigravity</b> to give any coding agent OrbitScan's deterministic mesh analysis tools + your selected CAD MCP server.
+          Uses resolved absolute paths to this project's Python and scripts so <b>Claude Code</b>, <b>OpenCode</b>, <b>Codex</b>, <b>Cursor</b>, and <b>Antigravity</b> connect immediately.
+        </div>
+        <div class="row-auto" style="gap:6px;">
+          <button type="button" id="btnMcpTabStandard" class="sm primary">Claude Code / Cursor (mcp.json)</button>
+          <button type="button" id="btnMcpTabOpenCode" class="sm ghost">OpenCode (opencode.json)</button>
         </div>
         <pre id="mcpJsonPre" class="ext-log" style="max-height:290px;">Loading mcp.json…</pre>
         <div id="mcpSkillPathsBox" style="font-size:11.5px;color:var(--muted);"></div>
         <div class="row-auto" style="justify-content:flex-end;gap:8px;">
-          <button type="button" id="btnCopyMcpJson" class="primary">Copy mcp.json</button>
+          <button type="button" id="btnCopyMcpJson" class="primary">Copy Config JSON</button>
         </div>
       </div>
     </div>
@@ -3661,15 +3675,23 @@
     function renderCoaching(coaching, sessionObj = currentSession) {
       if (!coaching) return;
       const banner = document.getElementById("coachBanner");
-      const isUncalibratedDone = Boolean(sessionObj?.metrology && sessionObj.metrology.calibrated === false);
-      const tone = isUncalibratedDone ? "warn" : coaching.tone;
+      const calMethod = String(sessionObj?.metrology?.calibration_method || "");
+      const isImportedMesh = calMethod === "imported_mesh_native_units";
+      const isUncalibratedDone = Boolean(
+        sessionObj?.metrology && sessionObj.metrology.calibrated === false && !isImportedMesh
+      );
+      const tone = isImportedMesh ? "success" : (isUncalibratedDone ? "warn" : coaching.tone);
       banner.className = "coach-banner" + (tone === "success" ? " success" : tone === "warn" ? " warn" : "");
-      document.getElementById("coachHeadline").textContent = isUncalibratedDone
-        ? "Uncalibrated Handheld STL Ready — Set 1 Known Dimension (mm)"
-        : coaching.headline;
-      document.getElementById("coachHint").textContent = isUncalibratedDone
-        ? "No ArUco mat was detected. Use the 1-Click 'Set 1 Known Dimension (mm)' card above the 3D Viewport to snap exact 1:1 millimeter scale."
-        : coaching.hint;
+      document.getElementById("coachHeadline").textContent = isImportedMesh
+        ? "Imported 3D Mesh Ready (Native Millimeters)"
+        : isUncalibratedDone
+          ? "Uncalibrated Handheld STL Ready — Set 1 Known Dimension (mm)"
+          : coaching.headline;
+      document.getElementById("coachHint").textContent = isImportedMesh
+        ? "Imported mesh loaded in native mm units. Inspect on the 10 mm grid, send straight to AI Mesh → CAD, or use 'Set 1 Known Dimension (mm)' if your file used inches or meters."
+        : isUncalibratedDone
+          ? "No ArUco mat was detected. Use the 1-Click 'Set 1 Known Dimension (mm)' card above the 3D Viewport to snap exact 1:1 millimeter scale."
+          : coaching.hint;
       const s = coaching.step || 1;
       [document.getElementById("step1Pill"), document.getElementById("step2Pill"), document.getElementById("step3Pill")].forEach((p, idx) => {
         const n = idx + 1;
@@ -4421,8 +4443,11 @@
         msgEl.style.color = (autoScan.stop_failed || autoScan.status === "stop_failed" || autoScan.status === "failed") ? "#fca5a5" : "";
         if (autoScan.stop_failed || autoScan.status === "stop_failed") {
           showRigStopFailedAlert(autoScan.stop_error || autoScan.error || "Rig did not confirm emergency halt.");
-        } else if (prevStatus === "running" && autoScan.status === "completed") {
-          showToast("Auto-Scan Complete ✓", autoScan.message || "360° scan finished.", "ok", 6000);
+        } else if (autoScan.status === "stopped" || autoScan.status === "completed") {
+          hideRigStopFailedAlert();
+          if (prevStatus === "running" && autoScan.status === "completed") {
+            showToast("Auto-Scan Complete ✓", autoScan.message || "360° scan finished.", "ok", 6000);
+          }
         } else if (prevStatus === "running" && autoScan.status === "failed") {
           showToast("Auto-Scan Failed", autoScan.error || autoScan.message || "Auto-Scan did not complete.", "error", 8000);
         }
@@ -4490,6 +4515,9 @@
           renderRigState(msg.rig, null);
         } else if (msg.type === "rig_stop_failed") {
           showRigStopFailedAlert(msg.error || msg.message || "Rig did not confirm emergency stop.");
+        } else if (msg.type === "rig_stop_recovered") {
+          hideRigStopFailedAlert();
+          showToast("Rig Stop Confirmed ✓", msg.message || "Rig halted safely.", "ok", 4500);
         } else if (msg.type === "pipelines_triggered" && Array.isArray(msg.runs) && msg.runs.length) {
           showToast(
             "Pipeline Triggered",
@@ -4518,6 +4546,31 @@
       };
     }
 
+    function syncCrossTabSessionSelects(sid) {
+      if (!sid) return;
+      ["cadScanSelect", "extSessionSelect", "pipeSessionSelect"].forEach(elId => {
+        const sel = document.getElementById(elId);
+        if (sel && Array.from(sel.options).some(o => o.value === sid)) {
+          sel.value = sid;
+        }
+      });
+      if (typeof updateExtSessionSummary === "function") updateExtSessionSummary();
+      // If user switched to a different scan and no CAD job is actively running, align active CAD job to this scan
+      if (cadAgentStatus && Array.isArray(cadAgentStatus.recent_jobs)) {
+        const activeJobObj = cadAgentStatus.recent_jobs.find(j => j.id === activeCadJobId);
+        const isLive = activeJobObj && ["running", "waiting_input"].includes(String(activeJobObj.status || "").toLowerCase());
+        if (!isLive && (!activeJobObj || activeJobObj.scan_id !== sid)) {
+          const match = cadAgentStatus.recent_jobs.find(j => j.scan_id === sid);
+          if (match && match.id) {
+            selectCadAgentJob(match.id);
+          } else {
+            activeCadJobId = null;
+            stopCadAgentJobPoll();
+          }
+        }
+      }
+    }
+
     async function loadSession(sid, switched = false) {
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
       if (!resp.ok) {
@@ -4525,8 +4578,12 @@
         return;
       }
       const s = await resp.json();
+      const didSwitch = switched || currentSession?.id !== s.id;
       try { localStorage.setItem("orbitscan_last_session_id", s.id); } catch (_) {}
-      renderSession(s, { switchedSession: switched || currentSession?.id !== s.id });
+      renderSession(s, { switchedSession: didSwitch });
+      if (didSwitch) {
+        syncCrossTabSessionSelects(s.id);
+      }
       connectStudioWS(sid);
     }
 
@@ -4861,10 +4918,12 @@
       showToast("STOP FAILED — CUT POWER!", detail || "Rig did not confirm emergency halt. Unplug power immediately!", "error", 15000);
     }
 
-    document.getElementById("btnDismissStopAlert")?.addEventListener("click", () => {
+    function hideRigStopFailedAlert() {
       const banner = document.getElementById("rigStopFailedBanner");
       if (banner) banner.style.display = "none";
-    });
+    }
+
+    document.getElementById("btnDismissStopAlert")?.addEventListener("click", hideRigStopFailedAlert);
 
     async function startMotorizedAutoScan(fromPhysicalButton = false) {
       if (!currentSession) {
@@ -4922,6 +4981,7 @@
           return;
         }
         const st = await res.json().catch(() => null);
+        hideRigStopFailedAlert();
         if (st) renderRigState(null, st);
         showToast("Stopping Auto-Scan…", "Rig emergency stop confirmed — halted in place.", "warn");
       } catch (err) {
@@ -5474,9 +5534,9 @@
 
     function extStatusBadgeClass(status) {
       const s = String(status || "").toLowerCase();
-      if (["done", "complete", "completed", "success", "handoff", "ready"].includes(s)) return "b-pass";
-      if (["need_help", "needs_input", "waiting", "paused"].includes(s)) return "b-warn";
-      if (["error", "failed", "aborted"].includes(s)) return "b-reject";
+      if (["done", "complete", "completed", "success", "ready"].includes(s)) return "b-pass";
+      if (["need_help", "needs_input", "waiting", "waiting_input", "waiting_for_agent", "handoff_ready", "handoff", "paused"].includes(s)) return "b-warn";
+      if (["error", "failed", "aborted", "cancelled"].includes(s)) return "b-reject";
       return "b-a";
     }
 
@@ -6354,7 +6414,22 @@
       if (run.status === "waiting_input") {
         const pausedStep = (run.step_results || [])[run.paused_step_index ?? 0];
         resumeBox.style.display = "flex";
-        resumePrompt.textContent = pausedStep?.message || `Step ${(run.paused_step_index ?? 0) + 1} (${pausedStep?.extension_id || "extension"}) is paused waiting for your reply.`;
+        const reasons = [];
+        if (Array.isArray(pausedStep?.open_questions) && pausedStep.open_questions.length) {
+          reasons.push(pausedStep.open_questions.join(" "));
+        }
+        if (Array.isArray(pausedStep?.failures) && pausedStep.failures.length) {
+          reasons.push(`Failures: ${pausedStep.failures.join("; ")}`);
+        }
+        if (Array.isArray(pausedStep?.warnings) && pausedStep.warnings.length && !reasons.length) {
+          reasons.push(`Warnings: ${pausedStep.warnings.join("; ")}`);
+        }
+        if (pausedStep?.message && !reasons.some(r => r.includes(pausedStep.message))) {
+          reasons.push(pausedStep.message);
+        }
+        resumePrompt.textContent = reasons.length
+          ? reasons.join(" — ")
+          : `Step ${(run.paused_step_index ?? 0) + 1} (${pausedStep?.extension_id || "extension"}) is paused waiting for your reply.`;
       } else {
         resumeBox.style.display = "none";
       }
@@ -8030,6 +8105,13 @@
           showRigStopFailedAlert(ev.error || ev.message || "Rig did not confirm emergency stop.");
         } catch (_) {}
       });
+      es.addEventListener("rig_stop_recovered", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          hideRigStopFailedAlert();
+          showToast("Rig Stop Confirmed ✓", ev.message || "Rig halted safely.", "ok", 4500);
+        } catch (_) {}
+      });
       es.onerror = () => {
         if (rigEventSource !== es) return;
         try { es.close(); } catch (_) {}
@@ -8058,6 +8140,45 @@
       return MODEL_FRIENDLY_LABELS[slug] ? `${MODEL_FRIENDLY_LABELS[slug]} — ${slug}` : slug;
     }
 
+    let cachedLocalModels = null;
+    let cadConnectorFormDirty = false;
+    let lastDisplayedCadJob = null;
+    let lastMcpConfigData = null;
+    let activeMcpConfigTab = "standard";
+
+    async function ensureLocalModelsLoaded(force = false) {
+      if (cachedLocalModels && !force) return cachedLocalModels;
+      try {
+        const res = await fetch("/api/cad-agent/local-models");
+        if (res.ok) {
+          cachedLocalModels = await res.json();
+        }
+      } catch (_) {}
+      return cachedLocalModels;
+    }
+
+    async function grantLocalAgentExecConsent(btnEl) {
+      const ok = window.confirm(
+        "Allow OrbitScan Studio to launch local AI agent CLIs (Claude Code, OpenCode, T3 Code) and local CAD compilers on this Mac?\n\n"
+        + "This is OFF by default for security and can be turned off at any time."
+      );
+      if (!ok) return;
+      await withButtonBusy(btnEl, "Enabling…", async () => {
+        const res = await fetch("/api/cad-agent/execution-consent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true, acknowledged_risk: true }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not enable local execution", err.detail || res.statusText, "error", 7000);
+          return;
+        }
+        await fetchCadAgentStatus(false);
+        showToast("1-Click Agent Execution Enabled ✓", "OrbitScan can now run your selected local AI & CAD tools directly.", "ok", 5000);
+      });
+    }
+
     function syncOnboardingStep2UI(preferDetected = false) {
       const data = cadAgentStatus;
       const aiSel = document.getElementById("onboardAiProvider");
@@ -8075,7 +8196,10 @@
 
       if (badgesEl) {
         const pills = [];
-        if (det.t3_code) pills.push(`<span class="badge b-pass">T3 Code CLI ✓</span>`);
+        if (det.claude_code) pills.push(`<span class="badge b-pass">Claude Code CLI ✓</span>`);
+        if (det.opencode) pills.push(`<span class="badge b-pass">OpenCode CLI ✓</span>`);
+        if (det.t3_code) pills.push(`<span class="badge b-pass">T3 Code (Antigravity/Claude/OpenCode) ✓</span>`);
+        if (det.ollama_installed) pills.push(`<span class="badge b-a">Ollama Installed</span>`);
         const availCads = adapters.filter(a => a.available);
         availCads.slice(0, 3).forEach(a => pills.push(`<span class="badge b-pass">${escHtml(a.name)} ✓</span>`));
         if (!pills.length) pills.push(`<span class="badge b-muted">Cloud API / External MCP Ready</span>`);
@@ -8086,7 +8210,7 @@
         const recCad = det.recommended_cad_adapter || "solidcraft";
         recBtn.textContent = recProv === "t3_code"
           ? `✨ Use Recommended (T3 + Neon + ${recCad === "solidcraft" ? "SolidCraft" : recCad})`
-          : `✨ Use Recommended (${recCad})`;
+          : `✨ Use Recommended (${recProv} + ${recCad})`;
       }
 
       // Label detected CAD programs cleanly inside dropdown
@@ -8109,7 +8233,24 @@
 
       const provId = aiSel.value || "t3_code";
       const provObj = (data?.providers || []).find(p => p.id === provId);
-      const models = provObj?.models?.length ? provObj.models : [provObj?.default_model || "antigravity:gemini-4-neon"];
+      let models = provObj?.models?.length ? [...provObj.models] : [provObj?.default_model || "antigravity:gemini-4-neon"];
+      // Prefer dynamically discovered installed models for Ollama, LM Studio, and OpenCode (R3 Item 5 & 6)
+      if (cachedLocalModels) {
+        const dyn = provId === "ollama" ? (cachedLocalModels.ollama?.models || [])
+          : provId === "lmstudio" ? (cachedLocalModels.lmstudio?.models || [])
+          : provId === "opencode" ? (cachedLocalModels.opencode?.models || [])
+          : [];
+        if (dyn.length) {
+          models = [...dyn, ...models.filter(m => !dyn.includes(m))];
+        }
+      }
+      if (["ollama", "lmstudio", "opencode"].includes(provId) && !cachedLocalModels) {
+        ensureLocalModelsLoaded(false).then(() => {
+          if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
+            syncOnboardingStep2UI(false);
+          }
+        });
+      }
       const prevModel = modelSel.value;
       modelSel.innerHTML = "";
       models.forEach(m => {
@@ -8131,23 +8272,34 @@
       }
 
       const codeExec = Boolean(data?.code_exec_enabled);
+      const isHarnessProv = ["t3_code", "claude_code", "opencode"].includes(provId);
       if (execBadge) {
-        if (provId === "t3_code" && codeExec) {
+        if (isHarnessProv && codeExec) {
           execBadge.className = "badge b-pass";
           execBadge.textContent = "⚡ Live 1-Click In-App Execution Active";
-        } else if (provId === "t3_code") {
+        } else if (isHarnessProv) {
           execBadge.className = "badge b-warn";
-          execBadge.textContent = "Handoff Mode (Set ALLOW_CAD_CODE_EXEC=1 for 1-Click)";
+          execBadge.textContent = "Execution Consent Needed for 1-Click Run";
         } else if (provId === "external_agent") {
           execBadge.className = "badge b-a";
-          execBadge.textContent = "Universal mcp.json Handoff";
+          execBadge.textContent = "External MCP Agent Bridge";
         } else {
           execBadge.className = "badge b-a";
-          execBadge.textContent = "Direct API / Local Endpoint";
+          execBadge.textContent = "Direct API / Local Model";
         }
       }
       if (execHint) {
-        execHint.style.display = (provId === "t3_code" && !codeExec) ? "block" : "none";
+        const showConsent = isHarnessProv && !codeExec;
+        execHint.style.display = showConsent ? "flex" : "none";
+        const enBtn = document.getElementById("btnOnboardEnableExec");
+        const noteEl = document.getElementById("onboardExecConsentNote");
+        if (enBtn) {
+          const lockedOff = data?.code_exec_source === "env_disabled";
+          enBtn.disabled = lockedOff;
+          if (noteEl && lockedOff) {
+            noteEl.textContent = "Locked OFF by host env ORBITSCAN_ALLOW_CAD_CODE_EXEC=0.";
+          }
+        }
       }
     }
 
@@ -8279,6 +8431,7 @@
     });
     document.getElementById("btnOnboardSavePrinter").addEventListener("click", (e) => saveDefaultPrinter(e.currentTarget, false));
 
+    document.getElementById("btnOnboardEnableExec")?.addEventListener("click", (e) => grantLocalAgentExecConsent(e.currentTarget));
     document.getElementById("btnOnboardTestConn").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Testing…", async () => {
       const provider = document.getElementById("onboardAiProvider").value;
       const model = document.getElementById("onboardAiModel")?.value || "";
@@ -8288,7 +8441,7 @@
       statusEl.style.color = "var(--muted)";
       statusEl.textContent = "Testing AI & CAD connectivity…";
       try {
-        const testBody = { ai_provider: provider, cad_adapter: adapter };
+        const testBody = { ai_provider: provider, model: model || undefined, cad_adapter: adapter };
         if (apiKey) testBody.api_key = apiKey;
         const res = await fetch("/api/cad-agent/test-connection", {
           method: "POST",
@@ -8308,14 +8461,23 @@
         }
         const aiOk = Boolean(out.ai?.ok ?? out.ok);
         const cadOk = Boolean(out.cad?.ok ?? out.cad?.available);
+        const compatOk = out.compatibility ? Boolean(out.compatibility.ok) : true;
         const aiTxt = out.ai?.message || (aiOk ? "AI Ready ✓" : "AI offline");
         const cadTxt = out.cad?.message || (cadOk ? "CAD Detected ✓" : "CAD unavailable");
-        statusEl.style.color = (aiOk && cadOk) ? "#34d399" : "#fbbf24";
-        statusEl.textContent = `${aiOk ? "✓" : "✕"} ${aiTxt} · ${cadOk ? "✓" : "✕"} ${cadTxt}`;
+        const compatSuffix = !compatOk && out.compatibility?.message ? ` · ⚠ ${out.compatibility.message}` : "";
+        statusEl.style.color = (aiOk && cadOk && compatOk) ? "#34d399" : "#fbbf24";
+        statusEl.textContent = `${aiOk ? "✓" : "✕"} ${aiTxt} · ${cadOk ? "✓" : "✕"} ${cadTxt}${compatSuffix}`;
+        if (Array.isArray(out.ai?.installed_models) && out.ai.installed_models.length) {
+          cachedLocalModels = cachedLocalModels || { ollama: { models: [] }, lmstudio: { models: [] }, opencode: { models: [] } };
+          if (provider === "ollama") cachedLocalModels.ollama = { online: true, models: out.ai.installed_models };
+          if (provider === "opencode") cachedLocalModels.opencode = { installed: true, models: out.ai.installed_models };
+          syncOnboardingStep2UI(false);
+        }
         document.getElementById("cadAiProvider").value = provider;
         if (model) document.getElementById("cadAiModel").value = model;
         selectedCadAdapter = adapter;
-        syncCadProviderFields();
+        cadConnectorFormDirty = true;
+        syncCadProviderFields(true);
         renderCadAdapters();
       } catch (err) {
         statusEl.style.color = "#fca5a5";
@@ -8328,6 +8490,7 @@
     // -----------------------------------------------------------------------
     const CLOUD_PROVIDERS = new Set(["openai", "anthropic", "google_gemini", "openrouter", "custom_openai"]);
     const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp_vllm"]);
+    const HARNESS_PROVIDERS = new Set(["t3_code", "claude_code", "opencode"]);
 
     function closeMcpModal() { mcpConfigModal.classList.remove("show"); }
     document.getElementById("btnCloseMcpModal").addEventListener("click", closeMcpModal);
@@ -8351,15 +8514,15 @@
       const isCloud = CLOUD_PROVIDERS.has(provId);
       const isLocal = LOCAL_PROVIDERS.has(provId);
       const isExt = provId === "external_agent";
-      const isHarness = provId === "t3_code";
+      const isHarness = HARNESS_PROVIDERS.has(provId);
 
       document.getElementById("cadAiApiKeyRow").style.display = isCloud ? "flex" : "none";
       document.getElementById("cadAiBaseUrlRow").style.display = (isExt || isHarness) ? "none" : "flex";
-      document.getElementById("btnDetectLocalModels").style.display = isLocal ? "inline-flex" : "none";
+      document.getElementById("btnDetectLocalModels").style.display = (isLocal || provId === "opencode") ? "inline-flex" : "none";
 
       const badge = document.getElementById("cadAiKindBadge");
       badge.className = "badge " + (isLocal || isHarness ? "b-pass" : isExt ? "b-b" : "b-a");
-      badge.textContent = isHarness ? "Local CLI Harness" : isLocal ? "Local · Private" : isExt ? "External CLI Agent" : "Cloud API";
+      badge.textContent = isHarness ? "Local CLI Agent" : isLocal ? "Local · Private" : isExt ? "External MCP Bridge" : "Cloud API";
 
       const baseUrlInput = document.getElementById("cadAiBaseUrl");
       if (baseUrlInput) {
@@ -8368,22 +8531,34 @@
         baseUrlInput.title = isGemini ? "Pinned to official Google Gemini API (generativelanguage.googleapis.com/v1beta)" : "";
       }
       const discEl = document.getElementById("cadLocalDiscoveryStatus");
-      if (discEl && !isLocal) {
+      if (discEl && !isLocal && provId !== "opencode") {
         discEl.style.display = "none";
         discEl.textContent = "";
       }
 
       const provMeta = (cadAgentStatus?.providers || []).find(p => p.id === provId);
+      let modelList = (provMeta && Array.isArray(provMeta.models)) ? [...provMeta.models] : [];
+      if (cachedLocalModels) {
+        const dyn = provId === "ollama" ? (cachedLocalModels.ollama?.models || [])
+          : provId === "lmstudio" ? (cachedLocalModels.lmstudio?.models || [])
+          : provId === "opencode" ? (cachedLocalModels.opencode?.models || [])
+          : [];
+        if (dyn.length) modelList = [...dyn, ...modelList.filter(m => !dyn.includes(m))];
+      }
+      if (["ollama", "lmstudio", "opencode"].includes(provId) && !cachedLocalModels) {
+        ensureLocalModelsLoaded(false).then(() => syncCadProviderFields(true));
+      }
       if (provMeta && !fromStatus) {
         document.getElementById("cadAiBaseUrl").value = provMeta.default_base_url || "";
-        if (provMeta.default_model) document.getElementById("cadAiModel").value = provMeta.default_model;
+        if (modelList.length) document.getElementById("cadAiModel").value = modelList[0];
+        else if (provMeta.default_model) document.getElementById("cadAiModel").value = provMeta.default_model;
       }
       const dl = document.getElementById("cadAiModelList");
       const chipsEl = document.getElementById("cadModelQuickChips");
       const curModel = (document.getElementById("cadAiModel")?.value || "").trim();
-      if (dl && provMeta && Array.isArray(provMeta.models)) {
+      if (dl && modelList.length) {
         dl.innerHTML = "";
-        provMeta.models.forEach(m => {
+        modelList.forEach(m => {
           const opt = document.createElement("option");
           opt.value = m;
           dl.appendChild(opt);
@@ -8391,14 +8566,15 @@
       }
       if (chipsEl) {
         chipsEl.innerHTML = "";
-        if (provMeta && Array.isArray(provMeta.models) && provMeta.models.length > 1) {
-          provMeta.models.slice(0, 5).forEach(m => {
+        if (modelList.length > 1) {
+          modelList.slice(0, 6).forEach(m => {
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "cad-model-chip" + (m === curModel ? " active" : "");
             btn.textContent = MODEL_FRIENDLY_LABELS[m] ? MODEL_FRIENDLY_LABELS[m].replace(/\s*\(.*?\)/, "") : m;
             btn.title = m;
             btn.addEventListener("click", () => {
+              cadConnectorFormDirty = true;
               document.getElementById("cadAiModel").value = m;
               syncCadProviderFields(true);
             });
@@ -8408,9 +8584,14 @@
       }
     }
     document.getElementById("cadAiProvider").addEventListener("change", () => {
+      cadConnectorFormDirty = true;
       syncCadProviderFields(false);
+      renderCadAdapters();
       const resEl = document.getElementById("cadTestResult");
       if (resEl) resEl.textContent = "";
+    });
+    ["cadAiModel", "cadAiBaseUrl", "cadAiApiKey", "cadMcpUrl"].forEach(id => {
+      document.getElementById(id)?.addEventListener("input", () => { cadConnectorFormDirty = true; });
     });
 
     function getSelectedCadAdapterObj() {
@@ -8464,14 +8645,19 @@
         grid.innerHTML = `<div style="font-size:12px;color:var(--muted);">No CAD adapters returned.</div>`;
         return;
       }
+      const curProvId = document.getElementById("cadAiProvider")?.value || "";
+      const curProvMeta = (cadAgentStatus?.providers || []).find(p => p.id === curProvId);
+      const compatList = Array.isArray(curProvMeta?.compatible_adapters) ? curProvMeta.compatible_adapters : null;
       grid.innerHTML = "";
       adapters.forEach(ad => {
         const card = document.createElement("button");
         card.type = "button";
+        const isCompat = !compatList || compatList.includes(ad.id);
         card.className = "cad-adapter-card" + (ad.id === selectedCadAdapter ? " selected" : "");
+        if (!isCompat) card.style.opacity = "0.55";
         const isLocalCli = ad.kind === "cli" || ad.kind === "python";
-        const availCls = ad.available ? (isLocalCli ? "b-pass" : "b-a") : (ad.kind === "mcp" ? "b-a" : "b-muted");
-        const availTxt = ad.available ? (isLocalCli ? "Detected ✓" : "MCP Ready ✓") : (ad.kind === "mcp" ? "Setup Needed" : "Install / Path");
+        const availCls = !isCompat ? "b-warn" : (ad.available ? (isLocalCli ? "b-pass" : "b-a") : (ad.kind === "mcp" ? "b-a" : "b-muted"));
+        const availTxt = !isCompat ? "Needs MCP Agent" : (ad.available ? (isLocalCli ? "Detected ✓" : "MCP Ready ✓") : (ad.kind === "mcp" ? "Setup Needed" : "Install / Path"));
         const cleanDesc = String(ad.description || "").replace(/`/g, "");
         card.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;width:100%;">
@@ -8481,6 +8667,7 @@
           <div style="font-size:11px;color:var(--muted);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escHtml(cleanDesc)}</div>
         `;
         card.addEventListener("click", () => {
+          cadConnectorFormDirty = true;
           selectedCadAdapter = ad.id;
           const obSel = document.getElementById("onboardCadAdapter");
           if (obSel) obSel.value = ad.id;
@@ -8523,25 +8710,34 @@
       return `Exceeds ${pname} bed`;
     }
 
-    function renderCadStageTrack(stage, status) {
+    function renderCadStageTrack(stage, status, job = null) {
       const stageMap = {
         queued: 0, inspect: 0, analyzing: 0, analyzing_mesh: 0, slice: 0, features: 0,
-        rebuild: 1, cad: 1, generating_cad: 1, executing_cad: 1, handoff: 1,
+        rebuild: 1, cad: 1, generating_cad: 1, executing_cad: 1, handoff: 1, handoff_ready: 1,
         audit: 2, compare: 2, qa: 2, deviation_audit: 2,
         review: 3, independent_review: 3,
-        export: 4, handoff_ready: 4,
+        export: 4,
         done: 5, completed: 5, ready: 5,
       };
       const stageKey = String(stage || status || "").toLowerCase();
       const statusKey = String(status || "").toLowerCase();
-      const curIdx = stageMap[stageKey] ?? -1;
+      const isWaitingAgent = statusKey === "handoff_ready" || statusKey === "waiting_for_agent" || Boolean(job?.waiting_for_agent);
+      const isQaHeld = statusKey === "completed" && job && job.promoted === false;
+      const curIdx = isWaitingAgent ? 1 : (stageMap[stageKey] ?? -1);
       const isErr = ["error", "failed"].includes(statusKey);
-      const isFullyDone = ["completed", "handoff_ready"].includes(statusKey) || (statusKey === "done" && (curIdx >= 4 || stageKey === "done"));
+      // R3 Item 1: NEVER light up all 5 stages green unless CAD actually completed & passed QA!
+      const isFullyDone = !isWaitingAgent && !isQaHeld && statusKey === "completed" && (stageKey === "done" || curIdx >= 5);
       const isPartialDone = statusKey === "done" && curIdx >= 0 && curIdx < 4;
       document.querySelectorAll("#cadStageTrack .cad-stage-node").forEach((node, idx) => {
         node.className = "cad-stage-node";
         if (isFullyDone) node.classList.add("done");
-        else if (isErr && idx === Math.max(0, curIdx)) node.classList.add("error");
+        else if (isQaHeld) {
+          if (idx < 2) node.classList.add("done");
+          else if (idx === 2) node.classList.add("error");
+        } else if (isWaitingAgent) {
+          if (idx === 0) node.classList.add("done");
+          else if (idx === 1) node.classList.add("active");
+        } else if (isErr && idx === Math.max(0, curIdx)) node.classList.add("error");
         else if (isPartialDone && idx <= curIdx) node.classList.add("done");
         else if (idx < curIdx) node.classList.add("done");
         else if (idx === curIdx) node.classList.add("active");
@@ -8579,14 +8775,17 @@
     function renderCadJobDetail(job) {
       if (!job) return;
       activeCadJobId = job.id;
+      lastDisplayedCadJob = job;
       document.getElementById("cadActiveJobId").textContent = job.id || "Active";
       const badge = document.getElementById("cadJobStatusBadge");
-      badge.className = "badge " + extStatusBadgeClass(job.status);
-      badge.textContent = String(job.status || "running").toUpperCase();
-      renderCadStageTrack(job.stage, job.status);
+      const stLower = String(job.status || "running").toLowerCase();
+      const isWaitingAgent = stLower === "handoff_ready" || stLower === "waiting_for_agent" || Boolean(job.waiting_for_agent);
+      const isQaHeld = stLower === "completed" && job.promoted === false;
+      badge.className = "badge " + (isQaHeld ? "b-reject" : isWaitingAgent ? "b-warn" : extStatusBadgeClass(job.status));
+      badge.textContent = isQaHeld ? "QA HELD (FAIL)" : isWaitingAgent ? "WAITING FOR AGENT" : String(job.status || "running").toUpperCase();
+      renderCadStageTrack(job.stage, job.status, job);
 
       const liveBanner = document.getElementById("cadLiveBanner");
-      const stLower = String(job.status || "").toLowerCase();
       if (liveBanner) {
         if (stLower === "running" || stLower === "waiting_input") {
           liveBanner.classList.add("show");
@@ -8845,17 +9044,19 @@
         const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(jobId)}`);
         if (!res.ok) return;
         const job = await res.json();
+        const prevStatus = lastDisplayedCadJob?.id === job.id ? String(lastDisplayedCadJob.status || "").toLowerCase() : null;
         renderCadJobDetail(job);
         const st = String(job.status || "").toLowerCase();
         if (st === "running" || st === "waiting_input") {
           cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 1500);
-        } else {
-          fetchCadAgentStatus();
+        } else if (prevStatus && ["running", "waiting_input", "handoff_ready"].includes(prevStatus) && st !== prevStatus) {
+          // Only refresh status once on terminal transition, NEVER repeatedly overwrite dirty form inputs!
+          fetchCadAgentStatus(false);
         }
       } catch (_) {}
     }
 
-    async function fetchCadAgentStatus() {
+    async function fetchCadAgentStatus(forceHydrate = false) {
       const chip = document.getElementById("cadAgentStatusChip");
       const pill = document.getElementById("cadAgentTabPill");
       try {
@@ -8864,17 +9065,22 @@
         const data = await res.json();
         cadAgentStatus = data;
         const cfg = data.config || {};
-        if (cfg.ai_provider) {
-          document.getElementById("cadAiProvider").value = cfg.ai_provider;
-          const obProv = document.getElementById("onboardAiProvider");
-          if (obProv) obProv.value = cfg.ai_provider;
-        }
-        if (cfg.model) document.getElementById("cadAiModel").value = cfg.model;
-        if (cfg.base_url) document.getElementById("cadAiBaseUrl").value = cfg.base_url;
-        if (cfg.cad_adapter) {
-          selectedCadAdapter = cfg.cad_adapter;
-          const obCad = document.getElementById("onboardCadAdapter");
-          if (obCad) obCad.value = cfg.cad_adapter;
+        // R3 Item 2: Never wipe unsaved provider/model/adapter edits while the user is editing!
+        const shouldHydrateForm = forceHydrate || !cadConnectorFormDirty;
+        if (shouldHydrateForm) {
+          if (cfg.ai_provider) {
+            document.getElementById("cadAiProvider").value = cfg.ai_provider;
+            const obProv = document.getElementById("onboardAiProvider");
+            if (obProv) obProv.value = cfg.ai_provider;
+          }
+          if (cfg.model) document.getElementById("cadAiModel").value = cfg.model;
+          if (cfg.base_url !== undefined) document.getElementById("cadAiBaseUrl").value = cfg.base_url || "";
+          if (cfg.cad_adapter) {
+            selectedCadAdapter = cfg.cad_adapter;
+            const obCad = document.getElementById("onboardCadAdapter");
+            if (obCad) obCad.value = cfg.cad_adapter;
+          }
+          if (forceHydrate) cadConnectorFormDirty = false;
         }
 
         const keyHint = document.getElementById("cadAiKeyHint");
@@ -8890,9 +9096,14 @@
         const execHint = document.getElementById("cadExecModeHint");
         if (execHint) {
           execHint.style.display = "block";
-          execHint.innerHTML = data.code_exec_enabled
-            ? `<span style="color:var(--green);font-weight:700;">⚡ Autonomous CAD &amp; T3 Code execution enabled</span> — clicking <b>AI Mesh → CAD</b> launches and streams the live agent end-to-end.`
-            : `<span style="color:var(--muted);">📋 Safe handoff mode (default): generates <code>agent_handoff.md</code> + <code>mcp.json</code>. Start server with <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=1</code> for 1-click autonomous T3 / CLI CAD builds.</span>`;
+          if (data.code_exec_enabled) {
+            execHint.innerHTML = `<span style="color:var(--green);font-weight:700;">⚡ Local Agent &amp; CAD execution enabled</span> — clicking <b>AI Mesh → CAD</b> launches and streams the live agent end-to-end.`;
+          } else if (data.code_exec_source === "env_disabled") {
+            execHint.innerHTML = `<span style="color:var(--muted);">🔒 Local execution is locked OFF by host env <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=0</code>. Handoff bundles will wait for an external MCP agent.</span>`;
+          } else {
+            execHint.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span style="color:var(--muted);">📋 Local agent execution is OFF by default (jobs wait for an external agent).</span><button type="button" id="btnCadEnableExecConsent" class="sm emerald">✓ Allow Local Agent Runs</button></div>`;
+            document.getElementById("btnCadEnableExecConsent")?.addEventListener("click", (ev) => grantLocalAgentExecConsent(ev.currentTarget));
+          }
         }
         if (chip) {
           chip.className = "status-chip ok";
@@ -8904,7 +9115,7 @@
           const friendlyM = MODEL_FRIENDLY_LABELS[cfg.model] ? MODEL_FRIENDLY_LABELS[cfg.model].replace(/\s*\(.*?\)/, "") : (cfg.model || "");
           connSummary.className = "badge " + (data.configured ? "b-pass" : "b-warn");
           connSummary.textContent = data.configured
-            ? `Connected: ${cfg.ai_provider} (${friendlyM}) → ${cfg.cad_adapter} ✓`
+            ? `Saved: ${cfg.ai_provider} (${friendlyM}) → ${cfg.cad_adapter}`
             : `Not configured yet — pick your AI & CAD software below`;
         }
         const connDrawer = document.getElementById("cadConnectorsDrawer");
@@ -8914,7 +9125,9 @@
 
         syncCadProviderFields(true);
         renderCadAdapters();
-        syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
+        if (shouldHydrateForm) {
+          syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
+        }
         renderCadJobsList(data.recent_jobs || []);
         if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
           syncOnboardingStep2UI(true);
@@ -8936,7 +9149,7 @@
     }
 
     document.getElementById("btnRefreshCadAgent").addEventListener("click", (e) =>
-      withButtonBusy(e.currentTarget, "Refreshing…", fetchCadAgentStatus));
+      withButtonBusy(e.currentTarget, "Refreshing…", () => fetchCadAgentStatus(true)));
 
     document.getElementById("btnDetectLocalModels").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Probing…", async () => {
       const box = document.getElementById("cadLocalDiscoveryStatus");
@@ -8993,9 +9206,10 @@
         return;
       }
       document.getElementById("cadAiApiKey").value = "";
+      cadConnectorFormDirty = false;
       const dr = document.getElementById("cadConnectorsDrawer");
       if (dr) { dr.dataset.userToggled = "1"; dr.open = false; }
-      await fetchCadAgentStatus();
+      await fetchCadAgentStatus(true);
       showToast("AI & CAD config saved", `${payload.ai_provider} (${payload.model || "default"}) → ${payload.cad_adapter} ready.`, "ok");
     }));
 
@@ -9044,12 +9258,31 @@
       }
       const aiOk = Boolean(out.ai?.ok ?? out.ok);
       const cadOk = Boolean(out.cad?.ok ?? out.cad?.available);
+      const compatOk = out.compatibility ? Boolean(out.compatibility.ok) : true;
       const aiMsg = out.ai?.message || (aiOk ? "AI reachable ✓" : "AI unreachable");
       const cadMsg = out.cad?.message || (cadOk ? "CAD ready ✓" : "CAD unavailable");
-      outEl.innerHTML = `<span style="color:${aiOk ? "#34d399" : "#fbbf24"};">${aiOk ? "✓" : "✕"} AI:</span> ${escHtml(aiMsg)} &nbsp;·&nbsp; <span style="color:${cadOk ? "#34d399" : "#fbbf24"};">${cadOk ? "✓" : "✕"} CAD:</span> ${escHtml(cadMsg)}`;
-      const bothOk = aiOk && cadOk;
-      showToast(bothOk ? "AI & CAD verified" : (aiOk ? "AI verified · check CAD" : "Connection check"), `${aiMsg} · ${cadMsg}`, bothOk ? "ok" : "warn");
+      const compatHtml = !compatOk && out.compatibility?.message
+        ? `<div style="margin-top:4px;color:#fbbf24;">⚠ ${escHtml(out.compatibility.message)}</div>`
+        : "";
+      outEl.innerHTML = `<span style="color:${aiOk ? "#34d399" : "#fbbf24"};">${aiOk ? "✓" : "✕"} AI:</span> ${escHtml(aiMsg)} &nbsp;·&nbsp; <span style="color:${cadOk ? "#34d399" : "#fbbf24"};">${cadOk ? "✓" : "✕"} CAD:</span> ${escHtml(cadMsg)}${compatHtml}`;
+      const bothOk = aiOk && cadOk && compatOk;
+      showToast(bothOk ? "AI & CAD verified" : (aiOk ? "Check CAD / compatibility" : "Connection check"), `${aiMsg} · ${cadMsg}`, bothOk ? "ok" : "warn");
     }));
+
+    function renderMcpModalTab() {
+      const pre = document.getElementById("mcpJsonPre");
+      const btnStd = document.getElementById("btnMcpTabStandard");
+      const btnOc = document.getElementById("btnMcpTabOpenCode");
+      if (!pre || !lastMcpConfigData) return;
+      const isOc = activeMcpConfigTab === "opencode";
+      if (btnStd) btnStd.className = "sm " + (isOc ? "ghost" : "primary");
+      if (btnOc) btnOc.className = "sm " + (isOc ? "primary" : "ghost");
+      pre.textContent = isOc
+        ? (lastMcpConfigData.opencode_mcp_json_text || JSON.stringify(lastMcpConfigData.opencode_mcp_json || {}, null, 2))
+        : (lastMcpConfigData.mcp_json_text || JSON.stringify(lastMcpConfigData.mcp_json || {}, null, 2));
+    }
+    document.getElementById("btnMcpTabStandard")?.addEventListener("click", () => { activeMcpConfigTab = "standard"; renderMcpModalTab(); });
+    document.getElementById("btnMcpTabOpenCode")?.addEventListener("click", () => { activeMcpConfigTab = "opencode"; renderMcpModalTab(); });
 
     async function openMcpConfigModal() {
       mcpConfigModal.classList.add("show");
@@ -9060,7 +9293,8 @@
         const res = await fetch(`/api/cad-agent/mcp-config?cad_adapter=${encodeURIComponent(selectedCadAdapter)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        pre.textContent = data.mcp_json_text || JSON.stringify(data.mcp_json || {}, null, 2);
+        lastMcpConfigData = data;
+        renderMcpModalTab();
         const skills = Array.isArray(data.skill_paths) ? data.skill_paths.join(" · ") : "skills/mesh-to-cad/SKILL.md";
         skillBox.innerHTML = `<b>CLI:</b> <code>${escHtml(data.cli_command || "bin/orbitscan-mcp")}</code> &nbsp;·&nbsp; <b>Skills:</b> <code>${escHtml(skills)}</code>`;
       } catch (err) {
@@ -9699,14 +9933,17 @@
         }
       });
 
-      // Gentle background refresh when Mesh -> CAD or Extensions tab is open
+      // Gentle background refresh when Mesh -> CAD or Extensions tab is open (only poll active/waiting jobs!)
       extAutoPoll = setInterval(() => {
         if (document.visibilityState !== "visible") return;
         if (activeTab === "extensions" && selectedExtId) {
           const ext = extensionsList.find(e => e.id === selectedExtId);
           if (ext?.connected) fetchExtensionJobs(selectedExtId);
         } else if (activeTab === "cad-agent" && activeCadJobId) {
-          selectCadAgentJob(activeCadJobId);
+          const st = String(lastDisplayedCadJob?.status || "").toLowerCase();
+          if (["running", "waiting_input", "handoff_ready", "waiting_for_agent"].includes(st)) {
+            selectCadAgentJob(activeCadJobId);
+          }
         }
       }, 8000);
 
