@@ -901,6 +901,24 @@ def _splice_holes_into_outer_ring(
     return ring
 
 
+def _smooth_2d_loop_until_simple(pts_2d: np.ndarray, max_iters: int = 10, alpha: float = 0.35) -> np.ndarray:
+    """Gently smooth a noisy 2D boundary loop ONLY when self-intersecting, keeping exact vertex count/order."""
+    from shapely.geometry import Polygon
+
+    p = np.asarray(pts_2d, dtype=np.float64).copy()
+    if len(p) < 4:
+        return p
+    for _ in range(max_iters):
+        try:
+            poly = Polygon(p)
+            if poly.is_valid and not poly.is_empty and poly.area > 1e-8:
+                return p
+        except Exception:
+            pass
+        p = (1.0 - alpha) * p + 0.5 * alpha * (np.roll(p, 1, axis=0) + np.roll(p, -1, axis=0))
+    return p
+
+
 def _triangulate_polygon_with_holes_cdt(
     verts_2d: np.ndarray,
     outer_loop: list[int],
@@ -917,8 +935,10 @@ def _triangulate_polygon_with_holes_cdt(
     if not hasattr(shapely, "constrained_delaunay_triangles"):
         return None
     try:
-        outer_xy = [(float(verts_2d[v, 0]), float(verts_2d[v, 1])) for v in outer_loop]
-        holes_xy = [[(float(verts_2d[v, 0]), float(verts_2d[v, 1])) for v in h] for h in hole_loops]
+        outer_pts = _smooth_2d_loop_until_simple(verts_2d[outer_loop])
+        holes_pts = [_smooth_2d_loop_until_simple(verts_2d[h]) for h in hole_loops]
+        outer_xy = [(float(p[0]), float(p[1])) for p in outer_pts]
+        holes_xy = [[(float(p[0]), float(p[1])) for p in hp] for hp in holes_pts]
         poly = Polygon(outer_xy, holes_xy)
         if not poly.is_valid or poly.is_empty or poly.area <= 1e-8:
             return None
@@ -927,9 +947,11 @@ def _triangulate_polygon_with_holes_cdt(
             return None
 
         all_v = list(outer_loop)
-        for h in hole_loops:
+        all_pts_list = [outer_pts]
+        for h, hp in zip(hole_loops, holes_pts, strict=True):
             all_v.extend(h)
-        all_xy = np.asarray(verts_2d[all_v], dtype=np.float64)
+            all_pts_list.append(hp)
+        all_xy = np.vstack(all_pts_list).astype(np.float64)
         # Tolerance for snapping CDT corner coordinates back to original vertex indices
         ext = np.ptp(all_xy, axis=0)
         snap_tol_sq = max(1e-8, (1e-4 * float(np.linalg.norm(ext))) ** 2)
@@ -948,8 +970,9 @@ def _triangulate_polygon_with_holes_cdt(
                 idxs.append(all_v[k])
             if len(set(idxs)) != 3:
                 continue
-            p0, p1, p2 = verts_2d[idxs[0]], verts_2d[idxs[1]], verts_2d[idxs[2]]
-            cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+            # Orient consistently using the CDT 2D triangle coordinates so winding is always outward (-Z)
+            c0, c1, c2 = coords[0], coords[1], coords[2]
+            cross = (c1[0] - c0[0]) * (c2[1] - c0[1]) - (c1[1] - c0[1]) * (c2[0] - c0[0])
             if cross > 0.0:
                 idxs = [idxs[0], idxs[2], idxs[1]]
             out_faces.append(idxs)
