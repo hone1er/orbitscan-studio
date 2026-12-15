@@ -9091,11 +9091,13 @@
       const rankPng = (name) => {
         const n = String(name || "").toLowerCase();
         if (n === "rebuilt_cad_mm_corners.png") return 0;
-        if (n === "cad_vs_scan_compare.png") return 1;
-        if (n === "cad_vs_scan_views.png") return 2;
-        if (n === "cross_sections_x.png") return 3;
+        if (n === "rebuilt_cad_mm_sheet.png") return 1;
+        if (n === "rebuilt_cad_mm_views.png") return 2;
+        if (n === "rebuilt_cad_mm_hero.png") return 3;
+        if (n === "cad_vs_scan_views.png") return 4;
+        if (n === "cad_vs_scan_compare.png") return 5;
         if (n.startsWith("annotated_markup_")) return 9;
-        return 5;
+        return 6;
       };
       pngArts.sort((a, b) => rankPng(a.name) - rankPng(b.name));
       if (!pngArts.length && targetJob.analysis?.comparison_png_url) {
