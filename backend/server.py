@@ -248,12 +248,23 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
         ("stitched_full_360_mm.stl", "dual_pass_stitch"),
         ("calibrated_part_mm.stl", "metrology"),
     ]
+    cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+    cad_rb_failed = bool(
+        cad_rb.get("promoted") is False
+        or str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
+    )
+    stitch_p = out_dir / "stitched_full_360_mm.stl"
+    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
     best_stl = None
     for fname, source in stl_candidates:
+        if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:
+            continue
         cand = out_dir / fname
         if cand.exists() and cand.is_file():
-            # Never serve an older derived file over a newer calibrated/rescaled scan!
+            # Never serve an older derived file over a newer calibrated/rescaled scan or newer flip-stitch!
             if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
+            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
                 continue
             best_stl = {
                 "filename": fname,
@@ -2834,11 +2845,21 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # M8: Invalidate any older print_ready_cad_mm.stl derived from Pass A alone so handoff serves the 360° stitch!
+    stale_clean = _session_dir(session_id) / "output" / "print_ready_cad_mm.stl"
+    if stale_clean.is_file() or stale_clean.is_symlink():
+        try:
+            stale_clean.unlink()
+        except OSError:
+            pass
+
     report["flip_session_id"] = flip_sid
     report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
+    report["invalidated_stale_cleanup"] = True
 
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
+        data.pop("cad_cleanup", None)
         data["dual_pass_stitch"] = report
         _save_session(session_id, data)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})

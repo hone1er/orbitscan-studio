@@ -167,14 +167,13 @@ def analyze_mesh_dfm(
                 "detail": f"Solid bed footprint ({ov['bed_contact_mm2']} mm², Z/XY={aspect_ratio:.1f}).",
             })
 
-    # 6. Minimum wall thickness via inward raycast (catches local thin fins!) + hydraulic thickness fallback
+    # 6. Minimum wall thickness via deterministic inward raycast (M7: seed=42 + opposing parallel wall filter)
     min_dim = min(dims["x"], dims["y"], dims["z"])
     equiv_wall_mm = (2.0 * metrics["volume_mm3"] / max(metrics["surface_area_mm2"], 1e-6)) if metrics["surface_area_mm2"] > 0 else min_dim
     ray_min_wall_mm: Optional[float] = None
     try:
         n_rays = min(1800, max(300, len(mesh.faces) * 2))
-        pts, fidx = trimesh.sample.sample_surface(mesh, n_rays)
-        # Also sample face centers on small/thin-feature faces directly so thin fins with low area fraction aren't missed!
+        pts, fidx = trimesh.sample.sample_surface(mesh, n_rays, seed=42)
         centers = np.asarray(mesh.triangles_center, dtype=np.float64)
         fn_all = np.asarray(mesh.face_normals, dtype=np.float64)
         if len(centers) <= 1200:
@@ -191,17 +190,17 @@ def analyze_mesh_dfm(
         eps = 1e-3
         origins = all_pts - all_n * eps
         dirs = -all_n
-        locs, idx_ray, _ = mesh.ray.intersects_location(origins, dirs, multiple_hits=False)
+        locs, idx_ray, idx_tri = mesh.ray.intersects_location(origins, dirs, multiple_hits=False)
         if len(idx_ray) > 0:
             hit_dists = np.linalg.norm(locs - all_pts[idx_ray], axis=1)
-            valid_mask = hit_dists > 0.02
+            # Require opposing nearly-parallel wall normals (dot < -0.95 -> within ~18 deg of anti-parallel)
+            # so acute corners / solid 20-45 deg wedges & cones never trigger false thin-wall warnings.
+            cos_opp = np.sum(all_n[idx_ray] * fn_all[idx_tri], axis=1)
+            valid_mask = (hit_dists > 0.02) & (cos_opp < -0.95)
             valid = hit_dists[valid_mask]
             ray_candidates: list[float] = []
             if len(valid) >= 3:
-                # 2nd percentile of all hits catches general thin walls
                 ray_candidates.append(float(np.percentile(valid, 2)))
-            # Also inspect face-center rays separately so a small-area protruding thin fin
-            # on a massive block isn't drowned out by area-weighted surface samples
             if n_extra > 0:
                 fc_mask = valid_mask & (idx_ray >= n_surf)
                 fc_valid = hit_dists[fc_mask]

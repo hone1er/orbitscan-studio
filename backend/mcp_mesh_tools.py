@@ -597,7 +597,24 @@ def compare_cad_to_scan(
             cad_aligned.apply_transform(tf)
         icp_applied = True
 
-    d_c2s = _surface_to_mesh_distances(cad_pts, scan_pts, scan_fidx, scan.triangles)
+    # H6: Detect open-bottom mat scans (non-watertight scan with no downward-facing bottom surface
+    # near scan_z_min) so a perfect watertight CAD model isn't falsely graded FAIL on its unscanned base!
+    scan_z_min = float(np.min(scan_pts[:, 2]))
+    scan_fn = np.asarray(scan.face_normals, dtype=np.float64)
+    scan_bottom_down = (scan_pts[:, 2] <= scan_z_min + 1.5) & (scan_fn[scan_fidx, 2] < -0.75)
+    scan_has_open_bottom = (not bool(scan.is_watertight)) and (float(np.mean(scan_bottom_down)) < 0.015)
+
+    cad_eval_pts = cad_pts
+    open_bottom_excluded = 0
+    if scan_has_open_bottom:
+        cad_fn = np.asarray(cad_aligned.face_normals, dtype=np.float64)
+        cad_bottom_cap = (cad_pts[:, 2] <= scan_z_min + 1.5) & (cad_fn[cad_fidx, 2] < -0.75)
+        keep_cad = ~cad_bottom_cap
+        if int(np.sum(keep_cad)) >= max(200, int(0.2 * len(cad_pts))):
+            open_bottom_excluded = int(np.sum(cad_bottom_cap))
+            cad_eval_pts = cad_pts[keep_cad]
+
+    d_c2s = _surface_to_mesh_distances(cad_eval_pts, scan_pts, scan_fidx, scan.triangles)
     d_s2c = _surface_to_mesh_distances(scan_pts, cad_pts, cad_fidx, cad_aligned.triangles)
     dists = np.concatenate([d_c2s, d_s2c])
 
@@ -628,6 +645,8 @@ def compare_cad_to_scan(
         "cad_path": str(Path(cad_path).expanduser().resolve()),
         "icp_aligned": icp_applied,
         "sample_count": n,
+        "open_bottom_scan_detected": scan_has_open_bottom,
+        "open_bottom_excluded_points": open_bottom_excluded,
         "grade": grade,
         "missing_or_extra_feature_detected": missing_or_extra_feature,
         "mean_mm": round(mean_mm, 3),

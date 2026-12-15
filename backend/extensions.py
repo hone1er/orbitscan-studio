@@ -250,10 +250,21 @@ def _collect_session_payload(
     )
     base_cal = out_dir / "calibrated_part_mm.stl"
     base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
+    stitch_p = out_dir / "stitched_full_360_mm.stl"
+    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
+    cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+    cad_rb_failed = bool(
+        cad_rb.get("promoted") is False
+        or str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
+    )
     for fname, src in candidates:
+        if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:
+            continue
         cand = out_dir / fname
         if cand.is_file():
             if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
+            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
                 continue
             stl_path = ensure_within_dir(out_dir, cand)
             stl_source = src
