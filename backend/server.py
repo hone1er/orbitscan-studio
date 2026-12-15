@@ -39,6 +39,18 @@ from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Re
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
+from backend.security import (
+    SESSION_COOKIE_NAME,
+    ensure_within_dir,
+    get_api_token,
+    get_rig_token,
+    load_repo_dotenv,
+    make_session_cookie_value,
+    parse_cors_origins,
+    read_upload_limited,
+    verify_session_cookie_value,
+    verify_token_match,
+)
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
     cancel_jobs_for_scan,
@@ -72,17 +84,6 @@ from backend.printer_profiles import (
     save_default_printer,
 )
 from backend.rig_controller import RigController, RigNotHomedError
-from backend.security import (
-    SESSION_COOKIE_NAME,
-    ensure_within_dir,
-    get_api_token,
-    get_rig_token,
-    make_session_cookie_value,
-    parse_cors_origins,
-    read_upload_limited,
-    verify_session_cookie_value,
-    verify_token_match,
-)
 from backend.tls_certs import (
     build_reloading_ssl_context,
     detect_lan_ip,
@@ -4232,6 +4233,7 @@ async def websocket_endpoint(
 def run_server() -> None:
     import uvicorn
 
+    load_repo_dotenv()
     host = os.environ.get("ORBITSCAN_HOST", "0.0.0.0").strip() or "0.0.0.0"
     port = int(os.environ.get("ORBITSCAN_PORT", "8443"))
     no_tls = os.environ.get("ORBITSCAN_NO_TLS", "0") == "1"

@@ -901,6 +901,63 @@ def _splice_holes_into_outer_ring(
     return ring
 
 
+def _triangulate_polygon_with_holes_cdt(
+    verts_2d: np.ndarray,
+    outer_loop: list[int],
+    hole_loops: list[list[int]],
+) -> list[list[int]] | None:
+    """Exact Constrained Delaunay Triangulation of a 2D polygon with holes using original vertex indices.
+
+    Returns CCW/CW-consistent bottom-cap triangles (outward normal -Z, CW in XY) or None if the 2D
+    polygon cannot be cleanly triangulated on original vertices without Steiner points.
+    """
+    import shapely
+    from shapely.geometry import Polygon
+
+    if not hasattr(shapely, "constrained_delaunay_triangles"):
+        return None
+    try:
+        outer_xy = [(float(verts_2d[v, 0]), float(verts_2d[v, 1])) for v in outer_loop]
+        holes_xy = [[(float(verts_2d[v, 0]), float(verts_2d[v, 1])) for v in h] for h in hole_loops]
+        poly = Polygon(outer_xy, holes_xy)
+        if not poly.is_valid or poly.is_empty or poly.area <= 1e-8:
+            return None
+        cdt = shapely.constrained_delaunay_triangles(poly)
+        if cdt.is_empty:
+            return None
+
+        all_v = list(outer_loop)
+        for h in hole_loops:
+            all_v.extend(h)
+        all_xy = np.asarray(verts_2d[all_v], dtype=np.float64)
+        # Tolerance for snapping CDT corner coordinates back to original vertex indices
+        ext = np.ptp(all_xy, axis=0)
+        snap_tol_sq = max(1e-8, (1e-4 * float(np.linalg.norm(ext))) ** 2)
+
+        out_faces: list[list[int]] = []
+        for tri_g in cdt.geoms:
+            coords = list(tri_g.exterior.coords)[:3]
+            if len(coords) != 3:
+                return None
+            idxs: list[int] = []
+            for cx, cy in coords:
+                d2 = (all_xy[:, 0] - cx) ** 2 + (all_xy[:, 1] - cy) ** 2
+                k = int(np.argmin(d2))
+                if float(d2[k]) > snap_tol_sq:
+                    return None
+                idxs.append(all_v[k])
+            if len(set(idxs)) != 3:
+                continue
+            p0, p1, p2 = verts_2d[idxs[0]], verts_2d[idxs[1]], verts_2d[idxs[2]]
+            cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+            if cross > 0.0:
+                idxs = [idxs[0], idxs[2], idxs[1]]
+            out_faces.append(idxs)
+        return out_faces if out_faces else None
+    except Exception:
+        return None
+
+
 def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     """Close open boundary loops cleanly, capping nested base loops as annular rings so through-holes stay open."""
     from shapely.geometry import Point, Polygon
@@ -914,6 +971,10 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
 
     z_min = float(verts[:, 2].min())
     z_span = max(float(verts[:, 2].max() - z_min), 1e-6)
+    # Ragged open-bottom photogrammetry scans can have boundary rims 1.2–2.2 mm above z_min,
+    # while thin plates (2–4 mm tall) must never mistake their top face for the base plane.
+    base_p90_tol = min(max(0.04 * z_span, 2.2), 0.25 * z_span)
+    base_med_tol = min(max(0.03 * z_span, 1.6), 0.18 * z_span)
     new_faces: list[list[int]] = []
 
     base_loops: list[list[int]] = []
@@ -922,7 +983,8 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
         if len(loop) < 3 or len(loop) > 4000:
             continue
         pts = verts[loop]
-        if float(np.percentile(pts[:, 2], 90) - z_min) <= 0.04 * z_span:
+        z_rel = pts[:, 2] - z_min
+        if float(np.percentile(z_rel, 90)) <= base_p90_tol and float(np.median(z_rel)) <= base_med_tol:
             verts[loop, 2] = z_min
             base_loops.append(loop)
         else:
@@ -981,7 +1043,11 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
                 continue
             outer_loop = base_loops[i]
             child_holes = [base_loops[j] for j in range(n_b) if parent[j] == i and depth[j] == depth[i] + 1]
-            if child_holes:
+            # Prefer exact Constrained Delaunay Triangulation (zero bridge artifacts, exact on 12+ holes)
+            cdt_faces = _triangulate_polygon_with_holes_cdt(verts_2d, outer_loop, child_holes)
+            if cdt_faces is not None:
+                new_faces.extend(cdt_faces)
+            elif child_holes:
                 merged_ring = _splice_holes_into_outer_ring(verts_2d, outer_loop, child_holes)
                 poly_2d = verts_2d[merged_ring]
                 tris = _ear_clip_triangulate_2d(poly_2d)
@@ -1259,13 +1325,26 @@ def close_mesh_watertight(
         pass
 
     method = "already_watertight" if _is_watertight_after_stl_f32(m) else "open"
+    capped_ref: trimesh.Trimesh | None = None
     # Run ring-aware planar capping FIRST so nested base through-holes are capped as annular rings
     # instead of being sealed over individually by trimesh.repair.fill_holes (R3 Item 9)!
     if method == "open":
         capped = _cap_open_boundary_loops(m)
+        capped_ref = capped
         if _is_watertight_after_stl_f32(capped):
             m = capped
             method = "planar_earclip_cap"
+        else:
+            # Try filling any remaining small non-base pinholes on top of the annularly-capped mesh FIRST
+            capped_filled = capped.copy()
+            try:
+                trimesh.repair.fill_holes(capped_filled)
+                trimesh.repair.fix_normals(capped_filled)
+            except Exception:
+                pass
+            if _is_watertight_after_stl_f32(capped_filled):
+                m = capped_filled
+                method = "planar_earclip_cap"
 
     if method == "open":
         try:
@@ -1277,6 +1356,16 @@ def close_mesh_watertight(
             method = "trimesh_fill_holes"
 
     if method == "open":
+        # Compute reference volume so thin plates NEVER silently collapse to a tiny voxel speck!
+        # Only trust `capped_ref.volume` when `capped_ref` is actually watertight (open-mesh
+        # signed tetrahedron volume is arbitrary); otherwise guard against voxel collapse via bbox.
+        ref_bbox_vol = float(np.prod(np.maximum(m.extents, 1e-6)))
+        ref_cap_vol = (
+            abs(float(capped_ref.volume))
+            if (capped_ref is not None and capped_ref.is_watertight and np.isfinite(capped_ref.volume))
+            else 0.0
+        )
+        min_acceptable_vol = max(0.35 * ref_cap_vol, 0.005 * ref_bbox_vol) if ref_cap_vol > 1e-3 else (0.005 * ref_bbox_vol)
         for sigma in (0.75, 0.95, 1.25):
             solid = _level_set_watertight_solid(
                 m,
@@ -1284,6 +1373,11 @@ def close_mesh_watertight(
                 seal_bottom_z=False,
                 smooth_sigma=sigma,
             )
+            solid_vol = abs(float(solid.volume)) if (solid.is_watertight and np.isfinite(solid.volume)) else 0.0
+            solid_bbox_vol = float(np.prod(np.maximum(solid.extents, 1e-6))) if len(solid.vertices) else 0.0
+            if solid_vol < min_acceptable_vol or solid_bbox_vol < 0.30 * ref_bbox_vol:
+                # Reject collapsed level-set speck (R4 Item 5)
+                continue
             if _is_watertight_after_stl_f32(solid):
                 m = solid
                 method = "manifold_level_set_solid"

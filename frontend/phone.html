@@ -1094,12 +1094,78 @@
       }
     }
 
+    let cameraOpenSeq = 0;
+
+    function stopMediaStream(s) {
+      if (!s || typeof s.getTracks !== "function") return;
+      try {
+        s.getTracks().forEach(t => {
+          try { t.stop(); } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    function requestUserMediaSafely(constraints, timeoutMs, runSeq, onSlowPrompt) {
+      let finished = false;
+      let slowTimer = null;
+      let timeoutTimer = null;
+
+      return new Promise((resolve, reject) => {
+        if (typeof onSlowPrompt === "function") {
+          slowTimer = setTimeout(() => {
+            if (!finished && runSeq === cameraOpenSeq) onSlowPrompt();
+          }, 6000);
+        }
+
+        timeoutTimer = setTimeout(() => {
+          if (finished) return;
+          finished = true;
+          if (slowTimer) clearTimeout(slowTimer);
+          const err = new Error("Camera permission / open timed out");
+          err.name = "TimeoutError";
+          err._isTimeout = true;
+          reject(err);
+        }, timeoutMs);
+
+        let rawPromise;
+        try {
+          rawPromise = navigator.mediaDevices.getUserMedia(constraints);
+        } catch (syncErr) {
+          finished = true;
+          if (slowTimer) clearTimeout(slowTimer);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          reject(syncErr);
+          return;
+        }
+
+        rawPromise.then((acquiredStream) => {
+          if (slowTimer) clearTimeout(slowTimer);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          // Critical: if this request already timed out or was superseded by a newer open/cancel,
+          // stop every track immediately so no orphaned camera stream stays live.
+          if (finished || runSeq !== cameraOpenSeq) {
+            stopMediaStream(acquiredStream);
+            return;
+          }
+          finished = true;
+          resolve(acquiredStream);
+        }, (err) => {
+          if (slowTimer) clearTimeout(slowTimer);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          if (finished) return;
+          finished = true;
+          reject(err);
+        });
+      });
+    }
+
     async function startCamera(deviceId) {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
         throw new Error("Camera API unavailable in this browser/context (open over HTTPS in Safari).");
       }
+      const runSeq = ++cameraOpenSeq;
       if (stream) {
-        stream.getTracks().forEach(t => t.stop());
+        stopMediaStream(stream);
         stream = null;
       }
       aeafLocked = false;
@@ -1118,38 +1184,63 @@
       }
 
       const attempts = [
-        { constraints: { video: primaryVideo, audio: false }, timeoutMs: 9000, status: "Requesting Camera Access…" },
+        { constraints: { video: primaryVideo, audio: false }, timeoutMs: 30000, status: "Requesting Camera Access…" },
         {
           constraints: { video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "environment" }, audio: false },
-          timeoutMs: 7000,
+          timeoutMs: 12000,
           status: "Retrying Standard Rear Camera…",
         },
-        { constraints: { video: true, audio: false }, timeoutMs: 6000, status: "Retrying Any Camera…" },
+        { constraints: { video: true, audio: false }, timeoutMs: 10000, status: "Retrying Any Camera…" },
       ];
 
+      const RETRYABLE_GUM_ERRORS = new Set([
+        "OverconstrainedError",
+        "ConstraintNotSatisfiedError",
+        "NotFoundError",
+        "DevicesNotFoundError",
+        "NotReadableError",
+        "TrackStartError",
+        "AbortError",
+      ]);
+
       let lastErr = null;
+      let nextStream = null;
       for (let i = 0; i < attempts.length; i++) {
+        if (runSeq !== cameraOpenSeq) return;
         const step = attempts[i];
         if (!cameraStarted && btnStart) btnStart.textContent = step.status;
         try {
-          stream = await withTimeout(
-            navigator.mediaDevices.getUserMedia(step.constraints),
+          nextStream = await requestUserMediaSafely(
+            step.constraints,
             step.timeoutMs,
-            "Camera permission / open"
+            runSeq,
+            i === 0 ? () => {
+              if (!cameraStarted && btnStart) {
+                btnStart.textContent = "Tap Allow on Camera Prompt…";
+              }
+              if (nativeCamBtn) nativeCamBtn.style.display = "inline-flex";
+            } : null
           );
           lastErr = null;
           break;
         } catch (err) {
           lastErr = err;
-          // If the user explicitly denied camera permission, don't retry further
-          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          // Never stack extra getUserMedia() calls on permission denial OR permission-prompt timeout;
+          // only fall back to simpler constraints on real hardware/constraint errors.
+          const errName = String(err?.name || "");
+          if (err?._isTimeout || !RETRYABLE_GUM_ERRORS.has(errName)) {
             throw err;
           }
         }
       }
-      if (!stream) {
+      if (runSeq !== cameraOpenSeq) {
+        stopMediaStream(nextStream);
+        return;
+      }
+      if (!nextStream) {
         throw lastErr || new Error("Could not open camera stream.");
       }
+      stream = nextStream;
 
       video.muted = true;
       video.playsInline = true;
@@ -1805,8 +1896,10 @@
         connectWS();
         probeAutoRig(false);
       } catch (err) {
+        // Invalidate any still-pending getUserMedia() promise so late grants stop their tracks immediately
+        cameraOpenSeq += 1;
         if (stream) {
-          try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+          stopMediaStream(stream);
           stream = null;
         }
         btnStart.disabled = false;

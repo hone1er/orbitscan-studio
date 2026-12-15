@@ -2870,7 +2870,10 @@
               <input type="checkbox" id="onboardRequireReview" checked />
               <span>Require Independent CAD Reviewer Gate (Recommended)</span>
             </label>
-            <span id="onboardExecModeBadge" class="badge b-a" style="font-size:11px;">Checking execution mode…</span>
+            <div class="row-auto" style="gap:6px;flex-wrap:wrap;">
+              <span id="onboardExecModeBadge" class="badge b-a" style="font-size:11px;">Checking execution mode…</span>
+              <button type="button" id="btnOnboardDisableExec" class="sm ghost" style="display:none;font-size:11px;padding:4px 8px;">Disable Local Execution</button>
+            </div>
           </div>
 
           <div id="onboardExecHintBox" class="panel-sub" style="display:none;padding:9px 12px;font-size:11.5px;color:#fde68a;border-color:rgba(245,158,11,0.42);background:rgba(245,158,11,0.08);line-height:1.45;gap:8px;">
@@ -2879,7 +2882,7 @@
             </div>
             <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
               <button type="button" id="btnOnboardEnableExec" class="sm emerald">✓ Allow Local Agent Runs on This Mac</button>
-              <span id="onboardExecConsentNote" style="font-size:11px;color:var(--muted);">Or start via <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 ./start_studio.sh</code></span>
+              <span id="onboardExecConsentNote" style="font-size:11px;color:var(--muted);">Or start via <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=1 ./start_orbitscan.sh</code></span>
             </div>
           </div>
 
@@ -8265,12 +8268,53 @@
       return cachedLocalModels;
     }
 
+    function _captureConnectorDraftState() {
+      return {
+        obProv: document.getElementById("onboardAiProvider")?.value || "",
+        obModel: document.getElementById("onboardAiModel")?.value || "",
+        obCad: document.getElementById("onboardCadAdapter")?.value || "",
+        cadProv: document.getElementById("cadAiProvider")?.value || "",
+        cadModel: document.getElementById("cadAiModel")?.value || "",
+        cadAdapter: selectedCadAdapter || "",
+      };
+    }
+
+    function _restoreConnectorDraftState(draft) {
+      if (!draft) return;
+      const obProv = document.getElementById("onboardAiProvider");
+      const obModel = document.getElementById("onboardAiModel");
+      const obCad = document.getElementById("onboardCadAdapter");
+      const cadProv = document.getElementById("cadAiProvider");
+      const cadModel = document.getElementById("cadAiModel");
+      if (obProv && draft.obProv && Array.from(obProv.options).some(o => o.value === draft.obProv)) {
+        obProv.value = draft.obProv;
+      }
+      if (obCad && draft.obCad && Array.from(obCad.options).some(o => o.value === draft.obCad)) {
+        obCad.value = draft.obCad;
+      }
+      if (cadProv && draft.cadProv && Array.from(cadProv.options).some(o => o.value === draft.cadProv)) {
+        cadProv.value = draft.cadProv;
+      }
+      if (draft.cadAdapter) selectedCadAdapter = draft.cadAdapter;
+      syncOnboardingStep2UI(false);
+      if (obModel && draft.obModel && Array.from(obModel.options).some(o => o.value === draft.obModel)) {
+        obModel.value = draft.obModel;
+      }
+      syncCadProviderFields(true);
+      if (cadModel && draft.cadModel) {
+        cadModel.value = draft.cadModel;
+      }
+    }
+
     async function grantLocalAgentExecConsent(btnEl) {
       const ok = window.confirm(
         "Allow OrbitScan Studio to launch local AI agent CLIs (Claude Code, OpenCode, T3 Code) and local CAD compilers on this Mac?\n\n"
         + "This is OFF by default for security and can be turned off at any time."
       );
       if (!ok) return;
+      const draft = _captureConnectorDraftState();
+      const prevDirty = cadConnectorFormDirty;
+      cadConnectorFormDirty = true;
       await withButtonBusy(btnEl, "Enabling…", async () => {
         const res = await fetch("/api/cad-agent/execution-consent", {
           method: "POST",
@@ -8278,12 +8322,41 @@
           body: JSON.stringify({ enabled: true, acknowledged_risk: true }),
         });
         if (!res.ok) {
+          cadConnectorFormDirty = prevDirty;
           const err = await res.json().catch(() => ({ detail: res.statusText }));
           showToast("Could not enable local execution", err.detail || res.statusText, "error", 7000);
           return;
         }
         await fetchCadAgentStatus(false);
+        _restoreConnectorDraftState(draft);
         showToast("1-Click Agent Execution Enabled ✓", "OrbitScan can now run your selected local AI & CAD tools directly.", "ok", 5000);
+      });
+    }
+
+    async function revokeLocalAgentExecConsent(btnEl) {
+      const ok = window.confirm(
+        "Disable local AI agent CLI & CAD compiler execution on this Mac?\n\n"
+        + "New jobs will pause in External Agent Handoff mode until you re-enable consent or set ORBITSCAN_ALLOW_CAD_CODE_EXEC=1."
+      );
+      if (!ok) return;
+      const draft = _captureConnectorDraftState();
+      const prevDirty = cadConnectorFormDirty;
+      cadConnectorFormDirty = true;
+      await withButtonBusy(btnEl, "Disabling…", async () => {
+        const res = await fetch("/api/cad-agent/execution-consent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: false, acknowledged_risk: false }),
+        });
+        if (!res.ok) {
+          cadConnectorFormDirty = prevDirty;
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not disable local execution", err.detail || res.statusText, "error", 7000);
+          return;
+        }
+        await fetchCadAgentStatus(false);
+        _restoreConnectorDraftState(draft);
+        showToast("Local Execution Disabled", "OrbitScan returned to safe External MCP Handoff mode (OFF by default).", "info", 5000);
       });
     }
 
@@ -8329,8 +8402,8 @@
         }
       });
 
-      // On cold start (not yet saved), auto-preselect detected local stack if requested
-      if (preferDetected && data && data.configured === false) {
+      // On cold start (not yet saved), auto-preselect detected local stack if requested and form isn't dirty
+      if (preferDetected && !cadConnectorFormDirty && data && data.configured === false) {
         if (det.recommended_provider && Array.from(aiSel.options).some(o => o.value === det.recommended_provider)) {
           aiSel.value = det.recommended_provider;
         }
@@ -8395,6 +8468,10 @@
           execBadge.className = "badge b-a";
           execBadge.textContent = "Direct API / Local Model";
         }
+      }
+      const disBtn = document.getElementById("btnOnboardDisableExec");
+      if (disBtn) {
+        disBtn.style.display = (codeExec && data?.code_exec_source !== "env_enabled") ? "inline-flex" : "none";
       }
       if (execHint) {
         const showConsent = isHarnessProv && !codeExec;
@@ -8471,13 +8548,26 @@
       btn.addEventListener("click", () => setOnboardingStep(Number(btn.dataset.obStep)));
     });
     document.getElementById("btnOnboardBack").addEventListener("click", () => setOnboardingStep(onboardingStep - 1));
-    document.getElementById("onboardAiProvider")?.addEventListener("change", () => syncOnboardingStep2UI(false));
-    document.getElementById("onboardCadAdapter")?.addEventListener("change", () => syncOnboardingStep2UI(false));
+    document.getElementById("onboardAiProvider")?.addEventListener("change", () => {
+      cadConnectorFormDirty = true;
+      syncOnboardingStep2UI(false);
+    });
+    document.getElementById("onboardAiModel")?.addEventListener("change", () => {
+      cadConnectorFormDirty = true;
+    });
+    document.getElementById("onboardAiApiKey")?.addEventListener("input", () => {
+      cadConnectorFormDirty = true;
+    });
+    document.getElementById("onboardCadAdapter")?.addEventListener("change", () => {
+      cadConnectorFormDirty = true;
+      syncOnboardingStep2UI(false);
+    });
     document.getElementById("btnOnboardUseRecommended")?.addEventListener("click", async () => {
       const det = cadAgentStatus?.detected_local || {};
       const aiSel = document.getElementById("onboardAiProvider");
       const modelSel = document.getElementById("onboardAiModel");
       const cadSel = document.getElementById("onboardCadAdapter");
+      cadConnectorFormDirty = true;
       if (aiSel) aiSel.value = det.recommended_provider || "t3_code";
       if (cadSel) cadSel.value = det.recommended_cad_adapter || "solidcraft";
       syncOnboardingStep2UI(false);
@@ -8540,6 +8630,7 @@
     document.getElementById("btnOnboardSavePrinter").addEventListener("click", (e) => saveDefaultPrinter(e.currentTarget, false));
 
     document.getElementById("btnOnboardEnableExec")?.addEventListener("click", (e) => grantLocalAgentExecConsent(e.currentTarget));
+    document.getElementById("btnOnboardDisableExec")?.addEventListener("click", (e) => revokeLocalAgentExecConsent(e.currentTarget));
     document.getElementById("btnOnboardTestConn").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Testing…", async () => {
       const provider = document.getElementById("onboardAiProvider").value;
       const model = document.getElementById("onboardAiModel")?.value || "";
@@ -9370,7 +9461,12 @@
         if (execHint) {
           execHint.style.display = "block";
           if (data.code_exec_enabled) {
-            execHint.innerHTML = `<span style="color:var(--green);font-weight:700;">⚡ Local Agent &amp; CAD execution enabled</span> — clicking <b>AI Mesh → CAD</b> launches and streams the live agent end-to-end.`;
+            if (data.code_exec_source === "env_enabled") {
+              execHint.innerHTML = `<span style="color:var(--green);font-weight:700;">⚡ Local Agent &amp; CAD execution enabled</span> <span style="color:var(--muted);">(via host env <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=1</code>)</span> — clicking <b>AI Mesh → CAD</b> launches and streams the live agent end-to-end.`;
+            } else {
+              execHint.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"><span><span style="color:var(--green);font-weight:700;">⚡ Local Agent &amp; CAD execution enabled</span> — clicking <b>AI Mesh → CAD</b> launches and streams the live agent end-to-end.</span><button type="button" id="btnCadDisableExecConsent" class="sm ghost">Disable Local Execution</button></div>`;
+              document.getElementById("btnCadDisableExecConsent")?.addEventListener("click", (ev) => revokeLocalAgentExecConsent(ev.currentTarget));
+            }
           } else if (data.code_exec_source === "env_disabled") {
             execHint.innerHTML = `<span style="color:var(--muted);">🔒 Local execution is locked OFF by host env <code>ORBITSCAN_ALLOW_CAD_CODE_EXEC=0</code>. Handoff bundles will wait for an external MCP agent.</span>`;
           } else {
@@ -9403,7 +9499,7 @@
         }
         renderCadJobsList(data.recent_jobs || []);
         if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
-          syncOnboardingStep2UI(true);
+          syncOnboardingStep2UI(shouldHydrateForm);
         }
         // Only auto-attach to a live running/waiting job, or a completed job matching the currently selected scan session
         if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {

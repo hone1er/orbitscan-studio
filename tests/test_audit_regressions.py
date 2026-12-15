@@ -1522,3 +1522,311 @@ def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
     assert (scans_dir / sid / "output" / "comparison_views.png").is_file()
 
 
+# ---------------------------------------------------------------------------
+# Round-4 Audit Regressions (Items 1-11 + Low #1-#4)
+# ---------------------------------------------------------------------------
+
+
+def test_round4_item1_claude_allowed_tools_narrow_and_no_bypass(tmp_path: Path) -> None:
+    mcp_cfg = {
+        "mcpServers": {
+            "orbitscan-mesh": {"command": "./bin/orbitscan-mcp", "args": []},
+            "orbitscan-meshkit": {"command": "./bin/meshkit-mcp", "args": []},
+            "cad-solidcraft": {"command": "/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli", "args": ["mcp"]},
+        }
+    }
+    mcp_path = tmp_path / "mcp.json"
+    mcp_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
+
+    allowed = cad_agent._build_claude_allowed_tools(mcp_path, mcp_cfg)
+    assert "mcp__orbitscan-mesh__*" in allowed
+    assert "mcp__orbitscan-meshkit__*" in allowed
+    assert "mcp__cad-solidcraft__*" in allowed
+    assert "Bash(./bin/meshkit:*)" in allowed
+    assert "Read" in allowed and "Write" in allowed
+    assert all("bypass" not in tok.lower() and "dangerously" not in tok.lower() for tok in allowed)
+
+    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    assert '"bypassPermissions"' not in src
+    assert "'bypassPermissions'" not in src
+    assert "--dangerously-skip-permissions" not in src
+    assert "--allowedTools" in src
+
+
+def test_round4_item2_item10_low4_cli_stream_oversized_line_stderr_and_pgroup_cancel(
+    tmp_path: Path,
+) -> None:
+    # 1. >180 KB single stdout line + >260 KB concurrent stderr must NOT crash with LimitOverrunError or deadlock
+    big_script = tmp_path / "big_io.py"
+    big_script.write_text(
+        "import json, sys\n"
+        "sys.stderr.write(('E' * 1024 + '\\n') * 260)\n"
+        "sys.stderr.flush()\n"
+        "payload = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'X' * 180000}]}}\n"
+        "sys.stdout.write(json.dumps(payload) + '\\n')\n"
+        "sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    job = {"id": "job_bigio", "status": "running", "log": []}
+
+    async def _run_big() -> list[str]:
+        return await cad_agent._stream_cli_subprocess(
+            cmd=[sys.executable, str(big_script)],
+            run_env=os.environ.copy(),
+            job=job,
+            job_dir=tmp_path,
+            provider_label="Test CLI",
+        )
+
+    out_lines = asyncio.run(_run_big())
+    assert len(out_lines) == 1
+    assert len(out_lines[0]) > 150_000
+
+    # 2. Cancelling a child that spawns a grandchild AND ignores SIGTERM must SIGKILL the whole process group
+    pid_file = tmp_path / "grandchild.pid"
+    stubborn_script = tmp_path / "stubborn.py"
+    stubborn_script.write_text(
+        "import os, signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "print('READY', flush=True)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    cancel_job = {"id": "job_cancel_pg", "status": "running", "log": [], "cancel_requested": False}
+
+    async def _run_and_cancel() -> None:
+        async def _trigger_cancel() -> None:
+            for _ in range(100):
+                if pid_file.is_file():
+                    break
+                await asyncio.sleep(0.05)
+            cancel_job["cancel_requested"] = True
+
+        canceller = asyncio.create_task(_trigger_cancel())
+        try:
+            with pytest.raises(cad_agent._JobCancelledError):
+                await cad_agent._stream_cli_subprocess(
+                    cmd=[sys.executable, str(stubborn_script)],
+                    run_env=os.environ.copy(),
+                    job=cancel_job,
+                    job_dir=tmp_path,
+                    provider_label="Test CLI",
+                )
+        finally:
+            await canceller
+
+    asyncio.run(_run_and_cancel())
+    assert pid_file.is_file()
+    gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    # Give the OS a brief moment to reap the SIGKILLed grandchild
+    alive = True
+    for _ in range(20):
+        try:
+            os.kill(gc_pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+            break
+    assert not alive, f"Grandchild PID {gc_pid} survived process-group kill!"
+
+
+def test_round4_item3_opencode_standalone_flag() -> None:
+    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    # Every opencode run invocation must pass --standalone so OPENCODE_CONFIG is honored
+    assert src.count('"--standalone"') >= 3
+
+
+def test_round4_item4_noop_revision_fails_and_restores_previous_stl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    sid = "scan_noop_rev"
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scan_stl = out_dir / "calibrated_part_mm.stl"
+    trimesh.creation.box(extents=[20.0, 20.0, 10.0]).export(scan_stl)
+    (sdir / "session.json").write_text(json.dumps({"id": sid, "name": "Noop Part"}), encoding="utf-8")
+
+    job_id = "cad_noop_01"
+    job_dir = sdir / "cad_job" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    orig_stl = job_dir / "rebuilt_cad_mm.stl"
+    orig_mesh = trimesh.creation.box(extents=[20.0, 20.0, 10.0])
+    orig_mesh.export(orig_stl)
+    orig_bytes = orig_stl.read_bytes()
+
+    noop_cli = tmp_path / "fake_noop_cli.py"
+    noop_cli.write_text("#!/usr/bin/env python3\nimport sys\nprint('ok without writing stl')\nsys.exit(0)\n", encoding="utf-8")
+    noop_cli.chmod(0o755)
+    monkeypatch.setattr(cad_agent, "_find_claude_bin", lambda: str(noop_cli))
+
+    job = {
+        "id": job_id,
+        "scan_id": sid,
+        "part_name": "Noop Part",
+        "ai_provider": "claude_code",
+        "model": "claude-sonnet-4-6",
+        "cad_adapter": "solidcraft",
+        "status": "running",
+        "stage": "revising_part",
+        "revision_count": 1,
+        "log": [],
+        "artifacts": [],
+    }
+    cad_agent._save_job_state(job_dir, job)
+    cad_agent._JOBS[job_id] = job
+    stashed = cad_agent._stash_pre_revision_stl(job_dir, 1)
+    assert stashed is not None and not orig_stl.exists()
+
+    try:
+        asyncio.run(
+            cad_agent._run_cli_revision_job(
+                job_id=job_id,
+                scan_id=sid,
+                sdir=sdir,
+                mesh_path=scan_stl,
+                provider_label="Claude Code CLI",
+                cmd=[sys.executable, str(noop_cli)],
+                cad_adapter="solidcraft",
+                cad_settings={},
+                revision_num=1,
+                stashed_stl=stashed,
+            )
+        )
+    finally:
+        cad_agent._JOBS.pop(job_id, None)
+
+    final_state = json.loads((job_dir / "job_state.json").read_text(encoding="utf-8"))
+    assert final_state["status"] == "failed", f"No-op revision must fail, got: {final_state}"
+    assert "new" in (final_state.get("error") or "").lower()
+    assert orig_stl.is_file(), "Pre-revision STL must be restored when revision produces no new file"
+    assert orig_stl.read_bytes() == orig_bytes
+
+
+def test_round4_item5_thin_multi_hole_plate_and_ragged_through_hole_scan() -> None:
+    from shapely.geometry import Point, Polygon
+
+    # 1. 12-hole 4 mm and 2 mm thin plates with open bottoms must NOT collapse and MUST preserve all 12 holes
+    for thickness in (4.0, 2.0):
+        outer = Polygon([(-50, -50), (50, -50), (50, 50), (-50, 50)])
+        centers = [(-30 + i * 20, -25 + j * 25) for i in range(4) for j in range(3)]
+        poly = outer
+        for cx, cy in centers:
+            poly = poly.difference(Point(cx, cy).buffer(3.5, resolution=16))
+        solid = trimesh.creation.extrude_polygon(poly, thickness)
+        keep = solid.face_normals[:, 2] > -0.95
+        open_plate = trimesh.Trimesh(vertices=solid.vertices, faces=solid.faces[keep], process=True)
+        closed, _meta = close_mesh_watertight(open_plate)
+        assert closed.is_watertight
+        vol_ratio = closed.volume / solid.volume
+        assert 0.98 <= vol_ratio <= 1.02, f"Thickness {thickness}mm plate collapsed: vol_ratio={vol_ratio:.4f}"
+        origins = np.array([[cx, cy, -5.0] for cx, cy in centers])
+        dirs = np.tile([0.0, 0.0, 1.0], (len(centers), 1))
+        _, idx_ray, _ = closed.ray.intersects_location(origins, dirs)
+        assert len(set(idx_ray.tolist())) == 0, f"Through-holes capped on {thickness}mm plate!"
+
+    # 2. Ragged open-bottom 15.5 mm bushing with 1.4 mm ripple + central through-hole stays open
+    outer_r = Point(0, 0).buffer(18.0, resolution=32)
+    inner_r = Point(0, 0).buffer(6.0, resolution=32)
+    bushing = trimesh.creation.extrude_polygon(outer_r.difference(inner_r), 15.5)
+    keep_b = bushing.face_normals[:, 2] > -0.95
+    open_b = trimesh.Trimesh(vertices=bushing.vertices.copy(), faces=bushing.faces[keep_b], process=True)
+    verts = open_b.vertices.copy()
+    low_mask = verts[:, 2] < 0.2
+    angles = np.arctan2(verts[low_mask, 1], verts[low_mask, 0])
+    verts[low_mask, 2] = 0.7 + 0.7 * np.sin(3 * angles)
+    open_b = trimesh.Trimesh(vertices=verts, faces=open_b.faces, process=True)
+    closed_b, _ = close_mesh_watertight(open_b)
+    assert closed_b.is_watertight
+    assert 0.95 <= closed_b.volume / bushing.volume <= 1.05
+    grid_xy = [(x, y) for x in np.linspace(-3.5, 3.5, 5) for y in np.linspace(-3.5, 3.5, 5)]
+    _, idx_ray_b, _ = closed_b.ray.intersects_location(
+        np.array([[x, y, -5.0] for x, y in grid_xy]),
+        np.tile([0.0, 0.0, 1.0], (len(grid_xy), 1)),
+    )
+    assert len(set(idx_ray_b.tolist())) == 0, "Ragged-bottom through-hole was capped!"
+
+
+def test_round4_item6_dotenv_loader_and_precedence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from backend.security import load_repo_dotenv
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# Comment line\n"
+        "ORBITSCAN_API_TOKEN=dotenv-token-123 # inline comment\n"
+        'ORBITSCAN_ALLOW_CAD_CODE_EXEC="0"\n'
+        "export ORBITSCAN_TEST_QUOTED='hello world'\n"
+        "ORBITSCAN_EXPLICIT_WINS=from_dotenv\n",
+        encoding="utf-8",
+    )
+    for k in ("ORBITSCAN_API_TOKEN", "ORBITSCAN_ALLOW_CAD_CODE_EXEC", "ORBITSCAN_TEST_QUOTED"):
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("ORBITSCAN_EXPLICIT_WINS", "from_shell")
+
+    loaded = load_repo_dotenv(env_file)
+    assert loaded["ORBITSCAN_API_TOKEN"] == "dotenv-token-123"
+    assert os.environ["ORBITSCAN_API_TOKEN"] == "dotenv-token-123"
+    assert os.environ["ORBITSCAN_ALLOW_CAD_CODE_EXEC"] == "0"
+    assert os.environ["ORBITSCAN_TEST_QUOTED"] == "hello world"
+    assert os.environ["ORBITSCAN_EXPLICIT_WINS"] == "from_shell"
+
+    # Hard env_disabled from .env must override on-disk UI consent
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    (scans_dir / "_cad_agent_config.json").write_text(
+        json.dumps({"allow_local_agent_exec": True}), encoding="utf-8"
+    )
+    assert cad_adapters.cad_code_exec_source() == "env_disabled"
+    assert cad_adapters.is_cad_code_exec_enabled() is False
+
+
+def test_round4_items_7_8_9_11_and_lows(tmp_path: Path) -> None:
+    from PIL import Image
+
+    # Item 11: _read_existing_cad_script supports up to 120 KB and flags truncation above 120 KB
+    ok_script = tmp_path / "model_build123d.py"
+    ok_script.write_text("# " + ("a" * 40_000), encoding="utf-8")
+    name, body, was_trunc, total_len = cad_agent._read_existing_cad_script(tmp_path, "build123d")
+    assert name == "model_build123d.py"
+    assert not was_trunc and total_len == len(body)
+
+    huge_script = tmp_path / "model_solidcraft.json"
+    huge_script.write_text('{"ops": "' + ("z" * 130_000) + '"}', encoding="utf-8")
+    name2, _body2, was_trunc2, total_len2 = cad_agent._read_existing_cad_script(tmp_path, "solidcraft")
+    assert name2 == "model_solidcraft.json"
+    assert was_trunc2 is True and total_len2 > 120_000
+
+    # Low #3: >4 MB PNG image is automatically downscaled/recompressed instead of silently dropped
+    rng = np.random.default_rng(42)
+    noisy = rng.integers(0, 256, size=(1600, 1600, 3), dtype=np.uint8)
+    big_png = tmp_path / "huge_markup.png"
+    Image.fromarray(noisy).save(big_png, format="PNG")
+    assert big_png.stat().st_size > 4_000_000
+    encoded = cad_agent._encode_image_attachments([big_png])
+    assert len(encoded) == 1, ">4 MB annotated PNG should be recompressed and attached, not silently dropped"
+    assert encoded[0][0] in ("image/jpeg", "image/png")
+
+    # Items 7, 8, Low #1 in frontend/index.html
+    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    assert "start_studio.sh" not in idx_txt
+    assert "start_orbitscan.sh" in idx_txt
+    assert "revokeLocalAgentExecConsent" in idx_txt
+    assert 'id="btnCadDisableExecConsent"' in idx_txt
+    assert 'id="btnOnboardDisableExec"' in idx_txt
+    assert "_captureConnectorDraftState" in idx_txt
+    assert "_restoreConnectorDraftState" in idx_txt
+
+    # Item 9 in frontend/phone.html
+    phone_txt = Path("frontend/phone.html").read_text(encoding="utf-8")
+    assert "function requestUserMediaSafely" in phone_txt
+    assert "function stopMediaStream" in phone_txt
+    assert "RETRYABLE_GUM_ERRORS" in phone_txt
+    assert "if (finished || runSeq !== cameraOpenSeq)" in phone_txt
+
+
+

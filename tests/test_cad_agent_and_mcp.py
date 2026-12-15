@@ -206,6 +206,7 @@ def test_cad_adapters_registry_mcp_json_and_security_guards(
             cad_adapters.sanitize_openscad_script(evil_scad)
 
     # Python CAD code execution is OFF by default unless ORBITSCAN_ALLOW_CAD_CODE_EXEC=1
+    monkeypatch.setattr(cad_agent, "SCANS_DIR", tmp_path)
     monkeypatch.delenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", raising=False)
     assert cad_adapters.is_cad_code_exec_enabled() is False
     with pytest.raises(PermissionError):

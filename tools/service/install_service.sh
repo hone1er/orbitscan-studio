@@ -13,6 +13,12 @@ LOG_OUT="${LOG_DIR}/orbitscan-studio.out.log"
 LOG_ERR="${LOG_DIR}/orbitscan-studio.err.log"
 PYTHON_BIN="${PROJECT_ROOT}/.venv/bin/python"
 PORT="${ORBITSCAN_PORT:-8443}"
+if [[ -f "${PROJECT_ROOT}/.env" && -z "${ORBITSCAN_PORT:-}" ]]; then
+  ENV_PORT="$(grep -E '^ORBITSCAN_PORT=' "${PROJECT_ROOT}/.env" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\''' || true)"
+  if [[ -n "${ENV_PORT}" ]]; then
+    PORT="${ENV_PORT}"
+  fi
+fi
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do

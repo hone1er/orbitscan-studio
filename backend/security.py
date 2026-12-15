@@ -16,11 +16,78 @@ import hmac
 import ipaddress
 import os
 from pathlib import Path
+import re
 import socket
-from typing import List, Optional
+import sys
+from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, UploadFile
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def load_repo_dotenv(env_path: Optional[Path] = None, *, override: bool = False) -> Dict[str, str]:
+    """Load simple KEY=VALUE entries from the repository `.env` file into `os.environ`.
+
+    Explicit process environment variables always win unless `override=True`.
+    When `env_path` is omitted, skips auto-loading under pytest so unit tests are
+    never polluted by a developer's local `.env` file.
+    """
+    if env_path is None:
+        if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+            return {}
+        target = ROOT_DIR / ".env"
+    else:
+        target = Path(env_path)
+
+    if not target.is_file():
+        return {}
+
+    loaded: Dict[str, str] = {}
+    try:
+        raw_text = target.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") and len(line) > 7:
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if not _ENV_KEY_RE.match(key):
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            quote = val[0]
+            inner = val[1:-1]
+            if quote == '"':
+                inner = (
+                    inner.replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace('\\"', '"')
+                    .replace("\\\\", "\\")
+                )
+            val = inner
+        else:
+            # Strip inline unquoted comments (`KEY=val # comment`)
+            if " #" in val:
+                val = val.split(" #", 1)[0].rstrip()
+        if override or key not in os.environ:
+            os.environ[key] = val
+            loaded[key] = val
+    return loaded
+
+
+# Auto-load repository `.env` once when backend modules are imported outside pytest
+load_repo_dotenv()
 
 SESSION_COOKIE_NAME = "orbitscan_session"
 
