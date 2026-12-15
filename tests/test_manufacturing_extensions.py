@@ -145,7 +145,10 @@ def test_dfm_inspector_pass_warn_interactive_signoff_and_security(tmp_path: Path
         assert warn_body["status"] == "waiting_input"
         assert warn_body["outputs"]["supports_recommended"] is True
 
-        r_rep = client.post(f"/jobs/{warn_body['job_id']}/reply", json={"message": "approve with tree supports"})
+        r_rep = client.post(
+            f"/jobs/{warn_body['job_id']}/reply",
+            json={"decision": "approve", "message": "approve with tree supports"},
+        )
         assert r_rep.status_code == 200
         assert r_rep.json()["status"] == "completed"
 

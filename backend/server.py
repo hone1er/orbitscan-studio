@@ -372,20 +372,70 @@ class HubState:
         for q in dead:
             self.rig_sse_queues.discard(q)
 
+    def active_autoscan_session(self) -> Optional[str]:
+        """Return session_id if any Auto-Scan is actively running on the rig."""
+        for sid, task in list(self.auto_scan_tasks.items()):
+            if task and not task.done():
+                return sid
+        for sid, st in list(self.auto_scans.items()):
+            if isinstance(st, dict) and st.get("status") == "running":
+                return sid
+        return None
+
+    async def emergency_stop_rig(self, attempts: int = 3) -> Dict:
+        """Issue emergency rig stop with rapid retries; raises if all attempts fail."""
+        last_exc: Optional[Exception] = None
+        for idx in range(max(1, int(attempts))):
+            try:
+                return await self.rig.stop()
+            except Exception as exc:
+                last_exc = exc
+                if idx + 1 < attempts:
+                    await asyncio.sleep(0.15)
+        assert last_exc is not None
+        raise last_exc
+
+    async def _broadcast_stop_failure(self, err_text: str, session_id: Optional[str] = None) -> None:
+        alert = {
+            "type": "rig_stop_failed",
+            "session_id": session_id,
+            "error": err_text,
+            "message": "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!",
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        }
+        await self._push_rig_sse("rig_stop_failed", alert)
+        targets = set(self.clients.keys())
+        if session_id:
+            targets.add(session_id)
+        for sid in targets:
+            await self.broadcast(sid, alert)
+
     async def _on_rig_button_event(self, event: Dict) -> None:
         # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
         if str(event.get("action") or "").strip().lower() == "abort_scan":
-            for _sid, state in list(self.auto_scans.items()):
+            affected_sids: List[str] = []
+            for sid, state in list(self.auto_scans.items()):
                 if isinstance(state, dict) and state.get("status") == "running":
                     state["stop_requested"] = True
                     state["message"] = "Physical abort button pressed — stopping Auto-Scan immediately..."
+                    affected_sids.append(sid)
+            stop_err: Optional[str] = None
             try:
-                await self.rig.stop()
-            except Exception:
-                pass
+                await self.emergency_stop_rig(attempts=3)
+            except Exception as exc:
+                stop_err = str(exc)
+                for sid in affected_sids:
+                    st_obj = self.auto_scans.get(sid)
+                    if isinstance(st_obj, dict):
+                        st_obj["stop_failed"] = True
+                        st_obj["stop_error"] = stop_err
+                        st_obj["status"] = "stop_failed"
+                        st_obj["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_err}"
+                        st_obj["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+                await self._broadcast_stop_failure(stop_err, affected_sids[0] if affected_sids else None)
             rig_st = self.rig.status_dict()
             for sid, state in list(self.auto_scans.items()):
-                if isinstance(state, dict) and state.get("stop_requested"):
+                if isinstance(state, dict) and (state.get("stop_requested") or state.get("stop_failed")):
                     await self.broadcast(sid, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
         await self._push_rig_sse("rig_button", event)
         for sid in list(self.clients.keys()):
@@ -2125,6 +2175,12 @@ async def rig_status() -> Dict:
 @app.post("/api/rig/config")
 async def rig_config(payload: Dict) -> Dict:
     """Update ESP32 rig configuration (`rig_profile` / `elev_mode` / `elevation_gear_ratio` / `elev_dir_invert`; requires confirm_hardware=true)."""
+    active_sid = hub.active_autoscan_session()
+    if active_sid:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot change rig config while Auto-Scan is running on session '{active_sid}'. Stop Auto-Scan first.",
+        )
     try:
         st = await hub.rig.update_config(
             elevation_gear_ratio=payload.get("elevation_gear_ratio"),
@@ -2350,8 +2406,21 @@ async def rig_jog(payload: Dict) -> Dict:
         raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
     try:
         if payload.get("stop"):
-            st = await hub.rig.stop()
+            try:
+                st = await hub.emergency_stop_rig(attempts=3)
+            except Exception as exc:
+                await hub._broadcast_stop_failure(str(exc))
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"STOP FAILED: CUT POWER TO RIG IMMEDIATELY ({exc})",
+                ) from exc
         else:
+            active_sid = hub.active_autoscan_session()
+            if active_sid:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot jog or home rig while Auto-Scan is running on session '{active_sid}'. Stop Auto-Scan first.",
+                )
             hub.rig._stop_requested = False
             if payload.get("home"):
                 st = await hub.rig.home()
@@ -2851,12 +2920,21 @@ async def stop_auto_scan(session_id: str) -> Dict:
         state["stop_requested"] = True
         state["message"] = "Stopping Auto-Scan safely..."
     try:
-        rig_st = await hub.rig.stop()
+        rig_st = await hub.emergency_stop_rig(attempts=3)
     except Exception as exc:
+        err_txt = str(exc)
         if state:
-            state["stop_error"] = str(exc)
+            state["stop_failed"] = True
+            state["stop_error"] = err_txt
+            state["status"] = "stop_failed"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {err_txt}"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+        await hub._broadcast_stop_failure(err_txt, session_id)
         await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
-        raise HTTPException(status_code=502, detail=f"Rig emergency stop failed: {exc}") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=f"STOP FAILED: CUT POWER TO RIG IMMEDIATELY ({err_txt})",
+        ) from exc
     await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     return state or {"status": "idle"}
 
@@ -2963,6 +3041,12 @@ async def _run_auto_scan_loop(
                 state["completed_shots"] += 1
                 await push()
 
+        if state.get("stop_failed"):
+            state["status"] = "stop_failed"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            await push()
+            return
+
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
@@ -2974,7 +3058,7 @@ async def _run_auto_scan_loop(
             state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
             state["message"] = (
                 f"Auto-Scan failed: 0 photos captured across {state['completed_shots']} positions. "
-                "Connect your iPhone scanner (or pass dry_run=true for a motion-only test)."
+                "Connect your iPhone scanner (or enable Motion Dry-Run for a test without photos)."
             )
             await push()
             return
@@ -3001,7 +3085,15 @@ async def _run_auto_scan_loop(
     except Exception as exc:
         state["status"] = "failed"
         state["message"] = f"Auto-Scan error: {exc}"
-        await hub.rig.stop()
+        try:
+            await hub.emergency_stop_rig(attempts=3)
+        except Exception as stop_exc:
+            state["stop_failed"] = True
+            state["stop_error"] = str(stop_exc)
+            state["status"] = "stop_failed"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            await hub._broadcast_stop_failure(str(stop_exc), session_id)
         await push()
 
 

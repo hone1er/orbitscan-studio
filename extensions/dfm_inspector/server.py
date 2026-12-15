@@ -357,19 +357,24 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         checklist_lines.extend(["", f"Operator Notes: {notes}"])
     safe_within(job_dir, job_dir / "DFM_CHECKLIST.txt").write_text("\n".join(checklist_lines) + "\n", encoding="utf-8")
 
-    # Determine job status (interactive engineer sign-off gate when requested!)
+    # Determine job status: DFM FAIL halts pipelines by default (unless interactive sign-off is enabled)
     open_questions: List[str] = []
+    error_msg: Optional[str] = None
     if report["verdict"] == "FAIL" and require_signoff:
         status = "waiting_input"
         stage = "Awaiting engineer review (DFM FAIL)"
         open_questions = [
-            f"DFM FAIL ({'; '.join(report['failures'])}). Reply 'approve' to override and continue pipeline, or 'reject' to halt."
+            f"DFM FAIL ({'; '.join(report['failures'])}). Use Approve Override or Reject to decide."
         ]
+    elif report["verdict"] == "FAIL":
+        status = "failed"
+        stage = "DFM FAIL (pipeline halted)"
+        error_msg = "; ".join(report["failures"]) or "DFM audit failed."
     elif report["verdict"] == "WARN" and require_signoff:
         status = "waiting_input"
         stage = "Awaiting engineer sign-off (DFM WARN)"
         open_questions = [
-            f"DFM warnings detected ({'; '.join(report['warnings'])}). Reply 'approve' to proceed or 'reject' to stop."
+            f"DFM warnings detected ({'; '.join(report['warnings'])}). Use Approve Override or Reject to decide."
         ]
     else:
         status = "completed"
@@ -403,8 +408,10 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "created_at": now,
         "updated_at": now,
         "message": report["summary_text"],
+        "error": error_msg,
         "needs_reply": status == "waiting_input",
         "open_questions": open_questions,
+        "decision_options": ["approve", "reject"] if status == "waiting_input" else [],
         "log": logs,
         "messages": [],
         "outputs": outputs,
@@ -412,10 +419,12 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     }
 
     return {
-        "ok": True,
+        "ok": status != "failed",
         "job_id": job_id,
         "status": status,
+        "error": error_msg,
         "message": report["summary_text"],
+        "decision_options": ["approve", "reject"] if status == "waiting_input" else [],
         "outputs": outputs,
         "artifacts": list_job_artifacts(job_dir),
     }
@@ -457,60 +466,61 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
     job = _JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    raw_decision = str(payload.get("decision") or "").strip().lower()
     msg = str(payload.get("message") or "").strip()
-    if not msg:
-        raise HTTPException(status_code=400, detail="Reply message is required")
-    now = now_iso()
-    job["messages"].append({"role": "operator", "text": msg, "timestamp": now})
-    low = msg.lower().strip()
-    is_question = "?" in low or bool(re.match(r"^(why|what|how|explain|which|details|show)\b", low))
-    has_refusal = bool(
-        re.search(
-            r"\b(no|nope|nah|deny|denied|reject|rejected|abort|stop|cancel|decline|refuse|do not|don't|dont|not approve|disapprove)\b",
-            low,
-        )
-    )
-    has_approval = bool(
-        re.search(r"\b(approve|approved|yes|accept|accepted|override|proceed|confirm|confirmed|sign[- ]?off|lgtm)\b", low)
-    )
+    if not raw_decision and not msg:
+        raise HTTPException(status_code=400, detail="Either decision ('approve'|'reject') or message is required")
+    if raw_decision and raw_decision not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be 'approve' or 'reject'")
 
-    if is_question and not (has_approval and not has_refusal):
-        # Answer operator question without approving or rejecting the gate!
+    now = now_iso()
+    operator_text = msg or raw_decision
+    job["messages"].append({"role": "operator", "text": operator_text, "timestamp": now})
+
+    # Never infer approval/rejection from arbitrary free-form sentences!
+    # Accept ONLY explicit structured `decision` ('approve' | 'reject') or an exact single-word token.
+    decision: Optional[str] = raw_decision or None
+    if decision is None:
+        exact_token = re.sub(r"[\s.!]+$", "", msg.lower().strip())
+        if exact_token in ("approve", "approve_override"):
+            decision = "approve"
+        elif exact_token in ("reject", "reject_override"):
+            decision = "reject"
+
+    if decision == "reject":
+        job["status"] = "failed"
+        job["stage"] = "Rejected by engineer"
+        job["progress"] = 100
+        job["needs_reply"] = False
+        job["open_questions"] = []
+        job["decision_options"] = []
+        job["error"] = f"DFM gate rejected by engineer ({operator_text})"
+        job["outputs"]["dfm_verdict"] = "REJECTED"
+        job["log"].append(f"[{now}] Operator rejected DFM gate: {operator_text}")
+    elif decision == "approve":
+        job["status"] = "completed"
+        job["stage"] = "Approved by engineer"
+        job["progress"] = 100
+        job["needs_reply"] = False
+        job["open_questions"] = []
+        job["decision_options"] = []
+        job["error"] = None
+        job["outputs"]["dfm_verdict"] = "APPROVED_OVERRIDE"
+        job["log"].append(f"[{now}] Operator signed off DFM gate: {operator_text}")
+    else:
         rep = job.get("outputs") or {}
         reason_text = str(rep.get("summary_text") or "See DFM_CHECKLIST.txt for details.")
         job["status"] = "waiting_input"
         job["needs_reply"] = True
         job["messages"].append({
             "role": "assistant",
-            "text": f"DFM gate details: {reason_text}. Reply explicitly with 'approve' to override or 'reject' to stop.",
+            "text": (
+                f"DFM gate remains paused ({reason_text}). "
+                "Use the Approve Override or Reject button (or send decision='approve'/'reject' or exact token 'approve'/'reject')."
+            ),
             "timestamp": now,
         })
-        job["log"].append(f"[{now}] Answered operator question while keeping DFM gate paused: {msg}")
-    elif has_refusal:
-        job["status"] = "failed"
-        job["stage"] = "Rejected by engineer"
-        job["progress"] = 100
-        job["needs_reply"] = False
-        job["open_questions"] = []
-        job["outputs"]["dfm_verdict"] = "REJECTED"
-        job["log"].append(f"[{now}] Operator rejected DFM gate: {msg}")
-    elif has_approval:
-        job["status"] = "completed"
-        job["stage"] = "Approved by engineer"
-        job["progress"] = 100
-        job["needs_reply"] = False
-        job["open_questions"] = []
-        job["outputs"]["dfm_verdict"] = "APPROVED_OVERRIDE"
-        job["log"].append(f"[{now}] Operator signed off DFM gate: {msg}")
-    else:
-        job["status"] = "waiting_input"
-        job["needs_reply"] = True
-        job["messages"].append({
-            "role": "assistant",
-            "text": "Please reply explicitly with 'approve' (to override DFM findings) or 'reject' (to fail this run).",
-            "timestamp": now,
-        })
-        job["log"].append(f"[{now}] Ambiguous reply kept DFM gate waiting for explicit approve/reject: {msg}")
+        job["log"].append(f"[{now}] Free-text reply kept DFM gate waiting for explicit decision: {operator_text}")
     job["updated_at"] = now
     return {"ok": True, "accepted": True, "status": job["status"], "dfm_verdict": job["outputs"].get("dfm_verdict")}
 

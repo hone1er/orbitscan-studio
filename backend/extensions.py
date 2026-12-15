@@ -527,18 +527,32 @@ async def fetch_extension_job_artifact(
         raise HTTPException(status_code=502, detail=f"Extension artifact fetch failed: {exc}") from exc
 
 
-async def reply_extension_job(ext_id: str, job_id: str, message: str) -> Dict[str, Any]:
-    """Send a reply message to an interactive extension job."""
+async def reply_extension_job(
+    ext_id: str,
+    job_id: str,
+    message: str = "",
+    *,
+    decision: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Send a reply message or structured decision ('approve'|'reject') to an interactive extension job."""
     ext = await _resolve_live_extension(ext_id)
     clean_job = _safe_id(job_id, "job_id")
     clean_msg = str(message or "").strip()
-    if not clean_msg:
-        raise HTTPException(status_code=400, detail="message must not be empty")
+    clean_dec = str(decision or "").strip().lower() or None
+    if clean_dec and clean_dec not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be 'approve' or 'reject'")
+    if not clean_msg and not clean_dec:
+        raise HTTPException(status_code=400, detail="message or decision must not be empty")
+    body: Dict[str, Any] = {}
+    if clean_msg:
+        body["message"] = clean_msg
+    if clean_dec:
+        body["decision"] = clean_dec
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             resp = await client.post(
                 f"{ext['url']}/jobs/{urllib.parse.quote(clean_job)}/reply",
-                json={"message": clean_msg},
+                json=body,
             )
             if resp.status_code >= 400:
                 raise HTTPException(
@@ -595,7 +609,12 @@ async def api_extension_job_reply(
     job_id: str,
     payload: Dict[str, Any] = Body(...),
 ) -> Dict[str, Any]:
-    return await reply_extension_job(ext_id, job_id, str(payload.get("message") or ""))
+    return await reply_extension_job(
+        ext_id,
+        job_id,
+        str(payload.get("message") or ""),
+        decision=str(payload.get("decision") or "").strip() or None,
+    )
 
 
 @router.get("/{ext_id}/jobs/{job_id}/artifacts/{name:path}")
