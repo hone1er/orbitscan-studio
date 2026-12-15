@@ -1801,7 +1801,13 @@ async def import_reference_photos(
         sheet_path = ensure_within_dir(out_dir, out_dir / "photos_sheet.png")
         try:
             def _pack_sheet() -> bool:
+                import sys
+
+                mk_src = str(Path(__file__).resolve().parent.parent / "tools" / "meshkit" / "src")
+                if mk_src not in sys.path:
+                    sys.path.insert(0, mk_src)
                 from meshkit.image_analysis import photo_contact_sheet
+
                 photo_contact_sheet([str(p) for p in all_refs], str(sheet_path))
                 return sheet_path.is_file()
 

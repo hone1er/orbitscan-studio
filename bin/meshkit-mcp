@@ -2,4 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-exec "$ROOT/.venv/bin/python" -m meshkit.mcp_server "$@"
+export PYTHONPATH="$ROOT/tools/meshkit/src${PYTHONPATH:+:$PYTHONPATH}"
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PY="$ROOT/.venv/bin/python"
+else
+  PY="$(command -v python3 || command -v python)"
+fi
+exec "$PY" -m meshkit.mcp_server "$@"

@@ -2096,6 +2096,11 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             indexed_png = ensure_within_dir(job_dir, job_dir / f"annotated_markup_{revision_num}_indexed.png")
             crops_dir = ensure_within_dir(job_dir, job_dir / "work" / f"markup_crops_{revision_num}")
             try:
+                import sys
+
+                mk_src = str(ROOT_DIR / "tools" / "meshkit" / "src")
+                if mk_src not in sys.path:
+                    sys.path.insert(0, mk_src)
                 from meshkit.tools import photo_markups
 
                 has_cam_sidecar = base_img_path is not None and Path(f"{base_img_path}.camera.json").is_file()
