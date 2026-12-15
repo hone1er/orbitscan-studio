@@ -388,7 +388,8 @@ def test_spdx_headers_present_and_accurate() -> None:
         checked += 1
         head = "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[:10])
         is_hardware = rel.startswith(("cad/", "docs/wiring/", "assets/calibration_mats/"))
-        expected = "CERN-OHL-S-2.0" if is_hardware else "AGPL-3.0-or-later"
+        is_third_party_mit = rel in {"skills/agentscad-fdm-dfam/scripts/dfam.py"}
+        expected = "CERN-OHL-S-2.0" if is_hardware else ("MIT" if is_third_party_mit else "AGPL-3.0-or-later")
         if "SPDX-License-Identifier:" not in head:
             violations.append(f"{rel}: missing SPDX-License-Identifier (expected {expected})")
         elif expected not in head:
