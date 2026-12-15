@@ -173,6 +173,19 @@ def verify_deliverables_bundle(
                 blocking.append(f"{path.name} {problem}.")
                 continue
             hashes[label] = files[str(path.resolve())] = file_sha256(path)
+            # When both `{p}.3mf` and `{p}.stl` exist, include the sibling primary STL in the bundle & review packet too.
+            if kind == "mesh" and len(names) > 1:
+                for alt_name in names:
+                    alt_path = out / alt_name
+                    if alt_path == path or not alt_path.is_file() or alt_path.stat().st_size == 0:
+                        continue
+                    alt_problem = _content_problem(alt_path, content)
+                    if alt_problem:
+                        blocking.append(f"{alt_path.name} {alt_problem}.")
+                        continue
+                    alt_key = f"mesh_{alt_path.suffix.lstrip('.').lower()}"
+                    found[alt_key] = str(alt_path)
+                    files[str(alt_path.resolve())] = file_sha256(alt_path)
     blocking += [f"Missing deliverable: {m}." for m in missing]
 
     qa_ok: bool | None = None
