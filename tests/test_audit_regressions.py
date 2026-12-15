@@ -997,6 +997,12 @@ def test_rereview_ux1_firmware_and_ui_controls(monkeypatch: pytest.MonkeyPatch, 
 
     phone_txt = Path("frontend/phone.html").read_text(encoding="utf-8")
     assert "width: 24px; height: 24px;" in phone_txt
+    # iOS WebKit camera deadlock guard: never stack Motion permission before getUserMedia, always timeout getUserMedia
+    assert "initTiltHudPostCamera()" in phone_txt
+    assert "function withTimeout(" in phone_txt
+    assert 'id="btnNativeCameraFallback"' in phone_txt
+    start_block = phone_txt.split('btnStart.addEventListener("click"', 1)[1].split("});", 1)[0]
+    assert "enableTiltHUD()" not in start_block, "Calling enableTiltHUD() alongside startCamera() deadlocks iOS camera permission!"
     assert "rig_stop_failed" in phone_txt
 
 

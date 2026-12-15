@@ -81,12 +81,14 @@
       display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap;
     }
     @media (max-width: 480px) {
-      .topbar { padding: max(8px, env(safe-area-inset-top)) 10px 8px; gap: 5px; flex-wrap: nowrap; }
-      .topbar-left { gap: 5px; }
+      .topbar { padding: max(8px, env(safe-area-inset-top)) 10px 8px; gap: 6px; flex-wrap: nowrap; }
+      .topbar-left { gap: 5px; min-width: 0; overflow: hidden; }
+      .topbar-right { gap: 5px; min-width: 0; }
+      .app:not(.gate-open) .topbar .role-badge { display: none; }
       .role-badge { font-size: 10px; padding: 3px 7px; }
-      .shot-pill { font-size: 10.5px; padding: 3px 6px; }
-      .transport-pill { font-size: 10px; padding: 3px 7px; }
-      .sync-pill { padding: 6px 9px; min-height: 44px; font-size: 10.5px; }
+      .shot-pill { font-size: 11px; padding: 4px 8px; }
+      .transport-pill { font-size: 10px; padding: 4px 8px; }
+      .sync-pill { padding: 6px 9px; min-height: 40px; font-size: 10.5px; }
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
     .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
@@ -158,6 +160,7 @@
     .hud-chip.warn { border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; }
     .hud-chip.bad { border-color: rgba(239, 68, 68, 0.6); color: #f87171; }
     .hud-chip.cyan { border-color: rgba(34, 211, 238, 0.5); color: var(--cyan); }
+    .hud-chip.interactive { pointer-events: auto; cursor: pointer; }
 
     /* Offline / Reconnect Banner */
     .conn-banner {
@@ -383,9 +386,13 @@
       flex: 0 1 auto;
     }
     @media (max-width: 480px) {
-      .rig-status-txt { flex: 1 1 100%; }
-      .rig-actions { width: 100%; justify-content: flex-start; }
-      .rig-actions > button { flex: 1 1 auto; min-height: 44px; }
+      .rig-bar:not(.offline) .rig-status-txt { flex: 1 1 100%; }
+      .rig-bar:not(.offline) .rig-actions { width: 100%; justify-content: flex-start; }
+      .rig-bar:not(.offline) .rig-actions > button { flex: 1 1 auto; min-height: 44px; }
+      .rig-bar.offline { flex-wrap: nowrap; padding: 6px 9px; }
+      .rig-bar.offline .rig-status-txt { flex: 1 1 auto; font-size: 12px; }
+      .rig-bar.offline .rig-actions { flex: 0 0 auto; width: auto; }
+      .rig-bar.offline .rig-actions > button { flex: 0 0 auto; min-height: 36px; padding: 6px 11px; }
     }
     button.auto-scan-btn {
       background: linear-gradient(135deg, #10b981, #059669); border: none; color: #031912;
@@ -589,6 +596,8 @@
 
           <div id="startError" class="start-error"></div>
           <button class="start-btn" id="btnStart">Start Handheld Scan</button>
+          <button type="button" id="btnNativeCameraFallback" class="secondary" style="display:none;width:100%;max-width:348px;min-height:46px;font-size:13.5px;font-weight:700;">📷 Use Native iPhone 48MP Camera Instead</button>
+          <input type="file" id="nativeCameraInput" accept="image/*" capture="environment" multiple style="display:none;" />
           <div class="gate-links" style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;">
             <a href="/#cad-agent" style="font-size:12.5px;color:var(--green);text-decoration:none;font-weight:700;padding:8px 4px;">✨ AI Mesh → CAD</a>
             <a href="/#extensions" style="font-size:12.5px;color:var(--cyan);text-decoration:none;font-weight:600;padding:8px 4px;">Extensions →</a>
@@ -948,15 +957,37 @@
       };
       if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
         DeviceOrientationEvent.requestPermission().then(res => {
-          if (res === "granted") attach();
-          else tiltHud.textContent = "Tilt: Denied";
+          if (res === "granted") {
+            tiltHud.classList.remove("interactive");
+            attach();
+          } else {
+            tiltHud.textContent = "Tilt: Denied";
+            tiltHud.classList.remove("interactive");
+          }
         }).catch(() => {
-          tiltHud.textContent = "Tilt: N/A";
+          tiltHud.textContent = "Tilt: Tap to Enable";
+          tiltHud.classList.add("interactive");
         });
       } else {
         attach();
       }
     }
+
+    function initTiltHudPostCamera() {
+      if (orientationAttached) return;
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        // Never fire iOS Motion permission concurrently with getUserMedia() — iOS WebKit deadlocks
+        // the second modal dialog! Let the user tap the Tilt HUD chip cleanly after the camera opens.
+        tiltHud.textContent = "Tilt: Tap to Enable";
+        tiltHud.className = "hud-chip cyan interactive";
+      } else {
+        enableTiltHUD();
+      }
+    }
+
+    tiltHud.addEventListener("click", () => {
+      if (!orientationAttached) enableTiltHUD();
+    });
 
     roleBadge.textContent = "📱 iPhone 48MP";
     roleBadge.className = "role-badge role-a";
@@ -1045,55 +1076,116 @@
       }
     }
 
+    function withTimeout(promise, ms, label) {
+      let timer = null;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    }
+
     async function requestWakeLock() {
       if ("wakeLock" in navigator) {
-        try { wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+        try { wakeLock = await withTimeout(navigator.wakeLock.request("screen"), 2500, "Wake lock"); } catch (_) {}
       }
     }
 
     async function startCamera(deviceId) {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+        throw new Error("Camera API unavailable in this browser/context (open over HTTPS in Safari).");
+      }
       if (stream) {
         stream.getTracks().forEach(t => t.stop());
+        stream = null;
       }
       aeafLocked = false;
       btnLockAeAf.classList.remove("active");
       btnLockAeAf.textContent = "AE/AF Lock";
 
-      const videoConstraints = {
+      const primaryVideo = {
         width: { ideal: 3840 },
         height: { ideal: 2160 },
         frameRate: { ideal: 30 },
       };
       if (deviceId) {
-        videoConstraints.deviceId = { exact: deviceId };
+        primaryVideo.deviceId = { exact: deviceId };
       } else {
-        videoConstraints.facingMode = { ideal: "environment" };
+        primaryVideo.facingMode = { ideal: "environment" };
       }
-      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+
+      const attempts = [
+        { constraints: { video: primaryVideo, audio: false }, timeoutMs: 9000, status: "Requesting Camera Access…" },
+        {
+          constraints: { video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "environment" }, audio: false },
+          timeoutMs: 7000,
+          status: "Retrying Standard Rear Camera…",
+        },
+        { constraints: { video: true, audio: false }, timeoutMs: 6000, status: "Retrying Any Camera…" },
+      ];
+
+      let lastErr = null;
+      for (let i = 0; i < attempts.length; i++) {
+        const step = attempts[i];
+        if (!cameraStarted && btnStart) btnStart.textContent = step.status;
+        try {
+          stream = await withTimeout(
+            navigator.mediaDevices.getUserMedia(step.constraints),
+            step.timeoutMs,
+            "Camera permission / open"
+          );
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          // If the user explicitly denied camera permission, don't retry further
+          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+            throw err;
+          }
+        }
+      }
+      if (!stream) {
+        throw lastErr || new Error("Could not open camera stream.");
+      }
+
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
       video.srcObject = stream;
-      await video.play();
+      try {
+        await withTimeout(video.play(), 3500, "Video playback");
+      } catch (_) {
+        // Non-fatal on iOS: autoplay + muted + playsinline renders as soon as startGate hides
+      }
 
       videoTrack = stream.getVideoTracks()[0];
-      const settings = videoTrack.getSettings();
-      const resStr = `${settings.width || video.videoWidth}×${settings.height || video.videoHeight}`;
+      const settings = (videoTrack && typeof videoTrack.getSettings === "function") ? videoTrack.getSettings() : {};
+      const resStr = `${settings.width || video.videoWidth || "?"}×${settings.height || video.videoHeight || "?"}`;
       resHud.textContent = resStr;
       resHud.className = "hud-chip ok";
       inspectTrackCapabilities();
 
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const vids = devices.filter(d => d.kind === "videoinput");
-      if (vids.length > 0 && cameraSelect.options.length <= 1) {
-        cameraSelect.innerHTML = "";
-        vids.forEach((d, idx) => {
-          const opt = document.createElement("option");
-          opt.value = d.deviceId;
-          opt.textContent = d.label || `Camera ${idx + 1}`;
-          if (settings.deviceId && d.deviceId === settings.deviceId) opt.selected = true;
-          cameraSelect.appendChild(opt);
-        });
-      }
+      // Non-blocking device enumeration & wake lock so slow iOS WKWebView APIs never stall camera open
+      withTimeout(navigator.mediaDevices.enumerateDevices(), 3000, "enumerateDevices")
+        .then((devices) => {
+          const vids = devices.filter(d => d.kind === "videoinput");
+          if (vids.length > 0 && cameraSelect.options.length <= 1) {
+            cameraSelect.innerHTML = "";
+            vids.forEach((d, idx) => {
+              const opt = document.createElement("option");
+              opt.value = d.deviceId;
+              opt.textContent = d.label || `Camera ${idx + 1}`;
+              if (settings.deviceId && d.deviceId === settings.deviceId) opt.selected = true;
+              cameraSelect.appendChild(opt);
+            });
+          }
+        })
+        .catch(() => {});
 
-      await requestWakeLock();
+      requestWakeLock();
       sendDeviceStatus(true);
     }
 
@@ -1625,45 +1717,107 @@
     document.getElementById("benchMatPresetSelect")?.addEventListener("change", syncPhoneScanModeTips);
     syncPhoneScanModeTips();
 
+    async function ensureBenchSession() {
+      if (sessionId) return sessionId;
+      const partName = document.getElementById("benchPartName").value.trim() || `Bench Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      const rawMode = document.getElementById("benchMatPresetSelect").value || "handheld";
+      const matPreset = rawMode === "handheld" ? "standard" : rawMode;
+      const createRes = await withTimeout(
+        fetch("/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: partName,
+            mat_preset: matPreset,
+            capture_mode: "single",
+          }),
+        }),
+        10000,
+        "Create scan session"
+      );
+      if (!createRes.ok) throw new Error(`Could not create session (HTTP ${createRes.status})`);
+      const created = await createRes.json();
+      sessionId = created.id;
+      document.getElementById("gateMeta").textContent = `Session: ${created.name}`;
+      return sessionId;
+    }
+
+    const nativeCamBtn = document.getElementById("btnNativeCameraFallback");
+    const nativeCamInput = document.getElementById("nativeCameraInput");
+    if (nativeCamBtn && nativeCamInput) {
+      nativeCamBtn.addEventListener("click", async () => {
+        try {
+          await ensureBenchSession();
+          nativeCamInput.click();
+        } catch (err) {
+          startError.textContent = `Could not start session: ${err.message}`;
+          startError.style.display = "block";
+        }
+      });
+      nativeCamInput.addEventListener("change", async () => {
+        const files = Array.from(nativeCamInput.files || []);
+        if (!files.length) return;
+        try {
+          await ensureBenchSession();
+          for (const f of files) {
+            shotSequence += 1;
+            const pairId = `native_${String(shotSequence).padStart(3, "0")}`;
+            uploadQueue.push({
+              blob: f,
+              pairId,
+              skewMs: 0,
+              targetSessionId: sessionId,
+              attempt: 0,
+            });
+          }
+          nativeCamInput.value = "";
+          nativeCamBtn.textContent = `📷 Add More Native Photos (${shotSequence} sent)`;
+          document.getElementById("gateMeta").textContent = `Session ready · ${shotSequence} photo(s) streaming to Mac`;
+          updateUploadQueueUI();
+          pumpUploadQueue();
+          showToast(`Uploading ${files.length} native photo(s)…`, { sub: "Tap Native Camera again to add more angles", tone: "pass" });
+        } catch (err) {
+          startError.textContent = `Upload error: ${err.message}`;
+          startError.style.display = "block";
+        }
+      });
+    }
+
     btnStart.addEventListener("click", async () => {
       btnStart.disabled = true;
-      btnStart.textContent = sessionId ? "Starting Camera…" : "Creating Scan Session…";
+      btnStart.textContent = "Requesting Camera Access…";
       startError.style.display = "none";
       try {
-        // Standalone downstairs flow: auto-create session with Autopilot config if opened without ?session=
-        if (!sessionId) {
-          const partName = document.getElementById("benchPartName").value.trim() || `Bench Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-          const rawMode = document.getElementById("benchMatPresetSelect").value || "handheld";
-          const matPreset = rawMode === "handheld" ? "standard" : rawMode;
-          const createRes = await fetch("/api/sessions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name: partName,
-              mat_preset: matPreset,
-              capture_mode: "single",
-            }),
-          });
-          if (!createRes.ok) throw new Error(`Could not create session (HTTP ${createRes.status})`);
-          const created = await createRes.json();
-          sessionId = created.id;
-          document.getElementById("gateMeta").textContent = `Session: ${created.name}`;
-        }
+        // CRITICAL for iOS Safari & Brave/WKWebView:
+        // 1) Invoke startCamera() SYNCHRONOUSLY inside the tap gesture BEFORE any await!
+        // 2) Run session creation in parallel rather than awaiting fetch() before getUserMedia().
+        // 3) NEVER request iOS Motion permission concurrently with getUserMedia() — two stacked
+        //    iOS system permission alerts deadlock the camera prompt permanently!
+        const camPromise = startCamera();
+        const sessPromise = ensureBenchSession();
+        await Promise.all([camPromise, sessPromise]);
 
-        btnStart.textContent = "Starting Camera…";
-        enableTiltHUD();
-        await startCamera();
         cameraStarted = true;
         startGate.style.display = "none";
         document.getElementById("phoneAppRoot")?.classList.remove("gate-open");
+        initTiltHudPostCamera();
         updateShutterButton();
         connectWS();
         probeAutoRig(false);
       } catch (err) {
+        if (stream) {
+          try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+          stream = null;
+        }
         btnStart.disabled = false;
-        btnStart.textContent = "Retry Bench Scan";
-        startError.textContent = `Setup error: ${err.message}. Ensure this page is open over HTTPS on local Wi-Fi and tap Allow for camera.`;
+        btnStart.textContent = "Retry Camera";
+        const isTimedOut = /timed out/i.test(String(err?.message || ""));
+        const extraHint = isTimedOut
+          ? " If you are in Brave/Chrome on iOS over self-signed HTTPS, try opening this link in Safari or tap Native iPhone Camera below."
+          : " Ensure this page is open over HTTPS and tap Allow for camera (or use Native iPhone Camera below).";
+        startError.textContent = `Camera error: ${err?.message || err}.${extraHint}`;
         startError.style.display = "block";
+        if (nativeCamBtn) nativeCamBtn.style.display = "inline-flex";
       }
     });
 
