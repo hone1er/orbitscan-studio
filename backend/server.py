@@ -1522,15 +1522,16 @@ async def delete_session(session_id: str) -> Dict:
         except ProcessLookupError:
             pass
         try:
-            if isinstance(proc, asyncio.subprocess.Process):
+            if inspect.iscoroutinefunction(getattr(proc, "wait", None)):
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             else:
                 await asyncio.to_thread(proc.wait, 2.0)
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            if hasattr(proc, "kill"):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
     task = hub.active_tasks.pop(session_id, None)
     if task is not None and not task.done():
         task.cancel()
@@ -3163,22 +3164,23 @@ async def cancel_reconstruction(session_id: str) -> Dict:
         except ProcessLookupError:
             pass
         try:
-            if isinstance(proc, asyncio.subprocess.Process):
+            if inspect.iscoroutinefunction(getattr(proc, "wait", None)):
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             else:
                 await asyncio.to_thread(proc.wait, 2.0)
         except Exception:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                if isinstance(proc, asyncio.subprocess.Process):
-                    await asyncio.wait_for(proc.wait(), timeout=1.0)
-                else:
-                    await asyncio.to_thread(proc.wait, 1.0)
-            except Exception:
-                pass
+            if hasattr(proc, "kill"):
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    if inspect.iscoroutinefunction(getattr(proc, "wait", None)):
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    else:
+                        await asyncio.to_thread(proc.wait, 1.0)
+                except Exception:
+                    pass
 
     if task is not None and not task.done():
         task.cancel()
