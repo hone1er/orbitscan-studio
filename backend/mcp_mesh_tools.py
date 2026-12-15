@@ -612,9 +612,13 @@ def compare_cad_to_scan(
     within_050 = float(np.mean(dists <= 0.50) * 100.0)
     within_100 = float(np.mean(dists <= 1.00) * 100.0)
 
-    if p95_mm <= 0.50:
+    s2c_p95 = float(np.percentile(d_s2c, 95))
+    c2s_p95 = float(np.percentile(d_c2s, 95))
+    missing_or_extra_feature = bool(max_mm > 3.5 or p99_mm > 2.0)
+
+    if p95_mm <= 0.50 and p99_mm <= 1.25 and max_mm <= 2.50 and max(s2c_p95, c2s_p95) <= 0.75:
         grade = "PASS"
-    elif p95_mm <= 1.25:
+    elif p95_mm <= 1.25 and p99_mm <= 2.50 and max_mm <= 5.00 and max(s2c_p95, c2s_p95) <= 1.75:
         grade = "WARN"
     else:
         grade = "FAIL"
@@ -625,6 +629,7 @@ def compare_cad_to_scan(
         "icp_aligned": icp_applied,
         "sample_count": n,
         "grade": grade,
+        "missing_or_extra_feature_detected": missing_or_extra_feature,
         "mean_mm": round(mean_mm, 3),
         "median_mm": round(median_mm, 3),
         "rms_mm": round(rms_mm, 3),

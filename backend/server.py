@@ -201,10 +201,44 @@ def _detect_heic_native_depth(path: Path) -> bool:
         return False
 
 
+_DERIVED_OUTPUT_FILES = (
+    "print_ready_cad_mm.stl",
+    "stitched_full_360_mm.stl",
+    "rebuilt_cad_mm.stl",
+    "rebuilt_cad_mm.step",
+    "rebuilt_cad_mm.3mf",
+    "preview.stl",
+    "mesh_analysis.json",
+    "comparison_views.png",
+    "agent_handoff.md",
+)
+
+
+def _invalidate_derived_outputs(out_dir: Path, *, keep: tuple[str, ...] = ()) -> List[str]:
+    """Delete stale derived meshes/reports whenever the underlying source scan is rescaled, rebuilt, or replaced."""
+    removed: List[str] = []
+    if not out_dir.is_dir():
+        return removed
+    keep_set = set(keep)
+    for fname in _DERIVED_OUTPUT_FILES:
+        if fname in keep_set:
+            continue
+        p = out_dir / fname
+        if p.is_file() or p.is_symlink():
+            try:
+                p.unlink()
+                removed.append(fname)
+            except OSError:
+                pass
+    return removed
+
+
 def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
-    """Summarize the best exportable millimeter STL + sharpest reference photos for extension handoff."""
+    """Summarize the best current exportable millimeter STL + sharpest reference photos for extension handoff."""
     sdir = _session_dir(session_id)
     out_dir = sdir / "output"
+    base_cal = out_dir / "calibrated_part_mm.stl"
+    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
 
     stl_candidates = [
         ("rebuilt_cad_mm.stl", "cad_rebuild"),
@@ -216,6 +250,9 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     for fname, source in stl_candidates:
         cand = out_dir / fname
         if cand.exists() and cand.is_file():
+            # Never serve an older derived file over a newer calibrated/rescaled scan!
+            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
             best_stl = {
                 "filename": fname,
                 "source": source,
@@ -1648,6 +1685,7 @@ def _import_existing_mesh_sync(
     mesh.apply_translation([-cx, -cy, -zmin])
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    _invalidate_derived_outputs(out_dir)
     cad_stl = ensure_within_dir(out_dir, out_dir / "print_ready_cad_mm.stl")
     cal_stl = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.stl")
     mesh.export(str(cad_stl), file_type="stl")
@@ -1659,7 +1697,8 @@ def _import_existing_mesh_sync(
     vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2) if watertight else None
 
     report: Dict[str, Any] = {
-        "calibrated": True,
+        "calibrated": False,
+        "scale_verified": False,
         "scale_source": "auto_meters_to_mm" if auto_scaled_from_meters else "imported_mesh_mm",
         "auto_scaled_from_meters": auto_scaled_from_meters,
         "import_scale_factor": scale_factor,
@@ -2448,9 +2487,17 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
         except ValueError:
             pass
 
+    # Invalidate stale derived outputs (print_ready_cad_mm.stl, rebuilt_cad_mm.*, etc.) so downstream
+    # slicers, extensions, and CAD agents never receive the pre-rescale size!
+    invalidated = await asyncio.to_thread(_invalidate_derived_outputs, out_dir)
+    if invalidated:
+        result["invalidated_stale_outputs"] = invalidated
+
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         data["metrology"] = report
+        for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
+            data.pop(stale_key, None)
         _save_session(session_id, data)
     await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
@@ -2488,7 +2535,7 @@ async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Bod
             out_stl,
             taubin_iterations=taubin_iters,
             snap_planes=bool(payload.get("snap_planes", True)),
-            rebore_metric_holes=bool(payload.get("rebore_metric_holes", True)),
+            rebore_metric_holes=bool(payload.get("rebore_metric_holes", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2983,8 +3030,20 @@ async def _run_reconstruction_pipeline(
             stage_dir.mkdir(parents=True, exist_ok=True)
             raw_out.mkdir(parents=True, exist_ok=True)
             final_out.mkdir(parents=True, exist_ok=True)
+            _invalidate_derived_outputs(final_out)
+            cal_old = final_out / "calibrated_part_mm.stl"
+            if cal_old.is_file() or cal_old.is_symlink():
+                try:
+                    cal_old.unlink()
+                except OSError:
+                    pass
 
         await asyncio.to_thread(_reset_dirs)
+        async with hub.session_lock(session_id):
+            d_clear = _load_session(session_id)
+            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
+                d_clear.pop(stale_key, None)
+            _save_session(session_id, d_clear)
 
         data = _load_session(session_id)
         lens_profile = data.get("lens_profile") if use_lens_undistort else None
@@ -3349,7 +3408,7 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
                 out_stl,
                 taubin_iterations=6,
                 snap_planes=True,
-                rebore_metric_holes=True,
+                rebore_metric_holes=False,
             )
             cad_report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
             async with hub.session_lock(session_id):

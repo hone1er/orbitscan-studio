@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import uuid
+
+import trimesh
 
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
@@ -164,10 +167,42 @@ def analyze_mesh_dfm(
                 "detail": f"Solid bed footprint ({ov['bed_contact_mm2']} mm², Z/XY={aspect_ratio:.1f}).",
             })
 
-    # 6. Minimum thickness / feature-size estimate (equivalent hydraulic thickness = 2*V/A and min extent)
+    # 6. Minimum wall thickness via inward raycast (catches local thin fins!) + hydraulic thickness fallback
     min_dim = min(dims["x"], dims["y"], dims["z"])
     equiv_wall_mm = (2.0 * metrics["volume_mm3"] / max(metrics["surface_area_mm2"], 1e-6)) if metrics["surface_area_mm2"] > 0 else min_dim
-    est_min_wall_mm = round(float(min(min_dim, equiv_wall_mm)), 2)
+    ray_min_wall_mm: Optional[float] = None
+    try:
+        n_rays = min(1800, max(300, len(mesh.faces) * 2))
+        pts, fidx = trimesh.sample.sample_surface(mesh, n_rays)
+        # Also sample face centers on small/thin-feature faces directly so thin fins with low area fraction aren't missed!
+        centers = np.asarray(mesh.triangles_center, dtype=np.float64)
+        fn_all = np.asarray(mesh.face_normals, dtype=np.float64)
+        if len(centers) <= 1200:
+            extra_pts = centers
+            extra_n = fn_all
+        else:
+            step = max(1, len(centers) // 600)
+            extra_pts = centers[::step]
+            extra_n = fn_all[::step]
+        all_pts = np.vstack([np.asarray(pts, dtype=np.float64), extra_pts])
+        all_n = np.vstack([fn_all[fidx], extra_n])
+        eps = 1e-3
+        origins = all_pts - all_n * eps
+        dirs = -all_n
+        locs, idx_ray, _ = mesh.ray.intersects_location(origins, dirs, multiple_hits=False)
+        if len(idx_ray) > 0:
+            hit_dists = np.linalg.norm(locs - all_pts[idx_ray], axis=1)
+            valid = hit_dists[hit_dists > 0.02]
+            if len(valid) >= 3:
+                # Use 2nd percentile so a localized thin fin on a bulky base is caught reliably
+                ray_min_wall_mm = float(np.percentile(valid, 2))
+    except Exception:
+        ray_min_wall_mm = None
+
+    candidates_wall = [min_dim, equiv_wall_mm]
+    if ray_min_wall_mm is not None:
+        candidates_wall.append(ray_min_wall_mm)
+    est_min_wall_mm = round(float(min(candidates_wall)), 2)
     if est_min_wall_mm < min_wall_mm:
         warnings.append(
             f"Thin feature detected (~{est_min_wall_mm} mm < {min_wall_mm} mm min for {process}) — increase wall thickness or check nozzle size."
@@ -414,8 +449,31 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
         raise HTTPException(status_code=400, detail="Reply message is required")
     now = now_iso()
     job["messages"].append({"role": "operator", "text": msg, "timestamp": now})
-    low = msg.lower()
-    if any(tok in low for tok in ("reject", "abort", "stop", "cancel", "fail")):
+    low = msg.lower().strip()
+    is_question = "?" in low or bool(re.match(r"^(why|what|how|explain|which|details|show)\b", low))
+    has_refusal = bool(
+        re.search(
+            r"\b(no|nope|nah|deny|denied|reject|rejected|abort|stop|cancel|decline|refuse|do not|don't|dont|not approve|disapprove)\b",
+            low,
+        )
+    )
+    has_approval = bool(
+        re.search(r"\b(approve|approved|yes|accept|accepted|override|proceed|confirm|confirmed|sign[- ]?off|lgtm)\b", low)
+    )
+
+    if is_question and not (has_approval and not has_refusal):
+        # Answer operator question without approving or rejecting the gate!
+        rep = job.get("outputs") or {}
+        reason_text = str(rep.get("summary_text") or "See DFM_CHECKLIST.txt for details.")
+        job["status"] = "waiting_input"
+        job["needs_reply"] = True
+        job["messages"].append({
+            "role": "assistant",
+            "text": f"DFM gate details: {reason_text}. Reply explicitly with 'approve' to override or 'reject' to stop.",
+            "timestamp": now,
+        })
+        job["log"].append(f"[{now}] Answered operator question while keeping DFM gate paused: {msg}")
+    elif has_refusal:
         job["status"] = "failed"
         job["stage"] = "Rejected by engineer"
         job["progress"] = 100
@@ -423,7 +481,7 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
         job["open_questions"] = []
         job["outputs"]["dfm_verdict"] = "REJECTED"
         job["log"].append(f"[{now}] Operator rejected DFM gate: {msg}")
-    else:
+    elif has_approval:
         job["status"] = "completed"
         job["stage"] = "Approved by engineer"
         job["progress"] = 100
@@ -431,8 +489,17 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
         job["open_questions"] = []
         job["outputs"]["dfm_verdict"] = "APPROVED_OVERRIDE"
         job["log"].append(f"[{now}] Operator signed off DFM gate: {msg}")
+    else:
+        job["status"] = "waiting_input"
+        job["needs_reply"] = True
+        job["messages"].append({
+            "role": "assistant",
+            "text": "Please reply explicitly with 'approve' (to override DFM findings) or 'reject' (to fail this run).",
+            "timestamp": now,
+        })
+        job["log"].append(f"[{now}] Ambiguous reply kept DFM gate waiting for explicit approve/reject: {msg}")
     job["updated_at"] = now
-    return {"ok": True, "accepted": True, "status": job["status"]}
+    return {"ok": True, "accepted": True, "status": job["status"], "dfm_verdict": job["outputs"].get("dfm_verdict")}
 
 
 @app.get("/jobs/{job_id}/artifacts/{name}")

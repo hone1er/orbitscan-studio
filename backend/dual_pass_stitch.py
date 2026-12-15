@@ -385,13 +385,33 @@ def stitch_dual_pass_meshes(
     reloaded = trimesh.load(str(output_stl_path), force="mesh")
     extents = reloaded.extents.tolist()
 
+    rms_val = round(float(best_result["rms_mm"]), 4)
+    inlier_val = round(float(best_result["inlier_frac"]), 3)
+    warnings: list[str] = []
+    if rms_val > 2.0 or inlier_val < 0.40:
+        fit_quality = "poor"
+        warnings.append(
+            f"Poor dual-pass alignment (ICP RMS {rms_val:.2f} mm, overlap inliers {inlier_val * 100:.0f}%) — "
+            "meshes may be unrelated, wrongly scaled, or misaligned. Inspect before printing."
+        )
+    elif rms_val > 0.75 or inlier_val < 0.60:
+        fit_quality = "warn"
+        warnings.append(
+            f"Moderate alignment residual (ICP RMS {rms_val:.2f} mm, overlap inliers {inlier_val * 100:.0f}%)."
+        )
+    else:
+        fit_quality = "good"
+
     return {
         "output_stl": str(output_stl_path),
         "merge_method": merge_method,
         "flip_pass_b": bool(flip_pass_b),
         "best_init_yaw_deg": round(float(best_result["yaw_deg"]), 1),
-        "icp_rms_mm": round(float(best_result["rms_mm"]), 4),
-        "inlier_fraction": round(float(best_result["inlier_frac"]), 3),
+        "icp_rms_mm": rms_val,
+        "inlier_fraction": inlier_val,
+        "fit_quality": fit_quality,
+        "fit_warning": bool(warnings),
+        "warnings": warnings,
         "transform_4x4": [[round(float(v), 6) for v in row] for row in T_align],
         "is_watertight": bool(reloaded.is_watertight),
         "triangle_count": int(len(reloaded.faces)),

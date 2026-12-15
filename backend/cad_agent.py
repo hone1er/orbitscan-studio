@@ -491,9 +491,13 @@ def _resolve_scan_mesh(scan_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
     session_data = json.loads(meta_path.read_text(encoding="utf-8"))
 
     out_dir = sdir / "output"
+    base_cal = out_dir / "calibrated_part_mm.stl"
+    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
     for fname in ("print_ready_cad_mm.stl", "stitched_full_360_mm.stl", "calibrated_part_mm.stl"):
         cand = out_dir / fname
         if cand.is_file():
+            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
             return sdir, ensure_within_dir(SCANS_DIR, cand), session_data
 
     for sub in (out_dir, sdir / "recon_raw", sdir / "recon_raw" / "obj"):

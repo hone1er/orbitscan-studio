@@ -248,9 +248,13 @@ def _collect_session_payload(
             ("calibrated_part_mm.stl", "metrology"),
         )
     )
+    base_cal = out_dir / "calibrated_part_mm.stl"
+    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
     for fname, src in candidates:
         cand = out_dir / fname
         if cand.is_file():
+            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
             stl_path = ensure_within_dir(out_dir, cand)
             stl_source = src
             break
