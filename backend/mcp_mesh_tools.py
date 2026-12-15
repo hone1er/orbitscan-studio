@@ -144,22 +144,65 @@ def _estimate_wall_thickness(mesh: trimesh.Trimesh, max_samples: int = 2000) -> 
     }
 
 
+def _principal_frame(pts: np.ndarray) -> np.ndarray:
+    """Return right-handed 3x3 column basis of principal axes (sorted descending by variance)."""
+    c = pts - pts.mean(axis=0, keepdims=True)
+    cov = (c.T @ c) / max(len(c), 1)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    order = np.argsort(eigvals)[::-1]
+    basis = eigvecs[:, order]
+    if np.linalg.det(basis) < 0:
+        basis[:, 2] *= -1.0
+    return basis
+
+
 def _trimmed_svd_icp(
     src_pts: np.ndarray,
     dst_pts: np.ndarray,
-    max_iters: int = 18,
+    max_iters: int = 24,
     trim_fraction: float = 0.85,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Deterministic trimmed point-to-point SVD ICP returning (4x4 transform, transformed src_pts)."""
-    src = src_pts.astype(np.float64).copy()
+    """Deterministic multi-start (identity + PCA SO(3) seeds) trimmed SVD ICP returning (4x4 transform, transformed src_pts)."""
+    src0 = src_pts.astype(np.float64)
     dst = dst_pts.astype(np.float64)
     tree = cKDTree(dst)
+    src_c = src0.mean(axis=0)
+    dst_c = dst.mean(axis=0)
 
-    # Initial centroid alignment
-    t_init = dst.mean(axis=0) - src.mean(axis=0)
-    src += t_init
+    # Candidate initial rotations: identity + the 4 proper right-handed PCA sign alignments
+    b_src = _principal_frame(src0)
+    b_dst = _principal_frame(dst)
+    sign_flips = [
+        np.diag([1.0, 1.0, 1.0]),
+        np.diag([1.0, -1.0, -1.0]),
+        np.diag([-1.0, 1.0, -1.0]),
+        np.diag([-1.0, -1.0, 1.0]),
+    ]
+    candidates: List[np.ndarray] = [np.eye(3, dtype=np.float64)]
+    for sf in sign_flips:
+        R_cand = b_dst @ sf @ b_src.T
+        if np.linalg.det(R_cand) < 0:
+            continue
+        candidates.append(R_cand)
+
+    # Pick the best initial rotation by trimmed median distance on a fast subsample
+    sub = src0[:: max(1, len(src0) // 600)]
+    best_R = candidates[0]
+    best_score = float("inf")
+    for R_cand in candidates:
+        t_cand = dst_c - R_cand @ src_c
+        moved = (sub @ R_cand.T) + t_cand
+        d_cand, _ = tree.query(moved, workers=1)
+        score = float(np.percentile(d_cand, 50))
+        if score < best_score:
+            best_score = score
+            best_R = R_cand
+
+    t_init = dst_c - best_R @ src_c
     total_tf = np.eye(4, dtype=np.float64)
+    total_tf[:3, :3] = best_R
     total_tf[:3, 3] = t_init
+    src = (src0 @ best_R.T) + t_init
 
     prev_err = float("inf")
     n_keep = max(16, int(len(src) * trim_fraction))
@@ -588,7 +631,9 @@ def compare_cad_to_scan(
         "p95_mm": round(p95_mm, 3),
         "p99_mm": round(p99_mm, 3),
         "max_mm": round(max_mm, 3),
+        "cad_to_scan_median_mm": round(float(np.median(d_c2s)), 3),
         "cad_to_scan_p95_mm": round(float(np.percentile(d_c2s, 95)), 3),
+        "scan_to_cad_median_mm": round(float(np.median(d_s2c)), 3),
         "scan_to_cad_p95_mm": round(float(np.percentile(d_s2c, 95)), 3),
         "within_025mm_pct": round(within_025, 1),
         "within_050mm_pct": round(within_050, 1),
@@ -644,6 +689,55 @@ def qa_printability(
 
     ext_list = [round(float(v), 2) for v in mesh.extents]
     printer_fit = check_part_fit(ext_list, printer_id=printer_id)
+    # For curved/L-shaped parts whose AABB overflows diagonally, check exact convex-hull vertex projections!
+    if not printer_fit["fits"] and len(mesh.vertices) >= 4:
+        try:
+            hull_verts = np.asarray(mesh.convex_hull.vertices, dtype=np.float64)
+            bx, by, bz = (float(v) for v in printer_fit["build_volume_mm"])
+            best_pose: Optional[Tuple[float, str, int, float, float, float]] = None
+            # Prefer upright XY first; also evaluate on-side poses if upright doesn't fit
+            for pose_name, cols in (("upright", (0, 1, 2)), ("on-side (XZ)", (0, 2, 1)), ("on-end (YZ)", (1, 2, 0))):
+                z_span = float(hull_verts[:, cols[2]].max() - hull_verts[:, cols[2]].min())
+                if z_span > bz:
+                    continue
+                xy = hull_verts[:, [cols[0], cols[1]]]
+                for deg in range(0, 91, 2):
+                    rad = math.radians(deg)
+                    c, s = math.cos(rad), math.sin(rad)
+                    rx = xy[:, 0] * c - xy[:, 1] * s
+                    ry = xy[:, 0] * s + xy[:, 1] * c
+                    sx = float(rx.max() - rx.min())
+                    sy = float(ry.max() - ry.min())
+                    mg = min(bx - sx, by - sy, bz - z_span)
+                    if mg >= 0.0:
+                        if best_pose is None or (pose_name == "upright" and best_pose[1] != "upright") or (
+                            pose_name == best_pose[1] and mg > best_pose[0]
+                        ):
+                            best_pose = (mg, pose_name, deg, sx, sy, z_span)
+                if best_pose is not None and best_pose[1] == "upright":
+                    break
+            if best_pose is not None:
+                mg, pose_name, deg, sx, sy, z_span = best_pose
+                is_flat = deg in (0, 90)
+                pose_note = "" if pose_name == "upright" else f" laid {pose_name}"
+                printer_fit = {
+                    **printer_fit,
+                    "fits": True,
+                    "fits_flat": is_flat,
+                    "fits_diagonal": not is_flat,
+                    "recommended_rotation_deg": int(deg),
+                    "recommended_pose": pose_name,
+                    "rotated_footprint_mm": [round(sx, 1), round(sy, 1), round(z_span, 1)],
+                    "margin_mm": round(mg, 1),
+                    "overflow_mm": 0.0,
+                    "recommendation": (
+                        f"Fits diagonally on {printer_fit['printer_name']} ({int(bx)}×{int(by)}×{int(bz)} mm)"
+                        f"{pose_note} at {deg}° XY rotation (true mesh footprint {sx:.1f}×{sy:.1f}×{z_span:.1f} mm, "
+                        f"+{mg:.1f} mm margin)."
+                    ),
+                }
+        except Exception:
+            pass
     wall = _estimate_wall_thickness(mesh, max_samples=1200)
 
     warnings: List[str] = []
@@ -684,27 +778,21 @@ def qa_printability(
 # ---------------------------------------------------------------------------
 # 6. render_comparison_views
 # ---------------------------------------------------------------------------
-def _project_and_draw_mesh(
-    draw: ImageDraw.ImageDraw,
+def _collect_projected_tris(
     mesh: trimesh.Trimesh,
     view_rot: np.ndarray,
-    box: Tuple[int, int, int, int],
     base_rgb: Tuple[int, int, int],
     global_center: np.ndarray,
-    global_scale: float,
-    max_faces: int = 8000,
-) -> None:
-    x0, y0, x1, y1 = box
-    w = x1 - x0
-    h = y1 - y0
-    cx = (x0 + x1) * 0.5
-    cy = (y0 + y1) * 0.5
-
+    max_faces: int = 40000,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (tris_3d, shade, rgb_per_tri) for clean painter-sorted rendering without Swiss-cheese holes."""
     faces = np.asarray(mesh.faces)
     verts = (np.asarray(mesh.vertices, dtype=np.float64) - global_center) @ view_rot.T
     if len(faces) > max_faces:
-        stride = max(1, len(faces) // max_faces)
-        faces = faces[::stride]
+        # Keep the largest-area triangles when downsampling very dense meshes so silhouettes stay solid
+        areas = np.asarray(mesh.area_faces, dtype=np.float64)
+        top_idx = np.argpartition(areas, -max_faces)[-max_faces:]
+        faces = faces[top_idx]
 
     tris = verts[faces]  # (F, 3, 3)
     v0 = tris[:, 0, :]
@@ -712,23 +800,58 @@ def _project_and_draw_mesh(
     v2 = tris[:, 2, :]
     fn = np.cross(v1 - v0, v2 - v0)
     fn_len = np.linalg.norm(fn, axis=1, keepdims=True)
-    valid = fn_len[:, 0] > 1e-9
+    valid = fn_len[:, 0] > 1e-12
     tris = tris[valid]
     fn = fn[valid] / fn_len[valid]
 
-    # Simple back-to-front painter's sort along +Z view depth
+    light = np.array([0.35, 0.45, 0.82], dtype=np.float64)
+    light /= np.linalg.norm(light)
+    shade = np.clip(0.34 + 0.66 * np.abs(fn @ light), 0.25, 1.0)
+    rgb = np.broadcast_to(np.asarray(base_rgb, dtype=np.float64), (len(tris), 3)).copy()
+    return tris, shade, rgb
+
+
+def _project_and_draw_meshes(
+    draw: ImageDraw.ImageDraw,
+    mesh_specs: List[Tuple[trimesh.Trimesh, Tuple[int, int, int]]],
+    view_rot: np.ndarray,
+    box: Tuple[int, int, int, int],
+    global_center: np.ndarray,
+    global_scale: float,
+    max_faces: int = 40000,
+) -> None:
+    x0, y0, x1, y1 = box
+    w = x1 - x0
+    h = y1 - y0
+    cx = (x0 + x1) * 0.5
+    cy = (y0 + y1) * 0.5
+
+    all_tris: List[np.ndarray] = []
+    all_shade: List[np.ndarray] = []
+    all_rgb: List[np.ndarray] = []
+    per_mesh_cap = max(8000, max_faces // max(1, len(mesh_specs)))
+    for mesh, rgb in mesh_specs:
+        t, s, c = _collect_projected_tris(mesh, view_rot, rgb, global_center, max_faces=per_mesh_cap)
+        if len(t):
+            all_tris.append(t)
+            all_shade.append(s)
+            all_rgb.append(c)
+
+    if not all_tris:
+        return
+    tris = np.concatenate(all_tris, axis=0)
+    shade = np.concatenate(all_shade, axis=0)
+    rgb = np.concatenate(all_rgb, axis=0)
+
+    # Back-to-front painter's sort across all meshes together so scan/CAD overlaps sort accurately by depth
     z_avg = tris[:, :, 2].mean(axis=1)
     order = np.argsort(z_avg)
 
-    light = np.array([0.35, 0.45, 0.82], dtype=np.float64)
-    light /= np.linalg.norm(light)
-    shade = np.clip(0.32 + 0.68 * np.abs(fn @ light), 0.2, 1.0)
-
-    px_scale = min(w, h) * 0.78 / max(global_scale, 1e-3)
-    br, bg, bb = base_rgb
+    px_scale = min(w, h) * 0.80 / max(global_scale, 1e-3)
     for idx in order:
         tri = tris[idx]
         s = float(shade[idx])
+        br, bg, bb = rgb[idx]
         col = (int(br * s), int(bg * s), int(bb * s))
         pts_2d = [
             (cx + float(tri[k, 0]) * px_scale, cy - float(tri[k, 1]) * px_scale)
@@ -745,6 +868,18 @@ def render_comparison_views(
     """Render a crisp 4-view (Top, Front, Right, Isometric) shaded PNG for visual QA & AI self-review."""
     scan = _load_trimesh(scan_path)
     cad = _load_trimesh(cad_path) if cad_path else None
+
+    # Visually align CAD to Scan if provided and offset/rotated so overlays match in all 4 views
+    if cad is not None:
+        try:
+            np.random.seed(42)
+            s_pts, _ = trimesh.sample.sample_surface(scan, min(3000, max(500, len(scan.faces))))
+            c_pts, _ = trimesh.sample.sample_surface(cad, min(3000, max(500, len(cad.faces))))
+            tf, _ = _trimmed_svd_icp(np.asarray(c_pts, dtype=np.float64), np.asarray(s_pts, dtype=np.float64))
+            cad = cad.copy()
+            cad.apply_transform(tf)
+        except Exception:
+            pass
 
     if out_png:
         png_path = Path(out_png).expanduser().resolve()
@@ -764,7 +899,8 @@ def render_comparison_views(
         f"({ext[0]:.1f} x {ext[1]:.1f} x {ext[2]:.1f} mm)"
     )
     if cad is not None:
-        title += f"  vs  CAD: {Path(cad_path or '').name} (Cyan=Scan, Amber=CAD)"
+        cext = cad.extents
+        title += f"  vs  CAD: {Path(cad_path or '').name} ({cext[0]:.1f} x {cext[1]:.1f} x {cext[2]:.1f} mm)  [Cyan=Scan, Amber=CAD]"
     draw.text((16, 14), title, fill=(226, 232, 240))
 
     # Shared bounding sphere across scan (+ optional CAD)
@@ -792,13 +928,15 @@ def render_comparison_views(
         ("Isometric 3D", iso_rot, (606, 480, 1188, 888)),
     ]
 
+    mesh_specs: List[Tuple[trimesh.Trimesh, Tuple[int, int, int]]] = [(scan, (56, 189, 248))]
+    if cad is not None:
+        mesh_specs.append((cad, (251, 146, 60)))
+
     for label, rot, box in views:
         draw.rectangle(box, fill=(19, 28, 46), outline=(51, 65, 85), width=2)
         draw.text((box[0] + 12, box[1] + 10), label, fill=(148, 163, 184))
         inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
-        _project_and_draw_mesh(draw, scan, rot, inner, (56, 189, 248), g_center, g_scale)
-        if cad is not None:
-            _project_and_draw_mesh(draw, cad, rot, inner, (251, 146, 60), g_center, g_scale)
+        _project_and_draw_meshes(draw, mesh_specs, rot, inner, g_center, g_scale)
 
     img.save(png_path, format="PNG")
     return {

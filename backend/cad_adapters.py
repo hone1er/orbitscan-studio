@@ -235,9 +235,13 @@ def detect_adapter_status(
         detected_label = mod
     elif adapter_id == "solidcraft":
         custom_url = str(settings.get("mcp_url") or "").strip()
+        local_sc_bin = Path(os.environ.get("ORBITSCAN_SOLIDCRAFT_BIN", "/Applications/SolidCraft.app/Contents/MacOS/SolidCraft"))
         if custom_url:
             available = True
             detected_label = "MCP HTTP configured"
+        elif local_sc_bin.is_file() and os.access(local_sc_bin, os.X_OK):
+            available = True
+            detected_label = "SolidCraft.app (local B-Rep + MCP)"
         elif spec.default_mcp_command and _find_bin(spec.default_mcp_command):
             available = True
             detected_label = f"MCP stdio ({spec.default_mcp_command})"
@@ -339,7 +343,12 @@ def build_universal_mcp_config(
             "command": "python3",
             "args": ["bin/orbitscan-mcp"],
             "description": "OrbitScan Studio deterministic 3D mesh inspection, slicing, feature detection, ICP comparison, printability QA, and 4-view rendering.",
-        }
+        },
+        "orbitscan-meshkit": {
+            "command": "bash",
+            "args": ["bin/meshkit-mcp"],
+            "description": "OrbitScan MeshKit 50+ deterministic tools: scan_triage, scan_clean, scan_level, deviation_audit, cross_sections, qa_preflight, qa_thickness, qa_dfam, step_export, sc_run/sc_stl_to_step, render_sheet, render_compare, ledger, review_packet, and verify_bundle.",
+        },
     }
 
     if spec.kind in ("mcp", "hybrid"):
@@ -358,11 +367,19 @@ def build_universal_mcp_config(
         "cad_adapter": cad_adapter,
         "mcp_json": mcp_json,
         "mcp_json_text": json.dumps(mcp_json, indent=2),
-        "cli_command": "python3 bin/orbitscan-mcp --cli inspect_scan_mesh --args '{\"mesh_path\": \"path/to/calibrated_part_mm.stl\"}'",
+        "cli_command": "./bin/meshkit scan_triage scans/<session_id>/output/print_ready_cad_mm.stl",
         "skill_paths": [
+            "skills/scan-to-print-pipeline/SKILL.md",
             "skills/mesh-to-cad/SKILL.md",
-            "skills/mesh-to-cad/TOOLS.md",
-            "skills/mesh-to-cad/CAD_ADAPTERS.md",
+            "skills/scan-align-and-compare/SKILL.md",
+            "skills/solidcraft-cad/SKILL.md",
+            "skills/watertight-mesh-cad/SKILL.md",
+            "skills/fdm-printability-qa/SKILL.md",
+            "skills/mesh-visual-judge/SKILL.md",
+            "skills/photo-reference-analysis/SKILL.md",
+            "skills/dfm-review/SKILL.md",
+            "skills/agentscad-fdm-dfam/SKILL.md",
+            "skills/sketch-to-cad/SKILL.md",
         ],
     }
 

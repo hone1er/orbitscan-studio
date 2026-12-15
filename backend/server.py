@@ -20,6 +20,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -206,6 +207,7 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     out_dir = sdir / "output"
 
     stl_candidates = [
+        ("rebuilt_cad_mm.stl", "cad_rebuild"),
         ("print_ready_cad_mm.stl", "cad_cleanup"),
         ("stitched_full_360_mm.stl", "dual_pass_stitch"),
         ("calibrated_part_mm.stl", "metrology"),
@@ -1313,6 +1315,8 @@ def _list_sessions_sync() -> List[Dict]:
                     "mat_preset": data.get("mat_preset", "standard"),
                     "frame_count": len(data.get("frames", [])),
                     "has_model": bool(data.get("metrology")) or handoff["ready"],
+                    "has_cad_rebuild": bool(data.get("cad_rebuild")) or (p / "output" / "rebuilt_cad_mm.stl").is_file(),
+                    "reference_photo_count": len(data.get("reference_photos") or []),
                     "best_stl_filename": handoff["best_stl"]["filename"] if handoff["best_stl"] else None,
                     "dimensions_mm": handoff["dimensions_mm"],
                     "calibrated": handoff["calibrated"],
@@ -1595,6 +1599,284 @@ async def import_batch_photos(
 
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {"imported_count": len(imported), "total_frames": len(data["frames"])}
+
+
+ALLOWED_MESH_EXTS = {".obj", ".stl", ".ply", ".3mf"}
+MAX_MESH_UPLOAD_BYTES = 120 * 1024 * 1024
+
+
+def _import_existing_mesh_sync(
+    raw_path: Path,
+    out_dir: Path,
+    *,
+    auto_scale_meters: bool = True,
+) -> Dict[str, Any]:
+    """Load an existing .obj/.stl/.ply/.3mf scan mesh, auto-convert meters->mm, and export standard OrbitScan STLs."""
+    import numpy as np
+    import trimesh
+
+    loaded = trimesh.load(str(raw_path), force="mesh")
+    if isinstance(loaded, trimesh.Scene):
+        geoms = [g for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh) and len(g.faces) > 0]
+        if not geoms:
+            raise ValueError("Uploaded 3D file contains no mesh geometry.")
+        mesh = trimesh.util.concatenate(geoms)
+    elif isinstance(loaded, trimesh.Trimesh):
+        mesh = loaded
+    else:
+        raise ValueError("Unsupported 3D mesh format.")
+
+    if len(mesh.vertices) < 3 or len(mesh.faces) < 1:
+        raise ValueError("Uploaded mesh is empty (no triangles).")
+
+    raw_extents = [round(float(v), 4) for v in mesh.extents]
+    max_raw = float(np.max(mesh.extents))
+    auto_scaled_from_meters = False
+    scale_factor = 1.0
+    if auto_scale_meters and 0.0 < max_raw < 2.5:
+        mesh = mesh.copy()
+        mesh.apply_scale(1000.0)
+        auto_scaled_from_meters = True
+        scale_factor = 1000.0
+
+    # Center XY at origin and place lowest Z at 0 for clean viewport display
+    bounds = mesh.bounds
+    cx = float((bounds[0][0] + bounds[1][0]) * 0.5)
+    cy = float((bounds[0][1] + bounds[1][1]) * 0.5)
+    zmin = float(bounds[0][2])
+    mesh = mesh.copy()
+    mesh.apply_translation([-cx, -cy, -zmin])
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cad_stl = ensure_within_dir(out_dir, out_dir / "print_ready_cad_mm.stl")
+    cal_stl = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.stl")
+    mesh.export(str(cad_stl), file_type="stl")
+    shutil.copy2(cad_stl, cal_stl)
+
+    ext = [round(float(v), 2) for v in mesh.extents]
+    dims = {"x": ext[0], "y": ext[1], "z": ext[2]}
+    watertight = bool(mesh.is_watertight)
+    vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2) if watertight else None
+
+    report: Dict[str, Any] = {
+        "calibrated": True,
+        "scale_source": "auto_meters_to_mm" if auto_scaled_from_meters else "imported_mesh_mm",
+        "auto_scaled_from_meters": auto_scaled_from_meters,
+        "import_scale_factor": scale_factor,
+        "raw_extents": raw_extents,
+        "dimensions_mm": dims,
+        "watertight": watertight,
+        "vertices": int(len(mesh.vertices)),
+        "faces": int(len(mesh.faces)),
+        "volume_cm3": vol_cm3,
+        "rms_error_mm": None,
+        "imported_filename": raw_path.name,
+        "outputs": {
+            "cad_stl": str(cad_stl),
+            "stl": str(cal_stl),
+            "imported_raw": str(raw_path),
+        },
+    }
+    try:
+        report["printer_fit"] = check_part_fit(dims)
+    except ValueError:
+        pass
+    return report
+
+
+@app.post("/api/sessions/{session_id}/import-mesh")
+async def import_existing_mesh(
+    session_id: str,
+    file: UploadFile = File(...),
+    auto_scale_meters: bool = Form(True),
+) -> Dict[str, Any]:
+    """Import an existing 3D scan mesh (.obj/.stl/.ply/.3mf) directly into a session for viewing, CAD rebuild, and extensions."""
+    _load_session(session_id)
+    sdir = _session_dir(session_id)
+    out_dir = ensure_within_dir(sdir, sdir / "output")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    orig_name = Path(file.filename or "scan.obj").name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in ALLOWED_MESH_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported mesh format '{ext or '(none)'}'. Supported: .obj, .stl, .ply, .3mf",
+        )
+
+    raw_bytes = await read_upload_limited(file, max_bytes=MAX_MESH_UPLOAD_BYTES)
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded mesh file is empty.")
+
+    raw_path = ensure_within_dir(out_dir, out_dir / f"imported_raw{ext}")
+    await asyncio.to_thread(raw_path.write_bytes, raw_bytes)
+    del raw_bytes
+
+    try:
+        report = await asyncio.to_thread(
+            _import_existing_mesh_sync,
+            raw_path,
+            out_dir,
+            auto_scale_meters=bool(auto_scale_meters),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to parse 3D mesh: {str(exc)[:220]}") from exc
+
+    report["imported_original_name"] = orig_name
+    dims = report["dimensions_mm"]
+    scale_note = (
+        f"Auto-converted meters → mm (×1000 from {report['raw_extents'][0]:.3f}×{report['raw_extents'][1]:.3f}×{report['raw_extents'][2]:.3f} m)."
+        if report.get("auto_scaled_from_meters")
+        else "Imported at native millimeter scale."
+    )
+    job = {
+        "status": "completed",
+        "stage": "done",
+        "engine_stage": "done",
+        "progress": 1.0,
+        "eta_seconds": 0.0,
+        "elapsed_seconds": 0.0,
+        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "log": [
+            f"Imported existing 3D mesh '{orig_name}' ({report['vertices']:,} verts, {report['faces']:,} faces).",
+            scale_note,
+            f"Ready for Mesh → CAD & Extensions! Part size: {dims['x']} × {dims['y']} × {dims['z']} mm.",
+        ],
+    }
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["metrology"] = report
+        data["reconstruction"] = job
+        _save_session(session_id, data)
+
+    await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "imported_filename": orig_name,
+        "auto_scaled_from_meters": report["auto_scaled_from_meters"],
+        "metrology": report,
+        "stl_url": f"/api/sessions/{session_id}/artifacts/print_ready_cad_mm.stl",
+    }
+
+
+@app.post("/api/sessions/{session_id}/import-reference-photos")
+async def import_reference_photos(
+    session_id: str,
+    files: List[UploadFile] = File(...),
+) -> Dict[str, Any]:
+    """Attach optional reference photos (close-ups, caliper/ruler shots) to a scan session and pack photos_sheet.png."""
+    _load_session(session_id)
+    sdir = _session_dir(session_id)
+    ref_dir = ensure_within_dir(sdir, sdir / "ref_photos")
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = ensure_within_dir(sdir, sdir / "output")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    saved: List[Path] = []
+    for f in files[:24]:
+        orig = Path(f.filename or "ref.jpg").name
+        ext = Path(orig).suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTS:
+            continue
+        safe_stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(orig).stem)[:48] or "ref"
+        dest = ensure_within_dir(ref_dir, ref_dir / f"{safe_stem}_{uuid.uuid4().hex[:6]}{ext}")
+        raw_bytes = await read_upload_limited(f)
+        if not raw_bytes:
+            continue
+        await asyncio.to_thread(dest.write_bytes, raw_bytes)
+        del raw_bytes
+        saved.append(dest)
+
+    all_refs = sorted(
+        p for p in ref_dir.iterdir()
+        if p.is_file() and not p.is_symlink() and p.suffix.lower() in ALLOWED_IMAGE_EXTS
+    )
+    sheet_url: Optional[str] = None
+    if all_refs:
+        sheet_path = ensure_within_dir(out_dir, out_dir / "photos_sheet.png")
+        try:
+            def _pack_sheet() -> bool:
+                from meshkit.image_analysis import photo_contact_sheet
+                photo_contact_sheet([str(p) for p in all_refs], str(sheet_path))
+                return sheet_path.is_file()
+
+            if await asyncio.to_thread(_pack_sheet):
+                sheet_url = f"/api/sessions/{session_id}/artifacts/photos_sheet.png"
+        except Exception:
+            sheet_url = None
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["reference_photos"] = [p.name for p in all_refs]
+        data["reference_photos_sheet_url"] = sheet_url
+        _save_session(session_id, data)
+
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "uploaded_count": len(saved),
+        "total_reference_photos": len(all_refs),
+        "reference_photos": [p.name for p in all_refs],
+        "photos_sheet_url": sheet_url,
+    }
+
+
+WORKFLOW_PREFS_FILE = SCANS_DIR / "_workflow_prefs.json"
+DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
+    "default_next_step": "cad_agent",
+    "auto_launch_next_step": False,
+    "require_independent_review": True,
+}
+
+
+def _load_workflow_prefs() -> Dict[str, Any]:
+    prefs = dict(DEFAULT_WORKFLOW_PREFS)
+    if WORKFLOW_PREFS_FILE.is_file():
+        try:
+            raw = json.loads(WORKFLOW_PREFS_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                prefs.update({k: raw[k] for k in DEFAULT_WORKFLOW_PREFS if k in raw})
+        except Exception:
+            pass
+    return prefs
+
+
+def _save_workflow_prefs(prefs: Dict[str, Any]) -> Dict[str, Any]:
+    WORKFLOW_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WORKFLOW_PREFS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    tmp.replace(WORKFLOW_PREFS_FILE)
+    return prefs
+
+
+@app.get("/api/workflow/preferences")
+async def get_workflow_preferences() -> Dict[str, Any]:
+    return _load_workflow_prefs()
+
+
+@app.post("/api/workflow/preferences")
+async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    cur = _load_workflow_prefs()
+    if "default_next_step" in payload:
+        step = str(payload["default_next_step"] or "cad_agent").strip()
+        if not (
+            step in ("cad_agent", "manual")
+            or step.startswith("extension:")
+            or step.startswith("pipeline:")
+        ):
+            raise HTTPException(status_code=400, detail="Invalid default_next_step value")
+        cur["default_next_step"] = step[:120]
+    if "auto_launch_next_step" in payload:
+        cur["auto_launch_next_step"] = bool(payload["auto_launch_next_step"])
+    if "require_independent_review" in payload:
+        cur["require_independent_review"] = bool(payload["require_independent_review"])
+    return await asyncio.to_thread(_save_workflow_prefs, cur)
 
 
 @app.delete("/api/sessions/{session_id}/frames/{frame_id}")

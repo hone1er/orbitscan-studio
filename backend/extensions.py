@@ -218,6 +218,7 @@ def _collect_session_payload(
     *,
     include_photos: bool = True,
     require_stl: bool = True,
+    mesh_source: str = "auto",
 ) -> Dict[str, Any]:
     safe_sid = _safe_id(session_id, "session_id")
     try:
@@ -233,11 +234,21 @@ def _collect_session_payload(
     out_dir = sdir / "output"
     stl_path: Optional[Path] = None
     stl_source: Optional[str] = None
-    for fname, src in (
-        ("print_ready_cad_mm.stl", "cad_cleanup"),
-        ("stitched_full_360_mm.stl", "dual_pass_stitch"),
-        ("calibrated_part_mm.stl", "metrology"),
-    ):
+    candidates = (
+        (
+            ("print_ready_cad_mm.stl", "cad_cleanup"),
+            ("stitched_full_360_mm.stl", "dual_pass_stitch"),
+            ("calibrated_part_mm.stl", "metrology"),
+        )
+        if str(mesh_source or "auto").strip().lower() == "scan"
+        else (
+            ("rebuilt_cad_mm.stl", "cad_rebuild"),
+            ("print_ready_cad_mm.stl", "cad_cleanup"),
+            ("stitched_full_360_mm.stl", "dual_pass_stitch"),
+            ("calibrated_part_mm.stl", "metrology"),
+        )
+    )
+    for fname, src in candidates:
         cand = out_dir / fname
         if cand.is_file():
             stl_path = ensure_within_dir(out_dir, cand)
@@ -290,10 +301,28 @@ def _collect_session_payload(
                 except Exception:
                     continue
 
+        # Also include any explicitly uploaded CAD reference photos
+        ref_dir = sdir / "ref_photos"
+        if ref_dir.is_dir() and len(photos) < MAX_REF_PHOTOS:
+            for rpath in sorted(ref_dir.iterdir()):
+                if len(photos) >= MAX_REF_PHOTOS:
+                    break
+                if rpath.is_file() and not rpath.is_symlink() and rpath.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
+                    try:
+                        safe_r = ensure_within_dir(ref_dir, rpath)
+                        if safe_r.stat().st_size <= 8 * 1024 * 1024:
+                            photos.append({
+                                "filename": safe_r.name,
+                                "base64": base64.b64encode(safe_r.read_bytes()).decode("ascii"),
+                            })
+                    except Exception:
+                        continue
+
     return {
         "session_id": safe_sid,
         "session_name": data.get("name") or safe_sid,
         "stl_filename": stl_filename,
+        "stl_source": stl_source,
         "stl_base64": stl_base64,
         "dimensions_mm": dims,
         "calibrated": bool((data.get("metrology") or {}).get("calibrated", False)),
@@ -358,12 +387,14 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
 
     outbound: Dict[str, Any] = {"fields": dict(fields)}
     session_id = str(payload.get("session_id") or "").strip()
+    mesh_source = str(payload.get("mesh_source") or "auto").strip().lower()
     if session_id:
         session_bundle = await asyncio.to_thread(
             _collect_session_payload,
             session_id,
             include_photos=include_photos,
             require_stl=(include_session_stl and not has_promoted_mesh),
+            mesh_source=mesh_source,
         )
         if not include_session_stl and not has_promoted_mesh:
             session_bundle["stl_filename"] = None

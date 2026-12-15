@@ -44,7 +44,7 @@ def test_onboarding_order_connect_iphone_last_and_modes() -> None:
     assert 'data-hw-choice="handheld"' in p1
     assert "Handheld (No Mat" in p1
     assert 'data-hw-choice="manual"' in p1
-    assert "Manual Lazy Susan ($0)" in p1
+    assert "Manual Upgradeable Lazy Susan ($0)" in p1
     assert 'data-hw-choice="compact"' in p1
     assert 'data-hw-choice="xl_450"' in p1
     assert "Ready Now" in p1

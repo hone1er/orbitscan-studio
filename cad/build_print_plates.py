@@ -61,16 +61,16 @@ DEFAULT_MARGIN_MM = 4.0
 VARIANTS: Dict[str, Dict[str, Any]] = {
     "compact_manual_zero_hw": {
         "id": "compact_manual_zero_hw",
-        "name": "AutoRig Compact — $0 HW Manual Test Unit (Upgradeable to Motorized!)",
-        "short_name": "Manual Rig ($0 HW · Upgradeable ★)",
+        "name": "Manual Upgradeable Lazy Susan ($0 HW · Spin by Hand → Motorized Compact)",
+        "short_name": "Manual Upgradeable Lazy Susan ($0 HW ★)",
         "cad_subdir": "motorized_rig",
         "manifest": "cad/motorized_rig/build_manifest.json",
         "mat_pdfs": [
             "assets/calibration_mats/orbitscan_mat_standard_letter.pdf",
             "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
         ],
-        "hardware_status": "wip_untested",
-        "summary": "RECOMMENDED TEST UNIT: 100% 3D-printable $0 hardware turntable + 15°/30°/45°/60° locking iPhone U-yoke arm sharing the exact AutoRig Compact chassis so you keep ~95% of your plastic when upgrading to motorized!",
+        "hardware_status": "ready",
+        "summary": "RECOMMENDED FIRST BUILD: 100% 3D-printable hand-spin turntable (Ø202 mm geared finger-grip rim, R64 glide ring & printed 608 bushings, 0.00 mm³ rub across 360°) + built-in 15°/30°/45°/60° locking iPhone U-yoke mount. Upgrade to Motorized AutoRig Compact later keeping ~95% of your printed plastic!",
         "exclude_files": {
             "01b_stepper_bridge_plate.stl",
             "01c_nema17_drop_spacer.stl",
@@ -84,7 +84,7 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
             "13_pinion_gear_shroud.stl",
             "14_servo_rear_cap.stl",
         },
-        "slicer_notes": "0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4×16/20 steel screws anytime!",
+        "slicer_notes": "0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for the plate with glide ring, 608 bushings & snap pins). Spins smoothly 360° by hand immediately — later swap out the 3 manual parts to add motors + ESP32!",
     },
     "lazy_susan_bearing": {
         "id": "lazy_susan_bearing",
@@ -213,10 +213,10 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# Only expose complete, self-contained scanner builds (platter + iPhone mount) in the UI & Print Kits API.
+# Standalone turntables without a phone mount (`lazy_susan_zero_hw`, `lazy_susan_bearing`) are hidden.
 VARIANT_ORDER = [
     "compact_manual_zero_hw",
-    "lazy_susan_zero_hw",
-    "lazy_susan_bearing",
     "compact_standard",
     "compact_silent_pro",
     "xl_standard",

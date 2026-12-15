@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meshkit"
+version = "0.1.0"
+description = "Deterministic 3D scan-to-printable-CAD geometry, QA, DFAM, alignment, and rendering toolkit"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy",
+  "scipy",
+  "trimesh",
+  "manifold3d",
+  "shapely",
+  "scikit-image",
+  "networkx",
+  "rtree",
+  "pillow",
+  "matplotlib",
+  "lxml",
+  "pymeshlab",
+  "libigl",
+]
+
+[project.optional-dependencies]
+full = ["pytest"]
+mcp = ["mcp>=2"]
+
+[project.scripts]
+meshkit = "meshkit.cli:main"
+meshkit-mcp = "meshkit.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+meshkit = ["profiles/**/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+markers = [
+  "regression: known good and known bad parts and scans",
+  "slow: needs the real part files or scans on this Mac, about 5 minutes in all",
+]
+addopts = "-m 'not slow'"

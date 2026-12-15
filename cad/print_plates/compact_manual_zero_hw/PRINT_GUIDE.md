@@ -1,11 +1,8 @@
-# Print Guide — AutoRig Compact — $0 HW Manual Test Unit (Upgradeable to Motorized!)
+# Print Guide — Manual Upgradeable Lazy Susan ($0 HW · Spin by Hand → Motorized Compact)
 
 > **Target Bed:** 220×220 mm Bed (`220 × 220 mm`)  
 > **Total Plates:** `7` · **Total Printed Pieces:** `17` · **Est. Filament:** `882.0 g` (`~$15.88` @ $18/kg)  
-> **Recommended Slicer Settings:** 0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4×16/20 steel screws anytime!
-
-> [!WARNING]
-> **Hardware Work in Progress:** Motorized AutoRig hardware is CAD-verified and simulated, not yet physically bench-tested. Check wiring/voltages with a multimeter and test elevation direction without a phone mounted first.
+> **Recommended Slicer Settings:** 0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for the plate with glide ring, 608 bushings & snap pins). Spins smoothly 360° by hand immediately — later swap out the 3 manual parts to add motors + ESP32!
 
 ## How to Print (1-Click Slicer Workflow)
 

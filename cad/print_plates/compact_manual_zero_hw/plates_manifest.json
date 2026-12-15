@@ -1,8 +1,8 @@
 {
   "variant_id": "compact_manual_zero_hw",
-  "name": "AutoRig Compact \u2014 $0 HW Manual Test Unit (Upgradeable to Motorized!)",
-  "short_name": "Manual Rig ($0 HW \u00b7 Upgradeable \u2605)",
-  "hardware_status": "wip_untested",
+  "name": "Manual Upgradeable Lazy Susan ($0 HW \u00b7 Spin by Hand \u2192 Motorized Compact)",
+  "short_name": "Manual Upgradeable Lazy Susan ($0 HW \u2605)",
+  "hardware_status": "ready",
   "bed_mm": [
     220.0,
     220.0,
@@ -11,7 +11,7 @@
   "plate_count": 7,
   "total_pieces": 17,
   "total_est_pla_grams": 882.0,
-  "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20% gyroid infill \u00b7 0 supports \u00b7 PLA+ or PETG (0.16 mm recommended for Plate w/ glide ring, bushings & snap pins). Optional: swap printed M4 pins for M4\u00d716/20 steel screws anytime!",
+  "slicer_notes": "0.20 mm layer height \u00b7 3\u20134 walls \u00b7 20% gyroid infill \u00b7 0 supports \u00b7 PLA+ or PETG (0.16 mm recommended for the plate with glide ring, 608 bushings & snap pins). Spins smoothly 360\u00b0 by hand immediately \u2014 later swap out the 3 manual parts to add motors + ESP32!",
   "plates": [
     {
       "plate": 1,
