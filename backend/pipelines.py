@@ -1023,6 +1023,48 @@ async def execute_pipeline_by_id(
     return deepcopy(run)
 
 
+async def trigger_pipelines_for_event(
+    trigger_event: str,
+    session_id: Optional[str],
+    *,
+    wait: bool = False,
+    exclude_ids: Optional[set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Find and dispatch all saved pipelines whose trigger matches `trigger_event`."""
+    event = str(trigger_event or "").strip()
+    if event not in VALID_PIPELINE_TRIGGERS or event == "manual":
+        return []
+    skip = set(exclude_ids or ())
+    saved = await list_pipelines()
+    dispatched: List[Dict[str, Any]] = []
+    for pl in saved:
+        pl_id = str(pl.get("id") or "")
+        if not pl_id or pl_id in skip:
+            continue
+        trig_type = str((pl.get("trigger") or {}).get("type") or "manual").strip()
+        if trig_type != event:
+            continue
+        try:
+            run = await execute_pipeline_by_id(
+                pl_id,
+                session_id=session_id,
+                wait=wait,
+                trigger_event=event,
+            )
+            dispatched.append(run)
+        except Exception as exc:
+            dispatched.append({
+                "run_id": f"err_{uuid.uuid4().hex[:8]}",
+                "pipeline_id": pl_id,
+                "pipeline_name": pl.get("name"),
+                "session_id": session_id,
+                "trigger_event": event,
+                "status": "failed",
+                "error": str(exc),
+            })
+    return dispatched
+
+
 async def resume_pipeline_run(
     run_id: str,
     *,

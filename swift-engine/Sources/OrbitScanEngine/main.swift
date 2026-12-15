@@ -608,22 +608,38 @@ struct OrbitScanEngineMain {
         var invalidSamples = 0
         var skippedSamples = 0
         var maxFraction: Double = 0.0
+        var requestErrors: [String] = []
+        var streamFailed = false
 
         let outputTask = Task {
             do {
                 outputLoop: for try await output in session.outputs {
                     switch output {
                     case .processingComplete:
-                        emitJSON([
-                            "event": "completed",
-                            "obj_dir": objDir.path,
-                            "usdz_path": usdzURL.path,
-                            "invalid_samples": invalidSamples,
-                            "skipped_samples": skippedSamples
-                        ])
+                        if completedCount > 0 && requestErrors.isEmpty {
+                            emitJSON([
+                                "event": "completed",
+                                "obj_dir": objDir.path,
+                                "usdz_path": usdzURL.path,
+                                "invalid_samples": invalidSamples,
+                                "skipped_samples": skippedSamples
+                            ])
+                        } else {
+                            emitJSON([
+                                "event": "failed",
+                                "message": requestErrors.isEmpty
+                                    ? "Processing ended without completing any output requests."
+                                    : requestErrors.joined(separator: "; "),
+                                "completed_requests": completedCount,
+                                "invalid_samples": invalidSamples,
+                                "skipped_samples": skippedSamples
+                            ])
+                        }
                         break outputLoop
                     case .requestError(_, let err):
-                        emitJSON(["event": "error", "message": "Request error: \(err)"])
+                        let msg = "Request error: \(err)"
+                        requestErrors.append(msg)
+                        emitJSON(["event": "error", "message": msg])
                     case .requestComplete(_, let result):
                         completedCount += 1
                         if case .modelFile(let url) = result {
@@ -670,6 +686,7 @@ struct OrbitScanEngineMain {
                     }
                 }
             } catch {
+                streamFailed = true
                 emitJSON(["event": "error", "message": "Output stream failed: \(error)"])
             }
         }
@@ -682,5 +699,8 @@ struct OrbitScanEngineMain {
         }
 
         await outputTask.value
+        if streamFailed || !requestErrors.isEmpty || completedCount == 0 {
+            exit(1)
+        }
     }
 }

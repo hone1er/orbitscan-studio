@@ -257,7 +257,7 @@ def test_cad_cleanup_denoises_snaps_planes_and_rebores_metric_m3_hole(tmp_path: 
     out_stl = tmp_path / "clean_part.stl"
     mesh.export(str(in_stl))
 
-    report = cleanup_scan_for_cad_print(in_stl, out_stl, taubin_iterations=5)
+    report = cleanup_scan_for_cad_print(in_stl, out_stl, taubin_iterations=5, rebore_metric_holes=True)
     assert out_stl.exists()
     assert report["is_watertight"] is True
     assert len(report["planes_snapped"]) >= 2
@@ -386,7 +386,10 @@ def test_fastapi_pro_tools_endpoints_end_to_end():
         mesh_a.export(str(SCANS_DIR / sa / "output" / "calibrated_part_mm.stl"))
         mesh_b.export(str(SCANS_DIR / sb / "output" / "calibrated_part_mm.stl"))
 
-        cc_res = client.post(f"/api/sessions/{sa}/cad-cleanup", json={"taubin_iterations": 4})
+        cc_res = client.post(
+            f"/api/sessions/{sa}/cad-cleanup",
+            json={"taubin_iterations": 4, "rebore_metric_holes": True},
+        )
         assert cc_res.status_code == 200
         cc_data = cc_res.json()
         assert cc_data["holes_rebored"] == 1

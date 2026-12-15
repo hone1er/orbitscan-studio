@@ -190,6 +190,9 @@ All environment variables are optional and documented in [`.env.example`](.env.e
 Contributions across photogrammetry, metrology, AI/MCP tooling, FastAPI, extensions, mobile UI, ESP32 firmware, and parametric 3D-printable CAD are warmly welcomed!
 
 ```bash
+# Install dev/test dependencies (once)
+pip install -e ".[dev]"
+
 # Run linter & full test suite (includes OSS hygiene, relative links & SPDX gates)
 .venv/bin/ruff check backend tests cad tools extensions docs/wiring bin
 .venv/bin/pytest -v

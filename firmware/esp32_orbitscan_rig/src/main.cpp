@@ -1703,7 +1703,32 @@ void handleSetupPage() {
 }
 
 void handleSetupSave() {
-  if (!g_apMode && !requireAuth()) return;
+  // SECURITY (#13): On LAN (non-AP mode), NEVER allow unauthenticated /setup modification!
+  // Require a configured shared auth token + valid requireAuth(), plus explicit confirm_hardware when changing motor/elevation.
+  if (!g_apMode) {
+    bool hasToken = false;
+    lockState();
+    hasToken = (g_shared.authToken[0] != '\0');
+    unlockState();
+    if (!hasToken) {
+      server.send(403, "text/plain",
+                  "Refused: LAN /setup changes require a configured API token. "
+                  "Hold GPIO 27 >=2s during power-on to enter local Setup AP mode.");
+      return;
+    }
+    if (!requireAuth()) return;
+    bool hwChanged = server.hasArg("motor") || server.hasArg("elev_preset") ||
+                     server.hasArg("elev_ratio") || server.hasArg("elev_inv");
+    if (hwChanged) {
+      String conf = server.arg("confirm_hardware");
+      conf.toLowerCase();
+      if (conf != "true" && conf != "1") {
+        server.send(400, "text/plain",
+                    "Refused: changing motor or elevation settings over LAN requires confirm_hardware=true.");
+        return;
+      }
+    }
+  }
 
   String ssid = server.arg("ssid");
   ssid.trim();
@@ -1962,16 +1987,28 @@ void setup() {
 }
 
 void loop() {
-  if (g_apMode) {
-    dnsServer.processNextRequest();
-  } else {
-    updateWifiReconnect();
-  }
-  server.handleClient();
+  static unsigned long lastNetServiceUs = 0UL;
+  const unsigned long nowUs = micros();
+
+  // Always service steppers at full microsecond cadence without WebServer idle-delay throttling (#19)!
   updateHomeSwitch();
   updateButton();
   updateMotion();
   updateStatusBlink();
+
+  // When steppers are actively moving, throttle WebServer handleClient() to ~250 Hz (every 4 ms)
+  // so WebServer's internal idle delay(1) never caps NEMA 17 step rates to ~1,000 steps/s,
+  // while keeping /stop emergency-halt latency under 4 ms!
+  const bool motionActive = (g_stepperMoving || g_armMoving || g_homePhase != HOME_IDLE || g_elevProbeActive);
+  if (!motionActive || (unsigned long)(nowUs - lastNetServiceUs) >= 4000UL) {
+    lastNetServiceUs = nowUs;
+    if (g_apMode) {
+      dnsServer.processNextRequest();
+    } else {
+      updateWifiReconnect();
+    }
+    server.handleClient();
+  }
 
   if (g_pendingReboot && (long)(millis() - g_rebootAtMs) >= 0) {
     ESP.restart();

@@ -254,6 +254,80 @@ def _polygon_area_2d(poly: np.ndarray) -> float:
     return 0.5 * float(np.abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
 
 
+def _probe_hole_axis_and_depth(
+    mesh: trimesh.Trimesh,
+    cx: float,
+    cy: float,
+    radius: float,
+    z_min: float,
+    z_max: float,
+) -> dict[str, Any]:
+    """Verify a circular XY loop is an interior hollow bore (not a solid post) and measure its true Z span."""
+    height = z_max - z_min
+    if height <= 0.4 or radius <= 0.4:
+        return {"is_hollow_bore": False}
+
+    # 1. Check wall face normals around the cylinder radius: a hollow bore's faces point INWARD toward (cx, cy),
+    # whereas a solid post inside a cup has cylinder faces pointing OUTWARD away from (cx, cy).
+    centers = np.asarray(mesh.triangles_center, dtype=np.float64)
+    normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    dx = centers[:, 0] - cx
+    dy = centers[:, 1] - cy
+    radial_dist = np.hypot(dx, dy)
+    radial_tol = max(0.35, radius * 0.22)
+    near_wall = (np.abs(radial_dist - radius) <= radial_tol) & (np.abs(normals[:, 2]) < 0.45)
+    if int(np.sum(near_wall)) < 4:
+        return {"is_hollow_bore": False}
+
+    w_dx = dx[near_wall]
+    w_dy = dy[near_wall]
+    w_r = np.maximum(radial_dist[near_wall], 1e-9)
+    outward_dot = (w_dx / w_r) * normals[near_wall, 0] + (w_dy / w_r) * normals[near_wall, 1]
+    inward_frac = float(np.mean(outward_dot < -0.25))
+    outward_frac = float(np.mean(outward_dot > 0.25))
+    if inward_frac < 0.60 or outward_frac > 0.30:
+        return {"is_hollow_bore": False}
+
+    # 2. Sample along the axis (cx, cy, z) to confirm empty air in the bore and locate any solid blind floor/roof.
+    n_z = 25
+    eps = min(0.25, height * 0.04)
+    zs = np.linspace(z_min + eps, z_max - eps, n_z)
+    axis_pts = np.column_stack([np.full(n_z, cx), np.full(n_z, cy), zs])
+    try:
+        inside = np.asarray(mesh.contains(axis_pts), dtype=bool)
+    except Exception:
+        inside = np.zeros(n_z, dtype=bool)
+
+    air_mask = ~inside
+    if not np.any(air_mask):
+        # Solid material along the entire axis -> solid post, NOT a hole!
+        return {"is_hollow_bore": False}
+
+    # Find the contiguous air Z-span that matches the inward-pointing wall faces
+    wall_zs = centers[near_wall][outward_dot < -0.25, 2]
+    wall_z_min = float(np.min(wall_zs))
+    wall_z_max = float(np.max(wall_zs))
+    air_in_wall = air_mask & (zs >= wall_z_min - 0.5) & (zs <= wall_z_max + 0.5)
+    if not np.any(air_in_wall):
+        return {"is_hollow_bore": False}
+
+    air_zs = zs[air_in_wall]
+    hole_z_min = max(z_min, float(np.min(air_zs)))
+    hole_z_max = min(z_max, float(np.max(air_zs)))
+    # Check whether bottom and top ends are open (through-hole) or closed (blind hole)
+    open_bottom = bool(air_mask[0]) and (hole_z_min <= z_min + max(0.8, height / n_z * 1.5))
+    open_top = bool(air_mask[-1]) and (hole_z_max >= z_max - max(0.8, height / n_z * 1.5))
+
+    return {
+        "is_hollow_bore": True,
+        "is_through": bool(open_bottom and open_top),
+        "open_bottom": open_bottom,
+        "open_top": open_top,
+        "hole_z_min_mm": round(z_min if open_bottom else max(wall_z_min, hole_z_min), 3),
+        "hole_z_max_mm": round(z_max if open_top else min(wall_z_max, hole_z_max), 3),
+    }
+
+
 def detect_vertical_metric_holes(
     mesh: trimesh.Trimesh,
     *,
@@ -261,15 +335,16 @@ def detect_vertical_metric_holes(
     max_circularity_err: float = 0.14,
 ) -> list[dict[str, Any]]:
     """
-    Slice horizontal planes through `mesh`, locate circular interior bores, and
-    match them to standard metric clearance hole sizes (M2..M8).
+    Slice horizontal planes through `mesh`, locate genuine interior circular bores
+    (excluding solid posts via inward-normal & axis-air verification), measure true
+    blind/through Z depth, and match to standard metric clearance hole sizes (M2..M8).
     """
     z_min, z_max = float(mesh.bounds[0][2]), float(mesh.bounds[1][2])
     height = z_max - z_min
     if height < 0.8:
         return []
 
-    slice_fracs = [0.22, 0.50, 0.78]
+    slice_fracs = [0.15, 0.32, 0.50, 0.68, 0.85]
     raw_detections: list[tuple[float, float, float, float]] = []
 
     for frac in slice_fracs:
@@ -283,7 +358,6 @@ def detect_vertical_metric_holes(
             pts = np.asarray(loop, dtype=np.float64)[:, :2]
             if len(pts) < 6:
                 continue
-            # Ensure closed loop (drop duplicate closing point if present)
             if np.linalg.norm(pts[0] - pts[-1]) < 1e-3:
                 pts = pts[:-1]
             if len(pts) >= 6:
@@ -326,13 +400,16 @@ def detect_vertical_metric_holes(
 
     matched_holes: list[dict[str, Any]] = []
     for cl in clusters:
-        # Require presence in at least 2 slices if height >= 3 mm
         if height >= 3.0 and len(cl) < 2:
             continue
         cx = float(np.mean([d[0] for d in cl]))
         cy = float(np.mean([d[1] for d in cl]))
         meas_d = float(np.mean([d[2] for d in cl]))
         circ_err = float(np.mean([d[3] for d in cl]))
+
+        probe = _probe_hole_axis_and_depth(mesh, cx, cy, meas_d / 2.0, z_min, z_max)
+        if not probe.get("is_hollow_bore"):
+            continue
 
         best_label = None
         best_target_d = None
@@ -353,6 +430,10 @@ def detect_vertical_metric_holes(
                     "target_diameter_mm": round(best_target_d, 2),
                     "circularity_err": round(circ_err, 4),
                     "slices_confirmed": len(cl),
+                    "is_through": bool(probe["is_through"]),
+                    "open_bottom": bool(probe["open_bottom"]),
+                    "open_top": bool(probe["open_top"]),
+                    "z_span_mm": [probe["hole_z_min_mm"], probe["hole_z_max_mm"]],
                 }
             )
 
@@ -376,7 +457,7 @@ def _rebore_holes_manifold(
     mesh: trimesh.Trimesh,
     holes: list[dict[str, Any]],
 ) -> tuple[trimesh.Trimesh, int]:
-    """Cleanly re-bore exact circular cylinders for matched metric holes."""
+    """Cleanly re-bore exact circular cylinders for undersized holes while preserving blind floors."""
     if not holes:
         return mesh, 0
     try:
@@ -391,31 +472,49 @@ def _rebore_holes_manifold(
 
         z_min = float(m.bounds[0][2])
         z_max = float(m.bounds[1][2])
-        bore_h = (z_max - z_min) + 2.0
+        rebored_count = 0
+        cur_mf = mf
 
-        cyls = []
         for h in holes:
-            cx, cy = h["center_xy_mm"]
-            r = float(h["target_diameter_mm"]) / 2.0
-            c = _make_m3d_cylinder(bore_h, r, segments=64).translate([cx, cy, z_min - 1.0])
-            cyls.append(c)
+            meas_d = float(h.get("measured_diameter_mm") or 0.0)
+            target_d = float(h.get("target_diameter_mm") or 0.0)
+            # Boolean subtraction can only enlarge an undersized bore; never claim a 3.6mm hole was "re-bored" to 3.2mm!
+            if target_d <= meas_d + 0.02:
+                h["action"] = "skipped_already_oversized"
+                continue
 
-        cutter = (
-            cyls[0]
-            if len(cyls) == 1
-            else m3d.Manifold.batch_boolean(cyls, m3d.OpType.Add)
-        )
-        res = mf - cutter
-        if res.status() != m3d.Error.NoError or res.volume() <= 1e-3:
+            cx, cy = h["center_xy_mm"]
+            r = target_d / 2.0
+            span = h.get("z_span_mm") or [z_min, z_max]
+            open_bottom = bool(h.get("open_bottom", h.get("is_through", True)))
+            open_top = bool(h.get("open_top", h.get("is_through", True)))
+            cut_z0 = (z_min - 1.0) if open_bottom else float(span[0])
+            cut_z1 = (z_max + 1.0) if open_top else float(span[1])
+            bore_h = cut_z1 - cut_z0
+            if bore_h <= 0.3:
+                h["action"] = "skipped_shallow"
+                continue
+
+            cyl = _make_m3d_cylinder(bore_h, r, segments=64).translate([cx, cy, cut_z0])
+            cand_mf = cur_mf - cyl
+            vol_removed = float(cur_mf.volume() - cand_mf.volume())
+            if cand_mf.status() == m3d.Error.NoError and cand_mf.volume() > 1e-3 and vol_removed > 1e-3:
+                cur_mf = cand_mf
+                rebored_count += 1
+                h["action"] = "rebored"
+            else:
+                h["action"] = "unchanged"
+
+        if rebored_count == 0:
             return mesh, 0
 
-        mm = res.to_mesh()
+        mm = cur_mf.to_mesh()
         out = trimesh.Trimesh(
             vertices=np.asarray(mm.vert_properties[:, :3], dtype=np.float64),
             faces=np.asarray(mm.tri_verts, dtype=np.int64),
             process=False,
         )
-        return out, len(holes)
+        return out, rebored_count
     except Exception:
         return mesh, 0
 
@@ -430,7 +529,7 @@ def cleanup_scan_for_cad_print(
     snap_planes: bool = True,
     plane_angle_tol_deg: float = 4.5,
     plane_dist_tol_mm: float = 0.35,
-    rebore_metric_holes: bool = True,
+    rebore_metric_holes: bool = False,
     hole_tol_mm: float = 0.45,
 ) -> dict[str, Any]:
     """
@@ -897,7 +996,13 @@ def close_mesh_watertight(
 
     comps = m.split(only_watertight=False)
     if len(comps) > 1:
-        comps.sort(key=lambda c: len(c.faces), reverse=True)
+        def _comp_physical_size(c: trimesh.Trimesh) -> tuple[float, float, float]:
+            vol = abs(float(c.volume)) if c.is_watertight else 0.0
+            area = float(c.area)
+            diag = float(np.linalg.norm(c.extents)) if len(c.vertices) else 0.0
+            return (vol, area, diag)
+
+        comps.sort(key=_comp_physical_size, reverse=True)
         m = comps[0]
 
     try:

@@ -401,12 +401,30 @@ def _assert_safe_openscad_ref(ref: str) -> None:
 
 
 def sanitize_openscad_script(script_text: str) -> None:
-    """Reject OpenSCAD `include`, `use`, `import(...)`, and `surface(...)` paths targeting absolute paths or `..`."""
+    """Reject unsafe or dynamic OpenSCAD `include`, `use`, `import(...)`, and `surface(...)` file references.
+
+    Blocks both literal absolute/`..` paths AND variable/expression bypasses like `f="/etc/passwd"; import(f);`.
+    """
     text = script_text or ""
-    for match in _OPENSCAD_ANGLE_RE.finditer(text):
+    # Strip comments so commented-out examples don't false-positive while preventing comment smuggling
+    no_comments = re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)
+    for match in _OPENSCAD_ANGLE_RE.finditer(no_comments):
         _assert_safe_openscad_ref(match.group(1))
-    for call_match in _OPENSCAD_CALL_RE.finditer(text):
-        for ref in _OPENSCAD_QUOTED_RE.findall(call_match.group(1)):
+    for call_match in _OPENSCAD_CALL_RE.finditer(no_comments):
+        arg_str = call_match.group(1).strip()
+        if not arg_str:
+            raise ValueError("Empty OpenSCAD import()/surface() call rejected.")
+        # Require the file argument (first positional arg or `file=...`) to be a single static quoted literal!
+        file_kw = re.search(r'\bfile\s*=\s*([^,]+)', arg_str)
+        first_arg = file_kw.group(1).strip() if file_kw else arg_str.split(",", 1)[0].strip()
+        lit = re.fullmatch(r'"([^"]*)"', first_arg)
+        if not lit:
+            raise ValueError(
+                "Unsafe dynamic OpenSCAD import()/surface() argument rejected: "
+                "only static relative string literals are allowed (variables/expressions are forbidden)."
+            )
+        _assert_safe_openscad_ref(lit.group(1))
+        for ref in _OPENSCAD_QUOTED_RE.findall(arg_str):
             _assert_safe_openscad_ref(ref)
 
 
@@ -441,7 +459,7 @@ def execute_cad_script(
     cad_settings: Optional[Dict[str, Any]] = None,
     timeout_s: int = 60,
 ) -> Dict[str, Any]:
-    """Safely execute a local CLI CAD script in an isolated subprocess (`shell=False`, stripped env, timeout, rlimits)."""
+    """Execute a local CLI CAD script in a stripped-env subprocess (`shell=False`, CPU-limited; no OS filesystem/network sandbox)."""
     if adapter_id not in ADAPTER_SPECS:
         raise ValueError(f"Unknown CAD adapter '{adapter_id}'")
     spec = ADAPTER_SPECS[adapter_id]

@@ -462,6 +462,7 @@ def test_esp32_motorized_rig_autoscan_360_state_machine():
                     "shots_per_ring": 6,
                     "settle_ms": 10,
                     "auto_reconstruct": False,
+                    "dry_run": True,
                 },
             )
             assert r_start.status_code == 200

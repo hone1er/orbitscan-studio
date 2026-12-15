@@ -19,6 +19,7 @@ import inspect
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -201,10 +202,44 @@ def _detect_heic_native_depth(path: Path) -> bool:
         return False
 
 
+_DERIVED_OUTPUT_FILES = (
+    "print_ready_cad_mm.stl",
+    "stitched_full_360_mm.stl",
+    "rebuilt_cad_mm.stl",
+    "rebuilt_cad_mm.step",
+    "rebuilt_cad_mm.3mf",
+    "preview.stl",
+    "mesh_analysis.json",
+    "comparison_views.png",
+    "agent_handoff.md",
+)
+
+
+def _invalidate_derived_outputs(out_dir: Path, *, keep: tuple[str, ...] = ()) -> List[str]:
+    """Delete stale derived meshes/reports whenever the underlying source scan is rescaled, rebuilt, or replaced."""
+    removed: List[str] = []
+    if not out_dir.is_dir():
+        return removed
+    keep_set = set(keep)
+    for fname in _DERIVED_OUTPUT_FILES:
+        if fname in keep_set:
+            continue
+        p = out_dir / fname
+        if p.is_file() or p.is_symlink():
+            try:
+                p.unlink()
+                removed.append(fname)
+            except OSError:
+                pass
+    return removed
+
+
 def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
-    """Summarize the best exportable millimeter STL + sharpest reference photos for extension handoff."""
+    """Summarize the best current exportable millimeter STL + sharpest reference photos for extension handoff."""
     sdir = _session_dir(session_id)
     out_dir = sdir / "output"
+    base_cal = out_dir / "calibrated_part_mm.stl"
+    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
 
     stl_candidates = [
         ("rebuilt_cad_mm.stl", "cad_rebuild"),
@@ -216,6 +251,9 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     for fname, source in stl_candidates:
         cand = out_dir / fname
         if cand.exists() and cand.is_file():
+            # Never serve an older derived file over a newer calibrated/rescaled scan!
+            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
+                continue
             best_stl = {
                 "filename": fname,
                 "source": source,
@@ -335,6 +373,20 @@ class HubState:
             self.rig_sse_queues.discard(q)
 
     async def _on_rig_button_event(self, event: Dict) -> None:
+        # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
+        if str(event.get("action") or "").strip().lower() == "abort_scan":
+            for _sid, state in list(self.auto_scans.items()):
+                if isinstance(state, dict) and state.get("status") == "running":
+                    state["stop_requested"] = True
+                    state["message"] = "Physical abort button pressed — stopping Auto-Scan immediately..."
+            try:
+                await self.rig.stop()
+            except Exception:
+                pass
+            rig_st = self.rig.status_dict()
+            for sid, state in list(self.auto_scans.items()):
+                if isinstance(state, dict) and state.get("stop_requested"):
+                    await self.broadcast(sid, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
         await self._push_rig_sse("rig_button", event)
         for sid in list(self.clients.keys()):
             await self.broadcast(sid, {"type": "rig_button", "event": event})
@@ -752,6 +804,38 @@ async def security_and_auth_middleware(request: Request, call_next):
     client_host = (request.client.host if request.client else "") or ""
     if host_hdr and not _is_trusted_host(host_hdr, client_host):
         return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
+
+    # Cross-site request forgery (CSRF) protection on all mutating HTTP methods
+    if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-site mutating request rejected (Sec-Fetch-Site: cross-site)."},
+            )
+        origin_hdr = (request.headers.get("origin") or "").strip()
+        if origin_hdr:
+            if origin_hdr.lower() == "null":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-site mutating request rejected (Origin: null)."},
+                )
+            try:
+                origin_host = (urllib.parse.urlparse(origin_hdr).hostname or "").strip().lower()
+            except ValueError:
+                origin_host = ""
+            req_host = _extract_host_without_port(host_hdr)
+            origin_ok = bool(origin_host) and _is_trusted_host(origin_host, client_host)
+            if origin_ok and req_host and origin_host != req_host:
+                # Allow localhost <-> 127.0.0.1 loopback alias only when both are loopback
+                loopbacks = {"localhost", "127.0.0.1", "::1"}
+                if not (origin_host in loopbacks and req_host in loopbacks):
+                    origin_ok = False
+            if not origin_ok:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-site mutating request rejected (untrusted Origin header)."},
+                )
 
     path = request.url.path
     # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
@@ -1405,6 +1489,62 @@ async def get_session(session_id: str) -> Dict:
     return data
 
 
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(session_id: str) -> Dict:
+    """Delete a scan session and all of its frames/artifacts safely after cancelling active jobs."""
+    sdir = _session_dir(session_id)
+    if not sdir.exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    # Stop any running auto-scan for this session
+    auto = hub.auto_scans.get(session_id)
+    if auto and auto.get("status") == "running":
+        auto["stop_requested"] = True
+        auto["status"] = "stopped"
+        if hub.rig.connected:
+            try:
+                await hub.rig.stop()
+            except Exception:
+                pass
+    auto_task = hub.auto_scan_tasks.pop(session_id, None)
+    if auto_task is not None and not auto_task.done():
+        auto_task.cancel()
+
+    # Cancel any running reconstruction job/subprocess for this session
+    job = hub.active_jobs.get(session_id)
+    if job and job.get("status") == "running":
+        job["cancelled"] = True
+        job["status"] = "cancelled"
+    proc = hub.active_procs.pop(session_id, None)
+    if proc is not None and proc.returncode is None:
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            if inspect.iscoroutinefunction(getattr(proc, "wait", None)):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            else:
+                await asyncio.to_thread(proc.wait, 2.0)
+        except Exception:
+            if hasattr(proc, "kill"):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    task = hub.active_tasks.pop(session_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+    async with hub.session_lock(session_id):
+        await asyncio.to_thread(shutil.rmtree, sdir)
+        hub.active_jobs.pop(session_id, None)
+        hub.auto_scans.pop(session_id, None)
+        hub.clients.pop(session_id, None)
+
+    return {"ok": True, "deleted": session_id}
+
+
 @app.get("/api/sessions/{session_id}/handoff")
 async def get_session_pipeline_handoff(session_id: str) -> Dict:
     """Expose best exportable millimeter STL + sharpest reference photo thumbnails for extension handoff."""
@@ -1535,6 +1675,9 @@ async def upload_frame(
     return frame_record
 
 
+MAX_BATCH_UPLOAD_FILES = max(1, int(os.environ.get("ORBITSCAN_MAX_BATCH_FILES", "200")))
+
+
 @app.post("/api/sessions/{session_id}/import-batch")
 async def import_batch_photos(
     session_id: str,
@@ -1544,6 +1687,11 @@ async def import_batch_photos(
 ) -> Dict:
     """Import native 48MP HEIC/JPG photos from an iPhone and analyze in parallel across Apple Silicon cores."""
     data = _load_session(session_id)
+    if len(files) > MAX_BATCH_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch upload limit exceeded ({len(files)} files; max {MAX_BATCH_UPLOAD_FILES} per request).",
+        )
     sdir = _session_dir(session_id)
     role = "single"
 
@@ -1648,6 +1796,7 @@ def _import_existing_mesh_sync(
     mesh.apply_translation([-cx, -cy, -zmin])
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    _invalidate_derived_outputs(out_dir)
     cad_stl = ensure_within_dir(out_dir, out_dir / "print_ready_cad_mm.stl")
     cal_stl = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.stl")
     mesh.export(str(cad_stl), file_type="stl")
@@ -1659,7 +1808,8 @@ def _import_existing_mesh_sync(
     vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2) if watertight else None
 
     report: Dict[str, Any] = {
-        "calibrated": True,
+        "calibrated": False,
+        "scale_verified": False,
         "scale_source": "auto_meters_to_mm" if auto_scaled_from_meters else "imported_mesh_mm",
         "auto_scaled_from_meters": auto_scaled_from_meters,
         "import_scale_factor": scale_factor,
@@ -2082,11 +2232,26 @@ async def rig_auto_connect(payload: Optional[Dict] = Body(default=None)) -> Dict
 async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
     """Receive physical GPIO 27 push-button webhook from ESP32 (`start_scan` or `abort_scan`)."""
     rig_tok = get_rig_token()
+    api_tok = get_api_token()
+    provided = _extract_request_token(request)
     if rig_tok:
-        provided = _extract_request_token(request)
-        api_tok = get_api_token()
         if not verify_token_match(provided, rig_tok) and not (api_tok and verify_token_match(provided, api_tok)):
             raise HTTPException(status_code=401, detail="Invalid rig token")
+    elif hub.rig.connected and not hub.rig.is_simulated:
+        # When no shared token is configured, only accept pushes from loopback or the connected rig's own IP!
+        peer = (request.client.host if request.client else "") or ""
+        allowed_peers = {"127.0.0.1", "::1", "testclient"}
+        if hub.rig.ip:
+            allowed_peers.add(str(hub.rig.ip).strip())
+        if hub.rig.url:
+            try:
+                url_host = (urllib.parse.urlparse(hub.rig.url).hostname or "").strip()
+                if url_host:
+                    allowed_peers.add(url_host)
+            except ValueError:
+                pass
+        if peer and peer not in allowed_peers:
+            raise HTTPException(status_code=403, detail="Button trigger rejected from untrusted source IP")
 
     action = str(payload.get("action") or "start_scan").strip().lower()
     seq_raw = payload.get("seq")
@@ -2184,23 +2349,25 @@ async def rig_jog(payload: Dict) -> Dict:
     if not hub.rig.connected:
         raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
     try:
-        if payload.get("home"):
-            st = await hub.rig.home()
-        elif payload.get("stop"):
+        if payload.get("stop"):
             st = await hub.rig.stop()
-        elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
-            try:
-                probe_val = float(payload["arm_probe_deg"])
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
-            st = await hub.rig.probe_arm(probe_val)
-        elif "delta_deg" in payload:
-            st = await hub.rig.step(float(payload["delta_deg"]))
         else:
-            st = await hub.rig.move(
-                turntable_deg=payload.get("turntable_deg"),
-                arm_deg=payload.get("arm_deg"),
-            )
+            hub.rig._stop_requested = False
+            if payload.get("home"):
+                st = await hub.rig.home()
+            elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
+                try:
+                    probe_val = float(payload["arm_probe_deg"])
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
+                st = await hub.rig.probe_arm(probe_val)
+            elif "delta_deg" in payload:
+                st = await hub.rig.step(float(payload["delta_deg"]))
+            else:
+                st = await hub.rig.move(
+                    turntable_deg=payload.get("turntable_deg"),
+                    arm_deg=payload.get("arm_deg"),
+                )
     except HTTPException:
         raise
     except ValueError as exc:
@@ -2448,9 +2615,17 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
         except ValueError:
             pass
 
+    # Invalidate stale derived outputs (print_ready_cad_mm.stl, rebuilt_cad_mm.*, etc.) so downstream
+    # slicers, extensions, and CAD agents never receive the pre-rescale size!
+    invalidated = await asyncio.to_thread(_invalidate_derived_outputs, out_dir)
+    if invalidated:
+        result["invalidated_stale_outputs"] = invalidated
+
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         data["metrology"] = report
+        for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
+            data.pop(stale_key, None)
         _save_session(session_id, data)
     await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
@@ -2488,7 +2663,7 @@ async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Bod
             out_stl,
             taubin_iterations=taubin_iters,
             snap_planes=bool(payload.get("snap_planes", True)),
-            rebore_metric_holes=bool(payload.get("rebore_metric_holes", True)),
+            rebore_metric_holes=bool(payload.get("rebore_metric_holes", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2566,27 +2741,87 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     if not hub.rig.connected:
         raise HTTPException(status_code=400, detail="ESP32 motorized rig is offline. Power on orbitscan-rig.local or tap Simulate Rig.")
 
-    prev_task = hub.auto_scan_tasks.get(session_id)
-    if prev_task and not prev_task.done():
-        raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+    # Enforce a rig-wide lock so two sessions can NEVER drive the same motorized rig simultaneously!
+    for other_sid, other_task in list(hub.auto_scan_tasks.items()):
+        if other_task and not other_task.done():
+            if other_sid == session_id:
+                raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
+            )
+    for other_sid, other_st in list(hub.auto_scans.items()):
+        if isinstance(other_st, dict) and other_st.get("status") == "running":
+            if other_sid == session_id:
+                raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
+            )
 
-    angles_raw = payload.get("elevation_angles") or [20.0, 50.0]
-    elevation_angles = [max(12.0, min(68.0, float(a))) for a in angles_raw]
-    shots_per_ring = max(6, min(36, int(payload.get("shots_per_ring") or 18)))
-    settle_ms = max(0, min(3000, int(payload.get("settle_ms", 450))))
-    upload_timeout_s = max(1.0, min(30.0, float(payload.get("upload_timeout_s", 12.0))))
+    angles_raw = payload.get("elevation_angles")
+    if angles_raw is None:
+        angles_raw = [20.0, 50.0]
+    if not isinstance(angles_raw, list) or len(angles_raw) == 0 or len(angles_raw) > 12:
+        raise HTTPException(status_code=400, detail="elevation_angles must be a non-empty list of 1..12 numbers")
+    elevation_angles: List[float] = []
+    for a in angles_raw:
+        if isinstance(a, bool):
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers")
+        try:
+            fv = float(a)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers") from exc
+        if not math.isfinite(fv) or fv < 0.0 or fv > 90.0:
+            raise HTTPException(status_code=400, detail="elevation_angles entries must be finite degrees between 0 and 90")
+        elevation_angles.append(max(12.0, min(68.0, fv)))
+
+    def _parse_bounded_num(
+        key: str,
+        default: float,
+        lo: float,
+        hi: float,
+        *,
+        as_int: bool = False,
+        reject_below: Optional[float] = None,
+    ):
+        raw = payload.get(key)
+        if raw is None:
+            return int(default) if as_int else float(default)
+        if isinstance(raw, bool):
+            raise HTTPException(status_code=400, detail=f"{key} must be a valid number")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"{key} must be a valid number") from exc
+        if not math.isfinite(val):
+            raise HTTPException(status_code=400, detail=f"{key} must be finite")
+        if reject_below is not None and val < reject_below:
+            raise HTTPException(status_code=400, detail=f"{key} must be >= {reject_below}")
+        clamped = max(lo, min(hi, val))
+        return int(round(clamped)) if as_int else float(clamped)
+
+    shots_per_ring = _parse_bounded_num("shots_per_ring", 18, 6, 36, as_int=True, reject_below=1.0)
+    settle_ms = _parse_bounded_num("settle_ms", 450, 0, 3000, as_int=True, reject_below=0.0)
+    upload_timeout_s = _parse_bounded_num("upload_timeout_s", 12.0, 0.2, 30.0, as_int=False, reject_below=0.05)
     auto_reconstruct = bool(payload.get("auto_reconstruct", True))
+    dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
+
+    # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
+    hub.rig._stop_requested = False
 
     total_shots = len(elevation_angles) * shots_per_ring
     state = {
         "status": "running",
         "stop_requested": False,
+        "dry_run": dry_run,
         "elevation_angles": elevation_angles,
         "shots_per_ring": shots_per_ring,
         "ring_index": 0,
         "total_rings": len(elevation_angles),
         "completed_shots": 0,
+        "captured_photos": 0,
         "total_shots": total_shots,
         "arm_deg": hub.rig.arm_deg,
         "turntable_deg": hub.rig.turntable_deg,
@@ -2602,6 +2837,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             upload_timeout_s=upload_timeout_s,
             auto_reconstruct=auto_reconstruct,
             recon_detail=recon_detail,
+            dry_run=dry_run,
         )
     )
     hub.auto_scan_tasks[session_id] = task
@@ -2614,8 +2850,14 @@ async def stop_auto_scan(session_id: str) -> Dict:
     if state:
         state["stop_requested"] = True
         state["message"] = "Stopping Auto-Scan safely..."
-    await hub.rig.stop()
-    await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
+    try:
+        rig_st = await hub.rig.stop()
+    except Exception as exc:
+        if state:
+            state["stop_error"] = str(exc)
+        await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()})
+        raise HTTPException(status_code=502, detail=f"Rig emergency stop failed: {exc}") from exc
+    await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     return state or {"status": "idle"}
 
 
@@ -2627,6 +2869,7 @@ async def _run_auto_scan_loop(
     upload_timeout_s: float,
     auto_reconstruct: bool,
     recon_detail: str,
+    dry_run: bool = False,
 ) -> None:
     state = hub.auto_scans[session_id]
 
@@ -2702,6 +2945,8 @@ async def _run_auto_scan_loop(
                         except asyncio.TimeoutError:
                             state["message"] = f"Timed out waiting for iPhone upload at {target_angle:.0f}° — continuing..."
                             break
+                        if received:
+                            state["captured_photos"] = int(state.get("captured_photos") or 0) + len(received)
                         # Auto-retry once if the frame came back blurry!
                         if attempt == 0 and received and all(r.get("analysis", {}).get("verdict") == "reject" for r in received):
                             state["message"] = f"Blur detected at {target_angle:.0f}° — waiting extra 350ms and retrying..."
@@ -2712,18 +2957,37 @@ async def _run_auto_scan_loop(
                     finally:
                         hub.upload_waiters.pop((session_id, pair_id), None)
 
+                if state["stop_requested"] or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    break
                 state["completed_shots"] += 1
                 await push()
 
-        if state["stop_requested"]:
+        if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
             await push()
             return
 
+        if int(state.get("captured_photos") or 0) == 0 and not dry_run:
+            state["status"] = "failed"
+            state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
+            state["message"] = (
+                f"Auto-Scan failed: 0 photos captured across {state['completed_shots']} positions. "
+                "Connect your iPhone scanner (or pass dry_run=true for a motion-only test)."
+            )
+            await push()
+            return
+
         await hub.rig.home()
         state["status"] = "completed"
-        state["message"] = f"360° Multi-Angle Capture Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)!"
+        if dry_run and int(state.get("captured_photos") or 0) == 0:
+            state["message"] = f"360° Motion Dry-Run Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)."
+        else:
+            state["message"] = (
+                f"360° Multi-Angle Capture Complete ({state['captured_photos']} photos across "
+                f"{state['completed_shots']} positions, {len(elevation_angles)} rings)!"
+            )
         await push()
 
         # Automatically kick off Apple Silicon GPU 3D reconstruction if enough sharp photos exist!
@@ -2755,11 +3019,19 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         engine = "realitykit"
     if engine == "realitykit" and not SWIFT_ENGINE_BIN.exists():
         raise HTTPException(status_code=500, detail="Swift photogrammetry engine binary not built")
-    if engine == "colmap" and not check_metrology_pro_tools()["colmap_available"]:
-        raise HTTPException(
-            status_code=400,
-            detail="COLMAP is not installed on this Mac. Run `brew install colmap` or use Apple Silicon RealityKit GPU.",
-        )
+    if engine == "colmap":
+        colmap_tools = check_metrology_pro_tools()
+        if not colmap_tools["colmap_available"]:
+            raise HTTPException(
+                status_code=400,
+                detail="COLMAP is not installed on this machine. Run `brew install colmap` or use Apple Silicon RealityKit GPU.",
+            )
+        if not colmap_tools["colmap_dense_gpu_supported"]:
+            raise HTTPException(
+                status_code=400,
+                detail=colmap_tools.get("dense_warning")
+                or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
+            )
 
     detail = str(payload.get("detail") or "full")
     if detail not in ("preview", "reduced", "medium", "full", "raw"):
@@ -2892,16 +3164,23 @@ async def cancel_reconstruction(session_id: str) -> Dict:
         except ProcessLookupError:
             pass
         try:
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
-        except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=1.0)
-            except Exception:
-                pass
+            if inspect.iscoroutinefunction(getattr(proc, "wait", None)):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            else:
+                await asyncio.to_thread(proc.wait, 2.0)
+        except Exception:
+            if hasattr(proc, "kill"):
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    if inspect.iscoroutinefunction(getattr(proc, "wait", None)):
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    else:
+                        await asyncio.to_thread(proc.wait, 1.0)
+                except Exception:
+                    pass
 
     if task is not None and not task.done():
         task.cancel()
@@ -2983,8 +3262,20 @@ async def _run_reconstruction_pipeline(
             stage_dir.mkdir(parents=True, exist_ok=True)
             raw_out.mkdir(parents=True, exist_ok=True)
             final_out.mkdir(parents=True, exist_ok=True)
+            _invalidate_derived_outputs(final_out)
+            cal_old = final_out / "calibrated_part_mm.stl"
+            if cal_old.is_file() or cal_old.is_symlink():
+                try:
+                    cal_old.unlink()
+                except OSError:
+                    pass
 
         await asyncio.to_thread(_reset_dirs)
+        async with hub.session_lock(session_id):
+            d_clear = _load_session(session_id)
+            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
+                d_clear.pop(stale_key, None)
+            _save_session(session_id, d_clear)
 
         data = _load_session(session_id)
         lens_profile = data.get("lens_profile") if use_lens_undistort else None
@@ -3046,13 +3337,22 @@ async def _run_reconstruction_pipeline(
             job["stage"] = "colmap"
             job["engine_stage"] = "colmap"
             _set_progress(0.15)
-            job["log"].append("Running local COLMAP Metrology Pro pipeline (OPENCV calibrated intrinsics + PatchMatch + Screened Poisson)...")
+            job["log"].append("Running local COLMAP Metrology Pro pipeline (calibrated intrinsics + PatchMatch + Screened Poisson)...")
             await push_job()
+
+            def _track_colmap_proc(p: Any) -> None:
+                if p is None:
+                    hub.active_procs.pop(session_id, None)
+                else:
+                    hub.active_procs[session_id] = p
+
             colmap_res = await asyncio.to_thread(
                 run_colmap_metrology_pipeline,
                 stage_dir,
                 raw_out / "colmap",
                 lens_profile=lens_profile,
+                cancel_check=lambda: bool(job.get("cancelled")),
+                on_proc_change=_track_colmap_proc,
             )
             (raw_out / "obj").mkdir(parents=True, exist_ok=True)
             await asyncio.to_thread(shutil.copy2, colmap_res["mesh_path"], raw_out / "obj" / "colmap_mesh.ply")
@@ -3089,6 +3389,9 @@ async def _run_reconstruction_pipeline(
             stall_timeout_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
             last_event_at = time.monotonic()
             engine_completed = False
+            terminated_after_complete = False
+            engine_errors: List[str] = []
+            artifact_ready_count = 0
 
             try:
                 assert proc.stdout is not None
@@ -3101,10 +3404,11 @@ async def _run_reconstruction_pipeline(
                         _update_elapsed()
                         if job.get("cancelled"):
                             raise asyncio.CancelledError() from None
-                        if engine_completed:
+                        if engine_completed and not engine_errors:
                             job["log"].append("Engine finished outputs; proceeding to metrology.")
                             await push_job()
                             if proc.returncode is None:
+                                terminated_after_complete = True
                                 try:
                                     proc.terminate()
                                 except ProcessLookupError:
@@ -3170,11 +3474,15 @@ async def _run_reconstruction_pipeline(
                         if eng_stage:
                             job["engine_stage"] = str(eng_stage)
                         await push_job()
-                    elif etype == "error":
-                        job["log"].append(f"Engine error: {ev.get('message')}")
+                    elif etype in ("error", "failed"):
+                        msg = str(ev.get("message") or "Photogrammetry engine failed")
+                        engine_errors.append(msg)
+                        job["log"].append(f"Engine error: {msg}")
                         await push_job()
                     elif etype in ("started", "artifact_ready", "completed", "notice"):
-                        if etype == "completed":
+                        if etype == "artifact_ready":
+                            artifact_ready_count += 1
+                        if etype == "completed" and not engine_errors:
                             engine_completed = True
                             _set_progress(0.86)
                             job["eta_seconds"] = 0.0
@@ -3184,9 +3492,14 @@ async def _run_reconstruction_pipeline(
                 rc = await proc.wait()
                 if job.get("cancelled"):
                     raise asyncio.CancelledError()
-                if rc != 0 and not engine_completed:
+                if engine_errors:
+                    raise RuntimeError(f"RealityKit engine reported error: {'; '.join(engine_errors)[:400]}")
+                if rc != 0 and not terminated_after_complete:
                     err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
                     raise RuntimeError(f"RealityKit engine exited with code {rc}: {err_txt[:400]}")
+                has_raw_obj = any((raw_out / "obj").glob("*.obj")) if (raw_out / "obj").is_dir() else False
+                if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
+                    raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
             finally:
                 hub.active_procs.pop(session_id, None)
 
@@ -3263,8 +3576,27 @@ async def _run_reconstruction_pipeline(
 
         # Zero-Touch Autopilot: Auto-run CAD Cleanup + optional Extension handoff!
         auto_pl = data.get("auto_pipeline") or {}
+        already_triggered_pipelines: set[str] = set()
         if auto_pl.get("enabled"):
+            if auto_pl.get("pipeline_id") and not auto_pl.get("dry_run"):
+                already_triggered_pipelines.add(str(auto_pl["pipeline_id"]))
             await _dispatch_autopilot(session_id)
+
+        # Fire any saved multi-step pipelines configured with trigger="on_scan_complete"
+        try:
+            triggered_runs = await pipelines.trigger_pipelines_for_event(
+                "on_scan_complete",
+                session_id,
+                wait=False,
+                exclude_ids=already_triggered_pipelines,
+            )
+            if triggered_runs:
+                await hub.broadcast(
+                    session_id,
+                    {"type": "pipelines_triggered", "trigger_event": "on_scan_complete", "runs": triggered_runs},
+                )
+        except Exception:
+            pass
 
     except asyncio.CancelledError:
         proc_left = hub.active_procs.pop(session_id, None)
@@ -3349,7 +3681,7 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
                 out_stl,
                 taubin_iterations=6,
                 snap_planes=True,
-                rebore_metric_holes=True,
+                rebore_metric_holes=False,
             )
             cad_report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
             async with hub.session_lock(session_id):
