@@ -1756,42 +1756,8 @@ async def _finalize_rebuilt_cad_job(
     job["log"].append(
         f"Running ICP surface deviation audit (against {eval_scan.name}) + printability QA + 4-view CAD & Scan-vs-CAD renders..."
     )
-    deviation = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(rebuilt_stl))
-    cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
-    cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
-    await asyncio.to_thread(render_comparison_views, str(eval_scan), str(rebuilt_stl), str(cmp_png))
-    cad_only_png = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
-    await asyncio.to_thread(render_comparison_views, str(rebuilt_stl), None, str(cad_only_png))
-
-    # M2 & R6 High/Blocker #1/#3: Never promote or mark `completed` a FAIL-graded, unprintable,
-    # non-watertight, or source-less OpenSCAD rebuild; inspect real review/bundle verdicts on disk.
-    grade_upper = str(deviation.get("grade") or "").upper()
-    _non_cad_jsons = {"job_state.json", "mcp.json", "opencode.json", "spec.json", "review.json", "mesh_analysis.json"}
-    editable_sources: list[str] = []
-    for cand in sorted(job_dir.iterdir()):
-        if not cand.is_file() or cand.is_symlink():
-            continue
-        suf = cand.suffix.lower()
-        if suf in (".scad", ".sc", ".step", ".stp", ".py") or (suf == ".json" and cand.name not in _non_cad_jsons):
-            editable_sources.append(cand.name)
-    job["editable_sources"] = editable_sources
-    missing_openscad_src = (
-        cad_adapter == "openscad"
-        and not any(name.lower().endswith(".scad") for name in editable_sources)
-    )
-    job["editable_source_missing"] = missing_openscad_src
-
-    if is_user_revision:
-        passed_qa = bool(cad_qa.get("printable", True)) and bool(cad_qa.get("watertight", True)) and not missing_openscad_src
-    else:
-        passed_qa = (
-            grade_upper != "FAIL"
-            and bool(cad_qa.get("printable", True))
-            and bool(cad_qa.get("watertight", True))
-            and not missing_openscad_src
-        )
-
-    # Read REAL independent review verdict & verify_bundle state from job_dir/run (R6 Blocker #3)
+    # Read REAL independent review verdict & verify_bundle state BEFORE writing any OrbitScan preview PNGs
+    # so we never mutate/invalidate a reviewed `rebuilt_cad_mm_views.png` hash before `verify_bundle` checks it!
     req_review = bool(job.get("require_review", True))
     review_verdict = "skipped" if not req_review else "missing"
     bundle_verified = False
@@ -1829,6 +1795,47 @@ async def _finalize_rebuilt_cad_job(
             bundle_blocking = [str(x) for x in (b_rep.get("blocking") or [])]
         except Exception:
             bundle_verified = False
+
+    deviation = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(rebuilt_stl))
+    cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
+    cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
+    await asyncio.to_thread(render_comparison_views, str(eval_scan), str(rebuilt_stl), str(cmp_png))
+    cad_only_png = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
+    # Preserve any existing agent/meshkit-reviewed `rebuilt_cad_mm_views.png` (never clobber its reviewed SHA256!)
+    if not (cad_only_png.is_file() and not cad_only_png.is_symlink() and cad_only_png.stat().st_size > 0):
+        await asyncio.to_thread(render_comparison_views, str(rebuilt_stl), None, str(cad_only_png))
+
+    # M2 & R6 High/Blocker #1/#3: Never promote or mark `completed` a FAIL-graded, unprintable,
+    # non-watertight, or source-less OpenSCAD rebuild; inspect real review/bundle verdicts on disk.
+    grade_upper = str(deviation.get("grade") or "").upper()
+    _non_cad_jsons = {
+        "job_state.json", "mcp.json", "opencode.json", "spec.json",
+        "review.json", "mesh_analysis.json", "camera.json", "cameras.json",
+    }
+    editable_sources: list[str] = []
+    for cand in sorted(job_dir.iterdir()):
+        if not cand.is_file() or cand.is_symlink():
+            continue
+        suf = cand.suffix.lower()
+        if suf in (".scad", ".sc", ".step", ".stp", ".py") or (suf == ".json" and cand.name not in _non_cad_jsons):
+            editable_sources.append(cand.name)
+    job["editable_sources"] = editable_sources
+    missing_openscad_src = (
+        cad_adapter == "openscad"
+        and not any(name.lower().endswith(".scad") for name in editable_sources)
+    )
+    job["editable_source_missing"] = missing_openscad_src
+
+    if is_user_revision:
+        passed_qa = bool(cad_qa.get("printable", True)) and bool(cad_qa.get("watertight", True)) and not missing_openscad_src
+    else:
+        passed_qa = (
+            grade_upper != "FAIL"
+            and bool(cad_qa.get("printable", True))
+            and bool(cad_qa.get("watertight", True))
+            and not missing_openscad_src
+        )
+
     review_passed = True if not req_review else (review_verdict == "pass")
     job["review_verdict"] = review_verdict
     job["review_passed"] = review_passed
