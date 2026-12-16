@@ -20,12 +20,12 @@
     <td align="center" width="50%">
       <img src="cad/autorig_xl/autorig_xl_studio_front.png" alt="OrbitScan AutoRig XL (450 mm Large-Part Edition) — Front Studio Render" width="100%" />
       <br />
-      <sub><strong>AutoRig XL (450 mm · WIP Untested)</strong> — Ø520 mm 8-wedge platter, 4× 608ZZ perimeter rollers, coaxial planetary NEMA 17 (PG10 10:1) + 15° home switch &amp; Landscape cradle (28 STLs, all ≤ 210 mm)</sub>
+      <sub><strong>AutoRig XL (450 mm · WIP Untested)</strong> — Ø520 mm 8-wedge platter on six printed rollers, coaxial planetary NEMA 17 (PG10 10:1) + 15° home switch &amp; Landscape cradle (all parts ≤ 212 mm)</sub>
     </td>
     <td align="center" width="50%">
       <img src="cad/motorized_rig/autorig_v3_studio_front.png" alt="OrbitScan AutoRig Compact v3.0 (202 mm Desktop Edition) — Front Studio Render" width="100%" />
       <br />
-      <sub><strong>AutoRig Compact (202 mm · WIP Untested) &amp; $0 Upgradeable Manual Test Unit</strong> — 100% support-free STLs (~880 g Manual / ~962 g Standard), Ø12 mm Start-Scan button &amp; coaxial 4-LED halo</sub>
+      <sub><strong>AutoRig Compact (202 mm · WIP Untested)</strong> — 100% support-free STLs (934 g manual / 1202 g motorized), Ø12 mm Start-Scan button &amp; coaxial 4-LED halo</sub>
     </td>
   </tr>
 </table>
@@ -41,7 +41,7 @@
 
 - **Handheld (No-Mat) & Calibrated ArUco Photogrammetry:** Start scanning immediately with **just your iPhone** in **Handheld (No-Mat)** mode, or place plastic parts on printable `DICT_5X5_250` ArUco calibration mats (`macro` 60 mm, `standard` 110 mm, or home-printable 3×3 tiled `xl_450` 450 mm) for true-millimeter Umeyama SVD scaling *(target ±0.1–0.3 mm in synthetic benchmarks)*, 2-pass top/bottom flip ICP stitching, and Taubin + metric screw-hole (`M2–M8`) CAD cleanup.
 - **Apple Silicon USB-C Direct & Local Wi-Fi Capture:** Powered by native **Apple Silicon RealityKit GPU** photogrammetry (`swift-engine`, with cross-platform COLMAP support). Connect your iPhone over **Apple USB-C Direct Tether** (`usbmuxd` / link-local auto-detected via `GET /api/network/diagnostics`) or **Local Wi-Fi** (direct LAN IP QR + `.local` mDNS) using zero-install **Mobile Safari (`/phone`)**, our standalone App-Store-compatible **MPL-2.0 iOS Companion** ([`orbitscan-ios`](docs/IOS_COMPANION.md) — 48 MP HEIF/ProRAW, manual exposure/focus lock, LiDAR depth), or **48 MP AirDrop batch import**.
-- **`$0` Upgradeable Manual Test Unit + WIP Motorized Rigs:** Start with **`compact_manual_zero_hw`** ([Print Guide](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md)) — a 100% 3D-printable **`$0` hardware manual rig with a 15°/30°/45°/60° locking iPhone arm** (`879.9 g` PLA, 0 supports) that shares ~95% of its parts directly with **Motorized AutoRig Compact (202 mm)**, or scale up to **AutoRig XL (450 mm)** for floorboards, fairings, and housings.
+- **Six printable turntable kits:** manual, full motorized and motor upgrade, each in standard (202 mm) and XL (520 mm). The manual kits are complete and fully printed, down to the pins and rollers, with **nothing to buy** and a phone arm that locks at 15°, 30°, 45° and 60°. Start with [manual standard](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) (934 g) or [manual XL](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) (2.8 kg, for parts up to 450 mm). To add motors later, print the [standard upgrade](cad/print_plates/compact_upgrade/PRINT_GUIDE.md) (280 g) or [XL upgrade](cad/print_plates/xl_upgrade/PRINT_GUIDE.md) (388 g): only the extra parts, and you keep the frame, platter and arm.
 - **1-Click `.3mf` Print Plates & 14+ Printer Profiles:** Open pre-packed, support-free **`.3mf` plates** directly in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** from the Studio UI (`GET /api/printers/kits`), download custom-bed `.zip` bundles for your exact printer (14 curated Bambu Lab, Prusa, Creality, Voron, Elegoo, QIDI, Anycubic profiles + Custom), and see live flat (`0°/90°`) and `45°` diagonal print-bed fit badges on every scan.
 - **Universal AI Mesh-to-CAD MCP Server (`bin/orbitscan-mcp`):** 6 deterministic, zero-GPU mesh analysis & QA tools (`inspect_scan_mesh`, `slice_cross_sections`, `detect_primitive_features`, `compare_cad_to_scan`, `qa_printability`, `render_comparison_views`) pairing cleanly with **SolidCraft MCP, Autodesk Fusion 360, FreeCAD, OpenSCAD, Build123d / CadQuery**, or local-only **Custom MCP/CLI** adapters ([`skills/mesh-to-cad/`](skills/mesh-to-cad/SKILL.md)).
 - **Multi-Provider AI & Coding Agent Connectors:** Connect **T3 Code Harness** (`t3_code` for Antigravity / Claude / Codex), **official Google Gemini API** (`generativelanguage.googleapis.com/v1beta`), **Anthropic Claude**, **OpenAI**, **OpenRouter**, **Local Private AI** (**Ollama**, **LM Studio**, **llama.cpp / vLLM** with live `127.0.0.1` model discovery), or **External Coding Agents** (`Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity` via 1-click `mcp.json`).
@@ -91,9 +91,10 @@ chmod +x start_orbitscan.sh
 |---|---|---|---|---|---|
 | **Handheld (No-Mat)** | **Ready Now** | `$0` *(iPhone only)* | None | — | [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md) |
 | **Manual Lazy Susan (`$0` / 608ZZ)** | **Ready Now** | `$0` *(or 1× 608ZZ + 16× 6 mm BBs)* | 4–5 pcs (`163.6–169.6 g` PLA) | `3` / `2` | [`lazy_susan_zero_hw`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) · [`lazy_susan_bearing`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
-| **AutoRig Compact — `$0` Upgradeable Manual Test Unit** *(15°/30°/45°/60° locking phone arm; upgrades to Motorized Compact!)* | **CAD-Verified · Printable Test Unit** | `$0` *(zero bolts/bearings required)* | 17 pcs (`879.9 g` PLA; shares ~95% of Compact parts) | `7` / `3` | [`compact_manual_zero_hw`](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) · [`cad/print_plates/`](cad/print_plates/README.md) |
-| **AutoRig Compact (202 mm Motorized)** *(Standard 28BYJ-48 or Silent Pro NEMA 17 + Servo + Start Button)* | **WIP · Untested HW** *(CAD & sim verified)* | `~$46` Std / `~$62` Pro *(excl. PLA)* | 21–23 pcs (`960.6–1002.8 g` PLA; 23 motorized STLs) | `7` / `4` | [`BOM & Wiring`](cad/motorized_rig/BOM_AND_WIRING.md) · [`WebGL Sim`](cad/motorized_rig/autorig_animation.html) · [`compact_silent_pro`](cad/print_plates/compact_silent_pro/PRINT_GUIDE.md) |
-| **AutoRig XL (450 mm Large-Part Motorized)** *(Ø520 mm 8-wedge platter, coaxial PG10 Planetary NEMA 17, single 12 V 5 A PSU)* | **WIP · Untested HW** *(CAD & sim verified)* | `~$80` Std / `~$94` Dual-TMC2209 Pro *(excl. PLA)* | 40–42 pcs (`2192.8–2235.0 g` PLA; 28 STLs, all ≤ 210 mm) | `18` / `11` | [`BOM & Wiring`](cad/autorig_xl/BOM_AND_WIRING.md) · [`WebGL Sim`](cad/autorig_xl/autorig_xl_animation.html) · [`xl_dual_stepper`](cad/print_plates/xl_dual_stepper/PRINT_GUIDE.md) |
+| **Manual, standard (202 mm)**, upgradable | **Printable** *(checked in simulation, not yet built)* | `$0` | 19 pcs (934 g) | `8` / `4` | [Guide](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual, XL (520 mm)**, upgradable | **Printable** *(checked in simulation, not yet built)* | `$0` | 46 pcs (2838 g) | `21` / `10` | [Guide](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) |
+| **Motorized, standard (202 mm)**: 28BYJ-48 or NEMA 17, plus servo | **WIP · Untested HW** | `~$41` / `~$57` *(excl. PLA)* | 28 pcs (1202 g) | `9` / `5` | [Guide](cad/print_plates/compact_motorized/PRINT_GUIDE.md) · [BOM & Wiring](cad/motorized_rig/BOM_AND_WIRING.md) · [WebGL Sim](cad/motorized_rig/autorig_animation.html) |
+| **Motorized, XL (520 mm)**: planetary NEMA 17 tilt, one 12 V 5 A supply | **WIP · Untested HW** | `~$68` / `~$79` *(excl. PLA)* | 57 pcs (3225 g) | `23` / `11` | [Guide](cad/print_plates/xl_motorized/PRINT_GUIDE.md) · [BOM & Wiring](cad/autorig_xl/BOM_AND_WIRING.md) · [WebGL Sim](cad/autorig_xl/autorig_xl_animation.html) |
 
 - **Master Shopping List & Optics Kit:** [`HIGH_PRECISION_BUILD_PARTS.md`](HIGH_PRECISION_BUILD_PARTS.md) · **Bench 1-Page Card:** [`BENCH_QUICKSTART.md`](BENCH_QUICKSTART.md)
 - **Illustrated Assembly & 6-Diagram Wiring Guide:** [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) *(interactive 6-tab viewer: [`docs/wiring/wiring_viewer.html`](docs/wiring/wiring_viewer.html))*
@@ -129,8 +130,10 @@ orbitscan-studio/
 ├── extensions/                  # First-party manufacturing extensions (`dfm_inspector/`, `cost_estimator/`, `cnc_cam_prep/`, `production_batch/`, `bambu_studio/`, `webhook_example/`, `run_all.py`)
 ├── cad/                         # Parametric Python CAD generators, STLs & 1-click `.3mf` plates
 │   ├── lazy_susan/              # Manual Lazy Susan (`$0` & 608ZZ) — 6 STLs
-│   ├── motorized_rig/           # AutoRig Compact (23 STLs) + `$0` Upgradeable Manual (4 STLs)
-│   ├── autorig_xl/              # AutoRig XL 450 mm Dual-Stepper Planetary — 28 STLs
+│   ├── motorized_rig/           # Standard 202 mm kits: manual, full and upgrade
+│   ├── autorig_xl/              # XL 520 mm kits: manual, full and upgrade
+│   ├── assembly_guides/         # Assembly steps that go into each kit's PRINT_GUIDE.md
+│   ├── kit_simulation.py        # Assembly, motion, fit and load checks for the manual and motorized builds
 │   └── print_plates/            # Pre-packed universal `220×220` `.3mf` bundles & `build_print_plates.py`
 ├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v3.0.0 firmware
 ├── assets/calibration_mats/     # Printable `macro`, `standard`, and 3×3 tiled `xl_450` ArUco PDFs

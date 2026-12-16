@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Six turntable kits:** manual, full motorized and upgrade, each in standard (202 mm) and XL (520 mm). The manual XL and both upgrades are new. An upgrade kit has only the parts a finished manual build still needs for motors. Manual and full kits have every printed part, including pins, bushings, rollers and phone clips, plus assembly steps and a list of what to buy.
+- **Fit test plate** in every kit, to check the pins and bushings on your printer before the long prints.
+- **`cad/kit_simulation.py`:** checks assembly order, joints, full motion with play, pin strength, tipping and loads for all four builds from the exported STL files.
+- **Print Rig filters** for manual, full motorized, upgrade, standard and XL kits, and a list of the parts on every plate.
+
+### Changed
+- The frame, platter and arm are joined by printed pins instead of bolts, and the platters run on printed bushings. The XL platter runs on six printed rollers instead of four 608ZZ bearings.
+- The print kits `compact_standard` and `compact_silent_pro` are now `compact_motorized`; `xl_standard` and `xl_dual_stepper` are now `xl_motorized`. The old names still work in downloads and commands.
+
+### Fixed
+- The print window's main slicer button opened plate 1 only, which looked like a kit with missing parts. Each plate now has its own button and shows its parts, and file names say "plate 1 of 4".
+- XL light ring blocked the USB-C plug, and the standard kit's upper phone clips touched the camera bump.
+- Screw pockets in the pinion cover had walls thinner than one print line.
+
+---
+
 ## [3.0.0] — Open-Source Public Release
 
 ### Added

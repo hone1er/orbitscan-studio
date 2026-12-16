@@ -46,11 +46,11 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 
 ## Phase 1 — Part Prep & 3D Print Checklist
 
-All **23 STL files** live in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/stl/) (full reconciled BOM in [`BOM_AND_WIRING.md`](../../cad/motorized_rig/BOM_AND_WIRING.md): **962.3 g** Standard / **1008.4 g** Silent Pro). Every single part fits a standard **220 × 220 mm** print bed and prints **100% support-free**.
+The parts are in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/stl/) (standard, 1202 g) and [`cad/autorig_xl/stl/`](../../cad/autorig_xl/stl/) (XL, 3225 g). The shopping lists are in [the standard BOM](../../cad/motorized_rig/BOM_AND_WIRING.md) and [the XL BOM](../../cad/autorig_xl/BOM_AND_WIRING.md). Every part fits a **220 × 220 mm** bed and prints without supports.
 
-- **Recommended Slicer Settings:** Matte PLA or PETG · `0.20 mm` layer height · `3–4` perimeters · `15–20%` Gyroid infill · **Supports: OFF**.
+- **Slicer settings:** PLA or PETG · `0.20 mm` layers · `4` walls · `20%` gyroid infill · supports off.
 - **Pre-Printed Orientations:** Leave every STL in its exported orientation (`02_geared_platter.stl` and `12_electronics_pod_lid.stl` are intentionally pre-flipped upside-down for a glass-flat top finish and zero overhangs).
-- **Quick Cleanup:** Trim any tiny elephant's-foot brim from the 82T/16T gear teeth and ball race V-grooves so the platter glides silently.
+- **Quick Cleanup:** Trim any tiny elephant's-foot brim from the 82T/16T gear teeth and the glide ring groove so the platter turns freely.
 
 ### Hardware & Tools on Your Bench
 - **Microcontroller:** **ESP32-WROOM-32 DevKitC** (do **NOT** use an ESP32-WROVER module — WROVER reserves GPIO 16 & 17 for onboard PSRAM).
@@ -58,53 +58,24 @@ All **23 STL files** live in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/
 - **Power & Capacitors:**
   - **Standard:** `6.0V 5A` DC adapter + `MP1584EN` 5.0V 2A buck + **`C1` `2200 µF ≥16V` (25V preferred)** low-ESR cap on the **6.0V servo rail ONLY**.
   - **Silent Pro:** `12V 3A` DC adapter + **`XL4015` 5A buck** (set to `6.00V` — do not use a 3A LM2596 against DS3225/35 stall current!) + `MP1584EN` 5.0V 2A buck + **`C1` `2200 µF ≥16V` (25V preferred)** on the **6.0V servo rail ONLY** + **`C2` `100 µF 25V`** right at TMC2209 `VMOT`/`GND`.
-- **Tools:** 2.5 mm & 3.0 mm hex keys (M3/M4), 13 mm wrench (M8), small flathead screwdriver (buck converter trim pots & TMC2209 Vref), **digital multimeter** (required!), wire strippers, and optional Wago 221-415 5-way lever nuts.
+- **Tools:** 2.5 mm & 3.0 mm hex keys (M3/M4), small flathead screwdriver (buck converter trim pots & TMC2209 Vref), **digital multimeter** (required!), wire strippers, and optional Wago 221-415 5-way lever nuts.
 - **Wire Gauges:** `22 AWG` stranded silicone wire for power rails (`+12V`, `+6.0V`, `+5.0V`, `GND`, NEMA 17 coils) and `26 AWG` DuPont jumper wires for ESP32 logic signals.
 
 ---
 
-## Phase 2 — Step-by-Step Mechanical Assembly
+## Phase 2 — Mechanical assembly
 
-Follow this exact order so every bolt stays easy to reach:
+Build the rig with the print guide for your kit. It lists every printed part, pin and screw, and the order to fit them:
 
-### Step 1: Pedestal Base & Turntable Bearing (`01` → `08` → `02`)
-1. Stick `4×` adhesive silicone rubber feet into the recessed rings on the underside of **`01_pedestal_base.stl`**.
-2. Press one **608ZZ bearing** gently onto the center spindle of `01_pedestal_base.stl`.
-3. Drop **`08_ball_cage_6mm_x16.stl`** into the circular 45° V-groove race and seat **`16× 6 mm` Airsoft BBs** into all 16 cage pockets.
-4. Lower **`02_geared_platter.stl`** straight down over the 608ZZ bearing and ball cage. Spin it by hand — it should glide smoothly with zero rubbing!
-5. Snap **`10_mat_edge_clips_x4.stl`** into the 4 outer rim slots whenever you mount your printed `184 × 184 mm` ArUco calibration mat.
+- **Standard (202 mm):** [`compact_motorized/PRINT_GUIDE.md`](../../cad/print_plates/compact_motorized/PRINT_GUIDE.md), or [`compact_upgrade/PRINT_GUIDE.md`](../../cad/print_plates/compact_upgrade/PRINT_GUIDE.md) if you already built the manual kit
+- **XL (520 mm):** [`xl_motorized/PRINT_GUIDE.md`](../../cad/print_plates/xl_motorized/PRINT_GUIDE.md), or [`xl_upgrade/PRINT_GUIDE.md`](../../cad/print_plates/xl_upgrade/PRINT_GUIDE.md) if you already built the manual kit
 
-### Step 2: Turntable Stepper Motor & Safety Shroud (`01b` / `01c` / `03a–b` / `13`)
-- **Standard Build (28BYJ-48):**
-  1. Bolt the 28BYJ-48 stepper underneath **`01b_stepper_bridge_plate.stl`** using `2× M3×12 mm` screws.
-  2. Press **`03a_pinion_16t_28byj48.stl`** onto the double-D brass motor shaft until flush.
-  3. Seat the bridge plate onto the pedestal motor bay legs so the 16T pinion meshes cleanly with the platter's 82T involute gear.
-  4. Place **`13_pinion_gear_shroud.stl`** directly on top of the bridge plate and fasten both down through the 4 corners using **`4× M3×25 mm`** screws (provides ~9.6 mm full thread engagement into the 10 mm pedestal leg pilots!).
-- **Silent Pro Build (`1.8°` NEMA 17):**
-  1. Place **`01c_nema17_drop_spacer.stl`** between the NEMA 17 faceplate and the underside of `01b_stepper_bridge_plate.stl`, and secure with **`4× M3×16 mm`** screws (3 mm thread into NEMA faceplate — never bottoms out in 4.5 mm motor holes!).
-  2. Slide **`03b_pinion_16t_nema17.stl`** onto the 5 mm D-shaft and tighten its M3 set screw onto the flat.
-  3. Mount **`13_pinion_gear_shroud.stl`** over `01b` with **`4× M3×25 mm`** screws.
-  4. Bolt the `6×` **`09_nema17_riser_feet_x6.stl`** beneath the base ears & outrigger rails (using `M4×65 mm` bolts) so the taller NEMA 17 motor clears your desk comfortably.
+In a kit download, it is `PRINT_GUIDE.md` at the top of the folder. Four points matter for the wiring:
 
-### Step 3: Sculpted Outrigger Rails & Gantry Towers (`04a` → `04b` / `04c` → `14`)
-1. Attach **`04a_outrigger_rail_left.stl`** (`-Y` side) and **`04a_outrigger_rail_right.stl`** (`+Y` side) to the pedestal mounting ears using `8× M4×25 mm` bolts + locknuts (4 per side). Add rubber feet to the rail underside rings.
-2. Bolt **`04b_tower_servo.stl`** onto the `-Y` rail and **`04c_tower_idler.stl`** (with the debossed `0°–60°` elevation dial facing outward) onto the `+Y` rail using `8× M4×35 mm` bolts + locknuts.
-3. Press the second **608ZZ bearing** into the upper hub of `04c_tower_idler.stl`.
-4. Insert your **DS3225-270 / DS3235-270** servo into `04b_tower_servo.stl` (spline shaft centered on `X = 0` facing inward toward the platter), route the servo cable down the rear wire channel, slip **`14_servo_rear_cap.stl`** over the servo rear body (its stepped `56.0 × 21.2 × 3.0 mm` front recess cleanly swallows the servo's ~2.5 mm mounting ears while seating flush on `04b`), and fasten the servo + rear beauty cap together with **`4× M3×25 mm`** bolts + M3 locknuts.
-
-### Step 4: Dual-Supported Coaxial U-Yoke, Phone Cradle & Optical Halo (`05a–05d` → `06` → `11`)
-> **Important:** Wait until after your First Power-On Smoke Test (when the servo parks at `20°`) before tightening the center horn screw on `05a_yoke_arm_servo.stl`!
-1. Join the two printed halves of **`05c_yoke_crossbar_half_x2.stl`** at the central half-lap joint with `4× M4×25 mm` bolts + locknuts.
-2. Bolt **`05a_yoke_arm_servo.stl`** (`-Y`) and **`05b_yoke_arm_idler.stl`** (`+Y`) to the outer ends (`±122 mm`) of the crossbar (`4× M4×25 mm` bolts + locknuts).
-3. Bolt **`06_iphone_cradle_magsafe.stl`** to the inner crossbar holes (`±56 mm`, `4× M4×25 mm`).
-4. *(Optional)* Bolt **`11_optical_led_ring_mount.stl`** to the `±88 mm` crossbar bosses using `4× M4×35 mm` bolts + locknuts.
-5. Pivot the `+Y` idler arm (`05b`) onto `04c_tower_idler.stl` using **`05d_idler_spacer_8mm.stl`** (between arm and 608ZZ inner race) and `1× M8×45 mm` bolt + M8 locknut (snug, free to swing smoothly).
-6. Attach the 25T aluminum round horn to `05a_yoke_arm_servo.stl` with `4× M3×12 mm` screws, and slide onto the servo spline once homed.
-
-### Step 5: Electronics Pod, Lid & Physical Start Scan Button (`07` + `12`)
-1. Bolt **`07_electronics_pod.stl`** onto the rear of the motor bay using `2× M4×16 mm` bolts + nuts (16 mm length ensures zero protrusion into the motor bay!). Add the final `2×` silicone feet underneath.
-2. Drop your **Ø12 mm panel-mount momentary push button (`SW1`)** into the 45° chamfered recessed bezel on the front-top face of **`12_electronics_pod_lid.stl`** and tighten its M12 locknut from underneath.
-3. Leave the lid off until Phase 3–5 wiring, Vref tuning, and smoke-testing are complete; once verified, fasten `12_electronics_pod_lid.stl` onto `07_electronics_pod.stl` with `4× M3×8 mm` screws.
+1. **Fit the turntable motor before the platter.** The platter covers its screws.
+2. **Standard kit: leave the servo horn off the servo shaft** until the servo has power and sits at `20°` (Phase 6).
+3. **Take the printed tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+4. Put the Ø12 mm start button (`SW1`) in lid `12_electronics_pod_lid.stl`, but **leave the lid off** until Phases 3 to 5 are done. It closes with `4× M3×8 mm`.
 
 ---
 

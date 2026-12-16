@@ -13,28 +13,30 @@ Complete itemized shopping list, 3D-printed STL manifest, wiring diagram, and op
 
 OrbitScan offers two open-hardware rigs that share the **same ESP32-WROOM-32 electronics pod, Ø12 mm Start-Scan push button, stepper drive, and wiring schematics**:
 
-| Build Tier | Core Motorized Rig *(incl. PLA)* | Optional Optics & Studio Prep Kit *(Sections 3–5)* | Complete High-Precision Station *(incl. PLA)* |
+| Build | Motors, electronics and screws | Filament | Optional optics and prep kit *(Sections 3–5)* |
 |---|---:|---:|---:|
-| **AutoRig XL (450 mm) — Dual-TMC2209 Silent Pro** *(1.8° NEMA 17 + PG10 Planetary NEMA 17 + 12 V 5 A PSU · Recommended for XL)* | **~$134** *(~$94 excl. 2.24 kg PLA)* | **~$60** *(~$48 if you own calipers)* | **~$194** *(~$154 excl. PLA)* |
-| **AutoRig XL (450 mm) — Standard Turntable + Planetary** *(28BYJ-48 + PG10 Planetary NEMA 17)* | **~$120** *(~$80 excl. 2.19 kg PLA)* | **~$60** *(~$48 if you own calipers)* | **~$180** *(~$140 excl. PLA)* |
-| **AutoRig Compact (202 mm) — Standard** *(28BYJ-48 + ULN2003 + 1:1 DS3235/DS3225)* | **~$63** *(~$46 excl. 0.96 kg PLA)* | **~$60** *(~$48 if you own calipers)* | **~$123** *(~$106 excl. PLA)* |
-| **AutoRig Compact (202 mm) — Silent Pro** *(1.8° NEMA 17 + TMC2209 + 1:1 DS3235/DS3225)* | **~$80** *(~$62 excl. 1.01 kg PLA)* | **~$60** *(~$48 if you own calipers)* | **~$140** *(~$122 excl. PLA)* |
+| **Manual, standard or XL** | **$0** | about $17 / $51 | ~$60 *(~$48 if you own calipers)* |
+| **Motorized, standard** *(28BYJ-48 turntable + servo)* | **~$41** | about $22 | ~$60 *(~$48 if you own calipers)* |
+| **Motorized, standard** *(NEMA 17 turntable + servo)* | **~$57** | about $22 | ~$60 *(~$48 if you own calipers)* |
+| **Motorized, XL** *(28BYJ-48 turntable + planetary NEMA 17)* | **~$68** | about $58 | ~$60 *(~$48 if you own calipers)* |
+| **Motorized, XL** *(NEMA 17 turntable + planetary NEMA 17, recommended)* | **~$79** | about $58 | ~$60 *(~$48 if you own calipers)* |
 
 ### 1-Click Ready-to-Print `.3mf` Plate Bundles ([`cad/print_plates/`](cad/print_plates/README.md))
 
 Instead of importing individual STLs and duplicating `×2`/`×4`/`×8` parts by hand, open the pre-packed **`.3mf` plates** below in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** (every part is pre-filtered to its exact version, duplicated, dropped flat on `Z=0`, spaced with zero collisions, and requires **0 supports**):
 
-| Version | Universal `220×220` Plates | `256×256` (P1S/X1C/A1) | `325×320` (H2D/H2C) | Pieces | Ready-to-Print Folder |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **★ AutoRig Compact — $0 HW Manual Test Unit (w/ Locking Phone Arm · Upgradeable!)** | `7` | `5` | `3` | `17` | [`cad/print_plates/compact_manual_zero_hw/`](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) |
-| **Manual Lazy Susan ($0 Hardware · Pocket Turntable Only)** | `3` | `3` | `2` | `5` | [`cad/print_plates/lazy_susan_zero_hw/`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) |
-| **Manual Lazy Susan (608ZZ Bearing · Pocket Turntable Only)** | `3` | `3` | `2` | `4` | [`cad/print_plates/lazy_susan_bearing/`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
-| **AutoRig Compact — Standard** | `7` | `6` | `4` | `21` | [`cad/print_plates/compact_standard/`](cad/print_plates/compact_standard/PRINT_GUIDE.md) |
-| **AutoRig Compact — Silent Pro** | `7` | `6` | `4` | `23` | [`cad/print_plates/compact_silent_pro/`](cad/print_plates/compact_silent_pro/PRINT_GUIDE.md) |
-| **AutoRig XL — Standard Turntable** | `18` | `14` | `11` | `40` | [`cad/print_plates/xl_standard/`](cad/print_plates/xl_standard/PRINT_GUIDE.md) |
-| **AutoRig XL — Dual-Stepper Pro** | `18` | `14` | `11` | `42` | [`cad/print_plates/xl_dual_stepper/`](cad/print_plates/xl_dual_stepper/PRINT_GUIDE.md) |
+| Kit | Plates at `220×220` | `256×256` (P1S/X1C/A1) | `325×320` (H2D/H2C) | Pieces | Filament | Folder and guide |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Manual Upgradable, standard (202 mm)** | 8 | 6 | 4 | 19 | 934 g | [`compact_manual_zero_hw`](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual Upgradable, XL (520 mm)** | 21 | 17 | 10 | 46 | 2838 g | [`xl_manual_zero_hw`](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) |
+| **Full Motorized, standard (202 mm)** | 9 | 7 | 5 | 28 | 1202 g | [`compact_motorized`](cad/print_plates/compact_motorized/PRINT_GUIDE.md) |
+| **Full Motorized, XL (520 mm)** | 23 | 18 | 11 | 57 | 3225 g | [`xl_motorized`](cad/print_plates/xl_motorized/PRINT_GUIDE.md) |
+| **Upgrade, standard** (extra parts for a finished manual standard) | 2 | 2 | 1 | 10 | 280 g | [`compact_upgrade`](cad/print_plates/compact_upgrade/PRINT_GUIDE.md) |
+| **Upgrade, XL** (extra parts for a finished manual XL) | 3 | 2 | 2 | 11 | 388 g | [`xl_upgrade`](cad/print_plates/xl_upgrade/PRINT_GUIDE.md) |
+| **Pocket turntable only** (no phone arm, printed bearing) | `3` | `3` | `2` | `5` | 164 g | [`lazy_susan_zero_hw`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) |
+| **Pocket turntable only** (no phone arm, 608ZZ bearing) | `3` | `3` | `2` | `4` | 170 g | [`lazy_susan_bearing`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
 
-> **Auto-pack for YOUR exact printer bed:** Open OrbitScan Studio → **Connections → Target 3D Printer → 1-Click Print-Ready `.3mf` Kits → Download Kit (.zip)** (bundles your custom-packed `.3mf` plates + exact variant STLs + `PRINT_GUIDE.md` + calibration mat PDFs), or run `.venv/bin/python cad/build_print_plates.py --variant <id> --bed <WxD>`.
+> **Auto-pack for YOUR exact printer bed:** Open OrbitScan Studio → **Connections → Target 3D Printer → 1-Click Print-Ready `.3mf` Kits → Download whole kit** (bundles your custom-packed `.3mf` plates + exact variant STLs + `PRINT_GUIDE.md` + calibration mat PDFs), or run `.venv/bin/python cad/build_print_plates.py --variant <id> --bed <WxD>`.
 
 ---
 
@@ -42,51 +44,56 @@ Instead of importing individual STLs and duplicating `×2`/`×4`/`×8` parts by 
 
 Scanning large lightweight plastic parts up to **450 mm long** (motorcycle floorboards, fairings, trim panels, housings)? Build **AutoRig XL** — every single part prints **100% support-free** on any standard **220 × 220 mm+** 3D printer (Bambu Lab, Prusa, Creality, Voron, Elegoo, QIDI, Anycubic):
 
-- **28 Modular Watertight STLs** (`40` printed pieces Standard, max footprint **`209.5 × 208.0 × 48.0 mm`**, `0.000 mm³` collisions): live in [`cad/autorig_xl/stl/`](cad/autorig_xl/stl/) · full itemized XL STL, motor & fastener table in [**`cad/autorig_xl/BOM_AND_WIRING.md`**](cad/autorig_xl/BOM_AND_WIRING.md) · interactive 3D assembly viewer in [`cad/autorig_xl/autorig_xl_animation.html`](cad/autorig_xl/autorig_xl_animation.html).
-- **CNC-Grade All-Metal Planetary Elevation Drive (Zero Servo, Zero Printed Elevation Gears!):** Coaxial **`17HS19-1684S-PG10`** (10:1) or **`PG14`** (14:1) all-metal planetary-geared NEMA 17 (`Ø8 mm` hardened steel D-shaft, **3.0+ N·m** continuous / 6.0 N·m peak) mounted directly on `04b_xl_tower_stepper_pg.stl` with a coaxial 608ZZ radial bearing + bolted rear cradle (`14_xl_nema17_rear_collar.stl`) and a heavy-duty keyed Ø8 mm D-shaft clamping hub (`05a_xl_yoke_arm_inner.stl`). Driven by a **2nd TMC2209** (`STEP = GPIO 18`, `DIR = GPIO 22`, `EN = GPIO 13` + `R2 10 kΩ` pull-up to `3V3`, `C3 100 µF 25 V` across `VMOT`/`GND`, `Vref ≈ 1.20–1.40 V` for 1.68 A PG10).
+- **Printed parts:** 57 pieces, all under 212 × 212 mm, in [`cad/autorig_xl/stl/`](cad/autorig_xl/stl/). The part, motor and screw tables are in [**`cad/autorig_xl/BOM_AND_WIRING.md`**](cad/autorig_xl/BOM_AND_WIRING.md), and the assembly steps are in the [kit guide](cad/print_plates/xl_motorized/PRINT_GUIDE.md). The [manual XL kit](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) is the same rig without motors.
+- **CNC-Grade All-Metal Planetary Elevation Drive (Zero Servo, Zero Printed Elevation Gears!):** Coaxial **`17HS19-1684S-PG10`** (10:1) or **`PG14`** (14:1) all-metal planetary-geared NEMA 17 (`Ø8 mm` hardened steel D-shaft, **3.0+ N·m** continuous / 6.0 N·m peak) mounted directly on `04b_xl_tower_stepper_pg.stl` with a printed bushing + bolted rear cradle (`14_xl_nema17_rear_collar.stl`) and a heavy-duty keyed Ø8 mm D-shaft clamping hub (`05a_xl_yoke_arm_inner.stl`). Driven by a **2nd TMC2209** (`STEP = GPIO 18`, `DIR = GPIO 22`, `EN = GPIO 13` + `R2 10 kΩ` pull-up to `3V3`, `C3 100 µF 25 V` across `VMOT`/`GND`, `Vref ≈ 1.20–1.40 V` for 1.68 A PG10).
 - **Simpler Single-PSU Wiring (No 6 V Buck, No 2200 µF Servo Cap!):** Runs cleanly on **ONE `12 V 5 A (60 W)` DC PSU** feeding both TMC2209 drivers (`C2` & `C3` `100 µF 25 V` VMOT caps) + **ONE `5 V MP1584EN` buck** (`C1 470 µF 16 V`) → ESP32-WROOM-32 `VIN`. See the dedicated XL Dual-Stepper diagrams: [**Beginner Guide (PNG)**](docs/wiring/beginner_wiring_xl_dual_stepper.png) · [**Engineering Schematic (PNG)**](docs/wiring/schematic_xl_dual_stepper.png) · [**Interactive Viewer**](docs/wiring/wiring_viewer.html).
 - **`KW11-3Z` 15.0° Home Microswitch & First-Home Direction Check:** Snaps into the integral pocket on `04b_xl_tower_stepper_pg.stl` (`COM → GND`, `NO → GPIO 14` + **`C4 100 nF`** ceramic EMI filter cap `GPIO 14 → GND`). Firmware enforces mandatory homing (`HTTP 409` on unhomed stepper arm moves), `≥ 5 ms` switch debounce, 60° seek cap, holds `ELEV_EN` energized on `POST /stop` so the 415 mm arm never drops, and includes a pre-home **`Test -2° Probe`** (`arm_probe_deg`, `±3°` at `3°/s`) + software **`elev_dir_invert`** toggle (remove phone first and verify `-2°` tilts **DOWN** toward the 15° switch before first homing; first seek runs gently at `3°/s`)!
-- **Ø520 mm Interlocking Platter + Zero-Wobble Rollers:** 1-piece Mod 2.0 82T center drive hub + **8× identical 45° dovetail rim wedges** supported underneath by **4× perimeter 608ZZ stabilizer roller pods** at `R = 215 mm`, paired with the rotatable **Landscape / Portrait iPhone cradle** (`622 mm` HFOV on 1× wide lens!).
+- **Ø520 mm platter on six rollers:** a one-piece 82-tooth hub and eight identical wedges, joined by printed keys and pins, running on **six printed rollers** at 215 mm radius. The rollers come in three sizes so you can level the platter.
 - **3×3 Tiled Home-Printable `xl_450` ArUco Mat:** Print [`orbitscan_mat_xl_450_letter.pdf`](assets/calibration_mats/orbitscan_mat_xl_450_letter.pdf) (or `a4` / `poster` via Studio UI) — 9 overlap tiles with alignment crosshairs + Page 10 assembly map & `200 mm` caliper bar (`24×` 26 mm markers on a Ø484 mm ring).
-- **XL Filament Totals:** **`2,193.2 g`** Standard Turntable PLA (~$39.48) · **`2,239.3 g`** Dual-TMC2209 Silent Pro PLA (~$40.31). *(Select **`AutoRig XL (Planetary NEMA 17 · 10:1)`** / `PG5` / `PG14` in the SoftAP setup form or Studio Connections modal with hardware confirmation!)*
+- **XL filament:** about **3225 g** for the motorized kit and **2838 g** for the manual kit. *(In the SoftAP form or the Studio Connections modal, select **`AutoRig XL (Planetary NEMA 17 · 10:1)`** / `PG5` / `PG14` and confirm the hardware.)*
 
-> **Tip on Studio CMF Filament (AutoRig Compact):** Print the Compact chassis in **Matte Obsidian Charcoal / Matte Black PLA** (`01`, `04a`, `04b`, `04c`, `05c`, `06`, `07`), gimbal arms & beauty covers in **Satin Titanium / Space Gray PLA** (`05a`, `05b`, `12`, `13`, `14`), platter in **Matte White** (`02`), and subtle accents in **Teal** (`05d`, `10`, `11`) — or print everything in Matte Charcoal (**962.3 g** Standard — fits on a single 1 kg spool!) to eliminate stray reflections.
+> **Tip on Studio CMF Filament (AutoRig Compact):** Print the Compact chassis in **Matte Obsidian Charcoal / Matte Black PLA** (`01`, `04a`, `04b`, `04c`, `05c`, `06`, `07`), gimbal arms & beauty covers in **Satin Titanium / Space Gray PLA** (`05a`, `05b`, `12`, `13`, `14`), platter in **Matte White** (`02`), and subtle accents in **Teal** (`05d`, `10`, `11`) — or print everything in Matte Charcoal to eliminate stray reflections.
 
 ---
 
 ## 1. 3D-Printed Parts — Audit-Verified AutoRig v3.0 Studio Edition STLs
 
-All **23 files** live in [`cad/motorized_rig/stl/`](cad/motorized_rig/stl/), fit a standard **220 × 220 mm** printer bed, print **100% support-free**, pass strict binary-STL reload watertightness, and are verified to **`0.000 mm³` collision** across `0°–360°` platter/pinion/shroud and `15°–65°` U-yoke + coaxial LED halo sweeps.
+All files are in [`cad/motorized_rig/stl/`](cad/motorized_rig/stl/) and fit a 220 × 220 mm bed without supports. Assembly, joints, motion and loads are checked by [`cad/kit_simulation.py`](cad/kit_simulation.py).
 
-**Recommended Slicer Settings:** 0.20 mm layer height (0.16 mm for gears `02`, `03a`/`03b`), 4 perimeters (1.6 mm walls), 20–25% gyroid infill, 0% supports.
+**Slicer settings:** 0.20 mm layers, 4 walls, 20% gyroid, no supports.
 
-| # | STL File | Print Qty | Build | Footprint (mm) | Est. PLA | Purpose |
-|---|---|---|---|---|---|---|
-| 1 | [`01_pedestal_base.stl`](cad/motorized_rig/stl/01_pedestal_base.stl) | 1 | Both | 209.5 × 204.0 × 38.6 | 317.7 g | Studio pedestal base (shadow-line collar, rounded ears, 4× rubber-foot rings, 53.5 mm motor bay) |
-| 2 | [`01b_stepper_bridge_plate.stl`](cad/motorized_rig/stl/01b_stepper_bridge_plate.stl) | 1 | Both | 55.0 × 60.0 × 3.0 | 4.4 g | Universal rounded bolt-on stepper mount (28BYJ-48 & NEMA 17) |
-| 3 | [`01c_nema17_drop_spacer.stl`](cad/motorized_rig/stl/01c_nema17_drop_spacer.stl) | 1 | Silent Pro | 42.0 × 42.0 × 10.0 | 6.8 g | 10 mm rounded spacer keeping NEMA 17 shaft 2.2 mm below platter deck |
-| 4 | [`02_geared_platter.stl`](cad/motorized_rig/stl/02_geared_platter.stl) | 1 | Both | 202.0 × 202.0 × 16.0 | 103.1 g | Studio platter (R=14 mm rounded corners, 45° mat reveal V-groove, 45° rim bevel, 0° chevron, 82T involute gear) |
-| 5 | [`03a_pinion_16t_28byj48.stl`](cad/motorized_rig/stl/03a_pinion_16t_28byj48.stl) | 1 | Standard | 35.6 × 35.6 × 10.0 | 3.9 g | 16T 20° involute pinion (5.125:1) w/ 28BYJ-48 double-D bore |
-| 6 | [`03b_pinion_16t_nema17.stl`](cad/motorized_rig/stl/03b_pinion_16t_nema17.stl) | 1 | Silent Pro | 35.6 × 35.6 × 10.0 | 3.8 g | 16T 20° involute pinion (5.125:1) w/ NEMA 17 D-bore + M3 set-screw |
-| 7 | [`04a_outrigger_rail_left.stl`](cad/motorized_rig/stl/04a_outrigger_rail_left.stl) | 1 | Both | 191.0 × 89.5 × 18.0 | 91.0 g | `-Y` sculpted outrigger rail (R=11 mm swept nose, underside wire channel, 2× rubber-foot rings) |
-| 8 | [`04a_outrigger_rail_right.stl`](cad/motorized_rig/stl/04a_outrigger_rail_right.stl) | 1 | Both | 191.0 × 89.5 × 18.0 | 91.0 g | `+Y` sculpted outrigger rail (R=11 mm swept nose, underside wire channel, 2× rubber-foot rings) |
-| 9 | [`04b_tower_servo.stl`](cad/motorized_rig/stl/04b_tower_servo.stl) | 1 | Both | 92.0 × 96.0 × 34.0 | 36.4 g | `-Y` sculpted arch-topped DS3235/DS3225 servo tower (arched A-frame, wire channel + 2× zip-tie notches) |
-| 10 | [`04c_tower_idler.stl`](cad/motorized_rig/stl/04c_tower_idler.stl) | 1 | Both | 92.0 × 96.0 × 34.0 | 62.1 g | `+Y` sculpted arch-topped 608 idler tower (debossed 0°–60° elevation dial, beveled bearing hub, open M4 bolts) |
-| 11 | [`05a_yoke_arm_servo.stl`](cad/motorized_rig/stl/05a_yoke_arm_servo.stl) | 1 | Both | 211.5 × 34.0 × 22.0 | 26.3 g | `-Y` tapered sculpted U-yoke arm (R=16.5 mm hub, 25T horn mount, 3× zip-tie slots & top wire channel) |
-| 12 | [`05b_yoke_arm_idler.stl`](cad/motorized_rig/stl/05b_yoke_arm_idler.stl) | 1 | Both | 211.5 × 34.0 × 22.0 | 26.1 g | `+Y` tapered sculpted U-yoke arm (R=16.5 mm hub, 3× recessed truss pockets + outer V-flutes, M8 bore) |
-| 13 | [`05c_yoke_crossbar_half_x2.stl`](cad/motorized_rig/stl/05c_yoke_crossbar_half_x2.stl) | **2** | Both | 150.0 × 34.0 × 10.0 | 44.9 g | Rounded half-lap yoke crossbar w/ M4 optical halo bosses (`±88 mm`) & cable slots (**print 2×**) |
-| 14 | [`05d_idler_spacer_8mm.stl`](cad/motorized_rig/stl/05d_idler_spacer_8mm.stl) | 1 | Both | 12.4 × 12.4 × 8.0 | 0.3 g | 8.0 mm M8 shoulder spacer bridging `+Y` arm to 608 inner race |
-| 15 | [`06_iphone_cradle_magsafe.stl`](cad/motorized_rig/stl/06_iphone_cradle_magsafe.stl) | 1 | Both | 134.0 × 154.0 × 18.0 | 36.0 g | Rounded open-screen, open-camera cradle (fits cased iPhone Pro / Pro Max) |
-| 16 | [`07_electronics_pod.stl`](cad/motorized_rig/stl/07_electronics_pod.stl) | 1 | Both | 70.0 × 114.0 × 22.0 | 39.1 g | Rounded R=8 mm electronics enclosure w/ 4× corner M3 lid bosses, Ø18 mm button bay, `-Y` harness slot & rubber-foot rings |
-| 17 | [`08_ball_cage_6mm_x16.stl`](cad/motorized_rig/stl/08_ball_cage_6mm_x16.stl) | 1 | Both | 134.1 × 134.1 × 1.4 | 1.4 g | 16-ball separator cage for 6 mm Airsoft BB thrust raceway |
-| 18 | [`09_nema17_riser_feet_x6.stl`](cad/motorized_rig/stl/09_nema17_riser_feet_x6.stl) | 1 set (6 pcs) | Silent Pro | 74.0 × 48.0 × 38.0 | 35.5 g | 6× 38 mm tapered pedestal/outrigger riser feet clearing NEMA 17 body |
-| 19 | [`10_mat_edge_clips_x4.stl`](cad/motorized_rig/stl/10_mat_edge_clips_x4.stl) | 1 set (4 pcs) | Both | 43.4 × 6.3 × 9.8 | 0.4 g | 4× snap-hook clips pinning the printed ArUco mat flat to platter |
-| 20 | [`11_optical_led_ring_mount.stl`](cad/motorized_rig/stl/11_optical_led_ring_mount.stl) | 1 | Both | 196.0 × 164.0 × 26.5 | 42.4 g | Sculpted coaxial 4-LED Photometric Stereo & Ring-Light halo w/ tangentially faired standoff bosses |
-| 21 | [`12_electronics_pod_lid.stl`](cad/motorized_rig/stl/12_electronics_pod_lid.stl) | 1 | Both | 70.0 × 114.0 × 4.6 | 16.8 g | **v3.0** Flush chamfered louvered electronics pod lid w/ **Ø12.2 mm chamfered Start-Scan push-button bezel**, status-LED viewport & 4× countersunk M3 mounts |
-| 22 | [`13_pinion_gear_shroud.stl`](cad/motorized_rig/stl/13_pinion_gear_shroud.stl) | 1 | Both | 54.0 × 60.0 × 12.4 | 10.4 g | **v3.0** Curved pinion & motor-bay safety cowling (bolts over `01b`, clears 82T gear +1.0 mm & deck +0.8 mm) |
-| 23 | [`14_servo_rear_cap.stl`](cad/motorized_rig/stl/14_servo_rear_cap.stl) | 1 | Both | 66.0 × 28.0 × 34.3 | 9.8 g | **v3.0** Sculpted rear beauty cap enclosing DS3235/DS3225 servo backplate w/ `56.0×21.2×3.0 mm` ear-clearance pocket & bottom wire-exit arch |
+| STL | Print | Size (mm) | Filament | What it is |
+| :--- | :---: | :---: | :---: | :--- |
+| [`00_fit_test.stl`](cad/motorized_rig/stl/00_fit_test.stl) | 1× | 95 × 53 × 12 | 13 g | Fit test. Print this first (both kits) |
+| [`01_pedestal_base.stl`](cad/motorized_rig/stl/01_pedestal_base.stl) | 1× | 210 × 204 × 39 | 244 g | Centre base with motor bay (both kits) |
+| [`01b_stepper_bridge_plate.stl`](cad/motorized_rig/stl/01b_stepper_bridge_plate.stl) | 1× | 55 × 60 × 3 | 9 g | Turntable motor plate (motor only) |
+| [`01c_nema17_drop_spacer.stl`](cad/motorized_rig/stl/01c_nema17_drop_spacer.stl) | 1× | 42 × 42 × 10 | 9 g | Spacer under the motor plate (motor only; NEMA 17 motor only) |
+| [`02_geared_platter.stl`](cad/motorized_rig/stl/02_geared_platter.stl) | 1× | 202 × 202 × 16 | 167 g | Platter with gear (both kits) |
+| [`03a_pinion_16t_28byj48.stl`](cad/motorized_rig/stl/03a_pinion_16t_28byj48.stl) | 1× | 36 × 36 × 10 | 6 g | Motor gear (motor only; 28BYJ-48 motor only) |
+| [`03b_pinion_16t_nema17.stl`](cad/motorized_rig/stl/03b_pinion_16t_nema17.stl) | 1× | 36 × 36 × 10 | 6 g | Motor gear (motor only; NEMA 17 motor only) |
+| [`04a_outrigger_rail_left.stl`](cad/motorized_rig/stl/04a_outrigger_rail_left.stl) | 1× | 191 × 90 × 18 | 81 g | Left rail (both kits) |
+| [`04a_outrigger_rail_right.stl`](cad/motorized_rig/stl/04a_outrigger_rail_right.stl) | 1× | 191 × 90 × 18 | 81 g | Right rail (both kits) |
+| [`04b_tower_servo.stl`](cad/motorized_rig/stl/04b_tower_servo.stl) | 1× | 92 × 96 × 26 | 40 g | Tower with servo bay (both kits) |
+| [`04c_tower_idler.stl`](cad/motorized_rig/stl/04c_tower_idler.stl) | 1× | 92 × 108 × 34 | 66 g | Tower with angle dial (both kits) |
+| [`05a_yoke_arm_servo.stl`](cad/motorized_rig/stl/05a_yoke_arm_servo.stl) | 1× | 212 × 34 × 22 | 32 g | Arm, servo side (both kits) |
+| [`05b_yoke_arm_idler.stl`](cad/motorized_rig/stl/05b_yoke_arm_idler.stl) | 1× | 212 × 34 × 22 | 31 g | Arm, dial side (both kits) |
+| [`05c_yoke_crossbar_half_x2.stl`](cad/motorized_rig/stl/05c_yoke_crossbar_half_x2.stl) | 2× | 150 × 34 × 10 | 53 g | Half of the crossbar (both kits) |
+| [`05d_idler_spacer_8mm.stl`](cad/motorized_rig/stl/05d_idler_spacer_8mm.stl) | 1× | 12 × 12 × 8 | 1 g | Arm spacer (both kits) |
+| [`06_iphone_cradle_magsafe.stl`](cad/motorized_rig/stl/06_iphone_cradle_magsafe.stl) | 1× | 138 × 152 × 21 | 54 g | Phone cradle (both kits) |
+| [`07_electronics_pod.stl`](cad/motorized_rig/stl/07_electronics_pod.stl) | 1× | 70 × 114 × 30 | 62 g | Electronics box (motor only) |
+| [`09_nema17_riser_feet.stl`](cad/motorized_rig/stl/09_nema17_riser_feet.stl) | 1× | 122 × 47 × 39 | 64 g | Riser feet, one per foot ring (motor only; NEMA 17 motor only) |
+| [`10_mat_edge_clips_x4.stl`](cad/motorized_rig/stl/10_mat_edge_clips_x4.stl) | 1× | 44 × 7 × 10 | 2 g | 4 mat clips (both kits) |
+| [`11_optical_led_ring_mount.stl`](cad/motorized_rig/stl/11_optical_led_ring_mount.stl) | 1× | 196 × 164 × 32 | 61 g | Light ring (motor only; optional light ring) |
+| [`12_electronics_pod_lid.stl`](cad/motorized_rig/stl/12_electronics_pod_lid.stl) | 1× | 70 × 114 × 5 | 28 g | Electronics box lid (motor only) |
+| [`13_pinion_gear_shroud.stl`](cad/motorized_rig/stl/13_pinion_gear_shroud.stl) | 1× | 54 × 60 × 12 | 16 g | Gear cover (motor only) |
+| [`14_servo_rear_cap.stl`](cad/motorized_rig/stl/14_servo_rear_cap.stl) | 1× | 72 × 28 × 34 | 19 g | Servo clamp and cover (motor only) |
+| [`15_zero_hw_glide_ring_r64.stl`](cad/motorized_rig/stl/15_zero_hw_glide_ring_r64.stl) | 1× | 134 × 134 × 6 | 12 g | Printed ring the platter turns on (both kits) |
+| [`16_zero_hw_608_bushing_x2.stl`](cad/motorized_rig/stl/16_zero_hw_608_bushing_x2.stl) | 1× | 52 × 22 × 6 | 4 g | 2 printed bushings (both kits) |
+| [`17_manual_servo_bay_adapter.stl`](cad/motorized_rig/stl/17_manual_servo_bay_adapter.stl) | 1× | 58 × 26 × 23 | 12 g | Pivot block in place of the servo (manual only) |
+| [`18_manual_hardware_kit_zero_hw.stl`](cad/motorized_rig/stl/18_manual_hardware_kit_zero_hw.stl) | 1× | 185 × 103 × 7 | 32 g | All printed pins, with spares (both kits) |
+| [`19_phone_clips_x4.stl`](cad/motorized_rig/stl/19_phone_clips_x4.stl) | 1× | 50 × 57 × 9 | 8 g | 4 phone clips (both kits) |
 
-*Filament Total (from [`cad/motorized_rig/build_manifest.json`](cad/motorized_rig/build_manifest.json)):* **962.3 g** Standard (~$17.32 @ $18/kg — fits 1 spool!) · **1008.4 g** Silent Pro (~$18.15).
+**Filament:** 934 g for the manual kit, 1202 g for the full motorized kit with the parts for both turntable motors, 280 g for the upgrade kit (the parts marked "motor only").
 
 ---
 
@@ -148,26 +155,27 @@ Connects directly to ESP32 firmware v3.0.0 (`POST /leds` on safe non-strapping G
 
 ---
 
-## 6. Bearings, Balls, Straps & Exact Verified Fasteners
+## 6. Screws
 
-Every bolt length below has been **3D-clearance-verified** against the AutoRig v3.0 Studio Edition CAD stackups (full thread engagement, zero motor-bay protrusion, no bottoming out in NEMA 17 blind holes).
+The frame, platter and arm are joined by printed pins that come with every kit, and the bearings, rollers and phone clips are printed too. **The manual kits need nothing from this section.** The motorized kits need screws only for the motors, the electronics box and the optional light ring.
 
-| Item | Exact Spec | Qty (Standard) | Extra (Silent Pro) | Est. Cost | Where It Goes |
-|---|---|---:|---:|---:|---|
-| **608ZZ Ball Bearings** | 8 mm ID × 22 mm OD × 7 mm W (standard skateboard bearings) | 2 | — | $1.00 | 1× central platter hub, 1× `+Y` idler tower (`04c`) |
-| **6 mm Airsoft BBs** | Standard 6.00 mm smooth ABS/ceramic BBs (0.20 g–0.25 g) | 16 | — | $0.25 | Drop into `08_ball_cage_6mm_x16.stl` thrust raceway |
-| **Silicone Phone Bands** | 2× heavy silicone rubber bands / bike phone straps | 2 | — | $0.50 | Loops into `06_iphone_cradle_magsafe.stl` retention hooks |
-| **Adhesive Silicone Rubber Feet** | 10–12 mm round non-slip silicone bumper pads (vibration isolation) | 10 | — | $1.00 | Seats cleanly in co-planar rings under `01` (4×), `04a` rails (4×), `07` pod (2×) |
-| **M8 × 45 mm Hex Bolt + M8 Locknut** | ISO M8, 45 mm length + nylon-insert locknut | 1 set | — | $0.50 | `+Y` yoke idler pivot through `05b` → `05d` (8 mm spacer) → 608 bearing in `04c` |
-| **M4 × 25 mm SHCS Bolts + M4 Locknuts** | ISO M4, 25 mm length + nylon-insert locknuts | 20 sets | — | $2.00 | Base↔outrigger rails, yoke arms↔crossbar, crossbar half-lap, cradle mount |
-| **M4 × 35 mm SHCS Bolts + M4 Locknuts** | ISO M4, 35 mm length + nylon-insert locknuts | 12 sets | — | $1.50 | 8× outrigger rails↔towers + 4× coaxial LED halo (`11`)↔crossbar `±88 mm` (26 mm stack) |
-| **M4 × 16 mm Bolts + M4 Nuts** | ISO M4, 16 mm length (exact length—does NOT protrude into motor bay) | 2 sets | — | $0.30 | Bolts `07_electronics_pod.stl` onto pedestal base |
-| **M3 × 8 mm Countersunk / Pan Screws** | ISO M3, 8 mm length | 4 | — | $0.30 | Fastens flush louvered lid (`12_electronics_pod_lid.stl`) onto `07_electronics_pod.stl` |
-| **M3 × 12 mm Screws** | ISO M3, 12 mm pan/socket head | 6 | — | $0.50 | 28BYJ-48 stepper ears + 25T aluminum servo horn |
-| **M3 × 25 mm Screws** | ISO M3, 25 mm socket head | 4 | — | $0.50 | Clamps curved pinion shroud (`13`, 12.4 mm) + bridge plate (`01b`, 3 mm) deeply (~9.6 mm) into pedestal legs |
-| **M3 × 25 mm Bolts + M3 Locknuts** | ISO M3, 25 mm socket head + nylon-insert locknuts | 4 sets | — | $0.65 | Clamps DS3235/DS3225 servo ears + `-Y` tower wall + sculpted rear beauty cap (`14`) w/ full nyloc engagement |
-| **M3 × 16 mm Screws** | ISO M3, 16 mm socket head (3 mm engagement into NEMA 17 blind holes — will not bottom out!) | — | +4 | $0.40 | NEMA 17 through `01b` (3 mm) + `01c` (10 mm) 13 mm stack |
-| **M4 × 65 mm Bolts + M4 Locknuts** | ISO M4, 65 mm length + locknuts | — | +6 sets | $1.20 | Clamps 6× 38 mm NEMA 17 riser feet (`09`) through 56 mm total stack |
+| Screw | Standard | XL | Where it goes |
+|---|---:|---:|---|
+| **M3 × 20** socket head | 4 | 4 | Shroud `13` and plate `01b` into the pedestal |
+| **M3 × 10** flat head + nut | 2 | 2 | 28BYJ-48 to plate `01b` (only for that motor) |
+| **M3 × 16** flat head | 4 | 4 | NEMA 17 through `01b` and `01c` (only for that motor) |
+| **M3 × 25** + nut | 4 | — | Servo and cap `14` to tower `04b` |
+| **M3 × 16** | 4 | — | Servo horn to arm `05a` |
+| **M3 × 10** | — | 4 | Gearbox to tower `04b`. Longer screws hit the bottom of the holes. |
+| **M4 × 20** + nut | 2 | 8 | Electronics box `07`. On the XL also pod arm `07b` (4 with `07`) and motor collar `14` (4). |
+| **M2 × 16** | — | 2 | Home switch. They cut their own thread. |
+| **M4 × 30** + nut | — | 1 | Clamp in arm `05a` |
+| **M4 × 12** set screw + nut | — | 1 | Shaft lock in arm `05a` |
+| **M3 × 8** | 4 | 4 | Electronics box lid `12` |
+| **M4 × 35** + nut | 4 | — | Light ring `11` (optional) |
+| **M4 × 40** + washer + nut | — | 4 | Light ring `11` (optional) |
+
+Optional for any kit: adhesive rubber feet, 10–12 mm, 8 (manual) or 10 (motorized) for the standard size, 16 or 19 for the XL. They fit the rings under the frame.
 
 ---
 

@@ -14,12 +14,14 @@ body:
     attributes:
       label: Hardware Variant
       options:
-        - Manual Lazy Susan ($0 Zero-Hardware / 608ZZ Bearing)
-        - AutoRig Compact — $0 HW Upgradeable Manual Test Unit (compact_manual_zero_hw)
-        - AutoRig Compact (202 mm) — Standard (28BYJ-48 + ULN2003 + Servo)
-        - AutoRig Compact (202 mm) — Silent Pro (NEMA 17 + TMC2209 + Servo)
-        - AutoRig XL (450 mm) — Standard Turntable + Planetary NEMA 17 Elevation
-        - AutoRig XL (450 mm) — Dual-TMC2209 Silent Pro + Planetary NEMA 17 Elevation
+        - Manual, standard 202 mm (compact_manual_zero_hw)
+        - Manual, XL 520 mm (xl_manual_zero_hw)
+        - Motorized, standard 202 mm, 28BYJ-48 turntable motor (compact_motorized)
+        - Motorized, standard 202 mm, NEMA 17 turntable motor (compact_motorized)
+        - Motorized, XL 520 mm (xl_motorized)
+        - Motor upgrade for a manual build, standard 202 mm (compact_upgrade)
+        - Motor upgrade for a manual build, XL 520 mm (xl_upgrade)
+        - Pocket turntable without phone arm (lazy_susan_zero_hw / lazy_susan_bearing)
         - Custom Rig / Optics / Calibration Mat
     validations:
       required: true
