@@ -7,7 +7,7 @@
     250.0
   ],
   "max_stl_footprint_mm": [
-    210.0,
+    211.9,
     208.0,
     48.0
   ],
@@ -21,7 +21,11 @@
     "pairwise_static_collisions_mm3": 0.0,
     "platter_hub_vs_wedges_mm3": 0.0,
     "adjacent_wedge_dovetail_mm3": 0.0,
-    "perimeter_608_rollers_ok": true,
+    "roller_gap_mm_by_wheel_dia": {
+      "21.6": 0.4,
+      "22.0": 0.2,
+      "22.4": 0.0
+    },
     "coaxial_planetary_nema17_and_608zz_ok": true,
     "keyed_8mm_d_shaft_hub_ok": true,
     "kw11_3z_home_switch_pocket_ok": true,
@@ -34,13 +38,73 @@
     "all_stls_fit_220x220_bed": true,
     "status": "PASS"
   },
-  "stl_count": 29,
-  "total_printed_pieces_standard": 40,
-  "total_estimated_pla_grams": 2320.8,
-  "total_estimated_pla_grams_silent_pro": 2378.8,
-  "estimated_filament_cost_usd": 41.77,
-  "estimated_filament_cost_usd_silent_pro": 42.82,
+  "stl_count": 36,
+  "total_printed_pieces_standard": 55,
+  "total_estimated_pla_grams": 2711.9,
+  "total_estimated_pla_grams_silent_pro": 2840.9,
+  "estimated_filament_cost_usd": 48.81,
+  "estimated_filament_cost_usd_silent_pro": 51.14,
+  "fasteners": {
+    "deck_flush": {
+      "needed": 52,
+      "spare": 6,
+      "length_mm": 11.7,
+      "where": "platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap"
+    },
+    "lap_flush": {
+      "needed": 24,
+      "spare": 4,
+      "length_mm": 13.2,
+      "where": "16 arm laps (05a/05a2 to 05b to 05c), 8 crossbar laps (05g to 05h)"
+    },
+    "m4_14": {
+      "needed": 36,
+      "spare": 4,
+      "length_mm": 20.6,
+      "where": "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle"
+    },
+    "m4_23": {
+      "needed": 12,
+      "spare": 3,
+      "length_mm": 29.9,
+      "where": "8 tower feet, 4 arm tips to crossbar"
+    },
+    "center_pin": {
+      "needed": 1,
+      "spare": 1,
+      "length_mm": 30.9,
+      "where": "platter hold-down, down through the centre cap, hub and spindle"
+    },
+    "pivot_pin": {
+      "needed": 2,
+      "spare": 1,
+      "length_mm": 53.6,
+      "where": "one through each tower bushing into the arm hub"
+    },
+    "lock_pin": {
+      "needed": 2,
+      "spare": 1,
+      "length_mm": 48.0,
+      "where": "tilt lock, one through each tower into the arm lug"
+    }
+  },
   "parts": [
+    {
+      "file": "cad/autorig_xl/stl/00_xl_fit_test.stl",
+      "filename": "00_xl_fit_test.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 45.1,
+      "triangles": 8688,
+      "dimensions_mm": [
+        109.98,
+        80.9,
+        24.0
+      ],
+      "est_pla_grams": 18.8
+    },
     {
       "file": "cad/autorig_xl/stl/01_pedestal_base.stl",
       "filename": "01_pedestal_base.stl",
@@ -48,14 +112,14 @@
       "optional_nema17": false,
       "description": "Shared Studio pedestal base (608ZZ spindle, 6mm ball raceway, 53.5mm motor bay)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 38.1,
-      "triangles": 10192,
+      "flat_overhang_mm2": 78.8,
+      "triangles": 10706,
       "dimensions_mm": [
         209.5,
         204.0,
         38.6
       ],
-      "est_pla_grams": 316.5
+      "est_pla_grams": 316.3
     },
     {
       "file": "cad/autorig_xl/stl/01b_stepper_bridge_plate.stl",
@@ -94,32 +158,64 @@
       "filename": "02a_xl_platter_hub_82t.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "XL \u00d8208mm central geared hub (Mod 2.0 82T involute gear, stepped half-lap flange, 16\u00d7 M4 countersinks)",
+      "description": "XL \u00d8208 mm geared hub (Mod 2.0 82T) with a flat 7 mm flange that carries the wedges",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 1.6,
-      "triangles": 14094,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 12464,
       "dimensions_mm": [
         208.0,
         208.0,
         19.2
       ],
-      "est_pla_grams": 131.1
+      "est_pla_grams": 145.3
     },
     {
       "file": "cad/autorig_xl/stl/02b_xl_platter_rim_wedge_x8.stl",
       "filename": "02b_xl_platter_rim_wedge_x8.stl",
       "qty": 8,
       "optional_nema17": false,
-      "description": "XL 45\u00b0 interlocking platter rim wedge (print 8\u00d7 -> \u00d8520mm platter, \u00d8450mm V-groove, dovetail keys)",
+      "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.3,
-      "triangles": 738,
+      "flat_overhang_mm2": 0.5,
+      "triangles": 2800,
       "dimensions_mm": [
-        176.43,
-        198.32,
+        211.9,
+        198.72,
+        12.0
+      ],
+      "est_pla_grams": 780.0
+    },
+    {
+      "file": "cad/autorig_xl/stl/02c_xl_platter_center_cap.stl",
+      "filename": "02c_xl_platter_center_cap.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Bevelled centre cap that holds all eight wedge tips down",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.4,
+      "triangles": 2856,
+      "dimensions_mm": [
+        110.3,
+        110.3,
+        5.0
+      ],
+      "est_pla_grams": 23.1
+    },
+    {
+      "file": "cad/autorig_xl/stl/02d_xl_platter_seam_key_x8.stl",
+      "filename": "02d_xl_platter_seam_key_x8.stl",
+      "qty": 8,
+      "optional_nema17": false,
+      "description": "Tie plate pinned under each seam so neighbouring wedges share load",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 604,
+      "dimensions_mm": [
+        22.5,
+        60.0,
         7.0
       ],
-      "est_pla_grams": 660.5
+      "est_pla_grams": 35.5
     },
     {
       "file": "cad/autorig_xl/stl/03a_pinion_16t_28byj48.stl",
@@ -158,32 +254,32 @@
       "filename": "04a1_xl_rail_inner_x2.stl",
       "qty": 2,
       "optional_nema17": false,
-      "description": "XL inner modular outrigger rail (print 2\u00d7; bolts to pedestal ears & hosts 4\u00d7 perimeter roller pods)",
+      "description": "XL inner modular outrigger rail (print 2\u00d7; pins to the pedestal ears and carries the roller pods)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 2248,
+      "triangles": 2712,
       "dimensions_mm": [
-        108.0,
-        140.4,
+        176.0,
+        124.4,
         18.0
       ],
-      "est_pla_grams": 144.6
+      "est_pla_grams": 149.7
     },
     {
       "file": "cad/autorig_xl/stl/04a2_xl_rail_outer_x2.stl",
       "filename": "04a2_xl_rail_outer_x2.stl",
       "qty": 2,
       "optional_nema17": false,
-      "description": "XL outer modular outrigger rail (print 2\u00d7; positions coaxial towers at Y=\u00b1300mm inner face)",
+      "description": "XL outer modular outrigger rail (print 2\u00d7; carries a tower and one platter roller)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.5,
-      "triangles": 3592,
+      "flat_overhang_mm2": 45.6,
+      "triangles": 3984,
       "dimensions_mm": [
         104.0,
-        138.0,
-        18.0
+        154.0,
+        37.0
       ],
-      "est_pla_grams": 182.0
+      "est_pla_grams": 206.8
     },
     {
       "file": "cad/autorig_xl/stl/04b_xl_tower_stepper_pg.stl",
@@ -192,14 +288,14 @@
       "optional_nema17": false,
       "description": "-Y XL coaxial Planetary NEMA 17 tower (31\u00d731mm M3 + \u00d822.4mm pilot + 608ZZ seat + KW11-3Z 15\u00b0 home switch pocket)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 69.2,
-      "triangles": 3614,
+      "flat_overhang_mm2": 56.2,
+      "triangles": 4250,
       "dimensions_mm": [
-        104.0,
-        156.8,
+        114.0,
+        173.8,
         44.0
       ],
-      "est_pla_grams": 81.6
+      "est_pla_grams": 96.7
     },
     {
       "file": "cad/autorig_xl/stl/04c_xl_tower_idler.stl",
@@ -209,45 +305,61 @@
       "description": "+Y XL arched gantry tower (608ZZ pivot at Z=135mm + debossed 0\u00b0\u201360\u00b0 elevation dial)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 22.2,
-      "triangles": 1184,
+      "triangles": 1824,
       "dimensions_mm": [
-        104.0,
-        152.8,
+        114.0,
+        173.8,
         48.0
       ],
-      "est_pla_grams": 91.0
+      "est_pla_grams": 115.5
     },
     {
-      "file": "cad/autorig_xl/stl/04d_xl_perimeter_roller_pod_x4.stl",
-      "filename": "04d_xl_perimeter_roller_pod_x4.stl",
+      "file": "cad/autorig_xl/stl/04d_xl_perimeter_roller_pod_right_x2.stl",
+      "filename": "04d_xl_perimeter_roller_pod_right_x2.stl",
       "qty": 2,
       "optional_nema17": false,
-      "description": "XL perimeter 608ZZ stabilizer roller pod \u2014 Right (print 2\u00d7 for Q1/Q3; vertical M4 mount onto 04a1)",
+      "description": "XL perimeter stabilizer roller pod \u2014 Right (print 2\u00d7 for Q1/Q3; vertical M4 mount onto 04a1)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 41.9,
-      "triangles": 1560,
+      "flat_overhang_mm2": 45.3,
+      "triangles": 2304,
       "dimensions_mm": [
-        136.8,
+        170.8,
         40.0,
         37.0
       ],
-      "est_pla_grams": 93.4
+      "est_pla_grams": 105.3
     },
     {
       "file": "cad/autorig_xl/stl/04d_xl_perimeter_roller_pod_left_x2.stl",
       "filename": "04d_xl_perimeter_roller_pod_left_x2.stl",
       "qty": 2,
       "optional_nema17": false,
-      "description": "XL perimeter 608ZZ stabilizer roller pod \u2014 Left mirror (print 2\u00d7 for Q2/Q4; vertical M4 mount onto 04a1)",
+      "description": "XL perimeter stabilizer roller pod \u2014 Left mirror (print 2\u00d7 for Q2/Q4; vertical M4 mount onto 04a1)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 41.9,
-      "triangles": 1560,
+      "flat_overhang_mm2": 45.3,
+      "triangles": 2304,
       "dimensions_mm": [
-        136.8,
+        170.8,
         40.0,
         37.0
       ],
-      "est_pla_grams": 93.4
+      "est_pla_grams": 105.3
+    },
+    {
+      "file": "cad/autorig_xl/stl/04e_xl_roller_set.stl",
+      "filename": "04e_xl_roller_set.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "18 printed rollers (6 each of \u00d821.6 / 22.0 / 22.4 mm, marked 1 / 2 / 3 notches) and 7 snap-in axles",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 42688,
+      "dimensions_mm": [
+        149.0,
+        105.55,
+        9.0
+      ],
+      "est_pla_grams": 32.4
     },
     {
       "file": "cad/autorig_xl/stl/05a_xl_yoke_arm_inner.stl",
@@ -257,29 +369,29 @@
       "description": "-Y XL 415mm U-yoke drive hub (keyed \u00d88.0mm D-shaft clamping hub, M4 pinch-bolt, M4 set-screw, 24mm BCD flange option & 15\u00b0 home cam)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1646,
+      "triangles": 1928,
       "dimensions_mm": [
-        192.0,
+        191.75,
         51.6,
         36.8
       ],
-      "est_pla_grams": 49.4
+      "est_pla_grams": 52.3
     },
     {
       "file": "cad/autorig_xl/stl/05a2_xl_arm_hub_idler.stl",
       "filename": "05a2_xl_arm_hub_idler.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "+Y XL 415mm U-yoke idler hub (M8 coaxial pivot riding on +Y 608ZZ bearing)",
+      "description": "+Y XL yoke idler hub with integral 26 mm pivot boss and tilt-lock lug",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 840,
+      "triangles": 1614,
       "dimensions_mm": [
-        185.0,
+        184.75,
         46.0,
-        10.0
+        36.8
       ],
-      "est_pla_grams": 30.1
+      "est_pla_grams": 41.9
     },
     {
       "file": "cad/autorig_xl/stl/05b_xl_arm_mid_x2.stl",
@@ -288,14 +400,14 @@
       "optional_nema17": false,
       "description": "XL 415mm U-yoke arm middle half-lap segment (print 2\u00d7; ribbed aerospace pockets)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.0,
-      "triangles": 1196,
+      "flat_overhang_mm2": 0.7,
+      "triangles": 2598,
       "dimensions_mm": [
-        174.0,
+        194.5,
         34.0,
         10.0
       ],
-      "est_pla_grams": 46.0
+      "est_pla_grams": 46.1
     },
     {
       "file": "cad/autorig_xl/stl/05c_xl_arm_tip_x2.stl",
@@ -307,27 +419,11 @@
       "flat_overhang_mm2": 0.0,
       "triangles": 252,
       "dimensions_mm": [
-        147.0,
+        166.75,
         25.0,
         34.0
       ],
-      "est_pla_grams": 51.6
-    },
-    {
-      "file": "cad/autorig_xl/stl/05d2_xl_spacer_idler_26mm.stl",
-      "filename": "05d2_xl_spacer_idler_26mm.stl",
-      "qty": 1,
-      "optional_nema17": false,
-      "description": "26.0mm M8 shoulder spacer bridging +Y XL yoke idler hub to +Y 608ZZ inner race",
-      "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.0,
-      "triangles": 288,
-      "dimensions_mm": [
-        11.6,
-        11.6,
-        26.0
-      ],
-      "est_pla_grams": 0.7
+      "est_pla_grams": 55.5
     },
     {
       "file": "cad/autorig_xl/stl/05g_xl_crossbar_center.stl",
@@ -337,13 +433,13 @@
       "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for Landscape/Portrait + \u00b196mm halo)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1684,
+      "triangles": 2048,
       "dimensions_mm": [
-        181.9,
+        210.0,
         54.0,
         10.0
       ],
-      "est_pla_grams": 31.5
+      "est_pla_grams": 33.9
     },
     {
       "file": "cad/autorig_xl/stl/05h_xl_crossbar_end_x2.stl",
@@ -352,14 +448,14 @@
       "optional_nema17": false,
       "description": "XL 3-piece crossbar end beam (print 2\u00d7; bolted half-lap join to center beam & XL arms)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.0,
-      "triangles": 1092,
+      "flat_overhang_mm2": 0.3,
+      "triangles": 1756,
       "dimensions_mm": [
         209.2,
         34.0,
         10.0
       ],
-      "est_pla_grams": 67.1
+      "est_pla_grams": 64.6
     },
     {
       "file": "cad/autorig_xl/stl/06_xl_iphone_cradle_landscape.stl",
@@ -369,13 +465,13 @@
       "description": "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1800,
+      "triangles": 1960,
       "dimensions_mm": [
         181.0,
         112.0,
         23.0
       ],
-      "est_pla_grams": 65.4
+      "est_pla_grams": 65.3
     },
     {
       "file": "cad/autorig_xl/stl/07_electronics_pod.stl",
@@ -400,7 +496,7 @@
       "optional_nema17": false,
       "description": "XL outboard electronics pod extension arm (positions Start Scan button clear outside \u00d8520mm platter!)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 41.3,
+      "flat_overhang_mm2": 43.7,
       "triangles": 620,
       "dimensions_mm": [
         133.1,
@@ -426,20 +522,20 @@
       "est_pla_grams": 1.4
     },
     {
-      "file": "cad/autorig_xl/stl/09_nema17_riser_feet_x6.stl",
-      "filename": "09_nema17_riser_feet_x6.stl",
+      "file": "cad/autorig_xl/stl/09_nema17_riser_feet.stl",
+      "filename": "09_nema17_riser_feet.stl",
       "qty": 1,
       "optional_nema17": true,
-      "description": "Optional 6\u00d7 38mm tapered riser feet for taller 1.8\u00b0 NEMA 17 turntable motor clearance",
+      "description": "NEMA 17 option: 19 risers, 38 mm, that key into the foot rings under every desk contact",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1920,
+      "triangles": 9044,
       "dimensions_mm": [
+        122.0,
         97.0,
-        47.0,
-        38.0
+        38.6
       ],
-      "est_pla_grams": 47.4
+      "est_pla_grams": 118.3
     },
     {
       "file": "cad/autorig_xl/stl/11_xl_optical_led_ring_mount.stl",
@@ -449,13 +545,13 @@
       "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b196mm clearing Landscape Pro Max)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.3,
-      "triangles": 4712,
+      "triangles": 4742,
       "dimensions_mm": [
         210.0,
         182.0,
         38.0
       ],
-      "est_pla_grams": 41.6
+      "est_pla_grams": 38.8
     },
     {
       "file": "cad/autorig_xl/stl/12_electronics_pod_lid.stl",
@@ -480,8 +576,8 @@
       "optional_nema17": false,
       "description": "Curved turntable pinion & motor-bay safety cowling (fasten w/ 4\u00d7 M3\u00d725mm screws)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 4.0,
-      "triangles": 2242,
+      "flat_overhang_mm2": 17.0,
+      "triangles": 1992,
       "dimensions_mm": [
         54.0,
         60.0,
@@ -504,6 +600,70 @@
         38.0
       ],
       "est_pla_grams": 13.9
+    },
+    {
+      "file": "cad/autorig_xl/stl/15_zero_hw_glide_ring_r64.stl",
+      "filename": "15_zero_hw_glide_ring_r64.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Manual kit: R=64 mm 45\u00b0 V-glide ring, rides at the same height as 6 mm balls",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 2496,
+      "dimensions_mm": [
+        134.1,
+        134.1,
+        6.36
+      ],
+      "est_pla_grams": 6.4
+    },
+    {
+      "file": "cad/autorig_xl/stl/16_zero_hw_608_bushing_x2.stl",
+      "filename": "16_zero_hw_608_bushing_x2.stl",
+      "qty": 2,
+      "optional_nema17": false,
+      "description": "Pair of printed 608 bushings (turntable spindle, both tilt towers, one spare)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 2800,
+      "dimensions_mm": [
+        51.95,
+        21.95,
+        6.3
+      ],
+      "est_pla_grams": 4.2
+    },
+    {
+      "file": "cad/autorig_xl/stl/18_xl_fastener_kit.stl",
+      "filename": "18_xl_fastener_kit.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 18334,
+      "dimensions_mm": [
+        201.4,
+        191.2,
+        7.3
+      ],
+      "est_pla_grams": 23.5
+    },
+    {
+      "file": "cad/autorig_xl/stl/19_phone_clips_x4.stl",
+      "filename": "19_phone_clips_x4.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "4\u00d7 snap-on clips that keep the phone in the cradle when the camera points down",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 288,
+      "dimensions_mm": [
+        49.5,
+        61.0,
+        14.0
+      ],
+      "est_pla_grams": 5.5
     }
   ]
 }

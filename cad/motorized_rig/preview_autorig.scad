@@ -57,13 +57,13 @@ color(c_charcoal) {
 
 // 04b -Y Sculpted Arch Servo Tower & 04c +Y Sculpted Arch Idler Tower (Dark Slate)
 color(c_slate) {
-    rotate([-90, 0, 0]) translate([0, -114, -164]) import("stl/04b_tower_servo.stl");
+    rotate([-90, 0, 0]) translate([0, -114, -155.5]) import("stl/04b_tower_servo.stl");
     rotate([90, 0, 0]) translate([0, 18, -164]) import("stl/04c_tower_idler.stl");
 }
 
 // 14 NEW v3.0 Sculpted Rear Servo Beauty Cap on -Y Tower (Satin Titanium)
 color(c_titanium)
-    translate([10.0, -198.5, pivot_z])
+    translate([10.0, -190.15, pivot_z])
     rotate([90, 0, 0])
     rotate([0, 180, 0])
     import("stl/14_servo_rear_cap.stl");
@@ -75,12 +75,12 @@ color(c_charcoal)
 
 // 12 NEW v3.0 Flush Chamfered Louvered Electronics Pod Lid (Satin Titanium)
 color(c_titanium)
-    translate([169.5, 0, 26.7])
+    translate([169.5, 0, 34.7])
     rotate([180, 0, 0])
     import("stl/12_electronics_pod_lid.stl");
 
-// Physical Ø12mm Start Scan Momentary Push Button seated in lid bezel at (169.5, -10.5, 26.7)
-translate([169.5, -10.5, 26.7]) {
+// Physical Ø12mm Start Scan Momentary Push Button seated in lid bezel at (169.5, -10.5, 34.7)
+translate([169.5, -10.5, 34.7]) {
     // Satin silver M12 panel-mount bezel ring seated into the 45° chamfered recess
     color(c_silver)
         translate([0, 0, -1.2])
@@ -103,7 +103,7 @@ translate([0, 0, -pivot_z]) {
         translate([0, -138, pivot_z]) rotate([-90, 0, 0]) import("stl/05a_yoke_arm_servo.stl");
         translate([0, 138, pivot_z]) rotate([90, 0, 0]) import("stl/05b_yoke_arm_idler.stl");
     }
-    // 05d 8mm Idler Bearing Spacer (Anodized Studio Teal Accent)
+    // 05d 8 mm Arm Spacer (Anodized Studio Teal Accent)
     color(c_teal)
         translate([0, 138, pivot_z]) rotate([-90, 0, 0]) import("stl/05d_idler_spacer_8mm.stl");
 
@@ -119,7 +119,7 @@ translate([0, 0, -pivot_z]) {
 
     // 11 Sculpted Coaxial 4-LED Photometric Stereo & Ring-Light Halo (Anodized Studio Teal Accent)
     color(c_teal)
-        translate([-168.5, 0, pivot_z]) rotate([0, 0, -90]) rotate([90, 0, 0]) import("stl/11_optical_led_ring_mount.stl");
+        translate([-162.5, 0, pivot_z]) rotate([0, 0, -90]) rotate([90, 0, 0]) import("stl/11_optical_led_ring_mount.stl");
 
     // Realistic iPhone 17 Pro Reference Silhouette seated inside Cradle (for Studio scale preview)
     translate([-arm_r + 10.2, 0, pivot_z - 45]) {

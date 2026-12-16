@@ -2,7 +2,7 @@
 """Build a self-contained WebGL1 3D Studio Scan Simulator using the EXACT AutoRig XL (450 mm) CAD meshes.
 
 Imports the exact assembled Manifold3D geometry from `generate_autorig_xl.py` (guaranteeing true-to-CAD
-Ø520 mm modular platter, 4× perimeter 608ZZ rollers, dual-608ZZ coaxial towers, All-Metal Planetary
+Ø520 mm modular platter, six printed platter rollers, coaxial towers, All-Metal Planetary
 NEMA 17 PG10 elevation drive + KW11-3Z 15° home switch, 415 mm 3-piece U-yoke arms with keyed Ø8 mm
 D-shaft clamping hub, Landscape iPhone 17 Pro cradle, outboard Start Scan button pod, and a 438 mm
 large plastic part inside the Ø450 mm scan zone), packs the meshes as gzipped 0.05 mm-quantized binary
@@ -92,7 +92,6 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     tower_pg_asm, _ = xl.build_xl_tower_stepper_pg()
     tower_i_asm, _ = xl.build_xl_tower_idler()
     rear_collar_asm, _ = xl.build_xl_nema17_rear_collar()
-    sp_pos_asm, _ = xl.build_xl_pivot_spacer_idler()
     arms_asm, _, _, _, _ = xl.build_xl_yoke_arm_segments()
     crossbar_asm, _, _ = xl.build_xl_crossbar_3piece()
     cradle_asm, _ = xl.build_xl_iphone_cradle_landscape()
@@ -107,18 +106,11 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         + m3d.Manifold.cylinder(0.7, 5.3, 4.5, quality=24).translate([btn_wx, btn_wy, 37.0])
     )
 
-    # 4x Chrome 608ZZ perimeter rollers + Coaxial Planetary NEMA 17 (PG10) + KW11-3Z home switch
-    rx, ry, z_ax = xl.XL_PARAMS["roller_xy"], xl.XL_PARAMS["roller_xy"], xl.XL_PARAMS["roller_axle_z"]
-    r_one = (
-        m3d.Manifold.cylinder(7.0, 11.0, 11.0, quality=28)
-        .rotate([90.0, 0.0, 0.0])
-        .translate([0.0, 3.5, z_ax])
-        .rotate([0.0, 0.0, -45.0])
-        .translate([rx, ry, 0.0])
-    )
+    # Six printed rollers, then the planetary NEMA 17 and the home switch
+    wheel = xl.build_xl_roller_wheel(22.0).translate([0.0, 0.0, -4.5]).rotate([90.0, 0.0, 0.0])
     m_rollers = compact.union_all([
-        r_one, r_one.mirror([1.0, 0.0, 0.0]), r_one.rotate([0.0, 0.0, 180.0]),
-        r_one.mirror([1.0, 0.0, 0.0]).rotate([0.0, 0.0, 180.0]),
+        wheel.rotate([0.0, 0.0, d - 90.0]).translate([x, y, xl.XL_PARAMS["roller_axle_z"] - 0.38])
+        for x, y, d in xl.roller_stations()
     ])
     y_out_pg = -xl.XL_PARAMS["stepper_tower_outer_y"]
     m_pg_gearbox = _box(42.0, 30.0, 42.0, 0.0, y_out_pg - 15.0, z_piv) + _box(41.6, 12.0, 41.6, 0.0, y_out_pg - 72.0, z_piv)
@@ -180,7 +172,7 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         ("04a1_rails_in", 0, c_charcoal, rails_in_asm),
         ("04a2_rails_out", 0, c_charcoal, rails_out_asm),
         ("04d_rollers", 0, c_slate, rollers_asm),
-        ("hw_608_rollers", 0, c_alu, m_rollers),
+        ("04e_rollers", 0, c_teal, m_rollers),
         ("04b_tower_stepper_pg", 0, c_slate, tower_pg_asm),
         ("04c_tower_idler", 0, c_slate, tower_i_asm),
         ("07b_pod_ext", 0, c_slate, pod_ext_asm),
@@ -210,7 +202,6 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         ("03a_pinion", 3, c_brass, pinion_asm),
 
         # Group 4: Swinging 415mm Coaxial Planetary-Driven U-Yoke + Landscape iPhone + Optical Halo
-        ("05d2_spacer_idler", 4, c_teal, sp_pos_asm),
         ("05abc_xl_arms", 4, c_titanium, arms_asm),
         ("05gh_xl_crossbar", 4, c_slate, crossbar_asm),
         ("06_xl_cradle", 4, c_charcoal, cradle_asm),

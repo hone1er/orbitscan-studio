@@ -65,6 +65,7 @@ PARAMS = {
     "bearing_od_pocket": 22.35,
     "bearing_id_spindle": 7.86,
     "bearing_shoulder_z": 32.0,
+    "holddown_seat_z": 25.0,         # Underside seat for the Ø4 centre pin that stops the platter tipping off its race
 
     # True 20° Pressure-Angle Involute Spur Gear Drive (Mod 2.0: 82T / 16T = 5.125:1)
     "gear_module": 2.0,
@@ -95,6 +96,11 @@ PARAMS = {
     "start_button_local_xy": (35.0, -10.5),  # Ø12.2mm recessed panel-mount Start Scan button on lid front-top face
     "start_button_hole_dia": 12.2,
     "start_button_bezel_dia": 16.0,
+
+    # Manual tilt lock: a printed Ø5.9 pin goes straight through the +Y tower into the +Y arm, 36 mm from the pivot.
+    "tilt_lock_r": 36.0,
+    "tilt_lock_hole_r": 3.10,
+    "tilt_lock_degs": (15.0, 30.0, 45.0, 60.0),
 }
 
 
@@ -357,7 +363,13 @@ def build_pedestal_base() -> m3d.Manifold:
         for sx in (-1.0, 1.0)
         for sy in (-1.0, 1.0)
     ]
-    base = base - union_all(ear_holes) - union_all(foot_rings)
+    # Centre hold-down: Ø4.3 hole down the spindle with a flat seat for the pin's barb (or an M4 nut) underneath
+    z_seat = PARAMS["holddown_seat_z"]
+    hold = (
+        m3d.Manifold.cylinder(30.0, 2.15, 2.15, quality=32).translate([0.0, 0.0, 15.0])
+        + m3d.Manifold.cylinder(z_seat - 10.0, 4.2, 4.2, quality=32).translate([0.0, 0.0, 10.0])
+    )
+    base = base - union_all(ear_holes) - union_all(foot_rings) - hold
     return base
 
 
@@ -459,6 +471,8 @@ def build_geared_platter() -> Tuple[m3d.Manifold, m3d.Manifold]:
         m3d.Manifold.extrude(m3d.CrossSection([[(-97.7, 2.0), (-100.3, 0.0), (-97.7, -2.0)]]), 0.85).translate([0.0, 0.0, z_top - 0.35]),
         mat_v_groove,
     ]
+    slots.append(m3d.Manifold.cylinder(20.0, 2.15, 2.15, quality=32).translate([0.0, 0.0, z_top - 10.0]))
+    slots.append(m3d.Manifold.cylinder(2.45, 2.15, 4.60, quality=32).translate([0.0, 0.0, z_top - 2.25]))
     platter = platter - union_all(slots)
     platter_print = platter.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, z_top])
     return platter, platter_print
@@ -523,8 +537,10 @@ def build_pinion_gear_shroud() -> Tuple[m3d.Manifold, m3d.Manifold]:
     for wx in (84.0, 124.0):
         for my in (-26.0, 26.0):
             bolt_holes.append(m3d.Manifold.cylinder(h + 4.0, 1.72, 1.72, quality=20).translate([wx, my, z_bot - 2.0]))
-            bolt_holes.append(m3d.Manifold.cylinder(5.0, 3.15, 3.15, quality=24).translate([wx, my, z_top - 4.2]))
-            bolt_holes.append(m3d.Manifold.cylinder(1.5, 1.72, 3.15, quality=24).translate([wx, my, z_top - 5.65]))
+            # The front pair opens towards the gear: a closed pocket would leave a wall under 0.2 mm there
+            dxs = (0.0, -8.0) if wx < 100.0 else (0.0,)
+            bolt_holes.append(m3d.Manifold.batch_hull([m3d.Manifold.cylinder(5.0, 3.15, 3.15, quality=24).translate([wx + dx, my, z_top - 4.2]) for dx in dxs]))
+            bolt_holes.append(m3d.Manifold.batch_hull([m3d.Manifold.cylinder(1.5, 1.72, 3.15, quality=24).translate([wx + dx, my, z_top - 5.65]) for dx in dxs]))
 
     shroud_asm = outer - pinion_cav - rear_cav - motor_bolt_relief - gear_skirt_cut - shaft_port - union_all(bolt_holes)
     # Print UPSIDE-DOWN so flat top crown (Z = 39.4) sits on Z_print = 0 -> 0.0mm² overhangs!
@@ -683,13 +699,13 @@ def build_servo_rear_cap() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
     - Bolts directly over the back face of `04b` (Y = -155.7mm) using 4× full-through M3×25mm bolts + locknuts
       seated on flat widened mounting flanges (ZERO blind holes, ZERO 45° ramp interference!).
-    - Stepped 56.0 × 21.2 × 3.0 mm mounting-ear recess cleanly swallows real 2.5 mm DS3225/DS3235 ears.
+    - Stepped 56.0 × 21.2 × 2.3 mm recess presses on the 2.5 mm DS3225/DS3235 ears, so the servo cannot rattle.
     - Symmetric ±X end cable-exit slots clear real DS3225/DS3235 +X end-exit harnesses cleanly without pinching.
     - Prints FLAT on its outer back face (Z_print = 0) with 0.0mm² unsupported overhang!
     """
     z_piv = PARAMS["pivot_z"]        # 88.0 mm
     sx_off = PARAMS["servo_spline_x_offset"]  # +10.0 mm
-    y_mount = PARAMS["servo_tower_outer_y"] - 0.2  # -155.7mm (+0.2mm clear of 04b outer face!)
+    y_mount = PARAMS["servo_tower_outer_y"] - 0.35  # rests on the servo ears, just clear of the 04b outer face
     cap_depth = 34.3                 # Reaches Y = -190.0mm (+4.0mm clear past real 28mm DS3225 rear face at -186.0!)
 
     # Build in local print coordinates: Z_p = 0 is outer back face, Z_p = cap_depth is mount face!
@@ -713,8 +729,8 @@ def build_servo_rear_cap() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
     # Inner servo cavity: 42.4 x 22.6 mm, Z_p = 3.0 .. cap_depth + 1.0 (faces UP during print = 0.0mm² overhang!)
     cavity = rounded_rect_prism(42.4, 22.6, cap_depth - 2.0, r=2.5, z0=3.0, segs=6)
-    # Recessed mounting-ear clearance pocket (56.0 x 21.2 x 3.0 mm at open top Z_p = cap_depth - 3.0 .. cap_depth + 1.0)
-    ear_recess = rounded_rect_prism(56.0, 21.2, 4.0, r=2.0, z0=cap_depth - 3.0, segs=6)
+    # Mounting-ear pocket, 2.3 mm deep: shallower than the 2.5 mm servo ears, so tightening the cap clamps the servo
+    ear_recess = rounded_rect_prism(56.0, 21.2, 4.0, r=2.0, z0=cap_depth - 2.3, segs=6)
     # Bottom wire-exit notch + symmetric ±X end cable-exit slots (real DS3225/35 harness exits +X end at Z_p=5..15!)
     wire_exit_bot = m3d.Manifold.cube([11.0, 12.0, 11.0], center=True).translate([0.0, -13.0, cap_depth - 4.5])
     wire_exit_ends = union_all([
@@ -761,7 +777,7 @@ def build_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
     foot = foot + foot_back_fill
 
     arch_outer = (
-        m3d.Manifold.extrude(m3d.CrossSection([_make_tower_arch_silhouette_xz(z_base=25.0, z_piv=z_piv)]), 18.0)
+        m3d.Manifold.extrude(m3d.CrossSection([_make_tower_arch_silhouette_xz(z_base=25.0, z_piv=z_piv, crown_r=38.0)]), 18.0)
         .rotate([90.0, 0.0, 0.0])
         .translate([0.0, 164.0, 0.0])
     )
@@ -809,7 +825,18 @@ def build_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
         for bx in PARAMS["tower_foot_xs"]
         for by in PARAMS["tower_foot_ys"]
     ]
-    tower_asm = tower - bore_608 - bore_nut - hub_bevel - union_all(tick_cuts) - union_all(foot_bolts)
+    # Direct tilt-lock holes (vertical when printed, so they come out round)
+    lock_holes = [
+        m3d.Manifold.cylinder(24.0, PARAMS["tilt_lock_hole_r"], PARAMS["tilt_lock_hole_r"], quality=32)
+        .rotate([-90.0, 0.0, 0.0])
+        .translate([
+            -PARAMS["tilt_lock_r"] * math.cos(math.radians(deg)),
+            143.0,
+            z_piv + PARAMS["tilt_lock_r"] * math.sin(math.radians(deg)),
+        ])
+        for deg in PARAMS["tilt_lock_degs"]
+    ]
+    tower_asm = tower - union_all(lock_holes) - bore_608 - bore_nut - hub_bevel - union_all(tick_cuts) - union_all(foot_bolts)
     tower_print = tower_asm.rotate([-90.0, 0.0, 0.0])
     tb = tower_print.bounding_box()
     tower_print = tower_print.translate([0.0, -tb[1], -tb[2]])
@@ -882,7 +909,7 @@ def build_yoke_arm_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
     # 3x sleek stadium-shaped recessed styling pockets on inner face (Z_print = 7.4..11.0, 0.0mm² overhang!)
     # + Matching 45° self-supporting V-flute stadium accents on outer visible face (Z_print = 0..1.0, 0.0mm² overhang!)
     tri_flute = [(-1.0, -0.15), (1.0, -0.15), (0.0, 0.95)]
-    for px, pw, pd in ((-46.0, 34.0, 11.5), (-96.0, 38.0, 10.0), (-148.0, 34.0, 8.8)):
+    for px, pw, pd in ((-59.0, 22.0, 11.0), (-96.0, 38.0, 10.0), (-148.0, 34.0, 8.8)):
         holes.append(rounded_rect_prism(pw, pd, 4.0, r=pd / 2.1, z0=7.4, segs=8).translate([px, 0.0, 0.0]))
         flute_x = (
             m3d.Manifold.extrude(m3d.CrossSection([tri_flute]), pw)
@@ -891,6 +918,12 @@ def build_yoke_arm_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
             .translate([px - pw / 2.0, 0.0, 0.0])
         )
         holes.append(flute_x)
+
+    # Tilt-lock hole: lines up with the 15/30/45/60° holes in 04c
+    holes.append(
+        m3d.Manifold.cylinder(14.0, PARAMS["tilt_lock_hole_r"], PARAMS["tilt_lock_hole_r"], quality=32)
+        .translate([-PARAMS["tilt_lock_r"], 0.0, -1.0])
+    )
 
     arm_print = blank - union_all(holes)
     arm_asm = arm_print.rotate([90.0, 0.0, 0.0]).translate([0.0, 138.0, z_piv])
@@ -911,7 +944,8 @@ def build_yoke_crossbar_halves() -> Tuple[m3d.Manifold, m3d.Manifold]:
     outer_sec = rounded_rect_prism(114.0, 34.0, 10.0, r=7.0, z0=0.0, segs=8).translate([75.0, 0.0, 0.0])
     # Keep inner lap transition square at X_p = +18mm
     inner_fill = m3d.Manifold.cube([16.0, 34.0, 10.0], center=True).translate([26.0, 0.0, 5.0])
-    lap_sec = m3d.Manifold.cube([36.0, 34.0, 5.0], center=True).translate([0.0, 0.0, 2.5])
+    # 0.25 mm butt gap to the other half and 0.1 mm between the lap faces, so the joint closes on a real print
+    lap_sec = m3d.Manifold.cube([35.8, 34.0, 4.95], center=True).translate([0.15, 0.0, 2.475])
     half = outer_sec + inner_fill + lap_sec
 
     opt_y = PARAMS["optical_mount_y_off"]  # 88.0 mm
@@ -953,7 +987,7 @@ def build_iphone_cradle() -> Tuple[m3d.Manifold, m3d.Manifold]:
     lugs = [
         rounded_rect_prism(6.0, 8.0, 14.0, r=2.0, z0=0.0, segs=6).translate([sx, sy, 0.0])
         for sx in (-53.0, 53.0)
-        for sy in (-66.0, -6.0)
+        for sy in (-66.0, -25.0)  # clear of the pin heads at Y = ±10
     ]
     ear_l = rounded_rect_prism(22.0, 34.0, 8.0, r=6.5, z0=0.0, segs=8).translate([-58.0, 0.0, 0.0])
     ear_r = rounded_rect_prism(22.0, 34.0, 8.0, r=6.5, z0=0.0, segs=8).translate([58.0, 0.0, 0.0])
@@ -964,9 +998,45 @@ def build_iphone_cradle() -> Tuple[m3d.Manifold, m3d.Manifold]:
         for ex in (-58.0, 58.0)
         for ey in (-PARAMS["crossbar_bolt_z_off"], PARAMS["crossbar_bolt_z_off"])
     ]
+    holes.append(phone_clip_grooves([(s * 47.0, y) for s, y in PHONE_CLIP_SPOTS], along_x=False, length=PHONE_CLIP_LENGTH))
     cradle_print = cradle - union_all(holes)
     cradle_asm = cradle_print.rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate([-PARAMS["arm_radius_mm"], 0.0, PARAMS["pivot_z"]])
     return cradle_asm, cradle_print
+
+
+def phone_clip_grooves(spots: List[Tuple[float, float]], along_x: bool, length: float = 14.0) -> m3d.Manifold:
+    """Shallow V grooves in the back of the cradle rails, where the phone clips snap in. `spots` are rail-centre points."""
+    v = m3d.Manifold.extrude(m3d.CrossSection([[(-1.2, -0.2), (1.2, -0.2), (0.0, 1.0)]]), length + 2.0).rotate([90.0, 0.0, 0.0]).translate([0.0, length / 2.0 + 1.0, 0.0])
+    if along_x:
+        v = v.rotate([0.0, 0.0, 90.0])
+    return union_all([v.translate([x, y, 0.0]) for x, y in spots])
+
+
+def build_phone_clip(rail_h: float, length: float = 14.0) -> m3d.Manifold:
+    """Part 19: C-clip that snaps over an 8 mm cradle rail and overlaps the front edge of the phone.
+
+    The camera looks down at the part, so without a retainer the phone would slide out of the open front of the cradle.
+    Printed on its side (the C lies flat on the bed), so the arms bend along the layers. Local X points away from the
+    phone with the rail at X = 0..8; local Y is the rail height; the clip is `length` mm long in Z.
+    """
+    t, gap, h = 3.0, 0.25, rail_h
+    c_shape = [
+        (-12.0, h - 2.0), (-11.0, h - 2.2), (-1.6, h - 2.2), (-0.3, h + gap), (8.0 + gap, h + gap),        # lip over the phone, front arm
+        (8.0 + gap, -gap), (4.9, -gap), (4.0, 0.65), (3.1, -gap), (1.6, -gap), (0.6, -1.2),                # back arm with snap ridge and lead-in
+        (0.6, -t + 0.4), (1.4, -t), (9.6 + gap, -t), (8.0 + gap + t, -t + 1.4), (8.0 + gap + t, h + t - 1.4), (9.6 + gap, h + t), (-11.0, h + t), (-12.0, h + t - 1.0),
+    ]
+    return m3d.Manifold.extrude(m3d.CrossSection([c_shape]), length)
+
+
+def build_phone_clips_set(rail_h: float, length: float = 14.0) -> m3d.Manifold:
+    """Part 19: four phone clips (two per rail)."""
+    return layout_bodies([build_phone_clip(rail_h, length)] * 4, 70.0)
+
+
+# Clip positions as (rail side, distance along the rail) in cradle coordinates
+# The upper pair stays below the camera bump, which is as wide as an iPhone 17 Pro
+PHONE_CLIP_SPOTS = ((-1.0, -84.0), (1.0, -84.0), (-1.0, 22.3), (1.0, 22.3))
+PHONE_CLIP_LENGTH = 9.0  # fits between the crossbar and the camera bump
 
 
 def build_electronics_pod() -> Tuple[m3d.Manifold, m3d.Manifold]:
@@ -1057,7 +1127,7 @@ def build_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
     r_in = 65.0
     r_out = 82.0
     ring_h = 7.0
-    standoff_h = 30.0   # X = -165.0 (Z_print=0) -> X = -195.0 (Z_print=30.0, flush on crossbar, +2mm clear of 21mm cradle!)
+    standoff_h = 32.5   # ring back at X = -169.5: 2.3 mm in front of the camera bump of a cased iPhone 17 Pro Max
     opt_y = PARAMS["optical_mount_y_off"]  # 88.0 mm
 
     # Main halo ring with sleek 1.2mm outer/inner bezel chamfers (0% overhang!)
@@ -1092,8 +1162,8 @@ def build_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
         for yp in (-PARAMS["crossbar_bolt_z_off"], PARAMS["crossbar_bolt_z_off"]):
             bx = sx * opt_y
             cuts.append(m3d.Manifold.cylinder(standoff_h + 2.0, 2.15, 2.15, quality=24).translate([bx, yp, -1.0]))
-            cuts.append(m3d.Manifold.cylinder(10.0, 4.2, 4.2, quality=28).translate([bx, yp, -0.5]))
-            cuts.append(m3d.Manifold.cylinder(2.1, 4.2, 2.15, quality=28).translate([bx, yp, 9.5]))
+            cuts.append(m3d.Manifold.cylinder(12.5, 4.2, 4.2, quality=28).translate([bx, yp, -0.5]))
+            cuts.append(m3d.Manifold.cylinder(2.1, 4.2, 2.15, quality=28).translate([bx, yp, 12.0]))
 
     r_led = 73.5
     for deg in (0.0, 90.0, 180.0, 270.0):
@@ -1157,26 +1227,30 @@ def build_mat_edge_clips_set() -> m3d.Manifold:
     return union_all([one_clip.translate([i * 12.0 - 18.0, 0.0, 0.0]) for i in range(4)])
 
 
-def build_nema17_riser_feet() -> m3d.Manifold:
-    """Part 9 (Optional NEMA 17 Add-On): 8× 38mm tapered risers (4× pedestal ears + 2× front noses + 2× rear pod stability feet)."""
-    feet = []
-    for i in range(8):
-        col = i % 4
-        row = i // 4
-        f = m3d.Manifold.cylinder(38.0, 11.0, 9.0, quality=36) - m3d.Manifold.cylinder(40.0, 2.15, 2.15, quality=24).translate([0.0, 0.0, -1.0])
-        feet.append(f.translate([col * 25.0 - 37.5, row * 25.0 - 12.5, 0.0]))
-    return union_all(feet)
+def build_nema17_riser_feet(count: int = 10) -> m3d.Manifold:
+    """Part 09 (NEMA 17 option): 38 mm risers. A V-ridge on top drops into the foot rings already moulded under every
+    desk contact, so the joint pins stay in place and no long bolts are needed (fix with a dab of glue or tape).
+    Compact needs 10 (4 pedestal, 4 rail, 2 pod); the XL needs 19 (4 pedestal, 8 rail, 4 roller pod, 3 electronics).
+    """
+    ridge = revolve_profile([(5.45, 37.9), (6.55, 37.9), (6.0, 38.6)], segments=48)
+    one = m3d.Manifold.cylinder(38.0, 11.0, 9.0, quality=48) + ridge
+    cols = 5
+    return union_all([one.translate([(k % cols - (cols - 1) / 2.0) * 25.0, (k // cols) * 25.0, 0.0]) for k in range(count)])
 
 
 def build_zero_hw_glide_ring_r64() -> m3d.Manifold:
-    """Part 15 ($0 Hardware Manual Kit): Exact 6.14mm 45° V-glide ring for AutoRig Compact's R=64mm raceway.
+    """Part 15 ($0 Hardware Manual Kit): 6.36mm 45° V-glide ring for the shared R=64mm raceway.
+
+    Height is set so the 45° flanks sit 2.99 mm from the race centre, the same as a 6 mm ball (3.00 mm).
+    The platter therefore rides at the same height on the glide ring and on balls (a 6.14 mm ring dropped it
+    0.25 mm, which put the XL platter onto its perimeter rollers).
 
     Drop-in replacement for 16× 6mm BBs + ball cage so you can build & test the shared AutoRig Compact
     chassis with $0 hardware, then swap in 6mm BBs later when motorizing.
     """
     r_race = PARAMS["race_radius"]  # 64.0 mm
     dr_flat = 1.05
-    h_total = 6.14
+    h_total = 6.36
     h_bevel = 2.00
     dr_mid = dr_flat + h_bevel  # 3.05 mm
     profile = [
@@ -1287,244 +1361,193 @@ def _make_oct_pin(
         nose_clip = m3d.Manifold.extrude(m3d.CrossSection([xy_prof]), h_oct + 1.0).translate([0.0, 0.0, -0.5])
         return head + (shank_oct ^ nose_clip)
 
-    # Split-barb shank: smooth octagon up to (shank_len - barb_back), then wider 45°-chamfered barb tip
+    # Split-barb shank: smooth octagon up to barb_start, then a near-square locking shoulder (0.15 mm ramp).
+    # The old 0.65 mm ramp let the prongs cam themselves back out at roughly 10 N of pull.
     barb_start = shank_len - barb_back
-    barb_peak = barb_start + 0.65
+    barb_peak = barb_start + 0.15
+    barb_r = r + barb_extra
     xy_barb = [
-        (-0.2, -c),
         (barb_start, -c),
-        (barb_peak, -(r + barb_extra)),
+        (barb_peak, -barb_r),
+        (barb_peak + 0.6, -barb_r),
         (shank_len, -r * 0.55),
         (shank_len, r * 0.55),
-        (barb_peak, (r + barb_extra)),
+        (barb_peak + 0.6, barb_r),
+        (barb_peak, barb_r),
         (barb_start, c),
-        (-0.2, c),
     ]
     barb_raw = m3d.Manifold.extrude(m3d.CrossSection([xy_barb]), h_oct)
-    # Clip barb tip with wider 45° chamfer envelope (same z in [0..2c], 45° slopes from z=0 -> 0.0mm² overhang!)
-    w_barb = r + barb_extra + 0.1
+    # 45° lower/upper chamfers on the barb (octagon whose corners follow the wider barb -> no overhang)
     barb_cham_yz = [
-        (s + barb_extra + 0.1, -c), (w_barb, -s), (w_barb, s), (s + barb_extra + 0.1, c),
-        (-(s + barb_extra + 0.1), c), (-w_barb, s), (-w_barb, -s), (-(s + barb_extra + 0.1), -c),
+        (s + barb_extra, -c), (barb_r, -s), (barb_r, s), (s + barb_extra, c),
+        (-(s + barb_extra), c), (-barb_r, s), (-barb_r, -s), (-(s + barb_extra), -c),
     ]
-    # Rotate([0, 90, 0]) maps local (x, y, z) -> (z, y, -x), so swap (z_off, y) into (x, y) before extrude:
-    barb_env_xy = [(-z_off, y_off) for (y_off, z_off) in barb_cham_yz]
     barb_env = (
-        m3d.Manifold.extrude(m3d.CrossSection([barb_env_xy]), barb_back + 1.0)
+        m3d.Manifold.extrude(m3d.CrossSection([[(-z_off, y_off) for (y_off, z_off) in barb_cham_yz]]), barb_back + 1.0)
         .rotate([0.0, 90.0, 0.0])
-        .translate([barb_start - 0.1, 0.0, c])
+        .translate([barb_start - 0.5, 0.0, c])
     )
-    shank_straight = shank_oct ^ m3d.Manifold.cube([barb_start + 0.4, dia + 2.0, h_oct + 2.0], center=True).translate(
-        [(barb_start - 0.2) / 2.0, 0.0, c]
+    shank_straight = shank_oct ^ m3d.Manifold.cube([barb_start + 0.45, dia + 2.0, h_oct + 2.0], center=True).translate(
+        [(barb_start - 0.35) / 2.0, 0.0, c]
     )
-    barb_tip = barb_raw ^ barb_env
-    full_pin = head + shank_straight + barb_tip
-    slot_w = max(0.72, min(1.5, dia * 0.23))
-    slot_len = min(15.0, max(8.0, shank_len * 0.50))
+    full_pin = head + shank_straight + (barb_raw ^ barb_env)
+    slot_w = max(0.8, 2.0 * (barb_extra - 0.10) + 0.2)
+    slot_len = min(16.0, max(8.0, shank_len * 0.45))
     slot = m3d.Manifold.cube([slot_len + 1.0, slot_w, h_oct + 2.0], center=True).translate(
         [shank_len - slot_len / 2.0 + 0.5, 0.0, c]
     )
     return full_pin - slot
 
 
-def build_manual_servo_bay_adapter() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 17 ($0 Hardware Manual Kit): Drop-in Manual Tilt Pivot & 15°/30°/45°/60° Index Hub.
+def make_snap_pin(
+    dia: float, grip: float, *, flush: bool = False, barb_extra: float = 0.50, barb_back: float = 3.2, slack: float = 0.25,
+    head_w: float = 7.6, head_len: float = 3.0,
+) -> m3d.Manifold:
+    """Printed snap pin that clamps a joint of thickness `grip` (head seat to barb seat, both in mm).
 
-    Slides cleanly into 04b_tower_servo's 40.8×20.6mm servo pocket (Y = -155.5..-145.5mm) so you can lock your
-    iPhone U-yoke arm at rock-solid 15° / 30° / 45° / 60° scan rings with ZERO servo, then pop it
-    out and bolt in the DS3225/DS3235 servo whenever you upgrade to motorized!
-    Prints flat on its Y=-161.5 rear flange face (0.0 mm² unsupported overhang).
+    flush=True gives a 90° flat head that sits inside an M4 countersink (Ø8.8 x 2.25 mm); `grip` is then
+    measured from the flush surface. Both styles print lying flat, so the layers run along the pin.
     """
-    z_piv = PARAMS["pivot_z"]  # 88.0 mm
-    sx_off = PARAMS["servo_spline_x_offset"]  # +10.0 mm
+    r = dia / 2.0
+    c = r * math.cos(math.radians(22.5))
+    if flush:
+        slack = min(slack, 0.15)
+    shank = grip + slack + barb_back
+    if not flush:
+        return _make_oct_pin(dia, shank, head_w, head_len, split_barb=True, barb_extra=barb_extra, barb_back=barb_back)
+    body = _make_oct_pin(dia, shank, dia, 0.5, split_barb=True, barb_extra=barb_extra, barb_back=barb_back)
+    body = body ^ m3d.Manifold.cube([shank + 2.0, 20.0, 20.0]).translate([0.15, -10.0, -5.0])
+    # The head is a flat slab inside a round countersink, so its corners (not its width) must follow the cone
+    xs = (0.15, 0.55, 0.95, 1.35, 1.68)
+    half = [math.sqrt((4.30 - x) ** 2 - c * c) for x in xs]
+    cone = [(x, -h) for x, h in zip(xs, half, strict=True)] + [(x, h) for x, h in zip(reversed(xs), reversed(half), strict=True)]
+    return body + m3d.Manifold.extrude(m3d.CrossSection([cone]), 2.0 * c)
+
+
+def build_manual_servo_bay_adapter() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 17 ($0 Hardware Manual Kit): Plain tilt pivot that fills the servo pocket of 04b_tower_servo.
+
+    The tilt angle is locked on the other side, by a pin straight through 04c into 05b. The earlier version locked
+    here, through a Ø6.12 mm printed axle, which put about 39 MPa of shear on the axle's D-flat (PLA fails near 33).
+    Prints flat on its rear flange face. Swap it for the DS3225/DS3235 servo to motorize.
+    """
+    z_piv = PARAMS["pivot_z"]
+    sx_off = PARAMS["servo_spline_x_offset"]
     y_rear_flange = PARAMS["servo_tower_outer_y"] - 6.0  # -161.5 mm
 
-    # Local print coords: X = world X, Y_loc = -(world Z - z_piv), Z_loc = world Y - y_rear_flange
-    # 1. Rear flange (Z_loc = 0..5.8mm -> world Y = -161.5..-155.7mm, +0.2mm clear of 04b outer face at -155.5!)
-    flange_rect = rounded_rect_prism(58.0, 26.0, 5.8, r=5.0, z0=0.0, segs=8).translate([sx_off, 0.0, 0.0])
-    dial_disc = m3d.Manifold.cylinder(5.8, 29.5, 29.5, quality=72)
-    rear_flange = flange_rect + dial_disc
-
-    # 2. Pocket plug (Z_loc = 5.6..16.4mm -> world Y = -155.9..-145.1mm; 40.2×20.0mm fits 40.8×20.6mm pocket!)
+    rear_flange = rounded_rect_prism(58.0, 26.0, 5.8, r=5.0, z0=0.0, segs=8).translate([sx_off, 0.0, 0.0])
     plug = rounded_rect_prism(40.2, 20.0, 10.8, r=2.0, z0=5.6, segs=6).translate([sx_off, 0.0, 0.0])
-
-    # 3. Front coaxial pivot boss (Z_loc = 16.2..23.1mm -> world Y = -145.3..-138.4mm, +0.4mm clear of 05a!)
-    front_cone = m3d.Manifold.cylinder(2.4, 9.8, 12.0, quality=56).translate([0.0, 0.0, 16.2])
-    front_boss = m3d.Manifold.cylinder(4.5, 12.0, 11.5, quality=56).translate([0.0, 0.0, 18.6])
-
-    body = rear_flange + plug + front_cone + front_boss
-
-    cuts_world_aligned: List[m3d.Manifold] = [
-        m3d.Manifold.cylinder(30.0, 3.225, 3.225, quality=40).translate([0.0, 0.0, -2.0])
-    ]
+    # Pivot boss: the 9.8 mm root stays inside the 20 mm plug; its 45° flare prints without support
+    boss = (
+        m3d.Manifold.cylinder(2.4, 9.8, 12.0, quality=56).translate([0.0, 0.0, 16.2])
+        + m3d.Manifold.cylinder(4.5, 12.0, 11.5, quality=56).translate([0.0, 0.0, 18.6])
+    )
+    cuts = [m3d.Manifold.cylinder(30.0, 3.20, 3.20, quality=40).translate([0.0, 0.0, -2.0])]
     for bx in (sx_off - 24.75, sx_off + 24.75):
         for by in (-5.0, 5.0):
-            cuts_world_aligned.append(m3d.Manifold.cylinder(10.0, 1.65, 1.65, quality=20).translate([bx, by, -1.0]))
-    for elev_deg in (15.0, 30.0, 45.0, 60.0):
-        rad = math.radians(elev_deg)
-        hx = -24.0 * math.cos(rad)
-        hy = -24.0 * math.sin(rad)
-        cuts_world_aligned.append(m3d.Manifold.cylinder(10.0, 2.15, 2.15, quality=24).translate([hx, hy, -1.0]))
-
-    adapter_print = body - union_all(cuts_world_aligned)
+            cuts.append(m3d.Manifold.cylinder(10.0, 1.65, 1.65, quality=20).translate([bx, by, -1.0]))
+    adapter_print = (rear_flange + plug + boss) - union_all(cuts)
     adapter_asm = adapter_print.rotate([-90.0, 0.0, 0.0]).translate([0.0, y_rear_flange, z_piv])
     return adapter_asm, adapter_print
 
 
+def make_grip_pin(dia: float, shank: float, head_w: float = 16.0, head_len: float = 12.0) -> m3d.Manifold:
+    """Pull-out lock pin: octagonal shank with a tapered nose and a wide grip head. Prints lying flat."""
+    return _make_oct_pin(dia, shank, head_w, head_len, split_barb=False)
+
+
 def _build_manual_tilt_subparts() -> Dict[str, m3d.Manifold]:
-    """Return local print-ready subparts for the 3-piece horizontal-strength manual tilt drive + M8 retainer."""
-    # 1. Manual Tilt Knob Wheel (Ø58mm grip wheel + 5.0mm M3-clearing nose, R=24.0mm lock hole, keyed octagonal bore)
-    knob_wheel = m3d.Manifold.cylinder(8.0, 29.0, 29.0, quality=64)
-    knob_nose = m3d.Manifold.cylinder(5.2, 10.5, 10.5, quality=48).translate([0.0, 0.0, 7.8])
-    flutes = [
-        m3d.Manifold.cylinder(10.0, 2.4, 2.4, quality=16)
-        .translate([29.4 * math.cos(math.radians(i * 30.0)), 29.4 * math.sin(math.radians(i * 30.0)), -1.0])
-        for i in range(12)
-    ]
-    lock_hole = m3d.Manifold.cylinder(10.0, 2.15, 2.15, quality=24).translate([-24.0, 0.0, -1.0])
-    oct_bore = m3d.Manifold.extrude(m3d.CrossSection([_oct_cross_section_2d(3.21)]), 16.0).translate([0.0, 0.0, -1.5])
-    key_slot = m3d.Manifold.cube([2.35, 4.6, 16.0], center=True).translate([0.0, -2.3, 6.5])
-    knob_part = (knob_wheel + knob_nose) - union_all(flutes) - lock_hole - oct_bore - key_slot
-
-    # 2. Horizontal-Printed Continuous Ø6.12mm Keyed Tilt Axle (0.0mm² overhang, continuous longitudinal strands!)
-    #    Axis along +X from x=0 (knob rear Y=-174.5) to x=55.7 (snap barb tip Y=-118.8)
-    #    CRITICAL FIX: d_flat_cut stops cleanly at x=51.0 BEFORE the split snap barb (x=51.9..55.7) so BOTH
-    #    +Y and -Y retention barbs stay 100% intact & symmetric (0.0mm asymmetry!), AND the coupler torque zone
-    #    is backed by solid D-flat geometry!
-    axle_dia = 6.12
-    r_ax = axle_dia / 2.0
-    c_ax = r_ax * math.cos(math.radians(22.5))  # 2.827 mm
-    axle_len = 55.7
-    # Build solid unslotted pin base first so we control exact slot length (only in barb tip x=49.5..55.7!)
-    axle_solid = _make_oct_pin(
-        dia=axle_dia, shank_len=axle_len, head_w=12.0, head_len=3.5, split_barb=False
-    )
-    # Add symmetric double-sided snap barb at tip x = [51.9 .. 55.7]
-    barb_start = axle_len - 3.8
-    barb_r = r_ax + 0.35
-    barb_env = (
-        m3d.Manifold.hull_points(
-            [[0.0, sy * r_ax, sz] for sy in (-1.0, 1.0) for sz in (0.0, 2.0 * c_ax)]
-            + [[0.45, sy * barb_r, sz] for sy in (-1.0, 1.0) for sz in (0.0, 2.0 * c_ax)]
-            + [[1.3, sy * barb_r, sz] for sy in (-1.0, 1.0) for sz in (0.0, 2.0 * c_ax)]
-            + [[3.8, sy * (r_ax * 0.72), sz] for sy in (-1.0, 1.0) for sz in (0.0, 2.0 * c_ax)]
-        )
-        .translate([barb_start, 0.0, 0.0])
-    )
-    barb_oct = (
-        m3d.Manifold.extrude(m3d.CrossSection([_oct_cross_section_2d(barb_r)]), 4.2)
-        .rotate([0.0, 90.0, 0.0])
-        .translate([barb_start - 0.1, 0.0, c_ax])
-    )
-    barb_tip = barb_oct ^ barb_env
-    axle_base = (axle_solid ^ m3d.Manifold.cube([barb_start + 4.0, axle_dia + 2.0, 2.0 * c_ax + 2.0], center=True).translate([(barb_start - 3.5) / 2.0, 0.0, c_ax])) + barb_tip
-    # Top orientation key rib inside knob wheel (x=0..12.4)
-    key_rib = m3d.Manifold.cube([12.4, 2.0, 2.0], center=True).translate([6.2, 0.0, 2.0 * c_ax + 0.45])
-    # D-flat strictly inside coupler zone (x = 45.2..51.8 -> clears coupler 46.5..51.5 and stops BEFORE snap barbs at x=51.9!)
-    d_flat_y = c_ax - 0.65  # 2.177 mm
-    d_flat_cut = m3d.Manifold.cube([6.6, 4.0, 2.0 * c_ax + 4.0], center=True).translate([48.5, d_flat_y + 2.0, c_ax])
-    # Compliance slot (length 10.5mm, centered on Y=0 -> <1.2% PLA strain while preserving solid +Y/-Y barbs!)
-    axle_slot = m3d.Manifold.cube([11.5, 1.25, 2.0 * c_ax + 2.0], center=True).translate([axle_len - 5.25, 0.0, c_ax])
-    tilt_axle = (axle_base + key_rib) - d_flat_cut - axle_slot
-
-    # 3. 4-Peg Keyed Drive Coupler (Ø23mm × 5.0mm disc + 4× Ø2.94mm pegs engaging ALL 4 slots of 05a!)
-    coupler_disc = m3d.Manifold.cylinder(5.0, 11.5, 11.5, quality=48)
-    c_pegs = [
-        m3d.Manifold.cylinder(8.5, 1.47, 1.38, quality=20)
-        .translate([7.5 * math.cos(math.radians(a)), 7.5 * math.sin(math.radians(a)), 4.8])
-        for a in (45.0, 135.0, 225.0, 315.0)
-    ]
-    c_oct = m3d.Manifold.extrude(m3d.CrossSection([_oct_cross_section_2d(3.21)]), 8.0).translate([0.0, 0.0, -1.5])
-    c_d_blocker = m3d.Manifold.cube([4.0, 10.0, 8.0], center=True).translate([-(d_flat_y + 0.14) - 2.0, 0.0, 2.5])
-    coupler_part = (coupler_disc + union_all(c_pegs)) - (c_oct - c_d_blocker)
-
-    # 4. Elevation Angle Lock Pin (Ø3.95mm octagonal, 18.5mm shank seats flush through knob + 5mm standoff + 5.5mm adapter!)
-    lock_pin = _make_oct_pin(dia=3.95, shank_len=18.5, head_w=11.0, head_len=9.0, split_barb=False)
-
-    # 5. Heavy-Duty Octagonal M8 Idler Pivot Pin (Ø7.90mm, 15.0mm compliance slot -> ~0.7% PLA strain, hand-snappable!)
-    #    + Enlarged Ø20.5mm M8 Retaining Washer (cleanly bridges 04c's Ø18.0mm bore!)
-    m8_pin = _make_oct_pin(dia=7.90, shank_len=31.0, head_w=14.0, head_len=6.5, split_barb=True, barb_extra=0.42, barb_back=3.7)
-    m8_washer = (
-        m3d.Manifold.cylinder(2.5, 10.25, 10.25, quality=48)
-        - m3d.Manifold.cylinder(4.5, 4.125, 4.125, quality=32).translate([0.0, 0.0, -1.0])
-    )
-
-    # 6. Exact-length octagonal M4 structural snap pins (Ø4.00mm, 7.6×3.0mm recessed head) & M3 adapter snap pins (Ø3.02mm)
-    m4_10 = _make_oct_pin(4.00, 13.6, 7.6, 3.0, split_barb=True, barb_extra=0.32, barb_back=3.2)  # 10mm crossbar lap
-    m4_14 = _make_oct_pin(4.00, 17.8, 7.6, 3.0, split_barb=True, barb_extra=0.35, barb_back=3.2)  # 14.2mm ped<->rail (recessed)
-    m4_18 = _make_oct_pin(4.00, 21.6, 7.6, 3.0, split_barb=True, barb_extra=0.35, barb_back=3.2)  # 18mm cradle<->crossbar
-    m4_20 = _make_oct_pin(4.00, 23.6, 7.6, 3.0, split_barb=True, barb_extra=0.35, barb_back=3.2)  # 20mm arm<->crossbar
-    m4_22 = _make_oct_pin(4.00, 25.6, 7.6, 3.0, split_barb=True, barb_extra=0.35, barb_back=3.2)  # 22mm rail<->tower (recessed)
-    m3_16 = _make_oct_pin(3.02, 19.6, 6.6, 3.0, split_barb=True, barb_extra=0.30, barb_back=3.2)  # 16mm 04b<->17 adapter
-
+    """Print-ready hardware for the compact manual kit. Grip lengths are measured seat to seat."""
     return {
-        "knob": knob_part,
-        "tilt_axle": tilt_axle,
-        "coupler": coupler_part,
-        "lock_pin": lock_pin,
-        "m8_pin": m8_pin,
-        "m8_washer": m8_washer,
-        "m4_10": m4_10,
-        "m4_14": m4_14,
-        "m4_18": m4_18,
-        "m4_20": m4_20,
-        "m4_22": m4_22,
-        "m3_16": m3_16,
+        # 23.1 mm adapter + 0.4 mm gap + 10 mm arm
+        "tilt_pivot": _make_oct_pin(6.10, 33.5 + 0.35 + 3.8, 12.0, 4.0, split_barb=True, barb_extra=0.50, barb_back=3.8),
+        # 18 mm tower + 8 mm gap + 9 mm of the 10 mm arm
+        "lock_pin": make_grip_pin(5.90, 35.0),
+        # 10 mm arm + 8 mm spacer + 6.3 mm bushing + 2.5 mm washer
+        "m8_pin": _make_oct_pin(7.90, 27.3 + 3.7, 14.0, 6.5, split_barb=True, barb_extra=0.55, barb_back=3.7),
+        "m8_washer": (
+            m3d.Manifold.cylinder(2.5, 8.60, 8.60, quality=48)  # inside the Ø18 bore of 04c
+            - m3d.Manifold.cylinder(4.5, 4.125, 4.125, quality=32).translate([0.0, 0.0, -1.0])
+        ),
+        # Crossbar lap: 10 mm stack, but both faces are countersunk so the barb seats 1.9 mm inside the rear face
+        "m4_lap": make_snap_pin(4.00, 8.1, flush=True),
+        "m4_14": make_snap_pin(4.00, 14.1),   # pedestal <-> rail (head recessed)
+        "m4_18": make_snap_pin(4.00, 18.0),   # cradle <-> crossbar
+        "m4_20": make_snap_pin(4.00, 20.0),   # arm <-> crossbar
+        "m4_21": make_snap_pin(4.00, 21.2),   # rail <-> tower (head recessed)
+        # Runs loose on purpose (0.5 mm): it is the axle of the hold-down, not a clamp
+        "center_pin": make_snap_pin(4.00, PARAMS["platter_top_z"] - PARAMS["holddown_seat_z"] + 0.45, flush=True),
+        "m3_16": make_snap_pin(3.02, 16.0, barb_extra=0.40, head_w=6.6),  # 04b <-> 17
     }
 
 
+# Compact manual fastener schedule: key -> (needed, spares, where it goes)
+COMPACT_PIN_SCHEDULE: Dict[str, Tuple[int, int, str]] = {
+    "m4_14": (8, 2, "pedestal 01 to rails 04a, pushed up from below"),
+    "m4_21": (8, 2, "rails 04a to towers 04b / 04c, pushed up from below"),
+    "m4_lap": (4, 1, "crossbar half-lap 05c, flush head on the phone side"),
+    "m4_18": (4, 1, "cradle 06 to crossbar 05c"),
+    "m4_20": (4, 1, "arms 05a / 05b to crossbar 05c"),
+    "m3_16": (4, 1, "pivot block 17 to tower 04b"),
+    "center_pin": (1, 1, "platter hold-down, down through the platter centre and the spindle"),
+    "tilt_pivot": (1, 1, "through 17 into arm 05a"),
+    "m8_pin": (1, 1, "through arm 05b, spacer 05d and bushing 16 in tower 04c"),
+    "m8_washer": (1, 0, "behind the bushing, under the barb of the 8 mm pivot pin"),
+    "lock_pin": (1, 1, "tilt lock, through tower 04c into arm 05b"),
+}
+
+
+def _longest(body: m3d.Manifold) -> float:
+    b = body.bounding_box()
+    return round(max(b[3] - b[0], b[4] - b[1], b[5] - b[2]), 1)
+
+
+def layout_bodies(bodies: List[m3d.Manifold], max_w: float, gap: float = 3.0) -> m3d.Manifold:
+    """Shelf-pack separate bodies onto Z=0, tallest footprint first, within max_w of width."""
+    placed = []
+    items = []
+    for b in bodies:
+        bb = b.bounding_box()
+        if bb[3] - bb[0] > bb[4] - bb[1]:  # stand long pins along Y
+            b = b.rotate([0.0, 0.0, 90.0])
+            bb = b.bounding_box()
+        items.append((bb[4] - bb[1], bb[3] - bb[0], b.translate([-bb[0], -bb[1], -bb[2]])))
+    items.sort(key=lambda t: (-round(t[0], 2), -round(t[1], 2)))
+    x = y = row_h = 0.0
+    for h, w, b in items:
+        if x + w > max_w + 1e-6:
+            x, y, row_h = 0.0, y + row_h + gap, 0.0
+        placed.append(b.translate([x, y, 0.0]))
+        x += w + gap
+        row_h = max(row_h, h)
+    out = union_all(placed)
+    bb = out.bounding_box()
+    return out.translate([-(bb[0] + bb[3]) / 2.0, -(bb[1] + bb[4]) / 2.0, 0.0])
+
+
+def fit_test_bodies() -> List[m3d.Manifold]:
+    """Small samples of the shared fits: M4 snap joint, 608 bushing in its socket and on the spindle."""
+    d = PARAMS["bearing_od_pocket"] / 2.0
+    r_sp = PARAMS["bearing_id_spindle"] / 2.0
+    lower = rounded_rect_prism(20.0, 20.0, 10.0, r=3.0) - union_all([
+        m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([0.0, 0.0, -1.0]),
+        m3d.Manifold.cylinder(4.0, 4.40, 4.40, quality=32).translate([0.0, 0.0, -0.2]),
+        m3d.Manifold.cylinder(2.25, 4.40, 2.15, quality=32).translate([0.0, 0.0, 3.8]),
+    ])
+    upper = rounded_rect_prism(20.0, 20.0, 8.0, r=3.0) - m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([0.0, 0.0, -1.0])
+    socket = revolve_profile([(9.0, 0.0), (15.0, 0.0), (15.0, 9.0), (d, 9.0), (d, 2.2), (9.0, 2.2)], segments=96)
+    spindle = revolve_profile([(0.0, 0.0), (13.0, 0.0), (13.0, 3.0), (5.8, 3.0), (5.8, 5.0), (r_sp, 5.0), (r_sp, 10.9), (r_sp - 0.7, 11.6), (0.0, 11.6)], segments=96)
+    bushing, _pair = build_zero_hw_608_bushings()
+    return [lower, upper, make_snap_pin(4.00, 14.1), socket, spindle, bushing]
+
+
 def build_manual_hardware_kit() -> m3d.Manifold:
-    """Part 18 ($0 Hardware Manual Kit): Complete, 100% verified 45°-octagonal flat-printed hardware plate!
-
-    Every single pin & axle uses an exact 45°-octagonal cross-section strictly inscribed inside its mating
-    round hole (0.0mm² overhang, continuous longitudinal PLA strength, zero corner interference!) and covers
-    ALL 33 joints with exact stack lengths + spares:
-      - 1× Manual Tilt Knob Wheel (Ø58mm + 5mm M3-clearing nose, R=24mm lock hole, keyed octagonal bore)
-      - 2× Horizontal-Printed Continuous Ø6.12mm Keyed Tilt Axles (1 active + 1 spare; axial split-barb lock!)
-      - 1× 4-Peg Keyed Drive Coupler (engages all 4 horn slots of 05a + D-flat keyed bore)
-      - 2× Octagonal Elevation Angle Lock Pins (18.5mm flush fit; 1 active + 1 spare)
-      - 1× Heavy-Duty Octagonal M8 Idler Pivot Pin (31mm) + 1× Ø15×2.5mm M8 Retaining Washer
-      - 35× Exact-Fit Octagonal M4 Split-Barb Snap Pins grouped by length row (5×10mm, 10×14mm, 5×18mm, 5×20mm, 10×22mm)
-      - 5× Exact-Fit Octagonal M3 Split-Barb Snap Pins (16mm stack for 17 <-> 04b; 4 active + 1 spare)
-    """
+    """Part 18 ($0 Hardware Manual Kit): every printed pin for the compact manual build, with spares."""
     sp = _build_manual_tilt_subparts()
-    kit_parts: List[m3d.Manifold] = []
-
-    # Top-left quadrant: Knob Wheel, 4-Peg Coupler, M8 Backing Washer
-    kit_parts.append(sp["knob"].translate([-66.0, 56.0, 0.0]))
-    kit_parts.append(sp["coupler"].translate([-18.0, 68.0, 0.0]))
-    kit_parts.append(sp["m8_washer"].translate([-18.0, 42.0, 0.0]))
-
-    # Top-right quadrant: 2× Horizontal Keyed Tilt Axles, 2× M8 Idler Pins (1 active + 1 spare), 2× Lock Pins, 5× M3 Pins
-    kit_parts.append(sp["tilt_axle"].translate([6.0, 80.0, 0.0]))
-    kit_parts.append(sp["tilt_axle"].translate([6.0, 64.0, 0.0]))
-    kit_parts.append(sp["m8_pin"].translate([6.0, 46.0, 0.0]))
-    kit_parts.append(sp["m8_pin"].translate([6.0, 28.0, 0.0]))
-    kit_parts.append(sp["lock_pin"].translate([56.0, 46.0, 0.0]))
-    kit_parts.append(sp["lock_pin"].translate([56.0, 28.0, 0.0]))
-    for idx in range(5):
-        kit_parts.append(sp["m3_16"].translate([6.0 + idx * 0.0, 12.0 - idx * 9.0, 0.0]))
-
-    # Bottom-left & bottom-right organized length rows for all 35× M4 pins (vertical along +Y, >=11mm pitch):
-    # Row 1 (Y=-2..+18): 5× M4-10 (crossbar half-lap) + 5× M4-18 (cradle<->crossbar)
-    for col in range(5):
-        kit_parts.append(sp["m4_10"].rotate([0.0, 0.0, 90.0]).translate([-88.0 + col * 11.5, -2.0, 0.0]))
-    for col in range(5):
-        kit_parts.append(sp["m4_18"].rotate([0.0, 0.0, 90.0]).translate([-88.0 + col * 11.5, -34.0, 0.0]))
-
-    # Row 2 (Y=-68..-38): 10× M4-14 (8× pedestal<->rail + 2 spares)
-    for col in range(10):
-        kit_parts.append(sp["m4_14"].rotate([0.0, 0.0, 90.0]).translate([-88.0 + col * 11.5, -62.0, 0.0]))
-
-    # Row 3 (Y=-96..-64): 5× M4-20 (4× arm<->crossbar + 1 spare) at right of M3 column
-    for col in range(5):
-        kit_parts.append(sp["m4_20"].rotate([0.0, 0.0, 90.0]).translate([36.0 + col * 11.5, -24.0, 0.0]))
-
-    # Row 4 (Y=-96..-68): 10× M4-22 (8× rail<->tower + 2 spares)
-    for col in range(10):
-        kit_parts.append(sp["m4_22"].rotate([0.0, 0.0, 90.0]).translate([-18.0 + col * 11.5, -96.0, 0.0]))
-
-    return union_all(kit_parts)
+    bodies: List[m3d.Manifold] = []
+    for key, (need, spare, _where) in COMPACT_PIN_SCHEDULE.items():
+        bodies.extend([sp[key]] * (need + spare))
+    return layout_bodies(bodies, 190.0)
 
 
 def generate_all() -> Dict:
@@ -1618,7 +1641,7 @@ def generate_all() -> Dict:
     assert len(manifold_to_trimesh(cage_mf).split(only_watertight=False)) == 1, "Ball cage must be 1 solid ring!"
     assert len(manifold_to_trimesh(pedestal_mf).split(only_watertight=False)) == 1, "Pedestal base must be 1 solid body!"
 
-    glide_seated = glide_r64_mf.translate([0.0, 0.0, PARAMS["ball_center_z"] - 3.07])
+    glide_seated = glide_r64_mf.translate([0.0, 0.0, PARAMS["ball_center_z"] - 3.18])
     assert float((glide_seated ^ pedestal_mf).volume()) < 0.01, "$0 glide ring collides with pedestal!"
     assert float((glide_seated ^ platter_asm).volume()) < 0.01, "$0 glide ring collides with platter!"
 
@@ -1626,72 +1649,71 @@ def generate_all() -> Dict:
     assert float((bushing_turntable ^ pedestal_mf).volume()) < 0.01, "$0 turntable 608 bushing collides with pedestal!"
     assert float((bushing_turntable ^ platter_asm).volume()) < 0.01, "$0 turntable 608 bushing collides with platter!"
 
-    bushing_idler = bushing_one_mf.rotate([-90.0, 0.0, 0.0]).translate([0.0, 145.6, PARAMS["pivot_z"]])
+    bushing_idler = bushing_one_mf.rotate([-90.0, 0.0, 0.0]).translate([0.0, 146.1, PARAMS["pivot_z"]])
     assert float((bushing_idler ^ tower_idler_asm).volume()) < 0.01, "$0 idler 608 bushing collides with idler tower!"
 
     assert float((manual_adapter_asm ^ tower_servo_asm).volume()) < 0.05, "$0 manual tilt adapter collides with servo tower!"
     assert float((manual_adapter_asm ^ arm_servo_asm).volume()) < 0.05, "$0 manual tilt adapter collides with yoke arm!"
     assert float((manual_adapter_asm ^ platter_asm.rotate([0.0, 0.0, 45.0])).volume()) < 0.05, "$0 manual tilt adapter collides with rotating platter!"
 
-    # 5b. Full $0 Manual Kit Assembly Verification (all octagonal pins, horizontal keyed tilt axle,
-    #     4-peg drive coupler, M3-clearing knob wheel, all 4 lock angles 15°/30°/45°/60°, M8 washer & desk flatness!)
+    # 5b. Manual kit: every printed pin in its assembled position, and the tilt lock at all four angles
     sp_m = _build_manual_tilt_subparts()
-    c_ax = (6.12 / 2.0) * math.cos(math.radians(22.5))
-    c_m3 = (3.02 / 2.0) * math.cos(math.radians(22.5))
-    c_lk = (3.95 / 2.0) * math.cos(math.radians(22.5))
-    c_m4 = (4.00 / 2.0) * math.cos(math.radians(22.5))
-    c_m8 = (7.90 / 2.0) * math.cos(math.radians(22.5))
-    arm_r = PARAMS["arm_radius_mm"]
-    y_ad_rear = y_t_out - 6.0   # -161.5 mm
-    y_kn_rear = y_ad_rear - 13.0  # -174.5 mm
 
+    def _axis(mf: m3d.Manifold, dia: float) -> m3d.Manifold:
+        return mf.translate([0.0, 0.0, -(dia / 2.0) * math.cos(math.radians(22.5))])
+
+    y_ad_rear = y_t_out - 6.0
     m3_asm = union_all([
-        sp_m["m3_16"].translate([0.0, 0.0, -c_m3]).rotate([0.0, 0.0, 90.0]).translate([bx, y_ad_rear, z_piv + sz * 5.0])
+        _axis(sp_m["m3_16"], 3.02).rotate([0.0, 0.0, 90.0]).translate([bx, y_ad_rear, z_piv + sz * 5.0])
         for bx in (-14.75, 34.75)
         for sz in (-1.0, 1.0)
     ])
-    knob_asm = sp_m["knob"].rotate([-90.0, 0.0, 0.0]).translate([0.0, y_kn_rear, z_piv])
-    axle_asm = sp_m["tilt_axle"].translate([0.0, 0.0, -c_ax]).rotate([0.0, 0.0, 90.0]).translate([0.0, y_kn_rear, z_piv])
-    coupler_asm = sp_m["coupler"].rotate([90.0, 0.0, 0.0]).translate([0.0, -123.0, z_piv])
-    m8_washer_asm = sp_m["m8_washer"].rotate([-90.0, 0.0, 0.0]).translate([0.0, 152.4, z_piv])
-    m8_pin_asm = sp_m["m8_pin"].translate([0.0, 0.0, -c_m8]).rotate([0.0, 0.0, 90.0]).translate([0.0, 128.0, z_piv])
-
+    tilt_asm = _axis(sp_m["tilt_pivot"], 6.10).rotate([0.0, 0.0, 90.0]).translate([0.0, y_ad_rear, z_piv])
+    m8_washer_asm = sp_m["m8_washer"].rotate([-90.0, 0.0, 0.0]).translate([0.0, 152.6, z_piv])
+    assert float((m8_washer_asm ^ (tower_idler_asm + bushing_idler)).volume()) < 0.01, "Pivot washer does not fit the tower bore!"
+    assert float((spacer_asm ^ bushing_idler).volume()) < 0.01, "Spacer collides with the tilt bushing!"
+    m8_pin_asm = _axis(sp_m["m8_pin"], 7.90).rotate([0.0, 0.0, 90.0]).translate([0.0, 128.0, z_piv])
     assert float((m3_asm ^ (manual_adapter_asm + tower_servo_asm)).volume()) < 0.01, "M3 adapter snap pins collide!"
-    assert float((knob_asm ^ (manual_adapter_asm + m3_asm + tower_servo_asm)).volume()) < 0.01, "Tilt knob collides with adapter or M3 pins!"
-    assert float((axle_asm ^ (knob_asm + manual_adapter_asm + arm_servo_asm + coupler_asm)).volume()) < 0.01, "Tilt axle collides!"
-    assert float((coupler_asm ^ arm_servo_asm).volume()) < 0.01, "4-peg coupler collides with arm 05a!"
+    assert float((tilt_asm ^ (manual_adapter_asm + arm_servo_asm + m3_asm)).volume()) < 0.01, "Tilt pivot pin collides!"
     assert float((m8_pin_asm ^ (arm_idler_asm + spacer_asm + bushing_idler + m8_washer_asm + tower_idler_asm)).volume()) < 0.01, "M8 idler pin collides!"
-    lp_base = sp_m["lock_pin"].translate([0.0, 0.0, -c_lk]).rotate([0.0, 0.0, 90.0])
-    for elev_deg in (15.0, 30.0, 45.0, 60.0):
+    lock_r = PARAMS["tilt_lock_r"]
+    for elev_deg in PARAMS["tilt_lock_degs"]:
         rad = math.radians(elev_deg)
-        knob_rot = knob_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev_deg, 0.0]).translate([0.0, 0.0, z_piv])
-        lp_asm = lp_base.translate([-24.0 * math.cos(rad), y_kn_rear, z_piv + 24.0 * math.sin(rad)])
-        assert float((lp_asm ^ (knob_rot + manual_adapter_asm + tower_servo_asm + m3_asm)).volume()) < 0.01, f"Lock pin collides at {elev_deg}°!"
-
-    # Recessed bottom-up M4 pins must sit >=0.75mm above desk (Z=0) with 0.000mm³ interference!
-    m4_14_z = sp_m["m4_14"].translate([0.0, 0.0, -c_m4]).rotate([0.0, -90.0, 0.0])
+        lp_asm = _axis(sp_m["lock_pin"], 5.90).rotate([0.0, 0.0, -90.0]).translate(
+            [-lock_r * math.cos(rad), 164.0, z_piv + lock_r * math.sin(rad)]
+        )
+        arm_rot = arm_idler_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev_deg, 0.0]).translate([0.0, 0.0, z_piv])
+        assert float((lp_asm ^ (arm_rot + tower_idler_asm + m8_pin_asm)).volume()) < 0.01, f"Lock pin collides at {elev_deg}°!"
+        # Nudging the arm 3° either way must hit the pin: proves the pin really locks the arm
+        for off in (-3.0, 3.0):
+            arm_off = arm_idler_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev_deg + off, 0.0]).translate([0.0, 0.0, z_piv])
+            assert float((lp_asm ^ arm_off).volume()) > 5.0, f"Lock pin does not hold the arm at {elev_deg}°!"
+    m4_14_z = _axis(sp_m["m4_14"], 4.0).rotate([0.0, -90.0, 0.0])
     pins_ped_rail = union_all([
-        m4_14_z.translate([bx, sy * by, 3.8])
+        m4_14_z.translate([bx, sy * by, 3.9])
         for sy in (-1.0, 1.0)
         for bx in PARAMS["pedestal_ear_xs"]
         for by in PARAMS["pedestal_ear_ys"]
     ])
-    m4_22_z = sp_m["m4_22"].translate([0.0, 0.0, -c_m4]).rotate([0.0, -90.0, 0.0])
+    m4_21_z = _axis(sp_m["m4_21"], 4.0).rotate([0.0, -90.0, 0.0])
     pins_rail_tower = union_all([
-        m4_22_z.translate([bx, sy * by, 4.8])
+        m4_21_z.translate([bx, sy * by, 4.8])
         for sy in (-1.0, 1.0)
         for bx in PARAMS["tower_foot_xs"]
         for by in PARAMS["tower_foot_ys"]
     ])
-    assert float((pins_ped_rail ^ (pedestal_mf + rail_right_asm + rail_left_asm)).volume()) < 0.01, "M4-14 ped<->rail pins collide!"
-    assert float((pins_rail_tower ^ (rail_right_asm + rail_left_asm + tower_servo_asm + tower_idler_asm)).volume()) < 0.01, "M4-22 rail<->tower pins collide!"
-    assert pins_ped_rail.bounding_box()[2] >= 0.75 and pins_rail_tower.bounding_box()[2] >= 0.75, "Bottom M4 pin heads protrude below desk!"
-    # Gravity-seated + -0.30mm wear/sag Lazy Susan platter clearance check
-    platter_grav_wear = platter_asm.translate([0.0, 0.0, -0.55])
+    assert float((pins_ped_rail ^ (pedestal_mf + rail_right_asm + rail_left_asm)).volume()) < 0.01, "pedestal<->rail pins collide!"
+    assert float((pins_rail_tower ^ (rail_right_asm + rail_left_asm + tower_servo_asm + tower_idler_asm)).volume()) < 0.01, "rail<->tower pins collide!"
+    assert pins_ped_rail.bounding_box()[2] >= 0.75 and pins_rail_tower.bounding_box()[2] >= 0.75, "Bottom pin heads protrude below desk!"
+    center_asm = _axis(sp_m["center_pin"], 4.0).rotate([0.0, 90.0, 0.0]).translate([0.0, 0.0, PARAMS["platter_top_z"]])
+    assert float((center_asm ^ (pedestal_mf + platter_asm)).volume()) < 0.01, "Centre hold-down pin collides!"
+    assert float((center_asm.translate([0.0, 0.0, 1.5]) ^ pedestal_mf).volume()) > 0.5, "Centre pin does not hold the platter down!"
+    # Gravity-seated + wear/sag allowance
+    platter_grav_wear = platter_asm.translate([0.0, 0.0, -0.40])
     assert float((platter_grav_wear ^ pedestal_mf).volume()) < 0.01, "Gravity-seated/worn platter rubs pedestal!"
     assert float((platter_grav_wear ^ bushing_turntable).volume()) < 0.01, "Gravity-seated/worn platter rubs 608 bushing!"
-    assert len(manifold_to_trimesh(manual_hw_kit_mf).split(only_watertight=False)) == 49, "18_manual_hardware_kit must have 49 separate bodies (incl. spare M8 pin)!"
-    _ = arm_r
+    n_kit = sum(a + b for a, b, _ in COMPACT_PIN_SCHEDULE.values())
+    assert len(manifold_to_trimesh(manual_hw_kit_mf).split(only_watertight=False)) == n_kit, "18_manual_hardware_kit body count mismatch!"
 
     # 6. Dynamic 360° platter + involute pinion + pinion shroud + 15°–65° U-yoke + virtual cased iPhone 17 Pro Max!
     static_rig = union_all([m for _, m in static_named])
@@ -1747,6 +1769,7 @@ def generate_all() -> Dict:
     assert float((v_button ^ platter_asm.rotate([0.0, 0.0, 45.0])).volume()) < 0.05, "Start button collides with rotating platter!"
 
     parts = [
+        ("00_fit_test.stl", layout_bodies(fit_test_bodies(), 110.0), "PRINT FIRST: small fit samples (M4 snap joint, 608 bushing socket and spindle)"),
         ("01_pedestal_base.stl", pedestal_mf, "Studio pedestal base (shadow-line collar, rounded ears, 0mm² ceiling overhang, 4× rubber-foot rings, 53.5mm motor bay)"),
         ("01b_stepper_bridge_plate.stl", bridge_print, "3mm rounded stepper bridge plate (+1.5mm clear of pedestal, Ø22.6mm NEMA17 pilot + 28BYJ-48)"),
         ("01c_nema17_drop_spacer.stl", nema_spacer_mf, "Optional 10mm rounded NEMA17 spacer (keeps 24mm shaft 2.2mm below platter deck)"),
@@ -1764,16 +1787,17 @@ def generate_all() -> Dict:
         ("06_iphone_cradle_magsafe.stl", cradle_print, "Rounded open-screen & open-camera universal cradle (82×15mm fits cased Pro Max, 0mm² overhangs)"),
         ("07_electronics_pod.stl", pod_print, "Rounded R=8mm bolt-on electronics enclosure w/ 4× M3 lid bosses, -Y harness slot, USB-C & 2× rubber-foot rings"),
         ("08_ball_cage_6mm_x16.stl", cage_mf, "1.4mm narrow 16-ball separator cage (R=64±3.05mm, 0.000mm³ clearance verified)"),
-        ("09_nema17_riser_feet_x6.stl", risers_mf, "Optional 6× 38mm tapered riser feet (open ear + outrigger M4 bolts for NEMA 17)"),
+        ("09_nema17_riser_feet.stl", risers_mf, "NEMA 17 option: 10 risers, 38 mm, that key into the foot rings (4 pedestal, 4 rail, 2 pod)"),
         ("10_mat_edge_clips_x4.stl", clips_mf, "4× compliant snap-hook mat clips for 02_geared_platter exterior slots"),
         ("11_optical_led_ring_mount.stl", optical_ring_print, "Sculpted coaxial 4-LED Photometric Stereo & Ring-Light halo w/ tangentially faired standoff bosses"),
         ("12_electronics_pod_lid.stl", pod_lid_print, "NEW v3.0 Flush chamfered louvered electronics pod lid w/ Ø12.2mm Start Scan button bezel, status-LED viewport & 4× countersunk M3 mounts"),
         ("13_pinion_gear_shroud.stl", shroud_print, "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"),
         ("14_servo_rear_cap.stl", servo_cap_print, "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"),
-        ("15_zero_hw_glide_ring_r64.stl", glide_r64_mf, "Optional $0 Hardware Manual Kit: R=64mm 45° V-glide ring (drops into shared 01/02 raceway, 0.25mm clearance)"),
-        ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, "Optional $0 Hardware Manual Kit: 2× printable 608 bushings (1× turntable spindle, 1× +Y idler tower)"),
-        ("17_manual_servo_bay_adapter.stl", manual_adapter_print, "Optional $0 Hardware Manual Kit: Drop-in tilt pivot & 15°/30°/45°/60° lock hub for 04b_tower_servo (pop out to motorize!)"),
-        ("18_manual_hardware_kit_zero_hw.stl", manual_hw_kit_mf, "Optional $0 Hardware Manual Kit (48 parts): M3-clearing tilt knob, 2× horizontal keyed axles, 4-peg coupler, 2× lock pins, M8 pin+washer & 35× exact-length octagonal M4 + 5× M3 snap pins (0% supports)"),
+        ("15_zero_hw_glide_ring_r64.stl", glide_r64_mf, "Manual kit: R=64 mm 45° V-glide ring, rides at the same height as 6 mm balls"),
+        ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, "Manual kit: pair of printed 608 bushings"),
+        ("17_manual_servo_bay_adapter.stl", manual_adapter_print, "Manual kit: plain tilt pivot that fills the servo pocket of 04b (swap for the servo to motorize)"),
+        ("18_manual_hardware_kit_zero_hw.stl", manual_hw_kit_mf, "Printed fastener kit: snap pins for every joint, tilt pivot, 8 mm pivot pin, washer and tilt-lock pin, with spares"),
+        ("19_phone_clips_x4.stl", build_phone_clips_set(21.0, PHONE_CLIP_LENGTH), "4× snap-on clips that keep the phone in the cradle when the camera points down"),
     ]
 
     report_parts = []
@@ -1799,7 +1823,7 @@ def generate_all() -> Dict:
         if fname not in (
             "01c_nema17_drop_spacer.stl",
             "03b_pinion_16t_nema17.stl",
-            "09_nema17_riser_feet_x6.stl",
+            "09_nema17_riser_feet.stl",
             "15_zero_hw_glide_ring_r64.stl",
             "16_zero_hw_608_bushing_x2.stl",
             "17_manual_servo_bay_adapter.stl",
@@ -1841,6 +1865,7 @@ def generate_all() -> Dict:
             "all_stls_fit_220x220_bed": True,
             "status": "PASS",
         },
+        "fasteners": {k: {"needed": n, "spare": x, "length_mm": _longest(_build_manual_tilt_subparts()[k]), "where": w} for k, (n, x, w) in COMPACT_PIN_SCHEDULE.items()},
         "parts": report_parts,
         "total_estimated_pla_grams": total_g,
         "estimated_filament_cost_usd": round((total_g / 1000.0) * 18.0, 2),

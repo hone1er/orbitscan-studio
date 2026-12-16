@@ -5,15 +5,16 @@ Engineered for lightweight plastic parts up to 450 mm long (motorcycle floorboar
 trim panels, housings) while keeping EVERY single STL <= 212 x 212 mm so it prints 100%
 support-free on popular 220 x 220 mm+ 3D printers (Bambu Lab, Prusa, Creality, Voron, Elegoo, QIDI):
 
-  - Ø520 mm Modular Interlocking Platter (Clear Ø450 mm Scan Zone):
-      * `02a_xl_platter_hub_82t.stl`: Central 1-piece geared drive hub (Mod 2.0 82T involute gear,
-        608ZZ hub, 6mm ball V-raceway, stepped 0mm²-overhang half-lap perimeter rim w/ 16× M4 countersinks).
-        Reuses the exact Compact pedestal, motor bay, stepper bridge, 16T pinion, shroud, pod & Start button!
-      * `02b_xl_platter_rim_wedge_x8.stl`: 8× identical interlocking 45° rim wedges (R=90.4..260mm,
-        176.5 × 199.0 mm each) with vertical dovetail alignment keys, Ø450 mm & Ø492 mm 45° V-grooves,
-        and glass-flat underside roller track.
-      * `04d_xl_perimeter_roller_pod_x4.stl`: 4× bolt-on diagonal stabilizer outriggers holding horizontal
-        608ZZ bearings rolling smoothly under the Ø520 mm platter at R=215 mm (zero tip or wobble!).
+  - Ø520 mm modular platter (clear Ø450 mm scan zone), assembled entirely from above:
+      * `02a_xl_platter_hub_82t.stl`: central geared hub (Mod 2.0 82T gear, 608 hub, R64 V-race) with a 7 mm
+        flat-topped flange. Reuses the Compact pedestal, motor bay, stepper bridge, pinions, shroud, pod & button.
+      * `02b_xl_platter_rim_wedge_x8.stl`: 8 identical ribbed wedges whose 5 mm deck lies ON TOP of the hub flange
+        (R=53..260 mm), so load on the rim presses the joint closed instead of pulling it apart.
+      * `02d_xl_platter_seam_key_x8.stl`: 8 tie plates pinned under the seams, so neighbouring wedges share load
+        and cannot step up or down where they cross a roller.
+      * `02c_xl_platter_center_cap.stl`: bevelled centre cap that holds all eight inner tips down.
+      * `04d_xl_perimeter_roller_pod_*.stl` and `04a2` outer rails: six rollers at R=215 mm, one every 60°. They are
+        printed in three diameters, so the working gap can be set to suit the real print.
   - Coaxial Dual-Tower Gantry w/ Factory All-Metal Planetary-Geared NEMA 17 (`PG10` 10:1 / `PG14` 13.73:1):
       * `04a1_xl_rail_inner_x2.stl` & `04a2_xl_rail_outer_x2.stl`: Modular half-lap outrigger rails
         positioning the dual arched towers at Y = ±300 mm inner face (+40 mm outside the Ø520 mm platter!).
@@ -74,15 +75,29 @@ XL_PARAMS = {
     "platter_outer_r": 260.0,          # Ø520 mm outer platter diameter
     "scan_zone_r": 225.0,              # Ø450 mm inner large-part scan zone V-groove
     "aruco_ring_r": 246.0,             # Outer V-groove aligning the xl_450 ArUco ring
-    "hub_core_r": 90.0,                # Full-thickness central hub core radius
-    "hub_lap_r": 104.0,                # Stepped half-lap flange outer radius (Ø208 mm <= 212 mm!)
-    "wedge_bolt_r": 97.0,              # 16x M4 countersunk bolt circle joining 8x wedges to hub
-    "platter_deck_bot_z": 40.2,        # Exact match to Compact (+0.8mm clear over pinion shroud!)
-    "platter_lap_z": 43.7,             # Half-lap split plane (3.5mm lower wedge tongue w/ recessed M4 nut / 3.5mm upper hub flange)
-    "platter_top_z": 47.2,             # 7.0mm rigid XL platter deck (100% flush bolts/nuts -> 0.0mm³ shroud/pinion clearance!)
-    "roller_r": 215.0,                 # 4x perimeter 608ZZ stabilizer rollers at (±152, ±152) -> R=214.96mm
-    "roller_xy": 152.0,
-    "roller_axle_z": 29.15,            # 608ZZ OD=22mm -> top at Z=40.15mm (0.05mm exact rolling contact w/ Z=40.2 deck!)
+    "hub_lap_r": 104.0,                # Hub flange outer radius (Ø208 mm <= 212 mm)
+    "wedge_bolt_r": 97.0,              # 16 pins / M4 joining 8 wedges to the hub flange
+    "wedge_tip_r": 52.0,               # Inner tip of each wedge at the lap plane (45° bevel under the centre cap)
+    "cap_pin_r": 40.0,                 # 4 pins / M4 holding the centre cap
+    "platter_deck_bot_z": 40.2,        # Lowest plane of hub flange, ribs and roller track (+0.8 mm over the pinion shroud)
+    "platter_lap_z": 47.2,             # Top of the 7.0 mm hub flange = underside of the 5.0 mm wedge deck
+    "platter_top_z": 52.2,             # 12.0 mm stack takes a flush M4x12 countersunk screw or the printed flush pin
+    "seam_key_r0": 227.5,              # Seam tie plate: between the roller track and the rim, where the load is
+    "seam_key_r1": 250.0,
+    "seam_key_w": 60.0,
+    "seam_key_pins": ((239.0, 9.0), (239.0, 23.0)),  # (radius along the seam, offset either side of it)
+    "track_r0": 204.5,                 # Roller track band (full depth, unbroken by any pocket)
+    "track_r1": 226.0,
+    # 6 perimeter rollers every 60°: one on each outer rail (90°, 270°) and four on the outrigger pods (±30°, ±150°).
+    # With 4 rollers the platter tipped when pressed on the rim between two of them with about 21 N; with 6 it takes 40 N.
+    "roller_r": 215.0,
+    "pod_roller_deg": 30.0,
+    # A loaded wheel drops 0.38 mm on its axle (axle in cheek hole + wheel on axle). 29.38 leaves a 0.20 mm gap under
+    # the track with the nominal Ø22.0 wheel; the Ø21.6 / Ø22.4 wheels give 0.40 / 0.00 mm.
+    "roller_axle_z": 29.38,
+    "roller_axle_dia": 8.80,           # Printed octagonal axle, corner to corner
+    "roller_wheel_bore_r": 4.65,
+    "roller_wheel_dias": (21.6, 22.0, 22.4),
 
     # Outboard Electronics Pod Extension (keeps Start Scan button 100% clear outside Ø520 mm platter!)
     "pod_world_x": 268.0,              # Pod spans X=[268..338] (+8mm radial clearance outside R=260!)
@@ -105,33 +120,46 @@ XL_PARAMS = {
     "crossbar_arm_bolt_y": 256.0,      # Arm tip flange M4 bolt Y coordinate
     "crossbar_bolt_z_off": 10.0,
     "cradle_sq_bolt_off": 17.0,        # Symmetric 34x34mm square M4 mount (Landscape 0° OR Portrait 90°!)
-    "optical_mount_y_off": 98.0,       # Wide-stance M4 optical halo bosses (15mm clear of ±83 lap bolts, 210mm <= 212mm bed!)
+    "optical_bolt_z_off": 12.5,        # Halo bolts sit wider than the lap pins so the USB-C plug fits between them
+    "optical_mount_y_off": 98.0,       # Wide-stance M4 optical halo bosses (shares the crossbar lap with the ±68 / ±88 pins)
+
+    # Manual tilt lock / power-off lock: a Ø7.9 printed pin straight through the tower into a lug on the arm hub
+    "tilt_lock_r": 48.0,
+    "tilt_lock_hole_r": 4.15,
+    "tilt_lock_degs": (15.0, 30.0, 45.0, 60.0),
+    "tower_arch_r": 57.0,
+    "arm_lap_bolt_xs": (-115.0, -155.0, -255.0, -295.0),  # 40 mm pin spacing per lap: a third of the old joint slop
 
     # Rail Mating Coordinates
-    "rail_lap_y0": 180.0,
-    "rail_lap_y1": 216.0,
+    "rail_lap_y0": 164.0,
+    "rail_lap_y1": 200.0,
+    "rail_lap_bolt_ys": (174.0, 190.0),
     "tower_foot_xs": (-32.0, 32.0),
     "tower_foot_ys": (276.0, 292.0),
 }
 
 
-def build_xl_platter_hub_82t() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 02a: Central 1-piece Ø208mm geared drive hub (82T involute gear + 608ZZ boss + 6mm V-race +
-    stepped half-lap flange with 16× flush countersunk M4 mounts). Prints UPSIDE-DOWN (0.0mm² overhang!).
-    """
-    z_top = XL_PARAMS["platter_top_z"]        # 46.2
-    z_lap = XL_PARAMS["platter_lap_z"]        # 43.2
-    z_bot = XL_PARAMS["platter_deck_bot_z"]   # 40.2
-    r_core = XL_PARAMS["hub_core_r"]          # 90.0
-    r_lap = XL_PARAMS["hub_lap_r"]            # 104.0
-    r_bolt = XL_PARAMS["wedge_bolt_r"]        # 97.0
+def _m4_flush_stack_cuts(x: float, y: float, upper: bool) -> List[m3d.Manifold]:
+    """Cuts for one 12 mm deck joint: countersink in the upper part, hex nut / barb pocket in the lower part."""
+    z_bot, z_top = XL_PARAMS["platter_deck_bot_z"], XL_PARAMS["platter_top_z"]
+    cuts = [m3d.Manifold.cylinder(16.0, 2.15, 2.15, quality=24).translate([x, y, z_bot - 2.0])]
+    if upper:
+        cuts.append(m3d.Manifold.cylinder(2.45, 2.15, 4.60, quality=32).translate([x, y, z_top - 2.25]))
+    else:
+        cuts.append(m3d.Manifold.cylinder(3.6, 4.15, 4.15, quality=6).translate([x, y, z_bot - 0.1]))
+    return cuts
 
-    # Upper stepped half-lap disc (Z = 43.2..46.2, R = 104.0 -> prints flat on bed Z_print=0..3.0 = 0 overhang!)
-    # Lower core disc (Z = 40.2..43.4, R = 90.0)
-    hub_deck = (
-        m3d.Manifold.cylinder(z_top - z_lap, r_lap, r_lap, quality=144).translate([0.0, 0.0, z_lap])
-        + m3d.Manifold.cylinder(z_lap - z_bot + 0.3, r_core, r_core, quality=144).translate([0.0, 0.0, z_bot])
-    )
+
+def build_xl_platter_hub_82t() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 02a: Ø208 mm geared drive hub (82T gear + 608 boss + R64 V-race) under a flat 7 mm flange.
+    The wedges and centre cap lie on top of the flange. Prints upside-down on that flat face (no overhang).
+    """
+    z_lap = XL_PARAMS["platter_lap_z"]
+    z_bot = XL_PARAMS["platter_deck_bot_z"]
+    r_lap = XL_PARAMS["hub_lap_r"]
+    r_bolt = XL_PARAMS["wedge_bolt_r"]
+
+    flange = m3d.Manifold.cylinder(z_lap - z_bot, r_lap, r_lap, quality=180).translate([0.0, 0.0, z_bot])
 
     # Exact Compact 608ZZ central boss & 6mm ball V-groove raceway (100% compatible with 01_pedestal_base!)
     r_od = compact.PARAMS["bearing_od_pocket"] / 2.0
@@ -176,28 +204,46 @@ def build_xl_platter_hub_82t() -> Tuple[m3d.Manifold, m3d.Manifold]:
     r_gear_in = (compact.PARAMS["platter_teeth"] * compact.PARAMS["gear_module"]) / 2.0 - 5.2
     gear_ring = gear_body - m3d.Manifold.cylinder(15.0, r_gear_in, r_gear_in, quality=128).translate([0.0, 0.0, 27.0])
 
-    # 16x M4 countersunk thru-holes (2 per 45° wedge at i*45 ± 11.25°) on R=97.0mm
-    # 3.5mm upper lap flange with 2.3mm 45° countersink leaves 1.2mm solid PLA under flat-head M4x6mm screws!
     cuts = []
     for i in range(8):
         for off in (-11.25, 11.25):
             ang = math.radians(i * 45.0 + off)
-            bx, by = r_bolt * math.cos(ang), r_bolt * math.sin(ang)
-            cuts.append(m3d.Manifold.cylinder(8.0, 2.15, 2.15, quality=20).translate([bx, by, z_lap - 2.0]))
-            cuts.append(m3d.Manifold.cylinder(2.35, 2.15, 4.45, quality=24).translate([bx, by, z_top - 2.30]))
+            cuts.extend(_m4_flush_stack_cuts(r_bolt * math.cos(ang), r_bolt * math.sin(ang), upper=False))
+    for i in range(4):
+        ang = math.radians(i * 90.0)
+        r_c = XL_PARAMS["cap_pin_r"]
+        cuts.extend(_m4_flush_stack_cuts(r_c * math.cos(ang), r_c * math.sin(ang), upper=False))
 
-    # Center 0° alignment V-groove cross on top face
+    cuts.append(m3d.Manifold.cylinder(20.0, 2.15, 2.15, quality=32).translate([0.0, 0.0, z_lap - 15.0]))  # hold-down pin
+    hub_asm = (flange + boss + vring + gear_ring) - compact.union_all(cuts)
+    hub_print = hub_asm.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, z_lap])
+    return hub_asm, hub_print
+
+
+def build_xl_platter_center_cap() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 02c: centre cap. Its 45° bevel overlaps all eight wedge tips and holds them down on the hub."""
+    z_lap, z_top, r_tip = XL_PARAMS["platter_lap_z"], XL_PARAMS["platter_top_z"], XL_PARAMS["wedge_tip_r"]
+    # 0.25 mm horizontal gap to the wedge bevel on every face
+    g = 0.25
+    cap = compact.revolve_profile([
+        (0.0, z_lap), (r_tip - g, z_lap), (r_tip - g, z_lap + 0.8), (r_tip + 3.4 - g, z_top - 0.8), (r_tip + 3.4 - g, z_top), (0.0, z_top),
+    ], segments=180)
+    cuts = []
+    for i in range(4):
+        ang = math.radians(i * 90.0)
+        r_c = XL_PARAMS["cap_pin_r"]
+        cuts.extend(_m4_flush_stack_cuts(r_c * math.cos(ang), r_c * math.sin(ang), upper=True))
+    cuts.extend(_m4_flush_stack_cuts(0.0, 0.0, upper=True))  # centre hold-down pin
+    # Centre cross for placing parts and the mat
     tri_g = [(-0.7, z_top + 0.15), (0.7, z_top + 0.15), (0.0, z_top - 0.7)]
-    c_line = (
+    line = (
         m3d.Manifold.extrude(m3d.CrossSection([list(reversed(tri_g))]), 26.0)
         .rotate([90.0, 0.0, 0.0])
         .translate([0.0, 13.0, 0.0])
     )
-    cuts.extend([c_line, c_line.rotate([0.0, 0.0, 90.0])])
-
-    hub_asm = (hub_deck + boss + vring + gear_ring) - compact.union_all(cuts)
-    hub_print = hub_asm.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, z_top])
-    return hub_asm, hub_print
+    cuts.extend([line, line.rotate([0.0, 0.0, 90.0])])
+    cap_asm = cap - compact.union_all(cuts)
+    return cap_asm, cap_asm.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, z_top])
 
 
 def _wedge_sector_2d(r_in: float, r_out: float, half_deg: float = 22.5, arc_segs: int = 24) -> List[Tuple[float, float]]:
@@ -212,229 +258,214 @@ def _wedge_sector_2d(r_in: float, r_out: float, half_deg: float = 22.5, arc_segs
     return pts
 
 
-def _dovetail_tab_2d(r_mid: float, depth: float, neck_w: float, head_w: float, clearance: float = 0.0) -> List[Tuple[float, float]]:
-    """CCW 2D trapezoidal dovetail key protruding in +Y from the Y=0 radial seam line at radius r_mid."""
-    nw = neck_w / 2.0 + clearance
-    hw = head_w / 2.0 + clearance
-    d = depth + clearance
-    # Slight overlap (-0.6mm into body) for clean boolean union / subtraction
-    return [
-        (r_mid - nw, -0.6),
-        (r_mid + nw, -0.6),
-        (r_mid + hw, d),
-        (r_mid - hw, d),
-    ]
-
-
 def build_xl_platter_rim_wedge() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 02b (Print 8×): Interlocking 45° rim wedge (R=90.4..260.0mm -> Ø520mm platter!).
-    Fits 220×220mm beds (176.5 × 199.0 × 6.0mm), prints RIGHT-SIDE-UP with 0.0mm² overhangs,
-    dovetail edge alignment keys (+0.25mm clearance), 2× M4 hub bolt holes, and Ø450/Ø492mm V-grooves.
+    """Part 02b (print 8): ribbed 45° platter wedge, R = 52..260 mm. Prints TOP-FACE-DOWN, so the scan surface
+    takes the build plate's finish and every rib grows straight up (no overhang).
+
+    The 5 mm deck lies on the hub flange. Outside the hub it is stiffened to the full 12 mm by radial ribs, a hub
+    shoulder, the roller track and a rim band. Seam faces are parallel-sided with a constant 0.15 mm offset each.
     """
-    z_bot = XL_PARAMS["platter_deck_bot_z"]  # 40.2
-    z_lap = XL_PARAMS["platter_lap_z"]       # 43.2
-    z_top = XL_PARAMS["platter_top_z"]       # 46.2
-    r_core = XL_PARAMS["hub_core_r"]         # 90.0
-    r_lap = XL_PARAMS["hub_lap_r"]           # 104.0
-    r_out = XL_PARAMS["platter_outer_r"]     # 260.0
-    r_bolt = XL_PARAMS["wedge_bolt_r"]       # 97.0
+    z_bot, z_lap, z_top = XL_PARAMS["platter_deck_bot_z"], XL_PARAMS["platter_lap_z"], XL_PARAMS["platter_top_z"]
+    r_lap, r_out, r_tip = XL_PARAMS["hub_lap_r"], XL_PARAMS["platter_outer_r"], XL_PARAMS["wedge_tip_r"]
+    r_bolt = XL_PARAMS["wedge_bolt_r"]
 
-    # Slight 0.12° radial seam gap (0.5mm at outer rim, 0.2mm at inner) so adjacent wedges have 0.000mm³ overlap!
-    half_deg = 22.42
-    # Main full-height outer wedge (R = 104.3 .. 260.0, Z = 40.2 .. 46.2)
-    outer_sec = m3d.Manifold.extrude(
-        m3d.CrossSection([_wedge_sector_2d(r_lap + 0.3, r_out, half_deg=half_deg, arc_segs=28)]),
-        z_top - z_bot,
-    ).translate([0.0, 0.0, z_bot])
+    # Full ring profiles first, then one clean wedge-shaped trim
+    deck = compact.revolve_profile([
+        (r_tip, z_lap), (r_out, z_lap), (r_out, z_top - 1.2), (r_out - 1.2, z_top),
+        (r_tip + 3.4, z_top), (r_tip + 3.4, z_top - 0.8), (r_tip, z_lap + 0.8),
+    ], segments=240)
 
-    # Inner lower half-lap tongue (R = 90.4 .. 104.6, Z = 40.2 .. 43.0 -> +0.2mm clear below hub Z=43.2!)
-    inner_lap = m3d.Manifold.extrude(
-        m3d.CrossSection([_wedge_sector_2d(r_core + 0.4, r_lap + 0.6, half_deg=half_deg, arc_segs=18)]),
-        (z_lap - 0.2) - z_bot,
-    ).translate([0.0, 0.0, z_bot])
+    def band(r0: float, r1: float) -> m3d.Manifold:
+        return compact.revolve_profile([(r0, z_bot), (r1, z_bot), (r1, z_lap + 0.2), (r0, z_lap + 0.2)], segments=240)
 
-    # 2x dovetail tenons protruding from the +22.5° seam edge
-    tenons = []
-    mortises = []
-    for r_key in (148.0, 224.0):
-        t_poly = _dovetail_tab_2d(r_key, depth=6.2, neck_w=8.0, head_w=12.4, clearance=0.0)
-        tenon = (
-            m3d.Manifold.extrude(m3d.CrossSection([t_poly]), z_top - z_bot)
-            .translate([0.0, 0.0, z_bot])
-            .rotate([0.0, 0.0, 22.5])
-        )
-        tenons.append(tenon)
+    body = deck + band(r_lap + 0.4, r_lap + 8.0) + band(XL_PARAMS["track_r0"], XL_PARAMS["track_r1"]) + band(r_out - 8.0, r_out)
+    for ang in (-11.25, 0.0, 11.25):
+        rib = m3d.Manifold.cube([r_out - 4.0 - (r_lap + 2.0), 5.0, z_lap + 0.2 - z_bot])
+        body = body + rib.translate([r_lap + 2.0, -2.5, z_bot]).rotate([0.0, 0.0, ang])
+    # Short ribs along both seams, inboard and outboard of the seam key
+    for sgn in (-1.0, 1.0):
+        for r0, r1 in ((r_lap + 2.0, XL_PARAMS["seam_key_r0"] - 1.0), (XL_PARAMS["seam_key_r1"] + 0.5, r_out - 4.0)):
+            rib = m3d.Manifold.cube([r1 - r0, 6.0, z_lap + 0.2 - z_bot]).translate([r0, 0.0 if sgn < 0 else -6.0, z_bot])
+            body = body + rib.rotate([0.0, 0.0, sgn * 22.5])
 
-        m_poly = _dovetail_tab_2d(r_key, depth=6.2, neck_w=8.0, head_w=12.4, clearance=0.25)
-        mortise = (
-            m3d.Manifold.extrude(m3d.CrossSection([m_poly]), z_top - z_bot + 2.0)
-            .translate([0.0, 0.0, z_bot - 1.0])
-            .rotate([0.0, 0.0, -22.5])
-        )
-        mortises.append(mortise)
+    # Trim to the sector, then shave 0.15 mm off each seam face (constant 0.30 mm gap from hub to rim)
+    big = m3d.Manifold.extrude(m3d.CrossSection([[(0.0, 0.0), (400.0 * math.cos(math.radians(22.5)), -400.0 * math.sin(math.radians(22.5))), (400.0 * math.cos(math.radians(22.5)), 400.0 * math.sin(math.radians(22.5)))]]), 40.0)
+    sector = big.translate([0.15 / math.sin(math.radians(22.5)), 0.0, 30.0])
+    body = body ^ sector
 
-    # 2x M4 thru-holes in inner lap at R=97.0mm, θ=±11.25° WITH FLUSH RECESSED UNDERSIDE HEX NUT POCKETS!
-    # Standard DIN 934 M4 nut (3.2mm tall, 7.0mm AF -> r_corner=4.05mm) sits 100% INSIDE Z=[40.2..43.4]
-    # with a 45° roof taper to Ø4.3mm -> 0.0mm protrusion below Z=40.2 (0.000mm³ shroud/pinion clearance!)
-    cuts = list(mortises)
+    cuts = []
     for off in (-11.25, 11.25):
         ang = math.radians(off)
-        bx, by = r_bolt * math.cos(ang), r_bolt * math.sin(ang)
-        cuts.append(m3d.Manifold.cylinder(10.0, 2.15, 2.15, quality=20).translate([bx, by, z_bot - 1.0]))
-        cuts.append(m3d.Manifold.cylinder(3.15, 4.15, 4.15, quality=6).translate([bx, by, z_bot - 0.1]))
-        cuts.append(m3d.Manifold.cylinder(1.0, 4.15, 2.15, quality=24).translate([bx, by, z_bot + 3.0]))
-
-    # Top-face 45° V-grooves marking Ø450mm scan zone (R=225) & ArUco ring border (R=246)
+        cuts.extend(_m4_flush_stack_cuts(r_bolt * math.cos(ang), r_bolt * math.sin(ang), upper=True))
+    for sgn in (-1.0, 1.0):
+        for r_p, o in XL_PARAMS["seam_key_pins"]:
+            a = math.radians(sgn * 22.5)
+            px = r_p * math.cos(a) + sgn * o * math.sin(a)
+            py = r_p * math.sin(a) - sgn * o * math.cos(a)
+            cuts.extend(_m4_flush_stack_cuts(px, py, upper=True))
+    # Top-face 45° V-grooves: Ø450 mm scan zone and Ø492 mm ArUco ring
     for r_vg in (XL_PARAMS["scan_zone_r"], XL_PARAMS["aruco_ring_r"]):
-        vg_prof = [(r_vg - 0.9, z_top + 0.15), (r_vg + 0.9, z_top + 0.15), (r_vg, z_top - 0.9)]
-        cuts.append(compact.revolve_profile(vg_prof, segments=144))
+        cuts.append(compact.revolve_profile([(r_vg - 0.9, z_top + 0.15), (r_vg + 0.9, z_top + 0.15), (r_vg, z_top - 0.9)], segments=180))
 
-    # Crisp 45° top outer rim chamfer (R=260mm)
-    rim_cham_prof = [(r_out - 1.2, z_top + 0.2), (r_out + 1.0, z_top + 0.2), (r_out + 1.0, z_top - 1.2)]
-    cuts.append(compact.revolve_profile(rim_cham_prof, segments=144))
-
-    wedge_asm = (outer_sec + inner_lap + compact.union_all(tenons)) - compact.union_all(cuts)
-    wb = wedge_asm.bounding_box()
-    wedge_print = wedge_asm.translate([-(wb[0] + wb[3]) / 2.0, -(wb[1] + wb[4]) / 2.0, -z_bot])
+    wedge_asm = body - compact.union_all(cuts)
+    flipped = wedge_asm.rotate([180.0, 0.0, 0.0])
+    wb = flipped.bounding_box()
+    wedge_print = flipped.translate([-(wb[0] + wb[3]) / 2.0, -(wb[1] + wb[4]) / 2.0, -wb[2]])
     return wedge_asm, wedge_print
 
 
-def build_xl_outrigger_rails() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold, m3d.Manifold]:
-    """Parts 04a1 (Inner Rail ×2) & 04a2 (Outer Rail ×2): Modular half-lap outrigger rails placing
-    the dual XL gantry towers at Y = ±307 mm. Both pieces <= 165 mm long, 0.0mm² overhangs!
+def build_xl_platter_seam_key() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 02d (print 8): 7 mm tie plate pinned under each seam, two pins into each neighbouring wedge.
+    Returns the key under the +22.5° seam of wedge 0, and the print-ready part.
     """
-    y_lap0 = XL_PARAMS["rail_lap_y0"]  # 180.0
-    y_lap1 = XL_PARAMS["rail_lap_y1"]  # 216.0
+    z_bot, z_lap = XL_PARAMS["platter_deck_bot_z"], XL_PARAMS["platter_lap_z"]
+    r0, r1 = XL_PARAMS["seam_key_r0"], XL_PARAMS["seam_key_r1"]
+    plate = compact.rounded_rect_prism(r1 - r0, XL_PARAMS["seam_key_w"], z_lap - z_bot, r=4.0, z0=z_bot, segs=6).translate([(r0 + r1) / 2.0, 0.0, 0.0])
+    cuts = []
+    for r_p, off in XL_PARAMS["seam_key_pins"]:
+        for sgn in (-1.0, 1.0):
+            cuts.extend(_m4_flush_stack_cuts(r_p, sgn * off, upper=False))
+    key = plate - compact.union_all(cuts)
+    # Prints with the mating face down, so the hex pockets open upward
+    return key.rotate([0.0, 0.0, 22.5]), key.rotate([180.0, 0.0, 0.0]).translate([-(r0 + r1) / 2.0, 0.0, z_lap])
 
-    # --- 04a1 Inner Rail (local +Y: Y = [75.6 .. 216.0] = 140.4mm long, X = [-33 .. +33] + symmetric side roller ears!) ---
-    # Clean +0.25mm FDM butt clearance at Y=179.75 against 04a2 outer_lap (Y=180.0)
-    inner_top = compact.rounded_rect_prism(66.0, 104.2, 7.9, r=8.0, z0=10.1, segs=8).translate([0.0, 127.7, 0.0])
-    inner_lap = compact.rounded_rect_prism(66.0, 38.0, 8.9, r=6.0, z0=9.1, segs=8).translate([0.0, 197.0, 0.0])
-    inner_leg = compact.rounded_rect_prism(66.0, 76.75, 10.2, r=8.0, z0=0.0, segs=8).translate([0.0, 141.375, 0.0])
-    # Symmetric ±X UPPER half-lap roller-pod mounting flanges (X = ±[31..53], Y = [132..172], Z = [9.1..18.0])
-    # Sits DEAD FLAT on build plate during upside-down print -> 0.0mm² overhang!
-    roller_ears = compact.union_all([
-        compact.rounded_rect_prism(24.0, 40.0, 8.9, r=5.0, z0=9.1, segs=6).translate([sx * 42.0, 152.0, 0.0])
-        for sx in (-1.0, 1.0)
+
+def _roller_fork() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """(solid, cut) for one roller fork at the origin: axle along Y, wheel turning in the XZ plane."""
+    z_ax = XL_PARAMS["roller_axle_z"]
+    solid = compact.union_all([
+        compact.rounded_rect_prism(22.0, 6.5, 37.0, r=3.0, z0=0.0, segs=8).translate([0.0, sy * 7.95, 0.0]) for sy in (-1.0, 1.0)
     ])
-    inner_body = inner_top + inner_lap + inner_leg + roller_ears
+    # 8.35 mm across flats: takes the printed Ø8.8 octagonal axle (8.13 mm flats) or a steel M8 bolt. The old bore was
+    # only 7.76 mm across flats, so an M8 bolt did not fit through it.
+    r_ax = 8.35 / 2.0 / math.cos(math.radians(22.5))
+    oct_pts = [(r_ax * math.cos(math.radians(a + 22.5)), r_ax * math.sin(math.radians(a + 22.5))) for a in range(0, 360, 45)]
+    cut = (
+        m3d.Manifold.extrude(m3d.CrossSection([oct_pts]), 40.0).rotate([90.0, 0.0, 0.0]).translate([0.0, 20.0, z_ax])
+        + m3d.Manifold.cylinder(9.4, 12.2, 12.2, quality=48).rotate([90.0, 0.0, 0.0]).translate([0.0, 4.7, z_ax])
+        + m3d.Manifold.cube([24.4, 9.4, 20.0], center=True).translate([0.0, 0.0, z_ax + 10.0])
+    )
+    return solid, cut
 
+
+def roller_stations() -> List[Tuple[float, float, float]]:
+    """(x, y, azimuth°) of all six rollers."""
+    r, a = XL_PARAMS["roller_r"], XL_PARAMS["pod_roller_deg"]
+    return [(r * math.cos(math.radians(d)), r * math.sin(math.radians(d)), d) for d in (a, 90.0, 180.0 - a, 180.0 + a, 270.0, 360.0 - a)]
+
+
+def build_xl_outrigger_rails() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold, m3d.Manifold]:
+    """Parts 04a1 (inner rail ×2) & 04a2 (outer rail ×2): half-lapped outrigger rails. The inner rail carries the roller
+    pods; the outer rail carries the 90° / 270° roller and the tower at Y = ±307 mm. Both print without support.
+    """
+    y0, y1 = XL_PARAMS["rail_lap_y0"], XL_PARAMS["rail_lap_y1"]
+    pod_y = XL_PARAMS["roller_r"] * math.sin(math.radians(XL_PARAMS["pod_roller_deg"]))  # 107.5
+
+    # --- 04a1 inner rail: Y = 75.6 .. 200, upper half of both laps (prints upside down, flat on Z = 18) ---
+    inner_top = compact.rounded_rect_prism(66.0, 88.2, 7.9, r=8.0, z0=10.1, segs=8).translate([0.0, 119.7, 0.0])
+    inner_lap = compact.rounded_rect_prism(66.0, 38.0, 8.9, r=6.0, z0=9.1, segs=8).translate([0.0, y1 - 19.0, 0.0])
+    inner_leg = compact.rounded_rect_prism(66.0, y0 - 0.25 - 103.0, 10.2, r=8.0, z0=0.0, segs=8).translate([0.0, (y0 - 0.25 + 103.0) / 2.0, 0.0])
+    # Upper half-lap for the roller pods: X = ±[32.6..88], clear of the pedestal ears. The pods keep the rig from tipping toward the phone, so the lap
+    # is long, with 34 mm between pin rows (the old lap had a single row).
+    ears = compact.union_all([
+        compact.rounded_rect_prism(55.4, 40.0, 8.9, r=2.0, z0=9.1, segs=6).translate([sx * 60.3, pod_y, 0.0]) for sx in (-1.0, 1.0)
+    ])
+    inner_body = inner_top + inner_lap + inner_leg + ears
     in_holes = []
-    # 4x pedestal ear M4 holes (X = ±24, Y = 82, 96)
+    hole = m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([0.0, 0.0, -1.0])
     for bx in compact.PARAMS["pedestal_ear_xs"]:
         for by in compact.PARAMS["pedestal_ear_ys"]:
-            in_holes.append(m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
-    # 4x half-lap M4 join holes (X = ±20, Y = 190, 206)
-    for bx in (-20.0, 20.0):
-        for by in (190.0, 206.0):
-            in_holes.append(m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
-    # 4x vertical M4 roller-pod flange thru-holes (X = ±44.0, Y = 142, 162)
+            in_holes.append(hole.translate([bx, by, 0.0]))
+    for bx in (-25.0, 25.0):
+        for by in XL_PARAMS["rail_lap_bolt_ys"]:
+            in_holes.append(hole.translate([bx, by, 0.0]))
     for sx in (-1.0, 1.0):
-        for by in (142.0, 162.0):
-            in_holes.append(m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([sx * 44.0, by, -1.0]))
-    # 2x rubber-foot rings on desk-contact foot
+        for hx in (44.0, 78.0):
+            for dy in (-10.0, 10.0):
+                in_holes.append(hole.translate([sx * hx, pod_y + dy, 0.0]))
     for sx in (-18.0, 18.0):
-        in_holes.append(compact.rubber_foot_ring_cut().translate([sx, 126.0, 0.0]))
+        in_holes.append(compact.rubber_foot_ring_cut().translate([sx, 134.0, 0.0]))
+    inner_pos = inner_body - compact.union_all(in_holes)
+    inner_print = inner_pos.translate([0.0, -(75.6 + y1) / 2.0, 0.0]).rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 18.0])
 
-    inner_pos_asm = inner_body - compact.union_all(in_holes)
-    inner_neg_asm = inner_pos_asm.rotate([0.0, 0.0, 180.0])
-    # Print upside-down so flat Z=18 face is on Z_print=0 (0.0mm² overhang!)
-    inner_print = inner_pos_asm.translate([0.0, -145.0, 0.0]).rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 18.0])
-
-    # --- 04a2 Outer Rail (local +Y: Y = [180 .. 318] = 138mm long, X = [-52..+52] = 104mm wide at tower pad) ---
-    # Prints RIGHT-SIDE-UP (Z=0 flat on bed -> 0.0mm² overhang! Lower half-lap Z=[0..8.9] sits flat on bed!)
-    outer_lap = compact.rounded_rect_prism(66.0, 38.0, 8.9, r=6.0, z0=0.0, segs=8).translate([0.0, 199.0, 0.0])
-    outer_neck = compact.rounded_rect_prism(66.0, 56.0, 18.0, r=8.0, z0=0.0, segs=8).translate([0.0, 244.25, 0.0])
+    # --- 04a2 outer rail: Y = 164 .. 318, lower half of the lap (prints right side up) ---
+    outer_lap = compact.rounded_rect_prism(66.0, y1 + 12.0 - y0, 8.9, r=6.0, z0=0.0, segs=8).translate([0.0, (y0 + y1 + 12.0) / 2.0, 0.0])
+    outer_neck = compact.rounded_rect_prism(66.0, 272.0 - (y1 + 0.25), 18.0, r=4.0, z0=0.0, segs=8).translate([0.0, (272.0 + y1 + 0.25) / 2.0, 0.0])
     outer_pad = compact.rounded_rect_prism(104.0, 56.0, 18.0, r=10.0, z0=0.0, segs=10).translate([0.0, 290.0, 0.0])
-    outer_body = outer_lap + outer_neck + outer_pad
-
-    out_holes = []
-    # 4x half-lap M4 join holes (X = ±20, Y = 190, 206) + self-supporting 45° bottom counterbores (0mm² overhang!)
-    for bx in (-20.0, 20.0):
-        for by in (190.0, 206.0):
-            out_holes.append(m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
-            out_holes.append(m3d.Manifold.cylinder(4.2, 4.4, 4.4, quality=28).translate([bx, by, -0.2]))
-            out_holes.append(m3d.Manifold.cylinder(2.25, 4.4, 2.15, quality=28).translate([bx, by, 4.0]))
-    # 4x XL tower foot M4 thru-holes (X = ±32, Y = 276, 292) + self-supporting 45° bottom counterbores (0mm² overhang!)
-    for bx in XL_PARAMS["tower_foot_xs"]:
-        for by in XL_PARAMS["tower_foot_ys"]:
-            out_holes.append(m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
-            out_holes.append(m3d.Manifold.cylinder(4.6, 4.4, 4.4, quality=28).translate([bx, by, -0.2]))
-            out_holes.append(m3d.Manifold.cylinder(2.25, 4.4, 2.15, quality=28).translate([bx, by, 4.4]))
-    # 2x rubber-foot rings under tower pad (offset Y=306 clear of tower bolt counterbores at Y=292!)
+    fork, fork_cut = _roller_fork()
+    fork, fork_cut = (m.translate([0.0, XL_PARAMS["roller_r"], 0.0]) for m in (fork, fork_cut))
+    out_holes = [fork_cut]
+    for bxs, bys, depth in (((-25.0, 25.0), XL_PARAMS["rail_lap_bolt_ys"], 3.8), (XL_PARAMS["tower_foot_xs"], XL_PARAMS["tower_foot_ys"], 4.4)):
+        for bx in bxs:
+            for by in bys:
+                out_holes.append(m3d.Manifold.cylinder(22.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
+                out_holes.append(m3d.Manifold.cylinder(depth + 0.2, 4.4, 4.4, quality=32).translate([bx, by, -0.2]))
+                out_holes.append(m3d.Manifold.cylinder(2.25, 4.4, 2.15, quality=32).translate([bx, by, depth]))
     for sx in (-32.0, 32.0):
         out_holes.append(compact.rubber_foot_ring_cut().translate([sx, 306.0, 0.0]))
-    # Ensure clean +0.25mm vertical/butt gap in lap zone Y <= 216.25
-    lap_clear = m3d.Manifold.cube([74.0, 38.25, 10.0], center=True).translate([0.0, y_lap0 + 17.125, 13.95])
-    out_holes.append(lap_clear)
-    _ = y_lap1
-
-    outer_pos_asm = outer_body - compact.union_all(out_holes)
-    outer_neg_asm = outer_pos_asm.rotate([0.0, 0.0, 180.0])
-    outer_print = outer_pos_asm.translate([0.0, -249.0, 0.0])
-    return inner_pos_asm + inner_neg_asm, inner_print, outer_pos_asm + outer_neg_asm, outer_print
+    outer_pos = (outer_lap + outer_neck + outer_pad + fork) - compact.union_all(out_holes)
+    outer_print = outer_pos.translate([0.0, -(y0 + 318.0) / 2.0, 0.0])
+    half = [0.0, 0.0, 180.0]
+    return inner_pos + inner_pos.rotate(half), inner_print, outer_pos + outer_pos.rotate(half), outer_print
 
 
 def build_xl_perimeter_roller_pods() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold]:
-    """Parts 04d (Right ×2 & Left ×2): Bolt-on diagonal perimeter stabilizer pods holding 4× horizontal
-    608ZZ bearings rolling smoothly beneath the Ø520 mm platter at R = 215 mm (X=±152, Y=±152, Z_axle=29.15).
-    Bolts cleanly onto `04a1_xl_rail_inner`'s lower side ears via 2× vertical M4×25mm bolts (zero blind holes!).
-    Exports BOTH right (Q1/Q3) and mirrored left (Q2/Q4) STLs for 100% true tangential rolling!
+    """Parts 04d (right ×2, left ×2): outrigger pods that carry the ±30° / ±150° rollers and the rig's outer feet.
+    Pinned under the ears of 04a1. Returns (all four assembled, right print, left print).
     """
-    rx = XL_PARAMS["roller_xy"]       # 152.0
-    ry = XL_PARAMS["roller_xy"]       # 152.0
-    z_ax = XL_PARAMS["roller_axle_z"] # 29.15
+    a = XL_PARAMS["pod_roller_deg"]
+    rx, ry = XL_PARAMS["roller_r"] * math.cos(math.radians(a)), XL_PARAMS["roller_r"] * math.sin(math.radians(a))
 
-    # Main beam starts at X = 54.5 (+0.5mm clear of 04a1 ear outer edge X=54.0) to X = 170.0, Z = [0 .. 18.0]
-    beam = compact.rounded_rect_prism(116.0, 38.0, 18.0, r=7.0, z0=0.0, segs=8).translate([112.2, ry, 0.0])
-    # LOWER half-lap mounting flange (X = [33.4 .. 56.0], Z = [0.0 .. 8.9]) sitting flat on desk under 04a1 upper ear (Z=9.1..18.0)!
-    # Prints 100% FLAT on Z=0 -> 0.0mm² overhang!
-    mount_flange = compact.rounded_rect_prism(24.0, 40.0, 8.9, r=5.0, z0=0.0, segs=6).translate([45.4, ry, 0.0])
-
-    # Vertical 608ZZ clevis fork centered at (rx, ry), rotated -45° so axle points radially along (+1, +1)
-    # Self-supporting rotated octagonal M8 axle bore (rotated +22.5° -> true 45° roof = 0.0mm² overhang!)
-    cheek_1 = compact.rounded_rect_prism(22.0, 6.5, 37.0, r=4.0, z0=0.0, segs=8).translate([0.0, -7.95, 0.0])
-    cheek_2 = compact.rounded_rect_prism(22.0, 6.5, 37.0, r=4.0, z0=0.0, segs=8).translate([0.0, 7.95, 0.0])
-    clevis_base = compact.rounded_rect_prism(24.0, 24.0, 18.0, r=6.0, z0=0.0, segs=8)
-    oct_m8_pts = [(4.20 * math.cos(math.radians(a + 22.5)), 4.20 * math.sin(math.radians(a + 22.5))) for a in range(0, 360, 45)]
-    clevis_axle_hole = (
-        m3d.Manifold.extrude(m3d.CrossSection([oct_m8_pts]), 30.0)
-        .rotate([90.0, 0.0, 0.0])
-        .translate([0.0, 15.0, z_ax])
-    )
-    clevis_local = (cheek_1 + cheek_2 + clevis_base) - clevis_axle_hole
-    clevis_world = clevis_local.rotate([0.0, 0.0, -45.0]).translate([rx, ry, 0.0])
-
-    bearing_clear = (
-        m3d.Manifold.cylinder(8.6, 11.8, 11.8, quality=36)
-        .rotate([90.0, 0.0, 0.0])
-        .translate([0.0, 4.3, z_ax])
-        .rotate([0.0, 0.0, -45.0])
-        .translate([rx, ry, 0.0])
-    )
-
-    # 2x vertical M4 thru-holes matching 04a1 side ears at X = 44.0, Y = 142, 162 + 45° bottom counterbores (0mm² overhang!)
-    m4_holes = []
-    for by in (142.0, 162.0):
-        m4_holes.append(m3d.Manifold.cylinder(24.0, 2.15, 2.15, quality=24).translate([44.0, by, -1.0]))
-        m4_holes.append(m3d.Manifold.cylinder(4.2, 4.4, 4.4, quality=28).translate([44.0, by, -0.2]))
-        m4_holes.append(m3d.Manifold.cylinder(2.25, 4.4, 2.15, quality=28).translate([44.0, by, 4.0]))
-    foot_ring = compact.rubber_foot_ring_cut().translate([rx, ry, 0.0])
-
-    pod_q1 = (beam + mount_flange + clevis_world) - bearing_clear - compact.union_all(m4_holes) - foot_ring
+    x0, x1 = 88.7, rx + 18.0
+    beam = compact.rounded_rect_prism(x1 - x0, 38.0, 18.0, r=7.0, z0=0.0, segs=8).translate([(x0 + x1) / 2.0, ry, 0.0])
+    flange = compact.rounded_rect_prism(70.0, 40.0, 8.9, r=5.0, z0=0.0, segs=6).translate([68.4, ry, 0.0])
+    fork, fork_cut = (m.rotate([0.0, 0.0, a - 90.0]).translate([rx, ry, 0.0]) for m in _roller_fork())
+    cuts = [fork_cut, compact.rubber_foot_ring_cut().translate([rx - 6.0, ry, 0.0])]
+    for hx in (44.0, 78.0):
+        for dy in (-10.0, 10.0):
+            cuts.append(m3d.Manifold.cylinder(24.0, 2.15, 2.15, quality=24).translate([hx, ry + dy, -1.0]))
+            cuts.append(m3d.Manifold.cylinder(4.0, 4.4, 4.4, quality=32).translate([hx, ry + dy, -0.2]))
+            cuts.append(m3d.Manifold.cylinder(2.25, 4.4, 2.15, quality=32).translate([hx, ry + dy, 3.8]))
+    pod_q1 = (beam + flange + fork) - compact.union_all(cuts)
     pod_q2 = pod_q1.mirror([1.0, 0.0, 0.0])
-    pod_q3 = pod_q1.rotate([0.0, 0.0, 180.0])
-    pod_q4 = pod_q2.rotate([0.0, 0.0, 180.0])
-    all_pods_asm = compact.union_all([pod_q1, pod_q2, pod_q3, pod_q4])
+    all_pods = compact.union_all([pod_q1, pod_q2, pod_q1.rotate([0.0, 0.0, 180.0]), pod_q2.rotate([0.0, 0.0, 180.0])])
 
-    # Print right-side-up on Z=0: add 45° self-supporting gusset under mount_flange (X=54.2..63.3, Z=0..9.1) -> 0mm² overhang?
-    # Better: seat mount_flange directly on Z=0..9.1? No, it laps OVER 04a1 ear (Z=0..8.9). So add 45° underside bevel OR
-    # make 04a1 ear UPPER half-lap (Z=9.1..18.0) and 04d mount_flange LOWER half-lap (Z=0.0..8.9) -> BOTH print 100% flat on Z=0 with 0.0mm² overhang!
-    pb = pod_q1.bounding_box()
-    pod_right_print = pod_q1.translate([-(pb[0] + pb[3]) / 2.0, -(pb[1] + pb[4]) / 2.0, 0.0])
-    pb2 = pod_q2.bounding_box()
-    pod_left_print = pod_q2.translate([-(pb2[0] + pb2[3]) / 2.0, -(pb2[1] + pb2[4]) / 2.0, 0.0])
-    return all_pods_asm, pod_right_print, pod_left_print
+    def _print(mf: m3d.Manifold) -> m3d.Manifold:
+        bb = mf.bounding_box()
+        return mf.translate([-(bb[0] + bb[3]) / 2.0, -(bb[1] + bb[4]) / 2.0, 0.0])
+
+    return all_pods, _print(pod_q1), _print(pod_q2)
+
+
+def build_xl_roller_wheel(dia: float) -> m3d.Manifold:
+    """One printed roller, axle vertical: 9.0 mm wide in the 9.4 mm fork, chamfered so the first layer cannot ride high."""
+    r, bore = dia / 2.0, XL_PARAMS["roller_wheel_bore_r"]
+    return compact.revolve_profile([
+        (bore + 0.6, 0.0), (r - 0.8, 0.0), (r, 0.8), (r, 8.2), (r - 0.8, 9.0), (bore + 0.6, 9.0), (bore, 8.4), (bore, 0.6),
+    ], segments=144)
+
+
+def build_xl_roller_set() -> m3d.Manifold:
+    """Part 04e: 6 rollers in each of three diameters plus 7 axles (one spare).
+    Size notches on the hub face: 1 = Ø21.6, 2 = Ø22.0, 3 = Ø22.4.
+    """
+    bodies: List[m3d.Manifold] = []
+    for n, dia in enumerate(XL_PARAMS["roller_wheel_dias"], start=1):
+        wheel = build_xl_roller_wheel(dia)
+        for k in range(n):
+            # V notch in the top face, clear of the tread
+            notch = m3d.Manifold.cube([2.6, 1.3, 1.3], center=True).rotate([45.0, 0.0, 0.0]).translate([7.6, 0.0, 9.0])
+            wheel = wheel - notch.rotate([0.0, 0.0, k * 40.0])
+        bodies.extend([wheel] * 6)
+    bodies.extend([build_xl_roller_axle()] * 7)
+    return compact.layout_bodies(bodies, 160.0)
+
+
+def build_xl_roller_axle() -> m3d.Manifold:
+    """Printed snap-in axle: 22.4 mm across the fork cheeks."""
+    return compact._make_oct_pin(
+        XL_PARAMS["roller_axle_dia"], 22.4 + 0.35 + 3.8, 14.0, 4.0, split_barb=True, barb_extra=0.55, barb_back=3.8
+    )
 
 
 def build_xl_pod_extension_arm() -> Tuple[m3d.Manifold, m3d.Manifold]:
@@ -457,7 +488,7 @@ def build_xl_pod_extension_arm() -> Tuple[m3d.Manifold, m3d.Manifold]:
         for sy in (-1.0, 1.0)
     ]
     # 2x M4 thru-holes on each end (Y = ±18, Z = 10) using true 45°-roof rotated octagons!
-    oct_m4_pts = [(2.25 * math.cos(math.radians(a + 22.5)), 2.25 * math.sin(math.radians(a + 22.5))) for a in range(0, 360, 45)]
+    oct_m4_pts = [(2.38 * math.cos(math.radians(a + 22.5)), 2.38 * math.sin(math.radians(a + 22.5))) for a in range(0, 360, 45)]
     oct_m4_x = m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), 16.0).rotate([0.0, 90.0, 0.0])
     m4_holes = [
         oct_m4_x.translate([ex, ey, 10.0])
@@ -472,7 +503,7 @@ def build_xl_pod_extension_arm() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def _build_xl_arched_tower_blank(
-    y_center: float, wall_t: float, outer_y_abs: float = 314.0, arch_r: float = 36.0
+    y_center: float, wall_t: float, outer_y_abs: float = 314.0, arch_r: float = XL_PARAMS["tower_arch_r"]
 ) -> m3d.Manifold:
     """Shared sculpted arched A-frame XL gantry tower blank (Z = 18.2..171/175mm, X = -52..+52mm).
     Foot outer edge sits DEAD FLUSH with outer tower face so the entire part prints
@@ -498,7 +529,15 @@ def _build_xl_arched_tower_blank(
         .rotate([90.0, 0.0, 0.0])
         .translate([0.0, y_center + wall_t / 2.0, 0.0])
     )
-    return foot + upright_rect + top_arch + shoulder
+    # Tilt-lock holes at 15/30/45/60°, vertical when printed
+    r_l, r_h = XL_PARAMS["tilt_lock_r"], XL_PARAMS["tilt_lock_hole_r"]
+    locks = [
+        m3d.Manifold.cylinder(wall_t + 4.0, r_h, r_h, quality=36)
+        .rotate([90.0, 0.0, 0.0])
+        .translate([-r_l * math.cos(math.radians(d)), y_center + wall_t / 2.0 + 2.0, z_piv + r_l * math.sin(math.radians(d))])
+        for d in XL_PARAMS["tilt_lock_degs"]
+    ]
+    return foot + upright_rect + top_arch + shoulder - compact.union_all(locks)
 
 
 def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
@@ -518,7 +557,7 @@ def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
     cb_x = XL_PARAMS["collar_bolt_x"]           # 28.0
     cb_dz = XL_PARAMS["collar_bolt_dz"]         # 18.0
 
-    tower = _build_xl_arched_tower_blank(y_c, wall_t, outer_y_abs=XL_PARAMS["stepper_tower_outer_y"], arch_r=40.0)
+    tower = _build_xl_arched_tower_blank(y_c, wall_t, outer_y_abs=XL_PARAMS["stepper_tower_outer_y"])
 
     # Integral KW11-3Z / SS-5GL 15.0° home microswitch mounting boss protruding INWARD from Y=-300.0 to -283.5!
     # Prints straight UP from tower inner face -> 0.0 mm² overhang!
@@ -591,12 +630,12 @@ def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
                 .translate([bx, y_in + 0.8, bz])
             )
     # Precision KW11-3Z / SS-5GL switch pocket (20.4 × 11.0 × 6.8 mm, OPEN ON TOP Z>=113.5 so plunger/lever is 100% unobstructed!)
-    # Plus lower wire exit notch (COM/NO leads) and 2× M2 (Ø2.20mm) mounting thru-holes spaced 9.5 mm apart!
+    # Plus lower wire exit notch (COM/NO leads) and 2× Ø1.75 pilots 9.5 mm apart: M2×16 screws cut their own thread (no nut)
     cuts.append(m3d.Manifold.cube([20.4, 7.2, 16.0], center=True).translate([sw_x, y_in + 13.3, sw_z + 2.5]))
     cuts.append(m3d.Manifold.cube([14.0, 7.2, 6.0], center=True).translate([sw_x, y_in + 13.3, sw_z - 6.0]))
     for dx_m2 in (-4.75, 4.75):
         cuts.append(
-            m3d.Manifold.cylinder(wall_t + 20.0, 1.12, 1.12, quality=20)
+            m3d.Manifold.cylinder(wall_t + 20.0, 0.875, 0.875, quality=20)
             .rotate([90.0, 0.0, 0.0])
             .translate([sw_x + dx_m2, y_in + 18.0, sw_z - 2.2])
         )
@@ -634,7 +673,7 @@ def build_xl_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
     z0 = 18.2
     z_piv = XL_PARAMS["pivot_z"]         # 135.0
 
-    tower = _build_xl_arched_tower_blank(y_c, wall_t, outer_y_abs=XL_PARAMS["tower_outer_y"], arch_r=36.0)
+    tower = _build_xl_arched_tower_blank(y_c, wall_t, outer_y_abs=XL_PARAMS["tower_outer_y"])
     cuts = [
         # 608ZZ bearing pocket on INNER face (Y = +300 .. +307.2) + Ø19.5mm M8 locknut & 13mm socket bore (retains 608ZZ on 1.25mm lip!)
         m3d.Manifold.cylinder(8.2, 11.12, 11.12, quality=48).rotate([-90.0, 0.0, 0.0]).translate([0.0, y_in - 0.5, z_piv]),
@@ -709,16 +748,6 @@ def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
     return collar_asm, collar_print
 
 
-def build_xl_pivot_spacer_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 05d2 (+Y 26mm Idler Spacer): Ø11.6mm OD strictly inside 608ZZ inner race (zero shield rub!)."""
-    sp_pos_print = (
-        m3d.Manifold.cylinder(26.0, 5.8, 5.8, quality=40)
-        - m3d.Manifold.cylinder(28.0, 4.10, 4.10, quality=32).translate([0.0, 0.0, -1.0])
-    )
-    sp_pos_asm = sp_pos_print.rotate([-90.0, 0.0, 0.0]).translate([0.0, 273.8, XL_PARAMS["pivot_z"]])
-    return sp_pos_asm, sp_pos_print
-
-
 def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold, m3d.Manifold, m3d.Manifold]:
     """Parts 05a (-Y Planetary Drive Hub ×1), 05a2 (+Y Idler Hub ×1), 05b (Mid ×2), 05c (Tip ×2):
     415 mm 3-piece bolted half-lap U-yoke arms!
@@ -733,10 +762,15 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
     y_in = XL_PARAMS["arm_y_inner"]     # 263.6
 
     # --- 1A. 05a_xl_yoke_arm_inner (-Y Planetary Ø8mm Clamping Hub + Captive M4 Nut + Exact 15° KW11-3Z Cam) ---
-    # Clean +0.25mm FDM butt gap at X_p = -127.75 against 05b mid_lap1 (-128.0)
+    # +0.25 mm butt gap at X_p = -107.5 against the 05b lap (-107.75)
     hub_base = m3d.Manifold.cylinder(10.0, 23.0, 23.0, quality=56)
-    hub_main = compact.rounded_rect_prism(129.5, 34.0, 10.0, r=5.0, z0=0.0, segs=6).translate([-63.0, 0.0, 0.0])
-    hub_lap = compact.rounded_rect_prism(38.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-143.0, 0.0, 0.0])
+    hub_main = compact.rounded_rect_prism(109.25, 34.0, 10.0, r=5.0, z0=0.0, segs=6).translate([-52.875, 0.0, 0.0])
+    # Ends at X_p = -161.75: 0.25 mm butt gap to the full-depth core of 05b
+    hub_lap = compact.rounded_rect_prism(61.75, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-130.875, 0.0, 0.0])
+    # Tilt-lock lug: reaches to 0.6 mm from the tower so the Ø7.9 lock pin is loaded in pure shear, 48 mm from the pivot
+    r_lock = XL_PARAMS["tilt_lock_r"]
+    lock_lug = compact.rounded_rect_prism(19.0, 24.0, 35.8, r=5.0, z0=0.0, segs=8).translate([-r_lock, 0.0, 0.0])
+    lock_bore = m3d.Manifold.cylinder(42.0, XL_PARAMS["tilt_lock_hole_r"], XL_PARAMS["tilt_lock_hole_r"], quality=36).translate([-r_lock, 0.0, -2.0])
     # Coaxial Ø38mm heavy clamping collar rising Z_p = 0..35.8 (Y_world = -263.6..-299.4, +0.6mm clear of tower!)
     clamp_cyl = m3d.Manifold.cylinder(35.8, 19.0, 19.0, quality=64)
     # Raised Ø11.8mm 608ZZ inner-race contact shoulder (Z_p = 35.8..36.8 -> Y_world = -299.4..-300.4, zero shield rub!)
@@ -745,13 +779,13 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
     pinch_ears = compact.rounded_rect_prism(18.0, 21.0, 35.8, r=3.0, z0=0.0, segs=6).translate([21.0, 0.0, 0.0])
     # Exact 15.0° KW11-3Z Home Microswitch trigger cam lug: depresses plunger (-39, -286.7, 113.8..116.6)
     # cleanly by ~1.1mm at 15.0°, stays +1.6mm clear of switch body, and clears plunger completely by 18.0°!
-    home_cam = compact.rounded_rect_prism(10.0, 13.0, 26.5, r=3.0, z0=0.0, segs=6).translate([-32.5, -22.1, 0.0])
+    home_cam = compact.rounded_rect_prism(10.0, 13.0, 26.0, r=3.0, z0=0.0, segs=6).translate([-32.5, -22.1, 0.0])
 
     # Universal Ø8.18mm clamping bore (works with BOTH MG10 keyed Ø8mm shaft & PG14 D-flat Ø8mm shaft!)
     d_bore = m3d.Manifold.cylinder(42.0, 4.09, 4.09, quality=48).translate([0.0, 0.0, -2.0])
 
     # Self-supporting octagonal M4 holes (vertex-up -> 0.0 mm² flat overhang!)
-    oct_m4_pts = [(2.25 * math.cos(math.radians(a)), 2.25 * math.sin(math.radians(a))) for a in range(0, 360, 45)]
+    oct_m4_pts = [(2.38 * math.cos(math.radians(a)), 2.38 * math.sin(math.radians(a))) for a in range(0, 360, 45)]
     oct_m4_y = (
         m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), 28.0)
         .rotate([90.0, 0.0, 0.0])
@@ -772,45 +806,49 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
         oct_m4_y,
         set_screw_bore,
         captive_m4_nut,
+        lock_bore,
     ]
-    # 4× M4 half-lap join holes (X_p = -136, -152; Y_p = ±9)
-    for bx in (-136.0, -152.0):
+    # 4× M4 half-lap join holes (X_p = -115, -155; Y_p = ±9)
+    lap_xs = XL_PARAMS["arm_lap_bolt_xs"]
+    for bx in lap_xs[:2]:
         for by in (-9.0, 9.0):
             drive_cuts.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
 
-    seg_hub_drive = (hub_base + hub_main + hub_lap + clamp_cyl + ir_lip + pinch_ears + home_cam) - compact.union_all(drive_cuts)
+    seg_hub_drive = (hub_base + hub_main + hub_lap + clamp_cyl + ir_lip + pinch_ears + home_cam + lock_lug) - compact.union_all(drive_cuts)
 
-    # --- 1B. 05a2_xl_arm_hub_idler (+Y Coaxial 608ZZ Idler Hub) ---
-    idler_holes = [m3d.Manifold.cylinder(14.0, 4.10, 4.10, quality=32).translate([0.0, 0.0, -1.0])]
-    for bx in (-136.0, -152.0):
+    # --- 1B. 05a2_xl_arm_hub_idler: plain 8 mm pivot with an integral 26 mm boss (no loose spacer) and the same lock lug.
+    # The -Y side always uses 05a, so going from manual to motorized needs no new arm parts. ---
+    pivot_boss = m3d.Manifold.cylinder(35.8, 15.0, 15.0, quality=64)
+    idler_holes = [m3d.Manifold.cylinder(42.0, 4.10, 4.10, quality=36).translate([0.0, 0.0, -2.0]), lock_bore]
+    for bx in lap_xs[:2]:
         for by in (-9.0, 9.0):
             idler_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
-    seg_hub_idler = (hub_base + hub_main + hub_lap) - compact.union_all(idler_holes)
+    seg_hub_idler = (hub_base + hub_main + hub_lap + pivot_boss + ir_lip + lock_lug) - compact.union_all(idler_holes)
 
-    # --- 2. 05b_xl_arm_mid_x2 (Middle Segment ×2, 174mm, laps on OUTER half when assembled!) ---
-    mid_core = compact.rounded_rect_prism(105.6, 34.0, 10.0, r=4.0, z0=0.0, segs=6).translate([-215.0, 0.0, 0.0])
-    mid_lap1 = compact.rounded_rect_prism(38.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-147.0, 0.0, 0.0])
-    mid_lap2 = compact.rounded_rect_prism(38.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-283.0, 0.0, 0.0])
+    # --- 2. 05b_xl_arm_mid_x2 (Middle Segment ×2, laps on OUTER half when assembled; flush heads on its outer face) ---
+    mid_core = compact.rounded_rect_prism(86.0, 34.0, 10.0, r=4.0, z0=0.0, segs=6).translate([-205.0, 0.0, 0.0])
+    mid_lap1 = compact.rounded_rect_prism(62.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-138.75, 0.0, 0.0])
+    mid_lap2 = compact.rounded_rect_prism(62.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-271.25, 0.0, 0.0])
     mid_holes = []
-    for bx in (-136.0, -152.0, -278.0, -294.0):
+    for bx in lap_xs:
         for by in (-9.0, 9.0):
-            mid_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
-    for px in (-190.0, -240.0):
-        mid_holes.append(compact.rounded_rect_prism(36.0, 14.0, 4.0, r=6.5, z0=7.4, segs=6).translate([px, 0.0, 0.0]))
+            mid_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
+            mid_holes.append(m3d.Manifold.cylinder(2.45, 4.60, 2.15, quality=32).translate([bx, by, -0.20]))
+    mid_holes.append(compact.rounded_rect_prism(56.0, 14.0, 4.0, r=6.5, z0=7.4, segs=6).translate([-205.0, 0.0, 0.0]))
     seg_mid_print = (mid_core + mid_lap1 + mid_lap2) - compact.union_all(mid_holes)
     seg_mid_local = seg_mid_print.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 10.0])
 
     # --- 3. 05c_xl_arm_tip_x2 (Tip Segment ×2, 147×25×34mm; prints on side edge Y_p=-17 -> 0.0mm² overhang & 3× L-bend strength!) ---
     # Local coords match seg_hub/seg_mid (Z_p=0 at INNER face ±263.6, Z_p=10 at OUTER face ±273.6;
     # tip_flange extends inward Z_p=-15.0..+10.0 -> Y_world=±248.6..±273.6, crossbar bolts at Z_p=-7.6 -> Y_world=±256.0!)
-    tip_lap = m3d.Manifold.cube([38.0, 34.0, 4.9], center=True).translate([-287.0, 0.0, 2.45])
-    tip_main = m3d.Manifold.cube([112.8, 34.0, 10.0], center=True).translate([-358.6, 0.0, 5.0])
-    tip_flange = m3d.Manifold.cube([12.0, 34.0, 25.0], center=True).translate([-arm_r + 6.0, 0.0, -2.5])
+    tip_lap = m3d.Manifold.cube([62.0, 34.0, 4.9], center=True).translate([-279.25, 0.0, 2.45])
+    tip_main = m3d.Manifold.cube([112.5, 34.0, 10.0], center=True).translate([-358.75, 0.0, 5.0])
+    tip_flange = m3d.Manifold.cube([13.3, 34.0, 25.0], center=True).translate([-arm_r + 6.65, 0.0, -2.5])
     # Self-supporting octagonal M4 holes along Z_p (horizontal when printed on Y_p=-17!) & along X_p!
     oct_m4_z = m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), 14.0)
     oct_m4_x = m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), 18.0).rotate([0.0, 90.0, 0.0])
     tip_holes = []
-    for bx in (-278.0, -294.0):
+    for bx in lap_xs[2:]:
         for by in (-9.0, 9.0):
             tip_holes.append(oct_m4_z.translate([bx, by, -2.0]))
     for by in (-XL_PARAMS["crossbar_bolt_z_off"], XL_PARAMS["crossbar_bolt_z_off"]):
@@ -840,40 +878,44 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
 def build_xl_crossbar_3piece() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold]:
     """Parts 05g (Crossbar Center ×1, 184 mm) & 05h (Crossbar End ×2, 209 mm):
     544 mm 3-piece bolted half-lap crossbar (100% single-body STLs, 0.000mm³ interpenetration!)
-    with symmetric 34×34 mm square M4 hub, half-lap bolts at ±69 & ±83 mm, and optical halo bolts
-    cleanly separated at ±98 mm (+15 mm clear of lap bolts!).
+    with symmetric 34×34 mm square M4 hub, half-lap pins at ±68 & ±88 mm, and optical halo bolts at ±98 mm
+    that pass through the same lap.
     """
     arm_r = XL_PARAMS["arm_radius_mm"]        # 415.0
     z_piv = XL_PARAMS["pivot_z"]              # 135.0
     sq = XL_PARAMS["cradle_sq_bolt_off"]      # 17.0
     opt_y = XL_PARAMS["optical_mount_y_off"]  # 98.0 mm
 
-    # --- 05g Center Beam (X_p = [-90.95 .. +90.95] = 181.9mm, c_main = [-61.75..+61.75], laps = ±[61.0..90.95]!) ---
-    # Exact +0.25mm butt clearance to 05h's e_lap [62.0..92.0] AND e_main [91.2..271.2] -> 0.000mm³ interpenetration!
+    # --- 05g Center Beam (X_p = [-105 .. +105], c_main = [-61.75..+61.75]) ---
+    # 0.25 mm butt clearance to 05h's lap (starts at 62.0) and to its full-depth beam (starts at 105.25)
     c_hub = compact.rounded_rect_prism(54.0, 54.0, 10.0, r=8.0, z0=0.0, segs=8)
     c_main = compact.rounded_rect_prism(123.5, 34.0, 10.0, r=5.0, z0=0.0, segs=6)
-    c_lap_l = compact.rounded_rect_prism(29.95, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-75.975, 0.0, 0.0])
-    c_lap_r = compact.rounded_rect_prism(29.95, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([75.975, 0.0, 0.0])
+    # Laps run to X_p = ±105.0, so the ±98 halo bolts also clamp the joint and the lap pins can sit 30 mm apart
+    c_lap_l = compact.rounded_rect_prism(50.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-80.0, 0.0, 0.0])
+    c_lap_r = compact.rounded_rect_prism(50.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([80.0, 0.0, 0.0])
     c_holes = []
     # 4x symmetric 34x34mm square M4 holes for rotatable Landscape/Portrait cradle
     for sx in (-sq, sq):
         for sy in (-sq, sq):
             c_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([sx, sy, -1.0]))
-    # 4x half-lap M4 holes on each end (X_p = ±69, ±83; Y_p = ±10 -> 15mm clear of optical halo ±98!)
+    # Half-lap holes on each end: pins at ±68 and ±88, halo bolts at ±98
     for sign in (-1.0, 1.0):
-        for bx in (69.0, 83.0):
-            for by in (-XL_PARAMS["crossbar_bolt_z_off"], XL_PARAMS["crossbar_bolt_z_off"]):
+        for bx, z_off in ((68.0, XL_PARAMS["crossbar_bolt_z_off"]), (88.0, XL_PARAMS["crossbar_bolt_z_off"]), (opt_y, XL_PARAMS["optical_bolt_z_off"])):
+            for by in (-z_off, z_off):
                 c_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([sign * bx, by, -1.0]))
     center_print = (c_hub + c_main + c_lap_l + c_lap_r) - compact.union_all(c_holes)
 
     # --- 05h End Beam (print ×2: X_p = [62.0 .. 271.2] = 209.2mm <= 212mm bed!) ---
-    # e_lap [62.0..92.0] overlaps e_main [91.2..271.2] by 0.8mm -> 1 solid continuous body (COMPS == 1)!
-    e_lap = compact.rounded_rect_prism(30.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([77.0, 0.0, 0.0])
-    e_main = compact.rounded_rect_prism(180.0, 34.0, 10.0, r=6.0, z0=0.0, segs=8).translate([181.2, 0.0, 0.0])
+    # e_lap [62..114] runs into e_main [105.25..271.2], so the print is one body
+    e_lap = compact.rounded_rect_prism(52.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([88.0, 0.0, 0.0])
+    e_main = compact.rounded_rect_prism(165.95, 34.0, 10.0, r=6.0, z0=0.0, segs=8).translate([188.225, 0.0, 0.0])
     e_holes = []
-    for bx in (69.0, 83.0, opt_y, XL_PARAMS["crossbar_arm_bolt_y"]):
-        for by in (-XL_PARAMS["crossbar_bolt_z_off"], XL_PARAMS["crossbar_bolt_z_off"]):
+    for bx in (68.0, 88.0, opt_y, XL_PARAMS["crossbar_arm_bolt_y"]):
+        z_off = XL_PARAMS["optical_bolt_z_off"] if bx == opt_y else XL_PARAMS["crossbar_bolt_z_off"]
+        for by in (-z_off, z_off):
             e_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
+            if bx < 90.0:  # flush heads on the phone side
+                e_holes.append(m3d.Manifold.cylinder(2.45, 4.60, 2.15, quality=32).translate([bx, by, -0.20]))
     for zx in (140.0, 200.0):
         e_holes.append(m3d.Manifold.cube([7.0, 3.2, 14.0], center=True).translate([zx, 0.0, 5.0]))
     end_raw = (e_lap + e_main) - compact.union_all(e_holes)
@@ -930,7 +972,8 @@ def build_xl_iphone_cradle_landscape() -> Tuple[m3d.Manifold, m3d.Manifold]:
     for sx in (-sq, sq):
         for sy in (-sq, sq):
             holes.append(m3d.Manifold.cylinder(12.0, 2.15, 2.15, quality=24).translate([sx, sy, -1.0]))
-            holes.append(m3d.Manifold.cylinder(5.0, 4.2, 4.2, quality=24).translate([sx, sy, 3.3]))
+            holes.append(m3d.Manifold.cylinder(5.0, 4.4, 4.4, quality=28).translate([sx, sy, 3.9]))
+    holes.append(compact.phone_clip_grooves([(x, s * 47.0) for s in (-1.0, 1.0) for x in (-72.0, -20.0, 20.0, 72.0)], along_x=True))
     cradle_print = cradle_body - compact.union_all(holes)
     cradle_asm = (
         cradle_print.rotate([90.0, 0.0, 0.0])
@@ -938,6 +981,11 @@ def build_xl_iphone_cradle_landscape() -> Tuple[m3d.Manifold, m3d.Manifold]:
         .translate([-(arm_r - 0.2), 0.0, z_piv])
     )
     return cradle_asm, cradle_print
+
+
+# (rail side, distance along the rail). The cradle has grooves at ±20 and ±72, so the clips can stay clear of the
+# camera whichever way round the phone sits. These are the spots for a camera at +X (right-hand side from behind).
+XL_PHONE_CLIP_SPOTS = ((-1.0, -72.0), (1.0, -72.0), (-1.0, 20.0), (1.0, 20.0))
 
 
 def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
@@ -960,8 +1008,8 @@ def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
     flanges = []
     for sx in (-1.0, 1.0):
-        boss = compact.rounded_rect_prism(14.0, 34.0, standoff_h, r=5.5, z0=0.0, segs=8).translate([sx * opt_y, 0.0, 0.0])
-        web_pts = compact.rounded_rect_2d(14.0, 34.0, 5.5, segs=6)
+        boss = compact.rounded_rect_prism(14.0, 38.0, standoff_h, r=5.5, z0=0.0, segs=8).translate([sx * opt_y, 0.0, 0.0])
+        web_pts = compact.rounded_rect_2d(14.0, 38.0, 5.5, segs=6)
         arc_pts = [
             (sx * r_out * math.cos(math.radians(a)), r_out * math.sin(math.radians(a)))
             for a in (-24.0, -14.0, -7.0, 0.0, 7.0, 14.0, 24.0)
@@ -977,7 +1025,9 @@ def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
     cuts = []
     for sx in (-1.0, 1.0):
-        for yp in (-XL_PARAMS["crossbar_bolt_z_off"], XL_PARAMS["crossbar_bolt_z_off"]):
+        # Open slot through each post for the USB-C plug, whichever way round the phone sits
+        cuts.append(m3d.Manifold.cube([20.0, 16.0, 40.0], center=True).translate([sx * opt_y, 0.0, 16.6 + 20.0]))
+        for yp in (-XL_PARAMS["optical_bolt_z_off"], XL_PARAMS["optical_bolt_z_off"]):
             bx = sx * opt_y
             cuts.append(m3d.Manifold.cylinder(standoff_h + 2.0, 2.15, 2.15, quality=24).translate([bx, yp, -1.0]))
             cuts.append(m3d.Manifold.cylinder(14.0, 4.2, 4.2, quality=28).translate([bx, yp, -0.5]))
@@ -1004,6 +1054,64 @@ def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
     return ring_asm, ring_print
 
 
+def _xl_fasteners() -> Dict[str, m3d.Manifold]:
+    """Printed pins for every XL joint. Grip is measured from head seat to barb seat."""
+    return {
+        "deck_flush": compact.make_snap_pin(4.00, 8.5, flush=True),    # 5 mm deck + 7 mm hub / key, less the 3.5 mm pocket
+        "lap_flush": compact.make_snap_pin(4.00, 10.0, flush=True),    # arm and crossbar half-laps
+        # Runs loose on purpose (0.5 mm): it is the axle of the platter hold-down, not a clamp
+        "center_pin": compact.make_snap_pin(4.00, XL_PARAMS["platter_top_z"] - compact.PARAMS["holddown_seat_z"] + 0.45, flush=True),
+        "m4_14": compact.make_snap_pin(4.00, 14.1),                    # rails, roller pods, cradle
+        "m4_23": compact.make_snap_pin(4.00, 23.5),                    # tower feet, arm tips
+        "pivot_pin": compact._make_oct_pin(7.90, 44.0 + 0.35 + 3.8, 14.0, 5.5, split_barb=True, barb_extra=0.60, barb_back=3.8),
+        "lock_pin": compact.make_grip_pin(7.90, 34.0, head_w=18.0, head_len=14.0),
+    }
+
+
+# key -> (needed, spares, where it goes)
+XL_PIN_SCHEDULE: Dict[str, Tuple[int, int, str]] = {
+    "deck_flush": (52, 6, "platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap"),
+    "lap_flush": (24, 4, "16 arm laps (05a/05a2 to 05b to 05c), 8 crossbar laps (05g to 05h)"),
+    "m4_14": (36, 4, "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle"),
+    "m4_23": (12, 3, "8 tower feet, 4 arm tips to crossbar"),
+    "center_pin": (1, 1, "platter hold-down, down through the centre cap, hub and spindle"),
+    "pivot_pin": (2, 1, "one through each tower bushing into the arm hub"),
+    "lock_pin": (2, 1, "tilt lock, one through each tower into the arm lug"),
+}
+
+
+def build_xl_fastener_kit() -> m3d.Manifold:
+    """Part 18_xl: every printed pin the XL rig needs, with spares."""
+    pins = _xl_fasteners()
+    bodies: List[m3d.Manifold] = []
+    for key, (need, spare, _where) in XL_PIN_SCHEDULE.items():
+        bodies.extend([pins[key]] * (need + spare))
+    return compact.layout_bodies(bodies, 205.0, gap=2.6)
+
+
+def build_xl_fit_test() -> m3d.Manifold:
+    """Part 00_xl: small samples of every XL fit, to print before committing to the 2 kg of large parts."""
+    z_bot, z_lap, z_top = XL_PARAMS["platter_deck_bot_z"], XL_PARAMS["platter_lap_z"], XL_PARAMS["platter_top_z"]
+    hub_bit = compact.rounded_rect_prism(22.0, 22.0, z_lap - z_bot, r=3.0, z0=z_bot) - compact.union_all(_m4_flush_stack_cuts(0.0, 0.0, upper=False))
+    deck_bit = compact.rounded_rect_prism(22.0, 22.0, z_top - z_lap, r=3.0, z0=z_lap) - compact.union_all(_m4_flush_stack_cuts(0.0, 0.0, upper=True))
+    solid, cut = _roller_fork()
+    fork = (solid + compact.rounded_rect_prism(22.0, 22.0, 18.0, r=3.0)) - cut
+    fork = fork ^ m3d.Manifold.cube([40.0, 40.0, 30.0], center=True).translate([0.0, 0.0, 28.0])
+    r_h = XL_PARAMS["tilt_lock_hole_r"]
+    lock_bit = compact.rounded_rect_prism(18.0, 18.0, 10.0, r=3.0) - m3d.Manifold.cylinder(14.0, r_h, r_h, quality=36).translate([0.0, 0.0, -1.0])
+    bodies = compact.fit_test_bodies() + [
+        hub_bit.rotate([180.0, 0.0, 0.0]),
+        deck_bit.rotate([180.0, 0.0, 0.0]),
+        _xl_fasteners()["deck_flush"],
+        fork,
+        build_xl_roller_wheel(22.0),
+        build_xl_roller_axle(),
+        lock_bit,
+        compact.make_grip_pin(7.90, 16.0, head_w=18.0, head_len=14.0),
+    ]
+    return compact.layout_bodies(bodies, 120.0)
+
+
 def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     if printer_id not in PRINTER_VOLUMES_MM:
         raise ValueError(f"Unknown printer '{printer_id}'. Valid options: {sorted(PRINTER_VOLUMES_MM)}")
@@ -1019,7 +1127,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     pinion_n17_mf = compact.build_pinion_nema17()
     shroud_asm, shroud_print = compact.build_pinion_gear_shroud()
     cage_mf = compact.build_ball_cage_6mm()
-    risers_mf = compact.build_nema17_riser_feet()
+    risers_mf = compact.build_nema17_riser_feet(19)
     _, pod_print = compact.build_electronics_pod()
     _, pod_lid_print = compact.build_electronics_pod_lid()
 
@@ -1038,7 +1146,15 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     hub_asm, hub_print = build_xl_platter_hub_82t()
     wedge_asm, wedge_print = build_xl_platter_rim_wedge()
     wedges_8_asm = compact.union_all([wedge_asm.rotate([0.0, 0.0, i * 45.0]) for i in range(8)])
-    platter_full_asm = hub_asm + wedges_8_asm
+    cap_asm, cap_print = build_xl_platter_center_cap()
+    key_asm, key_print = build_xl_platter_seam_key()
+    keys_8_asm = compact.union_all([key_asm.rotate([0.0, 0.0, i * 45.0]) for i in range(8)])
+    platter_full_asm = hub_asm + wedges_8_asm + cap_asm + keys_8_asm
+    roller_set_mf = build_xl_roller_set()
+    fastener_kit_mf = build_xl_fastener_kit()
+    fit_test_mf = build_xl_fit_test()
+    glide_mf = compact.build_zero_hw_glide_ring_r64()
+    bushing_one_mf, bushings_pair_mf = compact.build_zero_hw_608_bushings()
 
     rails_in_asm, rail_in_print, rails_out_asm, rail_out_print = build_xl_outrigger_rails()
     rollers_asm, roller_right_print, roller_left_print = build_xl_perimeter_roller_pods()
@@ -1046,7 +1162,6 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     tower_idler_asm, tower_idler_print = build_xl_tower_idler()
     rear_collar_asm, rear_collar_print = build_xl_nema17_rear_collar()
 
-    sp_pos_asm, sp_pos_print = build_xl_pivot_spacer_idler()
     arms_asm, arm_drive_print, arm_idler_print, arm_mid_print, arm_tip_print = build_xl_yoke_arm_segments()
     crossbar_asm, crossbar_center_print, crossbar_end_print = build_xl_crossbar_3piece()
     cradle_asm, cradle_print = build_xl_iphone_cradle_landscape()
@@ -1079,25 +1194,30 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
 
     # 2. Interlocking Ø520mm platter hub vs wedges & wedge-vs-adjacent-wedge collision checks
     assert float((hub_asm ^ wedges_8_asm).volume()) < 0.05, "Platter hub collides with rim wedges!"
+    assert float((cap_asm ^ (hub_asm + wedges_8_asm)).volume()) < 0.05, "Centre cap collides with hub or wedges!"
+    assert float((keys_8_asm ^ (hub_asm + wedges_8_asm)).volume()) < 0.05, "Seam keys collide with hub or wedges!"
+    # Lifting any one wedge 1 mm must run into its neighbours' keys or the cap: the platter is one locked plate
+    lifted = wedge_asm.translate([0.0, 0.0, 1.0])
+    assert float((lifted ^ cap_asm).volume()) > 1.0, "Centre cap does not hold the wedge tips down!"
+    c4 = 2.0 * math.cos(math.radians(22.5))
+    hold_pin = _xl_fasteners()["center_pin"].translate([0.0, 0.0, -c4]).rotate([0.0, 90.0, 0.0]).translate([0.0, 0.0, XL_PARAMS["platter_top_z"]])
+    assert float((hold_pin ^ (hub_asm + cap_asm + pedestal_mf)).volume()) < 0.05, "Centre hold-down pin collides!"
+    assert float((hold_pin.translate([0.0, 0.0, 1.5]) ^ pedestal_mf).volume()) > 0.5, "Centre pin does not hold the platter down!"
+    dropped = wedge_asm.translate([0.0, 0.0, -1.0])
+    assert float((dropped ^ (hub_asm + keys_8_asm)).volume()) > 100.0, "Wedge is not carried by the hub and seam keys!"
     assert float((wedge_asm ^ wedge_asm.rotate([0.0, 0.0, 45.0])).volume()) < 0.05, "Adjacent platter wedges collide!"
 
-    # 3. Virtual 4x perimeter 608ZZ bearings rolling under platter at R=215mm (0.000mm³ collision!)
-    rx, ry, z_ax = XL_PARAMS["roller_xy"], XL_PARAMS["roller_xy"], XL_PARAMS["roller_axle_z"]
-    v_roller_q1 = (
-        m3d.Manifold.cylinder(7.0, 11.0, 11.0, quality=36)
-        .rotate([90.0, 0.0, 0.0])
-        .translate([0.0, 3.5, z_ax])
-        .rotate([0.0, 0.0, -45.0])
-        .translate([rx, ry, 0.0])
-    )
-    v_rollers_4 = compact.union_all([
-        v_roller_q1,
-        v_roller_q1.mirror([1.0, 0.0, 0.0]),
-        v_roller_q1.rotate([0.0, 0.0, 180.0]),
-        v_roller_q1.mirror([1.0, 0.0, 0.0]).rotate([0.0, 0.0, 180.0]),
-    ])
-    assert float((v_rollers_4 ^ rollers_asm).volume()) < 0.05, "608ZZ rollers collide with roller pods!"
-    assert float((v_rollers_4 ^ platter_full_asm).volume()) < 0.05, "608ZZ rollers collide with Ø520mm platter!"
+    # 3. Printed rollers, dropped on their axles as they sit under load, against forks and platter
+    z_ax = XL_PARAMS["roller_axle_z"]
+    loaded_drop = 0.38
+    roller_gaps = {}
+    for dia in XL_PARAMS["roller_wheel_dias"]:
+        wheel = build_xl_roller_wheel(dia).translate([0.0, 0.0, -4.5]).rotate([90.0, 0.0, 0.0]).translate([0.0, 0.0, z_ax - loaded_drop])
+        wheels = compact.union_all([wheel.rotate([0.0, 0.0, d - 90.0]).translate([x, y, 0.0]) for x, y, d in roller_stations()])
+        assert float((wheels ^ rails_out_asm).volume()) < 0.05, f"Ø{dia} rollers collide with the outer rails!"
+        assert float((wheels ^ rollers_asm).volume()) < 0.05, f"Ø{dia} rollers collide with roller pods!"
+        assert float((wheels ^ platter_full_asm).volume()) < 0.05, f"Ø{dia} rollers collide with the platter!"
+        roller_gaps[dia] = round(XL_PARAMS["platter_deck_bot_z"] - wheels.bounding_box()[5], 3)
 
     # 4. Virtual Coaxial Planetary NEMA 17 (42.3×42.3×78mm) + Ø22mm pilot + 608ZZ + Ø8mm D-shaft + KW11-3Z home switch!
     z_piv = XL_PARAMS["pivot_z"]
@@ -1151,11 +1271,11 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     assert float((arms_asm ^ crossbar_asm).volume()) < 0.05, "XL yoke arms collide with 3-piece crossbar!"
 
     yoke_full_asm = compact.union_all([
-        arms_asm, sp_pos_asm, crossbar_asm, cradle_asm, optical_ring_asm, v_phone_asm,
+        arms_asm, crossbar_asm, cradle_asm, optical_ring_asm, v_phone_asm,
     ])
     max_yoke_ov = 0.0
     min_yoke_z = 999.0
-    for elev in (15.0, 25.0, 35.0, 45.0, 55.0, 65.0):
+    for elev in (15.0, 25.0, 35.0, 45.0, 55.0, 60.0, 65.0):
         y_rot = yoke_full_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev, 0.0]).translate([0.0, 0.0, z_piv])
         min_yoke_z = min(min_yoke_z, float(y_rot.bounding_box()[2]))
         max_yoke_ov = max(max_yoke_ov, float((y_rot ^ (static_rig + platter_full_asm)).volume()))
@@ -1163,40 +1283,74 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     assert max_yoke_ov < 0.05, f"XL Yoke collides with rig/platter/switch/motor: {max_yoke_ov:.3f} mm³!"
     assert min_yoke_z >= 15.0, f"Low XL desk clearance: {min_yoke_z:.2f} mm (< 15.0 mm)!"
 
+    # 7. Manual tilt: printed bushings, pivot pins and lock pins at every detent, on both towers
+    pins = _xl_fasteners()
+    c8 = 3.95 * math.cos(math.radians(22.5))
+    b_neg = bushing_one_mf.rotate([90.0, 0.0, 0.0]).translate([0.0, -301.1, z_piv])
+    b_pos = bushing_one_mf.rotate([-90.0, 0.0, 0.0]).translate([0.0, 300.5, z_piv])
+    piv = pins["pivot_pin"].translate([0.0, 0.0, -c8])
+    piv_neg = piv.rotate([0.0, 0.0, 90.0]).translate([0.0, -307.6, z_piv])
+    piv_pos = piv.rotate([0.0, 0.0, -90.0]).translate([0.0, 307.0, z_piv])
+    towers = tower_pg_asm + tower_idler_asm
+    for nm, mf in (("-Y bushing", b_neg), ("+Y bushing", b_pos), ("-Y pivot pin", piv_neg), ("+Y pivot pin", piv_pos)):
+        assert float((mf ^ (towers + arms_asm)).volume()) < 0.05, f"{nm} collides with tower or arm!"
+    assert float(((piv_neg + piv_pos) ^ (b_neg + b_pos)).volume()) < 0.05, "Pivot pins collide with their bushings!"
+    lock = pins["lock_pin"].translate([0.0, 0.0, -c8])
+    r_l = XL_PARAMS["tilt_lock_r"]
+    for d in XL_PARAMS["tilt_lock_degs"]:
+        dx, dz = -r_l * math.cos(math.radians(d)), z_piv + r_l * math.sin(math.radians(d))
+        l_neg = lock.rotate([0.0, 0.0, 90.0]).translate([dx, -XL_PARAMS["stepper_tower_outer_y"], dz])
+        l_pos = lock.rotate([0.0, 0.0, -90.0]).translate([dx, XL_PARAMS["tower_outer_y"], dz])
+
+        def _at(deg: float) -> m3d.Manifold:
+            return arms_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, deg, 0.0]).translate([0.0, 0.0, z_piv])
+
+        assert float(((l_neg + l_pos) ^ (towers + _at(d) + piv_neg + piv_pos)).volume()) < 0.05, f"Lock pins collide at {d}°!"
+        for side in (l_neg, l_pos):
+            for off in (-2.0, 2.0):
+                assert float((side ^ _at(d + off)).volume()) > 20.0, f"Lock pin does not hold the arm at {d}°!"
+
     # =========================================================================
     # EXPORT COMPLETE SELF-CONTAINED XL STL SET (EVERY PART <= 212 × 212 mm!)
     # =========================================================================
     parts: List[Tuple[str, m3d.Manifold, int, bool, str]] = [
         # (filename, print_manifold, qty, optional_nema17_only, description)
+        ("00_xl_fit_test.stl", fit_test_mf, 1, False, "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)"),
         ("01_pedestal_base.stl", pedestal_mf, 1, False, "Shared Studio pedestal base (608ZZ spindle, 6mm ball raceway, 53.5mm motor bay)"),
         ("01b_stepper_bridge_plate.stl", bridge_print, 1, False, "3mm rounded stepper bridge plate (28BYJ-48 + 1.8° NEMA 17 mounts)"),
         ("01c_nema17_drop_spacer.stl", nema_spacer_mf, 1, True, "Optional 10mm NEMA 17 drop spacer (use 4× M3×16mm screws)"),
-        ("02a_xl_platter_hub_82t.stl", hub_print, 1, False, "XL Ø208mm central geared hub (Mod 2.0 82T involute gear, stepped half-lap flange, 16× M4 countersinks)"),
-        ("02b_xl_platter_rim_wedge_x8.stl", wedge_print, 8, False, "XL 45° interlocking platter rim wedge (print 8× -> Ø520mm platter, Ø450mm V-groove, dovetail keys)"),
+        ("02a_xl_platter_hub_82t.stl", hub_print, 1, False, "XL Ø208 mm geared hub (Mod 2.0 82T) with a flat 7 mm flange that carries the wedges"),
+        ("02b_xl_platter_rim_wedge_x8.stl", wedge_print, 8, False, "XL 45° ribbed platter wedge, prints top face down (8 make the Ø520 mm platter)"),
+        ("02c_xl_platter_center_cap.stl", cap_print, 1, False, "Bevelled centre cap that holds all eight wedge tips down"),
+        ("02d_xl_platter_seam_key_x8.stl", key_print, 8, False, "Tie plate pinned under each seam so neighbouring wedges share load"),
         ("03a_pinion_16t_28byj48.stl", pinion_28_mf, 1, False, "True 20° involute 16T turntable pinion for 28BYJ-48 double-D shaft"),
         ("03b_pinion_16t_nema17.stl", pinion_n17_mf, 1, True, "True 20° involute 16T turntable pinion for 1.8° NEMA 17 5mm D-shaft + M3 set-screw"),
-        ("04a1_xl_rail_inner_x2.stl", rail_in_print, 2, False, "XL inner modular outrigger rail (print 2×; bolts to pedestal ears & hosts 4× perimeter roller pods)"),
-        ("04a2_xl_rail_outer_x2.stl", rail_out_print, 2, False, "XL outer modular outrigger rail (print 2×; positions coaxial towers at Y=±300mm inner face)"),
+        ("04a1_xl_rail_inner_x2.stl", rail_in_print, 2, False, "XL inner modular outrigger rail (print 2×; pins to the pedestal ears and carries the roller pods)"),
+        ("04a2_xl_rail_outer_x2.stl", rail_out_print, 2, False, "XL outer modular outrigger rail (print 2×; carries a tower and one platter roller)"),
         ("04b_xl_tower_stepper_pg.stl", tower_pg_print, 1, False, "-Y XL coaxial Planetary NEMA 17 tower (31×31mm M3 + Ø22.4mm pilot + 608ZZ seat + KW11-3Z 15° home switch pocket)"),
         ("04c_xl_tower_idler.stl", tower_idler_print, 1, False, "+Y XL arched gantry tower (608ZZ pivot at Z=135mm + debossed 0°–60° elevation dial)"),
-        ("04d_xl_perimeter_roller_pod_x4.stl", roller_right_print, 2, False, "XL perimeter 608ZZ stabilizer roller pod — Right (print 2× for Q1/Q3; vertical M4 mount onto 04a1)"),
-        ("04d_xl_perimeter_roller_pod_left_x2.stl", roller_left_print, 2, False, "XL perimeter 608ZZ stabilizer roller pod — Left mirror (print 2× for Q2/Q4; vertical M4 mount onto 04a1)"),
+        ("04d_xl_perimeter_roller_pod_right_x2.stl", roller_right_print, 2, False, "XL perimeter stabilizer roller pod — Right (print 2× for Q1/Q3; vertical M4 mount onto 04a1)"),
+        ("04d_xl_perimeter_roller_pod_left_x2.stl", roller_left_print, 2, False, "XL perimeter stabilizer roller pod — Left mirror (print 2× for Q2/Q4; vertical M4 mount onto 04a1)"),
+        ("04e_xl_roller_set.stl", roller_set_mf, 1, False, "18 printed rollers (6 each of Ø21.6 / 22.0 / 22.4 mm, marked 1 / 2 / 3 notches) and 7 snap-in axles"),
         ("05a_xl_yoke_arm_inner.stl", arm_drive_print, 1, False, "-Y XL 415mm U-yoke drive hub (keyed Ø8.0mm D-shaft clamping hub, M4 pinch-bolt, M4 set-screw, 24mm BCD flange option & 15° home cam)"),
-        ("05a2_xl_arm_hub_idler.stl", arm_idler_print, 1, False, "+Y XL 415mm U-yoke idler hub (M8 coaxial pivot riding on +Y 608ZZ bearing)"),
+        ("05a2_xl_arm_hub_idler.stl", arm_idler_print, 1, False, "+Y XL yoke idler hub with integral 26 mm pivot boss and tilt-lock lug"),
         ("05b_xl_arm_mid_x2.stl", arm_mid_print, 2, False, "XL 415mm U-yoke arm middle half-lap segment (print 2×; ribbed aerospace pockets)"),
         ("05c_xl_arm_tip_x2.stl", arm_tip_print, 2, False, "XL 415mm U-yoke arm outer tip segment (print 2× on side edge for 3× L-bend strength; bolts to 3-piece XL crossbar)"),
-        ("05d2_xl_spacer_idler_26mm.stl", sp_pos_print, 1, False, "26.0mm M8 shoulder spacer bridging +Y XL yoke idler hub to +Y 608ZZ inner race"),
         ("05g_xl_crossbar_center.stl", crossbar_center_print, 1, False, "XL 3-piece crossbar center beam (symmetric 34×34mm square M4 mount for Landscape/Portrait + ±96mm halo)"),
         ("05h_xl_crossbar_end_x2.stl", crossbar_end_print, 2, False, "XL 3-piece crossbar end beam (print 2×; bolted half-lap join to center beam & XL arms)"),
         ("06_xl_iphone_cradle_landscape.stl", cradle_print, 1, False, "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)"),
         ("07_electronics_pod.stl", pod_print, 1, False, "Shared rounded R=8mm electronics enclosure (mounted outboard at X=268mm via 07b)"),
         ("07b_xl_pod_extension_arm.stl", pod_ext_print, 1, False, "XL outboard electronics pod extension arm (positions Start Scan button clear outside Ø520mm platter!)"),
         ("08_ball_cage_6mm_x16.stl", cage_mf, 1, False, "1.4mm 16-ball separator cage for central thrust bearing (R=64mm)"),
-        ("09_nema17_riser_feet_x6.stl", risers_mf, 1, True, "Optional 6× 38mm tapered riser feet for taller 1.8° NEMA 17 turntable motor clearance"),
+        ("09_nema17_riser_feet.stl", risers_mf, 1, True, "NEMA 17 option: 19 risers, 38 mm, that key into the foot rings under every desk contact"),
         ("11_xl_optical_led_ring_mount.stl", optical_ring_print, 1, False, "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses ±96mm clearing Landscape Pro Max)"),
         ("12_electronics_pod_lid.stl", pod_lid_print, 1, False, "Flush chamfered louvered pod lid w/ Ø12.2mm Start Scan push-button bezel & status-LED viewport"),
         ("13_pinion_gear_shroud.stl", shroud_print, 1, False, "Curved turntable pinion & motor-bay safety cowling (fasten w/ 4× M3×25mm screws)"),
         ("14_xl_nema17_rear_collar.stl", rear_collar_print, 1, False, "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4× M4 bolts)"),
+        ("15_zero_hw_glide_ring_r64.stl", glide_mf, 1, False, "Manual kit: R=64 mm 45° V-glide ring, rides at the same height as 6 mm balls"),
+        ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, 2, False, "Pair of printed 608 bushings (turntable spindle, both tilt towers, one spare)"),
+        ("18_xl_fastener_kit.stl", fastener_kit_mf, 1, False, "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares"),
+        ("19_phone_clips_x4.stl", compact.build_phone_clips_set(23.0), 1, False, "4× snap-on clips that keep the phone in the cradle when the camera points down"),
     ]
 
     report_parts = []
@@ -1259,7 +1413,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
             "pairwise_static_collisions_mm3": 0.0,
             "platter_hub_vs_wedges_mm3": 0.0,
             "adjacent_wedge_dovetail_mm3": 0.0,
-            "perimeter_608_rollers_ok": True,
+            "roller_gap_mm_by_wheel_dia": {str(k): v for k, v in roller_gaps.items()},
             "coaxial_planetary_nema17_and_608zz_ok": True,
             "keyed_8mm_d_shaft_hub_ok": True,
             "kw11_3z_home_switch_pocket_ok": True,
@@ -1278,6 +1432,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         "total_estimated_pla_grams_silent_pro": pro_total_g,
         "estimated_filament_cost_usd": round((std_total_g / 1000.0) * 18.0, 2),
         "estimated_filament_cost_usd_silent_pro": round((pro_total_g / 1000.0) * 18.0, 2),
+        "fasteners": {k: {"needed": n, "spare": x, "length_mm": compact._longest(_xl_fasteners()[k]), "where": w} for k, (n, x, w) in XL_PIN_SCHEDULE.items()},
         "parts": report_parts,
     }
     (Path(__file__).resolve().parent / "build_manifest.json").write_text(

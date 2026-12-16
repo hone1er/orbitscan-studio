@@ -100,12 +100,12 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         .rotate([-90.0, 0.0, 0.0])
         .translate([0.0, -135.5, z_piv])
     )
-    # 3. 608ZZ chrome steel idler bearing + M8 stainless pivot bolt
-    m_608 = (
+    # 3. Printed tilt bushing and pivot pin
+    m_bushing = (
         m3d.Manifold.cylinder(7.0, 11.0, 11.0, quality=32)
         - m3d.Manifold.cylinder(9.0, 4.1, 4.1, quality=20).translate([0.0, 0.0, -1.0])
     ).rotate([-90.0, 0.0, 0.0]).translate([0.0, 146.0, z_piv])
-    m_m8_bolt = (
+    m_pivot_pin = (
         m3d.Manifold.cylinder(42.0, 4.0, 4.0, quality=20)
         .rotate([-90.0, 0.0, 0.0])
         .translate([0.0, 122.0, z_piv])
@@ -231,7 +231,7 @@ def build_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         ("hw_servo", 0, c_servo, m_servo_body),
         ("hw_servo_mid", 0, c_servo_bl, m_servo_mid),
         ("hw_horn", 0, c_alu, m_horn),
-        ("hw_bearing_608", 0, c_alu, m_608 + m_m8_bolt),
+        ("16_bushing_and_pin", 0, c_teal, m_bushing + m_pivot_pin),
         ("hw_pcb", 0, c_pcb, m_esp_pcb),
         ("hw_rf", 0, c_alu, m_esp_rf),
 
