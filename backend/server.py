@@ -293,6 +293,16 @@ def _invalidate_derived_outputs(out_dir: Path, *, keep: tuple[str, ...] = ()) ->
     return removed
 
 
+def _cad_rebuild_rejected(cad_rebuild: Dict) -> bool:
+    """True when the stored CAD attempt did not pass its checks, so nothing may use it as the part.
+
+    A change the user asked for can be accepted with a FAIL grade, because it is meant to differ from the scan.
+    """
+    if "promoted" in cad_rebuild:
+        return not cad_rebuild["promoted"]
+    return str((cad_rebuild.get("deviation") or {}).get("grade") or cad_rebuild.get("grade") or "").upper() == "FAIL"
+
+
 def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     """Summarize the best current exportable millimeter STL + sharpest reference photos for extension handoff."""
     sdir = _session_dir(session_id)
@@ -307,10 +317,7 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
         ("calibrated_part_mm.stl", "metrology"),
     ]
     cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
-    cad_rb_failed = bool(
-        cad_rb.get("promoted") is False
-        or str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
-    )
+    cad_rb_failed = _cad_rebuild_rejected(cad_rb)
     stitch_p = out_dir / "stitched_full_360_mm.stl"
     stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
     best_stl = None
@@ -3569,6 +3576,30 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
     await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return result
+
+
+@app.post("/api/sessions/{session_id}/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...)) -> Dict:
+    """Open this project's best model (accepted CAD if there is one, otherwise the scan) in the user's slicer."""
+    data = _load_session(session_id)
+    best = _compute_pipeline_handoff(session_id, data)["best_stl"]
+    if best is None:
+        raise HTTPException(status_code=404, detail="Build the 3D model first.")
+    metrology = data.get("metrology") or {}
+    if metrology and not metrology.get("calibrated") and metrology.get("calibration_method") != "imported_mesh_native_units":
+        raise HTTPException(
+            status_code=409, detail="This scan has no real size yet. Set one known dimension first, or it will print at the wrong size."
+        )
+    out_dir = _session_dir(session_id) / "output"
+    stl = out_dir / best["filename"]
+    if stl.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid model file")
+    result = await asyncio.to_thread(
+        launch_3mf_in_slicer,
+        ensure_within_dir(out_dir, stl),
+        slicer_id=str(payload.get("slicer") or "auto"),
+    )
+    return {**result, "stl_url": best["url"], "source": best["source"]}
 
 
 @app.post("/api/sessions/{session_id}/cad-cleanup")
