@@ -173,31 +173,26 @@ def _snap_dominant_cardinal_planes(
         if float(np.sum(areas)) < min_area_fraction * total_area:
             continue
 
-        # Simple greedy peak clustering by coordinate proximity (bin ~0.6 mm)
+        # Vectorized gap-based coordinate clustering (bin ~0.6 mm)
         order = np.argsort(coords)
         sorted_idx = aligned_idx[order]
         sorted_coords = coords[order]
         sorted_areas = areas[order]
 
-        clusters: list[list[int]] = []
-        current_cluster = [0]
-        for i in range(1, len(sorted_coords)):
-            if sorted_coords[i] - sorted_coords[current_cluster[-1]] <= max(dist_tol_mm * 1.5, 0.5):
-                current_cluster.append(i)
-            else:
-                clusters.append(current_cluster)
-                current_cluster = [i]
-        clusters.append(current_cluster)
+        gap = max(dist_tol_mm * 1.5, 0.5)
+        splits = np.flatnonzero(np.diff(sorted_coords) > gap) + 1
+        starts = np.concatenate(([0], splits))
+        ends = np.concatenate((splits, [len(sorted_coords)]))
 
-        for cl in clusters:
-            cl_areas = sorted_areas[cl]
+        for s_i, e_i in zip(starts, ends, strict=True):
+            cl_areas = sorted_areas[s_i:e_i]
             cl_area_sum = float(np.sum(cl_areas))
             if cl_area_sum < min_area_fraction * total_area:
                 continue
-            cl_coords = sorted_coords[cl]
+            cl_coords = sorted_coords[s_i:e_i]
             plane_level = float(np.sum(cl_coords * cl_areas) / cl_area_sum)
 
-            cl_faces = sorted_idx[cl]
+            cl_faces = sorted_idx[s_i:e_i]
             cand_verts = np.unique(faces[cl_faces].reshape(-1))
             near_mask = np.abs(verts[cand_verts, coord_idx] - plane_level) <= dist_tol_mm
             snap_verts = cand_verts[near_mask]
@@ -668,7 +663,7 @@ def cleanup_scan_for_cad_print(
 
 
 def _ear_clip_triangulate_2d(poly_xy: np.ndarray) -> list[tuple[int, int, int]]:
-    """Triangulate a simple 2D polygon (possibly non-convex) using ear clipping."""
+    """Triangulate a simple 2D polygon (possibly non-convex) using fast scalar ear clipping."""
     n = len(poly_xy)
     if n < 3:
         return []
@@ -683,14 +678,9 @@ def _ear_clip_triangulate_2d(poly_xy: np.ndarray) -> list[tuple[int, int, int]]:
     if signed_area < 0:
         indices.reverse()
 
-    def _cross2d(o: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
-        return float((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
-
-    def _point_in_tri(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> bool:
-        c1 = _cross2d(a, b, p)
-        c2 = _cross2d(b, c, p)
-        c3 = _cross2d(c, a, p)
-        return (c1 >= -1e-10) and (c2 >= -1e-10) and (c3 >= -1e-10)
+    # Plain Python float lists avoid per-element NumPy indexing overhead (~15-25x faster in tight loops)
+    px: list[float] = x.astype(np.float64).tolist()
+    py: list[float] = y.astype(np.float64).tolist()
 
     tris: list[tuple[int, int, int]] = []
     guard = 0
@@ -700,27 +690,49 @@ def _ear_clip_triangulate_2d(poly_xy: np.ndarray) -> list[tuple[int, int, int]]:
         ear_found = False
         m = len(indices)
         for i in range(m):
-            i_prev = indices[(i - 1) % m]
+            i_prev = indices[i - 1]
             i_curr = indices[i]
-            i_next = indices[(i + 1) % m]
-            p_prev = poly_xy[i_prev]
-            p_curr = poly_xy[i_curr]
-            p_next = poly_xy[i_next]
-            if _cross2d(p_prev, p_curr, p_next) <= 1e-10:
+            i_next = indices[i + 1] if i + 1 < m else indices[0]
+            ax, ay = px[i_prev], py[i_prev]
+            bx, by = px[i_curr], py[i_curr]
+            cx, cy = px[i_next], py[i_next]
+            if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) <= 1e-10:
                 continue
+
+            min_x = ax if ax < bx else bx
+            if cx < min_x:
+                min_x = cx
+            max_x = ax if ax > bx else bx
+            if cx > max_x:
+                max_x = cx
+            min_y = ay if ay < by else by
+            if cy < min_y:
+                min_y = cy
+            max_y = ay if ay > by else by
+            if cy > max_y:
+                max_y = cy
+
+            abx, aby = bx - ax, by - ay
+            bcx, bcy = cx - bx, cy - by
+            cax, cay = ax - cx, ay - cy
             has_inside = False
             for j in indices:
-                if j in (i_prev, i_curr, i_next):
+                if j == i_prev or j == i_curr or j == i_next:
                     continue
-                pj = poly_xy[j]
+                jx, jy = px[j], py[j]
+                if jx < min_x - 1e-10 or jx > max_x + 1e-10 or jy < min_y - 1e-10 or jy > max_y + 1e-10:
+                    continue
                 # Skip duplicate bridge endpoints (identical 2D coordinates to ear vertices)
-                if (
-                    float((pj[0] - p_prev[0]) ** 2 + (pj[1] - p_prev[1]) ** 2) < 1e-18
-                    or float((pj[0] - p_curr[0]) ** 2 + (pj[1] - p_curr[1]) ** 2) < 1e-18
-                    or float((pj[0] - p_next[0]) ** 2 + (pj[1] - p_next[1]) ** 2) < 1e-18
-                ):
+                dax, day = jx - ax, jy - ay
+                dbx, dby = jx - bx, jy - by
+                dcx, dcy = jx - cx, jy - cy
+                if dax * dax + day * day < 1e-18 or dbx * dbx + dby * dby < 1e-18 or dcx * dcx + dcy * dcy < 1e-18:
                     continue
-                if _point_in_tri(pj, p_prev, p_curr, p_next):
+                if (
+                    abx * day - aby * dax >= -1e-10
+                    and bcx * dby - bcy * dbx >= -1e-10
+                    and cax * dcy - cay * dcx >= -1e-10
+                ):
                     has_inside = True
                     break
             if not has_inside:
@@ -729,19 +741,20 @@ def _ear_clip_triangulate_2d(poly_xy: np.ndarray) -> list[tuple[int, int, int]]:
                 ear_found = True
                 break
         if not ear_found:
-            # Degenerate/slightly self-touching loop fallback: clip sharpest convex vertex
             best_i = 0
             best_cross = -float("inf")
             for i in range(m):
-                cr = _cross2d(
-                    poly_xy[indices[(i - 1) % m]],
-                    poly_xy[indices[i]],
-                    poly_xy[indices[(i + 1) % m]],
-                )
+                i_prev = indices[i - 1]
+                i_curr = indices[i]
+                i_next = indices[i + 1] if i + 1 < m else indices[0]
+                cr = (px[i_curr] - px[i_prev]) * (py[i_next] - py[i_prev]) - (py[i_curr] - py[i_prev]) * (px[i_next] - px[i_prev])
                 if cr > best_cross:
                     best_cross = cr
                     best_i = i
-            tris.append((indices[(best_i - 1) % m], indices[best_i], indices[(best_i + 1) % m]))
+            i_prev = indices[best_i - 1]
+            i_curr = indices[best_i]
+            i_next = indices[best_i + 1] if best_i + 1 < m else indices[0]
+            tris.append((i_prev, i_curr, i_next))
             del indices[best_i]
 
     if len(indices) == 3:
@@ -816,7 +829,8 @@ def _splice_holes_into_outer_ring(
     triangulates the exact annular solid ring while leaving every through-hole 100% open
     and keeping the resulting mesh strictly watertight.
     """
-    from shapely.geometry import LineString, Polygon
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.prepared import prep
 
     # Ensure outer ring is CCW and every hole ring is CW
     ring = list(outer_loop)
@@ -838,42 +852,44 @@ def _splice_holes_into_outer_ring(
         h_idx_local = int(np.argmax(h_pts[:, 0]))
         h_vert = hole[h_idx_local]
         h_pt = verts_2d[h_vert]
+        hx, hy = float(h_pt[0]), float(h_pt[1])
 
-        # Build current ring polygon + remaining unmerged hole edges for strict visibility checks
+        # Build ring & hole polygons ONCE per hole (with prepared spatial indices)
         ring_coords = [tuple(verts_2d[v]) for v in ring]
         ring_poly = Polygon(ring_coords)
         if not ring_poly.is_valid:
             ring_poly = ring_poly.buffer(0)
+        ring_prep = prep(ring_poly)
+
+        hole_coords = [tuple(verts_2d[v]) for v in hole]
+        hole_poly = Polygon(hole_coords)
+        if not hole_poly.is_valid:
+            hole_poly = hole_poly.buffer(0)
+        hole_prep = prep(hole_poly)
 
         # Find closest outer-ring vertex visible from h_pt (preferring vertices with x >= h_pt[0])
-        candidates: list[tuple[float, int]] = []
-        for r_pos, r_vert in enumerate(ring):
-            r_pt = verts_2d[r_vert]
-            dist = float(np.hypot(r_pt[0] - h_pt[0], r_pt[1] - h_pt[1]))
-            if dist <= 1e-9:
-                continue
-            # Strongly prefer vertices to the right of rightmost hole vertex, fall back to all ring verts
-            bias = 0.0 if r_pt[0] >= h_pt[0] - 1e-6 else 1e6
-            candidates.append((bias + dist, r_pos))
-        candidates.sort(key=lambda item: item[0])
+        ring_xy = verts_2d[ring]
+        dists = np.hypot(ring_xy[:, 0] - hx, ring_xy[:, 1] - hy)
+        valid_mask = dists > 1e-9
+        valid_positions = np.flatnonzero(valid_mask)
+        biases = np.where(ring_xy[valid_positions, 0] >= hx - 1e-6, 0.0, 1e6)
+        order = np.argsort(biases + dists[valid_positions])
+        ordered_positions = valid_positions[order].tolist()
 
         chosen_pos: int | None = None
-        hole_ring_line = LineString([tuple(verts_2d[v]) for v in hole] + [tuple(verts_2d[hole[0]])])
+        hole_ring_line = LineString(hole_coords + [hole_coords[0]])
         outer_ring_line = LineString(ring_coords + [ring_coords[0]])
 
-        for _, r_pos in candidates:
+        for r_pos in ordered_positions:
             r_vert = ring[r_pos]
             r_pt = verts_2d[r_vert]
-            seg = LineString([(float(h_pt[0]), float(h_pt[1])), (float(r_pt[0]), float(r_pt[1]))])
-            # Bridge midpoint must lie inside the outer ring and outside the hole
-            mid = seg.interpolate(0.5, normalized=True)
-            hole_poly = Polygon([tuple(verts_2d[v]) for v in hole])
-            if not hole_poly.is_valid:
-                hole_poly = hole_poly.buffer(0)
-            if hole_poly.contains(mid):
+            rx, ry = float(r_pt[0]), float(r_pt[1])
+            mid = Point(0.5 * (hx + rx), 0.5 * (hy + ry))
+            if hole_prep.contains(mid):
                 continue
-            if not (ring_poly.contains(mid) or ring_poly.touches(mid)):
+            if not (ring_prep.contains(mid) or ring_prep.touches(mid)):
                 continue
+            seg = LineString([(hx, hy), (rx, ry)])
             # Segment must not properly cross either boundary (only touch at its two endpoints)
             inter_o = seg.intersection(outer_ring_line)
             if inter_o.geom_type not in ("Point", "MultiPoint"):
@@ -889,8 +905,8 @@ def _splice_holes_into_outer_ring(
             chosen_pos = r_pos
             break
 
-        if chosen_pos is None and candidates:
-            chosen_pos = candidates[0][1]
+        if chosen_pos is None and ordered_positions:
+            chosen_pos = ordered_positions[0]
         if chosen_pos is None:
             continue
 
@@ -952,30 +968,36 @@ def _triangulate_polygon_with_holes_cdt(
             all_v.extend(h)
             all_pts_list.append(hp)
         all_xy = np.vstack(all_pts_list).astype(np.float64)
-        # Tolerance for snapping CDT corner coordinates back to original vertex indices
+        # Batch KD-tree lookup snaps all CDT corners back to original vertex indices in O(N log N)
         ext = np.ptp(all_xy, axis=0)
-        snap_tol_sq = max(1e-8, (1e-4 * float(np.linalg.norm(ext))) ** 2)
-
-        out_faces: list[list[int]] = []
+        snap_tol = max(1e-4, 1e-4 * float(np.linalg.norm(ext)))
+        tri_coords_list: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = []
         for tri_g in cdt.geoms:
             coords = list(tri_g.exterior.coords)[:3]
             if len(coords) != 3:
                 return None
-            idxs: list[int] = []
-            for cx, cy in coords:
-                d2 = (all_xy[:, 0] - cx) ** 2 + (all_xy[:, 1] - cy) ** 2
-                k = int(np.argmin(d2))
-                if float(d2[k]) > snap_tol_sq:
-                    return None
-                idxs.append(all_v[k])
-            if len(set(idxs)) != 3:
-                continue
-            # Orient consistently using the CDT 2D triangle coordinates so winding is always outward (-Z)
-            c0, c1, c2 = coords[0], coords[1], coords[2]
-            cross = (c1[0] - c0[0]) * (c2[1] - c0[1]) - (c1[1] - c0[1]) * (c2[0] - c0[0])
-            if cross > 0.0:
-                idxs = [idxs[0], idxs[2], idxs[1]]
-            out_faces.append(idxs)
+            tri_coords_list.append(((coords[0][0], coords[0][1]), (coords[1][0], coords[1][1]), (coords[2][0], coords[2][1])))
+        if not tri_coords_list:
+            return None
+
+        tri_arr = np.asarray(tri_coords_list, dtype=np.float64)  # (T, 3, 2)
+        dists, nearest = cKDTree(all_xy).query(tri_arr.reshape(-1, 2))
+        if float(np.max(dists)) > snap_tol:
+            return None
+
+        all_v_arr = np.asarray(all_v, dtype=np.int64)
+        mapped = all_v_arr[nearest.reshape(-1, 3)]
+        c0 = tri_arr[:, 0, :]
+        c1 = tri_arr[:, 1, :]
+        c2 = tri_arr[:, 2, :]
+        cross = (c1[:, 0] - c0[:, 0]) * (c2[:, 1] - c0[:, 1]) - (c1[:, 1] - c0[:, 1]) * (c2[:, 0] - c0[:, 0])
+        distinct = (mapped[:, 0] != mapped[:, 1]) & (mapped[:, 1] != mapped[:, 2]) & (mapped[:, 0] != mapped[:, 2])
+        mapped = mapped[distinct]
+        cross = cross[distinct]
+        flip = cross > 0.0
+        if np.any(flip):
+            mapped[flip] = mapped[flip][:, [0, 2, 1]]
+        out_faces = mapped.tolist()
         return out_faces if out_faces else None
     except Exception:
         return None

@@ -297,18 +297,23 @@ def stitch_dual_pass_meshes(
 
     # Test both flip=180° around X (when flip_pass_b=True) and unflipped if requested
     base_rotations = [("flip_x180", _rot_x(180.0))] if flip_pass_b else [("no_flip", np.eye(3))]
+    yaws = np.linspace(0.0, 345.0, 24)
+    k_keep = max(16, int(len(pts_b_coarse) * trim_ratio))
+    k_part_idx = min(k_keep, len(pts_b_coarse) - 1)
     candidates: list[tuple[float, float, str, np.ndarray, np.ndarray]] = []
 
     for mode_name, R_base in base_rotations:
-        for yaw_deg in np.linspace(0.0, 345.0, 24):
-            R0 = _rot_z(float(yaw_deg)) @ R_base
-            t0 = center_a - R0 @ center_b
-            transformed = (pts_b_coarse @ R0.T) + t0
-            dists, _ = tree_a_coarse.query(transformed, workers=1)
-            k_keep = max(16, int(len(dists) * trim_ratio))
-            part = np.partition(dists, min(k_keep, len(dists) - 1))[:k_keep]
-            score = float(np.sqrt(np.mean(part ** 2)))
-            candidates.append((score, float(yaw_deg), mode_name, R0, t0))
+        rot_list = [_rot_z(float(yaw_deg)) @ R_base for yaw_deg in yaws]
+        t_list = [center_a - R0 @ center_b for R0 in rot_list]
+        # Batch all 24 coarse yaw transforms into one parallel KDTree query across CPU cores
+        stacked_pts = np.vstack([(pts_b_coarse @ R0.T) + t0 for R0, t0 in zip(rot_list, t_list, strict=True)])
+        all_dists, _ = tree_a_coarse.query(stacked_pts, workers=-1)
+        dists_grid = all_dists.reshape(len(yaws), len(pts_b_coarse))
+        for idx_y, yaw_deg in enumerate(yaws):
+            row = dists_grid[idx_y]
+            part = np.partition(row, k_part_idx)[:k_keep]
+            score = float(np.sqrt(np.mean(part * part)))
+            candidates.append((score, float(yaw_deg), mode_name, rot_list[idx_y], t_list[idx_y]))
 
     candidates.sort(key=lambda item: item[0])
     top_candidates = candidates[:4]

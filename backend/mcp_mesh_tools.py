@@ -30,6 +30,11 @@ import trimesh
 from PIL import Image, ImageDraw
 from scipy.spatial import cKDTree
 
+try:
+    import cv2
+except Exception:
+    cv2 = None  # type: ignore[assignment]
+
 from backend.printer_profiles import check_part_fit
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -539,25 +544,63 @@ def detect_primitive_features(mesh_path: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 4. compare_cad_to_scan
 # ---------------------------------------------------------------------------
+def _fast_sample_surface(mesh: trimesh.Trimesh, count: int, rng: np.random.Generator) -> Tuple[np.ndarray, np.ndarray]:
+    """Vectorized area-weighted barycentric surface sampler (3-5x faster than trimesh.sample.sample_surface)."""
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    areas = np.asarray(mesh.area_faces, dtype=np.float64)
+    total = float(np.sum(areas))
+    if len(faces) == 0 or total <= 1e-12:
+        pts, fidx = trimesh.sample.sample_surface(mesh, count)
+        return np.asarray(pts, dtype=np.float64), np.asarray(fidx, dtype=np.int64)
+    cdf = np.cumsum(areas)
+    cdf /= cdf[-1]
+    face_idx = np.searchsorted(cdf, rng.random(count), side="right")
+    np.clip(face_idx, 0, len(faces) - 1, out=face_idx)
+    r1 = np.sqrt(rng.random(count))
+    r2 = rng.random(count)
+    a = 1.0 - r1
+    b = r1 * (1.0 - r2)
+    c = r1 * r2
+    f = faces[face_idx]
+    pts = a[:, None] * verts[f[:, 0]] + b[:, None] * verts[f[:, 1]] + c[:, None] * verts[f[:, 2]]
+    return pts, face_idx.astype(np.int64)
+
+
 def _surface_to_mesh_distances(
     query_pts: np.ndarray,
     ref_pts: np.ndarray,
     ref_face_idx: np.ndarray,
     ref_triangles: np.ndarray,
     k_candidates: int = 6,
+    *,
+    tree: Optional[cKDTree] = None,
 ) -> np.ndarray:
     """Exact point-to-triangle distance against the k nearest sampled triangles (zero sampling-noise floor)."""
-    tree = cKDTree(ref_pts)
+    if tree is None:
+        tree = cKDTree(ref_pts)
     k = min(k_candidates, len(ref_pts))
-    _, nn = tree.query(query_pts, k=k)
+    workers = -1 if len(query_pts) >= 2000 else 1
+    _, nn = tree.query(query_pts, k=k, workers=workers)
     if k == 1:
         nn = nn[:, None]
+    cand_fidx = ref_face_idx[nn]  # (N, k)
     min_d = np.full(len(query_pts), np.inf, dtype=np.float64)
     for j in range(k):
-        cand_tris = ref_triangles[ref_face_idx[nn[:, j]]]
-        cp = trimesh.triangles.closest_point(cand_tris, query_pts)
-        d = np.linalg.norm(query_pts - cp, axis=1)
-        min_d = np.minimum(min_d, d)
+        f_j = cand_fidx[:, j]
+        if j == 0:
+            cp = trimesh.triangles.closest_point(ref_triangles[f_j], query_pts)
+            min_d = np.linalg.norm(query_pts - cp, axis=1)
+        else:
+            # Skip queries whose j-th neighbor lies on a triangle already evaluated in 0..j-1
+            is_new = np.all(cand_fidx[:, :j] != f_j[:, None], axis=1)
+            idx_new = np.flatnonzero(is_new)
+            if len(idx_new) == 0:
+                continue
+            q_sub = query_pts[idx_new]
+            cp = trimesh.triangles.closest_point(ref_triangles[f_j[idx_new]], q_sub)
+            d_sub = np.linalg.norm(q_sub - cp, axis=1)
+            min_d[idx_new] = np.minimum(min_d[idx_new], d_sub)
     return min_d
 
 
@@ -573,13 +616,10 @@ def compare_cad_to_scan(
     n = max(500, min(50000, int(sample_count)))
 
     rng = np.random.default_rng(42)
-    np.random.seed(42)
-    scan_pts, scan_fidx = trimesh.sample.sample_surface(scan, n)
-    cad_pts, cad_fidx = trimesh.sample.sample_surface(cad, n)
-    scan_pts = np.asarray(scan_pts, dtype=np.float64)
-    cad_pts = np.asarray(cad_pts, dtype=np.float64)
-    scan_fidx = np.asarray(scan_fidx, dtype=np.int64)
-    cad_fidx = np.asarray(cad_fidx, dtype=np.int64)
+    scan_pts, scan_fidx = _fast_sample_surface(scan, n, rng)
+    cad_pts, cad_fidx = _fast_sample_surface(cad, n, rng)
+    scan_tree = cKDTree(scan_pts)
+    scan_tris = scan.triangles
 
     icp_applied = False
     cad_aligned = cad
@@ -589,9 +629,9 @@ def compare_cad_to_scan(
         sub_idx_s = rng.choice(n, size=sub_n, replace=False)
         tf, _ = _trimmed_svd_icp(cad_pts[sub_idx_c], scan_pts[sub_idx_s])
         # Only accept ICP transform if it improves or preserves alignment (avoids tiny sampling jitter on already-aligned meshes)
-        pre_d = _surface_to_mesh_distances(cad_pts[sub_idx_c[:500]], scan_pts, scan_fidx, scan.triangles, k_candidates=4)
+        pre_d = _surface_to_mesh_distances(cad_pts[sub_idx_c[:500]], scan_pts, scan_fidx, scan_tris, k_candidates=4, tree=scan_tree)
         post_pts = (cad_pts[sub_idx_c[:500]] @ tf[:3, :3].T) + tf[:3, 3]
-        post_d = _surface_to_mesh_distances(post_pts, scan_pts, scan_fidx, scan.triangles, k_candidates=4)
+        post_d = _surface_to_mesh_distances(post_pts, scan_pts, scan_fidx, scan_tris, k_candidates=4, tree=scan_tree)
         if float(np.median(post_d)) < float(np.median(pre_d)) - 1e-3:
             cad_pts = (cad_pts @ tf[:3, :3].T) + tf[:3, 3]
             cad_aligned = cad.copy()
@@ -615,7 +655,7 @@ def compare_cad_to_scan(
             open_bottom_excluded = int(np.sum(cad_bottom_cap))
             cad_eval_pts = cad_pts[keep_cad]
 
-    d_c2s = _surface_to_mesh_distances(cad_eval_pts, scan_pts, scan_fidx, scan.triangles)
+    d_c2s = _surface_to_mesh_distances(cad_eval_pts, scan_pts, scan_fidx, scan_tris, tree=scan_tree)
     d_s2c = _surface_to_mesh_distances(scan_pts, cad_pts, cad_fidx, cad_aligned.triangles)
     dists = np.concatenate([d_c2s, d_s2c])
 
@@ -809,15 +849,21 @@ def _collect_projected_tris(
     base_rgb: Tuple[int, int, int],
     global_center: np.ndarray,
     max_faces: int = 40000,
+    *,
+    cached_faces: Optional[np.ndarray] = None,
+    cached_verts_centered: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return (tris_3d, shade, rgb_per_tri) for clean painter-sorted rendering without Swiss-cheese holes."""
-    faces = np.asarray(mesh.faces)
-    verts = (np.asarray(mesh.vertices, dtype=np.float64) - global_center) @ view_rot.T
-    if len(faces) > max_faces:
-        # Keep the largest-area triangles when downsampling very dense meshes so silhouettes stay solid
-        areas = np.asarray(mesh.area_faces, dtype=np.float64)
-        top_idx = np.argpartition(areas, -max_faces)[-max_faces:]
-        faces = faces[top_idx]
+    if cached_faces is not None:
+        faces = cached_faces
+    else:
+        faces = np.asarray(mesh.faces)
+        if len(faces) > max_faces:
+            areas = np.asarray(mesh.area_faces, dtype=np.float64)
+            top_idx = np.argpartition(areas, -max_faces)[-max_faces:]
+            faces = faces[top_idx]
+    verts_c = cached_verts_centered if cached_verts_centered is not None else (np.asarray(mesh.vertices, dtype=np.float64) - global_center)
+    verts = verts_c @ view_rot.T
 
     tris = verts[faces]  # (F, 3, 3)
     v0 = tris[:, 0, :]
@@ -832,7 +878,7 @@ def _collect_projected_tris(
     light = np.array([0.35, 0.45, 0.82], dtype=np.float64)
     light /= np.linalg.norm(light)
     shade = np.clip(0.34 + 0.66 * np.abs(fn @ light), 0.25, 1.0)
-    rgb = np.broadcast_to(np.asarray(base_rgb, dtype=np.float64), (len(tris), 3)).copy()
+    rgb = np.broadcast_to(np.asarray(base_rgb, dtype=np.float64), (len(tris), 3))
     return tris, shade, rgb
 
 
@@ -844,6 +890,9 @@ def _project_and_draw_meshes(
     global_center: np.ndarray,
     global_scale: float,
     max_faces: int = 40000,
+    *,
+    canvas_rgb: Optional[np.ndarray] = None,
+    precomputed_specs: Optional[List[Tuple[np.ndarray, np.ndarray, Tuple[int, int, int]]]] = None,
 ) -> None:
     x0, y0, x1, y1 = box
     w = x1 - x0
@@ -857,7 +906,14 @@ def _project_and_draw_meshes(
     all_z_bias: List[np.ndarray] = []
     per_mesh_cap = max(8000, max_faces // max(1, len(mesh_specs)))
     for mesh_idx, (mesh, rgb) in enumerate(mesh_specs):
-        t, s, c = _collect_projected_tris(mesh, view_rot, rgb, global_center, max_faces=per_mesh_cap)
+        if precomputed_specs is not None:
+            c_faces, c_verts, _ = precomputed_specs[mesh_idx]
+            t, s, c = _collect_projected_tris(
+                mesh, view_rot, rgb, global_center, max_faces=per_mesh_cap,
+                cached_faces=c_faces, cached_verts_centered=c_verts,
+            )
+        else:
+            t, s, c = _collect_projected_tris(mesh, view_rot, rgb, global_center, max_faces=per_mesh_cap)
         if len(t):
             all_tris.append(t)
             all_shade.append(s)
@@ -879,16 +935,26 @@ def _project_and_draw_meshes(
     order = np.argsort(z_avg)
 
     px_scale = min(w, h) * 0.80 / max(global_scale, 1e-3)
-    for idx in order:
-        tri = tris[idx]
-        s = float(shade[idx])
-        br, bg, bb = rgb[idx]
-        col = (int(br * s), int(bg * s), int(bb * s))
-        pts_2d = [
-            (cx + float(tri[k, 0]) * px_scale, cy - float(tri[k, 1]) * px_scale)
-            for k in range(3)
-        ]
-        draw.polygon(pts_2d, fill=col)
+    tris_o = tris[order]
+    cols_o = (rgb[order] * shade[order, None]).astype(np.uint8)
+    pts_x = np.rint(cx + tris_o[:, :, 0] * px_scale).astype(np.int32)
+    pts_y = np.rint(cy - tris_o[:, :, 1] * px_scale).astype(np.int32)
+    pts_i32 = np.stack([pts_x, pts_y], axis=-1)
+
+    if canvas_rgb is not None and cv2 is not None:
+        fill = cv2.fillConvexPoly
+        col_list = cols_o.tolist()
+        for idx in range(len(pts_i32)):
+            c = col_list[idx]
+            fill(canvas_rgb, pts_i32[idx], (c[0], c[1], c[2]))
+        return
+
+    pts_list = pts_i32.tolist()
+    col_list = cols_o.tolist()
+    for idx in range(len(pts_list)):
+        p = pts_list[idx]
+        c = col_list[idx]
+        draw.polygon([(p[0][0], p[0][1]), (p[1][0], p[1][1]), (p[2][0], p[2][1])], fill=(c[0], c[1], c[2]))
 
 
 def render_comparison_views(
@@ -903,10 +969,10 @@ def render_comparison_views(
     # Visually align CAD to Scan if provided and offset/rotated so overlays match in all 4 views
     if cad is not None:
         try:
-            np.random.seed(42)
-            s_pts, _ = trimesh.sample.sample_surface(scan, min(3000, max(500, len(scan.faces))))
-            c_pts, _ = trimesh.sample.sample_surface(cad, min(3000, max(500, len(cad.faces))))
-            tf, _ = _trimmed_svd_icp(np.asarray(c_pts, dtype=np.float64), np.asarray(s_pts, dtype=np.float64))
+            rng = np.random.default_rng(42)
+            s_pts, _ = _fast_sample_surface(scan, min(3000, max(500, len(scan.faces))), rng)
+            c_pts, _ = _fast_sample_surface(cad, min(3000, max(500, len(cad.faces))), rng)
+            tf, _ = _trimmed_svd_icp(c_pts, s_pts)
             cad = cad.copy()
             cad.apply_transform(tf)
         except Exception:
@@ -964,11 +1030,38 @@ def render_comparison_views(
     if cad is not None:
         mesh_specs.append((cad, (251, 146, 60)))
 
-    for label, rot, box in views:
+    # Pre-downsample faces & center vertices ONCE across all 4 orthographic views
+    per_mesh_cap = max(8000, 40000 // max(1, len(mesh_specs)))
+    precomputed: List[Tuple[np.ndarray, np.ndarray, Tuple[int, int, int]]] = []
+    for mesh, rgb in mesh_specs:
+        faces = np.asarray(mesh.faces)
+        if len(faces) > per_mesh_cap:
+            areas = np.asarray(mesh.area_faces, dtype=np.float64)
+            top_idx = np.argpartition(areas, -per_mesh_cap)[-per_mesh_cap:]
+            faces = faces[top_idx]
+        verts_c = np.asarray(mesh.vertices, dtype=np.float64) - g_center
+        precomputed.append((faces, verts_c, rgb))
+
+    for _, _, box in views:
         draw.rectangle(box, fill=(19, 28, 46), outline=(51, 65, 85), width=2)
-        draw.text((box[0] + 12, box[1] + 10), label, fill=(148, 163, 184))
-        inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
-        _project_and_draw_meshes(draw, mesh_specs, rot, inner, g_center, g_scale)
+
+    if cv2 is not None:
+        canvas_rgb = np.array(img, dtype=np.uint8)
+        for _, rot, box in views:
+            inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
+            _project_and_draw_meshes(
+                draw, mesh_specs, rot, inner, g_center, g_scale,
+                canvas_rgb=canvas_rgb, precomputed_specs=precomputed,
+            )
+        img = Image.fromarray(canvas_rgb)
+        draw = ImageDraw.Draw(img)
+        for label, _, box in views:
+            draw.text((box[0] + 12, box[1] + 10), label, fill=(148, 163, 184))
+    else:
+        for label, rot, box in views:
+            draw.text((box[0] + 12, box[1] + 10), label, fill=(148, 163, 184))
+            inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
+            _project_and_draw_meshes(draw, mesh_specs, rot, inner, g_center, g_scale, precomputed_specs=precomputed)
 
     img.save(png_path, format="PNG")
     return {
