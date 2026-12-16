@@ -172,6 +172,7 @@ def test_native_hello_reports_scan_and_addresses(
 ) -> None:
     monkeypatch.setattr(hub, "usb_ip", None)
     monkeypatch.setattr(hub, "lan_ip", "192.0.2.25")
+    monkeypatch.setattr(hub, "_net_cache_at", time.monotonic())
     with client.websocket_connect(f"/ws/{sid}?role=single") as phone:
         phone.send_json({"type": "hello", "supports_live_view": True})
         hello = _receive_until(phone, "studio_hello")
@@ -181,6 +182,27 @@ def test_native_hello_reports_scan_and_addresses(
         monkeypatch.setattr(hub, "usb_ip", "169.254.10.1")
         phone.send_json({"type": "clock_ping", "t0": 1.0})
         assert "169.254.10.1" in _receive_until(phone, "studio_addresses")["addresses"][0]
+
+
+def test_new_addresses_are_found_with_no_studio_page_open(
+    client: TestClient, sid: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hub, "usb_ip", None)
+    monkeypatch.setattr(hub, "_net_cache_at", None)
+    monkeypatch.setattr(hub, "refresh_network_state", lambda: setattr(hub, "usb_ip", "169.254.10.9"))
+    with client.websocket_connect(f"/ws/{sid}?role=single") as phone:
+        phone.send_json({"type": "hello"})
+        for n in range(3):
+            phone.send_json({"type": "clock_ping", "t0": float(n)})
+            time.sleep(0.1)
+        assert "169.254.10.9" in _receive_until(phone, "studio_addresses")["addresses"][0]
+
+
+def test_deleting_a_scan_forgets_its_live_view(client: TestClient) -> None:
+    session_id = client.post("/api/sessions", json={"name": "Gone", "mat_preset": "standard"}).json()["id"]
+    hub.live_view_sessions.add(session_id)
+    assert client.delete(f"/api/sessions/{session_id}").status_code == 200
+    assert session_id not in hub.live_view_sessions
 
 
 def test_live_view_toggle_and_relay(client: TestClient, sid: str) -> None:

@@ -1320,6 +1320,8 @@
               <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
             </div>
             <div id="statusPhone" class="status-line" role="status">Scan QR with your iPhone…</div>
+            <div id="sidebarUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>
+            <div id="wifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;" aria-live="polite"></div>
             <button type="button" id="btnTogglePhoneConnect" class="ghost sm" aria-expanded="true" aria-controls="phoneConnectDetails">Hide QR code</button>
             <div id="phoneConnectDetails" class="phone-connect-details">
             <div class="usb-status-row">
@@ -1332,14 +1334,12 @@
               <button type="button" class="transport-btn" data-transport="mdns">.local</button>
             </div>
             <div style="font-size:11.5px;color:var(--muted);">Scan with the <b>OrbitScan app</b>, or with iPhone Camera (opens in <b>Safari</b>)</div>
-            <div id="sidebarUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>
             <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
             <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
               <div style="font-weight:800;color:#fbbf24;">USB-C waiting for 169.254.x.x / 172.20.10.x</div>
               <div>Plug in USB-C + tap Trust on iPhone (Personal Hotspot optional), then tap ↻</div>
             </div>
             <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
-            <div id="wifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;" aria-live="polite"></div>
             <div class="cert-guide compact" aria-label="First-time Safari certificate guide">
               <div class="cert-guide-lead"><span class="safari-pill">Use Safari</span>Safari will say this connection is not private. That's expected: your Mac made its own certificate.</div>
               <div class="cert-guide-steps">
@@ -4108,6 +4108,11 @@
     let phoneOfflineSinceMs = 0;
     let connectCardTimer = null;
 
+    /** A phone that dropped moments ago still counts, so nothing switches or resets while it reconnects. */
+    function phoneOnlineOrReconnecting() {
+      return Boolean(lastPhoneConnected || connectCardSettledOnline);
+    }
+
     function applyConnectCard() {
       const details = document.getElementById("phoneConnectDetails");
       const btn = document.getElementById("btnTogglePhoneConnect");
@@ -4133,6 +4138,9 @@
         connectCardTimer = setTimeout(() => updateConnectCard(), 500);
       } else if (wasOnline && !next.settledOnline && !switchedSession) {
         document.getElementById("statusPhone").textContent = "iPhone disconnected. Open the OrbitScan app to reconnect, or scan the QR code.";
+        // The QR code is only visible again from now, so the "taking too long?" help starts counting now.
+        if (activeTransport === "wifi" || activeTransport === "mdns") markWifiQrShown();
+        refreshSystemNetworkInfo();
       }
       applyConnectCard();
     }
@@ -4198,7 +4206,6 @@
     });
 
     function renderDevices(devices, { liveView = false, switchedSession = false } = {}) {
-      const wasConnected = lastPhoneConnected;
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
       lastPhoneConnected = Boolean(phone);
       const elStatus = document.getElementById("statusPhone");
@@ -4207,6 +4214,8 @@
       if (phone) {
         elStatus.className = "status-line online";
         hideWifiHangHelp();
+        usbAutoSwitchBanner = null;
+        renderUsbAutoNotice();
         const waiting = phone.pending_uploads || 0;
         elStatus.textContent = `● Connected · ${phone.resolution || "48MP Ready"} · ${phone.rtt_ms ?? "--"}ms`
           + (waiting ? ` · ${waiting} photo${waiting === 1 ? "" : "s"} still sending` : "");
@@ -4227,9 +4236,6 @@
           cue.textContent = "Standby";
         }
         if (obPhone) { obPhone.className = "badge b-muted"; obPhone.textContent = "Waiting for iPhone…"; }
-        if (wasConnected && (activeTransport === "wifi" || activeTransport === "mdns")) {
-          markWifiQrShown();
-        }
       }
       updateConnectCard({ switchedSession });
       if (switchedSession) {
@@ -8120,7 +8126,7 @@
     }
 
     function evaluateAndRenderWifiStall() {
-      const phoneOnline = Boolean(lastPhoneConnected || document.getElementById("statusPhone")?.classList.contains("online"));
+      const phoneOnline = phoneOnlineOrReconnecting();
       const wifiSeenEpoch = systemNetInfo?.last_remote_by_transport?.wifi?.seen_epoch ?? null;
       const elapsedMs = wifiQrShownAtMs ? Math.max(0, Date.now() - wifiQrShownAtMs) : 0;
       const evalFn = phoneConnectLogic.evaluateWifiStallState;
@@ -8142,7 +8148,7 @@
     }
 
     function updateWifiHangTimer() {
-      const phoneOnline = Boolean(lastPhoneConnected || document.getElementById("statusPhone")?.classList.contains("online"));
+      const phoneOnline = phoneOnlineOrReconnecting();
       const onWifiMode = activeTransport === "wifi" || activeTransport === "mdns";
       if (!onWifiMode || phoneOnline) {
         hideWifiHangHelp();
@@ -8302,7 +8308,7 @@
               userPickedTransport,
               prevUsbIp: prevUsb,
               usbIp: nextUsb,
-              phoneOnline: Boolean(lastPhoneConnected || document.getElementById("statusPhone")?.classList.contains("online")),
+              phoneOnline: phoneOnlineOrReconnecting(),
               captureActive: Boolean(autoScanRunning),
             })
           : { nextTransport: activeTransport, changed: false, autoSwitchedToUsb: false, autoReturnedToWifi: false };
