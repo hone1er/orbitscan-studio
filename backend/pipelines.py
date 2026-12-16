@@ -336,6 +336,17 @@ async def delete_pipeline(pipeline_id: str) -> bool:
         if len(kept) == len(items):
             return False
         _save_pipelines_sync(kept)
+        # Prune non-running historical runs for the deleted pipeline so ghost runs do not linger in the UI
+        disk_runs = _load_runs_sync()
+        kept_runs = [
+            r for r in disk_runs
+            if r.get("pipeline_id") != clean_id or r.get("status") == "running"
+        ]
+        if len(kept_runs) != len(disk_runs):
+            _save_runs_sync(kept_runs)
+        for rid, run_obj in list(_RUNS.items()):
+            if run_obj.get("pipeline_id") == clean_id and run_obj.get("status") != "running":
+                _RUNS.pop(rid, None)
         return True
 
 

@@ -384,10 +384,17 @@ def test_pipeline_crud_lifecycle(pipeline_env: Dict[str, Any]) -> None:
         assert updated["name"] == "Prep to Slicer v2"
         assert updated["trigger"]["type"] == "on_scan_complete"
 
+        # Seed a completed run and verify deleting the pipeline prunes its stale runs too
+        r_run = client.post("/api/pipelines/pipe_crud_demo/run", json={"wait": True})
+        assert r_run.status_code == 200
+        assert any(r["pipeline_id"] == "pipe_crud_demo" for r in client.get("/api/pipelines").json()["runs"])
+
         # Delete (and 404 on second delete)
         r_del = client.delete("/api/pipelines/pipe_crud_demo")
         assert r_del.status_code == 200
-        assert not any(p["id"] == "pipe_crud_demo" for p in client.get("/api/pipelines").json()["pipelines"])
+        after = client.get("/api/pipelines").json()
+        assert not any(p["id"] == "pipe_crud_demo" for p in after["pipelines"])
+        assert not any(r["pipeline_id"] == "pipe_crud_demo" for r in after["runs"])
         assert client.delete("/api/pipelines/pipe_crud_demo").status_code == 404
 
 

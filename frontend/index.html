@@ -7066,8 +7066,12 @@
       if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
       const nameEl = document.getElementById("pipeNameInput");
       const trigEl = document.getElementById("pipeTriggerSelect");
+      const delBtn = document.getElementById("btnPipeDelete");
       if (nameEl) nameEl.value = activePipelineDraft.name || "";
       if (trigEl) trigEl.value = activePipelineDraft.trigger?.type || "manual";
+      if (delBtn && !delBtn.disabled) {
+        delBtn.textContent = activePipelineDraft.id ? "🗑 Delete Pipeline" : "↺ Reset Draft";
+      }
       renderPipelineSelector();
       renderPipelineSteps();
     }
@@ -7218,6 +7222,11 @@
         if (targetRun) {
           renderPipelineRun(targetRun);
           if (targetRun.status === "running") pollPipelineRun(targetRun.run_id);
+        } else {
+          stopPipelineRunPoll();
+          activePipelineRunId = null;
+          const runCard = document.getElementById("pipeRunCard");
+          if (runCard) runCard.style.display = "none";
         }
       } catch (err) {
         console.warn("Failed to load pipelines:", err);
@@ -7302,22 +7311,41 @@
     });
     document.getElementById("btnPipeSave")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Saving…", saveCurrentPipeline));
-    document.getElementById("btnPipeDelete")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Deleting…", async () => {
-      if (!activePipelineDraft?.id) {
+    document.getElementById("btnPipeDelete")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const targetId = activePipelineDraft?.id || document.getElementById("pipeSelect")?.value || "";
+      const targetName = activePipelineDraft?.name || pipelinesList.find(p => p.id === targetId)?.name || targetId;
+      const statusEl = document.getElementById("pipeSaveStatus");
+      if (!targetId) {
         activePipelineDraft = makeBlankPipeline();
+        if (statusEl) statusEl.textContent = "Draft reset.";
         renderPipelineEditor();
+        showToast("Draft cleared", "Started a fresh blank pipeline draft.", "info");
         return;
       }
-      const res = await fetch(`/api/pipelines/${encodeURIComponent(activePipelineDraft.id)}`, { method: "DELETE" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Delete failed", err.detail || res.statusText, "error");
-        return;
-      }
-      showToast("Pipeline deleted", activePipelineDraft.name, "warn");
-      activePipelineDraft = null;
-      await fetchPipelines();
-    }));
+      if (!window.confirm(`Delete saved pipeline "${targetName}"?`)) return;
+      await withButtonBusy(btn, "Deleting…", async () => {
+        try {
+          const res = await fetch(`/api/pipelines/${encodeURIComponent(targetId)}`, { method: "DELETE" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            if (statusEl) statusEl.textContent = `Delete failed: ${err.detail || res.statusText}`;
+            showToast("Delete failed", err.detail || res.statusText, "error");
+            return;
+          }
+          if (statusEl) statusEl.textContent = `Deleted "${targetName}" ✓`;
+          showToast("Pipeline deleted", targetName, "ok");
+          activePipelineDraft = null;
+          await fetchPipelines();
+        } catch (err) {
+          const msg = err?.message || "Network error";
+          if (statusEl) statusEl.textContent = `Delete failed: ${msg}`;
+          showToast("Delete failed", msg, "error");
+        }
+      });
+      // Re-sync Delete / Reset Draft label after withButtonBusy restores original text
+      renderPipelineEditor();
+    });
     document.getElementById("btnCopyRunAllExt")?.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(".venv/bin/python extensions/run_all.py");
