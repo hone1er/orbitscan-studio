@@ -1656,8 +1656,8 @@
             <div class="row">
               <label for="reconCpuMode" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">CPU Usage</label>
               <select id="reconCpuMode">
-                <option value="eco" selected>Low CPU (Efficiency Cores · Quiet Mac)</option>
-                <option value="balanced">Balanced (Yield to Other Apps)</option>
+                <option value="balanced" selected>Balanced (Yield to Other Apps)</option>
+                <option value="eco">Low CPU (Efficiency Cores · Quiet Mac)</option>
                 <option value="max">Max Speed (All CPU Cores)</option>
               </select>
             </div>
@@ -5584,7 +5584,7 @@
           auto_reconstruct: isSimDryRun ? false : document.getElementById("chkAutoRecon").checked,
           auto_connect_rig: true,
           detail: document.getElementById("reconDetail").value,
-          cpu_mode: document.getElementById("reconCpuMode")?.value || "eco",
+          cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
         }),
       });
       if (!res.ok) {
@@ -5645,7 +5645,7 @@
     async function startReconstructionWithDetail(detailOverride = null) {
       if (!currentSession) return;
       const detail = detailOverride || document.getElementById("reconDetail").value;
-      const cpuMode = document.getElementById("reconCpuMode")?.value || "eco";
+      const cpuMode = document.getElementById("reconCpuMode")?.value || "balanced";
       if (detailOverride) {
         document.getElementById("reconDetail").value = detailOverride;
       }
@@ -5658,7 +5658,6 @@
           engine: document.getElementById("reconEngine").value,
           detail,
           cpu_mode: cpuMode,
-          sensitivity: "high",
           z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
           use_lens_undistort: document.getElementById("chkLensUndistort").checked,
         }),

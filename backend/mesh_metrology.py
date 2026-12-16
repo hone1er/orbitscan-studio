@@ -96,14 +96,50 @@ def _cap_albedo_image(img: Any, max_dim: int = _MAX_ALBEDO_DIM) -> np.ndarray:
     return arr
 
 
-def _load_mesh_and_albedo(mesh_path: Path) -> Tuple[trimesh.Trimesh, Optional[np.ndarray], Optional[np.ndarray]]:
+def _shrink_mesh_textures_inplace(geoms: list[trimesh.Trimesh], per_tile_max_dim: int) -> None:
+    """Downscale sub-mesh textures BEFORE trimesh.util.concatenate so it never allocates
+    multi-hundred-MB or >32767px stitched atlases in RAM."""
+    if not geoms or per_tile_max_dim <= 0:
+        return
+    for g in geoms:
+        vis = getattr(g, "visual", None)
+        mat = getattr(vis, "material", None) if vis is not None else None
+        if mat is None:
+            continue
+        for attr in ("image", "baseColorTexture"):
+            tex = getattr(mat, attr, None)
+            if isinstance(tex, Image.Image):
+                w, h = tex.size
+                if w > per_tile_max_dim or h > per_tile_max_dim:
+                    scale = per_tile_max_dim / float(max(w, h))
+                    resized = tex.convert("RGB").resize(
+                        (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                        Image.Resampling.BILINEAR,
+                    )
+                    try:
+                        setattr(mat, attr, resized)
+                    except Exception:
+                        pass
+
+
+def _load_mesh_and_albedo(
+    mesh_path: Path,
+    *,
+    max_albedo_dim: int = _MAX_ALBEDO_DIM,
+) -> Tuple[trimesh.Trimesh, Optional[np.ndarray], Optional[np.ndarray]]:
     """Load mesh, flattening Scene if needed, and extract UV coords + albedo RGB image."""
     loaded = trimesh.load(mesh_path, process=False)
     if isinstance(loaded, trimesh.Scene):
         geoms = list(loaded.geometry.values())
         if not geoms:
             raise ValueError(f"No geometry found in {mesh_path}")
-        mesh = trimesh.util.concatenate(geoms) if len(geoms) > 1 else geoms[0]
+        if len(geoms) > 1:
+            # Cap each tile so even a 16-tile concat stays well under max_albedo_dim & RAM budget
+            per_tile = max(256, min(2048, max_albedo_dim // max(1, int(math.ceil(math.sqrt(len(geoms)))))))
+            _shrink_mesh_textures_inplace(geoms, per_tile)
+            mesh = trimesh.util.concatenate(geoms)
+        else:
+            mesh = geoms[0]
     else:
         mesh = loaded
 
@@ -121,7 +157,7 @@ def _load_mesh_and_albedo(mesh_path: Path) -> Tuple[trimesh.Trimesh, Optional[np
                     img = candidate
                     break
         if img is not None:
-            albedo_rgb = _cap_albedo_image(img)
+            albedo_rgb = _cap_albedo_image(img, max_dim=max_albedo_dim)
 
     # Fallback: look for adjacent albedo PNG/JPG next to the OBJ
     if uv is not None and albedo_rgb is None:
@@ -130,7 +166,7 @@ def _load_mesh_and_albedo(mesh_path: Path) -> Tuple[trimesh.Trimesh, Optional[np
             if "normal" in cand.name.lower() or "rough" in cand.name.lower() or "ao" in cand.name.lower():
                 continue
             with Image.open(cand) as img_file:
-                albedo_rgb = _cap_albedo_image(img_file)
+                albedo_rgb = _cap_albedo_image(img_file, max_dim=max_albedo_dim)
             break
 
     return mesh, uv, albedo_rgb
@@ -598,8 +634,10 @@ def extract_handheld_foreground_mesh(
     raw_c_verts = verts[used_v]
     raw_c_faces = inv_v.reshape(-1, 3)
     weld_eps = max(1e-4, 1e-5 * bbox_diag)
-    v_keys = np.round(raw_c_verts / weld_eps).astype(np.int64)
-    _, first_v, weld_inv = np.unique(v_keys, axis=0, return_index=True, return_inverse=True)
+    v_keys = np.ascontiguousarray(np.round(raw_c_verts / weld_eps).astype(np.int64))
+    # 1D structured-void view unique is ~5-10x faster than np.unique(v_keys, axis=0)
+    v_keys_1d = v_keys.view(np.dtype((np.void, v_keys.dtype.itemsize * 3))).ravel()
+    _, first_v, weld_inv = np.unique(v_keys_1d, return_index=True, return_inverse=True)
     c_verts = raw_c_verts[first_v].copy()
     c_faces = weld_inv[raw_c_faces]
     c_normals, c_areas = _face_normals_and_areas(c_verts, c_faces)
@@ -607,6 +645,11 @@ def extract_handheld_foreground_mesh(
     n_comp, f_comp = _connected_face_components(len(c_verts), c_faces)
     comp_counts = np.bincount(f_comp, minlength=n_comp)
     min_faces = max(20, int(0.0008 * len(c_faces)))
+
+    # Group face indices by component ONCE in O(F log F) instead of scanning all faces per component O(C * F)
+    comp_order = np.argsort(f_comp, kind="mergesort")
+    comp_offsets = np.zeros(n_comp + 1, dtype=np.int64)
+    np.cumsum(comp_counts, out=comp_offsets[1:])
 
     best_comp = -1
     best_score = -1.0
@@ -616,11 +659,11 @@ def extract_handheld_foreground_mesh(
         if cnt < min_faces:
             continue
         evaluated += 1
-        cmask = f_comp == cid
-        cf = c_faces[cmask]
+        c_idx = comp_order[comp_offsets[cid] : comp_offsets[cid + 1]]
+        cf = c_faces[c_idx]
         cv_idx = np.unique(cf.reshape(-1))
         cv = c_verts[cv_idx]
-        comp_area = float(np.sum(c_areas[cmask]))
+        comp_area = float(np.sum(c_areas[c_idx]))
 
         # 1. Centrality to scene center (user aims camera at the target part)
         comp_xy = cv[:, :2].mean(axis=0)
@@ -643,8 +686,8 @@ def extract_handheld_foreground_mesh(
         elev_ratio = min(1.0, (z_span / xy_diag) / 0.14)
 
         # 4. Normal diversity (3D parts have varied normals; residual flat sheets have parallel normals)
-        cn = c_normals[cmask]
-        ca = c_areas[cmask]
+        cn = c_normals[c_idx]
+        ca = c_areas[c_idx]
         mean_n = np.sum(cn * ca[:, None], axis=0) / max(comp_area, 1e-9)
         mean_n_len = float(np.linalg.norm(mean_n))
         normal_div = min(1.0, (1.0 - mean_n_len) * 2.4 + 0.22)
@@ -652,7 +695,7 @@ def extract_handheld_foreground_mesh(
         # 5. Albedo/LAB color contrast against support plane (when textured)
         color_factor = 1.0
         if surv_lab is not None and plane_lab_median is not None:
-            comp_lab = np.median(surv_lab[cmask], axis=0)
+            comp_lab = np.median(surv_lab[c_idx], axis=0)
             delta_e = float(np.linalg.norm(comp_lab - plane_lab_median))
             color_factor = 1.0 + 2.2 * min(1.0, delta_e / 32.0)
 
@@ -874,6 +917,7 @@ def calibrate_and_export_mesh(
     crop_outside_mat_zone: bool = True,
     keep_largest_component: bool = True,
     manual_scale_override: Optional[float] = None,
+    detect_aruco_mat: bool = True,
 ) -> Dict:
     """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -881,7 +925,10 @@ def calibrate_and_export_mesh(
     if mesh_file is None:
         raise FileNotFoundError(f"Could not find mesh file at {raw_mesh_path}")
 
-    mesh, uv, albedo_rgb = _load_mesh_and_albedo(mesh_file)
+    # Handheld (no-mat) scans only need low-res albedo for carpet vs part LAB color contrast;
+    # ArUco mat scans need crisp 4K texture for 1600px ortho marker detection.
+    albedo_cap = 4096 if detect_aruco_mat else 1024
+    mesh, uv, albedo_rgb = _load_mesh_and_albedo(mesh_file, max_albedo_dim=albedo_cap)
     verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
     faces = np.asarray(mesh.faces, dtype=np.int64)
 
@@ -906,7 +953,7 @@ def calibrate_and_export_mesh(
     max_error_mm: Optional[float] = None
     debug_ortho_path: Optional[Path] = None
 
-    if uv is not None and albedo_rgb is not None:
+    if detect_aruco_mat and uv is not None and albedo_rgb is not None:
         ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
         gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
         corners, ids, _ = detector.detectMarkers(gray)

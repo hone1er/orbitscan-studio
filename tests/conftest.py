@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared test setup."""
 
+import os
 from pathlib import Path
 
 import pytest
+
+# Never pop real macOS Notification Center alerts during unit tests
+os.environ.setdefault("ORBITSCAN_SKIP_OSASCRIPT", "1")
 
 import backend.server as server
 

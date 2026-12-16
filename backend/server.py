@@ -3978,8 +3978,15 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     detail = str(payload.get("detail") or "full")
     if detail not in ("preview", "reduced", "medium", "full", "raw"):
         detail = "full"
-    sensitivity = "high" if payload.get("sensitivity", "high") == "high" else "normal"
+    raw_sens = payload.get("sensitivity")
+    if raw_sens in ("normal", "high"):
+        sensitivity = str(raw_sens)
+    else:
+        sensitivity = "high" if detail in ("full", "raw") else "normal"
+    raw_order = str(payload.get("ordering") or "sequential").strip().lower()
+    ordering = "unordered" if raw_order == "unordered" else "sequential"
     cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+    max_image_dim = _resolve_recon_max_image_dim(detail, payload.get("max_image_dim"))
     export_usdz = bool(
         payload.get("export_usdz", os.environ.get("ORBITSCAN_EXPORT_USDZ", "").strip().lower() in ("1", "true", "yes"))
     )
@@ -3991,12 +3998,13 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
 
     # Auto-detect whether calibration mat markers were used.
-    # In calibrated ArUco mat mode, keep masking OFF so RealityKit reconstructs the mat
-    # for exact ortho ArUco millimeter metrology.
-    # In handheld (no-mat) mode, keep RealityKit masking OFF by default so textured
-    # background surfaces (carpet/tables) provide rock-solid SfM camera alignment even
-    # on low-texture white/black plastic, while honoring the user's selected detail level
-    # (never silently upgrading 'full' to un-decimated 'raw', which burns 10x CPU/RAM).
+    # - Calibrated ArUco mat mode: keep masking OFF so RealityKit reconstructs the mat
+    #   for exact ortho ArUco millimeter metrology.
+    # - Handheld (no-mat) mode: enable Apple Neural Engine built-in object masking by
+    #   default so RealityKit isolates the foreground part instead of meshing & texturing
+    #   the entire room (~5-6x faster, ~4x less RAM/CPU). If built-in masking ever fails
+    #   on an ultra-low-texture part, _run_reconstruction_pipeline automatically falls back
+    #   to unmasked background-tracked reconstruction + foreground plane extraction.
     frames_with_mat = sum(
         1 for f in data["frames"]
         if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
@@ -4004,7 +4012,7 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     has_mat = frames_with_mat >= 3
     handheld_mode = not has_mat
     vision_mask = bool(payload.get("vision_mask", False))
-    object_masking = bool(payload.get("object_masking", vision_mask))
+    object_masking = bool(payload.get("object_masking", handheld_mode or vision_mask))
     enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
 
     # Auto-exclude blurry frames (unless user overrides)
@@ -4025,7 +4033,11 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     mode_label = (
         "ArUco mat metrology mode"
         if has_mat
-        else ("handheld Vision-masked mode" if vision_mask else "handheld Pro mode (auto low-light enhance + dense foreground extract)")
+        else (
+            "handheld Vision-masked mode"
+            if vision_mask
+            else ("handheld Neural Engine masked mode" if object_masking else "handheld unmasked mode")
+        )
     )
     stage_note = f"Staging {len(selected_frames)} sharp frames ({engine} | {mode_label})"
     if outlier_dropped > 0:
@@ -4036,7 +4048,11 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         "progress": 0.02,
         "engine": engine,
         "detail": detail,
+        "sensitivity": sensitivity,
+        "ordering": ordering,
+        "object_masking": object_masking,
         "cpu_mode": cpu_mode,
+        "max_image_dim": max_image_dim,
         "usable_frames": len(selected_frames),
         "started_at": time.time(),
         "elapsed_s": 0.0,
@@ -4061,6 +4077,9 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
             z_crop_mm=z_crop_mm,
             cpu_mode=cpu_mode,
             export_usdz=export_usdz,
+            max_image_dim=max_image_dim,
+            detect_aruco_mat=has_mat,
+            ordering=ordering,
         )
     )
     hub.active_tasks[session_id] = task
@@ -4185,15 +4204,35 @@ _RECON_CPU_MODE_LABELS: Dict[str, str] = {
 }
 
 
+_RECON_DEFAULT_MAX_IMAGE_DIM: Dict[str, int] = {
+    "preview": 1600,
+    "reduced": 3024,
+    "medium": 3024,
+    "full": 4032,  # 12 MP — Apple RealityKit Object Capture sweet spot (4x fewer pixels & RAM than 48 MP)
+    "raw": 0,      # Full native resolution untouched when explicitly requested
+}
+
+
+def _resolve_recon_max_image_dim(detail: str, raw: Any = None) -> int:
+    val = raw if raw is not None else os.environ.get("ORBITSCAN_RECON_MAX_IMAGE_DIM")
+    if val is not None and str(val).strip() != "":
+        try:
+            parsed = int(val)
+            return max(0, min(16384, parsed))
+        except (TypeError, ValueError):
+            pass
+    return _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
+
+
 def _normalize_recon_cpu_mode(raw: Any = None) -> str:
-    candidate = str(raw if raw is not None else os.environ.get("ORBITSCAN_RECON_CPU_MODE", "eco")).strip().lower()
+    candidate = str(raw if raw is not None else os.environ.get("ORBITSCAN_RECON_CPU_MODE", "balanced")).strip().lower()
     if candidate in ("eco", "low", "quiet", "background", "ecores"):
         return "eco"
     if candidate in ("balanced", "normal", "utility", "auto"):
         return "balanced"
     if candidate in ("max", "fast", "full", "high", "unlimited"):
         return "max"
-    return "eco"
+    return "balanced"
 
 
 def _wrap_recon_subprocess_cmd(cmd: List[str], cpu_mode: str = "eco") -> List[str]:
@@ -4234,8 +4273,11 @@ async def _run_reconstruction_pipeline(
     z_crop_mm: float,
     vision_mask: bool = False,
     enhance_low_light: bool = False,
-    cpu_mode: str = "eco",
+    cpu_mode: str = "balanced",
     export_usdz: bool = False,
+    max_image_dim: int = 4032,
+    detect_aruco_mat: bool = True,
+    ordering: str = "sequential",
 ) -> None:
     sdir = _session_dir(session_id)
     stage_dir = sdir / "recon_input"
@@ -4286,16 +4328,24 @@ async def _run_reconstruction_pipeline(
             did_enhance = False
             did_depth = False
             async with stage_sem:
+                q_meta = (f.get("analysis") or {}).get("quality") or {}
+                known_luma = q_meta.get("mean_luma")
+                # Zero-cost pre-filter: skip decoding 48 MP HEICs in Python when frame is already well-lit
+                frame_maybe_dim = (known_luma is None) or (float(known_luma) < 92.0)
                 if lens_profile and engine == "realitykit":
                     dst = stage_dir / f"{src.stem}.jpg"
                     await asyncio.to_thread(undistort_image_with_profile, src, lens_profile, dst)
                     did_undist = True
-                    if enhance_low_light:
-                        e_info = await asyncio.to_thread(preprocess_handheld_frame_file, dst, dst, auto_only=True)
+                    if enhance_low_light and frame_maybe_dim:
+                        e_info = await asyncio.to_thread(
+                            preprocess_handheld_frame_file, dst, dst, auto_only=True, max_dim=max_image_dim or None
+                        )
                         did_enhance = bool(e_info.get("enhanced"))
-                elif enhance_low_light and engine == "realitykit":
+                elif enhance_low_light and frame_maybe_dim and engine == "realitykit":
                     dst = stage_dir / f"{src.stem}.jpg"
-                    e_info = await asyncio.to_thread(preprocess_handheld_frame_file, src, dst, auto_only=True)
+                    e_info = await asyncio.to_thread(
+                        preprocess_handheld_frame_file, src, dst, auto_only=True, max_dim=max_image_dim or None
+                    )
                     if e_info.get("enhanced"):
                         did_enhance = True
                     else:
@@ -4356,180 +4406,209 @@ async def _run_reconstruction_pipeline(
             job["log"].append(f"COLMAP dense mesh complete: {colmap_res['mesh_path']}")
             await push_job()
         else:
-            # Run Apple Silicon PhotogrammetrySession CLI
+            # Run Apple Silicon PhotogrammetrySession CLI (with automatic unmasked fallback
+            # if built-in Neural Engine masking fails to track a low-texture part)
             job["stage"] = "photogrammetry"
             job["engine_stage"] = "photogrammetry"
             _set_progress(0.12)
             cpu_label = _RECON_CPU_MODE_LABELS.get(cpu_mode, cpu_mode)
-            job["log"].append(
-                f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={sensitivity}, cpu={cpu_mode} [{cpu_label}])..."
-            )
-            await push_job()
+            dim_note = f", max_dim={max_image_dim}px" if max_image_dim > 0 else ", native res"
 
-            cmd = [
-                str(SWIFT_ENGINE_BIN),
-                "--input-dir", str(stage_dir),
-                "--output-dir", str(raw_out),
-                "--detail", detail,
-                "--sensitivity", sensitivity,
-                "--ordering", "unordered",
-                "--masking", "true" if object_masking else "false",
-                "--vision-mask", "true" if vision_mask else "false",
-            ]
-            if has_any_depth_sidecar:
-                cmd.append("--use-depth-sidecars")
-            if export_usdz:
-                cmd.append("--export-usdz")
-            launch_cmd = _wrap_recon_subprocess_cmd(cmd, cpu_mode=cpu_mode)
+            attempts: List[tuple[bool, str, str]] = [(object_masking, ordering, sensitivity)]
+            if object_masking and not vision_mask and not detect_aruco_mat:
+                attempts.append((False, "unordered", "high"))
 
-            proc = await asyncio.create_subprocess_exec(
-                *launch_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            hub.active_procs[session_id] = proc
-            stall_timeout_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
-            last_event_at = time.monotonic()
-            engine_completed = False
-            terminated_after_complete = False
-            engine_errors: List[str] = []
-            non_json_lines: List[str] = []
-            invalid_sample_notes: List[str] = []
-            artifact_ready_count = 0
+            last_rk_error: Optional[RuntimeError] = None
+            for attempt_idx, (cur_masking, cur_ordering, cur_sens) in enumerate(attempts):
+                if attempt_idx > 0:
+                    job["log"].append(
+                        "Built-in object masking could not track this part cleanly — retrying with unmasked background tracking..."
+                    )
+                    await asyncio.to_thread(shutil.rmtree, raw_out, True)
+                    raw_out.mkdir(parents=True, exist_ok=True)
+                    await push_job()
 
-            try:
-                assert proc.stdout is not None
-                while True:
+                job["log"].append(
+                    f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={cur_sens}, "
+                    f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
+                )
+                await push_job()
+
+                cmd = [
+                    str(SWIFT_ENGINE_BIN),
+                    "--input-dir", str(stage_dir),
+                    "--output-dir", str(raw_out),
+                    "--detail", detail,
+                    "--sensitivity", cur_sens,
+                    "--ordering", cur_ordering,
+                    "--masking", "true" if cur_masking else "false",
+                    "--vision-mask", "true" if (vision_mask and cur_masking) else "false",
+                ]
+                if max_image_dim > 0:
+                    cmd.extend(["--max-image-dim", str(max_image_dim)])
+                if has_any_depth_sidecar:
+                    cmd.append("--use-depth-sidecars")
+                if export_usdz:
+                    cmd.append("--export-usdz")
+                launch_cmd = _wrap_recon_subprocess_cmd(cmd, cpu_mode=cpu_mode)
+
+                proc = await asyncio.create_subprocess_exec(
+                    *launch_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                hub.active_procs[session_id] = proc
+                stall_timeout_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
+                last_event_at = time.monotonic()
+                engine_completed = False
+                terminated_after_complete = False
+                engine_errors: List[str] = []
+                non_json_lines: List[str] = []
+                invalid_sample_notes: List[str] = []
+                artifact_ready_count = 0
+
+                try:
+                    assert proc.stdout is not None
+                    while True:
+                        if job.get("cancelled"):
+                            raise asyncio.CancelledError()
+                        try:
+                            line = await asyncio.wait_for(proc.stdout.readline(), timeout=4.0)
+                        except asyncio.TimeoutError:
+                            _update_elapsed()
+                            if job.get("cancelled"):
+                                raise asyncio.CancelledError() from None
+                            if engine_completed and not engine_errors:
+                                job["log"].append("Engine finished outputs; proceeding to metrology.")
+                                await push_job()
+                                if proc.returncode is None:
+                                    terminated_after_complete = True
+                                    try:
+                                        proc.terminate()
+                                    except ProcessLookupError:
+                                        pass
+                                    try:
+                                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                                    except asyncio.TimeoutError:
+                                        try:
+                                            proc.kill()
+                                        except ProcessLookupError:
+                                            pass
+                                        await proc.wait()
+                                break
+                            if (time.monotonic() - last_event_at) >= stall_timeout_s:
+                                if proc.returncode is None:
+                                    try:
+                                        proc.terminate()
+                                    except ProcessLookupError:
+                                        pass
+                                    try:
+                                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                                    except asyncio.TimeoutError:
+                                        try:
+                                            proc.kill()
+                                        except ProcessLookupError:
+                                            pass
+                                        await proc.wait()
+                                raise RuntimeError(
+                                    "Photogrammetry stalled — retry with 'Reduced/Medium' detail or capture more overlapping angles."
+                                ) from None
+                            await push_job()
+                            continue
+
+                        if not line:
+                            break
+                        last_event_at = time.monotonic()
+                        _update_elapsed()
+                        text = line.decode("utf-8", errors="replace").strip()
+                        if not text:
+                            continue
+                        try:
+                            ev = json.loads(text)
+                        except Exception:
+                            non_json_lines.append(text)
+                            job["log"].append(text)
+                            await push_job()
+                            continue
+
+                        etype = ev.get("event")
+                        if etype == "invalid_sample":
+                            reason = str(ev.get("reason") or "invalid sample")
+                            invalid_sample_notes.append(reason)
+                            job["log"].append(f"Invalid sample ({ev.get('id', '?')}): {reason}")
+                            await push_job()
+                            continue
+                        if etype == "progress":
+                            frac = max(0.0, min(1.0, float(ev.get("fraction", 0.0))))
+                            _set_progress(0.12 + 0.73 * frac)
+                            await push_job()
+                        elif etype == "progress_info":
+                            eta_val = ev.get("eta_seconds")
+                            if eta_val is None:
+                                eta_val = ev.get("estimatedRemainingSeconds")
+                            if eta_val is not None:
+                                try:
+                                    job["eta_seconds"] = round(max(0.0, float(eta_val)), 1)
+                                except (TypeError, ValueError):
+                                    pass
+                            eng_stage = ev.get("stage") or ev.get("processing_stage") or ev.get("engine_stage")
+                            if eng_stage:
+                                job["engine_stage"] = str(eng_stage)
+                            await push_job()
+                        elif etype in ("error", "failed"):
+                            msg = str(ev.get("message") or "Photogrammetry engine failed")
+                            engine_errors.append(msg)
+                            job["log"].append(f"Engine error: {msg}")
+                            await push_job()
+                        elif etype in ("started", "artifact_ready", "completed", "notice"):
+                            if etype == "artifact_ready":
+                                artifact_ready_count += 1
+                            if etype == "completed" and not engine_errors:
+                                engine_completed = True
+                                _set_progress(0.86)
+                                job["eta_seconds"] = 0.0
+                            job["log"].append(json.dumps(ev))
+                            await push_job()
+
+                    rc = await proc.wait()
                     if job.get("cancelled"):
                         raise asyncio.CancelledError()
-                    try:
-                        line = await asyncio.wait_for(proc.stdout.readline(), timeout=4.0)
-                    except asyncio.TimeoutError:
-                        _update_elapsed()
-                        if job.get("cancelled"):
-                            raise asyncio.CancelledError() from None
-                        if engine_completed and not engine_errors:
-                            job["log"].append("Engine finished outputs; proceeding to metrology.")
-                            await push_job()
-                            if proc.returncode is None:
-                                terminated_after_complete = True
-                                try:
-                                    proc.terminate()
-                                except ProcessLookupError:
-                                    pass
-                                try:
-                                    await asyncio.wait_for(proc.wait(), timeout=2.0)
-                                except asyncio.TimeoutError:
-                                    try:
-                                        proc.kill()
-                                    except ProcessLookupError:
-                                        pass
-                                    await proc.wait()
-                            break
-                        if (time.monotonic() - last_event_at) >= stall_timeout_s:
-                            if proc.returncode is None:
-                                try:
-                                    proc.terminate()
-                                except ProcessLookupError:
-                                    pass
-                                try:
-                                    await asyncio.wait_for(proc.wait(), timeout=2.0)
-                                except asyncio.TimeoutError:
-                                    try:
-                                        proc.kill()
-                                    except ProcessLookupError:
-                                        pass
-                                    await proc.wait()
-                            raise RuntimeError(
-                                "Photogrammetry stalled — retry with 'Reduced/Medium' detail or capture more overlapping angles."
-                            ) from None
-                        await push_job()
-                        continue
-
-                    if not line:
-                        break
-                    last_event_at = time.monotonic()
-                    _update_elapsed()
-                    text = line.decode("utf-8", errors="replace").strip()
-                    if not text:
-                        continue
-                    try:
-                        ev = json.loads(text)
-                    except Exception:
-                        non_json_lines.append(text)
-                        job["log"].append(text)
-                        await push_job()
-                        continue
-
-                    etype = ev.get("event")
-                    if etype == "invalid_sample":
-                        reason = str(ev.get("reason") or "invalid sample")
-                        invalid_sample_notes.append(reason)
-                        job["log"].append(f"Invalid sample ({ev.get('id', '?')}): {reason}")
-                        await push_job()
-                        continue
-                    if etype == "progress":
-                        frac = max(0.0, min(1.0, float(ev.get("fraction", 0.0))))
-                        _set_progress(0.12 + 0.73 * frac)
-                        await push_job()
-                    elif etype == "progress_info":
-                        eta_val = ev.get("eta_seconds")
-                        if eta_val is None:
-                            eta_val = ev.get("estimatedRemainingSeconds")
-                        if eta_val is not None:
-                            try:
-                                job["eta_seconds"] = round(max(0.0, float(eta_val)), 1)
-                            except (TypeError, ValueError):
-                                pass
-                        eng_stage = ev.get("stage") or ev.get("processing_stage") or ev.get("engine_stage")
-                        if eng_stage:
-                            job["engine_stage"] = str(eng_stage)
-                        await push_job()
-                    elif etype in ("error", "failed"):
-                        msg = str(ev.get("message") or "Photogrammetry engine failed")
-                        engine_errors.append(msg)
-                        job["log"].append(f"Engine error: {msg}")
-                        await push_job()
-                    elif etype in ("started", "artifact_ready", "completed", "notice"):
-                        if etype == "artifact_ready":
-                            artifact_ready_count += 1
-                        if etype == "completed" and not engine_errors:
-                            engine_completed = True
-                            _set_progress(0.86)
-                            job["eta_seconds"] = 0.0
-                        job["log"].append(json.dumps(ev))
-                        await push_job()
-
-                rc = await proc.wait()
-                if job.get("cancelled"):
-                    raise asyncio.CancelledError()
-                if engine_errors:
-                    raise RuntimeError(f"RealityKit engine reported error: {'; '.join(engine_errors)[:400]}")
-                if rc != 0 and not terminated_after_complete:
-                    err_txt = (
-                        (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-                        if proc.stderr
-                        else ""
-                    )
-                    cause_parts: List[str] = []
-                    if err_txt:
-                        cause_parts.append(err_txt[:400])
-                    if not cause_parts and non_json_lines:
-                        cause_parts.append(" | ".join(non_json_lines[-3:])[:320])
-                    if invalid_sample_notes:
-                        cause_parts.append(
-                            f"{len(invalid_sample_notes)} invalid sample(s): {'; '.join(invalid_sample_notes[:3])[:220]}"
+                    if engine_errors:
+                        raise RuntimeError(f"RealityKit engine reported error: {'; '.join(engine_errors)[:400]}")
+                    if rc != 0 and not terminated_after_complete:
+                        err_txt = (
+                            (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+                            if proc.stderr
+                            else ""
                         )
-                    if not cause_parts:
-                        cause_parts.append(
-                            "RealityKit did not report stderr details (check Apple Silicon GPU support, photo sharpness/overlap, or try Balanced/Medium detail)"
-                        )
-                    raise RuntimeError(f"RealityKit engine exited with code {rc}: {'; '.join(cause_parts)}")
-                has_raw_obj = any((raw_out / "obj").glob("*.obj")) if (raw_out / "obj").is_dir() else False
-                if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
-                    raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
-            finally:
-                hub.active_procs.pop(session_id, None)
+                        cause_parts: List[str] = []
+                        if err_txt:
+                            cause_parts.append(err_txt[:400])
+                        if not cause_parts and non_json_lines:
+                            cause_parts.append(" | ".join(non_json_lines[-3:])[:320])
+                        if invalid_sample_notes:
+                            cause_parts.append(
+                                f"{len(invalid_sample_notes)} invalid sample(s): {'; '.join(invalid_sample_notes[:3])[:220]}"
+                            )
+                        if not cause_parts:
+                            cause_parts.append(
+                                "RealityKit did not report stderr details (check Apple Silicon GPU support, photo sharpness/overlap, or try Balanced/Medium detail)"
+                            )
+                        raise RuntimeError(f"RealityKit engine exited with code {rc}: {'; '.join(cause_parts)}")
+                    has_raw_obj = any((raw_out / "obj").glob("*.obj")) if (raw_out / "obj").is_dir() else False
+                    if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
+                        raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
+                    last_rk_error = None
+                    break
+                except RuntimeError as rk_exc:
+                    last_rk_error = rk_exc
+                    if attempt_idx + 1 >= len(attempts):
+                        raise
+                finally:
+                    hub.active_procs.pop(session_id, None)
+
+            if last_rk_error is not None:
+                raise last_rk_error
 
         if job.get("cancelled"):
             raise asyncio.CancelledError()
@@ -4549,6 +4628,7 @@ async def _run_reconstruction_pipeline(
             preset_name=data.get("mat_preset", "standard"),
             printer_scale_factor=float(data.get("printer_scale_factor", 1.0)),
             z_crop_mm=z_crop_mm,
+            detect_aruco_mat=detect_aruco_mat,
         )
 
         # Copy USDZ if generated

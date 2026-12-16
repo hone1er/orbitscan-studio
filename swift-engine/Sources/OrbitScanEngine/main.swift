@@ -20,6 +20,7 @@ struct EngineOptions {
     var maskDilateFrac: Double = 0.015
     var useDepthSidecars: Bool = false
     var exportUsdz: Bool = false
+    var maxImageDim: Int = 0
     var checkOnly: Bool = false
 }
 
@@ -58,6 +59,7 @@ func parseArgs() -> EngineOptions? {
     var maskDilateFrac = 0.015
     var useDepth = false
     var exportUsdz = false
+    var maxImageDim = 0
 
     var i = 0
     while i < args.count {
@@ -94,6 +96,13 @@ func parseArgs() -> EngineOptions? {
             useDepth = true
         case "--export-usdz":
             exportUsdz = true
+        case "--max-image-dim":
+            if i + 1 < args.count {
+                if let val = Int(args[i + 1]), val >= 0 {
+                    maxImageDim = val
+                }
+                i += 1
+            }
         default:
             break
         }
@@ -103,7 +112,7 @@ func parseArgs() -> EngineOptions? {
     guard let inP = inputPath, let outP = outputPath else {
         emitJSON([
             "event": "error",
-            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz]"
+            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032]"
         ])
         return nil
     }
@@ -132,22 +141,27 @@ func parseArgs() -> EngineOptions? {
         visionMask: visionMask,
         maskDilateFrac: maskDilateFrac,
         useDepthSidecars: useDepth,
-        exportUsdz: exportUsdz
+        exportUsdz: exportUsdz,
+        maxImageDim: maxImageDim
     )
 }
 
 final class VisionMaskGenerator {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    func loadOrientedImageAndMetadata(url: URL) -> (CVPixelBuffer, CIImage, [String: Any])? {
+    func loadOrientedImageAndMetadata(url: URL, maxImageDim: Int = 0) -> (CVPixelBuffer, CIImage?, [String: Any])? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return nil
         }
 
         var metadata: [String: Any] = [:]
+        var origW = 0
+        var origH = 0
         if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
             metadata = props
-            // Pixels are rendered upright via applyOrientationProperty, so reset Orientation to 1
+            origW = (props[kCGImagePropertyPixelWidth as String] as? Int) ?? 0
+            origH = (props[kCGImagePropertyPixelHeight as String] as? Int) ?? 0
+            // Pixels are rendered upright, so reset Orientation to 1
             metadata[kCGImagePropertyOrientation as String] = 1
             if var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
                 tiff[kCGImagePropertyTIFFOrientation as String] = 1
@@ -155,16 +169,50 @@ final class VisionMaskGenerator {
             }
         }
 
-        guard let ciImgRaw = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
-            return nil
+        // Fast hardware-accelerated decode directly at maxImageDim via ImageIO when resizing
+        // (avoids decompressing 48MP HEIC bitmaps into RAM before downscaling).
+        let shouldResize = maxImageDim > 0 && (origW == 0 || origH == 0 || max(origW, origH) > maxImageDim)
+        let cgImage: CGImage
+        if shouldResize {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: false,
+                kCGImageSourceThumbnailMaxPixelSize: maxImageDim
+            ]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+                return nil
+            }
+            cgImage = thumb
+        } else {
+            // Decode upright without downscaling
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: false,
+                kCGImageSourceThumbnailMaxPixelSize: max(origW, origH, 16384)
+            ]
+            if let upright = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                cgImage = upright
+            } else if let fullImg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                cgImage = fullImg
+            } else {
+                return nil
+            }
         }
-        // Shift extent origin to (0, 0) cleanly
-        let extent = ciImgRaw.extent
-        let width = Int(extent.width.rounded())
-        let height = Int(extent.height.rounded())
+
+        let width = cgImage.width
+        let height = cgImage.height
         guard width > 0, height > 0 else { return nil }
 
-        let ciImg = ciImgRaw.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+        // Keep EXIF pixel dimensions synchronized with the decoded buffer so RealityKit intrinsics stay exact
+        metadata[kCGImagePropertyPixelWidth as String] = width
+        metadata[kCGImagePropertyPixelHeight as String] = height
+        if var exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+            exif[kCGImagePropertyExifPixelXDimension as String] = width
+            exif[kCGImagePropertyExifPixelYDimension as String] = height
+            metadata[kCGImagePropertyExifDictionary as String] = exif
+        }
 
         var pb: CVPixelBuffer?
         let attrs: [String: Any] = [
@@ -182,6 +230,7 @@ final class VisionMaskGenerator {
         )
         guard status == kCVReturnSuccess, let pixelBuffer = pb else { return nil }
 
+        let ciImg = CIImage(cgImage: cgImage)
         ciContext.render(
             ciImg,
             to: pixelBuffer,
@@ -407,6 +456,7 @@ struct AugmentedSampleSequence: Sequence {
     let useDepthSidecars: Bool
     let useVisionMask: Bool
     let maskDilateFrac: Double
+    let maxImageDim: Int
 
     struct Iterator: IteratorProtocol {
         let urls: [URL]
@@ -414,6 +464,7 @@ struct AugmentedSampleSequence: Sequence {
         let useDepthSidecars: Bool
         let useVisionMask: Bool
         let maskDilateFrac: Double
+        let maxImageDim: Int
         let maskGen = VisionMaskGenerator()
         var index: Int = 0
         var maskedCount: Int = 0
@@ -423,7 +474,7 @@ struct AugmentedSampleSequence: Sequence {
                 let currentIdx = index
                 let url = urls[currentIdx]
                 index += 1
-                guard let (imgBuffer, ciImg, metadata) = maskGen.loadOrientedImageAndMetadata(url: url) else {
+                guard let (imgBuffer, ciImg, metadata) = maskGen.loadOrientedImageAndMetadata(url: url, maxImageDim: maxImageDim) else {
                     continue
                 }
                 var sample = PhotogrammetrySample(id: currentIdx, image: imgBuffer)
@@ -431,8 +482,8 @@ struct AugmentedSampleSequence: Sequence {
                     sample.metadata = metadata
                 }
 
-                if useVisionMask {
-                    if let maskPB = maskGen.generateObjectMask(for: ciImg, dilateFrac: maskDilateFrac) {
+                if useVisionMask, let ci = ciImg {
+                    if let maskPB = maskGen.generateObjectMask(for: ci, dilateFrac: maskDilateFrac) {
                         sample.objectMask = maskPB
                         maskedCount += 1
                     }
@@ -470,16 +521,38 @@ struct AugmentedSampleSequence: Sequence {
             inputDir: inputDir,
             useDepthSidecars: useDepthSidecars,
             useVisionMask: useVisionMask,
-            maskDilateFrac: maskDilateFrac
+            maskDilateFrac: maskDilateFrac,
+            maxImageDim: maxImageDim
         )
     }
+}
+
+func directoryNeedsResize(inputDir: URL, maxImageDim: Int) -> Bool {
+    guard maxImageDim > 0 else { return false }
+    let fm = FileManager.default
+    let exts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff"]
+    let urls = ((try? fm.contentsOfDirectory(at: inputDir, includingPropertiesForKeys: nil)) ?? [])
+        .filter { exts.contains($0.pathExtension.lowercased()) }
+    for u in urls {
+        guard let src = CGImageSourceCreateWithURL(u as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] else {
+            continue
+        }
+        let w = (props[kCGImagePropertyPixelWidth as String] as? Int) ?? 0
+        let h = (props[kCGImagePropertyPixelHeight as String] as? Int) ?? 0
+        if max(w, h) > maxImageDim {
+            return true
+        }
+    }
+    return false
 }
 
 func buildAugmentedSequence(
     from inputDir: URL,
     useDepthSidecars: Bool,
     useVisionMask: Bool,
-    maskDilateFrac: Double
+    maskDilateFrac: Double,
+    maxImageDim: Int
 ) -> (AugmentedSampleSequence, Int, Int) {
     let fm = FileManager.default
     let exts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff"]
@@ -505,7 +578,8 @@ func buildAugmentedSequence(
             inputDir: inputDir,
             useDepthSidecars: useDepthSidecars,
             useVisionMask: useVisionMask,
-            maskDilateFrac: maskDilateFrac
+            maskDilateFrac: maskDilateFrac,
+            maxImageDim: maxImageDim
         ),
         urls.count,
         depthCount
@@ -561,20 +635,24 @@ struct OrbitScanEngineMain {
 
         let session: PhotogrammetrySession
         do {
-            if opts.useDepthSidecars || opts.visionMask {
+            let needsResize = directoryNeedsResize(inputDir: opts.inputDir, maxImageDim: opts.maxImageDim)
+            if opts.useDepthSidecars || opts.visionMask || needsResize {
                 let (seq, total, depthCount) = buildAugmentedSequence(
                     from: opts.inputDir,
                     useDepthSidecars: opts.useDepthSidecars,
                     useVisionMask: opts.visionMask,
-                    maskDilateFrac: opts.maskDilateFrac
+                    maskDilateFrac: opts.maskDilateFrac,
+                    maxImageDim: opts.maxImageDim
                 )
                 let modeName: String
                 if opts.useDepthSidecars && opts.visionMask {
                     modeName = "vision_masked_depth_sequence"
                 } else if opts.visionMask {
                     modeName = "vision_masked_sequence"
-                } else {
+                } else if opts.useDepthSidecars {
                     modeName = "depth_augmented_sequence"
+                } else {
+                    modeName = "scaled_sequence"
                 }
                 emitJSON([
                     "event": "started",
@@ -583,7 +661,8 @@ struct OrbitScanEngineMain {
                     "depth_sidecar_count": depthCount,
                     "object_masking": opts.objectMasking,
                     "vision_mask": opts.visionMask,
-                    "mask_dilate": opts.maskDilateFrac
+                    "mask_dilate": opts.maskDilateFrac,
+                    "max_image_dim": opts.maxImageDim
                 ])
                 session = try PhotogrammetrySession(input: seq, configuration: config)
             } else {
@@ -592,7 +671,8 @@ struct OrbitScanEngineMain {
                     "mode": "directory",
                     "input_dir": opts.inputDir.path,
                     "object_masking": opts.objectMasking,
-                    "vision_mask": false
+                    "vision_mask": false,
+                    "max_image_dim": opts.maxImageDim
                 ])
                 session = try PhotogrammetrySession(input: opts.inputDir, configuration: config)
             }

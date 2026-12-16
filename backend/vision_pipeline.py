@@ -579,8 +579,8 @@ def enhance_handheld_image(
     before_std = float(s_before[0, 0])
     dark_crush_pct = float(cv2.countNonZero((gray_stat <= 12).view(np.uint8)) * (100.0 / max(1, gray_stat.size)))
 
-    is_dim = before_luma < 118.0
-    is_flat = before_std < 38.0
+    is_dim = before_luma < 85.0
+    is_flat = before_std < 30.0
     needs_enhance = is_dim or is_flat or dark_crush_pct > 5.0
 
     if auto_only and not needs_enhance:
@@ -593,19 +593,21 @@ def enhance_handheld_image(
             "gamma": 1.0,
         }
 
-    # 1. Edge-preserving denoise to suppress high-ISO indoor speckle without softening CAD edges
-    denoised = cv2.bilateralFilter(arr, d=5, sigmaColor=20, sigmaSpace=20)
-
-    # 2. Operate strictly on CIE LAB luminance so chromaticity/white-balance stays natural
-    lab = cv2.cvtColor(denoised, cv2.COLOR_RGB2LAB)
+    # 1. Operate strictly on CIE LAB luminance so chromaticity/white-balance stays natural
+    #    (avoids expensive 3-channel bilateral filtering on multi-megapixel RGB frames).
+    lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB)
     l_chan = lab[:, :, 0]
 
+    # 2. Gentle single-channel edge-preserving denoise ONLY on genuinely dark/noisy frames
+    if before_luma < 80.0:
+        l_chan = cv2.bilateralFilter(l_chan, d=5, sigmaColor=18, sigmaSpace=18)
+
     gamma = 1.0
-    if before_luma < 118.0:
+    if before_luma < 95.0:
         l_sample = l_chan[::stride, ::stride] if stride > 1 else l_chan
-        mean_l = max(22.0, min(118.0, float(cv2.mean(l_sample)[0])))
+        mean_l = max(22.0, min(95.0, float(cv2.mean(l_sample)[0])))
         target_l = 128.0
-        gamma = float(np.clip(math.log(target_l / 255.0) / math.log(mean_l / 255.0), 0.64, 1.0))
+        gamma = float(np.clip(math.log(target_l / 255.0) / math.log(mean_l / 255.0), 0.62, 1.0))
         lut = np.clip(np.round(((np.arange(256, dtype=np.float64) / 255.0) ** gamma) * 255.0), 0, 255).astype(np.uint8)
         l_lifted = cv2.LUT(l_chan, lut)
     else:
@@ -636,12 +638,15 @@ def preprocess_handheld_frame_file(
     dst_path: Path,
     *,
     auto_only: bool = True,
-    jpeg_quality: int = 95,
+    jpeg_quality: int = 92,
+    max_dim: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Load a handheld frame, apply geometry-preserving enhancement if needed, and save with EXIF."""
     with Image.open(src_path) as im:
         exif_obj = im.getexif()
         im_oriented = ImageOps.exif_transpose(im).convert("RGB")
+        if max_dim and max_dim > 0 and max(im_oriented.size) > max_dim:
+            im_oriented.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
         rgb = np.asarray(im_oriented, dtype=np.uint8)
         # Pixels are now upright; reset EXIF Orientation tag to 1 so RealityKit never double-rotates
         exif_bytes: Optional[bytes] = None
@@ -658,7 +663,7 @@ def preprocess_handheld_frame_file(
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     out_im = Image.fromarray(enhanced_rgb)
-    save_kwargs: Dict[str, Any] = {"format": "JPEG", "quality": int(jpeg_quality), "subsampling": 0}
+    save_kwargs: Dict[str, Any] = {"format": "JPEG", "quality": int(jpeg_quality)}
     if exif_bytes:
         save_kwargs["exif"] = exif_bytes
     out_im.save(dst_path, **save_kwargs)

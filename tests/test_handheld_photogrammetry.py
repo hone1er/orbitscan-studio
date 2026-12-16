@@ -382,7 +382,11 @@ def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monke
     assert srv._normalize_recon_cpu_mode("eco") == "eco"
     assert srv._normalize_recon_cpu_mode("balanced") == "balanced"
     assert srv._normalize_recon_cpu_mode("max") == "max"
-    assert srv._normalize_recon_cpu_mode("unknown-mode") == "eco"
+    assert srv._normalize_recon_cpu_mode("unknown-mode") == "balanced"
+    assert srv._resolve_recon_max_image_dim("preview") == 1600
+    assert srv._resolve_recon_max_image_dim("medium") == 3024
+    assert srv._resolve_recon_max_image_dim("full") == 4032
+    assert srv._resolve_recon_max_image_dim("raw") == 0
 
     base_cmd = ["/usr/bin/true", "--detail", "full"]
     assert srv._wrap_recon_subprocess_cmd(base_cmd, "max") == base_cmd
@@ -423,9 +427,14 @@ def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monke
     assert r.status_code == 200
     body = r.json()
     assert body["detail"] == "full"
-    assert body["cpu_mode"] == "eco"
+    assert body["cpu_mode"] == "balanced"
+    assert body["max_image_dim"] == 4032
     assert captured["detail"] == "full"
-    assert captured["cpu_mode"] == "eco"
+    assert captured["cpu_mode"] == "balanced"
+    assert captured["max_image_dim"] == 4032
+    assert captured["object_masking"] is True
+    assert captured["ordering"] == "sequential"
+    assert captured["detect_aruco_mat"] is False
     assert captured["export_usdz"] is False
 
 
