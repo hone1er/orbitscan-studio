@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orbitscan-studio"
-version = "3.0.0a1"
+version = "3.0.0a2"
 description = "Open-source single-iPhone automated multi-angle photogrammetry, ArUco metrology, and ESP32 motorized 3D scanning studio for high-precision plastic parts."
 readme = "README.md"
 requires-python = ">=3.11"

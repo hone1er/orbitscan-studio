@@ -604,7 +604,7 @@
             <button type="button" id="btnOpenRigSheetGate" class="secondary" style="padding:8px 14px;min-height:44px;font-size:12.5px;">⚡ Rig Setup</button>
           </div>
           <div class="oss-gate-footer">
-            <span id="phoneFooterVersion">OrbitScan Studio v3.0.0-alpha.1 · AGPLv3</span>
+            <span id="phoneFooterVersion">OrbitScan Studio v3.0.0-alpha.2 · AGPLv3</span>
             <div style="display:flex;gap:10px;align-items:center;">
               <a id="phoneFooterRepo" href="https://github.com/hone1er/orbitscan-studio" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">Source ↗</a>
               <a id="phoneFooterDonate" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">♥ Sponsor</a>
@@ -2041,7 +2041,7 @@
         if (!res.ok) return;
         const cfg = await res.json();
         document.getElementById("phoneFooterVersion").textContent =
-          `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "3.0.0-alpha.1"} · ${cfg.license || "AGPLv3"}`;
+          `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "3.0.0-alpha.2"} · ${cfg.license || "AGPLv3"}`;
         const repo = document.getElementById("phoneFooterRepo");
         if (cfg.repo_url) {
           repo.href = cfg.repo_url;

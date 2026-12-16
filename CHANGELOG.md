@@ -10,6 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.0.0-alpha.2] - 2026-12-15 — Audited Alpha Release (Peer Sign-Off)
+
+### Added
+- **Ground-Truth OpenSCAD Verification (`backend/cad_agent.py`):** OpenSCAD jobs now strictly isolate `--allowedTools` and prompts to OpenSCAD (no SolidCraft fallback) and re-compile `model.scad` at finalization to verify extents, volume, and surface geometry match `rebuilt_cad_mm.stl`.
+- **1:1 mm Scale Confirmation Toggle (`frontend/index.html`, `backend/cad_agent.py`):** Users can now enter a caliper measurement OR tick `"Confirm mesh is already calibrated 1:1 mm"` directly in the Mesh → CAD form to clear the unconfirmed-scale export gate.
+- **Live Shopify Storefront Publisher Catalog Alignment (`extensions/catalog.json`):** Extension Store now links straight to the standalone [orbitscan-shopify-extension](https://github.com/hone1er/orbitscan-shopify-extension) repo (`shopify-pipeline`, port `8560`) with zero placeholder entries.
+
+### Fixed
+- **Pipeline Deletion (`backend/pipelines.py`, `frontend/index.html`):** Deleting a saved pipeline now also prunes its stale completed runs, asks for confirmation, displays status/toast feedback, and hides the empty run card.
+- **Honest Stage 4/5 & Review Feedback:** Completed jobs never leave Stages 4/5 looking active; `Export blocked` and `Review: stale (review covers different/older files)` explanations now appear directly in the summary; stale pre-revision reviews are rejected without false positives on verified bundles; `*.camera.json` files are excluded from editable sources.
+- **Extension Store Offline Honesty:** Unreachable installed extensions show **`Added · Offline`** instead of `✓ Installed`.
+
+---
+
 ## [3.0.0-alpha.1] - 2026-12-15 — First Public Alpha Release
 
 > **Alpha Pre-Release:** OrbitScan Studio is in active early development. Motorized turntable hardware is CAD-simulated and verified in software, **not yet physically bench-tested**. Start with the printed Fit Test plate before printing a full rig.
