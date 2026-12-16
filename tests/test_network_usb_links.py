@@ -393,16 +393,92 @@ def test_network_diagnostics_probes_listeners_sans_firewall_and_recommendations(
 
             recs = diag["recommendations"]
             assert isinstance(recs, list) and len(recs) >= 3
+            rec_ids = {r.get("id") for r in recs}
+            assert "macos_local_network" not in rec_ids, "TN3179: macos_local_network should not be recommended"
+            assert "no_wifi_phone_yet" in rec_ids
             rec_blob = " ".join(
                 f"{r.get('id', '')} {r.get('title', '')} {r.get('detail', '')}".lower() for r in recs
             )
-            assert "local network" in rec_blob
+            assert "no phone has reached this mac over wi-fi" in rec_blob
             assert "firewall" in rec_blob or "stealth" in rec_blob
             assert "usb" in rec_blob
     finally:
         hub.port = orig_port
         hub.protocol = orig_proto
         listener.close()
+        hub.refresh_network_state(force=True)
+
+
+def test_wifi_hotspot_classification_remote_client_tracking_firewall_and_qr_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Wi-Fi Personal Hotspot (172.20.10.x on en0 / Wi-Fi) MUST classify as wifi, NOT usb!
+    assert tls_certs._classify_interface_kind("Wi-Fi", "en0", "172.20.10.3") == "wifi"
+    assert tls_certs._classify_interface_kind("", "en0", "172.20.10.3") == "wifi"
+    assert tls_certs._classify_interface_kind("iPhone USB", "en7", "172.20.10.2") == "usb"
+
+    # 2. Remote client tracking ignores loopback and Mac's own IPs, and records real remote Wi-Fi / USB clients
+    orig_client = hub.last_remote_client
+    orig_by_tr = dict(hub.last_remote_by_transport)
+    _patch_network_detection(monkeypatch, lan_ip="192.0.2.25", usb_ip="169.254.209.42", usb_device_connected=True)
+    hub.refresh_network_state(force=True)
+    hub.last_remote_client = None
+    hub.last_remote_by_transport = {}
+    try:
+        assert hub.record_remote_client("127.0.0.1", "/phone", persist_log=False) is None
+        assert hub.record_remote_client("192.0.2.25", "/phone", persist_log=False) is None
+        assert hub.record_remote_client("169.254.209.42", "/phone", persist_log=False) is None
+
+        usb_rec = hub.record_remote_client("169.254.209.10", "/phone", persist_log=False)
+        assert usb_rec is not None and usb_rec["transport"] == "usb"
+        assert "wifi" not in hub.last_remote_by_transport
+
+        wifi_rec = hub.record_remote_client("192.0.2.99", "/phone", persist_log=False)
+        assert wifi_rec is not None and wifi_rec["transport"] == "wifi"
+        assert hub.last_remote_by_transport["wifi"]["ip"] == "192.0.2.99"
+
+        # 3. socketfilterfw --listapps parser matches enclosing macOS Python.app bundle
+        sample_listapps = (
+            "Total number of apps = 2\n"
+            "1 : /opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/Resources/Python.app\n"
+            "             (Allow incoming connections)\n"
+            "2 : /usr/bin/blocked_bin\n"
+            "             (Block incoming connections)\n"
+        )
+        assert (
+            server_mod._parse_socketfilterfw_app_allowed(
+                sample_listapps,
+                ["/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python"],
+            )
+            is True
+        )
+        assert server_mod._parse_socketfilterfw_app_allowed(sample_listapps, ["/usr/bin/blocked_bin"]) is False
+        assert server_mod._parse_socketfilterfw_app_allowed(sample_listapps, ["/usr/bin/other_python"]) is None
+
+        # 4. /api/bench-qr and /api/qr both prefer LAN IP on transport=auto
+        captured_urls: List[str] = []
+        orig_render = server_mod._render_qr_png
+
+        def _capture_qr(url: str) -> bytes:
+            captured_urls.append(url)
+            return orig_render(url)
+
+        monkeypatch.setattr(server_mod, "_render_qr_png", _capture_qr)
+        sdir = SCANS_DIR / "qr_auto_parity_test"
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "session.json").write_text('{"id":"qr_auto_parity_test","name":"QR Test"}', encoding="utf-8")
+        try:
+            with TestClient(app) as client:
+                assert client.get("/api/bench-qr").status_code == 200
+                assert client.get("/api/qr?session_id=qr_auto_parity_test").status_code == 200
+            assert len(captured_urls) == 2
+            assert captured_urls[0].startswith("https://192.0.2.25:")
+            assert captured_urls[1].startswith("https://192.0.2.25:")
+        finally:
+            shutil.rmtree(sdir, ignore_errors=True)
+    finally:
+        hub.last_remote_client = orig_client
+        hub.last_remote_by_transport = orig_by_tr
         hub.refresh_network_state(force=True)
 
 
