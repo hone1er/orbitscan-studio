@@ -59,7 +59,12 @@ from backend.cad_agent import (
     router as cad_agent_router,
 )
 from backend.cad_cleanup import cleanup_scan_for_cad_print
-from backend.calibration_mat import PRESETS, generate_calibration_mat_files
+from backend.calibration_mat import (
+    MULTICOLOR_3MF_PRESETS,
+    PRESETS,
+    generate_calibration_mat_files,
+    generate_multicolor_mat_3mf_file,
+)
 from backend.dual_pass_stitch import stitch_dual_pass_meshes
 from backend import extensions
 from backend.extensions import router as extensions_router
@@ -76,6 +81,7 @@ from backend.print_kits import (
     detect_local_slicers,
     generate_print_kit_zip,
     generate_single_plate_3mf,
+    launch_3mf_in_slicer,
     list_print_kits,
     open_plate_in_local_slicer,
 )
@@ -1959,6 +1965,45 @@ async def _serve_calibration_mat(preset: str, paper: str) -> FileResponse:
     if not pdf_path.exists():
         await asyncio.to_thread(generate_calibration_mat_files, MATS_DIR, preset, paper)  # type: ignore[arg-type]
     return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+
+@app.get("/api/calibration-mat/3mf")
+async def download_calibration_mat_3mf(
+    preset: str = Query("standard"),
+) -> FileResponse:
+    """Download a 2-color 3D-printable `.3mf` ArUco calibration plate (Matte White + Matte Black)."""
+    if preset not in MULTICOLOR_3MF_PRESETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Multi-color .3mf calibration plates support {', '.join(MULTICOLOR_3MF_PRESETS)} presets (use the 3x3 tiled or poster PDF for xl_450).",
+        )
+    try:
+        mat_3mf_path = ensure_within_dir(MATS_DIR, MATS_DIR / f"orbitscan_mat_{preset}_multicolor.3mf")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
+    if not mat_3mf_path.exists():
+        await asyncio.to_thread(generate_multicolor_mat_3mf_file, MATS_DIR, preset)  # type: ignore[arg-type]
+    return FileResponse(mat_3mf_path, media_type="model/3mf", filename=mat_3mf_path.name)
+
+
+@app.post("/api/calibration-mat/open-in-slicer")
+async def open_calibration_mat_in_slicer(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Generate (if needed) and open a multi-color `.3mf` ArUco calibration plate in Bambu Studio / OrcaSlicer / PrusaSlicer."""
+    payload = payload or {}
+    preset = str(payload.get("preset") or "standard").strip().lower()
+    slicer_id = str(payload.get("slicer") or "auto").strip().lower()
+    if preset not in MULTICOLOR_3MF_PRESETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Multi-color .3mf calibration plates support {', '.join(MULTICOLOR_3MF_PRESETS)} presets (use the 3x3 tiled or poster PDF for xl_450).",
+        )
+    try:
+        mat_3mf_path = ensure_within_dir(MATS_DIR, MATS_DIR / f"orbitscan_mat_{preset}_multicolor.3mf")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
+    if not mat_3mf_path.exists():
+        await asyncio.to_thread(generate_multicolor_mat_3mf_file, MATS_DIR, preset)  # type: ignore[arg-type]
+    return await asyncio.to_thread(launch_3mf_in_slicer, mat_3mf_path, slicer_id=slicer_id)
 
 
 @app.get("/api/calibration-mat")

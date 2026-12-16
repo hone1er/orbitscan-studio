@@ -1492,8 +1492,18 @@
             <a class="link-btn emerald" id="dlMatPoster" href="/api/calibration-mat?preset=xl_450&paper=poster" target="_blank" style="display:none;">
               XL Single-Sheet Poster PDF (540×540 mm) ↗
             </a>
+            <div id="matMultiColorBox" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:rgba(16,185,129,0.06);display:flex;flex-direction:column;gap:6px;">
+              <div style="font-size:11px;font-weight:700;color:var(--text);">Multi-Color 3D Print Option (Bambu H2C / AMS / MMU)</div>
+              <div class="row">
+                <a class="link-btn emerald" id="dlMat3mf" href="/api/calibration-mat/3mf?preset=standard" download>Multi-Color .3mf</a>
+                <button type="button" id="btnOpenMat3mfSlicer" class="sm primary" title="Open the 2-color ArUco calibration plate directly in Bambu Studio / OrcaSlicer / PrusaSlicer">Open in Slicer</button>
+              </div>
+              <div id="matMultiColorHint" style="font-size:10.5px;color:var(--muted);line-height:1.4;">
+                Prints <b>face-down</b> (2.0 mm drop-in plate, 0.6 mm flush inlay, 3 swaps). Slot 1: <b>Matte White PLA</b>, Slot 2: <b>Matte Black PLA</b>. Flip face-up onto your platter (or desk).
+              </div>
+            </div>
             <div id="matDownloadHint" style="font-size:11px;color:var(--muted);">
-              Print at <b>100% Actual Size</b>. Measure the bottom caliper bar to eliminate printer stretch.
+              Paper PDF: Print at <b>100% Actual Size</b>. Measure the bottom caliper bar to eliminate printer stretch.
             </div>
             <a id="sidebarBenchQrPrintLink" class="link-btn primary" href="/api/bench-qr?transport=wifi" target="_blank" title="Print & tape this permanent QR to your Lazy Susan so you can scan downstairs without visiting your Mac">
               Print Permanent Bench QR Sticker ↗
@@ -4276,6 +4286,9 @@
       const a4El = document.getElementById("dlMatA4");
       const posterEl = document.getElementById("dlMatPoster");
       const hintEl = document.getElementById("matDownloadHint");
+      const mcBox = document.getElementById("matMultiColorBox");
+      const mcDl = document.getElementById("dlMat3mf");
+      const mcHint = document.getElementById("matMultiColorHint");
 
       letterEl.href = `/api/calibration-mat?preset=${encodeURIComponent(p)}&paper=letter`;
       a4El.href = `/api/calibration-mat?preset=${encodeURIComponent(p)}&paper=a4`;
@@ -4284,15 +4297,42 @@
         a4El.textContent = "3×3 Tiled A4 PDF";
         posterEl.href = `/api/calibration-mat?preset=xl_450&paper=poster`;
         posterEl.style.display = "inline-flex";
+        if (mcBox) mcBox.style.display = "none";
         hintEl.innerHTML = "<b>XL 450 mm Mat:</b> Print all 9 Letter/A4 tiles at <b>100% Actual Size</b> (12 mm overlap crosshairs + Page 10 guide) or print the 540×540 mm single-sheet poster. Measure the 200 mm bar.";
       } else {
         letterEl.textContent = "PDF (Letter)";
         a4El.textContent = "PDF (A4)";
         posterEl.style.display = "none";
-        hintEl.innerHTML = "Print at <b>100% Actual Size</b>. Measure the bottom caliper bar to eliminate printer stretch.";
+        if (mcBox) mcBox.style.display = "flex";
+        if (mcDl) mcDl.href = `/api/calibration-mat/3mf?preset=${encodeURIComponent(p)}`;
+        if (mcHint) {
+          const dimLbl = p === "macro" ? "112×112×2.0 mm" : "184×184×2.0 mm";
+          mcHint.innerHTML = `Prints <b>face-down</b> (${dimLbl} drop-in plate, 0.6 mm flush inlay, 3 swaps). Slot 1: <b>Matte White PLA</b>, Slot 2: <b>Matte Black PLA</b>. Flip face-up onto your platter (or desk).`;
+        }
+        hintEl.innerHTML = "Paper PDF: Print at <b>100% Actual Size</b>. Measure the bottom caliper bar to eliminate printer stretch.";
       }
     }
     document.getElementById("matDownloadPreset").addEventListener("change", (e) => syncMatDownloadLinks(e.target.value));
+    document.getElementById("btnOpenMat3mfSlicer")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Opening…", async () => {
+        const preset = document.getElementById("matDownloadPreset")?.value || "standard";
+        const res = await fetch("/api/calibration-mat/open-in-slicer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ preset }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Could not open calibration plate", data.detail || res.statusText, "error");
+          return;
+        }
+        showToast(
+          data.launched ? `Opened in ${data.slicer || "Slicer"}` : "Multi-Color .3mf Ready",
+          data.message || `Generated ${data.filename}`,
+          data.launched ? "success" : "info"
+        );
+      })
+    );
 
     function syncScanCardHeadings(isUncalibratedHandheld) {
       const buildTitle = document.getElementById("buildCardTitle");

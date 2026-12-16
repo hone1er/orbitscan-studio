@@ -590,3 +590,117 @@ def test_concurrent_uploads_sanitization_cleanup_and_handoff(tmp_path: Path):
         finally:
             shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
 
+
+def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_path: Path):
+    """Multi-color .3mf calibration plate must have disjoint watertight White+Black bodies,
+    Bambu extruder metadata, and detect all 20/20 un-mirrored ArUco markers when flipped face-up."""
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+    import pytest
+
+    from backend.calibration_mat import (
+        build_multicolor_calibration_mat_3mf,
+        compute_mat_layout,
+        get_aruco_dictionary,
+    )
+
+    raw_3mf = build_multicolor_calibration_mat_3mf("standard")
+    assert len(raw_3mf) > 10_000
+
+    with zipfile.ZipFile(io.BytesIO(raw_3mf), "r") as zf:
+        names = set(zf.namelist())
+        assert {"[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "Metadata/model_settings.config"} <= names
+        model_xml = zf.read("3D/3dmodel.model")
+        settings_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
+
+    # Verify Bambu / OrcaSlicer Slot 1 (White) + Slot 2 (Black) assignment
+    assert 'key="extruder" value="1"' in settings_xml
+    assert 'key="extruder" value="2"' in settings_xml
+
+    ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+    root = ET.fromstring(model_xml)
+    meshes: dict[str, trimesh.Trimesh] = {}
+    for obj in root.findall(".//m:resources/m:object", ns):
+        mesh_el = obj.find("m:mesh", ns)
+        if mesh_el is None:
+            continue
+        verts = np.array(
+            [[float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])] for v in mesh_el.findall("m:vertices/m:vertex", ns)],
+            dtype=np.float64,
+        )
+        faces = np.array(
+            [[int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"])] for t in mesh_el.findall("m:triangles/m:triangle", ns)],
+            dtype=np.int64,
+        )
+        meshes[obj.attrib["name"]] = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+
+    assert "Matte_White_Base" in meshes and "Matte_Black_ArUco_Inlay" in meshes
+    white_m = meshes["Matte_White_Base"]
+    black_m = meshes["Matte_Black_ArUco_Inlay"]
+    assert white_m.is_watertight is True
+    assert black_m.is_watertight is True
+    assert white_m.extents[0] == pytest.approx(184.0, abs=0.2)
+    assert white_m.extents[1] == pytest.approx(184.0, abs=0.2)
+    assert white_m.extents[2] == pytest.approx(2.0, abs=0.05)
+    assert black_m.bounds[0][2] == pytest.approx(0.0, abs=0.02)
+    assert black_m.bounds[1][2] == pytest.approx(0.6, abs=0.02)
+
+    # Flip printed face-down Black inlay 180° around X (exactly as user lays it face-up on platter)
+    # and rasterize its Z=0 scanning surface to verify all 20/20 ArUco IDs + millimeter coordinates!
+    outer_mm = 184.0
+    pad_mm = 10.0
+    span_mm = outer_mm + 2.0 * pad_mm
+    res = 1200
+    img = np.full((res, res), 245, dtype=np.uint8)
+    # Take bottom-surface (z ~= 0 in face-down print coords) faces of black_m
+    f_verts = black_m.vertices[black_m.faces]
+    bottom_mask = np.max(np.abs(f_verts[:, :, 2]), axis=1) < 0.05
+    bot_tris = f_verts[bottom_mask]
+    assert len(bot_tris) > 100
+    for tri in bot_tris:
+        # Center -> flip face-up (x_up = x - half, y_up = -(y - half)) -> image pixels (+X right, +Y down)
+        x_up = tri[:, 0] - outer_mm / 2.0
+        y_up = -(tri[:, 1] - outer_mm / 2.0)
+        px = np.round((x_up + span_mm / 2.0) / span_mm * (res - 1)).astype(np.int32)
+        py = np.round((span_mm / 2.0 - y_up) / span_mm * (res - 1)).astype(np.int32)
+        cv2.fillConvexPoly(img, np.stack([px, py], axis=-1), 15)
+
+    layout = compute_mat_layout("standard", printer_scale_factor=1.0)
+    detector = cv2.aruco.ArucoDetector(get_aruco_dictionary(layout["dictionary"]), cv2.aruco.DetectorParameters())
+    corners, ids, _ = detector.detectMarkers(img)
+    assert ids is not None and len(ids) == 20
+    detected_ids = {int(i) for i in ids.reshape(-1)}
+    assert detected_ids == set(range(20))
+
+    # Verify every detected corner matches compute_mat_layout() to sub-millimeter precision
+    max_err_mm = 0.0
+    for c_arr, mid_val in zip(corners, ids.reshape(-1), strict=True):
+        expected = np.asarray(layout["markers"][str(int(mid_val))]["corners_mm"], dtype=np.float64)[:, :2]
+        c2d = c_arr.reshape(4, 2)
+        got_x = -span_mm / 2.0 + (c2d[:, 0] / (res - 1)) * span_mm
+        got_y = span_mm / 2.0 - (c2d[:, 1] / (res - 1)) * span_mm
+        got = np.column_stack([got_x, got_y])
+        err = float(np.max(np.linalg.norm(got - expected, axis=1)))
+        max_err_mm = max(max_err_mm, err)
+    assert max_err_mm < 0.35, f"Multi-color .3mf ArUco corner error too high: {max_err_mm:.3f} mm"
+
+    # Verify REST API endpoints (download standard/macro, reject xl_450, dry-run open-in-slicer)
+    with TestClient(app) as client:
+        r_std = client.get("/api/calibration-mat/3mf?preset=standard")
+        assert r_std.status_code == 200
+        assert r_std.headers["content-type"].startswith("model/3mf")
+        assert len(r_std.content) > 10_000
+
+        r_mac = client.get("/api/calibration-mat/3mf?preset=macro")
+        assert r_mac.status_code == 200
+
+        r_xl = client.get("/api/calibration-mat/3mf?preset=xl_450")
+        assert r_xl.status_code == 400
+
+        r_open = client.post("/api/calibration-mat/open-in-slicer", json={"preset": "standard"})
+        assert r_open.status_code == 200
+        assert r_open.json()["ok"] is True
+        assert r_open.json()["filename"] == "orbitscan_mat_standard_multicolor.3mf"
+
+

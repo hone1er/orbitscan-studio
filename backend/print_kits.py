@@ -280,31 +280,13 @@ def detect_local_slicers() -> List[Dict[str, Any]]:
     return out
 
 
-def open_plate_in_local_slicer(
-    variant_id: str,
-    plate_num: int,
+def launch_3mf_in_slicer(
+    file_path: Path,
     *,
     slicer_id: str = "auto",
-    printer_id: Optional[str] = None,
-    bed_x_mm: Optional[float] = None,
-    bed_y_mm: Optional[float] = None,
-    bed_z_mm: Optional[float] = None,
-    scans_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Generate a `.3mf` plate inside `scans/_print_plates/` and open it in an allowlisted local slicer."""
-    filename, raw = generate_single_plate_3mf(
-        variant_id,
-        plate_num,
-        printer_id=printer_id,
-        bed_x_mm=bed_x_mm,
-        bed_y_mm=bed_y_mm,
-        bed_z_mm=bed_z_mm,
-    )
-    base_dir = (scans_dir or (ROOT / "scans")) / "_print_plates"
-    base_dir.mkdir(parents=True, exist_ok=True)
-    out_path = ensure_within_dir(base_dir, base_dir / Path(filename).name)
-    out_path.write_bytes(raw)
-
+    """Open an already-staged local `.3mf` file in an allowlisted local slicer."""
+    filename = file_path.name
     installed = [s for s in detect_local_slicers() if s["installed"]]
     chosen: Optional[Dict[str, Any]] = None
     req = (slicer_id or "auto").strip().lower()
@@ -338,14 +320,14 @@ def open_plate_in_local_slicer(
     slicer_path = str(chosen["path"])
     if sys.platform == "darwin" and slicer_path.endswith(".app"):
         subprocess.Popen(
-            ["/usr/bin/open", "-a", slicer_path, str(out_path)],
+            ["/usr/bin/open", "-a", slicer_path, str(file_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             shell=False,
         )
     else:
         subprocess.Popen(
-            [slicer_path, str(out_path)],
+            [slicer_path, str(file_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             shell=False,
@@ -357,3 +339,30 @@ def open_plate_in_local_slicer(
         "filename": filename,
         "message": f"Opened {filename} directly in {chosen['name']}!",
     }
+
+
+def open_plate_in_local_slicer(
+    variant_id: str,
+    plate_num: int,
+    *,
+    slicer_id: str = "auto",
+    printer_id: Optional[str] = None,
+    bed_x_mm: Optional[float] = None,
+    bed_y_mm: Optional[float] = None,
+    bed_z_mm: Optional[float] = None,
+    scans_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Generate a `.3mf` plate inside `scans/_print_plates/` and open it in an allowlisted local slicer."""
+    filename, raw = generate_single_plate_3mf(
+        variant_id,
+        plate_num,
+        printer_id=printer_id,
+        bed_x_mm=bed_x_mm,
+        bed_y_mm=bed_y_mm,
+        bed_z_mm=bed_z_mm,
+    )
+    base_dir = (scans_dir or (ROOT / "scans")) / "_print_plates"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    out_path = ensure_within_dir(base_dir, base_dir / Path(filename).name)
+    out_path.write_bytes(raw)
+    return launch_3mf_in_slicer(out_path, slicer_id=slicer_id)
