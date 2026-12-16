@@ -161,6 +161,8 @@ def test_gemini_retries_a_cut_off_reply_with_less_thinking(monkeypatch):
             config = json.loads(request.content).get("generationConfig") or {}
             levels.append((config.get("thinkingConfig") or {}).get("thinkingLevel"))
             status, reason = replies[len(levels) - 1]
+            if status == 0:
+                raise httpx.ReadError("")
             if status != 200:
                 return httpx.Response(status, json={"error": {"message": "unknown setting"}})
             return httpx.Response(200, json={"candidates": [{"finishReason": reason, "content": {"parts": [{"text": "script"}]}}]})
@@ -186,3 +188,8 @@ def test_gemini_retries_a_cut_off_reply_with_less_thinking(monkeypatch):
     text, levels = ask([(200, "MAX_TOKENS"), (200, "MAX_TOKENS")])
     assert "truncated" in text and levels == [None, "low"]
     assert "truncated" in ask([(200, "MAX_TOKENS")], brief_thinking=True)[0]
+    # A dropped connection carries no message of its own
+    assert ask([(0, ""), (200, "STOP")]) == ("script", [None, "low"])
+    text, levels = ask([(0, ""), (0, "")])
+    assert "did not finish" in text and levels == [None, "low"]
+    assert cad_agent._error_text(httpx.ReadError("")) == "Connection problem (ReadError)"

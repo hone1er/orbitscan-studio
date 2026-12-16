@@ -1479,6 +1479,11 @@ def _encode_image_attachments(image_paths: Optional[Sequence[Path]] = None) -> l
     return out
 
 
+def _error_text(exc: BaseException) -> str:
+    """Network errors often have no message of their own; a failed job must still say what went wrong."""
+    return str(exc) or f"Connection problem ({type(exc).__name__})"
+
+
 async def _call_ai_provider_for_cad_script(
     provider_id: str,
     model: str,
@@ -1544,8 +1549,8 @@ async def _call_ai_provider_for_cad_script(
             parts: list[Dict[str, Any]] = [{"text": user_prompt}]
             for mime, b64 in img_attachments:
                 parts.append({"inlineData": {"mimeType": mime, "data": b64}})
-            # Gemini's thinking counts towards its reply limit, so a long think can leave no room for the script.
-            # Then ask once more with little thinking. Models without this setting answer 400: ask them plainly.
+            # Gemini's thinking counts towards its reply limit, so a long think can leave no room for the script, or
+            # last until the connection drops. Then ask once more with little thinking. Models without this setting answer 400: ask them plainly.
             levels: list[Optional[str]] = ["low", None] if brief_thinking else [None, "low"]
             cands: list[Dict[str, Any]] = []
             truncated = False
@@ -1556,11 +1561,18 @@ async def _call_ai_provider_for_cad_script(
                 }
                 if level:
                     body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": level}}
-                resp = await client.post(
-                    f"{eff_url}/models/{urllib.parse.quote(model)}:generateContent",
-                    headers={"x-goog-api-key": api_key, "content-type": "application/json"},
-                    json=body,
-                )
+                try:
+                    resp = await client.post(
+                        f"{eff_url}/models/{urllib.parse.quote(model)}:generateContent",
+                        headers={"x-goog-api-key": api_key, "content-type": "application/json"},
+                        json=body,
+                    )
+                except httpx.ConnectError:
+                    raise
+                except httpx.TransportError as exc:
+                    if level is None and levels[-1] == "low":
+                        continue
+                    raise RuntimeError(f"Google Gemini did not finish its answer ({type(exc).__name__}).") from exc
                 if level and resp.status_code == 400:
                     continue
                 resp.raise_for_status()
@@ -2237,8 +2249,8 @@ async def _run_cad_revision_job(
         _restore_stashed_stl(job_dir, stashed_stl)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = str(exc)
-        job["log"].append(f"REVISION #{revision_num} FAILED: {exc}")
+        job["error"] = _error_text(exc)
+        job["log"].append(f"REVISION #{revision_num} FAILED: {_error_text(exc)}")
         _save_job_state(job_dir, job)
 
 
@@ -2430,8 +2442,8 @@ async def _run_direct_model_revision_job(
         _restore_stashed_stl(job_dir, stashed_stl)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = str(exc)
-        job["log"].append(f"REVISION #{revision_num} FAILED: {exc}")
+        job["error"] = _error_text(exc)
+        job["log"].append(f"REVISION #{revision_num} FAILED: {_error_text(exc)}")
         _save_job_state(job_dir, job)
 
 
@@ -2535,8 +2547,8 @@ async def _run_cli_revision_job(
         _restore_stashed_stl(job_dir, stashed_stl)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = str(exc)
-        job["log"].append(f"REVISION #{revision_num} FAILED: {exc}")
+        job["error"] = _error_text(exc)
+        job["log"].append(f"REVISION #{revision_num} FAILED: {_error_text(exc)}")
         _save_job_state(job_dir, job)
 
 
@@ -3248,8 +3260,8 @@ async def _run_cad_agent_job(
     except Exception as exc:
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = str(exc)
-        job["log"].append(f"FAILED: {exc}")
+        job["error"] = _error_text(exc)
+        job["log"].append(f"FAILED: {_error_text(exc)}")
         _save_job_state(job_dir, job)
 
 
