@@ -42,7 +42,7 @@ MANIFEST_PATH = HERE / "manifest.json"
 JOBS_DIR = Path(os.environ.get("COST_EXT_JOBS_DIR", str(HERE / "_cost_jobs"))).resolve()
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="OrbitScan Manufacturing Cost & Margin Estimator", version="1.0.0")
+app = FastAPI(title="OrbitScan Manufacturing Cost & Margin Estimator", version="0.2.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 # Realistic material properties: density (g/cm³), raw cost ($/kg), flow_mm3_s or CNC MRR (cm³/min)

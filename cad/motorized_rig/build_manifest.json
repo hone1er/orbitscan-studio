@@ -1,5 +1,5 @@
 {
-  "version": "3.0 Studio Edition (enclosed pod lid w/ Start Scan button bezel, pinion shroud, servo cap, arched towers & tapered arms verified)",
+  "version": "0.2.0 Studio Edition (enclosed pod lid w/ Start Scan button bezel, pinion shroud, servo cap, arched towers & tapered arms verified)",
   "gear_ratio": 5.125,
   "exhaustive_verification": {
     "pairwise_static_collisions_mm3": 0.0,
@@ -408,7 +408,7 @@
       "file": "cad/motorized_rig/stl/12_electronics_pod_lid.stl",
       "filename": "12_electronics_pod_lid.stl",
       "qty": 1,
-      "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts",
+      "description": "Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.3,
       "triangles": 2250,
@@ -423,7 +423,7 @@
       "file": "cad/motorized_rig/stl/13_pinion_gear_shroud.stl",
       "filename": "13_pinion_gear_shroud.stl",
       "qty": 1,
-      "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)",
+      "description": "Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 17.0,
       "triangles": 1992,
@@ -438,7 +438,7 @@
       "file": "cad/motorized_rig/stl/14_servo_rear_cap.stl",
       "filename": "14_servo_rear_cap.stl",
       "qty": 1,
-      "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch",
+      "description": "Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 19.1,
       "triangles": 1978,

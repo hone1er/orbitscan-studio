@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orbitscan-studio"
-version = "3.0.0a2"
+version = "0.2.0"
 description = "Open-source single-iPhone automated multi-angle photogrammetry, ArUco metrology, and ESP32 motorized 3D scanning studio for high-precision plastic parts."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,7 +21,7 @@ keywords = [
     "realitykit",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Environment :: Web Environment",
     "Framework :: FastAPI",
     "Intended Audience :: Developers",

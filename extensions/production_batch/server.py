@@ -54,7 +54,7 @@ JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_3MF_PLATES_WRITTEN = 10  # Cap physical plate files on disk for huge batches (remaining follow identical layout)
 
-app = FastAPI(title="OrbitScan Production Batch Nesting & Traveler", version="1.0.0")
+app = FastAPI(title="OrbitScan Production Batch Nesting & Traveler", version="0.2.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 

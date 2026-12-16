@@ -3815,7 +3815,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "orbitscan-studio", "version": "3.0.0"},
+                    "clientInfo": {"name": "orbitscan-studio", "version": "0.2.0"},
                 },
             }
             try:

@@ -262,7 +262,7 @@
             114.0,
             4.6
           ],
-          "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
+          "description": "Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
         },
         {
           "filename": "01b_stepper_bridge_plate.stl",
@@ -284,7 +284,7 @@
             28.0,
             34.3
           ],
-          "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
+          "description": "Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
         }
       ]
     },
@@ -361,7 +361,7 @@
             60.0,
             12.4
           ],
-          "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
+          "description": "Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
         },
         {
           "filename": "19_phone_clips_x4.stl",

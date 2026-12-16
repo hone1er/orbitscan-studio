@@ -61,7 +61,7 @@ body:
         - Python version:
         - iPhone model, iOS version & connection (USB-C Direct / LAN Wi-Fi / AirDrop Batch):
         - Capture mode (Handheld No-Mat / Manual Turntable / AutoRig Compact / AutoRig XL):
-        - ESP32 firmware version & drive (if applicable, e.g. 3.0.0 / NEMA 17 / PG10):
+        - ESP32 firmware version & drive (if applicable, e.g. 0.2.0 / NEMA 17 / PG10):
     validations:
       required: true
 

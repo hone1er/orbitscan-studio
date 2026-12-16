@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * OrbitScan AutoRig v3.0.0 — Open-Source ESP32 Motorized Lazy Susan & Gimbal Firmware
+ * OrbitScan AutoRig v0.2.0 — Open-Source ESP32 Motorized Lazy Susan & Gimbal Firmware
  *
- * Hardware Safety & Security Guarantees (v3.0.0 Audit-Hardened — Compact + AutoRig XL Dual-Stepper):
+ * Hardware Safety & Security Guarantees (v0.2.0 Audit-Hardened — Compact + AutoRig XL Dual-Stepper):
  *  - Dedicated TMC2209 EN pins: Turntable EN on GPIO 23 & XL Elevation EN on GPIO 13.
  *    setup() drives BOTH PIN_TMC_EN (GPIO 23) and PIN_ELEV_EN (GPIO 13) HIGH (active-low disabled)
  *    as its VERY FIRST pin operations regardless of configured motor_type / elev_mode
@@ -51,7 +51,7 @@
 #endif
 
 #ifndef ORBITSCAN_FW_VERSION
-#define ORBITSCAN_FW_VERSION "3.0.0"
+#define ORBITSCAN_FW_VERSION "0.2.0"
 #endif
 #ifndef ORBITSCAN_WIFI_SSID
 #define ORBITSCAN_WIFI_SSID ""
@@ -86,7 +86,7 @@ static constexpr const char* FW_VERSION = ORBITSCAN_FW_VERSION;
 static constexpr const char* SETUP_AP_SSID = "OrbitScan-Rig-Setup";
 static constexpr uint8_t DNS_PORT = 53;
 
-// Mechanical gear ratio of OrbitScan AutoRig v3.0: 82T involute platter / 16T pinion = 5.125
+// Mechanical gear ratio of OrbitScan AutoRig: 82T involute platter / 16T pinion = 5.125
 static constexpr float GEAR_RATIO = 82.0f / 16.0f;
 
 // True 28BYJ-48 internal gear ratio is 63.68395:1 => 4075.7728 half-steps/pinion rev

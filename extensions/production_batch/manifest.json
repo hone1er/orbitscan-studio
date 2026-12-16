@@ -1,7 +1,7 @@
 {
   "id": "production-batch",
   "name": "Production Batch Nesting & Job Traveler",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "category": "production",
   "description": "Nests multiple copies of a calibrated part onto multi-copy .3mf print plates for print farms, generates serialized shop-floor Job Travelers with caliper QC checkpoints, and exports lot labels CSV.",
   "icon": "🏭",

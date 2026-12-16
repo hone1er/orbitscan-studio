@@ -1,7 +1,7 @@
 {
   "id": "dfm-inspector",
   "name": "DFM & Printability Inspector",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "category": "quality",
   "description": "Automated Design-for-Manufacturing gate: verifies watertightness, build-volume fit, overhangs, bed adhesion stability, minimum feature thickness, and optional engineer sign-off before slicing or quoting.",
   "icon": "🔍",

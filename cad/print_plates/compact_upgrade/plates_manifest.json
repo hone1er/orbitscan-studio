@@ -42,7 +42,7 @@
             28.0,
             34.3
           ],
-          "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
+          "description": "Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
         },
         {
           "filename": "01c_nema17_drop_spacer.stl",
@@ -108,7 +108,7 @@
             114.0,
             4.6
           ],
-          "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
+          "description": "Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
         },
         {
           "filename": "09_nema17_riser_feet.stl",
@@ -141,7 +141,7 @@
             60.0,
             12.4
           ],
-          "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
+          "description": "Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
         }
       ]
     }

@@ -55,9 +55,9 @@
 <text x="1078" y="970" font-size="9.5" font-weight="700" fill="#64748B">DRIVE CONFIGURATION</text>
 <text x="1078" y="985" font-size="10.4" font-weight="600" fill="#0F172A">2× TMC2209 (1/16) · NEMA 17 + PG10/14</text>
 <text x="1342" y="970" font-size="9.5" font-weight="700" fill="#64748B">PROJECT &amp; HARDWARE LICENSE</text>
-<text x="1342" y="985" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v3.0 · CERN-OHL-S v2</text>
+<text x="1342" y="985" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v0.2 · CERN-OHL-S v2</text>
 <text x="1078" y="1006" font-size="9.5" font-weight="700" fill="#64748B">FIRMWARE TARGET</text>
-<text x="1078" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v3.0.0</text>
+<text x="1078" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v0.2.0</text>
 <text x="1342" y="1006" font-size="9.5" font-weight="700" fill="#64748B">STANDARD</text>
 <text x="1342" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">IEEE / KiCad Ortho</text>
 <text x="1470" y="1006" font-size="9.5" font-weight="700" fill="#64748B">REV / SHEET</text>

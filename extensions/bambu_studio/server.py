@@ -50,7 +50,7 @@ JOBS_DIR.mkdir(parents=True, exist_ok=True)
 MAX_MODEL_BYTES = 120 * 1024 * 1024  # 120 MB cap
 MESH_EXTS = (".stl", ".3mf", ".obj")
 
-app = FastAPI(title="OrbitScan Bambu Studio & Slicer Connector", version="1.1.0")
+app = FastAPI(title="OrbitScan Bambu Studio & Slicer Connector", version="0.2.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 # Strictly allowlisted slicer definitions (never arbitrary commands over HTTP)

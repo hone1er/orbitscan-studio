@@ -52,7 +52,7 @@ MANIFEST_PATH = HERE / "manifest.json"
 JOBS_DIR = Path(os.environ.get("DFM_EXT_JOBS_DIR", str(HERE / "_dfm_jobs"))).resolve()
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="OrbitScan DFM & Printability Inspector", version="1.0.0")
+app = FastAPI(title="OrbitScan DFM & Printability Inspector", version="0.2.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 

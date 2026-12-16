@@ -46,6 +46,7 @@ def test_public_config_endpoint_and_env_overrides(monkeypatch: pytest.MonkeyPatc
         cfg = res.json()
         assert cfg["project_name"] == "OrbitScan Studio"
         assert cfg["version"] == app.version
+        assert app.version.startswith("0.")
         assert cfg["license"] == "AGPL-3.0-or-later"
         assert cfg["hardware_license"] == "CERN-OHL-S-v2"
         assert cfg["repo_url"] == "https://github.com/example/orbitscan-studio"
@@ -200,7 +201,7 @@ def test_rig_discover_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
                     "url": "http://orbitscan-rig.local",
                     "hostname": "orbitscan-rig.local",
                     "ip": "192.0.2.42",
-                    "fw_version": "3.0.0",
+                    "fw_version": "0.2.0",
                     "motor_type": "28BYJ-48",
                     "rssi": -54,
                     "latency_ms": 8.4,
@@ -219,7 +220,7 @@ def test_rig_discover_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
         d1 = r_get.json()
         assert d1["scanned_count"] == 3
         assert len(d1["rigs"]) == 1
-        assert d1["rigs"][0]["fw_version"] == "3.0.0"
+        assert d1["rigs"][0]["fw_version"] == "0.2.0"
         assert d1["rigs"][0]["button_ready"] is True
 
         r_post = client.post("/api/rig/discover", json={"scan_lan": False, "extra_urls": ["http://orbitscan-rig.local"]})
@@ -243,7 +244,7 @@ def test_physical_button_trigger_dedupe_status_and_sse(monkeypatch: pytest.Monke
                 "press_ms": 210,
                 "hostname": "orbitscan-rig.local",
                 "ip": "192.0.2.42",
-                "fw_version": "3.0.0",
+                "fw_version": "0.2.0",
             },
         )
         assert r1.status_code == 200
@@ -314,7 +315,7 @@ def test_rig_events_sse_streams_live_button_event(monkeypatch: pytest.MonkeyPatc
                 source="esp32_push",
                 hostname="orbitscan-rig.local",
                 ip="192.0.2.42",
-                fw_version="3.0.0",
+                fw_version="0.2.0",
             )
             assert deduped is False
             assert ev["seq"] == live_seq
@@ -384,7 +385,7 @@ def test_rig_discover_never_leaks_rig_token(monkeypatch: pytest.MonkeyPatch) -> 
             seen_headers.append(dict(headers or {}))
             return httpx.Response(
                 200,
-                json={"online": True, "fw_version": "3.0.0", "hostname": "orbitscan-rig.local"},
+                json={"online": True, "fw_version": "0.2.0", "hostname": "orbitscan-rig.local"},
                 request=httpx.Request("GET", url),
             )
 

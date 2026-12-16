@@ -587,7 +587,7 @@ def generate_all() -> Dict:
 
     total_pla_g = round(total_solid_cm3 * fill_factor * pla_g_per_cm3, 1)
     summary = {
-        "version": "1.2 (ergonomic polish & audit-verified)",
+        "version": "0.2.0 (ergonomic polish & audit-verified)",
         "params": PARAMS,
         "dynamic_360_check": {
             "max_detent_engagement_mm3": round(max_overlap, 3),

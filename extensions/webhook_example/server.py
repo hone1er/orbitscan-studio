@@ -36,7 +36,7 @@ JOBS_DIR.mkdir(parents=True, exist_ok=True)
 MAX_ARTIFACT_BYTES = 80 * 1024 * 1024
 MESH_EXTS = (".stl", ".3mf", ".obj")
 
-app = FastAPI(title="OrbitScan Webhook Example Extension", version="1.1.0")
+app = FastAPI(title="OrbitScan Webhook Example Extension", version="0.2.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 

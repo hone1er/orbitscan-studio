@@ -45,7 +45,7 @@
 <text x="1576" y="912.1" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">D</text>
 <rect x="1066" y="893" width="500" height="140" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.8"/>
 <rect x="1066" y="893" width="500" height="32" fill="#0F172A"/>
-<text x="1078" y="914" font-size="13" font-weight="700" fill="#F8FAFC" letter-spacing="0.4">ORBITSCAN AUTORIG v3.0 — STANDARD SCHEMATIC</text>
+<text x="1078" y="914" font-size="13" font-weight="700" fill="#F8FAFC" letter-spacing="0.4">ORBITSCAN AUTORIG v0.2 — STANDARD SCHEMATIC</text>
 <text x="1554" y="913" text-anchor="end" font-size="11" font-weight="700" fill="#38BDF8">SCH-STD-3.0</text>
 <line x1="1066" y1="955" x2="1566" y2="955" stroke="#94A3B8" stroke-width="1"/>
 <line x1="1066" y1="991" x2="1566" y2="991" stroke="#94A3B8" stroke-width="1"/>
@@ -55,9 +55,9 @@
 <text x="1078" y="970" font-size="9.5" font-weight="700" fill="#64748B">DRIVE CONFIGURATION</text>
 <text x="1078" y="985" font-size="10.4" font-weight="600" fill="#0F172A">28BYJ-48 + ULN2003 (20,888 steps/rev)</text>
 <text x="1342" y="970" font-size="9.5" font-weight="700" fill="#64748B">PROJECT &amp; HARDWARE LICENSE</text>
-<text x="1342" y="985" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v3.0 · CERN-OHL-S v2</text>
+<text x="1342" y="985" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v0.2 · CERN-OHL-S v2</text>
 <text x="1078" y="1006" font-size="9.5" font-weight="700" fill="#64748B">FIRMWARE TARGET</text>
-<text x="1078" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v3.0.0</text>
+<text x="1078" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v0.2.0</text>
 <text x="1342" y="1006" font-size="9.5" font-weight="700" fill="#64748B">STANDARD</text>
 <text x="1342" y="1022" font-size="10.8" font-weight="600" fill="#0F172A">IEEE / KiCad Ortho</text>
 <text x="1470" y="1006" font-size="9.5" font-weight="700" fill="#64748B">REV / SHEET</text>
@@ -143,7 +143,7 @@
 <rect x="636.0" y="134.0" width="198.0" height="480.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
 <text x="636.0" y="113.0" font-size="12" font-weight="800" fill="#0E7490">U1</text>
 <text x="668.0" y="113.0" font-size="12" font-weight="700" fill="#0F172A">ESP32-WROOM-32</text>
-<text x="636.0" y="127.0" font-size="10" fill="#475569">Not WROVER (PSRAM IO16/17) · FW v3.0.0</text>
+<text x="636.0" y="127.0" font-size="10" fill="#475569">Not WROVER (PSRAM IO16/17) · FW v0.2.0</text>
 <line x1="614.0" y1="188.0" x2="636.0" y2="188.0" stroke="#840000" stroke-width="2"/>
 <circle cx="614.0" cy="188.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
 <text x="632.0" y="184.0" text-anchor="end" font-size="8.8" fill="#64748B">VIN</text>

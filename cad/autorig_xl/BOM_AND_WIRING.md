@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested):** The parts pass assembly, motion, fit and load checks in simulation, and the firmware compiles — **however, the physical AutoRig XL hardware and electronics have not yet been physically assembled or bench-tested on real hardware.** Treat this build as an early open-hardware prototype: verify all voltages and TMC2209 `Vref` settings with a multimeter before powering on, and always run the `-2°` elevation direction probe with **no phone mounted** before first homing.
 
-> **Hardware License:** CERN Open Hardware Licence Version 2 — Strongly Reciprocal (`CERN-OHL-S v2`) · **Firmware:** ESP32 AutoRig `v3.0.0` (`elev_mode = "stepper"`, `elevation_gear_ratio = 10.0` MG10)
+> **Hardware License:** CERN Open Hardware Licence Version 2 — Strongly Reciprocal (`CERN-OHL-S v2`) · **Firmware:** ESP32 AutoRig `v0.2.0` (`elev_mode = "stepper"`, `elevation_gear_ratio = 10.0` MG10)
 
 **OrbitScan AutoRig XL** is the industrial-durability large-part edition of OrbitScan Studio — engineered to scan lightweight plastic parts up to **450 mm long** (motorcycle floorboards, fairings, automotive trim panels, drone frames, enclosures) using a **coaxial factory All-Metal Planetary-Geared NEMA 17 (STEPPERONLINE `17HS19-1684S-MG10` 10:1 — 5.0 N·m continuous / 10.0 N·m peak, or `PG14` 13.73:1) + 2nd TMC2209 silent driver + `KW11-3Z` 15.0° home microswitch** (ZERO hobby servo, ZERO 3D-printed elevation gears, ZERO 6 V buck converter!). Every part is under 212 × 212 mm, so the kit prints without supports on any 220 × 220 mm or larger printer. The part list, plates and assembly steps are in the [print guide](../print_plates/xl_motorized/PRINT_GUIDE.md).
 
@@ -92,7 +92,7 @@ Filament: 2838 g for the manual kit, 3225 g for the motorized kit. To rebuild th
 
 ---
 
-## Dual-TMC2209 Wiring, `Vref` Calibration & ESP32 Firmware v3.0.0 Setup
+## Dual-TMC2209 Wiring, `Vref` Calibration & ESP32 Firmware v0.2.0 Setup
 
 > **Full Illustrated Schematics & Beginner Guides:**
 > - **AutoRig XL Dual-Stepper Engineering Schematic:** [`docs/wiring/schematic_xl_dual_stepper.svg`](../../docs/wiring/schematic_xl_dual_stepper.svg) ([PNG](../../docs/wiring/schematic_xl_dual_stepper.png))

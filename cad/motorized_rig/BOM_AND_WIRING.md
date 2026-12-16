@@ -1,4 +1,4 @@
-# OrbitScan AutoRig v3.0 — Studio Edition Motorized ESP32 Scanner BOM & Wiring
+# OrbitScan AutoRig Compact (v0.2) — Motorized ESP32 Scanner BOM & Wiring
 
 > [!WARNING]
 > **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested):** All CAD parts pass automated watertightness and `0.000 mm³` kinematic collision audits, firmware compiles cleanly with hardware safety interlocks, and simulations pass — **however, the physical motorized rig and electronics have not yet been physically assembled or bench-tested on real hardware.** Treat this hardware build as an early open-hardware prototype: verify every buck converter voltage and TMC2209 `Vref` with a multimeter before connecting components, double-check wiring polarity, and test all motion without a phone mounted first.
@@ -23,7 +23,7 @@ The standard motorized kit is 28 printed pieces. Every file fits a **220 × 220 
 | **+ Optional Optics & Studio Prep Kit** | Cross-polarized ring light + 52 mm CPL ($28), 4-LED photometric kit ($4.50), matte black velvet + washable scan spray + cardstock + calipers + putty ($27) | Same | +$60 *(+$48 if you own calipers)* |
 | **Total with the optics kit** | **~$101** without filament | **~$117** without filament | |
 
-## Brownout-Proof Power Rails & ESP32-WROOM-32 Wiring (FW v3.0.0)
+## Brownout-Proof Power Rails & ESP32-WROOM-32 Wiring (FW v0.2.0)
 
 > **Illustrated Step-by-Step Build & Wiring Diagrams:**
 > - **[Complete Assembly & Wiring Walkthrough (`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`)](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md)** — plain-English mechanical assembly order, multimeter buck check, TMC2209 `Vref` tuning, smoke test & phone Wi-Fi setup.
@@ -63,7 +63,7 @@ The standard motorized kit is 28 printed pieces. Every file fits a **220 × 220 
   ESP32 3V3             ----> TMC2209 VIO + MS1 + MS2 (3.3V logic & 1/16 microstepping — NEVER 5V!)
 ```
 
-## Physical Start Scan Button & Safe WPA2 SoftAP Setup (Firmware v3.0.0)
+## Physical Start Scan Button & Safe WPA2 SoftAP Setup (Firmware v0.2.0)
 
 - **Short Press (`< 1.2 s`)**: Increments `button_trigger_seq`, sets `pending_action = "start_scan"`, double-blinks the onboard LED, and pushes a non-blocking HTTP(S) POST to OrbitScan Studio (`/api/rig/button-trigger`).
 - **Long Press (`>= 1.5 s`)**: Immediately cuts stepper coils, drives `GPIO 23` HIGH, safely parks/homes the elevation servo, and emits `pending_action = "abort_scan"`.

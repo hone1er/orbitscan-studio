@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0
-// Exact assembled 3D Studio CMF preview of OrbitScan AutoRig v3.0 — Studio Edition
+// Exact assembled 3D Studio CMF preview of OrbitScan AutoRig Compact — Studio Edition
 // Cohesive commercial desktop scanner palette:
 //   - Matte Obsidian Charcoal (#1E232B) chassis, towers & electronics enclosure
 //   - Satin Titanium Gray (#5A6577) gimbal arms, pinion cowling, pod lid & servo rear cap
@@ -37,7 +37,7 @@ color(c_brass)
     rotate([0, 0, 180/16])
     import("stl/03a_pinion_16t_28byj48.stl");
 
-// 13 NEW v3.0 Curved Pinion & Motor-Bay Safety Shroud (Satin Titanium)
+// 13 Curved Pinion & Motor-Bay Safety Shroud (Satin Titanium)
 color(c_titanium)
     translate([106.85, 0, 39.4])
     rotate([180, 0, 0])
@@ -61,7 +61,7 @@ color(c_slate) {
     rotate([90, 0, 0]) translate([0, 18, -164]) import("stl/04c_tower_idler.stl");
 }
 
-// 14 NEW v3.0 Sculpted Rear Servo Beauty Cap on -Y Tower (Satin Titanium)
+// 14 Sculpted Rear Servo Beauty Cap on -Y Tower (Satin Titanium)
 color(c_titanium)
     translate([10.0, -190.15, pivot_z])
     rotate([90, 0, 0])
@@ -73,7 +73,7 @@ color(c_charcoal)
     translate([134.5, 0, 0])
     import("stl/07_electronics_pod.stl");
 
-// 12 NEW v3.0 Flush Chamfered Louvered Electronics Pod Lid (Satin Titanium)
+// 12 Flush Chamfered Louvered Electronics Pod Lid (Satin Titanium)
 color(c_titanium)
     translate([169.5, 0, 34.7])
     rotate([180, 0, 0])

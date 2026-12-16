@@ -2388,7 +2388,7 @@
                 <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
                   <span id="extSelectedIcon" style="font-size:20px;">🔌</span>
                   <span id="extSelectedTitle" style="font-size:17px;font-weight:800;letter-spacing:-0.02em;">Select an Extension</span>
-                  <span id="extSelectedVersion" class="badge b-muted">v1.0.0</span>
+                  <span id="extSelectedVersion" class="badge b-muted">v0.2.0</span>
                   <span id="extSelectedConnBadge" class="badge b-muted">Offline</span>
                 </div>
                 <div id="extSelectedDesc" style="font-size:12.5px;color:var(--muted);margin-top:4px;"></div>
@@ -2618,7 +2618,7 @@
         <!-- ESP32 Motorized Rig -->
         <div class="panel-sub">
           <div class="panel-title">
-            <span>1. ESP32 Motorized Lazy Susan (AutoRig v3 / XL)</span>
+            <span>1. ESP32 Motorized Lazy Susan (AutoRig Compact / XL)</span>
             <div class="row-auto" style="gap:6px;">
               <span id="connRigProfileBadge" class="badge b-a">Compact · Servo 1:1</span>
               <span id="connArmHomedBadge" class="badge b-warn" style="display:none;">Home Required</span>
@@ -3274,7 +3274,7 @@
   <!-- Clean OSS Footer (AGPLv3 §13 Source Link Always Visible) -->
   <footer class="oss-footer" role="contentinfo">
     <div class="row-auto" style="gap:10px;">
-      <strong id="footerVersion" style="color:var(--text);">OrbitScan Studio v3.0.0-alpha.2</strong>
+      <strong id="footerVersion" style="color:var(--text);">OrbitScan Studio v0.2.0</strong>
       <span>·</span>
       <span id="footerLicense">AGPL-3.0-or-later Open Source</span>
       <span>·</span>
@@ -7825,7 +7825,7 @@
         const cfg = await res.json();
         publicConfig = cfg;
 
-        document.getElementById("footerVersion").textContent = `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "3.0.0-alpha.2"}`;
+        document.getElementById("footerVersion").textContent = `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "0.2.0"}`;
         document.getElementById("footerLicense").textContent = `${cfg.license || "AGPL-3.0-or-later"} Open Source`;
         document.getElementById("footerHwLicense").textContent = `${cfg.hardware_license || "CERN-OHL-S v2"} Hardware`;
 

@@ -256,9 +256,9 @@ def main() -> None:
     # Ø520mm platter, R=415mm arm arc, Z_piv=135mm, and wider studio camera distance!
     html = compact_sim.HTML_TEMPLATE
     replacements = [
-        ("OrbitScan AutoRig v3.0 Studio Edition — Real-CAD 3D WebGL Scan Simulation",
+        ("OrbitScan AutoRig Compact — Real-CAD 3D WebGL Scan Simulation",
          "OrbitScan AutoRig XL (450 mm) — Real-CAD 3D WebGL Scan Simulation"),
-        ("AutoRig v3.0 Studio Edition", "AutoRig XL · 450 mm Edition"),
+        ("AutoRig Compact Studio Edition", "AutoRig XL · 450 mm Edition"),
         ("184×184mm Mat", "Ø520mm XL Platter · Ø450mm Zone"),
         ("let camDist = 660;", "let camDist = 1480;"),
         ("let camTarget = [12, 0, 82];", "let camTarget = [0, 0, 138];"),

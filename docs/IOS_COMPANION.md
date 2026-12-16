@@ -36,7 +36,7 @@ Apple's App Store Terms of Service are incompatible with strong copyleft license
 ## Building from Source (Beta / WIP)
 
 > [!NOTE]
-> `orbitscan-ios` is currently in active open-source beta alongside OrbitScan Studio v3.0. Always test new builds on a workbench before relying on unattended motorized sweeps.
+> `orbitscan-ios` is currently in active open-source alpha/beta alongside OrbitScan Studio v0.2. Always test new builds on a workbench before relying on unattended motorized sweeps.
 
 ```bash
 git clone https://github.com/hone1er/orbitscan-ios.git

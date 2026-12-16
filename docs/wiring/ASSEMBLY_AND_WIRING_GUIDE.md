@@ -1,11 +1,11 @@
-# OrbitScan AutoRig v3.0 — Illustrated Assembly & Wiring Guide
+# OrbitScan AutoRig (v0.2) — Illustrated Assembly & Wiring Guide
 
 > [!WARNING]
 > **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested):** While CAD geometry is watertight and collision-verified (`0.000 mm³`), firmware compiles cleanly with safety interlocks, and simulations pass, **the physical motorized rigs (Compact and XL) and electronics have not yet been physically assembled or bench-tested on real hardware.** Treat the motorized hardware as an early prototype WIP: verify every rail voltage and TMC2209 `Vref` with a multimeter before connecting motors/ESP32, and always run first-home direction tests with **no phone mounted**.
 
-> **Hardware License:** CERN Open Hardware Licence Version 2 — Strongly Reciprocal (`CERN-OHL-S v2`) · **Firmware:** ESP32 AutoRig `v3.0.0`
+> **Hardware License:** CERN Open Hardware Licence Version 2 — Strongly Reciprocal (`CERN-OHL-S v2`) · **Firmware:** ESP32 AutoRig `v0.2.0`
 
-This plain-English, step-by-step guide walks you from freshly printed 3D parts to a fully wired, Wi-Fi-connected **OrbitScan AutoRig v3.0 Studio Edition** motorized 3D scanner — even if you have never built an electronics project before.
+This plain-English, step-by-step guide walks you from freshly printed 3D parts to a fully wired, Wi-Fi-connected **OrbitScan AutoRig Compact** motorized 3D scanner — even if you have never built an electronics project before.
 
 ---
 
@@ -111,7 +111,7 @@ On standard BigTreeTech / generic TMC2209 v1.2 stepsticks (`Rsense = 0.11 Ω`), 
 
 ## Phase 4 — Color-Coded Wiring Checklist
 
-Follow the exact ESP32-WROOM-32 v3.0.0 GPIO pin map below (matches `firmware/esp32_orbitscan_rig/src/main.cpp` 100%):
+Follow the exact ESP32-WROOM-32 v0.2.0 GPIO pin map below (matches `firmware/esp32_orbitscan_rig/src/main.cpp` 100%):
 
 | ESP32-WROOM-32 Pin | Function | Silent Pro Target | Standard Target | Wire Color |
 |---|---|---|---|---|
@@ -152,7 +152,7 @@ Follow the exact ESP32-WROOM-32 v3.0.0 GPIO pin map below (matches `firmware/esp
 
 1. Your rig connects automatically to the Wi-Fi network you configured in Phase 3B (if you ever need to reconfigure Wi-Fi or motor type later, **hold the physical GPIO 27 Start Button for ≥ 2 seconds while powering on** to re-enter the WPA2-protected `OrbitScan-Rig-Setup` portal — transient router outages will never drop the rig into an open AP!).
 2. Open **OrbitScan Studio** → **Connections** → click **`Auto-Discover LAN Rigs`**.
-3. Your rig appears automatically as **`http://orbitscan-rig.local`** (`FW v3.0.0 · Physical Button Armed`).
+3. Your rig appears automatically as **`http://orbitscan-rig.local`** (`FW v0.2.0 · Physical Button Armed`).
 4. Click **Home**, bolt the 25T horn onto the servo with the cradle arm at `20°`, screw on `12_electronics_pod_lid.stl` (`4× M3×8 mm`), and tap your physical **Start Scan** button to run your first hands-free 360° scan!
 
 ---

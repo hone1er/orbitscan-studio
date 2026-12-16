@@ -1,5 +1,5 @@
 {
-  "version": "3.0 XL Large-Part Edition (\u00d8520mm modular platter, \u00d8450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
+  "version": "0.2.0 XL Large-Part Edition (\u00d8520mm modular platter, \u00d8450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
   "target_printer": "creality_ender3_v3",
   "target_bed_mm": [
     220.0,

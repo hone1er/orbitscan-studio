@@ -933,7 +933,7 @@ async def _lifespan(_app: FastAPI):
         await hub.rig.disconnect()
 
 
-APP_VERSION = "3.0.0-alpha.2"
+APP_VERSION = "0.2.0"
 
 app = FastAPI(title="OrbitScan Studio", version=APP_VERSION, lifespan=_lifespan)
 _cors_origins = parse_cors_origins()

@@ -56,7 +56,7 @@ Scanning large lightweight plastic parts up to **450 mm long** (motorcycle floor
 
 ---
 
-## 1. 3D-Printed Parts — Audit-Verified AutoRig v3.0 Studio Edition STLs
+## 1. 3D-Printed Parts — Audit-Verified AutoRig Compact Studio Edition STLs
 
 All files are in [`cad/motorized_rig/stl/`](cad/motorized_rig/stl/) and fit a 220 × 220 mm bed without supports. Assembly, joints, motion and loads are checked by [`cad/kit_simulation.py`](cad/kit_simulation.py).
 
@@ -101,8 +101,8 @@ All files are in [`cad/motorized_rig/stl/`](cad/motorized_rig/stl/) and fit a 22
 
 | Item | Exact Spec / Search Keywords | Qty | Est. Cost | Notes |
 |---|---|---:|---:|---|
-| **ESP32 Dev Board** | **ESP32-WROOM-32** DevKitC (30-pin or 38-pin, USB-C) | 1 | $5.00 | **Must be WROOM-32** (do NOT use WROVER — WROVER uses GPIO 16/17 for PSRAM!). Runs [`firmware/esp32_orbitscan_rig/src/main.cpp`](firmware/esp32_orbitscan_rig/src/main.cpp) (**v3.0.0**) |
-| **Start-Scan Push Button** *(NEW v3.0)* | **Ø12 mm momentary SPST panel-mount push button** (normally-open, PBS-33B / stainless or matte black cap, threaded nut, shallow body ≤ 20 mm) | 1 | $1.00 | Mounts in Ø12.2 mm chamfered bezel on `12_electronics_pod_lid.stl`; wire between **GPIO 27** & **GND** (internal `INPUT_PULLUP`). Short press (`< 1.2 s`) starts 360° scan; long press (`≥ 1.5 s`) aborts & homes; hold `≥ 2 s` during power-up to enter WPA2 Wi-Fi setup |
+| **ESP32 Dev Board** | **ESP32-WROOM-32** DevKitC (30-pin or 38-pin, USB-C) | 1 | $5.00 | **Must be WROOM-32** (do NOT use WROVER — WROVER uses GPIO 16/17 for PSRAM!). Runs [`firmware/esp32_orbitscan_rig/src/main.cpp`](firmware/esp32_orbitscan_rig/src/main.cpp) (**v0.2.0**) |
+| **Start-Scan Push Button** | **Ø12 mm momentary SPST panel-mount push button** (normally-open, PBS-33B / stainless or matte black cap, threaded nut, shallow body ≤ 20 mm) | 1 | $1.00 | Mounts in Ø12.2 mm chamfered bezel on `12_electronics_pod_lid.stl`; wire between **GPIO 27** & **GND** (internal `INPUT_PULLUP`). Short press (`< 1.2 s`) starts 360° scan; long press (`≥ 1.5 s`) aborts & homes; hold `≥ 2 s` during power-up to enter WPA2 Wi-Fi setup |
 | **Elevation Arm Servo** | **DS3235-270** (35 kg·cm, 270°) or **DS3225-270** (25 kg·cm, 270°) metal-gear digital servo + **25T aluminum round disc horn** | 1 | $14.00 | Holds cased iPhone Pro Max at 15° w/ >3× stall margin; match firmware `SERVO_TRAVEL_DEG` (`270.0f` or `180.0f`) to your servo |
 | **Turntable Motor (Standard)** | **28BYJ-48 (5V)** stepper motor + **ULN2003** driver board | 1 | $3.00 | Default `28BYJ-48` mode (`GPIO 26/25/33/32`); `20,888.3` half-steps/rev w/ 5.125:1 printed gear |
 | **Turntable Motor (Silent Pro)** | **1.8° NEMA 17** (42×42×34–40 mm, **1.8° / 200 steps/rev ONLY**, 5 mm D-shaft) + **TMC2209** silent stepper driver (1/16 microstepping) + **10 kΩ 1/4W pull-up resistor** (`EN → 3V3`) | 1 *(opt)* | $14.00 *(instead of $3)* | Firmware uses 3200 microsteps/rev (`16,400` microsteps/platter rev — do not substitute a 0.9° motor). Tune TMC2209 **Vref ≈ 0.8 V** (`Irms ≈ Vref × 0.71`) and configure `NEMA17` via USB/SoftAP **before** applying 12 V! |
@@ -130,7 +130,7 @@ Cross-polarization dramatically reduces glossy specular highlights on shiny ABS,
 
 ## 4. 4-LED Photometric Stereo Kit *(Optional — Micro-Relief, Embossed Text & Parting Lines)*
 
-Connects directly to ESP32 firmware v3.0.0 (`POST /leds` on safe non-strapping GPIOs **16, 17, 19, 21** — all LEDs default **OFF** at boot). Works alongside OrbitScan Studio's [`backend/photometric_stereo.py`](backend/photometric_stereo.py) solver.
+Connects directly to ESP32 firmware v0.2.0 (`POST /leds` on safe non-strapping GPIOs **16, 17, 19, 21** — all LEDs default **OFF** at boot). Works alongside OrbitScan Studio's [`backend/photometric_stereo.py`](backend/photometric_stereo.py) solver.
 
 > **Power Budget Note:** Standard 5 mm 20 mA LEDs draw only ~80 mA total and safely share the 5 V logic rail. If you upgrade to **four 1 W (300 mA) LEDs** (~1.3 A total), power them from a **dedicated 5 V 2 A supply/buck rail** (shared Star GND) so you do not overload the ESP32 `MP1584EN` buck!
 
@@ -179,7 +179,7 @@ Optional for any kit: adhesive rubber feet, 10–12 mm, 8 (manual) or 10 (motori
 
 ---
 
-## 7. Complete ESP32 Firmware v3.0.0 Wiring Map
+## 7. Complete ESP32 Firmware v0.2.0 Wiring Map
 
 > **Illustrated Assembly & Wiring Diagrams:** Prefer full color-coded visual wiring diagrams or KiCad/IEEE engineering schematics? Open [**docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md**](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) or the interactive 6-tab viewer [`docs/wiring/wiring_viewer.html`](docs/wiring/wiring_viewer.html) (covers **AutoRig XL Dual-TMC2209 Planetary NEMA 17**, **Compact Silent Pro NEMA 17 + Servo**, and **Compact Standard 28BYJ-48 + Servo**).
 
@@ -203,7 +203,7 @@ Firmware source: [`firmware/esp32_orbitscan_rig/src/main.cpp`](firmware/esp32_or
   [DC Jack -] ----------> Star GND ---> Servo GND / Buck GNDs / Driver GND / ESP32 GND
                                    +--> 4× Transistor/MOSFET Emitters/Sources / Start Button Pin 2
 
-  PHYSICAL START-SCAN PUSH BUTTON (v3.0 — Active-LOW, Internal INPUT_PULLUP):
+  PHYSICAL START-SCAN PUSH BUTTON (Active-LOW, Internal INPUT_PULLUP):
   ESP32 GPIO 27         ----> Ø12 mm Momentary Push Button Pin 1 (Pin 2 to Star GND)
                               * Short press (< 1.2 s): Start 360° Auto-Scan
                               * Long press (>= 1.5 s): Emergency stop & safe home

@@ -6,20 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [Unreleased]
+## [0.2.0] - 2026-12-16 — Pre-1.0 Re-Baseline, Projects, Reliable Capture & Performance
+
+> **Version Re-Baseline:** OrbitScan Studio is pre-1.0 (`0.x.y`). Earlier pre-releases (`v3.0.0-alpha.1` and `v3.0.0-alpha.2`) have been re-baselined to `0.1.0` and `0.1.1` below so software, firmware, and documentation accurately reflect pre-1.0 SemVer.
 
 ### Added
 - **Projects:** One scan is one project, and one project is open at a time. The header shows its name and is the only place to switch; every tab, the 3D view, CAD jobs, pipeline runs and extension jobs show that project only. **Projects** lists everything you have scanned, to reopen, rename or delete.
 - **Every window and phone follows the open project.** Photos already taken stay with the project they were taken for.
+- **Reliable Phone Capture & Wi-Fi Diagnostics:** Added macOS `/etc/pf.conf` custom-anchor detection, prioritized single-cause stall help (`pf` → macOS Firewall → guest/isolated Wi-Fi), automatic USB-C transport switching with "Back to Wi-Fi" and active-session guards, and 3-step Safari certificate visual guides beside every QR code.
 
 ### Changed
+- **Re-baselined versioning to `0.2.0`** across `pyproject.toml`, backend API/MCP/rig controller, desktop & mobile UI, ESP32 firmware (`0.2.0`), wiring diagrams, and docs.
+- **Performance Optimizations:** Faster JPEG draft thumbnail/sharpness analysis, single-pass Laplacian & cached CLAHE, vectorized 24-yaw dual-pass stitching, 4×–42× faster `cad_cleanup` ear-clipping & hole splicing, stat-validated session & mesh caches, and incremental keyed filmstrip DOM rendering.
 - The separate scan dropdowns in the Scan, CAD, Extensions and Pipelines panels, and Part History, are gone.
 - Importing a mesh starts its own project instead of adding to the open one.
 - Switching projects is refused while a motorized scan is running.
 
 ---
 
-## [3.0.0-alpha.2] - 2026-12-15 — Audited Alpha Release (Peer Sign-Off)
+## [0.1.1] - 2026-12-15 — Audited Alpha Release (Peer Sign-Off, formerly `3.0.0-alpha.2`)
 
 ### Added
 - **Ground-Truth OpenSCAD Verification (`backend/cad_agent.py`):** OpenSCAD jobs now strictly isolate `--allowedTools` and prompts to OpenSCAD (no SolidCraft fallback) and re-compile `model.scad` at finalization to verify extents, volume, and surface geometry match `rebuilt_cad_mm.stl`.
@@ -33,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [3.0.0-alpha.1] - 2026-12-15 — First Public Alpha Release
+## [0.1.0] - 2026-12-15 — First Public Alpha Release (formerly `3.0.0-alpha.1`)
 
 > **Alpha Pre-Release:** OrbitScan Studio is in active early development. Motorized turntable hardware is CAD-simulated and verified in software, **not yet physically bench-tested**. Start with the printed Fit Test plate before printing a full rig.
 
@@ -59,7 +64,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [3.0.0-alpha.0] — Open-Source Foundation
+## [0.0.1] — Open-Source Foundation
 
 ### Added
 - **Universal AI Mesh-to-CAD Studio, MCP Server & Agent Skills (`backend/mcp_mesh_tools.py`, `backend/cad_adapters.py`, `backend/cad_agent.py`, `bin/orbitscan-mcp`, `skills/mesh-to-cad/`):**
@@ -86,11 +91,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Generic Open-Source Extension Host (`backend/extensions.py` + `docs/EXTENSIONS.md`):**
   - Plug-in HTTP/manifest extension architecture configured via `ORBITSCAN_EXTENSION_URLS` or local `extensions/*/manifest.json` manifests (`GET /api/extensions`, `POST /api/extensions/{id}/run`, job polling, artifact download proxy, and interactive replies).
   - Ships with a runnable open-source reference example in `extensions/webhook_example/` so makers can connect slicers, print farms, or standalone companion integrations.
-- **Physical Start-Scan Push Button on Motorized Lazy Susan (AutoRig v3.0):**
+- **Physical Start-Scan Push Button on Motorized Lazy Susan (AutoRig Compact):**
   - Added Ø12.2 mm recessed chamfered panel-mount push-button bezel on `12_electronics_pod_lid.stl` (zero collisions, 100% support-free).
   - Wired momentary push button on **ESP32 GPIO 27** (`INPUT_PULLUP`, 50 ms debounce): short press (`< 1.2 s`) triggers automated 360° scan (`start_scan`), long press (`>= 1.5 s`) safely aborts and homes the rig (`abort_scan`), and holding during power-up (`>= 2 s`) enters WPA2 SoftAP setup mode.
   - Added real-time backend push & polling integration (`POST /api/rig/button-trigger`, `GET /api/rig/events` SSE stream, `POST /api/rig/simulate-button`) with automatic toast & WebAudio confirmation in both Desktop Studio and Bench Mobile views.
-- **ESP32 Firmware v3.0.0, Dedicated TMC2209 EN Pin & Illustrated Wiring Schematics:**
+- **ESP32 Firmware, Dedicated TMC2209 EN Pin & Illustrated Wiring Schematics:**
   - Dedicated **`GPIO 23`** for TMC2209 `EN` (driven `HIGH`/disabled first thing in `setup()` + 10 kΩ pull-up to `3V3`), eliminating any GPIO 33 conflict with ULN2003; LEDs default OFF at boot.
   - Added **WPA2-protected SoftAP Captive-Portal Wi-Fi Setup Mode** (`OrbitScan-Rig-Setup` at `192.168.4.1`) saving SSID, password, motor type, and optional `X-OrbitScan-Token` to NVS `Preferences`, with JSON `Content-Type` CSRF enforcement and unauthenticated `/stop` e-stop.
   - Added 4 publication-grade wiring diagrams (`docs/wiring/schematic_*.{svg,png}` & `beginner_wiring_*.{svg,png}`), an interactive HTML viewer (`docs/wiring/wiring_viewer.html`), and a step-by-step illustrated assembly guide (`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`).
@@ -98,8 +103,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Security Hardening & CI Hygiene:**
   - `POST /api/auth/session` (`HttpOnly; SameSite=Strict` cookie auth, zero query-string tokens), WebSocket `Origin` validation, leaf-only TLS certs (`ca=False`, `serverAuth` EKU, `0600` key permissions), strict path-traversal guards, SSRF filtering, scoped `ORBITSCAN_RIG_TOKEN` (never sent on LAN sweeps), hardened HTTP headers, upload size/extension caps, and GitHub Actions CI (`pytest`, pinned `ruff`, Python 3.11/3.12 matrix, `node --check`, and automated PII/secret hygiene gate).
 
-### Highlights Carried Into v3.0.0
-- **AutoRig v3.0 Studio Edition CAD (23 Watertight Support-Free STLs):** Enclosed louvered electronics pod, curved pinion safety shroud, sculpted servo rear cap, arched towers, tapered ribbed gimbal arms, coaxial 4-LED photometric stereo halo, and interactive WebGL assembly viewer.
+### Foundation Highlights
+- **AutoRig Compact Studio Edition CAD (23 Watertight Support-Free STLs):** Enclosed louvered electronics pod, curved pinion safety shroud, sculpted servo rear cap, arched towers, tapered ribbed gimbal arms, coaxial 4-LED photometric stereo halo, and interactive WebGL assembly viewer.
 - **High-Precision Metrology Pipeline:** Printable ArUco calibration mats (`Standard` & `Macro`), OpenCV lens calibration, 48 MP HEIC focus stacking, 4-LED photometric stereo normal extraction, 1-phone 2-pass upside-down ICP stitching, ortho-mesh ArUco SVD scaling, and Taubin + metric screw-hole (`M2–M8`) CAD cleanup.
 - **Bench Mobile Mode:** Zero-install iPhone Safari capture (`/phone`), permanent bench QR card, always-on macOS LaunchAgent installer, and optional `ntfy.sh` push alerts.
 

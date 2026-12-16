@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 """Generate engineering schematics, beginner visual wiring diagrams, and interactive viewer
-for OrbitScan AutoRig v3.0 — Studio Edition (CERN-OHL-S v2).
+for OrbitScan AutoRig (v0.2) — Studio Edition (CERN-OHL-S v2).
 
 Outputs under docs/wiring/:
   - schematic_silent_pro_nema17.svg
@@ -114,10 +114,10 @@ def _add_eng_sheet_frame(svg: SvgCanvas, title: str, subtitle: str, sheet_id: st
     svg.add(f'<text x="{bx + 12}" y="{by + 77}" font-size="9.5" font-weight="700" fill="#64748B">DRIVE CONFIGURATION</text>')
     svg.add(f'<text x="{bx + 12}" y="{by + 92}" font-size="10.4" font-weight="600" fill="#0F172A">{esc(motor_summary)}</text>')
     svg.add(f'<text x="{bx + 276}" y="{by + 77}" font-size="9.5" font-weight="700" fill="#64748B">PROJECT &amp; HARDWARE LICENSE</text>')
-    svg.add(f'<text x="{bx + 276}" y="{by + 92}" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v3.0 · CERN-OHL-S v2</text>')
+    svg.add(f'<text x="{bx + 276}" y="{by + 92}" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v0.2 · CERN-OHL-S v2</text>')
 
     svg.add(f'<text x="{bx + 12}" y="{by + 113}" font-size="9.5" font-weight="700" fill="#64748B">FIRMWARE TARGET</text>')
-    svg.add(f'<text x="{bx + 12}" y="{by + 129}" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v3.0.0</text>')
+    svg.add(f'<text x="{bx + 12}" y="{by + 129}" font-size="10.8" font-weight="600" fill="#0F172A">ESP32 DevKitC · AutoRig FW v0.2.0</text>')
     svg.add(f'<text x="{bx + 276}" y="{by + 113}" font-size="9.5" font-weight="700" fill="#64748B">STANDARD</text>')
     svg.add(f'<text x="{bx + 276}" y="{by + 129}" font-size="10.8" font-weight="600" fill="#0F172A">IEEE / KiCad Ortho</text>')
     svg.add(f'<text x="{bx + 404}" y="{by + 113}" font-size="9.5" font-weight="700" fill="#64748B">REV / SHEET</text>')
@@ -342,7 +342,7 @@ def build_schematic_silent_pro() -> str:
     svg = SvgCanvas(1600, 1067, bg="#FAFBFD")
     _add_eng_sheet_frame(
         svg,
-        title="ORBITSCAN AUTORIG v3.0 — SILENT PRO SCHEMATIC",
+        title="ORBITSCAN AUTORIG v0.2 — SILENT PRO SCHEMATIC",
         subtitle="1.8° NEMA 17 (1/16) + TMC2209 (EN=IO23) + DS3225/35 + IO27 Button",
         sheet_id="SCH-PRO-3.0",
         motor_summary="1.8° NEMA 17 + TMC2209 (16,400 µsteps/rev)",
@@ -430,7 +430,7 @@ def build_schematic_silent_pro() -> str:
     u1 = _eng_ic_box(
         svg, 636, 138, 198, 456,
         designator="U1", part_name="ESP32-WROOM-32",
-        subtitle="Not WROVER (PSRAM IO16/17) · FW v3.0.0",
+        subtitle="Not WROVER (PSRAM IO16/17) · FW v0.2.0",
         left_pins=[
             ("VIN", "VIN (5V)", 50),
             ("3V3", "3V3 OUT", 110),
@@ -578,7 +578,7 @@ def build_schematic_silent_pro() -> str:
     svg.add(f'<rect x="{tx}" y="{ty}" width="252" height="17" rx="3" fill="#E2E8F0"/>')
     svg.add(f'<text x="{tx + 8}" y="{ty + 12}" font-size="9.2" font-weight="800" fill="#0F172A">TMC2209 MS1 / MS2 MICROSTEP TABLE</text>')
     svg.add(f'<text x="{tx + 8}" y="{ty + 30}" font-size="9" font-family="ui-monospace, monospace" fill="#475569">0/0=1/8   1/0=1/32   0/1=1/64</text>')
-    svg.add(f'<text x="{tx + 8}" y="{ty + 46}" font-size="9.5" font-weight="800" font-family="ui-monospace, monospace" fill="#0E7490">1/1 (3V3/3V3) = 1/16 ★ AutoRig v3.0</text>')
+    svg.add(f'<text x="{tx + 8}" y="{ty + 46}" font-size="9.5" font-weight="800" font-family="ui-monospace, monospace" fill="#0E7490">1/1 (3V3/3V3) = 1/16 ★ AutoRig v0.2</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 4: SV1 SERVO + SW1 PHYSICAL START BUTTON (Right-Middle)
@@ -651,7 +651,7 @@ def build_schematic_standard() -> str:
     svg = SvgCanvas(1600, 1067, bg="#FAFBFD")
     _add_eng_sheet_frame(
         svg,
-        title="ORBITSCAN AUTORIG v3.0 — STANDARD SCHEMATIC",
+        title="ORBITSCAN AUTORIG v0.2 — STANDARD SCHEMATIC",
         subtitle="28BYJ-48 (5V) + ULN2003 + DS3225 Servo + GPIO 27 Button + 4-LED Ring",
         sheet_id="SCH-STD-3.0",
         motor_summary="28BYJ-48 + ULN2003 (20,888 steps/rev)",
@@ -722,7 +722,7 @@ def build_schematic_standard() -> str:
     u1 = _eng_ic_box(
         svg, 636, 134, 198, 480,
         designator="U1", part_name="ESP32-WROOM-32",
-        subtitle="Not WROVER (PSRAM IO16/17) · FW v3.0.0",
+        subtitle="Not WROVER (PSRAM IO16/17) · FW v0.2.0",
         left_pins=[
             ("VIN", "VIN (5V)", 54),
             ("GND", "GND", 412),
@@ -1356,7 +1356,7 @@ def build_beginner_silent_pro() -> str:
         svg,
         title="Beginner Visual Wiring Guide — Silent Pro Build (NEMA 17 + TMC2209)",
         subtitle="Follow Steps 1 → 6 in order. Match the wire colors & pin labels — zero electronics degree required!",
-        badge="AUTORIG v3.0 · SILENT PRO",
+        badge="AUTORIG v0.2 · SILENT PRO",
     )
 
     # 3 Giant Safety Banners across the top (y=102..166)
@@ -1581,7 +1581,7 @@ def build_beginner_standard() -> str:
         svg,
         title="Beginner Visual Wiring Guide — Standard Build (28BYJ-48 + ULN2003)",
         subtitle="Budget-friendly 6.0V build — follow Steps 1 → 6 in order, match the wire colors & pin labels!",
-        badge="AUTORIG v3.0 · STANDARD",
+        badge="AUTORIG v0.2 · STANDARD",
     )
 
     banners = [
@@ -2123,7 +2123,7 @@ def build_wiring_viewer_html(svgs: dict[str, str]) -> str:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OrbitScan AutoRig v3.0 — Interactive Wiring &amp; Schematic Viewer</title>
+  <title>OrbitScan AutoRig v0.2 — Interactive Wiring &amp; Schematic Viewer</title>
   <style>
     :root {{
       --bg: #0f172a;
@@ -2245,8 +2245,8 @@ def build_wiring_viewer_html(svgs: dict[str, str]) -> str:
 <body>
   <header>
     <div class="brand">
-      <h1>OrbitScan AutoRig v3.0 — Wiring &amp; Schematic Viewer</h1>
-      <p>Switch between Beginner Illustrated Guides and Engineering KiCad/IEEE Schematics · ESP32 Firmware v3.0.0</p>
+      <h1>OrbitScan AutoRig v0.2 — Wiring &amp; Schematic Viewer</h1>
+      <p>Switch between Beginner Illustrated Guides and Engineering KiCad/IEEE Schematics · ESP32 Firmware v0.2.0</p>
     </div>
     <div class="toolbar">
       <button class="ctrl-btn" onclick="adjustZoom(-20)" aria-label="Zoom out">− Zoom</button>
@@ -2261,7 +2261,7 @@ def build_wiring_viewer_html(svgs: dict[str, str]) -> str:
     {"".join(panel_divs)}
   </main>
   <footer>
-    <span>OrbitScan AutoRig v3.0 · Studio &amp; XL Dual-Stepper · Hardware License: CERN-OHL-S v2</span>
+    <span>OrbitScan AutoRig v0.2 · Studio &amp; XL Dual-Stepper · Hardware License: CERN-OHL-S v2</span>
     <span>Safety: Always dial buck converters &amp; TMC2209 Vref with a multimeter before connecting ESP32 or motors.</span>
   </footer>
   <script>

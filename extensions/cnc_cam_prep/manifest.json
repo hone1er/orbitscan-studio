@@ -1,7 +1,7 @@
 {
   "id": "cnc-cam-prep",
   "name": "CNC Stock, 2D DXF/SVG & CAM Prep",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "category": "cam",
   "description": "Prepares scanned or CAD parts for CNC milling, laser cutting, or waterjet: sizes raw billet/plate stock, slices true millimeter 2D DXF & SVG cut profiles, and generates a G54 CAM setup sheet with material speeds & feeds.",
   "icon": "🛠️",

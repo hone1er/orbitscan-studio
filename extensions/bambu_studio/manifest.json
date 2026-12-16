@@ -1,7 +1,7 @@
 {
   "id": "bambu-studio",
   "name": "Bambu Studio & Slicer Connector",
-  "version": "1.1.0",
+  "version": "0.2.0",
   "category": "slicer",
   "description": "Send calibrated scans, parametric CAD outputs, upstream pipeline artifacts, or pre-packed AutoRig .3mf plates straight to Bambu Studio, OrcaSlicer, or PrusaSlicer with recommended filament and wall settings.",
   "icon": "🖨️",

@@ -1,7 +1,7 @@
 {
   "id": "cost-estimator",
   "name": "Manufacturing Cost & Margin Estimator",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "category": "quoting",
   "description": "Calculates true part mass, cycle/print time, material + machine + labor unit cost, volume price breaks (Qty 1–100), and suggested retail pricing for FDM, SLA, SLS/MJF, and 3-Axis CNC manufacturing.",
   "icon": "💰",

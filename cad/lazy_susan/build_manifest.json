@@ -1,5 +1,5 @@
 {
-  "version": "1.2 (ergonomic polish & audit-verified)",
+  "version": "0.2.0 (ergonomic polish & audit-verified)",
   "params": {
     "platter_size": 202.0,
     "platter_corner_chamfer": 5.0,

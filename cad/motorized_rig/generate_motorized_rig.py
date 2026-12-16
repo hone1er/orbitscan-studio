@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
-"""Parametric CAD generator for OrbitScan AutoRig v3.0 — Studio Edition (Finished-Product Industrial Design).
+"""Parametric CAD generator for OrbitScan AutoRig Compact (v0.2) — Studio Edition (Finished-Product Industrial Design).
 
 Preserves ALL audit-verified mechanical guarantees from v2.2/v2.3 and upgrades the entire mechanical
 aesthetic into a cohesive, finished commercial desktop scanner (100% support-free 3D printable on
 standard 220x220mm beds, strict watertightness on binary STL reload, 0.000mm³ static & dynamic collisions):
 
-  - v3.0 FINISHED-PRODUCT ENCLOSURES & SHROUDS (3 new snap/bolt-on parts):
+  - FINISHED-PRODUCT ENCLOSURES & SHROUDS (3 snap/bolt-on parts):
     * `12_electronics_pod_lid.stl`: Flush chamfered, louvered ventilation cover with status-LED viewport
       fastening onto the rounded electronics pod (`07`) via 4× corner M3 screws (0.0mm² overhangs!).
     * `13_pinion_gear_shroud.stl`: Sculpted curved gear & motor-bay safety cowling bolting onto the
@@ -13,7 +13,7 @@ standard 220x220mm beds, strict watertightness on binary STL reload, 0.000mm³ s
       spinning 82T platter gear (+1.0mm radial) and underside of the platter deck (+0.7mm vertical).
     * `14_servo_rear_cap.stl`: Sculpted rear beauty cover hiding the exposed DS3225/DS3218 servo body
       on the `-Y` gantry tower with an integrated bottom cable exit (0.0mm² overhangs!).
-  - v3.0 SCULPTED INDUSTRIAL DESIGN ACROSS EVERY COMPONENT:
+  - SCULPTED INDUSTRIAL DESIGN ACROSS EVERY COMPONENT:
     * `01_pedestal_base.stl`: Stepped architectural shadow-line collar, smooth rounded mounting ears,
       and rounded motor-bay rear transitions.
     * `02_geared_platter.stl`: Smooth 14mm rounded corners (reducing max corner sweep radius by 2.3mm!),
@@ -271,7 +271,7 @@ def compute_unsupported_flat_overhang_mm2(tm: trimesh.Trimesh, z_min_thresh: flo
 
 
 def build_pedestal_base() -> m3d.Manifold:
-    """Part 1 — v3.0 Studio Edition: Stepped architectural shadow-line collar, smooth rounded mounting ears,
+    """Part 1 — Studio Edition: Stepped architectural shadow-line collar, smooth rounded mounting ears,
     100% self-supporting 45° internal cone (0.0mm² ceiling overhang!), spacious 53.5mm motor bay.
     """
     r_ped = PARAMS["pedestal_r"]
@@ -374,7 +374,7 @@ def build_pedestal_base() -> m3d.Manifold:
 
 
 def build_stepper_bridge_plate() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 1b — v3.1 Studio Edition: Rounded-corner 3mm stepper bridge plate (+1.5mm clear of pedestal)
+    """Part 1b — Studio Edition: Rounded-corner 3mm stepper bridge plate (+1.5mm clear of pedestal)
     with flush 90° M3 flat-head countersinks on all motor bolts so heads stay strictly below Z=27.0mm
     (0.000mm³ clearance against 13_pinion_gear_shroud, 03a pinion & 82T platter gear!).
     """
@@ -407,7 +407,7 @@ def build_nema17_drop_spacer() -> m3d.Manifold:
 
 
 def build_geared_platter() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 2 — v3.0 Studio Edition: Smooth 14mm rounded-corner 202×202mm platter with 45° V-groove
+    """Part 2 — Studio Edition: Smooth 14mm rounded-corner 202×202mm platter with 45° V-groove
     ArUco mat border frame (185.5mm), 45° underside bevel, 0° home chevron, and true 20° involute 82T gear.
     """
     size = PARAMS["platter_size"]
@@ -504,7 +504,7 @@ def build_pinion_nema17() -> m3d.Manifold:
 
 
 def build_pinion_gear_shroud() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 13 (v3.1 Studio Edition): Sculpted Low-Profile Pinion & Motor-Bay Safety Shroud.
+    """Part 13 (Studio Edition): Sculpted Low-Profile Pinion & Motor-Bay Safety Shroud.
 
     - Bolts directly on top of `01b_stepper_bridge_plate.stl` (Z = 27.0mm) using 4× recessed M3×20mm
       socket-head screws seated inside 4.2mm deep top counterbores (Z=35.2..39.4 -> heads sit >=2.0mm
@@ -549,7 +549,7 @@ def build_pinion_gear_shroud() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_outrigger_rails() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold, m3d.Manifold]:
-    """Part 4a (Left & Right) — v3.0 Studio Edition: Sculpted rounded outrigger beams (R=11mm outer corners),
+    """Part 4a (Left & Right) — Studio Edition: Sculpted rounded outrigger beams (R=11mm outer corners),
     smooth swept nose taper, top architectural accent bevel, integrated wire channel & rubber-foot rings.
     """
     # Sculpted 2D outer silhouette in XY (CCW) — sleek tapered front leg sweeping cleanly to front riser foot!
@@ -635,7 +635,7 @@ def _make_tower_inner_arch_cut_xz(z_bot: float = 24.0, half_w: float = 31.5, arc
 
 
 def build_tower_servo() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 4b (-Y Servo Tower) — v3.1 Studio Edition: Sculpted arch-topped coaxial A-frame tower
+    """Part 4b (-Y Servo Tower) — Studio Edition: Sculpted arch-topped coaxial A-frame tower
     positioned for exact real-world 40.5mm DS3225/DS3235/MG996R Y-stackup (wall Y=-155.5..-145.5,
     upper case fills -155.5..-145.5, spline -145.5..-141.0, 25T aluminum horn bolts flush to 05a @ -138.0!).
     """
@@ -695,7 +695,7 @@ def build_tower_servo() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_servo_rear_cap() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 14 (v3.1 Studio Edition): Sculpted Rear Servo Beauty Cap for `-Y` Servo Tower (`04b`).
+    """Part 14 (Studio Edition): Sculpted Rear Servo Beauty Cap for `-Y` Servo Tower (`04b`).
 
     - Bolts directly over the back face of `04b` (Y = -155.7mm) using 4× full-through M3×25mm bolts + locknuts
       seated on flat widened mounting flanges (ZERO blind holes, ZERO 45° ramp interference!).
@@ -765,7 +765,7 @@ def build_servo_rear_cap() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 4c (+Y Idler Tower) — v3.0 Studio Edition: Matching sculpted arch-topped coaxial A-frame tower,
+    """Part 4c (+Y Idler Tower) — Studio Edition: Matching sculpted arch-topped coaxial A-frame tower,
     debossed 15°/30°/45°/60° elevation scale dial on outer face (45° V-grooves -> 0.0mm² overhang!),
     machined-style chamfered 608 bearing/locknut hub, and open M4 foot bolts.
     """
@@ -859,7 +859,7 @@ def _build_tapered_yoke_arm_blank(arm_r: float) -> m3d.Manifold:
 
 
 def build_yoke_arm_servo() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 5a (-Y Servo U-Yoke Arm) — v3.0 Studio Edition: Sculpted tapered gimbal arm with R=16.5mm hub,
+    """Part 5a (-Y Servo U-Yoke Arm) — Studio Edition: Sculpted tapered gimbal arm with R=16.5mm hub,
     rounded tip flange, slotted 25T horn mount, 3× zip-tie slots & integrated top wire-routing channel.
     """
     arm_r = PARAMS["arm_radius_mm"]
@@ -891,7 +891,7 @@ def build_yoke_arm_servo() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_yoke_arm_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 5b (+Y Idler U-Yoke Arm) — v3.0 Studio Edition: Matching tapered aerospace gimbal arm with
+    """Part 5b (+Y Idler U-Yoke Arm) — Studio Edition: Matching tapered aerospace gimbal arm with
     3× recessed CNC-style truss pockets on the top face (facing UP during print -> 0.0mm² overhangs!).
     """
     arm_r = PARAMS["arm_radius_mm"]
@@ -938,7 +938,7 @@ def build_idler_spacer_8mm() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_yoke_crossbar_halves() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 5c (Print 2×) — v3.1 Studio Edition: Half-lap crossbar with rounded outer ends (R=7mm),
+    """Part 5c (Print 2×) — Studio Edition: Half-lap crossbar with rounded outer ends (R=7mm),
     recessed half-lap M4 countersinks (clearing phone back!), and mounts for arms (±122), halo (±88), cradle (±58).
     """
     outer_sec = rounded_rect_prism(114.0, 34.0, 10.0, r=7.0, z0=0.0, segs=8).translate([75.0, 0.0, 0.0])
@@ -970,7 +970,7 @@ def build_yoke_crossbar_halves() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_iphone_cradle() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 6 — v3.1 Studio Edition: Open-screen & open-camera universal iPhone 17 Pro Max cradle
+    """Part 6 — Studio Edition: Open-screen & open-camera universal iPhone 17 Pro Max cradle
     (86.0 mm inner width fits 83 mm cased Pro Max + 3 mm margin; +28 mm raised shelf keeps 32 mm straight
     USB-C plug >= 15 mm clear above desk at 15°; 5.5 mm back stops clear all crossbar half-lap bolts!).
     """
@@ -1040,7 +1040,7 @@ PHONE_CLIP_LENGTH = 9.0  # fits between the crossbar and the camera bump
 
 
 def build_electronics_pod() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 7 — v3.1 Studio Edition: 30mm tall (26mm internal depth) electronics enclosure with
+    """Part 7 — Studio Edition: 30mm tall (26mm internal depth) electronics enclosure with
     Ø11.6mm DC-022 barrel jack bore + inner wall recess, wire tunnel, and 4× inset M3 lid bosses.
     """
     pod_h = PARAMS["pod_height_mm"]  # 30.0 mm (26.0 mm internal height!)
@@ -1079,7 +1079,7 @@ def build_electronics_pod() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_electronics_pod_lid() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 12 (v3.1 Studio Edition): Flush Chamfered Louvered Lid for `07_electronics_pod.stl`.
+    """Part 12 (Studio Edition): Flush Chamfered Louvered Lid for `07_electronics_pod.stl`.
 
     - Clean 1.2mm 45° perimeter crown bevel with inset corner M3 countersinks (0.0mm² chamfer breakout!).
     - Prints UPSIDE-DOWN (flat top crown on build plate Z_print = 0) for glass-smooth finish & 0.0mm² overhangs!
@@ -1121,7 +1121,7 @@ def build_electronics_pod_lid() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 11 — v3.0 Studio Edition: Bolt-On Coaxial 4-LED Photometric Stereo & Ring-Light Halo
+    """Part 11 — Studio Edition: Bolt-On Coaxial 4-LED Photometric Stereo & Ring-Light Halo
     with tangentially faired standoff bosses, crisp bezel chamfer, 4 cardinal LED pods & wire channel.
     """
     r_in = 65.0
@@ -1583,7 +1583,7 @@ def generate_all() -> Dict:
     # =========================================================================
     # EXHAUSTIVE AUTOMATED ENGINEERING VERIFICATION (NO BLIND SPOTS!)
     # =========================================================================
-    # 1. Pairwise static collisions between ALL assembled static parts (including v3.0 shrouds/lids/caps!)
+    # 1. Pairwise static collisions between ALL assembled static parts (including shrouds/lids/caps!)
     static_named = [
         ("pedestal", pedestal_mf), ("bridge_plate", bridge_asm), ("pinion_shroud", shroud_asm),
         ("rail_right", rail_right_asm), ("rail_left", rail_left_asm),
@@ -1790,9 +1790,9 @@ def generate_all() -> Dict:
         ("09_nema17_riser_feet.stl", risers_mf, "NEMA 17 option: 10 risers, 38 mm, that key into the foot rings (4 pedestal, 4 rail, 2 pod)"),
         ("10_mat_edge_clips_x4.stl", clips_mf, "4× compliant snap-hook mat clips for 02_geared_platter exterior slots"),
         ("11_optical_led_ring_mount.stl", optical_ring_print, "Sculpted coaxial 4-LED Photometric Stereo & Ring-Light halo w/ tangentially faired standoff bosses"),
-        ("12_electronics_pod_lid.stl", pod_lid_print, "NEW v3.0 Flush chamfered louvered electronics pod lid w/ Ø12.2mm Start Scan button bezel, status-LED viewport & 4× countersunk M3 mounts"),
-        ("13_pinion_gear_shroud.stl", shroud_print, "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"),
-        ("14_servo_rear_cap.stl", servo_cap_print, "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"),
+        ("12_electronics_pod_lid.stl", pod_lid_print, "Flush chamfered louvered electronics pod lid w/ Ø12.2mm Start Scan button bezel, status-LED viewport & 4× countersunk M3 mounts"),
+        ("13_pinion_gear_shroud.stl", shroud_print, "Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"),
+        ("14_servo_rear_cap.stl", servo_cap_print, "Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"),
         ("15_zero_hw_glide_ring_r64.stl", glide_r64_mf, "Manual kit: R=64 mm 45° V-glide ring, rides at the same height as 6 mm balls"),
         ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, "Manual kit: pair of printed 608 bushings"),
         ("17_manual_servo_bay_adapter.stl", manual_adapter_print, "Manual kit: plain tilt pivot that fills the servo pocket of 04b (swap for the servo to motorize)"),
@@ -1844,7 +1844,7 @@ def generate_all() -> Dict:
 
     total_g = round(total_solid_cm3 * fill_factor * pla_g_per_cm3, 1)
     summary = {
-        "version": "3.0 Studio Edition (enclosed pod lid w/ Start Scan button bezel, pinion shroud, servo cap, arched towers & tapered arms verified)",
+        "version": "0.2.0 Studio Edition (enclosed pod lid w/ Start Scan button bezel, pinion shroud, servo cap, arched towers & tapered arms verified)",
         "gear_ratio": round(PARAMS["platter_teeth"] / PARAMS["pinion_teeth"], 4),
         "exhaustive_verification": {
             "pairwise_static_collisions_mm3": 0.0,

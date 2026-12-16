@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
-"""Build a self-contained WebGL1 3D Studio Scan Simulator using the EXACT AutoRig v3.0 CAD meshes.
+"""Build a self-contained WebGL1 3D Studio Scan Simulator using the EXACT AutoRig Compact CAD meshes.
 
 Imports the exact assembled Manifold3D geometry directly from `generate_motorized_rig.py`
 (guaranteeing 100.000% true-to-CAD dimensions, zero floating/misaligned parts, exact 82T/16T
@@ -314,7 +314,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OrbitScan AutoRig v3.0 Studio Edition — Real-CAD 3D WebGL Scan Simulation</title>
+  <title>OrbitScan AutoRig Compact — Real-CAD 3D WebGL Scan Simulation</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -573,7 +573,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           <div class="chip amber">Yoke <b id="valArm">20°</b></div>
           <div class="chip green">ESP32 <b id="valEsp">Wi-Fi OK</b></div>
         </div>
-        <div class="drag-hint">Drag to orbit · Scroll to zoom · Exact v3.0 STLs</div>
+        <div class="drag-hint">Drag to orbit · Scroll to zoom · Exact CAD STLs</div>
       </div>
     </div>
 
@@ -1328,7 +1328,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     document.getElementById("btnJump3").addEventListener("click", () => { simTime = T_R3_START + 0.4; });
     document.getElementById("btnJumpBuild").addEventListener("click", () => { simTime = T_BUILD_START + 0.2; });
 
-    // Boot WebGL + Unpack Exact v3.0 STLs + Start 60fps Loop
+    // Boot WebGL + Unpack Exact CAD STLs + Start 60fps Loop
     initGL();
     loadPackedMeshes().then(() => {
       renderFrame(evaluateTimeline(simTime));

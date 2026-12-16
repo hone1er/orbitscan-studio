@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""ESP32 Motorized Lazy Susan + Servo Elevation Arm Controller (v3.0).
+"""ESP32 Motorized Lazy Susan + Servo Elevation Arm Controller (v0.2).
 
-Communicates over LAN Wi-Fi with the ESP32 OrbitScan AutoRig v3 firmware
+Communicates over LAN Wi-Fi with the ESP32 OrbitScan AutoRig firmware
 (http://orbitscan-rig.local or IP) AND includes a built-in virtual rig simulator
 (mock://simulator) for dry-run testing without hardware attached.
 
-v3.0 Features:
+Features:
 - SSRF-hardened URL validation (blocks metadata/link-local IPs & non-HTTP schemes)
 - Optional `X-OrbitScan-Token` shared-secret auth header (`ORBITSCAN_RIG_TOKEN`)
 - Fast bounded parallel LAN auto-discovery (`discover_rigs`)
@@ -51,7 +51,7 @@ class RigController:
         self.led_mask: int = 0
         self.busy: bool = False
         self.motor_type: str = "28BYJ-48"
-        self.fw_version: str = "3.0.0"
+        self.fw_version: str = "0.2.0"
         self.elev_mode: str = "servo"
         self.elevation_gear_ratio: float = 1.0
         self.elev_dir_invert: bool = False
@@ -265,7 +265,7 @@ class RigController:
             self.arm_deg = 20.0
             self.busy = False
             self.motor_type = "SIMULATED-28BYJ-48"
-            self.fw_version = "3.0.0-sim"
+            self.fw_version = "0.2.0-sim"
             self.hostname = "orbitscan-rig-sim.local"
             self.ip = "127.0.0.1"
             self.rssi = -42

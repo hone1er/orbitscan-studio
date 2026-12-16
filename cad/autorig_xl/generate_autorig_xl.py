@@ -1399,7 +1399,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     max_part_z = max(p["dimensions_mm"][2] for p in report_parts)
 
     summary = {
-        "version": "3.0 XL Large-Part Edition (Ø520mm modular platter, Ø450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
+        "version": "0.2.0 XL Large-Part Edition (Ø520mm modular platter, Ø450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
         "target_printer": printer_id,
         "target_bed_mm": [bed_x, bed_y, bed_z],
         "max_stl_footprint_mm": [max_part_x, max_part_y, max_part_z],

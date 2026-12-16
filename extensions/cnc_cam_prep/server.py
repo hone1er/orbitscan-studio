@@ -49,7 +49,7 @@ MANIFEST_PATH = HERE / "manifest.json"
 JOBS_DIR = Path(os.environ.get("CAM_EXT_JOBS_DIR", str(HERE / "_cam_jobs"))).resolve()
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="OrbitScan CNC Stock, DXF/SVG & CAM Prep", version="1.0.0")
+app = FastAPI(title="OrbitScan CNC Stock, DXF/SVG & CAM Prep", version="0.2.0")
 _JOBS: Dict[str, Dict[str, Any]] = {}
 
 # Standard metric plate/bar thicknesses (mm) for realistic stock rounding

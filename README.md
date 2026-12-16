@@ -1,6 +1,6 @@
 <div align="center">
 
-# OrbitScan Studio v3.0
+# OrbitScan Studio v0.2.0
 
 ### Open-Source Single-iPhone 3D Scanning, Open-Hardware Turntables (Up to **450 mm**), Multi-Extension Pipelines & CAD-Agnostic AI Mesh-to-CAD Studio
 
@@ -23,7 +23,7 @@
       <sub><strong>AutoRig XL (450 mm · WIP Untested)</strong> — Ø520 mm 8-wedge platter on six printed rollers, coaxial planetary NEMA 17 (PG10 10:1) + 15° home switch &amp; Landscape cradle (all parts ≤ 212 mm)</sub>
     </td>
     <td align="center" width="50%">
-      <img src="cad/motorized_rig/autorig_v3_studio_front.png" alt="OrbitScan AutoRig Compact v3.0 (202 mm Desktop Edition) — Front Studio Render" width="100%" />
+      <img src="cad/motorized_rig/autorig_v3_studio_front.png" alt="OrbitScan AutoRig Compact (202 mm Desktop Edition) — Front Studio Render" width="100%" />
       <br />
       <sub><strong>AutoRig Compact (202 mm · WIP Untested)</strong> — 100% support-free STLs (934 g manual / 1202 g motorized), Ø12 mm Start-Scan button &amp; coaxial 4-LED halo</sub>
     </td>
@@ -137,7 +137,7 @@ orbitscan-studio/
 │   ├── assembly_guides/         # Assembly steps that go into each kit's PRINT_GUIDE.md
 │   ├── kit_simulation.py        # Assembly, motion, fit and load checks for the manual and motorized builds
 │   └── print_plates/            # Pre-packed universal `220×220` `.3mf` bundles & `build_print_plates.py`
-├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v3.0.0 firmware
+├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v0.2.0 firmware
 ├── assets/calibration_mats/     # Printable `macro`, `standard`, and 3×3 tiled `xl_450` ArUco PDFs
 ├── docs/                        # `SETUP_GUIDE.md`, `EXTENSIONS.md`, `IOS_COMPANION.md`, `wiring/`
 ├── tools/                       # Motorized scan simulator & macOS LaunchAgent service scripts
