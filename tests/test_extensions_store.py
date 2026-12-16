@@ -56,6 +56,13 @@ def test_store_catalog_lists_official_and_community(isolated_store: TestClient) 
     assert items["shopify-pipeline"]["installed"] is False
     assert data["installed_count"] >= 6
 
+    # Ensure zero non-existent placeholder entries link back to generic docs/EXTENSIONS.md
+    for ext in data["extensions"]:
+        if not ext["bundled"]:
+            assert ext.get("repo_url") and "docs/EXTENSIONS.md" not in ext["repo_url"], (
+                f"Placeholder extension without real repo found in catalog: {ext['id']}"
+            )
+
 
 def test_remove_and_reinstall_official_bundled_extension(isolated_store: TestClient) -> None:
     # Remove official bundled webhook-example

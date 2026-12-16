@@ -2192,6 +2192,103 @@ def test_round7_mat_cropped_noisy_plates_and_preserve_reviewed_render(
     assert reviewed_png.read_bytes() == sentinel_bytes, "Reviewed rebuilt_cad_mm_views.png was overwritten!"
 
 
+def test_round7_openscad_isolation_verify_stale_review_and_camera_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Round-7 Blocker + Mediums #2-#5 + Minor:
+    - OpenSCAD `--allowedTools` omits `Bash(./bin/solidcraft:*)` and includes `Bash(openscad:*)`.
+    - `_verify_openscad_source_matches_stl` rejects mismatched/unexecuted `.scad` and passes matching `.scad`.
+    - Stale review verdicts in `ledger.jsonl` (old STL hash) become `stale` instead of carrying over to revisions.
+    - `*.camera.json` files are excluded from `editable_sources`.
+    - UI includes `cadConfirmScale1to1` and displays `bundle_blocking` reasons.
+    """
+    # 1. Adapter isolation in --allowedTools
+    scad_tools = cad_agent._build_claude_allowed_tools(cad_adapter="openscad")
+    assert "Bash(openscad:*)" in scad_tools
+    assert "Bash(./bin/solidcraft:*)" not in scad_tools
+    sc_tools = cad_agent._build_claude_allowed_tools(cad_adapter="solidcraft")
+    assert "Bash(./bin/solidcraft:*)" in sc_tools
+
+    # 2. Ground-truth OpenSCAD compilation verification (tested deterministically with mocked compiler)
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    sid = "scan_r7_scad"
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_r7_scad"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    scan_stl = out_dir / "calibrated_part_mm.stl"
+    rebuilt_stl = job_dir / "rebuilt_cad_mm.stl"
+    trimesh.creation.box(extents=[24.0, 16.0, 8.0]).export(scan_stl)
+    trimesh.creation.box(extents=[24.0, 16.0, 8.0]).export(rebuilt_stl)
+    (sdir / "session.json").write_text(json.dumps({"id": sid, "name": "R7 SCAD"}), encoding="utf-8")
+    (job_dir / "model.scad").write_text("cube([24, 16, 8], center=true);\n", encoding="utf-8")
+    (job_dir / "bracket.camera.json").write_text('{"fov": 45}', encoding="utf-8")
+
+    # 2a. Mismatched compiled STL (50x50x50 vs 24x16x8) MUST fail the OpenSCAD job!
+    monkeypatch.setattr(cad_agent, "_find_openscad", lambda: "/usr/bin/openscad")
+
+    def _fake_exec_mismatch(adapter, script_text, work_dir, output_stl_name="verify_openscad.stl", **_kw):
+        p = Path(work_dir) / output_stl_name
+        trimesh.creation.box(extents=[50.0, 50.0, 50.0]).export(p)
+        return {"output_stl": str(p)}
+
+    monkeypatch.setattr(cad_agent, "execute_cad_script", _fake_exec_mismatch)
+    j_bad = {"id": "cad_r7_scad", "scan_id": sid, "status": "running", "require_review": False, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=j_bad, job_id="cad_r7_scad", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job_dir, mesh_path=scan_stl, rebuilt_stl=rebuilt_stl,
+            part_name="R7 SCAD", cad_adapter="openscad", label="Claude Code",
+        )
+    )
+    assert j_bad["status"] == "failed"
+    assert j_bad["openscad_verified"] is False
+    assert "do not match" in (j_bad.get("error") or "")
+    assert "bracket.camera.json" not in j_bad["editable_sources"]
+    assert "model.scad" in j_bad["editable_sources"]
+
+    # 2b. Matching compiled STL passes AND stale review from a previous STL hash is marked 'stale' (never carried over!)
+    def _fake_exec_match(adapter, script_text, work_dir, output_stl_name="verify_openscad.stl", **_kw):
+        p = Path(work_dir) / output_stl_name
+        trimesh.creation.box(extents=[24.0, 16.0, 8.0]).export(p)
+        return {"output_stl": str(p)}
+
+    monkeypatch.setattr(cad_agent, "execute_cad_script", _fake_exec_match)
+    run_dir = job_dir / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    # Write a review event whose file hash is from an OLD pre-revision STL
+    (run_dir / "ledger.jsonl").write_text(
+        json.dumps({
+            "event": "review",
+            "verdict": "pass",
+            "reviewer": "old-reviewer",
+            "files": {str(rebuilt_stl.resolve()): "0" * 64},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    j_ok = {"id": "cad_r7_scad", "scan_id": sid, "status": "running", "require_review": True, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=j_ok, job_id="cad_r7_scad", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job_dir, mesh_path=scan_stl, rebuilt_stl=rebuilt_stl,
+            part_name="R7 SCAD", cad_adapter="openscad", label="Claude Code",
+            is_user_revision=True,
+        )
+    )
+    assert j_ok["openscad_verified"] is True
+    assert j_ok["review_verdict"] == "stale"
+    assert j_ok["review_passed"] is False
+    assert j_ok["verified_export"] is False
+
+    # 3. UI check: 1:1 mm scale confirmation checkbox + Export blocked reason display + honest offline store badge
+    html = Path("frontend/index.html").read_text(encoding="utf-8")
+    assert 'id="cadConfirmScale1to1"' in html
+    assert "Export blocked:" in html
+    assert "Added · Offline" in html
+
+
+
 
 
 
