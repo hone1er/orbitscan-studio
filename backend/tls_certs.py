@@ -69,10 +69,6 @@ def _is_link_local_ipv4(ip_str: str) -> bool:
         return False
 
 
-def _is_usable_local_ipv4(ip_str: str) -> bool:
-    return _is_routable_local_ipv4(ip_str)
-
-
 def _is_usb_link_local_candidate(
     device: str,
     port_name: str,
