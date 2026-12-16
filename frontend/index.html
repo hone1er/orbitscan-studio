@@ -1956,8 +1956,12 @@
           </div>
 
           <div class="field">
-            <label for="cadMeasurementMm">Optional 1-Measurement Scale Check (mm)</label>
-            <input id="cadMeasurementMm" type="number" step="0.1" min="1" placeholder="Optional — ArUco mat scale used automatically" />
+            <label for="cadMeasurementMm">Scale Check (mm) — Caliper Dimension or Confirm 1:1 mm</label>
+            <input id="cadMeasurementMm" type="number" step="0.1" min="1" placeholder="Enter 1 real mm dimension (optional if ArUco-calibrated or confirmed below)" />
+            <label class="check-pill" style="margin-top:6px;font-size:12px;">
+              <input id="cadConfirmScale1to1" type="checkbox" />
+              <span>Confirm mesh is already calibrated 1:1 mm (clears unconfirmed-scale export gate)</span>
+            </label>
           </div>
 
           <div class="field">
@@ -6289,8 +6293,8 @@
         card.className = "ext-store-card" + (item.installed ? " installed" : "");
         const tierLabel = item.tier === "official" ? "★ Official" : (item.tier === "custom" ? "🔌 Custom" : "🌐 Community");
         const tierClass = item.tier === "official" ? "b-a" : (item.tier === "custom" ? "b-muted" : "b-warn");
-        const statusLabel = item.connected ? "● Live" : (item.installed ? "✓ Installed" : "Available");
-        const statusClass = item.connected ? "b-pass" : (item.installed ? "b-a" : "b-muted");
+        const statusLabel = item.connected ? "● Live" : (item.installed ? "Added · Offline" : "Available");
+        const statusClass = item.connected ? "b-pass" : (item.installed ? "b-warn" : "b-muted");
         const tagsHtml = (item.tags || []).slice(0, 5).map(t => `<span class="ext-store-tag">#${escHtml(t)}</span>`).join("");
         const safeRepo = item.repo_url && /^https?:\/\//i.test(item.repo_url) ? item.repo_url : null;
         const showUrlEditor = !item.installed && !item.bundled;
@@ -9547,11 +9551,10 @@
       const isQaHeld = (statusKey === "completed" || statusKey === "failed") && job && job.promoted === false && job.deviation;
       const curIdx = isWaitingAgent ? 1 : (stageMap[stageKey] ?? -1);
       const isErr = ["error", "failed"].includes(statusKey);
-      // R6 Blocker #3: Stage 4 (Indep. Review) and Stage 5 (Verified Export) MUST reflect real review/bundle verdicts!
+      // R6 Blocker #3 & R7 Medium #3: Stage 4 (Indep. Review) and Stage 5 (Verified Export) MUST reflect real review/bundle verdicts
+      // and NEVER stay spinning as "active" once a job is completed!
       const hasReviewMeta = job && (job.review_verdict !== undefined || job.review_passed !== undefined);
-      const reviewVerdict = String(job?.review_verdict || "").toLowerCase();
       const reviewPassed = hasReviewMeta ? Boolean(job.review_passed) : true;
-      const reviewFailed = hasReviewMeta && (reviewVerdict === "changes" || reviewVerdict === "fail");
       const hasBundleMeta = job && (job.verified_export !== undefined || job.bundle_verified !== undefined);
       const exportVerified = hasBundleMeta
         ? Boolean(job.verified_export ?? (job.promoted && job.bundle_verified && reviewPassed))
@@ -9564,13 +9567,9 @@
           if (idx <= 2) {
             node.classList.add("done");
           } else if (idx === 3) {
-            if (reviewPassed) node.classList.add("done");
-            else if (reviewFailed) node.classList.add("error");
-            else node.classList.add("active");
+            node.classList.add(reviewPassed ? "done" : "error");
           } else if (idx === 4) {
-            if (exportVerified) node.classList.add("done");
-            else if (reviewFailed) node.classList.add("error");
-            else node.classList.add("active");
+            node.classList.add(exportVerified ? "done" : "error");
           }
         } else if (isQaHeld) {
           if (idx < 2) node.classList.add("done");
@@ -9717,6 +9716,13 @@
       if (dev && dev.p95_mm != null) {
         const medTxt = dev.cad_to_scan_median_mm != null ? `CAD→Scan med ${Number(dev.cad_to_scan_median_mm).toFixed(2)} mm · ` : "";
         parts.push(`Deviation: <b>${medTxt}P95 ${Number(dev.p95_mm).toFixed(2)} mm</b> (${escHtml(dev.grade || "checked")})`);
+      }
+      if (job.review_verdict && job.review_passed === false) {
+        parts.push(`<span style="color:#fbbf24;">Review: <b>${escHtml(job.review_verdict)}</b></span>`);
+      }
+      const blockingReasons = Array.isArray(job.bundle_blocking) ? job.bundle_blocking.filter(Boolean) : [];
+      if (blockingReasons.length && !job.verified_export) {
+        parts.push(`<span style="color:#fca5a5;">Export blocked: ${escHtml(blockingReasons.slice(0, 3).join(" · "))}</span>`);
       }
       if (job.error) parts.push(`<span style="color:#fca5a5;">Error: ${escHtml(job.error)}</span>`);
       sumEl.innerHTML = parts.length
@@ -10384,12 +10390,14 @@
         return;
       }
       const measRaw = document.getElementById("cadMeasurementMm").value.trim();
+      const confirmScale = Boolean(document.getElementById("cadConfirmScale1to1")?.checked);
       const payload = {
         scan_id: sid,
         part_name: document.getElementById("cadPartName").value.trim() || undefined,
         material: document.getElementById("cadMaterial").value || "PETG",
         notes: document.getElementById("cadNotes").value.trim() || undefined,
         real_measurement_mm: measRaw ? Number(measRaw) : undefined,
+        scale_confirmed: confirmScale || Boolean(measRaw),
         cad_adapter: selectedCadAdapter,
         ai_provider: document.getElementById("cadAiProvider").value,
         model: document.getElementById("cadAiModel").value.trim() || undefined,

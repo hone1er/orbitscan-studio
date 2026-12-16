@@ -114,38 +114,6 @@
       "tags": ["shopify", "ecommerce", "inventory", "storefront"],
       "repo_url": "https://github.com/hone1er/orbitscan-shopify-extension",
       "launch_cmd": "git clone https://github.com/hone1er/orbitscan-shopify-extension && python server.py (port 8560)"
-    },
-    {
-      "id": "octoprint-moonraker",
-      "name": "OctoPrint / Klipper Moonraker Bridge",
-      "version": "1.0.0",
-      "tier": "community",
-      "bundled": false,
-      "author": "OrbitScan Community",
-      "license": "AGPL-3.0-or-later",
-      "category": "slicer",
-      "icon": "📡",
-      "default_url": "http://127.0.0.1:8565",
-      "description": "Connect an HTTP OrbitScan adapter for uploading sliced jobs and triggering downstream pipeline events when a Klipper or OctoPrint print finishes.",
-      "tags": ["klipper", "moonraker", "octoprint", "printer"],
-      "repo_url": "https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md",
-      "launch_cmd": "Run an OrbitScan-compatible HTTP adapter on http://127.0.0.1:8565 (or enter its URL)"
-    },
-    {
-      "id": "erp-pdm-sync",
-      "name": "PLM / PDM & Inventory Sync Adapter",
-      "version": "1.0.0",
-      "tier": "community",
-      "bundled": false,
-      "author": "OrbitScan Community",
-      "license": "AGPL-3.0-or-later",
-      "category": "automation",
-      "icon": "📦",
-      "default_url": "http://127.0.0.1:8570",
-      "description": "Connect a local or LAN OrbitScan HTTP bridge to push STEP/STL revisions, BOM metadata, and batch lot numbers into InvenTree, Odoo, or internal ERP tools.",
-      "tags": ["inventree", "odoo", "plm", "erp", "bom"],
-      "repo_url": "https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md",
-      "launch_cmd": "Run an OrbitScan-compatible HTTP adapter on http://127.0.0.1:8570 (or enter its URL)"
     }
   ]
 }
