@@ -332,6 +332,7 @@ class HubState:
         self.all_local_ips: List[str] = [self.lan_ip] if self.lan_ip and self.lan_ip != "127.0.0.1" else []
         self.interfaces: List[Dict[str, Any]] = []
         self._net_cache_at: Optional[float] = None
+        self._net_refresh_task: Optional[asyncio.Task] = None
         self._fw_probe_cache: Optional[tuple[float, Optional[bool], Optional[bool], Optional[bool], bool]] = None
         self.last_remote_client: Optional[Dict[str, Any]] = None
         self.last_remote_by_transport: Dict[str, Dict[str, Any]] = {}
@@ -656,6 +657,13 @@ class HubState:
             if host and host not in ("127.0.0.1", "localhost") and host not in hosts:
                 hosts.append(host)
         return [f"{self.protocol}://{host}:{self.port}" for host in hosts]
+
+    def refresh_network_soon(self, max_age_s: float = 10.0) -> None:
+        """Re-check Wi-Fi/USB-C addresses in the background, so phones hear about them with no Studio page open."""
+        fresh = self._net_cache_at is not None and time.monotonic() - self._net_cache_at < max_age_s
+        if fresh or (self._net_refresh_task is not None and not self._net_refresh_task.done()):
+            return
+        self._net_refresh_task = asyncio.create_task(asyncio.to_thread(self.refresh_network_state))
 
     def live_view_active(self, session_id: str) -> bool:
         """Live view runs only when switched on AND someone has the Studio page open to watch it."""
@@ -2064,6 +2072,8 @@ async def delete_session(session_id: str) -> Dict:
     sdir = _session_dir(session_id)
     if not sdir.is_dir() or not (sdir / "session.json").is_file():
         raise HTTPException(status_code=404, detail="Session not found")
+
+    hub.live_view_sessions.discard(session_id)
 
     # M3: Cancel any running CAD agent jobs for this session BEFORE deleting files
     try:
@@ -4656,8 +4666,11 @@ async def websocket_endpoint(
                     "server_time_ms": _now_ms(),
                 }))
                 # Keep paired phones up to date on where to find Studio, e.g. after USB-C is plugged in
+                if "addresses_sent" not in meta:
+                    continue
+                hub.refresh_network_soon()
                 addresses = hub.studio_addresses()
-                if "addresses_sent" in meta and meta["addresses_sent"] != addresses:
+                if meta["addresses_sent"] != addresses:
                     meta["addresses_sent"] = addresses
                     await ws.send_text(json.dumps({"type": "studio_addresses", "addresses": addresses}))
             elif mtype == "hello" and meta["role"] == "single":
@@ -4728,6 +4741,9 @@ async def websocket_endpoint(
         pass
     finally:
         hub.clients.get(session_id, {}).pop(ws, None)
+        live_task = meta.get("live_task")
+        if live_task is not None:
+            live_task.cancel()
         await hub.broadcast_devices(session_id)
         await hub.sync_live_view(session_id)
 
@@ -4738,8 +4754,9 @@ def run_server() -> None:
     load_repo_dotenv()
     host = os.environ.get("ORBITSCAN_HOST", "0.0.0.0").strip() or "0.0.0.0"
     port = int(os.environ.get("ORBITSCAN_PORT", "8443"))
-    # Notice within ~15 s when a phone drops off without saying goodbye (cable pulled, out of Wi-Fi range)
-    ws_keepalive: Dict[str, Any] = {"ws_ping_interval": 5.0, "ws_ping_timeout": 10.0}
+    # Notice within ~25 s when a phone drops off without saying goodbye (cable pulled, out of Wi-Fi range),
+    # while leaving enough time for busy Wi-Fi and heavy mesh work
+    ws_keepalive: Dict[str, Any] = {"ws_ping_interval": 5.0, "ws_ping_timeout": 20.0}
     no_tls = os.environ.get("ORBITSCAN_NO_TLS", "0") == "1"
     hub.refresh_network_state(force=True)
     lan_ip = hub.lan_ip
