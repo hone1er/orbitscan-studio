@@ -981,8 +981,13 @@ def _triangulate_polygon_with_holes_cdt(
         return None
 
 
-def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    """Close open boundary loops cleanly, capping nested base loops as annular rings so through-holes stay open."""
+def _cap_open_boundary_loops(mesh: trimesh.Trimesh, *, skirt_drop: float = 0.0) -> trimesh.Trimesh:
+    """Close open boundary loops cleanly, capping nested base loops as annular rings so through-holes stay open.
+
+    When `skirt_drop > 0`, extrudes each base boundary loop down to a fresh duplicate vertex ring at
+    `z_min - skirt_drop` via a manifold quad skirt before running CDT capping — mathematically preventing
+    4-incident chord-edge collisions and pinched-vertex merges on rough/noisy mat-cropped scans.
+    """
     from shapely.geometry import Point, Polygon
 
     m = mesh.copy()
@@ -1008,7 +1013,8 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
         pts = verts[loop]
         z_rel = pts[:, 2] - z_min
         if float(np.percentile(z_rel, 90)) <= base_p90_tol and float(np.median(z_rel)) <= base_med_tol:
-            verts[loop, 2] = z_min
+            if skirt_drop <= 0.0:
+                verts[loop, 2] = z_min
             base_loops.append(loop)
         else:
             other_loops.append(loop)
@@ -1040,7 +1046,8 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
                         if not op.is_empty and op.area > 1e-8:
                             rep = op.representative_point()
                             if any(bp.area > op.area * 1.01 and bp.contains(rep) for bp in outer_base_polys):
-                                verts[ol, 2] = z_min
+                                if skirt_drop <= 0.0:
+                                    verts[ol, 2] = z_min
                                 base_loops.append(ol)
                                 promoted = True
                     except Exception:
@@ -1051,6 +1058,44 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
 
     # Group base loops by 2D containment depth so inner through-holes are punched out of outer base rings!
     if base_loops:
+        if skirt_drop > 0.0:
+            # Build a clean manifold quad skirt from each original base loop down to a fresh duplicate ring
+            # at z_cap = z_min - skirt_drop so bottom-cap chords NEVER share vertices/edges with noisy walls.
+            z_cap = z_min - float(skirt_drop)
+            dir_edges: set[tuple[int, int]] = set()
+            for a, b, c in faces:
+                ia, ib, ic = int(a), int(b), int(c)
+                dir_edges.add((ia, ib))
+                dir_edges.add((ib, ic))
+                dir_edges.add((ic, ia))
+            extra_verts: list[np.ndarray] = [verts]
+            next_v = len(verts)
+            skirt_loops: list[list[int]] = []
+            for lp in base_loops:
+                k = len(lp)
+                xy = _smooth_2d_loop_until_simple(verts[lp, :2], max_iters=10, alpha=0.35)
+                centroid = xy.mean(axis=0)
+                deltas = centroid - xy
+                norms = np.maximum(np.linalg.norm(deltas, axis=1, keepdims=True), 1e-6)
+                # Tiny 0.02mm inward nudge toward each loop centroid separates any pinched shared vertices in float32 STL
+                xy = xy + 0.02 * (deltas / norms)
+                ring_pts = np.column_stack([xy, np.full(k, z_cap, dtype=np.float64)])
+                extra_verts.append(ring_pts)
+                new_lp = list(range(next_v, next_v + k))
+                next_v += k
+                skirt_loops.append(new_lp)
+                for i in range(k):
+                    u, v = lp[i], lp[(i + 1) % k]
+                    un, vn = new_lp[i], new_lp[(i + 1) % k]
+                    if (u, v) in dir_edges:
+                        new_faces.append([v, u, un])
+                        new_faces.append([v, un, vn])
+                    else:
+                        new_faces.append([u, v, vn])
+                        new_faces.append([u, vn, un])
+            verts = np.vstack(extra_verts)
+            base_loops = skirt_loops
+
         polys: list[Polygon | None] = []
         areas: list[float] = []
         for loop in base_loops:
@@ -1394,16 +1439,25 @@ def close_mesh_watertight(
             m = capped
             method = "planar_earclip_cap"
         else:
-            # Try filling any remaining small non-base pinholes on top of the annularly-capped mesh FIRST
-            capped_filled = capped.copy()
-            try:
-                trimesh.repair.fill_holes(capped_filled)
-                trimesh.repair.fix_normals(capped_filled)
-            except Exception:
-                pass
-            if _is_watertight_after_stl_f32(capped_filled):
-                m = capped_filled
+            # Noisy/mat-cropped scans can have 4-incident chord collisions or pinched vertices on direct capping;
+            # retry with a 0.15 mm manifold skirt + smoothed CDT ring before falling back to fill_holes/level-set!
+            capped_skirt = _cap_open_boundary_loops(m, skirt_drop=0.15)
+            if _is_watertight_after_stl_f32(capped_skirt):
+                m = capped_skirt
                 method = "planar_earclip_cap"
+            else:
+                # Try filling any remaining small non-base pinholes on top of the annularly-capped mesh FIRST
+                for cand_cap in (capped_skirt, capped):
+                    capped_filled = cand_cap.copy()
+                    try:
+                        trimesh.repair.fill_holes(capped_filled)
+                        trimesh.repair.fix_normals(capped_filled)
+                    except Exception:
+                        pass
+                    if _is_watertight_after_stl_f32(capped_filled):
+                        m = capped_filled
+                        method = "planar_earclip_cap"
+                        break
 
     if method == "open":
         try:
