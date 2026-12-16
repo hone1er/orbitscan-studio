@@ -1320,11 +1320,16 @@ def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool], Optional[bo
                     shell=False,
                 )
                 apps_out = (apps_res.stdout or "") + "\n" + (apps_res.stderr or "")
-                exe_cands = list(dict.fromkeys([
+                exe_cands = [
                     os.path.abspath(sys.executable),
                     os.path.realpath(sys.executable),
-                ]))
-                python_allowed = _parse_socketfilterfw_app_allowed(apps_out, exe_cands)
+                ]
+                # On macOS framework Python builds (Homebrew / python.org), socketfilterfw tracks
+                # `<base_prefix>/Resources/Python.app` rather than `<base_prefix>/bin/python3.x`.
+                fw_app = Path(sys.base_prefix) / "Resources" / "Python.app"
+                if fw_app.exists():
+                    exe_cands.extend([os.path.abspath(str(fw_app)), os.path.realpath(str(fw_app))])
+                python_allowed = _parse_socketfilterfw_app_allowed(apps_out, list(dict.fromkeys(exe_cands)))
             except Exception:
                 python_allowed = None
         return fw_enabled, stealth, python_allowed
