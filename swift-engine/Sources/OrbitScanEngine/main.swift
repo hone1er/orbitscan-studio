@@ -19,6 +19,7 @@ struct EngineOptions {
     var visionMask: Bool = false
     var maskDilateFrac: Double = 0.015
     var useDepthSidecars: Bool = false
+    var exportUsdz: Bool = false
     var checkOnly: Bool = false
 }
 
@@ -56,6 +57,7 @@ func parseArgs() -> EngineOptions? {
     var visionMask = false
     var maskDilateFrac = 0.015
     var useDepth = false
+    var exportUsdz = false
 
     var i = 0
     while i < args.count {
@@ -90,6 +92,8 @@ func parseArgs() -> EngineOptions? {
             }
         case "--use-depth-sidecars":
             useDepth = true
+        case "--export-usdz":
+            exportUsdz = true
         default:
             break
         }
@@ -99,7 +103,7 @@ func parseArgs() -> EngineOptions? {
     guard let inP = inputPath, let outP = outputPath else {
         emitJSON([
             "event": "error",
-            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars]"
+            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz]"
         ])
         return nil
     }
@@ -127,7 +131,8 @@ func parseArgs() -> EngineOptions? {
         objectMasking: masking || visionMask,
         visionMask: visionMask,
         maskDilateFrac: maskDilateFrac,
-        useDepthSidecars: useDepth
+        useDepthSidecars: useDepth,
+        exportUsdz: exportUsdz
     )
 }
 
@@ -596,13 +601,16 @@ struct OrbitScanEngineMain {
             exit(1)
         }
 
-        // Request textured OBJ folder at full requested detail (for ArUco ortho metrology + STL/CAD export)
-        // AND lightweight USDZ preview so RealityKit never meshes full/high detail twice.
-        let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
-        let requests: [PhotogrammetrySession.Request] = [
-            .modelFile(url: objDir, detail: opts.detail),
-            .modelFile(url: usdzURL, detail: usdzDetail)
+        // Request textured OBJ folder at the requested detail (for ArUco ortho metrology + STL/CAD export).
+        // Only run a second USDZ mesh/texture pass when --export-usdz is explicitly requested so
+        // RealityKit never wastes CPU/RAM meshing and baking textures twice by default.
+        var requests: [PhotogrammetrySession.Request] = [
+            .modelFile(url: objDir, detail: opts.detail)
         ]
+        if opts.exportUsdz {
+            let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
+            requests.append(.modelFile(url: usdzURL, detail: usdzDetail))
+        }
 
         var completedCount = 0
         var invalidSamples = 0
@@ -617,13 +625,16 @@ struct OrbitScanEngineMain {
                     switch output {
                     case .processingComplete:
                         if completedCount > 0 && requestErrors.isEmpty {
-                            emitJSON([
+                            var donePayload: [String: Any] = [
                                 "event": "completed",
                                 "obj_dir": objDir.path,
-                                "usdz_path": usdzURL.path,
                                 "invalid_samples": invalidSamples,
                                 "skipped_samples": skippedSamples
-                            ])
+                            ]
+                            if opts.exportUsdz {
+                                donePayload["usdz_path"] = usdzURL.path
+                            }
+                            emitJSON(donePayload)
                         } else {
                             emitJSON([
                                 "event": "failed",

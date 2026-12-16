@@ -3711,6 +3711,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     auto_reconstruct = bool(payload.get("auto_reconstruct", True))
     dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
+    recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
 
     # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
     hub.rig._stop_requested = False
@@ -3720,6 +3721,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "status": "running",
         "stop_requested": False,
         "dry_run": dry_run,
+        "cpu_mode": recon_cpu_mode,
         "elevation_angles": elevation_angles,
         "shots_per_ring": shots_per_ring,
         "ring_index": 0,
@@ -3922,7 +3924,14 @@ async def _run_auto_scan_loop(
             if len(usable) >= 6:
                 state["message"] = "Capture done — launching Apple Silicon GPU 3D reconstruction automatically!"
                 await push()
-                await start_reconstruction(session_id, {"detail": recon_detail, "sensitivity": "high"})
+                await start_reconstruction(
+                    session_id,
+                    {
+                        "detail": recon_detail,
+                        "sensitivity": "high",
+                        "cpu_mode": state.get("cpu_mode"),
+                    },
+                )
     except Exception as exc:
         state["status"] = "failed"
         state["message"] = f"Auto-Scan error: {exc}"
@@ -3970,6 +3979,10 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     if detail not in ("preview", "reduced", "medium", "full", "raw"):
         detail = "full"
     sensitivity = "high" if payload.get("sensitivity", "high") == "high" else "normal"
+    cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+    export_usdz = bool(
+        payload.get("export_usdz", os.environ.get("ORBITSCAN_EXPORT_USDZ", "").strip().lower() in ("1", "true", "yes"))
+    )
     include_rejected = bool(payload.get("include_rejected", False))
     use_lens_undistort = bool(payload.get("use_lens_undistort", True))
     try:
@@ -3982,19 +3995,14 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     # for exact ortho ArUco millimeter metrology.
     # In handheld (no-mat) mode, keep RealityKit masking OFF by default so textured
     # background surfaces (carpet/tables) provide rock-solid SfM camera alignment even
-    # on low-texture white/black plastic, upgrade default 'full' -> 'raw' for dense
-    # foreground face budget, and let our surgical 3D plane-removal + foreground extractor
-    # isolate a clean watertight solid!
+    # on low-texture white/black plastic, while honoring the user's selected detail level
+    # (never silently upgrading 'full' to un-decimated 'raw', which burns 10x CPU/RAM).
     frames_with_mat = sum(
         1 for f in data["frames"]
         if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
     )
     has_mat = frames_with_mat >= 3
     handheld_mode = not has_mat
-    if handheld_mode and engine == "realitykit" and detail == "full" and payload.get("detail") is None:
-        detail = "raw"
-    elif handheld_mode and engine == "realitykit" and detail == "full" and bool(payload.get("handheld_high_density", True)):
-        detail = "raw"
     vision_mask = bool(payload.get("vision_mask", False))
     object_masking = bool(payload.get("object_masking", vision_mask))
     enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
@@ -4028,6 +4036,7 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         "progress": 0.02,
         "engine": engine,
         "detail": detail,
+        "cpu_mode": cpu_mode,
         "usable_frames": len(selected_frames),
         "started_at": time.time(),
         "elapsed_s": 0.0,
@@ -4050,6 +4059,8 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
             enhance_low_light=enhance_low_light,
             use_lens_undistort=use_lens_undistort,
             z_crop_mm=z_crop_mm,
+            cpu_mode=cpu_mode,
+            export_usdz=export_usdz,
         )
     )
     hub.active_tasks[session_id] = task
@@ -4167,6 +4178,51 @@ def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count:
     )
 
 
+_RECON_CPU_MODE_LABELS: Dict[str, str] = {
+    "eco": "low CPU / efficiency cores",
+    "balanced": "balanced / background priority",
+    "max": "max speed / all cores",
+}
+
+
+def _normalize_recon_cpu_mode(raw: Any = None) -> str:
+    candidate = str(raw if raw is not None else os.environ.get("ORBITSCAN_RECON_CPU_MODE", "eco")).strip().lower()
+    if candidate in ("eco", "low", "quiet", "background", "ecores"):
+        return "eco"
+    if candidate in ("balanced", "normal", "utility", "auto"):
+        return "balanced"
+    if candidate in ("max", "fast", "full", "high", "unlimited"):
+        return "max"
+    return "eco"
+
+
+def _wrap_recon_subprocess_cmd(cmd: List[str], cpu_mode: str = "eco") -> List[str]:
+    """Apply OS CPU scheduling politeness so photogrammetry does not starve the Mac.
+
+    - ``eco``: on macOS runs under ``taskpolicy -b`` (Apple Silicon Efficiency cores only)
+      plus ``nice -n 15``, capping total CPU usage and keeping fans quiet.
+    - ``balanced``: on macOS runs under ``taskpolicy -c utility`` plus ``nice -n 15``,
+      using spare CPU headroom while yielding immediately to interactive apps.
+    - ``max``: runs unwrapped at full interactive priority.
+    """
+    mode = _normalize_recon_cpu_mode(cpu_mode)
+    if mode == "max":
+        return list(cmd)
+
+    prefix: List[str] = []
+    if sys.platform == "darwin":
+        taskpolicy_bin = shutil.which("taskpolicy") or ("/usr/sbin/taskpolicy" if Path("/usr/sbin/taskpolicy").exists() else None)
+        if taskpolicy_bin:
+            if mode == "eco":
+                prefix.extend([taskpolicy_bin, "-b"])
+            else:
+                prefix.extend([taskpolicy_bin, "-c", "utility"])
+    nice_bin = shutil.which("nice") or ("/usr/bin/nice" if Path("/usr/bin/nice").exists() else None)
+    if nice_bin:
+        prefix.extend([nice_bin, "-n", "15"])
+    return prefix + list(cmd)
+
+
 async def _run_reconstruction_pipeline(
     session_id: str,
     selected_frames: List[Dict],
@@ -4178,6 +4234,8 @@ async def _run_reconstruction_pipeline(
     z_crop_mm: float,
     vision_mask: bool = False,
     enhance_low_light: bool = False,
+    cpu_mode: str = "eco",
+    export_usdz: bool = False,
 ) -> None:
     sdir = _session_dir(session_id)
     stage_dir = sdir / "recon_input"
@@ -4217,7 +4275,8 @@ async def _run_reconstruction_pipeline(
         data = _load_session(session_id)
         lens_profile = data.get("lens_profile") if use_lens_undistort else None
         staged_names: Dict[str, str] = {}
-        stage_sem = asyncio.Semaphore(min(6, os.cpu_count() or 4))
+        stage_workers = 2 if cpu_mode == "eco" else (min(4, os.cpu_count() or 4) if cpu_mode == "balanced" else min(6, os.cpu_count() or 4))
+        stage_sem = asyncio.Semaphore(stage_workers)
 
         async def _stage_one(f: Dict) -> tuple[bool, bool, bool]:
             src = sdir / "frames" / f["filename"]
@@ -4297,11 +4356,14 @@ async def _run_reconstruction_pipeline(
             job["log"].append(f"COLMAP dense mesh complete: {colmap_res['mesh_path']}")
             await push_job()
         else:
-            # Run Apple Silicon GPU PhotogrammetrySession CLI
+            # Run Apple Silicon PhotogrammetrySession CLI
             job["stage"] = "photogrammetry"
             job["engine_stage"] = "photogrammetry"
             _set_progress(0.12)
-            job["log"].append(f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={sensitivity})...")
+            cpu_label = _RECON_CPU_MODE_LABELS.get(cpu_mode, cpu_mode)
+            job["log"].append(
+                f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={sensitivity}, cpu={cpu_mode} [{cpu_label}])..."
+            )
             await push_job()
 
             cmd = [
@@ -4316,9 +4378,12 @@ async def _run_reconstruction_pipeline(
             ]
             if has_any_depth_sidecar:
                 cmd.append("--use-depth-sidecars")
+            if export_usdz:
+                cmd.append("--export-usdz")
+            launch_cmd = _wrap_recon_subprocess_cmd(cmd, cpu_mode=cpu_mode)
 
             proc = await asyncio.create_subprocess_exec(
-                *cmd,
+                *launch_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

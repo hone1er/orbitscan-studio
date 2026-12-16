@@ -369,3 +369,61 @@ def test_rescale_session_endpoint_and_honest_handheld_coaching(tmp_path: Path, m
         rescale_session_mesh(out_dir, known_dimension_mm=float("nan"))
     with pytest.raises(ValueError):
         rescale_session_mesh(out_dir, known_dimension_mm=float("inf"))
+
+
+def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Handheld builds must honor requested detail (never silently upgrade full -> raw)
+    and apply OS CPU throttling (taskpolicy/nice) according to cpu_mode."""
+    import sys
+
+    from fastapi.testclient import TestClient
+    import backend.server as srv
+
+    assert srv._normalize_recon_cpu_mode("eco") == "eco"
+    assert srv._normalize_recon_cpu_mode("balanced") == "balanced"
+    assert srv._normalize_recon_cpu_mode("max") == "max"
+    assert srv._normalize_recon_cpu_mode("unknown-mode") == "eco"
+
+    base_cmd = ["/usr/bin/true", "--detail", "full"]
+    assert srv._wrap_recon_subprocess_cmd(base_cmd, "max") == base_cmd
+    eco_cmd = srv._wrap_recon_subprocess_cmd(base_cmd, "eco")
+    bal_cmd = srv._wrap_recon_subprocess_cmd(base_cmd, "balanced")
+    if sys.platform == "darwin":
+        assert "-b" in eco_cmd
+        assert "-c" in bal_cmd and "utility" in bal_cmd
+    assert eco_cmd[-len(base_cmd):] == base_cmd
+    assert bal_cmd[-len(base_cmd):] == base_cmd
+
+    # Verify start_reconstruction in handheld mode keeps detail='full' (no silent 'raw')
+    # and defaults export_usdz=False, cpu_mode='eco'.
+    monkeypatch.setattr(srv, "SCANS_DIR", tmp_path)
+    fake_engine = tmp_path / "orbitscan-engine"
+    fake_engine.write_text("#!/bin/sh\nexit 0\n")
+    fake_engine.chmod(0o755)
+    monkeypatch.setattr(srv, "SWIFT_ENGINE_BIN", fake_engine)
+
+    captured: dict = {}
+
+    async def _fake_pipeline(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(srv, "_run_reconstruction_pipeline", _fake_pipeline)
+
+    client = TestClient(srv.app)
+    sid = client.post("/api/sessions", json={"name": "Handheld Detail Guard", "preset": "standard"}).json()["id"]
+    sdir = tmp_path / sid
+    sdata = json.loads((sdir / "session.json").read_text())
+    sdata["frames"] = [
+        {"id": f"f{i}", "filename": f"shot_{i:03d}.jpg", "analysis": {"verdict": "ok", "pose": {"detected_markers": 0}}}
+        for i in range(8)
+    ]
+    (sdir / "session.json").write_text(json.dumps(sdata))
+
+    r = client.post(f"/api/sessions/{sid}/reconstruct", json={"detail": "full"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["detail"] == "full"
+    assert body["cpu_mode"] == "eco"
+    assert captured["detail"] == "full"
+    assert captured["cpu_mode"] == "eco"
+    assert captured["export_usdz"] is False

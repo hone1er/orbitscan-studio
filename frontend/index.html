@@ -1647,10 +1647,18 @@
             <div class="row">
               <label for="reconDetail" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">Mesh Detail</label>
               <select id="reconDetail">
-                <option value="raw">Raw (Max CAD Detail · ~2–5 min)</option>
-                <option value="full" selected>Full (High Detail · ~1–3 min)</option>
-                <option value="medium">Balanced (Medium · ~30–90s)</option>
+                <option value="full" selected>Full (High Detail · ~1–2 min)</option>
+                <option value="medium">Balanced (Medium · ~30–60s)</option>
                 <option value="preview">Preview (Quick Check · ~15–30s)</option>
+                <option value="raw">Raw (Un-decimated · Heavy CPU/RAM · ~3–10 min)</option>
+              </select>
+            </div>
+            <div class="row">
+              <label for="reconCpuMode" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">CPU Usage</label>
+              <select id="reconCpuMode">
+                <option value="eco" selected>Low CPU (Efficiency Cores · Quiet Mac)</option>
+                <option value="balanced">Balanced (Yield to Other Apps)</option>
+                <option value="max">Max Speed (All CPU Cores)</option>
               </select>
             </div>
             <div class="row" style="gap:8px;">
@@ -5576,6 +5584,7 @@
           auto_reconstruct: isSimDryRun ? false : document.getElementById("chkAutoRecon").checked,
           auto_connect_rig: true,
           detail: document.getElementById("reconDetail").value,
+          cpu_mode: document.getElementById("reconCpuMode")?.value || "eco",
         }),
       });
       if (!res.ok) {
@@ -5622,9 +5631,21 @@
       else startMotorizedAutoScan(false);
     });
 
+    const reconCpuModeEl = document.getElementById("reconCpuMode");
+    if (reconCpuModeEl) {
+      const savedCpuMode = localStorage.getItem("orbitscan_recon_cpu_mode");
+      if (savedCpuMode && ["eco", "balanced", "max"].includes(savedCpuMode)) {
+        reconCpuModeEl.value = savedCpuMode;
+      }
+      reconCpuModeEl.addEventListener("change", () => {
+        localStorage.setItem("orbitscan_recon_cpu_mode", reconCpuModeEl.value);
+      });
+    }
+
     async function startReconstructionWithDetail(detailOverride = null) {
       if (!currentSession) return;
       const detail = detailOverride || document.getElementById("reconDetail").value;
+      const cpuMode = document.getElementById("reconCpuMode")?.value || "eco";
       if (detailOverride) {
         document.getElementById("reconDetail").value = detailOverride;
       }
@@ -5636,6 +5657,7 @@
         body: JSON.stringify({
           engine: document.getElementById("reconEngine").value,
           detail,
+          cpu_mode: cpuMode,
           sensitivity: "high",
           z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
           use_lens_undistort: document.getElementById("chkLensUndistort").checked,
@@ -5647,7 +5669,7 @@
         return;
       }
       renderJob(await res.json());
-      showToast("GPU Reconstruction started", `Building calibrated millimeter mesh (${detail})…`, "info");
+      showToast("3D Reconstruction started", `Building calibrated millimeter mesh (${detail}, CPU: ${cpuMode})…`, "info");
     }
 
     document.getElementById("btnReconstruct").addEventListener("click", () => startReconstructionWithDetail());
