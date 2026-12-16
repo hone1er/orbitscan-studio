@@ -4364,46 +4364,79 @@
       btnClean.style.display = rejected > 0 ? "inline-block" : "none";
       btnClean.textContent = `Clean ${rejected} Blurry`;
 
-      filmstrip.innerHTML = "";
-      if (frames.length === 0) {
-        filmstrip.innerHTML = `<div class="filmstrip-empty">
-          <div style="font-weight:700;color:var(--text);margin-bottom:4px;">No photos captured yet</div>
-          <div style="font-size:11.5px;">Scan the QR code with your iPhone, start an ESP32 Auto-Scan, or drag &amp; drop 48MP HEIC/JPG photos right here.</div>
-        </div>`;
-      } else {
-        [...frames].reverse().forEach(f => {
-          const verdict = f.analysis?.verdict || "pass";
-          const q = f.analysis?.quality || {};
-          const qScore = f.analysis?.quality_score;
-          const p = f.analysis?.pose || {};
-          const elev = p.elevation_deg;
-          const bandLabel = elev == null ? "48MP" : (elev < 30 ? "Low" : (elev < 48 ? "Mid" : "High"));
-          const bandCls = elev == null ? "b-a" : (elev < 30 ? "b-a" : (elev < 48 ? "b-b" : "b-pass"));
-          const card = document.createElement("div");
-          card.className = `frame-card ${verdict}`;
-          card.innerHTML = `
-            <button class="del-btn" aria-label="Delete frame" title="Delete frame" data-id="${escHtml(f.id)}">×</button>
-            <img src="${escHtml(f.thumb_url)}" loading="lazy" alt="Frame" />
-            <div class="frame-meta">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span class="badge ${bandCls}">${bandLabel}</span>
-                <span class="badge b-${verdict}">${qScore != null ? qScore + "/100" : verdict.toUpperCase()}</span>
-              </div>
-              <div style="color:var(--muted);">
-                ${escHtml(f.pair_id || "shot")} · ${p.detected_markers ?? 0} mk · ${elev != null ? elev + "°" : "--"}
-              </div>
-              <div style="color:var(--muted);">
-                Sharp ${Math.round(q.sharpness_global ?? 0)} · Glare ${q.specular_clip_pct ?? 0}%
-              </div>
-            </div>
-          `;
-          card.querySelector(".del-btn").addEventListener("click", async () => {
-            const resp = await projectFetch(`/api/sessions/${encodeURIComponent(s.id)}/frames/${encodeURIComponent(f.id)}`, { method: "DELETE" });
-            if (!resp.ok) showToast("Delete failed", `HTTP ${resp.status}`, "error");
-            else await refreshProject();
-          });
-          filmstrip.appendChild(card);
+      if (!filmstrip.dataset.delWired) {
+        filmstrip.dataset.delWired = "1";
+        filmstrip.addEventListener("click", async (ev) => {
+          const btn = ev.target?.closest?.(".del-btn");
+          if (!btn || !currentSession?.id) return;
+          const fid = btn.dataset.id;
+          if (!fid) return;
+          const resp = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/frames/${encodeURIComponent(fid)}`, { method: "DELETE" });
+          if (!resp.ok) showToast("Delete failed", `HTTP ${resp.status}`, "error");
+          else await refreshProject();
         });
+      }
+
+      if (frames.length === 0) {
+        if (filmstrip.dataset.sessionId !== s.id || !filmstrip.querySelector(".filmstrip-empty")) {
+          filmstrip.innerHTML = `<div class="filmstrip-empty">
+            <div style="font-weight:700;color:var(--text);margin-bottom:4px;">No photos captured yet</div>
+            <div style="font-size:11.5px;">Scan the QR code with your iPhone, start an ESP32 Auto-Scan, or drag &amp; drop 48MP HEIC/JPG photos right here.</div>
+          </div>`;
+        }
+        filmstrip.dataset.sessionId = s.id;
+      } else {
+        if (filmstrip.dataset.sessionId !== s.id || filmstrip.querySelector(".filmstrip-empty")) {
+          filmstrip.innerHTML = "";
+          filmstrip.dataset.sessionId = s.id;
+        }
+        const existingCards = new Map();
+        filmstrip.querySelectorAll(".frame-card[data-frame-id]").forEach(el => {
+          existingCards.set(el.dataset.frameId, el);
+        });
+        const orderedFrames = [...frames].reverse();
+        const wantedIds = new Set(orderedFrames.map(f => String(f.id)));
+        existingCards.forEach((el, id) => {
+          if (!wantedIds.has(id)) el.remove();
+        });
+        let anchor = filmstrip.firstElementChild;
+        for (const f of orderedFrames) {
+          const fid = String(f.id);
+          let card = existingCards.get(fid);
+          if (!card) {
+            const verdict = f.analysis?.verdict || "pass";
+            const q = f.analysis?.quality || {};
+            const qScore = f.analysis?.quality_score;
+            const p = f.analysis?.pose || {};
+            const elev = p.elevation_deg;
+            const bandLabel = elev == null ? "48MP" : (elev < 30 ? "Low" : (elev < 48 ? "Mid" : "High"));
+            const bandCls = elev == null ? "b-a" : (elev < 30 ? "b-a" : (elev < 48 ? "b-b" : "b-pass"));
+            card = document.createElement("div");
+            card.className = `frame-card ${verdict}`;
+            card.dataset.frameId = fid;
+            card.innerHTML = `
+              <button class="del-btn" aria-label="Delete frame" title="Delete frame" data-id="${escHtml(fid)}">×</button>
+              <img src="${escHtml(f.thumb_url)}" loading="lazy" decoding="async" alt="Frame" />
+              <div class="frame-meta">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span class="badge ${bandCls}">${bandLabel}</span>
+                  <span class="badge b-${verdict}">${qScore != null ? qScore + "/100" : verdict.toUpperCase()}</span>
+                </div>
+                <div style="color:var(--muted);">
+                  ${escHtml(f.pair_id || "shot")} · ${p.detected_markers ?? 0} mk · ${elev != null ? elev + "°" : "--"}
+                </div>
+                <div style="color:var(--muted);">
+                  Sharp ${Math.round(q.sharpness_global ?? 0)} · Glare ${q.specular_clip_pct ?? 0}%
+                </div>
+              </div>
+            `;
+          }
+          if (card !== anchor) {
+            filmstrip.insertBefore(card, anchor);
+          } else {
+            anchor = anchor.nextElementSibling;
+          }
+        }
       }
 
       if (s.reconstruction) renderJob(s.reconstruction);
