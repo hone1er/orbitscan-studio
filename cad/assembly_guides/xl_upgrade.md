@@ -1,0 +1,49 @@
+## What this kit is
+
+Only the extra parts that turn a finished **manual XL** turntable into the motorized one. It is not a complete turntable. If you have not printed the manual kit, print the full XL kit instead.
+
+Every printed part of the manual XL stays in use.
+
+## What to buy
+
+{{xl_motorized: What to buy}}
+
+## Before you print
+
+Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_pin`, and the kit came with one spare of each. If you have lost them, print `18_xl_fastener_kit.stl` again.
+
+## Take the manual turntable apart
+
+To take a snap pin out, squeeze its split tip with pliers and push it back. Cut the tip off if you cannot reach it properly, and use a spare.
+
+1. Take the phone out. Have someone hold the arm, then pull both `lock_pin`s.
+2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushings in the towers.
+3. Take out `center_pin` and lift the platter off in one piece, straight up. Two people make this easier.
+
+The frame, platter and rollers stay as they are.
+
+## Add the motors
+
+1. Put the turntable motor together.
+   - NEMA 17: put spacer `01c` between the motor and plate `01b`, screw it on, then fit pinion `03b` and tighten its set screw on the flat of the shaft.
+   - 28BYJ-48: screw it under plate `01b`, then push pinion `03a` onto the shaft.
+2. Set plate `01b` in the motor bay, put shroud `13` on top, and fix both with the 4 M3 × 20 screws.
+3. Screw pod arm `07b` to the frame and the electronics pod `07` to its end.
+4. With a NEMA 17 turntable motor, peel off any rubber feet and press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
+5. Lower the platter back on while turning it a little, so the teeth mesh with the pinion. Turn it by hand: it should move freely, and the motor turns with it. Push a `center_pin` down through the cap.
+6. Put the gearbox shaft through the bushing in tower `04b`, from the outside, and fix the gearbox with the 4 M3 × 10 screws.
+7. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
+8. Screw in the microswitch with the 2 M2 × 16 screws.
+9. Fit the light ring `11` to the arm if you want it, and press an M4 nut into the pocket in arm `05a`.
+
+## Hang the arm
+
+{{xl_motorized: Hang the arm}}
+
+Close the pod lid `12` after wiring.
+
+**Take both tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+
+## Wire and test
+
+{{xl_motorized: Wire and test}}

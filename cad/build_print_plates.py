@@ -9,24 +9,25 @@ non-overlapping, support-free 3D printer build plates (`.3mf` files)
 compatible with Bambu Studio, OrcaSlicer, PrusaSlicer, SuperSlicer, and Cura.
 
 Features:
-- Automatically filters to ONLY the STLs required for the chosen variant
-  (no ambiguity between 28BYJ-48 vs NEMA 17 pinions, risers, or spacers).
+- Manual and full (motorized) kits include every printed part of that build and nothing else. Full kits carry the
+  parts for both turntable motors, marked as such in the guide.
+- Upgrade kits hold only what a finished manual kit still needs: the full kit minus the manual kit.
 - Automatically duplicates multi-copy parts (`x2`, `x4`, `x8` wedges, rails,
   roller pods, arm segments, crossbars) with clear object names.
 - Automatically drops every mesh flat onto `Z = 0.00 mm` and packs parts using
   a deterministic 2D MaxRects bin packer with configurable part spacing and
   bed edge margins (testing 0° and 90° XY rotation).
-- Verifies ZERO XY bounding-box collisions and full bed-boundary containment
-  for every single placed instance before writing each `.3mf`.
+- Nests large copies head to tail when two do not fit side by side.
+- Verifies that no two parts touch and that every part lies inside the bed before writing each `.3mf`.
 - Generates a human-readable `PRINT_GUIDE.md` per variant with exact plate
   contents, filament estimates, and slicer settings.
 
 Usage:
-    # Re-generate universal 220x220 mm plates for all 6 variants:
+    # Re-generate universal 220x220 mm plates for all six kits:
     .venv/bin/python cad/build_print_plates.py --variant all --bed 220x220
 
-    # Pack AutoRig XL Dual-Stepper for a Bambu Lab H2D / H2C (325x320 mm):
-    .venv/bin/python cad/build_print_plates.py --variant xl_dual_stepper --bed 325x320 --out /tmp/xl_h2d
+    # Pack the manual XL kit for a Bambu Lab H2D / H2C (325x320 mm):
+    .venv/bin/python cad/build_print_plates.py --variant xl_manual_zero_hw --bed 325x320 --out /tmp/xl_h2d
 """
 
 from __future__ import annotations
@@ -34,19 +35,23 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
+import re
 import shutil
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
+import manifold3d as m3d
 import numpy as np
 import trimesh
 
 ROOT = Path(__file__).resolve().parent.parent
 CAD_DIR = ROOT / "cad"
 DEFAULT_OUT_DIR = CAD_DIR / "print_plates"
+GUIDES_DIR = CAD_DIR / "assembly_guides"
 
 DEFAULT_BED_X_MM = 220.0
 DEFAULT_BED_Y_MM = 220.0
@@ -58,33 +63,57 @@ DEFAULT_MARGIN_MM = 4.0
 # Variant definitions — exact STL membership and print quantities per edition
 # ─────────────────────────────────────────────────────────────────────────────
 
+_STD_MATS = [
+    "assets/calibration_mats/orbitscan_mat_standard_letter.pdf",
+    "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
+]
+_XL_MATS = [
+    "assets/calibration_mats/orbitscan_mat_xl_450_letter.pdf",
+    "assets/calibration_mats/orbitscan_mat_xl_450_a4.pdf",
+    "assets/calibration_mats/orbitscan_mat_xl_450_poster.pdf",
+]
+# Parts only the motors and electronics need. Everything else is shared, which is what makes the manual kits upgradable.
+_MOTOR_ONLY = {
+    "01b_stepper_bridge_plate.stl",
+    "01c_nema17_drop_spacer.stl",
+    "03a_pinion_16t_28byj48.stl",
+    "03b_pinion_16t_nema17.stl",
+    "07_electronics_pod.stl",
+    "07b_xl_pod_extension_arm.stl",
+    "08_ball_cage_6mm_x16.stl",
+    "09_nema17_riser_feet.stl",
+    "11_optical_led_ring_mount.stl",
+    "11_xl_optical_led_ring_mount.stl",
+    "12_electronics_pod_lid.stl",
+    "13_pinion_gear_shroud.stl",
+    "14_servo_rear_cap.stl",
+    "14_xl_nema17_rear_collar.stl",
+}
+
 VARIANTS: Dict[str, Dict[str, Any]] = {
     "compact_manual_zero_hw": {
         "id": "compact_manual_zero_hw",
-        "name": "Manual Upgradeable Lazy Susan ($0 HW · Spin by Hand → Motorized Compact)",
-        "short_name": "Manual Upgradeable Lazy Susan ($0 HW ★)",
+        "name": "Manual Upgradable Lazy Susan, Standard (202 mm)",
+        "short_name": "Manual Upgradable, Standard (202 mm)",
         "cad_subdir": "motorized_rig",
         "manifest": "cad/motorized_rig/build_manifest.json",
-        "mat_pdfs": [
-            "assets/calibration_mats/orbitscan_mat_standard_letter.pdf",
-            "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
-        ],
-        "hardware_status": "ready",
-        "summary": "RECOMMENDED FIRST BUILD: 100% 3D-printable hand-spin turntable (Ø202 mm geared finger-grip rim, R64 glide ring & printed 608 bushings, 0.00 mm³ rub across 360°) + built-in 15°/30°/45°/60° locking iPhone U-yoke mount. Upgrade to Motorized AutoRig Compact later keeping ~95% of your printed plastic!",
-        "exclude_files": {
-            "01b_stepper_bridge_plate.stl",
-            "01c_nema17_drop_spacer.stl",
-            "03a_pinion_16t_28byj48.stl",
-            "03b_pinion_16t_nema17.stl",
-            "07_electronics_pod.stl",
-            "08_ball_cage_6mm_x16.stl",
-            "09_nema17_riser_feet_x6.stl",
-            "11_optical_led_ring_mount.stl",
-            "12_electronics_pod_lid.stl",
-            "13_pinion_gear_shroud.stl",
-            "14_servo_rear_cap.stl",
-        },
-        "slicer_notes": "0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (0.16 mm recommended for the plate with glide ring, 608 bushings & snap pins). Spins smoothly 360° by hand immediately — later swap out the 3 manual parts to add motors + ESP32!",
+        "mat_pdfs": _STD_MATS,
+        "hardware_status": "simulated",
+        "summary": "All parts for a hand-turned 202 mm turntable with a phone arm that locks at 15, 30, 45 and 60°. Everything is printed, including the pins: nothing to buy. Motors can be added later without reprinting the frame.",
+        "exclude_files": _MOTOR_ONLY,
+        "slicer_notes": "0.20 mm layers · 4 walls · 20% gyroid · no supports · PLA+ or PETG. Print plate 1 (fit test) first.",
+    },
+    "xl_manual_zero_hw": {
+        "id": "xl_manual_zero_hw",
+        "name": "Manual Upgradable Lazy Susan, XL (520 mm)",
+        "short_name": "Manual Upgradable, XL (520 mm)",
+        "cad_subdir": "autorig_xl",
+        "manifest": "cad/autorig_xl/build_manifest.json",
+        "mat_pdfs": _XL_MATS,
+        "hardware_status": "simulated",
+        "summary": "All parts for a hand-turned 520 mm turntable for parts up to 450 mm, on six printed rollers, with a phone arm that locks at 15, 30, 45 and 60°. Everything is printed, including the pins: nothing to buy. Motors can be added later without reprinting the frame.",
+        "exclude_files": _MOTOR_ONLY,
+        "slicer_notes": "0.20 mm layers · 4 walls · 20% gyroid · no supports · PLA+ or PETG. Print plate 1 (fit test) first.",
     },
     "lazy_susan_bearing": {
         "id": "lazy_susan_bearing",
@@ -121,107 +150,94 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
         },
         "slicer_notes": "0.20 mm layer height (0.16 mm recommended for glide ring & bushing) · 3 walls · 15–20% infill · 0 supports.",
     },
-    "compact_standard": {
-        "id": "compact_standard",
-        "name": "AutoRig Compact (202 mm · Standard 28BYJ-48 + Servo)",
-        "short_name": "AutoRig Compact (Standard)",
+    "compact_motorized": {
+        "id": "compact_motorized",
+        "docs": ["cad/motorized_rig/BOM_AND_WIRING.md", "docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md"],
+        "name": "Full Motorized Lazy Susan, Standard (202 mm)",
+        "short_name": "Full Motorized, Standard (202 mm)",
         "cad_subdir": "motorized_rig",
         "manifest": "cad/motorized_rig/build_manifest.json",
-        "mat_pdfs": [
-            "assets/calibration_mats/orbitscan_mat_standard_letter.pdf",
-            "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
-        ],
+        "mat_pdfs": _STD_MATS,
         "hardware_status": "wip_untested",
-        "summary": "202 mm automated 2-axis scanner with budget 28BYJ-48 turntable stepper and DS3225/DS3235 elevation servo.",
-        "exclude_files": {
-            "01c_nema17_drop_spacer.stl",
-            "03b_pinion_16t_nema17.stl",
-            "09_nema17_riser_feet_x6.stl",
-            "15_zero_hw_glide_ring_r64.stl",
-            "16_zero_hw_608_bushing_x2.stl",
-            "17_manual_servo_bay_adapter.stl",
-            "18_manual_hardware_kit_zero_hw.stl",
+        "summary": "All parts for a 202 mm scanner that turns and tilts by itself: 28BYJ-48 or NEMA 17 turntable drive and a DS3225/DS3235 tilt servo. Includes the printed parts for both turntable motors, all pins and printed bearings.",
+        "exclude_files": {"17_manual_servo_bay_adapter.stl", "08_ball_cage_6mm_x16.stl"},  # the printed glide ring replaces the balls
+        "optional_files": {
+            "03a_pinion_16t_28byj48.stl": "28BYJ-48 motor only",
+            "01c_nema17_drop_spacer.stl": "NEMA 17 motor only",
+            "03b_pinion_16t_nema17.stl": "NEMA 17 motor only",
+            "09_nema17_riser_feet.stl": "NEMA 17 motor only",
+            "11_optical_led_ring_mount.stl": "optional light ring",
         },
-        "slicer_notes": "0.20 mm layer height · 3–4 walls · 20% gyroid infill · 0 supports · PLA+ or PETG (PETG recommended for motor mounts).",
+        "slicer_notes": "0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.",
     },
-    "compact_silent_pro": {
-        "id": "compact_silent_pro",
-        "name": "AutoRig Compact (202 mm · Silent Pro NEMA 17 + TMC2209)",
-        "short_name": "AutoRig Compact (Silent Pro)",
-        "cad_subdir": "motorized_rig",
-        "manifest": "cad/motorized_rig/build_manifest.json",
-        "mat_pdfs": [
-            "assets/calibration_mats/orbitscan_mat_standard_letter.pdf",
-            "assets/calibration_mats/orbitscan_mat_standard_a4.pdf",
-        ],
-        "hardware_status": "wip_untested",
-        "summary": "202 mm automated 2-axis scanner upgraded with silent 1.8° NEMA 17 + TMC2209 turntable drive and DS3225/DS3235 servo.",
-        "exclude_files": {
-            "03a_pinion_16t_28byj48.stl",
-            "15_zero_hw_glide_ring_r64.stl",
-            "16_zero_hw_608_bushing_x2.stl",
-            "17_manual_servo_bay_adapter.stl",
-            "18_manual_hardware_kit_zero_hw.stl",
-        },
-        "slicer_notes": "0.20 mm layer height · 3–4 walls · 20–25% gyroid infill · 0 supports · PETG recommended for NEMA 17 bridge & spacer.",
-    },
-    "xl_standard": {
-        "id": "xl_standard",
-        "name": "AutoRig XL (450 mm · 28BYJ-48 Turntable + Planetary NEMA 17 Elev)",
-        "short_name": "AutoRig XL (Standard TT)",
+    "xl_motorized": {
+        "id": "xl_motorized",
+        "docs": ["cad/autorig_xl/BOM_AND_WIRING.md", "docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md"],
+        "name": "Full Motorized Lazy Susan, XL (520 mm)",
+        "short_name": "Full Motorized, XL (520 mm)",
         "cad_subdir": "autorig_xl",
         "manifest": "cad/autorig_xl/build_manifest.json",
-        "mat_pdfs": [
-            "assets/calibration_mats/orbitscan_mat_xl_450_letter.pdf",
-            "assets/calibration_mats/orbitscan_mat_xl_450_a4.pdf",
-            "assets/calibration_mats/orbitscan_mat_xl_450_poster.pdf",
-        ],
+        "mat_pdfs": _XL_MATS,
         "hardware_status": "wip_untested",
-        "summary": "Ø520 mm large-part scanner (up to 450 mm plastic parts) with 28BYJ-48 turntable + coaxial PG10/PG14 planetary NEMA 17 elevation.",
-        "exclude_files": {
-            "01c_nema17_drop_spacer.stl",
-            "03b_pinion_16t_nema17.stl",
-            "09_nema17_riser_feet_x6.stl",
-            "15_zero_hw_glide_ring_r64.stl",
-            "16_zero_hw_608_bushing_x2.stl",
-            "17_manual_servo_bay_adapter.stl",
-            "18_manual_hardware_kit_zero_hw.stl",
+        "summary": "All parts for a 520 mm scanner, for objects up to 450 mm, that turns and tilts by itself: NEMA 17 turntable drive (recommended; 28BYJ-48 parts are included) and a geared NEMA 17 tilt drive. Includes all pins, rollers and printed bearings.",
+        "exclude_files": {"08_ball_cage_6mm_x16.stl"},  # the printed glide ring replaces the balls
+        "optional_files": {
+            "03a_pinion_16t_28byj48.stl": "28BYJ-48 motor only",
+            "01c_nema17_drop_spacer.stl": "NEMA 17 motor only",
+            "03b_pinion_16t_nema17.stl": "NEMA 17 motor only",
+            "09_nema17_riser_feet.stl": "NEMA 17 motor only",
+            "11_xl_optical_led_ring_mount.stl": "optional light ring",
         },
-        "slicer_notes": "0.20 mm layer height · 4 walls · 20–25% gyroid infill · 0 supports · PETG or PLA+ recommended for yoke arms & stepper tower.",
-    },
-    "xl_dual_stepper": {
-        "id": "xl_dual_stepper",
-        "name": "AutoRig XL (450 mm · Dual-TMC2209 NEMA 17 + Planetary Elev)",
-        "short_name": "AutoRig XL (Dual-Stepper Pro)",
-        "cad_subdir": "autorig_xl",
-        "manifest": "cad/autorig_xl/build_manifest.json",
-        "mat_pdfs": [
-            "assets/calibration_mats/orbitscan_mat_xl_450_letter.pdf",
-            "assets/calibration_mats/orbitscan_mat_xl_450_a4.pdf",
-            "assets/calibration_mats/orbitscan_mat_xl_450_poster.pdf",
-        ],
-        "hardware_status": "wip_untested",
-        "summary": "Flagship Ø520 mm large-part scanner with Dual-TMC2209 silent NEMA 17 turntable + coaxial PG10/PG14 planetary NEMA 17 elevation.",
-        "exclude_files": {
-            "03a_pinion_16t_28byj48.stl",
-            "15_zero_hw_glide_ring_r64.stl",
-            "16_zero_hw_608_bushing_x2.stl",
-            "17_manual_servo_bay_adapter.stl",
-            "18_manual_hardware_kit_zero_hw.stl",
-        },
-        "slicer_notes": "0.20 mm layer height · 4 walls · 20–25% gyroid infill · 0 supports · PETG recommended for both NEMA 17 mounts & yoke hub.",
+        "slicer_notes": "0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.",
     },
 }
 
-# Only expose complete, self-contained scanner builds (platter + iPhone mount) in the UI & Print Kits API.
-# Standalone turntables without a phone mount (`lazy_susan_zero_hw`, `lazy_susan_bearing`) are hidden.
+
+def _upgrade(size: str, full: str, manual: str, summary: str) -> Dict[str, Any]:
+    """An upgrade kit is the full kit minus the manual kit. load_variant_parts works out the list, so it cannot drift."""
+    return {
+        **VARIANTS[full],
+        "id": f"{full.split('_')[0]}_upgrade",
+        "name": f"Motor Upgrade for the Manual Lazy Susan, {size}",
+        "short_name": f"Upgrade, {size}",
+        "summary": summary,
+        "upgrade_from": manual,
+        "full_kit": full,
+        "mat_pdfs": [],  # came with the manual kit
+        "slicer_notes": "0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.",
+    }
+
+
+VARIANTS["compact_upgrade"] = _upgrade(
+    "Standard (202 mm)", "compact_motorized", "compact_manual_zero_hw",
+    "Add-on: only the extra parts that motorize a finished Manual Upgradable, Standard. Not a complete turntable. Has the parts for both turntable motors.",
+)
+VARIANTS["xl_upgrade"] = _upgrade(
+    "XL (520 mm)", "xl_motorized", "xl_manual_zero_hw",
+    "Add-on: only the extra parts that motorize a finished Manual Upgradable, XL. Not a complete turntable. Has the parts for both turntable motors.",
+)
+
+# The six kits shown in the app. The older standalone turntables have no phone arm, so they stay hidden.
 VARIANT_ORDER = [
     "compact_manual_zero_hw",
-    "compact_standard",
-    "compact_silent_pro",
-    "xl_standard",
-    "xl_dual_stepper",
+    "xl_manual_zero_hw",
+    "compact_motorized",
+    "xl_motorized",
+    "compact_upgrade",
+    "xl_upgrade",
 ]
+
+# Kit names from before the two motor options were merged into one kit per size
+VARIANT_ALIASES = {
+    "compact_standard": "compact_motorized",
+    "compact_silent_pro": "compact_motorized",
+    "xl_standard": "xl_motorized",
+    "xl_dual_stepper": "xl_motorized",
+}
+
+
+def resolve_variant(variant_id: str) -> str:
+    return VARIANT_ALIASES.get(variant_id, variant_id)
 
 
 @dataclass
@@ -244,7 +260,8 @@ class PlacedInstance:
     w_mm: float  # footprint along X after rotation
     h_mm: float  # footprint along Y after rotation
     z_mm: float
-    rot_deg: int  # 0 or 90
+    rot_deg: float  # counter-clockwise about Z
+    nest_id: int = 0  # parts of one nested pair share a number; their boxes overlap, their outlines do not
 
 
 @dataclass
@@ -284,9 +301,14 @@ class PackedPlate:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def load_variant_parts(variant_id: str) -> List[PartSpec]:
+    variant_id = resolve_variant(variant_id)
     if variant_id not in VARIANTS:
         raise ValueError(f"Unknown variant '{variant_id}'. Valid: {', '.join(VARIANT_ORDER)}")
     meta = VARIANTS[variant_id]
+    if "upgrade_from" in meta:
+        have = {p.filename: p.qty for p in load_variant_parts(meta["upgrade_from"])}
+        extra = [replace(p, qty=p.qty - have.get(p.filename, 0)) for p in load_variant_parts(meta["full_kit"])]
+        return [p for p in extra if p.qty > 0]
     manifest_path = ROOT / meta["manifest"]
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
@@ -303,9 +325,9 @@ def load_variant_parts(variant_id: str) -> List[PartSpec]:
             raise FileNotFoundError(f"STL listed in manifest not found: {stl_path}")
         qty = int(entry.get("qty", 1) or 1)
         dims = entry.get("dimensions_mm") or [0.0, 0.0, 0.0]
-        total_g = float(entry.get("est_pla_grams") or entry.get("est_pla_grams_15pct_infill") or 0.0)
-        # Note: in autorig_xl and motorized_rig manifests, est_pla_grams is already multiplied by qty!
-        grams_each = round(total_g / max(qty, 1), 2)
+        # Fitted to Bambu Studio slices of the manual and full kits (4 walls, 20% gyroid, PLA): within 1% per kit
+        mesh = _load_normalized_mesh(stl_path, {})
+        grams_each = round(0.105 * mesh.area / 100.0 + 0.27 * mesh.volume / 1000.0, 2)
         specs.append(
             PartSpec(
                 filename=fn,
@@ -415,6 +437,43 @@ class _MaxRectsBin:
         self.free_rects = pruned
 
 
+def _part_outline(stl_path: Path) -> m3d.CrossSection:
+    mesh = _load_normalized_mesh(stl_path, {})
+    return m3d.Manifold(m3d.Mesh(np.asarray(mesh.vertices, dtype=np.float32), np.asarray(mesh.faces, dtype=np.uint32))).project()
+
+
+def _nest_pair(sp: PartSpec, spacing: float, bed_x: float, bed_y: float) -> Optional[Tuple[float, float, List[Tuple[float, float, float, float, float]]]]:
+    """Two copies head to tail, turned to fit the bed: (width, depth, [(x, y, w, h, rotation), ...]), or None."""
+    outline = _part_outline(sp.stl_path)
+    grown = outline.offset(spacing, m3d.JoinType.Round)
+    c = (sp.dims_mm[0] / 2.0, sp.dims_mm[1] / 2.0)
+    turned = outline.translate([-c[0], -c[1]]).rotate(180.0).translate(c)
+    best: Optional[Tuple[float, float, List[Tuple[float, float, float, float, float]]]] = None
+    for deg in range(0, 360, 5):
+        ux, uy = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        lo, hi = 0.0, 2.0 * max(sp.dims_mm[:2]) + spacing
+        while hi - lo > 0.05:
+            mid = (lo + hi) / 2.0
+            if (grown ^ turned.translate([ux * mid, uy * mid])).area() > 0.0:
+                lo = mid
+            else:
+                hi = mid
+        second = turned.translate([ux * hi, uy * hi])
+        for rot in range(0, 90, 3):
+            boxes = [cs.rotate(float(rot)).bounds() for cs in (outline, second)]
+            x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            w, d = max(b[2] for b in boxes) - x0, max(b[3] for b in boxes) - y0
+            if w <= bed_x and d <= bed_y and (best is None or w * d < best[0] * best[1]):
+                best = (w, d, [(b[0] - x0, b[1] - y0, b[2] - b[0], b[3] - b[1], r) for b, r in zip(boxes, (float(rot), float(rot + 180)), strict=True)])
+    return best
+
+
+def _outline(it: PlacedInstance) -> m3d.CrossSection:
+    cs = _part_outline(it.part.stl_path).rotate(float(it.rot_deg))
+    b = cs.bounds()
+    return cs.translate([it.x_mm - b[0], it.y_mm - b[1]])
+
+
 def pack_variant_plates(
     variant_id: str,
     bed_x_mm: float = DEFAULT_BED_X_MM,
@@ -434,9 +493,10 @@ def pack_variant_plates(
             label = f"{stem}_{idx}of{sp.qty}" if sp.qty > 1 else stem
             instances.append((sp, idx, label))
 
-    # Sort largest footprint first (area desc, max side desc, filename asc) for optimal packing
+    # The fit test goes first, alone on plate 1. The rest is sorted by footprint, largest first, to pack well.
     instances.sort(
         key=lambda item: (
+            not item[0].filename.startswith("00_"),
             -(item[0].dims_mm[0] * item[0].dims_mm[1]),
             -max(item[0].dims_mm[0], item[0].dims_mm[1]),
             item[0].filename,
@@ -451,9 +511,28 @@ def pack_variant_plates(
 
     bins: List[_MaxRectsBin] = []
     plates: List[PackedPlate] = []
+    reserved = 0  # plates that take no more parts
 
+    # Big parts that do not fit side by side may still fit head to tail (the XL platter wedges on a 300 mm bed)
+    pairs: Dict[str, Tuple[float, float, List[Tuple[float, float, float, float, float]]]] = {}
+    for sp in specs:
+        w, d, _ = sp.dims_mm
+        if sp.qty >= 2 and min(w, d) > 100.0 and 2.0 * min(w, d) + spacing_mm > max(usable_x, usable_y):
+            nested = _nest_pair(sp, spacing_mm, usable_x, usable_y)
+            if nested:
+                pairs[sp.filename] = nested
+    units: List[Tuple[PartSpec, List[Tuple[int, str]]]] = []
     for sp, copy_idx, label in instances:
+        if sp.filename in pairs and units and units[-1][0] is sp and len(units[-1][1]) == 1:
+            units[-1][1].append((copy_idx, label))
+        else:
+            units.append((sp, [(copy_idx, label)]))
+
+    for nest_id, (sp, copies) in enumerate(units, start=1):
         pw, ph, pz = sp.dims_mm
+        spots = [(0.0, 0.0, pw, ph, 0.0)]
+        if len(copies) == 2:
+            pw, ph, spots = pairs[sp.filename]
         if pz > bed_z_mm + 1e-6:
             raise ValueError(
                 f"Part {sp.filename} height {pz:.1f} mm exceeds printer Z height {bed_z_mm:.1f} mm"
@@ -474,6 +553,8 @@ def pack_variant_plates(
         placed_result: Optional[Tuple[int, float, float, float, float, int]] = None
         if fits_usable:
             for b_idx, b in enumerate(bins):
+                if b_idx < reserved:
+                    continue
                 res = b.try_place(pw, ph)
                 if res is not None:
                     placed_result = (b_idx, *res)
@@ -503,19 +584,25 @@ def pack_variant_plates(
             eff_margin = margin_mm
 
         p_idx, rx, ry, cw, ch, rot = placed_result
-        plates[p_idx].items.append(
-            PlacedInstance(
-                part=sp,
-                copy_index=copy_idx,
-                instance_name=label,
-                x_mm=round(eff_margin + rx, 3),
-                y_mm=round(eff_margin + ry, 3),
-                w_mm=round(cw, 3),
-                h_mm=round(ch, 3),
-                z_mm=round(pz, 3),
-                rot_deg=rot,
+        for (copy_idx, label), (sx, sy, w, d, srot) in zip(copies, spots, strict=True):
+            if rot == 90:  # turn the whole unit 90° counter-clockwise
+                sx, sy, w, d = ph - sy - d, sx, d, w
+            plates[p_idx].items.append(
+                PlacedInstance(
+                    part=sp,
+                    copy_index=copy_idx,
+                    instance_name=label,
+                    x_mm=round(eff_margin + rx + sx, 3),
+                    y_mm=round(eff_margin + ry + sy, 3),
+                    w_mm=round(w, 3),
+                    h_mm=round(d, 3),
+                    z_mm=round(pz, 3),
+                    rot_deg=(rot + srot) % 360,
+                    nest_id=nest_id,
+                )
             )
-        )
+        if sp.filename.startswith("00_"):
+            reserved = len(plates)
 
     # Center each plate's bounding box neatly on the build plate and verify zero overlaps
     for plate in plates:
@@ -553,6 +640,8 @@ def _center_and_verify_plate(plate: PackedPlate) -> None:
             b = plate.items[j]
             overlap_x = (a.x_mm + a.w_mm - eps) > b.x_mm and (b.x_mm + b.w_mm - eps) > a.x_mm
             overlap_y = (a.y_mm + a.h_mm - eps) > b.y_mm and (b.y_mm + b.h_mm - eps) > a.y_mm
+            if overlap_x and overlap_y and a.nest_id == b.nest_id and a.nest_id and (_outline(a) ^ _outline(b)).area() < 0.01:
+                continue
             if overlap_x and overlap_y:
                 raise AssertionError(
                     f"Overlap detected on plate {plate.plate_number}: {a.instance_name} vs {b.instance_name}"
@@ -599,14 +688,10 @@ def build_plate_3mf_bytes(
     """Build a valid multi-object `.3mf` archive in memory for one build plate."""
     cache = mesh_cache if mesh_cache is not None else {}
 
-    # Deduplicate geometry resources per unique STL file on this plate
-    unique_paths: List[Path] = []
-    path_to_obj_id: Dict[Path, int] = {}
+    # One geometry resource per STL and turn. Turns are baked into the mesh, so placement is a plain shift.
+    unique: Dict[Tuple[Path, float], int] = {}
     for item in plate.items:
-        if item.part.stl_path not in path_to_obj_id:
-            obj_id = len(unique_paths) + 1
-            unique_paths.append(item.part.stl_path)
-            path_to_obj_id[item.part.stl_path] = obj_id
+        unique.setdefault((item.part.stl_path, item.rot_deg), len(unique) + 1)
 
     lines: List[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -618,10 +703,12 @@ def build_plate_3mf_bytes(
         "  <resources>",
     ]
 
-    for stl_path in unique_paths:
-        obj_id = path_to_obj_id[stl_path]
+    for (stl_path, rot_deg), obj_id in unique.items():
         mesh = _load_normalized_mesh(stl_path, cache)
-        verts = np.asarray(mesh.vertices, dtype=np.float64)
+        verts = np.array(mesh.vertices, dtype=np.float64)
+        cos_r, sin_r = (round(f(math.radians(rot_deg)), 9) for f in (math.cos, math.sin))
+        verts[:, :2] = verts[:, :2] @ np.array([[cos_r, sin_r], [-sin_r, cos_r]])
+        verts -= verts.min(axis=0)
         faces = np.asarray(mesh.faces, dtype=np.int64)
         obj_name = escape(stl_path.stem)
 
@@ -647,20 +734,8 @@ def build_plate_3mf_bytes(
     lines.append("  <build>")
 
     for item in plate.items:
-        obj_id = path_to_obj_id[item.part.stl_path]
-        mesh = _load_normalized_mesh(item.part.stl_path, cache)
-        ext = mesh.extents  # [dx, dy, dz]
-        # 3MF affine transform matrix (row-major 4x3: m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32)
-        # Vertex p' = [x, y, z, 1] * M
-        if item.rot_deg == 90:
-            # 90° CCW around Z: x' = -y, y' = x; shift x by +ext[1] so bbox sits at [item.x_mm, item.y_mm]
-            tx = item.x_mm + float(ext[1])
-            ty = item.y_mm
-            transform = f"0 1 0 -1 0 0 0 0 1 {tx:.4f} {ty:.4f} 0"
-        else:
-            tx = item.x_mm
-            ty = item.y_mm
-            transform = f"1 0 0 0 1 0 0 0 1 {tx:.4f} {ty:.4f} 0"
+        obj_id = unique[(item.part.stl_path, item.rot_deg)]
+        transform = f"1 0 0 0 1 0 0 0 1 {item.x_mm:.4f} {item.y_mm:.4f} 0"
         lines.append(f'    <item objectid="{obj_id}" transform="{transform}"/>')
 
     lines.append("  </build>")
@@ -675,6 +750,31 @@ def build_plate_3mf_bytes(
     return buf.getvalue()
 
 
+def _guide_text(variant_id: str) -> str:
+    """Assembly steps. `{{kit_id: Heading}}` pulls that section in from another kit's guide, so shared steps are written once."""
+    text = (GUIDES_DIR / f"{variant_id}.md").read_text(encoding="utf-8").strip() if (GUIDES_DIR / f"{variant_id}.md").is_file() else ""
+
+    def section(match: "re.Match[str]") -> str:
+        source = (GUIDES_DIR / f"{match[1]}.md").read_text(encoding="utf-8")
+        found = re.search(rf"^## (?:\d+\. )?{re.escape(match[2])}\n+(.*?)(?=^## |\Z)", source, re.M | re.S)
+        if not found:
+            raise ValueError(f"Guide section not found: {match[0]}")
+        return found[1].strip()
+
+    return re.sub(r"\{\{(\w+): (.+?)\}\}", section, text)
+
+
+def _fastener_table(variant_id: str) -> List[str]:
+    """Pin map for the kit, taken from the CAD manifest so it cannot drift from the printed pins."""
+    data = json.loads((ROOT / VARIANTS[variant_id]["manifest"]).read_text(encoding="utf-8"))
+    fasteners = data.get("fasteners")
+    if not fasteners:
+        return []
+    lines = ["## Which pin goes where", "", "Lengths run from end to end, head included.", "", "| Pin | Length | Needed | Spare | Where |", "| :--- | :---: | :---: | :---: | :--- |"]
+    lines += [f"| `{k}` | {v['length_mm']:.0f} mm | {v['needed']} | {v['spare']} | {v['where']} |" for k, v in fasteners.items()]
+    return [*lines, ""]
+
+
 def render_print_guide_markdown(
     variant_id: str,
     plates: List[PackedPlate],
@@ -682,61 +782,61 @@ def render_print_guide_markdown(
     bed_y_mm: float,
     printer_name: str = "Universal 220×220+ Bed",
 ) -> str:
+    variant_id = resolve_variant(variant_id)
     meta = VARIANTS[variant_id]
     total_pieces = sum(len(p.items) for p in plates)
     total_grams = round(sum(p.total_grams for p in plates), 1)
     est_cost = round(total_grams / 1000.0 * 18.0, 2)
+    optional = meta.get("optional_files", {})
 
     lines = [
-        f"# Print Guide — {meta['name']}",
+        f"# Print and assembly guide: {meta['name']}",
         "",
-        f"> **Target Bed:** {printer_name} (`{bed_x_mm:.0f} × {bed_y_mm:.0f} mm`)  ",
-        f"> **Total Plates:** `{len(plates)}` · **Total Printed Pieces:** `{total_pieces}` · **Est. Filament:** `{total_grams:.1f} g` (`~${est_cost:.2f}` @ $18/kg)  ",
-        f"> **Recommended Slicer Settings:** {meta['slicer_notes']}",
+        f"- **Printer bed:** {printer_name} ({bed_x_mm:.0f} × {bed_y_mm:.0f} mm)",
+        f"- **Plates:** {len(plates)} · **Pieces:** {total_pieces} · **Filament:** about {total_grams:.0f} g (${est_cost:.2f} at $18/kg)",
+        f"- **Slicer settings:** {meta['slicer_notes']}",
         "",
     ]
-
     if meta["hardware_status"] == "wip_untested":
-        lines.extend([
-            "> [!WARNING]",
-            "> **Hardware Work in Progress:** Motorized AutoRig hardware is CAD-verified and simulated, not yet physically bench-tested. Check wiring/voltages with a multimeter and test elevation direction without a phone mounted first.",
+        lines += [
+            "> **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.",
             "",
-        ])
-
-    lines.extend([
-        "## How to Print (1-Click Slicer Workflow)",
+        ]
+    lines += [
+        "## Print",
         "",
-        "1. Open **Bambu Studio**, **OrcaSlicer**, **PrusaSlicer**, or **Cura**.",
-        "2. Drag-and-drop **`plate_01.3mf`** onto your build plate — every part is already filtered to this exact variant, duplicated (`x2`/`x4`/`x8`), laid flat on `Z = 0`, and spaced with zero collisions.",
-        "3. Select your PLA / PETG filament profile (**0 supports needed**), click **Slice**, and print!",
-        "4. Repeat for each remaining `plate_XX.3mf` file.",
+        "1. Open the plate files in Bambu Studio, OrcaSlicer, PrusaSlicer or Cura. The parts are already laid out and turned the right way up.",
+        "2. Choose your filament and the settings above. Leave supports off.",
+        f"3. Print **every** plate, 1 to {len(plates)}. Each file is one plate, not the whole kit."
+        if "upgrade_from" in meta
+        else f"3. Print `plate_01.3mf` first and try the fits. Then print **every** other plate, 2 to {len(plates)}. Each file is one plate, not the whole kit.",
         "",
-        "## Plate-by-Plate Breakdown",
-        "",
-        "| Plate File | Pieces | Est. PLA | Max Z | Parts Included |",
+        "| Plate | Pieces | Filament | Height | Parts |",
         "| :--- | :---: | :---: | :---: | :--- |",
-    ])
-
+    ]
     for p in plates:
         parts_str = ", ".join(
-            f"`{item['filename']}`" + (f" (**×{item['qty_on_plate']}**)" if item["qty_on_plate"] > 1 else "")
-            for item in p.part_summary
+            f"`{it['filename']}`"
+            + (f" ×{it['qty_on_plate']}" if it["qty_on_plate"] > 1 else "")
+            + (f" ({optional[it['filename']]})" if it["filename"] in optional else "")
+            for it in p.part_summary
         )
-        lines.append(
-            f"| `plate_{p.plate_number:02d}.3mf` | {len(p.items)} | {p.total_grams:.1f} g | {p.max_z_mm:.1f} mm | {parts_str} |"
-        )
+        lines.append(f"| `plate_{p.plate_number:02d}.3mf` | {len(p.items)} | {p.total_grams:.0f} g | {p.max_z_mm:.0f} mm | {parts_str} |")
+    lines.append("")
 
-    lines.extend([
+    lines += [_guide_text(variant_id), ""]
+    if "upgrade_from" not in meta:
+        lines += _fastener_table(variant_id)
+    lines += [
+        "## Other printer sizes",
         "",
-        "## Re-Packing for a Larger Build Plate (e.g., Bambu H2D 325×320 mm or P1S/X1C 256×256 mm)",
-        "",
-        "Want even fewer plates for a larger bed? Download a custom-packed `.zip` directly from OrbitScan Studio (**Connections → Target 3D Printer → Print-Ready Kits**) or run:",
+        "OrbitScan Studio packs this kit for your printer under **Print Rig**. From the command line:",
         "",
         "```bash",
-        f".venv/bin/python cad/build_print_plates.py --variant {variant_id} --bed 325x320 --out /tmp/{variant_id}_h2d",
+        f".venv/bin/python cad/build_print_plates.py --variant {variant_id} --bed 325x320 --out /tmp/{variant_id}",
         "```",
         "",
-    ])
+    ]
     return "\n".join(lines)
 
 
@@ -750,6 +850,7 @@ def build_variant_plates_to_dir(
     margin_mm: float = DEFAULT_MARGIN_MM,
     printer_name: str = "Universal 220×220+ Bed",
 ) -> Dict[str, Any]:
+    variant_id = resolve_variant(variant_id)
     plates = pack_variant_plates(
         variant_id,
         bed_x_mm=bed_x_mm,
@@ -808,34 +909,34 @@ def build_variant_plates_to_dir(
 
 def write_master_index(out_dir: Path, summaries: List[Dict[str, Any]], bed_x: float, bed_y: float) -> None:
     lines = [
-        "# OrbitScan Studio — Ready-to-Print Multi-Plate `.3mf` Bundles",
+        "# Print kits",
         "",
-        f"Every folder below contains pre-filtered, pre-duplicated (`×2`/`×4`/`×8`), support-free **`.3mf` build plates** packed for a universal **`{bed_x:.0f} × {bed_y:.0f} mm`** bed (fits Ender-3, Prusa MK4/Core One, Bambu A1/P1S/X1C/H2D/H2C, Voron, and more).",
+        f"Six kits, packed as `.3mf` plates for a {bed_x:.0f} × {bed_y:.0f} mm bed. No supports. Each folder has a guide with print settings and assembly steps.",
         "",
-        "**How to print:** Pick your version below → open `plate_01.3mf`, `plate_02.3mf`, … in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** → click **Slice & Print** (zero supports needed).",
-        "",
-        "| Version | Status | Plates (`220×220`) | Pieces | Est. PLA | Open Folder |",
-        "| :--- | :---: | :---: | :---: | :---: | :--- |",
+        "| Kit | Status | Plates | Pieces | Filament | Guide |",
+        "| :--- | :--- | :---: | :---: | :---: | :--- |",
     ]
     for s in summaries:
-        badge = "Ready Now" if s["hardware_status"] == "ready" else "WIP · Untested HW"
+        status = {"ready": "Ready to print", "simulated": "Checked in simulation, not yet built"}.get(s["hardware_status"], "Motors not yet tested on real hardware")
         vid = s["variant_id"]
-        lines.append(
-            f"| **{s['name']}** | {badge} | `{s['plate_count']}` | `{s['total_pieces']}` | `{s['total_est_pla_grams']:.1f} g` | [`{vid}/PRINT_GUIDE.md`]({vid}/PRINT_GUIDE.md) |"
-        )
-
-    lines.extend([
+        lines.append(f"| **{s['name']}** | {status} | {s['plate_count']} | {s['total_pieces']} | {s['total_est_pla_grams']:.0f} g | [`{vid}/PRINT_GUIDE.md`]({vid}/PRINT_GUIDE.md) |")
+    lines += [
         "",
-        "## Have a Larger Printer Bed? (Fewer Plates!)",
+        "- **Manual Upgradable:** a complete hand-turned build. Nothing to buy. You can add motors later.",
+        "- **Full Motorized:** a complete motorized build from nothing. You also buy the motors and electronics.",
+        "- **Upgrade:** only the extra printed parts that motorize a finished manual build of the same size.",
         "",
-        "Pack any version specifically for your printer's bed size (e.g., **Bambu Lab H2D / H2C `325×320 mm`** or **P1S / X1C `256×256 mm`**) directly from the OrbitScan Studio UI (**Connections → Target 3D Printer → 1-Click Print Kits**) or via CLI:",
+        "Each `.3mf` file is one plate. Print every plate in the folder to get the whole kit.",
+        "",
+        "## Other printer sizes",
+        "",
+        "OrbitScan Studio packs any kit for your printer under **Print Rig**. From the command line:",
         "",
         "```bash",
-        "# Example: pack AutoRig XL Dual-Stepper for a Bambu H2D/H2C (325x320 mm)",
-        ".venv/bin/python cad/build_print_plates.py --variant xl_dual_stepper --bed 325x320 --out /tmp/xl_h2d_plates",
+        ".venv/bin/python cad/build_print_plates.py --variant xl_manual_zero_hw --bed 325x320 --out /tmp/xl_manual",
         "```",
         "",
-    ])
+    ]
     (out_dir / "README.md").write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -851,7 +952,7 @@ def main() -> int:
     parser.add_argument(
         "--variant",
         default="all",
-        choices=["all", *VARIANT_ORDER],
+        choices=["all", *VARIANTS, *VARIANT_ALIASES],
         help="Which hardware variant to pack (default: all).",
     )
     parser.add_argument(
@@ -869,7 +970,7 @@ def main() -> int:
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    targets = VARIANT_ORDER if args.variant == "all" else [args.variant]
+    targets = VARIANT_ORDER if args.variant == "all" else [resolve_variant(args.variant)]
     summaries: List[Dict[str, Any]] = []
     for vid in targets:
         s = build_variant_plates_to_dir(

@@ -3,12 +3,14 @@
 """Independent True-to-Life STL Assembly, Tolerance & Motion Simulator for OrbitScan Studio.
 
 Loads the ACTUAL exported binary STLs from disk (never trusting a generator's internal
-in-memory solids) and runs rigorous physical checks across all four scanner builds:
+in-memory solids) and runs physical checks across every scanner build:
 
   1. Manual Lazy Susan (`lazy_susan_bearing` & `lazy_susan_zero_hw`)
-  2. Manual `$0` Hardware Upgradeable Test Unit (`compact_manual_zero_hw`)
-  3. Motorized AutoRig Compact (`compact_standard` 28BYJ-48 & `compact_silent_pro` NEMA 17)
-  4. Motorized AutoRig XL 450 mm (`xl_standard` & `xl_dual_stepper` MG10/PG14 Planetary)
+  2. Standard 202 mm kits (`compact_manual_zero_hw` & `compact_motorized`)
+  3. XL 520 mm kits (`xl_manual_zero_hw` & `xl_motorized`)
+
+This file checks the STL files and the bought parts (motors, servo, switch, phone). The assembly, joints,
+pins, motion and loads of the four kits come from `kit_simulation.py`, which is run from here too.
 
 What it checks (strict, real-world FDM + mechanical engineering gates):
   - STL Integrity & Printability: watertight on binary reload, exact connected-component count
@@ -56,6 +58,9 @@ import trimesh
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CAD_DIR = REPO_ROOT / "cad"
+sys.path.insert(0, str(CAD_DIR))
+
+import kit_simulation as ks  # noqa: E402
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -205,12 +210,12 @@ def cots_iphone_17_pro_max_cased(
     """
     if orientation == "portrait":
         body = _box(13.0, 83.0, 168.0, 0.0, 0.0, 0.0)
-        cam = _box(4.5, 42.0, 42.0, 6.5 + 2.25, 16.0, 56.0)
+        cam = _box(4.5, 78.0, 46.0, 6.5 + 2.25, 0.0, 58.0)  # the bump is as wide as the phone
         usbc = _box(10.0, 14.0, 32.0, 0.0, 0.0, -84.0 - 16.0)
         lens_center = np.array([11.0, 16.0, 56.0])
     else:
         body = _box(13.0, 168.0, 83.0, 0.0, 0.0, 0.0)
-        cam = _box(4.5, 42.0, 42.0, 6.5 + 2.25, 56.0, 14.0)
+        cam = _box(4.5, 46.0, 78.0, 6.5 + 2.25, 58.0, 0.0)
         usbc = _box(10.0, 32.0, 14.0, 0.0, -84.0 - 16.0, 0.0)
         lens_center = np.array([11.0, 56.0, 14.0])
     full = body + cam + (usbc if include_usbc_plug else m3d.Manifold())
@@ -467,6 +472,14 @@ def audit_stl_directory(
     return loaded
 
 
+def add_kit_simulation(report: RigReport, kit_id: str, step: float) -> ks.Assembly:
+    """Run the assembly and motion simulation of one kit and add its checks to the report."""
+    sim, asm = ks.simulate(kit_id, step)
+    for c in sim.checks:
+        report.add(c.name, c.passed, c.measured, c.requirement)
+    return asm
+
+
 def check_3mf_plates(report: RigReport, variant_ids: List[str]) -> None:
     bad = []
     total_plates = 0
@@ -681,9 +694,9 @@ def verify_lazy_susan(render_dir: Optional[Path] = None) -> RigReport:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, RigReport]:
-    rep_mot = RigReport("compact_motorized", "AutoRig Compact Motorized (28BYJ-48 / NEMA 17 + DS3225 Servo)")
-    rep_man = RigReport("compact_manual_zero_hw", "AutoRig Compact $0 HW Manual Test Unit (Upgradeable)")
+def verify_compact_rigs(render_dir: Optional[Path] = None, step: float = 1.0) -> Tuple[RigReport, RigReport]:
+    rep_mot = RigReport("compact_motorized", "Motorized Standard (202 mm)")
+    rep_man = RigReport("compact_manual_zero_hw", "Manual Standard (202 mm)")
 
     stl_dir = CAD_DIR / "motorized_rig" / "stl"
     expected_mot = {
@@ -704,20 +717,17 @@ def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, R
         "06_iphone_cradle_magsafe.stl": 1,
         "07_electronics_pod.stl": 1,
         "08_ball_cage_6mm_x16.stl": 1,  # MUST be 1 continuous ring!
-        "09_nema17_riser_feet_x6.stl": 6,  # or 8 if updated; checked dynamically below
+        "09_nema17_riser_feet.stl": 10,  # one per foot ring
         "10_mat_edge_clips_x4.stl": 4,
         "11_optical_led_ring_mount.stl": 1,
         "12_electronics_pod_lid.stl": 1,
         "13_pinion_gear_shroud.stl": 1,
         "14_servo_rear_cap.stl": 1,
+        "15_zero_hw_glide_ring_r64.stl": 1,
+        "16_zero_hw_608_bushing_x2.stl": 2,
+        "19_phone_clips_x4.stl": 4,
     }
-    # Allow 6 or 8 risers in 09_nema17_riser_feet_x6.stl (updated stability kit may have 8)
-    p09 = stl_dir / "09_nema17_riser_feet_x6.stl"
-    if p09.is_file():
-        c09 = len(trimesh.load(str(p09), force="mesh").split(only_watertight=False))
-        if c09 in (6, 8):
-            expected_mot["09_nema17_riser_feet_x6.stl"] = c09
-
+    p09 = stl_dir / "09_nema17_riser_feet.stl"
     loaded = audit_stl_directory(rep_mot, stl_dir, expected_mot)
 
     expected_man = {
@@ -736,13 +746,9 @@ def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, R
         "15_zero_hw_glide_ring_r64.stl": 1,
         "16_zero_hw_608_bushing_x2.stl": 2,
         "17_manual_servo_bay_adapter.stl": 1,
-        "18_manual_hardware_kit_zero_hw.stl": 48,
+        "18_manual_hardware_kit_zero_hw.stl": 49,
+        "19_phone_clips_x4.stl": 4,
     }
-    p18 = stl_dir / "18_manual_hardware_kit_zero_hw.stl"
-    if p18.is_file():
-        c18 = len(trimesh.load(str(p18), force="mesh").split(only_watertight=False))
-        if 44 <= c18 <= 56:
-            expected_man["18_manual_hardware_kit_zero_hw.stl"] = c18
     loaded_man = audit_stl_directory(rep_man, stl_dir, expected_man)
 
     if len(loaded) < len(expected_mot) or len(loaded_man) < len(expected_man):
@@ -1065,17 +1071,17 @@ def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, R
     riser_count = len(load_stl_components(p09))
     rep_mot.add(
         "NEMA 17 riser stability (rear support feet prevent backward tip-over)",
-        riser_count >= 8,
-        f"{riser_count} riser feet in 09_nema17_riser_feet_x6.stl",
-        ">= 8 feet (front noses + pedestal ears + rear pod/bay support)",
+        riser_count >= 10,
+        f"{riser_count} riser feet in 09_nema17_riser_feet.stl",
+        ">= 10 feet, one per foot ring",
         "HIGH",
     )
-    check_3mf_plates(rep_mot, ["compact_standard", "compact_silent_pro"])
+    check_3mf_plates(rep_mot, ["compact_motorized"])
+    add_kit_simulation(rep_mot, "compact_motorized", step)
 
     # ── CHECKS FOR $0 HW MANUAL TEST UNIT (compact_manual_zero_hw) ──
     glide15 = loaded_man["15_zero_hw_glide_ring_r64.stl"][0]
     adap17 = loaded_man["17_manual_servo_bay_adapter.stl"][0]
-    kit18_comps = load_stl_components(stl_dir / "18_manual_hardware_kit_zero_hw.stl")
 
     # Gravity-seat glide ring 15 and platter
     def _seat(u: m3d.Manifold, lo_m: m3d.Manifold, hi_z: float, lo_z: float) -> float:
@@ -1116,106 +1122,6 @@ def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, R
         "CRITICAL",
     )
 
-    # Inspect Plate 18 printed fasteners: check M8 pin count (at least 2 incl. spare) and snap-barb strain!
-    # Identify M8 pins (extents ~ 11..14 x 36..44 x 7..9 mm), M8 washer (Ø >= 19 mm), tilt axle (len >= 55 mm)
-    m8_pins = []
-    m8_washers = []
-    tilt_axles = []
-    for cmf, ctm in kit18_comps:
-        ex = sorted(ctm.extents)
-        if 34.0 <= ex[2] <= 46.0 and 10.0 <= ex[1] <= 15.0 and 6.5 <= ex[0] <= 9.5:
-            m8_pins.append((cmf, ctm))
-        elif 1.5 <= ex[0] <= 3.5 and 14.0 <= ex[1] <= 23.0 and abs(ex[1] - ex[2]) < 1.5:
-            m8_washers.append((cmf, ctm))
-        elif ex[2] >= 50.0 and 6.0 <= ex[1] <= 16.0:
-            tilt_axles.append((cmf, ctm))
-
-    m8_washer_od = max((max(w[1].extents[0], w[1].extents[1]) for w in m8_washers), default=0.0)
-    rep_man.add(
-        "$0 M8 washer OD bridges 04c Ø18.0 mm bore (>= 20.0 mm)",
-        m8_washer_od >= 20.0,
-        f"M8 washer OD = {m8_washer_od:.2f} mm",
-        ">= 20.0 mm",
-        "HIGH",
-    )
-    rep_man.add(
-        "$0 M8 axle pin spare included (>= 2 pins on Plate 18)",
-        len(m8_pins) >= 2,
-        f"{len(m8_pins)} M8 pin(s) found",
-        ">= 2 (1 primary + 1 spare)",
-        "HIGH",
-    )
-
-    # Check M8 pin slot depth (beam bending strain < 2.0% PLA yield limit!)
-    # Measure split slot length inside M8 pin by slicing along its long axis
-    m8_strain_pct = 99.0
-    if m8_pins:
-        pmf, ptm = m8_pins[0]
-        # Pin lies flat along X (long axis) or Y
-        verts = ptm.vertices
-        spans = ptm.extents
-        long_ax = int(np.argmax(spans))
-        mid_ax = int(np.argsort(spans)[1])
-        x_lo, x_hi = float(verts[:, long_ax].min()), float(verts[:, long_ax].max())
-        # Probe centerline along long_ax for empty split gap
-        c_mid = 0.5 * (float(verts[:, mid_ax].min()) + float(verts[:, mid_ax].max()))
-        c_z = 0.5 * (float(verts[:, 2].min()) + float(verts[:, 2].max()))
-        slot_hits = 0
-        dx = 0.5
-        for pos in np.arange(x_lo + 4.0, x_hi - 1.0, dx):
-            pt = [0.0, 0.0, c_z]
-            pt[long_ax] = float(pos)
-            pt[mid_ax] = c_mid
-            probe = _box(0.4, 0.4, 0.4, pt[0], pt[1], pt[2])
-            if intersect_vol(pmf, probe) < 0.01:
-                slot_hits += 1
-        slot_len = slot_hits * dx
-        # Euler-Bernoulli max strain eps = 1.5 * h * delta / L^2 (h=2.8mm prong, delta=0.35mm)
-        if slot_len > 1.0:
-            m8_strain_pct = 100.0 * (1.5 * 2.8 * 0.35) / (slot_len**2)
-    rep_man.add(
-        "$0 M8 snap-pin cantilever strain (< 2.0% PLA safe snap)",
-        m8_strain_pct <= 2.0,
-        f"estimated strain = {m8_strain_pct:.2f}%",
-        "<= 2.0% (PLA yield limit; avoids brittle snap on assembly)",
-        "CRITICAL",
-    )
-
-    # Check tilt_axle barb symmetry (both +Y and -Y barbs intact, NOT amputated by D-flat!)
-    axle_ok = False
-    axle_detail = "no tilt_axle found"
-    if tilt_axles:
-        amf, atm = tilt_axles[0]
-        spans = atm.extents
-        long_ax = int(np.argmax(spans))
-        lat_ax = 1 - long_ax if long_ax in (0, 1) else 0
-        # Inspect tip region (last 5 mm of shaft end, away from head)
-        v = atm.vertices
-        lo, hi = float(v[:, long_ax].min()), float(v[:, long_ax].max())
-        # Head end has wider span; barb tip is opposite end
-        near_lo = v[v[:, long_ax] < lo + 4.0]
-        near_hi = v[v[:, long_ax] > hi - 4.0]
-        lo_w = float(near_lo[:, lat_ax].max() - near_lo[:, lat_ax].min()) if len(near_lo) else 0.0
-        hi_w = float(near_hi[:, lat_ax].max() - near_hi[:, lat_ax].min()) if len(near_hi) else 0.0
-        if lo_w > hi_w:
-            tip_pts = v[(v[:, long_ax] > hi - 6.0) & (v[:, long_ax] < hi - 1.5)]
-        else:
-            tip_pts = v[(v[:, long_ax] > lo + 1.5) & (v[:, long_ax] < lo + 6.0)]
-        mid_lat = 0.5 * (float(v[:, lat_ax].min()) + float(v[:, lat_ax].max()))
-        if len(tip_pts):
-            plus_r = float(tip_pts[:, lat_ax].max() - mid_lat)
-            minus_r = float(mid_lat - tip_pts[:, lat_ax].min())
-            asym = abs(plus_r - minus_r)
-            axle_ok = asym < 0.35 and min(plus_r, minus_r) >= 3.05
-            axle_detail = f"+lat={plus_r:.2f} mm, -lat={minus_r:.2f} mm, asym={asym:.2f} mm"
-    rep_man.add(
-        "$0 tilt axle barb symmetry & retention (no D-flat amputation)",
-        axle_ok,
-        axle_detail,
-        "symmetric barbs (asym < 0.35 mm, both sides >= 3.05 mm)",
-        "CRITICAL",
-    )
-
     # Mirror phone cradle + 15/30/45/60 detent checks onto manual report too
     rep_man.add(
         "$0 manual shared cradle fits cased iPhone 17 Pro Max + USB-C at 15°..60°",
@@ -1225,6 +1131,7 @@ def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, R
         "CRITICAL",
     )
     check_3mf_plates(rep_man, ["compact_manual_zero_hw"])
+    add_kit_simulation(rep_man, "compact_manual_zero_hw", step)
 
     if render_dir is not None:
         _render_assembly_views(
@@ -1264,357 +1171,132 @@ def verify_compact_rigs(render_dir: Optional[Path] = None) -> Tuple[RigReport, R
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def verify_autorig_xl(render_dir: Optional[Path] = None) -> RigReport:
-    rep = RigReport("autorig_xl", "AutoRig XL (450 mm Dual-Stepper Planetary NEMA 17)")
-    stl_dir = CAD_DIR / "autorig_xl" / "stl"
+def check_xl_bought_parts(rep: RigReport, asm: ks.Assembly) -> None:
+    """Both turntable motors, the planetary tilt motor, the home switch and the phone camera, in the built rig."""
+    import generate_autorig_xl as xg
+    import generate_motorized_rig as cg
 
-    expected = {
+    P, XP = cg.PARAMS, xg.XL_PARAMS
+    z_piv, arm_r = XP["pivot_z"], XP["arm_radius_mm"]
+    fixed, platter = asm.union(asm.fixed), asm.union(asm.platter)
+
+    n17 = cots_nema17(P["gear_center_dist"], P["motor_plate_bot_z"] - 10.0)
+    byj = cots_28byj48(P["gear_center_dist"], P["motor_plate_bot_z"])
+    hits = {k: intersect_vol(m["body"] + m["shaft"], fixed + platter) for k, m in (("NEMA 17", n17), ("28BYJ-48", byj))}
+    rep.add(
+        "Turntable motors fit the motor bay",
+        max(hits.values()) < 0.05,
+        ", ".join(f"{k} {v:.2f} mm³" for k, v in hits.items()),
+        "0 mm³ against the frame and the platter",
+    )
+
+    mg10 = cots_planetary_nema17_mg10(-XP["stepper_tower_outer_y"], z_piv)
+    motor = mg10["body"] + mg10["pilot"] + mg10["shaft"]
+    still = intersect_vol(motor, fixed + platter)
+    arm = asm.union(asm.arm)
+    swing = max(intersect_vol(motor, _rotate_yoke(arm, float(d), z_piv)) for d in range(15, 61, 5))
+    hub = asm.parts["arm hub-"].bounding_box()
+    grip = mg10["shaft_tip_y"] - hub[1]
+    rep.add(
+        "Planetary tilt motor fits tower, collar, bushing and arm",
+        still < 0.05 and swing < 0.05 and grip >= 8.0,
+        f"frame {still:.2f} mm³, moving arm {swing:.2f} mm³, shaft reaches {grip:.1f} mm into the arm",
+        "0 mm³ and at least 8 mm of shaft in the arm",
+    )
+
+    sw_x, sw_z = XP["elev_home_sw_xz"]
+    sw = cots_kw11_3z(sw_x, -XP["tower_inner_y"] + 13.3, sw_z)
+    at15, at18 = (_rotate_yoke(asm.parts["arm hub-"], d, z_piv) for d in (15.0, 18.0))
+    seat, press, crash, clear = (
+        intersect_vol(asm.parts["tower-"], sw["body"] + sw["plunger"]),
+        intersect_vol(at15, sw["plunger"]),
+        intersect_vol(at15, sw["body"]),
+        intersect_vol(at18, sw["plunger"]),
+    )
+    rep.add(
+        "Home switch fits and is pressed at 15° only",
+        seat < 0.05 and press > 0.5 and crash < 0.05 and clear < 0.05,
+        f"seat {seat:.1f}, pressed at 15° {press:.1f}, body hit {crash:.1f}, pressed at 18° {clear:.1f} mm³",
+        "seat 0, pressed > 0.5, body 0, at 18° 0",
+    )
+
+    phone = cots_iphone_17_pro_max_cased("landscape")
+    b = asm.phone.bounding_box()
+    phone_x = (b[0] + b[3]) / 2.0
+    view = _cyl(60.0, 12.0, segs=20).rotate([0.0, 90.0, 0.0]).translate([phone_x + 10.0, 56.0, z_piv + 14.0])
+    blocked = intersect_vol(view, arm)
+    usbc = intersect_vol(phone["usbc"].translate([phone_x, 0.0, z_piv]), arm)
+    rep.add(
+        "Phone camera and USB-C port stay open",
+        blocked < 0.1 and usbc < 0.1 and arm_r > 0,
+        f"camera view {blocked:.1f} mm³, USB-C plug {usbc:.1f} mm³",
+        "0 mm³ with the light ring and clips fitted",
+        "HIGH",
+    )
+
+
+def verify_autorig_xl(render_dir: Optional[Path] = None, step: float = 1.0) -> Tuple[RigReport, RigReport]:
+    rep_mot = RigReport("xl_motorized", "Motorized XL (520 mm)")
+    rep_man = RigReport("xl_manual_zero_hw", "Manual XL (520 mm)")
+    stl_dir = CAD_DIR / "autorig_xl" / "stl"
+    manual = {
+        "00_xl_fit_test.stl": 14,
         "01_pedestal_base.stl": 1,
-        "01b_stepper_bridge_plate.stl": 1,
-        "01c_nema17_drop_spacer.stl": 1,
         "02a_xl_platter_hub_82t.stl": 1,
         "02b_xl_platter_rim_wedge_x8.stl": 1,
-        "03a_pinion_16t_28byj48.stl": 1,
-        "03b_pinion_16t_nema17.stl": 1,
+        "02c_xl_platter_center_cap.stl": 1,
+        "02d_xl_platter_seam_key_x8.stl": 1,
         "04a1_xl_rail_inner_x2.stl": 1,
         "04a2_xl_rail_outer_x2.stl": 1,
         "04b_xl_tower_stepper_pg.stl": 1,
         "04c_xl_tower_idler.stl": 1,
-        "04d_xl_perimeter_roller_pod_x4.stl": 1,
+        "04d_xl_perimeter_roller_pod_right_x2.stl": 1,
         "04d_xl_perimeter_roller_pod_left_x2.stl": 1,
+        "04e_xl_roller_set.stl": 25,
         "05a_xl_yoke_arm_inner.stl": 1,
         "05a2_xl_arm_hub_idler.stl": 1,
         "05b_xl_arm_mid_x2.stl": 1,
         "05c_xl_arm_tip_x2.stl": 1,
-        "05d2_xl_spacer_idler_26mm.stl": 1,
         "05g_xl_crossbar_center.stl": 1,
         "05h_xl_crossbar_end_x2.stl": 1,
         "06_xl_iphone_cradle_landscape.stl": 1,
+        "15_zero_hw_glide_ring_r64.stl": 1,
+        "16_zero_hw_608_bushing_x2.stl": 2,
+        "18_xl_fastener_kit.stl": 149,
+        "19_phone_clips_x4.stl": 4,
+    }
+    motor_only = {
+        "01b_stepper_bridge_plate.stl": 1,
+        "01c_nema17_drop_spacer.stl": 1,
+        "03a_pinion_16t_28byj48.stl": 1,
+        "03b_pinion_16t_nema17.stl": 1,
         "07_electronics_pod.stl": 1,
         "07b_xl_pod_extension_arm.stl": 1,
         "08_ball_cage_6mm_x16.stl": 1,
-        "09_nema17_riser_feet_x6.stl": 6,
+        "09_nema17_riser_feet.stl": 19,
         "11_xl_optical_led_ring_mount.stl": 1,
         "12_electronics_pod_lid.stl": 1,
         "13_pinion_gear_shroud.stl": 1,
         "14_xl_nema17_rear_collar.stl": 1,
     }
-    p09 = stl_dir / "09_nema17_riser_feet_x6.stl"
-    if p09.is_file():
-        c09 = len(trimesh.load(str(p09), force="mesh").split(only_watertight=False))
-        if c09 in (6, 8, 10, 12):
-            expected["09_nema17_riser_feet_x6.stl"] = c09
-
-    loaded = audit_stl_directory(rep, stl_dir, expected)
-    if len(loaded) < len(expected):
-        return rep
-
-    sys.path.insert(0, str(CAD_DIR / "motorized_rig"))
-    sys.path.insert(0, str(CAD_DIR / "autorig_xl"))
-    import generate_autorig_xl as xg  # noqa: E402
-    import generate_motorized_rig as cg  # noqa: E402
-
-    P = cg.PARAMS
-    XP = xg.XL_PARAMS
-    cx_m = P["gear_center_dist"]
-    z_piv = XP["pivot_z"]
-    arm_r = XP["arm_radius_mm"]
-    z_pl_top = XP["platter_top_z"]
-    y_in = XP["tower_inner_y"]
-    y_out_pg = XP["stepper_tower_outer_y"]
-    y_out_id = XP["tower_outer_y"]
-
-    # Assemble XL parts strictly from disk STLs!
-    ped = loaded["01_pedestal_base.stl"][0]
-    bridge = loaded["01b_stepper_bridge_plate.stl"][0].translate([cx_m, 0.0, P["motor_plate_bot_z"]])
-    hub = loaded["02a_xl_platter_hub_82t.stl"][0].rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, z_pl_top])
-    wedge_raw = loaded["02b_xl_platter_rim_wedge_x8.stl"][0]
-    wbb = wedge_raw.bounding_box()
-    # Wedge print is centered in XY; outer radius is at X_max -> world X=260.0
-    wedge_dx = XP["platter_outer_r"] - wbb[3]
-    wedge_0 = wedge_raw.translate([wedge_dx, 0.0, XP["platter_deck_bot_z"]])
-    wedges = [wedge_0.rotate([0.0, 0.0, i * 45.0]) for i in range(8)]
-    platter_all = _union([hub] + wedges)
-    pin_n17 = loaded["03b_pinion_16t_nema17.stl"][0]
-    shroud = loaded["13_pinion_gear_shroud.stl"][0].rotate([180.0, 0.0, 0.0]).translate([cx_m + 8.5, 0.0, 39.4])
-
-    # Rails
-    r_in_raw = loaded["04a1_xl_rail_inner_x2.stl"][0]
-    r_in_pos = r_in_raw.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 18.0])
-    ri_wbb = r_in_pos.bounding_box()
-    r_in_pos = r_in_pos.translate([0.0, XP["rail_lap_y1"] - ri_wbb[4], 0.0])
-    r_in_neg = r_in_pos.rotate([0.0, 0.0, 180.0])
-
-    r_out_raw = loaded["04a2_xl_rail_outer_x2.stl"][0]
-    ro_bb = r_out_raw.bounding_box()
-    r_out_pos = r_out_raw.translate([0.0, XP["rail_lap_y0"] - ro_bb[1], 0.0])
-    r_out_neg = r_out_pos.rotate([0.0, 0.0, 180.0])
-
-    # Towers
-    t_pg_raw = loaded["04b_xl_tower_stepper_pg.stl"][0]
-    t_pg = t_pg_raw.rotate([-90.0, 0.0, 0.0])
-    tpg_bb = t_pg.bounding_box()
-    t_pg = t_pg.translate([0.0, -y_out_pg - tpg_bb[1], 18.2 - tpg_bb[2]])
-
-    t_id_raw = loaded["04c_xl_tower_idler.stl"][0]
-    t_id = t_id_raw.rotate([90.0, 0.0, 0.0])
-    tid_bb = t_id.bounding_box()
-    t_id = t_id.translate([0.0, y_out_id - tid_bb[4], 18.2 - tid_bb[2]])
-
-    # Roller pod chirality check: can ONE rigid STL work in all 4 quadrants WITHOUT mirroring?
-    # Check if 04d_xl_perimeter_roller_pod_x4.stl is symmetric in Y (print frame) OR if a mirrored STL exists!
-    pod_r_raw = loaded["04d_xl_perimeter_roller_pod_x4.stl"][0]
-    # Measure chiral asymmetry: if a single STL is exported, it MUST be mirror-symmetric across its own Y=0 plane
-    # (or an explicit left/right STL pair must be exported!)
-    pr_bb = pod_r_raw.bounding_box()
-    cy_pr = 0.5 * (pr_bb[1] + pr_bb[4])
-    p_centered = pod_r_raw.translate([0.0, -cy_pr, 0.0])
-    p_mir = p_centered.mirror([0.0, 1.0, 0.0])
-    sym_diff = vol_mm3(p_centered - p_mir) + vol_mm3(p_mir - p_centered)
-    has_left_stl = (stl_dir / "04d_xl_perimeter_roller_pod_left_x2.stl").is_file()
-    rep.add(
-        "04d perimeter roller pod chirality (symmetric or explicit L/R STLs)",
-        sym_diff < 5.0 or has_left_stl,
-        f"mirror_asymmetry={sym_diff:.1f} mm³, left_stl={has_left_stl}",
-        "mirror-symmetric (<5 mm³) OR explicit L/R STLs exported",
-        "CRITICAL",
-    )
-
-    # Check 04d M4 bolt path (no blind dead-end holes!)
-    # Check whether 04d uses vertical rail-mount bolts OR through-accessible horizontal bolts
-    # Probe: in print coords, does 04d mount onto 04a1 cleanly?
-    pod_q1 = pod_r_raw.translate([170.0 - pr_bb[3], XP["roller_xy"] - cy_pr, 0.0])
-    # Check if 04a1 has flange tabs or if horizontal M4 through-bolt at Y=142, Z=9 is blocked
-    h_bolt_probe = _cyl(100.0, 1.9, 0.0, 0.0, 0.0, segs=16).rotate([0.0, 90.0, 0.0]).translate([35.0, 142.0, 9.0])
-    v_bolt_probe = _cyl(20.0, 1.9, 44.0, 142.0, -1.0, segs=16)
-    pod_bolt_ok = intersect_vol(pod_q1, h_bolt_probe) < 1.0 or intersect_vol(pod_q1, v_bolt_probe) < 1.0
-    rep.add(
-        "04d perimeter roller pod M4 bolts accessible (no blind dead-end holes)",
-        pod_bolt_ok,
-        f"horiz_blocked={intersect_vol(pod_q1, h_bolt_probe):.1f}, vert_blocked={intersect_vol(pod_q1, v_bolt_probe):.1f} mm³",
-        "clear bolt through-path (<1 mm³ blocked)",
-        "CRITICAL",
-    )
-
-    # Check 04d roller top Z vs platter underside Z
-    roller_top_z = XP["roller_axle_z"] + 11.0
-    roller_gap = XP["platter_deck_bot_z"] - roller_top_z
-    rep.add(
-        "04d perimeter 608ZZ rollers contact platter underside (0.00..0.10 mm)",
-        -0.05 <= roller_gap <= 0.10,
-        f"roller_top={roller_top_z:.2f} vs platter_bot={XP['platter_deck_bot_z']:.2f} (gap={roller_gap:+.2f} mm)",
-        "-0.05 .. +0.10 mm",
-        "HIGH",
-    )
-
-    # ── CHECK XL-1: 16x Platter Wedge M4 Bolts & Nuts vs Shroud (13) and Pinion (03b) ──
-    # Check if wedge_0 has recessed underside nut pockets inside Z=[platter_deck_bot_z .. platter_lap_z]
-    wedge_bolt_r = XP["wedge_bolt_r"]
-    ang0 = math.radians(11.25)
-    bx0, by0 = wedge_bolt_r * math.cos(ang0), wedge_bolt_r * math.sin(ang0)
-    # Probe if nut pocket exists inside wedge underside at Z = platter_deck_bot_z + 0.5..3.0 (r=3.6 hex)
-    nut_pocket_probe = _cyl(2.6, 3.6, bx0, by0, XP["platter_deck_bot_z"] + 0.3, segs=6)
-    has_recessed_nut = intersect_vol(wedge_0, nut_pocket_probe) < 2.0
-    if has_recessed_nut:
-        bolt_nut = _cyl(3.0, 3.8, bx0, by0, XP["platter_deck_bot_z"] + 0.1, segs=6)
-    else:
-        # Nut hangs BELOW platter underside at Z=[platter_deck_bot_z - 3.2 .. platter_deck_bot_z]
-        bolt_nut = _cyl(3.2, 4.0, bx0, by0, XP["platter_deck_bot_z"] - 3.2, segs=6)
-    wedge_nut_ov = 0.0
-    pin_asm = pin_n17.rotate([0.0, 0.0, 11.25]).translate([cx_m, 0.0, 27.6])
-    for deg in range(0, 360, 10):
-        bn_r = bolt_nut.rotate([0.0, 0.0, float(deg)])
-        wedge_nut_ov = max(wedge_nut_ov, intersect_vol(bn_r, shroud + pin_asm))
-    rep.add(
-        "16x Platter wedge M4 bolts/nuts clear pinion shroud (13) & 16T pinion (360°)",
-        wedge_nut_ov < 0.05,
-        f"recessed_nut={has_recessed_nut}, max_collision={wedge_nut_ov:.2f} mm³",
-        "0.00 mm³ collision across 360° rotation",
-        "CRITICAL",
-    )
-
-    # ── CHECK XL-2: 04a2 Outer Rail Bottom Counterbores (Z=0 desk clearance) ──
-    # Probe bottom of tower-foot hole at (32, 276, Z=0..3.8) for Ø8.4 counterbore
-    cb_r_out = _tube(3.5, 4.1, 2.3, segs=20).translate([32.0, 276.0, 0.2])
-    r_out_cb_ov = intersect_vol(r_out_pos, cb_r_out)
-    rep.add(
-        "04a2 outer rail bottom M4 counterbores (zero bolt protrusion below Z=0)",
-        r_out_cb_ov < 1.0,
-        f"blocked_counterbore={r_out_cb_ov:.1f} mm³",
-        "< 1.0 mm³ (full >=3.8 mm bottom counterbore)",
-        "CRITICAL",
-    )
-
-    # ── CHECK XL-3: 05g Crossbar Center vs 05h Crossbar Ends + Optical Halo Bolt Separation ──
-    xb_c_raw = loaded["05g_xl_crossbar_center.stl"][0]
-    xb_e_raw = loaded["05h_xl_crossbar_end_x2.stl"][0]
-    # Center of 05h raw spans X_p = [62.0 .. 271.2], centered at 166.6
-    xb_e_local = xb_e_raw.translate([166.6, 0.0, 0.0])
-    # Flip 05h onto upper half-lap (Z_p = 5.1..10.0)
-    xb_e_pos_local = xb_e_local.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 10.0])
-    xb_interpen = intersect_vol(xb_c_raw, xb_e_pos_local)
-    opt_y = XP["optical_mount_y_off"]
-    rep.add(
-        "05g crossbar center vs 05h crossbar end interpenetration & optical bolt clearance",
-        xb_interpen < 0.05 and abs(opt_y - 83.0) >= 12.0,
-        f"05g^05h_overlap={xb_interpen:.2f} mm³, optical_bolt_Y={opt_y:.1f} vs lap_bolt_Y=83.0",
-        "0.00 mm³ overlap & >=12 mm separation from ±83 lap bolts",
-        "CRITICAL",
-    )
-
-    # ── CHECK XL-4: 07b Pod Extension Arm M4 Nut Access (no blind dead-end holes!) ──
-    ext_raw = loaded["07b_xl_pod_extension_arm.stl"][0]
-    ext_bb = ext_raw.bounding_box()
-    ext_asm = ext_raw.translate([134.7 - ext_bb[0], 0.0, 0.0])
-    # Probe top-down nut insertion slot right behind X=134.7+6=140.7 at Y=±18, Z=6..22
-    nut_access_probe = _box(12.0, 9.0, 14.0, 147.0, 18.0, 15.0)
-    ext_nut_blocked = intersect_vol(ext_asm, nut_access_probe)
-    rep.add(
-        "07b pod extension arm M4 nut access pockets at both ends",
-        ext_nut_blocked < 1.0,
-        f"nut_pocket_blocked={ext_nut_blocked:.1f} mm³",
-        "< 1.0 mm³ (open nut pocket at Y=±18)",
-        "CRITICAL",
-    )
-
-    # ── CHECK XL-5: 04c Idler Tower M8 Locknut Bore >= Ø18.5 mm (fits 15.01 mm M8 nut + 13 mm socket!) ──
-    m8_socket_probe = (
-        m3d.Manifold.cylinder(8.0, 9.0, 9.0, quality=24)
-        .rotate([-90.0, 0.0, 0.0])
-        .translate([0.0, y_in + 7.2, z_piv])
-    )
-    m8_bore_blocked = intersect_vol(t_id, m8_socket_probe)
-    rep.add(
-        "04c +Y idler tower M8 locknut bore admits M8 nut & 13mm socket (>=Ø18 mm)",
-        m8_bore_blocked < 1.0,
-        f"Ø18mm_probe_blocked={m8_bore_blocked:.1f} mm³",
-        "< 1.0 mm³",
-        "CRITICAL",
-    )
-
-    # ── CHECK XL-6: 04b Motor/Collar Inner Bolt Heads vs 05a + KW11-3Z Roof & 15.0° Cam Trigger ──
-    arm_in_raw = loaded["05a_xl_yoke_arm_inner.stl"][0]
-    aib = arm_in_raw.bounding_box()
-    # Recover exact pivot-aligned assembly: clamp_cyl center is at X_p=0 (X_max=30.0) & Y_p=0 (Y_max=23.0)
-    arm_in_asm = arm_in_raw.translate([30.0 - aib[3], 23.0 - aib[4], 0.0]).rotate([90.0, 0.0, 0.0]).translate([0.0, -XP["arm_y_inner"], z_piv])
-
-    # Check if 04b has inner counterbores for motor bolts (±15.5, 135±15.5) and collar bolts (±28, 135±18)
-    m_bolt_ov = 0.0
-    for bx in (-15.5, 15.5):
-        for bz in (z_piv - 15.5, z_piv + 15.5):
-            cb_p = _tube(3.2, 3.6, 2.2, segs=16).rotate([90.0, 0.0, 0.0]).translate([bx, -y_in - 0.1, bz])
-            has_cb = intersect_vol(t_pg, cb_p) < 1.0
-            hy = -y_in - 3.6 if has_cb else -y_in
-            hd = _cyl(3.5, 3.5, 0.0, 0.0, 0.0, segs=18).rotate([-90.0, 0.0, 0.0]).translate([bx, hy, bz])
-            m_bolt_ov += intersect_vol(hd, arm_in_asm)
-
-    # Check KW11-3Z open top & 15.0° cam actuation!
-    sw_x, sw_z = XP["elev_home_sw_xz"]
-    sw = cots_kw11_3z(sw_x, -y_in + 13.3, sw_z)
-    sw_roof_blocked = intersect_vol(t_pg, sw["plunger"])
-    arm_15 = _rotate_yoke(arm_in_asm, 15.0, z_piv)
-    arm_18 = _rotate_yoke(arm_in_asm, 18.0, z_piv)
-    cam_hits_plunger_15 = intersect_vol(arm_15, sw["plunger"])
-    cam_hits_body_15 = intersect_vol(arm_15, sw["body"])
-    cam_hits_plunger_18 = intersect_vol(arm_18, sw["plunger"])
-    rep.add(
-        "04b motor M3/M4 heads clear 05a drive hub (recessed counterbores)",
-        m_bolt_ov < 0.05,
-        f"motor_bolt_collision={m_bolt_ov:.2f} mm³",
-        "0.00 mm³",
-        "CRITICAL",
-    )
-    rep.add(
-        "KW11-3Z 15.0° home switch open top + accurate 15° cam trigger (clear at 18°)",
-        sw_roof_blocked < 0.05 and cam_hits_plunger_15 > 0.5 and cam_hits_body_15 < 0.05 and cam_hits_plunger_18 < 0.05,
-        f"roof_blocked={sw_roof_blocked:.1f}, trig@15°={cam_hits_plunger_15:.1f}, crash@15°={cam_hits_body_15:.1f}, clear@18°={cam_hits_plunger_18:.1f} mm³",
-        "roof=0, trig@15°>0.5, crash=0, clear@18°=0",
-        "CRITICAL",
-    )
-
-    # ── CHECK XL-7: 06 Landscape Cradle fits Cased iPhone 17 Pro Max + USB-C + Unvignetted Halo ──
-    cradle_xl = loaded["06_xl_iphone_cradle_landscape.stl"][0].rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate(
-        [-(arm_r - 0.2), 0.0, z_piv]
-    )
-    halo_xl_raw = loaded["11_xl_optical_led_ring_mount.stl"][0]
-    halo_xl_d = float(halo_xl_raw.bounding_box()[5])
-    halo_xl = halo_xl_raw.rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, -90.0]).translate([-(arm_r - halo_xl_d), 0.0, z_piv])
-
-    ph_xl = cots_iphone_17_pro_max_cased("landscape", include_usbc_plug=True)
-    # Seat phone inside cradle_xl pocket (backplane at X = -arm_r + 0.2..+7.7)
-    ph_x = -(arm_r - 14.5)
-    for x_try in np.linspace(-(arm_r - 10.0), -(arm_r - 22.0), 25):
-        if intersect_vol(ph_xl["body"].translate([float(x_try), 0.0, z_piv]), cradle_xl) < 0.05:
-            ph_x = float(x_try)
-            break
-    ph_xl_body = ph_xl["body"].translate([ph_x, 0.0, z_piv])
-    ph_xl_full = ph_xl["full"].translate([ph_x, 0.0, z_piv])
-    xl_phone_vs_cradle = intersect_vol(ph_xl_body, cradle_xl)
-    xl_usbc_vs_cradle = intersect_vol(ph_xl["usbc"].translate([ph_x, 0.0, z_piv]), cradle_xl)
-    # Optical FOV cone check from iPhone rear lens at Y=+56, Z=z_piv+14 pointing +X toward platter center
-    lens_ray = _cyl(60.0, 12.0, 0.0, 0.0, 0.0, segs=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 10.0, 56.0, z_piv + 14.0])
-    halo_vignette = intersect_vol(lens_ray, halo_xl)
-    rep.add(
-        "06_xl landscape cradle fits cased iPhone 17 Pro Max (168x83x13) + open USB-C port",
-        xl_phone_vs_cradle < 0.1 and xl_usbc_vs_cradle < 0.1,
-        f"body_ov={xl_phone_vs_cradle:.1f} mm³, USBC_blocked={xl_usbc_vs_cradle:.1f} mm³",
-        "0.0 mm³ interference for cased Pro Max & USB-C plug",
-        "CRITICAL",
-    )
-    rep.add(
-        "11_xl optical LED halo clears Landscape iPhone 17 Pro Max camera FOV",
-        halo_vignette < 0.1,
-        f"camera_cone_overlap={halo_vignette:.1f} mm³",
-        "0.0 mm³ vignetting",
-        "HIGH",
-    )
-
-    # ── CHECK XL-8: Elevation Torque Margin (MG10 5.0 N·m rated) ──
-    # Moving mass ~0.93 kg at eff COM R=0.352 m -> tau_15 = 0.93 * 9.81 * 0.352 * cos(15°) = 3.10 N·m
-    tau_xl = 0.93 * 9.81 * 0.352 * math.cos(math.radians(15.0))
-    rep.add(
-        "AutoRig XL elevation torque vs STEPPERONLINE MG10 (5.0 N·m rated / 10.0 N·m peak)",
-        tau_xl <= 3.50,
-        f"required={tau_xl:.2f} N·m vs 5.00 N·m cont (SF={5.0 / tau_xl:.2f}x cont, {10.0 / tau_xl:.2f}x peak)",
-        "<= 3.50 N·m (safe inside 5.0 N·m continuous MG10 rating)",
-        "HIGH",
-    )
-
-    check_3mf_plates(rep, ["xl_standard", "xl_dual_stepper"])
-
-    if render_dir is not None:
-        # Assemble complete XL yoke, roller pods, outboard pod & MG10 planetary motor for crisp visual check
-        arm_id_raw = loaded["05a2_xl_arm_hub_idler.stl"][0]
-        aid_b = arm_id_raw.bounding_box()
-        arm_id_loc = arm_id_raw.translate([23.0 - aid_b[3], 0.0, 0.0])
-        arm_mid_raw = loaded["05b_xl_arm_mid_x2.stl"][0]
-        am_b = arm_mid_raw.bounding_box()
-        arm_mid_loc = arm_mid_raw.translate([-128.0 - am_b[3], 0.0, 0.0]).rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 10.0])
-        arm_tip_raw = loaded["05c_xl_arm_tip_x2.stl"][0]
-        arm_tip_loc = arm_tip_raw.rotate([90.0, 0.0, 0.0])
-        at_b = arm_tip_loc.bounding_box()
-        arm_tip_loc = arm_tip_loc.translate([-arm_r - at_b[0], -(at_b[1] + at_b[4]) / 2.0, -15.0 - at_b[2]])
-        arm_neg_rest = (arm_mid_loc + arm_tip_loc).rotate([90.0, 0.0, 0.0]).translate([0.0, -XP["arm_y_inner"], z_piv])
-        arm_pos_all = (arm_id_loc + arm_mid_loc + arm_tip_loc).rotate([-90.0, 0.0, 0.0]).translate([0.0, XP["arm_y_inner"], z_piv])
-        xb_full_loc = xb_c_raw + xb_e_pos_local + xb_e_pos_local.rotate([0.0, 0.0, 180.0])
-        xb_full_asm = xb_full_loc.rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate([-(arm_r + 10.2), 0.0, z_piv])
-        pod_out_asm = loaded["07_electronics_pod.stl"][0].translate([XP["pod_world_x"], 0.0, 0.0])
-        mg10_cots = cots_planetary_nema17_mg10(-y_out_pg, z_piv)
-        _render_assembly_views(
-            render_dir / "sim_autorig_xl.png",
-            "AutoRig XL (450 mm) — True-to-Life Assembly & 15° Elevation w/ Landscape Pro Max",
-            [
-                (ped + bridge + shroud, "#334155"),
-                (platter_all, "#e2e8f0"),
-                (r_in_pos + r_in_neg + r_out_pos + r_out_neg + t_pg + t_id, "#475569"),
-                (ext_asm + pod_out_asm, "#64748b"),
-                (mg10_cots["body"] + mg10_cots["shaft"], "#f59e0b"),
-                (_rotate_yoke(arm_in_asm + arm_neg_rest + arm_pos_all + xb_full_asm + cradle_xl + halo_xl, 15.0, z_piv), "#0ea5e9"),
-                (_rotate_yoke(ph_xl_full, 15.0, z_piv), "#ef4444"),
-            ],
-            cutaway_y=False,
-        )
-    return rep
+    for rep, expected in ((rep_man, manual), (rep_mot, {**manual, **motor_only})):
+        audit_stl_directory(rep, stl_dir, expected)
+        check_3mf_plates(rep, [rep.rig_id])
+        asm = add_kit_simulation(rep, rep.rig_id, step)
+        if rep is rep_mot and not asm.unplaced:
+            check_xl_bought_parts(rep, asm)
+        if render_dir is not None and not asm.unplaced:
+            _render_assembly_views(
+                render_dir / f"sim_{rep.rig_id}.png",
+                f"{rep.title}, arm at 15°",
+                [
+                    (asm.union(asm.fixed), "#475569"),
+                    (asm.union(asm.platter), "#e2e8f0"),
+                    (_rotate_yoke(asm.union(asm.arm), 15.0, asm.pivot_z), "#0ea5e9"),
+                    (_rotate_yoke(asm.phone, 15.0, asm.pivot_z), "#ef4444"),
+                ],
+            )
+    return rep_mot, rep_man
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1682,8 +1364,9 @@ def _render_assembly_views(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="OrbitScan Studio Independent STL Assembly & Motion Simulator")
-    parser.add_argument("--all", action="store_true", help="Verify all 4 scanner builds")
+    parser.add_argument("--all", action="store_true", help="Verify every scanner build")
     parser.add_argument("--rig", choices=["lazy_susan", "compact", "xl"], help="Verify a single scanner family")
+    parser.add_argument("--step", type=float, default=1.0, help="Degrees between positions in the kit motion sweeps")
     parser.add_argument("--json", type=Path, default=None, help="Optional JSON report output path")
     parser.add_argument("--render-dir", type=Path, default=None, help="Optional PNG assembly render output directory")
     args = parser.parse_args()
@@ -1693,10 +1376,10 @@ def main() -> int:
     if run_all or args.rig == "lazy_susan":
         reports.append(verify_lazy_susan(args.render_dir))
     if run_all or args.rig == "compact":
-        r_mot, r_man = verify_compact_rigs(args.render_dir)
+        r_mot, r_man = verify_compact_rigs(args.render_dir, args.step)
         reports.extend([r_mot, r_man])
     if run_all or args.rig == "xl":
-        reports.append(verify_autorig_xl(args.render_dir))
+        reports.extend(verify_autorig_xl(args.render_dir, args.step))
 
     any_fail = False
     for rep in reports:

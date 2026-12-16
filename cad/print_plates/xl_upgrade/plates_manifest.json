@@ -1,0 +1,171 @@
+{
+  "variant_id": "xl_upgrade",
+  "name": "Motor Upgrade for the Manual Lazy Susan, XL (520 mm)",
+  "short_name": "Upgrade, XL (520 mm)",
+  "hardware_status": "wip_untested",
+  "bed_mm": [
+    220.0,
+    220.0,
+    220.0
+  ],
+  "plate_count": 3,
+  "total_pieces": 11,
+  "total_est_pla_grams": 387.9,
+  "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.",
+  "plates": [
+    {
+      "plate": 1,
+      "file": "cad/print_plates/xl_upgrade/plate_01.3mf",
+      "filename": "plate_01.3mf",
+      "size_kb": 47.0,
+      "piece_count": 1,
+      "est_pla_grams": 54.6,
+      "max_z_mm": 38.0,
+      "parts": [
+        {
+          "filename": "11_xl_optical_led_ring_mount.stl",
+          "qty_on_plate": 1,
+          "grams_each": 54.6,
+          "dims_mm": [
+            210.0,
+            182.0,
+            38.0
+          ],
+          "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b196mm clearing Landscape Pro Max)"
+        }
+      ]
+    },
+    {
+      "plate": 2,
+      "file": "cad/print_plates/xl_upgrade/plate_02.3mf",
+      "filename": "plate_02.3mf",
+      "size_kb": 115.3,
+      "piece_count": 4,
+      "est_pla_grams": 233.8,
+      "max_z_mm": 38.6,
+      "parts": [
+        {
+          "filename": "09_nema17_riser_feet.stl",
+          "qty_on_plate": 1,
+          "grams_each": 122.0,
+          "dims_mm": [
+            122.0,
+            97.0,
+            38.6
+          ],
+          "description": "NEMA 17 option: 19 risers, 38 mm, that key into the foot rings under every desk contact"
+        },
+        {
+          "filename": "07_electronics_pod.stl",
+          "qty_on_plate": 1,
+          "grams_each": 61.9,
+          "dims_mm": [
+            70.0,
+            114.0,
+            30.0
+          ],
+          "description": "Shared rounded R=8mm electronics enclosure (mounted outboard at X=268mm via 07b)"
+        },
+        {
+          "filename": "12_electronics_pod_lid.stl",
+          "qty_on_plate": 1,
+          "grams_each": 27.7,
+          "dims_mm": [
+            70.0,
+            114.0,
+            4.6
+          ],
+          "description": "Flush chamfered louvered pod lid w/ \u00d812.2mm Start Scan push-button bezel & status-LED viewport"
+        },
+        {
+          "filename": "14_xl_nema17_rear_collar.stl",
+          "qty_on_plate": 1,
+          "grams_each": 22.1,
+          "dims_mm": [
+            72.0,
+            52.4,
+            38.0
+          ],
+          "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)"
+        }
+      ]
+    },
+    {
+      "plate": 3,
+      "file": "cad/print_plates/xl_upgrade/plate_03.3mf",
+      "filename": "plate_03.3mf",
+      "size_kb": 72.3,
+      "piece_count": 6,
+      "est_pla_grams": 99.5,
+      "max_z_mm": 22.0,
+      "parts": [
+        {
+          "filename": "07b_xl_pod_extension_arm.stl",
+          "qty_on_plate": 1,
+          "grams_each": 53.2,
+          "dims_mm": [
+            133.1,
+            52.0,
+            22.0
+          ],
+          "description": "XL outboard electronics pod extension arm (positions Start Scan button clear outside \u00d8520mm platter!)"
+        },
+        {
+          "filename": "01b_stepper_bridge_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.3,
+          "dims_mm": [
+            55.0,
+            60.0,
+            3.0
+          ],
+          "description": "3mm rounded stepper bridge plate (28BYJ-48 + 1.8\u00b0 NEMA 17 mounts)"
+        },
+        {
+          "filename": "13_pinion_gear_shroud.stl",
+          "qty_on_plate": 1,
+          "grams_each": 15.9,
+          "dims_mm": [
+            54.0,
+            60.0,
+            12.4
+          ],
+          "description": "Curved turntable pinion & motor-bay safety cowling (fasten w/ 4\u00d7 M3\u00d725mm screws)"
+        },
+        {
+          "filename": "01c_nema17_drop_spacer.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.2,
+          "dims_mm": [
+            42.0,
+            42.0,
+            10.0
+          ],
+          "description": "Optional 10mm NEMA 17 drop spacer (use 4\u00d7 M3\u00d716mm screws)"
+        },
+        {
+          "filename": "03a_pinion_16t_28byj48.stl",
+          "qty_on_plate": 1,
+          "grams_each": 5.9,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T turntable pinion for 28BYJ-48 double-D shaft"
+        },
+        {
+          "filename": "03b_pinion_16t_nema17.stl",
+          "qty_on_plate": 1,
+          "grams_each": 6.0,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T turntable pinion for 1.8\u00b0 NEMA 17 5mm D-shaft + M3 set-screw"
+        }
+      ]
+    }
+  ]
+}

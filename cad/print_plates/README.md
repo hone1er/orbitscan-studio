@@ -1,22 +1,26 @@
-# OrbitScan Studio — Ready-to-Print Multi-Plate `.3mf` Bundles
+# Print kits
 
-Every folder below contains pre-filtered, pre-duplicated (`×2`/`×4`/`×8`), support-free **`.3mf` build plates** packed for a universal **`220 × 220 mm`** bed (fits Ender-3, Prusa MK4/Core One, Bambu A1/P1S/X1C/H2D/H2C, Voron, and more).
+Six kits, packed as `.3mf` plates for a 220 × 220 mm bed. No supports. Each folder has a guide with print settings and assembly steps.
 
-**How to print:** Pick your version below → open `plate_01.3mf`, `plate_02.3mf`, … in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** → click **Slice & Print** (zero supports needed).
+| Kit | Status | Plates | Pieces | Filament | Guide |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Manual Upgradable Lazy Susan, Standard (202 mm)** | Checked in simulation, not yet built | 8 | 19 | 934 g | [`compact_manual_zero_hw/PRINT_GUIDE.md`](compact_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual Upgradable Lazy Susan, XL (520 mm)** | Checked in simulation, not yet built | 21 | 46 | 2837 g | [`xl_manual_zero_hw/PRINT_GUIDE.md`](xl_manual_zero_hw/PRINT_GUIDE.md) |
+| **Full Motorized Lazy Susan, Standard (202 mm)** | Motors not yet tested on real hardware | 9 | 28 | 1202 g | [`compact_motorized/PRINT_GUIDE.md`](compact_motorized/PRINT_GUIDE.md) |
+| **Full Motorized Lazy Susan, XL (520 mm)** | Motors not yet tested on real hardware | 23 | 57 | 3225 g | [`xl_motorized/PRINT_GUIDE.md`](xl_motorized/PRINT_GUIDE.md) |
+| **Motor Upgrade for the Manual Lazy Susan, Standard (202 mm)** | Motors not yet tested on real hardware | 2 | 10 | 280 g | [`compact_upgrade/PRINT_GUIDE.md`](compact_upgrade/PRINT_GUIDE.md) |
+| **Motor Upgrade for the Manual Lazy Susan, XL (520 mm)** | Motors not yet tested on real hardware | 3 | 11 | 388 g | [`xl_upgrade/PRINT_GUIDE.md`](xl_upgrade/PRINT_GUIDE.md) |
 
-| Version | Status | Plates (`220×220`) | Pieces | Est. PLA | Open Folder |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **Manual Upgradeable Lazy Susan ($0 HW · Spin by Hand → Motorized Compact)** | Ready Now | `7` | `17` | `882.0 g` | [`compact_manual_zero_hw/PRINT_GUIDE.md`](compact_manual_zero_hw/PRINT_GUIDE.md) |
-| **AutoRig Compact (202 mm · Standard 28BYJ-48 + Servo)** | WIP · Untested HW | `7` | `21` | `974.3 g` | [`compact_standard/PRINT_GUIDE.md`](compact_standard/PRINT_GUIDE.md) |
-| **AutoRig Compact (202 mm · Silent Pro NEMA 17 + TMC2209)** | WIP · Untested HW | `7` | `23` | `1028.3 g` | [`compact_silent_pro/PRINT_GUIDE.md`](compact_silent_pro/PRINT_GUIDE.md) |
-| **AutoRig XL (450 mm · 28BYJ-48 Turntable + Planetary NEMA 17 Elev)** | WIP · Untested HW | `19` | `40` | `2321.1 g` | [`xl_standard/PRINT_GUIDE.md`](xl_standard/PRINT_GUIDE.md) |
-| **AutoRig XL (450 mm · Dual-TMC2209 NEMA 17 + Planetary Elev)** | WIP · Untested HW | `19` | `42` | `2375.2 g` | [`xl_dual_stepper/PRINT_GUIDE.md`](xl_dual_stepper/PRINT_GUIDE.md) |
+- **Manual Upgradable:** a complete hand-turned build. Nothing to buy. You can add motors later.
+- **Full Motorized:** a complete motorized build from nothing. You also buy the motors and electronics.
+- **Upgrade:** only the extra printed parts that motorize a finished manual build of the same size.
 
-## Have a Larger Printer Bed? (Fewer Plates!)
+Each `.3mf` file is one plate. Print every plate in the folder to get the whole kit.
 
-Pack any version specifically for your printer's bed size (e.g., **Bambu Lab H2D / H2C `325×320 mm`** or **P1S / X1C `256×256 mm`**) directly from the OrbitScan Studio UI (**Connections → Target 3D Printer → 1-Click Print Kits**) or via CLI:
+## Other printer sizes
+
+OrbitScan Studio packs any kit for your printer under **Print Rig**. From the command line:
 
 ```bash
-# Example: pack AutoRig XL Dual-Stepper for a Bambu H2D/H2C (325x320 mm)
-.venv/bin/python cad/build_print_plates.py --variant xl_dual_stepper --bed 325x320 --out /tmp/xl_h2d_plates
+.venv/bin/python cad/build_print_plates.py --variant xl_manual_zero_hw --bed 325x320 --out /tmp/xl_manual
 ```

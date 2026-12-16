@@ -1,0 +1,81 @@
+## What to buy
+
+Every part you need to print is in the kit. You buy the motors, their screws and the electronics.
+
+| Part | Amount | Where |
+| :--- | :---: | :--- |
+| NEMA 17 with 10:1 planetary gearbox, 8 mm shaft (STEPPERONLINE 17HS19-1684S-PG10 or MG10), with TMC2209 | 1 | tilt |
+| Turntable motor: NEMA 17 (1.8°, 5 mm D-shaft) with TMC2209, recommended. 28BYJ-48 parts are also in the kit. | 1 | turntable |
+| KW11-3Z microswitch | 1 | tilt home position |
+| M3 × 20 socket head | 4 | shroud `13` and plate `01b` into the pedestal |
+| M3 × 16 flat head | 4 | NEMA 17 through `01b` and `01c` |
+| M3 × 10 flat head + nut | 2 | only for a 28BYJ-48 |
+| M3 × 10 | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
+| M4 × 20 + nut | 4 | motor collar `14` to tower `04b` |
+| M2 × 16 | 2 | microswitch. They cut their own thread, so no nuts. |
+| M4 × 30 + nut | 1 | clamp in arm `05a` |
+| M4 × 12 set screw + nut | 1 | shaft lock in arm `05a` |
+| M4 × 20 + nut | 4 | pod arm `07b` and electronics pod `07` |
+| M3 × 8 | 4 | pod lid `12` |
+| M4 × 40 + washer + nut | 4 | light ring `11` (optional) |
+
+The controller, power supply, capacitors and wires are listed in `BOM_AND_WIRING.md`. It is in the `docs` folder of the kit download, and in `cad/autorig_xl/` in the repository.
+
+## 1. Try the fits first
+
+{{xl_manual_zero_hw: Try the fits first}}
+
+## 2. Build the frame (upside down)
+
+{{xl_manual_zero_hw: Build the frame (upside down)}}
+
+If you use a NEMA 17 turntable motor, press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
+
+## 3. Fit the turntable motor, before the platter
+
+1. Put the motor together.
+   - NEMA 17: put spacer `01c` between the motor and plate `01b`, screw it on, then fit pinion `03b` and tighten its set screw on the flat of the shaft.
+   - 28BYJ-48: screw it under plate `01b`, then push pinion `03a` onto the shaft.
+2. Set plate `01b` in the motor bay, put shroud `13` on top, and fix both with the 4 M3 × 20 screws.
+3. Screw pod arm `07b` to the frame and the electronics pod `07` to its end.
+
+## 4. Fit the bearings
+
+{{xl_manual_zero_hw: Fit the bearings}}
+
+## 5. Build the platter in place
+
+Turn the hub a little as you lower it, so its teeth mesh with the pinion.
+
+{{xl_manual_zero_hw: Build the platter in place}}
+
+## 6. Fit the tilt motor
+
+1. Push a bushing `16` into the round seat of each tower, from the outside.
+2. Put the gearbox shaft through the bushing in tower `04b`, also from the outside, and fix the gearbox with the 4 M3 × 10 screws.
+3. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
+4. Screw in the microswitch with the 2 M2 × 16 screws.
+
+## 7. Build the arm on the table
+
+{{xl_manual_zero_hw: Build the arm on the table}}
+5. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable.
+6. Press an M4 nut into the pocket in arm `05a`.
+
+## 8. Hang the arm
+
+1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the flat of the shaft facing the set screw.
+2. Push one `pivot_pin` through the bushing in tower `04c` into the arm, from the outside. It clicks.
+3. Tighten the clamp screw, then the set screw.
+
+## 9. Fit the phone
+
+{{xl_manual_zero_hw: Fit the phone}}
+
+Close the pod lid `12` after wiring.
+
+**Take both tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+
+## Wire and test
+
+Follow `ASSEMBLY_AND_WIRING_GUIDE.md`. It is in the `docs` folder of the kit download, and in `docs/wiring/` in the repository. Check every voltage with a meter before you connect the controller. Take the phone out for the first tilt test: the motor can start in the wrong direction and is strong enough to break the arm.

@@ -1,0 +1,149 @@
+{
+  "variant_id": "compact_upgrade",
+  "name": "Motor Upgrade for the Manual Lazy Susan, Standard (202 mm)",
+  "short_name": "Upgrade, Standard (202 mm)",
+  "hardware_status": "wip_untested",
+  "bed_mm": [
+    220.0,
+    220.0,
+    220.0
+  ],
+  "plate_count": 2,
+  "total_pieces": 10,
+  "total_est_pla_grams": 280.0,
+  "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.",
+  "plates": [
+    {
+      "plate": 1,
+      "file": "cad/print_plates/compact_upgrade/plate_01.3mf",
+      "filename": "plate_01.3mf",
+      "size_kb": 105.7,
+      "piece_count": 5,
+      "est_pla_grams": 101.0,
+      "max_z_mm": 34.3,
+      "parts": [
+        {
+          "filename": "11_optical_led_ring_mount.stl",
+          "qty_on_plate": 1,
+          "grams_each": 61.1,
+          "dims_mm": [
+            196.0,
+            164.0,
+            32.5
+          ],
+          "description": "Sculpted coaxial 4-LED Photometric Stereo & Ring-Light halo w/ tangentially faired standoff bosses"
+        },
+        {
+          "filename": "14_servo_rear_cap.stl",
+          "qty_on_plate": 1,
+          "grams_each": 18.8,
+          "dims_mm": [
+            72.0,
+            28.0,
+            34.3
+          ],
+          "description": "NEW v3.0 Sculpted rear beauty cap enclosing DS3225/DS3218 servo backplate w/ bottom wire-exit arch"
+        },
+        {
+          "filename": "01c_nema17_drop_spacer.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.2,
+          "dims_mm": [
+            42.0,
+            42.0,
+            10.0
+          ],
+          "description": "Optional 10mm rounded NEMA17 spacer (keeps 24mm shaft 2.2mm below platter deck)"
+        },
+        {
+          "filename": "03a_pinion_16t_28byj48.stl",
+          "qty_on_plate": 1,
+          "grams_each": 5.9,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T pinion w/ exact 28BYJ-48 double-D bore (3.14mm flats)"
+        },
+        {
+          "filename": "03b_pinion_16t_nema17.stl",
+          "qty_on_plate": 1,
+          "grams_each": 6.0,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T pinion w/ exact NEMA 17 single-D bore + M3 set-screw"
+        }
+      ]
+    },
+    {
+      "plate": 2,
+      "file": "cad/print_plates/compact_upgrade/plate_02.3mf",
+      "filename": "plate_02.3mf",
+      "size_kb": 112.3,
+      "piece_count": 5,
+      "est_pla_grams": 179.0,
+      "max_z_mm": 38.6,
+      "parts": [
+        {
+          "filename": "07_electronics_pod.stl",
+          "qty_on_plate": 1,
+          "grams_each": 61.9,
+          "dims_mm": [
+            70.0,
+            114.0,
+            30.0
+          ],
+          "description": "Rounded R=8mm bolt-on electronics enclosure w/ 4\u00d7 M3 lid bosses, -Y harness slot, USB-C & 2\u00d7 rubber-foot rings"
+        },
+        {
+          "filename": "12_electronics_pod_lid.stl",
+          "qty_on_plate": 1,
+          "grams_each": 27.7,
+          "dims_mm": [
+            70.0,
+            114.0,
+            4.6
+          ],
+          "description": "NEW v3.0 Flush chamfered louvered electronics pod lid w/ \u00d812.2mm Start Scan button bezel, status-LED viewport & 4\u00d7 countersunk M3 mounts"
+        },
+        {
+          "filename": "09_nema17_riser_feet.stl",
+          "qty_on_plate": 1,
+          "grams_each": 64.2,
+          "dims_mm": [
+            122.0,
+            47.0,
+            38.6
+          ],
+          "description": "NEMA 17 option: 10 risers, 38 mm, that key into the foot rings (4 pedestal, 4 rail, 2 pod)"
+        },
+        {
+          "filename": "01b_stepper_bridge_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.3,
+          "dims_mm": [
+            55.0,
+            60.0,
+            3.0
+          ],
+          "description": "3mm rounded stepper bridge plate (+1.5mm clear of pedestal, \u00d822.6mm NEMA17 pilot + 28BYJ-48)"
+        },
+        {
+          "filename": "13_pinion_gear_shroud.stl",
+          "qty_on_plate": 1,
+          "grams_each": 15.9,
+          "dims_mm": [
+            54.0,
+            60.0,
+            12.4
+          ],
+          "description": "NEW v3.0 Curved pinion & motor-bay safety cowling (bolts over 01b, clears 82T gear +1.0mm & platter deck +0.8mm)"
+        }
+      ]
+    }
+  ]
+}

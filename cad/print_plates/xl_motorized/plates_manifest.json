@@ -1,0 +1,809 @@
+{
+  "variant_id": "xl_motorized",
+  "name": "Full Motorized Lazy Susan, XL (520 mm)",
+  "short_name": "Full Motorized, XL (520 mm)",
+  "hardware_status": "wip_untested",
+  "bed_mm": [
+    220.0,
+    220.0,
+    220.0
+  ],
+  "plate_count": 23,
+  "total_pieces": 57,
+  "total_est_pla_grams": 3225.2,
+  "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.",
+  "plates": [
+    {
+      "plate": 1,
+      "file": "cad/print_plates/xl_motorized/plate_01.3mf",
+      "filename": "plate_01.3mf",
+      "size_kb": 83.7,
+      "piece_count": 1,
+      "est_pla_grams": 31.7,
+      "max_z_mm": 24.0,
+      "parts": [
+        {
+          "filename": "00_xl_fit_test.stl",
+          "qty_on_plate": 1,
+          "grams_each": 31.7,
+          "dims_mm": [
+            110.0,
+            80.9,
+            24.0
+          ],
+          "description": "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)"
+        }
+      ]
+    },
+    {
+      "plate": 2,
+      "file": "cad/print_plates/xl_motorized/plate_02.3mf",
+      "filename": "plate_02.3mf",
+      "size_kb": 130.1,
+      "piece_count": 1,
+      "est_pla_grams": 177.6,
+      "max_z_mm": 19.2,
+      "parts": [
+        {
+          "filename": "02a_xl_platter_hub_82t.stl",
+          "qty_on_plate": 1,
+          "grams_each": 177.6,
+          "dims_mm": [
+            208.0,
+            208.0,
+            19.2
+          ],
+          "description": "XL \u00d8208 mm geared hub (Mod 2.0 82T) with a flat 7 mm flange that carries the wedges"
+        }
+      ]
+    },
+    {
+      "plate": 3,
+      "file": "cad/print_plates/xl_motorized/plate_03.3mf",
+      "filename": "plate_03.3mf",
+      "size_kb": 107.4,
+      "piece_count": 1,
+      "est_pla_grams": 244.5,
+      "max_z_mm": 38.6,
+      "parts": [
+        {
+          "filename": "01_pedestal_base.stl",
+          "qty_on_plate": 1,
+          "grams_each": 244.5,
+          "dims_mm": [
+            209.5,
+            204.0,
+            38.6
+          ],
+          "description": "Shared Studio pedestal base (608ZZ spindle, 6mm ball raceway, 53.5mm motor bay)"
+        }
+      ]
+    },
+    {
+      "plate": 4,
+      "file": "cad/print_plates/xl_motorized/plate_04.3mf",
+      "filename": "plate_04.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 5,
+      "file": "cad/print_plates/xl_motorized/plate_05.3mf",
+      "filename": "plate_05.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 6,
+      "file": "cad/print_plates/xl_motorized/plate_06.3mf",
+      "filename": "plate_06.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 7,
+      "file": "cad/print_plates/xl_motorized/plate_07.3mf",
+      "filename": "plate_07.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 8,
+      "file": "cad/print_plates/xl_motorized/plate_08.3mf",
+      "filename": "plate_08.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 9,
+      "file": "cad/print_plates/xl_motorized/plate_09.3mf",
+      "filename": "plate_09.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 10,
+      "file": "cad/print_plates/xl_motorized/plate_10.3mf",
+      "filename": "plate_10.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 11,
+      "file": "cad/print_plates/xl_motorized/plate_11.3mf",
+      "filename": "plate_11.3mf",
+      "size_kb": 29.5,
+      "piece_count": 1,
+      "est_pla_grams": 121.9,
+      "max_z_mm": 12.0,
+      "parts": [
+        {
+          "filename": "02b_xl_platter_rim_wedge_x8.stl",
+          "qty_on_plate": 1,
+          "grams_each": 121.9,
+          "dims_mm": [
+            211.9,
+            198.7,
+            12.0
+          ],
+          "description": "XL 45\u00b0 ribbed platter wedge, prints top face down (8 make the \u00d8520 mm platter)"
+        }
+      ]
+    },
+    {
+      "plate": 12,
+      "file": "cad/print_plates/xl_motorized/plate_12.3mf",
+      "filename": "plate_12.3mf",
+      "size_kb": 150.3,
+      "piece_count": 1,
+      "est_pla_grams": 72.5,
+      "max_z_mm": 7.3,
+      "parts": [
+        {
+          "filename": "18_xl_fastener_kit.stl",
+          "qty_on_plate": 1,
+          "grams_each": 72.5,
+          "dims_mm": [
+            201.4,
+            191.2,
+            7.3
+          ],
+          "description": "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares"
+        }
+      ]
+    },
+    {
+      "plate": 13,
+      "file": "cad/print_plates/xl_motorized/plate_13.3mf",
+      "filename": "plate_13.3mf",
+      "size_kb": 52.3,
+      "piece_count": 4,
+      "est_pla_grams": 74.7,
+      "max_z_mm": 38.0,
+      "parts": [
+        {
+          "filename": "11_xl_optical_led_ring_mount.stl",
+          "qty_on_plate": 1,
+          "grams_each": 54.6,
+          "dims_mm": [
+            210.0,
+            182.0,
+            38.0
+          ],
+          "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b196mm clearing Landscape Pro Max)"
+        },
+        {
+          "filename": "02d_xl_platter_seam_key_x8.stl",
+          "qty_on_plate": 3,
+          "grams_each": 6.7,
+          "dims_mm": [
+            22.5,
+            60.0,
+            7.0
+          ],
+          "description": "Tie plate pinned under each seam so neighbouring wedges share load"
+        }
+      ]
+    },
+    {
+      "plate": 14,
+      "file": "cad/print_plates/xl_motorized/plate_14.3mf",
+      "filename": "plate_14.3mf",
+      "size_kb": 49.2,
+      "piece_count": 4,
+      "est_pla_grams": 128.0,
+      "max_z_mm": 18.0,
+      "parts": [
+        {
+          "filename": "04a1_xl_rail_inner_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 74.6,
+          "dims_mm": [
+            176.0,
+            124.4,
+            18.0
+          ],
+          "description": "XL inner modular outrigger rail (print 2\u00d7; pins to the pedestal ears and carries the roller pods)"
+        },
+        {
+          "filename": "05g_xl_crossbar_center.stl",
+          "qty_on_plate": 1,
+          "grams_each": 40.0,
+          "dims_mm": [
+            210.0,
+            54.0,
+            10.0
+          ],
+          "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for Landscape/Portrait + \u00b196mm halo)"
+        },
+        {
+          "filename": "02d_xl_platter_seam_key_x8.stl",
+          "qty_on_plate": 2,
+          "grams_each": 6.7,
+          "dims_mm": [
+            22.5,
+            60.0,
+            7.0
+          ],
+          "description": "Tie plate pinned under each seam so neighbouring wedges share load"
+        }
+      ]
+    },
+    {
+      "plate": 15,
+      "file": "cad/print_plates/xl_motorized/plate_15.3mf",
+      "filename": "plate_15.3mf",
+      "size_kb": 74.7,
+      "piece_count": 7,
+      "est_pla_grams": 157.9,
+      "max_z_mm": 36.8,
+      "parts": [
+        {
+          "filename": "04a1_xl_rail_inner_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 74.6,
+          "dims_mm": [
+            176.0,
+            124.4,
+            18.0
+          ],
+          "description": "XL inner modular outrigger rail (print 2\u00d7; pins to the pedestal ears and carries the roller pods)"
+        },
+        {
+          "filename": "05a_xl_yoke_arm_inner.stl",
+          "qty_on_plate": 1,
+          "grams_each": 55.9,
+          "dims_mm": [
+            191.8,
+            51.6,
+            36.8
+          ],
+          "description": "-Y XL 415mm U-yoke drive hub (keyed \u00d88.0mm D-shaft clamping hub, M4 pinch-bolt, M4 set-screw, 24mm BCD flange option & 15\u00b0 home cam)"
+        },
+        {
+          "filename": "02d_xl_platter_seam_key_x8.stl",
+          "qty_on_plate": 3,
+          "grams_each": 6.7,
+          "dims_mm": [
+            22.5,
+            60.0,
+            7.0
+          ],
+          "description": "Tie plate pinned under each seam so neighbouring wedges share load"
+        },
+        {
+          "filename": "16_zero_hw_608_bushing_x2.stl",
+          "qty_on_plate": 2,
+          "grams_each": 3.6,
+          "dims_mm": [
+            52.0,
+            21.9,
+            6.3
+          ],
+          "description": "Pair of printed 608 bushings (turntable spindle, both tilt towers, one spare)"
+        }
+      ]
+    },
+    {
+      "plate": 16,
+      "file": "cad/print_plates/xl_motorized/plate_16.3mf",
+      "filename": "plate_16.3mf",
+      "size_kb": 49.0,
+      "piece_count": 3,
+      "est_pla_grams": 160.7,
+      "max_z_mm": 36.8,
+      "parts": [
+        {
+          "filename": "06_xl_iphone_cradle_landscape.stl",
+          "qty_on_plate": 1,
+          "grams_each": 78.0,
+          "dims_mm": [
+            181.0,
+            112.0,
+            23.0
+          ],
+          "description": "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)"
+        },
+        {
+          "filename": "05a2_xl_arm_hub_idler.stl",
+          "qty_on_plate": 1,
+          "grams_each": 45.8,
+          "dims_mm": [
+            184.8,
+            46.0,
+            36.8
+          ],
+          "description": "+Y XL yoke idler hub with integral 26 mm pivot boss and tilt-lock lug"
+        },
+        {
+          "filename": "05h_xl_crossbar_end_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 36.9,
+          "dims_mm": [
+            209.2,
+            34.0,
+            10.0
+          ],
+          "description": "XL 3-piece crossbar end beam (print 2\u00d7; bolted half-lap join to center beam & XL arms)"
+        }
+      ]
+    },
+    {
+      "plate": 17,
+      "file": "cad/print_plates/xl_motorized/plate_17.3mf",
+      "filename": "plate_17.3mf",
+      "size_kb": 63.6,
+      "piece_count": 4,
+      "est_pla_grams": 218.7,
+      "max_z_mm": 44.0,
+      "parts": [
+        {
+          "filename": "04b_xl_tower_stepper_pg.stl",
+          "qty_on_plate": 1,
+          "grams_each": 102.8,
+          "dims_mm": [
+            114.0,
+            173.8,
+            44.0
+          ],
+          "description": "-Y XL coaxial Planetary NEMA 17 tower (31\u00d731mm M3 + \u00d822.4mm pilot + 608ZZ seat + KW11-3Z 15\u00b0 home switch pocket)"
+        },
+        {
+          "filename": "07_electronics_pod.stl",
+          "qty_on_plate": 1,
+          "grams_each": 61.9,
+          "dims_mm": [
+            70.0,
+            114.0,
+            30.0
+          ],
+          "description": "Shared rounded R=8mm electronics enclosure (mounted outboard at X=268mm via 07b)"
+        },
+        {
+          "filename": "05c_xl_arm_tip_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 31.9,
+          "dims_mm": [
+            166.8,
+            25.0,
+            34.0
+          ],
+          "description": "XL 415mm U-yoke arm outer tip segment (print 2\u00d7 on side edge for 3\u00d7 L-bend strength; bolts to 3-piece XL crossbar)"
+        },
+        {
+          "filename": "14_xl_nema17_rear_collar.stl",
+          "qty_on_plate": 1,
+          "grams_each": 22.1,
+          "dims_mm": [
+            72.0,
+            52.4,
+            38.0
+          ],
+          "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)"
+        }
+      ]
+    },
+    {
+      "plate": 18,
+      "file": "cad/print_plates/xl_motorized/plate_18.3mf",
+      "filename": "plate_18.3mf",
+      "size_kb": 60.6,
+      "piece_count": 4,
+      "est_pla_grams": 178.5,
+      "max_z_mm": 48.0,
+      "parts": [
+        {
+          "filename": "04c_xl_tower_idler.stl",
+          "qty_on_plate": 1,
+          "grams_each": 109.5,
+          "dims_mm": [
+            114.0,
+            173.8,
+            48.0
+          ],
+          "description": "+Y XL arched gantry tower (608ZZ pivot at Z=135mm + debossed 0\u00b0\u201360\u00b0 elevation dial)"
+        },
+        {
+          "filename": "12_electronics_pod_lid.stl",
+          "qty_on_plate": 1,
+          "grams_each": 27.7,
+          "dims_mm": [
+            70.0,
+            114.0,
+            4.6
+          ],
+          "description": "Flush chamfered louvered pod lid w/ \u00d812.2mm Start Scan push-button bezel & status-LED viewport"
+        },
+        {
+          "filename": "05c_xl_arm_tip_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 31.9,
+          "dims_mm": [
+            166.8,
+            25.0,
+            34.0
+          ],
+          "description": "XL 415mm U-yoke arm outer tip segment (print 2\u00d7 on side edge for 3\u00d7 L-bend strength; bolts to 3-piece XL crossbar)"
+        },
+        {
+          "filename": "01b_stepper_bridge_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.3,
+          "dims_mm": [
+            55.0,
+            60.0,
+            3.0
+          ],
+          "description": "3mm rounded stepper bridge plate (28BYJ-48 + 1.8\u00b0 NEMA 17 mounts)"
+        }
+      ]
+    },
+    {
+      "plate": 19,
+      "file": "cad/print_plates/xl_motorized/plate_19.3mf",
+      "filename": "plate_19.3mf",
+      "size_kb": 46.6,
+      "piece_count": 3,
+      "est_pla_grams": 102.1,
+      "max_z_mm": 22.0,
+      "parts": [
+        {
+          "filename": "15_zero_hw_glide_ring_r64.stl",
+          "qty_on_plate": 1,
+          "grams_each": 11.9,
+          "dims_mm": [
+            134.1,
+            134.1,
+            6.4
+          ],
+          "description": "Manual kit: R=64 mm 45\u00b0 V-glide ring, rides at the same height as 6 mm balls"
+        },
+        {
+          "filename": "05h_xl_crossbar_end_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 36.9,
+          "dims_mm": [
+            209.2,
+            34.0,
+            10.0
+          ],
+          "description": "XL 3-piece crossbar end beam (print 2\u00d7; bolted half-lap join to center beam & XL arms)"
+        },
+        {
+          "filename": "07b_xl_pod_extension_arm.stl",
+          "qty_on_plate": 1,
+          "grams_each": 53.2,
+          "dims_mm": [
+            133.1,
+            52.0,
+            22.0
+          ],
+          "description": "XL outboard electronics pod extension arm (positions Start Scan button clear outside \u00d8520mm platter!)"
+        }
+      ]
+    },
+    {
+      "plate": 20,
+      "file": "cad/print_plates/xl_motorized/plate_20.3mf",
+      "filename": "plate_20.3mf",
+      "size_kb": 96.8,
+      "piece_count": 3,
+      "est_pla_grams": 234.2,
+      "max_z_mm": 37.0,
+      "parts": [
+        {
+          "filename": "04a2_xl_rail_outer_x2.stl",
+          "qty_on_plate": 2,
+          "grams_each": 91.8,
+          "dims_mm": [
+            104.0,
+            154.0,
+            37.0
+          ],
+          "description": "XL outer modular outrigger rail (print 2\u00d7; carries a tower and one platter roller)"
+        },
+        {
+          "filename": "04d_xl_perimeter_roller_pod_left_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 50.6,
+          "dims_mm": [
+            170.8,
+            40.0,
+            37.0
+          ],
+          "description": "XL perimeter stabilizer roller pod \u2014 Left mirror (print 2\u00d7 for Q2/Q4; vertical M4 mount onto 04a1)"
+        }
+      ]
+    },
+    {
+      "plate": 21,
+      "file": "cad/print_plates/xl_motorized/plate_21.3mf",
+      "filename": "plate_21.3mf",
+      "size_kb": 506.6,
+      "piece_count": 3,
+      "est_pla_grams": 226.0,
+      "max_z_mm": 38.6,
+      "parts": [
+        {
+          "filename": "04e_xl_roller_set.stl",
+          "qty_on_plate": 1,
+          "grams_each": 53.4,
+          "dims_mm": [
+            149.0,
+            105.5,
+            9.0
+          ],
+          "description": "18 printed rollers (6 each of \u00d821.6 / 22.0 / 22.4 mm, marked 1 / 2 / 3 notches) and 7 snap-in axles"
+        },
+        {
+          "filename": "09_nema17_riser_feet.stl",
+          "qty_on_plate": 1,
+          "grams_each": 122.0,
+          "dims_mm": [
+            122.0,
+            97.0,
+            38.6
+          ],
+          "description": "NEMA 17 option: 19 risers, 38 mm, that key into the foot rings under every desk contact"
+        },
+        {
+          "filename": "04d_xl_perimeter_roller_pod_left_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 50.6,
+          "dims_mm": [
+            170.8,
+            40.0,
+            37.0
+          ],
+          "description": "XL perimeter stabilizer roller pod \u2014 Left mirror (print 2\u00d7 for Q2/Q4; vertical M4 mount onto 04a1)"
+        }
+      ]
+    },
+    {
+      "plate": 22,
+      "file": "cad/print_plates/xl_motorized/plate_22.3mf",
+      "filename": "plate_22.3mf",
+      "size_kb": 96.1,
+      "piece_count": 6,
+      "est_pla_grams": 189.5,
+      "max_z_mm": 37.0,
+      "parts": [
+        {
+          "filename": "02c_xl_platter_center_cap.stl",
+          "qty_on_plate": 1,
+          "grams_each": 33.2,
+          "dims_mm": [
+            110.3,
+            110.3,
+            5.0
+          ],
+          "description": "Bevelled centre cap that holds all eight wedge tips down"
+        },
+        {
+          "filename": "04d_xl_perimeter_roller_pod_right_x2.stl",
+          "qty_on_plate": 2,
+          "grams_each": 50.6,
+          "dims_mm": [
+            170.8,
+            40.0,
+            37.0
+          ],
+          "description": "XL perimeter stabilizer roller pod \u2014 Right (print 2\u00d7 for Q1/Q3; vertical M4 mount onto 04a1)"
+        },
+        {
+          "filename": "05b_xl_arm_mid_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 30.0,
+          "dims_mm": [
+            194.5,
+            34.0,
+            10.0
+          ],
+          "description": "XL 415mm U-yoke arm middle half-lap segment (print 2\u00d7; ribbed aerospace pockets)"
+        },
+        {
+          "filename": "13_pinion_gear_shroud.stl",
+          "qty_on_plate": 1,
+          "grams_each": 15.9,
+          "dims_mm": [
+            54.0,
+            60.0,
+            12.4
+          ],
+          "description": "Curved turntable pinion & motor-bay safety cowling (fasten w/ 4\u00d7 M3\u00d725mm screws)"
+        },
+        {
+          "filename": "01c_nema17_drop_spacer.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.2,
+          "dims_mm": [
+            42.0,
+            42.0,
+            10.0
+          ],
+          "description": "Optional 10mm NEMA 17 drop spacer (use 4\u00d7 M3\u00d716mm screws)"
+        }
+      ]
+    },
+    {
+      "plate": 23,
+      "file": "cad/print_plates/xl_motorized/plate_23.3mf",
+      "filename": "plate_23.3mf",
+      "size_kb": 48.6,
+      "piece_count": 4,
+      "est_pla_grams": 53.4,
+      "max_z_mm": 14.0,
+      "parts": [
+        {
+          "filename": "05b_xl_arm_mid_x2.stl",
+          "qty_on_plate": 1,
+          "grams_each": 30.0,
+          "dims_mm": [
+            194.5,
+            34.0,
+            10.0
+          ],
+          "description": "XL 415mm U-yoke arm middle half-lap segment (print 2\u00d7; ribbed aerospace pockets)"
+        },
+        {
+          "filename": "19_phone_clips_x4.stl",
+          "qty_on_plate": 1,
+          "grams_each": 11.6,
+          "dims_mm": [
+            49.5,
+            61.0,
+            14.0
+          ],
+          "description": "4\u00d7 snap-on clips that keep the phone in the cradle when the camera points down"
+        },
+        {
+          "filename": "03a_pinion_16t_28byj48.stl",
+          "qty_on_plate": 1,
+          "grams_each": 5.9,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T turntable pinion for 28BYJ-48 double-D shaft"
+        },
+        {
+          "filename": "03b_pinion_16t_nema17.stl",
+          "qty_on_plate": 1,
+          "grams_each": 6.0,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T turntable pinion for 1.8\u00b0 NEMA 17 5mm D-shaft + M3 set-screw"
+        }
+      ]
+    }
+  ]
+}
