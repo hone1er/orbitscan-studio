@@ -1109,7 +1109,79 @@
       background: rgba(15, 23, 38, 0.75); line-height: 1.45; font-size: 11.5px; color: var(--muted);
     }
     .diag-rec.warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.08); color: #fde68a; }
+    .diag-rec.primary-cause {
+      border-color: rgba(245, 158, 11, 0.58); background: rgba(245, 158, 11, 0.12); color: #fef3c7;
+      padding: 10px 12px;
+    }
     .diag-rec b { color: var(--text); }
+    .diag-other-details {
+      border-radius: 9px; border: 1px solid var(--border); background: rgba(15, 23, 38, 0.45);
+    }
+    .diag-other-details > summary {
+      padding: 8px 10px; font-size: 11.5px; font-weight: 600; color: var(--muted);
+      cursor: pointer; display: flex; align-items: center; justify-content: space-between; list-style: none;
+    }
+    .diag-other-details > summary::-webkit-details-marker { display: none; }
+    .diag-other-details[open] > summary .chev { transform: rotate(90deg); }
+    .diag-other-body {
+      display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px;
+    }
+    .usb-auto-notice {
+      display: none; width: 100%; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      text-align: left; font-size: 11px; line-height: 1.4;
+      padding: 7px 10px; border-radius: 9px;
+      background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.42); color: #d1fae5;
+    }
+    .usb-auto-notice.returned {
+      background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.36); color: #e0f2fe;
+    }
+    .cert-guide {
+      width: 100%; text-align: left; padding: 9px 10px; border-radius: 10px;
+      background: rgba(15, 23, 38, 0.72); border: 1px solid rgba(56, 189, 248, 0.28);
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .cert-guide-lead {
+      font-size: 11px; line-height: 1.42; color: var(--text);
+    }
+    .cert-guide-lead .safari-pill {
+      display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700;
+      background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.42); color: var(--cyan);
+      margin-right: 4px; vertical-align: middle;
+    }
+    .cert-guide-note {
+      font-size: 10.5px; line-height: 1.35; color: var(--muted);
+    }
+    .cert-guide-steps {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+    }
+    .cert-step {
+      display: flex; flex-direction: column; gap: 4px; padding: 5px; border-radius: 8px;
+      background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(51, 65, 85, 0.65); min-width: 0;
+    }
+    .cert-step img {
+      width: 100%; height: auto; display: block; border-radius: 6px;
+    }
+    .cert-step-cap {
+      font-size: 10.5px; line-height: 1.3; color: #e2e8f0; text-align: center;
+    }
+    .cert-guide.compact .cert-guide-steps {
+      grid-template-columns: 1fr; gap: 5px;
+    }
+    .cert-guide.compact .cert-step {
+      flex-direction: row; align-items: center; gap: 8px; padding: 5px 7px;
+    }
+    .cert-guide.compact .cert-step img {
+      width: 88px; flex: 0 0 88px;
+    }
+    .cert-guide.compact .cert-step-cap {
+      text-align: left; font-size: 11px;
+    }
+    @media (max-width: 560px) {
+      .cert-guide-steps { grid-template-columns: 1fr; }
+      .cert-step { flex-direction: row; align-items: center; gap: 8px; padding: 5px 7px; }
+      .cert-step img { width: 92px; flex: 0 0 92px; }
+      .cert-step-cap { text-align: left; font-size: 11px; }
+    }
 
     .pipe-panel .row-auto button.sm {
       min-height: 34px; display: inline-flex; align-items: center; gap: 5px;
@@ -1244,7 +1316,8 @@
               <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
               <button type="button" class="transport-btn" data-transport="mdns">.local</button>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);">Scan with iPhone Camera — tap <b>Trust</b> once if prompted</div>
+            <div style="font-size:11.5px;color:var(--muted);">Scan with iPhone Camera (open in <b>Safari</b>)</div>
+            <div id="sidebarUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>
             <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
             <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
               <div style="font-weight:800;color:#fbbf24;">USB-C waiting for 169.254.x.x / 172.20.10.x</div>
@@ -1252,18 +1325,24 @@
             </div>
             <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
             <div id="statusPhone" class="status-line">Scan QR with your iPhone…</div>
-            <div id="wifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;">
-              <div style="font-weight:800;color:#fbbf24;">Phone stuck loading over Wi-Fi?</div>
-              <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet. Try in order:</div>
-              <ol style="margin:2px 0 4px 16px;padding:0;font-size:11px;line-height:1.45;">
-                <li><b>USB-C Direct</b> (fastest — bypasses Wi-Fi &amp; LAN firewalls completely)</li>
-                <li><b>Check Diagnostics</b> (checks macOS firewall, custom <code>pf</code> rules, and remote phone reachability)</li>
-                <li><b>iPhone Personal Hotspot</b> or check router <b>AP/Client Isolation</b></li>
-              </ol>
-              <div class="row-auto" style="gap:6px;flex-wrap:wrap;">
-                <button type="button" id="btnWifiHangUsb" class="sm primary" style="font-size:11px;padding:4px 9px;">⚡ Switch to USB-C</button>
-                <button type="button" id="btnWifiHangDiag" class="sm ghost" style="font-size:11px;padding:4px 9px;">Run Diagnostics</button>
+            <div id="wifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;" aria-live="polite"></div>
+            <div class="cert-guide compact" aria-label="First-time Safari certificate guide">
+              <div class="cert-guide-lead"><span class="safari-pill">Use Safari</span>Safari will say this connection is not private. That's expected: your Mac made its own certificate.</div>
+              <div class="cert-guide-steps">
+                <div class="cert-step">
+                  <img src="/assets/safari-cert-step1.svg" alt="Step 1: Safari displays This Connection Is Not Private with Show Details highlighted" />
+                  <div class="cert-step-cap"><b>1.</b> Tap <b>Show Details</b></div>
+                </div>
+                <div class="cert-step">
+                  <img src="/assets/safari-cert-step2.svg" alt="Step 2: Expanded Safari details with the visit this website link highlighted" />
+                  <div class="cert-step-cap"><b>2.</b> Tap <b>visit this website</b></div>
+                </div>
+                <div class="cert-step">
+                  <img src="/assets/safari-cert-step3.svg" alt="Step 3: Safari confirmation dialog with Visit Website highlighted" />
+                  <div class="cert-step-cap"><b>3.</b> Tap <b>Visit Website</b></div>
+                </div>
               </div>
+              <div class="cert-guide-note">Recommended: <b>Safari</b> (Brave and other browsers use different warning labels).</div>
             </div>
           </div>
           <div class="row" style="gap:8px;">
@@ -2598,6 +2677,7 @@
             <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
             <button type="button" class="transport-btn" data-transport="mdns">.local</button>
           </div>
+          <div id="connUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>
           <div class="bench-link-grid">
             <div style="display:flex;flex-direction:column;align-items:center;">
               <img id="connBenchQrImg" src="/api/bench-qr?transport=wifi" alt="Permanent iPhone Bench QR" />
@@ -2607,23 +2687,33 @@
               </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
-              <div style="font-size:12.5px;color:var(--text);font-weight:600;">Scan with your iPhone Camera (Safari) to launch Bench Mode directly.</div>
+              <div style="font-size:12.5px;color:var(--text);font-weight:600;">Scan with your iPhone Camera (open in Safari) to launch Bench Mode directly.</div>
               <div id="connBenchUrl" style="font-size:11.5px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
               <div class="row-auto">
                 <button type="button" id="btnCopyBenchUrl" class="sm">Copy Bench URL</button>
                 <a id="connBenchQrPrintLink" class="link-btn sm" href="/api/bench-qr?transport=wifi" target="_blank">Print QR Sticker ↗</a>
               </div>
-              <details class="drawer subtle">
-                <summary style="padding:6px 9px;font-size:11.5px;color:var(--muted);">
-                  <span>iOS Safari First-Time HTTPS Certificate Tip</span>
-                  <span class="chev">▶</span>
-                </summary>
-                <div class="drawer-body" style="padding:8px 10px;font-size:11.5px;color:var(--muted);">
-                  iOS requires HTTPS for rear camera access. On first visit to the self-signed local LAN certificate, tap <b>Show Details → Visit this website</b> once in Safari.
-                </div>
-              </details>
             </div>
           </div>
+          <div class="cert-guide" aria-label="First-time Safari certificate guide">
+            <div class="cert-guide-lead"><span class="safari-pill">Use Safari</span>Safari will say this connection is not private. That's expected: your Mac made its own certificate.</div>
+            <div class="cert-guide-steps">
+              <div class="cert-step">
+                <img src="/assets/safari-cert-step1.svg" alt="Step 1: Safari displays This Connection Is Not Private with Show Details highlighted" />
+                <div class="cert-step-cap"><b>1.</b> Tap <b>Show Details</b></div>
+              </div>
+              <div class="cert-step">
+                <img src="/assets/safari-cert-step2.svg" alt="Step 2: Expanded Safari details with the visit this website link highlighted" />
+                <div class="cert-step-cap"><b>2.</b> Tap <b>visit this website</b></div>
+              </div>
+              <div class="cert-step">
+                <img src="/assets/safari-cert-step3.svg" alt="Step 3: Safari confirmation dialog with Visit Website highlighted" />
+                <div class="cert-step-cap"><b>3.</b> Tap <b>Visit Website</b></div>
+              </div>
+            </div>
+            <div class="cert-guide-note">Use <b>Safari</b> for these exact steps (Brave and other browsers use different warning wording).</div>
+          </div>
+          <div id="connWifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;" aria-live="polite"></div>
           <div id="connUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
           <div class="row-auto" style="justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding-top:10px;">
             <span style="font-size:11.5px;color:var(--muted);">Wi-Fi hanging in Safari? Check listener, firewall, TLS SANs &amp; USB-C:</span>
@@ -2980,6 +3070,7 @@
                 <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
                 <button type="button" class="transport-btn" data-transport="mdns">.local</button>
               </div>
+              <div id="onboardUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>
               <img id="onboardQrImg" src="/api/bench-qr?transport=wifi" alt="iPhone Bench Mode QR" style="width:136px;height:136px;border-radius:9px;background:#fff;padding:6px;" />
               <div id="onboardQrUsbPlaceholder" class="qr-usb-placeholder" style="width:136px;min-height:136px;max-width:136px;margin:0;font-size:11px;">
                 <div style="font-weight:800;color:#fbbf24;">USB-C waiting</div>
@@ -2987,12 +3078,25 @@
               </div>
               <div id="onboardBenchUrl" style="font-size:11px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
               <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
-              <div id="onboardWifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:5px;flex-direction:column;">
-                <div style="font-weight:800;color:#fbbf24;">Wi-Fi taking too long?</div>
-                <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet: switch to <b>USB-C Direct</b>, run <b>Diagnostics</b> (checks custom <code>pf</code> / firewall rules), or try <b>iPhone Personal Hotspot</b>.</div>
-                <button type="button" id="btnOnboardHangUsb" class="sm primary" style="font-size:11px;padding:4px 9px;align-self:flex-start;">⚡ Switch to USB-C Direct</button>
+              <div id="onboardWifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:5px;flex-direction:column;" aria-live="polite"></div>
+              <div class="cert-guide compact" aria-label="First-time Safari certificate guide">
+                <div class="cert-guide-lead"><span class="safari-pill">Use Safari</span>Safari will say this connection is not private. That's expected: your Mac made its own certificate.</div>
+                <div class="cert-guide-steps">
+                  <div class="cert-step">
+                    <img src="/assets/safari-cert-step1.svg" alt="Step 1: Safari displays This Connection Is Not Private with Show Details highlighted" />
+                    <div class="cert-step-cap"><b>1.</b> Tap <b>Show Details</b></div>
+                  </div>
+                  <div class="cert-step">
+                    <img src="/assets/safari-cert-step2.svg" alt="Step 2: Expanded Safari details with the visit this website link highlighted" />
+                    <div class="cert-step-cap"><b>2.</b> Tap <b>visit this website</b></div>
+                  </div>
+                  <div class="cert-step">
+                    <img src="/assets/safari-cert-step3.svg" alt="Step 3: Safari confirmation dialog with Visit Website highlighted" />
+                    <div class="cert-step-cap"><b>3.</b> Tap <b>Visit Website</b></div>
+                  </div>
+                </div>
+                <div class="cert-guide-note">Use <b>Safari</b> (Brave uses different wording).</div>
               </div>
-              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (use full <code>https://</code> URL; tap <b>Show Details → Visit</b> once).</div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;">
               <div class="panel-sub" style="padding:11px 12px;gap:7px;">
@@ -3158,6 +3262,7 @@
     </div>
   </footer>
 
+  <script src="/assets/phone_connect_logic.js"></script>
   <script type="module">
     let THREE = null, OrbitControls = null, STLLoader = null;
     let pendingStudioStlUrl = null;
@@ -3975,6 +4080,7 @@
     }
 
     function renderDevices(devices) {
+      const wasConnected = lastPhoneConnected;
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
       lastPhoneConnected = Boolean(phone);
       const elStatus = document.getElementById("statusPhone");
@@ -4001,6 +4107,9 @@
           cue.textContent = "Standby";
         }
         if (obPhone) { obPhone.className = "badge b-muted"; obPhone.textContent = "Waiting for iPhone…"; }
+        if (wasConnected && (activeTransport === "wifi" || activeTransport === "mdns")) {
+          markWifiQrShown();
+        }
       }
     }
 
@@ -4073,6 +4182,9 @@
         : `${Number(s.printer_scale_factor).toFixed(4)}×`;
       syncScanCardHeadings(isHandheldNoMat && !(s.metrology && s.metrology.calibrated));
       syncMatDownloadLinks(s.mat_preset || "standard");
+      if (switchedSession && (activeTransport === "wifi" || activeTransport === "mdns")) {
+        markWifiQrShown();
+      }
       syncTransportUI();
 
       renderDevices(s.connected_devices || []);
@@ -7760,16 +7872,172 @@
       return info.bench_phone_ip_url || (info.base_url ? `${info.base_url}/phone` : "");
     }
 
+    const phoneConnectLogic = window.OrbitScanPhoneConnect || {};
+    let prevObservedUsbIp = null;
+    let hasObservedNetOnce = false;
+    let usbAutoSwitchBanner = null;
+    let serverEpochOffsetSec = 0;
+    let wifiQrShownEpoch = null;
+    let wifiQrShownAtMs = 0;
+    let wifiHangCurrentlyVisible = false;
+    let wifiHangTimerId = null;
+
+    function currentServerEpoch() {
+      return (Date.now() / 1000) + serverEpochOffsetSec;
+    }
+
+    function renderUsbAutoNotice() {
+      const ids = ["sidebarUsbAutoNotice", "onboardUsbAutoNotice", "connUsbAutoNotice"];
+      ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (usbAutoSwitchBanner?.kind === "usb_auto" && activeTransport === "usb") {
+          el.className = "usb-auto-notice";
+          el.style.display = "flex";
+          el.innerHTML = `
+            <span><b>⚡ USB-C connected</b> — switched automatically to USB-C Direct.</span>
+            <button type="button" class="sm ghost btn-back-to-wifi" style="font-size:11px;padding:3px 8px;flex-shrink:0;">Back to Wi-Fi</button>
+          `;
+          el.querySelector(".btn-back-to-wifi")?.addEventListener("click", () => {
+            setActiveTransport("wifi", { userInitiated: true });
+          });
+        } else if (usbAutoSwitchBanner?.kind === "wifi_return" && activeTransport === "wifi") {
+          el.className = "usb-auto-notice returned";
+          el.style.display = "flex";
+          el.innerHTML = `
+            <span>USB-C unplugged — switched back to Wi-Fi.</span>
+            <button type="button" class="sm ghost btn-dismiss-usb-notice" style="font-size:10.5px;padding:2px 7px;flex-shrink:0;">Dismiss</button>
+          `;
+          el.querySelector(".btn-dismiss-usb-notice")?.addEventListener("click", () => {
+            usbAutoSwitchBanner = null;
+            renderUsbAutoNotice();
+          });
+        } else {
+          el.style.display = "none";
+          el.innerHTML = "";
+        }
+      });
+    }
+
+    function hideWifiHangHelp() {
+      if (wifiHangTimerId) {
+        clearTimeout(wifiHangTimerId);
+        wifiHangTimerId = null;
+      }
+      wifiHangCurrentlyVisible = false;
+      ["wifiHangHelp", "onboardWifiHangHelp", "connWifiHangHelp"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.style.display = "none";
+          el.innerHTML = "";
+        }
+      });
+    }
+
+    function markWifiQrShown() {
+      wifiQrShownEpoch = currentServerEpoch();
+      wifiQrShownAtMs = Date.now();
+      hideWifiHangHelp();
+      updateWifiHangTimer();
+    }
+
+    function renderWifiHangHelp(state) {
+      const boxes = ["wifiHangHelp", "onboardWifiHangHelp", "connWifiHangHelp"]
+        .map(id => document.getElementById(id))
+        .filter(Boolean);
+      if (!state || state.kind === "hidden" || state.kind === "waiting") {
+        boxes.forEach(el => {
+          el.style.display = "none";
+          el.innerHTML = "";
+        });
+        wifiHangCurrentlyVisible = false;
+        return;
+      }
+      wifiHangCurrentlyVisible = true;
+      let html = "";
+      if (state.kind === "finish_on_phone") {
+        html = `
+          <div style="font-weight:800;color:#34d399;">${escHtml(state.headline)}</div>
+          <div style="font-size:11px;line-height:1.45;color:#d1fae5;">${escHtml(state.next_step)}</div>
+        `;
+      } else {
+        const c = state.cause || {};
+        html = `
+          <div style="font-weight:800;color:#fbbf24;">${escHtml(c.title || "Wi-Fi connection stalled")}</div>
+          <div style="font-size:11px;line-height:1.42;">${escHtml(c.summary || "")}</div>
+          <div style="font-size:11px;line-height:1.42;color:#fef3c7;"><b>Next step:</b> ${escHtml(c.next_step || "")}</div>
+          <div class="row-auto" style="gap:6px;flex-wrap:wrap;margin-top:2px;">
+            <button type="button" class="sm primary btn-stall-usb" style="font-size:11px;padding:4px 9px;">⚡ Switch to USB-C</button>
+            <button type="button" class="sm ghost btn-stall-diag" style="font-size:11px;padding:4px 9px;">Diagnostics</button>
+          </div>
+        `;
+      }
+      boxes.forEach(el => {
+        el.className = state.kind === "finish_on_phone" ? "usb-tip-box" : "usb-tip-box waiting";
+        el.style.display = "flex";
+        el.innerHTML = html;
+        el.querySelector(".btn-stall-usb")?.addEventListener("click", () => {
+          setActiveTransport("usb", { userInitiated: true });
+        });
+        el.querySelector(".btn-stall-diag")?.addEventListener("click", () => {
+          connectionsModal.classList.add("show");
+          fetchRigStatusOnce();
+          refreshSystemNetworkInfo();
+          runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
+        });
+      });
+    }
+
+    function evaluateAndRenderWifiStall() {
+      const phoneOnline = Boolean(lastPhoneConnected || document.getElementById("statusPhone")?.classList.contains("online"));
+      const wifiSeenEpoch = systemNetInfo?.last_remote_by_transport?.wifi?.seen_epoch ?? null;
+      const elapsedMs = wifiQrShownAtMs ? Math.max(0, Date.now() - wifiQrShownAtMs) : 0;
+      const evalFn = phoneConnectLogic.evaluateWifiStallState;
+      const state = typeof evalFn === "function"
+        ? evalFn({
+            activeTransport,
+            phoneOnline,
+            qrShownEpoch: wifiQrShownEpoch,
+            wifiSeenEpoch,
+            elapsedMs,
+            stallThresholdMs: 20000,
+            alreadyVisible: wifiHangCurrentlyVisible,
+            likelyCause: systemNetInfo?.likely_wifi_cause || null,
+            probeInfo: systemNetInfo || {},
+          })
+        : { kind: "hidden" };
+      renderWifiHangHelp(state);
+      return state;
+    }
+
+    function updateWifiHangTimer() {
+      const phoneOnline = Boolean(lastPhoneConnected || document.getElementById("statusPhone")?.classList.contains("online"));
+      const onWifiMode = activeTransport === "wifi" || activeTransport === "mdns";
+      if (!onWifiMode || phoneOnline) {
+        hideWifiHangHelp();
+        return;
+      }
+      if (!wifiQrShownAtMs) {
+        wifiQrShownEpoch = currentServerEpoch();
+        wifiQrShownAtMs = Date.now();
+      }
+      const state = evaluateAndRenderWifiStall();
+      if (state.kind === "waiting") {
+        if (wifiHangTimerId) return;
+        const remaining = Math.max(250, 20000 - Math.max(0, Date.now() - wifiQrShownAtMs));
+        wifiHangTimerId = setTimeout(() => {
+          wifiHangTimerId = null;
+          evaluateAndRenderWifiStall();
+        }, remaining);
+      } else if (wifiHangTimerId) {
+        clearTimeout(wifiHangTimerId);
+        wifiHangTimerId = null;
+      }
+    }
+
     function syncTransportUI() {
       const usbMeta = getUsbStatusMeta(systemNetInfo);
       const usbReady = Boolean(systemNetInfo?.usb_ip);
-      if (!userPickedTransport) {
-        if (usbReady) {
-          activeTransport = "usb";
-        } else if (activeTransport === "usb") {
-          activeTransport = "wifi";
-        }
-      }
       const isUsbWaiting = activeTransport === "usb" && !usbReady;
 
       const cue = document.getElementById("phoneReadinessCue");
@@ -7796,6 +8064,8 @@
           el.textContent = usbMeta.badgeText;
         }
       });
+
+      renderUsbAutoNotice();
 
       ["sidebarUsbTip", "onboardUsbTip", "connUsbTip"].forEach(id => {
         const el = document.getElementById(id);
@@ -7882,23 +8152,60 @@
       if (sidePrint) sidePrint.href = `/api/bench-qr?transport=${encodeURIComponent(printTransport)}`;
     }
 
-    async function refreshSystemNetworkInfo({ toastOnComplete = false } = {}) {
+    async function refreshSystemNetworkInfo({ toastOnComplete = false, resetWifiTimer = false } = {}) {
       if (systemNetRefreshInFlight) return systemNetInfo;
       systemNetRefreshInFlight = true;
       try {
         const res = await fetch("/api/system");
         if (!res.ok) return null;
         const sys = await res.json();
-        const prevUsbIp = systemNetInfo?.usb_ip || null;
+        if (typeof sys.server_epoch === "number" && Number.isFinite(sys.server_epoch)) {
+          serverEpochOffsetSec = sys.server_epoch - (Date.now() / 1000);
+        }
+        const prevUsb = hasObservedNetOnce ? prevObservedUsbIp : null;
+        const nextUsb = sys.usb_ip || null;
+        const decideFn = phoneConnectLogic.decideTransportTransition;
+        const transition = typeof decideFn === "function"
+          ? decideFn({
+              activeTransport,
+              userPickedTransport,
+              prevUsbIp: prevUsb,
+              usbIp: nextUsb,
+              phoneOnline: Boolean(lastPhoneConnected || document.getElementById("statusPhone")?.classList.contains("online")),
+              captureActive: Boolean(autoScanRunning),
+            })
+          : { nextTransport: activeTransport, changed: false, autoSwitchedToUsb: false, autoReturnedToWifi: false };
+
+        prevObservedUsbIp = nextUsb;
+        const isFirstObservation = !hasObservedNetOnce;
+        hasObservedNetOnce = true;
         systemNetInfo = sys;
+
+        if (transition.changed) {
+          activeTransport = transition.nextTransport;
+          if (transition.autoSwitchedToUsb) {
+            usbAutoSwitchBanner = { kind: "usb_auto", usbIp: nextUsb };
+            hideWifiHangHelp();
+          } else if (transition.autoReturnedToWifi) {
+            usbAutoSwitchBanner = { kind: "wifi_return" };
+            markWifiQrShown();
+          }
+        } else if ((isFirstObservation || resetWifiTimer) && (activeTransport === "wifi" || activeTransport === "mdns")) {
+          wifiQrShownEpoch = currentServerEpoch();
+          wifiQrShownAtMs = Date.now();
+          if (resetWifiTimer) hideWifiHangHelp();
+        }
+
         const badge = document.getElementById("engineBadge");
         if (badge) {
           badge.className = "status-chip " + (sys.swift_engine_ready ? "ok" : "bad");
           badge.innerHTML = `<span class="dot-sm"></span>${sys.swift_engine_ready ? "GPU Ready" : "Swift Engine Missing"}`;
         }
         syncTransportUI();
-        if (!prevUsbIp && sys.usb_ip && !toastOnComplete) {
-          showToast("USB-C Instant Link Ready ✓", `Auto-switched QR code to direct USB-C (${sys.usb_ip}).`, "ok");
+        if (transition.autoSwitchedToUsb && !toastOnComplete) {
+          showToast("USB-C Connected ✓", `Switched QR code to USB-C Direct (${sys.usb_ip}). Click Back to Wi-Fi anytime.`, "ok");
+        } else if (transition.autoReturnedToWifi && !toastOnComplete) {
+          showToast("USB-C Unplugged", "Switched QR code back to Wi-Fi.", "info");
         } else if (toastOnComplete) {
           showToast(
             sys.usb_ip ? "USB-C Direct Ready" : "Network Interfaces Refreshed",
@@ -7915,55 +8222,18 @@
     }
     const fetchSystemInfo = refreshSystemNetworkInfo;
 
-    let wifiHangTimerId = null;
-
-    function hideWifiHangHelp() {
-      if (wifiHangTimerId) {
-        clearTimeout(wifiHangTimerId);
-        wifiHangTimerId = null;
-      }
-      ["wifiHangHelp", "onboardWifiHangHelp"].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.style.display = "none";
-      });
-    }
-
-    function updateWifiHangTimer() {
-      const phoneOnline = Boolean(document.getElementById("statusPhone")?.classList.contains("online"));
-      const reachedWifi = Boolean(systemNetInfo?.phone_reached_over_wifi);
-      const onWifiMode = activeTransport === "wifi" || activeTransport === "mdns";
-      if (!onWifiMode || phoneOnline || reachedWifi) {
-        hideWifiHangHelp();
-        return;
-      }
-      if (wifiHangTimerId) return;
-      wifiHangTimerId = setTimeout(() => {
-        wifiHangTimerId = null;
-        const stillOffline = !document.getElementById("statusPhone")?.classList.contains("online");
-        const stillNotReached = !systemNetInfo?.phone_reached_over_wifi;
-        if (stillOffline && stillNotReached && (activeTransport === "wifi" || activeTransport === "mdns")) {
-          ["wifiHangHelp", "onboardWifiHangHelp"].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.style.display = "flex";
-          });
-        }
-      }, 20000);
-    }
-
-    document.getElementById("btnWifiHangUsb")?.addEventListener("click", () => setActiveTransport("usb", { userInitiated: true }));
-    document.getElementById("btnOnboardHangUsb")?.addEventListener("click", () => setActiveTransport("usb", { userInitiated: true }));
-    document.getElementById("btnWifiHangDiag")?.addEventListener("click", () => {
-      connectionsModal.classList.add("show");
-      fetchRigStatusOnce();
-      refreshSystemNetworkInfo();
-      runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
-    });
-
     function setActiveTransport(transport, { userInitiated = false } = {}) {
       if (!["wifi", "usb", "mdns"].includes(transport)) return;
-      if (userInitiated) userPickedTransport = true;
-      hideWifiHangHelp();
+      if (userInitiated) {
+        userPickedTransport = true;
+        usbAutoSwitchBanner = null;
+      }
       activeTransport = transport;
+      if (transport === "wifi" || transport === "mdns") {
+        markWifiQrShown();
+      } else {
+        hideWifiHangHelp();
+      }
       syncTransportUI();
       if (transport === "usb") {
         refreshSystemNetworkInfo();
@@ -7979,9 +8249,9 @@
       refreshSystemNetworkInfo();
       runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
     });
-    document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true })));
-    document.getElementById("btnOnboardRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true })));
-    document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", () => refreshSystemNetworkInfo({ toastOnComplete: true })));
+    document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
+    document.getElementById("btnOnboardRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
+    document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
 
     const MACOS_FIREWALL_FIX_CMD = 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode off && open "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"';
 
@@ -8028,18 +8298,41 @@
            </div>`
         : "";
 
-      const recs = Array.isArray(d.recommendations) ? d.recommendations : [];
-      const recsHtml = recs.map(r => {
+      const splitFn = phoneConnectLogic.splitDiagnosticsRecommendations;
+      const split = typeof splitFn === "function"
+        ? splitFn(d)
+        : { primary: (Array.isArray(d.recommendations) && d.recommendations[0]) || null, others: (Array.isArray(d.recommendations) ? d.recommendations.slice(1) : []) };
+
+      const renderRecItem = (r, isPrimary = false) => {
         const showFwCopy = (r.id === "macos_firewall") && fwNeedsAction;
         return `
-          <div class="diag-rec ${r.severity === "warn" ? "warn" : ""}">
+          <div class="diag-rec ${isPrimary ? "primary-cause" : (r.severity === "warn" ? "warn" : "")}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
-              <div><b>${r.severity === "warn" ? "⚠ " : "• "}${escHtml(r.title || "")}:</b> ${escHtml(r.detail || "")}</div>
+              <div>
+                ${isPrimary ? `<div style="margin-bottom:4px;"><span class="badge b-warn">Most Likely Cause</span></div>` : ""}
+                <b>${r.severity === "warn" ? "⚠ " : "• "}${escHtml(r.title || "")}:</b> ${escHtml(r.detail || "")}
+              </div>
               ${showFwCopy ? `<button type="button" class="sm ghost btn-copy-fw-fix" style="flex-shrink:0;">Copy Wi-Fi Firewall Fix</button>` : ""}
             </div>
           </div>
         `;
-      }).join("");
+      };
+
+      const primaryHtml = split.primary ? renderRecItem(split.primary, true) : "";
+      const othersHtml = split.others.length
+        ? `
+          <details class="diag-other-details">
+            <summary>
+              <span>Other things to check (${split.others.length})</span>
+              <span class="chev">▶</span>
+            </summary>
+            <div class="diag-other-body">
+              ${split.others.map(r => renderRecItem(r, false)).join("")}
+            </div>
+          </details>
+        `
+        : "";
+      const recsHtml = primaryHtml + othersHtml;
 
       const statusBadgeHtml = d.phone_reached_over_wifi
         ? `<span class="badge b-pass">Wi-Fi Phone Verified ✓</span>`
@@ -9211,6 +9504,9 @@
         syncOnboardingStep2UI(true);
       }
       if (onboardingStep === 3) {
+        if (activeTransport === "wifi" || activeTransport === "mdns") {
+          markWifiQrShown();
+        }
         refreshSystemNetworkInfo();
       }
     }
