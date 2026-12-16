@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """True-to-life CAD assembly, tolerance, COTS fit & motion simulation regression tests.
 
-Runs the independent disk-STL assembly simulator (`cad/verify_assemblies.py`) across all 4
-OrbitScan Studio 3D-printable hardware rigs so CI permanently blocks regressions such as:
+Runs the independent disk-STL assembly simulator (`cad/verify_assemblies.py`) and the kit simulation (`cad/kit_simulation.py`) across every
+OrbitScan Studio 3D-printable rig so CI permanently blocks regressions such as:
 - severed / disconnected STL components or non-watertight meshes
 - 608ZZ bearing shield rubs, bolt-head / nut clashes, or blind inaccessible fastener pockets
 - dynamic 360° involute gear binding or platter/shroud interference
@@ -39,7 +39,7 @@ def cad_verifier():
 
 @pytest.fixture(scope="module")
 def compact_reports(cad_verifier):
-    return cad_verifier.verify_compact_rigs(render_dir=None)
+    return cad_verifier.verify_compact_rigs(render_dir=None, step=5.0)
 
 
 def _assert_all_checks_pass(report) -> None:
@@ -57,19 +57,26 @@ def test_manual_lazy_susan_assembly_and_motion(cad_verifier):
     _assert_all_checks_pass(report)
 
 
-def test_compact_motorized_assembly_and_motion(compact_reports):
-    rep_motorized, _ = compact_reports
-    assert len(rep_motorized.checks) >= 19
-    _assert_all_checks_pass(rep_motorized)
+@pytest.fixture(scope="module")
+def xl_reports(cad_verifier):
+    return cad_verifier.verify_autorig_xl(render_dir=None, step=5.0)
 
 
-def test_compact_zero_hw_manual_assembly_and_motion(compact_reports):
-    _, rep_manual = compact_reports
-    assert len(rep_manual.checks) >= 13
-    _assert_all_checks_pass(rep_manual)
+def test_motorized_standard(compact_reports):
+    assert len(compact_reports[0].checks) >= 43
+    _assert_all_checks_pass(compact_reports[0])
 
 
-def test_autorig_xl_assembly_and_motion(cad_verifier):
-    report = cad_verifier.verify_autorig_xl(render_dir=None)
-    assert len(report.checks) >= 19
-    _assert_all_checks_pass(report)
+def test_manual_standard(compact_reports):
+    assert len(compact_reports[1].checks) >= 30
+    _assert_all_checks_pass(compact_reports[1])
+
+
+def test_motorized_xl(xl_reports):
+    assert len(xl_reports[0].checks) >= 34
+    _assert_all_checks_pass(xl_reports[0])
+
+
+def test_manual_xl(xl_reports):
+    assert len(xl_reports[1].checks) >= 27
+    _assert_all_checks_pass(xl_reports[1])

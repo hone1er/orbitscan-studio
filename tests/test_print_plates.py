@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import io
+import json
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 from backend.server import app
 from cad.build_print_plates import (
     DEFAULT_OUT_DIR,
+    VARIANT_ALIASES,
     VARIANT_ORDER,
     pack_variant_plates,
 )
@@ -20,14 +23,14 @@ from cad.build_print_plates import (
 
 def test_all_variants_pack_cleanly_across_bed_sizes() -> None:
     expected_pieces = {
-        "compact_manual_zero_hw": 17,
-        "lazy_susan_bearing": 4,
-        "lazy_susan_zero_hw": 5,
-        "compact_standard": 21,
-        "compact_silent_pro": 23,
-        "xl_standard": 40,
-        "xl_dual_stepper": 42,
+        "compact_manual_zero_hw": 19,
+        "xl_manual_zero_hw": 46,
+        "compact_motorized": 28,
+        "xl_motorized": 57,
+        "compact_upgrade": 10,
+        "xl_upgrade": 11,
     }
+    assert set(VARIANT_ORDER) == set(expected_pieces)
     for vid in VARIANT_ORDER:
         plates_220 = pack_variant_plates(vid, bed_x_mm=220.0, bed_y_mm=220.0)
         plates_h2d = pack_variant_plates(vid, bed_x_mm=325.0, bed_y_mm=320.0)
@@ -73,14 +76,14 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
     assert r_h2d.status_code == 200
     data_h2d = r_h2d.json()
     assert len(data_h2d["kits"]) == len(VARIANT_ORDER)
-    xl_kit = next(k for k in data_h2d["kits"] if k["id"] == "xl_dual_stepper")
+    xl_kit = next(k for k in data_h2d["kits"] if k["id"] == "xl_motorized")
     assert xl_kit["fits_printer"] is True
-    assert xl_kit["plate_count"] == 12
-    assert xl_kit["total_pieces"] == 42
+    assert xl_kit["plate_count"] == 11
+    assert xl_kit["total_pieces"] == 57
 
     r_mini = client.get("/api/printers/kits?printer_id=bambu_a1_mini")
     assert r_mini.status_code == 200
-    xl_mini = next(k for k in r_mini.json()["kits"] if k["id"] == "xl_dual_stepper")
+    xl_mini = next(k for k in r_mini.json()["kits"] if k["id"] == "xl_motorized")
     assert xl_mini["fits_printer"] is False
     assert xl_mini["fit_error"]
 
@@ -93,6 +96,7 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
     r_plate = client.get("/api/printers/kits/compact_manual_zero_hw/plate/1.3mf?printer_id=bambu_h2d_h2c")
     assert r_plate.status_code == 200
     assert r_plate.headers["content-type"].startswith("model/3mf")
+    assert "plate_01_of_04.3mf" in r_plate.headers["content-disposition"]
     assert "attachment;" in r_plate.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(r_plate.content), "r") as zf:
         assert "3D/3dmodel.model" in zf.namelist()
@@ -113,7 +117,7 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
 
     # 4. Unknown variant returns 404
     assert client.get("/api/printers/kits/nonexistent/download").status_code == 404
-    assert Path("cad/print_plates/xl_dual_stepper/plate_01.3mf").is_file()
+    assert Path("cad/print_plates/xl_manual_zero_hw/plate_01.3mf").is_file()
 
     # 5. Local slicer detection & loopback/token gate on open-in-slicer
     r_slicers = client.get("/api/printers/slicers")
@@ -126,6 +130,62 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
         json={"plate": 1, "printer_id": "bambu_h2d_h2c"},
     )
     assert r_blocked.status_code == 403
+
+
+def test_upgrade_is_exactly_what_a_manual_kit_lacks() -> None:
+    """Counted on the packed plates, for a 220 mm bed and an H2C, so a part lost in packing fails too."""
+
+    def pieces(vid: str, bed: tuple[float, float]) -> Counter:
+        return Counter(it.part.filename for p in pack_variant_plates(vid, *bed) for it in p.items)
+
+    for bed in ((220.0, 220.0), (325.0, 320.0)):
+        for size in ("compact", "xl"):
+            manual, full, upgrade = (pieces(f"{size}_{k}", bed) for k in ("manual_zero_hw", "motorized", "upgrade"))
+            assert upgrade == full - manual
+            assert not full - (manual + upgrade)
+            # The only manual part a motorized build does not use
+            assert set(manual - full) == ({"17_manual_servo_bay_adapter.stl"} if size == "compact" else set())
+
+
+def test_manual_kit_spares_cover_the_pins_an_upgrade_takes_out() -> None:
+    for folder, pins in (("motorized_rig", ("center_pin", "m8_pin")), ("autorig_xl", ("center_pin", "pivot_pin"))):
+        fasteners = json.loads(Path(f"cad/{folder}/build_manifest.json").read_text(encoding="utf-8"))["fasteners"]
+        for pin in pins:
+            assert fasteners[pin]["spare"] >= 1, (folder, pin)
+
+
+def test_old_kit_names_still_download() -> None:
+    client = TestClient(app)
+    for old, new in VARIANT_ALIASES.items():
+        r = client.get(f"/api/printers/kits/{old}/plate/1.3mf?printer_id=bambu_h2d_h2c")
+        assert r.status_code == 200, old
+        assert new in VARIANT_ORDER
+
+
+def test_every_kit_guide_stands_on_its_own() -> None:
+    for vid in VARIANT_ORDER:
+        guide = (DEFAULT_OUT_DIR / vid / "PRINT_GUIDE.md").read_text(encoding="utf-8")
+        assert "{{" not in guide
+        steps = ("## Take the manual turntable apart",) if "upgrade" in vid else ("fit_test.stl", "## Which pin goes where")
+        for needed in ("## What to buy", *steps):
+            assert needed in guide, (vid, needed)
+        # Links to other folders would be dead in the downloaded kit
+        assert "](../" not in guide, vid
+
+
+def test_motor_kit_download_has_wiring_docs() -> None:
+    client = TestClient(app)
+    for vid in VARIANT_ORDER:
+        r = client.get(f"/api/printers/kits/{vid}/download?printer_id=bambu_h2d_h2c")
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            docs = {n.rsplit("/", 1)[-1] for n in zf.namelist() if "/docs/" in n}
+        assert docs == ({"BOM_AND_WIRING.md", "ASSEMBLY_AND_WIRING_GUIDE.md"} if "manual" not in vid else set())
+
+
+def test_wedges_nest_two_per_plate_on_a_large_bed() -> None:
+    plates = pack_variant_plates("xl_manual_zero_hw", bed_x_mm=325.0, bed_y_mm=320.0)
+    per_plate = [sum(it.part.filename.startswith("02b") for it in p.items) for p in plates]
+    assert max(per_plate) == 2 and sum(per_plate) == 8
 
 
 def test_bambu_studio_extension_manifest_run_and_artifacts(tmp_path: Path, monkeypatch) -> None:
