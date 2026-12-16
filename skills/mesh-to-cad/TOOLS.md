@@ -93,7 +93,7 @@ Aligns the rebuilt CAD mesh against the scan mesh (optional ICP) and computes qu
 ---
 
 ### 5. `qa_printability`
-Checks watertightness, non-manifold edges, minimum wall thickness, overhang area fraction (`> 45°`), recommended print orientation, and exact print-bed fit (0°/90° flat + 45° diagonal) against OrbitScan's 14+ curated printer profiles (`backend/printer_profiles.py`).
+Checks watertightness, non-manifold edges, minimum wall thickness, overhang area fraction (`> 45°`), recommended print orientation, and exact print-bed fit (0°/90° flat + 45° diagonal) against OrbitScan's 14 curated printer profiles (`backend/printer_profiles.py`).
 
 **Parameters:**
 ```json
@@ -131,3 +131,17 @@ Renders a clean 4-view orthographic + isometric comparison PNG (`Top`, `Front`, 
 ./bin/orbitscan-mcp --cli render_comparison_views \
   --args '{"scan_path": "scans/demo/print_ready_cad_mm.stl", "cad_path": "scans/demo/cad_rebuild.stl", "out_png": "scans/demo/comparison_views.png"}'
 ```
+
+---
+
+## CAD Job Tools (External Agents)
+
+These five tools let an agent connected over MCP pick up the jobs that Studio creates when the AI provider is **External MCP Agent**:
+
+| Tool | What it does | Parameters |
+| --- | --- | --- |
+| `heartbeat_mcp_agent` | Shows the agent as connected in Studio | `agent_name`, `client_version` |
+| `list_pending_cad_jobs` | Lists jobs waiting for an agent | none |
+| `claim_cad_job` | Claims a job and marks it as running | `job_id`, `agent_name` |
+| `report_cad_progress` | Sends a progress message to Studio | `job_id`, `message`, `stage`, `progress` (0 to 0.95), `agent_name` |
+| `submit_cad_result` | Returns the rebuilt CAD. Studio compares it with the scan and checks printability. | `job_id`, `stl_path`, `summary`, `step_path`, `threemf_path`, `agent_name` |

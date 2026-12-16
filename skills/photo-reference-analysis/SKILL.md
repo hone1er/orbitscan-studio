@@ -14,7 +14,7 @@ Use this skill whenever the user supplies photos of a physical part (phone shots
 
 ## CLI & MCP Entry Points
 
-All 5 tools are exposed via the unified CLI (`./bin/meshkit <tool>`), the `meshkit` MCP server (`.mcp.json`), and `scripts/photo_ref.py`:
+All 5 tools are exposed via the unified CLI (`./bin/meshkit <tool>`), the `meshkit` MCP server (`./bin/meshkit-mcp`), and `scripts/photo_ref.py`:
 
 | Task | Unified CLI / MCP tool | When to use |
 | --- | --- | --- |

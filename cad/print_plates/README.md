@@ -17,6 +17,10 @@ Six kits, packed as `.3mf` plates for a 220 × 220 mm bed. No supports. Each fol
 
 Each `.3mf` file is one plate. Print every plate in the folder to get the whole kit.
 
+## Two-color platter with built-in markers
+
+The plates here are single-color, for use with a paper calibration mat. With a multi-material printer you can print the ArUco markers into the platter instead: in OrbitScan Studio, open **Print Rig** and turn on **Built-In Multi-Color ArUco Platter**. It replaces `02_geared_platter.stl` (standard) or the eight `02b` rim wedges (XL) in the manual and full motorized kits. Not yet test-printed.
+
 ## Other printer sizes
 
 OrbitScan Studio packs any kit for your printer under **Print Rig**. From the command line:

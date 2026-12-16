@@ -18,6 +18,8 @@ A **100% support-free**, low-profile (`18.0 mm` tall) manual scanning turntable 
 5. **`stl/05_mat_edge_clips_x4.stl`** (~0.8 g) — 4× compliant split-stem snap-hook edge clips (`<1.5%` PLA strain, print flat on side, latch cleanly underneath the deck, grip the outer `2.3 mm` white paper border while staying `4.0 mm` clear of every ArUco marker!).
 6. **`stl/06_ball_cage_6mm_x16.stl`** (`141.4 × 141.4 × 0.80 mm`, ~1.5 g) — 1-piece continuous 16-ball separator cage keeping 6 mm Airsoft BBs locked evenly at `22.5°` intervals with `0.000 mm³` verified groove clearance so they never bunch up.
 
+**Two-color printer?** A version of `02` with the Standard ArUco markers printed into the top is in Studio under **Calibration Mat & Accuracy Tips** (*Built-In Lazy Susan Platter*). Print it instead of `02_turntable_platter.stl`, and you need no paper mat or edge clips. Not yet test-printed.
+
 ## Slicer Settings
 
 - **Material:** Matte PLA (charcoal / dark gray / matte black) or PETG.

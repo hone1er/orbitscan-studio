@@ -1,6 +1,6 @@
 # meshkit
 
-Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printable-part + shop-deliverables toolkit used by the 10 skills in `.agents/skills/` (symlinked into `.claude/skills/`). Units are millimeters throughout.
+Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printable-part + shop-deliverables toolkit used by the skills in `.agents/skills/` (symlinked into `.claude/skills/`). Units are millimeters throughout.
 
 | Module | Purpose | Skill |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printa
 
 ## Four ways to call the pipeline
 
-1. **SolidCraft MCP (`solidcraft`, registered in T3 Code & `.mcp.json`) & `./bin/solidcraft` CLI:** Native parametric B-Rep CAD (replaces Fusion 360; 8 core MCP tools with `--compact --allow-any-path`, auto-bridges to open SolidCraft desktop app or runs headless).
+1. **SolidCraft MCP (`solidcraft`, set up in your own agent) & `./bin/solidcraft` CLI:** Native parametric B-Rep CAD (replaces Fusion 360; 8 core MCP tools with `--compact --allow-any-path`, auto-bridges to open SolidCraft desktop app or runs headless).
 2. **Unified `meshkit` CLI** (`./bin/meshkit` wrapper or `tools/meshkit/.venv/bin/meshkit`):
    ```bash
    ./bin/meshkit list                                           # 54 tools across qa/scan/cad/solidcraft/render/photo/slice/ledger
@@ -40,7 +40,7 @@ Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printa
    ./bin/meshkit shop_stage out --run-dir runs/part             # stage verified bundle into export/storefront folder
    ```
    Output is compact single-line JSON by default (pass `--pretty` for indented JSON). Exit `0` = ok, `1` = `passed: false` (reasons in `blocking`; `ready_to_print`/`verified`/`ok` always agree with it), `2` = usage/runtime error.
-3. **`meshkit` MCP server** (`./bin/meshkit-mcp`, stdio): registered in `.mcp.json`. Same 54 tools with JSON-schema inputs and read-only annotations.
+3. **`meshkit` MCP server** (`./bin/meshkit-mcp`, stdio): included as `orbitscan-meshkit` in the `mcp.json` that Studio generates (`GET /api/cad-agent/mcp-config`). Same 54 tools with JSON-schema inputs and read-only annotations.
 4. **Skill scripts** (per-domain flags documented in each `SKILL.md`):
    - `.agents/skills/photo-reference-analysis/scripts/photo_ref.py`
    - `.agents/skills/scan-align-and-compare/scripts/scan_align.py`
@@ -55,8 +55,8 @@ Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printa
 cd tools/meshkit
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e '.[full,mcp]'
-.venv/bin/pytest tests -q                 # fast tests
-.venv/bin/pytest tests -q -m regression   # real parts and scans (slow, about 4 min)
 ```
+
+The repo's own test suite (`pytest -v` from the root) covers the parts of `meshkit` that Studio relies on.
 
 External binaries: SolidCraft (`/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli`, `./bin/solidcraft`), Blender (`/opt/homebrew/bin/blender`), FreeCAD (`/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`), BambuStudio (`/Applications/BambuStudio.app/Contents/MacOS/BambuStudio`).

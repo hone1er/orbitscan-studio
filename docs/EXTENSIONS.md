@@ -16,6 +16,8 @@ Whenever you want to automate what happens *after* a scan finishes—sending a c
    *(OrbitScan also auto-discovers local extension manifests placed in `extensions/*/manifest.json`.)*
 3. Restart OrbitScan Studio (`./start_orbitscan.sh`) and open the **Extensions & Pipelines** tab in the Studio UI!
 
+Or skip steps 2 and 3: open the **Extension Store** in that tab and add the URL there. No restart is needed.
+
 OrbitScan automatically fetches each extension's manifest, renders its declared form fields, bundles your session's best calibrated STL (`print_ready_cad_mm.stl` → `stitched_full_360_mm.stl` → `calibrated_part_mm.stl`) + measured millimeter bounding box + sharpest reference photos, and proxies job status, logs, artifacts, and optional interactive replies safely through the Studio UI.
 
 ---
@@ -37,8 +39,8 @@ Start all 6 bundled local extensions in one command (they bind strictly to `127.
 | 3 | **[CNC Stock, 2D DXF/SVG & CAM Prep](../extensions/cnc_cam_prep/)** (`cnc-cam-prep`) | `8540` | `cam` | Sizes standard raw billet/plate stock (XY allowance, facing, vise grip), slices real millimeter cross-section contours into CAD-ready ASCII DXF R12 (`profile_2d.dxf`) + technical SVG blueprint (`blueprint_2d.svg`), and generates a G54 `CAM_SETUP_SHEET.txt` with material speeds & feeds. |
 | 4 | **[Production Batch Nesting & Traveler](../extensions/production_batch/)** (`production-batch`) | `8545` | `production` | Optimally nests `1–500` copies onto slicer-ready multi-instance `.3mf` plates (`batch_plate_01.3mf`, …), exports a serialized shop-floor `JOB_TRAVELER.txt` with caliper QC tolerance checkpoints (`±mm`), `LOT_LABELS.csv`, and `batch_manifest.json`. Promotes `batch_plate_01.3mf` straight into `bambu-studio`! |
 | 5 | **[Bambu Studio & Slicer Connector](../extensions/bambu_studio/)** (`bambu-studio`) | `8520` | `slicer` | Stages calibrated STLs, upstream nested `.3mf` plates, or AutoRig plates and launches allowlisted local **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer** with filament/wall/infill settings and optional env-only Bambu LAN-Mode config. |
-| 6 | **[Minimal Webhook Reference](../extensions/webhook_example/)** (`webhook-example`) | `8510` | `general` | Minimal FastAPI reference extension demonstrating the full OrbitScan Extension Contract, artifact forwarding, and webhook/archival logging. |
-| 7 | **[Shopify Print-to-Store Pipeline](https://github.com/hone1er/orbitscan-shopify-extension)** *(Separate OSS Repo)* | `8500` | `commerce` | Standalone **and** OrbitScan Studio plugin (`AGPL-3.0-or-later`) for turning calibrated scans and quotes into sliced print files and staged Shopify listings (`ORBITSCAN_EXTENSION_URLS=http://127.0.0.1:8500`). |
+| 6 | **[Minimal Webhook Reference](../extensions/webhook_example/)** (`webhook-example`) | `8510` | `automation` | Minimal FastAPI reference extension demonstrating the full OrbitScan Extension Contract, artifact forwarding, and webhook/archival logging. |
+| 7 | **[Shopify Print-to-Store Pipeline](https://github.com/hone1er/orbitscan-shopify-extension)** *(Separate OSS Repo)* | `8560` | `commerce` | Standalone **and** OrbitScan Studio plugin (`AGPL-3.0-or-later`) for turning calibrated scans and quotes into sliced print files and staged Shopify listings (`ORBITSCAN_EXTENSION_URLS=http://127.0.0.1:8560`). |
 
 ### Built-In Manufacturing Pipeline Templates (1-Click in Studio UI)
 
@@ -55,6 +57,9 @@ OrbitScan Studio exposes these generic routes (mounted by [`backend/extensions.p
 | Method & Path | Purpose |
 |---|---|
 | `GET /api/extensions` | Lists all configured/discovered extensions with live connection status, UI `fields`, `inputs`, `outputs`, and `events` |
+| `GET /api/extensions/store` | Lists the official and community extensions, and whether each is added and online |
+| `POST /api/extensions/store/install` | Adds an extension from the store or from a custom URL |
+| `DELETE /api/extensions/store/{ext_id}` | Removes an added extension |
 | `POST /api/extensions/{ext_id}/run` | Sends the selected session's calibrated STL + metadata + form `fields` (plus optional `upstream`/`artifacts_in`) to the extension |
 | `GET /api/extensions/{ext_id}/jobs` | Lists jobs tracked by the extension |
 | `GET /api/extensions/{ext_id}/jobs/{job_id}` | Fetches detailed job status, logs, open questions, structured `outputs`, and artifact proxy URLs |

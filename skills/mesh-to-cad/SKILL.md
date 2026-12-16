@@ -5,7 +5,7 @@ description: Reverse-engineer a 3D scan mesh (.stl/.obj/.ply) into a watertight,
 
 # OrbitScan Universal Mesh-to-CAD Reverse-Engineering Skill
 
-Use this skill whenever converting a 3D scan into a clean, print-ready parametric CAD part. It works identically across **T3 Code Harness, Claude Code, Codex, Gemini CLI, Antigravity, Cursor, and OrbitScan's built-in Cloud/Local AI loop (Ollama, LM Studio, OpenAI, Anthropic, Gemini, OpenRouter)**.
+Use this skill whenever converting a 3D scan into a clean, print-ready parametric CAD part. It works identically across **T3 Code Harness, Claude Code, OpenCode, Codex, Gemini CLI, Antigravity, Cursor, and OrbitScan's built-in Cloud/Local AI loop (Ollama, LM Studio, OpenAI, Anthropic, Gemini, OpenRouter)**.
 
 ---
 

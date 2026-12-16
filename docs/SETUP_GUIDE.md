@@ -52,10 +52,14 @@ OrbitScan Studio automatically detects every usable local network interface (exp
 1. Ensure your Mac/Linux host and iPhone are on the same local Wi-Fi network.
 2. Scan the QR code shown in OrbitScan Studio (defaults to your **Direct LAN IP** for instant reliability, with `.local` mDNS also shown).
 3. On your first visit in iPhone Safari, accept the local self-signed HTTPS warning (**Show Details → visit this website**) — iOS requires HTTPS for live camera access on non-localhost origins.
-4. Tip: Tap **Share → Add to Home Screen** on `/phone` to pin Bench Mode like a native app, or install the separate **MPL-2.0** SwiftUI companion app ([`docs/IOS_COMPANION.md`](IOS_COMPANION.md)) for 48 MP HEIF/ProRAW, manual ISO/shutter/focus lock, and LiDAR depth.
+4. Tip: Tap **Share → Add to Home Screen** on `/phone` to pin Bench Mode like a native app, or install the separate **MPL-2.0** SwiftUI companion app ([`docs/IOS_COMPANION.md`](IOS_COMPANION.md)) for 48 MP HEIF/ProRAW, manual ISO/shutter/focus lock, optional LiDAR depth, and a live view on your Mac.
 
 ### Option C — 48 MP AirDrop / Batch Import *(No Live Connection Needed)*
 Shoot 36–80 sharp photos around your part using the native iPhone Camera app (1× wide lens, tap-and-hold **AE/AF Lock**), AirDrop them to your Mac, and click **`+ Import 48MP Photos`** on the filmstrip.
+
+---
+
+> **One project at a time:** each part you scan is its own project. Click **+ New** in the header for the next part, or the project name to reopen an older one. Your phone follows the project that is open in Studio.
 
 ---
 
@@ -67,6 +71,13 @@ Shoot 36–80 sharp photos around your part using the native iPhone Camera app (
 | **Calibrated ArUco Mat + Manual Turntable** | Printed paper mat (`macro` 60 mm / `standard` 110 mm / `xl_450` 450 mm) + optional `$0` 3D-printed Lazy Susan or `$0` Upgradeable Manual Test Unit | Repeatable true-millimeter plastic-part scans (`target ±0.1–0.3 mm` in synthetic benchmarks) with 3-ring coverage radar & 2-pass top/bottom flip stitching |
 | **Motorized AutoRig Compact / XL *(WIP · Untested HW)*** | 3D-printed rig + ESP32-WROOM-32 + motors ([`HIGH_PRECISION_BUILD_PARTS.md`](../HIGH_PRECISION_BUILD_PARTS.md)) | Hands-free 1-button multi-elevation sweeps *(see Hardware WIP warnings & [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](wiring/ASSEMBLY_AND_WIRING_GUIDE.md) before wiring)* |
 
+**Two-color printer? Print the markers into the platter.** Instead of a paper mat, Studio can make `.3mf` files with the white and black parts already assigned to two filament slots:
+
+- **Standard or XL turntable kit:** in **Print Rig**, turn on **Built-In Multi-Color ArUco Platter**. The plain platter or the eight plain rim wedges are replaced, so you don't print them twice.
+- **Pocket turntable platter, or a 2 mm plate for any platter:** use **Calibration Mat & Accuracy Tips** in the Scan tab.
+
+Scan with the matching mat preset (`standard`, `macro` or `xl_450`). Studio recognises the XL platter's markers by itself. These files are checked in software but have not been test-printed yet.
+
 ---
 
 ## 5. Connect AI Mesh-to-CAD & CAD Software (Optional)
@@ -74,10 +85,11 @@ Shoot 36–80 sharp photos around your part using the native iPhone Camera app (
 Open the **Mesh → CAD** tab in OrbitScan Studio to reverse-engineer any scan into an editable parametric `.STEP` / `.STL` solid:
 
 - **AI Providers & Harnesses:**
+  - **Claude Code (`claude_code`) and OpenCode (`opencode`):** Studio runs the CLI installed on your Mac. Click **Allow Local Agent Runs** once to permit it.
   - **T3 Code Harness (`t3_code`):** Local `t3` CLI handoff (`antigravity:gemini-4-neon`, `antigravity:gemini-4-carbon`, `claudeAgent:claude-opus-5-5`, `claudeAgent:claude-sonnet-5-5`).
   - **Cloud APIs:** Official **Google Gemini API** (`https://generativelanguage.googleapis.com/v1beta` + `x-goog-api-key`), **Anthropic Claude**, **OpenAI**, **OpenRouter**, or **Custom OpenAI-compatible** (`https://`).
   - **Local Private AI:** **Ollama** (`127.0.0.1:11434`), **LM Studio** (`127.0.0.1:1234/v1`), or **llama.cpp / vLLM** with live local model discovery.
-  - **External AI Coding Agents:** Click **Copy Universal `mcp.json`** (`GET /api/cad-agent/mcp-config`) to connect `./bin/orbitscan-mcp` directly into **Claude Code, Codex, Gemini CLI, Cursor, or Antigravity**.
+  - **External AI Coding Agents:** Click **Copy Universal `mcp.json`** (`GET /api/cad-agent/mcp-config`) to connect `./bin/orbitscan-mcp` directly into **Codex, Gemini CLI, Cursor, Antigravity, or any other MCP agent**.
 - **CAD Adapters:** SolidCraft MCP, Autodesk Fusion 360, FreeCAD, OpenSCAD, Build123d / CadQuery, or local-only Custom MCP/CLI (see [`skills/mesh-to-cad/CAD_ADAPTERS.md`](../skills/mesh-to-cad/CAD_ADAPTERS.md)).
 
 ---
@@ -86,10 +98,11 @@ Open the **Mesh → CAD** tab in OrbitScan Studio to reverse-engineer any scan i
 
 Automate slicing, store staging, QA reports, or webhooks after a scan finishes:
 
+- **All six bundled extensions at once:** Run `.venv/bin/python extensions/run_all.py` (DFM inspector, cost estimator, CNC prep, batch nesting, slicer and webhook).
 - **Bambu Studio / OrcaSlicer / PrusaSlicer Connector:** Run `.venv/bin/python extensions/bambu_studio/server.py` (port `8520`).
 - **Webhook Reference Connector:** Run `.venv/bin/python extensions/webhook_example/server.py` (port `8510`).
-- **Shopify Print-to-Store Pipeline:** Separate repo [`hone1er/orbitscan-shopify-extension`](https://github.com/hone1er/orbitscan-shopify-extension) (port `8500`).
-- Point OrbitScan Studio to any combination via `ORBITSCAN_EXTENSION_URLS` in `.env`, then chain them with trigger gates and artifact forwarding in the **Extensions & Pipelines** tab — see [`docs/EXTENSIONS.md`](EXTENSIONS.md).
+- **Shopify Print-to-Store Pipeline:** Separate repo [`hone1er/orbitscan-shopify-extension`](https://github.com/hone1er/orbitscan-shopify-extension) (port `8560`).
+- Point OrbitScan Studio to any combination in the **Extension Store** or via `ORBITSCAN_EXTENSION_URLS` in `.env`, then chain them with trigger gates and artifact forwarding in the **Extensions & Pipelines** tab — see [`docs/EXTENSIONS.md`](EXTENSIONS.md).
 
 ---
 

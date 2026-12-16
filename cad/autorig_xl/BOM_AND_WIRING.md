@@ -46,7 +46,7 @@
 
 ## Printed parts (`cad/autorig_xl/stl/`)
 
-Filament: 2838 g for the manual kit, 3225 g for the motorized kit. To rebuild the files and check them against your printer:
+Filament: 2837 g for the manual kit, 3225 g for the motorized kit. To rebuild the files and check them against your printer:
 
 ```bash
 .venv/bin/python cad/autorig_xl/generate_autorig_xl.py --printer bambu_h2d_h2c
@@ -109,21 +109,21 @@ Filament: 2838 g for the manual kit, 3225 g for the motorized kit. To rebuild th
 | **Physical Start Scan Button** | `GPIO 27` | Ø12 mm momentary push button → `GND` (`INPUT_PULLUP`; short `<1.2 s` start, long `≥1.5 s` abort, hold `≥2 s` at boot = SoftAP setup) |
 | **4-LED Photometric Ring (Opt.)** | `GPIO 16, 17, 19, 21` | Via 4× 2N2222A / logic MOSFET drivers (defaults `0x00` OFF at boot) |
 
-### TMC2209 #2 (`17HS19-1684S-PG10`) `Vref` Calibration Procedure
+### TMC2209 #2 (`17HS19-1684S-PG10` / `MG10`) `Vref` Calibration Procedure
 1. Power the `12 V 5 A` rail and `3.3 V VIO` **with the planetary NEMA 17 unplugged**.
 2. Set a multimeter to DC Volts (`2 V` range): black probe on `GND`, red probe on the TMC2209 #2 `Vref` trimpot screw.
-3. For a standard `0.11 Ω` sense-resistor TMC2209 (`I_rms ≈ Vref / 1.414`) driving a **`1.68 A`-rated `17HS19-1684S-PG10` / `PG14`**, set **`Vref = 1.20 V – 1.40 V`** (`I_rms ≈ 0.85 – 1.00 A`, ~55% of rated current — delivers **2.5–3.0+ N·m** continuous holding & lifting torque while keeping the driver and motor cool!).
+3. For a standard `0.11 Ω` sense-resistor TMC2209 (`I_rms ≈ Vref / 1.414`) driving a **`1.68 A`-rated `17HS19-1684S-PG10` / `MG10` / `PG14`**, set **`Vref = 1.20 V – 1.40 V`** (`I_rms ≈ 0.85 – 1.00 A`, ~55% of rated current — delivers **2.5–3.0+ N·m** continuous holding & lifting torque while keeping the driver and motor cool!).
 4. For **TMC2209 #1** (turntable NEMA 17), set **`Vref = 0.85 V – 1.00 V`** (`I_rms ≈ 0.60 – 0.70 A`).
 5. **Power OFF completely** before plugging in either 4-pin stepper motor cable (never hot-plug a stepper under 12 V!).
 
 ### Mechanical Indexing & First Power-On Safety Sequence
 1. Push a printed bushing `16` into `04b_xl_tower_stepper_pg.stl` from the outside. Fix the gearbox with `4× M3×10 mm`, fit `14_xl_nema17_rear_collar.stl` with `4× M4×20 mm` + nuts, and screw in the `KW11-3Z` switch with `2× M2×16 mm` (they cut their own thread; `COM → GND`, `NO → GPIO 14`).
 2. **Take out both printed tilt lock pins; they stay out whenever the motors have power.** Drop the **captive M4 hex nut** into `05a_xl_yoke_arm_inner.stl`, slide `05a` onto the hardened Ø8.0 mm planetary shaft so the **key/D-flat aligns with the top `+Z` M4 set-screw bore**, and tighten the **M4 pinch-bolt clamp** and **M4×12 mm set-screw** firmly.
-3. In the **`OrbitScan-Rig-Setup`** WPA2 SoftAP portal (`http://192.168.4.1`) or OrbitScan Studio's Connections modal, select **`AutoRig XL (Planetary NEMA 17 · PG10 10:1)`** (or `PG5 5.18:1` / `PG14 13.73:1` / `PG19 19.2:1`), confirming hardware compatibility (`POST /config {"rig_profile": "xl_450", "elev_mode": "stepper", "elevation_gear_ratio": 10.0, "confirm_hardware": true}`).
+3. In the **`OrbitScan-Rig-Setup`** WPA2 SoftAP portal (`http://192.168.4.1`) or OrbitScan Studio's Connections modal, select **`AutoRig XL (Planetary NEMA 17 · PG10 10:1)`** (or `PG5 5.18:1` / `PG14 13.73:1`; `PG19 19.2:1` is in the SoftAP portal only), confirming hardware compatibility (`POST /config {"rig_profile": "xl_450", "elev_mode": "stepper", "elevation_gear_ratio": 10.0, "confirm_hardware": true}`).
 4. **MANDATORY First-Home Direction Check (No Phone Mounted!):** Stepper coil-pair polarity is a 50/50 coin flip on first assembly, and a 3+ N·m planetary motor driving upward instead of downward can snap printed yoke parts. **Before pressing Home:**
    - Remove your iPhone from the cradle and keep one hand near **Stop** (or the 12 V power plug).
    - Click **`Test -2° Probe`** inside the *Arm Home Required* banner (or send `POST /move {"arm_probe_deg": -2.0}` — strictly bounded to `±3°` at a gentle `3°/s`, does not mark the arm homed).
    - Verify the U-yoke tilts **DOWN toward the 15.0° `KW11-3Z` home microswitch**.
    - If the yoke tilts **UP** instead of DOWN: either **power OFF completely** and swap one stepper coil pair (`1A ↔ 1B`), **OR** toggle **`Invert Elevation Direction` (`elev_dir_invert: true`)** in Connections / SoftAP `/setup` (protected by `confirm_hardware: true`, persisted in NVS!), then repeat the `-2°` probe to confirm downward motion!
 5. **Homing Safety Interlock:** On every power cycle or drive/direction config change, firmware sets `arm_homed = false` and **refuses `POST /move {"arm_deg": ...}` with HTTP `409 Conflict`** until you run **`Home`** (`POST /home`). The **first homing seek** after boot or config change runs gently at **`3°/s`** (60° safety timeout), backs off `3°`, fine-creeps to exact `15.0°`, sets software step limits `[15.0°, 65.0°]`, and parks at `20.0°`. On `POST /stop`, firmware keeps `PIN_ELEV_EN` energized so the 415 mm arm with iPhone 17 Pro Max never drops or back-drives!
-6. Print the **3×3 Tiled `xl_450` ArUco Calibration Mat** (`GET /api/calibration-mat?preset=xl_450&paper=letter` or `a4` or `poster`) and align its outer ring to the `Ø492 mm` V-groove on your `Ø520 mm` platter!
+6. Print the **3×3 Tiled `xl_450` ArUco Calibration Mat** (`GET /api/calibration-mat?preset=xl_450&paper=letter` or `a4` or `poster`) and align its outer ring to the `Ø492 mm` V-groove on your `Ø520 mm` platter! **Printed the two-color wedges instead?** Skip the paper mat. Those eight wedges carry their own markers (IDs `100–123`) and have to go in the right order: see step 5 of the [print guide](../print_plates/xl_motorized/PRINT_GUIDE.md).

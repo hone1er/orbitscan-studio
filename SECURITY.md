@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are actively maintained on the latest `3.x` open-source release line:
+Security fixes are actively maintained on the latest `0.2.x` release line:
 
 | Version | Supported |
 |---|---|
-| `3.0.x` | Yes |
-| `< 3.0` | No |
+| `0.2.x` | Yes |
+| `< 0.2` (including the former `3.0.0-alpha` pre-releases) | No |
 
 ---
 
@@ -26,10 +26,10 @@ OrbitScan Studio is designed as a **local-first, LAN/USB-C hosted 3D scanning wo
    - When `ORBITSCAN_API_TOKEN` is set in `.env`, browser sessions authenticate via `POST /api/auth/session` (setting an `HttpOnly; SameSite=Strict` `orbitscan_session` cookie validated with UTF-8 constant-time `hmac.compare_digest`), and API/rig clients may supply `X-OrbitScan-Token` or `Authorization: Bearer <token>`.
    - Tokens are **never** accepted in URL query strings (`?token=`), keeping credentials out of HTTP access logs. `GET /api/config/public` and `GET /api/health` remain accessible for bootstrap.
 3. **AI Mesh-to-CAD Agent, Connectors & Code-Execution Isolation (`backend/cad_agent.py`, `backend/cad_adapters.py`):**
-   - **Loopback / Token Gate:** Mutating endpoints (`POST /api/cad-agent/config`, `/run`, `/test-connection`, `/analyze/{scan_id}`) return **HTTP `403`** unless the direct socket peer (`request.client.host`, ignoring `X-Forwarded-For` / `X-Real-IP`) is loopback (`127.0.0.1` / `::1`) OR `ORBITSCAN_API_TOKEN` is configured and authenticated. All gated POST routes strictly require JSON bodies (`HTTP 415` otherwise).
+   - **Loopback / Token Gate:** Every `POST /api/cad-agent/*` endpoint (`/config`, `/execution-consent`, `/test-connection`, `/analyze/{scan_id}`, `/run`, and the job `/reply`, `/request-changes` and `/cancel` routes), plus opening a print kit or a project's model in a slicer (`POST /api/printers/kits/{variant}/open-in-slicer`, `POST /api/sessions/{id}/open-in-slicer`), returns **HTTP `403`** unless the direct socket peer (`request.client.host`, ignoring `X-Forwarded-For` / `X-Real-IP`) is loopback (`127.0.0.1` / `::1`) OR `ORBITSCAN_API_TOKEN` is configured and authenticated. All gated POST routes strictly require JSON bodies (`HTTP 415` otherwise).
    - **Official Google Gemini API Pinning:** The `google_gemini` provider strictly enforces `https://generativelanguage.googleapis.com/v1beta` with `x-goog-api-key` and rejects non-official hosts, proxy endpoints, or unofficial OAuth/cookie endpoints (`HTTP 400`).
-   - **No Executables Over HTTP:** Executable paths and custom CLI/MCP commands (`custom_cli`, `custom_mcp`, `freecadcmd`, `openscad`, `ORBITSCAN_T3_BIN`) are **never accepted in HTTP POST payloads** (`HTTP 400`). They may only be configured via local environment variables or a local `0600` config file.
-   - **Opt-In Code & Harness Execution (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=1`):** Disabled (`0`) by default. When explicitly enabled, model-generated Python CAD code (`build123d` / `CadQuery` / headless `FreeCAD`) and autonomous **T3 Code Harness (`t3_code`)** runs execute only inside an isolated subprocess (never `exec()` in-process) with `cwd` confined to `scans/<id>/cad_job/` (or repo dir for T3 handoff), a stripped environment (zero `*_API_KEY`, `*_TOKEN`, `*_SECRET`, or `ORBITSCAN_*` variables), strict timeouts, POSIX `RLIMIT_CPU` caps, and symlink-safe `ensure_within_dir` output validation.
+   - **No Executables Over HTTP:** Executable paths and custom CLI/MCP commands (`custom_cli`, `custom_mcp`, `freecadcmd`, `openscad`, `ORBITSCAN_T3_BIN`, `ORBITSCAN_CLAUDE_BIN`, `ORBITSCAN_OPENCODE_BIN`) are **never accepted in HTTP POST payloads** (`HTTP 400`). They may only be configured via local environment variables or a local `0600` config file.
+   - **Opt-In Code & Agent Execution:** Off by default. It is enabled either by clicking **Allow Local Agent Runs** in Studio (`POST /api/cad-agent/execution-consent`, which needs an explicit risk acknowledgement and is saved in the local `0600` config) or by setting `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1`. Setting it to `0` blocks CAD jobs from running local code or agents and disables the button. Exception: **Test Connection** still runs a short Claude Code or OpenCode check, and replies to an existing T3 Code thread are still sent. When enabled, model-generated Python CAD code (`build123d` / `CadQuery` / headless `FreeCAD`) runs in a separate subprocess (never `exec()` in-process) with `cwd` set to `scans/<id>/cad_job/`, a stripped environment (zero `*_API_KEY`, `*_TOKEN`, `*_SECRET`, or `ORBITSCAN_*` variables), a strict timeout, and a POSIX `RLIMIT_CPU` cap. Local agent CLIs (**Claude Code**, **OpenCode**, **T3 Code**) start in the repo folder with a stripped environment and a job time limit, but no CPU cap. Neither is an OS-level sandbox: they run as your user and can read and change your files. Output files are checked with symlink-safe `ensure_within_dir` validation.
    - **OpenSCAD Sandboxing:** Runs with `shell=False`, `cwd` confined to the job directory, fixed `-o` output path, timeout, and static rejection of `import`/`include`/`use`/`surface` referencing absolute paths or `..` (including named `file=` arguments).
    - **API Key Hygiene:** Saved atomically (`0600`) in `scans/_cad_agent_config.json` (gitignored), never echoed in `GET` responses (masked `api_key_hint` only), and automatically cleared whenever `base_url` or `ai_provider` changes so a stored key can never be redirected to a different host. Cloud base URLs require `https://` and block loopback; `/api/cad-agent/local-models` probes only fixed `127.0.0.1` Ollama / LM Studio endpoints.
    - **DoS & Path Bounds:** HTTP mesh paths are confined with `ensure_within_dir(SCANS_DIR)`, mesh size/face count, `sample_count`, and `num_slices` are strictly capped, and at most one concurrent agent job runs at a time.
@@ -43,7 +43,7 @@ OrbitScan Studio is designed as a **local-first, LAN/USB-C hosted 3D scanning wo
 
 - **Do not expose port `8443` directly to the public internet.** If you need remote access, place OrbitScan Studio behind a private VPN (e.g., Tailscale or WireGuard).
 - On shared studio/makerspace Wi-Fi networks, set both `ORBITSCAN_API_TOKEN` and `ORBITSCAN_RIG_TOKEN` to high-entropy random tokens (`python3 -c "import secrets; print(secrets.token_urlsafe(32))"`).
-- Keep `ORBITSCAN_ALLOW_CAD_CODE_EXEC=0` unless you intentionally want to run LLM-generated Python CAD scripts or autonomous T3 Code harness runs locally in isolated subprocesses.
+- Set `ORBITSCAN_ALLOW_CAD_CODE_EXEC=0` in `.env` to block CAD jobs from running local code or agents, unless you intentionally want to run LLM-generated Python CAD scripts or local agent CLIs.
 - Never commit `.env`, `.certs/`, `scans/`, or `firmware/esp32_orbitscan_rig/include/secrets.h`.
 
 ---

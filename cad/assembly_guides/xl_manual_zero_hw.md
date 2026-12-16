@@ -42,6 +42,7 @@ The roller plate has 18 rollers in three sizes, so you can match the height of y
 1. Lower the hub `02a` onto the spindle, teeth down. It should turn freely on the glide ring.
 2. On a table, pin the seam keys `02d` to the wedges `02b` with `deck_flush` pins, two per joint. Wedge 1 gets a key on **both** sides. Wedges 2 to 7 get a key on the **left** side only, seen from the centre looking out. Wedge 8 gets none.
 3. Drop wedge 1 straight down onto the hub. Work round to the left with wedges 2 to 8, always straight down. Each one lands on the key of the wedge before it, and wedge 8 closes the ring.
+   - **Two-color ArUco wedges:** these are not all the same. Each has 1 to 8 dots near its inner edge, and the dots must count up **clockwise** seen from above, which is the opposite of the order you fit them in. Start with the 1-dot wedge, then work round to the left with 8, 7, 6, 5, 4, 3 and 2. The 1-dot wedge gets the two keys and the 2-dot wedge gets none. In any other order, the scan will be measured wrongly.
 4. Press in the rest of the `deck_flush` pins: 2 through each wedge into the hub, and 2 into each key.
 5. Press the centre cap `02c` in with 4 `deck_flush` pins. Leave the centre hole empty for now.
 6. Turn the platter by hand.

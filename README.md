@@ -39,12 +39,14 @@
 
 ## Key Capabilities
 
-- **Handheld (No-Mat) & Calibrated ArUco Photogrammetry:** Start scanning immediately with **just your iPhone** in **Handheld (No-Mat)** mode, or place plastic parts on printable `DICT_5X5_250` ArUco calibration mats (`macro` 60 mm, `standard` 110 mm, or home-printable 3×3 tiled `xl_450` 450 mm) for true-millimeter Umeyama SVD scaling *(target ±0.1–0.3 mm in synthetic benchmarks)*, 2-pass top/bottom flip ICP stitching, and Taubin + metric screw-hole (`M2–M8`) CAD cleanup.
-- **Apple Silicon USB-C Direct & Local Wi-Fi Capture:** Powered by native **Apple Silicon RealityKit GPU** photogrammetry (`swift-engine`, with cross-platform COLMAP support). Connect your iPhone over **Apple USB-C Direct Tether** (`usbmuxd` / link-local auto-detected via `GET /api/network/diagnostics`) or **Local Wi-Fi** (direct LAN IP QR + `.local` mDNS) using zero-install **Mobile Safari (`/phone`)**, our standalone App-Store-compatible **MPL-2.0 iOS Companion** ([`orbitscan-ios`](docs/IOS_COMPANION.md) — 48 MP HEIF/ProRAW, manual exposure/focus lock, LiDAR depth), or **48 MP AirDrop batch import**.
+- **Handheld (No-Mat) & Calibrated ArUco Photogrammetry:** Start scanning immediately with **just your iPhone** in **Handheld (No-Mat)** mode, or place plastic parts on printable `DICT_5X5_250` ArUco calibration mats (`macro` 60 mm, `standard` 110 mm, or home-printable 3×3 tiled `xl_450` 450 mm) for true-millimeter Umeyama SVD scaling *(target ±0.1–0.3 mm in synthetic benchmarks)*, 2-pass top/bottom flip ICP stitching, and Taubin + flat-face CAD cleanup.
+- **Apple Silicon USB-C Direct & Local Wi-Fi Capture:** Powered by native **Apple Silicon RealityKit GPU** photogrammetry (`swift-engine`, with cross-platform COLMAP support). Connect your iPhone over **Apple USB-C Direct Tether** (`usbmuxd` / link-local auto-detected via `GET /api/network/diagnostics`) or **Local Wi-Fi** (direct LAN IP QR + `.local` mDNS) using zero-install **Mobile Safari (`/phone`)**, our standalone App-Store-compatible **MPL-2.0 iOS Companion** ([`orbitscan-ios`](docs/IOS_COMPANION.md) — 48 MP HEIF/ProRAW, manual exposure/focus lock, optional LiDAR depth, live view on your Mac), or **48 MP AirDrop batch import**.
 - **Six printable turntable kits:** manual, full motorized and motor upgrade, each in standard (202 mm) and XL (520 mm). The manual kits are complete and fully printed, down to the pins and rollers, with **nothing to buy** and a phone arm that locks at 15°, 30°, 45° and 60°. Start with [manual standard](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) (934 g) or [manual XL](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) (2.8 kg, for parts up to 450 mm). To add motors later, print the [standard upgrade](cad/print_plates/compact_upgrade/PRINT_GUIDE.md) (280 g) or [XL upgrade](cad/print_plates/xl_upgrade/PRINT_GUIDE.md) (388 g): only the extra parts, and you keep the frame, platter and arm.
-- **1-Click `.3mf` Print Plates & 14+ Printer Profiles:** Open pre-packed, support-free **`.3mf` plates** directly in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** from the Studio UI (`GET /api/printers/kits`), download custom-bed `.zip` bundles for your exact printer (14 curated Bambu Lab, Prusa, Creality, Voron, Elegoo, QIDI, Anycubic profiles + Custom), and see live flat (`0°/90°`) and `45°` diagonal print-bed fit badges on every scan.
-- **Universal AI Mesh-to-CAD MCP Server (`bin/orbitscan-mcp`):** 6 deterministic, zero-GPU mesh analysis & QA tools (`inspect_scan_mesh`, `slice_cross_sections`, `detect_primitive_features`, `compare_cad_to_scan`, `qa_printability`, `render_comparison_views`) pairing cleanly with **SolidCraft MCP, Autodesk Fusion 360, FreeCAD, OpenSCAD, Build123d / CadQuery**, or local-only **Custom MCP/CLI** adapters ([`skills/mesh-to-cad/`](skills/mesh-to-cad/SKILL.md)).
-- **Multi-Provider AI & Coding Agent Connectors:** Connect **T3 Code Harness** (`t3_code` for Antigravity / Claude / Codex), **official Google Gemini API** (`generativelanguage.googleapis.com/v1beta`), **Anthropic Claude**, **OpenAI**, **OpenRouter**, **Local Private AI** (**Ollama**, **LM Studio**, **llama.cpp / vLLM** with live `127.0.0.1` model discovery), or **External Coding Agents** (`Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity` via 1-click `mcp.json`).
+- **Built-in two-color ArUco platters:** for a multi-material printer, the calibration markers can be printed into the platter itself instead of on paper. Turn on **Built-In Multi-Color ArUco Platter** in **Print Rig** and the plain platter (standard) or all eight plain rim wedges (XL) are swapped for ready-colored white and black `.3mf` plates. The pocket turntable platter and 2 mm drop-in plates (`standard`, `macro`) are under **Calibration Mat & Accuracy Tips**. *(Checked in software, not yet printed.)*
+- **1-Click `.3mf` Print Plates & 14 Printer Profiles:** Open pre-packed, support-free **`.3mf` plates** directly in **Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura** from the Studio UI (`GET /api/printers/kits`), download custom-bed `.zip` bundles for your exact printer (14 curated Bambu Lab, Prusa, Creality, Voron, Elegoo, QIDI, Anycubic profiles + Custom), and see live flat (`0°/90°`) and `45°` diagonal print-bed fit badges on every scan.
+- **The AI sees your scan and corrects its own CAD:** direct AI models get rendered views and measured cuts of the scan (never your photos), and up to 3 attempts to match it. After a build, Studio also offers **Print this scan**, which is the better choice for sculpted shapes.
+- **Universal AI Mesh-to-CAD MCP Server (`bin/orbitscan-mcp`):** 6 deterministic, zero-GPU mesh analysis & QA tools (`inspect_scan_mesh`, `slice_cross_sections`, `detect_primitive_features`, `compare_cad_to_scan`, `qa_printability`, `render_comparison_views`), plus 5 job tools that let an external agent pick up and return Studio's CAD jobs, pairing cleanly with **SolidCraft MCP, Autodesk Fusion 360, FreeCAD, OpenSCAD, Build123d / CadQuery**, or local-only **Custom MCP/CLI** adapters ([`skills/mesh-to-cad/`](skills/mesh-to-cad/SKILL.md)).
+- **Multi-Provider AI & Coding Agent Connectors:** Connect **Claude Code** or **OpenCode** directly, **T3 Code Harness** (`t3_code` for Antigravity / Claude / Codex), **official Google Gemini API** (`generativelanguage.googleapis.com/v1beta`), **Anthropic Claude**, **OpenAI**, **OpenRouter**, **Local Private AI** (**Ollama**, **LM Studio**, **llama.cpp / vLLM** with live `127.0.0.1` model discovery), or **External Coding Agents** (`Codex`, `Gemini CLI`, `Cursor`, `Antigravity` and others via 1-click `mcp.json`).
 - **Customizable Multi-Extension Manufacturing Pipelines:** Chain post-export HTTP extensions sequentially with trigger gates (`prev_completed`, `prev_artifact_ready`, `prev_any_finished`), upstream mesh/artifact forwarding, and interactive pause/resume (`/api/pipelines`). Ships with 6 first-party manufacturing extensions — **DFM & Printability Inspector** ([`extensions/dfm_inspector/`](extensions/dfm_inspector/README.md)), **Cost & Margin Estimator** ([`extensions/cost_estimator/`](extensions/cost_estimator/README.md)), **CNC Stock & 2D DXF/SVG Prep** ([`extensions/cnc_cam_prep/`](extensions/cnc_cam_prep/README.md)), **Production Batch `.3mf` Nesting & Traveler** ([`extensions/production_batch/`](extensions/production_batch/README.md)), **Bambu Studio / Slicer** ([`extensions/bambu_studio/`](extensions/bambu_studio/README.md)), and **Webhook** ([`extensions/webhook_example/`](extensions/webhook_example/README.md)) (launch all via `extensions/run_all.py`) — plus separate **Shopify** ([`orbitscan-shopify-extension`](https://github.com/hone1er/orbitscan-shopify-extension)) support ([`docs/EXTENSIONS.md`](docs/EXTENSIONS.md)).
 
 ---
@@ -81,9 +83,9 @@ Each part you scan is its own **project**. Click **+ New** in the header for the
 1. **Open `https://localhost:8443`** — the **3-Step Onboarding Wizard** configures your Scan Mode & Default 3D Printer (Step 1), optional AI & CAD Connector (Step 2), and **Connect iPhone Last** (Step 3: **USB-C Direct** or **Local Wi-Fi**) right when you're ready to shoot.
 2. **Choose your capture mode:**
    - **Handheld (No-Mat):** Just walk around your part with iPhone Safari (`/phone`), `orbitscan-ios`, or drop 48 MP AirDrop photos (`+ Import 48MP Photos`) — then enter **1 Known Dimension (mm)** in the 3D Viewport to lock true-millimeter scale.
-   - **Calibrated ArUco Mat (`macro` / `standard` / `xl_450`):** Print a mat at 100% scale on matte cardstock and shoot on a manual turntable or motorized rig.
-3. **Build & Verify (Runs Safely in the Background):** Click **Build Calibrated Millimeter 3D Model** — reconstruction continues on your Mac even if you switch tabs or lock your phone, with optional browser/macOS/`ntfy.sh` **Completion Notifications** and mutable audio chimes. Verify with the **3D Caliper (mm)** and **Print-Bed Fit Badge**, then run **CAD Cleanup** to export a watertight `print_ready_cad_mm.stl`.
-4. **Go Further:** Open **Mesh → CAD** to rebuild an editable parametric `.STEP`/`.STL` solid, or open **Extensions & Pipelines** to send straight to Bambu Studio, Shopify, or your custom webhook!
+   - **Calibrated ArUco Mat (`macro` / `standard` / `xl_450`):** Print a mat at 100% scale on matte cardstock (or use a built-in two-color platter) and shoot on a manual turntable or motorized rig.
+3. **Build & Verify (Runs Safely in the Background):** Click **Build Calibrated Millimeter STL** — reconstruction continues on your Mac even if you switch tabs or lock your phone, with optional browser/macOS/`ntfy.sh` **Completion Notifications** and mutable audio chimes. Verify with the **3D Caliper (mm)** and **Print-Bed Fit Badge**, then run **CAD Cleanup** to export a watertight `print_ready_cad_mm.stl`.
+4. **Go Further:** Choose **Print this scan** to open the model in your slicer, open **Mesh → CAD** to rebuild it as an editable parametric `.STEP`/`.STL` solid, or open **Extensions & Pipelines** to send straight to Bambu Studio, Shopify, or your custom webhook!
 
 ---
 
@@ -92,9 +94,9 @@ Each part you scan is its own **project**. Click **+ New** in the header for the
 | Rig / Capture Option | Status | Purchased Hardware | 3D-Printed Parts (Support-Free) | 1-Click `.3mf` Plates (`220×220` / `H2D`) | Guides & Files |
 |---|---|---|---|---|---|
 | **Handheld (No-Mat)** | **Ready Now** | `$0` *(iPhone only)* | None | — | [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md) |
-| **Manual Lazy Susan (`$0` / 608ZZ)** | **Ready Now** | `$0` *(or 1× 608ZZ + 16× 6 mm BBs)* | 4–5 pcs (`163.6–169.6 g` PLA) | `3` / `2` | [`lazy_susan_zero_hw`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) · [`lazy_susan_bearing`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
+| **Manual Lazy Susan (`$0` / 608ZZ)** | **Ready Now** | `$0` *(or 1× 608ZZ + 16× 6 mm BBs)* | 4–5 pcs (`164–170 g` PLA) | `3` / `2` | [`lazy_susan_zero_hw`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) · [`lazy_susan_bearing`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
 | **Manual, standard (202 mm)**, upgradable | **Printable** *(checked in simulation, not yet built)* | `$0` | 19 pcs (934 g) | `8` / `4` | [Guide](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) |
-| **Manual, XL (520 mm)**, upgradable | **Printable** *(checked in simulation, not yet built)* | `$0` | 46 pcs (2838 g) | `21` / `10` | [Guide](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual, XL (520 mm)**, upgradable | **Printable** *(checked in simulation, not yet built)* | `$0` | 46 pcs (2837 g) | `21` / `10` | [Guide](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) |
 | **Motorized, standard (202 mm)**: 28BYJ-48 or NEMA 17, plus servo | **WIP · Untested HW** | `~$41` / `~$57` *(excl. PLA)* | 28 pcs (1202 g) | `9` / `5` | [Guide](cad/print_plates/compact_motorized/PRINT_GUIDE.md) · [BOM & Wiring](cad/motorized_rig/BOM_AND_WIRING.md) · [WebGL Sim](cad/motorized_rig/autorig_animation.html) |
 | **Motorized, XL (520 mm)**: planetary NEMA 17 tilt, one 12 V 5 A supply | **WIP · Untested HW** | `~$68` / `~$79` *(excl. PLA)* | 57 pcs (3225 g) | `23` / `11` | [Guide](cad/print_plates/xl_motorized/PRINT_GUIDE.md) · [BOM & Wiring](cad/autorig_xl/BOM_AND_WIRING.md) · [WebGL Sim](cad/autorig_xl/autorig_xl_animation.html) |
 
@@ -112,14 +114,21 @@ orbitscan-studio/
 │   ├── server.py                # Main REST + WebSocket + SSE app & session lifecycle
 │   ├── vision_pipeline.py       # RealityKit / COLMAP orchestration & quality gating
 │   ├── mesh_metrology.py        # ArUco Umeyama SVD true-mm scaling & 3D metrics
-│   ├── cad_cleanup.py           # Taubin smoothing, plane snap & metric M2–M8 hole re-bore
-│   ├── cad_agent.py             # Multi-provider AI (T3 Code, Gemini, Claude, OpenAI, Ollama)
+│   ├── cad_cleanup.py           # Taubin smoothing, plane snap & optional M2–M8 hole re-bore (API only)
+│   ├── cad_agent.py             # Multi-provider AI (Claude Code, OpenCode, T3 Code, Gemini, Claude, OpenAI, Ollama)
+│   ├── cad_vision.py            # Scan pictures, measured cuts & error views for the AI
 │   ├── cad_adapters.py          # SolidCraft, Fusion 360, FreeCAD, OpenSCAD, Build123d, Custom
-│   ├── mcp_mesh_tools.py        # 6 deterministic mesh inspection, slicing & QA tools
+│   ├── mcp_mesh_tools.py        # 6 mesh inspection, slicing & QA tools + 5 CAD job tools
+│   ├── calibration_mat.py       # ArUco mat PDFs & two-color platter / drop-in `.3mf` plates
+│   ├── lens_calibration.py      # Lens calibration from mat photos
+│   ├── focus_stack.py           # Macro focus stacking
+│   ├── photometric_stereo.py    # 4-LED surface-relief solver
+│   ├── dual_pass_stitch.py      # Top + bottom flip stitching
 │   ├── extensions.py            # Generic HTTP extension host & secure artifact proxy
 │   ├── pipelines.py             # Multi-step extension pipeline choreography & resume
 │   ├── print_kits.py            # 1-click `.3mf` plate serving, custom-bed packing & slicer launch
 │   ├── printer_profiles.py      # 14 curated 3D printers + flat/45° diagonal fit solver
+│   ├── notifier.py              # Browser, macOS & ntfy.sh alerts
 │   ├── tls_certs.py             # Leaf TLS cert manager, LAN/USB-C interface & usbmuxd detection
 │   ├── rig_controller.py        # ESP32 AutoRig Compact/XL discovery, telemetry & safety guards
 │   └── security.py              # Cookie/token auth, host allowlist, SSRF & path-confinement guards
@@ -127,8 +136,8 @@ orbitscan-studio/
 │   ├── index.html               # Desktop Studio UI (Onboarding, Scan, Mesh → CAD, Pipelines, Print Rig)
 │   └── phone.html               # Zero-install Mobile Safari bench capture UI (`/phone`)
 ├── swift-engine/                # Native Apple Silicon RealityKit Photogrammetry CLI (SwiftPM)
-├── bin/orbitscan-mcp            # Standalone JSON-RPC 2.0 MCP server & CLI wrapper
-├── skills/mesh-to-cad/          # Universal agent skill (`SKILL.md`, `TOOLS.md`, `CAD_ADAPTERS.md`)
+├── bin/                         # `orbitscan-mcp` (MCP server & CLI), `meshkit` / `meshkit-mcp`, `solidcraft`
+├── skills/                      # 11 agent skills, starting with `mesh-to-cad/` and `scan-to-print-pipeline/`
 ├── extensions/                  # First-party manufacturing extensions (`dfm_inspector/`, `cost_estimator/`, `cnc_cam_prep/`, `production_batch/`, `bambu_studio/`, `webhook_example/`, `run_all.py`)
 ├── cad/                         # Parametric Python CAD generators, STLs & 1-click `.3mf` plates
 │   ├── lazy_susan/              # Manual Lazy Susan (`$0` & 608ZZ) — 6 STLs
@@ -136,11 +145,12 @@ orbitscan-studio/
 │   ├── autorig_xl/              # XL 520 mm kits: manual, full and upgrade
 │   ├── assembly_guides/         # Assembly steps that go into each kit's PRINT_GUIDE.md
 │   ├── kit_simulation.py        # Assembly, motion, fit and load checks for the manual and motorized builds
-│   └── print_plates/            # Pre-packed universal `220×220` `.3mf` bundles & `build_print_plates.py`
+│   ├── build_print_plates.py    # Packs the kits into `.3mf` plates
+│   └── print_plates/            # Pre-packed universal `220×220` `.3mf` bundles
 ├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v0.2.0 firmware
-├── assets/calibration_mats/     # Printable `macro`, `standard`, and 3×3 tiled `xl_450` ArUco PDFs
+├── assets/calibration_mats/     # `macro`, `standard` & 3×3 tiled `xl_450` ArUco PDFs, two-color `.3mf` plates
 ├── docs/                        # `SETUP_GUIDE.md`, `EXTENSIONS.md`, `IOS_COMPANION.md`, `wiring/`
-├── tools/                       # Motorized scan simulator & macOS LaunchAgent service scripts
+├── tools/                       # `meshkit` geometry & print-QA toolkit, motorized scan simulator & LaunchAgent scripts
 └── tests/                       # Full pytest suite (E2E, metrology, AI/MCP, pipelines, USB-C, OSS hygiene)
 ```
 
@@ -157,9 +167,9 @@ flowchart LR
     subgraph Studio["OrbitScan Studio (FastAPI + Leaf TLS)"]
         API["REST + WebSocket + SSE (/api/*)"]
         RECON["RealityKit GPU / COLMAP → ArUco Metrology → CAD Cleanup"]
-        CAD["AI Mesh-to-CAD + bin/orbitscan-mcp (T3 Code, Gemini, Claude, OpenAI, Ollama)"]
+        CAD["AI Mesh-to-CAD + bin/orbitscan-mcp (Claude Code, OpenCode, T3 Code, Gemini, Claude, OpenAI, Ollama)"]
         PIPE["Multi-Step Extension Pipelines (/api/pipelines)"]
-        KITS["1-Click .3mf Print Kits & 14+ Printer Fit Solver"]
+        KITS["1-Click .3mf Print Kits & 14 Printer Profiles"]
         API --> RECON
         RECON --> CAD
         RECON --> PIPE
@@ -180,13 +190,15 @@ All environment variables are optional and documented in [`.env.example`](.env.e
 | Area | Key Endpoints | Purpose |
 |---|---|---|
 | **Health, Network & Auth** | `GET /api/health`, `GET /api/network/diagnostics`, `GET /api/config/public`, `POST /api/auth/session` | Health, Apple USB-C / LAN interface discovery, safe public config & `HttpOnly; SameSite=Strict` cookie auth |
-| **Sessions & Metrology** | `POST /api/sessions`, `POST /api/sessions/{id}/upload`, `POST /api/sessions/{id}/import-batch`, `POST /api/sessions/{id}/reconstruct`, `POST /api/sessions/{id}/cad-cleanup`, `WS /ws/{id}` | Handheld & calibrated capture, RealityKit/COLMAP rebuild (with cancel & stall watchdog), flip ICP stitch & CAD cleanup |
-| **Printers & `.3mf` Kits** | `GET /api/printers`, `POST /api/printers/check-fit`, `GET /api/printers/kits`, `POST /api/printers/kits/{variant}/open-in-slicer`, `GET /api/printers/kits/{variant}/download` | 14+ printer profiles, bed-fit solver, direct slicer launch & custom-bed `.zip` kit download |
-| **AI Mesh → CAD & MCP** | `GET/POST /api/cad-agent/status\|config`, `GET /api/cad-agent/local-models`, `POST /api/cad-agent/test-connection`, `GET /api/cad-agent/mcp-config`, `POST /api/cad-agent/run` | Multi-provider AI connectors (T3 Code, official Gemini API, Claude, OpenAI, Ollama), CAD adapters & universal `mcp.json` |
-| **Extensions & Pipelines** | `GET /api/extensions`, `POST /api/extensions/{id}/run`, `GET/POST /api/pipelines`, `POST /api/pipelines/{id}/run`, `POST /api/pipelines/runs/{run_id}/resume` | Generic HTTP extension host & multi-step chained pipeline choreography |
+| **Projects** | `GET /api/projects/current`, `POST /api/projects/new`, `POST /api/projects/{id}/open` | The one open project that Studio and every phone follow |
+| **Sessions & Metrology** | `POST /api/sessions`, `POST /api/sessions/{id}/upload`, `POST /api/sessions/{id}/import-batch`, `POST /api/sessions/{id}/reconstruct`, `POST /api/sessions/{id}/cad-cleanup`, `POST /api/sessions/{id}/open-in-slicer`, `WS /ws/{id}` | Handheld & calibrated capture, RealityKit/COLMAP rebuild (with cancel & stall watchdog), flip ICP stitch, CAD cleanup & printing the scan |
+| **Printers & `.3mf` Kits** | `GET /api/printers`, `POST /api/printers/check-fit`, `GET /api/printers/kits`, `POST /api/printers/kits/{variant}/open-in-slicer`, `GET /api/printers/kits/{variant}/download` | 14 printer profiles, bed-fit solver, direct slicer launch & custom-bed `.zip` kit download (add `multicolor_platter=true` for the built-in ArUco platter) |
+| **Calibration Mats** | `GET /api/calibration-mat?preset=…&paper=…`, `GET /api/calibration-mat/3mf?preset=…&plate=…`, `POST /api/calibration-mat/open-in-slicer` | Paper PDFs, and two-color `.3mf` platters and drop-in plates (`standard`, `macro`, `compact_platter`, `lazy_susan_platter`, `xl_platter`) |
+| **AI Mesh → CAD & MCP** | `GET/POST /api/cad-agent/status\|config`, `GET /api/cad-agent/local-models`, `POST /api/cad-agent/test-connection`, `GET /api/cad-agent/mcp-config`, `POST /api/cad-agent/run`, `POST /api/cad-agent/execution-consent` | Multi-provider AI connectors (Claude Code, OpenCode, T3 Code, official Gemini API, Claude, OpenAI, Ollama), CAD adapters & universal `mcp.json` |
+| **Extensions & Pipelines** | `GET /api/extensions`, `GET /api/extensions/store`, `POST /api/extensions/{id}/run`, `GET/POST /api/pipelines`, `POST /api/pipelines/{id}/run`, `POST /api/pipelines/runs/{run_id}/resume` | Generic HTTP extension host & multi-step chained pipeline choreography |
 | **Motorized Rig & Button** | `GET/POST /api/rig/discover`, `GET /api/rig/status`, `POST /api/rig/config\|jog\|leds`, `GET /api/rig/events` *(SSE)* | AutoRig Compact/XL control, `arm_probe_deg` direction test, homing interlocks & GPIO 27 button events |
 
-**Security by Design ([`SECURITY.md`](SECURITY.md)):** Leaf-only local TLS (`ca=False`, `0600` key) with `TrustedHostMiddleware`, optional `ORBITSCAN_API_TOKEN` cookie/header auth (never query strings), loopback/token `403` gate on mutating `/api/cad-agent/*` POSTs, official Google Gemini API host pinning, zero executable paths over HTTP, opt-in stripped-env subprocess isolation (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=0` default), `usbmuxd` zero-UDID privacy, scoped `ORBITSCAN_RIG_TOKEN`, and strict path-traversal / SSRF / sandbox defenses.
+**Security by Design ([`SECURITY.md`](SECURITY.md)):** Leaf-only local TLS (`ca=False`, `0600` key) with `TrustedHostMiddleware`, optional `ORBITSCAN_API_TOKEN` cookie/header auth (never query strings), loopback/token `403` gate on mutating `/api/cad-agent/*` POSTs, official Google Gemini API host pinning, zero executable paths over HTTP, local code and agent runs that stay off until you allow them (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=0` blocks CAD jobs from running local code or agents) and run in stripped-env subprocesses, `usbmuxd` zero-UDID privacy, scoped `ORBITSCAN_RIG_TOKEN`, and strict path-traversal / SSRF / sandbox defenses.
 
 ---
 

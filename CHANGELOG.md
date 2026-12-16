@@ -12,11 +12,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The AI sees your scan.** CAD rebuilds send the AI model pictures of all six sides and measured cuts through the part, not just its size and name. Only drawings of the 3D model are sent, never your photos.
 - **The AI gets to correct its shape.** When the CAD doesn't match the scan, Studio sends back a side-by-side picture and the largest errors, up to 3 attempts in total. It stops early when a correction doesn't help, and keeps the closest attempt with its own STEP and source files. Each attempt is one request to your AI provider.
 - **Print this scan.** After a build, Studio offers printing the scan and rebuilding it as CAD side by side and says what each is good for. Printing opens the model in Bambu Studio, OrcaSlicer or PrusaSlicer, or downloads it if none is installed. A scan without a real size asks for one dimension first.
+- **Calibration markers printed into the platter.** With a two-color printer you can print the ArUco markers into the standard, XL or pocket turntable platter instead of using a paper mat. The files open in Bambu Studio with white and black already assigned. In **Print Rig**, one switch replaces the plain platter or rim wedges so nothing is printed twice. Checked in software, not yet test-printed.
+- **Two-color drop-in calibration plates** (`standard` and `macro`), 2 mm thick, for any platter or desk.
+- The 3D view can show a grid.
 
 ### Fixed
 - A CAD rebuild that failed its checks no longer shows as "Rebuilt CAD Ready". Studio says the scan is still good and offers to print it.
 - A change you asked for and accepted is now used for printing and extensions even when it differs from the scan on purpose.
 - Scans sized from one measured dimension are no longer described to the AI as calibrated by the mat.
+- An AI reply that is cut off or dropped is retried once, and a failed job always says why.
+- Scans with the background removed keep the right way up.
+- Sidebar cards and drawers no longer shrink, and they scroll properly.
+
+### Documentation
+- Brought the docs back in line with the code: supported versions, AI connections, how local agent runs are allowed, the iPhone app's features, the Shopify extension's port, part weights and environment variables.
+- The XL assembly guide now gives the fitting order for the numbered two-color wedges.
 
 ---
 

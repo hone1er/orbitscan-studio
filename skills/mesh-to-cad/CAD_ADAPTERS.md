@@ -6,22 +6,31 @@ OrbitScan Studio never locks you into a single CAD program. Combine **`orbitscan
 
 ## Universal `mcp.json` Pattern (Mesh Tools + Any CAD MCP Server)
 
-Use `GET /api/cad-agent/mcp-config` (or click **Copy Universal `mcp.json`** in OrbitScan Studio's **Mesh → CAD** tab) to generate a ready-to-drop config for your agent. The standard structure pairs `orbitscan-mesh` with your chosen CAD MCP server:
+Use `GET /api/cad-agent/mcp-config` (or click **Copy Universal `mcp.json`** in OrbitScan Studio's **Mesh → CAD** tab) to generate a ready-to-drop config for your agent, with the full paths for your computer filled in. It pairs `orbitscan-mesh` and `orbitscan-meshkit` with your chosen CAD server (`cad-<adapter>`):
 
 ```json
 {
   "mcpServers": {
     "orbitscan-mesh": {
-      "command": "./bin/orbitscan-mcp",
-      "args": []
+      "command": "<repo>/.venv/bin/python",
+      "args": ["<repo>/bin/orbitscan-mcp"],
+      "cwd": "<repo>"
     },
-    "solidcraft": {
-      "command": "solidcraft-mcp",
-      "args": []
+    "orbitscan-meshkit": {
+      "command": "<repo>/.venv/bin/python",
+      "args": ["-m", "meshkit.mcp_server"],
+      "env": {"PYTHONPATH": "<repo>/tools/meshkit/src"},
+      "cwd": "<repo>"
+    },
+    "cad-solidcraft": {
+      "command": "/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli",
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+Without the SolidCraft app, the `cad-solidcraft` entry falls back to `npx -y solidcraft-mcp`.
 
 ---
 
@@ -42,7 +51,7 @@ Use `GET /api/cad-agent/mcp-config` (or click **Copy Universal `mcp.json`** in O
 ## Adapter-Specific Prompt & Workflow Notes
 
 ### 1. SolidCraft MCP (`solidcraft`)
-- Pair `orbitscan-mesh` + `solidcraft` in `mcp.json`.
+- Pair `orbitscan-mesh` + `cad-solidcraft` in `mcp.json`.
 - Build features sequentially: base sketch on `XY` (`Z = 0`), extrude primary body, add bosses/ribs from `slice_cross_sections` offsets, cut through-holes/counterbores from `detect_primitive_features`, apply edge fillets last, export both `.step` and `.stl`, then verify via `compare_cad_to_scan`.
 
 ### 2. Autodesk Fusion 360 (`fusion360`)
@@ -77,11 +86,11 @@ Use `GET /api/cad-agent/mcp-config` (or click **Copy Universal `mcp.json`** in O
      ```bash
      t3 thread start --provider antigravity --model gemini-4-neon --title "OrbitScan CAD: <part>" --wait --json <repo_dir> "<handoff_prompt>"
      ```
-     Autonomous execution of `t3 thread start` is **OFF by default** (completing safely at `handoff_ready` with `t3_command`) and runs only when `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` is set in your local environment. Subprocesses receive a sanitized environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `T3CODE_HOME`) with all `ORBITSCAN_*`, `*_API_KEY`, `*_TOKEN`, and `*_SECRET` variables stripped. Optionally set `ORBITSCAN_T3_BIN` locally if `t3` is installed outside `PATH` / `~/.local/bin/t3`.
+     Autonomous execution of `t3 thread start` is **OFF by default** (completing safely at `handoff_ready` with `t3_command`) and runs only after you click **Allow Local Agent Runs** in Studio or set `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` (`0` blocks CAD jobs from starting it). Subprocesses receive a sanitized environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `T3CODE_HOME`) with all `ORBITSCAN_*`, `*_API_KEY`, `*_TOKEN`, and `*_SECRET` variables stripped. Optionally set `ORBITSCAN_T3_BIN` locally if `t3` is installed outside `PATH` / `~/.local/bin/t3`.
 
 ### Execution & Network Controls
-- **Loopback / API Token Gate:** Mutating endpoints (`POST /api/cad-agent/config`, `/run`, `/test-connection`, `/analyze/{scan_id}`) return **HTTP `403`** unless the request comes directly from loopback (`127.0.0.1` / `::1`) OR `ORBITSCAN_API_TOKEN` is configured and authenticated.
+- **Loopback / API Token Gate:** Every `POST /api/cad-agent/*` endpoint returns **HTTP `403`** unless the request comes directly from loopback (`127.0.0.1` / `::1`) OR `ORBITSCAN_API_TOKEN` is configured and authenticated.
 - **Live MCP URL Probing (`cad_settings.mcp_url`):** For `mcp` and `hybrid` adapters (`solidcraft`, `fusion360`, `freecad`, `custom_mcp`), `POST /api/cad-agent/test-connection` validates `mcp_url` via `validate_outbound_url(..., allow_loopback=True)` and probes the live endpoint (`POST` JSON-RPC `initialize` with `GET` fallback) to report `cad.ok`.
-- **Model-Written Python CAD Execution (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=1`):** Executing LLM-generated Python CAD scripts (`build123d` / `CadQuery` / headless `FreeCAD`) or autonomous `t3 thread start` runs is **OFF by default**. Enabling `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` explicitly opts in to executing model-written code inside an isolated subprocess (never `exec()` in-process) with `cwd` confined to a per-job directory under `scans/<id>/cad_job/`, a stripped environment (zero `*_API_KEY` or `ORBITSCAN_*` tokens), strict timeout (`60–120 s`), and a POSIX `RLIMIT_CPU` cap.
+- **Model-Written Python CAD & Local Agent Execution:** Executing LLM-generated Python CAD scripts (`build123d` / `CadQuery` / headless `FreeCAD`), the custom CLI adapter, or local agent CLIs (Claude Code, OpenCode, `t3 thread start`) is **OFF by default**. Clicking **Allow Local Agent Runs** in Studio or setting `ORBITSCAN_ALLOW_CAD_CODE_EXEC=1` opts in; setting it to `0` blocks CAD jobs from running local code or agents and disables the button (Test Connection checks and replies to an existing T3 thread still run). Model-written CAD scripts then run in a separate subprocess (never `exec()` in-process) with `cwd` confined to a per-job directory under `scans/<id>/cad_job/`, a stripped environment (zero `*_API_KEY` or `ORBITSCAN_*` tokens), strict timeout (`60–120 s`), and a POSIX `RLIMIT_CPU` cap.
 - **OpenSCAD Sandboxing:** OpenSCAD scripts run with `shell=False`, `cwd` locked to the job directory, fixed `-o` output path, timeout, and static rejection of `import`/`include`/`use`/`surface` directives referencing absolute paths or `..` (including named `file=` arguments).
 - **API Key Hygiene:** Provider keys are stored atomically (`0600`) in `scans/_cad_agent_config.json`, never returned by `GET` endpoints (only `api_key_configured` + masked `api_key_hint`), and automatically cleared if `base_url` or `ai_provider` changes so keys can never be redirected to a different host.

@@ -159,7 +159,7 @@ Follow the exact ESP32-WROOM-32 v0.2.0 GPIO pin map below (matches `firmware/esp
 
 ## AutoRig XL — Dual-TMC2209 Planetary NEMA 17 Wiring & Vref Guide
 
-The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with a geared **PG10 / PG14 Planetary NEMA 17** (`17HS19-1684S-PG10`, 1.68 A rated) driven by a second silent **TMC2209** stepstick and homed cleanly against a **KW11-3Z 15.0° elevation microswitch**.
+The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with a geared **PG10 / PG14 Planetary NEMA 17** (`17HS19-1684S-PG10` or `MG10`, 1.68 A rated) driven by a second silent **TMC2209** stepstick and homed cleanly against a **KW11-3Z 15.0° elevation microswitch**.
 
 > **KEY ELECTRICAL DIFFERENCE (SIMPLER POWER TREE!):**
 > AutoRig XL has **ZERO 6V buck converter**, **ZERO hobby servo**, and **ZERO `2200 µF` servo surge capacitor**. Everything runs off **ONE `12V 5A (60W)` DC power supply** (`DC-005` barrel jack `J1`) plus **ONE `5.0V` `MP1584EN` buck converter** (`U4`) for the ESP32 logic rail.
