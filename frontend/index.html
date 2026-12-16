@@ -1256,9 +1256,9 @@
               <div style="font-weight:800;color:#fbbf24;">Phone stuck loading over Wi-Fi?</div>
               <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet. Try in order:</div>
               <ol style="margin:2px 0 4px 16px;padding:0;font-size:11px;line-height:1.45;">
-                <li><b>USB-C Direct</b> (fastest — bypasses Wi-Fi completely)</li>
-                <li><b>iPhone Personal Hotspot</b> (join Mac Wi-Fi to your iPhone's hotspot to bypass your router)</li>
-                <li><b>Router AP / Client Isolation</b> (disable AP Isolation / Guest Network on your router)</li>
+                <li><b>USB-C Direct</b> (fastest — bypasses Wi-Fi &amp; LAN firewalls completely)</li>
+                <li><b>Check Diagnostics</b> (checks macOS firewall, custom <code>pf</code> rules, and remote phone reachability)</li>
+                <li><b>iPhone Personal Hotspot</b> or check router <b>AP/Client Isolation</b></li>
               </ol>
               <div class="row-auto" style="gap:6px;flex-wrap:wrap;">
                 <button type="button" id="btnWifiHangUsb" class="sm primary" style="font-size:11px;padding:4px 9px;">⚡ Switch to USB-C</button>
@@ -2989,7 +2989,7 @@
               <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
               <div id="onboardWifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:5px;flex-direction:column;">
                 <div style="font-weight:800;color:#fbbf24;">Wi-Fi taking too long?</div>
-                <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet: try <b>USB-C Direct</b>, join your Mac to your <b>iPhone Personal Hotspot</b>, or disable router <b>AP/Client Isolation</b>.</div>
+                <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet: switch to <b>USB-C Direct</b>, run <b>Diagnostics</b> (checks custom <code>pf</code> / firewall rules), or try <b>iPhone Personal Hotspot</b>.</div>
                 <button type="button" id="btnOnboardHangUsb" class="sm primary" style="font-size:11px;padding:4px 9px;align-self:flex-start;">⚡ Switch to USB-C Direct</button>
               </div>
               <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (use full <code>https://</code> URL; tap <b>Show Details → Visit</b> once).</div>
@@ -8024,7 +8024,7 @@
       );
       const fastestFixBanner = (!d.usb_ip && wifiBlockedOrRisk)
         ? `<div class="diag-rec" style="border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.1);color:#d1fae5;">
-             <b style="color:#34d399;">⚡ Quick Escape Hatch:</b> Plug in USB-C (connects in 2 seconds) or join your Mac's Wi-Fi to your iPhone's Personal Hotspot to bypass home router isolation.
+             <b style="color:#34d399;">⚡ Quick Escape Hatch:</b> Plug in USB-C (connects in 2 seconds) to bypass Wi-Fi and LAN packet filters, or join your Mac's Wi-Fi to your iPhone's Personal Hotspot.
            </div>`
         : "";
 
@@ -8063,6 +8063,7 @@
           <div class="diag-cell">
             <span class="k">Firewall / Stealth</span>
             <div class="v" style="${fwCls}">${escHtml(fwText)} · ${escHtml(stealthText)}</div>
+            ${d.pf_custom_anchors ? `<div style="font-size:10.5px;color:#fbbf24;margin-top:2px;">Custom pf firewall configured (may block port ${escHtml(d.port)})</div>` : ""}
           </div>
           <div class="diag-cell">
             <span class="k">USB-C Direct Link</span>

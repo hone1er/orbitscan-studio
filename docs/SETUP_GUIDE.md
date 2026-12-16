@@ -97,7 +97,8 @@ Automate slicing, store staging, QA reports, or webhooks after a scan finishes:
 
 - **Port `8443` already in use:** Run `ORBITSCAN_PORT=8444 ./start_orbitscan.sh`, or stop an installed LaunchAgent with `bash tools/service/uninstall_service.sh`.
 - **iPhone Safari cannot reach the Mac on Wi-Fi:**
-  - Confirm both devices are on the same Wi-Fi subnet (disable Guest Wi-Fi client isolation).
+  - Confirm both devices are on the same Wi-Fi subnet (disable Guest Wi-Fi / AP client isolation if enabled).
   - On macOS, open **System Settings → Network → Firewall → Options** and allow incoming connections for `python3` / Terminal (or switch to **USB-C Direct Tether**).
+  - **Custom macOS packet-filter (`pf`) rules:** If your Mac loads custom non-Apple anchors in `/etc/pf.conf`, turning off the macOS Application Firewall does **not** affect `pf` — it may still drop inbound TCP connections on port `8443`. Add a scoped allow rule to your `pf` policy (for example: `pass in quick on en0 inet proto tcp from <phone-ip> to (en0) port 8443 flags S/SA keep state`) and reload `pf`, or use **USB-C Direct Tether**.
 - **RealityKit reconstruction appears stalled:** Check the live progress log; you can adjust the watchdog timeout via `ORBITSCAN_RECON_STALL_TIMEOUT_S` in `.env` (default `300` seconds) or cancel cleanly from the UI (`POST /api/sessions/{id}/reconstruct/cancel`).
 - **Self-signed certificate warning on iPhone:** Expected for local LAN/USB-C HTTPS. OrbitScan generates a leaf-only (`ca=False`) certificate locally in `.certs/` and never uploads keys anywhere. See [`SECURITY.md`](../SECURITY.md).

@@ -1401,11 +1401,12 @@ async def network_diagnostics() -> Dict[str, Any]:
             {
                 "id": "macos_pf_firewall",
                 "severity": "warn",
-                "title": "Custom macOS Packet Filter (pf) Rules Detected",
+                "title": "Custom macOS Packet Filter (pf) Configured",
                 "detail": (
-                    f"Non-Apple anchor rule(s) were detected in /etc/pf.conf. macOS kernel pf rules operate independently of "
-                    f"System Settings -> Firewall and can silently drop inbound Wi-Fi TCP packets on port {hub.port}. "
-                    f"Allow inbound TCP port {hub.port} from your iPhone in your pf policy, or use USB-C Direct."
+                    f"A custom pf firewall is configured in /etc/pf.conf and may block port {hub.port}. "
+                    f"Turning off the macOS Application Firewall does not affect it. "
+                    f"Example allow rule: pass in quick on en0 inet proto tcp from <phone-ip> to (en0) port {hub.port} flags S/SA keep state — "
+                    f"or use USB-C Direct."
                 ),
             }
         )
@@ -1418,8 +1419,8 @@ async def network_diagnostics() -> Dict[str, Any]:
                 "title": "No Phone Has Reached This Mac Over Wi-Fi Yet",
                 "detail": (
                     f"Local listener checks only confirm this Mac is listening on {hub.protocol}://{hub.lan_ip}:{hub.port} — "
-                    "they cannot verify LAN routing from your iPhone. If Safari hangs over Wi-Fi, switch to USB-C Direct, "
-                    "join your Mac to your iPhone's Personal Hotspot, or disable AP/Client Isolation on your Wi-Fi router."
+                    "they cannot verify inbound reachability from your iPhone. If Safari hangs over Wi-Fi, switch to USB-C Direct, "
+                    "check host firewall (pf) rules or router AP/Client Isolation, or join your Mac to your iPhone's Personal Hotspot."
                 ),
             }
         )
