@@ -215,3 +215,36 @@ def test_ui_has_one_project_switcher() -> None:
     # Anything tied to the open project goes through projectFetch, which drops answers for a project that was left
     unguarded = re.findall(r"(?<!project)(?:\bfetch)\(`/api/sessions/\$\{encodeURIComponent\(currentSession\.id\)\}/([\w-]+)", html)
     assert unguarded == ["auto-scan/stop".split("/")[0]]
+
+
+def test_session_cache_invalidates_on_disk_edit_and_draft_decode_preserves_exif_dims(
+    client: TestClient, tmp_path: Path
+) -> None:
+    import json
+    from PIL import Image
+    import backend.server as server
+    from backend.vision_pipeline import load_image_rgb_and_exif
+
+    # 1. Stat-validated session cache stays consistent when session.json changes externally
+    sid = _new(client, "CacheTest")
+    listed_1 = [s for s in server._list_sessions_sync() if s["id"] == sid]
+    assert listed_1 and listed_1[0]["name"] == "CacheTest"
+
+    meta_path = server.SCANS_DIR / sid / "session.json"
+    raw = json.loads(meta_path.read_text())
+    raw["name"] = "CacheTestUpdated"
+    meta_path.write_text(json.dumps(raw, indent=2))
+
+    assert server._load_session_readonly(sid)["name"] == "CacheTestUpdated"
+    listed_2 = [s for s in server._list_sessions_sync() if s["id"] == sid]
+    assert listed_2 and listed_2[0]["name"] == "CacheTestUpdated"
+
+    # 2. JPEG draft decode preserves full EXIF-transposed dimensions (Orientation=6 rotates 90 deg)
+    img_path = tmp_path / "rot_big.jpg"
+    im = Image.new("RGB", (2400, 1600), (120, 130, 140))
+    exif = im.getexif()
+    exif[274] = 6  # Rotate 90 CW -> transposed full dims are 1600 x 2400
+    im.save(img_path, format="JPEG", quality=85, exif=exif)
+    rgb, info = load_image_rgb_and_exif(img_path, max_decode_dim=1200)
+    assert info["width"] == 1600 and info["height"] == 2400
+    assert rgb.shape[1] < rgb.shape[0]  # decoded pixels are also portrait-oriented
