@@ -427,3 +427,25 @@ def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monke
     assert captured["detail"] == "full"
     assert captured["cpu_mode"] == "eco"
     assert captured["export_usdz"] is False
+
+
+def test_rasterize_ortho_handles_texture_larger_than_opencv_shrt_max() -> None:
+    """Multi-tile concatenated OBJ atlases (>32767px) must downscale cleanly instead of crashing cv2.remap."""
+    from backend.mesh_metrology import rasterize_ortho_mat_texture
+
+    # 34000 x 16 strip exceeds OpenCV SHRT_MAX (32767)
+    huge_albedo = np.full((16, 34000, 3), 180, dtype=np.uint8)
+    verts = np.array([
+        [-10.0, -10.0, 0.0],
+        [10.0, -10.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [-10.0, 10.0, 0.0],
+    ], dtype=np.float64)
+    faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    uv = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float64)
+
+    ortho, info = rasterize_ortho_mat_texture(verts, faces, uv, huge_albedo, resolution=256)
+    assert ortho.shape == (256, 256, 3)
+    assert info["resolution"] == 256
+    # Center pixel should sample the 180-gray texture rather than background 245
+    assert int(ortho[128, 128, 0]) == 180

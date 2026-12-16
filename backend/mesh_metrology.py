@@ -57,6 +57,45 @@ def _find_obj_in_dir(obj_dir: Path) -> Optional[Path]:
     return None
 
 
+_MAX_ALBEDO_DIM = 8192  # Well under OpenCV cv2.remap SHRT_MAX (32767) and plenty for 1600px ortho metrology
+
+
+def _cap_albedo_image(img: Any, max_dim: int = _MAX_ALBEDO_DIM) -> np.ndarray:
+    """Convert PIL Image or ndarray to RGB uint8, downscaling cleanly if larger than ``max_dim``.
+
+    RealityKit multi-tile `.raw` OBJs concatenated by trimesh can produce texture atlases
+    wider/taller than OpenCV's ``SHRT_MAX`` (32767 px), which crashes ``cv2.remap``.
+    Because UVs are normalized in [0, 1], downscaling ``albedo_rgb`` preserves UV mapping
+    exactly while slashing memory and avoiding the ``SHRT_MAX`` assertion.
+    """
+    if isinstance(img, Image.Image):
+        w, h = img.size
+        if w > max_dim or h > max_dim:
+            scale = max_dim / float(max(w, h))
+            new_w = max(1, int(round(w * scale)))
+            new_h = max(1, int(round(h * scale)))
+            img = img.convert("RGB").resize((new_w, new_h), Image.Resampling.BILINEAR)
+        else:
+            img = img.convert("RGB")
+        return np.asarray(img, dtype=np.uint8)
+
+    arr = np.asarray(img)
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr, arr], axis=-1)
+    arr = arr[:, :, :3].astype(np.uint8, copy=False)
+    h, w = arr.shape[:2]
+    if w > max_dim or h > max_dim:
+        # Downscale via Pillow (never hits OpenCV SHRT_MAX limit even on >32767px strips)
+        scale = max_dim / float(max(w, h))
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        arr = np.asarray(
+            Image.fromarray(arr).resize((new_w, new_h), Image.Resampling.BILINEAR),
+            dtype=np.uint8,
+        )
+    return arr
+
+
 def _load_mesh_and_albedo(mesh_path: Path) -> Tuple[trimesh.Trimesh, Optional[np.ndarray], Optional[np.ndarray]]:
     """Load mesh, flattening Scene if needed, and extract UV coords + albedo RGB image."""
     loaded = trimesh.load(mesh_path, process=False)
@@ -82,10 +121,7 @@ def _load_mesh_and_albedo(mesh_path: Path) -> Tuple[trimesh.Trimesh, Optional[np
                     img = candidate
                     break
         if img is not None:
-            if isinstance(img, Image.Image):
-                albedo_rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
-            elif isinstance(img, np.ndarray):
-                albedo_rgb = img[:, :, :3].astype(np.uint8)
+            albedo_rgb = _cap_albedo_image(img)
 
     # Fallback: look for adjacent albedo PNG/JPG next to the OBJ
     if uv is not None and albedo_rgb is None:
@@ -94,7 +130,7 @@ def _load_mesh_and_albedo(mesh_path: Path) -> Tuple[trimesh.Trimesh, Optional[np
             if "normal" in cand.name.lower() or "rough" in cand.name.lower() or "ao" in cand.name.lower():
                 continue
             with Image.open(cand) as img_file:
-                albedo_rgb = np.asarray(img_file.convert("RGB"), dtype=np.uint8)
+                albedo_rgb = _cap_albedo_image(img_file)
             break
 
     return mesh, uv, albedo_rgb
@@ -259,6 +295,10 @@ def rasterize_ortho_mat_texture(
     cy = (y_min + y_max) / 2.0
     x_min, x_max = cx - span / 2.0, cx + span / 2.0
     y_min, y_max = cy - span / 2.0, cy + span / 2.0
+
+    # Guard against oversized multi-tile texture atlases (>= OpenCV SHRT_MAX = 32767)
+    if albedo_rgb.shape[0] > _MAX_ALBEDO_DIM or albedo_rgb.shape[1] > _MAX_ALBEDO_DIM:
+        albedo_rgb = _cap_albedo_image(albedo_rgb, max_dim=_MAX_ALBEDO_DIM)
 
     scale = (resolution - 1) / span
     tex_h, tex_w = albedo_rgb.shape[:2]
