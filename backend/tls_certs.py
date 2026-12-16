@@ -464,12 +464,36 @@ def read_cert_sans(cert_path: Path) -> List[str]:
         return []
 
 
+def _load_reusable_key(key_path: Path) -> Optional[rsa.RSAPrivateKey]:
+    """Load this Studio's existing key. Keeping it across renewals lets paired phones recognise the same Mac."""
+    try:
+        key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    except (OSError, ValueError, TypeError):
+        return None
+    return key if isinstance(key, rsa.RSAPrivateKey) and key.key_size >= 2048 else None
+
+
+def _cert_is_current(cert_path: Path, key_path: Path) -> bool:
+    """True when the cert belongs to the key on disk and has at least 30 days left."""
+    key = _load_reusable_key(key_path)
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    except (OSError, ValueError):
+        return False
+    soon = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)
+    return key is not None and cert.public_key() == key.public_key() and cert.not_valid_after_utc > soon
+
+
 def ensure_tls_certificate(
     cert_dir: Path,
     lan_ip: str | None = None,
     extra_ips: Sequence[str] | None = None,
 ) -> Tuple[Path, Path, str]:
-    """Create (or reuse) a self-signed TLS cert with SANs for localhost and all local IPs."""
+    """Create (or reuse) a self-signed TLS cert with SANs for localhost and all local IPs.
+
+    When local IPs change the certificate is reissued with the same private key, so phones that trust
+    this Studio's key stay paired when USB-C is plugged in or the Wi-Fi address changes.
+    """
     cert_dir.mkdir(parents=True, exist_ok=True)
     ip = lan_ip or detect_lan_ip()
     san_ips = _collect_san_ips(ip, extra_ips=extra_ips)
@@ -481,14 +505,14 @@ def ensure_tls_certificate(
     san_meta_path = cert_dir / "san_ips.txt"
 
     if cert_path.exists() and key_path.exists() and meta_path.exists() and san_meta_path.exists():
-        if meta_path.read_text(encoding="utf-8").strip() == ip and san_meta_path.read_text(encoding="utf-8").strip() == san_ips_text:
+        if meta_path.read_text(encoding="utf-8").strip() == ip and san_meta_path.read_text(encoding="utf-8").strip() == san_ips_text and _cert_is_current(cert_path, key_path):
             try:
                 os.chmod(key_path, 0o600)
             except OSError:
                 pass
             return cert_path, key_path, ip
 
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = _load_reusable_key(key_path) or rsa.generate_private_key(public_exponent=65537, key_size=2048)
     hostname = socket.gethostname()
     local_mdns = hostname if hostname.endswith(".local") else f"{hostname}.local"
 
