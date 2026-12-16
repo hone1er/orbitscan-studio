@@ -51,9 +51,9 @@ def test_store_catalog_lists_official_and_community(isolated_store: TestClient) 
     assert items["bambu-studio"]["tier"] == "official"
     assert items["bambu-studio"]["installed"] is True
 
-    assert "shopify-storefront" in items
-    assert items["shopify-storefront"]["tier"] == "community"
-    assert items["shopify-storefront"]["installed"] is False
+    assert "shopify-pipeline" in items
+    assert items["shopify-pipeline"]["tier"] == "community"
+    assert items["shopify-pipeline"]["installed"] is False
     assert data["installed_count"] >= 6
 
 
@@ -92,7 +92,7 @@ def test_install_community_and_custom_live_extension_then_remove(
         if base_url == "http://127.0.0.1:8560":
             return ext_mod._normalize_manifest(
                 {
-                    "id": "shopify-storefront",
+                    "id": "shopify-pipeline",
                     "name": "CAD-to-Shopify Publisher",
                     "version": "1.2.0",
                     "description": "Live Shopify companion server",
@@ -123,13 +123,13 @@ def test_install_community_and_custom_live_extension_then_remove(
     # Install community catalog entry (Shopify)
     r_shop = client.post(
         "/api/extensions/store/install",
-        json={"id": "shopify-storefront", "url": "http://127.0.0.1:8560"},
+        json={"id": "shopify-pipeline", "url": "http://127.0.0.1:8560"},
     )
     assert r_shop.status_code == 200
     d_shop = r_shop.json()
     assert d_shop["ok"] is True
     assert d_shop["connected"] is True
-    assert d_shop["id"] == "shopify-storefront"
+    assert d_shop["id"] == "shopify-pipeline"
 
     # Install arbitrary custom HTTP extension URL
     r_cust = client.post(
@@ -144,12 +144,12 @@ def test_install_community_and_custom_live_extension_then_remove(
 
     # Both appear live in /api/extensions and /api/extensions/store
     active = {e["id"]: e for e in client.get("/api/extensions").json()["extensions"]}
-    assert active["shopify-storefront"]["connected"] is True
+    assert active["shopify-pipeline"]["connected"] is True
     assert active["my-custom-mes"]["connected"] is True
 
     store_items = {x["id"]: x for x in client.get("/api/extensions/store").json()["extensions"]}
-    assert store_items["shopify-storefront"]["installed"] is True
-    assert store_items["shopify-storefront"]["connected"] is True
+    assert store_items["shopify-pipeline"]["installed"] is True
+    assert store_items["shopify-pipeline"]["connected"] is True
     assert store_items["my-custom-mes"]["tier"] == "custom"
     assert store_items["my-custom-mes"]["installed"] is True
 

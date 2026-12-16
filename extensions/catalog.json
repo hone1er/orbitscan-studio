@@ -100,9 +100,9 @@
       "launch_cmd": ".venv/bin/python extensions/run_all.py --only webhook-example"
     },
     {
-      "id": "shopify-storefront",
-      "name": "CAD-to-Shopify Storefront Publisher",
-      "version": "1.0.0",
+      "id": "shopify-pipeline",
+      "name": "Shopify Storefront Publisher",
+      "version": "1.1.0",
       "tier": "community",
       "bundled": false,
       "author": "OrbitScan Community",
@@ -110,10 +110,10 @@
       "category": "commerce",
       "icon": "🛍️",
       "default_url": "http://127.0.0.1:8560",
-      "description": "Companion extension that turns verified CAD/print outputs and quotes into draft Shopify product listings, studio renders, and inventory updates.",
+      "description": "Standalone & OrbitScan plugin that intakes calibrated scans/CAD parts, studio renders, and Cost Estimator quotes to publish or update Shopify products & inventory.",
       "tags": ["shopify", "ecommerce", "inventory", "storefront"],
-      "repo_url": "https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md",
-      "launch_cmd": "Run your standalone Shopify extension server on http://127.0.0.1:8560 (or enter its custom URL)"
+      "repo_url": "https://github.com/hone1er/orbitscan-shopify-extension",
+      "launch_cmd": "git clone https://github.com/hone1er/orbitscan-shopify-extension && python server.py (port 8560)"
     },
     {
       "id": "octoprint-moonraker",
