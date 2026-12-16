@@ -1337,6 +1337,25 @@ def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool], Optional[bo
         return None, None, None
 
 
+def _probe_macos_pf_custom_anchors(pf_conf_path: Path = Path("/etc/pf.conf")) -> bool:
+    """Detect non-Apple custom anchors in world-readable /etc/pf.conf without reading anchor contents or leaking names."""
+    if sys.platform != "darwin" or not pf_conf_path.is_file():
+        return False
+    try:
+        for raw_line in pf_conf_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = re.match(r'^(?:load\s+)?anchor\s+"([^"]+)"', line)
+            if m:
+                anchor_name = m.group(1).strip()
+                if anchor_name and not anchor_name.startswith("com.apple"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 @app.get("/api/network/diagnostics")
 async def network_diagnostics() -> Dict[str, Any]:
     """Run non-blocking local listener, TLS SAN, macOS firewall, remote-client, and USB-C diagnostics."""
@@ -1356,6 +1375,7 @@ async def network_diagnostics() -> Dict[str, Any]:
         ip for ip in hub.all_local_ips if cert_sans and ip not in cert_sans
     ]
     fw_enabled, stealth_mode, python_fw_allowed = await asyncio.to_thread(_probe_macos_firewall)
+    pf_custom_anchors = await asyncio.to_thread(_probe_macos_pf_custom_anchors)
     usbmuxd_available, _ = await asyncio.to_thread(probe_usbmuxd_status)
 
     phone_reached_wifi = "wifi" in hub.last_remote_by_transport
@@ -1372,6 +1392,20 @@ async def network_diagnostics() -> Dict[str, Any]:
                 "title": "TLS Certificate Missing New Network IP",
                 "detail": (
                     f"Restart OrbitScan Studio so the local HTTPS certificate regenerates with SANs for: {', '.join(missing_cert_sans)}."
+                ),
+            }
+        )
+
+    if pf_custom_anchors:
+        recommendations.append(
+            {
+                "id": "macos_pf_firewall",
+                "severity": "warn",
+                "title": "Custom macOS Packet Filter (pf) Rules Detected",
+                "detail": (
+                    f"Non-Apple anchor rule(s) were detected in /etc/pf.conf. macOS kernel pf rules operate independently of "
+                    f"System Settings -> Firewall and can silently drop inbound Wi-Fi TCP packets on port {hub.port}. "
+                    f"Allow inbound TCP port {hub.port} from your iPhone in your pf policy, or use USB-C Direct."
                 ),
             }
         )
@@ -1458,6 +1492,7 @@ async def network_diagnostics() -> Dict[str, Any]:
         "firewall_enabled": fw_enabled,
         "stealth_mode": stealth_mode,
         "python_fw_allowed": python_fw_allowed,
+        "pf_custom_anchors": pf_custom_anchors,
         "recommendations": recommendations,
     }
 

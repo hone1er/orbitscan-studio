@@ -455,6 +455,15 @@ def test_wifi_hotspot_classification_remote_client_tracking_firewall_and_qr_auto
         assert server_mod._parse_socketfilterfw_app_allowed(sample_listapps, ["/usr/bin/blocked_bin"]) is False
         assert server_mod._parse_socketfilterfw_app_allowed(sample_listapps, ["/usr/bin/other_python"]) is None
 
+        # 3b. Custom non-Apple /etc/pf.conf anchor detection (without exposing anchor names)
+        monkeypatch.setattr(server_mod.sys, "platform", "darwin")
+        default_pf = tmp_path / "pf_default.conf"
+        default_pf.write_text('anchor "com.apple/*"\nload anchor "com.apple" from "/etc/pf.anchors/com.apple"\n', encoding="utf-8")
+        assert server_mod._probe_macos_pf_custom_anchors(default_pf) is False
+        custom_pf = tmp_path / "pf_custom.conf"
+        custom_pf.write_text('anchor "com.apple/*"\nanchor "com.example.custom"\n', encoding="utf-8")
+        assert server_mod._probe_macos_pf_custom_anchors(custom_pf) is True
+
         # 4. /api/bench-qr and /api/qr both prefer LAN IP on transport=auto
         captured_urls: List[str] = []
         orig_render = server_mod._render_qr_png
