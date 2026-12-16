@@ -4271,7 +4271,7 @@ def run_server() -> None:
     if no_tls:
         hub.protocol = "http"
         print(f"\n  OrbitScan Studio running at http://{lan_ip}:{port} (TLS disabled)\n")
-        uvicorn.run(app, host=host, port=port, log_level="info")
+        uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=2)
     else:
         cert_path, key_path, lan_ip = ensure_tls_certificate(
             CERTS_DIR,
@@ -4294,6 +4294,7 @@ def run_server() -> None:
             "ssl_certfile": str(cert_path),
             "ssl_keyfile": str(key_path),
             "log_level": "info",
+            "timeout_graceful_shutdown": 2,
         }
         if "ssl_context_factory" in inspect.signature(uvicorn.Config.__init__).parameters:
             def _get_ips() -> tuple[str, List[str]]:
