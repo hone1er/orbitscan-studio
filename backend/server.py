@@ -105,6 +105,7 @@ CALIBRATIONS_DIR = ROOT_DIR / "calibrations"
 MATS_DIR = ROOT_DIR / "assets" / "calibration_mats"
 CERTS_DIR = ROOT_DIR / ".certs"
 FRONTEND_DIR = ROOT_DIR / "frontend"
+FRONTEND_ASSETS_DIR = FRONTEND_DIR / "assets"
 SWIFT_ENGINE_BIN = ROOT_DIR / "swift-engine" / ".build" / "release" / "orbitscan-engine"
 
 SCANS_DIR.mkdir(parents=True, exist_ok=True)
@@ -331,6 +332,7 @@ class HubState:
         self.all_local_ips: List[str] = [self.lan_ip] if self.lan_ip and self.lan_ip != "127.0.0.1" else []
         self.interfaces: List[Dict[str, Any]] = []
         self._net_cache_at: Optional[float] = None
+        self._fw_probe_cache: Optional[tuple[float, Optional[bool], Optional[bool], Optional[bool], bool]] = None
         self.last_remote_client: Optional[Dict[str, Any]] = None
         self.last_remote_by_transport: Dict[str, Dict[str, Any]] = {}
         self.port: int = int(os.environ.get("ORBITSCAN_PORT", "8443"))
@@ -1183,6 +1185,27 @@ async def phone_capture_page() -> HTMLResponse:
     return HTMLResponse(html_path.read_text())
 
 
+_SAFE_FRONTEND_ASSET_TYPES: Dict[str, str] = {
+    ".svg": "image/svg+xml",
+    ".js": "application/javascript; charset=utf-8",
+    ".png": "image/png",
+}
+
+
+@app.get("/assets/{asset_name}")
+async def serve_frontend_asset(asset_name: str) -> FileResponse:
+    if not asset_name or "/" in asset_name or "\\" in asset_name or asset_name.startswith("."):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    suffix = Path(asset_name).suffix.lower()
+    media_type = _SAFE_FRONTEND_ASSET_TYPES.get(suffix)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    candidate = ensure_within_dir(FRONTEND_ASSETS_DIR, FRONTEND_ASSETS_DIR / asset_name)
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return FileResponse(candidate, media_type=media_type, headers={"Cache-Control": "public, max-age=300"})
+
+
 def _mdns_hostname() -> str:
     host = socket.gethostname().strip()
     if not host:
@@ -1193,6 +1216,16 @@ def _mdns_hostname() -> str:
 @app.get("/api/system")
 async def system_info() -> Dict:
     await asyncio.to_thread(hub.refresh_network_state)
+    fw_enabled, stealth_mode, python_fw_allowed, pf_custom_anchors = await asyncio.to_thread(
+        _get_cached_firewall_probe, False
+    )
+    likely_wifi_cause = select_likely_wifi_cause(
+        pf_custom_anchors=pf_custom_anchors,
+        firewall_enabled=fw_enabled,
+        stealth_mode=stealth_mode,
+        python_fw_allowed=python_fw_allowed,
+        port=hub.port,
+    )
     engine_ready = await hub.check_swift_engine_ready()
     base_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}"
     mdns_host = _mdns_hostname()
@@ -1201,14 +1234,21 @@ async def system_info() -> Dict:
     lens_profiles = sorted(p.stem for p in CALIBRATIONS_DIR.glob("*.json"))
     wifi_hotspot_active = bool(hub.lan_ip and hub.lan_ip.startswith("172.20.10."))
     return {
+        "server_epoch": time.time(),
         "lan_ip": hub.lan_ip,
         "usb_ip": hub.usb_ip,
         "usb_phone_url": usb_phone_url,
         "usb_device_connected": hub.usb_device_connected,
         "wifi_hotspot_active": wifi_hotspot_active,
         "last_remote_client": hub.last_remote_client,
+        "last_remote_by_transport": dict(hub.last_remote_by_transport),
         "phone_reached_over_wifi": "wifi" in hub.last_remote_by_transport,
         "phone_reached_over_usb": "usb" in hub.last_remote_by_transport,
+        "firewall_enabled": fw_enabled,
+        "stealth_mode": stealth_mode,
+        "python_fw_allowed": python_fw_allowed,
+        "pf_custom_anchors": pf_custom_anchors,
+        "likely_wifi_cause": likely_wifi_cause,
         "all_local_ips": list(hub.all_local_ips),
         "interfaces": list(hub.interfaces),
         "port": hub.port,
@@ -1356,6 +1396,73 @@ def _probe_macos_pf_custom_anchors(pf_conf_path: Path = Path("/etc/pf.conf")) ->
     return False
 
 
+def _get_cached_firewall_probe(
+    force: bool = False,
+) -> tuple[Optional[bool], Optional[bool], Optional[bool], bool]:
+    """Cache firewall + pf probe briefly for /api/system polling; always refresh when force=True."""
+    now = time.monotonic()
+    cached = hub._fw_probe_cache
+    if not force and cached is not None and (now - cached[0]) < 20.0:
+        return cached[1], cached[2], cached[3], cached[4]
+    fw_enabled, stealth_mode, python_fw_allowed = _probe_macos_firewall()
+    pf_custom_anchors = _probe_macos_pf_custom_anchors()
+    hub._fw_probe_cache = (now, fw_enabled, stealth_mode, python_fw_allowed, pf_custom_anchors)
+    return fw_enabled, stealth_mode, python_fw_allowed, pf_custom_anchors
+
+
+def select_likely_wifi_cause(
+    *,
+    pf_custom_anchors: bool = False,
+    firewall_enabled: Optional[bool] = None,
+    stealth_mode: Optional[bool] = None,
+    python_fw_allowed: Optional[bool] = None,
+    port: int = 8443,
+) -> Dict[str, str]:
+    """Return ONE most likely Wi-Fi stall cause in strict priority order:
+    1. Custom macOS pf anchors
+    2. macOS Application Firewall blocking Python (or Stealth Mode on)
+    3. Guest / isolated Wi-Fi network
+    Always uses tentative wording ("may") and never advises disabling a firewall.
+    """
+    if pf_custom_anchors:
+        return {
+            "id": "macos_pf_firewall",
+            "title": "Custom macOS packet filter (pf) may block Wi-Fi",
+            "summary": (
+                f"A custom pf firewall is configured in /etc/pf.conf and may block port {port}. "
+                "Turning off the macOS Application Firewall does not affect it."
+            ),
+            "next_step": (
+                f"Allow inbound TCP port {port} from your iPhone in your pf rules "
+                f"(for example: pass in quick on en0 inet proto tcp from <phone-ip> to (en0) port {port} flags S/SA keep state), "
+                "or switch to USB-C."
+            ),
+        }
+    if stealth_mode is True or (firewall_enabled is True and python_fw_allowed is not True):
+        return {
+            "id": "macos_firewall",
+            "title": "macOS Firewall may block Python on Wi-Fi",
+            "summary": (
+                f"macOS Firewall or Stealth Mode may block incoming Wi-Fi connections to Python on port {port}."
+            ),
+            "next_step": (
+                "Allow incoming connections for Python in System Settings -> Network -> Firewall "
+                "(and turn Stealth Mode off if enabled), or switch to USB-C."
+            ),
+        }
+    return {
+        "id": "wifi_client_isolation",
+        "title": "Guest or isolated Wi-Fi may block device-to-device traffic",
+        "summary": (
+            f"Your Wi-Fi network may have Guest mode or AP/Client Isolation enabled, which prevents your iPhone from reaching port {port}."
+        ),
+        "next_step": (
+            "Connect both devices to your main (non-guest) Wi-Fi network or your iPhone's Personal Hotspot, "
+            "or switch to USB-C."
+        ),
+    }
+
+
 @app.get("/api/network/diagnostics")
 async def network_diagnostics() -> Dict[str, Any]:
     """Run non-blocking local listener, TLS SAN, macOS firewall, remote-client, and USB-C diagnostics."""
@@ -1374,14 +1481,22 @@ async def network_diagnostics() -> Dict[str, Any]:
     missing_cert_sans = [
         ip for ip in hub.all_local_ips if cert_sans and ip not in cert_sans
     ]
-    fw_enabled, stealth_mode, python_fw_allowed = await asyncio.to_thread(_probe_macos_firewall)
-    pf_custom_anchors = await asyncio.to_thread(_probe_macos_pf_custom_anchors)
+    fw_enabled, stealth_mode, python_fw_allowed, pf_custom_anchors = await asyncio.to_thread(
+        _get_cached_firewall_probe, True
+    )
     usbmuxd_available, _ = await asyncio.to_thread(probe_usbmuxd_status)
 
     phone_reached_wifi = "wifi" in hub.last_remote_by_transport
     phone_reached_usb = "usb" in hub.last_remote_by_transport
     wifi_hotspot_active = bool(hub.lan_ip and hub.lan_ip.startswith("172.20.10."))
     fw_needs_attention = bool(stealth_mode is True or (fw_enabled is True and python_fw_allowed is not True))
+    likely_wifi_cause = select_likely_wifi_cause(
+        pf_custom_anchors=pf_custom_anchors,
+        firewall_enabled=fw_enabled,
+        stealth_mode=stealth_mode,
+        python_fw_allowed=python_fw_allowed,
+        port=hub.port,
+    )
 
     recommendations: List[Dict[str, str]] = []
     if missing_cert_sans:
@@ -1401,7 +1516,7 @@ async def network_diagnostics() -> Dict[str, Any]:
             {
                 "id": "macos_pf_firewall",
                 "severity": "warn",
-                "title": "Custom macOS Packet Filter (pf) Configured",
+                "title": "Custom macOS packet filter (pf) may block Wi-Fi",
                 "detail": (
                     f"A custom pf firewall is configured in /etc/pf.conf and may block port {hub.port}. "
                     f"Turning off the macOS Application Firewall does not affect it. "
@@ -1419,8 +1534,7 @@ async def network_diagnostics() -> Dict[str, Any]:
                 "title": "No Phone Has Reached This Mac Over Wi-Fi Yet",
                 "detail": (
                     f"Local listener checks only confirm this Mac is listening on {hub.protocol}://{hub.lan_ip}:{hub.port} — "
-                    "they cannot verify inbound reachability from your iPhone. If Safari hangs over Wi-Fi, switch to USB-C Direct, "
-                    "check host firewall (pf) rules or router AP/Client Isolation, or join your Mac to your iPhone's Personal Hotspot."
+                    "they cannot verify inbound reachability from your iPhone. If Safari stalls over Wi-Fi, check the primary cause above or switch to USB-C Direct."
                 ),
             }
         )
@@ -1431,28 +1545,28 @@ async def network_diagnostics() -> Dict[str, Any]:
         )
     elif fw_needs_attention:
         fw_detail = (
-            "macOS Firewall is enabled without an allow rule for the running Python binary (or Stealth Mode is on). "
-            "Allow incoming connections for Python/OrbitScan and turn Stealth Mode off in System Settings -> Network -> Firewall."
+            f"macOS Firewall or Stealth Mode may block incoming Wi-Fi connections to Python on port {hub.port}. "
+            "Allow incoming connections for Python in System Settings -> Network -> Firewall (and turn Stealth Mode off if enabled)."
         )
     else:
         fw_detail = (
-            f"macOS Firewall is off (or not blocking the running Python binary on port {hub.port})."
+            f"macOS Firewall is not blocking the running Python binary on port {hub.port}."
         )
 
     recommendations.extend([
         {
             "id": "macos_firewall",
             "severity": "warn" if fw_needs_attention else "info",
-            "title": "macOS Application Firewall & Stealth Mode",
+            "title": "macOS Firewall may block Python on Wi-Fi" if fw_needs_attention else "macOS Application Firewall & Stealth Mode",
             "detail": fw_detail,
         },
         {
             "id": "wifi_client_isolation",
-            "severity": "info",
-            "title": "Router Wi-Fi Client / AP Isolation & Hotspot Check",
+            "severity": "warn" if likely_wifi_cause["id"] == "wifi_client_isolation" else "info",
+            "title": "Guest or isolated Wi-Fi may block device-to-device traffic",
             "detail": (
-                "Ensure both your Mac and iPhone are on the same Wi-Fi SSID with router 'AP Isolation' / 'Client Isolation' / "
-                "'Guest Network' disabled. Quick test: join your Mac's Wi-Fi to your iPhone's Personal Hotspot to bypass your home router."
+                "Your Wi-Fi network may have Guest mode or AP/Client Isolation enabled, preventing your iPhone from reaching your Mac. "
+                "Connect both devices to your main (non-guest) Wi-Fi network or your iPhone's Personal Hotspot, or switch to USB-C Direct."
             ),
         },
         {
@@ -1471,8 +1585,12 @@ async def network_diagnostics() -> Dict[str, Any]:
         },
     ])
 
+    primary_id = likely_wifi_cause["id"]
+    recommendations.sort(key=lambda r: (0 if r["id"] == primary_id else 1))
+
     return {
         "ok": True,
+        "server_epoch": time.time(),
         "wifi_verified": phone_reached_wifi,
         "protocol": hub.protocol,
         "port": hub.port,
@@ -1494,6 +1612,8 @@ async def network_diagnostics() -> Dict[str, Any]:
         "stealth_mode": stealth_mode,
         "python_fw_allowed": python_fw_allowed,
         "pf_custom_anchors": pf_custom_anchors,
+        "likely_wifi_cause": likely_wifi_cause,
+        "primary_recommendation_id": primary_id,
         "recommendations": recommendations,
     }
 
