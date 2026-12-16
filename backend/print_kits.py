@@ -32,6 +32,7 @@ from cad.build_print_plates import (
     load_variant_parts,
     pack_variant_plates,
     render_print_guide_markdown,
+    resolve_variant,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,7 +74,7 @@ def list_print_kits(
     bed_y_mm: Optional[float] = None,
     bed_z_mm: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Compute live plate layouts for all 6 hardware variants for the selected printer."""
+    """Compute live plate layouts for all six kits for the selected printer."""
     pid, pname, bx, by, bz = _resolve_bed(printer_id, bed_x_mm, bed_y_mm, bed_z_mm)
     kits: List[Dict[str, Any]] = []
 
@@ -121,6 +122,7 @@ def list_print_kits(
             "name": meta["name"],
             "short_name": meta["short_name"],
             "summary": meta["summary"],
+            "upgrade_from": meta.get("upgrade_from"),
             "hardware_status": meta["hardware_status"],
             "slicer_notes": meta["slicer_notes"],
             "fits_printer": fits,
@@ -154,6 +156,7 @@ def generate_single_plate_3mf(
     bed_z_mm: Optional[float] = None,
 ) -> Tuple[str, bytes]:
     """Generate a single `.3mf` plate file in memory for the given variant & printer."""
+    variant_id = resolve_variant(variant_id)
     if variant_id not in VARIANTS:
         raise KeyError(f"Unknown hardware variant: {variant_id}")
     _, _, bx, by, bz = _resolve_bed(printer_id, bed_x_mm, bed_y_mm, bed_z_mm)
@@ -163,7 +166,7 @@ def generate_single_plate_3mf(
     plate = plates[plate_num - 1]
     raw = build_plate_3mf_bytes(plate, VARIANTS[variant_id]["name"])
     bed_tag = f"{int(round(bx))}x{int(round(by))}"
-    filename = f"orbitscan_{variant_id}_{bed_tag}_plate_{plate_num:02d}.3mf"
+    filename = f"orbitscan_{variant_id}_{bed_tag}_plate_{plate_num:02d}_of_{len(plates):02d}.3mf"
     return filename, raw
 
 
@@ -177,6 +180,7 @@ def generate_print_kit_zip(
     include_mat: bool = True,
 ) -> Tuple[str, bytes]:
     """Build a complete ready-to-print `.zip` kit tailored to the selected printer."""
+    variant_id = resolve_variant(variant_id)
     if variant_id not in VARIANTS:
         raise KeyError(f"Unknown hardware variant: {variant_id}")
     meta = VARIANTS[variant_id]
@@ -213,6 +217,11 @@ def generate_print_kit_zip(
                 pdf_path = ROOT / rel_pdf
                 if pdf_path.is_file():
                     zf.writestr(f"{folder}/calibration_mats/{pdf_path.name}", pdf_path.read_bytes())
+
+        # 5. Wiring and electronics docs for the motorized and upgrade kits
+        for rel_doc in meta.get("docs", []):
+            doc = ROOT / rel_doc
+            zf.writestr(f"{folder}/docs/{doc.name}", doc.read_bytes())
 
     return f"{folder}_print_kit.zip", buf.getvalue()
 

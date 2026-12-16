@@ -2648,7 +2648,7 @@
             </summary>
             <div class="drawer-body" style="padding:10px;display:flex;flex-direction:column;gap:8px;">
               <div style="font-size:11.5px;color:var(--muted);">
-                Pre-filtered to each rig version, auto-duplicated (<code>×2</code>/<code>×4</code>/<code>×8</code>), laid flat on <code>Z=0</code>, and packed for your selected printer bed. Open any <code>.3mf</code> in Bambu Studio, OrcaSlicer, PrusaSlicer, or Cura and hit Slice (0 supports).
+                <strong>Manual</strong> and <strong>Full motorized</strong> kits have every printed part. <strong>Upgrade</strong> kits have only the extra parts for a manual turntable you already printed. Each <code>.3mf</code> file is one plate, packed for your selected printer. Print every plate in the kit. No supports needed.
               </div>
               <div id="printKitsList" style="display:flex;flex-direction:column;gap:8px;">
                 <div style="font-size:11.5px;color:var(--muted);">Loading print-ready kits…</div>
@@ -2693,7 +2693,7 @@
       </div>
       <div class="alerts-body" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
         <div style="font-size:12.5px;color:var(--muted);line-height:1.45;">
-          Pick your printer bed size below — OrbitScan automatically filters to each rig version's exact parts, duplicates multi-copy pieces (<code>×2</code>/<code>×4</code>/<code>×8</code>), lays everything flat on <code>Z=0</code> with zero overlaps, and builds ready-to-slice <strong><code>.3mf</code> plates</strong> (0 supports needed).
+          Pick your printer, then a kit. <strong>Manual</strong> and <strong>Full motorized</strong> kits have every printed part. <strong>Upgrade</strong> kits have only the extra parts for a manual turntable you already printed. Each <code>.3mf</code> file is one plate, so print every plate in the kit. No supports needed.
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap;">
           <select id="modalPrintKitPrinterSelect" aria-label="Printer for Print-Ready Kits" style="flex:1;min-width:220px;"></select>
@@ -2702,10 +2702,12 @@
           </select>
         </div>
         <div id="printKitFilterBar" class="kit-filter-bar" role="tablist" aria-label="Hardware Version Filter">
-          <button type="button" role="tab" aria-selected="true" class="kit-filter-pill active" data-kit-filter="all">All Versions</button>
-          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="manual">Manual ($0 HW · Upgradeable)</button>
-          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="compact">AutoRig Compact</button>
-          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="xl">AutoRig XL</button>
+          <button type="button" role="tab" aria-selected="true" class="kit-filter-pill active" data-kit-filter="all">All kits</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="manual">Manual</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="motorized">Full motorized</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="upgrade">Upgrade</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="compact">Standard (202 mm)</button>
+          <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="xl">XL (520 mm)</button>
         </div>
         <div id="printModalKitsList" style="display:flex;flex-direction:column;gap:10px;">
           <div style="font-size:12px;color:var(--muted);">Loading print-ready kits…</div>
@@ -2799,7 +2801,7 @@
             <button type="button" class="onboard-hw-card" data-hw-choice="manual">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-weight:800;font-size:13px;color:var(--text);">Manual Upgradeable Lazy Susan ($0)</span>
-                <span class="badge b-pass">Ready Now</span>
+                <span class="badge b-warn">Simulated · Not yet built</span>
               </div>
               <div style="font-size:11.5px;color:var(--muted);">100% 3D-printable hand-spin turntable + 15°/30°/45°/60° locking iPhone mount. Upgrade to motorized later keeping ~95% of your printed plastic!</div>
             </button>
@@ -8256,7 +8258,9 @@
     function kitMatchesFilter(kitId, filter) {
       const id = String(kitId || "");
       if (!filter || filter === "all") return true;
-      if (filter === "manual") return id === "compact_manual_zero_hw";
+      if (filter === "manual") return id.includes("_manual");
+      if (filter === "motorized") return id.includes("_motorized");
+      if (filter === "upgrade") return id.endsWith("_upgrade");
       if (filter === "compact") return id.startsWith("compact_");
       if (filter === "xl") return id.startsWith("xl_");
       return true;
@@ -8383,6 +8387,11 @@
       }
     }
 
+    const plateCountText = (n) => `${n} ${n === 1 ? "plate" : "plates"}`;
+
+    // "02b_xl_platter_rim_wedge_x8.stl" -> "02b platter rim wedge"
+    const kitPartName = (filename) => String(filename).replace(/\.stl$/i, "").replace(/_x\d+$/, "").replace("_zero_hw", "").replace("_xl_", "_").replace(/_/g, " ");
+
     function renderPrintKits(container, kits, queryStr, filter = "all") {
       container.textContent = "";
       const filteredKits = Array.isArray(kits) ? kits.filter(k => kitMatchesFilter(k.id, filter)) : [];
@@ -8415,14 +8424,20 @@
 
         const statusBadge = document.createElement("span");
         statusBadge.className = kit.hardware_status === "ready" ? "badge b-pass" : "badge b-warn";
-        statusBadge.textContent = kit.hardware_status === "ready" ? "Ready" : "WIP · Untested";
+        statusBadge.textContent = { ready: "Ready", simulated: "Simulated · Not yet built" }[kit.hardware_status] || "WIP · Untested";
         titleLine.appendChild(statusBadge);
+        if (kit.upgrade_from) {
+          const addOn = document.createElement("span");
+          addOn.className = "badge b-a";
+          addOn.textContent = "Add-on · Needs the manual kit";
+          titleLine.appendChild(addOn);
+        }
         titleWrap.appendChild(titleLine);
 
         const metaLine = document.createElement("div");
         metaLine.style.cssText = "font-size:11px;color:var(--muted);";
         if (kit.fits_printer) {
-          metaLine.textContent = `${kit.plate_count} plates · ${kit.total_pieces} pcs · ${kit.total_est_pla_grams} g PLA (~$${kit.est_filament_cost_usd})`;
+          metaLine.textContent = `${kit.total_pieces} pieces on ${plateCountText(kit.plate_count)} · ${Math.round(kit.total_est_pla_grams)} g (~$${kit.est_filament_cost_usd})`;
         } else {
           metaLine.style.color = "#fbbf24";
           metaLine.textContent = kit.fit_error || "Exceeds selected printer bed size";
@@ -8434,21 +8449,11 @@
           const actionsWrap = document.createElement("div");
           actionsWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
 
-          if (installedSlicer) {
-            const openBtn = document.createElement("button");
-            openBtn.type = "button";
-            openBtn.className = "sm ghost";
-            openBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:5px 8px;";
-            openBtn.textContent = `🖨 Open Plate 1 in ${slicerLabel}`;
-            openBtn.addEventListener("click", () => openPlateInSlicer(kit.id, 1, openBtn));
-            actionsWrap.appendChild(openBtn);
-          }
-
           const dlLink = document.createElement("a");
           dlLink.className = "link-btn primary";
           dlLink.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/download?${queryStr}`;
           dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;background:linear-gradient(135deg,#0369a1,#1d4ed8);border:none;color:#fff;";
-          dlLink.textContent = "⬇ Download Kit (.zip)";
+          dlLink.textContent = `⬇ Download whole kit (${plateCountText(kit.plate_count)}, .zip)`;
           actionsWrap.appendChild(dlLink);
 
           topRow.appendChild(actionsWrap);
@@ -8473,35 +8478,47 @@
           details.style.cssText = "font-size:11px;color:var(--muted);";
           const sum = document.createElement("summary");
           sum.style.cssText = "cursor:pointer;user-select:none;";
-          sum.textContent = `Individual .3mf plates (${kit.plates.length}) — click to download or launch in ${slicerLabel}`;
+          details.open = container.id === "printModalKitsList";
+          sum.textContent = kit.plates.length > 1 ? `What is on each plate (print all ${kit.plates.length})` : "What is on the plate";
           details.appendChild(sum);
 
-          const chips = document.createElement("div");
-          chips.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;";
+          const rows = document.createElement("div");
+          rows.style.cssText = "display:flex;flex-direction:column;gap:5px;margin-top:6px;";
           kit.plates.forEach((pl) => {
-            const pill = document.createElement("div");
-            pill.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:rgba(30,41,59,0.8);font-size:10.5px;";
-            const tooltip = (pl.parts || []).map(pt => `${pt.filename}${pt.qty_on_plate > 1 ? ` ×${pt.qty_on_plate}` : ""}`).join(", ");
-            pill.title = tooltip;
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:rgba(30,41,59,0.6);";
+
+            const text = document.createElement("div");
+            text.style.cssText = "flex:1 1 200px;min-width:0;line-height:1.4;";
+            const head = document.createElement("strong");
+            head.style.color = "var(--text)";
+            head.textContent = `Plate ${pl.plate} of ${kit.plates.length} · ${pl.piece_count} ${pl.piece_count === 1 ? "piece" : "pieces"} · ${Math.round(pl.est_pla_grams)} g`;
+            text.appendChild(head);
+            const names = document.createElement("div");
+            names.textContent = (pl.parts || []).map(pt => `${kitPartName(pt.filename)}${pt.qty_on_plate > 1 ? ` ×${pt.qty_on_plate}` : ""}`).join(", ");
+            text.appendChild(names);
+            row.appendChild(text);
 
             const a = document.createElement("a");
             a.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/plate/${pl.plate}.3mf?${queryStr}`;
-            a.style.cssText = "text-decoration:none;color:var(--text);font-weight:600;";
-            a.textContent = `⬇ Plate ${pl.plate} (${pl.piece_count} pcs · ${pl.est_pla_grams}g)`;
-            pill.appendChild(a);
+            a.style.cssText = "color:var(--cyan);font-weight:600;white-space:nowrap;";
+            a.textContent = "Download .3mf";
+            a.setAttribute("aria-label", `Download plate ${pl.plate} of ${kit.short_name}`);
+            row.appendChild(a);
 
             if (installedSlicer) {
               const launchBtn = document.createElement("button");
               launchBtn.type = "button";
-              launchBtn.style.cssText = "border:none;background:rgba(56,189,248,0.18);color:var(--cyan);border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer;font-weight:700;";
-              launchBtn.textContent = "Open";
-              launchBtn.title = `Open Plate ${pl.plate} directly in ${slicerLabel}`;
+              launchBtn.className = "sm ghost";
+              launchBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 8px;";
+              launchBtn.textContent = `Open in ${slicerLabel}`;
+              launchBtn.setAttribute("aria-label", `Open plate ${pl.plate} of ${kit.short_name} in ${slicerLabel}`);
               launchBtn.addEventListener("click", () => openPlateInSlicer(kit.id, pl.plate, launchBtn));
-              pill.appendChild(launchBtn);
+              row.appendChild(launchBtn);
             }
-            chips.appendChild(pill);
+            rows.appendChild(row);
           });
-          details.appendChild(chips);
+          details.appendChild(rows);
           card.appendChild(details);
         }
 
