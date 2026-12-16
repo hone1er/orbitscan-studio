@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added
+- **The AI sees your scan.** CAD rebuilds send the AI model pictures of all six sides and measured cuts through the part, not just its size and name. Only drawings of the 3D model are sent, never your photos.
+- **The AI gets to correct its shape.** When the CAD doesn't match the scan, Studio sends back a side-by-side picture and the largest errors, up to 3 attempts in total. It stops early when a correction doesn't help, and keeps the closest attempt with its own STEP and source files. Each attempt is one request to your AI provider.
+- **Print this scan.** After a build, Studio offers printing the scan and rebuilding it as CAD side by side and says what each is good for. Printing opens the model in Bambu Studio, OrcaSlicer or PrusaSlicer, or downloads it if none is installed. A scan without a real size asks for one dimension first.
+
+### Fixed
+- A CAD rebuild that failed its checks no longer shows as "Rebuilt CAD Ready". Studio says the scan is still good and offers to print it.
+- A change you asked for and accepted is now used for printing and extensions even when it differs from the scan on purpose.
+- Scans sized from one measured dimension are no longer described to the AI as calibrated by the mat.
+
+---
+
 ## [0.2.0] - 2026-12-16 — Pre-1.0 Re-Baseline, Projects, Reliable Capture & Performance
 
 > **Version Re-Baseline:** OrbitScan Studio is pre-1.0 (`0.x.y`). Earlier pre-releases (`v3.0.0-alpha.1` and `v3.0.0-alpha.2`) have been re-baselined to `0.1.0` and `0.1.1` below so software, firmware, and documentation accurately reflect pre-1.0 SemVer.

@@ -285,7 +285,7 @@ def launch_3mf_in_slicer(
     *,
     slicer_id: str = "auto",
 ) -> Dict[str, Any]:
-    """Open an already-staged local `.3mf` file in an allowlisted local slicer."""
+    """Open an already-staged local `.3mf` or `.stl` file in an allowlisted local slicer."""
     filename = file_path.name
     installed = [s for s in detect_local_slicers() if s["installed"]]
     chosen: Optional[Dict[str, Any]] = None
@@ -304,7 +304,7 @@ def launch_3mf_in_slicer(
             "launched": False,
             "slicer": None,
             "filename": filename,
-            "message": "No local Bambu Studio / OrcaSlicer / PrusaSlicer found — download the .3mf file directly instead.",
+            "message": "No local Bambu Studio / OrcaSlicer / PrusaSlicer found — download the file instead.",
         }
 
     if os.environ.get("ORBITSCAN_SKIP_SLICER_LAUNCH") == "1" or "PYTEST_CURRENT_TEST" in os.environ:

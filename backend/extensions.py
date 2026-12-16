@@ -587,9 +587,10 @@ def _collect_session_payload(
     stitch_p = out_dir / "stitched_full_360_mm.stl"
     stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
     cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
-    cad_rb_failed = bool(
-        cad_rb.get("promoted") is False
-        or str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
+    cad_rb_failed = (
+        not cad_rb["promoted"]
+        if "promoted" in cad_rb
+        else str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
     )
     for fname, src in candidates:
         if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:

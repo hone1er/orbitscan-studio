@@ -824,6 +824,10 @@
     .cad-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
     .cad-work-grid { display: grid; grid-template-columns: 420px 1fr; gap: 20px; align-items: start; }
     .cad-adapter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 9px; }
+    .next-choices { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
+    .next-choice { display: flex; flex-direction: column; gap: 5px; flex: 1 1 230px; max-width: 330px; }
+    .next-choice button { align-self: flex-start; }
+    .next-choice span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
     .scan-next-bar {
       display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
       padding: 12px 15px; border-radius: 12px;
@@ -1608,8 +1612,15 @@
             <span id="scanNextStepBadge" class="badge b-pass">3D Mesh Ready ✓</span>
             <span id="scanNextStepInfo" style="font-size:12.5px;color:var(--text);font-weight:700;">Calibrated millimeter mesh ready</span>
           </div>
-          <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
-            <button type="button" id="btnScanBarToCad" class="sm accent-cta" style="padding:7px 14px;font-size:12.5px;">✨ Convert to Parametric CAD</button>
+          <div class="next-choices">
+            <div class="next-choice">
+              <button type="button" id="btnScanBarPrint" class="sm emerald">🖨 Print this scan</button>
+              <span id="scanBarPrintHint">Keeps every detail. Best for figures and sculpted or uneven shapes.</span>
+            </div>
+            <div class="next-choice">
+              <button type="button" id="btnScanBarToCad" class="sm accent-cta">✨ Rebuild as CAD</button>
+              <span>AI redraws it as an editable model and drops surface texture. Best for brackets, cases and other parts with flat faces and round holes.</span>
+            </div>
             <button type="button" id="btnScanBarToExt" class="sm ghost">🚀 Send to Extensions</button>
           </div>
         </div>
@@ -2183,6 +2194,14 @@
 
           <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
             Click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
+          </div>
+
+          <div id="cadFailedBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
+            <div style="font-weight:700;font-size:13px;color:var(--text);">Your scan is still good</div>
+            <div style="font-size:12px;color:var(--muted);line-height:1.5;">The AI's CAD model didn't match the scan closely enough, so Studio isn't using it. Sculpted and uneven shapes often miss this check. You can print the scan itself, or try CAD again with notes or another AI model.</div>
+            <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btnCadFailedPrint" class="sm emerald">🖨 Print this scan</button>
+            </div>
           </div>
 
           <div id="cadT3DetailBox" class="cad-t3-box" style="display:none;"></div>
@@ -3769,6 +3788,60 @@
       if (artBox) { artBox.style.display = "none"; artBox.innerHTML = ""; }
       const logEl = document.getElementById("cadJobLog");
       if (logEl) logEl.textContent = "Ready.";
+      document.getElementById("cadFailedBox").style.display = "none";
+    }
+
+    /** The project's CAD rebuild, or null if there is none or it failed its checks. */
+    const acceptedCad = (s) => (s?.cad_rebuild?.stl_url && s.cad_rebuild.promoted !== false) ? s.cad_rebuild : null;
+
+    /** A scan made without the mat has no real size until the user gives one dimension. */
+    const needsRealSize = (s) => Boolean(
+      s?.metrology && !s.metrology.calibrated && s.metrology.calibration_method !== "imported_mesh_native_units"
+    );
+
+    function showRescaleCard() {
+      switchTab("scan");
+      document.getElementById("uncalibratedRescaleCard").scrollIntoView({ behavior: "smooth", block: "center" });
+      document.getElementById("rescaleKnownMm").focus({ preventScroll: true });
+    }
+
+    async function printCurrentModel(ev) {
+      const s = currentSession;
+      if (!s) return;
+      if (needsRealSize(s)) {
+        showRescaleCard();
+        showToast("Set the real size first", "Measure one side of the part and enter it here, then print.", "warn");
+        return;
+      }
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(s.id)}/open-in-slicer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ slicer: "auto" }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.launched) {
+          showToast(`Opened in ${data.slicer}`, "Check the orientation and supports, then slice and print.", "ok");
+          return;
+        }
+        const stlUrl = data.stl_url || s.pipeline_handoff?.best_stl?.url;
+        if ((res.ok || res.status === 403) && stlUrl) {
+          // No slicer on the Mac, or Studio is open on another device: hand over the file instead.
+          const a = document.createElement("a");
+          a.href = stlUrl;
+          a.download = "";
+          a.click();
+          showToast("STL downloaded", "Open it in your slicer to print.", "ok");
+          return;
+        }
+        showToast("Couldn't open the model", typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`, "error");
+      } catch (err) {
+        showToast("Couldn't open the model", String(err?.message || err), "error");
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     const sendCurrentSessionToCadAgent = () => switchTab("cad-agent");
@@ -3777,6 +3850,8 @@
     document.getElementById("btnSendToCadMetrology").addEventListener("click", sendCurrentSessionToCadAgent);
     document.getElementById("btnSendToCadClean").addEventListener("click", sendCurrentSessionToCadAgent);
     document.getElementById("btnScanBarToCad")?.addEventListener("click", sendCurrentSessionToCadAgent);
+    document.getElementById("btnScanBarPrint").addEventListener("click", printCurrentModel);
+    document.getElementById("btnCadFailedPrint").addEventListener("click", printCurrentModel);
     document.getElementById("btnScanBarToExt")?.addEventListener("click", sendCurrentSessionToExtension);
     document.getElementById("btnSendToExtMetrology").addEventListener("click", sendCurrentSessionToExtension);
     document.getElementById("btnSendToExtCad").addEventListener("click", sendCurrentSessionToExtension);
@@ -3986,7 +4061,7 @@
       viewerModelMode = "cad";
       if (currentSession?.metrology) {
         renderMetrology(currentSession.metrology, currentSession.id, true, currentSession.cad_rebuild);
-      } else if (currentSession?.cad_rebuild?.stl_url) {
+      } else if (acceptedCad(currentSession)) {
         syncViewerModelToggleUI(true, Number(currentSession.cad_rebuild.revision_count || 0));
         loadSTLIntoViewer(currentSession.cad_rebuild.stl_url, true);
       }
@@ -3996,7 +4071,7 @@
       if (currentSession?.metrology) {
         renderMetrology(currentSession.metrology, currentSession.id, true, currentSession.cad_rebuild);
       } else if (currentSession?.id) {
-        syncViewerModelToggleUI(Boolean(currentSession?.cad_rebuild?.stl_url), Number(currentSession?.cad_rebuild?.revision_count || 0));
+        syncViewerModelToggleUI(Boolean(acceptedCad(currentSession)), Number(currentSession?.cad_rebuild?.revision_count || 0));
         loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/calibrated_part_mm.stl`, true);
       }
     });
@@ -4404,12 +4479,12 @@
       const totalMarkers = s.mat_preset === "xl_450" ? 24 : 20;
       const hasModel = Boolean(
         s.has_model
-        || s.cad_rebuild?.stl_url
+        || acceptedCad(s)
         || s.metrology?.outputs?.stl
         || s.metrology?.outputs?.cad_stl
         || s.reconstruction?.status === "completed"
       );
-      const hasRebuiltCad = Boolean(s.cad_rebuild?.stl_url);
+      const hasRebuiltCad = Boolean(acceptedCad(s));
       document.getElementById("statShots").textContent = String(frames.length);
       document.getElementById("scanShotPill").textContent = hasRebuiltCad
         ? "CAD ✓"
@@ -4419,16 +4494,23 @@
       if (nextBar) {
         if (hasModel) {
           nextBar.style.display = "flex";
-          const dims = s.cad_rebuild?.dimensions_mm || s.metrology?.dimensions_mm || s.reconstruction?.metrology?.dimensions_mm;
+          const dims = acceptedCad(s)?.dimensions_mm || s.metrology?.dimensions_mm || s.reconstruction?.metrology?.dimensions_mm;
           const dimStr = dims ? ` (${dims.x} × ${dims.y} × ${dims.z} mm)` : "";
           const badgeEl = document.getElementById("scanNextStepBadge");
           const infoEl = document.getElementById("scanNextStepInfo");
           if (badgeEl) badgeEl.textContent = hasRebuiltCad ? "Rebuilt CAD Ready ✓" : "3D Mesh Ready ✓";
           if (infoEl) {
             infoEl.textContent = hasRebuiltCad
-              ? `${s.name || "Part"}${dimStr} — inspect, annotate, or run downstream manufacturing extensions.`
-              : `${s.name || "Scanned Part"}${dimStr} — ready for AI Mesh → CAD parametric rebuild.`;
+              ? `${s.name || "Part"}${dimStr}`
+              : needsRealSize(s)
+                ? `${s.name || "Scanned Part"} has no real size yet. Set one known dimension first.`
+                : `${s.name || "Scanned Part"}${dimStr}. What do you want to do with it?`;
           }
+          document.getElementById("btnScanBarPrint").textContent = hasRebuiltCad ? "🖨 Print the CAD model" : "🖨 Print this scan";
+          document.getElementById("scanBarPrintHint").textContent = hasRebuiltCad
+            ? "Opens the rebuilt model in your slicer."
+            : "Keeps every detail. Best for figures and sculpted or uneven shapes.";
+          document.getElementById("btnScanBarToCad").textContent = hasRebuiltCad ? "✨ Open CAD workspace" : "✨ Rebuild as CAD";
         } else {
           nextBar.style.display = "none";
         }
@@ -5963,14 +6045,15 @@
     function renderProjectSummaries() {
       if (!currentSession) return;
       const s = currentSession;
-      const d = s.cad_rebuild?.dimensions_mm || s.metrology?.dimensions_mm;
+      const cad = acceptedCad(s);
+      const d = cad?.dimensions_mm || s.metrology?.dimensions_mm;
       const hasStl = Boolean(s.pipeline_handoff?.ready);
-      const badge = s.cad_rebuild ? "Rebuilt CAD ready ✓" : hasStl ? "3D model ready ✓" : "No 3D model yet";
+      const badge = cad ? "Rebuilt CAD ready ✓" : hasStl ? "3D model ready ✓" : "No 3D model yet";
       const photos = s.frames?.length || 0;
       const html = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <span><b style="color:var(--text);">${escHtml(s.name)}</b> · ${photos} photo${photos === 1 ? "" : "s"}${d ? ` · <b style="color:var(--cyan);">${escHtml(`${d.x} × ${d.y} × ${d.z} mm`)}</b>` : ""}</span>
-          <span class="badge ${hasStl || s.cad_rebuild ? "b-pass" : "b-warn"}">${badge}</span>
+          <span class="badge ${hasStl || cad ? "b-pass" : "b-warn"}">${badge}</span>
         </div>`;
       document.getElementById("cadScanSummary").innerHTML = html;
       document.getElementById("extSessionSummary").innerHTML = html;
@@ -10283,6 +10366,13 @@
       sumEl.innerHTML = parts.length
         ? parts.join(" &nbsp;·&nbsp; ")
         : `Job <b>${escHtml(job.part_name || job.scan_id || job.id)}</b> (${escHtml(job.ai_provider || "")} → ${escHtml(job.cad_adapter || "")}) · Stage: <b>${escHtml(job.stage || job.status || "running")}</b>`;
+
+      const cadMissedScan = stLower === "failed" && job.promoted === false
+        && String(job.deviation?.grade || "").toUpperCase() === "FAIL";
+      document.getElementById("cadFailedBox").style.display =
+        cadMissedScan && currentSession?.id === job.scan_id ? "flex" : "none";
+      document.getElementById("btnCadFailedPrint").textContent =
+        acceptedCad(currentSession) ? "🖨 Print the earlier CAD model" : "🖨 Print this scan";
 
       const replyBox = document.getElementById("cadReplyBox");
       if (replyBox) {
