@@ -1500,13 +1500,31 @@
               XL Single-Sheet Poster PDF (540×540 mm) ↗
             </a>
             <div id="matMultiColorBox" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:rgba(16,185,129,0.06);display:flex;flex-direction:column;gap:6px;">
-              <div style="font-size:11px;font-weight:700;color:var(--text);">Multi-Color 3D Print Option (Bambu H2C / AMS / MMU)</div>
+              <div style="font-size:11px;font-weight:700;color:var(--text);">Multi-Color 3D Print Option (Bambu H2C / AMS · Colors Pre-Set)</div>
+              <select id="matMultiColorTarget" aria-label="Multi-color 3D printable platter or drop-in plate" style="font-size:11.5px;">
+                <option value="compact_platter">Built-In Compact Platter (202×202 mm)</option>
+                <option value="lazy_susan_platter">Built-In Lazy Susan Platter (202×202 mm)</option>
+                <option value="standard">2 mm Drop-In Mat Plate (184×184 mm)</option>
+              </select>
+              <select id="matMultiColorPlate" aria-label="XL Multi-color Platter Wedge (1 to 8)" style="display:none;font-size:11.5px;">
+                <option value="1">XL Wedge 1 of 8 (12 o'clock · IDs 100–102 · 1 dot)</option>
+                <option value="2">XL Wedge 2 of 8 (1:30 · IDs 103–105 · 2 dots)</option>
+                <option value="3">XL Wedge 3 of 8 (3 o'clock · IDs 106–108 · 3 dots)</option>
+                <option value="4">XL Wedge 4 of 8 (4:30 · IDs 109–111 · 4 dots)</option>
+                <option value="5">XL Wedge 5 of 8 (6 o'clock · IDs 112–114 · 5 dots)</option>
+                <option value="6">XL Wedge 6 of 8 (7:30 · IDs 115–117 · 6 dots)</option>
+                <option value="7">XL Wedge 7 of 8 (9 o'clock · IDs 118–120 · 7 dots)</option>
+                <option value="8">XL Wedge 8 of 8 (10:30 · IDs 121–123 · 8 dots)</option>
+              </select>
               <div class="row">
-                <a class="link-btn emerald" id="dlMat3mf" href="/api/calibration-mat/3mf?preset=standard" download>Multi-Color .3mf</a>
-                <button type="button" id="btnOpenMat3mfSlicer" class="sm primary" title="Open the 2-color ArUco calibration plate directly in Bambu Studio / OrcaSlicer / PrusaSlicer">Open in Slicer</button>
+                <a class="link-btn emerald" id="dlMat3mf" href="/api/calibration-mat/3mf?preset=compact_platter" download>Multi-Color .3mf</a>
+                <button type="button" id="btnOpenMat3mfSlicer" class="sm primary" title="Open the pre-colored White + Black ArUco platter/plate directly in Bambu Studio / OrcaSlicer / PrusaSlicer">Open in Slicer</button>
               </div>
+              <a class="link-btn" id="dlMat3mfZip" href="/api/calibration-mat/3mf?preset=xl_platter&plate=all" download style="display:none;">
+                Download All 8 XL Multi-Color Wedges (.zip)
+              </a>
               <div id="matMultiColorHint" style="font-size:10.5px;color:var(--muted);line-height:1.4;">
-                Prints <b>face-down</b> (2.0 mm drop-in plate, 0.6 mm flush inlay, 3 swaps). Slot 1: <b>Matte White PLA</b>, Slot 2: <b>Matte Black PLA</b>. Flip face-up onto your platter (or desk).
+                Built into the 202×202 mm platter (prints <b>top-face-down</b>, zero supports, 3 swaps at bottom 0.6 mm). Opens in Bambu Studio with Slot 1: <b>Matte White PLA</b> + Slot 2: <b>Matte Black PLA</b> pre-assigned.
               </div>
             </div>
             <div id="matDownloadHint" style="font-size:11px;color:var(--muted);">
@@ -4356,6 +4374,78 @@
       renderLiveView();
     }
 
+    function getSelectedMultiColor3mfSpec() {
+      const matPreset = document.getElementById("matDownloadPreset")?.value || "standard";
+      if (matPreset === "xl_450") {
+        const plate = Number(document.getElementById("matMultiColorPlate")?.value || 1) || 1;
+        return { preset: "xl_platter", plate };
+      }
+      if (matPreset === "macro") {
+        return { preset: "macro", plate: 1 };
+      }
+      const target = document.getElementById("matMultiColorTarget")?.value || "compact_platter";
+      return { preset: target, plate: 1 };
+    }
+
+    function syncMultiColorMatControls() {
+      const matPreset = document.getElementById("matDownloadPreset")?.value || "standard";
+      const targetSel = document.getElementById("matMultiColorTarget");
+      const plateSel = document.getElementById("matMultiColorPlate");
+      const mcDl = document.getElementById("dlMat3mf");
+      const mcZip = document.getElementById("dlMat3mfZip");
+      const mcHint = document.getElementById("matMultiColorHint");
+
+      if (targetSel) targetSel.style.display = matPreset === "standard" ? "block" : "none";
+      if (plateSel) plateSel.style.display = matPreset === "xl_450" ? "block" : "none";
+      if (mcZip) mcZip.style.display = matPreset === "xl_450" ? "inline-flex" : "none";
+
+      const spec = getSelectedMultiColor3mfSpec();
+      const qs = spec.preset === "xl_platter"
+        ? `preset=xl_platter&plate=${encodeURIComponent(spec.plate)}`
+        : `preset=${encodeURIComponent(spec.preset)}`;
+      if (mcDl) {
+        mcDl.href = `/api/calibration-mat/3mf?${qs}`;
+        mcDl.textContent = spec.preset === "xl_platter"
+          ? `Wedge ${spec.plate} .3mf`
+          : "Multi-Color .3mf";
+      }
+      if (mcHint) {
+        if (spec.preset === "xl_platter") {
+          mcHint.innerHTML = `Built into the 8 interlocking Ø520 mm XL platter wedges (1 wedge/plate, prints <b>top-face-down</b>, zero supports, 3 swaps at bottom 0.6 mm). Opens in Bambu Studio with Slot 1: <b>Matte White PLA</b> + Slot 2: <b>Matte Black PLA</b> pre-assigned. Pin Wedges 1→8 clockwise using the 1–8 inner-hub dots.`;
+        } else if (spec.preset === "compact_platter" || spec.preset === "lazy_susan_platter") {
+          const name = spec.preset === "compact_platter" ? "Compact 202×202 mm platter" : "Lazy Susan 202×202 mm platter";
+          mcHint.innerHTML = `Built directly into the <b>${name}</b> (prints <b>top-face-down</b>, zero supports, 3 swaps at bottom 0.6 mm). Opens in Bambu Studio with Slot 1: <b>Matte White PLA</b> + Slot 2: <b>Matte Black PLA</b> pre-assigned.`;
+        } else {
+          const dimLbl = spec.preset === "macro" ? "112×112×2.0 mm" : "184×184×2.0 mm";
+          mcHint.innerHTML = `Prints <b>face-down</b> (${dimLbl} drop-in plate, 0.6 mm flush inlay, 3 swaps). Opens in Bambu Studio with Slot 1: <b>Matte White PLA</b> + Slot 2: <b>Matte Black PLA</b> pre-assigned. Flip face-up onto any single-color platter or desk.`;
+        }
+      }
+    }
+
+    async function openMultiColorMatInSlicer(preset, plate, btnEl) {
+      const slicerSel = document.getElementById("modalSlicerSelect");
+      const slicer = slicerSel ? slicerSel.value : "auto";
+      const run = async () => {
+        const res = await fetch("/api/calibration-mat/open-in-slicer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ preset, plate: Number(plate || 1), slicer }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Could not open multi-color plate", data.detail || res.statusText, "error");
+          return;
+        }
+        showToast(
+          data.launched ? `Opened in ${data.slicer || "Slicer"}` : "Multi-Color .3mf Ready",
+          data.message || `Generated ${data.filename}`,
+          data.launched ? "success" : "info"
+        );
+      };
+      if (btnEl) return withButtonBusy(btnEl, "Opening…", run);
+      return run();
+    }
+
     function syncMatDownloadLinks(preset) {
       const p = (preset === "xl_450" || preset === "macro") ? preset : "standard";
       const sel = document.getElementById("matDownloadPreset");
@@ -4365,32 +4455,27 @@
       const posterEl = document.getElementById("dlMatPoster");
       const hintEl = document.getElementById("matDownloadHint");
       const mcBox = document.getElementById("matMultiColorBox");
-      const mcDl = document.getElementById("dlMat3mf");
-      const mcHint = document.getElementById("matMultiColorHint");
 
       letterEl.href = `/api/calibration-mat?preset=${encodeURIComponent(p)}&paper=letter`;
       a4El.href = `/api/calibration-mat?preset=${encodeURIComponent(p)}&paper=a4`;
+      if (mcBox) mcBox.style.display = "flex";
       if (p === "xl_450") {
         letterEl.textContent = "3×3 Tiled Letter PDF";
         a4El.textContent = "3×3 Tiled A4 PDF";
         posterEl.href = `/api/calibration-mat?preset=xl_450&paper=poster`;
         posterEl.style.display = "inline-flex";
-        if (mcBox) mcBox.style.display = "none";
-        hintEl.innerHTML = "<b>XL 450 mm Mat:</b> Print all 9 Letter/A4 tiles at <b>100% Actual Size</b> (12 mm overlap crosshairs + Page 10 guide) or print the 540×540 mm single-sheet poster. Measure the 200 mm bar.";
+        hintEl.innerHTML = "<b>Paper XL Mat Option:</b> Print all 9 Letter/A4 tiles at <b>100% Actual Size</b> (12 mm overlap crosshairs + Page 10 guide) or the 540×540 mm poster for single-color XL platters.";
       } else {
         letterEl.textContent = "PDF (Letter)";
         a4El.textContent = "PDF (A4)";
         posterEl.style.display = "none";
-        if (mcBox) mcBox.style.display = "flex";
-        if (mcDl) mcDl.href = `/api/calibration-mat/3mf?preset=${encodeURIComponent(p)}`;
-        if (mcHint) {
-          const dimLbl = p === "macro" ? "112×112×2.0 mm" : "184×184×2.0 mm";
-          mcHint.innerHTML = `Prints <b>face-down</b> (${dimLbl} drop-in plate, 0.6 mm flush inlay, 3 swaps). Slot 1: <b>Matte White PLA</b>, Slot 2: <b>Matte Black PLA</b>. Flip face-up onto your platter (or desk).`;
-        }
-        hintEl.innerHTML = "Paper PDF: Print at <b>100% Actual Size</b>. Measure the bottom caliper bar to eliminate printer stretch.";
+        hintEl.innerHTML = "<b>Paper PDF Option:</b> Print at <b>100% Actual Size</b> on matte paper for single-color platters. Measure the bottom caliper bar to eliminate printer stretch.";
       }
+      syncMultiColorMatControls();
     }
     document.getElementById("matDownloadPreset").addEventListener("change", (e) => syncMatDownloadLinks(e.target.value));
+    document.getElementById("matMultiColorTarget")?.addEventListener("change", () => syncMultiColorMatControls());
+    document.getElementById("matMultiColorPlate")?.addEventListener("change", () => syncMultiColorMatControls());
     document.querySelectorAll(".sidebar details.drawer").forEach((drawer) => {
       drawer.addEventListener("toggle", () => {
         if (drawer.open) {
@@ -4398,26 +4483,10 @@
         }
       });
     });
-    document.getElementById("btnOpenMat3mfSlicer")?.addEventListener("click", (e) =>
-      withButtonBusy(e.currentTarget, "Opening…", async () => {
-        const preset = document.getElementById("matDownloadPreset")?.value || "standard";
-        const res = await fetch("/api/calibration-mat/open-in-slicer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ preset }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          showToast("Could not open calibration plate", data.detail || res.statusText, "error");
-          return;
-        }
-        showToast(
-          data.launched ? `Opened in ${data.slicer || "Slicer"}` : "Multi-Color .3mf Ready",
-          data.message || `Generated ${data.filename}`,
-          data.launched ? "success" : "info"
-        );
-      })
-    );
+    document.getElementById("btnOpenMat3mfSlicer")?.addEventListener("click", (e) => {
+      const spec = getSelectedMultiColor3mfSpec();
+      return openMultiColorMatInSlicer(spec.preset, spec.plate, e.currentTarget);
+    });
 
     function syncScanCardHeadings(isUncalibratedHandheld) {
       const buildTitle = document.getElementById("buildCardTitle");
@@ -9135,6 +9204,86 @@
           notesEl.style.cssText = "font-size:11px;color:var(--muted);line-height:1.38;padding:5px 8px;border-radius:7px;background:rgba(10,16,27,0.55);border:1px solid var(--border);";
           notesEl.innerHTML = `<b style="color:var(--cyan);">Slicer:</b> ${escHtml(kit.slicer_notes)}`;
           card.appendChild(notesEl);
+        }
+
+        // Optional built-in multi-color ArUco platter upgrade (Bambu H2C / AMS · pre-colored White + Black)
+        if (!kit.upgrade_from && (String(kit.id).startsWith("xl_") || String(kit.id).startsWith("compact_"))) {
+          const isXl = String(kit.id).startsWith("xl_");
+          const mcStrip = document.createElement("div");
+          mcStrip.style.cssText = "padding:7px 9px;border-radius:8px;border:1px solid rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);display:flex;flex-direction:column;gap:6px;";
+
+          const mcHead = document.createElement("div");
+          mcHead.style.cssText = "font-size:11px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+          mcHead.innerHTML = `<span>Built-In Multi-Color ArUco Platter (Optional · Bambu H2C / AMS)</span><span class="badge b-pass">Colors Pre-Set</span>`;
+          mcStrip.appendChild(mcHead);
+
+          const mcDesc = document.createElement("div");
+          mcDesc.style.cssText = "font-size:10.5px;color:var(--muted);line-height:1.38;";
+          mcDesc.innerHTML = isXl
+            ? "Replaces the 8 single-color rim wedges with pre-colored <b>Matte White + Matte Black</b> ArUco wedges (IDs 100–123, prints face-down, 3 swaps at bottom 0.6 mm). Single-color plates below stay unchanged for paper mats."
+            : "Replaces the single-color 202×202 mm geared platter with a pre-colored <b>Matte White + Matte Black</b> ArUco platter (prints face-down, zero supports, 3 swaps at bottom 0.6 mm). Single-color plates below stay unchanged for paper mats.";
+          mcStrip.appendChild(mcDesc);
+
+          const mcRow = document.createElement("div");
+          mcRow.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+
+          let wedgeSel = null;
+          if (isXl) {
+            wedgeSel = document.createElement("select");
+            wedgeSel.setAttribute("aria-label", `Select XL multi-color wedge for ${kit.short_name}`);
+            wedgeSel.style.cssText = "font-size:11px;padding:4px 8px;width:auto;min-width:155px;";
+            for (let w = 1; w <= 8; w += 1) {
+              const opt = document.createElement("option");
+              opt.value = String(w);
+              const idLo = 100 + (w - 1) * 3;
+              opt.textContent = `Wedge ${w}/8 (IDs ${idLo}–${idLo + 2})`;
+              wedgeSel.appendChild(opt);
+            }
+            mcRow.appendChild(wedgeSel);
+          }
+
+          const mcDlBtn = document.createElement("a");
+          mcDlBtn.className = "link-btn emerald";
+          mcDlBtn.style.cssText = "font-size:11px;padding:4px 9px;white-space:nowrap;flex:0 0 auto;";
+          mcDlBtn.setAttribute("download", "");
+          const syncKitMcLink = () => {
+            if (isXl) {
+              const w = wedgeSel ? wedgeSel.value : "1";
+              mcDlBtn.href = `/api/calibration-mat/3mf?preset=xl_platter&plate=${encodeURIComponent(w)}`;
+              mcDlBtn.textContent = `Download Wedge ${w} .3mf`;
+            } else {
+              mcDlBtn.href = `/api/calibration-mat/3mf?preset=compact_platter`;
+              mcDlBtn.textContent = "Download Platter .3mf";
+            }
+          };
+          syncKitMcLink();
+          if (wedgeSel) wedgeSel.addEventListener("change", syncKitMcLink);
+          mcRow.appendChild(mcDlBtn);
+
+          const mcOpenBtn = document.createElement("button");
+          mcOpenBtn.type = "button";
+          mcOpenBtn.className = "sm primary";
+          mcOpenBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 9px;";
+          mcOpenBtn.textContent = `Open in ${slicerLabel}`;
+          mcOpenBtn.addEventListener("click", () => {
+            const p = isXl ? "xl_platter" : "compact_platter";
+            const pl = isXl && wedgeSel ? Number(wedgeSel.value || 1) : 1;
+            openMultiColorMatInSlicer(p, pl, mcOpenBtn);
+          });
+          mcRow.appendChild(mcOpenBtn);
+
+          if (isXl) {
+            const mcZipBtn = document.createElement("a");
+            mcZipBtn.className = "link-btn";
+            mcZipBtn.style.cssText = "font-size:11px;padding:4px 9px;white-space:nowrap;flex:0 0 auto;";
+            mcZipBtn.href = "/api/calibration-mat/3mf?preset=xl_platter&plate=all";
+            mcZipBtn.setAttribute("download", "");
+            mcZipBtn.textContent = "All 8 Wedges (.zip)";
+            mcRow.appendChild(mcZipBtn);
+          }
+
+          mcStrip.appendChild(mcRow);
+          card.appendChild(mcStrip);
         }
 
         if (kit.fits_printer && Array.isArray(kit.plates) && kit.plates.length > 0) {

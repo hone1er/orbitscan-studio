@@ -26,7 +26,12 @@ import trimesh
 from PIL import Image
 
 from backend.cad_cleanup import close_mesh_watertight
-from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary
+from backend.calibration_mat import (
+    PresetName,
+    compute_mat_layout,
+    get_aruco_dictionary,
+    select_matching_layout,
+)
 
 _TLS = threading.local()
 
@@ -992,6 +997,12 @@ def calibrate_and_export_mesh(
         if ids is not None and len(ids) > 0:
             src_xy = []
             dst_xy = []
+            # Auto-recognize built-in multi-color XL platter ArUco IDs (100..123) seamlessly!
+            layout = select_matching_layout(
+                layout,
+                [int(v) for v in np.asarray(ids).reshape(-1)],
+                printer_scale_factor=printer_scale_factor,
+            )
             markers_map = layout["markers"]
             upp = ortho_info["units_per_px"]
             x_min = ortho_info["x_min"]

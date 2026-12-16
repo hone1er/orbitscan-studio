@@ -591,49 +591,80 @@ def test_concurrent_uploads_sanitization_cleanup_and_handoff(tmp_path: Path):
             shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
 
 
-def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_path: Path):
-    """Multi-color .3mf calibration plate must have disjoint watertight White+Black bodies,
-    Bambu extruder metadata, and detect all 20/20 un-mirrored ArUco markers when flipped face-up."""
+def _parse_bambu_multicolor_3mf(raw_3mf: bytes) -> tuple[dict[str, trimesh.Trimesh], dict, str]:
+    """Parse a Bambu Studio Production Extension multi-color `.3mf` into meshes + project/model metadata."""
     import io
+    import json
     import xml.etree.ElementTree as ET
     import zipfile
-    import pytest
-
-    from backend.calibration_mat import (
-        build_multicolor_calibration_mat_3mf,
-        compute_mat_layout,
-        get_aruco_dictionary,
-    )
-
-    raw_3mf = build_multicolor_calibration_mat_3mf("standard")
-    assert len(raw_3mf) > 10_000
 
     with zipfile.ZipFile(io.BytesIO(raw_3mf), "r") as zf:
         names = set(zf.namelist())
-        assert {"[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "Metadata/model_settings.config"} <= names
-        model_xml = zf.read("3D/3dmodel.model")
+        assert {
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "3D/3dmodel.model",
+            "3D/_rels/3dmodel.model.rels",
+            "3D/Objects/object_1.model",
+            "Metadata/model_settings.config",
+            "Metadata/project_settings.config",
+        } <= names
+        obj_xml = zf.read("3D/Objects/object_1.model")
         settings_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
+        proj_cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
 
-    # Verify Bambu / OrcaSlicer Slot 1 (White) + Slot 2 (Black) assignment
+    # Verify Bambu Studio Slot 1 (Matte White #F4F4F2) + Slot 2 (Matte Black #141414) pre-set colors & extruders
+    assert proj_cfg["filament_colour"] == ["#F4F4F2", "#141414"]
+    assert proj_cfg["filament_type"] == ["PLA", "PLA"]
     assert 'key="extruder" value="1"' in settings_xml
     assert 'key="extruder" value="2"' in settings_xml
 
     ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
-    root = ET.fromstring(model_xml)
+    root = ET.fromstring(obj_xml)
     meshes: dict[str, trimesh.Trimesh] = {}
     for obj in root.findall(".//m:resources/m:object", ns):
         mesh_el = obj.find("m:mesh", ns)
         if mesh_el is None:
             continue
         verts = np.array(
-            [[float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])] for v in mesh_el.findall("m:vertices/m:vertex", ns)],
+            [
+                [float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])]
+                for v in mesh_el.findall("m:vertices/m:vertex", ns)
+            ],
             dtype=np.float64,
         )
         faces = np.array(
-            [[int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"])] for t in mesh_el.findall("m:triangles/m:triangle", ns)],
+            [
+                [int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"])]
+                for t in mesh_el.findall("m:triangles/m:triangle", ns)
+            ],
             dtype=np.int64,
         )
         meshes[obj.attrib["name"]] = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+    return meshes, proj_cfg, settings_xml
+
+
+def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_path: Path, monkeypatch):
+    """Multi-color .3mf calibration plate must have disjoint watertight White+Black bodies,
+    pre-set Bambu Studio colors + extruder metadata, and detect all 20/20 un-mirrored ArUco markers when flipped face-up."""
+    import pytest
+
+    from backend import server as server_mod
+    from backend.calibration_mat import (
+        build_multicolor_calibration_mat_3mf,
+        compute_mat_layout,
+        get_aruco_dictionary,
+    )
+
+    monkeypatch.setattr(
+        server_mod,
+        "launch_3mf_in_slicer",
+        lambda path, slicer_id="auto": {"ok": True, "launched": False, "slicer": "Bambu Studio", "filename": Path(path).name},
+    )
+
+    raw_3mf = build_multicolor_calibration_mat_3mf("standard")
+    assert len(raw_3mf) > 10_000
+    meshes, _, _ = _parse_bambu_multicolor_3mf(raw_3mf)
 
     assert "Matte_White_Base" in meshes and "Matte_Black_ArUco_Inlay" in meshes
     white_m = meshes["Matte_White_Base"]
@@ -653,15 +684,13 @@ def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_
     span_mm = outer_mm + 2.0 * pad_mm
     res = 1200
     img = np.full((res, res), 245, dtype=np.uint8)
-    # Take bottom-surface (z ~= 0 in face-down print coords) faces of black_m
     f_verts = black_m.vertices[black_m.faces]
     bottom_mask = np.max(np.abs(f_verts[:, :, 2]), axis=1) < 0.05
     bot_tris = f_verts[bottom_mask]
     assert len(bot_tris) > 100
     for tri in bot_tris:
-        # Center -> flip face-up (x_up = x - half, y_up = -(y - half)) -> image pixels (+X right, +Y down)
-        x_up = tri[:, 0] - outer_mm / 2.0
-        y_up = -(tri[:, 1] - outer_mm / 2.0)
+        x_up = tri[:, 0]
+        y_up = -tri[:, 1]
         px = np.round((x_up + span_mm / 2.0) / span_mm * (res - 1)).astype(np.int32)
         py = np.round((span_mm / 2.0 - y_up) / span_mm * (res - 1)).astype(np.int32)
         cv2.fillConvexPoly(img, np.stack([px, py], axis=-1), 15)
@@ -673,7 +702,6 @@ def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_
     detected_ids = {int(i) for i in ids.reshape(-1)}
     assert detected_ids == set(range(20))
 
-    # Verify every detected corner matches compute_mat_layout() to sub-millimeter precision
     max_err_mm = 0.0
     for c_arr, mid_val in zip(corners, ids.reshape(-1), strict=True):
         expected = np.asarray(layout["markers"][str(int(mid_val))]["corners_mm"], dtype=np.float64)[:, :2]
@@ -685,7 +713,7 @@ def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_
         max_err_mm = max(max_err_mm, err)
     assert max_err_mm < 0.35, f"Multi-color .3mf ArUco corner error too high: {max_err_mm:.3f} mm"
 
-    # Verify REST API endpoints (download standard/macro, reject xl_450, dry-run open-in-slicer)
+    # Verify REST API endpoints (download standard/macro, reject xl_450, open-in-slicer)
     with TestClient(app) as client:
         r_std = client.get("/api/calibration-mat/3mf?preset=standard")
         assert r_std.status_code == 200
@@ -695,12 +723,120 @@ def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_
         r_mac = client.get("/api/calibration-mat/3mf?preset=macro")
         assert r_mac.status_code == 200
 
-        r_xl = client.get("/api/calibration-mat/3mf?preset=xl_450")
-        assert r_xl.status_code == 400
+        r_xl_bad = client.get("/api/calibration-mat/3mf?preset=xl_450")
+        assert r_xl_bad.status_code == 400
 
         r_open = client.post("/api/calibration-mat/open-in-slicer", json={"preset": "standard"})
         assert r_open.status_code == 200
         assert r_open.json()["ok"] is True
         assert r_open.json()["filename"] == "orbitscan_mat_standard_multicolor.3mf"
+
+
+def test_builtin_multicolor_aruco_platters_xl_compact_and_lazy_susan(monkeypatch):
+    """Built-in multi-color ArUco platters (XL Wedges 1..8, Compact 202mm, Lazy Susan 202mm)
+    must be watertight, pre-colored for Bambu Studio, detect all ArUco markers at exact mm corners,
+    auto-recognize XL IDs 100..123 without breaking paper mats, and serve via REST API."""
+    import io
+    import zipfile
+
+    from backend import server as server_mod
+    from backend.calibration_mat import (
+        _build_xl_wedge_inlay_manifolds,
+        _manifold_to_verts_faces,
+        build_multicolor_calibration_mat_3mf,
+        compute_mat_layout,
+        compute_xl_platter_layout,
+        get_aruco_dictionary,
+        select_matching_layout,
+    )
+    from cad.autorig_xl.generate_autorig_xl import XL_PARAMS, build_xl_platter_rim_wedge
+
+    monkeypatch.setattr(
+        server_mod,
+        "launch_3mf_in_slicer",
+        lambda path, slicer_id="auto": {"ok": True, "launched": False, "slicer": "Bambu Studio", "filename": Path(path).name},
+    )
+
+    # 1. Compact & Lazy Susan built-in 202mm platters: watertight + Bambu colors + 20/20 ArUco
+    std_layout = compute_mat_layout("standard")
+    det = cv2.aruco.ArucoDetector(get_aruco_dictionary("DICT_5X5_250"), cv2.aruco.DetectorParameters())
+    for preset in ("compact_platter", "lazy_susan_platter"):
+        meshes, _, _ = _parse_bambu_multicolor_3mf(build_multicolor_calibration_mat_3mf(preset))
+        assert meshes["Matte_White_Base"].is_watertight is True
+        assert meshes["Matte_Black_ArUco_Inlay"].is_watertight is True
+        b_m = meshes["Matte_Black_ArUco_Inlay"]
+        f_verts = b_m.vertices[b_m.faces]
+        bot_tris = f_verts[np.max(np.abs(f_verts[:, :, 2]), axis=1) < 0.05]
+        img = np.full((1200, 1200), 245, dtype=np.uint8)
+        span_mm = 220.0
+        for tri in bot_tris:
+            px = np.round((tri[:, 0] + span_mm / 2.0) / span_mm * 1199).astype(np.int32)
+            py = np.round((span_mm / 2.0 + tri[:, 1]) / span_mm * 1199).astype(np.int32)
+            cv2.fillConvexPoly(img, np.stack([px, py], axis=-1), 15)
+        _, ids, _ = det.detectMarkers(img)
+        assert ids is not None and {int(i) for i in ids.reshape(-1)} == set(range(20)), preset
+
+    # 2. XL Platter Wedge 1 & 8 `.3mf` watertight + Bambu pre-colored + full 8-wedge assembled 24/24 ArUco (IDs 100..123)
+    for w_check in (1, 8):
+        meshes, _, _ = _parse_bambu_multicolor_3mf(build_multicolor_calibration_mat_3mf("xl_platter", plate=w_check))
+        assert meshes["Matte_White_Base"].is_watertight is True
+        assert meshes["Matte_Black_ArUco_Inlay"].is_watertight is True
+
+    wedge_asm, _ = build_xl_platter_rim_wedge(include_aruco_ring_vgroove=False)
+    z_top = float(XL_PARAMS["platter_top_z"])
+    res = 2000
+    half_mm = 270.0
+    xl_img = np.full((res, res), 245, dtype=np.uint8)
+    for w in range(1, 9):
+        black_raw, _ = _build_xl_wedge_inlay_manifolds(w, z_top=z_top, inlay_depth=0.6)
+        black_asm = (black_raw ^ wedge_asm).rotate([0.0, 0.0, 90.0 - (w - 1) * 45.0])
+        verts, faces = _manifold_to_verts_faces(black_asm)
+        top_f = faces[np.all(verts[faces, 2] >= z_top - 0.05, axis=1)]
+        for tri in top_f:
+            pts = verts[tri, :2]
+            px = np.round((pts[:, 0] + half_mm) / (2 * half_mm) * (res - 1)).astype(np.int32)
+            py = np.round((half_mm - pts[:, 1]) / (2 * half_mm) * (res - 1)).astype(np.int32)
+            cv2.fillConvexPoly(xl_img, np.stack([px, py], axis=1), 15)
+    corners, ids, _ = det.detectMarkers(xl_img)
+    assert ids is not None and {int(i) for i in ids.reshape(-1)} == set(range(100, 124))
+    xl_layout = compute_xl_platter_layout()
+    max_xl_err = 0.0
+    for c_arr, mid_val in zip(corners, ids.reshape(-1), strict=True):
+        expected = np.asarray(xl_layout["markers"][str(int(mid_val))]["corners_mm"], dtype=np.float64)[:, :2]
+        c2d = c_arr.reshape(4, 2)
+        got = np.column_stack([
+            -half_mm + (c2d[:, 0] / (res - 1)) * 2 * half_mm,
+            half_mm - (c2d[:, 1] / (res - 1)) * 2 * half_mm,
+        ])
+        max_xl_err = max(max_xl_err, float(np.max(np.linalg.norm(got - expected, axis=1))))
+    assert max_xl_err < 0.35, f"XL platter ArUco corner error too high: {max_xl_err:.3f} mm"
+
+    # 3. Layout auto-selection keeps paper xl_450 (IDs 0..23) intact AND switches cleanly on XL platter (IDs 100..123)
+    paper_xl = compute_mat_layout("xl_450")
+    assert select_matching_layout(paper_xl, [0, 1, 2, 3])["preset"]["name"] == "xl_450"
+    assert select_matching_layout(paper_xl, [100, 101, 102, 103])["preset"]["name"] == "xl_450_platter"
+    assert select_matching_layout(std_layout, [100, 105, 110])["preset"]["name"] == "xl_450_platter"
+
+    # 4. REST API endpoints for built-in platters + XL wedge zip + slicer launch
+    with TestClient(app) as client:
+        r_cmp = client.get("/api/calibration-mat/3mf?preset=compact_platter")
+        assert r_cmp.status_code == 200 and r_cmp.headers["content-type"].startswith("model/3mf")
+        r_ls = client.get("/api/calibration-mat/3mf?preset=lazy_susan_platter")
+        assert r_ls.status_code == 200 and r_ls.headers["content-type"].startswith("model/3mf")
+        r_xl1 = client.get("/api/calibration-mat/3mf?preset=xl_platter&plate=1")
+        assert r_xl1.status_code == 200 and r_xl1.headers["content-type"].startswith("model/3mf")
+        r_xl_bad_plate = client.get("/api/calibration-mat/3mf?preset=xl_platter&plate=9")
+        assert r_xl_bad_plate.status_code == 400
+        r_xl_zip = client.get("/api/calibration-mat/3mf?preset=xl_platter&plate=all")
+        assert r_xl_zip.status_code == 200 and r_xl_zip.headers["content-type"].startswith("application/zip")
+        with zipfile.ZipFile(io.BytesIO(r_xl_zip.content), "r") as zf:
+            znames = set(zf.namelist())
+            assert "XL_MULTICOLOR_PLATTER_README.md" in znames
+            for w in range(1, 9):
+                assert f"orbitscan_xl_platter_wedge_{w}_multicolor.3mf" in znames
+        r_open_xl = client.post("/api/calibration-mat/open-in-slicer", json={"preset": "xl_platter", "plate": 3})
+        assert r_open_xl.status_code == 200
+        assert r_open_xl.json()["filename"] == "orbitscan_xl_platter_wedge_3_multicolor.3mf"
+
 
 

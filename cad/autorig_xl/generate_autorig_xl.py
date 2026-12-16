@@ -258,7 +258,7 @@ def _wedge_sector_2d(r_in: float, r_out: float, half_deg: float = 22.5, arc_segs
     return pts
 
 
-def build_xl_platter_rim_wedge() -> Tuple[m3d.Manifold, m3d.Manifold]:
+def build_xl_platter_rim_wedge(*, include_aruco_ring_vgroove: bool = True) -> Tuple[m3d.Manifold, m3d.Manifold]:
     """Part 02b (print 8): ribbed 45° platter wedge, R = 52..260 mm. Prints TOP-FACE-DOWN, so the scan surface
     takes the build plate's finish and every rib grows straight up (no overhang).
 
@@ -303,8 +303,9 @@ def build_xl_platter_rim_wedge() -> Tuple[m3d.Manifold, m3d.Manifold]:
             px = r_p * math.cos(a) + sgn * o * math.sin(a)
             py = r_p * math.sin(a) - sgn * o * math.cos(a)
             cuts.extend(_m4_flush_stack_cuts(px, py, upper=True))
-    # Top-face 45° V-grooves: Ø450 mm scan zone and Ø492 mm ArUco ring
-    for r_vg in (XL_PARAMS["scan_zone_r"], XL_PARAMS["aruco_ring_r"]):
+    # Top-face 45° V-grooves: Ø450 mm scan zone and (for single-color paper-mat builds) Ø492 mm ArUco ring
+    v_grooves = (XL_PARAMS["scan_zone_r"], XL_PARAMS["aruco_ring_r"]) if include_aruco_ring_vgroove else (XL_PARAMS["scan_zone_r"],)
+    for r_vg in v_grooves:
         cuts.append(compact.revolve_profile([(r_vg - 0.9, z_top + 0.15), (r_vg + 0.9, z_top + 0.15), (r_vg, z_top - 0.9)], segments=180))
 
     wedge_asm = body - compact.union_all(cuts)

@@ -21,7 +21,7 @@ try:
 except Exception:
     pass
 
-from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary
+from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary, select_matching_layout
 
 _TLS = threading.local()
 
@@ -260,10 +260,11 @@ def detect_mat_pose(
     obj_pts = []
     img_pts = []
     matched_ids = []
+    flat_ids = [int(mid_val) for mid_val in np.asarray(ids).reshape(-1)]
+    layout = select_matching_layout(layout, flat_ids, printer_scale_factor=printer_scale_factor)
     markers_map = layout["markers"]
 
-    for c_arr, mid_val in zip(corners, np.asarray(ids).reshape(-1), strict=True):
-        mid = int(mid_val)
+    for c_arr, mid in zip(corners, flat_ids, strict=True):
         m_spec = markers_map.get(str(mid))
         if m_spec is None:
             continue

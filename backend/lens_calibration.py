@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary
+from backend.calibration_mat import PresetName, compute_mat_layout, get_aruco_dictionary, select_matching_layout
 from backend.vision_pipeline import load_image_rgb_and_exif
 
 _TLS = threading.local()
@@ -65,7 +65,6 @@ def calibrate_lens_from_mat_images(
     """Calibrate exact camera K and distortion coefficients from >= 4 varied-angle mat photos."""
     layout = compute_mat_layout(preset_name, printer_scale_factor=printer_scale_factor)
     dict_name = layout["dictionary"]
-    markers_map = layout["markers"]
 
     def _detect_one(p: Path) -> Optional[Tuple[Tuple[int, int], np.ndarray, np.ndarray, str]]:
         rgb, _ = load_image_rgb_and_exif(p)
@@ -91,10 +90,13 @@ def calibrate_lens_from_mat_images(
             return None
 
         inv_xy = np.array([inv_sx, inv_sy], dtype=np.float64)
+        flat_ids = [int(mid_val) for mid_val in np.asarray(ids).reshape(-1)]
+        frame_layout = select_matching_layout(layout, flat_ids, printer_scale_factor=printer_scale_factor)
+        frame_markers = frame_layout["markers"]
         obj_pts = []
         img_pts = []
-        for c_arr, mid_val in zip(corners, np.asarray(ids).reshape(-1), strict=True):
-            spec = markers_map.get(str(int(mid_val)))
+        for c_arr, mid in zip(corners, flat_ids, strict=True):
+            spec = frame_markers.get(str(mid))
             if spec is None:
                 continue
             c2d = c_arr.reshape(4, 2) * inv_xy

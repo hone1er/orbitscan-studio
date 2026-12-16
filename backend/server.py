@@ -59,9 +59,12 @@ from backend.cad_agent import (
     router as cad_agent_router,
 )
 from backend.cad_cleanup import cleanup_scan_for_cad_print
+from backend import calibration_mat
 from backend.calibration_mat import (
     MULTICOLOR_3MF_PRESETS,
     PRESETS,
+    XL_PLATTER_WEDGE_COUNT,
+    build_xl_multicolor_platter_zip,
     generate_calibration_mat_files,
     generate_multicolor_mat_3mf_file,
 )
@@ -1974,42 +1977,95 @@ async def _serve_calibration_mat(preset: str, paper: str) -> FileResponse:
     return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
 
 
+def _resolve_multicolor_3mf_path(preset: str, plate: int = 1) -> tuple[Path, Path]:
+    """Return ``(cache_dir, target_path)`` for a validated multi-color `.3mf` preset & plate."""
+    if preset in ("standard", "macro"):
+        cache_dir = MATS_DIR
+        fname = f"orbitscan_mat_{preset}_multicolor.3mf"
+    elif preset == "xl_platter":
+        if plate < 1 or plate > XL_PLATTER_WEDGE_COUNT:
+            raise HTTPException(
+                status_code=400,
+                detail=f"plate must be between 1 and {XL_PLATTER_WEDGE_COUNT} (or 'all' for the 8-wedge .zip).",
+            )
+        cache_dir = SCANS_DIR / "_print_plates" / "multicolor_aruco"
+        fname = f"orbitscan_xl_platter_wedge_{plate}_multicolor.3mf"
+    else:
+        cache_dir = SCANS_DIR / "_print_plates" / "multicolor_aruco"
+        fname = f"orbitscan_{preset}_multicolor.3mf"
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        mat_3mf_path = ensure_within_dir(cache_dir, cache_dir / fname)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
+    return cache_dir, mat_3mf_path
+
+
+def _is_multicolor_cache_fresh(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        src_mtime = Path(calibration_mat.__file__).stat().st_mtime
+        return path.stat().st_mtime >= src_mtime
+    except OSError:
+        return True
+
+
 @app.get("/api/calibration-mat/3mf")
 async def download_calibration_mat_3mf(
     preset: str = Query("standard"),
-) -> FileResponse:
-    """Download a 2-color 3D-printable `.3mf` ArUco calibration plate (Matte White + Matte Black)."""
+    plate: str = Query("1"),
+) -> Response:
+    """Download a pre-colored Bambu Studio / AMS `.3mf` ArUco plate or built-in scanner platter (Matte White + Matte Black)."""
+    preset = str(preset or "standard").strip().lower()
     if preset not in MULTICOLOR_3MF_PRESETS:
         raise HTTPException(
             status_code=400,
-            detail=f"Multi-color .3mf calibration plates support {', '.join(MULTICOLOR_3MF_PRESETS)} presets (use the 3x3 tiled or poster PDF for xl_450).",
+            detail=f"Multi-color .3mf calibration plates support {', '.join(MULTICOLOR_3MF_PRESETS)} presets.",
+        )
+    plate_str = str(plate or "1").strip().lower()
+    if preset == "xl_platter" and plate_str == "all":
+        cache_dir = SCANS_DIR / "_print_plates" / "multicolor_aruco"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        # Invalidate any stale cached XL wedge before bundling
+        for w_idx in range(1, XL_PLATTER_WEDGE_COUNT + 1):
+            wp = cache_dir / f"orbitscan_xl_platter_wedge_{w_idx}_multicolor.3mf"
+            if wp.is_file() and not _is_multicolor_cache_fresh(wp):
+                wp.unlink(missing_ok=True)
+        zip_bytes = await asyncio.to_thread(build_xl_multicolor_platter_zip, cache_dir)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="orbitscan_xl_platter_multicolor_8_wedges.zip"'},
         )
     try:
-        mat_3mf_path = ensure_within_dir(MATS_DIR, MATS_DIR / f"orbitscan_mat_{preset}_multicolor.3mf")
+        plate_num = int(plate_str)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
-    if not mat_3mf_path.exists():
-        await asyncio.to_thread(generate_multicolor_mat_3mf_file, MATS_DIR, preset)  # type: ignore[arg-type]
+        raise HTTPException(status_code=400, detail="plate must be an integer (1..8) or 'all'") from exc
+    cache_dir, mat_3mf_path = _resolve_multicolor_3mf_path(preset, plate_num)
+    if not _is_multicolor_cache_fresh(mat_3mf_path):
+        await asyncio.to_thread(generate_multicolor_mat_3mf_file, cache_dir, preset, plate=plate_num)
     return FileResponse(mat_3mf_path, media_type="model/3mf", filename=mat_3mf_path.name)
 
 
 @app.post("/api/calibration-mat/open-in-slicer")
 async def open_calibration_mat_in_slicer(payload: Optional[Dict] = Body(default=None)) -> Dict:
-    """Generate (if needed) and open a multi-color `.3mf` ArUco calibration plate in Bambu Studio / OrcaSlicer / PrusaSlicer."""
+    """Generate (if needed) and open a pre-colored `.3mf` ArUco plate or built-in platter in Bambu Studio / OrcaSlicer / PrusaSlicer."""
     payload = payload or {}
     preset = str(payload.get("preset") or "standard").strip().lower()
     slicer_id = str(payload.get("slicer") or "auto").strip().lower()
     if preset not in MULTICOLOR_3MF_PRESETS:
         raise HTTPException(
             status_code=400,
-            detail=f"Multi-color .3mf calibration plates support {', '.join(MULTICOLOR_3MF_PRESETS)} presets (use the 3x3 tiled or poster PDF for xl_450).",
+            detail=f"Multi-color .3mf calibration plates support {', '.join(MULTICOLOR_3MF_PRESETS)} presets.",
         )
     try:
-        mat_3mf_path = ensure_within_dir(MATS_DIR, MATS_DIR / f"orbitscan_mat_{preset}_multicolor.3mf")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
-    if not mat_3mf_path.exists():
-        await asyncio.to_thread(generate_multicolor_mat_3mf_file, MATS_DIR, preset)  # type: ignore[arg-type]
+        plate_num = int(payload.get("plate") or 1)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="plate must be an integer (1..8)") from exc
+    cache_dir, mat_3mf_path = _resolve_multicolor_3mf_path(preset, plate_num)
+    if not _is_multicolor_cache_fresh(mat_3mf_path):
+        await asyncio.to_thread(generate_multicolor_mat_3mf_file, cache_dir, preset, plate=plate_num)
     return await asyncio.to_thread(launch_3mf_in_slicer, mat_3mf_path, slicer_id=slicer_id)
 
 
