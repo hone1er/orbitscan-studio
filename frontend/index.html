@@ -481,6 +481,23 @@
       background: rgba(10, 16, 27, 0.65); border: 1px solid var(--border); border-radius: 12px;
       padding: 14px 15px; display: flex; flex-direction: column; gap: 6px;
     }
+    .ext-store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(295px, 1fr)); gap: 12px; }
+    .ext-store-card {
+      background: rgba(10, 16, 27, 0.78); border: 1px solid var(--border); border-radius: 13px;
+      padding: 14px 15px; display: flex; flex-direction: column; gap: 9px; justify-content: space-between;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .ext-store-card:hover { border-color: rgba(56, 189, 248, 0.42); background: rgba(15, 23, 42, 0.9); }
+    .ext-store-card.installed { border-color: rgba(52, 211, 153, 0.32); }
+    .ext-store-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .ext-store-tag {
+      font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12); color: var(--muted); border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .ext-store-custom-box {
+      background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px;
+    }
 
     /* Toggle Switch */
     .toggle-row {
@@ -2077,10 +2094,11 @@
             <span id="extStatusChip" class="status-chip"><span class="dot-sm"></span>Checking extensions…</span>
           </div>
           <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">
-            Chain 6 built-in manufacturing extensions (DFM, Cost/Margin, CNC DXF/SVG, Batch .3mf Nesting, Bambu Slicer, Webhook) or plug in external HTTP apps via <code>ORBITSCAN_EXTENSION_URLS</code>.
+            Browse Official &amp; Community plugins in the <b>Extension Store</b>, remove ones you don't need, or connect any custom HTTP extension.
           </div>
         </div>
         <div class="row-auto" style="gap:9px;">
+          <button type="button" id="btnOpenExtStore" class="sm accent-cta" style="padding:7px 14px;font-size:12.5px;">🛒 Extension Store</button>
           <a id="extDocsLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">Extension Docs ↗</a>
           <button id="btnRefreshExtensions" class="sm primary">↻ Refresh Extensions</button>
         </div>
@@ -2090,12 +2108,15 @@
       <div id="extEmptyState" class="ext-empty" style="display:none;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
-            <div style="font-size:16px;font-weight:800;color:var(--text);">Start Your Local Manufacturing Extensions (1 Command)</div>
+            <div style="font-size:16px;font-weight:800;color:var(--text);">Start Local Extensions or Browse the Extension Store</div>
             <div style="font-size:13px;color:var(--muted);margin-top:4px;max-width:740px;">
-              6 built-in extensions were discovered locally (<code>dfm-inspector</code>, <code>cost-estimator</code>, <code>cnc-cam-prep</code>, <code>production-batch</code>, <code>bambu-studio</code>, <code>webhook-example</code>) — start them locally on <code>127.0.0.1</code>, then click <b>Refresh Extensions</b>.
+              Add Official or Community plugins from the <b>Extension Store</b>, or start your installed local manufacturing extensions on <code>127.0.0.1</code> and click <b>Refresh Extensions</b>.
             </div>
           </div>
-          <button type="button" id="btnCopyRunAllExt" class="sm primary">📋 Copy Launch Command</button>
+          <div class="row-auto" style="gap:8px;">
+            <button type="button" id="btnEmptyOpenExtStore" class="sm accent-cta">🛒 Browse Extension Store</button>
+            <button type="button" id="btnCopyRunAllExt" class="sm primary">📋 Copy Launch Command</button>
+          </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:7px;">
           <div style="font-size:12px;font-weight:700;color:#cbd5e1;">Launch all 6 local manufacturing extensions (ports 8510–8545):</div>
@@ -2219,7 +2240,10 @@
         <aside class="panel ext-sidebar">
           <div class="panel-title">
             <span>Installed &amp; Connected</span>
-            <span id="extListSummary" style="font-size:12px;color:var(--muted);font-weight:600;">0 found</span>
+            <div class="row-auto" style="gap:6px;">
+              <span id="extListSummary" style="font-size:12px;color:var(--muted);font-weight:600;">0 found</span>
+              <button type="button" id="btnSidebarOpenExtStore" class="sm ghost" style="padding:3px 9px;font-size:11.5px;">+ Store</button>
+            </div>
           </div>
           <div id="extList" class="ext-list"></div>
         </aside>
@@ -2238,7 +2262,10 @@
                 </div>
                 <div id="extSelectedDesc" style="font-size:12.5px;color:var(--muted);margin-top:4px;"></div>
               </div>
-              <a id="extStandaloneLink" class="link-btn sm" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Standalone UI ↗</a>
+              <div class="row-auto" style="gap:7px;">
+                <a id="extStandaloneLink" class="link-btn sm" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Standalone UI ↗</a>
+                <button type="button" id="btnRemoveSelectedExt" class="sm danger" style="display:none;">🗑 Remove</button>
+              </div>
             </div>
 
             <!-- Offline hint when a local manifest exists on disk but isn't running yet -->
@@ -3019,6 +3046,47 @@
           </div>
         </div>
         <div id="partHistoryGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:12px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Extension Store & Plugin Manager Modal -->
+  <div id="extStoreModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="OrbitScan Extension Store">
+    <div class="modal-card" style="max-width:1020px;width:95vw;max-height:89vh;display:flex;flex-direction:column;">
+      <div class="modal-head">
+        <div class="row-auto" style="gap:9px;flex-wrap:wrap;">
+          <span style="font-weight:800;font-size:15.5px;">🛒 OrbitScan Extension Store</span>
+          <span id="extStoreSummaryBadge" class="badge b-a">Loading catalog…</span>
+        </div>
+        <div class="row-auto" style="gap:6px;">
+          <a id="extStoreSubmitLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">Build a Plugin ↗</a>
+          <button type="button" id="btnRefreshExtStore" class="sm ghost">↻ Refresh</button>
+          <button type="button" id="btnCloseExtStore" class="sm ghost">✕ Close</button>
+        </div>
+      </div>
+      <div class="alerts-body" style="gap:13px;overflow-y:auto;">
+        <div class="row-auto" style="gap:8px;flex-wrap:wrap;justify-content:space-between;">
+          <input id="extStoreSearch" type="search" placeholder="Search extensions by name, category, or tag (e.g. bambu, cnc, dfm, storefront)…" aria-label="Search Extension Store" style="flex:1;min-width:220px;" />
+          <div class="row-auto" id="extStoreFilters" style="gap:5px;flex-wrap:wrap;">
+            <button type="button" class="sm primary" data-store-filter="all">All</button>
+            <button type="button" class="sm ghost" data-store-filter="official">★ Official</button>
+            <button type="button" class="sm ghost" data-store-filter="community">🌐 Community</button>
+            <button type="button" class="sm ghost" data-store-filter="installed">✓ Installed</button>
+          </div>
+        </div>
+        <div id="extStoreGrid" class="ext-store-grid"></div>
+        <div class="ext-store-custom-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="font-weight:800;font-size:13px;color:var(--text);">🔌 Connect Any Custom HTTP Extension</div>
+            <span style="font-size:11.5px;color:var(--muted);">Probes <code>/manifest.json</code> · SSRF-protected · Saved locally</span>
+          </div>
+          <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+            <input id="extStoreCustomUrl" type="url" placeholder="http://127.0.0.1:8560 or https://my-extension.local" aria-label="Custom extension HTTP URL" style="flex:2;min-width:230px;" />
+            <input id="extStoreCustomName" type="text" placeholder="Optional label (auto-detected if running)" aria-label="Optional extension label" style="flex:1;min-width:170px;" />
+            <button type="button" id="btnExtStoreInstallCustom" class="sm primary">+ Probe &amp; Install</button>
+          </div>
+          <div id="extStoreCustomMsg" style="font-size:12px;color:var(--muted);min-height:16px;"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -4866,7 +4934,7 @@
 
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); return; }
+      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); closeExtStoreModal(); partHistoryModal?.classList.remove("show"); return; }
       if (activeTab !== "scan" || anyModalOpen()) return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
@@ -5790,13 +5858,24 @@
         standaloneLink.style.display = "none";
       }
 
+      const removeBtn = document.getElementById("btnRemoveSelectedExt");
+      if (removeBtn) {
+        removeBtn.style.display = ext.removable === false ? "none" : "inline-flex";
+        removeBtn.dataset.extId = ext.id;
+      }
+
       document.getElementById("extOfflineNotice").style.display = ext.connected ? "none" : "flex";
       if (!ext.connected) {
         const detailEl = document.getElementById("extOfflineNoticeDetail");
         const cmdEl = document.getElementById("extOfflineCmdCode");
-        const singleCmd = `.venv/bin/python extensions/run_all.py --only ${ext.id}`;
+        const isBundled = ext.bundled === true || ext.source === "official";
+        const singleCmd = isBundled
+          ? `.venv/bin/python extensions/run_all.py --only ${ext.id}`
+          : (ext.url || "http://127.0.0.1:8560");
         if (detailEl) {
-          detailEl.innerHTML = `Expected endpoint: <code>${escHtml(ext.url || "http://127.0.0.1:8530")}</code>. Start this extension (or launch all 6 via <code>extensions/run_all.py</code>), then click <b>Refresh Extensions</b>.`;
+          detailEl.innerHTML = isBundled
+            ? `Expected endpoint: <code>${escHtml(ext.url || "http://127.0.0.1:8530")}</code>. Start this extension (or launch all 6 via <code>extensions/run_all.py</code>), then click <b>Refresh Extensions</b>.`
+            : `Expected HTTP extension endpoint: <code>${escHtml(ext.url || "not set")}</code>. Start your external/community extension server on this URL, then click <b>Refresh Extensions</b>.`;
         }
         if (cmdEl) cmdEl.textContent = singleCmd;
       }
@@ -6071,6 +6150,269 @@
       withButtonBusy(e.currentTarget, "Refreshing…", async () => {
         if (selectedExtId) await fetchExtensionJobs(selectedExtId);
       }));
+
+    // -----------------------------------------------------------------------
+    // EXTENSION STORE & PLUGIN MANAGER (/api/extensions/store)
+    // -----------------------------------------------------------------------
+    const extStoreModal = document.getElementById("extStoreModal");
+    let extStoreItems = [];
+    let extStoreFilter = "all";
+
+    function closeExtStoreModal() {
+      extStoreModal?.classList.remove("show");
+    }
+
+    async function fetchExtStoreCatalog() {
+      const badge = document.getElementById("extStoreSummaryBadge");
+      const grid = document.getElementById("extStoreGrid");
+      try {
+        const res = await fetch("/api/extensions/store");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        extStoreItems = Array.isArray(data.extensions) ? data.extensions : [];
+        if (badge) {
+          badge.textContent = `${data.installed_count || 0} installed · ${data.connected_count || 0} live`;
+          badge.className = "badge " + ((data.connected_count || 0) > 0 ? "b-pass" : "b-a");
+        }
+        renderExtStoreGrid();
+      } catch (err) {
+        if (badge) {
+          badge.textContent = "Catalog unavailable";
+          badge.className = "badge b-warn";
+        }
+        if (grid) {
+          grid.innerHTML = `<div style="color:#fca5a5;font-size:13px;padding:14px;">Could not load Extension Store: ${escHtml(err.message)}</div>`;
+        }
+      }
+    }
+
+    async function installStoreExtension(payload, triggerBtn = null) {
+      const msgEl = document.getElementById("extStoreCustomMsg");
+      const run = async () => {
+        const res = await fetch("/api/extensions/store/install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({ detail: res.statusText }));
+        if (!res.ok) {
+          const detail = data.detail || res.statusText || "Install failed";
+          if (msgEl) {
+            msgEl.style.color = "#fca5a5";
+            msgEl.textContent = detail;
+          }
+          showToast("Extension install failed", detail, "error");
+          return false;
+        }
+        if (data.store && Array.isArray(data.store.extensions)) {
+          extStoreItems = data.store.extensions;
+          const badge = document.getElementById("extStoreSummaryBadge");
+          if (badge) {
+            badge.textContent = `${data.store.installed_count || 0} installed · ${data.store.connected_count || 0} live`;
+            badge.className = "badge " + ((data.store.connected_count || 0) > 0 ? "b-pass" : "b-a");
+          }
+        }
+        renderExtStoreGrid();
+        await fetchExtensions();
+        await fetchPipelines();
+        const liveTxt = data.connected ? "Connected live ✓" : "Added (start its HTTP server to go live)";
+        if (msgEl) {
+          msgEl.style.color = "var(--green)";
+          msgEl.textContent = `${data.id}: ${liveTxt}`;
+        }
+        showToast("Extension added", `${data.id} — ${liveTxt}`, "ok");
+        return true;
+      };
+      return triggerBtn ? withButtonBusy(triggerBtn, "Adding…", run) : run();
+    }
+
+    async function removeStoreExtension(extId, label = null, triggerBtn = null) {
+      const item = extStoreItems.find(x => x.id === extId) || extensionsList.find(x => x.id === extId);
+      const isBundled = item ? (item.bundled === true || item.source === "official") : false;
+      const niceName = label || item?.name || extId;
+      const confirmMsg = isBundled
+        ? `Remove "${niceName}" from your workspace? You can re-add this Official extension anytime from the Extension Store.`
+        : `Remove "${niceName}" (${item?.url || extId}) from OrbitScan Studio?`;
+      if (!window.confirm(confirmMsg)) return false;
+
+      const run = async () => {
+        const res = await fetch(`/api/extensions/store/${encodeURIComponent(extId)}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({ detail: res.statusText }));
+        if (!res.ok) {
+          showToast("Remove failed", data.detail || res.statusText, "error");
+          return false;
+        }
+        if (selectedExtId === extId) selectedExtId = null;
+        if (data.store && Array.isArray(data.store.extensions)) {
+          extStoreItems = data.store.extensions;
+          const badge = document.getElementById("extStoreSummaryBadge");
+          if (badge) {
+            badge.textContent = `${data.store.installed_count || 0} installed · ${data.store.connected_count || 0} live`;
+            badge.className = "badge " + ((data.store.connected_count || 0) > 0 ? "b-pass" : "b-a");
+          }
+        }
+        renderExtStoreGrid();
+        await fetchExtensions();
+        await fetchPipelines();
+        showToast("Extension removed", `${niceName} removed from workspace.`, "ok");
+        return true;
+      };
+      return triggerBtn ? withButtonBusy(triggerBtn, "Removing…", run) : run();
+    }
+
+    function renderExtStoreGrid() {
+      const grid = document.getElementById("extStoreGrid");
+      if (!grid) return;
+      const q = (document.getElementById("extStoreSearch")?.value || "").trim().toLowerCase();
+      const filtered = extStoreItems.filter(item => {
+        if (extStoreFilter === "official" && item.tier !== "official") return false;
+        if (extStoreFilter === "community" && item.tier !== "community" && item.tier !== "custom") return false;
+        if (extStoreFilter === "installed" && !item.installed) return false;
+        if (!q) return true;
+        const hay = [
+          item.id, item.name, item.description, item.author, item.category,
+          ...(Array.isArray(item.tags) ? item.tags : []),
+        ].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+
+      if (!filtered.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:var(--muted);padding:26px 12px;font-size:13px;">No extensions match this filter. Try clearing the search or connect a custom HTTP extension below.</div>`;
+        return;
+      }
+
+      grid.innerHTML = "";
+      filtered.forEach(item => {
+        const card = document.createElement("div");
+        card.className = "ext-store-card" + (item.installed ? " installed" : "");
+        const tierLabel = item.tier === "official" ? "★ Official" : (item.tier === "custom" ? "🔌 Custom" : "🌐 Community");
+        const tierClass = item.tier === "official" ? "b-a" : (item.tier === "custom" ? "b-muted" : "b-warn");
+        const statusLabel = item.connected ? "● Live" : (item.installed ? "✓ Installed" : "Available");
+        const statusClass = item.connected ? "b-pass" : (item.installed ? "b-a" : "b-muted");
+        const tagsHtml = (item.tags || []).slice(0, 5).map(t => `<span class="ext-store-tag">#${escHtml(t)}</span>`).join("");
+        const safeRepo = item.repo_url && /^https?:\/\//i.test(item.repo_url) ? item.repo_url : null;
+        const showUrlEditor = !item.installed && !item.bundled;
+        const urlInputId = `storeUrl_${item.id.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+
+        card.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <span style="font-size:22px;line-height:1;">${escHtml(item.icon || "🔌")}</span>
+                <div style="min-width:0;">
+                  <div style="font-weight:800;font-size:13.5px;color:var(--text);line-height:1.25;">${escHtml(item.name || item.id)}</div>
+                  <div style="font-size:11px;color:var(--muted);margin-top:2px;">${escHtml(item.author || "Community")} · v${escHtml(item.version || "1.0.0")} · ${escHtml(item.license || "OSS")}</div>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
+                <span class="badge ${tierClass}">${tierLabel}</span>
+                <span class="badge ${statusClass}">${statusLabel}</span>
+              </div>
+            </div>
+            <div style="font-size:12px;color:#cbd5e1;line-height:1.45;">${escHtml(item.description || "")}</div>
+            ${tagsHtml ? `<div class="ext-store-tags">${tagsHtml}</div>` : ""}
+            ${showUrlEditor ? `
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <label for="${urlInputId}" style="font-size:11px;color:var(--muted);font-weight:600;">Extension Endpoint URL</label>
+                <input id="${urlInputId}" type="url" value="${escHtml(item.default_url || "")}" placeholder="http://127.0.0.1:8560" style="font-size:11.5px;padding:6px 9px;" />
+              </div>
+            ` : (item.url ? `<div style="font-size:11px;color:var(--cyan);font-family:ui-monospace,monospace;word-break:break-all;">${escHtml(item.url)}</div>` : "")}
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.14);">
+            <div>
+              ${safeRepo ? `<a class="link-btn sm" href="${escHtml(safeRepo)}" target="_blank" rel="noopener noreferrer" style="font-size:11px;padding:4px 8px;">Docs / Repo ↗</a>` : `<span style="font-size:11px;color:var(--muted);">${escHtml(item.category || "plugin")}</span>`}
+            </div>
+            <div class="row-auto" style="gap:6px;" data-store-actions="${escHtml(item.id)}"></div>
+          </div>
+        `;
+
+        const actionsEl = card.querySelector("[data-store-actions]");
+        if (item.installed) {
+          if (item.removable === false) {
+            const envTag = document.createElement("span");
+            envTag.className = "badge b-muted";
+            envTag.textContent = "Env-Managed";
+            actionsEl.appendChild(envTag);
+          } else {
+            const btnRem = document.createElement("button");
+            btnRem.type = "button";
+            btnRem.className = "sm danger";
+            btnRem.textContent = "🗑 Remove";
+            btnRem.addEventListener("click", () => removeStoreExtension(item.id, item.name, btnRem));
+            actionsEl.appendChild(btnRem);
+          }
+        } else {
+          const btnAdd = document.createElement("button");
+          btnAdd.type = "button";
+          btnAdd.className = "sm primary";
+          btnAdd.textContent = item.bundled ? "+ Add Back" : "+ Add Extension";
+          btnAdd.addEventListener("click", () => {
+            const payload = { id: item.id };
+            if (showUrlEditor) {
+              const urlVal = card.querySelector(`#${CSS.escape(urlInputId)}`)?.value?.trim();
+              if (urlVal) payload.url = urlVal;
+            }
+            installStoreExtension(payload, btnAdd);
+          });
+          actionsEl.appendChild(btnAdd);
+        }
+        grid.appendChild(card);
+      });
+    }
+
+    async function openExtStoreModal() {
+      extStoreModal?.classList.add("show");
+      const msgEl = document.getElementById("extStoreCustomMsg");
+      if (msgEl) msgEl.textContent = "";
+      await fetchExtStoreCatalog();
+      document.getElementById("extStoreSearch")?.focus();
+    }
+
+    document.getElementById("btnOpenExtStore")?.addEventListener("click", openExtStoreModal);
+    document.getElementById("btnEmptyOpenExtStore")?.addEventListener("click", openExtStoreModal);
+    document.getElementById("btnSidebarOpenExtStore")?.addEventListener("click", openExtStoreModal);
+    document.getElementById("btnCloseExtStore")?.addEventListener("click", closeExtStoreModal);
+    document.getElementById("btnRefreshExtStore")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Refreshing…", fetchExtStoreCatalog));
+    extStoreModal?.addEventListener("click", (e) => {
+      if (e.target === extStoreModal) closeExtStoreModal();
+    });
+    document.getElementById("extStoreSearch")?.addEventListener("input", renderExtStoreGrid);
+    document.querySelectorAll("#extStoreFilters button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        extStoreFilter = btn.dataset.storeFilter || "all";
+        document.querySelectorAll("#extStoreFilters button").forEach(b => {
+          b.className = b === btn ? "sm primary" : "sm ghost";
+        });
+        renderExtStoreGrid();
+      });
+    });
+    document.getElementById("btnExtStoreInstallCustom")?.addEventListener("click", async (e) => {
+      const urlInput = document.getElementById("extStoreCustomUrl");
+      const nameInput = document.getElementById("extStoreCustomName");
+      const msgEl = document.getElementById("extStoreCustomMsg");
+      const url = (urlInput?.value || "").trim();
+      const name = (nameInput?.value || "").trim();
+      if (!url) {
+        if (msgEl) {
+          msgEl.style.color = "#fbbf24";
+          msgEl.textContent = "Enter an http:// or https:// URL for your extension server.";
+        }
+        urlInput?.focus();
+        return;
+      }
+      const ok = await installStoreExtension({ url, name: name || undefined }, e.currentTarget);
+      if (ok && urlInput) {
+        urlInput.value = "";
+        if (nameInput) nameInput.value = "";
+      }
+    });
+    document.getElementById("btnRemoveSelectedExt")?.addEventListener("click", async (e) => {
+      const extId = e.currentTarget.dataset.extId || selectedExtId;
+      if (!extId) return;
+      const ext = extensionsList.find(x => x.id === extId);
+      await removeStoreExtension(extId, ext?.name || extId, e.currentTarget);
+    });
 
     // -----------------------------------------------------------------------
     // MULTI-STEP EXTENSION PIPELINE BUILDER & RUNNER (/api/pipelines)
