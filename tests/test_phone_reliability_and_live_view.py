@@ -274,8 +274,6 @@ assert.strictEqual(d({ expanded: false, wasOnline: true, online: true, offlineMs
 // A real disconnect reopens it
 const gone = d({ expanded: false, wasOnline: true, online: false, offlineMs: 4000 });
 assert.deepStrictEqual(gone, { expanded: true, settledOnline: false, reconnecting: false });
-// Switching to a part with no phone shows the QR code at once
-assert.strictEqual(d({ expanded: false, wasOnline: true, online: false, offlineMs: 0, switchedSession: true }).expanded, true);
 // The user may close it while offline
 assert.strictEqual(d({ expanded: false, wasOnline: false, online: false, offlineMs: 9000 }).expanded, false);
 """

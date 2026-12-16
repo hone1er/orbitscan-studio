@@ -76,6 +76,8 @@ chmod +x start_orbitscan.sh
 
 ### 3. Pick Mode → Scan → Build Watertight STL → CAD / Extensions
 
+Each part you scan is its own **project**. Click **+ New** in the header for the next part, or the project name to reopen an older one. Studio and your phone always show the same open project.
+
 1. **Open `https://localhost:8443`** — the **3-Step Onboarding Wizard** configures your Scan Mode & Default 3D Printer (Step 1), optional AI & CAD Connector (Step 2), and **Connect iPhone Last** (Step 3: **USB-C Direct** or **Local Wi-Fi**) right when you're ready to shoot.
 2. **Choose your capture mode:**
    - **Handheld (No-Mat):** Just walk around your part with iPhone Safari (`/phone`), `orbitscan-ios`, or drop 48 MP AirDrop photos (`+ Import 48MP Photos`) — then enter **1 Known Dimension (mm)** in the 3D Viewport to lock true-millimeter scale.

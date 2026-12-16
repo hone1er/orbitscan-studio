@@ -54,6 +54,7 @@ from backend.security import (
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
     cancel_jobs_for_scan,
+    has_active_job_for_scan,
     router as cad_agent_router,
 )
 from backend.cad_cleanup import cleanup_scan_for_cad_print
@@ -68,7 +69,7 @@ from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_m
 from backend import notifier
 from backend.notifier import router as notifier_router
 from backend import pipelines
-from backend.pipelines import router as pipelines_router
+from backend.pipelines import forget_session_runs, router as pipelines_router
 from backend.photometric_stereo import process_photometric_stereo_files
 from backend.print_kits import (
     detect_local_slicers,
@@ -1977,6 +1978,8 @@ def _list_sessions_sync() -> List[Dict]:
                     "best_stl_filename": handoff["best_stl"]["filename"] if handoff["best_stl"] else None,
                     "dimensions_mm": handoff["dimensions_mm"],
                     "calibrated": handoff["calibrated"],
+                    "is_empty": _project_is_empty(sid, data),
+                    "activity": _project_activity(sid),
                 })
             except Exception:
                 continue
@@ -2002,8 +2005,115 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Projects: one scan session = one project, and exactly one project is open at a time.
+# Every Studio page and every paired phone follows the open project.
+# ---------------------------------------------------------------------------
+def _workspace_path() -> Path:
+    return SCANS_DIR / "_workspace.json"
+
+
+def _open_project_id() -> Optional[str]:
+    try:
+        project_id = json.loads(_workspace_path().read_text(encoding="utf-8")).get("open_project_id")
+        return project_id if (_session_dir(str(project_id or "")) / "session.json").is_file() else None
+    except (OSError, ValueError, AttributeError, HTTPException):
+        return None
+
+
+def _set_open_project_id(project_id: Optional[str]) -> None:
+    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SCANS_DIR / f"_workspace.{uuid.uuid4().hex[:8]}.tmp"
+    tmp.write_text(json.dumps({"open_project_id": project_id}), encoding="utf-8")
+    tmp.replace(_workspace_path())
+
+
+def _project_activity(project_id: str) -> Optional[str]:
+    """What is running for this project right now, so background work stays visible in the Projects list."""
+    if hub.active_autoscan_session() == project_id:
+        return "scanning"
+    if (hub.active_jobs.get(project_id) or {}).get("status") == "running":
+        return "building"
+    if has_active_job_for_scan(project_id):
+        return "cad"
+    return None
+
+
+def _project_is_empty(project_id: str, data: Dict) -> bool:
+    """True only when nothing was ever captured, imported or produced, and no phone still holds photos for it."""
+    if any(data.get(k) for k in (
+        "frames", "metrology", "reference_photos", "cad_rebuild", "cad_cleanup", "dual_pass_stitch", "photometric_stereo",
+    )):
+        return False
+    if _project_activity(project_id):
+        return False
+    if any(meta.get("pending_uploads") for meta in hub.clients.get(project_id, {}).values()):
+        return False
+    sdir = _session_dir(project_id)
+    return not any(d.is_dir() and any(d.iterdir()) for d in (sdir / "frames", sdir / "output", sdir / "cad_job"))
+
+
+def _require_rig_idle_for_switch(project_id: Optional[str]) -> None:
+    scanning = hub.active_autoscan_session()
+    if scanning and scanning != project_id:
+        raise HTTPException(
+            status_code=409,
+            detail="A motorized scan is running. Stop it or let it finish before switching projects.",
+        )
+
+
+async def _open_project(project_id: str) -> Dict:
+    data = _load_session(project_id)
+    _require_rig_idle_for_switch(project_id)
+    previous = _open_project_id()
+    if previous != project_id and previous in hub.live_view_sessions:
+        # The camera stays on screen when the phone moves along
+        hub.live_view_sessions.discard(previous)
+        hub.live_view_sessions.add(project_id)
+    _set_open_project_id(project_id)
+    message = {"type": "project_opened", "session_id": project_id, "session_name": data["name"]}
+    await asyncio.gather(*(hub.broadcast(sid, message) for sid in list(hub.clients)))
+    return {"id": project_id, "name": data["name"]}
+
+
+@app.get("/api/projects/current")
+async def current_project() -> Dict:
+    project_id = _open_project_id()
+    return {"id": project_id, "name": _load_session(project_id)["name"] if project_id else None}
+
+
+@app.post("/api/projects/new")
+async def new_project(payload: Dict) -> Dict:
+    """Start a project and open it everywhere. Reuses the open project only if it is completely empty."""
+    _require_rig_idle_for_switch(None)
+    now = datetime.now()
+    payload = {**payload, "name": str(payload.get("name") or "").strip() or f"Project {now:%b} {now.day}, {now:%H:%M}"}
+    current = _open_project_id()
+    if current:
+        async with hub.session_lock(current):
+            if _project_is_empty(current, _load_session(current)):
+                _save_session(current, _blank_session(current, payload))
+                return await _open_project(current)
+    return await _open_project((await create_session(payload))["id"])
+
+
+@app.post("/api/projects/{session_id}/open")
+async def open_project(session_id: str) -> Dict:
+    return await _open_project(session_id)
+
+
 @app.post("/api/sessions")
 async def create_session(payload: Dict) -> Dict:
+    session_id = f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    data = _blank_session(session_id, payload)
+    sdir = _session_dir(session_id)
+    (sdir / "frames").mkdir(parents=True, exist_ok=True)
+    (sdir / "thumbs").mkdir(parents=True, exist_ok=True)
+    _save_session(session_id, data)
+    return data
+
+
+def _blank_session(session_id: str, payload: Dict) -> Dict:
     name = str(payload.get("name") or f"Plastic Part {datetime.now().strftime('%H:%M')}").strip()
     mat_preset = str(payload.get("mat_preset") or "standard")
     if mat_preset not in PRESETS:
@@ -2016,12 +2126,7 @@ async def create_session(payload: Dict) -> Dict:
     if not (0.8 <= printer_scale_factor <= 1.2):
         printer_scale_factor = 1.0
     auto_pipeline = _normalize_auto_pipeline(payload.get("auto_pipeline"))
-    session_id = f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    sdir = _session_dir(session_id)
-    (sdir / "frames").mkdir(parents=True, exist_ok=True)
-    (sdir / "thumbs").mkdir(parents=True, exist_ok=True)
-
-    data = {
+    return {
         "id": session_id,
         "name": name,
         "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -2036,8 +2141,6 @@ async def create_session(payload: Dict) -> Dict:
         "reconstruction": {"status": "idle", "progress": 0.0, "log": []},
         "metrology": None,
     }
-    _save_session(session_id, data)
-    return data
 
 
 @app.get("/api/sessions/{session_id}")
@@ -2125,7 +2228,8 @@ async def delete_session(session_id: str) -> Dict:
         await asyncio.to_thread(shutil.rmtree, sdir)
         hub.active_jobs.pop(session_id, None)
         hub.auto_scans.pop(session_id, None)
-        hub.clients.pop(session_id, None)
+    # Connected phones and pages stay registered, so they hear which project is opened next
+    await forget_session_runs(session_id)
 
     return {"ok": True, "deleted": session_id}
 
@@ -2143,6 +2247,11 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
         data = _load_session(session_id)
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
+        if "name" in payload:
+            name = str(payload["name"] or "").strip()[:120]
+            if not name:
+                raise HTTPException(status_code=400, detail="A project needs a name")
+            data["name"] = name
         if "mat_preset" in payload and payload["mat_preset"] in PRESETS:
             data["mat_preset"] = payload["mat_preset"]
         if "printer_scale_factor" in payload:
@@ -4629,6 +4738,12 @@ async def websocket_endpoint(
 
     await hub.broadcast_devices(session_id)
     await hub.sync_live_view(session_id)
+    open_id = _open_project_id()
+    if open_id and open_id != session_id:
+        # A phone or page coming back after another project was opened
+        await ws.send_text(json.dumps({
+            "type": "project_opened", "session_id": open_id, "session_name": _load_session(open_id)["name"],
+        }))
 
     last_live_frame_at = 0.0
     try:

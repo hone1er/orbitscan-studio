@@ -785,7 +785,7 @@
     const btnTrigger = document.getElementById("btnTriggerBoth");
 
     if (sessionId) {
-      document.getElementById("gateMeta").textContent = `Streams to 🖥 Mac · Session ${sessionId}`;
+      document.getElementById("gateMeta").textContent = `Streams to 🖥 Mac`;
       document.getElementById("gateTitle").textContent = "1-Phone 48MP Precision Scanner";
       document.getElementById("gateDesc").textContent = "Tap below to grant camera access, mount in your motorized rig or orbit Low (~20°), Mid (~40°), and High (~58°) rings.";
       benchQuickForm.style.display = "none";
@@ -1330,12 +1330,27 @@
       wsConnected = false;
     }
 
+    /** Another project was opened in Studio: new photos go there. Photos already taken keep their own project. */
+    function followOpenProject(id, name) {
+      if (!id || id === sessionId) return;
+      sessionId = id;
+      shotsTaken = 0;
+      shotPill.textContent = "0 shots";
+      document.getElementById("gateMeta").textContent = `Project: ${name}`;
+      history.replaceState(null, "", `?session=${encodeURIComponent(id)}`);
+      doneOverlay.classList.remove("show");
+      hideBuildProgress();
+      updateFinishButton();
+      showToast(`Now scanning: ${name}`, { sub: "Opened in Studio", tone: "info" });
+      connectWS();
+    }
+
     function connectWS() {
       disconnectWS();
       if (!sessionId) {
         connDot.className = "dot";
-        syncText.textContent = "No session";
-        connBannerText.textContent = "Missing ?session= ID. Rescan the QR code from Mac Studio.";
+        syncText.textContent = "No project";
+        connBannerText.textContent = "No project chosen. Rescan the QR code from Mac Studio.";
         connBanner.classList.add("show");
         updateShutterButton();
         return;
@@ -1396,6 +1411,8 @@
             if (pillEl) pillEl.title = `Connected to Mac (${Math.round(rttMs)}ms RTT) — tap to re-sync`;
             sendDeviceStatus(true);
           }
+        } else if (msg.type === "project_opened") {
+          followOpenProject(msg.session_id, msg.session_name);
         } else if (msg.type === "fire_shutter") {
           scheduleSyncedCapture(msg.pair_id, msg.fire_at_server_ms);
         } else if (msg.type === "set_torch") {
@@ -1626,7 +1643,7 @@
           updateUploadQueueUI();
           try {
             const rec = await uploadSingleFrameTask(item);
-            shotsTaken += 1;
+            if (item.targetSessionId === sessionId) shotsTaken += 1;
             shotPill.textContent = `${shotsTaken} shot${shotsTaken === 1 ? "" : "s"}`;
             const mk = rec.analysis?.pose?.detected_markers ?? 0;
             const el = rec.analysis?.pose?.elevation_deg;
@@ -1677,7 +1694,7 @@
     async function captureAndUpload(pairId, skewMs) {
       if (isCapturing) return;
       if (!sessionId) {
-        showToast("Cannot upload: missing session ID", { tone: "error" });
+        showToast("No project is open. Rescan the QR code from Studio.", { tone: "error" });
         return;
       }
       if (!stream || !video.videoWidth) {
@@ -1814,22 +1831,21 @@
       const rawMode = document.getElementById("benchMatPresetSelect").value || "handheld";
       const matPreset = rawMode === "handheld" ? "standard" : rawMode;
       const createRes = await withTimeout(
-        fetch("/api/sessions", {
+        fetch("/api/projects/new", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: partName,
             mat_preset: matPreset,
-            capture_mode: "single",
           }),
         }),
         10000,
-        "Create scan session"
+        "Create project"
       );
-      if (!createRes.ok) throw new Error(`Could not create session (HTTP ${createRes.status})`);
+      if (!createRes.ok) throw new Error(`Could not create project (HTTP ${createRes.status})`);
       const created = await createRes.json();
       sessionId = created.id;
-      document.getElementById("gateMeta").textContent = `Session: ${created.name}`;
+      document.getElementById("gateMeta").textContent = `Project: ${created.name}`;
       return sessionId;
     }
 
@@ -1841,7 +1857,7 @@
           await ensureBenchSession();
           nativeCamInput.click();
         } catch (err) {
-          startError.textContent = `Could not start session: ${err.message}`;
+          startError.textContent = `Could not start project: ${err.message}`;
           startError.style.display = "block";
         }
       });
@@ -1863,7 +1879,7 @@
           }
           nativeCamInput.value = "";
           nativeCamBtn.textContent = `📷 Add More Native Photos (${shotSequence} sent)`;
-          document.getElementById("gateMeta").textContent = `Session ready · ${shotSequence} photo(s) streaming to Mac`;
+          document.getElementById("gateMeta").textContent = `${shotSequence} photo(s) streaming to Mac`;
           updateUploadQueueUI();
           pumpUploadQueue();
           showToast(`Uploading ${files.length} native photo(s)…`, { sub: "Tap Native Camera again to add more angles", tone: "pass" });
@@ -2446,8 +2462,7 @@
     document.getElementById("btnScanNextPart").addEventListener("click", () => {
       doneOverlay.classList.remove("show");
       hideBuildProgress();
-      uploadQueue.length = 0;
-      failedUploadsCount = 0;
+      // Photos still waiting to upload keep going to the part they were taken for
       sessionId = "";
       shotsTaken = 0;
       shotSequence = 0;

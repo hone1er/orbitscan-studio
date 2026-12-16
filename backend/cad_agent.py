@@ -730,7 +730,14 @@ def _require_cad_agent_mutation_gate(request: Request) -> None:
             )
 
 
-def _build_status_payload() -> Dict[str, Any]:
+def has_active_job_for_scan(scan_id: str) -> bool:
+    return any(
+        job.get("scan_id") == scan_id and str(job.get("status") or "").lower() in ("running", "waiting_input")
+        for job in _JOBS.values()
+    )
+
+
+def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
     raw = _load_raw_config()
     cad_adapters = list_cad_adapters(raw["cad_adapter"], raw.get("cad_settings"))
     direct_adapters = [a["id"] for a in cad_adapters if a.get("supports_direct_script")]
@@ -766,7 +773,8 @@ def _build_status_payload() -> Dict[str, Any]:
             "compatible_adapters": compatible,
         })
     _load_persisted_jobs()
-    recent_jobs = sorted(_JOBS.values(), key=lambda j: j.get("created_at", ""), reverse=True)[:20]
+    jobs = [j for j in _JOBS.values() if scan_id is None or j.get("scan_id") == scan_id]
+    recent_jobs = sorted(jobs, key=lambda j: j.get("created_at", ""), reverse=True)[:20]
     if claude_detected:
         rec_provider = "claude_code"
     elif opencode_detected:
@@ -3129,8 +3137,9 @@ async def _run_cad_agent_job(
 # FastAPI Routes
 # ---------------------------------------------------------------------------
 @router.get("/status")
-async def api_cad_agent_status() -> Dict[str, Any]:
-    return _build_status_payload()
+async def api_cad_agent_status(scan_id: Optional[str] = None) -> Dict[str, Any]:
+    """`scan_id` limits `recent_jobs` to one project."""
+    return _build_status_payload(scan_id)
 
 
 @router.post("/config", dependencies=[Depends(_require_cad_agent_mutation_gate)])

@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Projects:** One scan is one project, and one project is open at a time. The header shows its name and is the only place to switch; every tab, the 3D view, CAD jobs, pipeline runs and extension jobs show that project only. **Projects** lists everything you have scanned, to reopen, rename or delete.
+- **Every window and phone follows the open project.** Photos already taken stay with the project they were taken for.
+
+### Changed
+- The separate scan dropdowns in the Scan, CAD, Extensions and Pipelines panels, and Part History, are gone.
+- Importing a mesh starts its own project instead of adding to the open one.
+- Switching projects is refused while a motorized scan is running.
+
 ---
 
 ## [3.0.0-alpha.2] - 2026-12-15 — Audited Alpha Release (Peer Sign-Off)
