@@ -348,6 +348,10 @@ class HubState:
         # (session_id, pair_id) -> list of uploaded frame dicts + asyncio.Event waiter
         self.upload_waiters: Dict[tuple[str, str], tuple[asyncio.Event, List[Dict]]] = {}
         # Per-(event_loop, session_id) asyncio locks to serialize session.json read-modify-write safely
+        # (session_id, upload_id) -> lock held while that upload is processed, so a phone retry never adds a photo twice
+        self.upload_id_locks: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = weakref.WeakValueDictionary()
+        # Sessions whose live camera view is switched on (frames are relayed only while a Studio page is open)
+        self.live_view_sessions: Set[str] = set()
         self._session_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
         # Cached Swift engine --check result: (mtime, checked_monotonic, ready)
         self._swift_check_cache: Optional[tuple[float, float, bool]] = None
@@ -625,8 +629,70 @@ class HubState:
                     "clock_offset_ms": meta.get("clock_offset_ms"),
                     "resolution": meta.get("resolution"),
                     "ready": meta.get("ready", False),
+                    "supports_live_view": bool(meta.get("supports_live_view")),
+                    "pending_uploads": int(meta.get("pending_uploads") or 0),
                 })
         return devices
+
+    async def broadcast_devices(self, session_id: str) -> None:
+        await self.broadcast(session_id, {
+            "type": "devices_updated",
+            "devices": self.connected_devices(session_id),
+            "live_view": session_id in self.live_view_sessions,
+        })
+
+    def upload_id_lock(self, session_id: str, upload_id: str) -> asyncio.Lock:
+        key = (session_id, upload_id)
+        lock = self.upload_id_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self.upload_id_locks[key] = lock
+        return lock
+
+    def studio_addresses(self) -> List[str]:
+        """Every base URL a paired phone can use to reach this Studio (USB-C first, then Wi-Fi, then .local)."""
+        hosts: List[str] = []
+        for host in (self.usb_ip, self.lan_ip, _mdns_hostname()):
+            if host and host not in ("127.0.0.1", "localhost") and host not in hosts:
+                hosts.append(host)
+        return [f"{self.protocol}://{host}:{self.port}" for host in hosts]
+
+    def live_view_active(self, session_id: str) -> bool:
+        """Live view runs only when switched on AND someone has the Studio page open to watch it."""
+        return session_id in self.live_view_sessions and any(
+            meta.get("role") == "studio" for meta in self.clients.get(session_id, {}).values()
+        )
+
+    async def sync_live_view(self, session_id: str) -> None:
+        """Tell each phone that supports live view to start or stop, only when its instruction changes."""
+        active = self.live_view_active(session_id)
+        text = json.dumps({"type": "set_live_view", "enabled": active})
+        for ws, meta in list(self.clients.get(session_id, {}).items()):
+            if not meta.get("supports_live_view") or meta.get("live_view_sent") == active:
+                continue
+            meta["live_view_sent"] = active
+            try:
+                await asyncio.wait_for(ws.send_text(text), timeout=2.5)
+            except Exception:
+                meta["live_view_sent"] = None
+
+    def relay_live_frame(self, session_id: str, frame: bytes) -> None:
+        """Hand the newest preview frame to each Studio page. Slow pages skip frames; nothing is queued or saved."""
+        for ws, meta in list(self.clients.get(session_id, {}).items()):
+            if meta.get("role") != "studio":
+                continue
+            meta["live_latest"] = frame
+            task = meta.get("live_task")
+            if task is None or task.done():
+                meta["live_task"] = asyncio.create_task(self._send_live_frames(ws, meta))
+
+    @staticmethod
+    async def _send_live_frames(ws: WebSocket, meta: Dict) -> None:
+        while (frame := meta.pop("live_latest", None)) is not None:
+            try:
+                await asyncio.wait_for(ws.send_bytes(frame), timeout=2.5)
+            except Exception:
+                return
 
     async def broadcast(self, session_id: str, payload: Dict, roles: Optional[Set[str]] = None) -> None:
         conns = list(self.clients.get(session_id, {}).items())
@@ -768,6 +834,9 @@ def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
 
 
 MAX_WS_CONNECTIONS = 32
+MAX_LIVE_FRAME_BYTES = 512 * 1024
+MIN_LIVE_FRAME_INTERVAL_S = 0.05
+_UPLOAD_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 MAX_SSE_SUBSCRIBERS = 32
 MAX_RIG_DISCOVER_EXTRA_URLS = 16
 DEFAULT_REPO_URL = "https://github.com/hone1er/orbitscan-studio"
@@ -1971,6 +2040,7 @@ async def get_session(session_id: str) -> Dict:
     data["coverage"] = compute_coverage_radar(data.get("frames", []))
     devices = hub.connected_devices(session_id)
     data["connected_devices"] = devices
+    data["live_view"] = session_id in hub.live_view_sessions
     data["coaching"] = _compute_scan_coaching(data, devices)
     data["rig"] = hub.rig.status_dict()
     data["auto_scan"] = hub.auto_scans.get(session_id)
@@ -2090,6 +2160,19 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
     return data
 
 
+def _validate_upload_id(raw: str) -> str:
+    """Phone-generated unique ID per photo; lets the phone safely resend when it never saw our reply."""
+    upload_id = (raw or "").strip()
+    if upload_id and not _UPLOAD_ID_RE.fullmatch(upload_id):
+        raise HTTPException(status_code=400, detail="Invalid upload_id")
+    return upload_id
+
+
+def _find_uploaded_frame(session_id: str, upload_id: str) -> Optional[Dict]:
+    frames = _load_session(session_id).get("frames", [])
+    return next((f for f in frames if f.get("upload_id") == upload_id), None)
+
+
 @app.post("/api/sessions/{session_id}/upload")
 async def upload_frame(
     session_id: str,
@@ -2100,6 +2183,27 @@ async def upload_frame(
     capture_skew_ms: float = Form(0.0),
     depth_file: Optional[UploadFile] = File(None),
     depth_meta: Optional[str] = Form(None),
+    upload_id: str = Form(""),
+) -> Dict:
+    args = (session_id, file, pair_id, device_name, capture_skew_ms, depth_file, depth_meta)
+    safe_upload_id = _validate_upload_id(upload_id)
+    if not safe_upload_id:
+        return await _ingest_frame(*args)
+    async with hub.upload_id_lock(session_id, safe_upload_id):
+        existing = _find_uploaded_frame(session_id, safe_upload_id)
+        return existing or await _ingest_frame(*args, upload_id=safe_upload_id)
+
+
+async def _ingest_frame(
+    session_id: str,
+    file: UploadFile,
+    pair_id: str,
+    device_name: str,
+    capture_skew_ms: float,
+    depth_file: Optional[UploadFile],
+    depth_meta: Optional[str],
+    *,
+    upload_id: str = "",
 ) -> Dict:
     data = _load_session(session_id)
     sdir = _session_dir(session_id)
@@ -2150,6 +2254,8 @@ async def upload_frame(
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
         "analysis": analysis,
     }
+    if upload_id:
+        frame_record["upload_id"] = upload_id
 
     # Serialize session.json read-modify-write under per-session lock so concurrent burst/focus uploads never clobber!
     async with hub.session_lock(session_id):
@@ -2982,8 +3088,27 @@ async def upload_focus_bracket(
     pair_id: str = Form(""),
     device_name: str = Form("iPhone 48MP Focus Stack"),
     align: bool = Form(True),
+    upload_id: str = Form(""),
 ) -> Dict:
     """Fuse 2–7 focus-bracketed macro shots into one crisp all-in-focus frame & add to session."""
+    args = (session_id, files, pair_id, device_name, align)
+    safe_upload_id = _validate_upload_id(upload_id)
+    if not safe_upload_id:
+        return await _ingest_focus_bracket(*args)
+    async with hub.upload_id_lock(session_id, safe_upload_id):
+        existing = _find_uploaded_frame(session_id, safe_upload_id)
+        return existing or await _ingest_focus_bracket(*args, upload_id=safe_upload_id)
+
+
+async def _ingest_focus_bracket(
+    session_id: str,
+    files: List[UploadFile],
+    pair_id: str,
+    device_name: str,
+    align: bool,
+    *,
+    upload_id: str = "",
+) -> Dict:
     if len(files) < 2 or len(files) > 9:
         raise HTTPException(status_code=400, detail="Provide between 2 and 9 focus-bracketed images.")
     data = _load_session(session_id)
@@ -3032,6 +3157,8 @@ async def upload_focus_bracket(
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
         "analysis": analysis,
     }
+    if upload_id:
+        frame_record["upload_id"] = upload_id
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         data["capture_mode"] = "single"
@@ -4490,14 +4617,30 @@ async def websocket_endpoint(
     }
     hub.clients.setdefault(session_id, {})[ws] = meta
 
-    await hub.broadcast(session_id, {
-        "type": "devices_updated",
-        "devices": hub.connected_devices(session_id),
-    })
+    await hub.broadcast_devices(session_id)
+    await hub.sync_live_view(session_id)
 
+    last_live_frame_at = 0.0
     try:
         while True:
-            raw = await ws.receive_text()
+            packet = await ws.receive()
+            if packet["type"] == "websocket.disconnect":
+                break
+            frame = packet.get("bytes")
+            if frame is not None:
+                # Binary packets are live-view JPEGs: relayed to open Studio pages, never written to disk
+                now = time.monotonic()
+                if (
+                    meta["role"] == "single"
+                    and len(frame) <= MAX_LIVE_FRAME_BYTES
+                    and frame[:3] == b"\xff\xd8\xff"
+                    and now - last_live_frame_at >= MIN_LIVE_FRAME_INTERVAL_S
+                    and hub.live_view_active(session_id)
+                ):
+                    last_live_frame_at = now
+                    hub.relay_live_frame(session_id, frame)
+                continue
+            raw = packet.get("text") or ""
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
@@ -4512,16 +4655,43 @@ async def websocket_endpoint(
                     "t0": msg.get("t0"),
                     "server_time_ms": _now_ms(),
                 }))
+                # Keep paired phones up to date on where to find Studio, e.g. after USB-C is plugged in
+                addresses = hub.studio_addresses()
+                if "addresses_sent" in meta and meta["addresses_sent"] != addresses:
+                    meta["addresses_sent"] = addresses
+                    await ws.send_text(json.dumps({"type": "studio_addresses", "addresses": addresses}))
+            elif mtype == "hello" and meta["role"] == "single":
+                # Native app handshake. Browsers and older clients never send it, so they see no new messages.
+                meta["supports_live_view"] = bool(msg.get("supports_live_view", False))
+                meta["addresses_sent"] = hub.studio_addresses()
+                try:
+                    session_data = _load_session(session_id)
+                except HTTPException:
+                    session_data = {}
+                await ws.send_text(json.dumps({
+                    "type": "studio_hello",
+                    "session_name": session_data.get("name"),
+                    "frame_count": len(session_data.get("frames", [])),
+                    "addresses": meta["addresses_sent"],
+                }))
+                await hub.broadcast_devices(session_id)
+                await hub.sync_live_view(session_id)
+            elif mtype == "set_live_view":
+                if bool(msg.get("enabled", False)):
+                    hub.live_view_sessions.add(session_id)
+                else:
+                    hub.live_view_sessions.discard(session_id)
+                await hub.broadcast_devices(session_id)
+                await hub.sync_live_view(session_id)
             elif mtype == "device_status":
                 meta["device_name"] = str(msg.get("device_name") or meta["device_name"])
                 meta["rtt_ms"] = msg.get("rtt_ms")
                 meta["clock_offset_ms"] = msg.get("clock_offset_ms")
                 meta["resolution"] = msg.get("resolution")
                 meta["ready"] = bool(msg.get("ready", True))
-                await hub.broadcast(session_id, {
-                    "type": "devices_updated",
-                    "devices": hub.connected_devices(session_id),
-                })
+                pending = msg.get("pending_uploads")
+                meta["pending_uploads"] = max(0, min(9999, pending)) if isinstance(pending, int) else 0
+                await hub.broadcast_devices(session_id)
             elif mtype == "trigger_capture":
                 # Low-latency 1-phone shutter trigger
                 try:
@@ -4558,10 +4728,8 @@ async def websocket_endpoint(
         pass
     finally:
         hub.clients.get(session_id, {}).pop(ws, None)
-        await hub.broadcast(session_id, {
-            "type": "devices_updated",
-            "devices": hub.connected_devices(session_id),
-        })
+        await hub.broadcast_devices(session_id)
+        await hub.sync_live_view(session_id)
 
 
 def run_server() -> None:
@@ -4570,6 +4738,8 @@ def run_server() -> None:
     load_repo_dotenv()
     host = os.environ.get("ORBITSCAN_HOST", "0.0.0.0").strip() or "0.0.0.0"
     port = int(os.environ.get("ORBITSCAN_PORT", "8443"))
+    # Notice within ~15 s when a phone drops off without saying goodbye (cable pulled, out of Wi-Fi range)
+    ws_keepalive: Dict[str, Any] = {"ws_ping_interval": 5.0, "ws_ping_timeout": 10.0}
     no_tls = os.environ.get("ORBITSCAN_NO_TLS", "0") == "1"
     hub.refresh_network_state(force=True)
     lan_ip = hub.lan_ip
@@ -4587,7 +4757,7 @@ def run_server() -> None:
     if no_tls:
         hub.protocol = "http"
         print(f"\n  OrbitScan Studio running at http://{lan_ip}:{port} (TLS disabled)\n")
-        uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=2)
+        uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=2, **ws_keepalive)
     else:
         cert_path, key_path, lan_ip = ensure_tls_certificate(
             CERTS_DIR,
@@ -4611,6 +4781,7 @@ def run_server() -> None:
             "ssl_keyfile": str(key_path),
             "log_level": "info",
             "timeout_graceful_shutdown": 2,
+            **ws_keepalive,
         }
         if "ssl_context_factory" in inspect.signature(uvicorn.Config.__init__).parameters:
             def _get_ips() -> tuple[str, List[str]]:

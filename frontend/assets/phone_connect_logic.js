@@ -226,7 +226,31 @@
     return { primary: primary, others: others };
   }
 
+  /**
+   * Decide whether the "connect your iPhone" details (QR code, Wi-Fi/USB-C switch, Safari guide) are open.
+   * They close when the phone connects and reopen when it has been gone for graceMs, so a brief drop does not
+   * flash the QR code. Between those moments the user's own choice is kept.
+   */
+  function decideConnectCard(input) {
+    const opts = input || {};
+    const graceMs = typeof opts.graceMs === "number" ? opts.graceMs : 4000;
+    const online = Boolean(opts.online);
+    const wasOnline = Boolean(opts.wasOnline);
+    if (online) {
+      return { expanded: wasOnline ? Boolean(opts.expanded) : false, settledOnline: true, reconnecting: false };
+    }
+    if (wasOnline && !opts.switchedSession && (opts.offlineMs || 0) < graceMs) {
+      return { expanded: Boolean(opts.expanded), settledOnline: true, reconnecting: true };
+    }
+    return {
+      expanded: wasOnline || opts.switchedSession ? true : Boolean(opts.expanded),
+      settledOnline: false,
+      reconnecting: false,
+    };
+  }
+
   return {
+    decideConnectCard: decideConnectCard,
     selectLikelyWifiCause: selectLikelyWifiCause,
     evaluateWifiStallState: evaluateWifiStallState,
     decideTransportTransition: decideTransportTransition,

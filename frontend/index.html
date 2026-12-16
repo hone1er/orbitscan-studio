@@ -246,6 +246,18 @@
     .qr-card img { width: 100%; border-radius: 8px; background: #fff; padding: 5px; }
     .qr-card .label-a { color: var(--cyan); font-weight: 700; font-size: 12.5px; }
     .qr-card .label-b { color: var(--amber); font-weight: 700; font-size: 12.5px; }
+    .phone-connect-details { display: flex; flex-direction: column; gap: 7px; }
+    .phone-connect-details[hidden] { display: none; }
+    .live-view { padding: 0 22px 18px; }
+    .live-view[hidden] { display: none; }
+    .live-view-stage {
+      position: relative; display: flex; align-items: center; justify-content: center; min-height: 200px;
+      background: #000; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    }
+    .live-view-stage canvas { display: block; max-width: 100%; max-height: 46vh; }
+    .live-view-note { position: absolute; color: #cbd5e1; font-size: 13px; padding: 0 16px; text-align: center; }
+    .live-view-note[hidden] { display: none; }
+    .live-view-caption { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
     .status-line { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
     .status-line.online { color: var(--green); font-weight: 600; }
 
@@ -1307,6 +1319,9 @@
               <span class="label-a">1-Phone Multi-Angle</span>
               <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
             </div>
+            <div id="statusPhone" class="status-line" role="status">Scan QR with your iPhone…</div>
+            <button type="button" id="btnTogglePhoneConnect" class="ghost sm" aria-expanded="true" aria-controls="phoneConnectDetails">Hide QR code</button>
+            <div id="phoneConnectDetails" class="phone-connect-details">
             <div class="usb-status-row">
               <span id="sidebarUsbBadge" class="badge b-muted">No USB-C</span>
               <button type="button" id="btnSidebarRefreshNet" class="ghost sm" style="padding:3px 9px;font-size:11px;min-height:28px;" aria-label="Refresh Wi-Fi and USB-C interfaces" title="Refresh Wi-Fi &amp; USB-C interfaces">↻</button>
@@ -1316,7 +1331,7 @@
               <button type="button" class="transport-btn" data-transport="usb">USB-C Direct</button>
               <button type="button" class="transport-btn" data-transport="mdns">.local</button>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);">Scan with iPhone Camera (open in <b>Safari</b>)</div>
+            <div style="font-size:11.5px;color:var(--muted);">Scan with the <b>OrbitScan app</b>, or with iPhone Camera (opens in <b>Safari</b>)</div>
             <div id="sidebarUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>
             <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
             <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
@@ -1324,7 +1339,6 @@
               <div>Plug in USB-C + tap Trust on iPhone (Personal Hotspot optional), then tap ↻</div>
             </div>
             <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
-            <div id="statusPhone" class="status-line">Scan QR with your iPhone…</div>
             <div id="wifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;" aria-live="polite"></div>
             <div class="cert-guide compact" aria-label="First-time Safari certificate guide">
               <div class="cert-guide-lead"><span class="safari-pill">Use Safari</span>Safari will say this connection is not private. That's expected: your Mac made its own certificate.</div>
@@ -1343,6 +1357,7 @@
                 </div>
               </div>
               <div class="cert-guide-note">Recommended: <b>Safari</b> (Brave and other browsers use different warning labels).</div>
+            </div>
             </div>
           </div>
           <div class="row" style="gap:8px;">
@@ -1532,6 +1547,7 @@
             <div class="row-auto">
               <button class="motor-hero-btn" id="btnHeroMotorizedScan" style="display:none;" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
+              <button type="button" id="btnLiveView" aria-pressed="false" aria-controls="liveViewPanel" title="See what your iPhone camera sees" hidden>Live View: Off</button>
               <select id="intervalSec" style="width:122px;" aria-label="Auto turntable interval">
                 <option value="3">Every 3s</option>
                 <option value="4" selected>Every 4s</option>
@@ -1544,6 +1560,13 @@
               <input type="file" id="fileInputA" multiple accept="image/*,.heic,.heif" style="display:none;" />
               <input type="file" id="fileInputMesh" accept=".obj,.stl,.ply,.3mf" style="display:none;" />
             </div>
+          </div>
+          <div id="liveViewPanel" class="live-view" hidden>
+            <div class="live-view-stage">
+              <canvas id="liveViewCanvas" width="4" height="3" role="img" aria-label="Live view from your iPhone camera"></canvas>
+              <div id="liveViewNote" class="live-view-note" role="status"></div>
+            </div>
+            <div class="live-view-caption">Low-resolution preview for framing. Photos are still taken and saved at full quality.</div>
           </div>
         </div>
 
@@ -3262,7 +3285,7 @@
     </div>
   </footer>
 
-  <script src="/assets/phone_connect_logic.js"></script>
+  <script src="/assets/phone_connect_logic.js?v=2"></script>
   <script type="module">
     let THREE = null, OrbitControls = null, STLLoader = null;
     let pendingStudioStlUrl = null;
@@ -4079,7 +4102,102 @@
       document.getElementById("coveragePct").textContent = `${Math.round(overall)}% 3-Ring`;
     }
 
-    function renderDevices(devices) {
+    // --- Connect card: closed while the phone is connected, reopened when it is really gone ---
+    let connectCardExpanded = true;
+    let connectCardSettledOnline = false;
+    let phoneOfflineSinceMs = 0;
+    let connectCardTimer = null;
+
+    function applyConnectCard() {
+      const details = document.getElementById("phoneConnectDetails");
+      const btn = document.getElementById("btnTogglePhoneConnect");
+      details.hidden = !connectCardExpanded;
+      document.getElementById("lanUrlHint").hidden = !connectCardExpanded;
+      btn.setAttribute("aria-expanded", String(connectCardExpanded));
+      btn.textContent = connectCardExpanded ? "Hide QR code" : "Show QR code";
+    }
+
+    function updateConnectCard({ switchedSession = false } = {}) {
+      clearTimeout(connectCardTimer);
+      if (lastPhoneConnected) phoneOfflineSinceMs = 0;
+      else if (!phoneOfflineSinceMs) phoneOfflineSinceMs = Date.now();
+      const offlineMs = phoneOfflineSinceMs ? Date.now() - phoneOfflineSinceMs : 0;
+      const wasOnline = connectCardSettledOnline;
+      const next = phoneConnectLogic.decideConnectCard({
+        expanded: connectCardExpanded, wasOnline, online: lastPhoneConnected, offlineMs, switchedSession,
+      });
+      connectCardExpanded = next.expanded;
+      connectCardSettledOnline = next.settledOnline;
+      if (next.reconnecting) {
+        document.getElementById("statusPhone").textContent = "Reconnecting to your iPhone…";
+        connectCardTimer = setTimeout(() => updateConnectCard(), 500);
+      } else if (wasOnline && !next.settledOnline && !switchedSession) {
+        document.getElementById("statusPhone").textContent = "iPhone disconnected. Open the OrbitScan app to reconnect, or scan the QR code.";
+      }
+      applyConnectCard();
+    }
+    document.getElementById("btnTogglePhoneConnect").addEventListener("click", () => {
+      connectCardExpanded = !connectCardExpanded;
+      applyConnectCard();
+    });
+
+    // --- Live view: newest preview frame only; a slow browser skips frames instead of falling behind ---
+    let liveViewOn = false;
+    let phoneSupportsLiveView = false;
+    let liveFrameDecoding = false;
+    let lastLiveFrameAtMs = 0;
+
+    function renderLiveViewNote() {
+      const note = document.getElementById("liveViewNote");
+      const fresh = Date.now() - lastLiveFrameAtMs < 3000;
+      note.hidden = fresh;
+      document.getElementById("liveViewCanvas").style.opacity = fresh ? "1" : "0.25";
+      if (!fresh) note.textContent = phoneSupportsLiveView ? "Waiting for the camera…" : "Waiting for your iPhone to reconnect…";
+    }
+
+    function renderLiveView() {
+      const btn = document.getElementById("btnLiveView");
+      const panel = document.getElementById("liveViewPanel");
+      btn.hidden = !phoneSupportsLiveView && !liveViewOn;
+      btn.setAttribute("aria-pressed", String(liveViewOn));
+      btn.textContent = `Live View: ${liveViewOn ? "On" : "Off"}`;
+      panel.hidden = !liveViewOn;
+      if (liveViewOn) renderLiveViewNote();
+      else lastLiveFrameAtMs = 0;
+    }
+    setInterval(() => { if (liveViewOn) renderLiveViewNote(); }, 1000);
+
+    async function drawLiveFrame(blob, sock) {
+      if (!liveViewOn || liveFrameDecoding || document.hidden) return;
+      liveFrameDecoding = true;
+      try {
+        const bmp = await createImageBitmap(blob);
+        if (studioWs === sock && liveViewOn) {
+          const canvas = document.getElementById("liveViewCanvas");
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+          }
+          canvas.getContext("2d").drawImage(bmp, 0, 0);
+          lastLiveFrameAtMs = Date.now();
+          renderLiveViewNote();
+        }
+        bmp.close();
+      } catch (_) {
+        // A damaged preview frame is skipped; the next one replaces it.
+      } finally {
+        liveFrameDecoding = false;
+      }
+    }
+    document.getElementById("btnLiveView").addEventListener("click", () => {
+      if (studioWs && studioWs.readyState === WebSocket.OPEN) {
+        studioWs.send(JSON.stringify({ type: "set_live_view", enabled: !liveViewOn }));
+      } else {
+        showToast("Studio is reconnecting", "Try Live View again in a moment.", "warn");
+      }
+    });
+
+    function renderDevices(devices, { liveView = false, switchedSession = false } = {}) {
       const wasConnected = lastPhoneConnected;
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
       lastPhoneConnected = Boolean(phone);
@@ -4089,7 +4207,9 @@
       if (phone) {
         elStatus.className = "status-line online";
         hideWifiHangHelp();
-        elStatus.textContent = `● Connected · ${phone.resolution || "48MP Ready"} · ${phone.rtt_ms ?? "--"}ms`;
+        const waiting = phone.pending_uploads || 0;
+        elStatus.textContent = `● Connected · ${phone.resolution || "48MP Ready"} · ${phone.rtt_ms ?? "--"}ms`
+          + (waiting ? ` · ${waiting} photo${waiting === 1 ? "" : "s"} still sending` : "");
         cue.className = "badge b-pass";
         cue.textContent = "Phone Connected ✓";
         if (obPhone) { obPhone.className = "badge b-pass"; obPhone.textContent = `iPhone Connected ✓ (${phone.resolution || "48MP"})`; }
@@ -4111,6 +4231,15 @@
           markWifiQrShown();
         }
       }
+      updateConnectCard({ switchedSession });
+      if (switchedSession) {
+        const canvas = document.getElementById("liveViewCanvas");
+        canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+        lastLiveFrameAtMs = 0;
+      }
+      liveViewOn = Boolean(liveView);
+      phoneSupportsLiveView = Boolean(phone?.supports_live_view);
+      renderLiveView();
     }
 
     function syncMatDownloadLinks(preset) {
@@ -4187,7 +4316,7 @@
       }
       syncTransportUI();
 
-      renderDevices(s.connected_devices || []);
+      renderDevices(s.connected_devices || [], { liveView: s.live_view, switchedSession });
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
       drawRadar(s.coverage);
@@ -4831,6 +4960,7 @@
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const sock = new WebSocket(`${proto}://${location.host}/ws/${encodeURIComponent(sid)}?role=studio&device_name=MacStudio`);
       studioWs = sock;
+      sock.binaryType = "blob";
 
       sock.onopen = () => {
         if (studioWs !== sock) return;
@@ -4852,10 +4982,11 @@
 
       sock.onmessage = async (ev) => {
         if (studioWs !== sock) return;
+        if (ev.data instanceof Blob) { drawLiveFrame(ev.data, sock); return; }
         let msg;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
         if (msg.type === "devices_updated") {
-          renderDevices(msg.devices || []);
+          renderDevices(msg.devices || [], { liveView: msg.live_view });
         } else if (msg.type === "rig_updated") {
           renderRigState(msg.rig, null);
         } else if (msg.type === "rig_stop_failed") {
