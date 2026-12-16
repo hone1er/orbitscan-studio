@@ -2115,6 +2115,84 @@ def test_round6_medium1_medium2_bundle_includes_stl_and_noisy_plates_stay_watert
         assert len(set(idx_ray.tolist())) == 0, f"sigma={sigma} capped through-holes!"
 
 
+def test_round7_mat_cropped_noisy_plates_and_preserve_reviewed_render(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import manifold3d as m3d
+    from shapely.geometry import Point, Polygon
+
+    # 1. Conforming mat-slab-cropped noisy 5-hole plates (0.12-0.30mm noise) stay float32-watertight with 0 sealed holes
+    hs = [(-30.0, -17.0, 2.75), (30.0, -17.0, 2.75), (-30.0, 17.0, 2.75), (30.0, 17.0, 2.75), (0.0, 0.0, 9.0)]
+    outer = Polygon([(-45, -30), (45, -30), (45, 30), (-45, 30)])
+    poly = outer
+    for cx, cy, r in hs:
+        poly = poly.difference(Point(cx, cy).buffer(r, quad_segs=16))
+    for thick in (4.0, 8.0, 20.0):
+        ref = trimesh.creation.extrude_polygon(poly, thick)
+        slab = trimesh.creation.box((120.0, 90.0, 3.0))
+        slab.apply_translation((0.0, 0.0, -1.5))
+        mm = ref.copy()
+        mm.apply_translation((0.0, 0.0, -0.5))
+        mm.vertices[mm.vertices[:, 2] > 0, 2] = thick
+        mf_mm = m3d.Manifold(m3d.Mesh(np.asarray(mm.vertices, np.float32), np.asarray(mm.faces, np.uint32)))
+        mf_sl = m3d.Manifold(m3d.Mesh(np.asarray(slab.vertices, np.float32), np.asarray(slab.faces, np.uint32)))
+        q = (mf_mm + mf_sl).refine_to_length(2.5).to_mesh()
+        base_s = trimesh.Trimesh(q.vert_properties[:, :3], q.tri_verts)
+        base_s.merge_vertices()
+        for noise in (0.12, 0.20, 0.30):
+            s = base_s.copy()
+            s.vertices = s.vertices + np.random.default_rng(3).normal(0.0, noise, s.vertices.shape)
+            fv = s.vertices[s.faces]
+            zx = fv[:, :, 2].max(1)
+            zn = fv[:, :, 2].min(1)
+            keep = zx > 0.45
+            hi = float(np.percentile(zx[keep], 98))
+            cap = min(1.5, max(0.95, 0.12 * hi))
+            crust = (s.face_normals[:, 2] > 0.9) & (zx <= cap) & (zn <= 0.9)
+            if hi > cap * 1.5:
+                keep &= ~crust
+            s.update_faces(keep)
+            s.remove_unreferenced_vertices()
+            comps = s.split(only_watertight=False)
+            s = max(comps, key=lambda x: x.area) if len(comps) > 1 else s
+            closed, info = close_mesh_watertight(s, taubin_iterations=0)
+            assert info["is_watertight"] is True, f"h={thick} noise={noise} not float32 watertight"
+            assert closed.volume >= 0.85 * ref.volume, f"h={thick} noise={noise} collapsed: {closed.volume}/{ref.volume}"
+            _, idx_ray, _ = closed.ray.intersects_location(
+                np.array([[cx, cy, -5.0] for cx, cy, _ in hs]),
+                np.tile([0.0, 0.0, 1.0], (len(hs), 1)),
+            )
+            assert len(set(idx_ray.tolist())) == 0, f"h={thick} noise={noise} sealed a hole!"
+
+    # 2. _finalize_rebuilt_cad_job MUST NOT overwrite an existing reviewed rebuilt_cad_mm_views.png!
+    scans_dir = _isolated_scans(monkeypatch, tmp_path)
+    sid = "scan_r7_png"
+    sdir = scans_dir / sid
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_r7_png"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    scan_stl = out_dir / "calibrated_part_mm.stl"
+    rebuilt_stl = job_dir / "rebuilt_cad_mm.stl"
+    trimesh.creation.box(extents=[30.0, 20.0, 10.0]).export(scan_stl)
+    trimesh.creation.box(extents=[30.0, 20.0, 10.0]).export(rebuilt_stl)
+    (sdir / "session.json").write_text(json.dumps({"id": sid, "name": "R7 PNG"}), encoding="utf-8")
+    reviewed_png = job_dir / "rebuilt_cad_mm_views.png"
+    sentinel_bytes = b"\x89PNG\r\n\x1a\nREVIEWED_RENDER_SENTINEL"
+    reviewed_png.write_bytes(sentinel_bytes)
+
+    j = {"id": "cad_r7_png", "scan_id": sid, "status": "running", "require_review": False, "log": [], "artifacts": []}
+    asyncio.run(
+        cad_agent._finalize_rebuilt_cad_job(
+            job=j, job_id="cad_r7_png", scan_id=sid, sdir=sdir, out_dir=out_dir,
+            job_dir=job_dir, mesh_path=scan_stl, rebuilt_stl=rebuilt_stl,
+            part_name="R7 PNG", cad_adapter="solidcraft", label="Claude Code",
+        )
+    )
+    assert reviewed_png.read_bytes() == sentinel_bytes, "Reviewed rebuilt_cad_mm_views.png was overwritten!"
+
+
+
 
 
 
