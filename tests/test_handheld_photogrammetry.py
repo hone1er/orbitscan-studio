@@ -458,3 +458,26 @@ def test_rasterize_ortho_handles_texture_larger_than_opencv_shrt_max() -> None:
     assert info["resolution"] == 256
     # Center pixel should sample the 180-gray texture rather than background 245
     assert int(ortho[128, 128, 0]) == 180
+
+
+def test_masked_realitykit_tall_y_up_mesh_stays_upright(tmp_path: Path) -> None:
+    """Masked RealityKit Y-up tall parts must convert cleanly to CAD Z-up without tipping onto a sidewall."""
+    # Tall upright Y-up prism: X=0.25m, Y=0.54m (height!), Z=0.24m with large flat vertical sidewalls
+    tall = trimesh.creation.box(extents=(0.25, 0.54, 0.24))
+    tall.apply_translation([0.0, 0.27, 0.0])  # Seated at Y = 0 like RealityKit masked output
+    obj_dir = tmp_path / "masked_obj"
+    obj_dir.mkdir()
+    tall.export(obj_dir / "model.obj")
+
+    out_dir = tmp_path / "out"
+    rep = calibrate_and_export_mesh(
+        obj_dir,
+        out_dir,
+        detect_aruco_mat=False,
+        preserve_y_up=True,
+    )
+    # Height along Z must remain ~540 mm (standing upright, NOT rotated onto its side!)
+    assert rep["dimensions_mm"]["z"] == pytest.approx(540.0, abs=5.0)
+    assert rep["dimensions_mm"]["x"] < 300.0
+    assert rep["dimensions_mm"]["y"] < 300.0
+    assert rep["is_watertight"] is True

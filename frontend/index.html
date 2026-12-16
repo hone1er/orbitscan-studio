@@ -1777,6 +1777,7 @@
                   <button type="button" id="btnViewCadModel" class="sm active" title="Show latest AI-rebuilt / revised CAD solid">Rebuilt CAD</button>
                   <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
                 </div>
+                <button type="button" id="btnToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
                 <button id="btnMeasureTool" title="Click two points on the 3D part to measure distance in mm">Measure (mm)</button>
                 <button id="btnClearMeasure" style="display:none;">Clear</button>
                 <span id="viewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No model yet</span>
@@ -3800,6 +3801,26 @@
       renderer.setSize(container.clientWidth, container.clientHeight);
     }
 
+    let viewerGrid = null;
+    let viewerGridVisible = localStorage.getItem("orbitscan_viewer_grid_visible") !== "0";
+
+    function applyViewerGridVisibility() {
+      if (viewerGrid) viewerGrid.visible = viewerGridVisible;
+      const btn = document.getElementById("btnToggleGrid");
+      if (btn) {
+        btn.classList.toggle("active", viewerGridVisible);
+        btn.setAttribute("aria-pressed", viewerGridVisible ? "true" : "false");
+        btn.textContent = viewerGridVisible ? "Grid: On" : "Grid: Off";
+      }
+    }
+
+    document.getElementById("btnToggleGrid")?.addEventListener("click", () => {
+      viewerGridVisible = !viewerGridVisible;
+      localStorage.setItem("orbitscan_viewer_grid_visible", viewerGridVisible ? "1" : "0");
+      applyViewerGridVisibility();
+    });
+    applyViewerGridVisibility();
+
     function init3DViewer() {
       if (!THREE || renderer) return;
       const container = document.getElementById("viewer3d");
@@ -3824,8 +3845,10 @@
       controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
 
-      const grid = new THREE.GridHelper(200, 20, 0x22d3ee, 0x1e293b);
-      scene.add(grid);
+      viewerGrid = new THREE.GridHelper(200, 20, 0x22d3ee, 0x1e293b);
+      viewerGrid.visible = viewerGridVisible;
+      scene.add(viewerGrid);
+      applyViewerGridVisibility();
 
       scene.add(new THREE.AmbientLight(0xffffff, 0.78));
       const dir1 = new THREE.DirectionalLight(0xffffff, 1.0);

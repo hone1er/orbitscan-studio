@@ -918,6 +918,7 @@ def calibrate_and_export_mesh(
     keep_largest_component: bool = True,
     manual_scale_override: Optional[float] = None,
     detect_aruco_mat: bool = True,
+    preserve_y_up: bool = False,
 ) -> Dict:
     """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -932,12 +933,19 @@ def calibrate_and_export_mesh(
     verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
     faces = np.asarray(mesh.faces, dtype=np.int64)
 
-    # 1. Fit mat plane via RANSAC and level to Z = 0
-    normal, d = fit_dominant_mat_plane_ransac(verts, faces=faces)
-    R_level = rotation_align_vector_to_z(normal)
-    # Point on plane: p0 = -d * normal
-    p0 = -d * normal
-    verts_leveled = (verts - p0) @ R_level.T
+    # 1. Establish CAD Z-up orientation & seat base at Z = 0.
+    # For RealityKit masked objects (no floor/mat plane present), preserve RealityKit's
+    # gravity-aligned Y-up orientation via exact +90° X rotation (x, y, z) -> (x, -z, y)
+    # so RANSAC never latches onto a vertical sidewall and tips tall objects onto their side.
+    if preserve_y_up and not detect_aruco_mat:
+        verts_leveled = np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]])
+        verts_leveled[:, 2] -= float(verts_leveled[:, 2].min())
+    else:
+        normal, d = fit_dominant_mat_plane_ransac(verts, faces=faces)
+        R_level = rotation_align_vector_to_z(normal)
+        # Point on plane: p0 = -d * normal
+        p0 = -d * normal
+        verts_leveled = (verts - p0) @ R_level.T
 
     # 2. Ortho top-down ArUco metrology directly on the reconstructed textured mesh
     layout = compute_mat_layout(preset_name, printer_scale_factor=printer_scale_factor)

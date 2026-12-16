@@ -4379,6 +4379,7 @@ async def _run_reconstruction_pipeline(
             )
             await push_job()
 
+        used_object_masking = False
         if engine == "colmap":
             job["stage"] = "colmap"
             job["engine_stage"] = "colmap"
@@ -4599,6 +4600,7 @@ async def _run_reconstruction_pipeline(
                     if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
                         raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
                     last_rk_error = None
+                    used_object_masking = bool(cur_masking)
                     break
                 except RuntimeError as rk_exc:
                     last_rk_error = rk_exc
@@ -4629,6 +4631,7 @@ async def _run_reconstruction_pipeline(
             printer_scale_factor=float(data.get("printer_scale_factor", 1.0)),
             z_crop_mm=z_crop_mm,
             detect_aruco_mat=detect_aruco_mat,
+            preserve_y_up=(engine == "realitykit" and used_object_masking and not detect_aruco_mat),
         )
 
         # Copy USDZ if generated
