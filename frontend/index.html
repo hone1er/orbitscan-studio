@@ -1252,12 +1252,25 @@
             </div>
             <div id="sidebarUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
             <div id="statusPhone" class="status-line">Scan QR with your iPhone…</div>
+            <div id="wifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:6px;flex-direction:column;">
+              <div style="font-weight:800;color:#fbbf24;">Phone stuck loading over Wi-Fi?</div>
+              <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet. Try in order:</div>
+              <ol style="margin:2px 0 4px 16px;padding:0;font-size:11px;line-height:1.45;">
+                <li><b>USB-C Direct</b> (fastest — bypasses Wi-Fi completely)</li>
+                <li><b>iPhone Personal Hotspot</b> (join Mac Wi-Fi to your iPhone's hotspot to bypass your router)</li>
+                <li><b>Router AP / Client Isolation</b> (disable AP Isolation / Guest Network on your router)</li>
+              </ol>
+              <div class="row-auto" style="gap:6px;flex-wrap:wrap;">
+                <button type="button" id="btnWifiHangUsb" class="sm primary" style="font-size:11px;padding:4px 9px;">⚡ Switch to USB-C</button>
+                <button type="button" id="btnWifiHangDiag" class="sm ghost" style="font-size:11px;padding:4px 9px;">Run Diagnostics</button>
+              </div>
+            </div>
           </div>
           <div class="row" style="gap:8px;">
             <button id="btnImportSidebar" class="ghost sm" aria-label="Import 48MP Photos from disk">+ Import 48MP Photos</button>
             <button type="button" id="btnSidebarConnHelp" class="ghost sm" style="flex:0 0 auto;" title="Open connection diagnostics &amp; USB-C setup help">Connection Help</button>
           </div>
-          <div id="lanUrlHint" style="font-size:11.5px;color:var(--muted);overflow-wrap:anywhere;"></div>
+          <div id="lanUrlHint" style="font-size:11.5px;color:var(--cyan);font-family:ui-monospace,monospace;overflow-wrap:anywhere;"></div>
         </div>
 
         <!-- Target 3D Printer & Default Persistence -->
@@ -2974,7 +2987,12 @@
               </div>
               <div id="onboardBenchUrl" style="font-size:11px;color:var(--cyan);word-break:break-all;font-family:ui-monospace,monospace;">Detecting LAN URL…</div>
               <div id="onboardUsbTip" class="usb-tip-box waiting" style="display:none;"></div>
-              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (opens Safari; tap <b>Show Details → Visit</b> once). If Wi-Fi hangs, switch to <b>USB-C Direct</b>.</div>
+              <div id="onboardWifiHangHelp" class="usb-tip-box waiting" style="display:none;text-align:left;gap:5px;flex-direction:column;">
+                <div style="font-weight:800;color:#fbbf24;">Wi-Fi taking too long?</div>
+                <div style="font-size:11px;line-height:1.4;">No phone has reached this Mac over Wi-Fi yet: try <b>USB-C Direct</b>, join your Mac to your <b>iPhone Personal Hotspot</b>, or disable router <b>AP/Client Isolation</b>.</div>
+                <button type="button" id="btnOnboardHangUsb" class="sm primary" style="font-size:11px;padding:4px 9px;align-self:flex-start;">⚡ Switch to USB-C Direct</button>
+              </div>
+              <div style="font-size:11px;color:var(--muted);line-height:1.4;">Scan with the <b>iPhone Camera app</b> (use full <code>https://</code> URL; tap <b>Show Details → Visit</b> once).</div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;">
               <div class="panel-sub" style="padding:11px 12px;gap:7px;">
@@ -3964,6 +3982,7 @@
       const obPhone = document.getElementById("onboardPhoneStatus");
       if (phone) {
         elStatus.className = "status-line online";
+        hideWifiHangHelp();
         elStatus.textContent = `● Connected · ${phone.resolution || "48MP Ready"} · ${phone.rtt_ms ?? "--"}ms`;
         cue.className = "badge b-pass";
         cue.textContent = "Phone Connected ✓";
@@ -7840,7 +7859,10 @@
         }
 
         const activeUrl = getTransportPhoneUrl(activeTransport, systemNetInfo);
-        const prefix = activeTransport === "usb" ? "USB-C URL" : (activeTransport === "mdns" ? ".local URL" : "Bench URL");
+        const isHotspotWifi = activeTransport === "wifi" && Boolean(systemNetInfo?.wifi_hotspot_active);
+        const prefix = activeTransport === "usb"
+          ? "USB-C URL"
+          : (activeTransport === "mdns" ? ".local URL" : (isHotspotWifi ? "Wi-Fi (iPhone Hotspot)" : "Wi-Fi URL (https:// required)"));
         if (activeUrl) {
           const lanHint = document.getElementById("lanUrlHint");
           const obUrl = document.getElementById("onboardBenchUrl");
@@ -7850,6 +7872,8 @@
           if (connUrl) connUrl.textContent = activeUrl;
         }
       }
+
+      updateWifiHangTimer();
 
       const printTransport = isUsbWaiting ? "wifi" : activeTransport;
       const connPrint = document.getElementById("connBenchQrPrintLink");
@@ -7891,9 +7915,54 @@
     }
     const fetchSystemInfo = refreshSystemNetworkInfo;
 
+    let wifiHangTimerId = null;
+
+    function hideWifiHangHelp() {
+      if (wifiHangTimerId) {
+        clearTimeout(wifiHangTimerId);
+        wifiHangTimerId = null;
+      }
+      ["wifiHangHelp", "onboardWifiHangHelp"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = "none";
+      });
+    }
+
+    function updateWifiHangTimer() {
+      const phoneOnline = Boolean(document.getElementById("statusPhone")?.classList.contains("online"));
+      const reachedWifi = Boolean(systemNetInfo?.phone_reached_over_wifi);
+      const onWifiMode = activeTransport === "wifi" || activeTransport === "mdns";
+      if (!onWifiMode || phoneOnline || reachedWifi) {
+        hideWifiHangHelp();
+        return;
+      }
+      if (wifiHangTimerId) return;
+      wifiHangTimerId = setTimeout(() => {
+        wifiHangTimerId = null;
+        const stillOffline = !document.getElementById("statusPhone")?.classList.contains("online");
+        const stillNotReached = !systemNetInfo?.phone_reached_over_wifi;
+        if (stillOffline && stillNotReached && (activeTransport === "wifi" || activeTransport === "mdns")) {
+          ["wifiHangHelp", "onboardWifiHangHelp"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = "flex";
+          });
+        }
+      }, 20000);
+    }
+
+    document.getElementById("btnWifiHangUsb")?.addEventListener("click", () => setActiveTransport("usb", { userInitiated: true }));
+    document.getElementById("btnOnboardHangUsb")?.addEventListener("click", () => setActiveTransport("usb", { userInitiated: true }));
+    document.getElementById("btnWifiHangDiag")?.addEventListener("click", () => {
+      connectionsModal.classList.add("show");
+      fetchRigStatusOnce();
+      refreshSystemNetworkInfo();
+      runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
+    });
+
     function setActiveTransport(transport, { userInitiated = false } = {}) {
       if (!["wifi", "usb", "mdns"].includes(transport)) return;
       if (userInitiated) userPickedTransport = true;
+      hideWifiHangHelp();
       activeTransport = transport;
       syncTransportUI();
       if (transport === "usb") {
@@ -7922,9 +7991,18 @@
         `<span class="badge ${ok ? "b-pass" : "b-reject"}" style="margin:2px 4px 2px 0;">${escHtml(host)}:${escHtml(d.port)} ${ok ? "✓" : "✕"}</span>`
       ).join("") || `<span style="color:var(--muted);">No probes</span>`;
 
-      const fwText = d.firewall_enabled === true ? "Enabled (check Python rule)" : (d.firewall_enabled === false ? "Disabled ✓" : "N/A");
+      const fwNeedsAction = Boolean(d.stealth_mode === true || (d.firewall_enabled === true && d.python_fw_allowed !== true));
+      const fwText = d.firewall_enabled === true
+        ? (d.python_fw_allowed === true ? "Enabled · Python Allowed ✓" : "Enabled (Python rule not found)")
+        : (d.firewall_enabled === false ? "Disabled ✓" : "N/A");
       const stealthText = d.stealth_mode === true ? "Stealth ON ⚠" : (d.stealth_mode === false ? "Stealth Off ✓" : "N/A");
-      const fwCls = (d.firewall_enabled === true || d.stealth_mode === true) ? "color:#fbbf24;" : "color:#34d399;";
+      const fwCls = fwNeedsAction ? "color:#fbbf24;" : "color:#34d399;";
+
+      const wifiClient = d.last_remote_by_transport?.wifi || null;
+      const usbClient = d.last_remote_by_transport?.usb || null;
+      const remotePhoneHtml = d.phone_reached_over_wifi && wifiClient
+        ? `<span style="color:#34d399;">Wi-Fi Reached ✓ (${escHtml(wifiClient.ip)} at ${escHtml(wifiClient.seen_at || "")})</span>`
+        : `<span style="color:#fbbf24;">No phone has reached this Mac over Wi-Fi yet</span>${usbClient ? `<div style="font-size:10.5px;color:#34d399;margin-top:2px;">USB-C Reached ✓ (${escHtml(usbClient.ip)})</div>` : ""}`;
 
       const usbText = d.usb_ip
         ? `Active (${escHtml(d.usb_ip)}) ✓`
@@ -7940,20 +8018,19 @@
             : `<span style="color:#34d399;">All active IPs in TLS cert (${sanCount} SANs) ✓</span>`);
 
       const wifiBlockedOrRisk = Boolean(
-        d.firewall_enabled === true
-        || d.stealth_mode === true
+        fwNeedsAction
+        || !d.phone_reached_over_wifi
         || (d.lan_ip && probes[d.lan_ip] === false)
-        || !d.usb_ip
       );
       const fastestFixBanner = (!d.usb_ip && wifiBlockedOrRisk)
         ? `<div class="diag-rec" style="border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.1);color:#d1fae5;">
-             <b style="color:#34d399;">⚡ Fastest Fix:</b> Plug in a USB-C cable between Mac &amp; iPhone (connects automatically in 2 seconds, zero Wi-Fi setup).
+             <b style="color:#34d399;">⚡ Quick Escape Hatch:</b> Plug in USB-C (connects in 2 seconds) or join your Mac's Wi-Fi to your iPhone's Personal Hotspot to bypass home router isolation.
            </div>`
         : "";
 
       const recs = Array.isArray(d.recommendations) ? d.recommendations : [];
       const recsHtml = recs.map(r => {
-        const showFwCopy = (r.id === "macos_firewall") && (d.firewall_enabled === true || d.stealth_mode === true);
+        const showFwCopy = (r.id === "macos_firewall") && fwNeedsAction;
         return `
           <div class="diag-rec ${r.severity === "warn" ? "warn" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
@@ -7964,15 +8041,23 @@
         `;
       }).join("");
 
+      const statusBadgeHtml = d.phone_reached_over_wifi
+        ? `<span class="badge b-pass">Wi-Fi Phone Verified ✓</span>`
+        : `<span class="badge b-warn">Mac Local Only · No Wi-Fi Phone Yet</span>`;
+
       return `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <b style="color:var(--cyan);">Connection Diagnostics (${escHtml((d.protocol || "https").toUpperCase())} · Port ${escHtml(d.port)})</b>
-          <span class="badge b-pass">${escHtml((d.all_local_ips || []).length)} Local IP(s)</span>
+          ${statusBadgeHtml}
         </div>
         ${fastestFixBanner}
         <div class="diag-grid">
           <div class="diag-cell">
-            <span class="k">Listener Reachability</span>
+            <span class="k">Remote Phone Reachability</span>
+            <div class="v">${remotePhoneHtml}</div>
+          </div>
+          <div class="diag-cell">
+            <span class="k">Mac Local Listener Probes</span>
             <div class="v">${probeHtml}</div>
           </div>
           <div class="diag-cell">
