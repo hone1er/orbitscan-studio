@@ -45,7 +45,7 @@ def test_public_config_endpoint_and_env_overrides(monkeypatch: pytest.MonkeyPatc
         assert res.status_code == 200
         cfg = res.json()
         assert cfg["project_name"] == "OrbitScan Studio"
-        assert cfg["version"] == "3.0.0"
+        assert cfg["version"] == app.version
         assert cfg["license"] == "AGPL-3.0-or-later"
         assert cfg["hardware_license"] == "CERN-OHL-S-v2"
         assert cfg["repo_url"] == "https://github.com/example/orbitscan-studio"

@@ -8,24 +8,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+---
+
+## [3.0.0-alpha.1] - 2026-12-15 — First Public Alpha Release
+
+> **Alpha Pre-Release:** OrbitScan Studio is in active early development. Motorized turntable hardware is CAD-simulated and verified in software, **not yet physically bench-tested**. Start with the printed Fit Test plate before printing a full rig.
+
 ### Added
-- **Six turntable kits:** manual, full motorized and upgrade, each in standard (202 mm) and XL (520 mm). The manual XL and both upgrades are new. An upgrade kit has only the parts a finished manual build still needs for motors. Manual and full kits have every printed part, including pins, bushings, rollers and phone clips, plus assembly steps and a list of what to buy.
-- **Fit test plate** in every kit, to check the pins and bushings on your printer before the long prints.
-- **`cad/kit_simulation.py`:** checks assembly order, joints, full motion with play, pin strength, tipping and loads for all four builds from the exported STL files.
-- **Print Rig filters** for manual, full motorized, upgrade, standard and XL kits, and a list of the parts on every plate.
+- **Extension Store & Plugin Manager (`extensions/catalog.json`, `backend/extensions.py`, `frontend/index.html`):**
+  - Browse Official (6 bundled manufacturing extensions) and Community companion plugins directly inside OrbitScan Studio, filter by tier/installed status, add or remove extensions in 1 click, or probe & connect any SSRF-validated custom HTTP extension endpoint.
+- **Part History Library (`frontend/index.html`, `backend/server.py`):**
+  - Visual searchable library of past scans and rebuilt CAD jobs with thumbnails, filter pills (`All`, `CAD Rebuilt`, `3D Mesh`, `Photos / Draft`), and 1-click load straight back into Scan, Mesh → CAD, or Extensions.
+- **Interactive Visual Annotation & Direct Agent Revision Loop (`frontend/index.html`, `backend/cad_agent.py`):**
+  - Draw red/yellow/cyan callout marks directly on 4-view renders, auto-map callouts to 3D coordinates, dispatch multimodal revision requests directly to connected AI/CLI agents, and automatically refresh comparison overlays & the 3D CAD viewport.
+- **Six Turntable Print Kits (`cad/print_plates/`, `cad/assembly_guides/`, `backend/print_kits.py`):**
+  - Manual, full motorized, and upgrade kits in both Compact (202 mm) and XL (520 mm), with a Fit Test plate in every kit, per-plate slicer buttons, standalone assembly guides, and full-kit motion/load simulation (`cad/kit_simulation.py`).
 
 ### Changed
 - The frame, platter and arm are joined by printed pins instead of bolts, and the platters run on printed bushings. The XL platter runs on six printed rollers instead of four 608ZZ bearings.
-- The print kits `compact_standard` and `compact_silent_pro` are now `compact_motorized`; `xl_standard` and `xl_dual_stepper` are now `xl_motorized`. The old names still work in downloads and commands.
+- The print kits `compact_standard` and `compact_silent_pro` are now `compact_motorized`; `xl_standard` and `xl_dual_stepper` are now `xl_motorized`. Legacy names remain supported for downloads and scripts.
 
 ### Fixed
-- The print window's main slicer button opened plate 1 only, which looked like a kit with missing parts. Each plate now has its own button and shows its parts, and file names say "plate 1 of 4".
-- XL light ring blocked the USB-C plug, and the standard kit's upper phone clips touched the camera bump.
-- Screw pockets in the pinion cover had walls thinner than one print line.
+- Capped Uvicorn graceful shutdown timeout at 2 seconds so server restarts never hang on open browser SSE connections.
+- Hardened mat-cropped noisy scan watertight capping with a 0.15 mm manifold skirt + smoothed CDT ring to preserve through-holes cleanly.
+- Preserved reviewed `rebuilt_cad_mm_views.png` hashes by verifying deliverable bundles before writing preview renders.
+- Fixed single-plate slicer dispatch, XL light-ring USB-C clearance, upper phone-clip camera bump clearance, and pinion cover screw-pocket wall thickness.
 
 ---
 
-## [3.0.0] — Open-Source Public Release
+## [3.0.0-alpha.0] — Open-Source Foundation
 
 ### Added
 - **Universal AI Mesh-to-CAD Studio, MCP Server & Agent Skills (`backend/mcp_mesh_tools.py`, `backend/cad_adapters.py`, `backend/cad_agent.py`, `bin/orbitscan-mcp`, `skills/mesh-to-cad/`):**

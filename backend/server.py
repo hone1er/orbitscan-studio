@@ -738,7 +738,9 @@ async def _lifespan(_app: FastAPI):
         await hub.rig.disconnect()
 
 
-app = FastAPI(title="OrbitScan Studio", version="3.0.0", lifespan=_lifespan)
+APP_VERSION = "3.0.0-alpha.1"
+
+app = FastAPI(title="OrbitScan Studio", version=APP_VERSION, lifespan=_lifespan)
 _cors_origins = parse_cors_origins()
 if _cors_origins:
     app.add_middleware(
@@ -1040,7 +1042,7 @@ app.include_router(cad_agent_router)
 @app.get("/api/health")
 async def health_check() -> Dict:
     """Lightweight liveness check for OrbitScan Studio."""
-    return {"ok": True, "status": "ok", "version": "3.0.0"}
+    return {"ok": True, "status": "ok", "version": APP_VERSION}
 
 
 @app.post("/api/auth/session")
@@ -1085,7 +1087,7 @@ async def public_config() -> Dict:
     repo_url = os.environ.get("ORBITSCAN_REPO_URL", "").strip() or DEFAULT_REPO_URL
     return {
         "project_name": "OrbitScan Studio",
-        "version": "3.0.0",
+        "version": APP_VERSION,
         "license": "AGPL-3.0-or-later",
         "hardware_license": "CERN-OHL-S-v2",
         "repo_url": repo_url,
@@ -4281,7 +4283,7 @@ def run_server() -> None:
         hub.lan_ip = lan_ip
         hub.protocol = "https"
         print("\n" + "=" * 72)
-        print("  OrbitScan Studio v3.0 — Single-iPhone Motorized 3D Scanning Hub")
+        print(f"  OrbitScan Studio v{APP_VERSION} — Single-iPhone Motorized 3D Scanning Hub")
         print(f"  Mac Studio UI : https://localhost:{port}  (or https://{lan_ip}:{port})")
         if hub.usb_ip:
             print(f"  USB-C Direct  : https://{hub.usb_ip}:{port}/phone")

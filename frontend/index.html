@@ -3123,7 +3123,7 @@
   <!-- Clean OSS Footer (AGPLv3 §13 Source Link Always Visible) -->
   <footer class="oss-footer" role="contentinfo">
     <div class="row-auto" style="gap:10px;">
-      <strong id="footerVersion" style="color:var(--text);">OrbitScan Studio v3.0.0</strong>
+      <strong id="footerVersion" style="color:var(--text);">OrbitScan Studio v3.0.0-alpha.1</strong>
       <span>·</span>
       <span id="footerLicense">AGPL-3.0-or-later Open Source</span>
       <span>·</span>
@@ -7586,7 +7586,7 @@
         const cfg = await res.json();
         publicConfig = cfg;
 
-        document.getElementById("footerVersion").textContent = `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "3.0.0"}`;
+        document.getElementById("footerVersion").textContent = `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "3.0.0-alpha.1"}`;
         document.getElementById("footerLicense").textContent = `${cfg.license || "AGPL-3.0-or-later"} Open Source`;
         document.getElementById("footerHwLicense").textContent = `${cfg.hardware_license || "CERN-OHL-S v2"} Hardware`;
 
