@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 132" role="img" aria-label="Step 2: Expanded Safari warning details with the 'visit this website' link highlighted">
+  <rect x="2" y="2" width="176" height="128" rx="14" fill="#111827" stroke="#334155" stroke-width="2"/>
+  <!-- Safari top bar -->
+  <rect x="12" y="10" width="156" height="18" rx="6" fill="#1e293b"/>
+  <text x="90" y="22" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#94a3b8">Details expanded</text>
+  <!-- Explanatory lines -->
+  <text x="18" y="45" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9" fill="#cbd5e1">Local self-signed certificate</text>
+  <text x="18" y="57" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9" fill="#cbd5e1">created by your Mac.</text>
+  <text x="18" y="72" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9" fill="#94a3b8">If you understand the risks,</text>
+  <text x="18" y="84" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9" fill="#94a3b8">you can:</text>
+  <!-- Highlighted visit this website link -->
+  <rect x="26" y="92" width="128" height="25" rx="8" fill="#083344" stroke="#22d3ee" stroke-width="2"/>
+  <text x="90" y="108" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="700" text-decoration="underline" fill="#67e8f9">visit this website</text>
+  <!-- Tap pulse -->
+  <circle cx="148" cy="113" r="6" fill="#22d3ee" fill-opacity="0.28" stroke="#22d3ee" stroke-width="1.4"/>
+  <circle cx="148" cy="113" r="2.2" fill="#67e8f9"/>
+</svg>
