@@ -1501,8 +1501,8 @@ async def _call_ai_provider_for_cad_script(
 
     img_attachments = _encode_image_attachments(image_paths)
 
-    # M14: Give long 16k-token CAD script generations generous 300s read timeout
-    timeout = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=15.0)
+    # The answer arrives in one piece, and thinking models can take over 5 minutes to correct a shape from pictures.
+    timeout = httpx.Timeout(connect=15.0, read=600.0, write=30.0, pool=15.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         if provider_id == "anthropic":
             if img_attachments:
