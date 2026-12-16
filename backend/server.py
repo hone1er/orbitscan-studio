@@ -331,6 +331,8 @@ class HubState:
         self.all_local_ips: List[str] = [self.lan_ip] if self.lan_ip and self.lan_ip != "127.0.0.1" else []
         self.interfaces: List[Dict[str, Any]] = []
         self._net_cache_at: Optional[float] = None
+        self.last_remote_client: Optional[Dict[str, Any]] = None
+        self.last_remote_by_transport: Dict[str, Dict[str, Any]] = {}
         self.port: int = int(os.environ.get("ORBITSCAN_PORT", "8443"))
         self.protocol: str = "https"
         # session_id -> set of WebSocket connections with metadata
@@ -371,6 +373,73 @@ class HubState:
         self.interfaces = list(net.get("interfaces") or [])
         self._net_cache_at = time.monotonic()
         return net
+
+    def _is_self_or_loopback_ip(self, raw_ip: str) -> bool:
+        ip = str(raw_ip or "").strip().lower()
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        if not ip or ip in ("127.0.0.1", "::1", "localhost", "testclient"):
+            return True
+        own_ips = {str(x).strip().lower() for x in self.all_local_ips if x}
+        if self.lan_ip:
+            own_ips.add(str(self.lan_ip).strip().lower())
+        if self.usb_ip:
+            own_ips.add(str(self.usb_ip).strip().lower())
+        return ip in own_ips
+
+    def _classify_remote_transport(self, remote_ip: str, host_hdr: str = "") -> str:
+        ip = remote_ip.strip().lower()
+        host_only = _extract_host_without_port(host_hdr) if host_hdr else ""
+        if ip.startswith("169.254.") or host_only.startswith("169.254."):
+            return "usb"
+        if self.usb_ip:
+            if host_only == self.usb_ip.lower():
+                return "usb"
+            usb_parts = self.usb_ip.split(".")
+            ip_parts = ip.split(".")
+            if len(usb_parts) == 4 and len(ip_parts) == 4 and usb_parts[:3] == ip_parts[:3]:
+                return "usb"
+        return "wifi"
+
+    def record_remote_client(
+        self,
+        raw_ip: str,
+        path: str = "",
+        host_hdr: str = "",
+        *,
+        persist_log: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """Track the latest non-local phone/device that actually reached this Mac (never counts Mac's own IPs)."""
+        ip = str(raw_ip or "").strip()
+        if ip.lower().startswith("::ffff:"):
+            ip = ip[7:]
+        if self._is_self_or_loopback_ip(ip):
+            return None
+        transport = self._classify_remote_transport(ip, host_hdr)
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        now_ep = time.time()
+        prev = self.last_remote_by_transport.get(transport)
+        rec = {
+            "ip": ip,
+            "transport": transport,
+            "path": str(path or "")[:120],
+            "seen_at": now_iso,
+            "seen_epoch": now_ep,
+        }
+        self.last_remote_client = rec
+        self.last_remote_by_transport[transport] = rec
+        # Append first contact or periodic (>60s) sightings to persistent scans/_connection.log across restarts
+        if persist_log and "PYTEST_CURRENT_TEST" not in os.environ:
+            should_log = prev is None or prev.get("ip") != ip or (now_ep - float(prev.get("seen_epoch") or 0)) >= 60.0
+            if should_log:
+                try:
+                    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+                    log_path = SCANS_DIR / "_connection.log"
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(f"{now_iso} REMOTE_CLIENT transport={transport} ip={ip} path={rec['path']}\n")
+                except OSError:
+                    pass
+        return rec
 
     async def _push_rig_sse(self, event_name: str, payload: Dict) -> None:
         msg = (event_name, json.dumps(payload))
@@ -962,6 +1031,7 @@ async def security_and_auth_middleware(request: Request, call_next):
     client_host = (request.client.host if request.client else "") or ""
     if host_hdr and not _is_trusted_host(host_hdr, client_host):
         return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
+    hub.record_remote_client(client_host, request.url.path, host_hdr)
 
     # Cross-site request forgery (CSRF) protection on all mutating HTTP methods (M6: exact scheme/host/port + CORS allowlist)
     if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
@@ -1129,11 +1199,16 @@ async def system_info() -> Dict:
     mdns_url = f"{hub.protocol}://{mdns_host}:{hub.port}"
     usb_phone_url = f"{hub.protocol}://{hub.usb_ip}:{hub.port}/phone" if hub.usb_ip else None
     lens_profiles = sorted(p.stem for p in CALIBRATIONS_DIR.glob("*.json"))
+    wifi_hotspot_active = bool(hub.lan_ip and hub.lan_ip.startswith("172.20.10."))
     return {
         "lan_ip": hub.lan_ip,
         "usb_ip": hub.usb_ip,
         "usb_phone_url": usb_phone_url,
         "usb_device_connected": hub.usb_device_connected,
+        "wifi_hotspot_active": wifi_hotspot_active,
+        "last_remote_client": hub.last_remote_client,
+        "phone_reached_over_wifi": "wifi" in hub.last_remote_by_transport,
+        "phone_reached_over_usb": "usb" in hub.last_remote_by_transport,
         "all_local_ips": list(hub.all_local_ips),
         "interfaces": list(hub.interfaces),
         "port": hub.port,
@@ -1180,12 +1255,34 @@ def _probe_tcp_listener(host: str, port: int, timeout_s: float = 0.35) -> bool:
         return False
 
 
-def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool]]:
+def _parse_socketfilterfw_app_allowed(listapps_output: str, executable_paths: List[str]) -> Optional[bool]:
+    """Check whether any candidate executable path (or its enclosing .app bundle) is allowed in socketfilterfw."""
+    cands = [os.path.normpath(p) for p in executable_paths if p]
+    if not cands or not listapps_output:
+        return None
+    lines = listapps_output.splitlines()
+    for idx, line in enumerate(lines):
+        m = re.match(r"^\s*\d+\s*:\s*(.+?)\s*$", line)
+        if not m:
+            continue
+        app_path = os.path.normpath(m.group(1).strip())
+        matched = any(c == app_path or c.startswith(app_path + os.sep) for c in cands)
+        if not matched:
+            continue
+        state_line = lines[idx + 1].strip().lower() if (idx + 1) < len(lines) else ""
+        if "allow incoming" in state_line:
+            return True
+        if "block incoming" in state_line:
+            return False
+    return None
+
+
+def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool], Optional[bool]]:
     if sys.platform != "darwin":
-        return None, None
+        return None, None, None
     fw_bin = "/usr/libexec/ApplicationFirewall/socketfilterfw"
     if not Path(fw_bin).exists():
-        return None, None
+        return None, None, None
     try:
         res = subprocess.run(
             [fw_bin, "--getglobalstate", "--getstealthmode"],
@@ -1211,14 +1308,33 @@ def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool]]:
                     fw_enabled = True
                 elif "is off" in low or "disabled" in low or "state = 0" in low:
                     fw_enabled = False
-        return fw_enabled, stealth
+
+        python_allowed: Optional[bool] = None
+        if fw_enabled is True:
+            try:
+                apps_res = subprocess.run(
+                    [fw_bin, "--listapps"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                    shell=False,
+                )
+                apps_out = (apps_res.stdout or "") + "\n" + (apps_res.stderr or "")
+                exe_cands = list(dict.fromkeys([
+                    os.path.abspath(sys.executable),
+                    os.path.realpath(sys.executable),
+                ]))
+                python_allowed = _parse_socketfilterfw_app_allowed(apps_out, exe_cands)
+            except Exception:
+                python_allowed = None
+        return fw_enabled, stealth, python_allowed
     except Exception:
-        return None, None
+        return None, None, None
 
 
 @app.get("/api/network/diagnostics")
 async def network_diagnostics() -> Dict[str, Any]:
-    """Run non-blocking local listener, TLS SAN, macOS firewall, and USB-C diagnostics."""
+    """Run non-blocking local listener, TLS SAN, macOS firewall, remote-client, and USB-C diagnostics."""
     await asyncio.to_thread(hub.refresh_network_state, True)
 
     probe_hosts: List[str] = ["127.0.0.1"]
@@ -1234,38 +1350,69 @@ async def network_diagnostics() -> Dict[str, Any]:
     missing_cert_sans = [
         ip for ip in hub.all_local_ips if cert_sans and ip not in cert_sans
     ]
-    fw_enabled, stealth_mode = await asyncio.to_thread(_probe_macos_firewall)
+    fw_enabled, stealth_mode, python_fw_allowed = await asyncio.to_thread(_probe_macos_firewall)
     usbmuxd_available, _ = await asyncio.to_thread(probe_usbmuxd_status)
 
-    recommendations: List[Dict[str, str]] = [
-        {
-            "id": "macos_local_network",
-            "severity": "info",
-            "title": "macOS Local Network Permission",
-            "detail": (
-                "If Safari on your iPhone times out over Wi-Fi, open macOS System Settings -> "
-                "Privacy & Security -> Local Network and allow your Terminal / Python / OrbitScan app."
-            ),
-        },
+    phone_reached_wifi = "wifi" in hub.last_remote_by_transport
+    phone_reached_usb = "usb" in hub.last_remote_by_transport
+    wifi_hotspot_active = bool(hub.lan_ip and hub.lan_ip.startswith("172.20.10."))
+    fw_needs_attention = bool(stealth_mode is True or (fw_enabled is True and python_fw_allowed is not True))
+
+    recommendations: List[Dict[str, str]] = []
+    if missing_cert_sans:
+        recommendations.append(
+            {
+                "id": "cert_sans_mismatch",
+                "severity": "warn",
+                "title": "TLS Certificate Missing New Network IP",
+                "detail": (
+                    f"Restart OrbitScan Studio so the local HTTPS certificate regenerates with SANs for: {', '.join(missing_cert_sans)}."
+                ),
+            }
+        )
+
+    if not phone_reached_wifi:
+        recommendations.append(
+            {
+                "id": "no_wifi_phone_yet",
+                "severity": "warn",
+                "title": "No Phone Has Reached This Mac Over Wi-Fi Yet",
+                "detail": (
+                    f"Local listener checks only confirm this Mac is listening on {hub.protocol}://{hub.lan_ip}:{hub.port} — "
+                    "they cannot verify LAN routing from your iPhone. If Safari hangs over Wi-Fi, switch to USB-C Direct, "
+                    "join your Mac to your iPhone's Personal Hotspot, or disable AP/Client Isolation on your Wi-Fi router."
+                ),
+            }
+        )
+
+    if fw_enabled is True and python_fw_allowed is True and stealth_mode is not True:
+        fw_detail = (
+            f"macOS Firewall is on, Stealth Mode is off, and the running Python binary is already allowed on port {hub.port}."
+        )
+    elif fw_needs_attention:
+        fw_detail = (
+            "macOS Firewall is enabled without an allow rule for the running Python binary (or Stealth Mode is on). "
+            "Allow incoming connections for Python/OrbitScan and turn Stealth Mode off in System Settings -> Network -> Firewall."
+        )
+    else:
+        fw_detail = (
+            f"macOS Firewall is off (or not blocking the running Python binary on port {hub.port})."
+        )
+
+    recommendations.extend([
         {
             "id": "macos_firewall",
-            "severity": "warn" if (fw_enabled is True or stealth_mode is True) else "info",
+            "severity": "warn" if fw_needs_attention else "info",
             "title": "macOS Application Firewall & Stealth Mode",
-            "detail": (
-                "macOS Firewall or Stealth Mode is enabled and may drop incoming LAN/mDNS packets from your iPhone. "
-                "Allow incoming connections for Python/OrbitScan or disable Stealth Mode in System Settings -> Network -> Firewall."
-                if (fw_enabled is True or stealth_mode is True)
-                else "Keep macOS Firewall configured to allow incoming connections to Python/OrbitScan on port "
-                f"{hub.port} (and leave Stealth Mode off for .local mDNS discovery)."
-            ),
+            "detail": fw_detail,
         },
         {
             "id": "wifi_client_isolation",
             "severity": "info",
-            "title": "Router Wi-Fi Client / AP Isolation",
+            "title": "Router Wi-Fi Client / AP Isolation & Hotspot Check",
             "detail": (
-                "Ensure both your Mac and iPhone are on the same Wi-Fi SSID and that router 'AP Isolation' / "
-                "'Guest Network' isolation is disabled so devices can reach each other directly."
+                "Ensure both your Mac and iPhone are on the same Wi-Fi SSID with router 'AP Isolation' / 'Client Isolation' / "
+                "'Guest Network' disabled. Quick test: join your Mac's Wi-Fi to your iPhone's Personal Hotspot to bypass your home router."
             ),
         },
         {
@@ -1282,35 +1429,30 @@ async def network_diagnostics() -> Dict[str, Any]:
                 )
             ),
         },
-    ]
-    if missing_cert_sans:
-        recommendations.insert(
-            0,
-            {
-                "id": "cert_sans_mismatch",
-                "severity": "warn",
-                "title": "TLS Certificate Missing New Network IP",
-                "detail": (
-                    f"Restart OrbitScan Studio so the local HTTPS certificate regenerates with SANs for: {', '.join(missing_cert_sans)}."
-                ),
-            },
-        )
+    ])
 
     return {
         "ok": True,
+        "wifi_verified": phone_reached_wifi,
         "protocol": hub.protocol,
         "port": hub.port,
         "lan_ip": hub.lan_ip,
         "usb_ip": hub.usb_ip,
         "usb_device_connected": hub.usb_device_connected,
+        "wifi_hotspot_active": wifi_hotspot_active,
         "usbmuxd_available": usbmuxd_available,
         "all_local_ips": list(hub.all_local_ips),
         "interfaces": list(hub.interfaces),
         "listener_probes": listener_probes,
+        "last_remote_client": hub.last_remote_client,
+        "last_remote_by_transport": dict(hub.last_remote_by_transport),
+        "phone_reached_over_wifi": phone_reached_wifi,
+        "phone_reached_over_usb": phone_reached_usb,
         "cert_sans": cert_sans,
         "missing_cert_sans": missing_cert_sans,
         "firewall_enabled": fw_enabled,
         "stealth_mode": stealth_mode,
+        "python_fw_allowed": python_fw_allowed,
         "recommendations": recommendations,
     }
 
@@ -1495,11 +1637,11 @@ async def _resolve_transport_host(transport: str, *, auto_host: str) -> str:
 
 @app.get("/api/bench-qr")
 async def permanent_bench_qr(
-    use_ip: bool = Query(False),
+    use_ip: bool = Query(True),
     transport: str = Query("auto"),
 ) -> Response:
     """Permanent QR code sticker for the Lazy Susan bench (opens standalone /phone without a hardcoded session)."""
-    auto_host = hub.lan_ip if use_ip else _mdns_hostname()
+    auto_host = (hub.lan_ip if (use_ip and hub.lan_ip and hub.lan_ip != "127.0.0.1") else _mdns_hostname())
     host = await _resolve_transport_host(transport, auto_host=auto_host)
     url = f"{hub.protocol}://{host}:{hub.port}/phone"
     png_bytes = _render_qr_png(url)
@@ -1513,7 +1655,8 @@ async def qr_code_image(
     transport: str = Query("auto"),
 ) -> Response:
     _session_dir(session_id)
-    host = await _resolve_transport_host(transport, auto_host=hub.lan_ip)
+    auto_host = hub.lan_ip if (hub.lan_ip and hub.lan_ip != "127.0.0.1") else _mdns_hostname()
+    host = await _resolve_transport_host(transport, auto_host=auto_host)
     url = f"{hub.protocol}://{host}:{hub.port}/phone?session={session_id}"
     png_bytes = _render_qr_png(url)
     return Response(content=png_bytes, media_type="image/png")
@@ -4144,6 +4287,7 @@ async def websocket_endpoint(
     if not _is_allowed_ws_origin(ws):
         await ws.close(code=1008)
         return
+    hub.record_remote_client(ws_client, f"/ws/{session_id}", ws_host)
 
     api_token = get_api_token()
     if api_token:
@@ -4269,6 +4413,15 @@ def run_server() -> None:
     hub.refresh_network_state(force=True)
     lan_ip = hub.lan_ip
     hub.port = port
+    try:
+        SCANS_DIR.mkdir(parents=True, exist_ok=True)
+        with (SCANS_DIR / "_connection.log").open("a", encoding="utf-8") as fh:
+            fh.write(
+                f"{datetime.now().isoformat(timespec='seconds')} SERVER_START "
+                f"proto={'http' if no_tls else 'https'} lan_ip={lan_ip} usb_ip={hub.usb_ip} port={port}\n"
+            )
+    except OSError:
+        pass
 
     if no_tls:
         hub.protocol = "http"

@@ -104,10 +104,13 @@ def _is_usb_link_local_candidate(
 def _classify_interface_kind(port_name: str, device: str, ip_str: str) -> str:
     pname = (port_name or "").strip().lower()
     dev = (device or "").strip().lower()
-    if "iphone usb" in pname or "usb" in pname or dev.startswith(("usb", "rndis")) or ip_str.startswith("172.20.10."):
+    if "iphone usb" in pname or "ipad usb" in pname or "usb" in pname or dev.startswith(("usb", "rndis")):
         return "usb"
-    if "wi-fi" in pname or "wifi" in pname or "airport" in pname or dev.startswith(("wl", "wlan")):
+    # Wi-Fi (including iPhone Personal Hotspot over Wi-Fi on en0 with 172.20.10.x) MUST NOT be misclassified as USB!
+    if "wi-fi" in pname or "wifi" in pname or "airport" in pname or dev.startswith(("wl", "wlan")) or dev == "en0":
         return "wifi"
+    if ip_str.startswith("172.20.10."):
+        return "usb"
     if "ethernet" in pname or "thunderbolt" in pname or "bridge" in pname or dev.startswith(("eth", "en")):
         return "ethernet"
     return "other"
