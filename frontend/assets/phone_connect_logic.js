@@ -239,11 +239,11 @@
     if (online) {
       return { expanded: wasOnline ? Boolean(opts.expanded) : false, settledOnline: true, reconnecting: false };
     }
-    if (wasOnline && !opts.switchedSession && (opts.offlineMs || 0) < graceMs) {
+    if (wasOnline && (opts.offlineMs || 0) < graceMs) {
       return { expanded: Boolean(opts.expanded), settledOnline: true, reconnecting: true };
     }
     return {
-      expanded: wasOnline || opts.switchedSession ? true : Boolean(opts.expanded),
+      expanded: wasOnline ? true : Boolean(opts.expanded),
       settledOnline: false,
       reconnecting: false,
     };

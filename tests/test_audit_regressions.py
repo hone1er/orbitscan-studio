@@ -992,7 +992,7 @@ def test_rereview_ux1_firmware_and_ui_controls(monkeypatch: pytest.MonkeyPatch, 
     assert "name='confirm_hardware'" in fw_txt
 
     idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
-    for elem_id in ("rigStopFailedBanner", "btnDeleteSession", "btnPipeApproveGate", "btnPipeRejectGate", "metWarningBox", "colmapDenseWarnBox"):
+    for elem_id in ("rigStopFailedBanner", "btnProjects", "btnPipeApproveGate", "btnPipeRejectGate", "metWarningBox", "colmapDenseWarnBox"):
         assert elem_id in idx_txt, f"Missing UI element #{elem_id}"
 
     phone_txt = Path("frontend/phone.html").read_text(encoding="utf-8")

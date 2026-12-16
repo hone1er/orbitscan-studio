@@ -23,6 +23,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import threading
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
@@ -721,6 +722,37 @@ def _sanitize_artifacts_in(raw_items: List[Any]) -> List[Dict[str, Any]]:
     return sanitized
 
 
+_PROJECT_JOBS_LOCK = threading.Lock()
+
+
+def _project_jobs_path(session_id: str) -> Path:
+    return ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_id(session_id, "session_id")) / "extension_jobs.json"
+
+
+def _project_job_ids(session_id: str, ext_id: str) -> List[str]:
+    """Extensions keep their own job lists; Studio records which jobs each project started."""
+    try:
+        ids = json.loads(_project_jobs_path(session_id).read_text(encoding="utf-8")).get(ext_id)
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [str(x) for x in ids] if isinstance(ids, list) else []
+
+
+def _remember_project_job(session_id: str, ext_id: str, job_id: str) -> None:
+    path = _project_jobs_path(session_id)
+    with _PROJECT_JOBS_LOCK:
+        if not path.parent.is_dir():
+            return
+        try:
+            jobs = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            jobs = {}
+        jobs[ext_id] = [*(x for x in jobs.get(ext_id, []) if x != job_id), job_id][-200:]
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(jobs), encoding="utf-8")
+        tmp.replace(path)
+
+
 async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Dispatch a run payload to a live extension (shared by REST route & multi-step pipelines)."""
     payload = payload or {}
@@ -787,6 +819,9 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Extension request failed: {exc}") from exc
+
+    if session_id and res.get("job_id"):
+        await asyncio.to_thread(_remember_project_job, session_id, ext["id"], str(res["job_id"]))
 
     return {
         "ok": bool(res.get("ok", True)),
@@ -944,7 +979,8 @@ async def api_run_extension(ext_id: str, payload: Optional[Dict[str, Any]] = Bod
 
 
 @router.get("/{ext_id}/jobs")
-async def api_extension_jobs(ext_id: str) -> Dict[str, Any]:
+async def api_extension_jobs(ext_id: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+    """`session_id` limits the list to jobs started from one project."""
     ext = await _resolve_live_extension(ext_id)
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
@@ -954,6 +990,9 @@ async def api_extension_jobs(ext_id: str) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Extension jobs fetch failed: {exc}") from exc
     jobs = data.get("jobs", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    if session_id is not None:
+        mine = set(_project_job_ids(session_id, ext["id"]))
+        jobs = [j for j in jobs if isinstance(j, dict) and str(j.get("job_id") or "") in mine]
     return {"extension_id": ext["id"], "jobs": jobs}
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 import json
@@ -299,7 +300,26 @@ def _load_runs_sync() -> List[Dict[str, Any]]:
 
 
 def _save_runs_sync(runs: List[Dict[str, Any]]) -> None:
-    _atomic_write_json(_runs_path(), {"runs": runs[:MAX_RUN_HISTORY]})
+    """Keep the newest runs of each project, so a busy project never pushes out another one's history."""
+    per_project: Counter = Counter()
+    kept = []
+    for run in runs:
+        per_project[run.get("session_id")] += 1
+        if per_project[run.get("session_id")] <= MAX_RUN_HISTORY:
+            kept.append(run)
+    _atomic_write_json(_runs_path(), {"runs": kept})
+
+
+async def forget_session_runs(session_id: str) -> None:
+    """Drop the run history of a deleted project."""
+    for rid, run in list(_RUNS.items()):
+        if run.get("session_id") == session_id and rid not in _RUN_TASKS:
+            _RUNS.pop(rid, None)
+    async with _get_lock():
+        runs = _load_runs_sync()
+        kept = [r for r in runs if r.get("session_id") != session_id]
+        if len(kept) != len(runs):
+            _save_runs_sync(kept)
 
 
 async def list_pipelines() -> List[Dict[str, Any]]:
@@ -363,10 +383,10 @@ async def _persist_run_snapshot(run: Dict[str, Any]) -> None:
         disk_runs = _load_runs_sync()
         kept = [r for r in disk_runs if r.get("run_id") != snap["run_id"]]
         kept.insert(0, snap)
-        _save_runs_sync(kept[:MAX_RUN_HISTORY])
+        _save_runs_sync(kept)
 
 
-async def list_runs(limit: int = MAX_RUN_HISTORY) -> List[Dict[str, Any]]:
+async def list_runs(limit: int = MAX_RUN_HISTORY, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
     async with _get_lock():
         disk_runs = _load_runs_sync()
     merged: Dict[str, Dict[str, Any]] = {}
@@ -375,7 +395,7 @@ async def list_runs(limit: int = MAX_RUN_HISTORY) -> List[Dict[str, Any]]:
     for rid, r in _RUNS.items():
         merged[rid] = deepcopy(r)
     ordered = sorted(
-        merged.values(),
+        (r for r in merged.values() if session_id is None or r.get("session_id") == session_id),
         key=lambda r: (str(r.get("created_at") or ""), str(r.get("run_id") or "")),
         reverse=True,
     )
@@ -1182,9 +1202,10 @@ async def resume_pipeline_run(
 
 
 @router.get("")
-async def api_list_pipelines() -> Dict[str, Any]:
+async def api_list_pipelines(session_id: Optional[str] = None) -> Dict[str, Any]:
+    """Saved pipelines are shared; `session_id` limits the run history to one project."""
     pipelines = await list_pipelines()
-    runs = await list_runs()
+    runs = await list_runs(session_id=session_id)
     return {"pipelines": pipelines, "runs": runs}
 
 

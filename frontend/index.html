@@ -67,6 +67,35 @@
     .nav-title { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
     .nav-sub { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
+    .project-switch { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; }
+    .project-btn {
+      display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 280px; min-height: 38px; padding: 6px 12px;
+      border-radius: 11px; border: 1px solid rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.08);
+      color: var(--text); cursor: pointer; font-size: 13.5px;
+    }
+    .project-btn:hover { border-color: var(--cyan); }
+    .project-kicker { font-size: 11px; font-weight: 700; color: var(--cyan); }
+    .project-name { font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+    .project-card {
+      display: flex; flex-direction: column; gap: 9px; padding: 11px; border-radius: 12px;
+      background: rgba(15, 23, 42, 0.86); border: 1px solid var(--border);
+    }
+    .project-card.open { border-color: rgba(56, 189, 248, 0.75); }
+    .project-thumb {
+      width: 100%; height: 132px; border-radius: 8px; object-fit: cover; background: #0b1120;
+      border: 1px solid rgba(148, 163, 184, 0.16); display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 12px;
+    }
+    .project-new-form { display: grid; grid-template-columns: minmax(0, 1fr) 200px auto; gap: 8px; }
+    .project-summary { font-size: 12px; color: var(--muted); padding: 10px 13px; border-radius: 10px; background: var(--input); border: 1px solid var(--border); }
+    .project-new-form[hidden] { display: none; }
+    @media (max-width: 740px) {
+      .project-switch { order: 2; width: 100%; }
+      .project-btn { flex: 1; max-width: none; }
+      .project-new-form { grid-template-columns: 1fr; }
+    }
+
     .nav-tabs {
       display: inline-flex; gap: 4px; padding: 4px; border-radius: 13px;
       background: rgba(10, 16, 27, 0.85); border: 1px solid var(--border);
@@ -611,8 +640,17 @@
       font-size: 12.5px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
     }
 
-    @media (max-width: 1480px) {
+    @media (max-width: 1700px) {
       .nav-sub { display: none; }
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+    }
+    @media (max-width: 1480px) {
+      .nav-title { display: none; }
+    }
+    @media (max-width: 1320px) {
+      #engineBadge { display: none; }
+      .project-btn { max-width: 210px; }
+      .nav-tab .tab-pill { display: none; }
     }
     @media (max-width: 1380px) {
       .topnav { padding: 9px 12px; column-gap: 7px; row-gap: 7px; }
@@ -620,11 +658,7 @@
       .status-chip { padding: 5px 8px; font-size: 11px; min-height: 32px; }
       .alerts-nav-btn { padding: 5px 9px; font-size: 11px; gap: 4px; min-height: 32px; }
     }
-    @media (max-width: 1260px) {
-      #engineBadge { display: none; }
-    }
     @media (max-width: 1180px) {
-      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
       .scan-layout { grid-template-columns: 322px minmax(0, 1fr); }
       .cad-work-grid { grid-template-columns: 360px minmax(0, 1fr); gap: 16px; }
     }
@@ -643,7 +677,7 @@
       }
       .nav-brand { flex: 1 1 auto; }
       .nav-sub { display: none; }
-      .nav-title { font-size: 15px; }
+      .nav-title { display: block; font-size: 15px; }
       .nav-status { flex: 0 0 auto; gap: 6px; }
       #engineBadge { display: none; }
       .nav-tabs {
@@ -1229,6 +1263,15 @@
       </div>
     </div>
 
+    <div class="project-switch">
+      <button type="button" id="btnProjects" class="project-btn" aria-haspopup="dialog" title="See all projects, open another one, rename or delete">
+        <span class="project-kicker">Project</span>
+        <span id="navProjectName" class="project-name">Loading…</span>
+        <span aria-hidden="true">▾</span>
+      </button>
+      <button type="button" id="btnNewProject" class="sm primary" title="Start a new, empty project">+ New</button>
+    </div>
+
     <nav class="nav-tabs" role="tablist" aria-label="OrbitScan Studio Workspaces">
       <button id="tabBtnScan" class="nav-tab active" role="tab" aria-selected="true" aria-controls="viewScan">
         <span>1. Scan</span>
@@ -1246,9 +1289,6 @@
 
     <div class="nav-status">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
-      <button id="btnOpenPartHistory" class="alerts-nav-btn" aria-label="Open Part History Library" title="Browse Saved Parts, CAD Rebuilds & Load Back Into Workflow">
-        <span>📚</span><span class="guide-lbl">History</span><span id="partHistoryNavCount" class="tab-pill" style="margin-left:2px;">0</span>
-      </button>
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
       </button>
@@ -1284,27 +1324,6 @@
   <section id="viewScan" class="view-pane active" role="tabpanel" aria-labelledby="tabBtnScan">
     <div class="scan-layout">
       <aside class="sidebar">
-        <!-- Session -->
-        <div class="panel">
-          <div class="panel-title">
-            <span>Scan Session</span>
-            <span id="scaleFactorLabel" style="color:var(--cyan);font-size:12px;">1.0000×</span>
-          </div>
-          <div class="row" style="gap:6px;">
-            <select id="sessionSelect" aria-label="Active Scan Session" style="flex:1 1 auto;min-width:0;"></select>
-            <button type="button" id="btnDeleteSession" class="ghost sm" title="Delete selected scan session" aria-label="Delete selected scan session" style="flex:0 0 auto;padding:7px 9px;color:#fca5a5;">🗑</button>
-          </div>
-          <input id="newSessionName" aria-label="New part name" placeholder="New part name (e.g. Bracket v2)" />
-          <div class="row" style="gap:8px;">
-            <select id="newMatPreset" style="flex:1 1 auto;min-width:0;" aria-label="Calibration Mat Preset">
-              <option value="standard">Handheld / Standard Mat</option>
-              <option value="xl_450">XL 450 mm</option>
-              <option value="macro">Macro</option>
-            </select>
-            <button class="primary" id="btnNewSession" style="flex:0 0 auto;white-space:nowrap;">+ New</button>
-          </div>
-        </div>
-
         <!-- Connect iPhone (1-Phone 48MP Scanner) — ABOVE Target Printer so QR is visible above the fold! -->
         <div class="panel">
           <div class="panel-title">
@@ -1536,8 +1555,8 @@
           <div class="header-bar">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <h2 style="margin:0;font-size:18px;font-weight:800;letter-spacing:-0.02em;" id="activeSessionTitle">Loading session…</h2>
-                <span class="role-pill role-mac" title="Session control, GPU 3D reconstruction, and CAD run locally on your Mac">🖥 On Your Mac</span>
+                <h2 style="margin:0;font-size:18px;font-weight:800;letter-spacing:-0.02em;" id="activeSessionTitle">Loading project…</h2>
+                <span class="role-pill role-mac" title="Project control, GPU 3D reconstruction, and CAD run locally on your Mac">🖥 On Your Mac</span>
                 <span class="role-pill role-iphone" title="Your iPhone captures 48MP photos over USB-C or Wi-Fi">📱 Camera on iPhone</span>
                 <button type="button" id="headerPrinterPill" class="printer-header-pill" title="Click to change Target 3D Printer or set default">🖨 Target Printer…</button>
                 <span id="physicalBtnChip" class="btn-armed-chip" title="ESP32 GPIO 27 Start Button Armed — Short press starts 360° scan, Long press (>=1.5s) aborts & homes"><span class="dot-sm"></span>Physical Button Armed</span>
@@ -1873,11 +1892,11 @@
                   <span id="stitchBadge" class="badge b-b">Top + Bottom</span>
                 </div>
                 <div class="row">
-                  <select id="flipSessionSelect" aria-label="Flipped Pass B scan session"><option value="">Select flipped Pass B session…</option></select>
+                  <button type="button" id="btnChooseFlip" class="ghost">Choose the flipped scan…</button>
                   <button class="primary" id="btnStitchFlip" style="max-width:120px;">Stitch 360°</button>
                 </div>
                 <div id="stitchSummary" style="font-size:11.5px;color:var(--muted);">
-                  Flip the part upside-down in a second session, then merge both halves via Trimmed SVD ICP + watertight union.
+                  Scan the part upside-down in a second project, then merge both halves via Trimmed SVD ICP + watertight union.
                 </div>
                 <div id="stitchLinks" class="row" style="display:none;">
                   <a id="dlStitchedStl" class="link-btn" download>Download 360° STL</a>
@@ -2044,13 +2063,12 @@
 
           <div class="field">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap;">
-              <label for="cadScanSelect" style="margin:0;">Calibrated Scan Session</label>
+              <label style="margin:0;">Scan</label>
               <div class="row-auto" style="gap:5px;">
-                <button type="button" id="btnCadOpenHistory" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Browse visual part history & load an older part">📚 Part History</button>
-                <button type="button" id="btnImportMeshCad" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Upload an existing .obj / .stl / .ply / .3mf scan directly into a new session">📦 Import .obj / .stl</button>
+                <button type="button" id="btnImportMeshCad" class="sm ghost" style="padding:3px 9px;font-size:11.5px;" title="Upload an existing .obj / .stl / .ply / .3mf scan as a new project">📦 Import .obj / .stl</button>
               </div>
             </div>
-            <select id="cadScanSelect" aria-label="Scan Session for CAD Conversion"></select>
+            <div id="cadScanSummary" class="project-summary"></div>
           </div>
 
           <div class="field-grid-2">
@@ -2090,7 +2108,7 @@
               <button type="button" id="btnAttachRefPhotos" class="sm ghost" style="padding:3px 9px;font-size:11.5px;">📸 Attach Photos</button>
               <input type="file" id="fileInputRefPhotos" multiple accept="image/*,.heic,.heif" style="display:none;" />
             </div>
-            <div id="cadRefPhotosStatus" style="font-size:11.5px;color:var(--muted);">No reference photos attached (optional — AI reads geometry straight from the scan).</div>
+            <div id="cadRefPhotosStatus" style="font-size:11.5px;color:var(--muted);"></div>
           </div>
 
           <label class="check-pill" style="padding:8px 11px;font-size:12px;">
@@ -2142,7 +2160,7 @@
           </div>
 
           <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
-            Select a scan session on the left and click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
+            Click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
           </div>
 
           <div id="cadT3DetailBox" class="cad-t3-box" style="display:none;"></div>
@@ -2282,15 +2300,9 @@
 
         <div id="pipeFlowPreview" class="pipe-flow-strip" aria-label="Visual pipeline flow"></div>
 
-        <div class="field-grid-2">
-          <div class="field">
-            <label for="pipeSelect">Saved Pipelines</label>
-            <select id="pipeSelect" aria-label="Saved Pipelines"></select>
-          </div>
-          <div class="field">
-            <label for="pipeSessionSelect">Scan Session for Pipeline Run</label>
-            <select id="pipeSessionSelect" aria-label="Scan Session for Pipeline Run"></select>
-          </div>
+        <div class="field">
+          <label for="pipeSelect">Saved Pipelines</label>
+          <select id="pipeSelect" aria-label="Saved Pipelines"></select>
         </div>
 
         <div class="field-grid-2">
@@ -2322,7 +2334,7 @@
             <button type="button" id="btnPipeDelete" class="danger sm">Delete Pipeline</button>
             <span id="pipeSaveStatus" style="font-size:12px;color:var(--muted);"></span>
           </div>
-          <button type="button" id="btnPipeRun" class="accent-cta">▶ Run Pipeline on Session</button>
+          <button type="button" id="btnPipeRun" class="accent-cta">▶ Run Pipeline on This Project</button>
         </div>
 
         <div id="pipeRunCard" class="panel-sub" style="display:none;">
@@ -2401,22 +2413,11 @@
 
             <!-- Active Extension Run Form -->
             <div id="extRunFormWrap" style="display:flex;flex-direction:column;gap:14px;">
-              <div class="field-grid-2">
-                <div class="field">
-                  <label for="extSessionSelect">OrbitScan Session to Send</label>
-                  <select id="extSessionSelect" aria-label="OrbitScan Session to Send"></select>
-                </div>
-                <div class="field">
-                  <label>Reference Photos</label>
-                  <label class="check-pill" style="height:41px;">
-                    <input type="checkbox" id="extIncludePhotos" checked />
-                    Include up to 4 sharpest reference photos
-                  </label>
-                </div>
-              </div>
-              <div id="extSessionSummary" style="font-size:12px;color:var(--muted);padding:10px 13px;border-radius:10px;background:var(--input);border:1px solid var(--border);">
-                Select a session to attach its calibrated millimeter STL and metrology dimensions.
-              </div>
+              <div id="extSessionSummary" class="project-summary"></div>
+              <label class="check-pill">
+                <input type="checkbox" id="extIncludePhotos" checked />
+                Include up to 4 sharpest reference photos
+              </label>
               <div id="extDynamicFields" class="field-grid-2"></div>
               <div class="row-auto" style="justify-content:space-between;padding-top:4px;">
                 <span id="extRunStatusMsg" style="font-size:12.5px;color:var(--muted);"></span>
@@ -3173,30 +3174,31 @@
     </div>
   </div>
 
-  <!-- Part History Library & Workflow Loader Modal -->
-  <div id="partHistoryModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Part History Library">
+  <!-- Projects: the one place to create, open, rename and delete projects -->
+  <div id="projectsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="projectsModalTitle">
     <div class="modal-card" style="max-width:960px;width:94vw;max-height:88vh;display:flex;flex-direction:column;">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
-          <span style="font-weight:800;font-size:15px;">📚 Part History &amp; Saved Workflows</span>
-          <span id="partHistoryModalCount" class="badge b-a">0 parts</span>
+          <span id="projectsModalTitle" style="font-weight:800;font-size:15px;">Projects</span>
+          <span id="projectsCount" class="badge b-a">0</span>
         </div>
-        <div class="row-auto" style="gap:6px;">
-          <button type="button" id="btnRefreshPartHistory" class="sm ghost">↻ Refresh</button>
-          <button type="button" id="btnClosePartHistory" class="sm ghost">✕ Close</button>
-        </div>
+        <button type="button" id="btnCloseProjects" class="sm ghost">✕ Close</button>
       </div>
-      <div class="alerts-body" style="gap:12px;overflow-y:auto;">
-        <div class="row-auto" style="gap:8px;flex-wrap:wrap;justify-content:space-between;">
-          <input id="partHistorySearch" type="search" placeholder="Search by part name or scan ID…" aria-label="Search part history" style="flex:1;min-width:210px;" />
-          <div class="row-auto" id="partHistoryFilters" style="gap:5px;flex-wrap:wrap;">
-            <button type="button" class="sm primary" data-ph-filter="all">All</button>
-            <button type="button" class="sm ghost" data-ph-filter="cad">✨ CAD Rebuilt</button>
-            <button type="button" class="sm ghost" data-ph-filter="mesh">📐 3D Mesh</button>
-            <button type="button" class="sm ghost" data-ph-filter="draft">📷 Photos / Draft</button>
-          </div>
+      <div class="alerts-body" style="gap:14px;overflow-y:auto;">
+        <form id="newProjectForm" class="project-new-form">
+          <input id="newProjectName" aria-label="New project name" placeholder="New project name (e.g. Bracket v2)" maxlength="120" />
+          <select id="newMatPreset" aria-label="Calibration mat for the new project">
+            <option value="standard">Handheld / Standard Mat</option>
+            <option value="xl_450">XL 450 mm Mat</option>
+            <option value="macro">Macro Mat</option>
+          </select>
+          <button type="submit" id="btnCreateProject" class="primary" style="white-space:nowrap;">Create Project</button>
+        </form>
+        <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+          <input id="projectSearch" type="search" placeholder="Find a project…" aria-label="Find a project" style="flex:1;min-width:180px;" />
+          <button type="button" id="btnRemoveEmptyProjects" class="sm ghost" hidden></button>
         </div>
-        <div id="partHistoryGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:12px;"></div>
+        <div id="projectGrid" class="project-grid"></div>
       </div>
     </div>
   </div>
@@ -3285,7 +3287,7 @@
     </div>
   </footer>
 
-  <script src="/assets/phone_connect_logic.js?v=2"></script>
+  <script src="/assets/phone_connect_logic.js?v=3"></script>
   <script type="module">
     let THREE = null, OrbitControls = null, STLLoader = null;
     let pendingStudioStlUrl = null;
@@ -3313,7 +3315,9 @@
     // -----------------------------------------------------------------------
     let activeTab = "scan";
     let currentSession = null;
-    let allSessions = [];
+    const proStatusDefault = document.getElementById("proStatusBadge").textContent;
+    let projectOpenCount = 0; // goes up each time a project is opened, so late answers can be recognised
+    let allProjects = []; // used only by the Projects dialog
     let studioWs = null;
     let studioWsReconnectTimer = null;
     let studioWsAttempt = 0;
@@ -3388,7 +3392,6 @@
       status: "idle",
     };
 
-    const sessionSelect = document.getElementById("sessionSelect");
     const filmstrip = document.getElementById("filmstrip");
     const reconLog = document.getElementById("reconLog");
     const progressFill = document.getElementById("progressFill");
@@ -3432,10 +3435,27 @@
       btn.textContent = busyLabel;
       try {
         return await fn();
+      } catch (err) {
+        if (!(err instanceof ProjectChanged)) throw err;
       } finally {
         btn.disabled = false;
         btn.textContent = orig;
       }
+    }
+
+    /** Thrown when an answer arrives after another project was opened. Nothing needs to handle it. */
+    class ProjectChanged extends Error {}
+    window.addEventListener("unhandledrejection", (ev) => {
+      if (ev.reason instanceof ProjectChanged) ev.preventDefault();
+    });
+
+    /** fetch() for anything that belongs to the open project: an answer for a project that was left is dropped. */
+    async function projectFetch(url, opts) {
+      const opened = projectOpenCount;
+      const res = await fetch(url, opts);
+      const body = await res.arrayBuffer();
+      if (opened !== projectOpenCount) throw new ProjectChanged();
+      return new Response(body.byteLength ? body : null, { status: res.status, statusText: res.statusText, headers: res.headers });
     }
 
     function cacheBustUrl(url) {
@@ -3636,6 +3656,7 @@
         || alertsModal.classList.contains("show")
         || connectionsModal.classList.contains("show")
         || onboardingModal.classList.contains("show")
+        || projectsModal.classList.contains("show")
         || mcpConfigModal.classList.contains("show")
         || (printScannerModal && printScannerModal.classList.contains("show"));
     }
@@ -3646,7 +3667,11 @@
       document.getElementById("modalOpenRaw").href = url;
       imageModal.classList.add("show");
     }
-    function closeLightbox() { imageModal.classList.remove("show"); }
+    function closeLightbox() {
+      imageModal.classList.remove("show");
+      document.getElementById("modalImg").removeAttribute("src");
+      document.getElementById("modalOpenRaw").removeAttribute("href");
+    }
     document.getElementById("btnCloseModal").addEventListener("click", closeLightbox);
     imageModal.addEventListener("click", (e) => { if (e.target === imageModal) closeLightbox(); });
 
@@ -3676,7 +3701,7 @@
         fetchCadAgentStatus();
       } else if (isExt) {
         fetchExtensions().then(() => fetchPipelines());
-        updateExtSessionSummary();
+        renderProjectSummaries();
       } else if (renderer && camera) {
         resizeStudioViewer();
       }
@@ -3688,22 +3713,14 @@
     document.getElementById("wfStepScan").addEventListener("click", () => switchTab("scan"));
     document.getElementById("wfStepCad").addEventListener("click", () => sendCurrentSessionToCadAgent());
 
-    function resetCadJobPanelForSession(scanId) {
-      const targetSid = String(scanId || "").trim();
-      const jobs = Array.isArray(cadAgentStatus?.recent_jobs) ? cadAgentStatus.recent_jobs : [];
-      const liveJob = jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
-      if (liveJob && liveJob.id) {
-        selectCadAgentJob(liveJob.id);
-        return;
-      }
-      const match = targetSid ? jobs.find(j => j.scan_id === targetSid) : null;
-      if (match && match.id) {
-        selectCadAgentJob(match.id);
-        return;
-      }
+    /** Empty the CAD progress panel. The open project's own job, if any, is attached by fetchCadAgentStatus(). */
+    function resetCadJobPanel() {
       stopCadAgentJobPoll();
       activeCadJobId = null;
       activeCadJobObj = null;
+      lastDisplayedCadJob = null;
+      selectedCadPreviewViewName = null;
+      renderCadJobsList([]);
       const idEl = document.getElementById("cadActiveJobId");
       if (idEl) idEl.textContent = "Ready";
       const badge = document.getElementById("cadJobStatusBadge");
@@ -3712,7 +3729,7 @@
       document.getElementById("cadLiveBanner")?.classList.remove("show");
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
-        sumEl.innerHTML = `Ready to rebuild <b>${escHtml(document.getElementById("cadPartName")?.value || targetSid || "your scan")}</b>. Click <b>Analyze Mesh</b> for a fast 4-view inspection or <b>✨ AI Mesh → CAD</b> to start the full parametric rebuild.`;
+        sumEl.innerHTML = `Ready. Click <b>Analyze Mesh</b> for a fast 4-view inspection or <b>✨ AI Mesh → CAD</b> to start the full parametric rebuild.`;
       }
       const t3Box = document.getElementById("cadT3DetailBox");
       if (t3Box) { t3Box.style.display = "none"; t3Box.innerHTML = ""; }
@@ -3720,6 +3737,10 @@
       if (replyBox) replyBox.style.display = "none";
       const compBox = document.getElementById("cadComparisonBox");
       if (compBox) compBox.style.display = "none";
+      document.getElementById("cadComparisonPreviewImg").removeAttribute("src");
+      document.getElementById("cadComparisonViewTabs").innerHTML = "";
+      document.getElementById("cadReplyQuestion").textContent = "";
+      document.getElementById("cadReplyInput").value = "";
       const quickBox = document.getElementById("cadQuickActions");
       if (quickBox) { quickBox.style.display = "none"; quickBox.innerHTML = ""; }
       const artBox = document.getElementById("cadArtifactLinks");
@@ -3728,30 +3749,8 @@
       if (logEl) logEl.textContent = "Ready.";
     }
 
-    function sendCurrentSessionToCadAgent() {
-      if (currentSession) {
-        const sel = document.getElementById("cadScanSelect");
-        if (sel) sel.value = currentSession.id;
-        const nameEl = document.getElementById("cadPartName");
-        if (nameEl) nameEl.value = currentSession.name || "";
-        resetCadJobPanelForSession(currentSession.id);
-      }
-      switchTab("cad-agent");
-    }
-
-    function sendCurrentSessionToExtension() {
-      if (!currentSession) {
-        showToast("No active scan session", "Create or select a scan session first.", "warn");
-        return;
-      }
-      const sel = document.getElementById("extSessionSelect");
-      if (sel) sel.value = currentSession.id;
-      const pipeSel = document.getElementById("pipeSessionSelect");
-      if (pipeSel) pipeSel.value = currentSession.id;
-      switchTab("extensions");
-      updateExtSessionSummary();
-      showToast("Ready for Extension", `Session "${currentSession.name}" selected for export.`, "ok");
-    }
+    const sendCurrentSessionToCadAgent = () => switchTab("cad-agent");
+    const sendCurrentSessionToExtension = () => switchTab("extensions");
 
     document.getElementById("btnSendToCadMetrology").addEventListener("click", sendCurrentSessionToCadAgent);
     document.getElementById("btnSendToCadClean").addEventListener("click", sendCurrentSessionToCadAgent);
@@ -3770,14 +3769,6 @@
     document.getElementById("btnPipeRunTop")?.addEventListener("click", () => {
       document.getElementById("btnPipeRun")?.click();
     });
-    document.getElementById("cadScanSelect")?.addEventListener("change", (e) => {
-      const sid = e.currentTarget.value;
-      const sess = (allSessions || []).find(x => x.id === sid);
-      const nameEl = document.getElementById("cadPartName");
-      if (nameEl && sess?.name) nameEl.value = sess.name;
-      resetCadJobPanelForSession(sid);
-    });
-
     // -----------------------------------------------------------------------
     // Three.js Helpers (with strict GPU memory disposal)
     // -----------------------------------------------------------------------
@@ -3921,6 +3912,7 @@
         activeMesh = null;
       }
       loadedStudioStlBaseUrl = null;
+      pendingStudioStlUrl = null;
       clearMeasurements();
       measureMode = false;
       document.getElementById("btnMeasureTool").classList.remove("active");
@@ -3978,6 +3970,7 @@
       loader.load(
         cacheBustUrl(baseClean),
         (geom) => {
+          if (loadedStudioStlBaseUrl !== baseClean) { geom.dispose(); return; } // another model or project was opened
           if (activeMesh) {
             scene.remove(activeMesh);
             disposeObject3D(activeMesh);
@@ -4005,6 +3998,7 @@
         },
         undefined,
         () => {
+          if (loadedStudioStlBaseUrl !== baseClean) return;
           document.getElementById("viewerStatus").textContent = "Failed to load STL";
           loadedStudioStlBaseUrl = null;
         }
@@ -4122,21 +4116,21 @@
       btn.textContent = connectCardExpanded ? "Hide QR code" : "Show QR code";
     }
 
-    function updateConnectCard({ switchedSession = false } = {}) {
+    function updateConnectCard() {
       clearTimeout(connectCardTimer);
       if (lastPhoneConnected) phoneOfflineSinceMs = 0;
       else if (!phoneOfflineSinceMs) phoneOfflineSinceMs = Date.now();
       const offlineMs = phoneOfflineSinceMs ? Date.now() - phoneOfflineSinceMs : 0;
       const wasOnline = connectCardSettledOnline;
       const next = phoneConnectLogic.decideConnectCard({
-        expanded: connectCardExpanded, wasOnline, online: lastPhoneConnected, offlineMs, switchedSession,
+        expanded: connectCardExpanded, wasOnline, online: lastPhoneConnected, offlineMs,
       });
       connectCardExpanded = next.expanded;
       connectCardSettledOnline = next.settledOnline;
       if (next.reconnecting) {
         document.getElementById("statusPhone").textContent = "Reconnecting to your iPhone…";
         connectCardTimer = setTimeout(() => updateConnectCard(), 500);
-      } else if (wasOnline && !next.settledOnline && !switchedSession) {
+      } else if (wasOnline && !next.settledOnline) {
         document.getElementById("statusPhone").textContent = "iPhone disconnected. Open the OrbitScan app to reconnect, or scan the QR code.";
         // The QR code is only visible again from now, so the "taking too long?" help starts counting now.
         if (activeTransport === "wifi" || activeTransport === "mdns") markWifiQrShown();
@@ -4205,7 +4199,7 @@
       }
     });
 
-    function renderDevices(devices, { liveView = false, switchedSession = false } = {}) {
+    function renderDevices(devices, { liveView = false } = {}) {
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
       lastPhoneConnected = Boolean(phone);
       const elStatus = document.getElementById("statusPhone");
@@ -4237,12 +4231,7 @@
         }
         if (obPhone) { obPhone.className = "badge b-muted"; obPhone.textContent = "Waiting for iPhone…"; }
       }
-      updateConnectCard({ switchedSession });
-      if (switchedSession) {
-        const canvas = document.getElementById("liveViewCanvas");
-        canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-        lastLiveFrameAtMs = 0;
-      }
+      updateConnectCard();
       liveViewOn = Boolean(liveView);
       phoneSupportsLiveView = Boolean(phone?.supports_live_view);
       renderLiveView();
@@ -4300,6 +4289,8 @@
       currentSession = s;
 
       document.getElementById("activeSessionTitle").textContent = s.name;
+      document.getElementById("navProjectName").textContent = s.name;
+      renderProjectSummaries();
       const isUncalibratedMesh = Boolean(s.metrology && s.metrology.calibrated === false);
       const framesForMode = s.frames || [];
       const anyMarkers = framesForMode.some(f => (f.analysis?.pose?.detected_markers || 0) > 0);
@@ -4312,9 +4303,6 @@
       document.getElementById("activeSessionSub").textContent = isHandheldNoMat
         ? `1-Phone Handheld Capture · ${matLabel}`
         : `1-Phone 3-Ring Precision · ${matLabel} · Scale ${Number(s.printer_scale_factor).toFixed(4)}×`;
-      document.getElementById("scaleFactorLabel").textContent = isUncalibratedMesh
-        ? "Unscaled"
-        : `${Number(s.printer_scale_factor).toFixed(4)}×`;
       syncScanCardHeadings(isHandheldNoMat && !(s.metrology && s.metrology.calibrated));
       syncMatDownloadLinks(s.mat_preset || "standard");
       if (switchedSession && (activeTransport === "wifi" || activeTransport === "mdns")) {
@@ -4322,7 +4310,7 @@
       }
       syncTransportUI();
 
-      renderDevices(s.connected_devices || [], { liveView: s.live_view, switchedSession });
+      renderDevices(s.connected_devices || [], { liveView: s.live_view });
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
       drawRadar(s.coverage);
@@ -4410,9 +4398,9 @@
             </div>
           `;
           card.querySelector(".del-btn").addEventListener("click", async () => {
-            const resp = await fetch(`/api/sessions/${encodeURIComponent(s.id)}/frames/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+            const resp = await projectFetch(`/api/sessions/${encodeURIComponent(s.id)}/frames/${encodeURIComponent(f.id)}`, { method: "DELETE" });
             if (!resp.ok) showToast("Delete failed", `HTTP ${resp.status}`, "error");
-            else await loadSession(s.id);
+            else await refreshProject();
           });
           filmstrip.appendChild(card);
         });
@@ -4505,7 +4493,7 @@
         document.getElementById("dlStitchedStl").href = url;
         document.getElementById("stitchLinks").style.display = "flex";
       } else {
-        stSum.textContent = "Flip the part upside-down in a second session, then merge both halves via Trimmed SVD ICP + watertight union.";
+        stSum.textContent = "Scan the part upside-down in a second project, then merge both halves via Trimmed SVD ICP + watertight union.";
         stSum.style.color = "";
         document.getElementById("stitchLinks").style.display = "none";
       }
@@ -5013,8 +5001,12 @@
         } else if (msg.type === "autoscan_update") {
           renderRigState(msg.rig, msg.auto_scan);
         } else if (msg.type === "frame_added" || msg.type === "session_updated") {
-          const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
-          if (resp.ok) renderSession(await resp.json(), { switchedSession: false });
+          await refreshProject();
+        } else if (msg.type === "project_opened") {
+          // Opened on the phone or in another Studio window: every screen shows the same project
+          if (openingHere) return;
+          if (msg.session_id === currentSession?.id) await refreshProject();
+          else if (await showProject(msg.session_id)) showToast("Project opened", msg.session_name, "info");
         } else if (msg.type === "reconstruction_update") {
           renderJob(msg.job);
         } else if (msg.type === "reconstruction_complete") {
@@ -5028,133 +5020,141 @@
       };
     }
 
-    function syncCrossTabSessionSelects(sid) {
-      if (!sid) return;
-      ["cadScanSelect", "extSessionSelect", "pipeSessionSelect"].forEach(elId => {
-        const sel = document.getElementById(elId);
-        if (sel && Array.from(sel.options).some(o => o.value === sid)) {
-          sel.value = sid;
-        }
-      });
-      if (typeof updateExtSessionSummary === "function") updateExtSessionSummary();
-      // If user switched to a different scan and no CAD job is actively running, align active CAD job to this scan
-      if (cadAgentStatus && Array.isArray(cadAgentStatus.recent_jobs)) {
-        const activeJobObj = cadAgentStatus.recent_jobs.find(j => j.id === activeCadJobId);
-        const isLive = activeJobObj && ["running", "waiting_input"].includes(String(activeJobObj.status || "").toLowerCase());
-        if (!isLive && (!activeJobObj || activeJobObj.scan_id !== sid)) {
-          const match = cadAgentStatus.recent_jobs.find(j => j.scan_id === sid);
-          if (match && match.id) {
-            selectCadAgentJob(match.id);
-          } else {
-            activeCadJobId = null;
-            stopCadAgentJobPoll();
+    // -----------------------------------------------------------------------
+    // PROJECTS: one scan = one project. Exactly one is open, and every screen shows only that one.
+    // -----------------------------------------------------------------------
+
+    /** Forget everything on screen that belonged to the project being left. */
+    function clearProjectScreen() {
+      projectOpenCount += 1;
+      stopAutoBurst();
+      stopPipelineRunPoll();
+      closeLightbox();
+      closeCadAnnotateModal();
+      document.getElementById("toastStack").innerHTML = "";
+
+      // Scan
+      lastAutoScanStatus = null;
+      document.getElementById("autoScanBar").style.width = "0%";
+      document.getElementById("autoScanMsg").textContent = "";
+      document.getElementById("rescaleKnownMm").value = "";
+      document.getElementById("proStatusBadge").textContent = proStatusDefault;
+      const live = document.getElementById("liveViewCanvas");
+      live.getContext("2d").clearRect(0, 0, live.width, live.height);
+      lastLiveFrameAtMs = 0;
+      chooseFlipProject(null);
+      document.getElementById("scanNextStepInfo").textContent = "";
+      document.querySelectorAll("#metrologyBox a, #cadCleanLinks a, #stitchLinks a, #orthoDebugLink").forEach(a => a.removeAttribute("href"));
+
+      // Mesh → CAD
+      resetCadJobPanel();
+      ["cadPartName", "cadNotes", "cadMeasurementMm"].forEach(id => { document.getElementById(id).value = ""; });
+      document.getElementById("cadConfirmScale1to1").checked = false;
+
+      // Extensions
+      extJobs = [];
+      selectedExtJobId = null;
+      pipelineRunsList = [];
+      activePipelineRunId = null;
+      document.getElementById("extRunStatusMsg").textContent = "";
+      document.getElementById("extJobsCount").textContent = "0 jobs";
+      document.getElementById("extJobDetail").innerHTML = "";
+      renderExtensionJobs(selectedExtId);
+      renderPipelineRunsDropdown();
+      document.getElementById("pipeRunCard").style.display = "none";
+      document.getElementById("pipeRunMeta").textContent = "";
+      document.getElementById("pipeRunStepsList").innerHTML = "";
+      document.getElementById("pipeResumePrompt").textContent = "";
+      document.getElementById("pipeResumeReplyInput").value = "";
+      const ext = extensionsList.find(e => e.id === selectedExtId);
+      if (ext?.connected) renderExtensionFields(ext);
+    }
+
+    let showingProject = { id: null, done: null };
+    let openingHere = 0; // this window asked for the change itself, so it need not react to the announcement
+
+    /** Show a project that Studio already has open. Returns false if another one was opened meanwhile. */
+    function showProject(id) {
+      if (showingProject.id === id && showingProject.done) return showingProject.done;
+      const run = { id, done: null };
+      showingProject = run;
+      run.done = (async () => {
+        try {
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+          if (showingProject !== run) return false;
+          if (!resp.ok) {
+            showToast("Could not open project", `HTTP ${resp.status}`, "error");
+            return false;
           }
+          const s = await resp.json();
+          if (showingProject !== run) return false;
+          clearProjectScreen();
+          renderSession(s, { switchedSession: true });
+          document.getElementById("cadPartName").value = s.name;
+          renderReferencePhotoStatus(s.reference_photos?.length || 0);
+          connectStudioWS(s.id);
+          window.scrollTo(0, 0);
+          fetchCadAgentStatus();
+          fetchPipelines();
+          if (extensionsList.find(e => e.id === selectedExtId)?.connected) fetchExtensionJobs(selectedExtId);
+          return true;
+        } finally {
+          if (showingProject === run) showingProject = { id: null, done: null };
         }
-      }
+      })();
+      return run.done;
     }
 
-    async function loadSession(sid, switched = false) {
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
-      if (!resp.ok) {
-        showToast("Failed to load session", `HTTP ${resp.status}`, "error");
-        return;
-      }
-      const s = await resp.json();
-      const didSwitch = switched || currentSession?.id !== s.id;
-      try { localStorage.setItem("orbitscan_last_session_id", s.id); } catch (_) {}
-      renderSession(s, { switchedSession: didSwitch });
-      if (didSwitch) {
-        syncCrossTabSessionSelects(s.id);
-      }
-      connectStudioWS(sid);
+    /** Re-read the open project from disk, for example after a new photo or a finished step. */
+    async function refreshProject() {
+      if (!currentSession) return;
+      const resp = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}`);
+      if (resp.ok) renderSession(await resp.json());
     }
 
-    function populateSessionDropdowns(list, selectedId) {
-      allSessions = list;
-      sessionSelect.innerHTML = "";
-      list.forEach(item => {
-        const opt = document.createElement("option");
-        opt.value = item.id;
-        opt.textContent = `${item.name} (${item.frame_count} shots${item.has_model ? " · STL" : ""})`;
-        sessionSelect.appendChild(opt);
-      });
-
-      const flipSel = document.getElementById("flipSessionSelect");
-      if (flipSel) {
-        flipSel.innerHTML = '<option value="">Select flipped Pass B session…</option>';
-        list.forEach(item => {
-          const opt = document.createElement("option");
-          opt.value = item.id;
-          opt.textContent = `${item.name}${item.has_model ? " [STL ready]" : ""}`;
-          flipSel.appendChild(opt);
+    async function projectRequest(url, payload) {
+      openingHere += 1;
+      try {
+        const res = await fetch(url, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload || {}),
         });
+        const out = await res.json().catch(() => ({}));
+        if (res.ok) return out;
+        showToast("Could not change project", out.detail || `HTTP ${res.status}`, "warn", 7000);
+      } catch (err) {
+        showToast("Could not change project", "Studio did not answer. Try again in a moment.", "warn", 7000);
+      } finally {
+        openingHere -= 1;
       }
-
-      const extSel = document.getElementById("extSessionSelect");
-      if (extSel) {
-        const prev = extSel.value;
-        extSel.innerHTML = "";
-        list.forEach(item => {
-          const opt = document.createElement("option");
-          opt.value = item.id;
-          opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · Calibrated STL ✓" : ""})`;
-          extSel.appendChild(opt);
-        });
-        extSel.value = (selectedId && list.some(x => x.id === selectedId))
-          ? selectedId
-          : ((prev && list.some(x => x.id === prev)) ? prev : (list[0]?.id || ""));
-        updateExtSessionSummary();
-      }
-
-      const pipeSel = document.getElementById("pipeSessionSelect");
-      if (pipeSel) {
-        const prev = pipeSel.value;
-        pipeSel.innerHTML = "";
-        list.forEach(item => {
-          const opt = document.createElement("option");
-          opt.value = item.id;
-          opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · STL ✓" : ""})`;
-          pipeSel.appendChild(opt);
-        });
-        pipeSel.value = (selectedId && list.some(x => x.id === selectedId))
-          ? selectedId
-          : ((prev && list.some(x => x.id === prev)) ? prev : (list[0]?.id || ""));
-      }
-
-      const cadSel = document.getElementById("cadScanSelect");
-      if (cadSel) {
-        const prev = cadSel.value;
-        cadSel.innerHTML = "";
-        list.forEach(item => {
-          const opt = document.createElement("option");
-          opt.value = item.id;
-          opt.textContent = `${item.name} (${item.frame_count} photos${item.has_model ? " · STL ✓" : ""})`;
-          cadSel.appendChild(opt);
-        });
-        cadSel.value = (selectedId && list.some(x => x.id === selectedId))
-          ? selectedId
-          : ((prev && list.some(x => x.id === prev)) ? prev : (list[0]?.id || ""));
-      }
+      return null;
     }
 
-    async function refreshSessionList(selectId) {
-      const list = await (await fetch("/api/sessions")).json();
-      if (list.length === 0) {
-        const created = await (await fetch("/api/sessions", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: "Plastic Part Scan #1", mat_preset: "standard" }),
-        })).json();
-        return refreshSessionList(created.id);
-      }
-      let savedSid = null;
-      try { savedSid = localStorage.getItem("orbitscan_last_session_id"); } catch (_) {}
-      const target = selectId
-        || (savedSid && list.some(item => item.id === savedSid) ? savedSid : null)
-        || list[0].id;
-      populateSessionDropdowns(list, target);
-      updatePartHistoryNavCount();
-      sessionSelect.value = target;
-      await loadSession(target, true);
+    /** The one way to switch projects. Studio remembers the choice and moves the phone along. */
+    async function openProject(id) {
+      const opened = await projectRequest(`/api/projects/${encodeURIComponent(id)}/open`);
+      return opened ? showProject(opened.id) : false;
+    }
+
+    async function createProject(name, matPreset) {
+      const created = await projectRequest("/api/projects/new", { name, mat_preset: matPreset });
+      return created ? showProject(created.id) : false;
+    }
+
+    async function fetchProjects() {
+      const res = await fetch("/api/sessions");
+      if (res.ok) allProjects = await res.json();
+      return allProjects;
+    }
+
+    /** At startup, and after the open project was deleted. */
+    async function openCurrentOrLatestProject() {
+      const current = await (await fetch("/api/projects/current")).json();
+      if (current.id) return showProject(current.id);
+      const list = await fetchProjects();
+      let saved = null;
+      try { saved = localStorage.getItem("orbitscan_last_session_id"); } catch (_) {} // written by earlier versions
+      const target = list.find(p => p.id === saved) || list[0];
+      return target ? openProject(target.id) : createProject();
     }
 
     function triggerSyncedShot() {
@@ -5187,10 +5187,10 @@
       if (!currentSession) return;
       const bad = (currentSession.frames || []).filter(f => f.analysis?.verdict === "reject");
       for (const f of bad) {
-        await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/frames/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+        await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/frames/${encodeURIComponent(f.id)}`, { method: "DELETE" });
       }
       showToast("Blurry frames removed", `Deleted ${bad.length} rejected frame(s).`, "ok");
-      await loadSession(currentSession.id);
+      await refreshProject();
     }));
 
     // Drag & Drop 48MP Photos on Filmstrip
@@ -5208,7 +5208,7 @@
 
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); closeExtStoreModal(); partHistoryModal?.classList.remove("show"); return; }
+      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); closeExtStoreModal(); closeProjects(); return; }
       if (activeTab !== "scan" || anyModalOpen()) return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
@@ -5223,11 +5223,15 @@
       }
     });
 
+    function stopAutoBurst() {
+      clearInterval(autoTimer); clearInterval(autoCountdownTimer);
+      autoTimer = null; autoCountdownTimer = null;
+      document.getElementById("btnAutoBurst").textContent = "Auto Turntable: Off";
+    }
+
     document.getElementById("btnAutoBurst").addEventListener("click", (e) => {
       if (autoTimer) {
-        clearInterval(autoTimer); clearInterval(autoCountdownTimer);
-        autoTimer = null; autoCountdownTimer = null;
-        e.target.textContent = "Auto Turntable: Off";
+        stopAutoBurst();
       } else {
         const sec = Number(document.getElementById("intervalSec").value) || 4;
         const fireAndReset = () => { triggerSyncedShot(); nextAutoFireAt = Date.now() + sec * 1000; };
@@ -5240,237 +5244,150 @@
       }
     });
 
-    document.getElementById("btnNewSession").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Creating…", async () => {
-      const name = document.getElementById("newSessionName").value.trim() || undefined;
-      const mat_preset = document.getElementById("newMatPreset").value;
-      const res = await fetch("/api/sessions", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, mat_preset }),
-      });
-      if (!res.ok) { showToast("Could not create session", `HTTP ${res.status}`, "error"); return; }
-      const created = await res.json();
-      document.getElementById("newSessionName").value = "";
-      showToast("Session created", created.name, "ok");
-      await refreshSessionList(created.id);
-    }));
+    // Projects dialog. With `onPick` it only picks a second scan for a merge and leaves the open project alone.
+    const projectsModal = document.getElementById("projectsModal");
+    const newProjectForm = document.getElementById("newProjectForm");
+    let projectPick = null;
 
-    sessionSelect.addEventListener("change", () => loadSession(sessionSelect.value, true));
-
-    // Part History Library Modal — browse past scans/CAD rebuilds and load any part back into any tab
-    const partHistoryModal = document.getElementById("partHistoryModal");
-    let partHistoryFilter = "all";
-
-    function updatePartHistoryNavCount() {
-      const cnt = Array.isArray(allSessions) ? allSessions.length : 0;
-      const navEl = document.getElementById("partHistoryNavCount");
-      if (navEl) navEl.textContent = String(cnt);
-      const modalEl = document.getElementById("partHistoryModalCount");
-      if (modalEl) modalEl.textContent = `${cnt} ${cnt === 1 ? "part" : "parts"}`;
+    function closeProjects() {
+      projectsModal.classList.remove("show");
+      projectPick = null;
     }
 
-    function formatHistoryDate(iso) {
-      if (!iso) return "";
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
-      return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    async function openProjects({ onPick = null, focusNew = false } = {}) {
+      projectPick = onPick;
+      document.getElementById("projectsModalTitle").textContent = onPick ? "Choose the scan of the flipped part" : "Projects";
+      newProjectForm.hidden = Boolean(onPick);
+      document.getElementById("projectSearch").value = "";
+      renderProjectGrid();
+      projectsModal.classList.add("show");
+      document.getElementById(focusNew ? "newProjectName" : "projectSearch").focus();
+      await fetchProjects();
+      renderProjectGrid();
     }
 
-    async function loadPartIntoWorkflow(sid, targetTab = "auto", preferredJobId = null) {
-      if (!sid) return;
-      partHistoryModal?.classList.remove("show");
-      await loadSession(sid, true);
-      const cadSel = document.getElementById("cadScanSelect");
-      if (cadSel && Array.from(cadSel.options).some(o => o.value === sid)) {
-        cadSel.value = sid;
-        cadSel.dispatchEvent(new Event("change"));
-      }
-      const extSel = document.getElementById("extScanSelect");
-      if (extSel && Array.from(extSel.options).some(o => o.value === sid)) {
-        extSel.value = sid;
-      }
-      const sessObj = allSessions.find(s => s.id === sid);
-      const jobs = Array.isArray(cadAgentStatus?.recent_jobs) ? cadAgentStatus.recent_jobs : [];
-      const matchingJob = (preferredJobId && jobs.find(j => j.id === preferredJobId))
-        || jobs.find(j => j.scan_id === sid)
-        || null;
-      const dest = targetTab === "auto"
-        ? ((sessObj?.has_cad_rebuild || matchingJob) ? "cad" : "scan")
-        : targetTab;
-      switchTab(dest);
-      if (matchingJob && matchingJob.id) {
-        await selectCadAgentJob(matchingJob.id);
-      } else if (preferredJobId) {
-        await selectCadAgentJob(preferredJobId);
-      }
-      showToast(
-        "Part Loaded",
-        `Loaded "${sessObj?.name || sid}" into ${dest === "cad" ? "Mesh → CAD" : dest === "extensions" ? "Extensions" : "Scan"} workspace.`,
-        "ok",
-        3800
-      );
+    function formatProjectDate(iso) {
+      const d = new Date(iso || "");
+      return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     }
 
-    function renderPartHistoryGrid() {
-      updatePartHistoryNavCount();
-      const grid = document.getElementById("partHistoryGrid");
-      if (!grid) return;
-      const q = (document.getElementById("partHistorySearch")?.value || "").trim().toLowerCase();
-      const items = (allSessions || []).filter(s => {
-        if (partHistoryFilter === "cad" && !s.has_cad_rebuild) return false;
-        if (partHistoryFilter === "mesh" && !s.has_model) return false;
-        if (partHistoryFilter === "draft" && (s.has_model || s.has_cad_rebuild)) return false;
-        if (q) {
-          const hay = `${s.name || ""} ${s.id || ""} ${s.best_stl_filename || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-      if (!items.length) {
-        grid.innerHTML = `<div style="grid-column:1/-1;padding:28px 16px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:12px;">
-          ${allSessions.length ? "No saved parts match your filter." : "No saved parts yet — capture a scan or import a mesh to start building your part library."}
-        </div>`;
-        return;
-      }
-      grid.innerHTML = "";
-      for (const s of items) {
-        const isCurrent = currentSession && currentSession.id === s.id;
-        const dims = s.dimensions_mm
-          ? `${Number(s.dimensions_mm.x).toFixed(1)} × ${Number(s.dimensions_mm.y).toFixed(1)} × ${Number(s.dimensions_mm.z).toFixed(1)} mm`
-          : "";
-        const badges = [];
-        if (s.has_cad_rebuild) {
-          const g = s.cad_grade ? ` · ${escHtml(s.cad_grade)}` : "";
-          const rv = s.revision_count > 0 ? ` · Rev #${s.revision_count}` : "";
-          const cls = s.cad_grade === "FAIL" ? "b-fail" : s.cad_grade === "WARN" ? "b-warn" : "b-pass";
-          badges.push(`<span class="badge ${cls}">✨ CAD Rebuilt${g}${rv}</span>`);
-        }
-        if (s.has_model) {
-          badges.push(`<span class="badge b-a">📐 3D Mesh</span>`);
-        }
-        if (s.calibrated) {
-          badges.push(`<span class="badge b-pass">ArUco mm</span>`);
-        }
-        if (s.frame_count > 0) {
-          badges.push(`<span class="badge b-muted">📷 ${s.frame_count} shots</span>`);
-        }
-        if (s.reference_photo_count > 0) {
-          badges.push(`<span class="badge b-muted">🖼 ${s.reference_photo_count} ref</span>`);
-        }
-        if (!badges.length) {
-          badges.push(`<span class="badge b-muted">Empty Draft</span>`);
-        }
+    const PROJECT_ACTIVITY = { scanning: "Scanning now", building: "Building 3D model", cad: "AI CAD working" };
 
+    function projectBadges(p) {
+      const badges = [];
+      const add = (cls, text) => badges.push(`<span class="badge ${cls}">${escHtml(text)}</span>`);
+      if (p.activity) add("b-a", `● ${PROJECT_ACTIVITY[p.activity]}`);
+      if (p.has_cad_rebuild) {
+        const cls = p.cad_grade === "FAIL" ? "b-fail" : p.cad_grade === "WARN" ? "b-warn" : "b-pass";
+        add(cls, `CAD${p.cad_grade ? ` · ${p.cad_grade}` : ""}${p.revision_count > 0 ? ` · Rev #${p.revision_count}` : ""}`);
+      }
+      if (p.has_model) add("b-a", "3D model");
+      if (p.frame_count) add("b-muted", `${p.frame_count} photo${p.frame_count === 1 ? "" : "s"}`);
+      if (p.is_empty) add("b-muted", "Empty");
+      return badges.join("");
+    }
+
+    function renderProjectGrid() {
+      const grid = document.getElementById("projectGrid");
+      const query = document.getElementById("projectSearch").value.trim().toLowerCase();
+      document.getElementById("projectsCount").textContent = String(allProjects.length);
+      const empties = allProjects.filter(p => p.is_empty && p.id !== currentSession?.id);
+      const btnEmpty = document.getElementById("btnRemoveEmptyProjects");
+      btnEmpty.hidden = Boolean(projectPick) || !empties.length;
+      btnEmpty.textContent = `Remove ${empties.length} empty project${empties.length === 1 ? "" : "s"}`;
+
+      const items = allProjects.filter(p =>
+        (!projectPick || (p.has_model && p.id !== currentSession?.id))
+        && (!query || p.name.toLowerCase().includes(query)));
+      grid.innerHTML = items.length ? "" : `<div style="grid-column:1/-1;padding:28px 16px;text-align:center;color:var(--muted);">${
+        query ? "No project matches that name." : projectPick ? "No other project has a finished 3D model yet. Scan the flipped part as a new project first." : "Loading projects…"
+      }</div>`;
+
+      for (const p of items) {
+        const isOpen = p.id === currentSession?.id;
+        const d = p.dimensions_mm;
+        const size = d ? ` · ${[d.x, d.y, d.z].map(v => Number(v).toFixed(1)).join(" × ")} mm` : "";
         const card = document.createElement("div");
-        card.style.cssText = `display:flex;flex-direction:column;gap:9px;padding:11px;border-radius:12px;background:rgba(15,23,42,0.86);border:1px solid ${isCurrent ? "rgba(56,189,248,0.75)" : "var(--border)"};`;
-        const thumbHtml = s.thumbnail_url
-          ? `<img src="${escHtml(s.thumbnail_url)}?v=${encodeURIComponent(s.created_at || "")}" alt="${escHtml(s.name)}" loading="lazy" style="width:100%;height:132px;object-fit:cover;border-radius:8px;background:#0b1120;border:1px solid rgba(148,163,184,0.16);" />`
-          : `<div style="width:100%;height:132px;border-radius:8px;background:linear-gradient(135deg,rgba(30,41,59,0.7),rgba(15,23,42,0.9));border:1px solid rgba(148,163,184,0.14);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--muted);font-size:12px;"><span style="font-size:26px;opacity:0.65;">🧊</span><span>${s.has_model ? "3D Mesh Ready" : "No preview render yet"}</span></div>`;
-
+        card.className = `project-card${isOpen ? " open" : ""}`;
         card.innerHTML = `
-          <div style="position:relative;">
-            ${thumbHtml}
-            ${isCurrent ? `<span class="badge b-pass" style="position:absolute;top:7px;left:7px;background:rgba(6,78,59,0.92);">Loaded</span>` : ""}
+          ${p.thumbnail_url
+            ? `<img class="project-thumb" src="${escHtml(p.thumbnail_url)}" alt="" loading="lazy" />`
+            : `<div class="project-thumb">${p.has_model ? "3D model ready" : "No photos yet"}</div>`}
+          <div style="min-width:0;">
+            <div class="project-name" title="${escHtml(p.name)}">${escHtml(p.name)}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">${escHtml(formatProjectDate(p.created_at) + size)}</div>
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-            <div style="min-width:0;">
-              <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escHtml(s.name)}">${escHtml(s.name)}</div>
-              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${escHtml(formatHistoryDate(s.created_at))}${dims ? ` · ${escHtml(dims)}` : ""}</div>
-            </div>
-            <button type="button" class="sm ghost btn-ph-del" title="Delete saved part" style="padding:3px 7px;font-size:11px;color:#fca5a5;">🗑</button>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:5px;">${badges.join("")}</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:2px;">
-            <button type="button" class="sm primary btn-ph-load" style="flex:1;">Load Part</button>
-            <button type="button" class="sm ghost btn-ph-cad">Mesh → CAD</button>
-            <button type="button" class="sm ghost btn-ph-ext">Extensions</button>
-          </div>
-        `;
-        card.querySelector(".btn-ph-load").addEventListener("click", () => loadPartIntoWorkflow(s.id, "auto", s.cad_job_id));
-        card.querySelector(".btn-ph-cad").addEventListener("click", () => loadPartIntoWorkflow(s.id, "cad", s.cad_job_id));
-        card.querySelector(".btn-ph-ext").addEventListener("click", () => loadPartIntoWorkflow(s.id, "extensions", s.cad_job_id));
-        card.querySelector(".btn-ph-del").addEventListener("click", async () => {
-          if (!window.confirm(`Delete "${s.name}" and all its scans, CAD jobs, and exports? This cannot be undone.`)) return;
-          const res = await fetch(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: res.statusText }));
-            showToast("Delete failed", err.detail || `HTTP ${res.status}`, "error");
-            return;
-          }
-          showToast("Part deleted", `Removed "${s.name}".`, "ok");
-          if (currentSession && currentSession.id === s.id) currentSession = null;
-          await refreshSessionList();
-          if (!currentSession && allSessions.length) await loadSession(allSessions[0].id, true);
-          renderPartHistoryGrid();
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">${projectBadges(p)}</div>
+          <div style="display:flex;gap:6px;margin-top:auto;">
+            <button type="button" class="sm primary" data-act="open" style="flex:1;"${isOpen && !projectPick ? " disabled" : ""}>${projectPick ? "Use This Scan" : isOpen ? "Open Now" : "Open"}</button>
+            ${projectPick ? "" : `
+            <button type="button" class="sm ghost" data-act="rename">Rename</button>
+            <button type="button" class="sm ghost" data-act="delete" style="color:#fca5a5;">Delete</button>`}
+          </div>`;
+        const on = (act, label, fn) => card.querySelector(`[data-act="${act}"]`)?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, label, fn));
+        on("open", "Opening…", async () => {
+          if (projectPick) { projectPick(p); closeProjects(); }
+          else if (await openProject(p.id)) closeProjects();
         });
+        on("rename", "Renaming…", () => renameProject(p));
+        on("delete", "Deleting…", () => deleteProjects([p], `Delete "${p.name}" with all its photos, 3D models and CAD files? This cannot be undone.`));
         grid.appendChild(card);
       }
     }
 
-    async function refreshPartHistoryData() {
-      try {
-        const res = await fetch("/api/sessions");
-        if (res.ok) {
-          const list = await res.json();
-          if (Array.isArray(list)) {
-            populateSessionDropdowns(list, currentSession?.id || sessionSelect.value);
-            updatePartHistoryNavCount();
-          }
+    async function renameProject(p) {
+      const name = (window.prompt("Project name", p.name) || "").trim();
+      if (!name || name === p.name) return;
+      if (!await projectRequest(`/api/sessions/${encodeURIComponent(p.id)}/settings`, { name })) return;
+      await fetchProjects();
+      renderProjectGrid();
+    }
+
+    async function deleteProjects(list, question) {
+      if (!window.confirm(question)) return;
+      for (const p of list) {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast("Delete failed", err.detail || `HTTP ${res.status}`, "error");
+          break;
         }
-      } catch (_) {}
-      await fetchCadAgentStatus(false);
+        if (p.id === currentSession?.id) {
+          disconnectStudioWS();
+          await openCurrentOrLatestProject();
+        }
+      }
+      await fetchProjects();
+      renderProjectGrid();
     }
 
-    async function openPartHistoryModal() {
-      partHistoryModal?.classList.add("show");
-      await refreshPartHistoryData();
-      renderPartHistoryGrid();
-      document.getElementById("partHistorySearch")?.focus();
-    }
-
-    document.getElementById("btnOpenPartHistory")?.addEventListener("click", openPartHistoryModal);
-    document.getElementById("btnCadOpenHistory")?.addEventListener("click", openPartHistoryModal);
-    document.getElementById("btnClosePartHistory")?.addEventListener("click", () => partHistoryModal?.classList.remove("show"));
-    document.getElementById("btnRefreshPartHistory")?.addEventListener("click", async (e) => withButtonBusy(e.currentTarget, "Refreshing…", async () => {
-      await refreshPartHistoryData();
-      renderPartHistoryGrid();
-    }));
-    partHistoryModal?.addEventListener("click", (e) => {
-      if (e.target === partHistoryModal) partHistoryModal.classList.remove("show");
+    document.getElementById("btnProjects").addEventListener("click", () => openProjects());
+    document.getElementById("btnNewProject").addEventListener("click", () => openProjects({ focusNew: true }));
+    document.getElementById("btnCloseProjects").addEventListener("click", closeProjects);
+    projectsModal.addEventListener("click", (e) => { if (e.target === projectsModal) closeProjects(); });
+    document.getElementById("projectSearch").addEventListener("input", renderProjectGrid);
+    document.getElementById("btnRemoveEmptyProjects").addEventListener("click", () => {
+      const empties = allProjects.filter(p => p.is_empty && p.id !== currentSession?.id);
+      deleteProjects(empties, `Remove ${empties.length} project${empties.length === 1 ? "" : "s"} with no photos, models or files?\n\n${empties.map(p => p.name).join("\n")}`);
     });
-    document.getElementById("partHistorySearch")?.addEventListener("input", renderPartHistoryGrid);
-    document.querySelectorAll("#partHistoryFilters button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        partHistoryFilter = btn.dataset.phFilter || "all";
-        document.querySelectorAll("#partHistoryFilters button").forEach(b => {
-          b.className = b === btn ? "sm primary" : "sm ghost";
-        });
-        renderPartHistoryGrid();
+    newProjectForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      withButtonBusy(document.getElementById("btnCreateProject"), "Creating…", async () => {
+        const nameInput = document.getElementById("newProjectName");
+        if (!await createProject(nameInput.value, document.getElementById("newMatPreset").value)) return;
+        nameInput.value = "";
+        closeProjects();
+        switchTab("scan");
       });
     });
 
-    // UX4: Delete selected scan session cleanly via DELETE /api/sessions/{id}
-    document.getElementById("btnDeleteSession")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", async () => {
-      const sid = sessionSelect.value || currentSession?.id;
-      if (!sid) return;
-      const label = currentSession?.name || sid;
-      if (!window.confirm(`Delete scan session "${label}" and all its frames/exports? This cannot be undone.`)) {
-        return;
-      }
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Delete failed", err.detail || `HTTP ${res.status}`, "error");
-        return;
-      }
-      showToast("Session deleted", `Removed "${label}".`, "ok");
-      currentSession = null;
-      await refreshSessionList();
-      if (allSessions.length > 0) {
-        await loadSession(allSessions[0].id, true);
-      } else {
-        clearStudioMesh();
-      }
-    }));
+    // The second scan for a top + bottom merge. Chosen per merge, never part of the open project.
+    let flipProjectId = null;
+    function chooseFlipProject(p) {
+      flipProjectId = p?.id || null;
+      document.getElementById("btnChooseFlip").textContent = p ? `Flipped scan: ${p.name}` : "Choose the flipped scan…";
+    }
+    document.getElementById("btnChooseFlip").addEventListener("click", () => openProjects({ onPick: chooseFlipProject }));
 
     document.getElementById("btnApplyCaliper").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Saving…", async () => {
       if (!currentSession) return;
@@ -5479,7 +5396,7 @@
         showToast("Invalid caliper measurement", "Enter the printed calibration bar in mm (e.g. 99.8).", "warn");
         return;
       }
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ measured_caliper_mm: val }),
       });
@@ -5496,7 +5413,7 @@
       for (const f of files) form.append("files", f);
       reconLog.textContent = `Importing ${files.length} photo(s) for ${deviceName} & analyzing ArUco poses…`;
       try {
-        const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/import-batch`, { method: "POST", body: form });
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/import-batch`, { method: "POST", body: form });
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
           throw new Error(err.detail || `HTTP ${res.status}`);
@@ -5504,9 +5421,9 @@
         const out = await res.json();
         reconLog.textContent = `Imported ${out.imported_count} photo(s) (total ${out.total_frames}).`;
         showToast("Photos imported", `${out.imported_count} frame(s) analyzed.`, "ok");
-        await refreshSessionList(currentSession.id);
-        await loadSession(currentSession.id);
+        await refreshProject();
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         reconLog.textContent = `Import failed: ${err.message}`;
         showToast("Import failed", err.message, "error");
       }
@@ -5602,7 +5519,6 @@
 
     async function startMotorizedAutoScan(fromPhysicalButton = false) {
       if (!currentSession) {
-        showToast("No active scan session", "Create or select a scan session first.", "warn");
         return;
       }
       if (autoScanRunning) return;
@@ -5618,7 +5534,7 @@
       const chosenPreset = isSimDryRun
         ? { elevation_angles: [20, 48], shots_per_ring: 6 }
         : (presets[recipe] || presets.high);
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...chosenPreset,
@@ -5682,7 +5598,7 @@
       reconJobState.maxProgressPct = 0;
       reconJobState.startedAtMs = Date.now();
       reconJobState.status = "idle";
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           engine: document.getElementById("reconEngine").value,
@@ -5707,7 +5623,7 @@
 
     document.getElementById("btnCancelRecon").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Cancelling…", async () => {
       if (!currentSession) return;
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct/cancel`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct/cancel`, {
         method: "POST",
       });
       if (!res.ok) {
@@ -5754,7 +5670,7 @@
       if (useCaliper && Number.isFinite(lastMeasuredCaliperMm) && lastMeasuredCaliperMm > 0) {
         payload.measured_mm = Number(lastMeasuredCaliperMm.toFixed(3));
       }
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/rescale`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/rescale`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -5770,7 +5686,7 @@
         currentSession.metrology = updatedMet;
         renderMetrology(updatedMet, currentSession.id, true);
       } else {
-        await loadSession(currentSession.id, false);
+        await refreshProject();
       }
       document.getElementById("rescaleKnownMm").value = "";
       const dims = updatedMet?.dimensions_mm || out.dimensions_mm;
@@ -5784,7 +5700,7 @@
     document.getElementById("btnCalibrateLens").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Calibrating…", async () => {
       if (!currentSession) return;
       document.getElementById("proStatusBadge").textContent = "Calibrating lens…";
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/calibrate-lens`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/calibrate-lens`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
       });
       if (!res.ok) {
@@ -5795,7 +5711,7 @@
       }
       document.getElementById("proStatusBadge").textContent = "Lens calibrated";
       showToast("Lens calibrated", "Intrinsics & distortion profile saved.", "ok");
-      await loadSession(currentSession.id);
+      await refreshProject();
     }));
 
     document.getElementById("btnUploadFocusBracket").addEventListener("click", () => document.getElementById("fileInputBracket").click());
@@ -5805,7 +5721,7 @@
       form.append("camera_role", "single");
       for (const f of e.target.files) form.append("files", f);
       document.getElementById("proStatusBadge").textContent = `Focus-stacking ${e.target.files.length} planes…`;
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/upload-focus-bracket`, { method: "POST", body: form });
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/upload-focus-bracket`, { method: "POST", body: form });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
         showToast("Focus stack failed", err.detail || res.statusText, "error");
@@ -5813,7 +5729,7 @@
         const out = await res.json();
         document.getElementById("proStatusBadge").textContent = `Stacked (${out.focus_stack?.sharpness_gain}× gain)`;
         showToast("Focus stack fused", `Sharpness gain: ${out.focus_stack?.sharpness_gain}×`, "ok");
-        await loadSession(currentSession.id);
+        await refreshProject();
       }
       e.target.value = "";
     });
@@ -5840,14 +5756,14 @@
       const form = new FormData();
       for (const f of e.target.files) form.append("files", f);
       document.getElementById("proStatusBadge").textContent = "Solving 4-LED normals…";
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/photometric-stereo`, { method: "POST", body: form });
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/photometric-stereo`, { method: "POST", body: form });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
         showToast("Photometric stereo failed", err.detail || res.statusText, "error");
       } else {
         document.getElementById("proStatusBadge").textContent = "Normals solved";
         showToast("Photometric stereo solved", "Normal map, diffuse albedo & relief PNG ready.", "ok");
-        await loadSession(currentSession.id);
+        await refreshProject();
       }
       e.target.value = "";
     });
@@ -5855,7 +5771,7 @@
     document.getElementById("btnCadCleanup").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Cleaning CAD…", async () => {
       if (!currentSession) return;
       document.getElementById("proStatusBadge").textContent = "Running CAD cleanup…";
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/cad-cleanup`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/cad-cleanup`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
       });
       if (!res.ok) {
@@ -5866,7 +5782,7 @@
       const out = await res.json();
       document.getElementById("proStatusBadge").textContent = "Print-Ready CAD STL built";
       showToast("CAD cleanup complete", `${out.holes_rebored || 0} holes re-bored · print-ready STL saved.`, "ok");
-      await loadSession(currentSession.id);
+      await refreshProject();
       if (out.download_url) loadSTLIntoViewer(out.download_url, true);
     }));
 
@@ -5877,13 +5793,13 @@
 
     document.getElementById("btnStitchFlip").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Stitching…", async () => {
       if (!currentSession) return;
-      const flipId = document.getElementById("flipSessionSelect").value;
+      const flipId = flipProjectId;
       if (!flipId) {
-        showToast("Select Pass B session", "Choose a second session containing the flipped scan.", "warn");
+        showToast("Choose the flipped scan first", "Pick the project that holds the scan of the part upside-down.", "warn");
         return;
       }
       document.getElementById("proStatusBadge").textContent = "Running 2-pass ICP stitch…";
-      const res = await fetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/stitch-flip`, {
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/stitch-flip`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ flip_session_id: flipId, flip_pass_b: true }),
       });
@@ -5904,7 +5820,7 @@
         out.fit_warning ? "warn" : "ok",
         7000,
       );
-      await loadSession(currentSession.id);
+      await refreshProject();
       if (out.download_url) loadSTLIntoViewer(out.download_url, true);
     }));
 
@@ -5916,35 +5832,22 @@
     // -----------------------------------------------------------------------
     // TAB 2: OPEN-SOURCE EXTENSIONS & POST-EXPORT PIPELINES
     // -----------------------------------------------------------------------
-    function updateExtSessionSummary() {
-      const sel = document.getElementById("extSessionSelect");
-      const box = document.getElementById("extSessionSummary");
-      if (!sel || !box) return;
-      const sid = sel.value;
-      const item = allSessions.find(x => x.id === sid);
-      if (!item) {
-        box.textContent = "Select a session to attach its calibrated millimeter STL and metrology dimensions.";
-        return;
-      }
-      const hasCurrent = currentSession && currentSession.id === sid;
-      const dims = hasCurrent && (currentSession.cad_rebuild?.dimensions_mm || currentSession.metrology?.dimensions_mm)
-        ? (() => {
-            const d = currentSession.cad_rebuild?.dimensions_mm || currentSession.metrology?.dimensions_mm;
-            return `${d.x} × ${d.y} × ${d.z} mm`;
-          })()
-        : (item.dimensions_mm ? `${item.dimensions_mm.x} × ${item.dimensions_mm.y} × ${item.dimensions_mm.z} mm` : null);
-      const hasCad = Boolean(item.has_cad_rebuild || (hasCurrent && currentSession.cad_rebuild));
-      const badgeText = hasCad
-        ? "Rebuilt CAD Ready (rebuilt_cad_mm.stl) ✓"
-        : (item.has_model ? "Calibrated STL Ready ✓" : "No STL Built Yet");
-      box.innerHTML = `
+    /** What the CAD and Extensions tabs will work on: always the open project. */
+    function renderProjectSummaries() {
+      if (!currentSession) return;
+      const s = currentSession;
+      const d = s.cad_rebuild?.dimensions_mm || s.metrology?.dimensions_mm;
+      const hasStl = Boolean(s.pipeline_handoff?.ready);
+      const badge = s.cad_rebuild ? "Rebuilt CAD ready ✓" : hasStl ? "3D model ready ✓" : "No 3D model yet";
+      const photos = s.frames?.length || 0;
+      const html = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span><b style="color:var(--text);">${escHtml(item.name || sid)}</b> · ${item.frame_count || 0} photos${dims ? ` · <b style="color:var(--cyan);">${escHtml(dims)}</b>` : ""}</span>
-          <span class="badge ${hasCad || item.has_model ? "b-pass" : "b-warn"}">${escHtml(badgeText)}</span>
-        </div>
-      `;
+          <span><b style="color:var(--text);">${escHtml(s.name)}</b> · ${photos} photo${photos === 1 ? "" : "s"}${d ? ` · <b style="color:var(--cyan);">${escHtml(`${d.x} × ${d.y} × ${d.z} mm`)}</b>` : ""}</span>
+          <span class="badge ${hasStl || s.cad_rebuild ? "b-pass" : "b-warn"}">${badge}</span>
+        </div>`;
+      document.getElementById("cadScanSummary").innerHTML = html;
+      document.getElementById("extSessionSummary").innerHTML = html;
     }
-    document.getElementById("extSessionSelect").addEventListener("change", updateExtSessionSummary);
 
     async function fetchExtensions() {
       const chip = document.getElementById("extStatusChip");
@@ -5989,7 +5892,7 @@
           btn.disabled = connectedCount === 0;
           btn.title = connectedCount === 0
             ? "Start at least one extension first (e.g. python extensions/run_all.py)"
-            : "Run selected pipeline on active session";
+            : "Run selected pipeline on this project";
         });
 
         renderExtensionsList();
@@ -6159,7 +6062,7 @@
 
       if (ext.connected) {
         renderExtensionFields(ext);
-        updateExtSessionSummary();
+        renderProjectSummaries();
         await fetchExtensionJobs(ext.id);
       }
     }
@@ -6191,7 +6094,7 @@
         showToast("No connected extension", "Connect an extension via ORBITSCAN_EXTENSION_URLS first.", "warn");
         return;
       }
-      const sid = document.getElementById("extSessionSelect").value || currentSession?.id || null;
+      const sid = currentSession?.id || null;
       const includePhotos = !!document.getElementById("extIncludePhotos").checked;
       const { values, missing } = collectExtensionFieldValues();
       if (missing.length) {
@@ -6199,8 +6102,8 @@
         return;
       }
       const msgEl = document.getElementById("extRunStatusMsg");
-      msgEl.textContent = "Submitting session to extension…";
-      const res = await fetch(`/api/extensions/${encodeURIComponent(ext.id)}/run`, {
+      msgEl.textContent = "Sending this project to the extension…";
+      const res = await projectFetch(`/api/extensions/${encodeURIComponent(ext.id)}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sid, fields: values, include_photos: includePhotos }),
@@ -6231,7 +6134,7 @@
       const listEl = document.getElementById("extJobsList");
       const countEl = document.getElementById("extJobsCount");
       try {
-        const res = await fetch(`/api/extensions/${encodeURIComponent(extId)}/jobs`);
+        const res = await projectFetch(`/api/extensions/${encodeURIComponent(extId)}/jobs?session_id=${encodeURIComponent(currentSession?.id || "")}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         extJobs = Array.isArray(data.jobs) ? data.jobs : [];
@@ -6248,6 +6151,7 @@
             `<div style="font-size:12.5px;color:var(--muted);padding:20px;text-align:center;">No jobs yet. Send a calibrated STL above to start your first extension job.</div>`;
         }
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         if (listEl) {
           listEl.innerHTML = `<div style="font-size:12px;color:#fca5a5;padding:12px;">Could not load jobs: ${escHtml(err.message)}</div>`;
         }
@@ -6289,7 +6193,7 @@
       if (!detailEl) return;
       const ext = extensionsList.find(e => e.id === extId);
       try {
-        const res = await fetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}`);
+        const res = await projectFetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const job = await res.json();
         const logs = Array.isArray(job.log) ? job.log : [];
@@ -6365,7 +6269,7 @@
         const sendExtDecision = async (decisionVal, btnEl) => {
           await withButtonBusy(btnEl, decisionVal === "approve" ? "Approving…" : "Rejecting…", async () => {
             const note = (document.getElementById("extReplyInput")?.value || "").trim();
-            const r = await fetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}/reply`, {
+            const r = await projectFetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}/reply`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ decision: decisionVal, message: note || decisionVal }),
@@ -6395,7 +6299,7 @@
               showToast("Empty reply", "Type a message before sending.", "warn");
               return;
             }
-            const r = await fetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}/reply`, {
+            const r = await projectFetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}/reply`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ message: msg }),
@@ -6411,6 +6315,7 @@
           }));
         }
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         detailEl.innerHTML = `<div style="font-size:12.5px;color:#fca5a5;">Could not load job detail: ${escHtml(err.message)}</div>`;
       }
     }
@@ -7193,7 +7098,7 @@
         stlChk.checked = Boolean(step.include_session_stl);
         stlChk.addEventListener("change", () => { step.include_session_stl = stlChk.checked; });
         stlLabel.appendChild(stlChk);
-        stlLabel.appendChild(document.createTextNode("Include session STL"));
+        stlLabel.appendChild(document.createTextNode("Include project STL"));
         toggleGrid.appendChild(stlLabel);
 
         if (idx > 0) {
@@ -7362,7 +7267,7 @@
       badge.className = "badge " + extStatusBadgeClass(run.status);
       badge.textContent = String(run.status || "running").toUpperCase();
 
-      metaEl.innerHTML = `Run <code>${escHtml(run.run_id)}</code> · Pipeline: <b>${escHtml(run.pipeline_name || run.pipeline_id)}</b>${run.session_id ? ` · Session: <code>${escHtml(run.session_id)}</code>` : ""}${run.error ? ` · <span style="color:#fca5a5;">${escHtml(run.error)}</span>` : ""}`;
+      metaEl.innerHTML = `Run <code>${escHtml(run.run_id)}</code> · Pipeline: <b>${escHtml(run.pipeline_name || run.pipeline_id)}</b>${run.error ? ` · <span style="color:#fca5a5;">${escHtml(run.error)}</span>` : ""}`;
 
       if (run.status === "waiting_input") {
         const pausedStep = (run.step_results || [])[run.paused_step_index ?? 0];
@@ -7461,7 +7366,7 @@
       stopPipelineRunPoll();
       if (!runId) return;
       try {
-        const res = await fetch(`/api/pipelines/runs/${encodeURIComponent(runId)}`);
+        const res = await projectFetch(`/api/pipelines/runs/${encodeURIComponent(runId)}`);
         if (!res.ok) return;
         const run = await res.json();
         const idx = pipelineRunsList.findIndex(r => r.run_id === run.run_id);
@@ -7477,7 +7382,7 @@
 
     async function fetchPipelines() {
       try {
-        const res = await fetch("/api/pipelines");
+        const res = await projectFetch(`/api/pipelines?session_id=${encodeURIComponent(currentSession?.id || "")}`);
         if (!res.ok) return;
         const data = await res.json();
         pipelinesList = Array.isArray(data.pipelines) ? data.pipelines : [];
@@ -7501,6 +7406,7 @@
           if (runCard) runCard.style.display = "none";
         }
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         console.warn("Failed to load pipelines:", err);
       }
     }
@@ -7652,8 +7558,8 @@
       }
       const saved = await saveCurrentPipeline();
       if (!saved?.id) return;
-      const sid = document.getElementById("pipeSessionSelect")?.value || currentSession?.id || null;
-      const res = await fetch(`/api/pipelines/${encodeURIComponent(saved.id)}/run`, {
+      const sid = currentSession?.id || null;
+      const res = await projectFetch(`/api/pipelines/${encodeURIComponent(saved.id)}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sid, wait: false }),
@@ -7682,7 +7588,7 @@
     async function resumePipelineWithPayload(bodyPayload, btnEl, busyLabel) {
       if (!activePipelineRunId) return;
       await withButtonBusy(btnEl, busyLabel, async () => {
-        const res = await fetch(`/api/pipelines/runs/${encodeURIComponent(activePipelineRunId)}/resume`, {
+        const res = await projectFetch(`/api/pipelines/runs/${encodeURIComponent(activePipelineRunId)}/resume`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ...bodyPayload, wait: false }),
@@ -7943,9 +7849,9 @@
       }
       authSignedIn = true;
       document.getElementById("connApiTokenInput").value = "";
-      showToast("Signed in via HttpOnly cookie", "Reloading sessions, extensions, and live events…", "ok");
+      showToast("Signed in via HttpOnly cookie", "Reloading your project, extensions, and live events…", "ok");
       await fetchPublicConfig();
-      await refreshSessionList();
+      await openCurrentOrLatestProject();
       await Promise.all([fetchPrinters(), fetchExtensions(), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
     }));
@@ -10492,14 +10398,7 @@
             extBtn.className = "sm ghost";
             extBtn.textContent = "🚀 Send Rebuilt CAD to Extensions";
             extBtn.addEventListener("click", async () => {
-              if (job.scan_id) {
-                await refreshSessionList(job.scan_id);
-                const eSel = document.getElementById("extSessionSelect");
-                const pSel = document.getElementById("pipeSessionSelect");
-                if (eSel) eSel.value = job.scan_id;
-                if (pSel) pSel.value = job.scan_id;
-                updateExtSessionSummary();
-              }
+              await refreshProject();
               switchTab("extensions");
               showToast("Rebuilt CAD Ready in Extensions", "Extensions & Pipelines will now run directly on your finished rebuilt_cad_mm.stl.", "ok");
             });
@@ -10542,7 +10441,7 @@
       if (!jobId) return;
       stopCadAgentJobPoll();
       try {
-        const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(jobId)}`);
+        const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(jobId)}`);
         if (!res.ok) return;
         const job = await res.json();
         const prevStatus = lastDisplayedCadJob?.id === job.id ? String(lastDisplayedCadJob.status || "").toLowerCase() : null;
@@ -10570,9 +10469,7 @@
             viewerModelMode = "cad";
             const rebuiltUrl = job.rebuilt_stl_url
               || (Array.isArray(job.artifacts) ? job.artifacts.find(a => String(a.name || "").toLowerCase() === "rebuilt_cad_mm.stl")?.url : null);
-            if (currentSession && currentSession.id === job.scan_id) {
-              await loadSession(job.scan_id, true);
-            }
+            await refreshProject();
             if (rebuiltUrl) {
               loadSTLIntoViewer(rebuiltUrl, true);
             }
@@ -10585,7 +10482,7 @@
       const chip = document.getElementById("cadAgentStatusChip");
       const pill = document.getElementById("cadAgentTabPill");
       try {
-        const res = await fetch("/api/cad-agent/status");
+        const res = await projectFetch(`/api/cad-agent/status?scan_id=${encodeURIComponent(currentSession?.id || "")}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         cadAgentStatus = data;
@@ -10662,15 +10559,14 @@
         if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
           syncOnboardingStep2UI(shouldHydrateForm);
         }
-        // Only auto-attach to a live running/waiting job, or a completed job matching the currently selected scan session
+        // Show this project's running job, or its newest one
         if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {
           const liveJob = data.recent_jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
-          const curScanId = document.getElementById("cadScanSelect")?.value || currentSession?.id || "";
-          const matchingJob = curScanId ? data.recent_jobs.find(j => j.scan_id === curScanId) : null;
-          const targetJob = liveJob || matchingJob;
+          const targetJob = liveJob || data.recent_jobs[0];
           if (targetJob && targetJob.id) selectCadAgentJob(targetJob.id);
         }
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         if (chip) {
           chip.className = "status-chip warn";
           chip.innerHTML = `<span class="dot-sm"></span>CAD Agent Unavailable`;
@@ -10844,14 +10740,11 @@
     });
 
     document.getElementById("btnAnalyzeMesh").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Analyzing…", async () => {
-      const sid = document.getElementById("cadScanSelect").value || currentSession?.id;
-      if (!sid) {
-        showToast("No scan selected", "Choose a calibrated scan session first.", "warn");
-        return;
-      }
+      const sid = currentSession?.id;
+      if (!sid) return;
       renderCadStageTrack("inspect", "running");
-      document.getElementById("cadJobLog").textContent = `Running inspect_scan_mesh, slice_cross_sections, detect_primitive_features, qa_printability, and render_comparison_views on ${sid}…`;
-      const res = await fetch(`/api/cad-agent/analyze/${encodeURIComponent(sid)}`, {
+      document.getElementById("cadJobLog").textContent = `Running inspect_scan_mesh, slice_cross_sections, detect_primitive_features, qa_printability, and render_comparison_views on ${currentSession.name}…`;
+      const res = await projectFetch(`/api/cad-agent/analyze/${encodeURIComponent(sid)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -10872,7 +10765,7 @@
       document.getElementById("cadJobStatusBadge").className = "badge b-pass";
       document.getElementById("cadJobStatusBadge").textContent = "ANALYZED";
       document.getElementById("cadAnalysisSummary").innerHTML = `
-        <b>${escHtml(sid)}</b> · Extents: <b>${escHtml(extText)} mm</b>
+        <b>${escHtml(currentSession.name)}</b> · Extents: <b>${escHtml(extText)} mm</b>
         · ${out.inspection?.watertight ? "Watertight ✓" : "Open mesh"} · ${holes} circular feature${holes === 1 ? "" : "s"}
         · ${escHtml(formatBedFitText(qa))}
       `;
@@ -10906,11 +10799,8 @@
     }));
 
     document.getElementById("btnRunCadAgent").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Launching…", async () => {
-      const sid = document.getElementById("cadScanSelect").value || currentSession?.id;
-      if (!sid) {
-        showToast("No scan selected", "Choose a calibrated scan session first.", "warn");
-        return;
-      }
+      const sid = currentSession?.id;
+      if (!sid) return;
       const measRaw = document.getElementById("cadMeasurementMm").value.trim();
       const confirmScale = Boolean(document.getElementById("cadConfirmScale1to1")?.checked);
       const payload = {
@@ -10925,7 +10815,7 @@
         model: document.getElementById("cadAiModel").value.trim() || undefined,
         require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
       };
-      const res = await fetch("/api/cad-agent/run", {
+      const res = await projectFetch("/api/cad-agent/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -10949,7 +10839,7 @@
       const inp = document.getElementById("cadReplyInput");
       const msg = (inp?.value || "").trim();
       if (!msg || !activeCadJobId) return;
-      const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobId)}/reply`, {
+      const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobId)}/reply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: msg }),
@@ -10969,7 +10859,7 @@
     // Cancel an active CAD agent job cleanly
     document.getElementById("btnCancelCadJob")?.addEventListener("click", async () => {
       if (!activeCadJobId) return;
-      const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobId)}/cancel`, {
+      const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobId)}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -11210,7 +11100,7 @@
         instructions: notes,
         annotated_png_base64: (hasMarks && canvas && canvas.width > 0) ? canvas.toDataURL("image/png") : "",
       };
-      const res = await fetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/request-changes`, {
+      const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/request-changes`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -11270,26 +11160,13 @@
       }
       showToast("Importing 3D Mesh…", `Uploading ${file.name} (auto-checking meter→mm scale)…`, "info", 4000);
       try {
-        // UX4: Reuse the active session if it is completely empty (0 frames & no model yet) to avoid orphan sessions!
-        let sid = null;
-        if (currentSession && !(currentSession.frames?.length) && !currentSession.metrology) {
-          sid = currentSession.id;
-        } else {
-          const createRes = await fetch("/api/sessions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: baseName }),
-          });
-          if (!createRes.ok) throw new Error(`Create session failed (HTTP ${createRes.status})`);
-          const created = await createRes.json();
-          sid = created.id || created.session?.id;
-        }
-        if (!sid) throw new Error("Server did not return a session ID");
+        // An imported mesh is its own project
+        if (!await createProject(baseName)) return;
 
         const fd = new FormData();
         fd.append("file", file, file.name);
         fd.append("auto_scale_meters", "true");
-        const impRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/import-mesh`, {
+        const impRes = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/import-mesh`, {
           method: "POST",
           body: fd,
         });
@@ -11298,12 +11175,7 @@
           throw new Error(err.detail || `HTTP ${impRes.status}`);
         }
         const out = await impRes.json();
-        await refreshSessionList(sid);
-        await loadSession(sid, true);
-        const cadSel = document.getElementById("cadScanSelect");
-        if (cadSel) cadSel.value = sid;
-        const partInp = document.getElementById("cadPartName");
-        if (partInp) partInp.value = baseName;
+        await refreshProject();
         if (out.stl_url) loadSTLIntoViewer(out.stl_url, true);
 
         const d = out.metrology?.dimensions_mm;
@@ -11311,6 +11183,7 @@
         const scaleNote = out.auto_scaled_from_meters ? " (auto-scaled m → mm ×1000)" : "";
         showToast("3D Mesh Imported ✓", `${file.name} → ${dimTxt}${scaleNote}`, "ok", 6000);
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         showToast("Mesh import failed", err.message || String(err), "error", 6000);
       }
     }
@@ -11328,33 +11201,34 @@
       if (f) await handleImportExistingMesh(f);
     });
 
-    // Attach optional reference photos to active CAD scan session
+    function renderReferencePhotoStatus(count, sheetUrl) {
+      document.getElementById("cadRefPhotosStatus").innerHTML = count
+        ? `<span style="color:var(--green);font-weight:700;">✓ ${count} reference photo(s) attached</span>${sheetUrl ? ` · <a href="${escHtml(sheetUrl)}" target="_blank" style="color:var(--cyan);">View Contact Sheet ↗</a>` : ""}`
+        : "No reference photos attached (optional — AI reads geometry straight from the scan).";
+    }
+
+    // Attach optional reference photos to the open project
     const fileInputRefPhotos = document.getElementById("fileInputRefPhotos");
     document.getElementById("btnAttachRefPhotos")?.addEventListener("click", () => fileInputRefPhotos?.click());
     fileInputRefPhotos?.addEventListener("change", async (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = "";
       if (!files.length) return;
-      const sid = document.getElementById("cadScanSelect").value || currentSession?.id;
-      if (!sid) {
-        showToast("Select a scan session first", "Import or select a scan session before attaching reference photos.", "warn");
-        return;
-      }
+      const sid = currentSession?.id;
+      if (!sid) return;
       const fd = new FormData();
       files.forEach(f => fd.append("files", f, f.name));
       try {
-        const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/import-reference-photos`, {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/import-reference-photos`, {
           method: "POST",
           body: fd,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const out = await res.json();
-        const st = document.getElementById("cadRefPhotosStatus");
-        if (st) {
-          st.innerHTML = `<span style="color:var(--green);font-weight:700;">✓ ${out.total_reference_photos} reference photo(s) attached</span>${out.photos_sheet_url ? ` · <a href="${escHtml(out.photos_sheet_url)}" target="_blank" style="color:var(--cyan);">View Contact Sheet ↗</a>` : ""}`;
-        }
+        renderReferencePhotoStatus(out.total_reference_photos, out.photos_sheet_url);
         showToast("Reference Photos Attached", `Packed ${out.total_reference_photos} reference photo(s) into contact sheet for AI CAD.`, "ok");
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         showToast("Photo upload failed", err.message || String(err), "error");
       }
     });
@@ -11453,7 +11327,7 @@
       window.addEventListener("hashchange", applyHashRoute);
       await applyHashRoute();
 
-      await refreshSessionList();
+      await openCurrentOrLatestProject();
       await Promise.all([fetchPrinters(), fetchCadAgentStatus(), fetchExtensions().then(() => fetchPipelines()), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
 
