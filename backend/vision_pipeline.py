@@ -111,9 +111,14 @@ def load_image_rgb_and_exif(
             orig_w, orig_h = orig_h, orig_w
 
         if max_decode_dim is not None and im.format == "JPEG" and max(im.size) > max_decode_dim:
-            # libjpeg supports exact 1/2, 1/4, 1/8 DCT scaling in C; keep >= max_decode_dim
-            # so ArUco subpixel corners and sharpness metrics match full decode.
-            im.draft("RGB", (max_decode_dim, max_decode_dim))
+            # libjpeg supports exact 1/2, 1/4, 1/8 DCT scaling in C; size draft target by
+            # the aspect-preserved dimensions so 48MP (8064x6048) picks 1/4 scale (2016x1512)
+            # instead of falling back to 1/2 scale (4032x3024).
+            iw, ih = im.size
+            scale = max_decode_dim / float(max(iw, ih))
+            dw = max(1, int(iw * scale))
+            dh = max(1, int(ih * scale))
+            im.draft("RGB", (dw, dh))
 
         im_oriented = ImageOps.exif_transpose(im)
         if im_oriented.mode != "RGB":

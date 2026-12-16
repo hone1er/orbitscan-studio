@@ -22,6 +22,7 @@ import json
 import math
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -44,12 +45,24 @@ MAX_MESH_BYTES = 200 * 1024 * 1024
 MAX_MESH_FACES = 5_000_000
 
 
+_MESH_CACHE_LOCK = threading.Lock()
+_MESH_CACHE: Dict[str, Tuple[Tuple[int, int, int], trimesh.Trimesh]] = {}
+_MESH_CACHE_MAX = 8
+
+
 def _load_trimesh(mesh_path: str | Path) -> trimesh.Trimesh:
     p = Path(mesh_path).expanduser().resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Mesh file not found: {p}")
-    if p.stat().st_size > MAX_MESH_BYTES:
+    st = p.stat()
+    if st.st_size > MAX_MESH_BYTES:
         raise ValueError(f"Mesh file exceeds maximum allowed size ({MAX_MESH_BYTES // (1024 * 1024)} MB): {p.name}")
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    cache_key = str(p)
+    with _MESH_CACHE_LOCK:
+        hit = _MESH_CACHE.get(cache_key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
     loaded = trimesh.load(str(p), force="mesh", process=True)
     if isinstance(loaded, trimesh.Scene):
         geoms = [g for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh) and len(g.faces) > 0]
@@ -64,6 +77,10 @@ def _load_trimesh(mesh_path: str | Path) -> trimesh.Trimesh:
         raise ValueError(f"Mesh is empty: {p}")
     if len(mesh.faces) > MAX_MESH_FACES:
         raise ValueError(f"Mesh face count ({len(mesh.faces)}) exceeds limit ({MAX_MESH_FACES})")
+    with _MESH_CACHE_LOCK:
+        if len(_MESH_CACHE) >= _MESH_CACHE_MAX and cache_key not in _MESH_CACHE:
+            _MESH_CACHE.pop(next(iter(_MESH_CACHE)))
+        _MESH_CACHE[cache_key] = (sig, mesh)
     return mesh
 
 
@@ -1063,7 +1080,7 @@ def render_comparison_views(
             inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
             _project_and_draw_meshes(draw, mesh_specs, rot, inner, g_center, g_scale, precomputed_specs=precomputed)
 
-    img.save(png_path, format="PNG")
+    img.save(png_path, format="PNG", compress_level=1)
     return {
         "png_path": str(png_path),
         "width": width,
