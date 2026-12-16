@@ -300,7 +300,11 @@ class PackedPlate:
 # Manifest loading & variant part resolution
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_variant_parts(variant_id: str) -> List[PartSpec]:
+def load_variant_parts(
+    variant_id: str,
+    *,
+    extra_exclude_files: Optional[set[str]] = None,
+) -> List[PartSpec]:
     variant_id = resolve_variant(variant_id)
     if variant_id not in VARIANTS:
         raise ValueError(f"Unknown variant '{variant_id}'. Valid: {', '.join(VARIANT_ORDER)}")
@@ -308,12 +312,17 @@ def load_variant_parts(variant_id: str) -> List[PartSpec]:
     if "upgrade_from" in meta:
         have = {p.filename: p.qty for p in load_variant_parts(meta["upgrade_from"])}
         extra = [replace(p, qty=p.qty - have.get(p.filename, 0)) for p in load_variant_parts(meta["full_kit"])]
-        return [p for p in extra if p.qty > 0]
+        out = [p for p in extra if p.qty > 0]
+        if extra_exclude_files:
+            out = [p for p in out if p.filename not in extra_exclude_files]
+        return out
     manifest_path = ROOT / meta["manifest"]
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     exclude = set(meta.get("exclude_files", set()))
+    if extra_exclude_files:
+        exclude |= set(extra_exclude_files)
     specs: List[PartSpec] = []
 
     for entry in data.get("parts", []):
@@ -481,9 +490,10 @@ def pack_variant_plates(
     bed_z_mm: float = DEFAULT_BED_Z_MM,
     spacing_mm: float = DEFAULT_SPACING_MM,
     margin_mm: float = DEFAULT_MARGIN_MM,
+    extra_exclude_files: Optional[set[str]] = None,
 ) -> List[PackedPlate]:
     """Pack all required instances of `variant_id` into non-overlapping plates."""
-    specs = load_variant_parts(variant_id)
+    specs = load_variant_parts(variant_id, extra_exclude_files=extra_exclude_files)
 
     # Expand multi-copy parts into individual instances
     instances: List[Tuple[PartSpec, int, str]] = []

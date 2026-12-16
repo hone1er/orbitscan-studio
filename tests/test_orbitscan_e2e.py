@@ -839,4 +839,82 @@ def test_builtin_multicolor_aruco_platters_xl_compact_and_lazy_susan(monkeypatch
         assert r_open_xl.json()["filename"] == "orbitscan_xl_platter_wedge_3_multicolor.3mf"
 
 
+def test_print_kit_multicolor_platter_toggle_replaces_single_color_platters_without_duplicates(monkeypatch):
+    """Toggling multicolor_platter=true must remove single-color platter/wedges from kit plates & zip
+    and replace them 1-for-1 with pre-colored Bambu Studio .3mf plates so users never print duplicates."""
+    import io
+    import zipfile
+
+    from backend import print_kits as pk_mod
+
+    monkeypatch.setattr(
+        pk_mod,
+        "launch_3mf_in_slicer",
+        lambda path, slicer_id="auto": {"ok": True, "launched": False, "slicer": "Bambu Studio", "filename": Path(path).name},
+    )
+
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        off_data = client.get("/api/printers/kits?printer_id=bambu_h2d_h2c&multicolor_platter=false").json()
+        off_by_id = {k["id"]: k for k in off_data["kits"]}
+        xl_off_parts = [pt["filename"] for pl in off_by_id["xl_manual_zero_hw"]["plates"] for pt in pl["parts"]]
+        cmp_off_parts = [pt["filename"] for pl in off_by_id["compact_manual_zero_hw"]["plates"] for pt in pl["parts"]]
+        assert "02b_xl_platter_rim_wedge_x8.stl" in xl_off_parts
+        assert "02_geared_platter.stl" in cmp_off_parts
+        assert not any(pl.get("multicolor") for pl in off_by_id["xl_manual_zero_hw"]["plates"])
+        assert not any(pl.get("multicolor") for pl in off_by_id["compact_manual_zero_hw"]["plates"])
+
+        # 2. Multi-color toggle (ON): single-color platters/wedges GONE, pre-colored plates swapped in 1-for-1
+        on_data = client.get("/api/printers/kits?printer_id=bambu_h2d_h2c&multicolor_platter=true").json()
+        on_by_id = {k["id"]: k for k in on_data["kits"]}
+
+        xl_on = on_by_id["xl_manual_zero_hw"]
+        xl_on_parts = [pt["filename"] for pl in xl_on["plates"] for pt in pl["parts"]]
+        assert "02b_xl_platter_rim_wedge_x8.stl" not in xl_on_parts
+        assert "02a_xl_platter_hub_82t.stl" in xl_on_parts  # hub stays!
+        xl_mc_plates = [pl for pl in xl_on["plates"] if pl.get("multicolor")]
+        assert len(xl_mc_plates) == 8
+
+        cmp_on = on_by_id["compact_manual_zero_hw"]
+        cmp_on_parts = [pt["filename"] for pl in cmp_on["plates"] for pt in pl["parts"]]
+        assert "02_geared_platter.stl" not in cmp_on_parts
+        cmp_mc_plates = [pl for pl in cmp_on["plates"] if pl.get("multicolor")]
+        assert len(cmp_mc_plates) == 1
+
+        # Upgrade kits have no platters and stay unaffected
+        assert on_by_id["xl_upgrade"]["supports_multicolor_platter"] is False
+        assert on_by_id["compact_upgrade"]["supports_multicolor_platter"] is False
+
+        # 3. Downloading a swapped multi-color kit plate returns valid pre-colored Bambu .3mf
+        r_xl_mc = client.get(
+            f"/api/printers/kits/xl_manual_zero_hw/plate/{xl_mc_plates[0]['plate']}.3mf?printer_id=bambu_h2d_h2c&multicolor_platter=true"
+        )
+        assert r_xl_mc.status_code == 200
+        meshes, _, _ = _parse_bambu_multicolor_3mf(r_xl_mc.content)
+        assert meshes["Matte_White_Base"].is_watertight and meshes["Matte_Black_ArUco_Inlay"].is_watertight
+
+        r_cmp_mc = client.get(
+            f"/api/printers/kits/compact_manual_zero_hw/plate/{cmp_mc_plates[0]['plate']}.3mf?printer_id=bambu_h2d_h2c&multicolor_platter=true"
+        )
+        assert r_cmp_mc.status_code == 200
+        meshes_c, _, _ = _parse_bambu_multicolor_3mf(r_cmp_mc.content)
+        assert meshes_c["Matte_White_Base"].is_watertight and meshes_c["Matte_Black_ArUco_Inlay"].is_watertight
+
+        # 4. Whole-kit .zip with multicolor_platter=true omits replaced single-color STL and includes multi-color plate .3mf
+        r_zip = client.get("/api/printers/kits/compact_manual_zero_hw/download?printer_id=bambu_h2d_h2c&multicolor_platter=true")
+        assert r_zip.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+            znames = zf.namelist()
+            assert not any("02_geared_platter.stl" in n for n in znames)
+            assert any("compact_multicolor_platter.3mf" in n for n in znames)
+
+        # 5. Open-in-slicer passes multicolor_platter=true cleanly
+        r_open = client.post(
+            "/api/printers/kits/xl_manual_zero_hw/open-in-slicer",
+            json={"plate": xl_mc_plates[0]["plate"], "printer_id": "bambu_h2d_h2c", "multicolor_platter": True},
+        )
+        assert r_open.status_code == 200
+        assert "xl_multicolor_wedge_1_of_8.3mf" in r_open.json()["filename"]
+
+
+
 

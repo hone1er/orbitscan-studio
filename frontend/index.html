@@ -2840,6 +2840,16 @@
               <div style="font-size:11.5px;color:var(--muted);">
                 <strong>Manual</strong> and <strong>Full motorized</strong> kits have every printed part. <strong>Upgrade</strong> kits have only the extra parts for a manual turntable you already printed. Each <code>.3mf</code> file is one plate, packed for your selected printer. Print every plate in the kit. No supports needed.
               </div>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:rgba(16,185,129,0.07);cursor:pointer;">
+                <span style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                  <input type="checkbox" id="connMulticolorPlatterToggle" style="width:15px;height:15px;accent-color:#10b981;margin:0;cursor:pointer;flex:0 0 auto;" />
+                  <span style="display:flex;flex-direction:column;gap:1px;">
+                    <strong style="font-size:11.5px;color:var(--text);">Built-In Multi-Color ArUco Platter (Bambu H2C / AMS)</strong>
+                    <span id="connMulticolorPlatterHint" style="font-size:10.5px;color:var(--muted);">Off: Single-color platters/wedges stay in the plates below (use paper ArUco PDF mat).</span>
+                  </span>
+                </span>
+                <span id="connMulticolorPlatterBadge" class="badge b-muted">Single-Color</span>
+              </label>
               <div id="printKitsList" style="display:flex;flex-direction:column;gap:8px;">
                 <div style="font-size:11.5px;color:var(--muted);">Loading print-ready kits…</div>
               </div>
@@ -2891,6 +2901,16 @@
             <option value="auto">Auto Slicer</option>
           </select>
         </div>
+        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(16,185,129,0.07);cursor:pointer;">
+          <span style="display:flex;align-items:center;gap:9px;min-width:0;flex:1;">
+            <input type="checkbox" id="modalMulticolorPlatterToggle" style="width:16px;height:16px;accent-color:#10b981;margin:0;cursor:pointer;flex:0 0 auto;" />
+            <span style="display:flex;flex-direction:column;gap:2px;">
+              <strong style="font-size:12px;color:var(--text);">Built-In Multi-Color ArUco Platter (Bambu H2C / AMS)</strong>
+              <span id="modalMulticolorPlatterHint" style="font-size:11px;color:var(--muted);line-height:1.35;">Off: Single-color platters/wedges stay in the plates below (pair with paper ArUco PDF mat).</span>
+            </span>
+          </span>
+          <span id="modalMulticolorPlatterBadge" class="badge b-muted">Single-Color</span>
+        </label>
         <div id="printKitFilterBar" class="kit-filter-bar" role="tablist" aria-label="Hardware Version Filter">
           <button type="button" role="tab" aria-selected="true" class="kit-filter-pill active" data-kit-filter="all">All kits</button>
           <button type="button" role="tab" aria-selected="false" class="kit-filter-pill" data-kit-filter="manual">Manual</button>
@@ -9050,11 +9070,54 @@
       } catch (_) {}
     }
 
+    let useMulticolorPlatter = false;
+    try {
+      useMulticolorPlatter = localStorage.getItem("orbitscan_multicolor_platter") === "1";
+    } catch (_) {}
+
+    function syncMulticolorPlatterToggleUI() {
+      const toggles = [
+        document.getElementById("modalMulticolorPlatterToggle"),
+        document.getElementById("connMulticolorPlatterToggle"),
+      ];
+      toggles.forEach((cb) => { if (cb) cb.checked = useMulticolorPlatter; });
+      const hints = [
+        document.getElementById("modalMulticolorPlatterHint"),
+        document.getElementById("connMulticolorPlatterHint"),
+      ];
+      const hintText = useMulticolorPlatter
+        ? "On: Single-color platters & XL rim wedges are removed from the plates below and replaced with pre-colored Matte White + Matte Black ArUco .3mf plates — zero duplicate parts."
+        : "Off: Single-color platters & XL rim wedges stay in the plates below (pair with paper ArUco PDF mat).";
+      hints.forEach((el) => { if (el) el.textContent = hintText; });
+      const badges = [
+        document.getElementById("modalMulticolorPlatterBadge"),
+        document.getElementById("connMulticolorPlatterBadge"),
+      ];
+      badges.forEach((b) => {
+        if (!b) return;
+        b.className = useMulticolorPlatter ? "badge b-pass" : "badge b-muted";
+        b.textContent = useMulticolorPlatter ? "2-Color Pre-Set ✓" : "Single-Color";
+      });
+    }
+
+    function setMulticolorPlatterEnabled(enabled) {
+      useMulticolorPlatter = Boolean(enabled);
+      try { localStorage.setItem("orbitscan_multicolor_platter", useMulticolorPlatter ? "1" : "0"); } catch (_) {}
+      syncMulticolorPlatterToggleUI();
+      fetchPrintKits();
+    }
+
+    ["modalMulticolorPlatterToggle", "connMulticolorPlatterToggle"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", (e) => setMulticolorPlatterEnabled(e.target.checked));
+    });
+    syncMulticolorPlatterToggleUI();
+
     async function openPlateInSlicer(variantId, plateNum, btnEl) {
       const slicerSel = document.getElementById("modalSlicerSelect");
       const body = {
         plate: plateNum,
         slicer: slicerSel ? slicerSel.value : "auto",
+        multicolor_platter: useMulticolorPlatter,
       };
       if (activePrinterId === "custom") {
         body.bed_x_mm = customPrinterVol[0];
@@ -9097,6 +9160,9 @@
           params.set("bed_z_mm", String(customPrinterVol[2]));
         } else if (activePrinterId) {
           params.set("printer_id", activePrinterId);
+        }
+        if (useMulticolorPlatter) {
+          params.set("multicolor_platter", "true");
         }
         const res = await fetch(`/api/printers/kits?${params.toString()}`);
         if (!res.ok || seq !== _printKitsReqSeq) return;
@@ -9165,6 +9231,12 @@
           addOn.textContent = "Add-on · Needs the manual kit";
           titleLine.appendChild(addOn);
         }
+        if (kit.multicolor_platter) {
+          const mcTag = document.createElement("span");
+          mcTag.className = "badge b-pass";
+          mcTag.textContent = "Built-In Multi-Color ArUco Platter ✓";
+          titleLine.appendChild(mcTag);
+        }
         titleWrap.appendChild(titleLine);
 
         const metaLine = document.createElement("div");
@@ -9206,86 +9278,6 @@
           card.appendChild(notesEl);
         }
 
-        // Optional built-in multi-color ArUco platter upgrade (Bambu H2C / AMS · pre-colored White + Black)
-        if (!kit.upgrade_from && (String(kit.id).startsWith("xl_") || String(kit.id).startsWith("compact_"))) {
-          const isXl = String(kit.id).startsWith("xl_");
-          const mcStrip = document.createElement("div");
-          mcStrip.style.cssText = "padding:7px 9px;border-radius:8px;border:1px solid rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);display:flex;flex-direction:column;gap:6px;";
-
-          const mcHead = document.createElement("div");
-          mcHead.style.cssText = "font-size:11px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
-          mcHead.innerHTML = `<span>Built-In Multi-Color ArUco Platter (Optional · Bambu H2C / AMS)</span><span class="badge b-pass">Colors Pre-Set</span>`;
-          mcStrip.appendChild(mcHead);
-
-          const mcDesc = document.createElement("div");
-          mcDesc.style.cssText = "font-size:10.5px;color:var(--muted);line-height:1.38;";
-          mcDesc.innerHTML = isXl
-            ? "Replaces the 8 single-color rim wedges with pre-colored <b>Matte White + Matte Black</b> ArUco wedges (IDs 100–123, prints face-down, 3 swaps at bottom 0.6 mm). Single-color plates below stay unchanged for paper mats."
-            : "Replaces the single-color 202×202 mm geared platter with a pre-colored <b>Matte White + Matte Black</b> ArUco platter (prints face-down, zero supports, 3 swaps at bottom 0.6 mm). Single-color plates below stay unchanged for paper mats.";
-          mcStrip.appendChild(mcDesc);
-
-          const mcRow = document.createElement("div");
-          mcRow.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
-
-          let wedgeSel = null;
-          if (isXl) {
-            wedgeSel = document.createElement("select");
-            wedgeSel.setAttribute("aria-label", `Select XL multi-color wedge for ${kit.short_name}`);
-            wedgeSel.style.cssText = "font-size:11px;padding:4px 8px;width:auto;min-width:155px;";
-            for (let w = 1; w <= 8; w += 1) {
-              const opt = document.createElement("option");
-              opt.value = String(w);
-              const idLo = 100 + (w - 1) * 3;
-              opt.textContent = `Wedge ${w}/8 (IDs ${idLo}–${idLo + 2})`;
-              wedgeSel.appendChild(opt);
-            }
-            mcRow.appendChild(wedgeSel);
-          }
-
-          const mcDlBtn = document.createElement("a");
-          mcDlBtn.className = "link-btn emerald";
-          mcDlBtn.style.cssText = "font-size:11px;padding:4px 9px;white-space:nowrap;flex:0 0 auto;";
-          mcDlBtn.setAttribute("download", "");
-          const syncKitMcLink = () => {
-            if (isXl) {
-              const w = wedgeSel ? wedgeSel.value : "1";
-              mcDlBtn.href = `/api/calibration-mat/3mf?preset=xl_platter&plate=${encodeURIComponent(w)}`;
-              mcDlBtn.textContent = `Download Wedge ${w} .3mf`;
-            } else {
-              mcDlBtn.href = `/api/calibration-mat/3mf?preset=compact_platter`;
-              mcDlBtn.textContent = "Download Platter .3mf";
-            }
-          };
-          syncKitMcLink();
-          if (wedgeSel) wedgeSel.addEventListener("change", syncKitMcLink);
-          mcRow.appendChild(mcDlBtn);
-
-          const mcOpenBtn = document.createElement("button");
-          mcOpenBtn.type = "button";
-          mcOpenBtn.className = "sm primary";
-          mcOpenBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 9px;";
-          mcOpenBtn.textContent = `Open in ${slicerLabel}`;
-          mcOpenBtn.addEventListener("click", () => {
-            const p = isXl ? "xl_platter" : "compact_platter";
-            const pl = isXl && wedgeSel ? Number(wedgeSel.value || 1) : 1;
-            openMultiColorMatInSlicer(p, pl, mcOpenBtn);
-          });
-          mcRow.appendChild(mcOpenBtn);
-
-          if (isXl) {
-            const mcZipBtn = document.createElement("a");
-            mcZipBtn.className = "link-btn";
-            mcZipBtn.style.cssText = "font-size:11px;padding:4px 9px;white-space:nowrap;flex:0 0 auto;";
-            mcZipBtn.href = "/api/calibration-mat/3mf?preset=xl_platter&plate=all";
-            mcZipBtn.setAttribute("download", "");
-            mcZipBtn.textContent = "All 8 Wedges (.zip)";
-            mcRow.appendChild(mcZipBtn);
-          }
-
-          mcStrip.appendChild(mcRow);
-          card.appendChild(mcStrip);
-        }
-
         if (kit.fits_printer && Array.isArray(kit.plates) && kit.plates.length > 0) {
           const details = document.createElement("details");
           details.style.cssText = "font-size:11px;color:var(--muted);";
@@ -9298,17 +9290,31 @@
           const rows = document.createElement("div");
           rows.style.cssText = "display:flex;flex-direction:column;gap:5px;margin-top:6px;";
           kit.plates.forEach((pl) => {
+            const isMc = Boolean(pl.multicolor);
             const row = document.createElement("div");
-            row.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:rgba(30,41,59,0.6);";
+            row.style.cssText = isMc
+              ? "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.09);"
+              : "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;border:1px solid var(--border);background:rgba(30,41,59,0.6);";
 
             const text = document.createElement("div");
             text.style.cssText = "flex:1 1 200px;min-width:0;line-height:1.4;";
+            const headWrap = document.createElement("div");
+            headWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
             const head = document.createElement("strong");
             head.style.color = "var(--text)";
             head.textContent = `Plate ${pl.plate} of ${kit.plates.length} · ${pl.piece_count} ${pl.piece_count === 1 ? "piece" : "pieces"} · ${Math.round(pl.est_pla_grams)} g`;
-            text.appendChild(head);
+            headWrap.appendChild(head);
+            if (isMc) {
+              const mcBadge = document.createElement("span");
+              mcBadge.className = "badge b-pass";
+              mcBadge.textContent = pl.multicolor_badge || "2-Color · Pre-Set";
+              headWrap.appendChild(mcBadge);
+            }
+            text.appendChild(headWrap);
             const names = document.createElement("div");
-            names.textContent = (pl.parts || []).map(pt => `${kitPartName(pt.filename)}${pt.qty_on_plate > 1 ? ` ×${pt.qty_on_plate}` : ""}`).join(", ");
+            names.textContent = (pl.parts || [])
+              .map(pt => isMc ? String(pt.filename) : `${kitPartName(pt.filename)}${pt.qty_on_plate > 1 ? ` ×${pt.qty_on_plate}` : ""}`)
+              .join(", ");
             text.appendChild(names);
             row.appendChild(text);
 
@@ -9322,7 +9328,7 @@
             if (installedSlicer) {
               const launchBtn = document.createElement("button");
               launchBtn.type = "button";
-              launchBtn.className = "sm ghost";
+              launchBtn.className = isMc ? "sm primary" : "sm ghost";
               launchBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 8px;";
               launchBtn.textContent = `Open in ${slicerLabel}`;
               launchBtn.setAttribute("aria-label", `Open plate ${pl.plate} of ${kit.short_name} in ${slicerLabel}`);

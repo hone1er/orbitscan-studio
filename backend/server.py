@@ -1798,6 +1798,7 @@ async def get_printer_kits(
     bed_x_mm: Optional[float] = Query(None),
     bed_y_mm: Optional[float] = Query(None),
     bed_z_mm: Optional[float] = Query(None),
+    multicolor_platter: bool = Query(False),
 ) -> Dict:
     """List ready-to-print multi-plate .3mf kits dynamically packed for the selected 3D printer."""
     try:
@@ -1807,6 +1808,7 @@ async def get_printer_kits(
             bed_x_mm=bed_x_mm,
             bed_y_mm=bed_y_mm,
             bed_z_mm=bed_z_mm,
+            multicolor_platter=multicolor_platter,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1820,6 +1822,7 @@ async def download_printer_kit_plate(
     bed_x_mm: Optional[float] = Query(None),
     bed_y_mm: Optional[float] = Query(None),
     bed_z_mm: Optional[float] = Query(None),
+    multicolor_platter: bool = Query(False),
 ) -> Response:
     """Stream a single pre-arranged multi-object .3mf build plate for the chosen hardware variant."""
     try:
@@ -1831,6 +1834,7 @@ async def download_printer_kit_plate(
             bed_x_mm=bed_x_mm,
             bed_y_mm=bed_y_mm,
             bed_z_mm=bed_z_mm,
+            multicolor_platter=multicolor_platter,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1858,6 +1862,7 @@ async def open_printer_kit_in_slicer(variant_id: str, payload: Dict = Body(...))
     """Generate a .3mf build plate for the selected printer and open it in Bambu Studio / OrcaSlicer / PrusaSlicer."""
     plate_num = int(payload.get("plate") or 1)
     slicer_id = str(payload.get("slicer") or "auto").strip()
+    multicolor_platter = bool(payload.get("multicolor_platter", False))
     try:
         return await asyncio.to_thread(
             open_plate_in_local_slicer,
@@ -1869,6 +1874,7 @@ async def open_printer_kit_in_slicer(variant_id: str, payload: Dict = Body(...))
             bed_y_mm=payload.get("bed_y_mm"),
             bed_z_mm=payload.get("bed_z_mm"),
             scans_dir=SCANS_DIR,
+            multicolor_platter=multicolor_platter,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1885,6 +1891,7 @@ async def download_printer_kit_zip(
     bed_z_mm: Optional[float] = Query(None),
     include_stls: bool = Query(True),
     include_mat: bool = Query(True),
+    multicolor_platter: bool = Query(False),
 ) -> Response:
     """Stream an all-in-one Print-Ready .zip kit (.3mf plates + exact STLs + PRINT_GUIDE.md + mat PDF)."""
     try:
@@ -1897,6 +1904,7 @@ async def download_printer_kit_zip(
             bed_z_mm=bed_z_mm,
             include_stls=include_stls,
             include_mat=include_mat,
+            multicolor_platter=multicolor_platter,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
