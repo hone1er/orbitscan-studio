@@ -721,3 +721,278 @@ def test_trusted_host_rejects_malformed_and_spoofed_bracketed_hosts(
             resp = client.get("/api/health", headers={"Host": hdr})
             assert resp.status_code == 400, f"Expected 400 for Host={hdr!r}, got {resp.status_code}"
 
+
+def test_wifi_cause_priority_ordering_and_diagnostics_primary_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify strict Wi-Fi stall cause priority: custom pf > macOS Firewall > guest/isolated Wi-Fi,
+    tentative 'may' wording, and never advising disabling a firewall.
+    """
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    _patch_network_detection(monkeypatch, lan_ip="192.0.2.25", usb_ip=None, usb_device_connected=False)
+    hub.refresh_network_state(force=True)
+    monkeypatch.setattr(server_mod, "_probe_tcp_listener", lambda host, port, timeout=0.35: True)
+
+    # 1. Custom pf beats both macOS Firewall blocking and guest Wi-Fi
+    c_pf = server_mod.select_likely_wifi_cause(
+        pf_custom_anchors=True,
+        firewall_enabled=True,
+        stealth_mode=True,
+        python_fw_allowed=False,
+        port=8443,
+    )
+    assert c_pf["id"] == "macos_pf_firewall"
+    assert "may" in c_pf["title"].lower() and "may" in c_pf["summary"].lower()
+    assert "disable" not in c_pf["next_step"].lower()
+    assert "turn off" not in c_pf["next_step"].lower()
+
+    # 2. macOS Firewall blocking Python (or Stealth Mode on) beats guest Wi-Fi when pf is absent
+    c_fw = server_mod.select_likely_wifi_cause(
+        pf_custom_anchors=False,
+        firewall_enabled=True,
+        stealth_mode=False,
+        python_fw_allowed=False,
+        port=8443,
+    )
+    assert c_fw["id"] == "macos_firewall"
+    assert "may" in c_fw["title"].lower() and "may" in c_fw["summary"].lower()
+    assert "turn off the firewall" not in c_fw["next_step"].lower()
+    assert "disable" not in c_fw["next_step"].lower()
+
+    c_stealth = server_mod.select_likely_wifi_cause(
+        pf_custom_anchors=False,
+        firewall_enabled=True,
+        stealth_mode=True,
+        python_fw_allowed=True,
+        port=8443,
+    )
+    assert c_stealth["id"] == "macos_firewall"
+
+    # 3. Guest / isolated Wi-Fi when neither pf nor macOS Firewall needs attention
+    c_wifi = server_mod.select_likely_wifi_cause(
+        pf_custom_anchors=False,
+        firewall_enabled=True,
+        stealth_mode=False,
+        python_fw_allowed=True,
+        port=8443,
+    )
+    assert c_wifi["id"] == "wifi_client_isolation"
+    assert "may" in c_wifi["title"].lower() and "may" in c_wifi["summary"].lower()
+
+    # 4. /api/network/diagnostics places the primary cause FIRST in recommendations
+    with TestClient(app) as client:
+        monkeypatch.setattr(server_mod, "_probe_macos_firewall", lambda: (True, False, False))
+        monkeypatch.setattr(server_mod, "_probe_macos_pf_custom_anchors", lambda *a, **kw: True)
+        hub._fw_probe_cache = None
+        d_pf = client.get("/api/network/diagnostics").json()
+        assert d_pf["primary_recommendation_id"] == "macos_pf_firewall"
+        assert d_pf["recommendations"][0]["id"] == "macos_pf_firewall"
+        assert isinstance(d_pf["server_epoch"], float)
+
+        monkeypatch.setattr(server_mod, "_probe_macos_pf_custom_anchors", lambda *a, **kw: False)
+        hub._fw_probe_cache = None
+        d_fw = client.get("/api/network/diagnostics").json()
+        assert d_fw["primary_recommendation_id"] == "macos_firewall"
+        assert d_fw["recommendations"][0]["id"] == "macos_firewall"
+
+        monkeypatch.setattr(server_mod, "_probe_macos_firewall", lambda: (True, False, True))
+        hub._fw_probe_cache = None
+        d_iso = client.get("/api/network/diagnostics").json()
+        assert d_iso["primary_recommendation_id"] == "wifi_client_isolation"
+        assert d_iso["recommendations"][0]["id"] == "wifi_client_isolation"
+
+        # /api/system exposes server_epoch, last_remote_by_transport, and likely_wifi_cause
+        sys_data = client.get("/api/system").json()
+        assert isinstance(sys_data["server_epoch"], float)
+        assert isinstance(sys_data["last_remote_by_transport"], dict)
+        assert sys_data["likely_wifi_cause"]["id"] == "wifi_client_isolation"
+
+
+def test_frontend_phone_connect_logic_cause_order_stale_arrival_and_usb_switching() -> None:
+    """Execute the production frontend/assets/phone_connect_logic.js module in Node to verify:
+    - cause priority order & tentative 'may' wording
+    - stale Wi-Fi arrival (seen_epoch < qrShownEpoch) still triggers stall help
+    - fresh Wi-Fi arrival (seen_epoch >= qrShownEpoch) while offline says finish on phone
+    - newly plugged USB-C overrides userPickedTransport unless a phone session is active
+    - unplugging USB-C returns cleanly to Wi-Fi
+    - diagnostics split into one primary recommendation + collapsed 'others'
+    """
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+
+    logic_path = (Path(__file__).resolve().parent.parent / "frontend" / "assets" / "phone_connect_logic.js").resolve()
+    assert logic_path.is_file()
+
+    js_test = r"""
+const assert = require("assert");
+const logic = require(process.argv[1]);
+
+// 1. Cause priority ordering: pf > macOS Firewall > guest/isolated Wi-Fi
+const c1 = logic.selectLikelyWifiCause({ pf_custom_anchors: true, firewall_enabled: true, stealth_mode: true, python_fw_allowed: false, port: 8443 });
+assert.strictEqual(c1.id, "macos_pf_firewall");
+assert.ok(/\bmay\b/i.test(c1.summary));
+
+const c2 = logic.selectLikelyWifiCause({ pf_custom_anchors: false, firewall_enabled: true, stealth_mode: false, python_fw_allowed: false, port: 8443 });
+assert.strictEqual(c2.id, "macos_firewall");
+assert.ok(/\bmay\b/i.test(c2.summary));
+assert.ok(!/turn off.*firewall|disable.*firewall/i.test(c2.next_step));
+
+const c3 = logic.selectLikelyWifiCause({ pf_custom_anchors: false, firewall_enabled: true, stealth_mode: false, python_fw_allowed: true, port: 8443 });
+assert.strictEqual(c3.id, "wifi_client_isolation");
+assert.ok(/\bmay\b/i.test(c3.summary));
+
+// 2. Stale-arrival case: phone connected 5 minutes ago (seen_epoch=1000), new QR shown at 1300
+const stale = logic.evaluateWifiStallState({
+  activeTransport: "wifi",
+  phoneOnline: false,
+  qrShownEpoch: 1300,
+  wifiSeenEpoch: 1000,
+  elapsedMs: 21000,
+  probeInfo: { pf_custom_anchors: true, port: 8443 },
+});
+assert.strictEqual(stale.kind, "stalled_wifi");
+assert.strictEqual(stale.arrivedSinceQr, false);
+assert.strictEqual(stale.cause.id, "macos_pf_firewall");
+
+// 3. Fresh arrival while offline -> "Your phone reached the Mac; finish on the phone" (no Wi-Fi troubleshooting)
+const freshOffline = logic.evaluateWifiStallState({
+  activeTransport: "wifi",
+  phoneOnline: false,
+  qrShownEpoch: 1300,
+  wifiSeenEpoch: 1305,
+  elapsedMs: 21000,
+  probeInfo: { pf_custom_anchors: true, port: 8443 },
+});
+assert.strictEqual(freshOffline.kind, "finish_on_phone");
+assert.strictEqual(freshOffline.arrivedSinceQr, true);
+assert.strictEqual(freshOffline.headline, "Your phone reached the Mac; finish on the phone");
+
+// 4. Phone online -> hidden
+const online = logic.evaluateWifiStallState({
+  activeTransport: "wifi",
+  phoneOnline: true,
+  qrShownEpoch: 1300,
+  wifiSeenEpoch: 1305,
+  elapsedMs: 25000,
+});
+assert.strictEqual(online.kind, "hidden");
+
+// 5. Newly plugged-in USB-C overrides userPickedTransport=true when no phone is connected
+const pluggedOverride = logic.decideTransportTransition({
+  activeTransport: "wifi",
+  userPickedTransport: true,
+  prevUsbIp: null,
+  usbIp: "169.254.12.34",
+  phoneOnline: false,
+  captureActive: false,
+});
+assert.deepStrictEqual(pluggedOverride, {
+  nextTransport: "usb",
+  changed: true,
+  autoSwitchedToUsb: true,
+  autoReturnedToWifi: false,
+});
+
+// 6. User clicks "Back to Wi-Fi" while cable remains plugged in -> stays on Wi-Fi
+const backToWifiStays = logic.decideTransportTransition({
+  activeTransport: "wifi",
+  userPickedTransport: true,
+  prevUsbIp: "169.254.12.34",
+  usbIp: "169.254.12.34",
+  phoneOnline: false,
+  captureActive: false,
+});
+assert.strictEqual(backToWifiStays.changed, false);
+assert.strictEqual(backToWifiStays.nextTransport, "wifi");
+
+// 7. NEVER switch during an active phone session (phoneOnline OR captureActive)
+const pluggedDuringSession = logic.decideTransportTransition({
+  activeTransport: "wifi",
+  userPickedTransport: false,
+  prevUsbIp: null,
+  usbIp: "169.254.12.34",
+  phoneOnline: true,
+  captureActive: false,
+});
+assert.strictEqual(pluggedDuringSession.changed, false);
+assert.strictEqual(pluggedDuringSession.nextTransport, "wifi");
+
+const unpluggedDuringCapture = logic.decideTransportTransition({
+  activeTransport: "usb",
+  userPickedTransport: false,
+  prevUsbIp: "169.254.12.34",
+  usbIp: null,
+  phoneOnline: false,
+  captureActive: true,
+});
+assert.strictEqual(unpluggedDuringCapture.changed, false);
+assert.strictEqual(unpluggedDuringCapture.nextTransport, "usb");
+
+// 8. Unplugging USB-C when idle returns cleanly to Wi-Fi (even if userPickedTransport was true)
+const unpluggedIdle = logic.decideTransportTransition({
+  activeTransport: "usb",
+  userPickedTransport: true,
+  prevUsbIp: "169.254.12.34",
+  usbIp: null,
+  phoneOnline: false,
+  captureActive: false,
+});
+assert.deepStrictEqual(unpluggedIdle, {
+  nextTransport: "wifi",
+  changed: true,
+  autoSwitchedToUsb: false,
+  autoReturnedToWifi: true,
+});
+
+// 9. Diagnostics split puts primary cause first and remaining items in others
+const split = logic.splitDiagnosticsRecommendations({
+  primary_recommendation_id: "macos_pf_firewall",
+  recommendations: [
+    { id: "macos_firewall", title: "FW" },
+    { id: "macos_pf_firewall", title: "PF" },
+    { id: "wifi_client_isolation", title: "WiFi" },
+  ],
+});
+assert.strictEqual(split.primary.id, "macos_pf_firewall");
+assert.deepStrictEqual(split.others.map(x => x.id), ["macos_firewall", "wifi_client_isolation"]);
+console.log("ALL_PHONE_CONNECT_JS_TESTS_PASSED");
+"""
+    proc = subprocess.run([node_bin, "-e", js_test, str(logic_path)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node logic tests failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "ALL_PHONE_CONNECT_JS_TESTS_PASSED" in proc.stdout
+
+
+def test_frontend_cert_guide_assets_and_qr_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify safe /assets/ serving, traversal rejection, and Safari cert picture guides beside all 3 QRs."""
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    html = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+
+    # All 3 phone QR panels (sidebar, Connections, Onboarding) include the Safari certificate picture guide
+    assert html.count('aria-label="First-time Safari certificate guide"') == 3
+    assert html.count("Safari will say this connection is not private. That's expected: your Mac made its own certificate.") == 3
+    assert html.count('src="/assets/safari-cert-step1.svg"') == 3
+    assert html.count('src="/assets/safari-cert-step2.svg"') == 3
+    assert html.count('src="/assets/safari-cert-step3.svg"') == 3
+    assert "Brave" in html and "Show Details" in html and "visit this website" in html
+    assert "Other things to check" in html
+    assert "Back to Wi-Fi" in html
+
+    with TestClient(app) as client:
+        for fname, expected_ct in (
+            ("phone_connect_logic.js", "application/javascript"),
+            ("safari-cert-step1.svg", "image/svg+xml"),
+            ("safari-cert-step2.svg", "image/svg+xml"),
+            ("safari-cert-step3.svg", "image/svg+xml"),
+        ):
+            r = client.get(f"/assets/{fname}")
+            assert r.status_code == 200, f"Asset {fname} failed: {r.status_code}"
+            assert expected_ct in r.headers["content-type"]
+            assert "192.168." not in r.text
+
+        # Traversal & disallowed extensions rejected with 404
+        assert client.get("/assets/..%2Findex.html").status_code == 404
+        assert client.get("/assets/nonexistent.svg").status_code == 404
+        assert client.get("/assets/secret.py").status_code == 404
+
+
