@@ -144,3 +144,45 @@ def test_handoff_says_where_the_scale_came_from(tmp_path: Path, monkeypatch: pyt
     assert len(calls) == 1
     assert "aruco_calibrated=`False`, scaled_to_user_dimension=`True`" in prompt
     assert "use calibrated ArUco scale" not in prompt
+
+
+def test_gemini_retries_a_cut_off_reply_with_less_thinking(monkeypatch):
+    import asyncio
+    import json
+
+    import httpx
+
+    from backend import cad_agent
+
+    def ask(replies, **kwargs):
+        levels = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            config = json.loads(request.content).get("generationConfig") or {}
+            levels.append((config.get("thinkingConfig") or {}).get("thinkingLevel"))
+            status, reason = replies[len(levels) - 1]
+            if status != 200:
+                return httpx.Response(status, json={"error": {"message": "unknown setting"}})
+            return httpx.Response(200, json={"candidates": [{"finishReason": reason, "content": {"parts": [{"text": "script"}]}}]})
+
+        with monkeypatch.context() as m:
+            real = httpx.AsyncClient
+            m.setattr(cad_agent.httpx, "AsyncClient", lambda *a, **kw: real(transport=httpx.MockTransport(handler)))
+            try:
+                text = asyncio.run(cad_agent._call_ai_provider_for_cad_script(
+                    "google_gemini", "gemini-4-neon", "https://generativelanguage.googleapis.com/v1beta", "k", "sys", "user", **kwargs
+                ))
+            except RuntimeError as exc:
+                text = str(exc)
+        return text, levels
+
+    assert ask([(200, "STOP")]) == ("script", [None])
+    assert ask([(200, "MAX_TOKENS"), (200, "STOP")]) == ("script", [None, "low"])
+    assert ask([(200, "STOP")], brief_thinking=True) == ("script", ["low"])
+    # Older models refuse the setting
+    assert ask([(400, ""), (200, "STOP")], brief_thinking=True) == ("script", ["low", None])
+    text, levels = ask([(200, "MAX_TOKENS"), (400, "")])
+    assert "truncated" in text and levels == [None, "low"]
+    text, levels = ask([(200, "MAX_TOKENS"), (200, "MAX_TOKENS")])
+    assert "truncated" in text and levels == [None, "low"]
+    assert "truncated" in ask([(200, "MAX_TOKENS")], brief_thinking=True)[0]

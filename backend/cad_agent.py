@@ -1487,12 +1487,14 @@ async def _call_ai_provider_for_cad_script(
     system_prompt: str,
     user_prompt: str,
     image_paths: Optional[Sequence[Path]] = None,
+    brief_thinking: bool = False,
 ) -> str:
     """Call configured Cloud or Local AI provider to generate or revise a parametric CAD script.
 
     When `image_paths` is supplied (e.g. a user-annotated render PNG), attaches the images via each
     provider's native multimodal format so the model directly sees red/yellow/cyan callout circles.
     Local servers that reject image inputs automatically fall back once to text-only.
+    `brief_thinking` limits how long Gemini reasons before it answers; other providers ignore it.
     """
     spec = PROVIDER_SPECS[provider_id]
     eff_url = _validate_provider_url(provider_id, base_url)
@@ -1542,23 +1544,36 @@ async def _call_ai_provider_for_cad_script(
             parts: list[Dict[str, Any]] = [{"text": user_prompt}]
             for mime, b64 in img_attachments:
                 parts.append({"inlineData": {"mimeType": mime, "data": b64}})
-            resp = await client.post(
-                f"{eff_url}/models/{urllib.parse.quote(model)}:generateContent",
-                headers={"x-goog-api-key": api_key, "content-type": "application/json"},
-                json={
+            # Gemini's thinking counts towards its reply limit, so a long think can leave no room for the script.
+            # Then ask once more with little thinking. Models without this setting answer 400: ask them plainly.
+            levels: list[Optional[str]] = ["low", None] if brief_thinking else [None, "low"]
+            cands: list[Dict[str, Any]] = []
+            truncated = False
+            for level in levels:
+                body: Dict[str, Any] = {
                     "systemInstruction": {"parts": [{"text": system_prompt}]},
                     "contents": [{"role": "user", "parts": parts}],
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            cands = data.get("candidates") or []
-            if not cands:
-                return ""
-            if str(cands[0].get("finishReason") or "").upper() == "MAX_TOKENS":
+                }
+                if level:
+                    body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": level}}
+                resp = await client.post(
+                    f"{eff_url}/models/{urllib.parse.quote(model)}:generateContent",
+                    headers={"x-goog-api-key": api_key, "content-type": "application/json"},
+                    json=body,
+                )
+                if level and resp.status_code == 400:
+                    continue
+                resp.raise_for_status()
+                cands = resp.json().get("candidates") or []
+                truncated = bool(cands) and str(cands[0].get("finishReason") or "").upper() == "MAX_TOKENS"
+                if not truncated or level:
+                    break
+            if truncated:
                 raise RuntimeError(
                     "Google Gemini response was truncated (finishReason=MAX_TOKENS); refusing to run incomplete CAD script."
                 )
+            if not cands:
+                return ""
             out_parts = ((cands[0].get("content") or {}).get("parts")) or []
             return "\n".join(str(p.get("text") or "") for p in out_parts if isinstance(p, dict))
 
@@ -3113,6 +3128,7 @@ async def _run_cad_agent_job(
                     system_prompt=sys_prompt,
                     user_prompt=user_prompt,
                     image_paths=images,
+                    brief_thinking=attempt > 1,
                 )
             except Exception as call_exc:
                 if best is None:
