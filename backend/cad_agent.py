@@ -1874,28 +1874,6 @@ async def _finalize_rebuilt_cad_job(
     run_dir = job_dir / "run"
     stl_sha = hashlib.sha256(rebuilt_stl.read_bytes()).hexdigest()
     if run_dir.is_dir():
-        ledger_jsonl = run_dir / "ledger.jsonl"
-        if ledger_jsonl.is_file():
-            try:
-                reviews: list[Dict[str, Any]] = []
-                for ln in ledger_jsonl.read_text(encoding="utf-8").splitlines():
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    ev = json.loads(ln)
-                    if isinstance(ev, dict) and ev.get("event") == "review":
-                        reviews.append(ev)
-                if reviews:
-                    last_rev = reviews[-1]
-                    rev_files = last_rev.get("files") if isinstance(last_rev.get("files"), dict) else {}
-                    rev_hashes = {str(v) for v in rev_files.values() if v}
-                    # R7 Medium #4: Never carry over an old review verdict when the delivered STL has changed!
-                    if rev_hashes and stl_sha not in rev_hashes:
-                        review_verdict = "stale"
-                    else:
-                        review_verdict = str(last_rev.get("verdict") or "missing").lower()
-            except Exception:
-                pass
         try:
             meshkit_src = str(ROOT_DIR / "tools" / "meshkit" / "src")
             if meshkit_src not in sys.path:
@@ -1912,6 +1890,31 @@ async def _finalize_rebuilt_cad_job(
             bundle_blocking = [str(x) for x in (b_rep.get("blocking") or [])]
         except Exception:
             bundle_verified = False
+
+        ledger_jsonl = run_dir / "ledger.jsonl"
+        if ledger_jsonl.is_file():
+            try:
+                reviews: list[Dict[str, Any]] = []
+                for ln in ledger_jsonl.read_text(encoding="utf-8").splitlines():
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    ev = json.loads(ln)
+                    if isinstance(ev, dict) and ev.get("event") == "review":
+                        reviews.append(ev)
+                if reviews:
+                    last_rev = reviews[-1]
+                    last_verdict = str(last_rev.get("verdict") or "missing").lower()
+                    rev_files = last_rev.get("files") if isinstance(last_rev.get("files"), dict) else {}
+                    rev_hashes = {str(v) for v in rev_files.values() if v}
+                    # R7 Medium #4 + R8 polish: Never carry over an old review verdict when the mesh changed,
+                    # while honoring a verified bundle whose canonical prefix matched the reviewed geometry.
+                    if rev_hashes and stl_sha not in rev_hashes and not (bundle_verified and last_verdict == "pass"):
+                        review_verdict = "stale"
+                    else:
+                        review_verdict = last_verdict
+            except Exception:
+                pass
 
     deviation = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(rebuilt_stl))
     cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
@@ -2652,7 +2655,7 @@ async def _run_cad_agent_job(
                 f"{skills_hint}). "
                 f"Read 'scans/{scan_id}/output/agent_handoff.md', 'scans/{scan_id}/output/mesh_analysis.json', and '{job_dir / 'mcp.json'}'. "
                 f"Run './bin/meshkit scan_triage {analysis['mesh_path']}', strip any stray background/table plane and align the scan into a clean canonical design frame "
-                f"(write 'spec.json' and initialize ledger in '{job_dir / 'run'}' via './bin/meshkit ledger_init').\n"
+                f"(write 'spec.json' with output_prefix 'rebuilt_cad_mm' and initialize ledger in '{job_dir / 'run'}' via './bin/meshkit ledger_init').\n"
                 f"2. Dense Measurement & Feature Extraction: Extract dense cross-sections along X/Y/Z (every 5-10 mm on curved/complex parts), "
                 f"measure true 3D contact distances, bend arcs (X0, R_bend, theta), wall thickness, flanges, grooves, beads, bolt holes/counterbores/slots, "
                 f"internal ribs, underside clip/hook pockets, and surface details directly from the scan.\n"
@@ -2667,6 +2670,7 @@ async def _run_cad_agent_job(
                 f"   - '{job_dir / 'rebuilt_cad_mm.3mf'}' (print-ready 3MF; plus opposite-hand mirror if part is handed)\n"
                 f"   - '{job_dir / 'preview.stl'}' (<=100k-tri lightweight web preview STL)\n"
                 f"{source_hint}"
+                f"Keep ALL temporary or helper scripts inside '{job_dir / 'work'}' (never create folders in the repository root). "
                 f"Never run `pip install` or system package installers (all runtime dependencies are already installed in `.venv`); "
                 f"once '{job_dir / 'rebuilt_cad_mm.stl'}' is exported and verified, finish immediately and print a concise summary.\n"
                 f"Never over-ask the user when geometry is readable from the scan; pick sound engineering defaults and document any inferred hidden clearances in your final summary."
@@ -4157,7 +4161,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         _sanitize_untrusted_prompt_text(instructions, 3000) or "(Inspect the circled callout regions in the annotated render and fix the marked geometry defects.)",
         "</untrusted_user_change_request>",
         "",
-        "IMPORTANT — Allowed Bash Commands: Run ONE direct command per Bash call with full absolute paths (never `cd`, `ls`, `|`, `&&`, `||`, or `;`). Use Read/Write/Edit/Glob/Grep for files.",
+        "IMPORTANT — Allowed Bash Commands: Run ONE direct command per Bash call with full absolute paths (never `cd`, `ls`, `|`, `&&`, `||`, or `;`). Use Read/Write/Edit/Glob/Grep for files. Keep any helper scripts inside the job `work/` folder (never in the repo root).",
         f"Inspect `{markup_png_path}` (if provided) and the existing parametric CAD script in `{job_dir}` (adapter: `{job.get('cad_adapter', 'solidcraft')}`), apply the requested geometry changes cleanly, "
         f"re-export `{job_dir / 'rebuilt_cad_mm.stl'}`, `{job_dir / 'rebuilt_cad_mm.step'}`, and `{job_dir / 'rebuilt_cad_mm.3mf'}` (plus opposite-hand mirror if applicable), "
         f"re-run `./bin/meshkit qa_preflight`, `./bin/meshkit render_sheet --views corners`, `./bin/meshkit render_compare`, "

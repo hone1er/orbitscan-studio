@@ -9718,7 +9718,10 @@
         parts.push(`Deviation: <b>${medTxt}P95 ${Number(dev.p95_mm).toFixed(2)} mm</b> (${escHtml(dev.grade || "checked")})`);
       }
       if (job.review_verdict && job.review_passed === false) {
-        parts.push(`<span style="color:#fbbf24;">Review: <b>${escHtml(job.review_verdict)}</b></span>`);
+        const revDetail = String(job.review_verdict).toLowerCase() === "stale"
+          ? "stale (review covers different/older files)"
+          : String(job.review_verdict);
+        parts.push(`<span style="color:#fbbf24;">Review: <b>${escHtml(revDetail)}</b></span>`);
       }
       const blockingReasons = Array.isArray(job.bundle_blocking) ? job.bundle_blocking.filter(Boolean) : [];
       if (blockingReasons.length && !job.verified_export) {
