@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -91,6 +92,59 @@ def _configured_extension_urls() -> List[str]:
     return urls
 
 
+def _registry_path() -> Path:
+    return SCANS_DIR / "_extensions_registry.json"
+
+
+def _load_registry() -> Dict[str, Any]:
+    path = _registry_path()
+    default: Dict[str, Any] = {"disabled_bundled": [], "custom_extensions": []}
+    if not path.is_file():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default
+        disabled = [
+            str(x).strip().lower()
+            for x in (data.get("disabled_bundled") or [])
+            if str(x).strip()
+        ]
+        custom = [
+            item
+            for item in (data.get("custom_extensions") or [])
+            if isinstance(item, dict) and item.get("id") and item.get("url")
+        ]
+        return {"disabled_bundled": list(dict.fromkeys(disabled)), "custom_extensions": custom}
+    except Exception:
+        return default
+
+
+def _save_registry(reg: Dict[str, Any]) -> None:
+    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    path = _registry_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(reg, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(path)
+
+
+def _load_store_catalog() -> Dict[str, Any]:
+    cat_path = EXTENSIONS_DIR / "catalog.json"
+    if not cat_path.is_file():
+        return {"schema_version": 1, "catalog_name": "OrbitScan Extension Store", "extensions": []}
+    try:
+        data = json.loads(cat_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("extensions"), list):
+            return data
+    except Exception:
+        pass
+    return {"schema_version": 1, "catalog_name": "OrbitScan Extension Store", "extensions": []}
+
+
 def _load_local_manifests() -> List[Dict[str, Any]]:
     if not EXTENSIONS_DIR.is_dir():
         return []
@@ -151,8 +205,11 @@ async def _probe_extension_url(client: httpx.AsyncClient, base_url: str) -> Opti
 
 
 async def discover_extensions() -> List[Dict[str, Any]]:
-    """Discover all live HTTP extensions from ORBITSCAN_EXTENSION_URLS + local manifests."""
+    """Discover all active HTTP extensions from ORBITSCAN_EXTENSION_URLS, Store registry, and local manifests."""
     configured_urls = _configured_extension_urls()
+    reg = _load_registry()
+    disabled_bundled = set(reg.get("disabled_bundled") or [])
+    custom_entries: List[Dict[str, Any]] = list(reg.get("custom_extensions") or [])
     by_id: Dict[str, Dict[str, Any]] = {}
 
     async with httpx.AsyncClient(timeout=3.0) as client:
@@ -160,11 +217,13 @@ async def discover_extensions() -> List[Dict[str, Any]]:
             live_results = await asyncio.gather(*(_probe_extension_url(client, u) for u in configured_urls))
             for url, info in zip(configured_urls, live_results, strict=True):
                 if info is not None:
+                    info["source"] = "env"
+                    info["removable"] = False
                     by_id[info["id"]] = info
                 else:
                     # Report configured-but-offline extension cleanly so UI shows status
                     slug = "".join(ch for ch in url.split("://")[-1] if ch.isalnum() or ch in ("-", "_"))[:32] or "ext"
-                    by_id[f"offline_{slug}"] = _normalize_manifest(
+                    entry = _normalize_manifest(
                         {
                             "id": f"offline_{slug}",
                             "name": f"Extension ({url})",
@@ -176,26 +235,300 @@ async def discover_extensions() -> List[Dict[str, Any]]:
                         url=url,
                         connected=False,
                     )
+                    entry["source"] = "env"
+                    entry["removable"] = False
+                    by_id[entry["id"]] = entry
 
-        # Merge local manifests from extensions/*/manifest.json (probe optional default url if not already connected)
+        # Merge user-installed community / custom HTTP extensions from Store registry (probed in parallel)
+        valid_customs: List[tuple[Dict[str, Any], str]] = []
+        for centry in custom_entries:
+            cid = str(centry.get("id") or "").strip().lower()
+            curl = str(centry.get("url") or "").strip().rstrip("/")
+            if not cid or not curl or cid in by_id:
+                continue
+            try:
+                valid_url = validate_outbound_url(curl, allow_loopback=True).rstrip("/")
+            except ValueError:
+                continue
+            valid_customs.append((centry, valid_url))
+
+        if valid_customs:
+            custom_probes = await asyncio.gather(*(_probe_extension_url(client, u) for _, u in valid_customs))
+            for (centry, valid_url), probed in zip(valid_customs, custom_probes, strict=True):
+                if probed is not None:
+                    probed["source"] = str(centry.get("tier") or "custom")
+                    probed["removable"] = True
+                    if centry.get("repo_url"):
+                        probed["repo_url"] = centry["repo_url"]
+                    by_id[probed["id"]] = probed
+                else:
+                    norm = _normalize_manifest(centry, url=valid_url, connected=False)
+                    norm["source"] = str(centry.get("tier") or "custom")
+                    norm["removable"] = True
+                    if centry.get("repo_url"):
+                        norm["repo_url"] = centry["repo_url"]
+                    by_id[norm["id"]] = norm
+
+        # Merge local bundled manifests from extensions/*/manifest.json (respecting user removals, probed in parallel)
+        local_candidates: List[tuple[Dict[str, Any], str, Optional[str]]] = []
         for loc in _load_local_manifests():
             ext_id = str(loc["id"]).strip().lower()
-            if ext_id in by_id:
+            if ext_id in by_id or ext_id in disabled_bundled:
                 continue
             loc_url = str(loc.get("url") or "").strip().rstrip("/") or None
-            connected = False
+            valid_loc: Optional[str] = None
             if loc_url:
                 try:
                     valid_loc = validate_outbound_url(loc_url, allow_loopback=True).rstrip("/")
-                    probed = await _probe_extension_url(client, valid_loc)
-                    if probed is not None:
-                        by_id[probed["id"]] = probed
-                        continue
                 except ValueError:
-                    loc_url = None
-            by_id[ext_id] = _normalize_manifest(loc, url=loc_url, connected=connected)
+                    valid_loc = None
+            local_candidates.append((loc, ext_id, valid_loc))
+
+        if local_candidates:
+            async def _maybe_probe(u: Optional[str]) -> Optional[Dict[str, Any]]:
+                return await _probe_extension_url(client, u) if u else None
+
+            loc_probes = await asyncio.gather(*(_maybe_probe(u) for _, _, u in local_candidates))
+            for (loc, ext_id, valid_loc), probed in zip(local_candidates, loc_probes, strict=True):
+                if probed is not None:
+                    probed["source"] = "official"
+                    probed["bundled"] = True
+                    probed["removable"] = True
+                    by_id[probed["id"]] = probed
+                else:
+                    norm = _normalize_manifest(loc, url=valid_loc, connected=False)
+                    norm["source"] = "official"
+                    norm["bundled"] = True
+                    norm["removable"] = True
+                    by_id[ext_id] = norm
 
     return list(by_id.values())
+
+
+async def build_store_catalog_payload() -> Dict[str, Any]:
+    """Return Official + Community catalog items merged with live installed/connected state."""
+    catalog = _load_store_catalog()
+    reg = _load_registry()
+    disabled_bundled = set(reg.get("disabled_bundled") or [])
+    custom_by_id = {
+        str(c.get("id") or "").strip().lower(): c
+        for c in (reg.get("custom_extensions") or [])
+    }
+    bundled_ids = {str(m.get("id") or "").strip().lower() for m in _load_local_manifests()}
+    active_list = await discover_extensions()
+    active_by_id = {e["id"]: e for e in active_list}
+
+    items: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in catalog.get("extensions") or []:
+        if not isinstance(raw, dict) or not raw.get("id"):
+            continue
+        eid = str(raw["id"]).strip().lower()
+        seen.add(eid)
+        is_bundled = bool(raw.get("bundled")) or (eid in bundled_ids)
+        custom_rec = custom_by_id.get(eid)
+        active_rec = active_by_id.get(eid)
+        installed = (is_bundled and eid not in disabled_bundled) or (custom_rec is not None) or (active_rec is not None)
+        connected = bool(active_rec and active_rec.get("connected"))
+        eff_url = (
+            (active_rec.get("url") if active_rec else None)
+            or (custom_rec.get("url") if custom_rec else None)
+            or raw.get("default_url")
+        )
+        items.append({
+            "id": eid,
+            "name": str(raw.get("name") or eid),
+            "version": str((active_rec or raw).get("version") or "1.0.0"),
+            "tier": "official" if is_bundled else str(raw.get("tier") or "community"),
+            "bundled": is_bundled,
+            "author": str(raw.get("author") or "OrbitScan Community"),
+            "license": str(raw.get("license") or "AGPL-3.0-or-later"),
+            "category": str(raw.get("category") or "general"),
+            "icon": str(raw.get("icon") or "🔌"),
+            "description": str(raw.get("description") or ""),
+            "tags": list(raw.get("tags") or []),
+            "url": eff_url,
+            "default_url": raw.get("default_url"),
+            "repo_url": raw.get("repo_url"),
+            "launch_cmd": raw.get("launch_cmd"),
+            "installed": installed,
+            "connected": connected,
+            "removable": bool(active_rec.get("removable", True)) if active_rec else True,
+            "source": (active_rec.get("source") if active_rec else ("official" if is_bundled else "community")),
+        })
+
+    # Include any user-added custom HTTP extensions not listed in catalog.json
+    for cid, c in custom_by_id.items():
+        if cid in seen:
+            continue
+        active_rec = active_by_id.get(cid)
+        items.append({
+            "id": cid,
+            "name": str((active_rec or c).get("name") or cid),
+            "version": str((active_rec or c).get("version") or "1.0.0"),
+            "tier": "custom",
+            "bundled": False,
+            "author": "Custom Endpoint",
+            "license": "External",
+            "category": str((active_rec or c).get("category") or "custom"),
+            "icon": str((active_rec or c).get("icon") or "🔌"),
+            "description": str((active_rec or c).get("description") or f"Custom extension connected at {c.get('url')}"),
+            "tags": ["custom", "http"],
+            "url": c.get("url"),
+            "default_url": c.get("url"),
+            "repo_url": c.get("repo_url"),
+            "launch_cmd": f"HTTP endpoint: {c.get('url')}",
+            "installed": True,
+            "connected": bool(active_rec and active_rec.get("connected")),
+            "removable": True,
+            "source": "custom",
+        })
+
+    return {
+        "catalog_name": catalog.get("catalog_name", "OrbitScan Studio Extension Store"),
+        "submit_url": catalog.get("submit_url"),
+        "extensions": items,
+        "installed_count": sum(1 for x in items if x["installed"]),
+        "connected_count": sum(1 for x in items if x["connected"]),
+    }
+
+
+async def install_store_extension(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Install/enable an Official bundled extension, a Community catalog extension, or a custom HTTP URL."""
+    raw_id = str(payload.get("id") or "").strip().lower()
+    raw_url = str(payload.get("url") or "").strip().rstrip("/")
+    reg = _load_registry()
+    bundled_ids = {str(m.get("id") or "").strip().lower() for m in _load_local_manifests()}
+    catalog_by_id = {
+        str(e.get("id") or "").strip().lower(): e
+        for e in (_load_store_catalog().get("extensions") or [])
+        if isinstance(e, dict) and e.get("id")
+    }
+
+    # Case 1: Re-enabling a bundled official extension
+    if raw_id and raw_id in bundled_ids:
+        reg["disabled_bundled"] = [x for x in reg["disabled_bundled"] if x != raw_id]
+        _save_registry(reg)
+        return {
+            "ok": True,
+            "action": "enabled_bundled",
+            "id": raw_id,
+            "store": await build_store_catalog_payload(),
+            "extensions": await discover_extensions(),
+        }
+
+    # Case 2: Installing a Community catalog item or Custom HTTP URL extension
+    cat_rec = catalog_by_id.get(raw_id) if raw_id else None
+    target_url = raw_url or str((cat_rec or {}).get("default_url") or "").strip().rstrip("/")
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Provide an extension id or valid http(s):// extension URL.")
+    try:
+        valid_url = validate_outbound_url(target_url, allow_loopback=True).rstrip("/")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid extension URL: {exc}") from exc
+
+    # Probe live manifest if extension server is already running
+    probed: Optional[Dict[str, Any]] = None
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            probed = await _probe_extension_url(client, valid_url)
+    except Exception:
+        probed = None
+
+    if probed is not None:
+        ext_id = probed["id"]
+    elif raw_id:
+        ext_id = _safe_id(raw_id, "extension id").lower()
+    else:
+        parsed = urllib.parse.urlparse(valid_url)
+        host_slug = "".join(ch for ch in (parsed.hostname or "custom") if ch.isalnum() or ch in ("-", "_"))[:20]
+        port_slug = f"_{parsed.port}" if parsed.port else ""
+        ext_id = f"custom_{host_slug}{port_slug}".lower()
+
+    if ext_id == "store":
+        raise HTTPException(status_code=400, detail="Extension id 'store' is reserved.")
+
+    if ext_id in bundled_ids:
+        reg["disabled_bundled"] = [x for x in reg["disabled_bundled"] if x != ext_id]
+        _save_registry(reg)
+        return {
+            "ok": True,
+            "action": "enabled_bundled",
+            "id": ext_id,
+            "connected": bool(probed),
+            "store": await build_store_catalog_payload(),
+            "extensions": await discover_extensions(),
+        }
+
+    existing = [c for c in reg["custom_extensions"] if str(c.get("id") or "").lower() != ext_id]
+    if len(existing) >= MAX_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Maximum {MAX_EXTENSIONS} custom extensions reached.")
+
+    new_rec = {
+        "id": ext_id,
+        "url": valid_url,
+        "name": str((probed or cat_rec or {}).get("name") or payload.get("name") or f"Custom Extension ({ext_id})"),
+        "version": str((probed or cat_rec or {}).get("version") or "1.0.0"),
+        "description": str(
+            (probed or cat_rec or {}).get("description")
+            or payload.get("description")
+            or f"Connected HTTP extension at {valid_url}"
+        ),
+        "icon": str((probed or cat_rec or {}).get("icon") or "🔌"),
+        "category": str((probed or cat_rec or {}).get("category") or "custom"),
+        "tier": "community" if cat_rec else "custom",
+        "repo_url": (cat_rec or {}).get("repo_url"),
+        "added_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    existing.append(new_rec)
+    reg["custom_extensions"] = existing
+    _save_registry(reg)
+    return {
+        "ok": True,
+        "action": "installed_custom",
+        "id": ext_id,
+        "url": valid_url,
+        "connected": bool(probed),
+        "store": await build_store_catalog_payload(),
+        "extensions": await discover_extensions(),
+    }
+
+
+async def remove_store_extension(ext_id: str) -> Dict[str, Any]:
+    """Remove a custom/community extension or hide an official bundled extension from the workspace."""
+    clean_id = _safe_id(ext_id, "ext_id").lower()
+    reg = _load_registry()
+    bundled_ids = {str(m.get("id") or "").strip().lower() for m in _load_local_manifests()}
+
+    before_custom = len(reg["custom_extensions"])
+    reg["custom_extensions"] = [
+        c for c in reg["custom_extensions"] if str(c.get("id") or "").strip().lower() != clean_id
+    ]
+    removed_custom = len(reg["custom_extensions"]) < before_custom
+
+    if clean_id in bundled_ids:
+        if clean_id not in reg["disabled_bundled"]:
+            reg["disabled_bundled"].append(clean_id)
+        _save_registry(reg)
+        return {
+            "ok": True,
+            "action": "disabled_bundled",
+            "id": clean_id,
+            "store": await build_store_catalog_payload(),
+            "extensions": await discover_extensions(),
+        }
+
+    if removed_custom:
+        _save_registry(reg)
+        return {
+            "ok": True,
+            "action": "removed_custom",
+            "id": clean_id,
+            "store": await build_store_catalog_payload(),
+            "extensions": await discover_extensions(),
+        }
+
+    raise HTTPException(status_code=404, detail=f"Extension '{clean_id}' is not installed in the Store registry.")
 
 
 async def _resolve_live_extension(ext_id: str) -> Dict[str, Any]:
@@ -588,6 +921,21 @@ async def reply_extension_job(
 @router.get("")
 async def api_list_extensions() -> Dict[str, Any]:
     return {"extensions": await discover_extensions()}
+
+
+@router.get("/store")
+async def api_extension_store_catalog() -> Dict[str, Any]:
+    return await build_store_catalog_payload()
+
+
+@router.post("/store/install")
+async def api_extension_store_install(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    return await install_store_extension(payload)
+
+
+@router.delete("/store/{ext_id}")
+async def api_extension_store_remove(ext_id: str) -> Dict[str, Any]:
+    return await remove_store_extension(ext_id)
 
 
 @router.post("/{ext_id}/run")
