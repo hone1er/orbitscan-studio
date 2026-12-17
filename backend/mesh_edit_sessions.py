@@ -300,20 +300,16 @@ def _scale_op(op: Dict[str, Any], scale: float) -> Dict[str, Any]:
     return out
 
 
-def _dimensions(path: Path) -> Dict[str, float]:
-    extents = trimesh.load(str(path), force="mesh", process=False).extents
-    return {axis: round(float(v), 2) for axis, v in zip("xyz", extents, strict=True)}
-
-
-def _add_edit(sdir: Path, state: Dict[str, Any], src: Path, operations: List[Dict[str, Any]]) -> None:
+def _add_edit(
+    sdir: Path, state: Dict[str, Any], src: Path, operations: List[Dict[str, Any]], dimensions_mm: Dict[str, float]
+) -> None:
     """Move a finished mesh into the store as the newest edit. The caller checked that it fits the current model."""
     version = state["version"] + 1
     name = f"edit_{version}.stl"
-    dimensions = _dimensions(src)
     src.replace(_store(sdir) / name)
     sizes = [_sizes_only(op) for op in operations]
     state["edits"].append(
-        {"version": version, "file": name, "operations": sizes, "summary": summarize(sizes), "dimensions_mm": dimensions}
+        {"version": version, "file": name, "operations": sizes, "summary": summarize(sizes), "dimensions_mm": dimensions_mm}
     )
     _finish_model_change(sdir, state)
 
@@ -348,7 +344,7 @@ async def clean_up_edit(session_id: str, clean: Callable[[Path, Path], Dict[str,
         if state["model"] != made_from:
             raise HTTPException(status_code=409, detail="The model changed while it was being cleaned up. Run CAD Cleanup again.")
         _explain_dropped_preview(state)
-        _add_edit(sdir, state, cleaned, [{"op": "clean_up"}])
+        _add_edit(sdir, state, cleaned, [{"op": "clean_up"}], report["dimensions_mm"])
 
     cleaned = _store(sdir) / f"draft_{uuid.uuid4().hex[:12]}.stl"
     try:
@@ -549,7 +545,7 @@ def _read_preview_request(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def _start_edit(sdir: Path, request: Dict[str, Any], edit_id: str) -> Callable[[Dict[str, Any]], None]:
     def change(state: Dict[str, Any]) -> None:
-        if not state["model"]:
+        if _current_model(sdir) is None:
             raise HTTPException(status_code=404, detail="Build the 3D model first.")
         if request["base_version"] != state["version"]:
             raise HTTPException(status_code=409, detail=STALE)
@@ -667,7 +663,7 @@ async def accept_mesh_edit(session_id: str, payload: Dict[str, Any] = Body(...))
         if pending["status"] != "ready" or not preview.is_file():
             raise HTTPException(status_code=409, detail="This preview is not ready yet.")
         state["notice"] = None
-        _add_edit(sdir, state, preview, pending["operations"])
+        _add_edit(sdir, state, preview, pending["operations"], pending["report"]["dimensions_after_mm"])
 
     return await _change_and_tell(session_id, sdir, change)
 
