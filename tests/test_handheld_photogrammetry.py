@@ -17,6 +17,8 @@ from __future__ import annotations
 import builtins
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -481,3 +483,58 @@ def test_masked_realitykit_tall_y_up_mesh_stays_upright(tmp_path: Path) -> None:
     assert rep["dimensions_mm"]["x"] < 300.0
     assert rep["dimensions_mm"]["y"] < 300.0
     assert rep["is_watertight"] is True
+
+
+def _write_sideways_photo(path: Path, seed: int = 0) -> None:
+    """A phone photo held upright: landscape pixels plus EXIF orientation 6."""
+    rng = np.random.default_rng(seed)
+    im = Image.fromarray(rng.integers(0, 255, (60, 80, 3), dtype=np.uint8)).resize((1280, 960))
+    exif = im.getexif()
+    exif[274] = 6
+    im.save(path, quality=90, exif=exif)
+
+
+def _write_depth(photo: Path) -> None:
+    np.full((96, 128), 0.5, dtype="<f4").tofile(photo.with_name(f"{photo.stem}_depth.bin"))
+    photo.with_name(f"{photo.stem}_depth.json").write_text('{"width": 128, "height": 96, "gravity": [0, -1, 0]}')
+
+
+def test_depth_sidecar_keeps_photo_orientation_when_studio_turns_the_photo(tmp_path: Path) -> None:
+    frames, stage = tmp_path / "frames", tmp_path / "stage"
+    frames.mkdir()
+    stage.mkdir()
+    src = frames / "shot_001.jpg"
+    _write_sideways_photo(src)
+    assert server_mod._stage_depth_sidecar(src, stage, turned_upright=False) is False
+    _write_depth(src)
+    original = (frames / "shot_001_depth.json").read_text()
+
+    assert server_mod._stage_depth_sidecar(src, stage, turned_upright=False) is True
+    assert "orientation" not in json.loads((stage / "shot_001_depth.json").read_text())
+    # Same file name, but the staged pixels are upright now: the engine needs the original orientation
+    assert server_mod._stage_depth_sidecar(src, stage, turned_upright=True) is True
+    assert json.loads((stage / "shot_001_depth.json").read_text())["orientation"] == 6
+    assert (frames / "shot_001_depth.json").read_text() == original
+
+
+def test_engine_accepts_sideways_lidar_depth(tmp_path: Path) -> None:
+    """RealityKit rejected every photo (code -28) when the depth map was not turned with the photo."""
+    engine = server_mod.SWIFT_ENGINE_BIN
+    if sys.platform != "darwin" or not engine.exists():
+        pytest.skip("needs the RealityKit engine")
+    if subprocess.run([str(engine), "--check"], capture_output=True, timeout=60).returncode != 0:
+        pytest.skip("RealityKit photogrammetry is not supported here")
+    frames = tmp_path / "in"
+    frames.mkdir()
+    for i in range(10):
+        photo = frames / f"shot_{i:03d}.jpg"
+        _write_sideways_photo(photo, seed=i)
+        _write_depth(photo)
+    # Random noise cannot become a model, so only the photo check matters here
+    out = subprocess.run(
+        [str(engine), "--input-dir", str(frames), "--output-dir", str(tmp_path / "out"), "--detail", "preview", "--use-depth-sidecars"],
+        capture_output=True, text=True, timeout=240,
+    ).stdout
+    assert '"depth_sidecar_count":10' in out
+    assert "invalid_sample\"" not in out
+    assert "did not match the photo" not in out
