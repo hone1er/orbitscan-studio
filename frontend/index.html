@@ -6950,8 +6950,8 @@
     }));
 
     document.getElementById("btnPreviewCadClean").addEventListener("click", () => {
-      if (!currentSession) return;
-      loadSTLIntoViewer(document.getElementById("dlCadCleanStl").href);
+      const url = currentSession?.cad_cleanup?.download_url;
+      if (url) loadSTLIntoViewer(url);
     });
 
     document.getElementById("btnStitchFlip").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Stitching…", async () => {
