@@ -5,7 +5,10 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
 
 if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
-  if [ ! -x "$ROOT_DIR/swift-engine/.build/release/orbitscan-engine" ]; then
+  ENGINE_BIN="$ROOT_DIR/swift-engine/.build/release/orbitscan-engine"
+  ENGINE_SRC="$ROOT_DIR/swift-engine/Sources/OrbitScanEngine/main.swift"
+  # Also rebuild after an update, or a fixed engine would never be used
+  if [ ! -x "$ENGINE_BIN" ] || [ "$ENGINE_SRC" -nt "$ENGINE_BIN" ]; then
     echo "Building native Apple Silicon RealityKit engine..."
     (cd "$ROOT_DIR/swift-engine" && swift build -c release)
   fi

@@ -78,6 +78,7 @@ State:
 ```json
 {
   "version": 2,
+  "seq": 14,
   "model_url": "/api/sessions/ID/artifacts/edited_part_mm.stl",
   "previous_model_url": null,
   "notice": null,
@@ -97,6 +98,7 @@ State:
 }
 ```
 
+- `seq` is a whole number that goes up on every change of this object, and survives a restart. Answers and WebSocket messages can arrive out of order, so a client drops anything older than what it shows.
 - `version` goes up on every change to the model, including undo, rescale and rebuild, and never goes back. `history[].version` is the number that edit was given.
 - When the scan is rebuilt, replaced or stitched, earlier edits no longer fit it. The new scan becomes the model, the edited one stays at `previous_model_url`, and `notice` says so.
 
