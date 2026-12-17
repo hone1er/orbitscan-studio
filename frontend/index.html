@@ -823,6 +823,15 @@
       background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.36); color: #fde68a;
     }
 
+    .remote-slicer-hint {
+      display: none; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+      padding: 9px 18px; font-size: 11.5px; line-height: 1.45; color: var(--muted);
+      background: var(--card2); border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .remote-slicer-hint.show { display: flex; }
+    .remote-slicer-hint > span { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+    .remote-slicer-hint > a { max-width: 100%; overflow-wrap: anywhere; }
+
     /* AI Mesh -> CAD Studio Tab */
     .cad-wrap {
       max-width: 1480px; margin: 0 auto; padding: 24px 30px 48px;
@@ -2930,13 +2939,18 @@
         </div>
         <button type="button" id="btnClosePrintScanner" class="sm ghost">✕ Close</button>
       </div>
+      <!-- Above the scrolling list, so the fallback link is in view whichever plate was opened -->
+      <div id="printModalRemoteHint" class="remote-slicer-hint" role="status">
+        <span id="printModalRemoteHintText"></span>
+        <a id="printModalRemoteFallback" class="link-btn primary" style="display:none;"></a>
+      </div>
       <div class="alerts-body" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
         <div style="font-size:12.5px;color:var(--muted);line-height:1.45;">
           Pick your printer, then a kit. <strong>Manual</strong> and <strong>Full motorized</strong> kits have every printed part. <strong>Upgrade</strong> kits have only the extra parts for a manual turntable you already printed. Each <code>.3mf</code> file is one plate, so print every plate in the kit. No supports needed.
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap;">
           <select id="modalPrintKitPrinterSelect" aria-label="Printer for Print-Ready Kits" style="flex:1;min-width:220px;"></select>
-          <select id="modalSlicerSelect" aria-label="Local Slicer Application" style="max-width:190px;">
+          <select id="modalSlicerSelect" aria-label="Slicer Application" style="max-width:190px;">
             <option value="auto">Auto Slicer</option>
           </select>
         </div>
@@ -3538,6 +3552,17 @@
       setTimeout(() => { if (item.parentNode) item.remove(); }, durationMs);
     }
 
+    function clickHiddenLink(href, downloadName = null) {
+      const a = document.createElement("a");
+      a.href = href;
+      if (downloadName !== null) a.download = downloadName;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    const triggerDownload = (url, filename = "") => clickHiddenLink(url, filename);
+
     async function withButtonBusy(btn, busyLabel, fn) {
       if (!btn || btn.disabled) return;
       const orig = btn.textContent;
@@ -3898,10 +3923,7 @@
         const stlUrl = data.stl_url || s.pipeline_handoff?.best_stl?.url;
         if ((res.ok || res.status === 403) && stlUrl) {
           // No slicer on the Mac, or Studio is open on another device: hand over the file instead.
-          const a = document.createElement("a");
-          a.href = stlUrl;
-          a.download = "";
-          a.click();
+          triggerDownload(stlUrl);
           showToast("STL downloaded", "Open it in your slicer to print.", "ok");
           return;
         }
@@ -4603,28 +4625,14 @@
       }
     }
 
-    async function openMultiColorMatInSlicer(preset, plate, btnEl) {
-      const slicerSel = document.getElementById("modalSlicerSelect");
-      const slicer = slicerSel ? slicerSel.value : "auto";
-      const run = async () => {
-        const res = await fetch("/api/calibration-mat/open-in-slicer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ preset, plate: Number(plate || 1), slicer }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          showToast("Could not open multi-color plate", data.detail || res.statusText, "error");
-          return;
-        }
-        showToast(
-          data.launched ? `Opened in ${data.slicer || "Slicer"}` : "Multi-Color .3mf Ready",
-          data.message || `Generated ${data.filename}`,
-          data.launched ? "success" : "info"
-        );
-      };
-      if (btnEl) return withButtonBusy(btnEl, "Opening…", run);
-      return run();
+    function openMultiColorMatInSlicer(preset, plate, btnEl) {
+      const plateNum = Number(plate || 1);
+      return openInSlicer({
+        url: "/api/calibration-mat/open-in-slicer",
+        body: { preset, plate: plateNum },
+        fallbackDownloadUrl: `/api/calibration-mat/3mf?preset=${encodeURIComponent(preset)}&plate=${encodeURIComponent(plateNum)}`,
+        btnEl,
+      });
     }
 
     function syncMatDownloadLinks(preset) {
@@ -9132,7 +9140,12 @@
     }
 
     let _printKitsReqSeq = 0;
+    // Which computer opens the plates. Until Studio has answered, assume this one, through a link.
+    let slicerClientIsLocal = false;
     let detectedLocalSlicers = [];
+    let remoteDeepLinkSlicers = [{ id: "bambu_studio", name: "Bambu Studio" }];
+    let lastDeepLinkDownload = null; // { url, filename } of the last plate handed to Bambu Studio
+
     let activePrintKitFilter = "all";
     let lastPrintKitsResponse = null;
     let lastPrintKitsQuery = "";
@@ -9165,38 +9178,147 @@
       btn.addEventListener("click", () => setPrintKitFilter(btn.dataset.kitFilter || "all"));
     });
 
+    /** What the slicer badge and menu say. A server's own slicers mean nothing to a browser elsewhere. */
+    function slicerChoices(clientIsLocal, slicers, deepLinkSlicers) {
+      const installed = clientIsLocal ? slicers.find(s => s.installed) : null;
+      if (installed) {
+        return {
+          badge: { cls: "b-pass", text: `${installed.name} Ready ✓` },
+          options: [
+            { value: "auto", label: `Auto (${installed.name})` },
+            ...slicers.map(s => ({ value: s.id, label: s.installed ? `${s.name} ✓` : `${s.name} (not found)` })),
+          ],
+        };
+      }
+      return {
+        badge: clientIsLocal
+          ? { cls: "b-muted", text: "Bambu Studio (Deep Link / .3mf)" }
+          : { cls: "b-a", text: "Bambu Studio (This Computer) ✓" },
+        options: [
+          ...deepLinkSlicers.map(s => ({ value: s.id, label: `${s.name} (This Computer)` })),
+          { value: "download", label: "Download .3mf File" },
+        ],
+      };
+    }
+
     async function fetchLocalSlicers() {
       try {
         const res = await fetch("/api/printers/slicers");
         if (!res.ok) return;
         const data = await res.json();
+        // Through a tunnel or proxy the server sees a local client, so the address bar has to agree
+        const isBrowserOnLoopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname);
+        slicerClientIsLocal = Boolean(data.client_is_local) && isBrowserOnLoopback;
         detectedLocalSlicers = Array.isArray(data.slicers) ? data.slicers : [];
-        const installed = detectedLocalSlicers.filter(s => s.installed);
-        const badge = document.getElementById("printModalSlicerBadge");
-        if (badge) {
-          if (installed.length > 0) {
-            badge.className = "badge b-pass";
-            badge.textContent = `${installed[0].name} Ready ✓`;
-          } else {
-            badge.className = "badge b-muted";
-            badge.textContent = "Download .3mf / .zip";
-          }
-        }
+        if (Array.isArray(data.deep_link_slicers)) remoteDeepLinkSlicers = data.deep_link_slicers;
+
+        const { badge, options } = slicerChoices(slicerClientIsLocal, detectedLocalSlicers, remoteDeepLinkSlicers);
+        const badgeEl = document.getElementById("printModalSlicerBadge");
+        badgeEl.className = `badge ${badge.cls}`;
+        badgeEl.textContent = badge.text;
         const sel = document.getElementById("modalSlicerSelect");
-        if (sel) {
-          sel.textContent = "";
-          const autoOpt = document.createElement("option");
-          autoOpt.value = "auto";
-          autoOpt.textContent = installed.length > 0 ? `Auto (${installed[0].name})` : "Auto Slicer";
-          sel.appendChild(autoOpt);
-          detectedLocalSlicers.forEach(s => {
-            const opt = document.createElement("option");
-            opt.value = s.id;
-            opt.textContent = s.installed ? `${s.name} ✓` : `${s.name} (not found)`;
-            sel.appendChild(opt);
-          });
-        }
+        const chosen = sel.value;
+        sel.replaceChildren(...options.map(o => new Option(o.label, o.value)));
+        if (options.some(o => o.value === chosen)) sel.value = chosen;
+        syncRemoteSlicerHint();
+        renderAllPrintKits(); // the plates may have been listed before this answer arrived
       } catch (_) {}
+    }
+
+    function syncRemoteSlicerHint() {
+      document.getElementById("printModalRemoteHint").classList.toggle("show", !slicerClientIsLocal || Boolean(lastDeepLinkDownload));
+      document.getElementById("printModalRemoteHintText").textContent =
+        `${slicerClientIsLocal ? "" : `Studio is running on ${location.host}. `}Open in Bambu Studio hands a 2-minute signed link to Bambu Studio on this computer. `
+        + "If Bambu Studio blocks Studio's self-signed HTTPS certificate, use Download .3mf beside any plate.";
+      const link = document.getElementById("printModalRemoteFallback");
+      link.style.display = lastDeepLinkDownload ? "inline-flex" : "none";
+      if (lastDeepLinkDownload) {
+        link.href = lastDeepLinkDownload.url;
+        link.download = lastDeepLinkDownload.filename;
+        link.textContent = `⬇ Download ${lastDeepLinkDownload.filename}`;
+      }
+    }
+
+    /**
+     * Link that makes Bambu Studio on this computer download and open a plate.
+     * Bambu Studio cuts the link at the literal "&name=", so that must come last and the URL before it needs a "?".
+     */
+    function buildBambuStudioDeepLink(signedRelativeUrl, filename, platformHint) {
+      if (typeof signedRelativeUrl !== "string" || !signedRelativeUrl.startsWith("/") || signedRelativeUrl.startsWith("//")) {
+        throw new Error("The plate link must be a path on this Studio server.");
+      }
+      if (typeof filename !== "string" || !/^[A-Za-z0-9._-]+\.3mf$/i.test(filename)) {
+        throw new Error("The plate must have a plain .3mf file name.");
+      }
+      const url = new URL(signedRelativeUrl, window.location.origin);
+      if (url.origin !== window.location.origin) { // browsers read "/\" like "//"
+        throw new Error("The plate link must be a path on this Studio server.");
+      }
+      const absUrl = url.toString();
+      const payload = absUrl.includes("?") ? `${absUrl}&name=${filename}` : `${absUrl}?dl=1&name=${filename}`;
+      const isMac = /(Mac|Macintosh)/i.test(platformHint ?? (navigator.platform || navigator.userAgent || ""));
+      return isMac
+        ? `bambustudioopen://${encodeURIComponent(payload)}`
+        : `bambustudio://open?file=${encodeURIComponent(payload)}`;
+    }
+
+    /** Finish an open-in-slicer request: follow the link, confirm the launch, or download the plate. */
+    function launchSlicerResponse(data, fallbackDownloadUrl) {
+      const downloadUrl = data.download_url || fallbackDownloadUrl;
+      if (data.launch_mode === "deep_link" && data.signed_download_url && data.filename) {
+        try {
+          clickHiddenLink(buildBambuStudioDeepLink(data.signed_download_url, data.filename));
+          lastDeepLinkDownload = { url: downloadUrl, filename: data.filename };
+          syncRemoteSlicerHint();
+          showToast(
+            "Opening in Bambu Studio…",
+            "Allow the prompt to open Bambu Studio. If nothing opens, or it blocks Studio's self-signed HTTPS certificate, click Download .3mf instead.",
+            "info", 7000
+          );
+          return;
+        } catch (err) {
+          console.warn("Could not build the Bambu Studio link, downloading instead:", err);
+        }
+      }
+      if (data.launched) {
+        showToast(`Opened in ${data.slicer}`, data.message || "", "ok");
+        return;
+      }
+      triggerDownload(downloadUrl, data.filename);
+      showToast(`Downloaded ${data.filename || "plate.3mf"}`, "Open it in Bambu Studio to slice and print.", "ok");
+    }
+
+    /** Open a .3mf plate the way the slicer menu says: in a slicer here, through a link, or as a download. */
+    async function openInSlicer({ url, body, fallbackDownloadUrl, btnEl }) {
+      const slicer = document.getElementById("modalSlicerSelect").value;
+      if (slicer === "download") {
+        launchSlicerResponse({}, fallbackDownloadUrl);
+        return;
+      }
+      await withButtonBusy(btnEl, "Opening…", async () => {
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...body, slicer, launch_mode: slicerClientIsLocal ? "auto" : "deep_link" }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            launchSlicerResponse(data, fallbackDownloadUrl);
+          } else if (res.status === 403) {
+            triggerDownload(fallbackDownloadUrl);
+            showToast(
+              "Downloaded the plate instead",
+              "Opening plates from another computer needs ORBITSCAN_API_TOKEN on the Studio computer. Open the file in Bambu Studio to slice and print.",
+              "warn", 7000
+            );
+          } else {
+            showToast("Could not open the plate", `${data.detail || `HTTP ${res.status}`} — try Download .3mf instead.`, "error");
+          }
+        } catch (err) {
+          showToast("Could not open the plate", String(err?.message || err), "error");
+        }
+      });
     }
 
     let useMulticolorPlatter = false;
@@ -9241,39 +9363,26 @@
     });
     syncMulticolorPlatterToggleUI();
 
-    async function openPlateInSlicer(variantId, plateNum, btnEl) {
-      const slicerSel = document.getElementById("modalSlicerSelect");
-      const body = {
-        plate: plateNum,
-        slicer: slicerSel ? slicerSel.value : "auto",
-        multicolor_platter: useMulticolorPlatter,
-      };
-      if (activePrinterId === "custom") {
-        body.bed_x_mm = customPrinterVol[0];
-        body.bed_y_mm = customPrinterVol[1];
-        body.bed_z_mm = customPrinterVol[2];
-      } else if (activePrinterId) {
-        body.printer_id = activePrinterId;
-      }
-      const prevText = btnEl ? btnEl.textContent : "";
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Opening…"; }
-      try {
-        const res = await fetch(`/api/printers/kits/${encodeURIComponent(variantId)}/open-in-slicer`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          showToast("Slicer Launch Blocked", data.detail || `HTTP ${res.status} — download the .3mf file directly.`, "warn");
-          return;
-        }
-        showToast(data.launched ? `Opened in ${data.slicer}` : "Plate Staged", data.message || `Plate ${plateNum} ready.`, data.launched ? "ok" : "warn");
-      } catch (err) {
-        showToast("Slicer Launch Failed", String(err?.message || err), "error");
-      } finally {
-        if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevText; }
-      }
+    const selectedBedArgs = () => activePrinterId === "custom"
+      ? { bed_x_mm: customPrinterVol[0], bed_y_mm: customPrinterVol[1], bed_z_mm: customPrinterVol[2] }
+      : activePrinterId ? { printer_id: activePrinterId } : {};
+
+    function printKitQuery() {
+      const params = new URLSearchParams(selectedBedArgs());
+      if (useMulticolorPlatter) params.set("multicolor_platter", "true");
+      return params.toString();
+    }
+
+    const platePath = (variantId, plateNum, query) =>
+      `/api/printers/kits/${encodeURIComponent(variantId)}/plate/${plateNum}.3mf?${query}`;
+
+    function openPlateInSlicer(variantId, plateNum, btnEl) {
+      return openInSlicer({
+        url: `/api/printers/kits/${encodeURIComponent(variantId)}/open-in-slicer`,
+        body: { plate: plateNum, multicolor_platter: useMulticolorPlatter, ...selectedBedArgs() },
+        fallbackDownloadUrl: platePath(variantId, plateNum, printKitQuery()),
+        btnEl,
+      });
     }
 
     async function fetchPrintKits() {
@@ -9282,37 +9391,31 @@
       if (listEls.length === 0) return;
       const seq = ++_printKitsReqSeq;
       try {
-        const params = new URLSearchParams();
-        if (activePrinterId === "custom") {
-          params.set("bed_x_mm", String(customPrinterVol[0]));
-          params.set("bed_y_mm", String(customPrinterVol[1]));
-          params.set("bed_z_mm", String(customPrinterVol[2]));
-        } else if (activePrinterId) {
-          params.set("printer_id", activePrinterId);
-        }
-        if (useMulticolorPlatter) {
-          params.set("multicolor_platter", "true");
-        }
-        const res = await fetch(`/api/printers/kits?${params.toString()}`);
+        const query = printKitQuery();
+        const res = await fetch(`/api/printers/kits?${query}`);
         if (!res.ok || seq !== _printKitsReqSeq) return;
         const data = await res.json();
         if (seq !== _printKitsReqSeq) return;
         lastPrintKitsResponse = data;
-        lastPrintKitsQuery = params.toString();
+        lastPrintKitsQuery = query;
         const pr = data.printer || {};
         const bv = Array.isArray(pr.build_volume_mm) ? pr.build_volume_mm : [220, 220, 220];
         if (badgeEl) {
           badgeEl.textContent = `${Math.round(bv[0])}×${Math.round(bv[1])} mm`;
         }
-        const connList = document.getElementById("printKitsList");
-        if (connList) renderPrintKits(connList, data.kits || [], lastPrintKitsQuery, "all");
-        const modalList = document.getElementById("printModalKitsList");
-        if (modalList) renderPrintKits(modalList, data.kits || [], lastPrintKitsQuery, activePrintKitFilter);
+        renderAllPrintKits();
       } catch (err) {
         if (seq === _printKitsReqSeq) {
           listEls.forEach(el => { el.textContent = "Could not load print kits."; });
         }
       }
+    }
+
+    function renderAllPrintKits() {
+      if (!lastPrintKitsResponse) return;
+      const kits = lastPrintKitsResponse.kits || [];
+      renderPrintKits(document.getElementById("printKitsList"), kits, lastPrintKitsQuery, "all");
+      renderPrintKits(document.getElementById("printModalKitsList"), kits, lastPrintKitsQuery, activePrintKitFilter);
     }
 
     const plateCountText = (n) => `${n} ${n === 1 ? "plate" : "plates"}`;
@@ -9330,8 +9433,8 @@
         container.appendChild(empty);
         return;
       }
-      const installedSlicer = detectedLocalSlicers.find(s => s.installed);
-      const slicerLabel = installedSlicer ? installedSlicer.name : "Slicer";
+      const installedSlicer = slicerClientIsLocal ? detectedLocalSlicers.find(s => s.installed) : null;
+      const openLabel = installedSlicer ? `Open in ${installedSlicer.name}` : "Open in Bambu Studio";
       filteredKits.forEach((kit) => {
         const card = document.createElement("div");
         card.style.cssText = "border:1px solid var(--border);border-radius:10px;padding:10px 11px;background:rgba(15,23,42,0.55);display:flex;flex-direction:column;gap:7px;";
@@ -9448,22 +9551,20 @@
             row.appendChild(text);
 
             const a = document.createElement("a");
-            a.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/plate/${pl.plate}.3mf?${queryStr}`;
+            a.href = platePath(kit.id, pl.plate, queryStr);
             a.style.cssText = "color:var(--cyan);font-weight:600;white-space:nowrap;";
             a.textContent = "Download .3mf";
             a.setAttribute("aria-label", `Download plate ${pl.plate} of ${kit.short_name}`);
             row.appendChild(a);
 
-            if (installedSlicer) {
-              const launchBtn = document.createElement("button");
-              launchBtn.type = "button";
-              launchBtn.className = isMc ? "sm primary" : "sm ghost";
-              launchBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 8px;";
-              launchBtn.textContent = `Open in ${slicerLabel}`;
-              launchBtn.setAttribute("aria-label", `Open plate ${pl.plate} of ${kit.short_name} in ${slicerLabel}`);
-              launchBtn.addEventListener("click", () => openPlateInSlicer(kit.id, pl.plate, launchBtn));
-              row.appendChild(launchBtn);
-            }
+            const launchBtn = document.createElement("button");
+            launchBtn.type = "button";
+            launchBtn.className = isMc ? "sm primary" : "sm ghost";
+            launchBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 8px;";
+            launchBtn.textContent = openLabel;
+            launchBtn.setAttribute("aria-label", `${openLabel}: plate ${pl.plate} of ${kit.short_name}`);
+            launchBtn.addEventListener("click", () => openPlateInSlicer(kit.id, pl.plate, launchBtn));
+            row.appendChild(launchBtn);
             rows.appendChild(row);
           });
           details.appendChild(rows);
@@ -9489,6 +9590,10 @@
     function closePrintScannerModal() {
       const m = document.getElementById("printScannerModal");
       if (m) m.classList.remove("show");
+      // The sidebar uses the same menu, so a choice made here must not linger where it can't be seen
+      document.getElementById("modalSlicerSelect").selectedIndex = 0;
+      lastDeepLinkDownload = null;
+      syncRemoteSlicerHint();
       if (returnToOnboardingAfterPrintModal) {
         returnToOnboardingAfterPrintModal = false;
         openOnboardingModal(1);

@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Two-color drop-in calibration plates** (`standard` and `macro`), 2 mm thick, for any platter or desk.
 - The 3D view can show a grid.
 - **The CAD model has its own 3D view.** The Scan tab always shows your scan, and the Mesh → CAD tab shows the rebuilt part next to the conversion form, with its own measuring tool and a switch to compare it with the raw scan.
+- **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
 
 ### Fixed
 - A CAD rebuild that failed its checks no longer shows as "Rebuilt CAD Ready". Studio says the scan is still good and offers to print it.

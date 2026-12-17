@@ -168,6 +168,80 @@ assert.strictEqual(pick({ id: "other" }, job), null);
     assert res.returncode == 0, res.stderr
 
 
+def test_open_in_bambu_studio_from_a_remote_browser() -> None:
+    """Static checks, then the link builder and the launch fallbacks in node."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    modal = html.split('id="printScannerModal"', 1)[1].split('id="cadAnnotateModal"', 1)[0]
+    assert 'id="printModalRemoteHint"' in modal and 'id="printModalRemoteFallback"' in modal
+    assert "bambustudioopen://" in html and "bambustudio://open?file=" in html
+    render = _extract_js_function(html, "renderPrintKits")
+    assert '"Open in Bambu Studio"' in render
+    assert "if (installedSlicer)" not in render, "every plate row needs the button, also without a slicer on the server"
+    assert 'launch_mode: slicerClientIsLocal ? "auto" : "deep_link"' in _extract_js_function(html, "openInSlicer")
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    names = ("slicerChoices", "buildBambuStudioDeepLink", "launchSlicerResponse")
+    js = "\n".join(_extract_js_function(html, name) for name in names)
+    js += r"""
+const assert = require("assert");
+const ORIGIN = "https://studio.local:8443";
+globalThis.window = { location: { origin: ORIGIN } };
+const signed = "/api/printers/kits/compact_manual_zero_hw/plate/1.3mf?printer_id=bambu_h2d_h2c&dl_exp=1800000000&dl_sig=abc123";
+
+// Bambu Studio downloads what comes before "&name=", so that part must be the signed URL, unchanged
+const mac = buildBambuStudioDeepLink(signed, "plate_1.3mf", "MacIntel");
+assert.ok(mac.startsWith("bambustudioopen://"));
+const payload = decodeURIComponent(mac.slice("bambustudioopen://".length));
+assert.deepStrictEqual(payload.split("&name="), [ORIGIN + signed, "plate_1.3mf"]);
+assert.ok(payload.indexOf("?") < payload.indexOf("&name="));
+
+const win = buildBambuStudioDeepLink(signed, "plate_1.3mf", "Win32");
+assert.ok(win.startsWith("bambustudio://open?file="));
+assert.strictEqual(decodeURIComponent(win.slice("bambustudio://open?file=".length)), payload);
+assert.strictEqual(
+  decodeURIComponent(buildBambuStudioDeepLink("/a.3mf", "a.3mf", "MacIntel").slice("bambustudioopen://".length)),
+  `${ORIGIN}/a.3mf?dl=1&name=a.3mf`
+);
+
+for (const url of ["https://evil.example/a.3mf", "//evil.example/a.3mf", "/\\evil.example/a.3mf", "a.3mf", "", null]) {
+  assert.throws(() => buildBambuStudioDeepLink(url, "a.3mf", "MacIntel"), Error, String(url));
+}
+for (const name of ["a.stl", "../a.3mf", "a b.3mf", "a.3mf&name=b.3mf", "", undefined]) {
+  assert.throws(() => buildBambuStudioDeepLink("/a.3mf", name, "MacIntel"), Error, String(name));
+}
+
+// A server's own slicers are offered only to a browser on that server
+const deep = [{ id: "bambu_studio", name: "Bambu Studio" }];
+const host = [{ id: "orca_slicer", name: "OrcaSlicer", installed: true }, { id: "prusa_slicer", name: "PrusaSlicer", installed: false }];
+const values = (c) => c.options.map(o => o.value);
+assert.deepStrictEqual(values(slicerChoices(true, host, deep)), ["auto", "orca_slicer", "prusa_slicer"]);
+assert.strictEqual(slicerChoices(true, host, deep).badge.text, "OrcaSlicer Ready ✓");
+for (const c of [slicerChoices(false, host, deep), slicerChoices(true, [host[1]], deep)]) {
+  assert.deepStrictEqual(values(c), ["bambu_studio", "download"]);
+  assert.ok(!JSON.stringify(c).includes("not found"));
+}
+
+// What happens after the server answered
+let clicks = [], toasts = [], lastDeepLinkDownload = null;
+const clickHiddenLink = (href) => clicks.push(href), triggerDownload = (href) => clicks.push("download " + href);
+const syncRemoteSlicerHint = () => {}, showToast = (title) => toasts.push(title);
+console.warn = () => {};
+Object.defineProperty(globalThis, "navigator", { value: { platform: "MacIntel" }, configurable: true });
+const run = (data) => { clicks = []; toasts = []; launchSlicerResponse(data, "/fallback.3mf"); return [clicks[0], toasts[0]]; };
+
+const link = { launch_mode: "deep_link", signed_download_url: signed, download_url: "/plain.3mf", filename: "plate_1.3mf" };
+assert.deepStrictEqual(run(link), [mac, "Opening in Bambu Studio…"]);
+assert.deepStrictEqual(lastDeepLinkDownload, { url: "/plain.3mf", filename: "plate_1.3mf" });
+assert.deepStrictEqual(run({ ...link, signed_download_url: "//evil.example/a.3mf" }), ["download /plain.3mf", "Downloaded plate_1.3mf"]);
+assert.deepStrictEqual(run({ launch_mode: "local", launched: true, slicer: "OrcaSlicer" }), [undefined, "Opened in OrcaSlicer"]);
+assert.deepStrictEqual(run({}), ["download /fallback.3mf", "Downloaded plate.3mf"]);
+"""
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
+
+
 def test_mobile_phone_html_integrity_transport_pill_and_responsive_layout() -> None:
     html = PHONE_HTML.read_text(encoding="utf-8")
 
