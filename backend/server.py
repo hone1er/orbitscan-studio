@@ -39,6 +39,7 @@ import qrcode
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from PIL import Image
 
 from backend.security import (
     SESSION_COOKIE_NAME,
@@ -4433,6 +4434,43 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
+def _photo_exif_orientation(path: Path) -> int:
+    """EXIF orientation (1-8) of a photo as the camera wrote it."""
+    try:
+        with Image.open(path) as im:
+            # pillow-heif turns HEIC photos upright on open and keeps the camera's value here
+            value = im.info.get("original_orientation") or im.getexif().get(274) or 1
+        return int(value) if 1 <= int(value) <= 8 else 1
+    except (OSError, ValueError, TypeError):
+        return 1
+
+
+def _stage_depth_sidecar(src: Path, stage_dir: Path, *, turned_upright: bool) -> bool:
+    """Put a photo's LiDAR depth map next to its staged copy. Returns True when there is one.
+
+    The depth map is stored the way the sensor wrote it, and the engine turns it by the photo's EXIF orientation.
+    A staged copy that Studio already turned upright has lost that value, so it goes into the depth details instead.
+    """
+    depth_bin, depth_json = (src.with_name(f"{src.stem}_depth{ext}") for ext in (".bin", ".json"))
+    if not (depth_bin.exists() and depth_json.exists()):
+        return False
+    _link_or_copy(depth_bin, stage_dir / depth_bin.name)
+    staged_json = stage_dir / depth_json.name
+    if not turned_upright:
+        _link_or_copy(depth_json, staged_json)
+        return True
+    try:
+        meta = json.loads(depth_json.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    if not isinstance(meta, dict):
+        return False
+    # A new file, never a write through the hard link to the original
+    staged_json.unlink(missing_ok=True)
+    staged_json.write_text(json.dumps({**meta, "orientation": _photo_exif_orientation(src)}), encoding="utf-8")
+    return True
+
+
 def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count: int) -> str:
     msg = (exc_msg or "").strip()
     low = msg.lower()
@@ -4593,7 +4631,6 @@ async def _run_reconstruction_pipeline(
                 return False, False, False
             did_undist = False
             did_enhance = False
-            did_depth = False
             async with stage_sem:
                 q_meta = (f.get("analysis") or {}).get("quality") or {}
                 known_luma = q_meta.get("mean_luma")
@@ -4622,12 +4659,7 @@ async def _run_reconstruction_pipeline(
                     dst = stage_dir / f["filename"]
                     await asyncio.to_thread(_link_or_copy, src, dst)
                 staged_names[f["id"]] = dst.name
-                stem = src.stem
-                for extra in (f"{stem}_depth.bin", f"{stem}_depth.json"):
-                    ep = sdir / "frames" / extra
-                    if ep.exists():
-                        await asyncio.to_thread(_link_or_copy, ep, stage_dir / extra)
-                        did_depth = True
+                did_depth = await asyncio.to_thread(_stage_depth_sidecar, src, stage_dir, turned_upright=did_undist or did_enhance)
             return did_undist, did_enhance, did_depth
 
         stage_results = await asyncio.gather(*(_stage_one(f) for f in selected_frames))
