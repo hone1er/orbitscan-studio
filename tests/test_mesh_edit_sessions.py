@@ -200,7 +200,7 @@ def test_discard_and_bad_requests(client: TestClient, project: Path) -> None:
 def test_other_computers_need_the_token(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Studio remembers which phones reached it; this made-up one must not show up in other tests
     monkeypatch.setattr(server.hub, "record_remote_client", lambda *_: None)
-    with TestClient(server.app, client=("192.168.1.20", 50000)) as remote:
+    with TestClient(server.app, client=("203.0.113.20", 50000)) as remote:
         assert remote.get(BASE).status_code == 200
         for route in ("preview", "accept", "discard", "undo"):
             r = remote.post(f"{BASE}/{route}", json={"base_version": 0, "operations": [HOLE]})
