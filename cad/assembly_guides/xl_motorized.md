@@ -51,8 +51,8 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 
 ## 6. Fit the tilt motor
 
-1. Push a bushing `16` into the round seat of each tower, from the outside.
-2. Put the gearbox shaft through the bushing in tower `04b`, also from the outside, and fix the gearbox with the 4 M3 × 10 screws.
+1. Push a bushing `16` into the round seat of each tower. At `04b` it goes in from the **outside**, at `04c` from the **platter side**.
+2. Put the gearbox shaft through the bushing in tower `04b`, from the outside, and fix the gearbox with the 4 M3 × 10 screws.
 3. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
 4. Screw in the microswitch with the 2 M2 × 16 screws.
 

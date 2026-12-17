@@ -56,7 +56,7 @@ Every pin here goes in from the underside.
 
 ## 4. Fit the tower bearings
 
-1. Push the other bushing `16` into the round seat of tower `04c`, from the **outside**.
+1. Push the other bushing `16` into the round seat of tower `04c`, from the **platter side**.
 2. Slide the pivot block `17` into the servo bay of tower `04b` and fix it with 4 `m3_16` pins.
 
 ## 5. Build the arm on the table

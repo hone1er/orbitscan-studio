@@ -61,7 +61,7 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 
 1. Join an inner rail `04a1` to each side of the pedestal `01`: 4 `m4_14` pins per side.
 2. Join an outer rail `04a2` to the end of each inner rail: 4 `m4_14` pins per side.
-3. Fit the four roller pods `04d`, one at each corner, with the roller forks pointing in towards the centre: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
+3. Fit the four roller pods `04d`, one at each corner, with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
 4. Fix a tower to the end of each side, with 4 `m4_23` pins each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 5. Stick on the rubber feet if you have them, then turn the frame the right way up.
 
@@ -96,9 +96,9 @@ The roller plate has 18 rollers in three sizes, so you can match the height of y
 
 ## 6. Hang the arm
 
-1. Push a bushing `16` into the round seat of each tower, from the **outside**.
+1. Push a bushing `16` into the round seat of each tower. At `04b` it goes in from the **outside**, at `04c` from the **platter side**.
 2. Lift the arm between the towers, with `05a` at tower `04b`. Spread the arms by about half a millimetre so the hubs slip in.
-3. Push a `pivot_pin` through each bushing into the arm, from the outside. It clicks, and its head keeps the bushing in.
+3. Push a `pivot_pin` through each bushing into the arm, from the outside. It clicks. At `04b` the pin head also keeps the bushing in, at `04c` the arm does.
 4. Swing the arm to 15, 30, 45 or 60° on the dial and slide a `lock_pin` through **each** tower into the arm. Use both, so the arm does not twist.
 
 Hold the arm whenever you pull the lock pins. Nothing else holds it up.

@@ -27,7 +27,7 @@ Choose one turntable motor. You can leave out the parts marked for the other one
    - NEMA 17: put spacer `01c` between the motor and plate `01b`, screw it on, then fit pinion `03b`. Press a riser `09` into every foot ring (10), because this motor is taller than the frame.
 3. Set plate `01b` in the motor bay, put shroud `13` on top, and fix both with the 4 M3 × 20 screws.
 4. Set glide ring `15` in its groove and a bushing `16` on the spindle. Lower platter `02` on while turning it a little, so the teeth mesh. Turn it by hand: it should move freely, and the motor turns with it. Push `center_pin` down through the middle.
-5. Push the other bushing `16` into tower `04c`, from the outside.
+5. Push the other bushing `16` into tower `04c`, from the platter side.
 6. Slide the servo into tower `04b`, shaft towards the platter. Put cap `14` over its back and fix with the 4 M3 × 25 screws.
 7. **Arm, on the table.** Join the halves of crossbar `05c` (4 `m4_lap`), then arms `05a` and `05b` (4 `m4_20`), then cradle `06` (4 `m4_18`). Add the light ring `11` if you want it. Screw the servo horn to `05a`.
 8. Hang the arm: spacer `05d` goes between arm `05b` and the bushing. Push `m8_pin` through from the inside and add `m8_washer` behind the bushing. **Leave the horn off the servo shaft until the servo is powered and at its home angle.**
