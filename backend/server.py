@@ -47,9 +47,11 @@ from backend.security import (
     get_rig_token,
     load_repo_dotenv,
     make_session_cookie_value,
+    make_signed_download_params,
     parse_cors_origins,
     read_upload_limited,
     verify_session_cookie_value,
+    verify_signed_download_request,
     verify_token_match,
 )
 from backend.cad_agent import (
@@ -1167,6 +1169,29 @@ def _extract_host_and_port(host_hdr: str, scheme: str) -> tuple[str, int]:
         return (_extract_host_without_port(raw), default_port)
 
 
+def _is_loopback_client(request: Request) -> bool:
+    """True when the direct socket peer is this machine. Never trusts X-Forwarded-For."""
+    return (request.client.host if request.client else "") in ("127.0.0.1", "::1", "localhost")
+
+
+_SIGNED_PLATE_PATH_RE = re.compile(r"/api/printers/kits/[A-Za-z0-9_-]+/plate/\d+\.3mf")
+
+
+def _is_signed_3mf_download_request(request: Request, api_token: str) -> bool:
+    """Accept a signed link for one single-plate `.3mf` download, and for nothing else."""
+    if request.method.upper() not in ("GET", "HEAD"):
+        return False
+    path = request.url.path
+    is_kit_plate = _SIGNED_PLATE_PATH_RE.fullmatch(path) is not None
+    is_single_mat = (
+        path == "/api/calibration-mat/3mf"
+        and str(request.query_params.get("plate") or "1").strip().lower() != "all"
+    )
+    if not (is_kit_plate or is_single_mat):
+        return False
+    return verify_signed_download_request(api_token, path, list(request.query_params.multi_items()))
+
+
 @app.middleware("http")
 async def security_and_auth_middleware(request: Request, call_next):
     host_hdr = request.headers.get("host", "")
@@ -1226,6 +1251,8 @@ async def security_and_auth_middleware(request: Request, call_next):
                 provided = _extract_request_token(request)
                 if rig_tok and verify_token_match(provided, rig_tok):
                     allowed = True
+            if not allowed and _is_signed_3mf_download_request(request, api_token):
+                allowed = True
             if not allowed:
                 resp = JSONResponse(
                     status_code=401,
@@ -1238,6 +1265,8 @@ async def security_and_auth_middleware(request: Request, call_next):
                 return resp
 
     response = await call_next(request)
+    if "dl_sig" in request.query_params:
+        response.headers["Cache-Control"] = "private, no-store"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -1851,35 +1880,114 @@ async def download_printer_kit_plate(
     )
 
 
+_SIGNED_DOWNLOAD_TTL_S = 120
+_DEEP_LINK_SLICERS: List[Dict[str, str]] = [
+    {
+        "id": "bambu_studio",
+        "name": "Bambu Studio",
+        "scheme_macos": "bambustudioopen://",
+        "scheme_other": "bambustudio://open?file=",
+    }
+]
+
+
+def _parse_launch_mode(payload: Dict) -> str:
+    mode = str(payload.get("launch_mode") or "auto").strip().lower()
+    if mode not in ("auto", "local", "deep_link"):
+        raise HTTPException(status_code=400, detail="launch_mode must be 'auto', 'local' or 'deep_link'")
+    return mode
+
+
+async def _wants_deep_link(request: Request, launch_mode: str, slicer_id: str) -> bool:
+    """Decide whether the caller's own computer should open the file instead of this host."""
+    if launch_mode != "auto":
+        return launch_mode == "deep_link"
+    if slicer_id.lower() not in ("", "auto", "bambu_studio"):
+        return False
+    if not _is_loopback_client(request):
+        return True
+    return not any(s["installed"] for s in await asyncio.to_thread(detect_local_slicers))
+
+
+def _build_download_urls(path: str, query_items: List[tuple[str, str]]) -> Dict[str, str]:
+    """Return relative plain and short-lived signed URLs for the same `.3mf` download."""
+
+    def with_query(items: List[tuple[str, str]]) -> str:
+        return f"{path}?{urllib.parse.urlencode(items)}" if items else path
+
+    signature = make_signed_download_params(get_api_token(), path, query_items, ttl_seconds=_SIGNED_DOWNLOAD_TTL_S)
+    return {
+        "download_url": with_query(query_items),
+        "signed_download_url": with_query([*query_items, *signature.items()]),
+    }
+
+
+def _deep_link_response(filename: str, urls: Dict[str, str]) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "launched": False,
+        "launch_mode": "deep_link",
+        "slicer": "Bambu Studio",
+        "filename": filename,
+        **urls,
+        "expires_in_seconds": _SIGNED_DOWNLOAD_TTL_S,
+        "message": f"Handing off {filename} to Bambu Studio on this computer.",
+    }
+
+
 @app.get("/api/printers/slicers")
-async def get_installed_slicers() -> Dict:
-    """List allowlisted local 3D slicers (Bambu Studio, OrcaSlicer, PrusaSlicer) detected on this host."""
-    return {"slicers": await asyncio.to_thread(detect_local_slicers)}
+async def get_installed_slicers(request: Request) -> Dict:
+    """List slicers installed on this host, and those the caller's own computer can open by link."""
+    return {
+        "slicers": await asyncio.to_thread(detect_local_slicers),
+        "client_is_local": _is_loopback_client(request),
+        "deep_link_slicers": _DEEP_LINK_SLICERS,
+    }
 
 
 @app.post("/api/printers/kits/{variant_id}/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
-async def open_printer_kit_in_slicer(variant_id: str, payload: Dict = Body(...)) -> Dict:
-    """Generate a .3mf build plate for the selected printer and open it in Bambu Studio / OrcaSlicer / PrusaSlicer."""
+async def open_printer_kit_in_slicer(request: Request, variant_id: str, payload: Dict = Body(...)) -> Dict:
+    """Open a .3mf build plate in a slicer on this host, or hand it to Bambu Studio on the caller's computer."""
     plate_num = int(payload.get("plate") or 1)
     slicer_id = str(payload.get("slicer") or "auto").strip()
-    multicolor_platter = bool(payload.get("multicolor_platter", False))
+    launch_mode = _parse_launch_mode(payload)
+    plate_args = {
+        "printer_id": payload.get("printer_id"),
+        "bed_x_mm": payload.get("bed_x_mm"),
+        "bed_y_mm": payload.get("bed_y_mm"),
+        "bed_z_mm": payload.get("bed_z_mm"),
+        "multicolor_platter": bool(payload.get("multicolor_platter", False)),
+    }
+    deep_link = await _wants_deep_link(request, launch_mode, slicer_id)
     try:
-        return await asyncio.to_thread(
-            open_plate_in_local_slicer,
-            variant_id,
-            plate_num,
-            slicer_id=slicer_id,
-            printer_id=payload.get("printer_id"),
-            bed_x_mm=payload.get("bed_x_mm"),
-            bed_y_mm=payload.get("bed_y_mm"),
-            bed_z_mm=payload.get("bed_z_mm"),
-            scans_dir=SCANS_DIR,
-            multicolor_platter=multicolor_platter,
-        )
+        if deep_link:
+            filename, _ = await asyncio.to_thread(generate_single_plate_3mf, variant_id, plate_num, **plate_args)
+        else:
+            result = await asyncio.to_thread(
+                open_plate_in_local_slicer,
+                variant_id,
+                plate_num,
+                slicer_id=slicer_id,
+                scans_dir=SCANS_DIR,
+                **plate_args,
+            )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (IndexError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # An explicit bed wins over printer_id when plates are packed, so the link must carry the same choice.
+    bed_keys = ("bed_x_mm", "bed_y_mm", "bed_z_mm")
+    has_bed = plate_args["bed_x_mm"] is not None and plate_args["bed_y_mm"] is not None
+    query_keys = bed_keys if has_bed else ("printer_id",)
+    query_items = [(k, str(plate_args[k])) for k in query_keys if plate_args[k] is not None]
+    if plate_args["multicolor_platter"]:
+        query_items.append(("multicolor_platter", "true"))
+    plate_path = f"/api/printers/kits/{urllib.parse.quote(variant_id, safe='')}/plate/{plate_num}.3mf"
+    urls = _build_download_urls(plate_path, query_items)
+    if deep_link:
+        return _deep_link_response(filename, urls)
+    return {**result, "launch_mode": "local", **urls}
 
 
 @app.get("/api/printers/kits/{variant_id}/download")
@@ -2057,9 +2165,10 @@ async def download_calibration_mat_3mf(
 
 
 @app.post("/api/calibration-mat/open-in-slicer")
-async def open_calibration_mat_in_slicer(payload: Optional[Dict] = Body(default=None)) -> Dict:
-    """Generate (if needed) and open a pre-colored `.3mf` ArUco plate or built-in platter in Bambu Studio / OrcaSlicer / PrusaSlicer."""
+async def open_calibration_mat_in_slicer(request: Request, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Open a pre-colored `.3mf` ArUco plate in a slicer on this host, or hand it to Bambu Studio on the caller's computer."""
     payload = payload or {}
+    launch_mode = _parse_launch_mode(payload)
     preset = str(payload.get("preset") or "standard").strip().lower()
     slicer_id = str(payload.get("slicer") or "auto").strip().lower()
     if preset not in MULTICOLOR_3MF_PRESETS:
@@ -2071,10 +2180,20 @@ async def open_calibration_mat_in_slicer(payload: Optional[Dict] = Body(default=
         plate_num = int(payload.get("plate") or 1)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="plate must be an integer (1..8)") from exc
+    deep_link = await _wants_deep_link(request, launch_mode, slicer_id)
+    if not deep_link and not _is_loopback_client(request):
+        raise HTTPException(
+            status_code=403,
+            detail="A slicer on the Studio computer can only be opened from that computer. Download the file instead.",
+        )
     cache_dir, mat_3mf_path = _resolve_multicolor_3mf_path(preset, plate_num)
     if not _is_multicolor_cache_fresh(mat_3mf_path):
         await asyncio.to_thread(generate_multicolor_mat_3mf_file, cache_dir, preset, plate=plate_num)
-    return await asyncio.to_thread(launch_3mf_in_slicer, mat_3mf_path, slicer_id=slicer_id)
+    urls = _build_download_urls("/api/calibration-mat/3mf", [("preset", preset), ("plate", str(plate_num))])
+    if deep_link:
+        return _deep_link_response(mat_3mf_path.name, urls)
+    result = await asyncio.to_thread(launch_3mf_in_slicer, mat_3mf_path, slicer_id=slicer_id)
+    return {**result, "launch_mode": "local", **urls}
 
 
 @app.get("/api/calibration-mat")

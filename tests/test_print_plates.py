@@ -9,9 +9,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
+from backend import print_kits
+from backend.security import make_signed_download_params, verify_signed_download_request
 from backend.server import app
 from cad.build_print_plates import (
     DEFAULT_OUT_DIR,
@@ -224,3 +228,151 @@ def test_bambu_studio_extension_manifest_run_and_artifacts(tmp_path: Path, monke
     assert r_art.status_code == 200
     assert "PETG" in r_art.text
     assert r_art.headers.get("x-content-type-options") == "nosniff"
+
+
+def test_signed_download_token_scoping_expiry_and_tamper_resistance() -> None:
+    token = "unit-test-token"
+    path = "/api/printers/kits/xl_motorized/plate/1.3mf"
+    query = [("printer_id", "bambu_h2d_h2c"), ("multicolor_platter", "true")]
+    now = 1_000_000.0
+    signed = make_signed_download_params(token, path, query, now=now)
+    assert signed["dl_exp"] == "1000120"
+    assert token not in signed["dl_sig"]
+    full = [*query, *signed.items()]
+
+    def ok(p: str = path, q=full, at: float = now, key: str = token) -> bool:
+        return verify_signed_download_request(key, p, q, now=at)
+
+    # Valid for mappings, any parameter order, and up to the last second
+    assert ok()
+    assert ok(q=dict(full))
+    assert ok(q=full[::-1])
+    assert ok(at=now + 120)
+
+    # Expired, or dated further ahead than any link we issue, even when correctly signed
+    assert not ok(at=now + 121)
+    assert not ok(at=now - 541)
+
+    # Altered path, query, signature, expiry or key
+    sig = signed["dl_sig"]
+    assert not ok(p=path.replace("/1.3mf", "/2.3mf"))
+    assert not ok(q=[("printer_id", "prusa_mk4s"), *full[1:]])
+    assert not ok(q=[*full, ("extra", "1")])
+    assert not ok(q=full[1:])
+    assert not ok(q=[*query, ("dl_exp", "1000121"), ("dl_sig", sig)])
+    assert not ok(key="another-token")
+    for bad_sig in ("", "0" * 64, sig[:-1], "\u00e9" * 64):
+        assert not ok(q=[*query, ("dl_exp", signed["dl_exp"]), ("dl_sig", bad_sig)])
+
+    # Malformed, missing or duplicated signature fields
+    for bad_exp in ("", "-1", "1e9", "\u0661\u0662", "9" * 5000):
+        assert not ok(q=[*query, ("dl_exp", bad_exp), ("dl_sig", sig)])
+    assert not ok(q=query)
+    assert not ok(q=[*full, ("dl_sig", sig)])
+    assert not ok(q=[*full, ("dl_exp", signed["dl_exp"])])
+
+    # Lifetime is clamped to 10..600 seconds
+    assert make_signed_download_params(token, path, now=now, ttl_seconds=1)["dl_exp"] == "1000010"
+    assert make_signed_download_params(token, path, now=now, ttl_seconds=9999)["dl_exp"] == "1000600"
+
+    # Without an API token downloads are open, so there is nothing to sign or check
+    assert make_signed_download_params("", path, query) == {}
+    assert verify_signed_download_request("", path, query)
+
+
+def test_remote_bambu_deeplink_and_signed_3mf_auth_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = "raw-token-that-must-never-leak"
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", token)
+    auth = {"X-OrbitScan-Token": token}
+    client = TestClient(app)
+
+    def no_local_launch(*_args, **_kwargs):
+        raise AssertionError("a remote request must not start a slicer on the server")
+
+    monkeypatch.setattr(print_kits.subprocess, "Popen", no_local_launch)
+    monkeypatch.setattr("backend.server.launch_3mf_in_slicer", no_local_launch)
+    monkeypatch.setattr("backend.server.open_plate_in_local_slicer", no_local_launch)
+
+    kit = "/api/printers/kits/compact_manual_zero_hw"
+    assert client.get(f"{kit}/plate/1.3mf?printer_id=bambu_h2d_h2c").status_code == 401
+    assert client.post(f"{kit}/open-in-slicer", json={"plate": 1}).status_code == 401
+
+    slicers = client.get("/api/printers/slicers", headers=auth).json()
+    assert slicers["client_is_local"] is False
+    assert [s["id"] for s in slicers["deep_link_slicers"]] == ["bambu_studio"]
+
+    requests = [
+        (f"{kit}/open-in-slicer", {"plate": 1, "printer_id": "bambu_h2d_h2c"}),
+        (f"{kit}/open-in-slicer", {"plate": 1, "bed_x_mm": 256, "bed_y_mm": 256.0, "multicolor_platter": True}),
+        ("/api/calibration-mat/open-in-slicer", {"preset": "compact_platter"}),
+    ]
+    signed_queries = []
+    for url, body in requests:
+        r = client.post(url, json=body, headers=auth)
+        assert r.status_code == 200
+        assert token not in r.text
+        data = r.json()
+        assert data["ok"] is True
+        assert data["launched"] is False
+        assert data["launch_mode"] == "deep_link"
+        assert data["expires_in_seconds"] == 120
+
+        # The plain link still needs a login; the signed one works on its own and fetches the same file
+        assert client.get(data["download_url"]).status_code == 401
+        dl = client.get(data["signed_download_url"])
+        assert dl.status_code == 200
+        assert dl.headers["content-type"].startswith("model/3mf")
+        assert dl.headers["cache-control"] == "private, no-store"
+        assert data["filename"] in dl.headers["content-disposition"]
+
+        # Any change to the query breaks the signature
+        parts = urlsplit(data["signed_download_url"])
+        query = parse_qsl(parts.query)
+        signed_queries.append(parts.query)
+        tampered = [(query[0][0], query[0][1] + "x"), *query[1:]]
+        assert client.get(f"{parts.path}?{urlencode(tampered)}").status_code == 401
+        assert client.get(f"{data['signed_download_url']}&extra=1").status_code == 401
+
+    # A signature opens neither other routes nor a mutating request
+    for query in signed_queries:
+        for path in ("/api/sessions", f"{kit}/download", f"{kit}/plate/2.3mf"):
+            assert client.get(f"{path}?{query}").status_code == 401
+        assert client.post(f"{kit}/plate/1.3mf?{query}").status_code == 401
+    assert client.get("/api/calibration-mat/3mf?preset=xl_platter&plate=all&" + signed_queries[2]).status_code == 401
+
+    # Even correctly signed, paths outside the allowlist stay closed
+    for path, items in (
+        ("/api/sessions", []),
+        (f"{kit}/download", []),
+        ("/api/calibration-mat/3mf", [("preset", "xl_platter"), ("plate", "all")]),
+    ):
+        signed = make_signed_download_params(token, path, items)
+        assert client.get(path, params=[*items, *signed.items()]).status_code == 401
+
+    # Remote callers cannot open a slicer window on the Studio computer through the mat route
+    r = client.post("/api/calibration-mat/open-in-slicer", json={"launch_mode": "local"}, headers=auth)
+    assert r.status_code == 403
+    assert client.post(f"{kit}/open-in-slicer", json={"launch_mode": "nope"}, headers=auth).status_code == 400
+
+
+def test_slicer_opens_locally_for_a_browser_on_the_studio_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    installed = [{"id": "bambu_studio", "name": "Bambu Studio", "installed": True, "path": "/x/BambuStudio.app"}]
+    monkeypatch.setattr(print_kits, "detect_local_slicers", lambda: installed)
+    monkeypatch.setattr("backend.server.detect_local_slicers", lambda: installed)
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    assert client.get("/api/printers/slicers").json()["client_is_local"] is True
+
+    kit_url = "/api/printers/kits/compact_manual_zero_hw/open-in-slicer"
+    mat_url = "/api/calibration-mat/open-in-slicer"
+    for url, body in ((kit_url, {"plate": 1}), (mat_url, {"preset": "compact_platter"})):
+        local = client.post(url, json=body).json()
+        assert local["launch_mode"] == "local"
+        assert local["slicer"] == "Bambu Studio"
+        # No API token is set, so there is nothing to sign
+        assert local["signed_download_url"] == local["download_url"]
+        assert client.post(url, json={**body, "launch_mode": "deep_link"}).json()["launch_mode"] == "deep_link"
+
+    # With no slicer found here, "auto" falls back to the link
+    monkeypatch.setattr("backend.server.detect_local_slicers", lambda: [{**installed[0], "installed": False}])
+    assert client.post(kit_url, json={"plate": 1}).json()["launch_mode"] == "deep_link"

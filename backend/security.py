@@ -6,6 +6,7 @@ Provides:
 - SSRF-hardened outbound URL validation (`validate_outbound_url`)
 - Chunked upload size enforcement (`read_upload_limited`)
 - Constant-time UTF-8 API token & HttpOnly session cookie verification (`ORBITSCAN_API_TOKEN`)
+- Short-lived HMAC-signed download links that never contain the API token
 - Safe CORS origin parsing (`ORBITSCAN_CORS_ORIGINS`)
 """
 
@@ -19,8 +20,9 @@ from pathlib import Path
 import re
 import socket
 import sys
-from typing import Dict, List, Optional
-from urllib.parse import urlparse
+import time
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from urllib.parse import urlencode, urlparse
 
 from fastapi import HTTPException, UploadFile
 
@@ -90,6 +92,13 @@ def load_repo_dotenv(env_path: Optional[Path] = None, *, override: bool = False)
 load_repo_dotenv()
 
 SESSION_COOKIE_NAME = "orbitscan_session"
+
+QueryItems = Union[Mapping[str, Any], Iterable[Tuple[str, Any]]]
+
+_DOWNLOAD_SIGNATURE_KEYS = frozenset({"dl_exp", "dl_sig"})
+_DOWNLOAD_TTL_MIN_S = 10
+_DOWNLOAD_TTL_MAX_S = 600
+_DOWNLOAD_CLOCK_SKEW_S = 60
 
 BLOCKED_METADATA_HOSTS = frozenset(
     {
@@ -259,6 +268,67 @@ def verify_session_cookie_value(cookie_val: Optional[str], api_token: str) -> bo
         return False
     expected = make_session_cookie_value(api_token)
     return hmac.compare_digest(cookie_val.strip().encode("utf-8"), expected.encode("utf-8"))
+
+
+def _query_pairs(query_items: QueryItems) -> List[Tuple[str, str]]:
+    items = query_items.items() if isinstance(query_items, Mapping) else query_items
+    return [(str(k), str(v)) for k, v in items]
+
+
+def _canonical_download_query(query_items: QueryItems) -> str:
+    """Encode every query item except the signature itself in a stable, order-independent form."""
+    return urlencode(sorted(kv for kv in _query_pairs(query_items) if kv[0] not in _DOWNLOAD_SIGNATURE_KEYS))
+
+
+def _sign_download(api_token: str, path: str, query_items: QueryItems, dl_exp: str) -> str:
+    msg = f"orbitscan-dl-v1\n{path}\n{_canonical_download_query(query_items)}\n{dl_exp}".encode("utf-8")
+    return hmac.new(api_token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def make_signed_download_params(
+    api_token: str,
+    path: str,
+    query_items: QueryItems = (),
+    *,
+    ttl_seconds: int = 120,
+    now: Optional[float] = None,
+) -> Dict[str, str]:
+    """Return `dl_exp`/`dl_sig` query params granting short-lived access to exactly this path and query.
+
+    Returns an empty dict when no API token is configured, because downloads are then open anyway.
+    """
+    if not api_token:
+        return {}
+    now_ts = time.time() if now is None else now
+    ttl = max(_DOWNLOAD_TTL_MIN_S, min(_DOWNLOAD_TTL_MAX_S, ttl_seconds))
+    dl_exp = str(int(now_ts + ttl))
+    return {"dl_exp": dl_exp, "dl_sig": _sign_download(api_token, path, query_items, dl_exp)}
+
+
+def verify_signed_download_request(
+    api_token: str,
+    path: str,
+    query_params: QueryItems,
+    *,
+    now: Optional[float] = None,
+) -> bool:
+    """Check an unexpired `dl_exp`/`dl_sig` signature over this exact path and query in constant time."""
+    if not api_token:
+        return True
+    pairs = _query_pairs(query_params)
+    exps = [v for k, v in pairs if k == "dl_exp"]
+    sigs = [v for k, v in pairs if k == "dl_sig"]
+    if len(exps) != 1 or len(sigs) != 1:
+        return False
+    dl_exp = exps[0]
+    # The length cap also keeps int() away from attacker-sized numbers.
+    if not (dl_exp.isascii() and dl_exp.isdigit() and len(dl_exp) <= 12):
+        return False
+    now_ts = time.time() if now is None else now
+    if not now_ts <= int(dl_exp) <= now_ts + _DOWNLOAD_TTL_MAX_S + _DOWNLOAD_CLOCK_SKEW_S:
+        return False
+    expected = _sign_download(api_token, path, pairs, dl_exp)
+    return hmac.compare_digest(sigs[0].encode("utf-8"), expected.encode("utf-8"))
 
 
 def parse_cors_origins() -> List[str]:
