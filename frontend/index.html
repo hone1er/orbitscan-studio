@@ -1929,15 +1929,16 @@
                   <button type="button" class="ghost" data-mesh-edit-clear>Clear circle</button>
                 </div>
                 <form id="meshEditHoleForm" class="mesh-edit-row" hidden>
-                  <div class="field"><label for="meshEditHoleMm">Hole size (mm)</label>
+                  <div class="field" data-needs-size><label for="meshEditHoleMm">Hole size (mm)</label>
                     <input id="meshEditHoleMm" type="number" inputmode="decimal" min="0.1" max="1000" step="any" required /></div>
-                  <div class="field"><label for="meshEditDepthMm">Depth (mm)</label>
+                  <div class="field" data-needs-size><label for="meshEditDepthMm">Depth (mm)</label>
                     <input id="meshEditDepthMm" type="number" inputmode="decimal" min="0.1" max="10000" step="any" placeholder="Through" /></div>
-                  <button type="submit" class="amber">Make a hole</button>
+                  <button type="submit" class="amber" data-needs-size>Make a hole</button>
+                  <button type="button" id="btnEditCutFlat" title="Cut straight across at this spot and keep what stands on the surface">Cut flat here</button>
                   <button type="button" class="ghost" data-mesh-edit-clear>Clear spot</button>
                 </form>
                 <div id="meshEditScaleNote" class="mesh-edit-note mesh-edit-row" hidden>
-                  <span style="flex:1 1 200px;">This scan has no real size yet, so a hole can't be given a size in mm. Measure one side of the part first.</span>
+                  <span style="flex:1 1 200px;">This scan has no real size yet, so a hole can't be given a size in mm. Measure one side of the part first. Cutting flat works without it.</span>
                   <button type="button" id="btnEditSetScale" class="amber sm">📏 Set 1 Known Dimension</button>
                 </div>
                 <form id="meshEditTextForm" class="mesh-edit-row">
@@ -1960,6 +1961,7 @@
                 </form>
                 <div class="mesh-edit-row">
                   <button type="button" id="btnEditKeep" class="emerald">Keep</button>
+                  <button type="button" id="btnEditOtherSide" title="Keep the other side of this cut instead">Other side</button>
                   <button type="button" id="btnEditDiscard">Discard</button>
                 </div>
               </div>
@@ -4456,14 +4458,14 @@
     // -----------------------------------------------------------------------
     // Editing the scan (docs/MESH_EDIT.md): circle or tap a place, look at the preview, then keep or discard it
     // -----------------------------------------------------------------------
-    const { stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, loopFromStroke, isOlderState } = window.OrbitScanMeshEdit;
+    const { stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState } = window.OrbitScanMeshEdit;
     const TAP_SLOP_PX = 6;
     const HINTS = {
       tap: "Tap the model where you want something changed. Drag to turn it.",
       loop: "Draw a circle around the part to change, with the mouse, a finger or a pencil. To turn the model first, choose Tap a spot.",
       looped: "The shaded area is selected. It is cleared if you turn the model.",
-      marked: "The spot is marked.",
-      tapped: "The spot is marked. A hole goes in along the line. Leave the depth empty to go all the way through.",
+      marked: "The spot is marked. Cut flat here keeps what stands on the tapped surface.",
+      tapped: "The spot is marked. A hole goes in along the line; leave the depth empty to go all the way through. Cut flat here keeps what stands on the tapped surface.",
       moved: "The view moved, so the circle was cleared. Draw it again.",
       small: "That circle was too small to use. Draw a bigger one.",
       missed: "That was beside the model. Tap on the model itself.",
@@ -4599,14 +4601,22 @@
       syncMeshEditChoices();
     }
 
+    /** Which way the surface faces around the tapped spot, averaged over `share` of the model's size or `radius`. */
+    function spotNormal(share, radius = 0) {
+      const { mesh } = scanViewport.stage();
+      const size = mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length();
+      const { at, hitNormal } = editSelection;
+      return averageNormal(mesh.geometry.attributes.position.array, at, hitNormal, Math.max(radius, size * share));
+    }
+
     /** Find which way the surface faces around the spot, and mark the hole's edge and direction. */
     function aimEditSpot() {
       if (editSelection?.kind !== "point") return;
       const { scene, mesh } = scanViewport.stage();
       const size = mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length();
       const radius = meshEditState?.has_real_size ? Number(byId("meshEditHoleMm").value) / 2 : 0;
-      const { at, hitNormal } = editSelection;
-      editSelection.normal = averageNormal(mesh.geometry.attributes.position.array, at, hitNormal, Math.max(radius, size * 0.015));
+      editSelection.normal = spotNormal(0.015, radius);
+      const { at } = editSelection;
 
       if (editSelection.marker) {
         editSelection.marker.removeFromParent();
@@ -4821,11 +4831,14 @@
       return [...parts, ...(report.warnings || [])].join(" ");
     }
 
+    const isSingleCut = (operations) => operations?.length === 1 && operations[0].op === "cut_plane";
+
     function syncMeshEditChoices() {
       const kind = editSelection?.kind;
       const sized = Boolean(meshEditState?.has_real_size);
       byId("meshEditLoopActions").hidden = kind !== "lasso";
-      byId("meshEditHoleForm").hidden = kind !== "point" || !sized;
+      byId("meshEditHoleForm").hidden = kind !== "point";
+      byId("meshEditHoleForm").querySelectorAll("[data-needs-size]").forEach(node => { node.hidden = !sized; });
       byId("meshEditScaleNote").hidden = kind !== "point" || sized;
       byId("meshEditText").placeholder = kind === "lasso" ? "Smooth this" : kind === "point" ? (sized ? "12 mm hole through here" : "Remove this bump") : "Cut the bottom off flat";
     }
@@ -4867,6 +4880,7 @@
       byId("meshEditReport").hidden = !byId("meshEditReport").textContent;
       byId("meshEditReplyForm").hidden = status !== "question";
       byId("btnEditKeep").hidden = !previewReady;
+      byId("btnEditOtherSide").hidden = !previewReady || !isSingleCut(p.operations);
       byId("btnEditDiscard").textContent = status === "failed" ? "OK" : meshEditBusy(status) || status === "question" ? "Cancel" : "Discard";
 
       const edits = state?.history || [];
@@ -4937,6 +4951,18 @@
           depth_mm: byId("meshEditDepthMm").value ? Number(byId("meshEditDepthMm").value) : null,
         }],
       });
+    });
+    byId("btnEditCutFlat").addEventListener("click", (e) => {
+      const { stlToView } = scanViewport.stage();
+      // Wider than for a hole: a scanned turntable top is level overall but rough within a few mm
+      const normal = viewToStlDirection(stlToView, spotNormal(0.05));
+      const { point } = meshSelectionForServer();
+      // cut_plane keeps the side its normal points to: what stands on the tapped surface
+      requestMeshEdit(e.currentTarget, { operations: [{ op: "cut_plane", point, normal: levelNormal(normal) }] });
+    });
+    byId("btnEditOtherSide").addEventListener("click", (e) => {
+      const [cut] = meshEditState.pending.operations;
+      requestMeshEdit(e.currentTarget, { operations: [{ op: "cut_plane", point: cut.point, normal: cut.normal.map(v => -v) }] });
     });
     byId("meshEditTextForm").addEventListener("submit", (e) => {
       e.preventDefault();
