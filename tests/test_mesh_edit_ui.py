@@ -261,3 +261,57 @@ def test_the_page_uses_one_transform_for_the_model_and_its_preview() -> None:
     assert "stlToClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, stlToView)" in editor
     assert "direction: normal.map(v => -v)" in editor  # into the part
     assert editor.count('"/accept"') == 2  # the Keep button's action, and clearing the text box after it
+
+
+def test_a_nearly_level_cut_becomes_exactly_level() -> None:
+    tilt = lambda deg, sign=1: [math.sin(math.radians(deg)), 0.0, sign * math.cos(math.radians(deg))]  # noqa: E731
+    got = _run_js(
+        "done(input.map(n => M.levelNormal(n)))",
+        [tilt(0), tilt(4.9), tilt(4.9, -1), tilt(5.1), tilt(5.1, -1), [0.0, 1.0, 0.0]],
+    )
+    assert got[:3] == [[0, 0, 1], [0, 0, 1], [0, 0, -1]]
+    np.testing.assert_allclose(got[3:], [tilt(5.1), tilt(5.1, -1), [0, 1, 0]])
+
+
+@pytest.mark.parametrize("other_side", [False, True])
+def test_cut_flat_here_keeps_the_part_on_its_turntable(tmp_path: Path, other_side: bool) -> None:
+    """A tap on the turntable's slightly tilted top: the part above stays, with a level base; Other side keeps the turntable."""
+    turntable = trimesh.creation.cylinder(radius=60, height=20, sections=96)
+    turntable.apply_transform(trimesh.transformations.rotation_matrix(math.radians(1), [1, 0, 0]))  # scanned 1° off level
+    turntable.apply_translation([10, -20, 10])
+    part = trimesh.creation.cylinder(radius=15, height=50, sections=48)
+    part.apply_translation([10, -20, 44])
+    src, dst = tmp_path / "scan.stl", tmp_path / "cut.stl"
+    trimesh.boolean.union([turntable.subdivide_to_size(4), part], engine="manifold").export(src)
+
+    mesh = trimesh.load(src, force="mesh")
+    spot = np.array([45.0, -20.0, 20.0])
+    lo, hi = mesh.bounds
+    shown = mesh.triangles.reshape(-1, 3)
+    shown = np.column_stack([shown[:, 0] - (lo[0] + hi[0]) / 2, shown[:, 2] - lo[2], (lo[1] + hi[1]) / 2 - shown[:, 1]])
+    hits = mesh.ray.intersects_location([spot + [0, 0, 50]], [[0, 0, -1]])[0]
+    hit = hits[hits[:, 2].argmax()]  # the top of the turntable, where the user taps
+    sent = _run_js(
+        """
+        const m = M.stlToViewMatrix(input.min, input.max);
+        const shownHit = [input.hit[0] - (input.min[0] + input.max[0]) / 2, input.hit[2] - input.min[2], (input.min[1] + input.max[1]) / 2 - input.hit[1]];
+        const normal = M.viewToStlDirection(m, M.averageNormal(input.tris, shownHit, [0, 1, 0], 6));
+        done({ point: M.viewToStlPoint(m, shownHit), normal: M.levelNormal(normal), raw: normal });
+        """,
+        {"min": lo.tolist(), "max": hi.tolist(), "tris": shown.ravel().tolist(), "hit": hit.tolist()},
+    )
+    assert sent["raw"] != [0, 0, 1] and sent["normal"] == [0, 0, 1]
+    normal = [-v for v in sent["normal"]] if other_side else sent["normal"]
+    apply_operations(src, dst, [{"op": "cut_plane", "point": sent["point"], "normal": normal}])
+
+    after = trimesh.load(dst, force="mesh")
+    if other_side:  # the turntable, shaved flat
+        assert after.bounds[1][2] == pytest.approx(hit[2], abs=1e-4)
+        assert after.bounds[1][0] - after.bounds[0][0] == pytest.approx(120, abs=0.5)
+    else:  # the part, standing on a level base the size of its foot
+        assert after.bounds[0][2] == pytest.approx(hit[2], abs=1e-4)
+        assert after.bounds[1][2] == pytest.approx(69, abs=1e-4)
+        assert np.isclose(after.vertices[:, 2], hit[2]).sum() >= 48
+        # Level, not along the tilted top: where the top rises above the cut, a sliver of the turntable stays
+        sliver = after.vertices[np.hypot(after.vertices[:, 0] - 10, after.vertices[:, 1] + 20) > 16]
+        assert sliver[:, 2].max() - hit[2] < 60 * math.tan(math.radians(1)) + 0.05

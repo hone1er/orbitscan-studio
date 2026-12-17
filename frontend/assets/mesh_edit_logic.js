@@ -91,6 +91,11 @@
     return normal;
   }
 
+  /** A cut within `maxDegrees` of level becomes exactly level, so the new base lies flat on the print bed. */
+  function levelNormal(normal, maxDegrees = 5) {
+    return Math.abs(normal[2]) >= Math.cos((maxDegrees * Math.PI) / 180) ? [0, 0, Math.sign(normal[2])] : normal;
+  }
+
   // ---------------------------------------------------------------------
   // Loops. Points are [x, y] in pixels until toNdc().
   // ---------------------------------------------------------------------
@@ -228,6 +233,6 @@
   }
 
   return {
-    stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, loopFromStroke, isOlderState,
+    stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState,
   };
 });
