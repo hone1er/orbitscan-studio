@@ -296,7 +296,7 @@ def test_phone_capture_pipeline_does_not_wait_for_encoding() -> None:
     consts = re.findall(r"^    const (?:MAX_INFLIGHT|MAX_PENDING|UPLOAD)_\w+ = \d+;$", html, re.M)
     assert len(consts) == 4
     names = (
-        "pendingPhotoCount", "isCaptureSaturated", "updateShutterButton", "updateUploadQueueUI",
+        "pendingPhotoCount", "isCaptureSaturated", "updateShutterButton", "updateFinishButton", "updateUploadQueueUI",
         "waitForPendingUploads", "notifyIfUploadsIdle", "scheduleSyncedCapture", "runUploadWorker",
         "pumpUploadQueue", "showCaptureError", "grabVideoFrame", "encodeFrame", "encodeAndEnqueue", "captureAndUpload",
     )
@@ -308,13 +308,19 @@ def test_phone_capture_pipeline_does_not_wait_for_encoding() -> None:
 
     js = r"""
 const assert = require("assert");
-const el = () => ({ classList: { add() {}, remove() {} } });
-const btnTrigger = el(), flashEl = el(), shotPill = el(), pill = el();
+const el = () => ({ style: {}, disabled: false, textContent: "", classList: { add() {}, remove() {} } });
+const btnTrigger = el(), btnFinishBuild = el(), flashEl = el(), shotPill = el(), pill = el();
 const encodes = [], uploads = [], toasts = [], canvases = [];
+let failDrawImage = false;
 const document = {
   getElementById: () => pill,
   createElement: () => {
-    const c = { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toBlob: (cb) => encodes.push(cb) };
+    const c = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage() { if (failDrawImage) throw new Error("gpu context lost"); } }),
+      toBlob: (cb) => encodes.push(cb),
+    };
     canvases.push(c);
     return c;
   },
@@ -322,8 +328,8 @@ const document = {
 const video = { videoWidth: 3840, videoHeight: 2160 }, stream = {}, cameraStarted = true, clockOffsetMs = 0;
 const uploadQueue = [], freeCaptureCanvases = [];
 let sessionId = "part_a", shotsTaken = 0, failedUploadsCount = 0, uploadIdleResolvers = [];
-let activeUploadWorkers = 0, inFlightEncodes = 0;
-const playShutterClick = () => {}, updateFinishButton = () => {}, showToast = (msg) => toasts.push(msg);
+let activeUploadWorkers = 0, inFlightEncodes = 0, flashTimer = null, autoScanActive = false;
+const playShutterClick = () => {}, isAutoReconEnabled = () => true, showToast = (msg) => toasts.push(msg);
 const uploadSingleFrameTask = (item) => new Promise((done) => uploads.push({ item, done: () => done({}) }));
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(5); assert(ok(), String(ok)); };
@@ -340,8 +346,11 @@ const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(
   captureAndUpload("dropped", 0);
   assert.deepStrictEqual([inFlightEncodes, toasts.length], [3, 1]);
 
-  // Finishing waits for encodes, and a photo stays with the part it was taken for
+  // Finishing waits for encodes, keeps "Finishing Uploads…" intact, and keeps each photo on its part
   let idle = false;
+  shotsTaken = 6;
+  btnFinishBuild.disabled = true;
+  btnFinishBuild.textContent = "Finishing Uploads…";
   waitForPendingUploads().then(() => { idle = true; });
   sessionId = "part_b";
   await until(() => encodes.length === 3);
@@ -350,6 +359,7 @@ const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(
   await until(() => uploads.length === 1);
   assert.deepStrictEqual([uploads[0].item.pairId, uploads[0].item.targetSessionId], ["s1", "part_a"]);
   assert.strictEqual(btnTrigger.disabled, false);
+  assert.strictEqual(btnFinishBuild.textContent, "Finishing Uploads…");
 
   // A failed encode frees its canvas and, as the last pending photo, still lets Finish continue
   encodes.shift()({});
@@ -360,6 +370,17 @@ const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(
   encodes.shift()(null);
   await until(() => idle);
   assert.deepStrictEqual([inFlightEncodes, freeCaptureCanvases.length, failedUploadsCount], [0, 3, 1]);
+  assert.strictEqual(toasts.at(-1), "Capture failed");
+  assert.strictEqual(btnFinishBuild.textContent, "Finishing Uploads…");
+  btnFinishBuild.disabled = false;
+  updateFinishButton();
+  assert.strictEqual(btnFinishBuild.textContent, "Finish & Build →");
+
+  // A frame-grab throw returns its canvas to the pool without leaking inFlightEncodes
+  failDrawImage = true;
+  captureAndUpload("bad_draw", 0);
+  failDrawImage = false;
+  assert.deepStrictEqual([inFlightEncodes, freeCaptureCanvases.length, canvases.length], [0, 3, 3]);
   assert.strictEqual(toasts.at(-1), "Capture failed");
 
   // With the Mac stalled, capture stops at 24 pending photos, then resumes when one is saved

@@ -824,6 +824,7 @@
     let wakeLock = null;
     let audioCtx = null;
     let toastTimer = null;
+    let flashTimer = null;
     let orientationAttached = false;
     const nodeBootTag = Math.random().toString(36).slice(2, 6);
 
@@ -1512,7 +1513,9 @@
     function updateFinishButton() {
       const pending = pendingPhotoCount();
       btnFinishBuild.style.display = (!autoScanActive && (shotsTaken + pending) >= 6) ? "inline-block" : "none";
-      btnFinishBuild.textContent = isAutoReconEnabled() ? "Finish & Build →" : "Finish Scan →";
+      if (!btnFinishBuild.disabled) {
+        btnFinishBuild.textContent = isAutoReconEnabled() ? "Finish & Build →" : "Finish Scan →";
+      }
     }
     document.getElementById("benchAutoReconChk")?.addEventListener("change", updateFinishButton);
 
@@ -1703,8 +1706,10 @@
 
     function showCaptureError(err) {
       playShutterClick(false);
+      if (flashTimer) clearTimeout(flashTimer);
+      flashEl.classList.remove("firing");
       flashEl.classList.add("error");
-      setTimeout(() => flashEl.classList.remove("error"), 220);
+      flashTimer = setTimeout(() => { flashEl.classList.remove("error"); flashTimer = null; }, 220);
       showToast("Capture failed", { sub: err.message, tone: "error" });
     }
 
@@ -1773,8 +1778,10 @@
       inFlightEncodes += 1;
       playShutterClick(true);
       try { navigator.vibrate?.(15); } catch (_) {}
+      if (flashTimer) clearTimeout(flashTimer);
+      flashEl.classList.remove("error");
       flashEl.classList.add("firing");
-      setTimeout(() => flashEl.classList.remove("firing"), 180);
+      flashTimer = setTimeout(() => { flashEl.classList.remove("firing"); flashTimer = null; }, 180);
       updateUploadQueueUI();
       // The photo belongs to the part open now, even if the user moves on before it is encoded
       encodeAndEnqueue(canvas, { pairId, skewMs, targetSessionId: sessionId });
