@@ -47,7 +47,7 @@ def client(project: Path):
 
 
 @pytest.fixture
-def ai(monkeypatch: pytest.MonkeyPatch):
+def ai(project: Path, monkeypatch: pytest.MonkeyPatch):
     """A fake AI that gives the queued answers and records what it was asked."""
 
     class FakeAI:
@@ -315,13 +315,18 @@ def test_importing_a_mesh_sets_edits_aside(client: TestClient, project: Path) ->
 
 def test_cleanup_of_an_edited_part_can_be_undone(client: TestClient, project: Path) -> None:
     _drill(client)
+    _accept(client, _preview(client, operations=[{"op": "cut_plane", "point": [0, 0, 2], "normal": [0, 0, 1]}]))
+    version = client.get(BASE).json()["version"]
     r = client.post(f"/api/sessions/{SID}/cad-cleanup", json={})
     assert r.status_code == 200 and r.json()["download_url"].endswith("edited_part_mm.stl")
     state = client.get(BASE).json()
     assert [h["summary"] for h in state["history"]][-1] == "Cleaned up"
-    assert _mesh(project).volume < 40 * 30 * 20 * 0.97  # the hole is still there
+    assert _mesh(project).volume < 40 * 30 * 18 * 0.97  # the hole is still there
+    # Cleanup seats the part on Z = 0 again, so selections made before it must not be used
+    assert _mesh(project).bounds[0][2] == pytest.approx(0, abs=0.01) and state["version"] > version
     assert not (project / "output" / "print_ready_cad_mm.stl").exists()
-    assert len(client.post(f"{BASE}/undo", json={}).json()["history"]) == 1
+    assert len(client.post(f"{BASE}/undo", json={}).json()["history"]) == 2
+    assert _mesh(project).bounds[0][2] == pytest.approx(2, abs=0.01)
 
 
 def test_cleanup_of_an_unedited_scan_drops_an_open_preview(client: TestClient, project: Path) -> None:

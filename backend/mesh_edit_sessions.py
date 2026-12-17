@@ -99,7 +99,7 @@ def _signature(path: Path) -> Optional[List[Any]]:
 
 
 def _scan_signature(sdir: Path) -> List[List[Any]]:
-    """Identify the files that fix where the part sits. Cleanup keeps the same frame, so it doesn't count."""
+    """Identify the scan that edits belong to. CAD Cleanup improves the same scan, so its file doesn't count."""
     out = sdir / "output"
     return [sig for name in (CALIBRATED_STL, STITCHED_STL) if (sig := _signature(out / name))]
 
