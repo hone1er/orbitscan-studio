@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Calibration markers printed into the platter.** With a two-color printer you can print the ArUco markers into the standard, XL or pocket turntable platter instead of using a paper mat. The files open in Bambu Studio with white and black already assigned. In **Print Rig**, one switch replaces the plain platter or rim wedges so nothing is printed twice. Checked in software, not yet test-printed.
 - **Two-color drop-in calibration plates** (`standard` and `macro`), 2 mm thick, for any platter or desk.
 - The 3D view can show a grid.
+- **The CAD model has its own 3D view.** The Scan tab always shows your scan, and the Mesh → CAD tab shows the rebuilt part next to the conversion form, with its own measuring tool and a switch to compare it with the raw scan.
 
 ### Fixed
 - A CAD rebuild that failed its checks no longer shows as "Rebuilt CAD Ready". Studio says the scan is still good and offers to print it.

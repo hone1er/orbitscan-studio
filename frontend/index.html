@@ -409,6 +409,14 @@
       height: 460px; position: relative; overflow: hidden;
     }
     .viewer-box.compact { height: 340px; }
+    .cad-viewer-box { height: 400px; }
+    .viewer-empty-overlay {
+      position: absolute; inset: 0; z-index: 3; pointer-events: none;
+      display: flex; align-items: center; justify-content: center;
+      padding: 24px 24px 56px; text-align: center;
+      font-size: 12.5px; line-height: 1.5; color: var(--muted);
+    }
+    .viewer-empty-overlay > span { max-width: 340px; }
     .caliper-readout {
       position: absolute; top: 12px; left: 12px; z-index: 4;
       background: rgba(7, 11, 18, 0.9); border: 1px solid rgba(34, 211, 238, 0.45);
@@ -663,7 +671,6 @@
     }
     @media (max-width: 1180px) {
       .scan-layout { grid-template-columns: 322px minmax(0, 1fr); }
-      .cad-work-grid { grid-template-columns: 360px minmax(0, 1fr); gap: 16px; }
     }
     @media (max-width: 860px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
@@ -822,7 +829,12 @@
       display: flex; flex-direction: column; gap: 20px;
     }
     .cad-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
-    .cad-work-grid { display: grid; grid-template-columns: 420px 1fr; gap: 20px; align-items: start; }
+    .cad-work-grid { display: grid; grid-template-columns: 420px minmax(0, 1fr); gap: 20px; align-items: start; }
+    .cad-right-col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+    #cadViewportPanel { scroll-margin-top: 80px; } /* keep clear of the sticky top bar */
+    @media (max-width: 1180px) {
+      .cad-work-grid { grid-template-columns: 360px minmax(0, 1fr); gap: 16px; }
+    }
     .cad-adapter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 9px; }
     .next-choices { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
     .next-choice { display: flex; flex-direction: column; gap: 5px; flex: 1 1 230px; max-width: 330px; }
@@ -1810,15 +1822,10 @@
           <div class="panel" id="viewportPanel" style="padding:14px;">
             <div class="panel-title" style="padding:1px 3px;">
               <div class="row-auto" style="gap:7px;">
-                <span id="viewportCardTitle">Calibrated 3D CAD Viewport (1 Grid = 10 mm)</span>
+                <span id="viewportCardTitle">Calibrated 3D Mesh Viewport (1 Grid = 10 mm)</span>
                 <span class="role-pill role-mac">🖥 On Your Mac</span>
               </div>
               <div class="viewer-toolbar">
-                <span id="viewportRevisingBadge" class="badge b-warn cad-rev-pulse-badge" style="display:none;">⏳ Revising CAD…</span>
-                <div id="viewerModelToggle" class="seg-group" style="display:none;" role="group" aria-label="Switch 3D Viewport between Rebuilt CAD and Raw Scan">
-                  <button type="button" id="btnViewCadModel" class="sm active" title="Show latest AI-rebuilt / revised CAD solid">Rebuilt CAD</button>
-                  <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
-                </div>
                 <button type="button" id="btnToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
                 <button id="btnMeasureTool" title="Click two points on the 3D part to measure distance in mm">Measure (mm)</button>
                 <button id="btnClearMeasure" style="display:none;">Clear</button>
@@ -2177,101 +2184,133 @@
           </div>
         </div>
 
-        <!-- Live Stage Timeline, 4-View Comparison & Jobs -->
-        <div class="panel">
-          <div class="panel-title">
-            <span>Pipeline Progress, Visual Comparison &amp; Exports</span>
-            <span id="cadActiveJobId" style="font-size:11.5px;color:var(--muted);font-family:ui-monospace,monospace;">No active job</span>
-          </div>
-
-          <div id="cadStageTrack" class="cad-stage-track">
-            <div class="cad-stage-node" data-stage="inspect"><span>1</span><span>Triage &amp; Spec</span></div>
-            <div class="cad-stage-node" data-stage="rebuild"><span>2</span><span>CAD Rebuild</span></div>
-            <div class="cad-stage-node" data-stage="audit"><span>3</span><span>QA &amp; Deviation</span></div>
-            <div class="cad-stage-node" data-stage="review"><span>4</span><span>Indep. Review</span></div>
-            <div class="cad-stage-node" data-stage="export"><span>5</span><span>Verified Export</span></div>
-          </div>
-
-          <div id="cadLiveBanner" class="cad-live-banner" role="status" aria-live="polite">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                <span class="cad-pulse-dot" aria-hidden="true"></span>
-                <span id="cadLiveTitle" style="font-weight:800;font-size:13px;color:var(--text);">AI CAD Agent Actively Working…</span>
+        <div class="cad-right-col">
+          <!-- Parametric CAD 3D Viewport -->
+          <div class="panel" id="cadViewportPanel" style="padding:14px;">
+            <div class="panel-title" style="padding:1px 3px;">
+              <div class="row-auto" style="gap:7px;">
+                <span id="cadViewportCardTitle">Calibrated 3D CAD Viewport (1 Grid = 10 mm)</span>
+                <span class="role-pill role-mac">🖥 On Your Mac</span>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span id="cadLiveElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
-                <span id="cadLiveHeartbeat" class="badge b-muted" style="font-family:ui-monospace,monospace;">Heartbeat live</span>
-                <button type="button" id="btnCancelCadJob" class="sm ghost" style="padding:3px 9px;font-size:11px;color:#fca5a5;">Cancel</button>
+              <div class="viewer-toolbar">
+                <span id="viewportRevisingBadge" class="badge b-warn cad-rev-pulse-badge" style="display:none;">⏳ Revising CAD…</span>
+                <div id="viewerModelToggle" class="seg-group" style="display:none;" role="group" aria-label="Switch 3D Viewport between Rebuilt CAD and Raw Scan">
+                  <button type="button" id="btnViewCadModel" class="sm active" title="Show latest AI-rebuilt / revised CAD solid">Rebuilt CAD</button>
+                  <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
+                </div>
+                <button type="button" id="btnCadToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
+                <button type="button" id="btnCadMeasureTool" title="Click two points on the CAD model to measure distance in mm">Measure (mm)</button>
+                <button type="button" id="btnCadClearMeasure" style="display:none;">Clear</button>
+                <span id="cadViewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No CAD model yet</span>
               </div>
             </div>
-            <div id="cadLiveActivity" style="font-size:12px;color:var(--cyan);font-weight:600;line-height:1.4;">Analyzing scan &amp; running CAD tools…</div>
-            <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
-              ⏳ <b>Heads up:</b> Complex curved parts, multi-pass deviation refinement, Blender renders, and independent QA review can take <b>5–25+ minutes</b> depending on part complexity and scan quality. It is safe to switch tabs — this job continues running in the background.
-            </div>
-          </div>
-
-          <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
-            Click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
-          </div>
-
-          <div id="cadFailedBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
-            <div style="font-weight:700;font-size:13px;color:var(--text);">Your scan is still good</div>
-            <div style="font-size:12px;color:var(--muted);line-height:1.5;">The AI's CAD model didn't match the scan closely enough, so Studio isn't using it. Sculpted and uneven shapes often miss this check. You can print the scan itself, or try CAD again with notes or another AI model.</div>
-            <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
-              <button type="button" id="btnCadFailedPrint" class="sm emerald">🖨 Print this scan</button>
-            </div>
-          </div>
-
-          <div id="cadT3DetailBox" class="cad-t3-box" style="display:none;"></div>
-
-          <div id="cadReplyBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
-            <div style="font-weight:700;font-size:12.5px;color:var(--amber);">Agent Needs Your Input</div>
-            <div id="cadReplyQuestion" style="font-size:12px;color:var(--text);white-space:pre-wrap;line-height:1.45;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cadReplyInput" placeholder="Type your answer and press Send…" aria-label="Reply to CAD agent" style="flex:1;" />
-              <button type="button" id="btnSendCadReply" class="sm primary">Send Reply</button>
-            </div>
-          </div>
-
-          <div id="cadComparisonBox" style="display:none;flex-direction:column;gap:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div class="section-kicker">Visual CAD Inspection &amp; Comparison (Click Image to Enlarge)</div>
-                <span id="cadComparisonRevBadge" class="badge b-pass" style="display:none;">Updated</span>
-              </div>
-              <button type="button" id="btnOpenAnnotateFromPreview" class="sm ghost" style="padding:4px 10px;font-size:11.5px;">✏️ Annotate &amp; Request Changes</button>
-            </div>
-            <div id="cadComparisonViewTabs" style="display:none;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Switch CAD inspection render view"></div>
-            <div id="cadPreviewWrap" class="cad-preview-wrap">
-              <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
-              <div id="cadPreviewRevisingOverlay" class="cad-preview-overlay" role="status" aria-live="polite">
-                <div class="cad-rev-spinner" aria-hidden="true"></div>
-                <div id="cadOverlayRevTitle" style="font-size:14px;font-weight:800;color:var(--text);">Waiting for Updated Revision…</div>
-                <div id="cadOverlayRevSub" style="font-size:12px;color:var(--cyan);max-width:480px;line-height:1.45;">Your annotated changes were sent to the AI CAD agent. Preview &amp; 3D viewport will refresh automatically when ready.</div>
-                <div id="cadOverlayRevNotes" style="font-size:11.5px;color:var(--muted);max-width:460px;font-style:italic;display:none;"></div>
-                <span id="cadOverlayRevElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
+            <div id="cadViewer3d" class="viewer-box cad-viewer-box">
+              <div id="cadCaliperReadout" class="caliper-readout"></div>
+              <div id="cadViewerEmpty" class="viewer-empty-overlay"><span>No parametric CAD model yet — run <b>✨ AI Mesh → CAD</b> to build and inspect it here.</span></div>
+              <div class="viewer-hud">
+                <span>Drag: Orbit · Scroll: Zoom · Right-Drag: Pan</span>
+                <span id="cadViewerDimsHud">Parametric CAD (1:1 mm)</span>
+                <span id="cadViewerFitHud" style="display:none;font-weight:700;"></span>
               </div>
             </div>
           </div>
 
-          <div id="cadQuickActions" style="display:none;gap:8px;flex-wrap:wrap;"></div>
-
-          <div id="cadArtifactLinks" class="ext-artifacts" style="display:none;"></div>
-
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <div class="section-kicker">Live Agent &amp; Tool Log</div>
-            <pre id="cadJobLog" class="ext-log">Ready.</pre>
-          </div>
-
-          <details class="drawer subtle">
-            <summary style="padding:8px 11px;font-size:12px;color:var(--muted);">
-              <span>Recent Mesh → CAD Jobs (<span id="cadRecentJobsCount">0</span>)</span>
-              <span class="chev">▶</span>
-            </summary>
-            <div id="cadJobsList" class="drawer-body" style="padding:10px;gap:8px;">
-              <div style="font-size:12px;color:var(--muted);">No Mesh → CAD jobs yet.</div>
+          <!-- Live Stage Timeline, 4-View Comparison & Jobs -->
+          <div class="panel">
+            <div class="panel-title">
+              <span>Pipeline Progress, Visual Comparison &amp; Exports</span>
+              <span id="cadActiveJobId" style="font-size:11.5px;color:var(--muted);font-family:ui-monospace,monospace;">No active job</span>
             </div>
-          </details>
+
+            <div id="cadStageTrack" class="cad-stage-track">
+              <div class="cad-stage-node" data-stage="inspect"><span>1</span><span>Triage &amp; Spec</span></div>
+              <div class="cad-stage-node" data-stage="rebuild"><span>2</span><span>CAD Rebuild</span></div>
+              <div class="cad-stage-node" data-stage="audit"><span>3</span><span>QA &amp; Deviation</span></div>
+              <div class="cad-stage-node" data-stage="review"><span>4</span><span>Indep. Review</span></div>
+              <div class="cad-stage-node" data-stage="export"><span>5</span><span>Verified Export</span></div>
+            </div>
+
+            <div id="cadLiveBanner" class="cad-live-banner" role="status" aria-live="polite">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  <span class="cad-pulse-dot" aria-hidden="true"></span>
+                  <span id="cadLiveTitle" style="font-weight:800;font-size:13px;color:var(--text);">AI CAD Agent Actively Working…</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span id="cadLiveElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
+                  <span id="cadLiveHeartbeat" class="badge b-muted" style="font-family:ui-monospace,monospace;">Heartbeat live</span>
+                  <button type="button" id="btnCancelCadJob" class="sm ghost" style="padding:3px 9px;font-size:11px;color:#fca5a5;">Cancel</button>
+                </div>
+              </div>
+              <div id="cadLiveActivity" style="font-size:12px;color:var(--cyan);font-weight:600;line-height:1.4;">Analyzing scan &amp; running CAD tools…</div>
+              <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+                ⏳ <b>Heads up:</b> Complex curved parts, multi-pass deviation refinement, Blender renders, and independent QA review can take <b>5–25+ minutes</b> depending on part complexity and scan quality. It is safe to switch tabs — this job continues running in the background.
+              </div>
+            </div>
+
+            <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
+              Click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
+            </div>
+
+            <div id="cadFailedBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
+              <div style="font-weight:700;font-size:13px;color:var(--text);">Your scan is still good</div>
+              <div style="font-size:12px;color:var(--muted);line-height:1.5;">The AI's CAD model didn't match the scan closely enough, so Studio isn't using it. Sculpted and uneven shapes often miss this check. You can print the scan itself, or try CAD again with notes or another AI model.</div>
+              <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+                <button type="button" id="btnCadFailedPrint" class="sm emerald">🖨 Print this scan</button>
+              </div>
+            </div>
+
+            <div id="cadT3DetailBox" class="cad-t3-box" style="display:none;"></div>
+
+            <div id="cadReplyBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
+              <div style="font-weight:700;font-size:12.5px;color:var(--amber);">Agent Needs Your Input</div>
+              <div id="cadReplyQuestion" style="font-size:12px;color:var(--text);white-space:pre-wrap;line-height:1.45;"></div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="cadReplyInput" placeholder="Type your answer and press Send…" aria-label="Reply to CAD agent" style="flex:1;" />
+                <button type="button" id="btnSendCadReply" class="sm primary">Send Reply</button>
+              </div>
+            </div>
+
+            <div id="cadComparisonBox" style="display:none;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div class="section-kicker">Visual CAD Inspection &amp; Comparison (Click Image to Enlarge)</div>
+                  <span id="cadComparisonRevBadge" class="badge b-pass" style="display:none;">Updated</span>
+                </div>
+                <button type="button" id="btnOpenAnnotateFromPreview" class="sm ghost" style="padding:4px 10px;font-size:11.5px;">✏️ Annotate &amp; Request Changes</button>
+              </div>
+              <div id="cadComparisonViewTabs" style="display:none;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Switch CAD inspection render view"></div>
+              <div id="cadPreviewWrap" class="cad-preview-wrap">
+                <img id="cadComparisonPreviewImg" class="cad-preview-img" alt="4-View Mesh Comparison" />
+                <div id="cadPreviewRevisingOverlay" class="cad-preview-overlay" role="status" aria-live="polite">
+                  <div class="cad-rev-spinner" aria-hidden="true"></div>
+                  <div id="cadOverlayRevTitle" style="font-size:14px;font-weight:800;color:var(--text);">Waiting for Updated Revision…</div>
+                  <div id="cadOverlayRevSub" style="font-size:12px;color:var(--cyan);max-width:480px;line-height:1.45;">Your annotated changes were sent to the AI CAD agent. Preview &amp; 3D viewport will refresh automatically when ready.</div>
+                  <div id="cadOverlayRevNotes" style="font-size:11.5px;color:var(--muted);max-width:460px;font-style:italic;display:none;"></div>
+                  <span id="cadOverlayRevElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="cadQuickActions" style="display:none;gap:8px;flex-wrap:wrap;"></div>
+
+            <div id="cadArtifactLinks" class="ext-artifacts" style="display:none;"></div>
+
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div class="section-kicker">Live Agent &amp; Tool Log</div>
+              <pre id="cadJobLog" class="ext-log">Ready.</pre>
+            </div>
+
+            <details class="drawer subtle">
+              <summary style="padding:8px 11px;font-size:12px;color:var(--muted);">
+                <span>Recent Mesh → CAD Jobs (<span id="cadRecentJobsCount">0</span>)</span>
+                <span class="chev">▶</span>
+              </summary>
+              <div id="cadJobsList" class="drawer-body" style="padding:10px;gap:8px;">
+                <div style="font-size:12px;color:var(--muted);">No Mesh → CAD jobs yet.</div>
+              </div>
+            </details>
+          </div>
         </div>
       </div>
     </div>
@@ -3369,23 +3408,22 @@
   <script src="/assets/phone_connect_logic.js?v=3"></script>
   <script type="module">
     let THREE = null, OrbitControls = null, STLLoader = null;
-    let pendingStudioStlUrl = null;
 
     async function loadThreeAsync() {
       try {
         THREE = await import("https://esm.sh/three@0.170.0");
         ({ OrbitControls } = await import("https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js"));
         ({ STLLoader } = await import("https://esm.sh/three@0.170.0/examples/jsm/loaders/STLLoader.js"));
-        init3DViewer();
-        if (pendingStudioStlUrl) {
-          const url = pendingStudioStlUrl;
-          pendingStudioStlUrl = null;
-          loadSTLIntoViewer(url, true);
-        }
+        const viewports = Object.values(VIEWPORT_BY_TAB);
+        viewports.forEach(vp => vp.init());
+        applyViewerGridVisibility();
+        (function animate() {
+          requestAnimationFrame(animate);
+          VIEWPORT_BY_TAB[activeTab]?.render(); // hidden tabs are never drawn
+        })();
       } catch (e) {
         console.warn("Three.js CDN offline; 3D preview disabled:", e);
-        const vs = document.getElementById("viewerStatus");
-        if (vs && vs.textContent === "No model yet") vs.textContent = "3D preview offline";
+        Object.values(VIEWPORT_BY_TAB).forEach(vp => vp.setUnavailable("3D preview offline"));
       }
     }
 
@@ -3414,14 +3452,6 @@
     const seenButtonEventIds = new Set();
     let buttonListenerPrimed = false;
 
-    // Scan Studio 3D Viewer state
-    let scene, camera, renderer, controls, activeMesh;
-    let loadedStudioStlBaseUrl = null;
-    let measureMode = false;
-    let measurePts = [];
-    let measureGroup = null;
-    let raycaster = null;
-
     // Extensions & Multi-Step Pipelines Tab state
     let extensionsList = [];
     let selectedExtId = null;
@@ -3442,6 +3472,7 @@
     let activePrinterId = "bambu_h2d_h2c";
     let customPrinterVol = [300, 300, 300];
     let lastMetrologyDims = null;
+    let lastFitHud = null; // { text, color } shown in the 3D viewports
 
     // AI Mesh -> CAD Studio & Onboarding state
     let cadAgentStatus = null;
@@ -3781,9 +3812,8 @@
       } else if (isExt) {
         fetchExtensions().then(() => fetchPipelines());
         renderProjectSummaries();
-      } else if (renderer && camera) {
-        resizeStudioViewer();
       }
+      if (isScan || isCad) requestAnimationFrame(() => resizeStudioViewer());
     }
     document.getElementById("tabBtnScan").addEventListener("click", () => switchTab("scan"));
     document.getElementById("tabBtnCadAgent").addEventListener("click", () => switchTab("cad-agent"));
@@ -3806,6 +3836,7 @@
       if (badge) { badge.className = "badge b-muted"; badge.textContent = "Ready"; }
       renderCadStageTrack("", "");
       document.getElementById("cadLiveBanner")?.classList.remove("show");
+      document.getElementById("viewportRevisingBadge").style.display = "none";
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
         sumEl.innerHTML = `Ready. Click <b>Analyze Mesh</b> for a fast 4-view inspection or <b>✨ AI Mesh → CAD</b> to start the full parametric rebuild.`;
@@ -3918,77 +3949,70 @@
       });
     }
 
-    function resizeStudioViewer() {
-      if (!renderer || !camera) return;
-      const container = document.getElementById("viewer3d");
-      if (!container || container.clientWidth === 0) return;
-      camera.aspect = container.clientWidth / container.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(container.clientWidth, container.clientHeight);
-    }
+    /** One orbitable STL viewport. Each instance owns its scene, mesh, caliper points and GPU resources. */
+    function createOrbit3DViewport({
+      containerId, statusId, readoutId, measureBtnId, clearBtnId, emptyOverlayId = null,
+      meshColor, emptyStatus, measureHint,
+      onCaliperMeasured = null, // called with the span in mm, or null when it is cleared
+      onMeshLoaded = null,
+    }) {
+      const container = document.getElementById(containerId);
+      const statusEl = document.getElementById(statusId);
+      const readout = document.getElementById(readoutId);
+      const measureBtn = document.getElementById(measureBtnId);
+      const clearBtn = document.getElementById(clearBtnId);
+      const emptyOverlay = emptyOverlayId ? document.getElementById(emptyOverlayId) : null;
 
-    let viewerGrid = null;
-    let viewerGridVisible = localStorage.getItem("orbitscan_viewer_grid_visible") !== "0";
+      let scene = null, camera = null, renderer = null, controls = null, grid = null;
+      let measureGroup = null, raycaster = null, resizeObserver = null, activeMesh = null;
+      let measureMode = false, measurePts = [];
+      let loadedKey = null;   // the model on screen or on its way
+      let pendingLoad = null; // asked for before Three.js was ready
+      let loadSeq = 0;        // only the newest request may change the scene
+      let unavailable = "";
 
-    function applyViewerGridVisibility() {
-      if (viewerGrid) viewerGrid.visible = viewerGridVisible;
-      const btn = document.getElementById("btnToggleGrid");
-      if (btn) {
-        btn.classList.toggle("active", viewerGridVisible);
-        btn.setAttribute("aria-pressed", viewerGridVisible ? "true" : "false");
-        btn.textContent = viewerGridVisible ? "Grid: On" : "Grid: Off";
-      }
-    }
+      const setStatus = (text) => { statusEl.textContent = unavailable || text; };
+      const setEmpty = (empty) => { if (emptyOverlay) emptyOverlay.style.display = empty ? "flex" : "none"; };
 
-    document.getElementById("btnToggleGrid")?.addEventListener("click", () => {
-      viewerGridVisible = !viewerGridVisible;
-      localStorage.setItem("orbitscan_viewer_grid_visible", viewerGridVisible ? "1" : "0");
-      applyViewerGridVisibility();
-    });
-    applyViewerGridVisibility();
-
-    function init3DViewer() {
-      if (!THREE || renderer) return;
-      const container = document.getElementById("viewer3d");
-      if (!container) return;
-      try {
-        scene = new THREE.Scene();
-        camera = new THREE.PerspectiveCamera(42, Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight), 0.5, 5000);
-        camera.position.set(140, 120, 140);
-
-        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-        renderer.setSize(Math.max(200, container.clientWidth), Math.max(200, container.clientHeight));
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        container.prepend(renderer.domElement);
-      } catch (err) {
-        console.warn("WebGL unavailable for Scan 3D viewer:", err);
-        renderer = null; scene = null; camera = null;
-        const vs = document.getElementById("viewerStatus");
-        if (vs) vs.textContent = "WebGL unavailable";
-        return;
+      function setUnavailable(reason) {
+        unavailable = reason;
+        setStatus(reason);
       }
 
-      controls = new OrbitControls(camera, renderer.domElement);
-      controls.enableDamping = true;
+      function render() {
+        if (!renderer) return;
+        controls.update();
+        renderer.render(scene, camera);
+      }
 
-      viewerGrid = new THREE.GridHelper(200, 20, 0x22d3ee, 0x1e293b);
-      viewerGrid.visible = viewerGridVisible;
-      scene.add(viewerGrid);
-      applyViewerGridVisibility();
+      function resize() {
+        const { clientWidth: w, clientHeight: h } = container;
+        if (!renderer || !w || !h) return; // hidden tab
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        render(); // resizing clears the canvas
+      }
 
-      scene.add(new THREE.AmbientLight(0xffffff, 0.78));
-      const dir1 = new THREE.DirectionalLight(0xffffff, 1.0);
-      dir1.position.set(120, 200, 150);
-      scene.add(dir1);
-      const dir2 = new THREE.DirectionalLight(0x38bdf8, 0.45);
-      dir2.position.set(-140, 80, -120);
-      scene.add(dir2);
+      function removeFromScene(obj) {
+        obj.removeFromParent();
+        disposeObject3D(obj);
+      }
 
-      measureGroup = new THREE.Group();
-      scene.add(measureGroup);
-      raycaster = new THREE.Raycaster();
+      function removeMesh() {
+        if (activeMesh) removeFromScene(activeMesh);
+        activeMesh = null;
+      }
 
-      renderer.domElement.addEventListener("pointerdown", (ev) => {
+      function clearMeasurements() {
+        measurePts = [];
+        while (measureGroup?.children.length) removeFromScene(measureGroup.children[0]);
+        readout.style.display = "none";
+        clearBtn.style.display = "none";
+        onCaliperMeasured?.(null);
+      }
+
+      function addMeasurePoint(ev) {
         if (!measureMode || !activeMesh) return;
         const rect = renderer.domElement.getBoundingClientRect();
         const mouse = new THREE.Vector2(
@@ -4008,159 +4032,296 @@
         dot.position.copy(pt);
         measureGroup.add(dot);
 
-        const ro = document.getElementById("caliperReadout");
-        ro.style.display = "block";
-        document.getElementById("btnClearMeasure").style.display = "inline-block";
+        readout.style.display = "block";
+        clearBtn.style.display = "inline-block";
         if (measurePts.length === 1) {
-          ro.textContent = "Point 1 locked — click Point 2 on the part to measure (mm)";
-        } else {
-          const [p1, p2] = measurePts;
-          const lineGeom = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-          const line = new THREE.Line(lineGeom, new THREE.LineBasicMaterial({ color: 0x22d3ee }));
-          measureGroup.add(line);
-          const dist = p1.distanceTo(p2);
-          const dx = Math.abs(p2.x - p1.x), dy = Math.abs(p2.z - p1.z), dz = Math.abs(p2.y - p1.y);
-          ro.innerHTML = `<b>Distance: ${dist.toFixed(2)} mm</b> &nbsp; (ΔX ${dx.toFixed(1)} · ΔY ${dy.toFixed(1)} · ΔZ ${dz.toFixed(1)} mm)`;
-          lastMeasuredCaliperMm = dist;
-          const calRow = document.getElementById("rescaleCaliperRow");
-          const calLbl = document.getElementById("rescaleCaliperLabel");
-          if (calRow && calLbl) {
-            calLbl.textContent = `3D Caliper span: ${dist.toFixed(2)} mm`;
-            calRow.style.display = "flex";
-          }
+          readout.textContent = "Point 1 locked — click Point 2 on the part to measure (mm)";
+          return;
         }
-      });
+        const [p1, p2] = measurePts;
+        measureGroup.add(new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints([p1, p2]),
+          new THREE.LineBasicMaterial({ color: 0x22d3ee })
+        ));
+        const dist = p1.distanceTo(p2);
+        const dx = Math.abs(p2.x - p1.x), dy = Math.abs(p2.z - p1.z), dz = Math.abs(p2.y - p1.y);
+        readout.innerHTML = `<b>Distance: ${dist.toFixed(2)} mm</b> &nbsp; (ΔX ${dx.toFixed(1)} · ΔY ${dy.toFixed(1)} · ΔZ ${dz.toFixed(1)} mm)`;
+        onCaliperMeasured?.(dist);
+      }
 
-      window.addEventListener("resize", () => {
-        resizeStudioViewer();
-      });
+      function setMeasureMode(on) {
+        measureMode = on;
+        measureBtn.classList.toggle("active", on);
+      }
 
-      (function animate() {
-        requestAnimationFrame(animate);
-        if (activeTab === "scan" && renderer && scene && camera) {
-          controls.update();
-          renderer.render(scene, camera);
+      function init() {
+        if (!THREE || renderer) return;
+        try {
+          renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        } catch (err) {
+          console.warn(`WebGL unavailable for #${containerId}:`, err);
+          setUnavailable("WebGL unavailable");
+          return;
         }
-      })();
-    }
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.prepend(renderer.domElement);
 
-    function clearMeasurements() {
-      measurePts = [];
-      if (measureGroup) {
-        while (measureGroup.children.length) {
-          const child = measureGroup.children[0];
-          measureGroup.remove(child);
-          disposeObject3D(child);
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(42, 1, 0.5, 5000);
+        camera.position.set(140, 120, 140);
+        controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        grid = new THREE.GridHelper(200, 20, 0x22d3ee, 0x1e293b);
+        measureGroup = new THREE.Group();
+        const dir1 = new THREE.DirectionalLight(0xffffff, 1.0);
+        dir1.position.set(120, 200, 150);
+        const dir2 = new THREE.DirectionalLight(0x38bdf8, 0.45);
+        dir2.position.set(-140, 80, -120);
+        scene.add(grid, measureGroup, new THREE.AmbientLight(0xffffff, 0.78), dir1, dir2);
+
+        raycaster = new THREE.Raycaster();
+        renderer.domElement.addEventListener("pointerdown", addMeasurePoint);
+
+        // Also fires when a hidden tab (0×0) becomes visible
+        resizeObserver = new ResizeObserver(resize);
+        resizeObserver.observe(container);
+
+        if (pendingLoad) {
+          const { url, key } = pendingLoad;
+          pendingLoad = null;
+          load(url, { key });
         }
       }
-      document.getElementById("caliperReadout").style.display = "none";
-      document.getElementById("btnClearMeasure").style.display = "none";
-      lastMeasuredCaliperMm = null;
-      const calRow = document.getElementById("rescaleCaliperRow");
-      const calChk = document.getElementById("chkUseCaliperSpan");
-      if (calRow) calRow.style.display = "none";
-      if (calChk) calChk.checked = false;
+
+      /** Show an STL. A model that is already shown or loading is left alone unless `force` is set. */
+      function load(rawUrl, { force = false, key = null } = {}) {
+        const path = new URL(rawUrl, location.origin).pathname;
+        const modelKey = key || path;
+        setEmpty(false);
+        if (!scene) {
+          pendingLoad = { url: rawUrl, key };
+          return;
+        }
+        if (!force && loadedKey === modelKey) return;
+        loadedKey = modelKey;
+        const seq = ++loadSeq;
+        setStatus("Loading STL…");
+        new STLLoader().load(
+          cacheBustUrl(path),
+          (geom) => {
+            if (seq !== loadSeq) { geom.dispose(); return; } // another model or project was opened
+            removeMesh();
+            clearMeasurements();
+            geom.computeVertexNormals();
+            geom.rotateX(-Math.PI / 2);
+            geom.computeBoundingBox();
+            const box = geom.boundingBox;
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            geom.translate(-center.x, -box.min.y, -center.z);
+
+            activeMesh = new THREE.Mesh(
+              geom, new THREE.MeshStandardMaterial({ color: meshColor, metalness: 0.14, roughness: 0.4 })
+            );
+            scene.add(activeMesh);
+
+            const maxDim = Math.max(size.x, size.y, size.z, 30);
+            camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+            controls.target.set(0, size.y * 0.45, 0);
+            controls.update();
+            setStatus(`Loaded ${path.split("/").pop()}`);
+            onMeshLoaded?.();
+          },
+          undefined,
+          () => {
+            if (seq !== loadSeq) return;
+            loadedKey = null; // try again on the next refresh
+            setStatus("Failed to load STL");
+          }
+        );
+      }
+
+      function clear() {
+        loadSeq += 1;
+        loadedKey = null;
+        pendingLoad = null;
+        removeMesh();
+        clearMeasurements();
+        setMeasureMode(false);
+        setStatus(emptyStatus);
+        setEmpty(true);
+      }
+
+      measureBtn.addEventListener("click", () => {
+        if (!activeMesh) {
+          showToast("No 3D model loaded", measureHint, "warn");
+          return;
+        }
+        setMeasureMode(!measureMode);
+        if (measureMode) {
+          readout.style.display = "block";
+          readout.textContent = "Caliper active — click Point 1 on your 3D part";
+        } else {
+          clearMeasurements();
+        }
+      });
+      clearBtn.addEventListener("click", clearMeasurements);
+
+      return {
+        init, render, resize, load, clear, setUnavailable,
+        hasMesh: () => Boolean(activeMesh),
+        setGridVisible: (visible) => { if (grid) grid.visible = visible; },
+      };
     }
+
+    /** Offer the span measured on the scan as the reference for "Set 1 Known Dimension". */
+    function setRescaleCaliperSpan(mm) {
+      lastMeasuredCaliperMm = mm;
+      document.getElementById("rescaleCaliperRow").style.display = mm == null ? "none" : "flex";
+      if (mm == null) document.getElementById("chkUseCaliperSpan").checked = false;
+      else document.getElementById("rescaleCaliperLabel").textContent = `3D Caliper span: ${mm.toFixed(2)} mm`;
+    }
+
+    const scanViewport = createOrbit3DViewport({
+      containerId: "viewer3d", statusId: "viewerStatus", readoutId: "caliperReadout",
+      measureBtnId: "btnMeasureTool", clearBtnId: "btnClearMeasure",
+      meshColor: 0xdbeafe, emptyStatus: "No model yet",
+      measureHint: "Build a calibrated STL first, then click Measure (mm).",
+      onCaliperMeasured: setRescaleCaliperSpan,
+    });
+    const cadViewport = createOrbit3DViewport({
+      containerId: "cadViewer3d", statusId: "cadViewerStatus", readoutId: "cadCaliperReadout",
+      measureBtnId: "btnCadMeasureTool", clearBtnId: "btnCadClearMeasure", emptyOverlayId: "cadViewerEmpty",
+      meshColor: 0xe0f2fe, emptyStatus: "No CAD model yet",
+      measureHint: "Run ✨ AI Mesh → CAD first, then click Measure (mm).",
+      onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
+      onMeshLoaded: paintFitHuds,
+    });
+    const VIEWPORT_BY_TAB = { "scan": scanViewport, "cad-agent": cadViewport };
+
+    function resizeStudioViewer() {
+      VIEWPORT_BY_TAB[activeTab]?.resize();
+    }
+
+    let viewerGridVisible = localStorage.getItem("orbitscan_viewer_grid_visible") !== "0";
+
+    function applyViewerGridVisibility() {
+      Object.values(VIEWPORT_BY_TAB).forEach(vp => vp.setGridVisible(viewerGridVisible));
+      ["btnToggleGrid", "btnCadToggleGrid"].forEach(id => {
+        const btn = document.getElementById(id);
+        btn.classList.toggle("active", viewerGridVisible);
+        btn.setAttribute("aria-pressed", String(viewerGridVisible));
+        btn.textContent = viewerGridVisible ? "Grid: On" : "Grid: Off";
+      });
+    }
+
+    ["btnToggleGrid", "btnCadToggleGrid"].forEach(id => document.getElementById(id).addEventListener("click", () => {
+      viewerGridVisible = !viewerGridVisible;
+      localStorage.setItem("orbitscan_viewer_grid_visible", viewerGridVisible ? "1" : "0");
+      applyViewerGridVisibility();
+    }));
+    applyViewerGridVisibility();
+
+    const loadSTLIntoViewer = (url, force = false) => scanViewport.load(url, { force });
+    const loadSTLIntoCadViewer = (url, force = false, key = null) => cadViewport.load(url, { force, key });
 
     function clearStudioMesh() {
-      if (activeMesh && scene) {
-        scene.remove(activeMesh);
-        disposeObject3D(activeMesh);
-        activeMesh = null;
-      }
-      loadedStudioStlBaseUrl = null;
-      pendingStudioStlUrl = null;
-      clearMeasurements();
-      measureMode = false;
-      document.getElementById("btnMeasureTool").classList.remove("active");
-      document.getElementById("viewerStatus").textContent = "No model yet";
+      scanViewport.clear();
       document.getElementById("viewerDimsHud").textContent = "Millimeter Scale (1:1)";
     }
 
-    let viewerModelMode = "cad"; // "cad" (prefer promoted rebuilt_cad_mm.stl) | "scan" (raw scan)
+    function clearCadMesh() {
+      cadViewport.clear();
+      syncViewerModelToggleUI(false);
+      paintFitHuds();
+      document.getElementById("cadViewerDimsHud").textContent = "Parametric CAD (1:1 mm)";
+    }
+
+    let viewerModelMode = "cad"; // what the CAD viewport shows: "cad" (rebuilt CAD) | "scan" (raw scan)
     let selectedCadPreviewViewName = null;
 
-    function syncViewerModelToggleUI(hasPromotedCad, revCount = 0) {
-      const grp = document.getElementById("viewerModelToggle");
+    function syncViewerModelToggleUI(hasCad, revCount = 0) {
+      document.getElementById("viewerModelToggle").style.display = hasCad ? "inline-flex" : "none";
       const btnCad = document.getElementById("btnViewCadModel");
-      const btnScan = document.getElementById("btnViewScanModel");
-      if (!grp || !btnCad || !btnScan) return;
-      if (!hasPromotedCad) {
-        grp.style.display = "none";
-        return;
-      }
-      grp.style.display = "inline-flex";
       btnCad.textContent = revCount > 0 ? `Rebuilt CAD (Rev #${revCount})` : "Rebuilt CAD";
       btnCad.classList.toggle("active", viewerModelMode !== "scan");
-      btnScan.classList.toggle("active", viewerModelMode === "scan");
+      document.getElementById("btnViewScanModel").classList.toggle("active", viewerModelMode === "scan");
     }
 
-    document.getElementById("btnViewCadModel")?.addEventListener("click", () => {
-      viewerModelMode = "cad";
-      if (currentSession?.metrology) {
-        renderMetrology(currentSession.metrology, currentSession.id, true, currentSession.cad_rebuild);
-      } else if (acceptedCad(currentSession)) {
-        syncViewerModelToggleUI(true, Number(currentSession.cad_rebuild.revision_count || 0));
-        loadSTLIntoViewer(currentSession.cad_rebuild.stl_url, true);
-      }
-    });
-    document.getElementById("btnViewScanModel")?.addEventListener("click", () => {
-      viewerModelMode = "scan";
-      if (currentSession?.metrology) {
-        renderMetrology(currentSession.metrology, currentSession.id, true, currentSession.cad_rebuild);
-      } else if (currentSession?.id) {
-        syncViewerModelToggleUI(Boolean(acceptedCad(currentSession)), Number(currentSession?.cad_rebuild?.revision_count || 0));
-        loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/calibrated_part_mm.stl`, true);
-      }
-    });
+    const dimsText = (d) => `${d.x} × ${d.y} × ${d.z}`;
+    const usesNativeUnits = (m) => m.calibration_method === "imported_mesh_native_units" || Boolean(m.imported_filename);
 
-    function loadSTLIntoViewer(rawUrl, force = false) {
-      if (!THREE || !STLLoader || !scene) {
-        pendingStudioStlUrl = rawUrl;
+    /** The project's scan mesh: the measured one, or the cleaned / stitched one if nothing is measured yet. */
+    function scanModel(s) {
+      const m = s?.metrology;
+      if (m) {
+        const size = dimsText(m.dimensions_mm);
+        return {
+          url: `/api/sessions/${encodeURIComponent(s.id)}/artifacts/calibrated_part_mm.stl`,
+          dims: m.dimensions_mm,
+          label: m.calibrated ? `${size} mm` : usesNativeUnits(m) ? `Imported: ${size} mm` : `Unscaled: ${size} (Set 1 dim)`,
+        };
+      }
+      const derived = [s?.cad_cleanup, s?.dual_pass_stitch].find(d => d?.download_url);
+      if (!derived) return null;
+      const dims = derived.dimensions_mm;
+      return { url: derived.download_url, dims, label: dims ? `${dimsText(dims)} mm` : "Millimeter Scale (1:1)" };
+    }
+
+    function cadJobStlUrl(job) {
+      const arts = Array.isArray(job.artifacts) ? job.artifacts : [];
+      const nameOf = (a) => String(a.name || "").toLowerCase();
+      return job.rebuilt_stl_url
+        || (arts.find(a => nameOf(a) === "rebuilt_cad_mm.stl") || arts.find(a => nameOf(a).endsWith(".stl")))?.url;
+    }
+
+    function isCadJobBusy(job) {
+      return Boolean(job.waiting_for_agent)
+        || ["queued", "running", "waiting_input", "handoff_ready", "waiting_for_agent"].includes(String(job.status || "").toLowerCase());
+    }
+
+    /**
+     * The one CAD model the CAD tab shows: the job on screen, or else the project's accepted CAD.
+     * Both have their own URL for the same file, so a model is identified by its job and revision.
+     */
+    function currentCadModel(s) {
+      const cad = acceptedCad(s);
+      const job = lastDisplayedCadJob?.scan_id === s.id ? lastDisplayedCadJob : null;
+      const isAcceptedJob = Boolean(cad && job && cad.job_id === job.id && job.promoted !== false);
+      // While a revision runs, Studio moves the job's STL away, so keep showing the accepted one
+      const jobUrl = job && !isAcceptedJob && !isCadJobBusy(job) ? cadJobStlUrl(job) : null;
+      const toModel = (url, jobId, rev, dims, note) => ({
+        url, key: `cad:${jobId}:${rev}`, rev,
+        label: dims ? `CAD${rev > 0 ? ` Rev #${rev}` : ""}: ${dimsText(dims)} mm${note}` : "Parametric CAD (1:1 mm)",
+      });
+      if (jobUrl) {
+        return toModel(jobUrl, job.id, Number(job.revision_count || 0), job.printability?.extents_mm, " · not the accepted CAD");
+      }
+      return cad ? toModel(cad.stl_url, cad.job_id, Number(cad.revision_count || 0), cad.dimensions_mm, "") : null;
+    }
+
+    function syncCadViewportFromSession(s, force = false) {
+      if (!s) return;
+      const cad = currentCadModel(s);
+      if (!cad) {
+        // A model being revised stays on screen until the new one is ready
+        if (lastDisplayedCadJob?.scan_id !== s.id || !isCadJobBusy(lastDisplayedCadJob)) clearCadMesh();
         return;
       }
-      const baseClean = new URL(rawUrl, location.origin).pathname;
-      if (!force && loadedStudioStlBaseUrl === baseClean && activeMesh) return;
-      loadedStudioStlBaseUrl = baseClean;
-      document.getElementById("viewerStatus").textContent = "Loading STL…";
-      const loader = new STLLoader();
-      loader.load(
-        cacheBustUrl(baseClean),
-        (geom) => {
-          if (loadedStudioStlBaseUrl !== baseClean) { geom.dispose(); return; } // another model or project was opened
-          if (activeMesh) {
-            scene.remove(activeMesh);
-            disposeObject3D(activeMesh);
-          }
-          clearMeasurements();
-          geom.computeVertexNormals();
-          geom.rotateX(-Math.PI / 2);
-          geom.computeBoundingBox();
-          const box = geom.boundingBox;
-          const center = new THREE.Vector3();
-          box.getCenter(center);
-          geom.translate(-center.x, -box.min.y, -center.z);
-
-          const mat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, metalness: 0.14, roughness: 0.4 });
-          activeMesh = new THREE.Mesh(geom, mat);
-          scene.add(activeMesh);
-
-          const size = new THREE.Vector3();
-          box.getSize(size);
-          const maxDim = Math.max(size.x, size.y, size.z, 30);
-          camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
-          controls.target.set(0, size.y * 0.45, 0);
-          controls.update();
-          document.getElementById("viewerStatus").textContent = `Loaded ${baseClean.split("/").pop()}`;
-        },
-        undefined,
-        () => {
-          if (loadedStudioStlBaseUrl !== baseClean) return;
-          document.getElementById("viewerStatus").textContent = "Failed to load STL";
-          loadedStudioStlBaseUrl = null;
-        }
-      );
+      syncViewerModelToggleUI(true, cad.rev);
+      const scan = viewerModelMode === "scan" ? scanModel(s) : null;
+      document.getElementById("cadViewerDimsHud").textContent = (scan || cad).label;
+      if (scan) loadSTLIntoCadViewer(scan.url, force);
+      else loadSTLIntoCadViewer(cad.url, force, cad.key);
     }
+
+    [["btnViewCadModel", "cad"], ["btnViewScanModel", "scan"]].forEach(([id, mode]) => {
+      document.getElementById(id).addEventListener("click", () => {
+        viewerModelMode = mode;
+        syncCadViewportFromSession(currentSession);
+      });
+    });
 
     // -----------------------------------------------------------------------
     // TAB 1: SCAN STUDIO RENDERING & HANDLERS
@@ -4518,15 +4679,17 @@
       }
       if (vpTitle) {
         vpTitle.textContent = isUncalibratedHandheld
-          ? "3D CAD Viewport (Scale Pending)"
-          : "Calibrated 3D CAD Viewport (1 Grid = 10 mm)";
+          ? "3D Mesh Viewport (Scale Pending)"
+          : "Calibrated 3D Mesh Viewport (1 Grid = 10 mm)";
       }
     }
 
     function renderSession(s, { switchedSession = false } = {}) {
       if (switchedSession) {
         viewerModelMode = "cad";
+        lastFitHud = null;
         clearStudioMesh();
+        clearCadMesh();
         reconLog.textContent = "Ready. Capture 24–60 crisp views on the calibration mat, then click Build.";
         progressFill.style.width = "0%";
         resetReconMonitor();
@@ -4693,33 +4856,28 @@
 
       if (s.reconstruction) renderJob(s.reconstruction);
       if (s.metrology) {
-        renderMetrology(s.metrology, s.id, switchedSession, s.cad_rebuild);
+        renderMetrology(s.metrology, s.id, switchedSession);
       } else {
         lastMetrologyDims = null;
         document.getElementById("metrologyBox").style.display = "none";
         document.getElementById("metPrinterFitBox").style.display = "none";
-        document.getElementById("viewerFitHud").style.display = "none";
+        lastFitHud = null;
+        paintFitHuds();
         document.getElementById("orthoDebugLink").style.display = "none";
         const rescaleCard = document.getElementById("uncalibratedRescaleCard");
         if (rescaleCard) rescaleCard.classList.remove("show");
         const btnJump = document.getElementById("btnJumpToRescale");
         if (btnJump) btnJump.style.display = "none";
-        const hasPromotedCad = Boolean(s.cad_rebuild?.promoted && s.cad_rebuild?.stl_url);
-        syncViewerModelToggleUI(hasPromotedCad, Number(s.cad_rebuild?.revision_count || 0));
-        const fallbackStl = (hasPromotedCad && viewerModelMode !== "scan")
-          ? s.cad_rebuild.stl_url
-          : (s.cad_cleanup?.download_url || s.dual_pass_stitch?.download_url);
-        if (fallbackStl) {
-          loadSTLIntoViewer(fallbackStl, switchedSession);
-          const dims = (hasPromotedCad && viewerModelMode !== "scan" && s.cad_rebuild?.dimensions_mm)
-            ? s.cad_rebuild.dimensions_mm
-            : (s.cad_cleanup?.dimensions_mm || s.dual_pass_stitch?.dimensions_mm);
-          if (dims) {
-            document.getElementById("viewerDimsHud").textContent = `${dims.x} × ${dims.y} × ${dims.z} mm`;
-            lastMetrologyDims = dims;
+        const scan = scanModel(s);
+        if (scan) {
+          loadSTLIntoViewer(scan.url, switchedSession);
+          document.getElementById("viewerDimsHud").textContent = scan.label;
+          if (scan.dims) {
+            lastMetrologyDims = scan.dims;
             checkPrinterFitForActivePart();
           }
         }
+        syncCadViewportFromSession(s, switchedSession);
       }
       renderProTools(s);
     }
@@ -4955,16 +5113,18 @@
       }
     }
 
-    function renderMetrology(m, sid, forceViewerReload = false, cadRebuild = null) {
-      const effCad = cadRebuild || currentSession?.cad_rebuild || null;
-      const hasPromotedCad = Boolean(effCad?.promoted && effCad?.stl_url);
-      const revCount = Number(effCad?.revision_count || 0);
-      syncViewerModelToggleUI(hasPromotedCad, revCount);
+    /** Rebuilding or rescaling a scan makes Studio drop everything derived from the old mesh. */
+    function showNewMetrology(metrology) {
+      Object.assign(currentSession, { metrology, cad_rebuild: null, cad_cleanup: null, dual_pass_stitch: null });
+      renderMetrology(metrology, currentSession.id, true);
+    }
+
+    function renderMetrology(m, sid, forceViewerReload = false) {
       const box = document.getElementById("metrologyBox");
       box.style.display = "flex";
       const badge = document.getElementById("metCalBadge");
       const isCalibrated = Boolean(m.calibrated);
-      const isImportedMesh = m.calibration_method === "imported_mesh_native_units" || Boolean(m.imported_filename);
+      const isImportedMesh = usesNativeUnits(m);
       syncScanCardHeadings(!isCalibrated && !isImportedMesh);
       if (isCalibrated) {
         badge.textContent = m.calibration_method === "handheld_known_dimension"
@@ -5018,14 +5178,10 @@
       document.getElementById("metTris").textContent = Number.isFinite(Number(triCount)) ? Number(triCount).toLocaleString() : "--";
       document.getElementById("metVol").textContent = `${isWatertight ? "Solid" : "Open"} · ${m.volume_cm3 != null ? m.volume_cm3 + " cm³" : "--"}`;
 
-      const rawScanStlUrl = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.stl`;
-      const showRebuiltCad = hasPromotedCad && viewerModelMode !== "scan";
-      const stlUrl = showRebuiltCad ? effCad.stl_url : rawScanStlUrl;
+      const scan = scanModel({ id: sid, metrology: m });
       const dlStl = document.getElementById("dlStl");
-      dlStl.href = stlUrl;
-      dlStl.textContent = showRebuiltCad
-        ? (revCount > 0 ? `Download Revised CAD STL (Rev #${revCount})` : "Download Rebuilt CAD STL (mm)")
-        : ((isCalibrated || isImportedMesh) ? "Download STL (mm)" : "Download STL (Unscaled)");
+      dlStl.href = scan.url;
+      dlStl.textContent = (isCalibrated || isImportedMesh) ? "Download STL (mm)" : "Download STL (Unscaled)";
       const dlObj = document.getElementById("dlObj");
       if (dlObj) {
         if (m.outputs?.obj || !isImportedMesh) {
@@ -5042,15 +5198,8 @@
       } else {
         dlUsdz.style.display = "none";
       }
-      const activeDims = (showRebuiltCad && effCad?.dimensions_mm) ? effCad.dimensions_mm : m.dimensions_mm;
-      document.getElementById("viewerDimsHud").textContent = showRebuiltCad
-        ? `CAD${revCount > 0 ? ` Rev #${revCount}` : ""}: ${activeDims.x} × ${activeDims.y} × ${activeDims.z} mm`
-        : isCalibrated
-          ? `${activeDims.x} × ${activeDims.y} × ${activeDims.z} mm`
-          : isImportedMesh
-            ? `Imported: ${activeDims.x} × ${activeDims.y} × ${activeDims.z} mm`
-            : `Unscaled: ${activeDims.x} × ${activeDims.y} × ${activeDims.z} (Set 1 dim)`;
-      lastMetrologyDims = activeDims;
+      document.getElementById("viewerDimsHud").textContent = scan.label;
+      lastMetrologyDims = scan.dims;
       if (m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
         renderPrinterFit(m.printer_fit);
       } else {
@@ -5065,7 +5214,8 @@
       } else {
         document.getElementById("orthoDebugLink").style.display = "none";
       }
-      loadSTLIntoViewer(stlUrl, forceViewerReload);
+      loadSTLIntoViewer(scan.url, forceViewerReload);
+      syncCadViewportFromSession(currentSession, forceViewerReload);
     }
 
     function renderRigState(rig, autoScan) {
@@ -5296,10 +5446,7 @@
           renderJob(msg.job);
         } else if (msg.type === "reconstruction_complete") {
           renderJob(msg.job);
-          if (msg.metrology) {
-            if (currentSession) currentSession.metrology = msg.metrology;
-            renderMetrology(msg.metrology, sid, true);
-          }
+          if (msg.metrology && currentSession?.id === sid) showNewMetrology(msg.metrology);
           notifyReconOutcome("complete", msg.job, msg.metrology, sid);
         }
       };
@@ -5450,23 +5597,6 @@
         showToast("Studio WebSocket offline", "Reconnecting before shutter capture…", "warn");
       }
     }
-
-    document.getElementById("btnMeasureTool").addEventListener("click", (e) => {
-      if (!activeMesh) {
-        showToast("No 3D model loaded", "Build a calibrated STL first, then click Measure (mm).", "warn");
-        return;
-      }
-      measureMode = !measureMode;
-      e.target.classList.toggle("active", measureMode);
-      const ro = document.getElementById("caliperReadout");
-      if (measureMode) {
-        ro.style.display = "block";
-        ro.textContent = "Caliper active — click Point 1 on your 3D part";
-      } else {
-        clearMeasurements();
-      }
-    });
-    document.getElementById("btnClearMeasure").addEventListener("click", clearMeasurements);
 
     document.getElementById("btnCleanBlurry").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Cleaning…", async () => {
       if (!currentSession) return;
@@ -5981,8 +6111,7 @@
       const out = await res.json();
       const updatedMet = out.metrology || out;
       if (updatedMet && updatedMet.dimensions_mm) {
-        currentSession.metrology = updatedMet;
-        renderMetrology(updatedMet, currentSession.id, true);
+        showNewMetrology(updatedMet);
       } else {
         await refreshProject();
       }
@@ -9383,11 +9512,20 @@
     });
     fetchLocalSlicers();
 
+    /** The CAD viewport shows the fit only while it has a model. */
+    function paintFitHuds() {
+      [["viewerFitHud", true], ["cadViewerFitHud", cadViewport.hasMesh()]].forEach(([id, hasModel]) => {
+        const hud = document.getElementById(id);
+        hud.style.display = lastFitHud && hasModel ? "inline" : "none";
+        hud.style.color = lastFitHud?.color || "";
+        hud.textContent = lastFitHud?.text || "";
+      });
+    }
+
     function renderPrinterFit(fit) {
       const box = document.getElementById("metPrinterFitBox");
       const badge = document.getElementById("metPrinterFitBadge");
       const detail = document.getElementById("metPrinterFitDetail");
-      const hud = document.getElementById("viewerFitHud");
       if (!fit || !box) return;
 
       const bv = Array.isArray(fit.build_volume_mm) ? fit.build_volume_mm.join("×") : "";
@@ -9397,19 +9535,20 @@
         box.className = "fit-banner fit-ok";
         badge.textContent = `✓ Fits ${pname} (${bv} mm)`;
         detail.textContent = fit.recommendation || `Fits flat on bed with ${fit.margin_mm ?? 0} mm margin.`;
-        if (hud) { hud.style.display = "inline"; hud.style.color = "#34d399"; hud.textContent = `✓ Fits ${pname}`; }
+        lastFitHud = { color: "#34d399", text: `✓ Fits ${pname}` };
       } else if (fit.fits_diagonal) {
         box.className = "fit-banner fit-diag";
         badge.textContent = `✓ Fits diagonally (${fit.recommended_rotation_deg || 45}°) on ${pname}`;
         detail.textContent = fit.recommendation || `Rotate ${fit.recommended_rotation_deg || 45}° on XY bed (${bv} mm).`;
-        if (hud) { hud.style.display = "inline"; hud.style.color = "#22d3ee"; hud.textContent = `✓ Fits ${fit.recommended_rotation_deg || 45}° diag`; }
+        lastFitHud = { color: "#22d3ee", text: `✓ Fits ${fit.recommended_rotation_deg || 45}° diag` };
       } else {
         box.className = "fit-banner fit-warn";
         const maxAxis = Array.isArray(fit.dimensions_mm) ? Math.round(Math.max(...fit.dimensions_mm)) : "";
         badge.textContent = `⚠ ${maxAxis ? `${maxAxis} mm ` : ""}exceeds ${pname} bed — split for printing`;
         detail.textContent = fit.recommendation || `Exceeds ${bv} mm build volume by ${fit.overflow_mm ?? 0} mm.`;
-        if (hud) { hud.style.display = "inline"; hud.style.color = "#fbbf24"; hud.textContent = `⚠ Split for ${pname}`; }
+        lastFitHud = { color: "#fbbf24", text: `⚠ Split for ${pname}` };
       }
+      paintFitHuds();
     }
 
     async function checkPrinterFitForActivePart() {
@@ -10431,6 +10570,7 @@
           vpRevBadge.style.display = "none";
         }
       }
+      if (currentSession?.id === job.scan_id) syncCadViewportFromSession(currentSession);
 
       const liveBanner = document.getElementById("cadLiveBanner");
       let formattedElapsed = "Elapsed 00:00";
@@ -10734,9 +10874,7 @@
       }
 
       const quickBox = document.getElementById("cadQuickActions");
-      const rebuiltStlUrl = job.rebuilt_stl_url
-        || artList.find(a => String(a.name || "").toLowerCase() === "rebuilt_cad_mm.stl")?.url
-        || artList.find(a => String(a.name || "").toLowerCase().endsWith(".stl"))?.url;
+      const rebuiltStlUrl = cadJobStlUrl(job);
       if (quickBox) {
         if (rebuiltStlUrl || pngUrl) {
           quickBox.style.display = "flex";
@@ -10746,11 +10884,12 @@
             viewBtn.type = "button";
             viewBtn.className = "sm primary";
             viewBtn.textContent = "👁 Preview Rebuilt CAD in 3D Viewport";
+            viewBtn.disabled = isCadJobBusy(job); // its STL is moved away until the revision is done
             viewBtn.addEventListener("click", () => {
               viewerModelMode = "cad";
-              switchTab("scan");
-              loadSTLIntoViewer(rebuiltStlUrl, true);
-              syncViewerModelToggleUI(true, Number(job.revision_count || 0));
+              if (activeTab !== "cad-agent") switchTab("cad-agent");
+              syncCadViewportFromSession(currentSession, true);
+              document.getElementById("cadViewportPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
               showToast("Loaded Rebuilt CAD", "Inspecting latest rebuilt millimeter CAD solid in the 3D Viewport.", "ok");
             });
             quickBox.appendChild(viewBtn);
@@ -10839,12 +10978,8 @@
           fetchCadAgentStatus(false);
           if (justFinished && job.scan_id) {
             viewerModelMode = "cad";
-            const rebuiltUrl = job.rebuilt_stl_url
-              || (Array.isArray(job.artifacts) ? job.artifacts.find(a => String(a.name || "").toLowerCase() === "rebuilt_cad_mm.stl")?.url : null);
             await refreshProject();
-            if (rebuiltUrl) {
-              loadSTLIntoViewer(rebuiltUrl, true);
-            }
+            syncCadViewportFromSession(currentSession, true);
           }
         }
       } catch (_) {}
@@ -11725,8 +11860,7 @@
           const prevStatus = reconJobState.status;
           if (fresh.reconstruction) renderJob(fresh.reconstruction);
           if (fresh.metrology && fresh.reconstruction?.status === "completed") {
-            currentSession.metrology = fresh.metrology;
-            renderMetrology(fresh.metrology, sid, prevStatus === "running");
+            showNewMetrology(fresh.metrology);
             if (prevStatus === "running") {
               notifyReconOutcome("complete", fresh.reconstruction, fresh.metrology, sid);
             }

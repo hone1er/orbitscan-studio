@@ -142,7 +142,7 @@ def test_mac_vs_iphone_role_badges_bg_reassurance_and_rescale_ui() -> None:
     assert 'id="buildCardTitle"' in idx
     assert 'id="viewportCardTitle"' in idx
     assert "syncScanCardHeadings" in idx
-    assert "3D CAD Viewport (Scale Pending)" in idx
+    assert "3D Mesh Viewport (Scale Pending)" in idx
     assert 'block: "end"' in idx
 
     # /phone handheld-adaptive preflight tips + compact non-clipping camera row

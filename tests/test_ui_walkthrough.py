@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,82 @@ def test_desktop_index_html_integrity_and_controls() -> None:
     assert "elapsed_s" in render_job_src
     assert "started_at" in render_job_src
     assert any(tok in render_job_src for tok in ("typeof", "Number(", "isFinite", "* 1000"))
+
+
+def _section(html: str, section_id: str) -> str:
+    m = re.search(rf'<section id="{section_id}".*?</section>', html, re.DOTALL)
+    assert m is not None, f"Missing <section id={section_id}>"
+    return m.group(0)
+
+
+def test_scan_and_cad_tabs_have_separate_3d_viewports() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    scan_tab, cad_tab = _section(html, "viewScan"), _section(html, "viewCadAgent")
+
+    scan_ids = ("viewportPanel", "viewer3d", "btnToggleGrid", "btnMeasureTool", "uncalibratedRescaleCard", "viewerFitHud")
+    cad_ids = (
+        "cadViewportPanel", "cadViewer3d", "viewerModelToggle", "btnViewCadModel", "btnViewScanModel",
+        "viewportRevisingBadge", "btnCadToggleGrid", "btnCadMeasureTool", "cadViewerEmpty", "cadViewerFitHud",
+    )
+    for ids, home, other in ((scan_ids, scan_tab, cad_tab), (cad_ids, cad_tab, scan_tab)):
+        for elem_id in ids:
+            assert f'id="{elem_id}"' in home and f'id="{elem_id}"' not in other, elem_id
+            assert html.count(f'id="{elem_id}"') == 1, elem_id
+    assert cad_tab.index('class="cad-right-col"') < cad_tab.index('id="cadViewportPanel"') < cad_tab.index('id="cadStageTrack"')
+    assert "Calibrated 3D Mesh Viewport (1 Grid = 10 mm)" in scan_tab
+    assert "Calibrated 3D CAD Viewport (1 Grid = 10 mm)" in cad_tab
+
+    # One factory, two instances; CAD measurements never reach the scan's rescale card
+    assert html.count("= createOrbit3DViewport({") == 2
+    cad_config = html.split("const cadViewport = createOrbit3DViewport({", 1)[1].split("});", 1)[0]
+    assert "onCaliperMeasured: null" in cad_config
+    assert "new ResizeObserver(" in _extract_js_function(html, "createOrbit3DViewport")
+
+    # The scan viewport never loads CAD; switching projects empties both viewports
+    assert "cad_rebuild" not in _extract_js_function(html, "scanModel")
+    assert "loadSTLIntoCadViewer(" in _extract_js_function(html, "syncCadViewportFromSession")
+    switched = html.split("if (switchedSession) {", 1)[1].split("resetReconMonitor();", 1)[0]
+    assert "clearStudioMesh();" in switched and "clearCadMesh();" in switched
+
+    preview = html.split("👁 Preview Rebuilt CAD in 3D Viewport", 1)[1].split("quickBox.appendChild(viewBtn)", 1)[0]
+    assert 'switchTab("scan")' not in preview
+    assert 'switchTab("cad-agent")' in preview and "syncCadViewportFromSession(" in preview
+
+
+def test_cad_viewport_model_choice() -> None:
+    """Runs the functions that pick the CAD model, so polling never swaps or reloads it by accident."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    consts = [re.search(rf"^    const {name} = .*;$", html, re.M) for name in ("acceptedCad", "dimsText")]
+    assert all(consts)
+    functions = [_extract_js_function(html, name) for name in ("cadJobStlUrl", "isCadJobBusy", "currentCadModel")]
+    js = "\n".join(["let lastDisplayedCadJob = null;", *(c.group(0) for c in consts), *functions])
+    js += r"""
+const assert = require("assert");
+const dims = { x: 1, y: 2, z: 3 };
+const pick = (s, job) => { lastDisplayedCadJob = job; return currentCadModel(s); };
+const accepted = { id: "s", cad_rebuild: { stl_url: "/accepted.stl", promoted: true, job_id: "j1", revision_count: 2, dimensions_mm: dims } };
+const job = { id: "j1", scan_id: "s", status: "completed", promoted: true, revision_count: 2, rebuilt_stl_url: "/job.stl", printability: { extents_mm: dims } };
+
+assert.strictEqual(pick({ id: "s" }, null), null);
+assert.deepStrictEqual(pick(accepted, null), { url: "/accepted.stl", key: "cad:j1:2", rev: 2, label: "CAD Rev #2: 1 × 2 × 3 mm" });
+// The job that produced the accepted CAD is the same model, so showing it loads nothing new
+assert.strictEqual(pick(accepted, job).key, "cad:j1:2");
+// Its STL is moved away during a revision: keep the accepted one, or nothing if there is none
+const busy = { ...job, status: "running", revision_count: 3 };
+assert.strictEqual(pick(accepted, busy).key, "cad:j1:2");
+assert.strictEqual(pick({ id: "s" }, busy), null);
+// A result held by QA is shown for inspection, and says so
+const held = pick(accepted, { ...job, promoted: false, status: "failed", revision_count: 3 });
+assert.deepStrictEqual([held.url, held.key], ["/job.stl", "cad:j1:3"]);
+assert.ok(held.label.endsWith("not the accepted CAD"));
+// Another project's job is ignored
+assert.strictEqual(pick({ id: "other" }, job), null);
+"""
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
 
 
 def test_mobile_phone_html_integrity_transport_pill_and_responsive_layout() -> None:
