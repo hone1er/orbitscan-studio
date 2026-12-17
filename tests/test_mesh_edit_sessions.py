@@ -213,6 +213,25 @@ def test_other_computers_need_the_token(project: Path, monkeypatch: pytest.Monke
         assert local.post(f"{BASE}/preview", json={"base_version": 0, "operations": [HOLE]}).status_code == 404
 
 
+
+def test_another_computer_can_edit_after_signing_in(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Studio on another computer: the page signs in once and the cookie carries every edit."""
+    monkeypatch.setattr(server.hub, "record_remote_client", lambda *_: None)
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "a-long-test-token-that-is-not-real-0123")
+    with TestClient(server.app, base_url="https://testserver", client=("203.0.113.20", 50000)) as remote:
+        assert remote.post(f"{BASE}/preview", json={"base_version": 0, "operations": [HOLE]}).status_code == 401
+        assert remote.post("/api/auth/session", json={"token": "a-long-test-token-that-is-not-real-0123"}).status_code == 200
+        started = remote.post(f"{BASE}/preview", json={"base_version": 0, "operations": [HOLE]})
+        assert started.status_code == 202, started.text
+        for _ in range(100):
+            pending = remote.get(BASE).json()["pending"]
+            if pending["status"] == "ready":
+                break
+            time.sleep(0.05)
+        assert pending["status"] == "ready", pending
+        assert remote.post(f"{BASE}/accept", json={"edit_id": pending["edit_id"]}).json()["can_undo"]
+        assert remote.post(f"{BASE}/undo", json={}).json()["version"] == 2
+
 def test_a_scan_without_a_real_size(client: TestClient, project: Path, ai) -> None:
     _save_session(project, {"calibrated": False, "dimensions_mm": {"x": 40, "y": 30, "z": 20}})
     assert client.get(BASE).json()["has_real_size"] is False
