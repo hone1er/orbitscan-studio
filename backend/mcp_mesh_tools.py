@@ -1306,6 +1306,7 @@ def submit_cad_result(
     for cand in (
         job_dir / "work" / "scan_canonical.stl",
         job_dir / "work" / "scan_clean.stl",
+        out_dir / "edited_part_mm.stl",
         out_dir / "print_ready_cad_mm.stl",
         out_dir / "stitched_full_360_mm.stl",
         out_dir / "calibrated_part_mm.stl",

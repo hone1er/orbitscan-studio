@@ -75,6 +75,7 @@ from backend.mcp_mesh_tools import (
     render_comparison_views,
     slice_cross_sections,
 )
+from backend.part_models import pick_part_model
 from backend.security import ensure_within_dir, get_api_token, validate_outbound_url
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -695,18 +696,9 @@ def _resolve_scan_mesh(scan_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
     session_data = json.loads(meta_path.read_text(encoding="utf-8"))
 
     out_dir = sdir / "output"
-    base_cal = out_dir / "calibrated_part_mm.stl"
-    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
-    stitch_p = out_dir / "stitched_full_360_mm.stl"
-    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
-    for fname in ("print_ready_cad_mm.stl", "stitched_full_360_mm.stl", "calibrated_part_mm.stl"):
-        cand = out_dir / fname
-        if cand.is_file():
-            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
-                continue
-            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
-                continue
-            return sdir, ensure_within_dir(SCANS_DIR, cand), session_data
+    model = pick_part_model(out_dir, include_cad=False)
+    if model is not None:
+        return sdir, ensure_within_dir(SCANS_DIR, model.path), session_data
 
     for sub in (out_dir, sdir / "recon_raw", sdir / "recon_raw" / "obj"):
         if sub.is_dir():

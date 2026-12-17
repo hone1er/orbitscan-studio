@@ -79,6 +79,7 @@ from backend.mesh_metrology import calibrate_and_export_mesh, rescale_session_me
 from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
 from backend import notifier
 from backend.notifier import router as notifier_router
+from backend.part_models import has_real_size, model_dimensions, pick_part_model
 from backend import pipelines
 from backend.pipelines import forget_session_runs, router as pipelines_router
 from backend.photometric_stereo import process_photometric_stereo_files
@@ -264,6 +265,7 @@ def _detect_heic_native_depth(path: Path) -> bool:
 
 
 _DERIVED_OUTPUT_FILES = (
+    "edited_part_mm.stl",
     "print_ready_cad_mm.stl",
     "stitched_full_360_mm.stl",
     "rebuilt_cad_mm.stl",
@@ -312,45 +314,17 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     """Summarize the best current exportable millimeter STL + sharpest reference photos for extension handoff."""
     sdir = _session_dir(session_id)
     out_dir = sdir / "output"
-    base_cal = out_dir / "calibrated_part_mm.stl"
-    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
-
-    stl_candidates = [
-        ("rebuilt_cad_mm.stl", "cad_rebuild"),
-        ("print_ready_cad_mm.stl", "cad_cleanup"),
-        ("stitched_full_360_mm.stl", "dual_pass_stitch"),
-        ("calibrated_part_mm.stl", "metrology"),
-    ]
     cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
-    cad_rb_failed = _cad_rebuild_rejected(cad_rb)
-    stitch_p = out_dir / "stitched_full_360_mm.stl"
-    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
+    model = pick_part_model(out_dir, include_cad=not _cad_rebuild_rejected(cad_rb))
     best_stl = None
-    for fname, source in stl_candidates:
-        if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:
-            continue
-        cand = out_dir / fname
-        if cand.exists() and cand.is_file():
-            # Never serve an older derived file over a newer calibrated/rescaled scan or newer flip-stitch!
-            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
-                continue
-            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
-                continue
-            best_stl = {
-                "filename": fname,
-                "source": source,
-                "url": f"/api/sessions/{session_id}/artifacts/{fname}",
-                "size_bytes": cand.stat().st_size,
-            }
-            break
-
-    # Pick verified dimensions matching the best available STL stage
-    dims = None
-    if best_stl is not None:
-        stage_report = data.get(best_stl["source"]) or {}
-        dims = stage_report.get("dimensions_mm")
-    if dims is None:
-        dims = (data.get("metrology") or {}).get("dimensions_mm")
+    if model is not None:
+        best_stl = {
+            "filename": model.path.name,
+            "source": model.source,
+            "url": f"/api/sessions/{session_id}/artifacts/{model.path.name}",
+            "size_bytes": model.path.stat().st_size,
+        }
+    dims = model_dimensions(sdir, model.source if model else None, data)
 
     frames = data.get("frames", [])
     usable = [f for f in frames if f.get("analysis", {}).get("verdict") != "reject"]
@@ -3776,8 +3750,7 @@ async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...
     best = _compute_pipeline_handoff(session_id, data)["best_stl"]
     if best is None:
         raise HTTPException(status_code=404, detail="Build the 3D model first.")
-    metrology = data.get("metrology") or {}
-    if metrology and not metrology.get("calibrated") and metrology.get("calibration_method") != "imported_mesh_native_units":
+    if not has_real_size(data):
         raise HTTPException(
             status_code=409, detail="This scan has no real size yet. Set one known dimension first, or it will print at the wrong size."
         )

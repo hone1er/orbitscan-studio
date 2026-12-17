@@ -31,6 +31,7 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
 import httpx
 
+from backend.part_models import model_dimensions, pick_part_model
 from backend.security import ensure_within_dir, validate_outbound_url
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -566,44 +567,15 @@ def _collect_session_payload(
 
     data = json.loads(meta_path.read_text(encoding="utf-8"))
     out_dir = sdir / "output"
-    stl_path: Optional[Path] = None
-    stl_source: Optional[str] = None
-    candidates = (
-        (
-            ("print_ready_cad_mm.stl", "cad_cleanup"),
-            ("stitched_full_360_mm.stl", "dual_pass_stitch"),
-            ("calibrated_part_mm.stl", "metrology"),
-        )
-        if str(mesh_source or "auto").strip().lower() == "scan"
-        else (
-            ("rebuilt_cad_mm.stl", "cad_rebuild"),
-            ("print_ready_cad_mm.stl", "cad_cleanup"),
-            ("stitched_full_360_mm.stl", "dual_pass_stitch"),
-            ("calibrated_part_mm.stl", "metrology"),
-        )
-    )
-    base_cal = out_dir / "calibrated_part_mm.stl"
-    base_mtime_ns = base_cal.stat().st_mtime_ns if base_cal.is_file() else 0
-    stitch_p = out_dir / "stitched_full_360_mm.stl"
-    stitch_mtime_ns = stitch_p.stat().st_mtime_ns if stitch_p.is_file() else 0
     cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
     cad_rb_failed = (
         not cad_rb["promoted"]
         if "promoted" in cad_rb
         else str((cad_rb.get("deviation") or {}).get("grade") or cad_rb.get("grade") or "").upper() == "FAIL"
     )
-    for fname, src in candidates:
-        if fname == "rebuilt_cad_mm.stl" and cad_rb_failed:
-            continue
-        cand = out_dir / fname
-        if cand.is_file():
-            if fname != "calibrated_part_mm.stl" and base_mtime_ns > 0 and cand.stat().st_mtime_ns < base_mtime_ns:
-                continue
-            if fname == "print_ready_cad_mm.stl" and stitch_mtime_ns > 0 and cand.stat().st_mtime_ns < stitch_mtime_ns:
-                continue
-            stl_path = ensure_within_dir(out_dir, cand)
-            stl_source = src
-            break
+    scan_only = str(mesh_source or "auto").strip().lower() == "scan"
+    model = pick_part_model(out_dir, include_cad=not scan_only and not cad_rb_failed)
+    stl_path = ensure_within_dir(out_dir, model.path) if model else None
 
     stl_filename: Optional[str] = None
     stl_base64: Optional[str] = None
@@ -620,11 +592,7 @@ def _collect_session_payload(
         stl_filename = stl_path.name
         stl_base64 = base64.b64encode(stl_path.read_bytes()).decode("ascii")
 
-    dims = None
-    if stl_source and isinstance(data.get(stl_source), dict):
-        dims = data[stl_source].get("dimensions_mm")
-    if dims is None and isinstance(data.get("metrology"), dict):
-        dims = data["metrology"].get("dimensions_mm")
+    dims = model_dimensions(sdir, model.source if model else None, data)
 
     photos: List[Dict[str, str]] = []
     if include_photos:
@@ -672,7 +640,7 @@ def _collect_session_payload(
         "session_id": safe_sid,
         "session_name": data.get("name") or safe_sid,
         "stl_filename": stl_filename,
-        "stl_source": stl_source,
+        "stl_source": model.source if model else None,
         "stl_base64": stl_base64,
         "dimensions_mm": dims,
         "calibrated": bool((data.get("metrology") or {}).get("calibrated", False)),
