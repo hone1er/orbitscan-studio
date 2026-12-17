@@ -234,6 +234,8 @@
       padding: 16px 20px; min-height: 68px; min-width: 68px; border-radius: 16px;
       flex: 1; letter-spacing: -0.01em;
       box-shadow: 0 6px 20px rgba(29, 78, 216, 0.42);
+      touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none; user-select: none;
     }
     .ring-coach-pill {
       position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 6;
@@ -715,7 +717,6 @@
     </div>
   </div>
 
-  <canvas id="captureCanvas" style="display:none;"></canvas>
   <canvas id="meterCanvas" width="160" height="120" style="display:none;"></canvas>
 
   <script>
@@ -757,7 +758,6 @@
     const doneDesc = document.getElementById("doneDesc");
 
     const video = document.getElementById("video");
-    const captureCanvas = document.getElementById("captureCanvas");
     const meterCanvas = document.getElementById("meterCanvas");
     const flashEl = document.getElementById("flash");
     const connDot = document.getElementById("connDot");
@@ -811,9 +811,12 @@
     let syncSamples = [];
     let shotsTaken = 0;
     let shotSequence = 0;
-    let isCapturing = false;
-    const UPLOAD_CONCURRENCY = 2;
+    const MAX_INFLIGHT_ENCODES = 3;
+    const MAX_PENDING_PHOTOS = 24;
+    const UPLOAD_CONCURRENCY = 3;
     const UPLOAD_MAX_RETRIES = 2;
+    const freeCaptureCanvases = [];
+    let inFlightEncodes = 0;
     const uploadQueue = [];
     let activeUploadWorkers = 0;
     let failedUploadsCount = 0;
@@ -855,6 +858,15 @@
       }
     }
 
+    // Every photo not yet on the Mac: being encoded, waiting to upload, or uploading
+    function pendingPhotoCount() {
+      return inFlightEncodes + uploadQueue.length + activeUploadWorkers;
+    }
+
+    function isCaptureSaturated() {
+      return inFlightEncodes >= MAX_INFLIGHT_ENCODES || pendingPhotoCount() >= MAX_PENDING_PHOTOS;
+    }
+
     function updateShutterButton() {
       if (!cameraStarted) {
         btnTrigger.disabled = true;
@@ -862,10 +874,10 @@
         btnTrigger.textContent = "Tap Start Above";
         return;
       }
-      if (isCapturing) {
+      if (isCaptureSaturated()) {
         btnTrigger.disabled = true;
         btnTrigger.className = "shutter busy";
-        btnTrigger.textContent = "Snapping Frame…";
+        btnTrigger.textContent = "Saving Burst…";
         return;
       }
       btnTrigger.disabled = false;
@@ -874,9 +886,10 @@
     }
 
     function updateUploadQueueUI() {
+      updateShutterButton();
       const pill = document.getElementById("uploadQueuePill");
       if (!pill) return;
-      const inFlight = uploadQueue.length + activeUploadWorkers;
+      const inFlight = pendingPhotoCount();
       if (inFlight > 0) {
         pill.className = "upload-queue-pill show";
         pill.innerHTML = `<span>● Saving ${inFlight} photo${inFlight === 1 ? "" : "s"}…</span><span>${shotsTaken} saved</span>`;
@@ -894,7 +907,7 @@
     }
 
     function waitForPendingUploads() {
-      if (uploadQueue.length === 0 && activeUploadWorkers === 0) {
+      if (pendingPhotoCount() === 0) {
         return Promise.resolve();
       }
       return new Promise((resolve) => {
@@ -903,7 +916,7 @@
     }
 
     function notifyIfUploadsIdle() {
-      if (uploadQueue.length === 0 && activeUploadWorkers === 0 && uploadIdleResolvers.length > 0) {
+      if (pendingPhotoCount() === 0 && uploadIdleResolvers.length > 0) {
         const waiters = uploadIdleResolvers.splice(0, uploadIdleResolvers.length);
         waiters.forEach(fn => { try { fn(); } catch (_) {} });
       }
@@ -1497,7 +1510,7 @@
     }
 
     function updateFinishButton() {
-      const pending = uploadQueue.length + activeUploadWorkers;
+      const pending = pendingPhotoCount();
       btnFinishBuild.style.display = (!autoScanActive && (shotsTaken + pending) >= 6) ? "inline-block" : "none";
       btnFinishBuild.textContent = isAutoReconEnabled() ? "Finish & Build →" : "Finish Scan →";
     }
@@ -1591,10 +1604,7 @@
 
     function scheduleSyncedCapture(pairId, fireAtServerMs) {
       if (!stream || !video.videoWidth) return;
-      if (isCapturing) {
-        showToast("Camera snapping previous frame", { sub: "Hold steady a moment.", tone: "warn" });
-        return;
-      }
+      // captureAndUpload() checks for a full pipeline at fire time, when an encode may have finished
       const targetLocalMs = fireAtServerMs - clockOffsetMs;
       const waitMs = targetLocalMs - Date.now();
 
@@ -1691,8 +1701,56 @@
       }
     }
 
-    async function captureAndUpload(pairId, skewMs) {
-      if (isCapturing) return;
+    function showCaptureError(err) {
+      playShutterClick(false);
+      flashEl.classList.add("error");
+      setTimeout(() => flashEl.classList.remove("error"), 220);
+      showToast("Capture failed", { sub: err.message, tone: "error" });
+    }
+
+    function grabVideoFrame() {
+      const canvas = freeCaptureCanvases.pop() || document.createElement("canvas");
+      try {
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        // Assigning a size reallocates the 4K backing store, so only do it when the lens changes
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+        return canvas;
+      } catch (err) {
+        freeCaptureCanvases.push(canvas);
+        throw err;
+      }
+    }
+
+    async function encodeFrame(canvas) {
+      // Safari encodes inside the toBlob() call and blocks the page, so let the flash paint first.
+      // A timer is used because requestAnimationFrame never fires while the page is hidden.
+      await new Promise(resolve => setTimeout(resolve, 34));
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.95));
+      if (!blob) throw new Error("Failed to encode JPEG frame");
+      return blob;
+    }
+
+    async function encodeAndEnqueue(canvas, shot) {
+      try {
+        const blob = await encodeFrame(canvas);
+        uploadQueue.push({ ...shot, blob, attempt: 0 });
+      } catch (err) {
+        failedUploadsCount += 1;
+        showCaptureError(err);
+      } finally {
+        freeCaptureCanvases.push(canvas);
+        inFlightEncodes -= 1;
+        pumpUploadQueue();
+        updateUploadQueueUI();
+        notifyIfUploadsIdle();
+      }
+    }
+
+    // Grabs the frame and returns at once; encoding and upload continue in the background
+    function captureAndUpload(pairId, skewMs) {
       if (!sessionId) {
         showToast("No project is open. Rescan the QR code from Studio.", { tone: "error" });
         return;
@@ -1701,46 +1759,25 @@
         showToast("Camera not ready yet", { tone: "warn" });
         return;
       }
-      if (uploadQueue.length + activeUploadWorkers >= 12) {
-        showToast("Upload queue busy", { sub: "Waiting 1s for Mac to catch up…", tone: "warn" });
+      if (isCaptureSaturated()) {
+        showToast("Saving burst", { sub: "Waiting for earlier photos to save…", tone: "warn" });
         return;
       }
-      isCapturing = true;
-      updateShutterButton();
+      let canvas;
       try {
-        playShutterClick(true);
-        try { navigator.vibrate?.(15); } catch (_) {}
-        flashEl.classList.add("firing");
-        setTimeout(() => flashEl.classList.remove("firing"), 180);
-
-        const w = video.videoWidth;
-        const h = video.videoHeight;
-        captureCanvas.width = w;
-        captureCanvas.height = h;
-        const ctx = captureCanvas.getContext("2d");
-        ctx.drawImage(video, 0, 0, w, h);
-
-        const blob = await new Promise(resolve => captureCanvas.toBlob(resolve, "image/jpeg", 0.95));
-        if (!blob) throw new Error("Failed to encode JPEG frame");
-
-        uploadQueue.push({
-          blob,
-          pairId,
-          skewMs,
-          targetSessionId: sessionId,
-          attempt: 0,
-        });
-        updateUploadQueueUI();
-        pumpUploadQueue();
+        canvas = grabVideoFrame();
       } catch (err) {
-        playShutterClick(false);
-        flashEl.classList.add("error");
-        setTimeout(() => flashEl.classList.remove("error"), 220);
-        showToast("Capture failed", { sub: err.message, tone: "error" });
-      } finally {
-        isCapturing = false;
-        updateShutterButton();
+        showCaptureError(err);
+        return;
       }
+      inFlightEncodes += 1;
+      playShutterClick(true);
+      try { navigator.vibrate?.(15); } catch (_) {}
+      flashEl.classList.add("firing");
+      setTimeout(() => flashEl.classList.remove("firing"), 180);
+      updateUploadQueueUI();
+      // The photo belongs to the part open now, even if the user moves on before it is encoded
+      encodeAndEnqueue(canvas, { pairId, skewMs, targetSessionId: sessionId });
     }
 
     async function setTorch(enable) {
@@ -2405,7 +2442,7 @@
       if (!sessionId) return;
       if (triggerBtn) {
         triggerBtn.disabled = true;
-        triggerBtn.textContent = (uploadQueue.length + activeUploadWorkers > 0) ? "Finishing Uploads…" : "Starting Build…";
+        triggerBtn.textContent = (pendingPhotoCount() > 0) ? "Finishing Uploads…" : "Starting Build…";
       }
       try {
         await waitForPendingUploads();
@@ -2442,7 +2479,7 @@
       if (!sessionId) return;
       if (!isAutoReconEnabled()) {
         btnFinishBuild.disabled = true;
-        if (uploadQueue.length + activeUploadWorkers > 0) {
+        if (pendingPhotoCount() > 0) {
           btnFinishBuild.textContent = "Finishing Uploads…";
           await waitForPendingUploads();
         }
@@ -2498,7 +2535,7 @@
     btnLockAeAf.addEventListener("click", toggleAeAfLock);
 
     btnTrigger.addEventListener("click", () => {
-      if (isCapturing) return;
+      if (isCaptureSaturated()) return;
       shotSequence += 1;
       const uid = `shot_${nodeBootTag}_${Date.now().toString(36)}_${String(shotSequence).padStart(3, "0")}`;
       captureAndUpload(uid, 0);

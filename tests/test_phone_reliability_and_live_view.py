@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime
 import io
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -279,4 +280,101 @@ assert.strictEqual(d({ expanded: false, wasOnline: false, online: false, offline
 """
     logic = REPO / "frontend" / "assets" / "phone_connect_logic.js"
     res = subprocess.run([node, "-e", js, str(logic)], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_phone_capture_pipeline_does_not_wait_for_encoding() -> None:
+    """Runs the /phone capture functions in node with a fake camera, canvas and network."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    html = (REPO / "frontend" / "phone.html").read_text(encoding="utf-8")
+    shutter_css = re.search(r"button\.shutter \{([^}]*)\}", html)
+    assert shutter_css and "touch-action: manipulation" in shutter_css.group(1)
+    assert "isCapturing" not in html
+
+    consts = re.findall(r"^    const (?:MAX_INFLIGHT|MAX_PENDING|UPLOAD)_\w+ = \d+;$", html, re.M)
+    assert len(consts) == 4
+    names = (
+        "pendingPhotoCount", "isCaptureSaturated", "updateShutterButton", "updateUploadQueueUI",
+        "waitForPendingUploads", "notifyIfUploadsIdle", "scheduleSyncedCapture", "runUploadWorker",
+        "pumpUploadQueue", "showCaptureError", "grabVideoFrame", "encodeFrame", "encodeAndEnqueue", "captureAndUpload",
+    )
+    functions = []
+    for name in names:
+        found = re.search(rf"^    (?:async )?function {name}\(.*?^    \}}$", html, re.M | re.S)
+        assert found, f"missing {name}()"
+        functions.append(found.group(0))
+
+    js = r"""
+const assert = require("assert");
+const el = () => ({ classList: { add() {}, remove() {} } });
+const btnTrigger = el(), flashEl = el(), shotPill = el(), pill = el();
+const encodes = [], uploads = [], toasts = [], canvases = [];
+const document = {
+  getElementById: () => pill,
+  createElement: () => {
+    const c = { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toBlob: (cb) => encodes.push(cb) };
+    canvases.push(c);
+    return c;
+  },
+};
+const video = { videoWidth: 3840, videoHeight: 2160 }, stream = {}, cameraStarted = true, clockOffsetMs = 0;
+const uploadQueue = [], freeCaptureCanvases = [];
+let sessionId = "part_a", shotsTaken = 0, failedUploadsCount = 0, uploadIdleResolvers = [];
+let activeUploadWorkers = 0, inFlightEncodes = 0;
+const playShutterClick = () => {}, updateFinishButton = () => {}, showToast = (msg) => toasts.push(msg);
+const uploadSingleFrameTask = (item) => new Promise((done) => uploads.push({ item, done: () => done({}) }));
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(5); assert(ok(), String(ok)); };
+"""
+    js += "\n".join(consts + functions)
+    js += r"""
+(async () => {
+  // The shutter is ready again as soon as a frame is grabbed, until three are being encoded
+  captureAndUpload("s1", 0);
+  assert.strictEqual(btnTrigger.disabled, false);
+  captureAndUpload("s2", 0);
+  scheduleSyncedCapture("s3", Date.now());
+  assert.deepStrictEqual([inFlightEncodes, btnTrigger.disabled, btnTrigger.textContent], [3, true, "Saving Burst…"]);
+  captureAndUpload("dropped", 0);
+  assert.deepStrictEqual([inFlightEncodes, toasts.length], [3, 1]);
+
+  // Finishing waits for encodes, and a photo stays with the part it was taken for
+  let idle = false;
+  waitForPendingUploads().then(() => { idle = true; });
+  sessionId = "part_b";
+  await until(() => encodes.length === 3);
+  assert.strictEqual(idle, false);
+  encodes.shift()({});
+  await until(() => uploads.length === 1);
+  assert.deepStrictEqual([uploads[0].item.pairId, uploads[0].item.targetSessionId], ["s1", "part_a"]);
+  assert.strictEqual(btnTrigger.disabled, false);
+
+  // A failed encode frees its canvas and, as the last pending photo, still lets Finish continue
+  encodes.shift()({});
+  await until(() => uploads.length === 2);
+  uploads.splice(0).forEach((u) => u.done());
+  await until(() => activeUploadWorkers === 0);
+  assert.strictEqual(idle, false);
+  encodes.shift()(null);
+  await until(() => idle);
+  assert.deepStrictEqual([inFlightEncodes, freeCaptureCanvases.length, failedUploadsCount], [0, 3, 1]);
+  assert.strictEqual(toasts.at(-1), "Capture failed");
+
+  // With the Mac stalled, capture stops at 24 pending photos, then resumes when one is saved
+  for (let n = 1; n <= 24; n++) {
+    captureAndUpload(`b${n}`, 0);
+    await until(() => encodes.length === 1);
+    encodes.shift()({});
+    await until(() => inFlightEncodes === 0);
+  }
+  assert.deepStrictEqual([pendingPhotoCount(), uploads.length, btnTrigger.disabled], [24, 3, true]);
+  assert.strictEqual(canvases.length, 3);
+  uploads.shift().done();
+  await until(() => btnTrigger.disabled === false);
+  assert.strictEqual(pendingPhotoCount(), 23);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
     assert res.returncode == 0, res.stderr
