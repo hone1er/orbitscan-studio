@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
 
 ### Fixed
+- **Scans with LiDAR depth build again.** Depth maps from the iPhone were not turned the same way as the photos, so the 3D engine rejected every photo with "The sample is not supported" and the build failed at any detail level. A depth map that still doesn't fit is now left out instead of costing you the photo.
+- `start_orbitscan.sh` rebuilds the 3D engine after an update. Before, it kept using the old one.
 - A CAD rebuild that failed its checks no longer shows as "Rebuilt CAD Ready". Studio says the scan is still good and offers to print it.
 - A change you asked for and accepted is now used for printing and extensions even when it differs from the scan on purpose.
 - Scans sized from one measured dimension are no longer described to the AI as calibrated by the mat.
