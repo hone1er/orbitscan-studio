@@ -82,7 +82,7 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 
 1. Join an inner rail `04a1` to each side of the pedestal `01`: 4 `m4_14` pins per side.
 2. Join an outer rail `04a2` to the end of each inner rail: 4 `m4_14` pins per side.
-3. Fit the four roller pods `04d`, one at each corner, with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
+3. Fit the four roller pods `04d`, one at each corner, each with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
 4. Fix a tower to the end of each side, with 4 `m4_23` pins each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 5. Stick on the rubber feet if you have them, then turn the frame the right way up.
 

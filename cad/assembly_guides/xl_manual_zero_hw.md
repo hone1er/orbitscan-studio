@@ -31,9 +31,9 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 2. Join an outer rail `04a2` to the end of each inner rail: 4 `m4_14` pins per side.
 
    ![An outer rail 04a2 slides onto the end of each inner rail, with four m4_14 pins per side](images/xl_manual/2-2.png)
-3. Fit the four roller pods `04d`, one at each corner, with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
+3. Fit the four roller pods `04d`, one at each corner, each with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
 
-   ![The four roller pods 04d at the corners of the frame. Left-handed and right-handed pods sit diagonally opposite each other](images/xl_manual/2-3.png)
+   ![The four roller pods 04d at the corners of the frame. The two left-handed pods sit diagonally across from each other, and so do the two right-handed ones](images/xl_manual/2-3.png)
 4. Fix a tower to the end of each side, with 4 `m4_23` pins each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 
    ![The two towers are pinned from below with m4_23 pins. Right way up, with the motor bay facing away, 04b is on the right and 04c on the left](images/xl_manual/2-4.png)
