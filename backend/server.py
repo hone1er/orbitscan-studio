@@ -76,6 +76,7 @@ from backend import extensions
 from backend.extensions import router as extensions_router
 from backend.focus_stack import focus_stack_files
 from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
+from backend import mesh_edit_sessions
 from backend.mesh_metrology import calibrate_and_export_mesh, rescale_session_mesh
 from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
 from backend import notifier
@@ -1253,6 +1254,8 @@ app.include_router(extensions_router)
 app.include_router(pipelines_router)
 app.include_router(notifier_router)
 app.include_router(cad_agent_router)
+mesh_edit_sessions.bind(session_dir=_session_dir, broadcast=hub.broadcast)
+app.include_router(mesh_edit_sessions.router)
 
 
 @app.get("/api/health")
@@ -2515,6 +2518,7 @@ async def delete_session(session_id: str) -> Dict:
         await cancel_jobs_for_scan(session_id)
     except Exception:
         pass
+    mesh_edit_sessions.forget_session(session_id)
 
     # Stop any running auto-scan for this session
     auto = hub.auto_scans.get(session_id)
@@ -2974,6 +2978,7 @@ async def import_existing_mesh(
         data["reconstruction"] = job
         _save_session(session_id, data)
 
+    await mesh_edit_sessions.scan_changed(session_id)
     await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {
@@ -3707,14 +3712,19 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail="measured_mm must be a number") from exc
 
-    try:
-        result = await asyncio.to_thread(
-            rescale_session_mesh,
-            out_dir,
-            known_dimension_mm=known_mm,
-            axis=axis,
-            measured_mm=measured_mm,
+    def _rescale(edited_stl: Optional[Path]) -> Dict[str, Any]:
+        done = rescale_session_mesh(
+            out_dir, known_dimension_mm=known_mm, axis=axis, measured_mm=measured_mm, measure_stl=edited_stl
         )
+        # Invalidate stale derived outputs (print_ready_cad_mm.stl, rebuilt_cad_mm.*, etc.) so downstream
+        # slicers, extensions, and CAD agents never receive the pre-rescale size!
+        invalidated = _invalidate_derived_outputs(out_dir)
+        if invalidated:
+            done["invalidated_stale_outputs"] = invalidated
+        return done
+
+    try:
+        result = await asyncio.to_thread(mesh_edit_sessions.rescale_with_edits, sdir, _rescale)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -3727,18 +3737,13 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
         except ValueError:
             pass
 
-    # Invalidate stale derived outputs (print_ready_cad_mm.stl, rebuilt_cad_mm.*, etc.) so downstream
-    # slicers, extensions, and CAD agents never receive the pre-rescale size!
-    invalidated = await asyncio.to_thread(_invalidate_derived_outputs, out_dir)
-    if invalidated:
-        result["invalidated_stale_outputs"] = invalidated
-
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         data["metrology"] = report
         for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
             data.pop(stale_key, None)
         _save_session(session_id, data)
+    await mesh_edit_sessions.scan_changed(session_id)
     await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return result
@@ -3767,6 +3772,27 @@ async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...
     return {**result, "stl_url": best["url"], "source": best["source"]}
 
 
+async def _clean_up_model(session_id: str, input_name: str = "calibrated_part_mm.stl", **options: Any) -> Dict:
+    """Run CAD Cleanup on the edited part if there is one, otherwise on the scan, and save the report."""
+    out_dir = _session_dir(session_id) / "output"
+    clean = functools.partial(cleanup_scan_for_cad_print, **options)
+    artifacts = f"/api/sessions/{session_id}/artifacts"
+    if input_name in ("calibrated_part_mm.stl", "print_ready_cad_mm.stl", "edited_part_mm.stl"):
+        report = await mesh_edit_sessions.clean_up_edit(session_id, clean)
+        if report is not None:
+            # Kept in the edit history, not as `cad_cleanup`: undoing it must leave nothing behind.
+            return {**report, "download_url": f"{artifacts}/edited_part_mm.stl"}
+    out_stl = out_dir / "print_ready_cad_mm.stl"
+    report = await asyncio.to_thread(clean, out_dir / input_name, out_stl)
+    report["download_url"] = f"{artifacts}/{out_stl.name}"
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["cad_cleanup"] = report
+        _save_session(session_id, data)
+    await mesh_edit_sessions.scan_changed(session_id)
+    return report
+
+
 @app.post("/api/sessions/{session_id}/cad-cleanup")
 async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
     """Run Taubin volume-preserving denoising, orthogonal planar snapping, and metric screw-hole re-boring."""
@@ -3790,26 +3816,17 @@ async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Bod
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="taubin_iterations must be an integer") from exc
 
-    out_stl = sdir / "output" / "print_ready_cad_mm.stl"
     try:
-        report = await asyncio.to_thread(
-            cleanup_scan_for_cad_print,
-            in_stl,
-            out_stl,
+        report = await _clean_up_model(
+            session_id,
+            input_name,
             taubin_iterations=taubin_iters,
             snap_planes=bool(payload.get("snap_planes", True)),
             rebore_metric_holes=bool(payload.get("rebore_metric_holes", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
-
-    async with hub.session_lock(session_id):
-        data = _load_session(session_id)
-        data["cad_cleanup"] = report
-        _save_session(session_id, data)
-    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    await hub.broadcast(session_id, {"type": "session_updated", "session": _load_session(session_id)})
     return report
 
 
@@ -3861,6 +3878,7 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
         data.pop("cad_cleanup", None)
         data["dual_pass_stitch"] = report
         _save_session(session_id, data)
+    await mesh_edit_sessions.scan_changed(session_id)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return report
 
@@ -4961,6 +4979,7 @@ async def _run_reconstruction_pipeline(
             )
             data["reconstruction"] = job
             _save_session(session_id, data)
+        await mesh_edit_sessions.scan_changed(session_id)
         await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
 
         # Notify via macOS Notification Center, ntfy, and webhooks even if the browser is closed
@@ -5083,23 +5102,12 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
 
     # 1. Run Scan-to-Print CAD Feature Cleanup automatically if calibrated_part_mm.stl exists
     in_stl = sdir / "output" / "calibrated_part_mm.stl"
-    out_stl = sdir / "output" / "print_ready_cad_mm.stl"
     cad_report = None
     if in_stl.exists():
         try:
-            cad_report = await asyncio.to_thread(
-                cleanup_scan_for_cad_print,
-                in_stl,
-                out_stl,
-                taubin_iterations=6,
-                snap_planes=True,
-                rebore_metric_holes=False,
+            cad_report = await _clean_up_model(
+                session_id, taubin_iterations=6, snap_planes=True, rebore_metric_holes=False
             )
-            cad_report["download_url"] = f"/api/sessions/{session_id}/artifacts/{out_stl.name}"
-            async with hub.session_lock(session_id):
-                d = _load_session(session_id)
-                d["cad_cleanup"] = cad_report
-                _save_session(session_id, d)
         except Exception as exc:
             cad_report = {"error": str(exc)}
 

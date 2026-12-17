@@ -226,6 +226,8 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
     ),
 }
 
+MAX_MARKUP_PNG_BYTES = 15 * 1024 * 1024
+
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOB_TASKS: Dict[str, asyncio.Task] = {}
 _ACTIVE_JOB_TASK: Optional[asyncio.Task] = None
@@ -1471,6 +1473,25 @@ def _encode_image_attachments(image_paths: Optional[Sequence[Path]] = None) -> l
     return out
 
 
+def _decode_png_base64(raw: str) -> bytes:
+    """Decode a PNG sent as base64 or as a data URL. Raises HTTPException when it isn't one."""
+    if raw.startswith("data:"):
+        _, comma, raw = raw.partition(",")
+        if not comma:
+            raise HTTPException(status_code=400, detail="Malformed data URL for the annotated image.")
+    if len(raw) > 4 * (MAX_MARKUP_PNG_BYTES // 3 + 1):
+        raise HTTPException(status_code=413, detail="Annotated PNG exceeds 15 MB limit.")
+    try:
+        png = base64.b64decode(raw, validate=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 image data: {exc}") from exc
+    if len(png) > MAX_MARKUP_PNG_BYTES:
+        raise HTTPException(status_code=413, detail="Annotated PNG exceeds 15 MB limit.")
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(status_code=400, detail="Annotated image must be a valid PNG.")
+    return png
+
+
 def _error_text(exc: BaseException) -> str:
     """Network errors often have no message of their own; a failed job must still say what went wrong."""
     return str(exc) or f"Connection problem ({type(exc).__name__})"
@@ -1485,6 +1506,7 @@ async def _call_ai_provider_for_cad_script(
     user_prompt: str,
     image_paths: Optional[Sequence[Path]] = None,
     brief_thinking: bool = False,
+    json_answer: bool = False,
 ) -> str:
     """Call configured Cloud or Local AI provider to generate or revise a parametric CAD script.
 
@@ -1492,6 +1514,7 @@ async def _call_ai_provider_for_cad_script(
     provider's native multimodal format so the model directly sees red/yellow/cyan callout circles.
     Local servers that reject image inputs automatically fall back once to text-only.
     `brief_thinking` limits how long Gemini reasons before it answers; other providers ignore it.
+    `json_answer` makes Ollama answer in JSON, which small local models need; other providers ignore it.
     """
     spec = PROVIDER_SPECS[provider_id]
     eff_url = _validate_provider_url(provider_id, base_url)
@@ -1585,11 +1608,13 @@ async def _call_ai_provider_for_cad_script(
             user_msg: Dict[str, Any] = {"role": "user", "content": user_prompt}
             if img_attachments:
                 user_msg["images"] = [b64 for _, b64 in img_attachments]
+            json_format = {"format": "json"} if json_answer else {}
             resp = await client.post(
                 f"{eff_url}/api/chat",
                 json={
                     "model": model,
                     "stream": False,
+                    **json_format,
                     "messages": [
                         {"role": "system", "content": system_prompt},
                         user_msg,
@@ -1603,6 +1628,7 @@ async def _call_ai_provider_for_cad_script(
                     json={
                         "model": model,
                         "stream": False,
+                        **json_format,
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_prompt},
@@ -4216,20 +4242,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     markup_report: Dict[str, Any] = {"callout_count": 0, "callouts": []}
 
     if raw_b64:
-        if raw_b64.startswith("data:"):
-            comma_idx = raw_b64.find(",")
-            if comma_idx < 0:
-                raise HTTPException(status_code=400, detail="Malformed data URL for annotated_png_base64.")
-            raw_b64 = raw_b64[comma_idx + 1 :]
-        try:
-            png_bytes = base64.b64decode(raw_b64, validate=True)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid base64 image data: {exc}") from exc
-        if len(png_bytes) > 15 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Annotated PNG exceeds 15 MB limit.")
-        if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise HTTPException(status_code=400, detail="Annotated image must be a valid PNG.")
-
+        png_bytes = _decode_png_base64(raw_b64)
         markup_png_path = ensure_within_dir(job_dir, job_dir / f"annotated_markup_{revision_num}.png")
         markup_png_path.write_bytes(png_bytes)
 
