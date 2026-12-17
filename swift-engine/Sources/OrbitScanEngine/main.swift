@@ -28,6 +28,8 @@ struct DepthSidecarMeta: Codable {
     var width: Int
     var height: Int
     var gravity: [Double]?
+    /// EXIF orientation of the original photo, set by the server when it stages an already upright copy.
+    var orientation: Int?
 }
 
 func emitJSON(_ dict: [String: Any]) {
@@ -149,7 +151,7 @@ func parseArgs() -> EngineOptions? {
 final class VisionMaskGenerator {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    func loadOrientedImageAndMetadata(url: URL, maxImageDim: Int = 0) -> (CVPixelBuffer, CIImage?, [String: Any])? {
+    func loadOrientedImageAndMetadata(url: URL, maxImageDim: Int = 0) -> (CVPixelBuffer, CIImage?, [String: Any], Int)? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return nil
         }
@@ -157,10 +159,12 @@ final class VisionMaskGenerator {
         var metadata: [String: Any] = [:]
         var origW = 0
         var origH = 0
+        var orientation = 1
         if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
             metadata = props
             origW = (props[kCGImagePropertyPixelWidth as String] as? Int) ?? 0
             origH = (props[kCGImagePropertyPixelHeight as String] as? Int) ?? 0
+            orientation = (props[kCGImagePropertyOrientation as String] as? Int) ?? 1
             // Pixels are rendered upright, so reset Orientation to 1
             metadata[kCGImagePropertyOrientation as String] = 1
             if var tiff = metadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
@@ -237,7 +241,7 @@ final class VisionMaskGenerator {
             bounds: CGRect(x: 0, y: 0, width: width, height: height),
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )
-        return (pixelBuffer, ciImg, metadata)
+        return (pixelBuffer, ciImg, metadata, orientation)
     }
 
     @available(macOS 14.0, *)
@@ -412,19 +416,37 @@ final class VisionMaskGenerator {
     }
 }
 
-func loadDepthFloat32PixelBuffer(binURL: URL, width: Int, height: Int) -> CVPixelBuffer? {
-    guard let data = try? Data(contentsOf: binURL),
+/// The depth map as the sensor wrote it, turned the same way as the upright photo.
+/// RealityKit rejects a whole photo when its depth map has a different shape, so a map that cannot match returns nil.
+func loadDepthFloat32PixelBuffer(
+    binURL: URL, width: Int, height: Int, orientation: Int, imageWidth: Int, imageHeight: Int
+) -> CVPixelBuffer? {
+    guard width > 0, height > 0, imageWidth > 0, imageHeight > 0,
+          let data = try? Data(contentsOf: binURL),
           data.count == width * height * MemoryLayout<Float32>.size else {
         return nil
     }
+    func sameShape(_ w: Int, _ h: Int) -> Bool {
+        let depthAspect = Double(w) / Double(h)
+        let imageAspect = Double(imageWidth) / Double(imageHeight)
+        return abs(depthAspect / imageAspect - 1.0) < 0.02
+    }
+    // Orientations 5...8 swap width and height. A map that already has the photo's shape was turned before it got here.
+    let turned = (5...8).contains(orientation)
+    let exif = turned && sameShape(width, height) && !sameShape(height, width) ? 1 : orientation
+    let swaps = (5...8).contains(exif)
+    let outW = swaps ? height : width
+    let outH = swaps ? width : height
+    guard sameShape(outW, outH) else { return nil }
+
     var pb: CVPixelBuffer?
     let attrs: [String: Any] = [
         kCVPixelBufferIOSurfacePropertiesKey as String: [:]
     ]
     let status = CVPixelBufferCreate(
         kCFAllocatorDefault,
-        width,
-        height,
+        outW,
+        outH,
         kCVPixelFormatType_DepthFloat32,
         attrs as CFDictionary,
         &pb
@@ -435,16 +457,25 @@ func loadDepthFloat32PixelBuffer(binURL: URL, width: Int, height: Int) -> CVPixe
 
     guard let dstBase = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
     let dstBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-    let srcBytesPerRow = width * MemoryLayout<Float32>.size
 
     data.withUnsafeBytes { rawBuf in
-        guard let srcBase = rawBuf.baseAddress else { return }
-        for row in 0..<height {
-            memcpy(
-                dstBase.advanced(by: row * dstBytesPerRow),
-                srcBase.advanced(by: row * srcBytesPerRow),
-                srcBytesPerRow
-            )
+        let src = rawBuf.bindMemory(to: Float32.self)
+        for y in 0..<outH {
+            let dstRow = dstBase.advanced(by: y * dstBytesPerRow).assumingMemoryBound(to: Float32.self)
+            for x in 0..<outW {
+                let (sx, sy): (Int, Int)
+                switch exif {
+                case 2: (sx, sy) = (width - 1 - x, y)
+                case 3: (sx, sy) = (width - 1 - x, height - 1 - y)
+                case 4: (sx, sy) = (x, height - 1 - y)
+                case 5: (sx, sy) = (y, x)
+                case 6: (sx, sy) = (y, height - 1 - x)
+                case 7: (sx, sy) = (width - 1 - y, height - 1 - x)
+                case 8: (sx, sy) = (width - 1 - y, x)
+                default: (sx, sy) = (x, y)
+                }
+                dstRow[x] = src[sy * width + sx]
+            }
         }
     }
     return pixelBuffer
@@ -468,13 +499,15 @@ struct AugmentedSampleSequence: Sequence {
         let maskGen = VisionMaskGenerator()
         var index: Int = 0
         var maskedCount: Int = 0
+        var depthSeen: Int = 0
+        var depthUsed: Int = 0
 
         mutating func next() -> PhotogrammetrySample? {
             while index < urls.count {
                 let currentIdx = index
                 let url = urls[currentIdx]
                 index += 1
-                guard let (imgBuffer, ciImg, metadata) = maskGen.loadOrientedImageAndMetadata(url: url, maxImageDim: maxImageDim) else {
+                guard let (imgBuffer, ciImg, metadata, exifOrientation) = maskGen.loadOrientedImageAndMetadata(url: url, maxImageDim: maxImageDim) else {
                     continue
                 }
                 var sample = PhotogrammetrySample(id: currentIdx, image: imgBuffer)
@@ -495,13 +528,28 @@ struct AugmentedSampleSequence: Sequence {
                     let metaURL = inputDir.appendingPathComponent("\(stem)_depth.json")
                     if let metaData = try? Data(contentsOf: metaURL),
                        let meta = try? JSONDecoder().decode(DepthSidecarMeta.self, from: metaData) {
-                        if let depthPB = loadDepthFloat32PixelBuffer(binURL: binURL, width: meta.width, height: meta.height) {
+                        depthSeen += 1
+                        if let depthPB = loadDepthFloat32PixelBuffer(
+                            binURL: binURL,
+                            width: meta.width,
+                            height: meta.height,
+                            orientation: meta.orientation ?? exifOrientation,
+                            imageWidth: CVPixelBufferGetWidth(imgBuffer),
+                            imageHeight: CVPixelBufferGetHeight(imgBuffer)
+                        ) {
                             sample.depthDataMap = depthPB
+                            depthUsed += 1
                         }
                         if let g = meta.gravity, g.count == 3 {
                             sample.gravity = CMAcceleration(x: g[0], y: g[1], z: g[2])
                         }
                     }
+                }
+                if index == urls.count && depthUsed < depthSeen {
+                    emitJSON([
+                        "event": "notice",
+                        "message": "LiDAR depth did not match the photo for \(depthSeen - depthUsed)/\(depthSeen) frames; using those photos without depth"
+                    ])
                 }
                 if index == urls.count && useVisionMask {
                     emitJSON([

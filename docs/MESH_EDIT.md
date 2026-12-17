@@ -55,6 +55,8 @@ describe_selection(stl: Path, selection: dict) -> dict   # facts for the AI: siz
 apply_operations(src: Path, dst: Path, operations: list[dict]) -> dict   # raises MeshEditError; writes dst only on success
 ```
 
+`describe_selection` returns `size_mm` `[x, y, z]`, `center` `[x, y, z]` (a point on the surface), `normal` `[x, y, z]` (average, pointing out), `is_flat`, and `plane` (`{"point", "normal"}`, or `null` when no plane fits).
+
 `apply_operations` returns `dimensions_before_mm`, `dimensions_after_mm`, `volume_removed_cm3`, `volume_added_cm3`, `pieces_dropped`, `is_watertight` and `warnings`.
 
 ## HTTP
@@ -64,10 +66,12 @@ All changes need the same access check as the CAD agent's changes.
 | Request | Body | Answer |
 | :--- | :--- | :--- |
 | `GET /api/sessions/{id}/mesh-edit` | | State |
-| `POST /api/sessions/{id}/mesh-edit/preview` | `base_version`, and either `operations`, or `instructions` with optional `selections` and `image_png_base64` | `202` + state with `pending` |
+| `POST /api/sessions/{id}/mesh-edit/preview` | `base_version`, and either `operations`, or `instructions` with optional `selections`, `image_png_base64` and `reply_to` | `202` + state with `pending` |
 | `POST /api/sessions/{id}/mesh-edit/accept` | `edit_id` | State |
 | `POST /api/sessions/{id}/mesh-edit/discard` | `edit_id` | State |
 | `POST /api/sessions/{id}/mesh-edit/undo` | | State |
+
+To answer a question, send `preview` again with `reply_to` set to the `edit_id` and the answer in `instructions`. The server keeps the earlier request, selections and picture.
 
 State:
 
@@ -75,6 +79,8 @@ State:
 {
   "version": 2,
   "model_url": "/api/sessions/ID/artifacts/edited_part_mm.stl",
+  "previous_model_url": null,
+  "notice": null,
   "has_real_size": true,
   "can_undo": true,
   "history": [{ "version": 1, "summary": "Removed the circled area" }],
@@ -91,6 +97,15 @@ State:
 }
 ```
 
+- `version` goes up on every change to the model, including undo, rescale and rebuild, and never goes back. `history[].version` is the number that edit was given.
+- When the scan is rebuilt, replaced or stitched, earlier edits no longer fit it. The new scan becomes the model, the edited one stays at `previous_model_url`, and `notice` says so.
+
 Every change of state is also broadcast on the session WebSocket as `{"type": "mesh_edit_updated", "mesh_edit": STATE}`. A `base_version` that is no longer current gives `409`.
 
-The accepted model is `output/edited_part_mm.stl`. Printing, extensions and the CAD agent use it in place of the scan it was made from.
+The accepted model is `output/edited_part_mm.stl`. Printing, extensions and the CAD agent use it in place of the scan it was made from. If a project also has a rebuilt CAD model, the newer of the two is used.
+
+Rescaling scales the edited part, its undo steps and the stored operations. CAD Cleanup on an edited part is one more edit that can be undone.
+
+## Plain words
+
+The AI answers with operations, sizes and references such as `"at": "S1"` (the first selection) or `"bottom"`, never with coordinates. The server fills in the real points and then checks the result. This needs a provider Studio calls directly (Gemini, OpenAI, Claude API, Ollama and so on). Circle and tap edits work without one.
