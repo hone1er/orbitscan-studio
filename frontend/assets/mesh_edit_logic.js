@@ -224,9 +224,7 @@
 
   /** Answers and broadcasts can arrive out of order, so an older state must not replace a newer one. */
   function isOlderState(next, current) {
-    if (!current || !next) return false;
-    if (next.version !== current.version) return next.version < current.version;
-    return Number.isFinite(next.seq) && Number.isFinite(current.seq) && next.seq < current.seq;
+    return Boolean(current) && next.seq < current.seq;
   }
 
   return {

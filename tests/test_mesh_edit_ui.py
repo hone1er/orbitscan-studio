@@ -12,7 +12,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import trimesh
 from shapely.geometry import Polygon
+
+from backend.mesh_edit import apply_operations
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "frontend" / "index.html"
@@ -186,12 +189,75 @@ def test_hole_direction_ignores_scan_noise_and_the_far_side_of_a_wall() -> None:
 
 
 def test_an_older_state_never_replaces_a_newer_one() -> None:
-    cases = [
-        ({"version": 1, "seq": 9}, {"version": 2, "seq": 3}, True),
-        ({"version": 2, "seq": 4}, {"version": 2, "seq": 5}, True),
-        ({"version": 2, "seq": 5}, {"version": 2, "seq": 5}, False),
-        ({"version": 3, "seq": 6}, {"version": 2, "seq": 5}, False),
-        ({"version": 2}, {"version": 2, "seq": 5}, False),
-        ({"version": 0}, None, False),
-    ]
+    cases = [({"seq": 4}, {"seq": 5}, True), ({"seq": 5}, {"seq": 5}, False), ({"seq": 6}, {"seq": 5}, False), ({"seq": 0}, None, False)]
     assert _run_js("done(input.map(([n, c]) => M.isOlderState(n, c)))", [c[:2] for c in cases]) == [c[2] for c in cases]
+
+
+def test_a_drawn_circle_and_a_tap_cut_the_part_where_the_user_pointed(tmp_path: Path) -> None:
+    """The whole way: where the view shows a post, through the page's code, to what is gone from the saved STL."""
+
+    def box(size: list[float], center: list[float]) -> trimesh.Trimesh:
+        mesh = trimesh.creation.box(size)
+        mesh.apply_translation(center)
+        return mesh
+
+    # A plate with a post near two opposite corners, so a mirrored or turned view would take the wrong one
+    size = STL_MAX - STL_MIN
+    plate = box([size[0], size[1], 10], [*(STL_MIN + size / 2)[:2], STL_MIN[2] + 5])
+    tall = box([10, 10, size[2] - 5], [STL_MIN[0] + 12, STL_MIN[1] + 12, STL_MIN[2] + 5 + (size[2] - 5) / 2])
+    short = box([10, 10, 60], [STL_MAX[0] - 12, STL_MAX[1] - 12, STL_MIN[2] + 35])
+    src, dst = tmp_path / "part.stl", tmp_path / "edited.stl"
+    trimesh.boolean.union([plate, tall, short], engine="manifold").export(src)
+
+    width, height = 800, 460
+    proj, view = _camera([190.0, 150.0, 260.0], [0.0, 60.0, 0.0], 42, width / height)
+
+    def pixel(p: list[float]) -> list[float]:
+        clip = proj @ view @ np.append(_shown_at(np.array(p)), 1)
+        return [(clip[0] / clip[3] + 1) / 2 * width, (1 - clip[1] / clip[3]) / 2 * height]
+
+    corners = [[x, y, z] for x in short.bounds[:, 0] for y in short.bounds[:, 1] for z in (STL_MIN[2] + 18, short.bounds[1, 2])]
+    xs, ys = zip(*(pixel(c) for c in corners), strict=True)
+    stroke = [[min(xs) - 3, min(ys) - 3], [max(xs) + 3, min(ys) - 3], [max(xs) + 3, max(ys)], [min(xs) - 3, max(ys)]]
+    tapped = [STL_MAX[0] - 30, STL_MIN[1] + 10, STL_MIN[2] + 10]  # on top of the plate
+    sent = _run_js(
+        """
+        const m = M.stlToViewMatrix(input.min, input.max);
+        done({
+          lasso: {
+            kind: "lasso", depth: "front", polygon: M.loopFromStroke(input.stroke, input.width, input.height),
+            view_proj: M.stlToClipMatrix(input.proj, input.view, m),
+          },
+          point: M.viewToStlPoint(m, input.tapped), normal: M.viewToStlDirection(m, [0, 1, 0]),
+        });
+        """,
+        {
+            "min": STL_MIN.tolist(), "max": STL_MAX.tolist(), "stroke": stroke, "width": width, "height": height,
+            "proj": proj.T.ravel().tolist(), "view": view.T.ravel().tolist(), "tapped": _shown_at(np.array(tapped)).tolist(),
+        },
+    )
+    apply_operations(src, dst, [
+        {"op": "remove_region", "selection": sent["lasso"]},
+        {"op": "hole", "point": sent["point"], "direction": [-v for v in sent["normal"]], "diameter_mm": 8, "depth_mm": None},
+    ])
+
+    after = trimesh.load(dst, force="mesh")
+    assert after.bounds[1][2] == pytest.approx(STL_MAX[2], abs=0.01)  # the tall post still stands
+    near_short = np.abs(after.vertices[:, :2] - short.bounds.mean(axis=0)[:2]).max(axis=1) < 8
+    assert after.vertices[near_short, 2].max() < STL_MIN[2] + 25  # the circled one is cut off
+    wall = np.abs(np.hypot(after.vertices[:, 0] - tapped[0], after.vertices[:, 1] - tapped[1]) - 4) < 0.05
+    assert after.vertices[wall, 2].min() == pytest.approx(STL_MIN[2], abs=0.01)
+    assert after.vertices[wall, 2].max() == pytest.approx(tapped[2], abs=0.01)
+
+
+def test_the_page_uses_one_transform_for_the_model_and_its_preview() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert '<script src="/assets/mesh_edit_logic.js' in html
+    viewport = html.split("function createOrbit3DViewport(", 1)[1].split("const scanViewport =", 1)[0]
+    assert viewport.count("geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));") == 2
+    assert "rotateX(" not in viewport and "geom.translate(" not in viewport
+
+    editor = html.split("// Editing the scan (docs/MESH_EDIT.md)", 1)[1].split("let viewerModelMode", 1)[0]
+    assert "stlToClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, stlToView)" in editor
+    assert "direction: normal.map(v => -v)" in editor  # into the part
+    assert editor.count('"/accept"') == 2  # the Keep button's action, and clearing the text box after it

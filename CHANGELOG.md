@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The 3D view can show a grid.
 - **The CAD model has its own 3D view.** The Scan tab always shows your scan, and the Mesh → CAD tab shows the rebuilt part next to the conversion form, with its own measuring tool and a switch to compare it with the raw scan.
 - **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
+- **Edit a scan directly.** In the Scan tab's 3D view, choose **Edit**, then draw a circle around something to remove it, or tap a spot and give a hole size. Or say what you want, if you have an AI connected. Studio shows the result first, with what is taken away in red and what is added in green, and changes nothing until you press **Keep**. Every edit can be undone. Works with a mouse, a finger or Apple Pencil.
 
 ### Fixed
 - **Scans with LiDAR depth build again.** Depth maps from the iPhone were not turned the same way as the photos, so the 3D engine rejected every photo with "The sample is not supported" and the build failed at any detail level. A depth map that still doesn't fit is now left out instead of costing you the photo.
