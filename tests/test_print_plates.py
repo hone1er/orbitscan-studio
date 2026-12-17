@@ -349,10 +349,12 @@ def test_remote_bambu_deeplink_and_signed_3mf_auth_gate(monkeypatch: pytest.Monk
         signed = make_signed_download_params(token, path, items)
         assert client.get(path, params=[*items, *signed.items()]).status_code == 401
 
-    # Remote callers cannot open a slicer window on the Studio computer through the mat route
-    r = client.post("/api/calibration-mat/open-in-slicer", json={"launch_mode": "local"}, headers=auth)
-    assert r.status_code == 403
+    # Remote callers cannot open a slicer window on the Studio computer through either route
+    for url in (f"{kit}/open-in-slicer", "/api/calibration-mat/open-in-slicer"):
+        assert client.post(url, json={"plate": 1, "launch_mode": "local"}, headers=auth).status_code == 403
+        assert client.post(url, json={"plate": 1, "slicer": "orca_slicer"}, headers=auth).status_code == 403
     assert client.post(f"{kit}/open-in-slicer", json={"launch_mode": "nope"}, headers=auth).status_code == 400
+    assert client.post(f"{kit}/open-in-slicer", json={"plate": "abc"}, headers=auth).status_code == 400
 
 
 def test_slicer_opens_locally_for_a_browser_on_the_studio_computer(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1948,7 +1948,10 @@ async def get_installed_slicers(request: Request) -> Dict:
 @app.post("/api/printers/kits/{variant_id}/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
 async def open_printer_kit_in_slicer(request: Request, variant_id: str, payload: Dict = Body(...)) -> Dict:
     """Open a .3mf build plate in a slicer on this host, or hand it to Bambu Studio on the caller's computer."""
-    plate_num = int(payload.get("plate") or 1)
+    try:
+        plate_num = int(payload.get("plate") or 1)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="plate must be an integer") from exc
     slicer_id = str(payload.get("slicer") or "auto").strip()
     launch_mode = _parse_launch_mode(payload)
     plate_args = {
@@ -1959,6 +1962,11 @@ async def open_printer_kit_in_slicer(request: Request, variant_id: str, payload:
         "multicolor_platter": bool(payload.get("multicolor_platter", False)),
     }
     deep_link = await _wants_deep_link(request, launch_mode, slicer_id)
+    if not deep_link and not _is_loopback_client(request):
+        raise HTTPException(
+            status_code=403,
+            detail="A slicer on the Studio computer can only be opened from that computer. Download the file instead.",
+        )
     try:
         if deep_link:
             filename, _ = await asyncio.to_thread(generate_single_plate_3mf, variant_id, plate_num, **plate_args)
