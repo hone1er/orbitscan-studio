@@ -790,10 +790,13 @@ def rescale_session_mesh(
     known_dimension_mm: float,
     axis: str = "longest",
     measured_mm: Optional[float] = None,
+    measure_stl: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Uniformly rescale a reconstructed session mesh to match a known physical dimension (mm).
 
     Updates `calibrated_part_mm.{stl,obj,ply}` and `metrology_report.json` cleanly.
+    `measure_stl` is the model the user sees, when that is an edited part: its size is compared with the known
+    dimension. The result's `transform` says how points moved, so other meshes can follow.
     """
     if not isinstance(known_dimension_mm, (int, float)) or not math.isfinite(float(known_dimension_mm)):
         raise ValueError("known_dimension_mm must be a finite positive number")
@@ -820,24 +823,26 @@ def rescale_session_mesh(
         "z": round(float(prev_ext[2]), 2),
     }
 
+    seen = trimesh.load(str(measure_stl), force="mesh") if measure_stl is not None else mesh
+    seen_ext = np.asarray(seen.extents, dtype=np.float64)
     if measured_mm is not None:
         if not isinstance(measured_mm, (int, float)) or not math.isfinite(float(measured_mm)) or float(measured_mm) <= 1e-4:
             raise ValueError("measured_mm must be a finite positive number")
         ref_dim = float(measured_mm)
     elif axis_norm == "longest":
         try:
-            obb_box = mesh.bounding_box_oriented
+            obb_box = seen.bounding_box_oriented
             prim = getattr(obb_box, "primitive", None)
             obb_ext = np.asarray(prim.extents if prim is not None else obb_box.extents, dtype=np.float64)
             ref_dim = float(np.max(obb_ext))
         except Exception:
-            ref_dim = float(np.max(prev_ext))
+            ref_dim = float(np.max(seen_ext))
     elif axis_norm == "x":
-        ref_dim = float(prev_ext[0])
+        ref_dim = float(seen_ext[0])
     elif axis_norm == "y":
-        ref_dim = float(prev_ext[1])
+        ref_dim = float(seen_ext[1])
     else:
-        ref_dim = float(prev_ext[2])
+        ref_dim = float(seen_ext[2])
 
     if not math.isfinite(ref_dim) or ref_dim <= 1e-6:
         raise ValueError(f"Current mesh extent along '{axis_norm}' is zero; cannot rescale")
@@ -910,6 +915,11 @@ def rescale_session_mesh(
         "previous_dimensions_mm": prev_dims,
         "dimensions_mm": new_dims,
         "metrology": report,
+        "transform": {
+            "scale": scale_mult,
+            "old_origin": [float(xy_c[0]), float(xy_c[1]), z_min],
+            "new_origin": [float(xy_c[0]), float(xy_c[1]), 0.0],
+        },
     }
 
 

@@ -1032,6 +1032,40 @@
     .rescale-row input { flex: 1 1 130px; min-width: 120px; }
     .rescale-row button { flex: 0 0 auto; white-space: nowrap; }
 
+    /* Editing the scan */
+    #viewportPanel.editing { position: static; } /* taller than the window, so it has to scroll */
+    #viewportPanel.editing .viewer-hud > :first-child { display: none; } /* "Drag: Orbit" is not true while drawing */
+    @media (max-width: 740px) {
+      #viewportPanel.editing #viewerFitHud { display: none !important; } /* leave room to draw */
+    }
+    #viewer3d canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    .mesh-edit-loop { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; }
+    .mesh-edit-loop path {
+      fill: rgba(245, 158, 11, 0.18); stroke: var(--amber); stroke-width: 2.5; stroke-linejoin: round;
+      vector-effect: non-scaling-stroke;
+    }
+    .mesh-edit-loop.drawing path { fill: none; }
+    .mesh-edit-panel, .mesh-edit-panel > div, .mesh-edit-panel form { display: flex; flex-direction: column; gap: 10px; }
+    .mesh-edit-panel { font-size: 12.5px; }
+    .mesh-edit-panel .mode-switch { display: grid; }
+    .mesh-edit-panel .mesh-edit-row { display: flex; flex-flow: row wrap; gap: 10px; align-items: flex-end; }
+    .mesh-edit-row > .field { flex: 1 1 130px; }
+    .mesh-edit-row > .field.wide { flex-basis: 240px; }
+    .mesh-edit-hint { color: var(--muted); }
+    .mesh-edit-note {
+      padding: 10px 12px; border-radius: 10px; font-size: 12.5px; color: #fde68a;
+      background: rgba(245, 158, 11, 0.11); border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+    .mesh-edit-pending {
+      padding: 12px 14px; border-radius: 11px; border: 1px solid rgba(34, 211, 238, 0.36); background: rgba(34, 211, 238, 0.07);
+    }
+    .mesh-edit-pending.failed { border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); }
+    .mesh-edit-key { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; }
+    .mesh-edit-key::before { content: ""; width: 11px; height: 11px; border-radius: 3px; background: var(--swatch); }
+    #meshEditScaleNote { align-items: flex-start; }
+    .mesh-edit-history { margin: 0; padding-left: 20px; max-height: 130px; overflow-y: auto; color: #cbd5e1; }
+    .mesh-edit-panel[hidden], .mesh-edit-panel [hidden] { display: none; } /* last, to win over the flex rules above */
+
     /* Print Kit Version Filter Pills & Multi-Step Pipeline Builder */
     .kit-filter-bar { display: flex; flex-wrap: wrap; gap: 7px; }
     .kit-filter-pill {
@@ -1836,6 +1870,7 @@
               </div>
               <div class="viewer-toolbar">
                 <button type="button" id="btnToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
+                <button type="button" id="btnEditMesh" aria-expanded="false" aria-controls="meshEditPanel" title="Remove a part of the scan, or add a hole">Edit</button>
                 <button id="btnMeasureTool" title="Click two points on the 3D part to measure distance in mm">Measure (mm)</button>
                 <button id="btnClearMeasure" style="display:none;">Clear</button>
                 <span id="viewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No model yet</span>
@@ -1868,7 +1903,12 @@
                 </label>
               </div>
             </div>
+            <div id="meshEditNotice" class="mesh-edit-note" role="status" hidden>
+              <span id="meshEditNoticeText"></span>
+              <a id="meshEditPreviousLink" style="color:var(--cyan);font-weight:600;" download>Download the earlier edited part</a>
+            </div>
             <div id="viewer3d" class="viewer-box">
+              <svg id="meshEditLoop" class="mesh-edit-loop" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true"><path /></svg>
               <div id="caliperReadout" class="caliper-readout"></div>
               <div class="viewer-hud">
                 <span>Drag: Orbit · Scroll: Zoom · Right-Drag: Pan</span>
@@ -1876,6 +1916,63 @@
                 <span id="viewerFitHud" style="display:none;font-weight:700;"></span>
               </div>
             </div>
+            <section id="meshEditPanel" class="mesh-edit-panel" aria-label="Edit this scan" hidden>
+              <div id="meshEditChoose">
+                <div class="mode-switch" role="group" aria-label="What to do on the model">
+                  <button type="button" id="btnEditTap" aria-pressed="true">Tap a spot</button>
+                  <button type="button" id="btnEditLoop" aria-pressed="false">Draw a circle</button>
+                </div>
+                <div id="meshEditHint" class="mesh-edit-hint" role="status"></div>
+                <div id="meshEditLoopActions" class="mesh-edit-row" hidden>
+                  <button type="button" id="btnEditRemove" class="amber">Remove this</button>
+                  <label class="check-pill"><input type="checkbox" id="meshEditFrontOnly" /><span>Only the front piece, not what is behind it</span></label>
+                  <button type="button" class="ghost" data-mesh-edit-clear>Clear circle</button>
+                </div>
+                <form id="meshEditHoleForm" class="mesh-edit-row" hidden>
+                  <div class="field" data-needs-size><label for="meshEditHoleMm">Hole size (mm)</label>
+                    <input id="meshEditHoleMm" type="number" inputmode="decimal" min="0.1" max="1000" step="any" required /></div>
+                  <div class="field" data-needs-size><label for="meshEditDepthMm">Depth (mm)</label>
+                    <input id="meshEditDepthMm" type="number" inputmode="decimal" min="0.1" max="10000" step="any" placeholder="Through" /></div>
+                  <button type="submit" class="amber" data-needs-size>Make a hole</button>
+                  <button type="button" id="btnEditCutFlat" title="Cut straight across at this spot and keep what stands on the surface">Cut flat here</button>
+                  <button type="button" class="ghost" data-mesh-edit-clear>Clear spot</button>
+                </form>
+                <div id="meshEditScaleNote" class="mesh-edit-note mesh-edit-row" hidden>
+                  <span style="flex:1 1 200px;">This scan has no real size yet, so a hole can't be given a size in mm. Measure one side of the part first. Cutting flat works without it.</span>
+                  <button type="button" id="btnEditSetScale" class="amber sm">📏 Set 1 Known Dimension</button>
+                </div>
+                <form id="meshEditTextForm" class="mesh-edit-row">
+                  <div class="field wide"><label for="meshEditText">Or say what you want (uses your AI)</label>
+                    <input id="meshEditText" type="text" maxlength="1000" autocomplete="off" required /></div>
+                  <button type="submit">Show me</button>
+                </form>
+              </div>
+              <div id="meshEditPending" class="mesh-edit-pending" tabindex="-1" hidden>
+                <div id="meshEditStatus" role="status" style="font-weight:700;"></div>
+                <div id="meshEditColors">
+                  <span><span class="mesh-edit-key" style="--swatch:var(--red);">Taken away</span><span class="mesh-edit-key" style="--swatch:var(--green);">Added</span></span>
+                  <div>Drag the model to check every side before you keep it.</div>
+                </div>
+                <div id="meshEditReport" class="mesh-edit-hint"></div>
+                <form id="meshEditReplyForm" class="mesh-edit-row">
+                  <div class="field wide"><label for="meshEditReply">Your answer</label>
+                    <input id="meshEditReply" type="text" maxlength="1000" autocomplete="off" required /></div>
+                  <button type="submit">Send</button>
+                </form>
+                <div class="mesh-edit-row">
+                  <button type="button" id="btnEditKeep" class="emerald">Keep</button>
+                  <button type="button" id="btnEditOtherSide" title="Keep the other side of this cut instead">Other side</button>
+                  <button type="button" id="btnEditDiscard">Discard</button>
+                </div>
+              </div>
+              <div id="meshEditHistoryBox">
+                <div class="row-auto" style="justify-content:space-between;">
+                  <strong id="meshEditHistoryTitle">Edits</strong>
+                  <button type="button" id="btnEditUndo" class="sm">↶ Undo last edit</button>
+                </div>
+                <ol id="meshEditHistory" class="mesh-edit-history"></ol>
+              </div>
+            </section>
           </div>
         </div>
 
@@ -3420,6 +3517,7 @@
   </footer>
 
   <script src="/assets/phone_connect_logic.js?v=3"></script>
+  <script src="/assets/mesh_edit_logic.js?v=1"></script>
   <script type="module">
     let THREE = null, OrbitControls = null, STLLoader = null;
 
@@ -3430,6 +3528,7 @@
         ({ STLLoader } = await import("https://esm.sh/three@0.170.0/examples/jsm/loaders/STLLoader.js"));
         const viewports = Object.values(VIEWPORT_BY_TAB);
         viewports.forEach(vp => vp.init());
+        initMeshEditTools();
         applyViewerGridVisibility();
         (function animate() {
           requestAnimationFrame(animate);
@@ -3976,7 +4075,9 @@
       containerId, statusId, readoutId, measureBtnId, clearBtnId, emptyOverlayId = null,
       meshColor, emptyStatus, measureHint,
       onCaliperMeasured = null, // called with the span in mm, or null when it is cleared
-      onMeshLoaded = null,
+      onMeasureStart = null,
+      onMeshLoaded = null, // called with the key and the size [x, y, z] in the STL file
+      onFrame = null,
     }) {
       const container = document.getElementById(containerId);
       const statusEl = document.getElementById(statusId);
@@ -3988,6 +4089,11 @@
       let scene = null, camera = null, renderer = null, controls = null, grid = null;
       let measureGroup = null, raycaster = null, resizeObserver = null, activeMesh = null;
       let measureMode = false, measurePts = [];
+      let shownBox = null;    // the model's bounds in the STL file
+      let stlToView = null;   // column-major matrix from the STL file to the scene
+      let changes = null;     // the preview of an edit, drawn instead of the model
+      let changesSeq = 0;
+      let shownKey = null;    // the model on screen
       let loadedKey = null;   // the model on screen or on its way
       let pendingLoad = null; // asked for before Three.js was ready
       let loadSeq = 0;        // only the newest request may change the scene
@@ -4004,6 +4110,7 @@
       function render() {
         if (!renderer) return;
         controls.update();
+        onFrame?.();
         renderer.render(scene, camera);
       }
 
@@ -4022,8 +4129,72 @@
       }
 
       function removeMesh() {
+        clearChanges();
         if (activeMesh) removeFromScene(activeMesh);
         activeMesh = null;
+        shownKey = null;
+      }
+
+      /** Where a pointer touches the model on screen: the Three.js hit, or null. */
+      function pickAt(ev) {
+        if (!activeMesh) return null;
+        const rect = renderer.domElement.getBoundingClientRect();
+        raycaster.setFromCamera(new THREE.Vector2(
+          ((ev.clientX - rect.left) / rect.width) * 2 - 1,
+          -((ev.clientY - rect.top) / rect.height) * 2 + 1
+        ), camera);
+        return raycaster.intersectObject(changes?.result || activeMesh, false)[0] || null;
+      }
+
+      function clearChanges() {
+        changesSeq += 1;
+        if (!changes) return;
+        // The overlay of the old model shares its geometry with activeMesh, so only the new one is thrown away here
+        changes.group.removeFromParent();
+        changes.group.children.forEach(mesh => mesh.material.dispose());
+        changes.result.geometry.dispose();
+        changes = null;
+        activeMesh.visible = true;
+      }
+
+      /**
+       * Show an edited STL over the model it was made from: what was taken away in red, what was added in green.
+       * Seen from outside, a spot was taken away where the old surface is nearer than the new one, and added where
+       * the new surface is nearer, so comparing depths finds both whatever the triangles look like.
+       */
+      async function showChanges(url) {
+        clearChanges();
+        const seq = changesSeq;
+        const geom = await new STLLoader().loadAsync(cacheBustUrl(url));
+        if (seq !== changesSeq || !activeMesh) { geom.dispose(); return false; } // something newer is on screen
+        geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView)); // the same place as the model, not centered again
+        geom.computeVertexNormals();
+
+        const behind = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 }; // so equal surfaces don't count
+        const depthOnly = { colorWrite: false };
+        const added = { stencilWrite: true, stencilRef: 1 };
+        const surface = { metalness: 0.14, roughness: 0.4 };
+        const layers = [
+          // 1. The old model's depth. 2. Mark where the new model is in front of it.
+          [activeMesh.geometry, new THREE.MeshBasicMaterial(depthOnly)],
+          [geom, new THREE.MeshBasicMaterial({ ...depthOnly, ...behind, ...added, stencilZPass: THREE.ReplaceStencilOp })],
+          // 3. Start the depth again and draw the new model, green where marked.
+          [geom, new THREE.MeshStandardMaterial({ ...surface, ...added, color: meshColor, stencilFunc: THREE.NotEqualStencilFunc })],
+          [geom, new THREE.MeshStandardMaterial({ ...surface, ...added, color: 0x10b981, stencilFunc: THREE.EqualStencilFunc })],
+          // 4. The old model, see-through red, wherever it is still in front.
+          [activeMesh.geometry, new THREE.MeshBasicMaterial({ ...behind, color: 0xef4444, transparent: true, opacity: 0.45, depthWrite: false })],
+        ].map(([geometry, material], i) => {
+          const mesh = new THREE.Mesh(geometry, material);
+          mesh.renderOrder = i + 1;
+          return mesh;
+        });
+        layers[2].onBeforeRender = () => renderer.clearDepth();
+        const group = new THREE.Group();
+        group.add(...layers);
+        scene.add(group);
+        activeMesh.visible = false;
+        changes = { group, result: layers[2] };
+        return true;
       }
 
       function clearMeasurements() {
@@ -4035,16 +4206,10 @@
       }
 
       function addMeasurePoint(ev) {
-        if (!measureMode || !activeMesh) return;
-        const rect = renderer.domElement.getBoundingClientRect();
-        const mouse = new THREE.Vector2(
-          ((ev.clientX - rect.left) / rect.width) * 2 - 1,
-          -((ev.clientY - rect.top) / rect.height) * 2 + 1
-        );
-        raycaster.setFromCamera(mouse, camera);
-        const hits = raycaster.intersectObject(activeMesh, false);
-        if (!hits.length) return;
-        const pt = hits[0].point.clone();
+        if (!measureMode) return;
+        const hit = pickAt(ev);
+        if (!hit) return;
+        const pt = hit.point.clone();
         if (measurePts.length >= 2) clearMeasurements();
         measurePts.push(pt);
         const dot = new THREE.Mesh(
@@ -4079,7 +4244,7 @@
       function init() {
         if (!THREE || renderer) return;
         try {
-          renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+          renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
         } catch (err) {
           console.warn(`WebGL unavailable for #${containerId}:`, err);
           setUnavailable("WebGL unavailable");
@@ -4095,7 +4260,9 @@
         controls.enableDamping = true;
 
         grid = new THREE.GridHelper(200, 20, 0x22d3ee, 0x1e293b);
+        grid.renderOrder = 10; // after showChanges() has drawn its layers
         measureGroup = new THREE.Group();
+        measureGroup.renderOrder = 10;
         const dir1 = new THREE.DirectionalLight(0xffffff, 1.0);
         dir1.position.set(120, 200, 150);
         const dir2 = new THREE.DirectionalLight(0x38bdf8, 0.45);
@@ -4116,8 +4283,11 @@
         }
       }
 
-      /** Show an STL. A model that is already shown or loading is left alone unless `force` is set. */
-      function load(rawUrl, { force = false, key = null } = {}) {
+      /**
+       * Show an STL. A model that is already shown or loading is left alone unless `force` is set.
+       * `keepView` leaves the camera and the model's place alone, for an edited version of the same part.
+       */
+      function load(rawUrl, { force = false, key = null, keepView = false } = {}) {
         const path = new URL(rawUrl, location.origin).pathname;
         const modelKey = key || path;
         setEmpty(false);
@@ -4133,27 +4303,32 @@
           cacheBustUrl(path),
           (geom) => {
             if (seq !== loadSeq) { geom.dispose(); return; } // another model or project was opened
+            geom.computeBoundingBox();
+            const { min, max } = geom.boundingBox;
+            // A cleaned-up or stitched file can have another origin: then the old place means nothing
+            const stay = keepView && Boolean(shownBox?.intersectsBox(geom.boundingBox));
+            shownBox = geom.boundingBox.clone();
             removeMesh();
             clearMeasurements();
+            const size = [max.x - min.x, max.y - min.y, max.z - min.z];
+            if (!stay) stlToView = stlToViewMatrix(min.toArray(), max.toArray());
+            geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
             geom.computeVertexNormals();
-            geom.rotateX(-Math.PI / 2);
-            geom.computeBoundingBox();
-            const box = geom.boundingBox;
-            const center = box.getCenter(new THREE.Vector3());
-            const size = box.getSize(new THREE.Vector3());
-            geom.translate(-center.x, -box.min.y, -center.z);
 
             activeMesh = new THREE.Mesh(
               geom, new THREE.MeshStandardMaterial({ color: meshColor, metalness: 0.14, roughness: 0.4 })
             );
             scene.add(activeMesh);
 
-            const maxDim = Math.max(size.x, size.y, size.z, 30);
-            camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
-            controls.target.set(0, size.y * 0.45, 0);
-            controls.update();
+            if (!stay) {
+              const maxDim = Math.max(...size, 30);
+              camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+              controls.target.set(0, size[2] * 0.45, 0);
+              controls.update();
+            }
+            shownKey = modelKey;
             setStatus(`Loaded ${path.split("/").pop()}`);
-            onMeshLoaded?.();
+            onMeshLoaded?.(modelKey, size);
           },
           undefined,
           () => {
@@ -4182,6 +4357,7 @@
         }
         setMeasureMode(!measureMode);
         if (measureMode) {
+          onMeasureStart?.();
           readout.style.display = "block";
           readout.textContent = "Caliper active — click Point 1 on your 3D part";
         } else {
@@ -4191,8 +4367,12 @@
       clearBtn.addEventListener("click", clearMeasurements);
 
       return {
-        init, render, resize, load, clear, setUnavailable,
+        init, render, resize, load, clear, setUnavailable, pickAt, showChanges, clearChanges,
         hasMesh: () => Boolean(activeMesh),
+        canEdit: () => Boolean(renderer),
+        shownKey: () => shownKey,
+        stage: () => ({ scene, camera, controls, canvas: renderer.domElement, mesh: activeMesh, stlToView }),
+        stopMeasuring: () => { setMeasureMode(false); clearMeasurements(); },
         setGridVisible: (visible) => { if (grid) grid.visible = visible; },
       };
     }
@@ -4211,6 +4391,9 @@
       meshColor: 0xdbeafe, emptyStatus: "No model yet",
       measureHint: "Build a calibrated STL first, then click Measure (mm).",
       onCaliperMeasured: setRescaleCaliperSpan,
+      onMeasureStart: () => setMeshEditTool(null),
+      onMeshLoaded: onScanModelShown,
+      onFrame: checkMeshEditView,
     });
     const cadViewport = createOrbit3DViewport({
       containerId: "cadViewer3d", statusId: "cadViewerStatus", readoutId: "cadCaliperReadout",
@@ -4218,7 +4401,7 @@
       meshColor: 0xe0f2fe, emptyStatus: "No CAD model yet",
       measureHint: "Run ✨ AI Mesh → CAD first, then click Measure (mm).",
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
-      onMeshLoaded: paintFitHuds,
+      onMeshLoaded: () => paintFitHuds(),
     });
     const VIEWPORT_BY_TAB = { "scan": scanViewport, "cad-agent": cadViewport };
 
@@ -4245,7 +4428,19 @@
     }));
     applyViewerGridVisibility();
 
-    const loadSTLIntoViewer = (url, force = false) => scanViewport.load(url, { force });
+    /** Put the project's scan, with its edits, in the Scan tab. */
+    const showScanModel = (scan, { force = false, keepView = false } = {}) => scanViewport.load(scan.url, { force, key: scan.key, keepView });
+
+    /** Put another file of the project in the Scan tab. Edits are only made on the current model, so editing ends. */
+    function loadSTLIntoViewer(url) {
+      const scan = scanModel(currentSession);
+      if (scan && new URL(url, location.origin).pathname === new URL(scan.url, location.origin).pathname) {
+        showScanModel(scan);
+        return;
+      }
+      closeMeshEdit();
+      scanViewport.load(url, { force: true });
+    }
     const loadSTLIntoCadViewer = (url, force = false, key = null) => cadViewport.load(url, { force, key });
 
     function clearStudioMesh() {
@@ -4259,6 +4454,540 @@
       paintFitHuds();
       document.getElementById("cadViewerDimsHud").textContent = "Parametric CAD (1:1 mm)";
     }
+
+    // -----------------------------------------------------------------------
+    // Editing the scan (docs/MESH_EDIT.md): circle or tap a place, look at the preview, then keep or discard it
+    // -----------------------------------------------------------------------
+    const { stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState } = window.OrbitScanMeshEdit;
+    const TAP_SLOP_PX = 6;
+    const HINTS = {
+      tap: "Tap the model where you want something changed. Drag to turn it.",
+      loop: "Draw a circle around the part to change, with the mouse, a finger or a pencil. To turn the model first, choose Tap a spot.",
+      looped: "The shaded area is selected. It is cleared if you turn the model.",
+      marked: "The spot is marked. Cut flat here keeps what stands on the tapped surface.",
+      tapped: "The spot is marked. A hole goes in along the line; leave the depth empty to go all the way through. Cut flat here keeps what stands on the tapped surface.",
+      moved: "The view moved, so the circle was cleared. Draw it again.",
+      small: "That circle was too small to use. Draw a bigger one.",
+      missed: "That was beside the model. Tap on the model itself.",
+    };
+    let meshEditState = null;     // the newest state from Studio
+    let meshEditOpen = false;
+    let editedModelSize = null;   // { key, dims }, measured when the model loads
+    let editTool = null;          // "tap" | "loop" | null while measuring
+    let editStroke = null;        // the pointer that is down: { id, type, start, points, ... }
+    let editSelection = null;     // { kind: "lasso", polygon, view_proj, pose, aspect } or { kind: "point", at, hitNormal, normal, marker }
+    let shownPreview = null;      // { id, ready, error } of the preview in the 3D view
+
+    const byId = (id) => document.getElementById(id);
+    const meshEditUrl = (sid, action = "") => `/api/sessions/${encodeURIComponent(sid)}/mesh-edit${action}`;
+
+    function setMeshEditHint(text) {
+      byId("meshEditHint").textContent = text;
+    }
+
+    function setMeshEditTool(tool) {
+      cancelEditStroke();
+      editTool = tool;
+      byId("btnEditTap").classList.toggle("active", tool === "tap");
+      byId("btnEditTap").setAttribute("aria-pressed", String(tool === "tap"));
+      byId("btnEditLoop").classList.toggle("active", tool === "loop");
+      byId("btnEditLoop").setAttribute("aria-pressed", String(tool === "loop"));
+      if (tool) scanViewport.stopMeasuring();
+      else setMeshEditHint("Measuring. Choose Tap a spot or Draw a circle to go on editing.");
+      syncMeshEditPointer();
+    }
+
+    /** One finger or the left button draws with the circle tool, and turns the model the rest of the time. */
+    function syncMeshEditPointer() {
+      if (!scanViewport.hasMesh()) return;
+      const { controls, canvas } = scanViewport.stage();
+      const choosing = Boolean(editTool) && meshEditChoosing();
+      const drawing = choosing && editTool === "loop";
+      controls.mouseButtons.LEFT = drawing ? null : THREE.MOUSE.ROTATE;
+      controls.touches.ONE = drawing ? null : THREE.TOUCH.ROTATE; // two fingers still zoom and move
+      canvas.style.cursor = choosing ? "crosshair" : "";
+    }
+
+    /** Draw the line or the circle over the 3D view. Points are normalized device coordinates. */
+    function paintEditLoop(points, { closed = false, stretch = 1 } = {}) {
+      const svg = byId("meshEditLoop");
+      svg.classList.toggle("drawing", !closed);
+      const path = svg.querySelector("path");
+      path.setAttribute("d", points.length ? `M${points.map(p => p.join(" ")).join("L")}${closed ? "Z" : ""}` : "");
+      path.setAttribute("transform", `scale(${stretch} -1)`);
+    }
+
+    function clearMeshSelection() {
+      cancelEditStroke();
+      if (editSelection?.marker) {
+        editSelection.marker.removeFromParent();
+        disposeObject3D(editSelection.marker);
+      }
+      editSelection = null;
+      paintEditLoop([]);
+      if (editTool) setMeshEditHint(HINTS[editTool]);
+      syncMeshEditChoices();
+    }
+
+    function cancelEditStroke() {
+      if (!editStroke) return;
+      editStroke = null;
+      scanViewport.stage().controls.enabled = true;
+      paintEditLoop([]);
+    }
+
+    function cameraMoved(camera, pose) {
+      return camera.matrixWorld.elements.some((v, i) => Math.abs(v - pose[i]) > 1e-4 * Math.max(1, Math.abs(v)));
+    }
+
+    /** Every frame: a circle only means something in the view it was drawn in. */
+    function checkMeshEditView() {
+      const drawn = editStroke?.points ? editStroke : editSelection?.kind === "lasso" ? editSelection : null;
+      if (!drawn) return;
+      const { camera } = scanViewport.stage();
+      if (cameraMoved(camera, drawn.pose) || (editStroke && camera.aspect !== drawn.aspect)) {
+        clearMeshSelection();
+        setMeshEditHint(HINTS.moved);
+      } else if (editSelection && camera.aspect !== editSelection.paintedAspect) {
+        // The window changed size. The circle still covers the same part of the model, so draw it there.
+        editSelection.paintedAspect = camera.aspect;
+        paintEditLoop(editSelection.polygon, { closed: true, stretch: editSelection.aspect / camera.aspect });
+      }
+    }
+
+    function startEditStroke(ev) {
+      const { camera, controls, canvas, stlToView } = scanViewport.stage();
+      clearMeshSelection();
+      // Let go of any leftover spin, or the model keeps turning under the line
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
+      camera.updateMatrixWorld();
+      controls.enabled = ev.pointerType === "touch"; // a palm next to a pencil must not turn the model
+      const rect = canvas.getBoundingClientRect();
+      editStroke = {
+        id: ev.pointerId, type: ev.pointerType, rect,
+        points: [[ev.clientX - rect.left, ev.clientY - rect.top]],
+        pose: camera.matrixWorld.toArray(), aspect: camera.aspect,
+        view_proj: stlToClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, stlToView),
+      };
+      canvas.setPointerCapture(ev.pointerId);
+    }
+
+    function finishEditStroke() {
+      const { rect, points, pose, aspect, view_proj } = editStroke;
+      cancelEditStroke();
+      const polygon = loopFromStroke(points, rect.width, rect.height);
+      if (!polygon) {
+        setMeshEditHint(HINTS.small);
+        return;
+      }
+      editSelection = { kind: "lasso", polygon, view_proj, pose, aspect, paintedAspect: aspect };
+      paintEditLoop(polygon, { closed: true });
+      setMeshEditHint(HINTS.looped);
+      syncMeshEditChoices();
+    }
+
+    function selectSpot(ev) {
+      const hit = scanViewport.pickAt(ev);
+      clearMeshSelection();
+      if (!hit) {
+        setMeshEditHint(HINTS.missed);
+        return;
+      }
+      editSelection = { kind: "point", at: hit.point.toArray(), hitNormal: hit.face.normal.toArray() };
+      aimEditSpot();
+      setMeshEditHint(meshEditState.has_real_size ? HINTS.tapped : HINTS.marked);
+      syncMeshEditChoices();
+    }
+
+    /** Which way the surface faces around the tapped spot, averaged over `share` of the model's size or `radius`. */
+    function spotNormal(share, radius = 0) {
+      const { mesh } = scanViewport.stage();
+      const size = mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length();
+      const { at, hitNormal } = editSelection;
+      return averageNormal(mesh.geometry.attributes.position.array, at, hitNormal, Math.max(radius, size * share));
+    }
+
+    /** Find which way the surface faces around the spot, and mark the hole's edge and direction. */
+    function aimEditSpot() {
+      if (editSelection?.kind !== "point") return;
+      const { scene, mesh } = scanViewport.stage();
+      const size = mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length();
+      const radius = meshEditState?.has_real_size ? Number(byId("meshEditHoleMm").value) / 2 : 0;
+      editSelection.normal = spotNormal(0.015, radius);
+      const { at } = editSelection;
+
+      if (editSelection.marker) {
+        editSelection.marker.removeFromParent();
+        disposeObject3D(editSelection.marker);
+      }
+      const marker = new THREE.Group();
+      const paint = () => new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false, transparent: true });
+      const line = size * 0.0025;
+      const axis = new THREE.Mesh(new THREE.CylinderGeometry(line, line, size * 0.16), paint());
+      axis.rotation.x = Math.PI / 2;
+      marker.add(axis, new THREE.Mesh(new THREE.SphereGeometry(line * 2.5), paint()));
+      if (radius > 0 && radius < size) marker.add(new THREE.Mesh(new THREE.TorusGeometry(radius, line, 8, 64), paint()));
+      marker.position.fromArray(at);
+      marker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3().fromArray(editSelection.normal));
+      marker.renderOrder = 20;
+      scene.add(marker);
+      editSelection.marker = marker;
+    }
+
+    function initMeshEditTools() {
+      if (!scanViewport.canEdit()) return;
+      const { canvas } = scanViewport.stage();
+      canvas.addEventListener("pointerdown", (ev) => {
+        if (!editTool || !scanViewport.hasMesh() || !meshEditChoosing()) return;
+        if (editStroke) {
+          if (ev.pointerType === "pen" && editStroke.type === "touch") cancelEditStroke(); // the palm came down first
+          else if (ev.pointerType === "touch" && editStroke.type === "touch") { cancelEditStroke(); return; } // two fingers: zoom
+          else return;
+        }
+        if (ev.button !== 0) return;
+        if (editTool === "loop") startEditStroke(ev);
+        else editStroke = { id: ev.pointerId, type: ev.pointerType, start: [ev.clientX, ev.clientY] };
+      });
+      canvas.addEventListener("pointermove", (ev) => {
+        if (ev.pointerId !== editStroke?.id) return;
+        if (editStroke.start) {
+          const [x, y] = editStroke.start;
+          if (Math.hypot(ev.clientX - x, ev.clientY - y) > TAP_SLOP_PX) editStroke = null; // turning, not tapping
+          return;
+        }
+        const { rect, points } = editStroke;
+        const p = [ev.clientX - rect.left, ev.clientY - rect.top];
+        const last = points[points.length - 1];
+        if (points.length >= 2000 || Math.hypot(p[0] - last[0], p[1] - last[1]) < 2) return;
+        points.push(p);
+        paintEditLoop(points.map(([x, y]) => [(x / rect.width) * 2 - 1, 1 - (y / rect.height) * 2]));
+      });
+      canvas.addEventListener("pointerup", (ev) => {
+        if (ev.pointerId !== editStroke?.id) return;
+        if (editStroke.points) {
+          finishEditStroke();
+        } else {
+          editStroke = null;
+          selectSpot(ev);
+        }
+      });
+      canvas.addEventListener("pointercancel", (ev) => {
+        if (ev.pointerId === editStroke?.id) cancelEditStroke();
+      });
+    }
+
+    /** The selection as the server wants it: in the STL file's own millimeters. */
+    function meshSelectionForServer() {
+      if (!editSelection) return null;
+      if (editSelection.kind === "lasso") {
+        const { polygon, view_proj } = editSelection;
+        return { kind: "lasso", polygon, view_proj, depth: byId("meshEditFrontOnly").checked ? "front" : "through" };
+      }
+      const { stlToView } = scanViewport.stage();
+      return {
+        kind: "point",
+        point: viewToStlPoint(stlToView, editSelection.at),
+        normal: viewToStlDirection(stlToView, editSelection.normal),
+      };
+    }
+
+    /** The 3D view with the selection drawn on it, so the AI sees what the user sees. PNG, base64. */
+    function meshEditPicture() {
+      const { canvas } = scanViewport.stage();
+      scanViewport.render(); // the canvas is only readable right after it was drawn
+      const scale = Math.min(1, 1024 / Math.max(canvas.width, canvas.height));
+      const out = document.createElement("canvas");
+      out.width = Math.round(canvas.width * scale);
+      out.height = Math.round(canvas.height * scale);
+      const ctx = out.getContext("2d");
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(canvas, 0, 0, out.width, out.height);
+      if (editSelection?.kind === "lasso") {
+        const stretch = editSelection.aspect / editSelection.paintedAspect;
+        ctx.beginPath();
+        editSelection.polygon.forEach(([x, y]) => ctx.lineTo(((x * stretch + 1) / 2) * out.width, ((1 - y) / 2) * out.height));
+        ctx.closePath();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "#f59e0b";
+        ctx.stroke();
+      }
+      return out.toDataURL("image/png").split(",")[1];
+    }
+
+    const meshEditBusy = (status) => status === "planning" || status === "working";
+    /** True while the user can pick a place: not while a preview is being made, shown, or waiting for an answer. */
+    const meshEditChoosing = () => meshEditOpen && (!meshEditState?.pending || meshEditState.pending.status === "failed");
+
+    function showCurrentScan(keepView = false) {
+      const scan = scanModel(currentSession);
+      if (!scan) return;
+      showScanModel(scan, { keepView });
+      byId("viewerDimsHud").textContent = scan.label;
+    }
+
+    function applyMeshEdit(state) {
+      if (!state || isOlderState(state, meshEditState)) return;
+      const before = meshEditState;
+      meshEditState = state;
+      if (currentSession && (before?.version !== state.version || before?.model_url !== state.model_url)) {
+        clearMeshSelection();
+        showCurrentScan(meshEditOpen); // after Keep or Undo, go on from the same view
+        syncCadViewportFromSession(currentSession);
+      }
+      renderMeshEdit();
+    }
+
+    async function fetchMeshEdit() {
+      if (!currentSession) return;
+      try {
+        const res = await projectFetch(meshEditUrl(currentSession.id));
+        if (res.ok) applyMeshEdit(await res.json());
+      } catch (err) {
+        if (err instanceof ProjectChanged) throw err;
+        console.warn("Could not read the scan's edits:", err);
+      }
+    }
+
+    async function sendMeshEdit(action, body) {
+      let res;
+      try {
+        res = await projectFetch(meshEditUrl(currentSession.id, action), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (err instanceof ProjectChanged) throw err;
+        showToast("Studio did not answer", "Check that it is still running, then try again.", "error");
+        return false;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        applyMeshEdit(data);
+        return true;
+      }
+      if (res.status === 409) await fetchMeshEdit(); // the model or the preview is not what it was here
+      showToast("That didn't work", typeof data.detail === "string" ? data.detail : `Studio answered with HTTP ${res.status}.`, "error", 7000);
+      return false;
+    }
+
+    /** Ask for a preview. Nothing is changed until the user presses Keep. */
+    async function requestMeshEdit(btn, body) {
+      if (scanViewport.shownKey() !== scanModel(currentSession)?.key) {
+        showToast("The model is still loading", "Try again in a moment.", "warn");
+        return;
+      }
+      await withButtonBusy(btn, "Sending…", async () => {
+        if (await sendMeshEdit("/preview", { base_version: meshEditState.version, ...body })) byId("meshEditPending").focus();
+      });
+    }
+
+    function onScanModelShown(key, size) {
+      clearMeshSelection();
+      shownPreview = null; // loading a model removes the preview
+      const round = (v) => Number(v.toFixed(2));
+      const dims = { x: round(size[0]), y: round(size[1]), z: round(size[2]) };
+      editedModelSize = { key, dims };
+      if (meshEditOpen) setMeshEditTool(editTool);
+      const scan = scanModel(currentSession);
+      if (scan?.key === key && (meshEditOpen || meshEditState?.history.length)) {
+        byId("viewerDimsHud").textContent = scan.label;
+        lastMetrologyDims = dims;
+        checkPrinterFitForActivePart();
+      }
+      renderMeshEdit();
+    }
+
+    /** Keep the 3D view in step with the pending edit. */
+    function syncMeshEditPreview() {
+      const p = meshEditState?.pending;
+      const wanted = meshEditOpen && p?.status === "ready" && scanViewport.shownKey() === scanModel(currentSession)?.key ? p.edit_id : null;
+      if ((shownPreview?.id ?? null) === wanted) return;
+      // After Keep, the preview stays until the new model has loaded in its place
+      if (!wanted && scanViewport.shownKey() !== scanModel(currentSession)?.key && meshEditOpen) return;
+      shownPreview = null;
+      scanViewport.clearChanges();
+      if (!wanted) return;
+      const mine = { id: wanted, ready: false, error: false };
+      shownPreview = mine;
+      clearMeshSelection();
+      scanViewport.showChanges(p.preview_url)
+        .then(shown => { mine.ready = shown; }, () => { mine.error = true; })
+        .then(() => { if (shownPreview === mine) renderMeshEdit(); });
+    }
+
+    function meshEditReportText(report, hasRealSize) {
+      if (!report) return "";
+      const parts = [];
+      const d = report.dimensions_after_mm;
+      if (hasRealSize) {
+        if (report.volume_removed_cm3 > 0) parts.push(`Taken away: ${Number(report.volume_removed_cm3).toFixed(2)} cm³.`);
+        if (report.volume_added_cm3 > 0) parts.push(`Added: ${Number(report.volume_added_cm3).toFixed(2)} cm³.`);
+        if (d) parts.push(`New size: ${(Array.isArray(d) ? d : [d.x, d.y, d.z]).map(v => Number(v).toFixed(1)).join(" × ")} mm.`);
+      }
+      if (report.pieces_dropped > 0) parts.push(`${report.pieces_dropped} small loose ${report.pieces_dropped === 1 ? "piece was" : "pieces were"} dropped.`);
+      if (report.is_watertight === false) parts.push("The surface has gaps, so your slicer may need to repair it.");
+      return [...parts, ...(report.warnings || [])].join(" ");
+    }
+
+    const isSingleCut = (operations) => operations?.length === 1 && operations[0].op === "cut_plane";
+
+    function syncMeshEditChoices() {
+      const kind = editSelection?.kind;
+      const sized = Boolean(meshEditState?.has_real_size);
+      byId("meshEditLoopActions").hidden = kind !== "lasso";
+      byId("meshEditHoleForm").hidden = kind !== "point";
+      byId("meshEditHoleForm").querySelectorAll("[data-needs-size]").forEach(node => { node.hidden = !sized; });
+      byId("meshEditScaleNote").hidden = kind !== "point" || sized;
+      byId("meshEditText").placeholder = kind === "lasso" ? "Smooth this" : kind === "point" ? (sized ? "12 mm hole through here" : "Remove this bump") : "Cut the bottom off flat";
+    }
+
+    function renderMeshEdit() {
+      const state = meshEditState;
+      const p = state?.pending;
+      const status = p?.status;
+      byId("btnEditMesh").classList.toggle("active", meshEditOpen);
+      byId("btnEditMesh").setAttribute("aria-expanded", String(meshEditOpen));
+      byId("viewportPanel").classList.toggle("editing", meshEditOpen);
+      byId("meshEditNotice").hidden = !state?.notice;
+      byId("meshEditNoticeText").textContent = state?.notice || "";
+      byId("meshEditPreviousLink").hidden = !state?.previous_model_url;
+      if (state?.previous_model_url) byId("meshEditPreviousLink").href = state.previous_model_url;
+      byId("meshEditPanel").hidden = !meshEditOpen;
+      if (!meshEditOpen) return;
+
+      syncMeshEditPreview();
+      const choosing = meshEditChoosing();
+      if (!choosing) cancelEditStroke();
+      syncMeshEditPointer();
+      byId("meshEditChoose").hidden = !choosing;
+      syncMeshEditChoices();
+
+      const previewFailed = status === "ready" && shownPreview?.error;
+      const previewReady = status === "ready" && shownPreview?.ready;
+      byId("meshEditPending").hidden = !p;
+      byId("meshEditPending").classList.toggle("failed", status === "failed" || Boolean(previewFailed));
+      byId("meshEditStatus").textContent = !p ? ""
+        : status === "planning" ? "Working out what to change…"
+        : status === "question" ? p.question
+        : status === "failed" ? (p.error || "That edit didn't work. Nothing was changed.")
+        : previewFailed ? "The preview could not be loaded. Discard it and try again."
+        : previewReady ? `Preview: ${p.summary}`
+        : "Making the preview…";
+      byId("meshEditColors").hidden = !previewReady;
+      byId("meshEditReport").textContent = previewReady ? meshEditReportText(p.report, state.has_real_size) : "";
+      byId("meshEditReport").hidden = !byId("meshEditReport").textContent;
+      byId("meshEditReplyForm").hidden = status !== "question";
+      byId("btnEditKeep").hidden = !previewReady;
+      byId("btnEditOtherSide").hidden = !previewReady || !isSingleCut(p.operations);
+      byId("btnEditDiscard").textContent = status === "failed" ? "OK" : meshEditBusy(status) || status === "question" ? "Cancel" : "Discard";
+
+      const edits = state?.history || [];
+      byId("meshEditHistoryBox").hidden = !edits.length && !state?.can_undo;
+      byId("btnEditUndo").hidden = !state?.can_undo || !choosing;
+      byId("meshEditHistory").replaceChildren(...edits.map(e => Object.assign(document.createElement("li"), { textContent: e.summary })));
+    }
+
+    function openMeshEdit() {
+      if (meshEditOpen || !meshEditState) return;
+      meshEditOpen = true;
+      showCurrentScan();
+      setMeshEditTool("tap");
+      setMeshEditHint(HINTS.tap);
+      renderMeshEdit();
+    }
+
+    function closeMeshEdit() {
+      if (!meshEditOpen) return;
+      setMeshEditTool(null);
+      clearMeshSelection();
+      shownPreview = null;
+      scanViewport.clearChanges();
+      meshEditOpen = false;
+      renderMeshEdit();
+    }
+
+    byId("btnEditMesh").addEventListener("click", async () => {
+      if (meshEditOpen) {
+        closeMeshEdit();
+        showCurrentScan();
+        return;
+      }
+      if (!scanViewport.hasMesh()) {
+        showToast("No 3D model to edit", "Build or import a scan first. If there is one, wait for the 3D view to load.", "warn");
+        return;
+      }
+      await fetchMeshEdit();
+      if (!meshEditState?.model_url) {
+        showToast("This scan can't be edited yet", "Studio did not find a model to edit. Build or import a scan first.", "warn");
+        return;
+      }
+      openMeshEdit();
+      byId("btnEditTap").focus({ preventScroll: true });
+    });
+    [["btnEditTap", "tap"], ["btnEditLoop", "loop"]].forEach(([id, tool]) => byId(id).addEventListener("click", () => {
+      setMeshEditTool(tool);
+      clearMeshSelection();
+    }));
+    document.querySelectorAll("[data-mesh-edit-clear]").forEach(btn => btn.addEventListener("click", () => {
+      clearMeshSelection();
+      byId(editTool === "loop" ? "btnEditLoop" : "btnEditTap").focus();
+    }));
+    byId("btnEditSetScale").addEventListener("click", showRescaleCard);
+    byId("meshEditHoleMm").addEventListener("input", aimEditSpot);
+
+    byId("btnEditRemove").addEventListener("click", (e) => requestMeshEdit(e.currentTarget, {
+      operations: [{ op: "remove_region", selection: meshSelectionForServer() }],
+    }));
+    byId("meshEditHoleForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      aimEditSpot();
+      const { point, normal } = meshSelectionForServer();
+      requestMeshEdit(e.submitter, {
+        operations: [{
+          op: "hole", point, direction: normal.map(v => -v),
+          diameter_mm: Number(byId("meshEditHoleMm").value),
+          depth_mm: byId("meshEditDepthMm").value ? Number(byId("meshEditDepthMm").value) : null,
+        }],
+      });
+    });
+    byId("btnEditCutFlat").addEventListener("click", (e) => {
+      const { stlToView } = scanViewport.stage();
+      // Wider than for a hole: a scanned turntable top is level overall but rough within a few mm
+      const normal = viewToStlDirection(stlToView, spotNormal(0.05));
+      const { point } = meshSelectionForServer();
+      // cut_plane keeps the side its normal points to: what stands on the tapped surface
+      requestMeshEdit(e.currentTarget, { operations: [{ op: "cut_plane", point, normal: levelNormal(normal) }] });
+    });
+    byId("btnEditOtherSide").addEventListener("click", (e) => {
+      const [cut] = meshEditState.pending.operations;
+      requestMeshEdit(e.currentTarget, { operations: [{ op: "cut_plane", point: cut.point, normal: cut.normal.map(v => -v) }] });
+    });
+    byId("meshEditTextForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const selection = meshSelectionForServer();
+      requestMeshEdit(e.submitter, {
+        instructions: byId("meshEditText").value.trim(),
+        selections: selection ? [selection] : [],
+        image_png_base64: meshEditPicture(),
+      });
+    });
+    byId("meshEditReplyForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await requestMeshEdit(e.submitter, { reply_to: meshEditState.pending.edit_id, instructions: byId("meshEditReply").value.trim() });
+      byId("meshEditReply").value = "";
+    });
+    [["btnEditKeep", "/accept", "Saving…"], ["btnEditDiscard", "/discard", "…"]].forEach(([id, action, label]) => {
+      byId(id).addEventListener("click", (e) => withButtonBusy(e.currentTarget, label, async () => {
+        if (!await sendMeshEdit(action, { edit_id: meshEditState.pending.edit_id })) return;
+        if (action === "/accept") byId("meshEditText").value = "";
+        byId(editTool === "loop" ? "btnEditLoop" : "btnEditTap").focus({ preventScroll: true });
+      }));
+    });
+    byId("btnEditUndo").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Undoing…", async () => {
+      if (await sendMeshEdit("/undo", {})) byId("btnEditTap").focus({ preventScroll: true });
+    }));
 
     let viewerModelMode = "cad"; // what the CAD viewport shows: "cad" (rebuilt CAD) | "scan" (raw scan)
     let selectedCadPreviewViewName = null;
@@ -4274,13 +5003,25 @@
     const dimsText = (d) => `${d.x} × ${d.y} × ${d.z}`;
     const usesNativeUnits = (m) => m.calibration_method === "imported_mesh_native_units" || Boolean(m.imported_filename);
 
-    /** The project's scan mesh: the measured one, or the cleaned / stitched one if nothing is measured yet. */
+    /**
+     * The project's scan mesh: the edited one, the measured one, or the cleaned / stitched one if nothing is measured yet.
+     * While editing it is always the file Studio will change.
+     */
     function scanModel(s) {
       const m = s?.metrology;
+      const edit = meshEditState;
+      if (edit?.model_url && (meshEditOpen || edit.history.length)) {
+        const key = `${edit.model_url}@${edit.version}`;
+        const dims = editedModelSize?.key === key ? editedModelSize.dims : null; // known once it has loaded
+        const name = edit.history.length ? "Edited scan" : "Scan";
+        return { url: edit.model_url, key, dims, label: dims ? `${name}: ${dimsText(dims)}${edit.has_real_size ? " mm" : " (no real size yet)"}` : name };
+      }
       if (m) {
         const size = dimsText(m.dimensions_mm);
+        const url = `/api/sessions/${encodeURIComponent(s.id)}/artifacts/calibrated_part_mm.stl`;
         return {
-          url: `/api/sessions/${encodeURIComponent(s.id)}/artifacts/calibrated_part_mm.stl`,
+          url,
+          key: `${url}@${edit?.version ?? 0}`, // the same as above, so opening the editor loads nothing new
           dims: m.dimensions_mm,
           label: m.calibrated ? `${size} mm` : usesNativeUnits(m) ? `Imported: ${size} mm` : `Unscaled: ${size} (Set 1 dim)`,
         };
@@ -4334,7 +5075,7 @@
       syncViewerModelToggleUI(true, cad.rev);
       const scan = viewerModelMode === "scan" ? scanModel(s) : null;
       document.getElementById("cadViewerDimsHud").textContent = (scan || cad).label;
-      if (scan) loadSTLIntoCadViewer(scan.url, force);
+      if (scan) loadSTLIntoCadViewer(scan.url, force, scan.key);
       else loadSTLIntoCadViewer(cad.url, force, cad.key);
     }
 
@@ -4878,7 +5619,7 @@
         if (btnJump) btnJump.style.display = "none";
         const scan = scanModel(s);
         if (scan) {
-          loadSTLIntoViewer(scan.url, switchedSession);
+          showScanModel(scan, { force: switchedSession });
           document.getElementById("viewerDimsHud").textContent = scan.label;
           if (scan.dims) {
             lastMetrologyDims = scan.dims;
@@ -5208,7 +5949,7 @@
       }
       document.getElementById("viewerDimsHud").textContent = scan.label;
       lastMetrologyDims = scan.dims;
-      if (m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
+      if (!meshEditState?.history.length && m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
         renderPrinterFit(m.printer_fit);
       } else {
         checkPrinterFitForActivePart();
@@ -5222,7 +5963,7 @@
       } else {
         document.getElementById("orthoDebugLink").style.display = "none";
       }
-      loadSTLIntoViewer(scan.url, forceViewerReload);
+      showScanModel(scan, { force: forceViewerReload });
       syncCadViewportFromSession(currentSession, forceViewerReload);
     }
 
@@ -5401,6 +6142,7 @@
 
       sock.onopen = () => {
         if (studioWs !== sock) return;
+        if (studioWsAttempt) fetchMeshEdit(); // a preview may have finished while the connection was down
         studioWsAttempt = 0;
         wsBadge.textContent = "● Live";
         wsBadge.className = "status-line online";
@@ -5450,6 +6192,8 @@
           if (openingHere) return;
           if (msg.session_id === currentSession?.id) await refreshProject();
           else if (await showProject(msg.session_id)) showToast("Project opened", msg.session_name, "info");
+        } else if (msg.type === "mesh_edit_updated") {
+          if (currentSession?.id === sid) applyMeshEdit(msg.mesh_edit);
         } else if (msg.type === "reconstruction_update") {
           renderJob(msg.job);
         } else if (msg.type === "reconstruction_complete") {
@@ -5474,6 +6218,9 @@
       document.getElementById("toastStack").innerHTML = "";
 
       // Scan
+      closeMeshEdit();
+      meshEditState = null;
+      renderMeshEdit();
       lastAutoScanStatus = null;
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
@@ -5520,7 +6267,10 @@
       showingProject = run;
       run.done = (async () => {
         try {
-          const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+          const [resp, edits] = await Promise.all([
+            fetch(`/api/sessions/${encodeURIComponent(id)}`),
+            fetch(meshEditUrl(id)).then(r => r.ok ? r.json() : null).catch(() => null), // without it the scan still opens
+          ]);
           if (showingProject !== run) return false;
           if (!resp.ok) {
             showToast("Could not open project", `HTTP ${resp.status}`, "error");
@@ -5529,7 +6279,10 @@
           const s = await resp.json();
           if (showingProject !== run) return false;
           clearProjectScreen();
+          meshEditState = edits;
           renderSession(s, { switchedSession: true });
+          if (edits?.pending) openMeshEdit();
+          renderMeshEdit();
           document.getElementById("cadPartName").value = s.name;
           renderReferencePhotoStatus(s.reference_photos?.length || 0);
           connectStudioWS(s.id);
@@ -5631,6 +6384,7 @@
 
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
+      if (e.code === "Escape" && !anyModalOpen()) clearMeshSelection();
       if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); closeExtStoreModal(); closeProjects(); return; }
       if (activeTab !== "scan" || anyModalOpen()) return;
       const el = document.activeElement;
@@ -6218,12 +6972,12 @@
       document.getElementById("proStatusBadge").textContent = "Print-Ready CAD STL built";
       showToast("CAD cleanup complete", `${out.holes_rebored || 0} holes re-bored · print-ready STL saved.`, "ok");
       await refreshProject();
-      if (out.download_url) loadSTLIntoViewer(out.download_url, true);
+      if (out.download_url) loadSTLIntoViewer(out.download_url);
     }));
 
     document.getElementById("btnPreviewCadClean").addEventListener("click", () => {
-      if (!currentSession) return;
-      loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/print_ready_cad_mm.stl`, true);
+      const url = currentSession?.cad_cleanup?.download_url;
+      if (url) loadSTLIntoViewer(url);
     });
 
     document.getElementById("btnStitchFlip").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Stitching…", async () => {
@@ -6256,12 +7010,12 @@
         7000,
       );
       await refreshProject();
-      if (out.download_url) loadSTLIntoViewer(out.download_url, true);
+      if (out.download_url) loadSTLIntoViewer(out.download_url);
     }));
 
     document.getElementById("btnPreviewStitched").addEventListener("click", () => {
       if (!currentSession) return;
-      loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/stitched_full_360_mm.stl`, true);
+      loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/stitched_full_360_mm.stl`);
     });
 
     // -----------------------------------------------------------------------
@@ -11788,7 +12542,7 @@
         }
         const out = await impRes.json();
         await refreshProject();
-        if (out.stl_url) loadSTLIntoViewer(out.stl_url, true);
+        if (out.stl_url) loadSTLIntoViewer(out.stl_url);
 
         const d = out.metrology?.dimensions_mm;
         const dimTxt = d ? `${d.x} × ${d.y} × ${d.z} mm` : "Ready";
