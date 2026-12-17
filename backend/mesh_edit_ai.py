@@ -8,6 +8,7 @@ this module fills those in from the user's selections, so a place can't be made 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +35,7 @@ _REGION_OPS = ("remove_region", "smooth_region")
 _FIELDS = {
     "remove_region": {"at"},
     "smooth_region": {"at", "strength"},
-    "cut_plane": {"at", "offset_mm"},
+    "cut_plane": {"at", "offset_mm", "keep"},
     "hole": {"at", "direction", "diameter_mm", "depth_mm"},
     "add_shape": {"at", "direction", "shape", "size_mm"},
 }
@@ -54,7 +55,9 @@ or, if something is missing or unclear, one short question for the user:
 Operations (use only these fields):
 {"op": "remove_region", "at": "S1"}  cut away a circled area
 {"op": "smooth_region", "at": "S1", "strength": 0.5}  even out a circled area, strength 0 to 1
-{"op": "cut_plane", "at": "S1", "offset_mm": 0}  cut flat at that surface; offset_mm moves the cut deeper into the part
+{"op": "cut_plane", "at": "S1", "offset_mm": 0, "keep": "behind"}  cut flat along that surface; offset_mm moves the cut deeper into the part
+   keep "behind" (the default) keeps what lies under the surface, to shave it flat. keep "facing" keeps what is on the side
+   the surface faces and removes the rest, for example a part standing on a selected turntable, base or stand.
 {"op": "hole", "at": "S1", "diameter_mm": 6, "depth_mm": null}  round hole; null depth means all the way through
 {"op": "add_shape", "at": "S1", "shape": "cylinder", "size_mm": [10, 5]}  add a cylinder, size_mm is [diameter, height]
 {"op": "add_shape", "at": "S1", "shape": "box", "size_mm": [10, 20, 5]}  add a box, size_mm is [x, y, height]
@@ -175,16 +178,29 @@ def _place(ref: Any, op: str, req: EditRequest) -> Tuple[Dict[str, Any], List[fl
     if name.lower() in ("top", "bottom") and op == "cut_plane":
         low, high = req.bounds
         z, outward = (high[2], 1.0) if name.lower() == "top" else (low[2], -1.0)
-        return {}, [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, z], [0.0, 0.0, outward]
+        return {"kind": "part_side"}, [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, z], [0.0, 0.0, outward]
     match = re.fullmatch(r"[Ss](\d{1,2})", name)
     index = int(match.group(1)) - 1 if match else -1
     if not 0 <= index < len(req.selections):
         listed = ", ".join(f"S{i}" for i in range(1, len(req.selections) + 1)) or "none"
         raise MeshEditError(f'"at" must name a selection (available: {listed}).')
     selection, facts = req.selections[index], req.facts[index]
+    if op == "cut_plane":
+        # One triangle of a scan can lean several degrees, so a cut follows the whole surface around the spot
+        point = selection["point"] if selection["kind"] == "point" else facts["center"]
+        return selection, point, _level_if_close((facts.get("plane") or facts)["normal"])
     if selection["kind"] == "point":
         return selection, selection["point"], selection["normal"]
     return selection, facts["center"], facts["normal"]
+
+
+def _level_if_close(normal: Sequence[float]) -> List[float]:
+    """A cut within 5 degrees of level is made level, so the new face can sit flat on the print bed."""
+    length = sum(float(v) ** 2 for v in normal) ** 0.5 or 1.0
+    unit = [float(v) / length for v in normal]
+    if abs(unit[2]) >= math.cos(math.radians(5)):
+        return [0.0, 0.0, math.copysign(1.0, unit[2])]
+    return unit
 
 
 def resolve_operation(raw: Any, req: EditRequest) -> Dict[str, Any]:
@@ -207,14 +223,17 @@ def resolve_operation(raw: Any, req: EditRequest) -> Dict[str, Any]:
 
     if op == "cut_plane":
         offset = _number(raw.get("offset_mm") or 0, "offset_mm")
-        if not selection and offset <= 0:
+        keep = raw.get("keep") or "behind"
+        if keep not in ("behind", "facing"):
+            raise MeshEditError('keep must be "behind" or "facing".')
+        if selection["kind"] == "part_side" and offset <= 0:
             raise MeshEditError("A cut from the top or bottom needs offset_mm greater than 0. If the user gave no depth, ask.")
         if offset and not req.has_real_size:
             raise MeshEditError("This scan has no real size yet. Set one known dimension first.")
         return {
             "op": op,
             "point": [p - n * offset for p, n in zip(point, outward, strict=True)],
-            "normal": [-n for n in outward],
+            "normal": list(outward) if keep == "facing" else [-n for n in outward],
         }
 
     direction = raw.get("direction")

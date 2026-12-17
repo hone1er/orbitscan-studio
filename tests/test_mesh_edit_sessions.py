@@ -477,3 +477,32 @@ def test_ai_errors_are_explained_without_details(client: TestClient, ai) -> None
         pending = _preview(client, instructions="6 mm hole", selections=[TOP])["pending"]
         assert pending["status"] == "failed" and words in pending["error"]
         assert "secret-host" not in pending["error"] and "script" not in pending["error"]
+
+
+def _cut_request(normal, plane=None):
+    from backend.mesh_edit_ai import EditRequest
+
+    spot = {"kind": "point", "point": [3.0, -97.0, 103.0], "normal": normal}
+    facts = {"size_mm": [9, 9, 1], "center": [3.0, -97.0, 103.0], "normal": normal, "is_flat": plane is not None, "plane": plane}
+    return EditRequest([{"role": "user", "text": "cut 0 mm"}], [100, 100, 100], [[0, 0, 0], [100, 100, 100]], True, [spot], [facts])
+
+
+@pytest.mark.parametrize("keep,expected", [(None, [0, 0, -1]), ("behind", [0, 0, -1]), ("facing", [0, 0, 1])])
+def test_a_cut_keeps_the_asked_side_and_is_made_level(keep, expected) -> None:
+    """A part standing on its turntable: tap the turntable and keep what faces up. The scan leans 4 degrees there."""
+    from backend.mesh_edit_ai import resolve_operation
+
+    leaning = [0.05, -0.05, 0.997]
+    raw = {"op": "cut_plane", "at": "S1", **({"keep": keep} if keep else {})}
+    out = resolve_operation(raw, _cut_request(leaning))
+    assert out["normal"] == expected and out["point"] == [3.0, -97.0, 103.0]
+
+
+def test_a_cut_follows_the_fitted_plane_and_refuses_unknown_sides() -> None:
+    from backend.mesh_edit_ai import resolve_operation
+
+    plane = {"point": [3.0, -97.0, 103.0], "normal": [0.0, -0.5, 0.866]}
+    out = resolve_operation({"op": "cut_plane", "at": "S1", "keep": "facing"}, _cut_request([0.1, -0.6, 0.79], plane))
+    assert out["normal"] == pytest.approx([0.0, -0.5, 0.866], abs=1e-3)
+    with pytest.raises(mesh_edit.MeshEditError, match="keep"):
+        resolve_operation({"op": "cut_plane", "at": "S1", "keep": "above"}, _cut_request([0, 0, 1]))
