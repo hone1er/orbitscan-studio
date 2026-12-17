@@ -52,6 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CAD_DIR = ROOT / "cad"
 DEFAULT_OUT_DIR = CAD_DIR / "print_plates"
 GUIDES_DIR = CAD_DIR / "assembly_guides"
+_GUIDE_IMAGE = r"!\[[^\]\n]*\]\(([^)\n]+)\)"
 
 DEFAULT_BED_X_MM = 220.0
 DEFAULT_BED_Y_MM = 220.0
@@ -761,7 +762,10 @@ def build_plate_3mf_bytes(
 
 
 def _guide_text(variant_id: str) -> str:
-    """Assembly steps. `{{kit_id: Heading}}` pulls that section in from another kit's guide, so shared steps are written once."""
+    """Assembly steps. `{{kit_id: Heading}}` pulls that section in from another kit's guide, so shared steps are written once.
+
+    Pictures are left out of a pulled-in section. They show the kit they were drawn for, not the one that borrows the text.
+    """
     text = (GUIDES_DIR / f"{variant_id}.md").read_text(encoding="utf-8").strip() if (GUIDES_DIR / f"{variant_id}.md").is_file() else ""
 
     def section(match: "re.Match[str]") -> str:
@@ -769,9 +773,14 @@ def _guide_text(variant_id: str) -> str:
         found = re.search(rf"^## (?:\d+\. )?{re.escape(match[2])}\n+(.*?)(?=^## |\Z)", source, re.M | re.S)
         if not found:
             raise ValueError(f"Guide section not found: {match[0]}")
-        return found[1].strip()
+        return re.sub(rf"\n\n *{_GUIDE_IMAGE}(?=\n|\Z)", "", found[1].strip())
 
     return re.sub(r"\{\{(\w+): (.+?)\}\}", section, text)
+
+
+def guide_images(guide_md: str) -> Dict[str, Path]:
+    """Pictures a guide shows, as {path in the guide: source file}. They must travel with every copy of the guide."""
+    return {rel: GUIDES_DIR / rel for rel in re.findall(_GUIDE_IMAGE, guide_md)}
 
 
 def _fastener_table(variant_id: str) -> List[str]:
@@ -898,6 +907,9 @@ def build_variant_plates_to_dir(
         variant_id, plates, bed_x_mm, bed_y_mm, printer_name=printer_name
     )
     (variant_dir / "PRINT_GUIDE.md").write_text(guide_md, encoding="utf-8")
+    for rel, source in guide_images(guide_md).items():
+        (variant_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, variant_dir / rel)
 
     summary = {
         "variant_id": variant_id,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
@@ -19,8 +20,10 @@ from backend.security import make_signed_download_params, verify_signed_download
 from backend.server import app
 from cad.build_print_plates import (
     DEFAULT_OUT_DIR,
+    GUIDES_DIR,
     VARIANT_ALIASES,
     VARIANT_ORDER,
+    guide_images,
     pack_variant_plates,
 )
 
@@ -175,6 +178,35 @@ def test_every_kit_guide_stands_on_its_own() -> None:
             assert needed in guide, (vid, needed)
         # Links to other folders would be dead in the downloaded kit
         assert "](../" not in guide, vid
+
+
+def test_guide_pictures_travel_with_the_guide() -> None:
+    client = TestClient(app)
+    for vid in VARIANT_ORDER:
+        guide = (DEFAULT_OUT_DIR / vid / "PRINT_GUIDE.md").read_text(encoding="utf-8")
+        pictures = guide_images(guide)
+        assert guide.count("![") == len(pictures), vid
+        for rel, source in pictures.items():
+            assert (DEFAULT_OUT_DIR / vid / rel).read_bytes() == source.read_bytes(), (vid, rel)
+        r = client.get(f"/api/printers/kits/{vid}/download?printer_id=bambu_h2d_h2c")
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            zipped = {n.split("/", 1)[1]: zf.read(n) for n in zf.namelist() if "/images/" in n}
+        assert zipped == {rel: source.read_bytes() for rel, source in pictures.items()}, vid
+
+
+def test_every_manual_xl_step_has_a_picture() -> None:
+    text = (GUIDES_DIR / "xl_manual_zero_hw.md").read_text(encoding="utf-8")
+    steps = []
+    for section, body in re.findall(r"^## (\d)\. .*?\n(.*?)(?=^## |\Z)", text, re.M | re.S):
+        for step, rest in re.findall(r"^(\d)\. .*\n\n(.*)", body, re.M):
+            assert f"](images/xl_manual/{section}-{step}.png)" in rest, (section, step)
+            steps.append(f"{section}-{step}")
+        assert len(re.findall(r"^\d\. ", body, re.M)) == sum(s.startswith(f"{section}-") for s in steps), section
+    assert len(steps) == 25
+    # No picture is left over, and the kits that borrow these steps do not show a frame without their motor
+    assert set(guide_images(text).values()) == set((GUIDES_DIR / "images" / "xl_manual").glob("*.png"))
+    for vid in ("xl_motorized", "xl_upgrade"):
+        assert "xl_manual/" not in (DEFAULT_OUT_DIR / vid / "PRINT_GUIDE.md").read_text(encoding="utf-8")
 
 
 def test_motor_kit_download_has_wiring_docs() -> None:

@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Documentation
 - Brought the docs back in line with the code: supported versions, AI connections, how local agent runs are allowed, the iPhone app's features, the Shopify extension's port, part weights and environment variables.
 - The XL assembly guide now gives the fitting order for the numbered two-color wedges.
+- The manual XL assembly guide has a picture for every step, drawn from the print files. The pictures are included in the kit download.
 - The guides now say to push the bushing into tower `04c` from the platter side. It does not fit from the outside, as they said before.
 
 ---

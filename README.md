@@ -143,7 +143,8 @@ orbitscan-studio/
 │   ├── lazy_susan/              # Manual Lazy Susan (`$0` & 608ZZ) — 6 STLs
 │   ├── motorized_rig/           # Standard 202 mm kits: manual, full and upgrade
 │   ├── autorig_xl/              # XL 520 mm kits: manual, full and upgrade
-│   ├── assembly_guides/         # Assembly steps that go into each kit's PRINT_GUIDE.md
+│   ├── assembly_guides/         # Assembly steps and pictures that go into each kit's PRINT_GUIDE.md
+│   ├── build_assembly_images.py # Draws the pictures for the manual XL guide
 │   ├── kit_simulation.py        # Assembly, motion, fit and load checks for the manual and motorized builds
 │   ├── build_print_plates.py    # Packs the kits into `.3mf` plates
 │   └── print_plates/            # Pre-packed universal `220×220` `.3mf` bundles

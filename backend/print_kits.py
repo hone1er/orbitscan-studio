@@ -35,6 +35,7 @@ from cad.build_print_plates import (
     VARIANT_ORDER,
     VARIANTS,
     build_plate_3mf_bytes,
+    guide_images,
     load_variant_parts,
     pack_variant_plates,
     render_print_guide_markdown,
@@ -371,6 +372,8 @@ def generate_print_kit_zip(
                 + "\n"
             )
         zf.writestr(f"{folder}/PRINT_GUIDE.md", guide_md.encode("utf-8"))
+        for rel, source in guide_images(guide_md).items():
+            zf.writestr(f"{folder}/{rel}", source.read_bytes())
 
         # 3. Exact variant individual STLs (omitting the replaced single-color platter/wedges when multi-color is ON)
         if include_stls:

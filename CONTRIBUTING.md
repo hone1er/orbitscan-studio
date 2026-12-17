@@ -113,6 +113,7 @@ OrbitScan maintains three parametric Python CAD suites and a 1-click `.3mf` plat
 - **AutoRig Compact (202 mm) & `$0` Upgradeable Manual Test Unit:** `python cad/motorized_rig/generate_motorized_rig.py`
 - **AutoRig XL (450 mm Large-Part Edition):** `python cad/autorig_xl/generate_autorig_xl.py`
 - **1-Click `.3mf` Print Plates:** `python cad/build_print_plates.py` (also writes each kit's `PRINT_GUIDE.md` from `cad/assembly_guides/`, so edit the source there; the two `lazy_susan_*` guides are edited by hand)
+- **Assembly pictures (manual XL):** `python cad/build_assembly_images.py` draws one picture per step from the print files. Run it after changing an XL part or a step, look at the result, then run `build_print_plates.py`
 
 When modifying any CAD generator:
 1. Regenerate STLs and `.3mf` print plates and verify the automated geometry audit reports `"status": "PASS"`, `0.000 mm³` kinematic collisions, binary-STL watertightness on reload, and every part within `212 × 212 mm` (fits all `220 × 220 mm+` beds).
