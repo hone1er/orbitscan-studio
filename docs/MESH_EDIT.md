@@ -71,6 +71,8 @@ All changes need the same access check as the CAD agent's changes.
 | `POST /api/sessions/{id}/mesh-edit/discard` | `edit_id` | State |
 | `POST /api/sessions/{id}/mesh-edit/undo` | | State |
 
+Every `POST` needs `Content-Type: application/json`, including `undo`, which takes no fields.
+
 To answer a question, send `preview` again with `reply_to` set to the `edit_id` and the answer in `instructions`. The server keeps the earlier request, selections and picture.
 
 State:
