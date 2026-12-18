@@ -25,7 +25,7 @@ def _extract_select_block(html: str, select_id: str) -> str:
 
 
 def _extract_js_function(html: str, fn_name: str) -> str:
-    m = re.search(rf"function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", html)
+    m = re.search(rf"(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", html)
     assert m is not None, f"Missing JS function {fn_name}()"
     depth = 0
     for idx in range(m.end() - 1, len(html)):
@@ -430,6 +430,11 @@ assert.deepStrictEqual([anyModalOpen(), document.activeElement.name], [false, "S
     # Every dialog goes through the helpers, so none can be left out of the stack
     assert not re.search(r"""[mM]odal\w*\.classList\.(?:add|remove|toggle)\("show\"""", html.replace(
         _extract_js_function(html, "openModal"), "").replace(_extract_js_function(html, "closeModal"), ""))
+    for modal_id in ("cadAnnotateModal", "extStoreModal"):
+        tag = re.search(rf'<div\b[^>]*\bid="{modal_id}"[^>]*>', html)
+        assert tag and "modal-backdrop" in tag.group(0), modal_id
+    assert "openModal(modal, requestCloseCadAnnotate)" in html
+    assert "openModal(extStoreModal, closeExtStoreModal)" in html
 
 
 def test_extension_reply_draft_survives_a_refresh() -> None:
@@ -473,12 +478,153 @@ def test_cad_annotation_dialog_keeps_send_visible_and_reads_taps_as_pins() -> No
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert re.search(r"\.cad-annotate-body \{[^}]*overflow-y: auto", html)
     assert '<label for="cadAnnotateNotes"' in html
-    _run_node(_extract_js_function(html, "isCadAnnotatePin") + r"""
+    pin_ink = re.search(r"^    const CAD_PIN_INK = .*;$", html, re.M)
+    scale_fn = re.search(r"^    const cadAnnotateScale = .*;$", html, re.M)
+    assert pin_ink and scale_fn
+    extracted = "\n".join([
+        pin_ink.group(0),
+        scale_fn.group(0),
+        *(_extract_js_function(html, name) for name in ("isCadAnnotatePin", "drawCadAnnotatePin", "redrawCadAnnotateCanvas")),
+    ])
+    _run_node(r"""
 const assert = require("assert");
+const ops = [];
+const ctx = {
+  clearRect: (...a) => ops.push(["clearRect", ...a]),
+  drawImage: (...a) => ops.push(["drawImage", ...a]),
+  beginPath: () => ops.push(["beginPath"]),
+  arc: (...a) => ops.push(["arc", ...a]),
+  fill: () => ops.push(["fill"]),
+  stroke: () => ops.push(["stroke"]),
+  fillText: (...a) => ops.push(["fillText", ...a]),
+  moveTo: (...a) => ops.push(["moveTo", ...a]),
+  lineTo: (...a) => ops.push(["lineTo", ...a]),
+};
+const canvas = { width: 1200, height: 900, getContext: () => ctx };
+const document = { getElementById: (id) => (id === "cadAnnotateCanvas" ? canvas : null) };
+const cadAnnState = { baseImg: null, strokes: [] };
+""" + extracted + r"""
 const pin = (pts) => isCadAnnotatePin({ width: 10, pts });
 assert.strictEqual(pin([[50, 50]]), true);
 assert.strictEqual(pin([[50, 50], [54, 53]]), true); // a tap that slipped a little
 assert.strictEqual(pin([[50, 50], [90, 50]]), false);
+
+// Single-point tap renders a numbered circular pin (never an invisible 0-length polyline)
+cadAnnState.strokes = [{ color: "#ef4444", width: 10, pts: [[120, 240]] }];
+redrawCadAnnotateCanvas();
+assert.ok(ops.some((o) => o[0] === "arc" && o[1] === 120 && o[2] === 240));
+assert.ok(ops.some((o) => o[0] === "fillText" && o[1] === "1" && o[2] === 120 && o[3] === 240));
+assert.ok(!ops.some((o) => o[0] === "moveTo" || o[0] === "lineTo"));
+
+// Multi-point drag renders a polyline stroke
+ops.length = 0;
+cadAnnState.strokes = [{ color: "#22d3ee", width: 8, pts: [[10, 20], [180, 220]] }];
+redrawCadAnnotateCanvas();
+assert.ok(ops.some((o) => o[0] === "moveTo" && o[1] === 10 && o[2] === 20));
+assert.ok(ops.some((o) => o[0] === "lineTo" && o[1] === 180 && o[2] === 220));
+assert.ok(!ops.some((o) => o[0] === "arc"));
+""")
+
+
+def test_open_in_slicer_handles_403_with_download_and_token_toast() -> None:
+    """Verifies remote unauthenticated mat slicer launch (HTTP 403) falls back cleanly to download."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    default_slicer = re.search(r"^    const defaultSlicerId = .*;$", html, re.M)
+    assert default_slicer
+    extracted = "\n".join([
+        _extract_js_function(html, "slicerChoices"),
+        default_slicer.group(0),
+        _extract_js_function(html, "openInSlicer"),
+        _extract_js_function(html, "openMultiColorMatInSlicer"),
+    ])
+    _run_node(r"""
+const assert = require("assert");
+const calls = [], downloads = [], toasts = [];
+const slicerClientIsLocal = false;
+const detectedLocalSlicers = [];
+const remoteDeepLinkSlicers = [{ id: "bambu_studio", name: "Bambu Studio" }];
+const withButtonBusy = async (_btn, _label, fn) => fn();
+const launchSlicerResponse = () => { throw new Error("should not launch on 403"); };
+const triggerDownload = (url) => downloads.push(url);
+const showToast = (title, body, tone) => toasts.push({ title, body, tone });
+globalThis.fetch = async (url, init) => {
+  calls.push({ url, init: { ...init, body: JSON.parse(init.body) } });
+  return { ok: false, status: 403, json: async () => ({ detail: "Forbidden" }) };
+};
+""" + extracted + r"""
+(async () => {
+  await openMultiColorMatInSlicer("standard", 1, {});
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, "/api/calibration-mat/open-in-slicer");
+  assert.deepStrictEqual(calls[0].init.body, { preset: "standard", plate: 1, slicer: "bambu_studio", launch_mode: "deep_link" });
+  assert.deepStrictEqual(downloads, ["/api/calibration-mat/3mf?preset=standard&plate=1"]);
+  assert.strictEqual(toasts.length, 1);
+  assert.strictEqual(toasts[0].title, "Downloaded the plate instead");
+  assert.ok(toasts[0].body.includes("ORBITSCAN_API_TOKEN"));
+  assert.strictEqual(toasts[0].tone, "warn");
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_phone_scan_another_part_resets_failed_queue_and_state() -> None:
+    """Verifies /phone '+ Scan Another Part' confirms before discarding failed uploads and resets state."""
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    handler = re.search(
+        r'    document\.getElementById\("btnScanNextPart"\)\.addEventListener\("click", \(\) => \{.*?\n    \}\);',
+        html,
+        re.S,
+    )
+    assert handler, "missing btnScanNextPart click handler"
+    consts = re.findall(r"^    const (?:MAX_INFLIGHT|MAX_PENDING|MAX_FAILED|UPLOAD)_\w+ = \d+;", html, re.M)
+    fns = [
+        _extract_js_function(html, name)
+        for name in ("pendingPhotoCount", "isCaptureSaturated", "updateShutterButton", "updateFinishButton", "updateUploadQueueUI")
+    ]
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = () => {
+  const classes = new Set();
+  return {
+    style: {}, value: "", textContent: "", disabled: false, hidden: false,
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), has: (c) => classes.has(c) },
+  };
+};
+const els = {};
+const document = { getElementById: (id) => (els[id] ??= makeEl()) };
+const doneOverlay = makeEl(), shotPill = makeEl(), benchQuickForm = makeEl();
+const btnStart = makeEl(), startGate = makeEl(), btnTrigger = makeEl(), btnFinishBuild = makeEl();
+let confirmResult = false, confirmMsgs = [], disconnected = 0, syncedTips = 0, hidBuild = 0;
+const window = { confirm: (msg) => { confirmMsgs.push(msg); return confirmResult; } };
+const hideBuildProgress = () => { hidBuild += 1; };
+const syncPhoneScanModeTips = () => { syncedTips += 1; };
+const disconnectWS = () => { disconnected += 1; };
+const isAutoReconEnabled = () => true;
+const uploadQueue = [], failedUploads = [{ uploadId: "u1", targetSessionId: "part_a" }];
+let sessionId = "part_a", shotsTaken = 7, shotSequence = 8, lostPhotosCount = 2;
+let inFlightEncodes = 0, activeUploadWorkers = 0, cameraStarted = true, autoScanActive = false, nativeMode = true;
+""" + "\n".join(consts + fns + [handler.group(0)]) + r"""
+document.getElementById("benchPartName").value = "Bracket A";
+document.getElementById("phoneAppRoot").classList.add("native-mode");
+
+// Canceling confirm preserves failed uploads and session state so the user can retry them
+confirmResult = false;
+els.btnScanNextPart.listeners.click();
+assert.strictEqual(confirmMsgs.length, 1);
+assert.deepStrictEqual([failedUploads.length, lostPhotosCount, sessionId, shotsTaken, disconnected], [1, 2, "part_a", 7, 0]);
+
+// Confirming clears failed uploads, resets counters/flags, hides retry button, and disconnects WS
+confirmResult = true;
+els.btnScanNextPart.listeners.click();
+assert.deepStrictEqual(
+  [failedUploads.length, lostPhotosCount, sessionId, shotsTaken, shotSequence, nativeMode, disconnected, syncedTips, hidBuild],
+  [0, 0, "", 0, 0, false, 1, 1, 2],
+);
+assert.strictEqual(els.benchPartName.value, "");
+assert.strictEqual(els.btnRetryFailedUploads.hidden, true);
+assert.strictEqual(els.phoneAppRoot.classList.has("native-mode"), false);
+assert.strictEqual(els.phoneAppRoot.classList.has("gate-open"), true);
 """)
 
 
