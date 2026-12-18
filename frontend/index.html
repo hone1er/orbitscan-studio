@@ -406,6 +406,11 @@
       display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
       background: var(--input); border: 1px solid var(--border);
     }
+    .seg-group[hidden] { display: none; }
+    #btnRemoteTorch[aria-pressed="true"], #remoteZoomGroup button[aria-pressed="true"] {
+      background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan);
+    }
+    #remoteZoomGroup button { padding: 6px 10px; }
     .seg-group button { border-color: transparent; background: transparent; color: var(--muted); border-radius: 7px; }
     .viewer-toolbar button.active { background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); }
     .viewer-box {
@@ -839,6 +844,7 @@
     .next-choices { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
     .next-choice { display: flex; flex-direction: column; gap: 5px; flex: 1 1 230px; max-width: 330px; }
     .next-choice button { align-self: flex-start; }
+    #scanPrintVersion { width: auto; padding-top: 6px; padding-bottom: 6px; }
     .next-choice span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
     .scan-next-bar {
       display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -1630,6 +1636,8 @@
               <button class="motor-hero-btn" id="btnHeroMotorizedScan" style="display:none;" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
               <button type="button" id="btnLiveView" aria-pressed="false" aria-controls="liveViewPanel" title="See what your iPhone camera sees" hidden>Live View: Off</button>
+              <button type="button" id="btnRemoteTorch" aria-pressed="false" title="Turn the iPhone's light on or off from here" hidden>🔦 Light: Off</button>
+              <div id="remoteZoomGroup" class="seg-group" role="group" aria-label="iPhone camera zoom" title="iPhone camera zoom. Use one zoom for the whole scan." hidden></div>
               <select id="intervalSec" style="width:122px;" aria-label="Auto turntable interval">
                 <option value="3">Every 3s</option>
                 <option value="4" selected>Every 4s</option>
@@ -1660,7 +1668,10 @@
           </div>
           <div class="next-choices">
             <div class="next-choice">
-              <button type="button" id="btnScanBarPrint" class="sm emerald">🖨 Print this scan</button>
+              <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;">
+                <button type="button" id="btnScanBarPrint" class="sm emerald">🖨 Print this scan</button>
+                <select id="scanPrintVersion" aria-label="Model version to print" style="display:none;max-width:165px;"></select>
+              </div>
               <span id="scanBarPrintHint">Keeps every detail. Best for figures and sculpted or uneven shapes.</span>
             </div>
             <div class="next-choice">
@@ -2019,6 +2030,7 @@
                   </div>
                   <button class="accent-cta" id="btnSendToCadClean">✨ Convert Cleaned STL to CAD (AI Mesh → CAD)</button>
                   <button class="ghost sm" id="btnSendToExtCad">→ Send Cleaned STL to Extension</button>
+                  <button type="button" class="ghost sm" id="btnRevertCadClean">↩ Revert to Original Scan</button>
                 </div>
               </div>
 
@@ -2246,6 +2258,22 @@
               <input type="file" id="fileInputRefPhotos" multiple accept="image/*,.heic,.heif" style="display:none;" />
             </div>
             <div id="cadRefPhotosStatus" style="font-size:11.5px;color:var(--muted);"></div>
+          </div>
+
+          <div class="field" style="gap:6px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label class="check-pill" style="padding:8px 11px;font-size:12px;flex:1 1 220px;">
+                <input type="checkbox" id="cadIncludeScanPhotos" aria-describedby="cadIncludeScanPhotosHelp" />
+                <span><b>Include Scan Photos (4–16 angles)</b></span>
+              </label>
+              <select id="cadScanPhotoCount" aria-label="Max scan photos to send" style="width:76px;" disabled>
+                <option value="4">4</option>
+                <option value="8" selected>8</option>
+                <option value="12">12</option>
+                <option value="16">16</option>
+              </select>
+            </div>
+            <div id="cadIncludeScanPhotosHelp" style="font-size:11.5px;color:var(--muted);">Optional — sends 4–16 representative photos (front, sides, back across heights) as one contact sheet instead of every photo. The AI can usually do a better job on fine details with photos; leave off to keep workshop photos off cloud AI.</div>
           </div>
 
           <label class="check-pill" style="padding:8px 11px;font-size:12px;">
@@ -4018,6 +4046,78 @@
       document.getElementById("rescaleKnownMm").focus({ preventScroll: true });
     }
 
+    const artifactUrl = (s, name) => `/api/sessions/${encodeURIComponent(s.id)}/artifacts/${name}`;
+
+    /** Every version of the project's model that can be printed. CAD that failed its checks is not one of them. */
+    function printVersions(s) {
+      const best = s.pipeline_handoff?.best_stl;
+      const edited = best?.source === "mesh_edit" ? best : null;
+      const cad = acceptedCad(s);
+      return [
+        s.metrology && { value: "scan", source: "metrology", label: "Original Scan", url: artifactUrl(s, "calibrated_part_mm.stl") },
+        s.dual_pass_stitch && {
+          value: "stitched", source: "dual_pass_stitch", label: "Both Sides",
+          url: s.dual_pass_stitch.download_url || artifactUrl(s, "stitched_full_360_mm.stl"),
+        },
+        s.cad_cleanup && {
+          value: "cleaned", source: "cad_cleanup", label: "Cleaned",
+          url: s.cad_cleanup.download_url || artifactUrl(s, "print_ready_cad_mm.stl"),
+        },
+        edited && { value: "edited", source: "mesh_edit", label: "Edited", url: edited.url },
+        cad && { value: "cad", source: "cad_rebuild", label: "Rebuilt CAD", url: cad.stl_url },
+      ].filter(Boolean);
+    }
+
+    let printVersionPick = null; // { sid, value }: the version the user chose for the open project
+
+    function renderPrintChoice(s) {
+      const sel = document.getElementById("scanPrintVersion");
+      const versions = printVersions(s);
+      const has = (value) => versions.some(v => v.value === value);
+      const choosing = versions.length >= 2;
+      // With nothing to choose the old choice is forgotten, so it can't hide an edit made later
+      if (!choosing || printVersionPick?.sid !== s.id || !has(printVersionPick.value)) printVersionPick = null;
+
+      const key = versions.map(v => v.value).join();
+      if (sel.dataset.versions !== key) { // left alone otherwise, so an open list stays open
+        sel.dataset.versions = key;
+        sel.replaceChildren(...versions.map(v => {
+          const opt = document.createElement("option");
+          opt.value = v.value;
+          opt.textContent = v.label;
+          return opt;
+        }));
+      }
+      const best = versions.find(v => v.source === s.pipeline_handoff?.best_stl?.source) || versions[0];
+      sel.value = printVersionPick?.value || best?.value || "";
+      sel.style.display = choosing ? "" : "none";
+
+      const hasCad = has("cad");
+      document.getElementById("btnScanBarPrint").textContent = choosing ? "🖨 Print this version"
+        : hasCad ? "🖨 Print the CAD model" : "🖨 Print this scan";
+      document.getElementById("scanBarPrintHint").textContent = !hasCad
+        ? "Keeps every detail. Best for figures and sculpted or uneven shapes."
+        : choosing ? "Opens the version you choose in your slicer." : "Opens the rebuilt model in your slicer.";
+    }
+    document.getElementById("scanPrintVersion").addEventListener("change", (e) => {
+      if (currentSession) printVersionPick = { sid: currentSession.id, value: e.target.value };
+    });
+
+    let handoffRequest = 0;
+    /** An edit or a new scan changes which model is the best one; the project on screen does not know that yet. */
+    async function refreshPrintChoice() {
+      if (!currentSession) return;
+      const request = ++handoffRequest;
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/handoff`);
+        if (!res.ok || request !== handoffRequest) return;
+        currentSession.pipeline_handoff = await res.json();
+        renderPrintChoice(currentSession);
+      } catch (err) {
+        if (!(err instanceof ProjectChanged)) console.warn("Could not refresh the model versions:", err);
+      }
+    }
+
     async function printCurrentModel(ev) {
       const s = currentSession;
       if (!s) return;
@@ -4027,19 +4127,22 @@
         return;
       }
       const btn = ev.currentTarget;
+      const sel = document.getElementById("scanPrintVersion");
+      const version = btn.id === "btnScanBarPrint" && sel.style.display !== "none" && sel.value ? sel.value : undefined;
+      const fileUrl = version ? printVersions(s).find(v => v.value === version)?.url : s.pipeline_handoff?.best_stl?.url;
       btn.disabled = true;
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(s.id)}/open-in-slicer`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ slicer: "auto" }),
+          body: JSON.stringify({ slicer: "auto", version }),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.launched) {
           showToast(`Opened in ${data.slicer}`, "Check the orientation and supports, then slice and print.", "ok");
           return;
         }
-        const stlUrl = data.stl_url || s.pipeline_handoff?.best_stl?.url;
+        const stlUrl = data.stl_url || fileUrl;
         if ((res.ok || res.status === 403) && stlUrl) {
           // No slicer on the Mac, or Studio is open on another device: hand over the file instead.
           triggerDownload(stlUrl);
@@ -4756,6 +4859,7 @@
         clearMeshSelection();
         showCurrentScan(meshEditOpen); // after Keep or Undo, go on from the same view
         syncCadViewportFromSession(currentSession);
+        if (before) refreshPrintChoice();
       }
       renderMeshEdit();
     }
@@ -5293,10 +5397,79 @@
       }
     }
     document.getElementById("btnLiveView").addEventListener("click", () => {
+      sendStudioCommand({ type: "set_live_view", enabled: !liveViewOn }, "Live View");
+    });
+
+    /** Send a command over the project's connection. Returns false, and says so, while it is down. */
+    function sendStudioCommand(msg, label) {
       if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-        studioWs.send(JSON.stringify({ type: "set_live_view", enabled: !liveViewOn }));
-      } else {
-        showToast("Studio is reconnecting", "Try Live View again in a moment.", "warn");
+        studioWs.send(JSON.stringify(msg));
+        return true;
+      }
+      showToast("Studio is reconnecting", `Try ${label} again in a moment.`, "warn");
+      return false;
+    }
+
+    // --- iPhone light and zoom, set from here. The phone reports what it really did; for a phone
+    // that reports nothing, the last thing asked for is shown. ---
+    const DEFAULT_ZOOM_STOPS = [1, 1.5, 2];
+    let remoteTorchOn = false;
+    let remoteTorchAvailable = false;
+    let remoteZoomFactor = null;
+    let remoteZoomStops = [];
+    let remoteTorchReported = false;
+    let remoteZoomReported = false;
+
+    function syncRemoteCamera(phone) {
+      remoteTorchAvailable = Boolean(phone) && phone.torch_available !== false;
+      remoteTorchReported = typeof phone?.torch_enabled === "boolean";
+      remoteZoomReported = Number.isFinite(phone?.zoom_factor);
+      if (!phone || remoteTorchReported) remoteTorchOn = Boolean(phone?.torch_enabled);
+      if (!phone || remoteZoomReported) remoteZoomFactor = phone?.zoom_factor ?? null;
+      const stops = Array.isArray(phone?.zoom_stops) ? phone.zoom_stops : DEFAULT_ZOOM_STOPS;
+      remoteZoomStops = phone ? [...new Set(stops.filter(z => Number.isFinite(z) && z > 0))].sort((a, b) => a - b) : [];
+      renderRemoteCamera();
+    }
+
+    function renderRemoteCamera() {
+      const btnTorch = document.getElementById("btnRemoteTorch");
+      btnTorch.hidden = !remoteTorchAvailable;
+      btnTorch.setAttribute("aria-pressed", String(remoteTorchOn));
+      btnTorch.textContent = `🔦 Light: ${remoteTorchOn ? "On" : "Off"}`;
+
+      const group = document.getElementById("remoteZoomGroup");
+      group.hidden = remoteZoomStops.length <= 1;
+      // Phones report often: keep the same buttons, so keyboard focus and a click in progress survive
+      const key = remoteZoomStops.join();
+      if (group.dataset.stops !== key) {
+        group.dataset.stops = key;
+        group.replaceChildren(...remoteZoomStops.map(zoom => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.zoom = String(zoom);
+          btn.textContent = `${Number(zoom.toFixed(1))}×`;
+          btn.addEventListener("click", () => {
+            if (!sendStudioCommand({ type: "set_zoom", zoom }, "the zoom")) return;
+            if (!remoteZoomReported) {
+              remoteZoomFactor = zoom;
+              renderRemoteCamera();
+            }
+          });
+          return btn;
+        }));
+      }
+      const off = (zoom) => Math.abs(zoom - remoteZoomFactor);
+      const current = remoteZoomFactor !== null && remoteZoomStops.length
+        ? remoteZoomStops.reduce((best, zoom) => (off(zoom) < off(best) ? zoom : best)) : null;
+      for (const btn of group.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === current));
+    }
+
+    document.getElementById("btnRemoteTorch").addEventListener("click", () => {
+      const enabled = !remoteTorchOn;
+      if (!sendStudioCommand({ type: "set_torch", enabled }, "the light")) return;
+      if (!remoteTorchReported) {
+        remoteTorchOn = enabled;
+        renderRemoteCamera();
       }
     });
 
@@ -5336,6 +5509,7 @@
       liveViewOn = Boolean(liveView);
       phoneSupportsLiveView = Boolean(phone?.supports_live_view);
       renderLiveView();
+      syncRemoteCamera(phone);
     }
 
     function getSelectedMultiColor3mfSpec() {
@@ -5527,10 +5701,7 @@
                 ? `${s.name || "Scanned Part"} has no real size yet. Set one known dimension first.`
                 : `${s.name || "Scanned Part"}${dimStr}. What do you want to do with it?`;
           }
-          document.getElementById("btnScanBarPrint").textContent = hasRebuiltCad ? "🖨 Print the CAD model" : "🖨 Print this scan";
-          document.getElementById("scanBarPrintHint").textContent = hasRebuiltCad
-            ? "Opens the rebuilt model in your slicer."
-            : "Keeps every detail. Best for figures and sculpted or uneven shapes.";
+          renderPrintChoice(s);
           document.getElementById("btnScanBarToCad").textContent = hasRebuiltCad ? "✨ Open CAD workspace" : "✨ Rebuild as CAD";
         } else {
           nextBar.style.display = "none";
@@ -5886,6 +6057,7 @@
     function showNewMetrology(metrology) {
       Object.assign(currentSession, { metrology, cad_rebuild: null, cad_cleanup: null, dual_pass_stitch: null });
       renderMetrology(metrology, currentSession.id, true);
+      refreshPrintChoice();
     }
 
     function renderMetrology(m, sid, forceViewerReload = false) {
@@ -6257,6 +6429,8 @@
       resetCadJobPanel();
       ["cadPartName", "cadNotes", "cadMeasurementMm"].forEach(id => { document.getElementById(id).value = ""; });
       document.getElementById("cadConfirmScale1to1").checked = false;
+      document.getElementById("cadIncludeScanPhotos").checked = false; // photos are agreed to per project
+      syncScanPhotoCount();
 
       // Extensions
       extJobs = [];
@@ -7011,6 +7185,28 @@
     document.getElementById("btnPreviewCadClean").addEventListener("click", () => {
       const url = currentSession?.cad_cleanup?.download_url;
       if (url) loadSTLIntoViewer(url);
+    });
+
+    document.getElementById("btnRevertCadClean").addEventListener("click", (e) => {
+      if (!currentSession || !window.confirm("Remove the cleaned version and revert to the original scan? You can run CAD Cleanup again any time.")) return;
+      return withButtonBusy(e.currentTarget, "Reverting…", async () => {
+        try {
+          const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/cad-cleanup`, { method: "DELETE" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showToast("Couldn't revert the cleanup", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+            return;
+          }
+          document.getElementById("proStatusBadge").textContent = proStatusDefault;
+          showToast("Reverted to original scan", "", "ok");
+          await refreshProject();
+          const scan = scanModel(currentSession);
+          if (scan) loadSTLIntoViewer(scan.url);
+        } catch (err) {
+          if (err instanceof ProjectChanged) throw err;
+          showToast("Couldn't revert the cleanup", String(err?.message || err), "error");
+        }
+      });
     });
 
     document.getElementById("btnStitchFlip").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Stitching…", async () => {
@@ -12252,6 +12448,12 @@
       showToast("Mesh analysis complete", "Features, cross-sections, printability QA, and 4-view render ready.", "ok");
     }));
 
+    function syncScanPhotoCount() {
+      document.getElementById("cadScanPhotoCount").disabled = !document.getElementById("cadIncludeScanPhotos").checked;
+    }
+    document.getElementById("cadIncludeScanPhotos").addEventListener("change", syncScanPhotoCount);
+    syncScanPhotoCount();
+
     document.getElementById("btnRunCadAgent").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Launching…", async () => {
       const sid = currentSession?.id;
       if (!sid) return;
@@ -12268,6 +12470,8 @@
         ai_provider: document.getElementById("cadAiProvider").value,
         model: document.getElementById("cadAiModel").value.trim() || undefined,
         require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
+        include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
+        scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
       };
       const res = await projectFetch("/api/cad-agent/run", {
         method: "POST",

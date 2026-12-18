@@ -662,3 +662,344 @@ def test_phone_text_fields_do_not_make_safari_zoom_in() -> None:
     for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", html):
         inline = re.search(r"font-size:\s*([\d.]+)px", tag)
         assert inline is None or float(inline.group(1)) >= 16, tag
+
+
+def test_scan_photos_are_opt_in_and_sent_with_the_cad_job() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    box = re.search(r'<input[^>]*id="cadIncludeScanPhotos"[^>]*>', html)
+    assert box and "checked" not in box.group(0)
+    assert "Include Scan Photos (4–16 angles)" in html
+    assert re.search(r'<select id="cadScanPhotoCount" aria-label="Max scan photos to send"[^>]*\bdisabled>', html)
+    options = re.findall(r"<option ([^>]*)>(\d+)</option>", _extract_select_block(html, "cadScanPhotoCount"))
+    assert options == [('value="4"', "4"), ('value="8" selected', "8"), ('value="12"', "12"), ('value="16"', "16")]
+    assert html.index('id="cadIncludeScanPhotos"') < html.index('id="cadRequireReview"')
+    # Agreed to for one project only
+    assert 'getElementById("cadIncludeScanPhotos").checked = false' in _extract_js_function(html, "clearProjectScreen")
+
+    block = re.search(r'    function syncScanPhotoCount\(\) \{.*?btnRunCadAgent"\)\.addEventListener\(.*?\n    \}\)\);\n', html, re.S)
+    assert block
+    _run_node(r"""
+const assert = require("assert");
+const els = {}, sent = [];
+const document = { getElementById: (id) => (els[id] ??= {
+  value: "", checked: false, on: {}, addEventListener(type, fn) { this.on[type] = fn; },
+}) };
+const withButtonBusy = (_btn, _label, fn) => fn();
+const projectFetch = async (url, init) => {
+  sent.push([url, JSON.parse(init.body)]);
+  return { ok: true, json: async () => ({}) };
+};
+const handleCadAgentForbidden = () => false, fetchCadAgentStatus = async () => {}, showToast = () => {};
+const currentSession = { id: "scan_a" }, selectedCadAdapter = "freecad";
+""" + block.group(0) + r"""
+(async () => {
+  const box = els.cadIncludeScanPhotos, count = els.cadScanPhotoCount;
+  const run = async () => { await els.btnRunCadAgent.on.click({}); return sent.at(-1); };
+  count.value = "8";
+  assert.strictEqual(count.disabled, true);
+  let [url, body] = await run();
+  assert.strictEqual(url, "/api/cad-agent/run");
+  assert.deepStrictEqual([body.include_scan_photos, body.scan_photo_count], [false, 8]);
+
+  box.checked = true; box.on.change();
+  assert.strictEqual(count.disabled, false);
+  count.value = "12";
+  [url, body] = await run();
+  assert.deepStrictEqual([body.include_scan_photos, body.scan_photo_count], [true, 12]);
+
+  box.checked = false; box.on.change();
+  assert.strictEqual(count.disabled, true);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_studio_shows_and_controls_the_iphone_light_and_zoom() -> None:
+    """Runs the Studio side in node: devices_updated in, set_torch and set_zoom out."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "syncRemoteCamera(phone);" in _extract_js_function(html, "renderDevices")
+    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"'):
+        tag = re.search(rf"<[^>]*{element}[^>]*>", html)
+        assert tag and tag.group(0).endswith(" hidden>")
+    assert ".seg-group[hidden] { display: none; }" in html
+    assert "innerHTML" not in _extract_js_function(html, "renderRemoteCamera")
+
+    block = re.search(r'    function sendStudioCommand\(.*?btnRemoteTorch"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
+    assert block
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = () => ({
+  hidden: true, dataset: {}, attrs: {}, on: {}, children: [], textContent: "",
+  setAttribute(name, value) { this.attrs[name] = value; },
+  addEventListener(type, fn) { this.on[type] = fn; },
+  replaceChildren(...kids) { this.children = kids; },
+});
+const els = {}, sent = [], toasts = [];
+const document = { getElementById: (id) => (els[id] ??= makeEl()), createElement: makeEl };
+const WebSocket = { OPEN: 1 };
+let studioWs = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)) };
+const showToast = (title) => toasts.push(title);
+""" + block.group(0) + r"""
+const light = els.btnRemoteTorch, zoom = document.getElementById("remoteZoomGroup");
+const pressed = () => zoom.children.filter((b) => b.attrs["aria-pressed"] === "true").map((b) => b.textContent);
+const phone = { torch_available: true, torch_enabled: false, zoom_factor: 1.5, zoom_stops: [0.5, 1, 1.5, 2, 3] };
+
+syncRemoteCamera(null);
+assert.deepStrictEqual([light.hidden, zoom.hidden], [true, true]);
+
+syncRemoteCamera(phone);
+assert.deepStrictEqual([light.hidden, light.textContent, light.attrs["aria-pressed"]], [false, "🔦 Light: Off", "false"]);
+assert.strictEqual(zoom.hidden, false);
+assert.deepStrictEqual(zoom.children.map((b) => b.textContent), ["0.5×", "1×", "1.5×", "2×", "3×"]);
+assert.deepStrictEqual(pressed(), ["1.5×"]);
+
+// A click asks the phone; the button changes when the phone says it did it
+light.on.click();
+zoom.children[3].on.click();
+assert.deepStrictEqual(sent, [{ type: "set_torch", enabled: true }, { type: "set_zoom", zoom: 2 }]);
+assert.deepStrictEqual([light.textContent, pressed()], ["🔦 Light: Off", ["1.5×"]]);
+const before = zoom.children;
+syncRemoteCamera({ ...phone, torch_enabled: true, zoom_factor: 2.1 });
+assert.deepStrictEqual([light.textContent, light.attrs["aria-pressed"], pressed()], ["🔦 Light: On", "true", ["2×"]]);
+assert.strictEqual(zoom.children, before); // same buttons, so keyboard focus stays
+light.on.click();
+assert.deepStrictEqual(sent.at(-1), { type: "set_torch", enabled: false });
+
+// No light, no zoom choice
+syncRemoteCamera({ ...phone, torch_available: false, zoom_stops: [1] });
+assert.deepStrictEqual([light.hidden, zoom.hidden], [true, true]);
+
+// Values from the phone are numbers or they are dropped
+syncRemoteCamera({ ...phone, zoom_stops: [2, "<b>3</b>", null, 1, 2, -1] });
+assert.deepStrictEqual(zoom.children.map((b) => b.textContent), ["1×", "2×"]);
+
+// Disconnecting hides both and forgets the state
+syncRemoteCamera(null);
+assert.deepStrictEqual([light.hidden, zoom.hidden, remoteTorchOn, remoteZoomFactor], [true, true, false, null]);
+
+// A phone that reports nothing gets the usual stops and can still be switched off again
+syncRemoteCamera({ torch_available: null, torch_enabled: null, zoom_factor: null, zoom_stops: null });
+assert.deepStrictEqual([light.hidden, zoom.children.map((b) => b.textContent), pressed()], [false, ["1×", "1.5×", "2×"], []]);
+light.on.click(); light.on.click(); zoom.children[1].on.click();
+assert.deepStrictEqual(sent.slice(-3).map((m) => m.enabled ?? m.zoom), [true, false, 1.5]);
+assert.deepStrictEqual(pressed(), ["1.5×"]);
+
+// While Studio reconnects nothing is sent, and the user is told
+const count = sent.length;
+for (studioWs of [null, { readyState: 0 }]) { light.on.click(); zoom.children[0].on.click(); }
+assert.deepStrictEqual([sent.length, toasts.length, toasts[0]], [count, 4, "Studio is reconnecting"]);
+assert.deepStrictEqual(pressed(), ["1.5×"]);
+""")
+
+
+def test_phone_takes_zoom_and_light_from_studio_and_reports_back() -> None:
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    assert "setZoomFromStudio(msg.zoom);" in _extract_js_function(html, "connectWS")
+    consts = re.findall(r"^    const (?:clampZoom|cameraCapabilities) = .*;$", html, re.M)
+    assert len(consts) == 2
+    names = ("applyTrackSettings", "zoomChoices", "setZoom", "pickZoom", "setZoomFromStudio", "setTorch", "sendDeviceStatus")
+    functions = [_extract_js_function(html, name) for name in names]
+    _run_node(r"""
+const assert = require("assert");
+const sent = [], toasts = [], applied = [];
+const btn = (zoom) => ({ dataset: { zoom: String(zoom) }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
+const zoomBar = { children: [1, 1.5, 2].map(btn) }, btnTorch = { classList: { toggle() {} } };
+const WebSocket = { OPEN: 1 }, ws = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)) };
+const deviceName = "iPhone Web Scanner", rttMs = 1, clockOffsetMs = 0, resHud = { textContent: "3840×2160" };
+const showToast = (title) => toasts.push(title), pendingPhotoCount = () => 0;
+let caps = { zoom: { min: 1, max: 5 }, torch: true }, refuse = false, shotsTaken = 0;
+const videoTrack = {
+  getCapabilities: () => caps,
+  applyConstraints: async (c) => { if (refuse) throw new Error("busy"); applied.push(c.advanced[0]); },
+};
+let stream = {}, trackSettings = {}, torchOn = false, pickedZoom = null;
+const tick = () => new Promise((r) => setTimeout(r));
+""" + "\n".join(consts + functions) + r"""
+const report = () => {
+  const { torch_enabled, torch_available, zoom_factor, zoom_stops } = sent.at(-1);
+  return [torch_enabled, torch_available, zoom_factor, zoom_stops];
+};
+(async () => {
+  setZoomFromStudio(2); await tick();
+  assert.deepStrictEqual([applied.at(-1), pickedZoom], [{ zoom: 2 }, 2]);
+  assert.strictEqual(zoomBar.children[2].attrs["aria-pressed"], "true");
+  assert.deepStrictEqual(report(), [false, true, 2, [1, 1.5, 2]]);
+
+  setZoomFromStudio(99); await tick();
+  assert.deepStrictEqual([applied.at(-1).zoom, report()[2]], [5, 5]);
+  const before = applied.length;
+  for (const bad of [NaN, Infinity, "2", null, undefined, {}]) setZoomFromStudio(bad);
+  await tick();
+  assert.strictEqual(applied.length, before);
+
+  // The server rounds to two decimals; the phone still lands on its own zoom level
+  caps = { zoom: { min: 1, max: 1.234 }, torch: true };
+  setZoomFromStudio(1.23); await tick();
+  assert.strictEqual(applied.at(-1).zoom, 1.234);
+  caps = { zoom: { min: 1, max: 5 }, torch: true };
+  setZoomFromStudio(5); await tick();
+
+  // The light keeps the zoom, and both are reported
+  await setTorch(true);
+  assert.deepStrictEqual([applied.at(-1), report().slice(0, 3)], [{ zoom: 5, torch: true }, [true, true, 5]]);
+
+  // A refused change is reported as it really is
+  refuse = true;
+  setZoomFromStudio(1); await tick();
+  await setTorch(false);
+  assert.deepStrictEqual([report().slice(0, 3), toasts], [[true, true, 5], ["Zoom did not change", "Torch toggle failed"]]);
+  refuse = false;
+
+  shotsTaken = 3;
+  setZoomFromStudio(1.5); await tick();
+  assert.strictEqual(toasts.at(-1), "Zoom changed during a scan");
+
+  // Without zoom, or without a live picture, Studio is told there is nothing to control
+  caps = { torch: false };
+  const count = applied.length;
+  setZoomFromStudio(2); await tick();
+  assert.deepStrictEqual([applied.length, report().slice(1, 2), report()[3]], [count, [false], []]);
+  caps = { zoom: { min: 1, max: 5 }, torch: true }; stream = null;
+  sendDeviceStatus(true);
+  assert.deepStrictEqual([report()[1], report()[3], sent.at(-1).ready], [false, [], false]);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_cleaned_model_can_be_reverted_to_the_scan() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    links = html.split('id="cadCleanLinks"', 1)[1].split("<!-- 2-Pass Flip", 1)[0]
+    assert 'id="btnRevertCadClean"' in links, "the button must hide together with the cleaned model"
+    handler = re.search(r'    document\.getElementById\("btnRevertCadClean"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
+    assert handler
+    _run_node(r"""
+const assert = require("assert");
+const els = {}, calls = [], toasts = [], loaded = [], asked = [];
+const document = { getElementById: (id) => (els[id] ??= { textContent: "", on: {}, addEventListener(type, fn) { this.on[type] = fn; } }) };
+let answer = false, reply = { ok: true };
+const window = { confirm: (text) => { asked.push(text); return answer; } };
+let currentSession = { id: "scan_a", cad_cleanup: {} };
+class ProjectChanged extends Error {}
+const withButtonBusy = (_btn, _label, fn) => fn();
+const projectFetch = async (url, opts) => {
+  calls.push([opts.method, url]);
+  if (reply instanceof Error) throw reply;
+  return reply;
+};
+const refreshProject = async () => { calls.push(["refresh"]); currentSession = { id: "scan_a" }; };
+const scanModel = (s) => ({ url: `/api/sessions/${s.id}/artifacts/calibrated_part_mm.stl` });
+const loadSTLIntoViewer = (url) => loaded.push(url), showToast = (title, text, tone) => toasts.push([title, text, tone]);
+const proStatusDefault = "Ready";
+""" + handler.group(0) + r"""
+const click = () => els.btnRevertCadClean.on.click({});
+(async () => {
+  await click(); // the user said no
+  assert.deepStrictEqual([asked.length, calls.length], [1, 0]);
+  assert.ok(asked[0].startsWith("Remove the cleaned version and revert to the original scan?"));
+
+  answer = true;
+  for (reply of [{ ok: false, status: 400, json: async () => ({ detail: "Invalid model file" }) }, new Error("offline")]) await click();
+  assert.deepStrictEqual(toasts.map((t) => t.slice(1)), [["Invalid model file", "error"], ["offline", "error"]]);
+  assert.deepStrictEqual([calls.some((c) => c[0] === "refresh"), loaded.length], [false, 0]);
+
+  calls.length = 0;
+  reply = { ok: true };
+  await click();
+  assert.deepStrictEqual(calls, [["DELETE", "/api/sessions/scan_a/cad-cleanup"], ["refresh"]]);
+  assert.strictEqual(toasts.at(-1)[0], "Reverted to original scan");
+  assert.deepStrictEqual(loaded, ["/api/sessions/scan_a/artifacts/calibrated_part_mm.stl"]);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_print_version_picker() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert re.search(r'<select id="scanPrintVersion" aria-label="Model version to print" style="display:none;', html)
+    assert "renderPrintChoice(s);" in _extract_js_function(html, "renderSession")
+    # Keep and Undo change which model is the best one without sending the project again
+    assert "if (before) refreshPrintChoice();" in _extract_js_function(html, "applyMeshEdit")
+    accepted = re.search(r"^    const acceptedCad = .*;$", html, re.M)
+    block = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", html, re.S)
+    assert accepted and block and "innerHTML" not in block.group(0)
+    extracted = "\n".join([accepted.group(0), block.group(0), _extract_js_function(html, "printCurrentModel")])
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = (id) => ({
+  id, value: "", style: { display: "none" }, dataset: {}, children: [], textContent: "", on: {},
+  addEventListener(type, fn) { this.on[type] = fn; },
+  replaceChildren(...kids) { this.children = kids; },
+});
+const els = {}, sent = [], downloads = [], toasts = [];
+const document = { getElementById: (id) => (els[id] ??= makeEl(id)), createElement: () => makeEl() };
+class ProjectChanged extends Error {}
+const needsRealSize = () => false, showRescaleCard = () => {};
+const triggerDownload = (url) => downloads.push(url), showToast = (title) => toasts.push(title);
+let currentSession = null, handoff = null, reply = { ok: true, status: 200, json: async () => ({ launched: true, slicer: "OrcaSlicer" }) };
+const projectFetch = async (url, opts) => {
+  if (url.endsWith("/handoff")) return { ok: true, json: async () => handoff };
+  sent.push([url, JSON.parse(opts.body)]);
+  return reply;
+};
+""" + extracted + r"""
+const sel = document.getElementById("scanPrintVersion"), btn = document.getElementById("btnScanBarPrint");
+const art = (name) => `/api/sessions/s1/artifacts/${name}`;
+const best = (source, name) => ({ best_stl: { source, url: art(name) } });
+const show = (s) => { currentSession = { id: "s1", metrology: {}, ...s }; renderPrintChoice(currentSession); };
+const options = () => sel.children.map((o) => [o.value, o.textContent]);
+const pick = (value) => { sel.value = value; sel.on.change({ target: sel }); };
+const print = async (el = btn) => { await printCurrentModel({ currentTarget: el }); return sent.at(-1)[1]; };
+const scan = best("metrology", "calibrated_part_mm.stl"), cleaned = best("cad_cleanup", "print_ready_cad_mm.stl");
+(async () => {
+  // One version: nothing to choose, and the server picks the best as before
+  show({ pipeline_handoff: scan });
+  assert.deepStrictEqual([sel.style.display, btn.textContent], ["none", "🖨 Print this scan"]);
+  assert.deepStrictEqual(await print(), { slicer: "auto" });
+
+  // Two: the best one is preselected, and the one shown is the one sent
+  const two = { cad_cleanup: { download_url: art("print_ready_cad_mm.stl") }, pipeline_handoff: cleaned };
+  show(two);
+  assert.deepStrictEqual([sel.style.display, btn.textContent], ["", "🖨 Print this version"]);
+  assert.deepStrictEqual(options(), [["scan", "Original Scan"], ["cleaned", "Cleaned"]]);
+  assert.strictEqual((await print()).version, "cleaned");
+  pick("scan");
+  assert.deepStrictEqual(await print(), { slicer: "auto", version: "scan" });
+  assert.strictEqual(sent.at(-1)[0], "/api/sessions/s1/open-in-slicer");
+
+  // The choice survives a refresh, but not another project or the loss of that version
+  const kept = sel.children;
+  show(two);
+  assert.deepStrictEqual([sel.value, sel.children === kept], ["scan", true]);
+  show({ ...two, id: "s2" });
+  assert.strictEqual(sel.value, "cleaned");
+  show(two);
+  pick("cleaned");
+  show({ pipeline_handoff: scan });
+  assert.strictEqual(sel.style.display, "none");
+  show({ ...two, dual_pass_stitch: {}, pipeline_handoff: best("dual_pass_stitch", "stitched_full_360_mm.stl") });
+  assert.strictEqual(sel.value, "stitched");
+
+  // CAD is offered only once it is accepted
+  const cad = { stl_url: art("rebuilt_cad_mm.stl") };
+  show({ cad_rebuild: { ...cad, promoted: false }, pipeline_handoff: scan });
+  assert.deepStrictEqual([sel.style.display, options()], ["none", [["scan", "Original Scan"]]]);
+  show({ cad_rebuild: cad, pipeline_handoff: best("cad_rebuild", "rebuilt_cad_mm.stl") });
+  assert.deepStrictEqual([options().at(-1), sel.value], [["cad", "Rebuilt CAD"], "cad"]);
+
+  // A new edit becomes the best version without a full refresh, also when the scan was chosen before a revert
+  show(two);
+  pick("scan");
+  show({ pipeline_handoff: scan });
+  handoff = best("mesh_edit", "edited_part_mm.stl");
+  await refreshPrintChoice();
+  assert.deepStrictEqual([sel.style.display, options().at(-1), sel.value], ["", ["edited", "Edited"], "edited"]);
+
+  // Without a slicer, or from another device, the chosen version is downloaded
+  show(two);
+  pick("scan");
+  for (reply of [{ ok: false, status: 403, json: async () => ({}) }, { ok: true, status: 200, json: async () => ({ launched: false }) }]) await print();
+  assert.deepStrictEqual(downloads, Array(2).fill(art("calibrated_part_mm.stl")));
+
+  // The button shown after a failed CAD job has no picker, so it prints the best version
+  assert.deepStrictEqual(await print({ id: "btnCadFailedPrint" }), { slicer: "auto" });
+  assert.strictEqual(downloads.at(-1), art("print_ready_cad_mm.stl"));
+})().catch((err) => { console.error(err); process.exit(1); });
+""")

@@ -1128,6 +1128,9 @@
       }
     }
 
+    /** What the open camera can do; empty while there is no live picture. */
+    const cameraCapabilities = () => (stream && videoTrack?.getCapabilities?.()) || {};
+
     const clampZoom = (zoom, range) => Math.min(range.max, Math.max(range.min, zoom));
 
     /** The quick zoom levels this lens can do, or none when it has no zoom. */
@@ -1149,11 +1152,31 @@
         for (const btn of zoomBar.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === zoom));
       } catch (err) {
         showToast("Zoom did not change", { sub: err.message, tone: "warn" });
+      } finally {
+        sendDeviceStatus(true);
       }
     }
 
+    /** A zoom chosen by a person, on this phone or in Studio. It is kept across lenses and parts. */
+    function pickZoom(zoom) {
+      pickedZoom = zoom;
+      setZoom(zoom);
+      if (shotsTaken + pendingPhotoCount() > 0) {
+        showToast("Zoom changed during a scan", { sub: "One zoom for the whole scan gives the most accurate model.", tone: "warn" });
+      }
+    }
+
+    function setZoomFromStudio(zoom) {
+      if (!Number.isFinite(zoom)) return;
+      const { zoom: range } = cameraCapabilities();
+      const choices = zoomChoices(range);
+      const near = choices.find(z => Math.abs(z - zoom) < 0.01); // the server rounds to two decimals
+      if (choices.length) pickZoom(near ?? clampZoom(zoom, range));
+      else sendDeviceStatus(true); // no zoom here: tell Studio, so it stops offering it
+    }
+
     function setUpZoom() {
-      const range = videoTrack?.getCapabilities?.().zoom;
+      const { zoom: range } = cameraCapabilities();
       const choices = zoomChoices(range);
       zoomBar.hidden = choices.length < 2;
       zoomBar.replaceChildren(...choices.map(zoom => {
@@ -1162,13 +1185,7 @@
         btn.dataset.zoom = String(zoom);
         btn.textContent = `${Number(zoom.toFixed(1))}×`;
         btn.setAttribute("aria-pressed", "false");
-        btn.addEventListener("click", () => {
-          pickedZoom = zoom;
-          setZoom(zoom);
-          if (shotsTaken + pendingPhotoCount() > 0) {
-            showToast("Zoom changed during a scan", { sub: "One zoom for the whole scan gives the most accurate model.", tone: "warn" });
-          }
-        });
+        btn.addEventListener("click", () => pickZoom(zoom));
         return btn;
       }));
       if (choices.length) setZoom(startingZoom(range, document.getElementById("benchMatPresetSelect").value, pickedZoom));
@@ -1448,6 +1465,7 @@
 
     function sendDeviceStatus(ready) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const caps = cameraCapabilities();
       ws.send(JSON.stringify({
         type: "device_status",
         device_name: deviceName,
@@ -1455,6 +1473,10 @@
         clock_offset_ms: Math.round(clockOffsetMs * 10) / 10,
         resolution: resHud.textContent,
         ready: !!ready && !!stream,
+        torch_enabled: torchOn,
+        torch_available: Boolean(caps.torch),
+        zoom_factor: trackSettings.zoom ?? 1,
+        zoom_stops: zoomChoices(caps.zoom),
       }));
     }
 
@@ -1573,6 +1595,8 @@
           scheduleSyncedCapture(msg.pair_id, msg.fire_at_server_ms);
         } else if (msg.type === "set_torch") {
           setTorch(!!msg.enabled);
+        } else if (msg.type === "set_zoom") {
+          setZoomFromStudio(msg.zoom);
         } else if (msg.type === "rig_updated") {
           updateRigBarUI(msg.rig);
         } else if (msg.type === "rig_stop_failed") {
@@ -1947,6 +1971,8 @@
         btnTorch.classList.toggle("active", torchOn);
       } catch (err) {
         showToast("Torch toggle failed", { sub: err.message, tone: "warn" });
+      } finally {
+        sendDeviceStatus(true);
       }
     }
 
