@@ -28,11 +28,11 @@ Instead of importing individual STLs and duplicating `×2`/`×4`/`×8` parts by 
 | Kit | Plates at `220×220` | `256×256` (P1S/X1C/A1) | `325×320` (H2D/H2C) | Pieces | Filament | Folder and guide |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **Manual Upgradable, standard (202 mm)** | 8 | 6 | 4 | 19 | 934 g | [`compact_manual_zero_hw`](cad/print_plates/compact_manual_zero_hw/PRINT_GUIDE.md) |
-| **Manual Upgradable, XL (520 mm)** | 23 | 19 | 11 | 48 | 3077 g | [`xl_manual_zero_hw`](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual Upgradable, XL (520 mm)** | 23 | 19 | 11 | 50 | 3106 g | [`xl_manual_zero_hw`](cad/print_plates/xl_manual_zero_hw/PRINT_GUIDE.md) |
 | **Full Motorized, standard (202 mm)** | 9 | 7 | 5 | 28 | 1202 g | [`compact_motorized`](cad/print_plates/compact_motorized/PRINT_GUIDE.md) |
-| **Full Motorized, XL (520 mm)** | 24 | 20 | 12 | 59 | 3465 g | [`xl_motorized`](cad/print_plates/xl_motorized/PRINT_GUIDE.md) |
+| **Full Motorized, XL (520 mm)** | 25 | 20 | 12 | 61 | 3497 g | [`xl_motorized`](cad/print_plates/xl_motorized/PRINT_GUIDE.md) |
 | **Upgrade, standard** (extra parts for a finished manual standard) | 2 | 2 | 1 | 10 | 280 g | [`compact_upgrade`](cad/print_plates/compact_upgrade/PRINT_GUIDE.md) |
-| **Upgrade, XL** (extra parts for a finished manual XL) | 3 | 2 | 2 | 11 | 388 g | [`xl_upgrade`](cad/print_plates/xl_upgrade/PRINT_GUIDE.md) |
+| **Upgrade, XL** (extra parts for a finished manual XL) | 3 | 2 | 2 | 11 | 390 g | [`xl_upgrade`](cad/print_plates/xl_upgrade/PRINT_GUIDE.md) |
 | **Pocket turntable only** (no phone arm, printed bearing) | `3` | `3` | `2` | `5` | 170 g | [`lazy_susan_zero_hw`](cad/print_plates/lazy_susan_zero_hw/PRINT_GUIDE.md) |
 | **Pocket turntable only** (no phone arm, 608ZZ bearing) | `3` | `3` | `2` | `4` | 164 g | [`lazy_susan_bearing`](cad/print_plates/lazy_susan_bearing/PRINT_GUIDE.md) |
 
@@ -52,7 +52,7 @@ Scanning large lightweight plastic parts up to **450 mm long** (motorcycle floor
 - **`KW11-3Z` 15.0° Home Microswitch & First-Home Direction Check:** Snaps into the integral pocket on `04b_xl_tower_stepper_pg.stl` (`COM → GND`, `NO → GPIO 14` + **`C4 100 nF`** ceramic EMI filter cap `GPIO 14 → GND`). Firmware enforces mandatory homing (`HTTP 409` on unhomed stepper arm moves), `≥ 5 ms` switch debounce, 60° seek cap, holds `ELEV_EN` energized on `POST /stop` so the 415 mm arm never drops, and includes a pre-home **`Test -2° Probe`** (`arm_probe_deg`, `±3°` at `3°/s`) + software **`elev_dir_invert`** toggle (remove phone first and verify `-2°` tilts **DOWN** toward the 15° switch before first homing; first seek runs gently at `3°/s`)!
 - **Ø520 mm platter on six rollers:** a one-piece 82-tooth hub and eight identical wedges, joined by printed keys and pins, running on **six printed rollers** at 215 mm radius. The rollers come in three sizes so you can level the platter.
 - **3×3 Tiled Home-Printable `xl_450` ArUco Mat:** Print [`orbitscan_mat_xl_450_letter.pdf`](assets/calibration_mats/orbitscan_mat_xl_450_letter.pdf) (or `a4` / `poster` via Studio UI) — 9 overlap tiles with alignment crosshairs + Page 10 assembly map & `200 mm` caliper bar (`24×` 26 mm markers on a Ø484 mm ring).
-- **XL filament:** about **3465 g** for the motorized kit and **3077 g** for the manual kit. *(In the SoftAP form or the Studio Connections modal, select **AutoRig XL** with **`MG20` 20:1** and confirm the hardware.)*
+- **XL filament:** about **3497 g** for the motorized kit and **3106 g** for the manual kit. *(In the SoftAP form or the Studio Connections modal, select **AutoRig XL** with **`MG20` 20:1** and confirm the hardware.)*
 
 > **Tip on Studio CMF Filament (AutoRig Compact):** Print the Compact chassis in **Matte Obsidian Charcoal / Matte Black PLA** (`01`, `04a`, `04b`, `04c`, `05c`, `06`, `07`), gimbal arms & beauty covers in **Satin Titanium / Space Gray PLA** (`05a`, `05b`, `12`, `13`, `14`), platter in **Matte White** (`02`), and subtle accents in **Teal** (`05d`, `10`, `11`) — or print everything in Matte Charcoal to eliminate stray reflections.
 
@@ -168,14 +168,14 @@ The frame, platter and arm are joined by printed pins that come with every kit, 
 | **M3 × 16** flat head | 4 | 4 | NEMA 17 through `01b` and `01c` (only for that motor) |
 | **M3 × 25** + nut | 4 | — | Servo and cap `14` to tower `04b` |
 | **M3 × 16** | 4 | — | Servo horn to arm `05a` |
-| **M3 × 10** | — | 4 | Gearbox to tower `04b`. Longer screws hit the bottom of the holes. |
+| **M4 × 12** socket head | — | 4 | Gearbox to tower `04b`. Longer screws hit the bottom of the holes. |
 | **M4 × 20** + nut | 2 | 8 | Electronics box `07`. On the XL also pod arm `07b` (4 with `07`) and motor collar `14` (4). |
 | **M2 × 16** | — | 2 | Home switch. They cut their own thread. |
 | **M4 × 30** + nut | — | 1 | Clamp in arm `05a` |
 | **M4 × 12** set screw + nut | — | 1 | Shaft lock in arm `05a` |
 | **M3 × 8** | 4 | 4 | Electronics box lid `12` |
 | **M4 × 35** + nut | 4 | — | Light ring `11` (optional) |
-| **M4 × 40** + washer + nut | — | 4 | Light ring `11` (optional) |
+| **M4 × 60** + washer + nut | — | 4 | Light ring `11` (optional) |
 
 Optional for any kit: adhesive rubber feet, 10–12 mm, 8 (manual) or 10 (motorized) for the standard size, 16 or 19 for the XL. They fit the rings under the frame.
 

@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Every pinned joint that carries the arm also takes a steel M4 bolt; the bolt list is in the XL guides. The manual kit still needs nothing bought.
   - The arm is heavier, and the tilt motor changes with it (see Fixed).
   - Reprint for an earlier XL: `04b`, `04c`, `05a`, `05a2`, `05b` × 2, `05c` × 2, `05h` × 2, `18`, `20` and `21`.
+- **The XL phone mount can be aimed.** Four knobs behind the crossbar turn the phone up to 4° up, down, left or right and lock it there, with the phone in place. Nothing to buy: the plate `22` and the studs and knobs `23` are printed, and they use the same four pin holes as the old cradle. The cradle `06` changed too, and the light ring `11` is taller and wider to clear a tilted phone (it now takes M4 × 60 bolts). Checked in software, not yet test-printed.
 
 ### Fixed
 - **The XL tilt motor now fits and is strong enough.** Checked in software and against drawings, not yet on a real motor.

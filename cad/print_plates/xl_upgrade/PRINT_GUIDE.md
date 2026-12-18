@@ -1,7 +1,7 @@
 # Print and assembly guide: Motor Upgrade for the Manual Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 3 · **Pieces:** 11 · **Filament:** about 388 g ($6.98 at $18/kg)
+- **Plates:** 3 · **Pieces:** 11 · **Filament:** about 390 g ($7.03 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.
 
 > **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.
@@ -14,7 +14,7 @@
 
 | Plate | Pieces | Filament | Height | Parts |
 | :--- | :---: | :---: | :---: | :--- |
-| `plate_01.3mf` | 1 | 55 g | 38 mm | `11_xl_optical_led_ring_mount.stl` (optional light ring) |
+| `plate_01.3mf` | 1 | 57 g | 54 mm | `11_xl_optical_led_ring_mount.stl` (optional light ring) |
 | `plate_02.3mf` | 4 | 234 g | 39 mm | `09_nema17_riser_feet.stl` (NEMA 17 motor only), `07_electronics_pod.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl` |
 | `plate_03.3mf` | 6 | 100 g | 22 mm | `07b_xl_pod_extension_arm.stl`, `01b_stepper_bridge_plate.stl`, `13_pinion_gear_shroud.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only), `03a_pinion_16t_28byj48.stl` (28BYJ-48 motor only), `03b_pinion_16t_nema17.stl` (NEMA 17 motor only) |
 
@@ -43,7 +43,7 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M4 × 12 set screw + nut | 1 | shaft lock in arm `05a` |
 | M4 × 20 + nut | 4 | pod arm `07b` and electronics pod `07` |
 | M3 × 8 | 4 | pod lid `12` |
-| M4 × 40 + washer + nut | 4 | light ring `11` (optional) |
+| M4 × 60 + washer + nut | 4 | light ring `11` (optional) |
 
 ## Before you print
 
@@ -73,7 +73,7 @@ The frame, platter and rollers stay as they are.
 6. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
 7. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
 8. Screw in the microswitch with the 2 M2 × 16 screws.
-9. Fit the light ring `11` to the arm if you want it, and press an M4 nut into the pocket in arm `05a`.
+9. Fit the light ring `11` to the arm if you want it. It needs the phone cradle `06` with the aiming plate `22`; if your manual kit came without that plate, print `06`, `22` and `23` too. With the ring on, turn the phone no more than about 1° towards its camera end, or the ring can show in the corner of the picture. The other way is fine. Press an M4 nut into the pocket in arm `05a`.
 
 ## Hang the arm
 

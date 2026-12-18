@@ -9,7 +9,7 @@
   "max_stl_footprint_mm": [
     211.9,
     210.4,
-    48.0
+    54.0
   ],
   "turntable_gear_ratio": 5.125,
   "elevation_drive": "coaxial_planetary_nema17_stepper",
@@ -33,18 +33,20 @@
     "max_platter_vs_rig_360_mm3": 0.0,
     "max_platter_vs_pinion_360_mm3": 0.0,
     "max_yoke_vs_rig_15_to_65_mm3": 0.0,
+    "phone_aim_deg": 4.0,
+    "max_phone_aim_collision_mm3": 0.0059,
     "min_cradle_desk_clearance_mm": 104.37,
     "max_cable_route_vs_platter_mm3": 0.0,
     "all_stls_watertight_on_reload": true,
     "all_stls_fit_220x220_bed": true,
     "status": "PASS"
   },
-  "stl_count": 38,
-  "total_printed_pieces_standard": 57,
-  "total_estimated_pla_grams": 2961.0,
-  "total_estimated_pla_grams_silent_pro": 3090.0,
-  "estimated_filament_cost_usd": 53.3,
-  "estimated_filament_cost_usd_silent_pro": 55.62,
+  "stl_count": 40,
+  "total_printed_pieces_standard": 59,
+  "total_estimated_pla_grams": 2973.3,
+  "total_estimated_pla_grams_silent_pro": 3102.3,
+  "estimated_filament_cost_usd": 53.52,
+  "estimated_filament_cost_usd_silent_pro": 55.84,
   "fasteners": {
     "deck_flush": {
       "needed": 52,
@@ -68,7 +70,7 @@
       "needed": 36,
       "spare": 4,
       "length_mm": 20.6,
-      "where": "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle"
+      "where": "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22"
     },
     "m4_23": {
       "needed": 8,
@@ -109,14 +111,14 @@
       "optional_nema17": false,
       "description": "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 45.1,
-      "triangles": 9068,
+      "flat_overhang_mm2": 45.6,
+      "triangles": 24062,
       "dimensions_mm": [
-        114.9,
-        87.29,
+        118.9,
+        112.0,
         24.0
       ],
-      "est_pla_grams": 23.2
+      "est_pla_grams": 25.2
     },
     {
       "file": "cad/autorig_xl/stl/01_pedestal_base.stl",
@@ -443,7 +445,7 @@
       "filename": "05g_xl_crossbar_center.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for Landscape/Portrait + \u00b196mm halo)",
+      "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for aiming plate 22 + \u00b198mm halo)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
       "triangles": 2048,
@@ -475,16 +477,48 @@
       "filename": "06_xl_iphone_cradle_landscape.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)",
+      "description": "XL landscape iPhone 17 Pro Max cradle, rocks on the dome of plate 22",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.0,
-      "triangles": 1960,
+      "flat_overhang_mm2": 61.6,
+      "triangles": 3232,
       "dimensions_mm": [
         181.0,
         112.0,
         23.0
       ],
-      "est_pla_grams": 65.3
+      "est_pla_grams": 56.2
+    },
+    {
+      "file": "cad/autorig_xl/stl/22_xl_aim_plate.stl",
+      "filename": "22_xl_aim_plate.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Phone aiming plate: pins to the crossbar, the cradle rocks on its dome (4\u00b0 up, down, left and right)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 6312,
+      "dimensions_mm": [
+        59.2,
+        95.2,
+        15.79
+      ],
+      "est_pla_grams": 12.3
+    },
+    {
+      "file": "cad/autorig_xl/stl/23_xl_aim_screw_set.stl",
+      "filename": "23_xl_aim_screw_set.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "4 studs and 4 knobs that aim the cradle and lock it against plate 22",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 1.8,
+      "triangles": 59976,
+      "dimensions_mm": [
+        87.11,
+        54.61,
+        10.88
+      ],
+      "est_pla_grams": 7.8
     },
     {
       "file": "cad/autorig_xl/stl/07_electronics_pod.stl",
@@ -555,16 +589,16 @@
       "filename": "11_xl_optical_led_ring_mount.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b196mm clearing Landscape Pro Max)",
+      "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b198 mm, clears a phone aimed 4\u00b0)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.3,
-      "triangles": 4742,
+      "flat_overhang_mm2": 6.6,
+      "triangles": 4736,
       "dimensions_mm": [
         210.0,
-        182.0,
-        38.0
+        194.0,
+        54.0
       ],
-      "est_pla_grams": 38.8
+      "est_pla_grams": 38.2
     },
     {
       "file": "cad/autorig_xl/stl/12_electronics_pod_lid.stl",

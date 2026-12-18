@@ -17,7 +17,7 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M4 × 12 set screw + nut | 1 | shaft lock in arm `05a` |
 | M4 × 20 + nut | 4 | pod arm `07b` and electronics pod `07` |
 | M3 × 8 | 4 | pod lid `12` |
-| M4 × 40 + washer + nut | 4 | light ring `11` (optional) |
+| M4 × 60 + washer + nut | 4 | light ring `11` (optional) |
 
 ## Optional bolts for a stiffer frame
 
@@ -63,8 +63,8 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 ## 7. Build the arm on the table
 
 {{xl_manual_zero_hw: Build the arm on the table}}
-5. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable.
-6. Press an M4 nut into the pocket in arm `05a`.
+6. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable. With the ring on, turn the phone (step 9) no more than about 1° towards its camera end, or the ring can show in the corner of the picture. The other way is fine.
+7. Press an M4 nut into the pocket in arm `05a`.
 
 ## 8. Hang the arm
 

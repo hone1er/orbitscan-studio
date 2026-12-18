@@ -28,6 +28,7 @@ Print `00_xl_fit_test.stl` with the same filament and settings you will use for 
 | Bushing on the spindle | Turn freely | Same as above |
 | Axle through the fork, with the roller on it | Click in, and the roller spins when you flick it | Roller sticks: turn it by hand twenty times, then check its bore for strings |
 | Thick lock pin through the small block | Slide in and out by hand | Same as for the bushing |
+| Knob on the threaded stud | Screw on by hand along the whole thread, without wobbling much | Too tight: run it on and off a few times, then set X-Y hole compensation to +0.05 mm |
 | Cable clip over the thinnest step of the stepped block | Snap on and stay put; it should not slide off under its own weight | Too loose: scale the clip set `20` to 98% across its width. Too tight: 102% |
 
 ![The six fit tests: snap pin, flat-head pin, bushing in the socket, bushing on the spindle, axle through fork and roller, lock pin](images/xl_manual/1.png)
@@ -109,9 +110,12 @@ The roller plate has 18 rollers in three sizes, so you can match the height of y
 3. Join the crossbar to the two arm tips with 2 `m4_23` pins at each corner and 2 at each brace foot, 8 in all, pushed in from the back of the crossbar.
 
    ![The crossbar goes onto the two arm tips 05c, with two m4_23 pins at each corner and two at each brace foot](images/xl_manual/5-3.png)
-4. Pin the phone cradle `06` to the middle of the crossbar with 4 `m4_14` pins. Use landscape.
+4. Pin the aiming plate `22` to the middle of the crossbar with 4 `m4_14` pins, dome towards the platter side, ears up and down.
 
-   ![The phone cradle 06 on the platter side of the crossbar, with four m4_14 pins](images/xl_manual/5-4.png)
+   ![The aiming plate 22 on the platter side of the crossbar, dome outward, with four m4_14 pins](images/xl_manual/5-4.png)
+5. Screw each knob of `23` on and off its stud once, to clear the threads. Push the 4 studs through the phone cradle `06` from the phone side, flat heads into their slots. Set the cradle on the dome with the studs through the ears of `22`, and screw on the 4 knobs from behind, round side first. Tighten them a little at a time, going round, until the cradle sits square and firm.
+
+   ![Left: the four studs go through the cradle 06, and the cradle goes onto the dome of plate 22. Right: the four knobs go on from behind, round side first](images/xl_manual/5-5.png)
 
 ## 6. Hang the arm
 
@@ -135,9 +139,17 @@ Hold the arm whenever you pull the lock pins. Nothing else holds it up.
 1. Lay the phone in the cradle, camera facing the platter. It fits a cased iPhone 17 Pro Max (168 × 83 × 13 mm).
 
    ![The phone goes into the cradle 06 with its camera facing the platter](images/xl_manual/7-1.png)
-2. Slide the four clips `19` over the cradle edge into their grooves. Keep them clear of the camera. The phone cannot fall out once they are on.
+2. Slide the four clips `19` over the cradle edge into their grooves: two in the middle, two at the end away from the camera. The phone cannot fall out once they are on.
 
    ![Four clips 19 slide over the cradle edges, two from above and two from below, clear of the camera](images/xl_manual/7-2.png)
+3. Aim the camera if it does not look at the middle of the platter. The phone turns up to 4° up, down, left or right, and you can do this from behind with the phone in place. **The camera turns towards the knobs you tighten.**
+
+   ![Seen from behind. Left: tightening the two upper knobs turns the camera up. Right: tightening the two knobs on one side turns the camera to that side](images/xl_manual/7-3.png)
+
+   - Loosen the two knobs on the opposite side a little first, then tighten the two on the side you want.
+   - A quarter turn is about 1° up or down, and about 2° sideways.
+   - To finish, tighten all four firmly by hand. No pliers: the threads are plastic. The phone should not move when you push on its corners.
+   - Aim before a scan, not during one. Check the knobs again after a day, because plastic settles a little.
 
 ## Cables (only when you add electronics)
 
@@ -169,7 +181,9 @@ The arm, the tower bases and the tilt pivots were made stronger. To bring an ear
 - both crossbar ends `05h` (holes for the brace feet),
 - the pivot washers `21`, the cable clips `20` and the pin kit `18` (longer pins for the thicker parts).
 
-The rails, platter, crossbar centre `05g` and cradle stay as they are.
+The rails, platter and crossbar centre `05g` stay as they are.
+
+To aim the phone up, down, left and right, also print the cradle `06` again, the plate `22` and the set `23`. They go on the same four holes of `05g`, with the same 4 `m4_14` pins, and fit an earlier XL without any of the other changes. If you have the light ring `11`, print that again too: the old one is too short.
 
 If you do not want to reprint yet, put steel bolts in place of the printed pins. Most of the wobble in the first build came from the play of the pins, and the holes already take these bolts. The lengths below are for the earlier, thinner parts:
 

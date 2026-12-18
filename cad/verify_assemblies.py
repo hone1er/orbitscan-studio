@@ -1244,7 +1244,7 @@ def verify_autorig_xl(render_dir: Optional[Path] = None, step: float = 1.0) -> T
     rep_man = RigReport("xl_manual_zero_hw", "Manual XL (520 mm)")
     stl_dir = CAD_DIR / "autorig_xl" / "stl"
     manual = {
-        "00_xl_fit_test.stl": 16,
+        "00_xl_fit_test.stl": 18,
         "01_pedestal_base.stl": 1,
         "02a_xl_platter_hub_82t.stl": 1,
         "02b_xl_platter_rim_wedge_x8.stl": 1,
@@ -1270,6 +1270,8 @@ def verify_autorig_xl(render_dir: Optional[Path] = None, step: float = 1.0) -> T
         "19_phone_clips_x4.stl": 4,
         "20_xl_cable_clip_set.stl": 20,
         "21_xl_pivot_washers.stl": 2,
+        "22_xl_aim_plate.stl": 1,
+        "23_xl_aim_screw_set.stl": 8,
     }
     motor_only = {
         "01b_stepper_bridge_plate.stl": 1,

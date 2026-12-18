@@ -25,7 +25,7 @@ support-free on popular 220 x 220 mm+ 3D printers (Bambu Lab, Prusa, Creality, V
       * `14_xl_nema17_rear_collar.stl`: Bolted rear motor support cradle / trim collar for the planetary NEMA 17.
       * `05a_xl_yoke_arm_inner.stl` (keyed Ø8.0 mm D-shaft clamping hub w/ M4 pinch-bolt + M4 set-screw +
         8mm flange coupler option & 15° home trigger cam) + `05a2_xl_arm_hub_idler.stl` + 415 mm 3-piece
-        U-yoke arms (`05b/05c`) + 544 mm 3-piece crossbar (`05g/05h`) + rotatable Landscape/Portrait iPhone 17 Pro
+        U-yoke arms (`05b/05c`) + 544 mm 3-piece crossbar (`05g/05h`) + aimable landscape iPhone 17 Pro
         cradle (`06_xl_iphone_cradle_landscape.stl`) + outboard electronics pod extension arm (`07b`).
         ZERO hobby servo, ZERO printed elevation gears, ZERO 6V buck converter!
 """
@@ -118,7 +118,7 @@ XL_PARAMS = {
     "collar_bolt_dz": 18.0,
 
     # 415 mm 3-Piece Modular U-Yoke & 544 mm 3-Piece Crossbar
-    "arm_radius_mm": 415.0,            # 622 mm Landscape HFOV on iPhone 1x wide lens!
+    "arm_radius_mm": 415.0,            # Back of the crossbar; about 600 mm landscape HFOV on the iPhone 1x lens
     "arm_y_inner": 263.6,              # ±Y U-yoke arm plane Y = ±[263.6 .. 283.6] (+3.6mm outside R=260 platter!)
     "arm_t": 20.0,                     # Arm thickness across the U. 10 mm let the phone end sway sideways; 20 mm is 8x stiffer
     "arm_brace_root_x": 318.0,         # Diagonal brace in 05c: from the arm (this far from the pivot) ...
@@ -126,8 +126,10 @@ XL_PARAMS = {
     "crossbar_zip_xs": (170.0, 222.0), # Zip-tie slots through 05h, clear of the brace foot
     "crossbar_arm_bolt_y": 256.0,      # Arm tip flange M4 bolt Y coordinate
     "crossbar_bolt_z_off": 10.0,
-    "cradle_sq_bolt_off": 17.0,        # Symmetric 34x34mm square M4 mount (Landscape 0° OR Portrait 90°!)
+    "cradle_sq_bolt_off": 17.0,        # 34x34 mm square M4 mount for the phone aiming plate 22
     "optical_bolt_z_off": 12.5,        # Halo bolts sit wider than the lap pins so the USB-C plug fits between them
+    "ring_r_in": 84.0,                 # Light ring: clear of a phone aimed 4° any way
+    "ring_standoff": 54.0,             # Front of the crossbar to the front of the light ring
     "optical_mount_y_off": 98.0,       # Wide-stance M4 optical halo bosses (shares the crossbar lap with the ±68 / ±88 pins)
 
     # Manual tilt lock / power-off lock: a Ø7.9 printed pin straight through the tower into a lug on the arm hub
@@ -966,7 +968,7 @@ def build_xl_crossbar_3piece() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold
     c_lap_l = compact.rounded_rect_prism(50.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-80.0, 0.0, 0.0])
     c_lap_r = compact.rounded_rect_prism(50.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([80.0, 0.0, 0.0])
     c_holes = []
-    # 4x symmetric 34x34mm square M4 holes for rotatable Landscape/Portrait cradle
+    # 4x symmetric 34x34mm square M4 holes for the phone aiming plate 22
     for sx in (-sq, sq):
         for sy in (-sq, sq):
             c_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([sx, sy, -1.0]))
@@ -1008,13 +1010,12 @@ def build_xl_crossbar_3piece() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold
 
 
 def build_xl_iphone_cradle_landscape() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 06_xl: Rotatable Landscape / Portrait Universal iPhone 17 Pro Max Cradle
+    """Part 06_xl: Landscape iPhone 17 Pro Max Cradle
     (171.0 × 86.0 × 15.5 mm internal pocket fits thick-cased 168 × 83 × 13 mm Pro Max with +3.0 mm clearance,
     symmetric open 42 mm USB-C cutouts on BOTH ends, recessed M4 bolt counterbores protecting OLED screen,
-    and dual side screen-viewing windows!). Prints flat on backplate (0.0mm² overhang!).
+    and dual side screen-viewing windows!). Prints flat on its back. A cup in the back sits on the dome of plate 22 and four
+    studs pull it tight (XL_AIM). The 34 × 34 mm holes still take pins straight into the crossbar, without aiming.
     """
-    arm_r = XL_PARAMS["arm_radius_mm"]    # 415.0
-    z_piv = XL_PARAMS["pivot_z"]          # 135.0
     sq = XL_PARAMS["cradle_sq_bolt_off"]  # 17.0
 
     # Landscape pocket: X_p = [-85.5 .. +85.5] (171.0mm length), Y_p = [-43.0 .. +43.0] (86.0mm height)
@@ -1046,30 +1047,213 @@ def build_xl_iphone_cradle_landscape() -> Tuple[m3d.Manifold, m3d.Manifold]:
         for sy in (-sq, sq):
             holes.append(m3d.Manifold.cylinder(12.0, 2.15, 2.15, quality=24).translate([sx, sy, -1.0]))
             holes.append(m3d.Manifold.cylinder(5.0, 4.4, 4.4, quality=28).translate([sx, sy, 3.9]))
-    holes.append(compact.phone_clip_grooves([(x, s * 47.0) for s in (-1.0, 1.0) for x in (-72.0, -20.0, 20.0, 72.0)], along_x=True))
+    holes.append(compact.phone_clip_grooves([(x, s * 47.0) for s in (-1.0, 1.0) for x in (-72.0, 0.0, 72.0)], along_x=True))
+    # Lower rails between the clips: every gram here costs tilt-motor torque. They still reach the middle of the phone's edge
+    holes.extend([m3d.Manifold.cube([48.0, 10.0, 20.0], center=True).translate([sx * 38.0, sy * 47.5, 24.0]) for sx in (-1.0, 1.0) for sy in (-1.0, 1.0)])
+    holes.append(_aim_cradle_cuts())
     cradle_print = cradle_body - compact.union_all(holes)
-    cradle_asm = (
-        cradle_print.rotate([90.0, 0.0, 0.0])
-        .rotate([0.0, 0.0, 90.0])
-        .translate([-(arm_r - 0.2), 0.0, z_piv])
-    )
-    return cradle_asm, cradle_print
+    return xl_mount_to_world(cradle_print), cradle_print
 
 
-# (rail side, distance along the rail). The cradle has grooves at ±20 and ±72, so the clips can stay clear of the
-# camera whichever way round the phone sits. These are the spots for a camera at +X (right-hand side from behind).
-XL_PHONE_CLIP_SPOTS = ((-1.0, -72.0), (1.0, -72.0), (-1.0, 20.0), (1.0, 20.0))
+# ─────────────────────────────────────────────────────────────────────────────
+# Phone aiming: plate 22 pins to the crossbar, the cradle rocks on its dome, four studs and knobs (23) pull it tight
+#
+# "Mount frame": x = world Y, y = world Z, z = towards the phone, which is also how 06 and 22 lie on the print bed.
+# ─────────────────────────────────────────────────────────────────────────────
+
+XL_AIM: Dict[str, float] = {
+    "max_deg": 4.0,          # up/down and left/right, both at once
+    "gap": 11.5,             # back of plate 22 to back of cradle 06
+    "seat_gap": 0.05,        # plate 22 to crossbar 05g
+    "web": 4.15,             # under the pin heads: takes up the slack an m4_14 pin had in the old cradle joint
+    "core": 46.0, "core_h": 7.2, "ear_r": 9.6, "ear_h": 5.4,
+    "dome_r": 8.0, "cup_r": 7.6,
+    "stud_x": 20.0, "stud_y": 38.0,
+    "ball_r": 10.0,          # stud heads and knob noses are round, in 45° seats, so both ends can swivel
+    "head_z": 11.8,          # centre of the stud head's curve, above the back of the cradle
+    "head_top": 4.9,         # flat top of the head, below that centre: 0.6 mm under the phone
+    "stud_hole_r": 5.9, "ear_hole_r": 6.4, "seat_r": 8.4,
+    "stud_len": 36.5, "stud_t": 7.2,
+    "thread_r": 5.0, "thread_depth": 1.2, "thread_pitch": 3.0, "thread_fit": 0.25,
+    "knob_r": 9.5, "knob_grip": 6.0,
+}
+_R2 = math.sqrt(2.0)
+XL_AIM_PIVOT_Z = XL_AIM["cup_r"] - XL_AIM["dome_r"] * _R2      # dome centre, measured from the back of the cradle
+XL_AIM_NOSE_Z = XL_AIM["seat_r"] - XL_AIM["ball_r"] * _R2      # knob nose centre, measured from the back of plate 22
+_AIM_STUD_REACH = XL_AIM["gap"] + XL_AIM["head_z"] - XL_AIM_NOSE_Z  # stud head centre to knob nose centre at zero aim
+XL_AIM_STUDS = tuple((sx * XL_AIM["stud_x"], sy * XL_AIM["stud_y"]) for sx in (-1.0, 1.0) for sy in (-1.0, 1.0))
+
+
+def xl_mount_to_world(mf: m3d.Manifold, up: float = 0.0, side: float = 0.0, cradle: bool = True) -> m3d.Manifold:
+    """Place something drawn in the mount frame. cradle=True: z = 0 is the back of the cradle, aimed by `up` (camera
+    towards the ceiling) and `side` (camera towards +Y) degrees about the dome. cradle=False: z = 0 is the back of plate 22.
+    """
+    if cradle:
+        mf = mf.translate([0.0, 0.0, -XL_AIM_PIVOT_Z]).rotate([-up, side, 0.0]).translate([0.0, 0.0, XL_AIM_PIVOT_Z + XL_AIM["gap"]])
+    x0 = -(XL_PARAMS["arm_radius_mm"] + 0.2) + XL_AIM["seat_gap"]
+    return mf.rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate([x0, 0.0, XL_PARAMS["pivot_z"]])
+
+
+def xl_cradle_back_x() -> float:
+    """World X of the back of the cradle at zero aim, arm level."""
+    return -(XL_PARAMS["arm_radius_mm"] + 0.2) + XL_AIM["seat_gap"] + XL_AIM["gap"]
+
+
+def xl_aim_world(mf: m3d.Manifold, up: float, side: float) -> m3d.Manifold:
+    """Aim something already in world coordinates: the cradle and whatever rides on it."""
+    c = [xl_cradle_back_x() + XL_AIM_PIVOT_Z, 0.0, XL_PARAMS["pivot_z"]]
+    back = [-v for v in c]
+    # Mount x, y, z are world Y, Z, X
+    return mf.translate(back).rotate([0.0, -up, 0.0]).rotate([0.0, 0.0, side]).translate(c)
+
+
+def _aim_cradle_cuts() -> m3d.Manifold:
+    """Cone cup for the dome in the middle, and four slotted seats that stop the studs turning."""
+    A = XL_AIM
+    cup_top = A["cup_r"] - 3.0
+    cuts = [m3d.Manifold.cylinder(cup_top + 0.5, A["cup_r"] + 0.5, 3.0, quality=64).translate([0.0, 0.0, -0.5])]
+    touch = A["ball_r"] / _R2
+    z_touch, half = A["head_z"] - touch, 8.7
+    z_at = lambda u: z_touch + (u - touch)  # noqa: E731
+    w = A["stud_t"] + 1.0
+    z0 = z_at(A["stud_hole_r"])
+    cone = m3d.Manifold.cylinder(12.0, A["stud_hole_r"], A["stud_hole_r"] + 12.0, quality=96).translate([0.0, 0.0, z0])
+    seat = cone ^ m3d.Manifold.cube([2.0 * half, w, 12.0]).translate([-half, -w / 2.0, 0.0])
+    h = z_at(A["stud_hole_r"]) + 1.01
+    hole = m3d.Manifold.cube([2.0 * A["stud_hole_r"], w, h]).translate([-A["stud_hole_r"], -w / 2.0, -1.0])  # as wide as the slot above it, so nothing overhangs
+    cuts.extend([(seat + hole).translate([x, y, 0.0]) for x, y in XL_AIM_STUDS])
+    return compact.union_all(cuts)
+
+
+def _aim_thread(length: float, grow: float = 0.0) -> m3d.Manifold:
+    """Single-start thread along +z with 45° flanks. The section is a cam; twisting it as it is extruded makes the helix."""
+    A = XL_AIM
+    pitch, depth, n = A["thread_pitch"], A["thread_depth"], 30
+    flat = (pitch / 2.0 - depth) / 2.0
+    pts = []
+    for i in range(n):
+        t = abs((i / n) * pitch - pitch / 2.0)  # 0 at the crest, pitch/2 at the root
+        r = A["thread_r"] + grow - min(depth, max(0.0, t - flat))
+        pts.append((r * math.cos(2.0 * math.pi * i / n), r * math.sin(2.0 * math.pi * i / n)))
+    return m3d.Manifold.extrude(m3d.CrossSection([pts]), length, n_divisions=max(1, round(length / pitch * 18)), twist_degrees=360.0 * length / pitch)
+
+
+def build_xl_aim_plate() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """Part 22_xl: pins to the crossbar with the four m4_14 pins that used to hold the cradle. The dome carries the cradle;
+    the four ears take the knobs, above and below the crossbar where fingers reach them from behind. Prints flat.
+    """
+    A, sq = XL_AIM, XL_PARAMS["cradle_sq_bolt_off"]
+    body = compact.rounded_rect_prism(A["core"], A["core"], A["core_h"], r=4.0, z0=0.0, segs=8)
+    for x, y in XL_AIM_STUDS:
+        sy = math.copysign(1.0, y)
+        tip = m3d.Manifold.cylinder(A["ear_h"], A["ear_r"], A["ear_r"], quality=64).translate([x, y, 0.0])
+        root = m3d.Manifold.cube([2.0 * A["ear_r"], 4.0, A["core_h"]], center=True).translate([x - math.copysign(6.6, x), sy * (A["core"] / 2.0 - 2.0), A["core_h"] / 2.0])
+        body += m3d.Manifold.batch_hull([tip, root])
+    z_p = XL_AIM_PIVOT_Z + A["gap"]
+    dome = m3d.Manifold.sphere(A["dome_r"], 96).translate([0.0, 0.0, z_p])
+    body += dome ^ m3d.Manifold.cube([40.0, 40.0, 40.0], center=True).translate([0.0, 0.0, 20.0 + 1.0])
+    cuts = []
+    for x in (-sq, sq):
+        for y in (-sq, sq):
+            cuts.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([x, y, -1.0]))
+            cuts.append(m3d.Manifold.cylinder(8.0, 4.4, 4.4, quality=32).translate([x, y, A["web"]]))
+    z_hole = A["seat_r"] - A["ear_hole_r"]
+    for x, y in XL_AIM_STUDS:
+        cuts.append(m3d.Manifold.cylinder(z_hole + 1.0, A["seat_r"] + 1.0, A["ear_hole_r"], quality=64).translate([x, y, -1.0]))
+        cuts.append(m3d.Manifold.cylinder(14.0, A["ear_hole_r"], A["ear_hole_r"], quality=64).translate([x, y, 0.0]))
+    plate = body - compact.union_all(cuts)
+    return xl_mount_to_world(plate, cradle=False), plate
+
+
+def build_xl_aim_stud() -> m3d.Manifold:
+    """Stud along +z with the centre of its head's curve at the origin. Flat on both sides: it prints lying down, so the
+    layers run along it, and the flat head sits in a slot so it cannot turn.
+    """
+    A = XL_AIM
+    r, ht, hw = A["ball_r"], A["head_top"], 8.3
+    arc = [(u, math.sqrt(r * r - u * u)) for u in (hw, 7.8, 7.3, 6.8, 6.3, 5.8, 5.3, 4.6)]
+    head = m3d.Manifold.revolve(m3d.CrossSection([[(0.0, ht), (hw - 0.5, ht), (hw, ht + 0.5)] + arc + [(0.0, arc[-1][1])]]), 96)
+    z0, z1, neck = 8.0, A["stud_len"], 13.0  # plain where the cradle is, threaded where the knob can be
+    shaft = _aim_thread(z1 - z0).translate([0.0, 0.0, z0]) ^ m3d.Manifold.cube([40.0, 40.0, 100.0], center=True).translate([0.0, 0.0, neck + 50.0])
+    shaft += m3d.Manifold.cylinder(neck - z0 + 0.2, A["thread_r"], A["thread_r"], quality=48).translate([0.0, 0.0, z0])
+    lead = m3d.Manifold.cylinder(z1 - z0, A["thread_r"] + z1 - z0 - 1.6, A["thread_r"] - 1.6, quality=64).translate([0.0, 0.0, z0])
+    slab = m3d.Manifold.cube([40.0, A["stud_t"], 200.0], center=True)
+    return ((head + (shaft ^ lead)) ^ slab).simplify(0.02)
+
+
+def build_xl_aim_knob() -> m3d.Manifold:
+    """Knob nut with the centre of its round nose at the origin, nose towards +z. Prints standing on its flat back."""
+    A = XL_AIM
+    r, kr = A["ball_r"], A["knob_r"]
+    z_nose, z_side = math.sqrt(r * r - 6.0**2), math.sqrt(r * r - kr * kr)
+    z_back = z_side - A["knob_grip"]
+    n = 12
+    us = [kr + (6.0 - kr) * i / n for i in range(n + 1)]
+    prof = [(0.0, z_back), (kr - 0.6, z_back), (kr, z_back + 0.6)] + [(u, math.sqrt(r * r - u * u)) for u in us] + [(0.0, z_nose)]
+    body = m3d.Manifold.revolve(m3d.CrossSection([prof]), 96)
+    grips = [m3d.Manifold.cylinder(20.0, 1.6, 1.6, quality=24).translate([(kr + 0.6) * math.cos(a), (kr + 0.6) * math.sin(a), z_back - 0.5])
+             for a in (2.0 * math.pi * i / 10 for i in range(10))]
+    length = z_nose - z_back
+    # The thread starts where a knob at zero aim stands square to the rig
+    start = 360.0 * (_AIM_STUD_REACH - z_back - 8.0) / A["thread_pitch"]
+    bore = _aim_thread(length + 2.0 * A["thread_pitch"], A["thread_fit"]).rotate([0.0, 0.0, -start]).translate([0.0, 0.0, z_back - A["thread_pitch"]])
+    r_in = A["thread_r"] + A["thread_fit"]
+    lead = m3d.Manifold.cylinder(1.4, r_in + 0.3, r_in - 1.1, quality=64)
+    ends = lead.translate([0.0, 0.0, z_back - 0.01]) + lead.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, z_nose + 0.01])
+    return (body - compact.union_all(grips) - bore - ends).simplify(0.02)
+
+
+def _on_bed(mf: m3d.Manifold) -> m3d.Manifold:
+    return mf.translate([0.0, 0.0, -mf.bounding_box()[2]])
+
+
+def _aim_stud_print() -> m3d.Manifold:
+    return _on_bed(build_xl_aim_stud().rotate([90.0, 0.0, 0.0]))
+
+
+def build_xl_aim_screw_set() -> m3d.Manifold:
+    """Part 23_xl: four studs lying on a flat side and four knobs standing on their backs."""
+    return compact.layout_bodies([_aim_stud_print()] * 4 + [_on_bed(build_xl_aim_knob())] * 4, 90.0, gap=4.0)
+
+
+def xl_aim_screws(up: float = 0.0, side: float = 0.0) -> List[Tuple[m3d.Manifold, m3d.Manifold]]:
+    """(stud, knob) pairs as fitted, in world coordinates, for a given aim. Each stud runs straight from its seat in the
+    cradle to its seat in plate 22, and the knob sits where that plate stops it.
+    """
+    stud, knob = build_xl_aim_stud(), build_xl_aim_knob()
+    out = []
+    for x, y in XL_AIM_STUDS:
+        dot = m3d.Manifold.cube([0.02] * 3, center=True).translate([x, y, XL_AIM["head_z"]])
+        dot = dot.translate([0.0, 0.0, -XL_AIM_PIVOT_Z]).rotate([-up, side, 0.0]).translate([0.0, 0.0, XL_AIM_PIVOT_Z + XL_AIM["gap"]])
+        b = dot.bounding_box()
+        head = [(b[i] + b[i + 3]) / 2.0 for i in range(3)]
+        d = [x - head[0], y - head[1], XL_AIM_NOSE_Z - head[2]]
+        dist = math.sqrt(sum(v * v for v in d))
+        # Turn +z onto d: first about x, then about y
+        ry = math.degrees(math.asin(max(-1.0, min(1.0, d[0] / dist))))
+        rx = math.degrees(math.atan2(-d[1], d[2]))
+        # The knob is drawn nose-first (+z towards the phone); its thread phase has to match the stud at this distance
+        k = knob.rotate([180.0, 0.0, 0.0])
+        place = lambda m: xl_mount_to_world(m.rotate([0.0, ry, 0.0]).rotate([rx, 0.0, 0.0]).translate(head), cradle=False)  # noqa: B023, E731
+        phase = 360.0 * (dist - _AIM_STUD_REACH) / XL_AIM["thread_pitch"]
+        out.append((place(stud), place(k.rotate([0.0, 0.0, phase]).translate([0.0, 0.0, dist + 0.03]))))
+    return out
+
+
+# (rail side, distance along the rail). The cradle has grooves at 0 and ±72, so the clips stay clear of the
+# camera whichever way round the phone sits, and of the ears of plate 22 when it is aimed. These are the spots for a camera at +X (right-hand side from behind).
+XL_PHONE_CLIP_SPOTS = ((-1.0, -72.0), (1.0, -72.0), (-1.0, 0.0), (1.0, 0.0))
 
 
 def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
     """Part 11_xl: Wide-Aperture Coaxial 4-LED Photometric Stereo & Ring-Light Halo for AutoRig XL
-    (r_in = 78mm clears Landscape iPhone 17 Pro Max cameras with 0.0mm³ vignetting; bosses at ±98mm ->
-    210×182×38.0mm <= 212mm bed, 15mm clear of crossbar half-lap bolts!).
+    (clears the phone, its camera plateau and the cable with the phone aimed 4° any way; bosses at ±98 mm -> 210 mm wide).
+    Aimed more than about 1° towards the camera end, the ring can show in the corner of the picture.
     """
-    r_in = 78.0
-    r_out = 91.0
+    r_in = XL_PARAMS["ring_r_in"]
+    r_out = r_in + 13.0
     ring_h = 7.0
-    standoff_h = 38.0   # Clears 23mm cradle + 4.5mm camera plateau with +7.5mm forward margin!
+    standoff_h = XL_PARAMS["ring_standoff"]   # 23 mm cradle + 4.5 mm camera plateau, in front of plate 22 and tilted to its limit
     opt_y = XL_PARAMS["optical_mount_y_off"]  # 98.0 mm
 
     ring_profile = [
@@ -1081,8 +1265,8 @@ def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
     flanges = []
     for sx in (-1.0, 1.0):
-        boss = compact.rounded_rect_prism(14.0, 38.0, standoff_h, r=5.5, z0=0.0, segs=8).translate([sx * opt_y, 0.0, 0.0])
-        web_pts = compact.rounded_rect_2d(14.0, 38.0, 5.5, segs=6)
+        boss = compact.rounded_rect_prism(14.0, 35.0, standoff_h, r=5.5, z0=0.0, segs=8).translate([sx * opt_y, 0.0, 0.0])
+        web_pts = compact.rounded_rect_2d(14.0, 35.0, 5.5, segs=6)
         arc_pts = [
             (sx * r_out * math.cos(math.radians(a)), r_out * math.sin(math.radians(a)))
             for a in (-24.0, -14.0, -7.0, 0.0, 7.0, 14.0, 24.0)
@@ -1099,18 +1283,18 @@ def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
     cuts = []
     for sx in (-1.0, 1.0):
         # Open slot through each post for the USB-C plug, whichever way round the phone sits
-        cuts.append(m3d.Manifold.cube([20.0, 16.0, 40.0], center=True).translate([sx * opt_y, 0.0, 16.6 + 20.0]))
+        cuts.append(m3d.Manifold.cube([20.0, 18.4, 60.0], center=True).translate([sx * opt_y, 0.0, 12.6 + 30.0]))
         for yp in (-XL_PARAMS["optical_bolt_z_off"], XL_PARAMS["optical_bolt_z_off"]):
             bx = sx * opt_y
             cuts.append(m3d.Manifold.cylinder(standoff_h + 2.0, 2.15, 2.15, quality=24).translate([bx, yp, -1.0]))
-            cuts.append(m3d.Manifold.cylinder(14.0, 4.2, 4.2, quality=28).translate([bx, yp, -0.5]))
-            cuts.append(m3d.Manifold.cylinder(2.1, 4.2, 2.15, quality=28).translate([bx, yp, 13.5]))
+            cuts.append(m3d.Manifold.cylinder(10.0, 4.2, 4.2, quality=28).translate([bx, yp, -0.5]))
+            cuts.append(m3d.Manifold.cylinder(2.1, 4.2, 2.15, quality=28).translate([bx, yp, 9.5]))
 
-    r_led = 84.5
+    r_led = XL_PARAMS["ring_r_in"] + 6.5
     for deg in (0.0, 90.0, 180.0, 270.0):
         rad = math.radians(deg)
         lx, ly = r_led * math.cos(rad), r_led * math.sin(rad)
-        cuts.append(m3d.Manifold.cylinder(ring_h + 2.0, 2.65, 2.65, quality=24).translate([lx, ly, -1.0]))
+        cuts.append(m3d.Manifold.cylinder(14.0, 2.65, 2.65, quality=24).translate([lx, ly, -1.0]))  # into the cable slot where a post is behind
         tx, ty = -math.sin(rad), math.cos(rad)
         for sign_t in (-9.5, 9.5):
             cuts.append(
@@ -1244,7 +1428,7 @@ def _xl_fasteners() -> Dict[str, m3d.Manifold]:
         "arm_lap": compact.make_snap_pin(4.00, XL_PARAMS["arm_t"], flush=True),  # 20 mm arm half-laps
         # Runs loose on purpose (0.5 mm): it is the axle of the platter hold-down, not a clamp
         "center_pin": compact.make_snap_pin(4.00, XL_PARAMS["platter_top_z"] - compact.PARAMS["holddown_seat_z"] + 0.45, flush=True),
-        "m4_14": compact.make_snap_pin(4.00, 14.1),                    # rails, roller pods, cradle
+        "m4_14": compact.make_snap_pin(4.00, 14.1),                    # rails, roller pods, phone aiming plate
         "m4_23": compact.make_snap_pin(4.00, 23.5),                    # arm tips and brace feet to the crossbar
         "m4_25": compact.make_snap_pin(4.00, 25.5),                    # tower feet: 12 mm foot + 18 mm rail - 4.4 mm pocket
         "pivot_pin": compact._make_oct_pin(7.90, grip_pivot + 0.35 + 3.8, 14.0, 5.5, split_barb=True, barb_extra=0.60, barb_back=3.8),
@@ -1259,7 +1443,7 @@ XL_PIN_SCHEDULE: Dict[str, Tuple[int, int, str]] = {
     "deck_flush": (52, 6, "platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap"),
     "arm_lap": (16, 3, "arm laps (05a/05a2 to 05b to 05c)"),
     "lap_flush": (8, 2, "crossbar laps (05g to 05h)"),
-    "m4_14": (36, 4, "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle"),
+    "m4_14": (36, 4, "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22"),
     "m4_23": (8, 2, "4 arm tips to crossbar, 4 brace feet to crossbar"),
     "m4_25": (8, 2, "tower feet"),
     "center_pin": (1, 1, "platter hold-down, down through the centre cap, hub and spindle"),
@@ -1304,6 +1488,9 @@ def build_xl_fit_test() -> m3d.Manifold:
         # Cable clip gauge: steps 10 / 14 / 20 mm thick (crossbar and tower 04b, tower 04c, arms) and a 10 mm clip
         compact.union_all([m3d.Manifold.cube([12.0, 14.0, t]).translate([12.0 * i, 0.0, 0.0]) for i, (t, _n) in enumerate(sorted(XL_CABLE_CLIPS))]),
         build_xl_cable_clip(10.0),
+        # A stud and a knob of the phone aiming set: the only printed thread on the rig
+        _aim_stud_print(),
+        _on_bed(build_xl_aim_knob()),
     ]
     return compact.layout_bodies(bodies, 120.0)
 
@@ -1362,6 +1549,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     arms_asm, arm_drive_print, arm_idler_print, arm_mid_print, arm_tip_print = build_xl_yoke_arm_segments()
     crossbar_asm, crossbar_center_print, crossbar_end_print = build_xl_crossbar_3piece()
     cradle_asm, cradle_print = build_xl_iphone_cradle_landscape()
+    aim_plate_asm, aim_plate_print = build_xl_aim_plate()
     optical_ring_asm, optical_ring_print = build_xl_optical_led_ring_mount()
 
     # =========================================================================
@@ -1445,16 +1633,36 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     # 6. Dynamic 15°–65° Coaxial Planetary NEMA 17 U-Yoke + REAL Cased Landscape iPhone 17 Pro Max (168×83×13 mm)!
     v_phone_local = m3d.Manifold.cube([168.0, 83.0, 13.0], center=True).translate([0.0, 0.0, 14.2])
     assert float((v_phone_local ^ cradle_print).volume()) < 0.05, "Cased Landscape iPhone 17 Pro Max collides with XL cradle!"
-    v_phone_asm = (
-        v_phone_local.rotate([90.0, 0.0, 0.0])
-        .rotate([0.0, 0.0, 90.0])
-        .translate([-(XL_PARAMS["arm_radius_mm"] - 0.2), 0.0, z_piv])
-    )
+    v_phone_asm = xl_mount_to_world(v_phone_local)
+    # 6a. Phone aiming: level, at each limit and in all four corners, the joint runs free and nothing near it is touched
+    v_bump_local = m3d.Manifold.cube([46.0, 78.0, 4.5], center=True).translate([58.0, 0.0, 22.95])
+    v_plug_local = m3d.Manifold.cube([32.0, 14.0, 10.0], center=True).translate([-100.0, 0.0, 14.2])
+    c4p = 2.0 * math.cos(math.radians(22.5))
+    plate_pins = compact.union_all([
+        xl_mount_to_world(_xl_fasteners()["m4_14"].translate([0.0, 0.0, -c4p]).rotate([0.0, 90.0, 0.0]).translate([x, y, XL_AIM["web"]]), cradle=False)
+        for x in (-17.0, 17.0) for y in (-17.0, 17.0)
+    ])
+    assert float((aim_plate_asm ^ crossbar_asm).volume()) < 0.05 and float((plate_pins ^ (aim_plate_asm + crossbar_asm)).volume()) < 0.05, "Aim plate 22 does not fit the crossbar!"
+    aim_lim = XL_AIM["max_deg"]
+    aim_poses = [(u, s) for u in (-aim_lim, 0.0, aim_lim) for s in (-aim_lim, 0.0, aim_lim)]
+    aimed_envelope, max_aim_ov = [], 0.0
+    for up, side in aim_poses:
+        cradle_at = xl_mount_to_world(cradle_print, up, side)
+        load_at = xl_mount_to_world(v_phone_local + v_bump_local + v_plug_local, up, side)
+        screws = xl_aim_screws(up, side)
+        studs, knobs = compact.union_all([a for a, _ in screws]), compact.union_all([b for _, b in screws])
+        near = crossbar_asm + aim_plate_asm + plate_pins + optical_ring_asm + arms_asm
+        for a, b in ((cradle_at, near), (load_at, near), (studs, near), (knobs, near), (studs, cradle_at + load_at), (knobs, cradle_at), (studs, knobs)):
+            max_aim_ov = max(max_aim_ov, float((a ^ b).volume()))
+        # Every knob still has its whole thread on the stud
+        assert all(a.bounding_box()[0] < b.bounding_box()[0] for a, b in screws), f"A knob runs off its stud at up {up:+.0f}°, side {side:+.0f}°!"
+        aimed_envelope.append(cradle_at + load_at + studs + knobs)
+    assert max_aim_ov < 0.05, f"Phone mount collides when aimed: {max_aim_ov:.3f} mm³!"
     assert float((optical_ring_asm ^ v_phone_asm).volume()) < 0.05, "Optical halo collides with Landscape iPhone!"
     assert float((arms_asm ^ crossbar_asm).volume()) < 0.05, "XL yoke arms collide with 3-piece crossbar!"
 
     yoke_full_asm = compact.union_all([
-        arms_asm, crossbar_asm, cradle_asm, optical_ring_asm, v_phone_asm,
+        arms_asm, crossbar_asm, aim_plate_asm, optical_ring_asm, *aimed_envelope,
     ])
     max_yoke_ov = 0.0
     min_yoke_z = 999.0
@@ -1559,14 +1767,16 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         ("05a2_xl_arm_hub_idler.stl", arm_idler_print, 1, False, "+Y XL yoke idler hub with integral 26 mm pivot boss and tilt-lock lug"),
         ("05b_xl_arm_mid_x2.stl", arm_mid_print, 2, False, "XL 415mm U-yoke arm middle half-lap segment (print 2×; ribbed aerospace pockets)"),
         ("05c_xl_arm_tip_x2.stl", arm_tip_print, 2, False, "XL 415mm U-yoke arm outer tip segment (print 2× on side edge for 3× L-bend strength; bolts to 3-piece XL crossbar)"),
-        ("05g_xl_crossbar_center.stl", crossbar_center_print, 1, False, "XL 3-piece crossbar center beam (symmetric 34×34mm square M4 mount for Landscape/Portrait + ±96mm halo)"),
+        ("05g_xl_crossbar_center.stl", crossbar_center_print, 1, False, "XL 3-piece crossbar center beam (symmetric 34×34mm square M4 mount for aiming plate 22 + ±98mm halo)"),
         ("05h_xl_crossbar_end_x2.stl", crossbar_end_print, 2, False, "XL 3-piece crossbar end beam (print 2×; bolted half-lap join to center beam & XL arms)"),
-        ("06_xl_iphone_cradle_landscape.stl", cradle_print, 1, False, "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)"),
+        ("06_xl_iphone_cradle_landscape.stl", cradle_print, 1, False, "XL landscape iPhone 17 Pro Max cradle, rocks on the dome of plate 22"),
+        ("22_xl_aim_plate.stl", aim_plate_print, 1, False, "Phone aiming plate: pins to the crossbar, the cradle rocks on its dome (4° up, down, left and right)"),
+        ("23_xl_aim_screw_set.stl", build_xl_aim_screw_set(), 1, False, "4 studs and 4 knobs that aim the cradle and lock it against plate 22"),
         ("07_electronics_pod.stl", pod_print, 1, False, "Shared rounded R=8mm electronics enclosure (mounted outboard at X=268mm via 07b)"),
         ("07b_xl_pod_extension_arm.stl", pod_ext_print, 1, False, "XL outboard electronics pod extension arm (positions Start Scan button clear outside Ø520mm platter!)"),
         ("08_ball_cage_6mm_x16.stl", cage_mf, 1, False, "1.4mm 16-ball separator cage for central thrust bearing (R=64mm)"),
         ("09_nema17_riser_feet.stl", risers_mf, 1, True, "NEMA 17 option: 19 risers, 38 mm, that key into the foot rings under every desk contact"),
-        ("11_xl_optical_led_ring_mount.stl", optical_ring_print, 1, False, "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses ±96mm clearing Landscape Pro Max)"),
+        ("11_xl_optical_led_ring_mount.stl", optical_ring_print, 1, False, "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses ±98 mm, clears a phone aimed 4°)"),
         ("12_electronics_pod_lid.stl", pod_lid_print, 1, False, "Flush chamfered louvered pod lid w/ Ø12.2mm Start Scan push-button bezel & status-LED viewport"),
         ("13_pinion_gear_shroud.stl", shroud_print, 1, False, "Curved turntable pinion & motor-bay safety cowling (fasten w/ 4× M3×25mm screws)"),
         ("14_xl_nema17_rear_collar.stl", rear_collar_print, 1, False, "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4× M4 bolts)"),
@@ -1646,6 +1856,8 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
             "max_platter_vs_rig_360_mm3": round(max_platter_static_ov, 4),
             "max_platter_vs_pinion_360_mm3": round(max_platter_pinion_ov, 4),
             "max_yoke_vs_rig_15_to_65_mm3": round(max_yoke_ov, 4),
+            "phone_aim_deg": XL_AIM["max_deg"],
+            "max_phone_aim_collision_mm3": round(max_aim_ov, 4),
             "min_cradle_desk_clearance_mm": round(min_yoke_z, 2),
             "max_cable_route_vs_platter_mm3": round(max_cable_ov, 4),
             "all_stls_watertight_on_reload": True,

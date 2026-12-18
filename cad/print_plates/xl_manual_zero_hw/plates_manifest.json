@@ -9,26 +9,26 @@
     220.0
   ],
   "plate_count": 23,
-  "total_pieces": 48,
-  "total_est_pla_grams": 3077.1,
+  "total_pieces": 50,
+  "total_est_pla_grams": 3105.9,
   "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20% gyroid \u00b7 no supports \u00b7 PLA+ or PETG. Print plate 1 (fit test) first.",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 87.7,
+      "size_kb": 254.4,
       "piece_count": 1,
-      "est_pla_grams": 38.1,
+      "est_pla_grams": 41.8,
       "max_z_mm": 24.0,
       "parts": [
         {
           "filename": "00_xl_fit_test.stl",
           "qty_on_plate": 1,
-          "grams_each": 38.1,
+          "grams_each": 41.8,
           "dims_mm": [
-            114.9,
-            87.3,
+            118.9,
+            112.0,
             24.0
           ],
           "description": "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)"
@@ -339,7 +339,7 @@
             54.0,
             10.0
           ],
-          "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for Landscape/Portrait + \u00b196mm halo)"
+          "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for aiming plate 22 + \u00b198mm halo)"
         },
         {
           "filename": "19_phone_clips_x4.stl",
@@ -468,21 +468,21 @@
       "plate": 17,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_17.3mf",
       "filename": "plate_17.3mf",
-      "size_kb": 57.9,
+      "size_kb": 69.5,
       "piece_count": 3,
-      "est_pla_grams": 165.7,
+      "est_pla_grams": 158.4,
       "max_z_mm": 37.0,
       "parts": [
         {
           "filename": "06_xl_iphone_cradle_landscape.stl",
           "qty_on_plate": 1,
-          "grams_each": 78.0,
+          "grams_each": 70.8,
           "dims_mm": [
             181.0,
             112.0,
             23.0
           ],
-          "description": "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)"
+          "description": "XL landscape iPhone 17 Pro Max cradle, rocks on the dome of plate 22"
         },
         {
           "filename": "05h_xl_crossbar_end_x2.stl",
@@ -600,9 +600,9 @@
       "plate": 20,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_20.3mf",
       "filename": "plate_20.3mf",
-      "size_kb": 48.2,
-      "piece_count": 2,
-      "est_pla_grams": 58.4,
+      "size_kb": 110.1,
+      "piece_count": 3,
+      "est_pla_grams": 75.9,
       "max_z_mm": 20.0,
       "parts": [
         {
@@ -626,6 +626,17 @@
             20.0
           ],
           "description": "XL 415mm U-yoke arm middle half-lap segment (print 2\u00d7; ribbed aerospace pockets)"
+        },
+        {
+          "filename": "22_xl_aim_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 17.5,
+          "dims_mm": [
+            59.2,
+            95.2,
+            15.8
+          ],
+          "description": "Phone aiming plate: pins to the crossbar, the cradle rocks on its dome (4\u00b0 up, down, left and right)"
         }
       ]
     },
@@ -655,10 +666,10 @@
       "plate": 22,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_22.3mf",
       "filename": "plate_22.3mf",
-      "size_kb": 412.4,
-      "piece_count": 1,
-      "est_pla_grams": 53.4,
-      "max_z_mm": 9.0,
+      "size_kb": 1076.2,
+      "piece_count": 2,
+      "est_pla_grams": 68.3,
+      "max_z_mm": 10.9,
       "parts": [
         {
           "filename": "04e_xl_roller_set.stl",
@@ -670,6 +681,17 @@
             9.0
           ],
           "description": "18 printed rollers (6 each of \u00d821.6 / 22.0 / 22.4 mm, marked 1 / 2 / 3 notches) and 7 snap-in axles"
+        },
+        {
+          "filename": "23_xl_aim_screw_set.stl",
+          "qty_on_plate": 1,
+          "grams_each": 14.9,
+          "dims_mm": [
+            87.1,
+            54.6,
+            10.9
+          ],
+          "description": "4 studs and 4 knobs that aim the cradle and lock it against plate 22"
         }
       ]
     },

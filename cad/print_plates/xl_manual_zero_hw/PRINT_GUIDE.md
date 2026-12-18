@@ -1,7 +1,7 @@
 # Print and assembly guide: Manual Upgradable Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 23 · **Pieces:** 48 · **Filament:** about 3077 g ($55.39 at $18/kg)
+- **Plates:** 23 · **Pieces:** 50 · **Filament:** about 3106 g ($55.91 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20% gyroid · no supports · PLA+ or PETG. Print plate 1 (fit test) first.
 
 ## Print
@@ -12,7 +12,7 @@
 
 | Plate | Pieces | Filament | Height | Parts |
 | :--- | :---: | :---: | :---: | :--- |
-| `plate_01.3mf` | 1 | 38 g | 24 mm | `00_xl_fit_test.stl` |
+| `plate_01.3mf` | 1 | 42 g | 24 mm | `00_xl_fit_test.stl` |
 | `plate_02.3mf` | 1 | 81 g | 7 mm | `18_xl_fastener_kit.stl` |
 | `plate_03.3mf` | 1 | 178 g | 19 mm | `02a_xl_platter_hub_82t.stl` |
 | `plate_04.3mf` | 1 | 244 g | 39 mm | `01_pedestal_base.stl` |
@@ -28,12 +28,12 @@
 | `plate_14.3mf` | 4 | 102 g | 14 mm | `20_xl_cable_clip_set.stl`, `05g_xl_crossbar_center.stl`, `19_phone_clips_x4.stl`, `21_xl_pivot_washers.stl` |
 | `plate_15.3mf` | 7 | 176 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a_xl_yoke_arm_inner.stl`, `02d_xl_platter_seam_key_x8.stl` ×5 |
 | `plate_16.3mf` | 7 | 162 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a2_xl_arm_hub_idler.stl`, `02d_xl_platter_seam_key_x8.stl` ×3, `16_zero_hw_608_bushing_x2.stl` ×2 |
-| `plate_17.3mf` | 3 | 166 g | 37 mm | `06_xl_iphone_cradle_landscape.stl`, `05h_xl_crossbar_end_x2.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl` |
+| `plate_17.3mf` | 3 | 158 g | 37 mm | `06_xl_iphone_cradle_landscape.stl`, `05h_xl_crossbar_end_x2.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl` |
 | `plate_18.3mf` | 3 | 211 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl`, `04d_xl_perimeter_roller_pod_right_x2.stl` |
 | `plate_19.3mf` | 3 | 217 g | 48 mm | `04c_xl_tower_idler.stl`, `04d_xl_perimeter_roller_pod_right_x2.stl`, `05b_xl_arm_mid_x2.stl` |
-| `plate_20.3mf` | 2 | 58 g | 20 mm | `15_zero_hw_glide_ring_r64.stl`, `05b_xl_arm_mid_x2.stl` |
+| `plate_20.3mf` | 3 | 76 g | 20 mm | `15_zero_hw_glide_ring_r64.stl`, `05b_xl_arm_mid_x2.stl`, `22_xl_aim_plate.stl` |
 | `plate_21.3mf` | 2 | 184 g | 37 mm | `04a2_xl_rail_outer_x2.stl` ×2 |
-| `plate_22.3mf` | 1 | 53 g | 9 mm | `04e_xl_roller_set.stl` |
+| `plate_22.3mf` | 2 | 68 g | 11 mm | `04e_xl_roller_set.stl`, `23_xl_aim_screw_set.stl` |
 | `plate_23.3mf` | 1 | 33 g | 5 mm | `02c_xl_platter_center_cap.stl` |
 
 ## What to buy
@@ -66,6 +66,7 @@ Print `00_xl_fit_test.stl` with the same filament and settings you will use for 
 | Bushing on the spindle | Turn freely | Same as above |
 | Axle through the fork, with the roller on it | Click in, and the roller spins when you flick it | Roller sticks: turn it by hand twenty times, then check its bore for strings |
 | Thick lock pin through the small block | Slide in and out by hand | Same as for the bushing |
+| Knob on the threaded stud | Screw on by hand along the whole thread, without wobbling much | Too tight: run it on and off a few times, then set X-Y hole compensation to +0.05 mm |
 | Cable clip over the thinnest step of the stepped block | Snap on and stay put; it should not slide off under its own weight | Too loose: scale the clip set `20` to 98% across its width. Too tight: 102% |
 
 ![The six fit tests: snap pin, flat-head pin, bushing in the socket, bushing on the spindle, axle through fork and roller, lock pin](images/xl_manual/1.png)
@@ -147,9 +148,12 @@ The roller plate has 18 rollers in three sizes, so you can match the height of y
 3. Join the crossbar to the two arm tips with 2 `m4_23` pins at each corner and 2 at each brace foot, 8 in all, pushed in from the back of the crossbar.
 
    ![The crossbar goes onto the two arm tips 05c, with two m4_23 pins at each corner and two at each brace foot](images/xl_manual/5-3.png)
-4. Pin the phone cradle `06` to the middle of the crossbar with 4 `m4_14` pins. Use landscape.
+4. Pin the aiming plate `22` to the middle of the crossbar with 4 `m4_14` pins, dome towards the platter side, ears up and down.
 
-   ![The phone cradle 06 on the platter side of the crossbar, with four m4_14 pins](images/xl_manual/5-4.png)
+   ![The aiming plate 22 on the platter side of the crossbar, dome outward, with four m4_14 pins](images/xl_manual/5-4.png)
+5. Screw each knob of `23` on and off its stud once, to clear the threads. Push the 4 studs through the phone cradle `06` from the phone side, flat heads into their slots. Set the cradle on the dome with the studs through the ears of `22`, and screw on the 4 knobs from behind, round side first. Tighten them a little at a time, going round, until the cradle sits square and firm.
+
+   ![Left: the four studs go through the cradle 06, and the cradle goes onto the dome of plate 22. Right: the four knobs go on from behind, round side first](images/xl_manual/5-5.png)
 
 ## 6. Hang the arm
 
@@ -173,9 +177,17 @@ Hold the arm whenever you pull the lock pins. Nothing else holds it up.
 1. Lay the phone in the cradle, camera facing the platter. It fits a cased iPhone 17 Pro Max (168 × 83 × 13 mm).
 
    ![The phone goes into the cradle 06 with its camera facing the platter](images/xl_manual/7-1.png)
-2. Slide the four clips `19` over the cradle edge into their grooves. Keep them clear of the camera. The phone cannot fall out once they are on.
+2. Slide the four clips `19` over the cradle edge into their grooves: two in the middle, two at the end away from the camera. The phone cannot fall out once they are on.
 
    ![Four clips 19 slide over the cradle edges, two from above and two from below, clear of the camera](images/xl_manual/7-2.png)
+3. Aim the camera if it does not look at the middle of the platter. The phone turns up to 4° up, down, left or right, and you can do this from behind with the phone in place. **The camera turns towards the knobs you tighten.**
+
+   ![Seen from behind. Left: tightening the two upper knobs turns the camera up. Right: tightening the two knobs on one side turns the camera to that side](images/xl_manual/7-3.png)
+
+   - Loosen the two knobs on the opposite side a little first, then tighten the two on the side you want.
+   - A quarter turn is about 1° up or down, and about 2° sideways.
+   - To finish, tighten all four firmly by hand. No pliers: the threads are plastic. The phone should not move when you push on its corners.
+   - Aim before a scan, not during one. Check the knobs again after a day, because plastic settles a little.
 
 ## Cables (only when you add electronics)
 
@@ -207,7 +219,9 @@ The arm, the tower bases and the tilt pivots were made stronger. To bring an ear
 - both crossbar ends `05h` (holes for the brace feet),
 - the pivot washers `21`, the cable clips `20` and the pin kit `18` (longer pins for the thicker parts).
 
-The rails, platter, crossbar centre `05g` and cradle stay as they are.
+The rails, platter and crossbar centre `05g` stay as they are.
+
+To aim the phone up, down, left and right, also print the cradle `06` again, the plate `22` and the set `23`. They go on the same four holes of `05g`, with the same 4 `m4_14` pins, and fit an earlier XL without any of the other changes. If you have the light ring `11`, print that again too: the old one is too short.
 
 If you do not want to reprint yet, put steel bolts in place of the printed pins. Most of the wobble in the first build came from the play of the pins, and the holes already take these bolts. The lengths below are for the earlier, thinner parts:
 
@@ -233,7 +247,7 @@ Lengths run from end to end, head included.
 | `deck_flush` | 12 mm | 52 | 6 | platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap |
 | `arm_lap` | 23 mm | 16 | 3 | arm laps (05a/05a2 to 05b to 05c) |
 | `lap_flush` | 13 mm | 8 | 2 | crossbar laps (05g to 05h) |
-| `m4_14` | 21 mm | 36 | 4 | 8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle |
+| `m4_14` | 21 mm | 36 | 4 | 8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22 |
 | `m4_23` | 30 mm | 8 | 2 | 4 arm tips to crossbar, 4 brace feet to crossbar |
 | `m4_25` | 32 mm | 8 | 2 | tower feet |
 | `center_pin` | 31 mm | 1 | 1 | platter hold-down, down through the centre cap, hub and spindle |

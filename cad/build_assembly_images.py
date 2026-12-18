@@ -492,18 +492,42 @@ def step_5_3() -> Figure:
     ], arrows=[Arrow([(-470.0, -60.0, 135.0), (-432.0, -60.0, 135.0)])])]], 680
 
 
+AIM_STUDS, AIM_KNOBS = [f"aim stud {i}" for i in range(1, 5)], [f"aim knob {i}" for i in range(1, 5)]
+AIM_SCREWS = AIM_STUDS + AIM_KNOBS
+BEHIND = {"az": 212.0, "el": 24.0}
+
+
 def arm_done(move: Callable[[m3d.Manifold], m3d.Manifold] = lambda m: m, color: str = DONE, cradle: bool = True) -> List[Item]:
-    names = ARM_L + ARM_R + CROSSBAR + (["cradle"] if cradle else [])
-    joints = ("arm lap", "crossbar lap", "arm-crossbar", "brace-crossbar") + (("cradle-crossbar",) if cradle else ())
+    names = ARM_L + ARM_R + CROSSBAR + (["aim plate", "cradle", *AIM_SCREWS] if cradle else [])
+    joints = ("arm lap", "crossbar lap", "arm-crossbar", "brace-crossbar") + (("plate-crossbar",) if cradle else ())
     return [Item(n, move(kit().parts[n]), color) for n in names] + [Item("fitted pin", move(p.solid), color) for p in pins(*joints)]
 
 
 def step_5_4() -> Figure:
-    p, g = pulled(pins("cradle-crossbar"), 70.0)
-    items = arm_done(cradle=False) + parts(["cradle"], NEW, (34.0, 0.0, 0.0)) + p
-    return [[Panel(items, 32.0, 28.0, guides=g, focus=[-430, -170, 70, -320, 170, 200], labels=[
-        Label("06", "cradle", (0.32, 0.12)), Label("m4_14 × 4", "pin", (0.20, 0.86)), Label("crossbar 05g", "crossbar mid", (0.80, 0.12)),
+    p, g = pulled(pins("plate-crossbar"), 60.0)
+    items = arm_done(cradle=False) + parts(["aim plate"], NEW, (26.0, 0.0, 0.0)) + p
+    return [[Panel(items, 32.0, 28.0, guides=g, focus=[-430, -120, 80, -330, 120, 190], labels=[
+        Label("22, dome\ntowards you", "aim plate", (0.30, 0.14)), Label("m4_14 × 4", "pin", (0.20, 0.86)), Label("crossbar 05g", "crossbar mid", (0.84, 0.12)),
     ])]], 620
+
+
+def step_5_5() -> Figure:
+    """Studs through the cradle from the phone side, cradle onto the dome, knobs on from behind."""
+    base = arm_done(cradle=False) + parts(["aim plate"]) + fitted(pins("plate-crossbar"))
+    asm = kit()
+    guides = []
+    for s, k in zip(AIM_STUDS, AIM_KNOBS, strict=True):
+        bs, bk = asm.parts[s].bounding_box(), asm.parts[k].bounding_box()
+        y, z = (bs[1] + bs[4]) / 2.0, (bs[2] + bs[5]) / 2.0
+        guides.append(Guide((bs[0] + 105.0, y, z), (bs[0] + 42.0, y, z)))
+        guides.append(Guide((bk[3] - 46.0, y, z), (bk[3], y, z)))
+    left = Panel(base + parts(["cradle"], NEW, (42.0, 0.0, 0.0)) + parts(AIM_STUDS, PIN, (105.0, 0.0, 0.0)), 32.0, 26.0, "Studs in, cradle onto the dome", guides=guides[::2], focus=[-430, -100, 70, -290, 100, 200], labels=[
+        Label("23 studs × 4", "aim stud 1", (0.20, 0.88)), Label("06", "cradle", (0.22, 0.14)), Label("22", "aim plate", (0.80, 0.16)),
+    ])
+    right = Panel(base + parts(["cradle"]) + parts(AIM_STUDS, PIN) + parts(AIM_KNOBS, NEW, (-46.0, 0.0, 0.0)), **BEHIND, title="From behind: knobs, round side first", guides=guides[1::2], focus=[-480, -80, 70, -390, 80, 200], labels=[
+        Label("23 knobs × 4", "aim knob 4", (0.22, 0.12)), Label("crossbar 05g", "crossbar mid", (0.82, 0.88)),
+    ])
+    return [[left, right]], 620
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -625,6 +649,24 @@ def step_7_2() -> Figure:
     ])]], 660
 
 
+def step_7_3() -> Figure:
+    """The camera turns towards the knobs you tighten."""
+    row = []
+    for up, side, title, hot in (
+        (4.0, 0.0, "Up: tighten the two upper knobs", [2, 4]),
+        (0.0, 4.0, "Sideways: tighten the two on that side", [3, 4]),
+    ):
+        ride = lambda m, u=up, s=side: xg.xl_aim_world(m, u, s)  # noqa: E731
+        items = arm_done(cradle=False) + parts(["aim plate"]) + fitted(pins("plate-crossbar"))
+        items += [Item("cradle", ride(kit().parts["cradle"]), DONE)] + phone(move=ride) + [Item(n, ride(kit().parts[n]), DONE) for n in CLIPS]
+        for i, (stud, knob) in enumerate(xg.xl_aim_screws(up, side), start=1):
+            items += [Item("stud", stud, PIN), Item("tighten" if i in hot else "loosen", knob, NEW if i in hot else "#B8C0CC")]
+        row.append(Panel(items, **BEHIND, title=title, focus=[-450, -95, 75, -390, 95, 195], labels=[
+            Label("tighten", "tighten", (0.16, 0.12) if up else (0.14, 0.16)), Label("loosen first", "loosen", (0.20, 0.92) if up else (0.86, 0.90)),
+        ]))
+    return [row], 620
+
+
 def step_cables() -> Figure:
     """Only when electronics go on: one cable bundle on the -Y side, held by the clips and rail saddles of part 20."""
     saddles, cable = xg.xl_cable_route_standin()
@@ -656,9 +698,9 @@ STEPS: Dict[str, Callable[[], Figure]] = {
     "2-1": step_2_1, "2-2": step_2_2, "2-3": step_2_3, "2-4": step_2_4, "2-5": step_2_5,
     "3-1": step_3_1, "3-2": step_3_2, "3-3": step_3_3,
     "4-1": step_4_1, "4-2": step_4_2, "4-3": step_4_3, "4-3-markers": step_4_3_markers, "4-4": step_4_4, "4-5": step_4_5, "4-6": step_4_6, "4-7": step_4_7,
-    "5-1": step_5_1, "5-2": step_5_2, "5-3": step_5_3, "5-4": step_5_4,
+    "5-1": step_5_1, "5-2": step_5_2, "5-3": step_5_3, "5-4": step_5_4, "5-5": step_5_5,
     "6-1": step_6_1, "6-2": step_6_2, "6-3": step_6_3, "6-4": step_6_4,
-    "7-1": step_7_1, "7-2": step_7_2, "cables": step_cables,
+    "7-1": step_7_1, "7-2": step_7_2, "7-3": step_7_3, "cables": step_cables,
     "finished": step_finished,
 }
 

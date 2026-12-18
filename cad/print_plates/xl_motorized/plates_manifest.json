@@ -8,27 +8,27 @@
     220.0,
     220.0
   ],
-  "plate_count": 24,
-  "total_pieces": 59,
-  "total_est_pla_grams": 3465.0,
+  "plate_count": 25,
+  "total_pieces": 61,
+  "total_est_pla_grams": 3496.5,
   "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.",
   "plates": [
     {
       "plate": 1,
       "file": "cad/print_plates/xl_motorized/plate_01.3mf",
       "filename": "plate_01.3mf",
-      "size_kb": 87.7,
+      "size_kb": 254.4,
       "piece_count": 1,
-      "est_pla_grams": 38.1,
+      "est_pla_grams": 41.8,
       "max_z_mm": 24.0,
       "parts": [
         {
           "filename": "00_xl_fit_test.stl",
           "qty_on_plate": 1,
-          "grams_each": 38.1,
+          "grams_each": 41.8,
           "dims_mm": [
-            114.9,
-            87.3,
+            118.9,
+            112.0,
             24.0
           ],
           "description": "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)"
@@ -281,32 +281,21 @@
       "plate": 13,
       "file": "cad/print_plates/xl_motorized/plate_13.3mf",
       "filename": "plate_13.3mf",
-      "size_kb": 52.3,
-      "piece_count": 4,
-      "est_pla_grams": 74.7,
-      "max_z_mm": 38.0,
+      "size_kb": 47.0,
+      "piece_count": 1,
+      "est_pla_grams": 57.0,
+      "max_z_mm": 54.0,
       "parts": [
         {
           "filename": "11_xl_optical_led_ring_mount.stl",
           "qty_on_plate": 1,
-          "grams_each": 54.6,
+          "grams_each": 57.0,
           "dims_mm": [
             210.0,
-            182.0,
-            38.0
+            194.0,
+            54.0
           ],
-          "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b196mm clearing Landscape Pro Max)"
-        },
-        {
-          "filename": "02d_xl_platter_seam_key_x8.stl",
-          "qty_on_plate": 3,
-          "grams_each": 6.7,
-          "dims_mm": [
-            22.5,
-            60.0,
-            7.0
-          ],
-          "description": "Tie plate pinned under each seam so neighbouring wedges share load"
+          "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b198 mm, clears a phone aimed 4\u00b0)"
         }
       ]
     },
@@ -372,7 +361,7 @@
             54.0,
             10.0
           ],
-          "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for Landscape/Portrait + \u00b196mm halo)"
+          "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for aiming plate 22 + \u00b198mm halo)"
         },
         {
           "filename": "07b_xl_pod_extension_arm.stl",
@@ -435,9 +424,9 @@
       "plate": 17,
       "file": "cad/print_plates/xl_motorized/plate_17.3mf",
       "filename": "plate_17.3mf",
-      "size_kb": 66.6,
-      "piece_count": 4,
-      "est_pla_grams": 141.7,
+      "size_kb": 71.8,
+      "piece_count": 7,
+      "est_pla_grams": 161.9,
       "max_z_mm": 36.8,
       "parts": [
         {
@@ -463,6 +452,17 @@
           "description": "+Y XL yoke idler hub with integral 26 mm pivot boss and tilt-lock lug"
         },
         {
+          "filename": "02d_xl_platter_seam_key_x8.stl",
+          "qty_on_plate": 3,
+          "grams_each": 6.7,
+          "dims_mm": [
+            22.5,
+            60.0,
+            7.0
+          ],
+          "description": "Tie plate pinned under each seam so neighbouring wedges share load"
+        },
+        {
           "filename": "16_zero_hw_608_bushing_x2.stl",
           "qty_on_plate": 2,
           "grams_each": 3.6,
@@ -479,21 +479,21 @@
       "plate": 18,
       "file": "cad/print_plates/xl_motorized/plate_18.3mf",
       "filename": "plate_18.3mf",
-      "size_kb": 67.4,
-      "piece_count": 4,
-      "est_pla_grams": 170.8,
-      "max_z_mm": 38.0,
+      "size_kb": 709.0,
+      "piece_count": 3,
+      "est_pla_grams": 147.6,
+      "max_z_mm": 30.0,
       "parts": [
         {
           "filename": "06_xl_iphone_cradle_landscape.stl",
           "qty_on_plate": 1,
-          "grams_each": 78.0,
+          "grams_each": 70.8,
           "dims_mm": [
             181.0,
             112.0,
             23.0
           ],
-          "description": "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)"
+          "description": "XL landscape iPhone 17 Pro Max cradle, rocks on the dome of plate 22"
         },
         {
           "filename": "07_electronics_pod.stl",
@@ -507,26 +507,15 @@
           "description": "Shared rounded R=8mm electronics enclosure (mounted outboard at X=268mm via 07b)"
         },
         {
-          "filename": "14_xl_nema17_rear_collar.stl",
+          "filename": "23_xl_aim_screw_set.stl",
           "qty_on_plate": 1,
-          "grams_each": 22.1,
+          "grams_each": 14.9,
           "dims_mm": [
-            72.0,
-            52.4,
-            38.0
+            87.1,
+            54.6,
+            10.9
           ],
-          "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)"
-        },
-        {
-          "filename": "21_xl_pivot_washers.stl",
-          "qty_on_plate": 1,
-          "grams_each": 8.7,
-          "dims_mm": [
-            75.0,
-            35.0,
-            10.2
-          ],
-          "description": "Pivot washers: 8 mm with spigot for 04b, 4 mm for 04c. The pivot pin pulls on the tower, not the bushing"
+          "description": "4 studs and 4 knobs that aim the cradle and lock it against plate 22"
         }
       ]
     },
@@ -534,9 +523,9 @@
       "plate": 19,
       "file": "cad/print_plates/xl_motorized/plate_19.3mf",
       "filename": "plate_19.3mf",
-      "size_kb": 82.3,
+      "size_kb": 70.6,
       "piece_count": 3,
-      "est_pla_grams": 146.8,
+      "est_pla_grams": 159.6,
       "max_z_mm": 44.0,
       "parts": [
         {
@@ -562,15 +551,15 @@
           "description": "Flush chamfered louvered pod lid w/ \u00d812.2mm Start Scan push-button bezel & status-LED viewport"
         },
         {
-          "filename": "01b_stepper_bridge_plate.stl",
+          "filename": "14_xl_nema17_rear_collar.stl",
           "qty_on_plate": 1,
-          "grams_each": 9.3,
+          "grams_each": 22.1,
           "dims_mm": [
-            55.0,
-            60.0,
-            3.0
+            72.0,
+            52.4,
+            38.0
           ],
-          "description": "3mm rounded stepper bridge plate (28BYJ-48 + 1.8\u00b0 NEMA 17 mounts)"
+          "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)"
         }
       ]
     },
@@ -622,9 +611,9 @@
       "plate": 21,
       "file": "cad/print_plates/xl_motorized/plate_21.3mf",
       "filename": "plate_21.3mf",
-      "size_kb": 91.9,
+      "size_kb": 108.5,
       "piece_count": 5,
-      "est_pla_grams": 120.9,
+      "est_pla_grams": 123.7,
       "max_z_mm": 37.0,
       "parts": [
         {
@@ -661,6 +650,17 @@
           "description": "XL 415mm U-yoke arm middle half-lap segment (print 2\u00d7; ribbed aerospace pockets)"
         },
         {
+          "filename": "21_xl_pivot_washers.stl",
+          "qty_on_plate": 1,
+          "grams_each": 8.7,
+          "dims_mm": [
+            75.0,
+            35.0,
+            10.2
+          ],
+          "description": "Pivot washers: 8 mm with spigot for 04b, 4 mm for 04c. The pivot pin pulls on the tower, not the bushing"
+        },
+        {
           "filename": "03a_pinion_16t_28byj48.stl",
           "qty_on_plate": 1,
           "grams_each": 5.9,
@@ -670,17 +670,6 @@
             10.0
           ],
           "description": "True 20\u00b0 involute 16T turntable pinion for 28BYJ-48 double-D shaft"
-        },
-        {
-          "filename": "03b_pinion_16t_nema17.stl",
-          "qty_on_plate": 1,
-          "grams_each": 6.0,
-          "dims_mm": [
-            35.6,
-            35.6,
-            10.0
-          ],
-          "description": "True 20\u00b0 involute 16T turntable pinion for 1.8\u00b0 NEMA 17 5mm D-shaft + M3 set-screw"
         }
       ]
     },
@@ -765,9 +754,9 @@
       "plate": 24,
       "file": "cad/print_plates/xl_motorized/plate_24.3mf",
       "filename": "plate_24.3mf",
-      "size_kb": 77.0,
-      "piece_count": 5,
-      "est_pla_grams": 116.4,
+      "size_kb": 158.1,
+      "piece_count": 7,
+      "est_pla_grams": 143.3,
       "max_z_mm": 20.0,
       "parts": [
         {
@@ -791,6 +780,28 @@
             20.0
           ],
           "description": "XL 415mm U-yoke arm middle half-lap segment (print 2\u00d7; ribbed aerospace pockets)"
+        },
+        {
+          "filename": "22_xl_aim_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 17.5,
+          "dims_mm": [
+            59.2,
+            95.2,
+            15.8
+          ],
+          "description": "Phone aiming plate: pins to the crossbar, the cradle rocks on its dome (4\u00b0 up, down, left and right)"
+        },
+        {
+          "filename": "01b_stepper_bridge_plate.stl",
+          "qty_on_plate": 1,
+          "grams_each": 9.3,
+          "dims_mm": [
+            55.0,
+            60.0,
+            3.0
+          ],
+          "description": "3mm rounded stepper bridge plate (28BYJ-48 + 1.8\u00b0 NEMA 17 mounts)"
         },
         {
           "filename": "13_pinion_gear_shroud.stl",
@@ -824,6 +835,28 @@
             10.0
           ],
           "description": "Optional 10mm NEMA 17 drop spacer (use 4\u00d7 M3\u00d716mm screws)"
+        }
+      ]
+    },
+    {
+      "plate": 25,
+      "file": "cad/print_plates/xl_motorized/plate_25.3mf",
+      "filename": "plate_25.3mf",
+      "size_kb": 13.1,
+      "piece_count": 1,
+      "est_pla_grams": 6.0,
+      "max_z_mm": 10.0,
+      "parts": [
+        {
+          "filename": "03b_pinion_16t_nema17.stl",
+          "qty_on_plate": 1,
+          "grams_each": 6.0,
+          "dims_mm": [
+            35.6,
+            35.6,
+            10.0
+          ],
+          "description": "True 20\u00b0 involute 16T turntable pinion for 1.8\u00b0 NEMA 17 5mm D-shaft + M3 set-screw"
         }
       ]
     }
