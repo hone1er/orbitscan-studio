@@ -73,7 +73,7 @@ The frame, platter and rollers stay as they are.
 6. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
 7. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
 8. Screw in the microswitch with the 2 M2 × 16 screws.
-9. Fit the light ring `11` to the arm if you want it. It needs the phone cradle `06` with the aiming plate `22`; if your manual kit came without that plate, print `06`, `22` and `23` too. With the ring on, turn the phone no more than about 1° towards its camera end, or the ring can show in the corner of the picture. The other way is fine. Press an M4 nut into the pocket in arm `05a`.
+9. Fit the light ring `11` to the arm if you want it. It needs the phone cradle `06` with the aiming plate `22`; if your manual kit came without that plate, print `06`, `22` and `23` too. With the ring on, check the live picture after you aim the phone: turned towards its camera end, the ring can show in the corners. Press an M4 nut into the pocket in arm `05a`.
 
 ## Hang the arm
 

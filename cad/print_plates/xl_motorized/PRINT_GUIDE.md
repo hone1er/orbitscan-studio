@@ -70,6 +70,7 @@ Steel bolts can replace the printed pins at the joints that carry the arm. The p
 | M4 × 30 countersunk + washer + nylon lock nut | 16 | arm laps, in place of `arm_lap`. The head sits in the countersink on the outside of `05b` |
 | M4 × 20 countersunk + washer + nylon lock nut | 8 | crossbar laps, in place of `lap_flush` |
 | M4 × 35 + 2 washers + nylon lock nut | 8 | arm tips and brace feet to the crossbar, in place of `m4_23` |
+| M4 × 25 socket head + washer + nylon lock nut | 4 | aiming plate `22` to the crossbar, in place of `m4_14`. The heads sit in the recesses, so fit them before the cradle. This is the joint that carries the phone |
 | M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_25`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket. Use these if the printed pins do not click |
 | M8 × 70 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Keep the printed washers `21` under the bolt heads. Tighten until the arm still swings by hand |
 
@@ -150,7 +151,7 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 3. Join the crossbar to the two arm tips with 2 `m4_23` pins at each corner and 2 at each brace foot, 8 in all, pushed in from the back of the crossbar.
 4. Pin the aiming plate `22` to the middle of the crossbar with 4 `m4_14` pins, dome towards the platter side, ears up and down.
 5. Screw each knob of `23` on and off its stud once, to clear the threads. Push the 4 studs through the phone cradle `06` from the phone side, flat heads into their slots. Set the cradle on the dome with the studs through the ears of `22`, and screw on the 4 knobs from behind, round side first. Tighten them a little at a time, going round, until the cradle sits square and firm.
-6. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable. With the ring on, turn the phone (step 9) no more than about 1° towards its camera end, or the ring can show in the corner of the picture. The other way is fine.
+6. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable. With the ring on, check the live picture after you aim the phone (step 9): turned towards its camera end, the ring can show in the corners.
 7. Press an M4 nut into the pocket in arm `05a`.
 
 ## 8. Hang the arm

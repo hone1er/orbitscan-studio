@@ -1065,7 +1065,7 @@ XL_AIM: Dict[str, float] = {
     "max_deg": 4.0,          # up/down and left/right, both at once
     "gap": 11.5,             # back of plate 22 to back of cradle 06
     "seat_gap": 0.05,        # plate 22 to crossbar 05g
-    "web": 4.15,             # under the pin heads: takes up the slack an m4_14 pin had in the old cradle joint
+    "web": 4.1,             # under the pin heads: leaves an m4_14 pin the 0.25 mm of slack the fit test has (the old cradle joint had 0.45)
     "core": 46.0, "core_h": 7.2, "ear_r": 9.6, "ear_h": 5.4,
     "dome_r": 8.0, "cup_r": 7.6,
     "stud_x": 20.0, "stud_y": 38.0,
@@ -1248,7 +1248,7 @@ XL_PHONE_CLIP_SPOTS = ((-1.0, -72.0), (1.0, -72.0), (-1.0, 0.0), (1.0, 0.0))
 def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
     """Part 11_xl: Wide-Aperture Coaxial 4-LED Photometric Stereo & Ring-Light Halo for AutoRig XL
     (clears the phone, its camera plateau and the cable with the phone aimed 4° any way; bosses at ±98 mm -> 210 mm wide).
-    Aimed more than about 1° towards the camera end, the ring can show in the corner of the picture.
+    Turned towards the camera end, the ring comes closer to the picture: the guides say to check the live view.
     """
     r_in = XL_PARAMS["ring_r_in"]
     r_out = r_in + 13.0

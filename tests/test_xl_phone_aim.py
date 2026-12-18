@@ -42,9 +42,17 @@ def test_plate_uses_the_four_pin_holes_the_cradle_had(rig) -> None:
         rod = m3d.Manifold.cylinder(40.0, 1.9, 1.9, quality=24).rotate([0.0, 90.0, 0.0]).translate([-430.0, y, X["pivot_z"] + dz])
         assert _vol(rod, rig["plate"] + rig["crossbar"]) < 0.01
         assert _vol(rod.translate([0.0, 0.0, 3.0]), rig["plate"]) > 1.0
-    # Same pin, and less slack under its head than the old cradle joint had (0.45 mm)
-    slack = (14.1 + 0.25) - (A["web"] + A["seat_gap"] + 10.0)
-    assert 0.05 <= slack <= 0.2
+    # Same pin, with the slack the fit test proves; the old cradle joint had 0.45 mm
+    assert (14.1 + 0.25) - (A["web"] + 10.0) == pytest.approx(0.25, abs=0.01)
+
+
+def test_plate_takes_steel_bolts_too(rig) -> None:
+    """M4 socket head (Ø7 × 4) in each pin recess, under the cradle at every aim."""
+    heads = [m3d.Manifold.cylinder(4.0, 3.5, 3.5, quality=32).translate([x, y, A["web"] + 0.02]) for x, y in itertools.product((-17.0, 17.0), repeat=2)]
+    bolts = xg.xl_mount_to_world(sum(heads[1:], heads[0]), cradle=False)
+    assert _vol(bolts, rig["plate"]) < 0.01
+    for up, side in CORNERS:
+        assert _vol(bolts, xg.xl_mount_to_world(rig["cradle"], up, side)) < 0.01
 
 
 @pytest.mark.parametrize(("up", "side"), CORNERS)
@@ -78,14 +86,29 @@ def test_guide_figures_for_a_quarter_turn() -> None:
     assert math.degrees(math.atan(quarter / A["stud_x"])) == pytest.approx(2.1, abs=0.1)
 
 
-def test_thread_holds_itself_and_the_phone() -> None:
-    # The thread cannot unwind under load while its friction angle (PLA on PLA, 0.2 at the least) beats its lead
+def _finger_pull(mu: float, torque_nmm: float = 300.0) -> float:
+    """Pull in a stud for 0.3 N·m on its knob, a modest finger grip on Ø19 mm, with friction in the thread and the 45° seat."""
     r_mean = A["thread_r"] - A["thread_depth"] / 2.0
-    lead = math.atan(A["thread_pitch"] / (2.0 * math.pi * r_mean))
-    assert math.tan(lead) < 0.2 / math.cos(math.radians(45.0))
-    # A 10 N push on the end of the phone, taken by the two studs on one side, against 100 N of finger-tight pull
-    pull = 10.0 * 84.0 / (2.0 * A["stud_x"])
-    assert pull < 100.0 / 3.0
+    lead, f = A["thread_pitch"] / (2.0 * math.pi * r_mean), mu / math.cos(math.radians(45.0))
+    r_seat = A["ball_r"] * math.sin(math.radians(45.0))
+    return torque_nmm / (r_mean * (lead + f) / (1.0 - lead * f) + mu * r_seat / math.sin(math.radians(45.0)))
+
+
+def test_thread_does_not_unwind() -> None:
+    r_mean = A["thread_r"] - A["thread_depth"] / 2.0
+    assert A["thread_pitch"] / (2.0 * math.pi * r_mean) < 0.2 / math.cos(math.radians(45.0))  # PLA on PLA: 0.2 at the least
+
+
+def test_finger_tight_knobs_hold_the_phone() -> None:
+    # A 10 N push on the end of the phone: the two studs on one side gain pull and the two on the other side lose as much.
+    # Nothing moves until the losing pair goes slack
+    change = 10.0 * 84.0 / (4.0 * A["stud_x"])
+    assert _finger_pull(mu=0.4) > 3.0 * change
+    # The ears must not creep at the largest pull (slippery plastic): under 10 MPa where they leave the core of plate 22
+    arm = A["stud_y"] - A["core"] / 2.0
+    thick = A["core_h"] + (A["ear_h"] - A["core_h"]) * 0.2
+    stress = _finger_pull(mu=0.2) * arm / (2.0 * A["ear_r"] * thick**2 / 6.0)
+    assert stress < 10.0
 
 
 def test_screw_set_is_four_studs_and_four_knobs() -> None:

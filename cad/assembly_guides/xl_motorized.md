@@ -63,7 +63,7 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 ## 7. Build the arm on the table
 
 {{xl_manual_zero_hw: Build the arm on the table}}
-6. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable. With the ring on, turn the phone (step 9) no more than about 1° towards its camera end, or the ring can show in the corner of the picture. The other way is fine.
+6. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable. With the ring on, check the live picture after you aim the phone (step 9): turned towards its camera end, the ring can show in the corners.
 7. Press an M4 nut into the pocket in arm `05a`.
 
 ## 8. Hang the arm
