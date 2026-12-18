@@ -406,6 +406,11 @@
       display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
       background: var(--input); border: 1px solid var(--border);
     }
+    .seg-group[hidden] { display: none; }
+    #btnRemoteTorch[aria-pressed="true"], #remoteZoomGroup button[aria-pressed="true"] {
+      background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan);
+    }
+    #remoteZoomGroup button { padding: 6px 10px; }
     .seg-group button { border-color: transparent; background: transparent; color: var(--muted); border-radius: 7px; }
     .viewer-toolbar button.active { background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); }
     .viewer-box {
@@ -1630,6 +1635,8 @@
               <button class="motor-hero-btn" id="btnHeroMotorizedScan" style="display:none;" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
               <button type="button" id="btnLiveView" aria-pressed="false" aria-controls="liveViewPanel" title="See what your iPhone camera sees" hidden>Live View: Off</button>
+              <button type="button" id="btnRemoteTorch" aria-pressed="false" title="Turn the iPhone's light on or off from here" hidden>🔦 Light: Off</button>
+              <div id="remoteZoomGroup" class="seg-group" role="group" aria-label="iPhone camera zoom" title="iPhone camera zoom. Use one zoom for the whole scan." hidden></div>
               <select id="intervalSec" style="width:122px;" aria-label="Auto turntable interval">
                 <option value="3">Every 3s</option>
                 <option value="4" selected>Every 4s</option>
@@ -2246,6 +2253,22 @@
               <input type="file" id="fileInputRefPhotos" multiple accept="image/*,.heic,.heif" style="display:none;" />
             </div>
             <div id="cadRefPhotosStatus" style="font-size:11.5px;color:var(--muted);"></div>
+          </div>
+
+          <div class="field" style="gap:6px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label class="check-pill" style="padding:8px 11px;font-size:12px;flex:1 1 220px;">
+                <input type="checkbox" id="cadIncludeScanPhotos" aria-describedby="cadIncludeScanPhotosHelp" />
+                <span><b>Include Scan Photos (4–16 angles)</b></span>
+              </label>
+              <select id="cadScanPhotoCount" aria-label="Max scan photos to send" style="width:76px;" disabled>
+                <option value="4">4</option>
+                <option value="8" selected>8</option>
+                <option value="12">12</option>
+                <option value="16">16</option>
+              </select>
+            </div>
+            <div id="cadIncludeScanPhotosHelp" style="font-size:11.5px;color:var(--muted);">Optional — sends 4–16 representative photos (front, sides, back across heights) as one contact sheet instead of every photo. The AI can usually do a better job on fine details with photos; leave off to keep workshop photos off cloud AI.</div>
           </div>
 
           <label class="check-pill" style="padding:8px 11px;font-size:12px;">
@@ -5293,10 +5316,79 @@
       }
     }
     document.getElementById("btnLiveView").addEventListener("click", () => {
+      sendStudioCommand({ type: "set_live_view", enabled: !liveViewOn }, "Live View");
+    });
+
+    /** Send a command over the project's connection. Returns false, and says so, while it is down. */
+    function sendStudioCommand(msg, label) {
       if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-        studioWs.send(JSON.stringify({ type: "set_live_view", enabled: !liveViewOn }));
-      } else {
-        showToast("Studio is reconnecting", "Try Live View again in a moment.", "warn");
+        studioWs.send(JSON.stringify(msg));
+        return true;
+      }
+      showToast("Studio is reconnecting", `Try ${label} again in a moment.`, "warn");
+      return false;
+    }
+
+    // --- iPhone light and zoom, set from here. The phone reports what it really did; for a phone
+    // that reports nothing, the last thing asked for is shown. ---
+    const DEFAULT_ZOOM_STOPS = [1, 1.5, 2];
+    let remoteTorchOn = false;
+    let remoteTorchAvailable = false;
+    let remoteZoomFactor = null;
+    let remoteZoomStops = [];
+    let remoteTorchReported = false;
+    let remoteZoomReported = false;
+
+    function syncRemoteCamera(phone) {
+      remoteTorchAvailable = Boolean(phone) && phone.torch_available !== false;
+      remoteTorchReported = typeof phone?.torch_enabled === "boolean";
+      remoteZoomReported = Number.isFinite(phone?.zoom_factor);
+      if (!phone || remoteTorchReported) remoteTorchOn = Boolean(phone?.torch_enabled);
+      if (!phone || remoteZoomReported) remoteZoomFactor = phone?.zoom_factor ?? null;
+      const stops = Array.isArray(phone?.zoom_stops) ? phone.zoom_stops : DEFAULT_ZOOM_STOPS;
+      remoteZoomStops = phone ? [...new Set(stops.filter(z => Number.isFinite(z) && z > 0))].sort((a, b) => a - b) : [];
+      renderRemoteCamera();
+    }
+
+    function renderRemoteCamera() {
+      const btnTorch = document.getElementById("btnRemoteTorch");
+      btnTorch.hidden = !remoteTorchAvailable;
+      btnTorch.setAttribute("aria-pressed", String(remoteTorchOn));
+      btnTorch.textContent = `🔦 Light: ${remoteTorchOn ? "On" : "Off"}`;
+
+      const group = document.getElementById("remoteZoomGroup");
+      group.hidden = remoteZoomStops.length <= 1;
+      // Phones report often: keep the same buttons, so keyboard focus and a click in progress survive
+      const key = remoteZoomStops.join();
+      if (group.dataset.stops !== key) {
+        group.dataset.stops = key;
+        group.replaceChildren(...remoteZoomStops.map(zoom => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.zoom = String(zoom);
+          btn.textContent = `${Number(zoom.toFixed(1))}×`;
+          btn.addEventListener("click", () => {
+            if (!sendStudioCommand({ type: "set_zoom", zoom }, "the zoom")) return;
+            if (!remoteZoomReported) {
+              remoteZoomFactor = zoom;
+              renderRemoteCamera();
+            }
+          });
+          return btn;
+        }));
+      }
+      const off = (zoom) => Math.abs(zoom - remoteZoomFactor);
+      const current = remoteZoomFactor !== null && remoteZoomStops.length
+        ? remoteZoomStops.reduce((best, zoom) => (off(zoom) < off(best) ? zoom : best)) : null;
+      for (const btn of group.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === current));
+    }
+
+    document.getElementById("btnRemoteTorch").addEventListener("click", () => {
+      const enabled = !remoteTorchOn;
+      if (!sendStudioCommand({ type: "set_torch", enabled }, "the light")) return;
+      if (!remoteTorchReported) {
+        remoteTorchOn = enabled;
+        renderRemoteCamera();
       }
     });
 
@@ -5336,6 +5428,7 @@
       liveViewOn = Boolean(liveView);
       phoneSupportsLiveView = Boolean(phone?.supports_live_view);
       renderLiveView();
+      syncRemoteCamera(phone);
     }
 
     function getSelectedMultiColor3mfSpec() {
@@ -6257,6 +6350,8 @@
       resetCadJobPanel();
       ["cadPartName", "cadNotes", "cadMeasurementMm"].forEach(id => { document.getElementById(id).value = ""; });
       document.getElementById("cadConfirmScale1to1").checked = false;
+      document.getElementById("cadIncludeScanPhotos").checked = false; // photos are agreed to per project
+      syncScanPhotoCount();
 
       // Extensions
       extJobs = [];
@@ -12252,6 +12347,12 @@
       showToast("Mesh analysis complete", "Features, cross-sections, printability QA, and 4-view render ready.", "ok");
     }));
 
+    function syncScanPhotoCount() {
+      document.getElementById("cadScanPhotoCount").disabled = !document.getElementById("cadIncludeScanPhotos").checked;
+    }
+    document.getElementById("cadIncludeScanPhotos").addEventListener("change", syncScanPhotoCount);
+    syncScanPhotoCount();
+
     document.getElementById("btnRunCadAgent").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Launching…", async () => {
       const sid = currentSession?.id;
       if (!sid) return;
@@ -12268,6 +12369,8 @@
         ai_provider: document.getElementById("cadAiProvider").value,
         model: document.getElementById("cadAiModel").value.trim() || undefined,
         require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
+        include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
+        scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
       };
       const res = await projectFetch("/api/cad-agent/run", {
         method: "POST",
