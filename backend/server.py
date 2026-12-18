@@ -2081,8 +2081,9 @@ async def _serve_calibration_mat(preset: str, paper: str) -> FileResponse:
 
 def _resolve_multicolor_3mf_path(preset: str, plate: int = 1) -> tuple[Path, Path]:
     """Return ``(cache_dir, target_path)`` for a validated multi-color `.3mf` preset & plate."""
+    # Never MATS_DIR: the copies there are tracked in git, and every rebuild writes slightly different bytes.
+    cache_dir = SCANS_DIR / "_print_plates" / "multicolor_aruco"
     if preset in ("standard", "macro"):
-        cache_dir = MATS_DIR
         fname = f"orbitscan_mat_{preset}_multicolor.3mf"
     elif preset == "xl_platter":
         if plate < 1 or plate > XL_PLATTER_WEDGE_COUNT:
@@ -2090,10 +2091,8 @@ def _resolve_multicolor_3mf_path(preset: str, plate: int = 1) -> tuple[Path, Pat
                 status_code=400,
                 detail=f"plate must be between 1 and {XL_PLATTER_WEDGE_COUNT} (or 'all' for the 8-wedge .zip).",
             )
-        cache_dir = SCANS_DIR / "_print_plates" / "multicolor_aruco"
         fname = f"orbitscan_xl_platter_wedge_{plate}_multicolor.3mf"
     else:
-        cache_dir = SCANS_DIR / "_print_plates" / "multicolor_aruco"
         fname = f"orbitscan_{preset}_multicolor.3mf"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -2150,7 +2149,7 @@ async def download_calibration_mat_3mf(
     return FileResponse(mat_3mf_path, media_type="model/3mf", filename=mat_3mf_path.name)
 
 
-@app.post("/api/calibration-mat/open-in-slicer")
+@app.post("/api/calibration-mat/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
 async def open_calibration_mat_in_slicer(request: Request, payload: Optional[Dict] = Body(default=None)) -> Dict:
     """Open a pre-colored `.3mf` ArUco plate in a slicer on this host, or hand it to Bambu Studio on the caller's computer."""
     payload = payload or {}

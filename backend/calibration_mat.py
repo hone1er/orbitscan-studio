@@ -1230,7 +1230,7 @@ def build_multicolor_calibration_mat_3mf(
         description=(
             f"XL Wedge {wedge_idx} of 8 (ArUco IDs {id_lo}-{id_hi}, {wedge_idx} inner-hub index pip(s)). "
             "Prints top-face-down with zero supports (3 swaps at bottom 0.6mm). Slot 1: Matte White PLA. Slot 2: Matte Black PLA. "
-            "Assemble Wedges 1 through 8 clockwise starting at 12 o'clock."
+            "In the finished ring, Wedges 1 through 8 run clockwise starting at 12 o'clock."
         ),
     )
 
@@ -1265,11 +1265,19 @@ def build_xl_multicolor_platter_zip(output_dir: Optional[Path] = None) -> bytes:
         "- Slot 2: **Matte Black PLA** (`#141414`)",
         "- Prints **top-face-down** (zero supports, only 3 filament swaps in the first 0.6 mm!).",
         "",
-        "## Assembly Order (Clockwise Looking Down at Top Scan Surface)",
+        "## Wedge Layout (Clockwise Looking Down at Top Scan Surface)",
         "- Each wedge has **1 to 8 black dots (pips)** inlaid near its inner hub lip.",
-        "- Pin Wedge 1 at 12 o'clock (+Y), then pin **Wedge 2 → Wedge 3 → … → Wedge 8 clockwise**.",
+        "- Wedge 1 sits at 12 o'clock (+Y). The finished ring must read **Wedge 1 → 2 → 3 → … → 8 clockwise**.",
+        "- **Follow the pips, not the numbers in the single-color steps of the XL guide.** Those wedges are all the "
+        "same and are numbered counter-clockwise, in the order you fit them.",
+        "- With the seam keys from the XL guide, fit Wedge 1 first (a key on both sides), then 8, 7, 6, 5, 4, 3 and 2 "
+        "(no key on Wedge 2). The pips then count up clockwise.",
         "- Built-in markers use dedicated `DICT_5X5_250` **IDs 100–123** (24 × 24 mm markers at R = 241 mm) — "
         "OrbitScan Studio auto-recognizes them whenever you scan in `XL 450 mm` mode!",
+        "",
+        "## Hardware Status",
+        "- This platter and the motorized XL rig are checked in CAD and simulation only. Bench testing on real "
+        "hardware is still in progress.",
         "",
     ]
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:

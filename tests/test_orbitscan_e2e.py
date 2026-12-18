@@ -714,7 +714,7 @@ def test_multicolor_aruco_calibration_mat_3mf_watertight_and_aruco_verified(tmp_
     assert max_err_mm < 0.35, f"Multi-color .3mf ArUco corner error too high: {max_err_mm:.3f} mm"
 
     # Verify REST API endpoints (download standard/macro, reject xl_450, open-in-slicer)
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         r_std = client.get("/api/calibration-mat/3mf?preset=standard")
         assert r_std.status_code == 200
         assert r_std.headers["content-type"].startswith("model/3mf")
@@ -818,7 +818,7 @@ def test_builtin_multicolor_aruco_platters_xl_compact_and_lazy_susan(monkeypatch
     assert select_matching_layout(std_layout, [100, 105, 110])["preset"]["name"] == "xl_450_platter"
 
     # 4. REST API endpoints for built-in platters + XL wedge zip + slicer launch
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         r_cmp = client.get("/api/calibration-mat/3mf?preset=compact_platter")
         assert r_cmp.status_code == 200 and r_cmp.headers["content-type"].startswith("model/3mf")
         r_ls = client.get("/api/calibration-mat/3mf?preset=lazy_susan_platter")
