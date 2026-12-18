@@ -863,3 +863,143 @@ const report = () => {
   assert.deepStrictEqual([report()[1], report()[3], sent.at(-1).ready], [false, [], false]);
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
+
+
+def test_cleaned_model_can_be_reverted_to_the_scan() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    links = html.split('id="cadCleanLinks"', 1)[1].split("<!-- 2-Pass Flip", 1)[0]
+    assert 'id="btnRevertCadClean"' in links, "the button must hide together with the cleaned model"
+    handler = re.search(r'    document\.getElementById\("btnRevertCadClean"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
+    assert handler
+    _run_node(r"""
+const assert = require("assert");
+const els = {}, calls = [], toasts = [], loaded = [], asked = [];
+const document = { getElementById: (id) => (els[id] ??= { textContent: "", on: {}, addEventListener(type, fn) { this.on[type] = fn; } }) };
+let answer = false, reply = { ok: true };
+const window = { confirm: (text) => { asked.push(text); return answer; } };
+let currentSession = { id: "scan_a", cad_cleanup: {} };
+class ProjectChanged extends Error {}
+const withButtonBusy = (_btn, _label, fn) => fn();
+const projectFetch = async (url, opts) => {
+  calls.push([opts.method, url]);
+  if (reply instanceof Error) throw reply;
+  return reply;
+};
+const refreshProject = async () => { calls.push(["refresh"]); currentSession = { id: "scan_a" }; };
+const scanModel = (s) => ({ url: `/api/sessions/${s.id}/artifacts/calibrated_part_mm.stl` });
+const loadSTLIntoViewer = (url) => loaded.push(url), showToast = (title, text, tone) => toasts.push([title, text, tone]);
+const proStatusDefault = "Ready";
+""" + handler.group(0) + r"""
+const click = () => els.btnRevertCadClean.on.click({});
+(async () => {
+  await click(); // the user said no
+  assert.deepStrictEqual([asked.length, calls.length], [1, 0]);
+  assert.ok(asked[0].startsWith("Remove the cleaned version and revert to the original scan?"));
+
+  answer = true;
+  for (reply of [{ ok: false, status: 400, json: async () => ({ detail: "Invalid model file" }) }, new Error("offline")]) await click();
+  assert.deepStrictEqual(toasts.map((t) => t.slice(1)), [["Invalid model file", "error"], ["offline", "error"]]);
+  assert.deepStrictEqual([calls.some((c) => c[0] === "refresh"), loaded.length], [false, 0]);
+
+  calls.length = 0;
+  reply = { ok: true };
+  await click();
+  assert.deepStrictEqual(calls, [["DELETE", "/api/sessions/scan_a/cad-cleanup"], ["refresh"]]);
+  assert.strictEqual(toasts.at(-1)[0], "Reverted to original scan");
+  assert.deepStrictEqual(loaded, ["/api/sessions/scan_a/artifacts/calibrated_part_mm.stl"]);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_print_version_picker() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert re.search(r'<select id="scanPrintVersion" aria-label="Model version to print" style="display:none;', html)
+    assert "renderPrintChoice(s);" in _extract_js_function(html, "renderSession")
+    # Keep and Undo change which model is the best one without sending the project again
+    assert "if (before) refreshPrintChoice();" in _extract_js_function(html, "applyMeshEdit")
+    accepted = re.search(r"^    const acceptedCad = .*;$", html, re.M)
+    block = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", html, re.S)
+    assert accepted and block and "innerHTML" not in block.group(0)
+    extracted = "\n".join([accepted.group(0), block.group(0), _extract_js_function(html, "printCurrentModel")])
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = (id) => ({
+  id, value: "", style: { display: "none" }, dataset: {}, children: [], textContent: "", on: {},
+  addEventListener(type, fn) { this.on[type] = fn; },
+  replaceChildren(...kids) { this.children = kids; },
+});
+const els = {}, sent = [], downloads = [], toasts = [];
+const document = { getElementById: (id) => (els[id] ??= makeEl(id)), createElement: () => makeEl() };
+class ProjectChanged extends Error {}
+const needsRealSize = () => false, showRescaleCard = () => {};
+const triggerDownload = (url) => downloads.push(url), showToast = (title) => toasts.push(title);
+let currentSession = null, handoff = null, reply = { ok: true, status: 200, json: async () => ({ launched: true, slicer: "OrcaSlicer" }) };
+const projectFetch = async (url, opts) => {
+  if (url.endsWith("/handoff")) return { ok: true, json: async () => handoff };
+  sent.push([url, JSON.parse(opts.body)]);
+  return reply;
+};
+""" + extracted + r"""
+const sel = document.getElementById("scanPrintVersion"), btn = document.getElementById("btnScanBarPrint");
+const art = (name) => `/api/sessions/s1/artifacts/${name}`;
+const best = (source, name) => ({ best_stl: { source, url: art(name) } });
+const show = (s) => { currentSession = { id: "s1", metrology: {}, ...s }; renderPrintChoice(currentSession); };
+const options = () => sel.children.map((o) => [o.value, o.textContent]);
+const pick = (value) => { sel.value = value; sel.on.change({ target: sel }); };
+const print = async (el = btn) => { await printCurrentModel({ currentTarget: el }); return sent.at(-1)[1]; };
+const scan = best("metrology", "calibrated_part_mm.stl"), cleaned = best("cad_cleanup", "print_ready_cad_mm.stl");
+(async () => {
+  // One version: nothing to choose, and the server picks the best as before
+  show({ pipeline_handoff: scan });
+  assert.deepStrictEqual([sel.style.display, btn.textContent], ["none", "🖨 Print this scan"]);
+  assert.deepStrictEqual(await print(), { slicer: "auto" });
+
+  // Two: the best one is preselected, and the one shown is the one sent
+  const two = { cad_cleanup: { download_url: art("print_ready_cad_mm.stl") }, pipeline_handoff: cleaned };
+  show(two);
+  assert.deepStrictEqual([sel.style.display, btn.textContent], ["", "🖨 Print this version"]);
+  assert.deepStrictEqual(options(), [["scan", "Original Scan"], ["cleaned", "Cleaned"]]);
+  assert.strictEqual((await print()).version, "cleaned");
+  pick("scan");
+  assert.deepStrictEqual(await print(), { slicer: "auto", version: "scan" });
+  assert.strictEqual(sent.at(-1)[0], "/api/sessions/s1/open-in-slicer");
+
+  // The choice survives a refresh, but not another project or the loss of that version
+  const kept = sel.children;
+  show(two);
+  assert.deepStrictEqual([sel.value, sel.children === kept], ["scan", true]);
+  show({ ...two, id: "s2" });
+  assert.strictEqual(sel.value, "cleaned");
+  show(two);
+  pick("cleaned");
+  show({ pipeline_handoff: scan });
+  assert.strictEqual(sel.style.display, "none");
+  show({ ...two, dual_pass_stitch: {}, pipeline_handoff: best("dual_pass_stitch", "stitched_full_360_mm.stl") });
+  assert.strictEqual(sel.value, "stitched");
+
+  // CAD is offered only once it is accepted
+  const cad = { stl_url: art("rebuilt_cad_mm.stl") };
+  show({ cad_rebuild: { ...cad, promoted: false }, pipeline_handoff: scan });
+  assert.deepStrictEqual([sel.style.display, options()], ["none", [["scan", "Original Scan"]]]);
+  show({ cad_rebuild: cad, pipeline_handoff: best("cad_rebuild", "rebuilt_cad_mm.stl") });
+  assert.deepStrictEqual([options().at(-1), sel.value], [["cad", "Rebuilt CAD"], "cad"]);
+
+  // A new edit becomes the best version without a full refresh, also when the scan was chosen before a revert
+  show(two);
+  pick("scan");
+  show({ pipeline_handoff: scan });
+  handoff = best("mesh_edit", "edited_part_mm.stl");
+  await refreshPrintChoice();
+  assert.deepStrictEqual([sel.style.display, options().at(-1), sel.value], ["", ["edited", "Edited"], "edited"]);
+
+  // Without a slicer, or from another device, the chosen version is downloaded
+  show(two);
+  pick("scan");
+  for (reply of [{ ok: false, status: 403, json: async () => ({}) }, { ok: true, status: 200, json: async () => ({ launched: false }) }]) await print();
+  assert.deepStrictEqual(downloads, Array(2).fill(art("calibrated_part_mm.stl")));
+
+  // The button shown after a failed CAD job has no picker, so it prints the best version
+  assert.deepStrictEqual(await print({ id: "btnCadFailedPrint" }), { slicer: "auto" });
+  assert.strictEqual(downloads.at(-1), art("print_ready_cad_mm.stl"));
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
