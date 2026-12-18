@@ -674,14 +674,16 @@
         </div>
         <div class="row">
           <button type="button" id="btnPhoneProfileCompact" class="secondary" style="flex:1;min-height:40px;font-size:12px;">Compact (Servo 1:1)</button>
-          <button type="button" id="btnPhoneProfileXl" class="secondary" style="flex:1;min-height:40px;font-size:12px;">AutoRig XL (NEMA 17 · 10:1)</button>
+          <button type="button" id="btnPhoneProfileXl" class="secondary" style="flex:1;min-height:40px;font-size:12px;">AutoRig XL (Planetary NEMA 17)</button>
         </div>
         <div id="phoneXlGearRatioRow" style="display:none;align-items:center;gap:8px;">
           <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Gearbox</span>
           <select id="phoneXlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="flex:1;font-size:12px;padding:6px 34px 6px 10px;">
             <option value="5.18">PG5 (5.18:1)</option>
-            <option value="10" selected>PG10 (10:1 · Recommended)</option>
+            <option value="10">MG10 / PG10 (10:1)</option>
             <option value="13.73">PG14 (13.73:1)</option>
+            <option value="19.2">PG19 (19.2:1)</option>
+            <option value="20" selected>MG20 (20:1 · Recommended)</option>
           </select>
         </div>
         <label id="phoneXlDirInvertRow" style="display:none;align-items:center;gap:8px;font-size:11.5px;color:var(--text);cursor:pointer;padding:4px 2px;">
@@ -1478,7 +1480,7 @@
       if (homeBanner) homeBanner.style.display = (rigConnected && isXl && !armHomed) ? "flex" : "none";
       const xlSel = document.getElementById("phoneXlGearRatioSelect");
       if (xlSel && isXl) {
-        xlSel.value = Math.abs(ratio - 5.18) < 0.5 ? "5.18" : Math.abs(ratio - 13.73) < 0.8 ? "13.73" : "10";
+        selectGearRatio(xlSel, ratio);
       }
 
       if (rigConnected) {
@@ -2222,6 +2224,13 @@
       } catch (err) {
         showToast("Test button failed", { sub: err.message, tone: "error" });
       }
+    }
+    // Show the rig's own gear ratio. One that is not in the list gets its own entry, so it is never shown as another gearbox.
+    function selectGearRatio(sel, ratio) {
+      const near = [...sel.options].find((o) => Math.abs(Number(o.value) - ratio) / ratio < 0.02);
+      if (near) { sel.value = near.value; return; }
+      sel.add(new Option(`${ratio}:1`, String(ratio)));
+      sel.value = String(ratio);
     }
     async function setPhoneRigProfile(profile, ratioOverride = null) {
       const isXl = profile === "xl_450";

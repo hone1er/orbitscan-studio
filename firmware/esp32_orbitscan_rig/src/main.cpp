@@ -9,7 +9,7 @@
  *    (pair each EN pin with a 10 kOhm pull-up to 3.3V VIO).
  *  - Dual Elevation Drive Modes (persisted in NVS, protected by confirm_hardware:true interlock):
  *      * elev_mode="servo" (AutoRig Compact 202 mm): DS3235/DS3225 servo on GPIO 18.
- *      * elev_mode="stepper" (AutoRig XL 450 mm): Coaxial All-Metal Planetary NEMA 17 (PG10/PG14)
+ *      * elev_mode="stepper" (AutoRig XL 450 mm): Coaxial All-Metal Planetary NEMA 17 (MG20 20:1)
  *        + 2nd TMC2209 (STEP=GPIO 18, DIR=GPIO 22, EN=GPIO 13) + KW11-3Z 15.0° home switch (GPIO 14,
  *        5 ms hardware-EMI debounce + 100 nF filter cap). Refuses /move arm_deg (HTTP 409) until homed,
  *        clamps software limits in steps to [15°, 65°], and holds ELEV_EN on /stop so the 415 mm arm never drops.
@@ -96,10 +96,10 @@ static constexpr float STEPS_PER_REV_NEMA17 = 3200.0f * GEAR_RATIO;     // 16,40
 
 // Elevation gear ratio bounds:
 //   Compact servo: 1.0 (direct drive)
-//   AutoRig XL Planetary NEMA 17: 5.0..27.0 (e.g. PG5=5.18, PG10=10.0, PG14=13.73, PG19=19.2, PG27=26.85)
+//   AutoRig XL Planetary NEMA 17: 5.0..27.0 (e.g. PG5=5.18, MG10=10.0, PG14=13.73, PG19=19.2, MG20=20.0, PG27=26.85)
 static constexpr float ELEV_GEAR_RATIO_MIN = 1.0f;
 static constexpr float ELEV_GEAR_RATIO_MAX = 27.0f;
-static constexpr float ELEV_DEFAULT_XL_RATIO = 10.0f;  // STEPPERONLINE 17HS19-1684S-PG10 (10:1)
+static constexpr float ELEV_DEFAULT_XL_RATIO = 10.0f;  // Fallback only: too low a ratio moves the arm too little, too high a ratio overshoots
 
 // Motion angle bounds (prevents lroundf overflow on arbitrary JSON inputs)
 static constexpr float TURNTABLE_MIN_DEG = -36000.0f;
@@ -1351,7 +1351,7 @@ void handleConfig() {
     prof.toLowerCase();
     if (prof == "xl_450" || prof == "xl") {
       requestedElevMode = 1;
-      requestedRatio = ELEV_DEFAULT_XL_RATIO;  // PG10 10:1 default for AutoRig XL
+      requestedRatio = ELEV_DEFAULT_XL_RATIO;  // used only when the request names no ratio
     } else {
       requestedElevMode = 0;
       requestedRatio = 1.0f;
@@ -1670,7 +1670,7 @@ void handleSetupPage() {
   html += F(">AutoRig Compact 202mm (DS3235 Servo 1:1 &middot; GPIO 18)</option>"
             "<option value='stepper:10.0'");
   if (g_elevMode == 1 && fabsf(g_elevationGearRatio - 10.0f) < 1.5f) html += F(" selected");
-  html += F(">AutoRig XL 450mm (Planetary NEMA 17 PG10 10:1 + TMC2209 #2)</option>"
+  html += F(">AutoRig XL 450mm (Planetary NEMA 17 MG10 / PG10 10:1 + TMC2209 #2)</option>"
             "<option value='stepper:13.73'");
   if (g_elevMode == 1 && g_elevationGearRatio >= 11.5f && g_elevationGearRatio < 17.0f) html += F(" selected");
   html += F(">AutoRig XL 450mm (Planetary NEMA 17 PG14 13.73:1 + TMC2209 #2)</option>"
@@ -1678,8 +1678,11 @@ void handleSetupPage() {
   if (g_elevMode == 1 && g_elevationGearRatio < 8.5f) html += F(" selected");
   html += F(">AutoRig XL 450mm (Planetary NEMA 17 PG5 5.18:1 + TMC2209 #2)</option>"
             "<option value='stepper:19.2'");
-  if (g_elevMode == 1 && g_elevationGearRatio >= 17.0f) html += F(" selected");
-  html += F(">AutoRig XL 450mm (Planetary NEMA 17 PG19 19.2:1 + TMC2209 #2)</option></select>"
+  if (g_elevMode == 1 && g_elevationGearRatio >= 17.0f && g_elevationGearRatio < 19.6f) html += F(" selected");
+  html += F(">AutoRig XL 450mm (Planetary NEMA 17 PG19 19.2:1 + TMC2209 #2)</option>"
+            "<option value='stepper:20.0'");
+  if (g_elevMode == 1 && g_elevationGearRatio >= 19.6f) html += F(" selected");
+  html += F(">AutoRig XL 450mm (Planetary NEMA 17 MG20 20:1 + TMC2209 #2, recommended)</option></select>"
             "<label style='display:flex;align-items:center;gap:8px;margin-top:12px;cursor:pointer'>"
             "<input type='checkbox' name='elev_inv' value='1' style='width:auto;margin:0'");
   if (g_elevDirInvert) html += F(" checked");
