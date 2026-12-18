@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Scan photos reach the AI only when asked for, and show every side; Studio can drive the phone's light and zoom."""
+"""Scan photos reach the AI only when asked for, and show every side; Studio can drive the phone's light and zoom.
+
+Also: CAD Cleanup can be undone, and any one version of a model can be opened in the slicer.
+"""
 
 import base64
 import json
@@ -302,3 +305,85 @@ def test_phone_light_and_zoom_relay(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                     studio.send_json({"type": "set_zoom", "zoom": sent})
                     reply = phone.receive_json()
                     assert reply["type"] == "set_zoom" and reply["zoom"] == pytest.approx(heard, abs=0.011)
+
+
+@pytest.fixture
+def cleaned_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A scan that went through CAD Cleanup, its output folder, and the files a slicer was asked to open."""
+    sid = "scan_versions"
+    out = tmp_path / sid / "output"
+    out.mkdir(parents=True)
+    metrology = {"calibrated": True, "dimensions_mm": {"x": 10, "y": 10, "z": 10}}
+    (tmp_path / sid / "session.json").write_text(json.dumps({
+        "id": sid, "name": "Versions", "created_at": "2026-12-18T08:00:00", "frames": [],
+        "metrology": metrology, "cad_cleanup": {"dimensions_mm": {"x": 9, "y": 9, "z": 9}},
+    }))
+    trimesh.creation.box((10, 10, 10)).export(out / "calibrated_part_mm.stl")
+    trimesh.creation.box((9, 9, 9)).export(out / "print_ready_cad_mm.stl")
+    opened: List[str] = []
+
+    def fake_launch(path: Path, slicer_id: str = "auto") -> Dict[str, Any]:
+        opened.append(path.name)
+        return {"ok": True, "filename": path.name}
+
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server_mod, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(server_mod, "launch_3mf_in_slicer", fake_launch)
+    with TestClient(server_mod.app, client=("127.0.0.1", 50000)) as client:
+        yield client, f"/api/sessions/{sid}", out, opened
+
+
+def test_cleanup_can_be_undone(cleaned_project) -> None:
+    client, base, out, _ = cleaned_project
+    scan = (out / "calibrated_part_mm.stl").read_bytes()
+    assert client.get(f"{base}/handoff").json()["best_stl"]["source"] == "cad_cleanup"
+    for _ in range(2):  # a second click does no harm
+        r = client.delete(f"{base}/cad-cleanup")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["ok"] is True and body["reverted"] is True
+        assert body["pipeline_handoff"]["best_stl"]["filename"] == "calibrated_part_mm.stl"
+        assert body["pipeline_handoff"]["dimensions_mm"]["x"] == 10
+    assert not (out / "print_ready_cad_mm.stl").exists()
+    assert (out / "calibrated_part_mm.stl").read_bytes() == scan
+    assert "cad_cleanup" not in json.loads((out.parent / "session.json").read_text())
+    assert client.delete("/api/sessions/no_such_scan/cad-cleanup").status_code == 404
+
+
+def test_undoing_cleanup_never_follows_a_link_to_the_scan(cleaned_project) -> None:
+    client, base, out, _ = cleaned_project
+    (out / "print_ready_cad_mm.stl").unlink()
+    (out / "print_ready_cad_mm.stl").symlink_to(out / "calibrated_part_mm.stl")
+    assert client.delete(f"{base}/cad-cleanup").status_code == 400
+    assert (out / "calibrated_part_mm.stl").is_file()
+
+
+def test_one_version_can_be_opened_in_the_slicer(cleaned_project) -> None:
+    client, base, out, opened = cleaned_project
+    for body, name, source in (
+        ({}, "print_ready_cad_mm.stl", "cad_cleanup"),
+        ({"version": "best"}, "print_ready_cad_mm.stl", "cad_cleanup"),
+        ({"version": "cleaned"}, "print_ready_cad_mm.stl", "cad_cleanup"),
+        ({"version": "scan"}, "calibrated_part_mm.stl", "metrology"),
+        ({"version": " Original "}, "calibrated_part_mm.stl", "metrology"),
+    ):
+        r = client.post(f"{base}/open-in-slicer", json=body)
+        assert r.status_code == 200, r.text
+        assert opened[-1] == name
+        assert r.json()["source"] == source and r.json()["stl_url"] == f"{base}/artifacts/{name}"
+
+    opened.clear()
+    for bad in ("../session.json", "print_ready_cad_mm.stl", ["scan"]):
+        r = client.post(f"{base}/open-in-slicer", json={"version": bad})
+        assert r.status_code == 400 and "Unknown model version" in r.json()["detail"]
+    for missing in ("stitched", "edited", "cad"):
+        r = client.post(f"{base}/open-in-slicer", json={"version": missing})
+        assert r.status_code == 404 and r.json()["detail"] == "Requested model version is not available."
+
+    (out / "rebuilt_cad_mm.stl").symlink_to(out / "calibrated_part_mm.stl")
+    assert client.post(f"{base}/open-in-slicer", json={"version": "cad"}).status_code == 400
+    session = json.loads((out.parent / "session.json").read_text())
+    session["metrology"]["calibrated"] = False
+    (out.parent / "session.json").write_text(json.dumps(session))
+    assert client.post(f"{base}/open-in-slicer", json={"version": "scan"}).status_code == 409
+    assert opened == []
