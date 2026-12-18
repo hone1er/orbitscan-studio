@@ -3,18 +3,19 @@
 
 Everything here uses one "build frame": millimetres, centred on X and Y, with the bottom of the part at Z = 0.
 The direct CAD prompts ask for models in that frame, so every number and picture sent to the model is in it too.
-Only renders of the mesh are produced. Camera photos are never used, because they show the user's home or workshop.
+By default only renders of the mesh are produced. Camera photos are opt-in, because they can show the user's home or
+workshop. When the user turns them on, 4 to 16 photos from different sides and heights go into one contact sheet.
 """
 
 from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import trimesh
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial import cKDTree
 
 from backend.mcp_mesh_tools import (
@@ -23,6 +24,8 @@ from backend.mcp_mesh_tools import (
     _project_and_draw_meshes,
     _surface_to_mesh_distances,
 )
+from backend.security import ensure_within_dir
+from backend.vision_pipeline import load_image_rgb_and_exif
 
 _BG = (15, 23, 42)
 _PANEL = (19, 28, 46)
@@ -31,6 +34,13 @@ _TEXT = (203, 213, 225)
 _SCAN_RGB = (56, 189, 248)
 _CAD_RGB = (251, 146, 60)
 _MAX_FACES = 300_000
+
+MIN_SCAN_PHOTOS = 4
+MAX_SCAN_PHOTOS = 16
+_PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"})
+_SIDES_4 = ("Front", "Right", "Back", "Left")
+_SIDES_8 = ("Front", "Front-Right", "Right", "Back-Right", "Back", "Back-Left", "Left", "Front-Left")
+_BANDS = ("Low", "Mid", "High")
 
 # Rows are screen right, screen up, and towards the viewer.
 _VIEWS: Dict[str, Tuple[np.ndarray, str, str]] = {
@@ -310,3 +320,215 @@ def describe_mismatch(scan_path: str | Path, cad_path: str | Path, deviation: Di
         "Check first that the part faces the right way and is not upside down, then fix the largest errors."
     )
     return "\n".join(lines)
+
+
+def _finite(raw: Any) -> Optional[float]:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _as_dict(raw: Any) -> Dict[str, Any]:
+    return raw if isinstance(raw, dict) else {}
+
+
+def _photo_candidates(sdir: Path, session_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every frame that is a real image file directly inside the session's frames folder, in capture order."""
+    frames_dir = sdir / "frames"
+    frames = session_data.get("frames")
+    if not isinstance(frames, list) or frames_dir.is_symlink() or not frames_dir.is_dir():
+        return []
+    found: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for frame in frames:
+        name = _as_dict(frame).get("filename")
+        if not isinstance(name, str) or not name or name in seen or "\x00" in name or Path(name).name != name:
+            continue
+        raw_path = frames_dir / name
+        if raw_path.suffix.lower() not in _PHOTO_EXTS or raw_path.is_symlink() or not raw_path.is_file():
+            continue
+        try:
+            path = ensure_within_dir(frames_dir, raw_path)
+        except ValueError:
+            continue
+        seen.add(name)
+        analysis = _as_dict(frame.get("analysis"))
+        quality, pose = _as_dict(analysis.get("quality")), _as_dict(analysis.get("pose"))
+        motion = _as_dict(frame.get("motion_meta"))
+        az = _finite(pose.get("azimuth_deg")) if pose.get("pose_valid") is True else None
+        el = _finite(pose.get("elevation_deg")) if pose.get("pose_valid") is True else None
+        score = int(min(100.0, max(0.0, _finite(analysis.get("quality_score")) or 0.0)))
+        tilts = (_finite(motion.get(key)) for key in ("elevation_deg", "pitch_deg", "pitch"))
+        found.append({
+            "path": path,
+            "filename": name,
+            "order": len(found),
+            "rejected": analysis.get("verdict") == "reject",
+            "quality_score": score,
+            "rank": (score, _finite(quality.get("sharpness_center")) or 0.0,
+                     -(_finite(quality.get("specular_clip_pct")) or 0.0)),
+            "azimuth_deg": az % 360.0 if az is not None and el is not None else None,
+            "elevation_deg": el if az is not None else None,
+            "tilt": next((t for t in tilts if t is not None), None),
+        })
+    return found
+
+
+def _assign_height_bands(photos: List[Dict[str, Any]]) -> None:
+    """Low, Mid and High by fixed angles, or relative to each other when every photo falls in one of them."""
+    heights = np.array([p["elevation_deg"] for p in photos])
+    bands = [0 if h < 30.0 else 1 if h <= 50.0 else 2 for h in heights]
+    span = float(np.ptp(heights))
+    if len(set(bands)) == 1 and span >= 6.0:
+        if span >= 12.0:
+            lower, upper = np.quantile(heights, [1 / 3, 2 / 3])
+            bands = [0 if h <= lower else 1 if h <= upper else 2 for h in heights]
+        else:
+            middle = float(np.median(heights))
+            bands = [0 if h <= middle else 2 for h in heights]
+    for photo, band in zip(photos, bands, strict=True):
+        photo["band"] = band
+
+
+def _view_direction(photo: Dict[str, Any]) -> np.ndarray:
+    az, el = math.radians(photo["azimuth_deg"]), math.radians(photo["elevation_deg"])
+    return np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
+
+
+def _pick_by_pose(photos: List[Dict[str, Any]], limit: int, sides: int) -> List[Dict[str, Any]]:
+    """The best photo of each side and height, then whichever photos add the most new angle."""
+    _assign_height_bands(photos)
+    buckets: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for photo in photos:
+        photo["side"] = int(((photo["azimuth_deg"] + 180.0 / sides) % 360.0) // (360.0 / sides))
+        key = (photo["band"], photo["side"])
+        if key not in buckets or photo["rank"] > buckets[key]["rank"]:
+            buckets[key] = photo
+    in_band = {band: sum(1 for b, _ in buckets if b == band) for band in range(len(_BANDS))}
+    chosen: List[Dict[str, Any]] = []
+    while buckets and len(chosen) < limit:
+        # Cover every side first, then every height; heights seen from few sides get the first chance.
+        key = min(buckets, key=lambda k: (
+            sum(1 for c in chosen if c["side"] == k[1]),
+            sum(1 for c in chosen if c["band"] == k[0]),
+            in_band[k[0]], k[1], k[0],
+        ))
+        chosen.append(buckets.pop(key))
+    taken = {c["order"] for c in chosen}
+    rest = [p for p in photos if p["order"] not in taken]
+    while rest and len(chosen) < limit:
+        directions = np.array([_view_direction(c) for c in chosen])
+
+        def gain(photo: Dict[str, Any], directions: np.ndarray = directions) -> Tuple[float, Any]:
+            nearest = math.acos(float(np.clip(np.max(directions @ _view_direction(photo)), -1.0, 1.0)))
+            return nearest * (0.5 + photo["quality_score"] / 200.0), photo["rank"]
+
+        best = max(rest, key=gain)
+        rest.remove(best)
+        chosen.append(best)
+    return chosen
+
+
+def _pick_by_time(photos: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Without positions: split by phone tilt if it is known, then take the best photo from even steps in time."""
+    if limit <= 0 or not photos:
+        return []
+    if len(photos) <= limit:
+        return list(photos)
+    tilts = [p["tilt"] for p in photos if p["tilt"] is not None]
+    groups = [photos]
+    if len(tilts) == len(photos) and limit >= 4 and float(np.ptp(tilts)) > 0:
+        by_tilt = sorted(photos, key=lambda p: (p["tilt"], p["order"]))
+        count = 3 if limit >= 6 else 2
+        groups = [sorted((by_tilt[i] for i in part), key=lambda p: p["order"])
+                  for part in np.array_split(np.arange(len(by_tilt)), count)]
+    chosen: List[Dict[str, Any]] = []
+    for i, group in enumerate(groups):
+        share = limit // len(groups) + (1 if i < limit % len(groups) else 0)
+        for part in np.array_split(np.arange(len(group)), min(share, len(group))):
+            chosen.append(max((group[j] for j in part), key=lambda p: p["rank"]))
+    taken = {c["order"] for c in chosen}
+    spare = sorted((p for p in photos if p["order"] not in taken), key=lambda p: p["rank"], reverse=True)
+    return chosen + spare[: limit - len(chosen)]
+
+
+def select_representative_scan_photos(
+    sdir: Path, session_data: Dict[str, Any], max_photos: int = 8
+) -> List[Dict[str, Any]]:
+    """Choose 4 to 16 photos that show the part from every side and height the scan has.
+
+    The side names follow the turntable mat (Front is azimuth 0), not the build frame of the mesh renders.
+    """
+    limit = max(MIN_SCAN_PHOTOS, min(MAX_SCAN_PHOTOS, int(max_photos)))
+    candidates = _photo_candidates(sdir, session_data)
+    pool = [p for p in candidates if not p["rejected"]]
+    shortfall = min(MIN_SCAN_PHOTOS, len(candidates)) - len(pool)
+    if shortfall > 0:
+        rejected = sorted((p for p in candidates if p["rejected"]), key=lambda p: p["rank"], reverse=True)
+        pool = sorted(pool + rejected[:shortfall], key=lambda p: p["order"])
+    if not pool:
+        return []
+
+    side_names = _SIDES_4 if limit <= 8 else _SIDES_8
+    posed = [p for p in pool if p["azimuth_deg"] is not None]
+    if len(posed) >= min(MIN_SCAN_PHOTOS, len(pool)):
+        chosen = _pick_by_pose(posed, limit, len(side_names))
+        chosen.sort(key=lambda p: (p["side"], p["band"], p["azimuth_deg"], p["order"]))
+        unposed = [p for p in pool if p["azimuth_deg"] is None]
+        chosen += sorted(_pick_by_time(unposed, limit - len(chosen)), key=lambda p: p["order"])
+    else:
+        chosen = sorted(_pick_by_time(pool, limit), key=lambda p: p["order"])
+
+    result: List[Dict[str, Any]] = []
+    for i, photo in enumerate(chosen, start=1):
+        if "side" in photo:
+            bucket, band = side_names[photo["side"]], _BANDS[photo["band"]]
+            label = f"#{i} {bucket} · {band} {photo['elevation_deg']:.0f}°"
+        else:
+            bucket, band = "Unknown", "Unknown"
+            label = f"#{i} Angle not recorded"
+        result.append({
+            "path": photo["path"],
+            "filename": photo["filename"],
+            "label": label,
+            "azimuth_deg": photo["azimuth_deg"],
+            "elevation_deg": photo["elevation_deg"],
+            "height_band": band,
+            "view_bucket": bucket,
+            "quality_score": photo["quality_score"],
+        })
+    return result
+
+
+def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -> Optional[Path]:
+    """Pack the chosen photos into one labelled picture. Re-drawing them also leaves their location data behind."""
+    if not selected:
+        return None
+    cols = 2 if len(selected) <= 4 else 3 if len(selected) <= 9 else 4
+    tile_w, tile_h = (520, 390) if len(selected) <= 9 else (480, 360)
+    header = 28
+    sheet = Image.new("RGB", (cols * tile_w, math.ceil(len(selected) / cols) * tile_h), _BG)
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=17)
+    readable = 0
+    for i, photo in enumerate(selected):
+        x, y = (i % cols) * tile_w, (i // cols) * tile_h
+        draw.rectangle((x + 2, y + 2, x + tile_w - 3, y + tile_h - 3), fill=_PANEL, outline=_LINE)
+        draw.text((x + 10, y + 5), str(photo["label"]), fill=_TEXT, font=font)
+        try:
+            rgb, _ = load_image_rgb_and_exif(photo["path"], max_decode_dim=900)
+        except Exception:
+            draw.text((x + 10, y + header + 10), "This photo could not be read", fill=_TEXT, font=font)
+            continue
+        tile = Image.fromarray(rgb)
+        tile.thumbnail((tile_w - 8, tile_h - header - 6), Image.Resampling.LANCZOS)
+        sheet.paste(tile, (x + (tile_w - tile.width) // 2, y + header + (tile_h - header - 4 - tile.height) // 2))
+        readable += 1
+    if not readable:
+        return None
+    sheet.save(out_png, format="PNG")
+    return out_png

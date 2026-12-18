@@ -365,6 +365,36 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     }
 
 
+# Camera state a phone may report; phones that don't report it simply lack these keys.
+_CAMERA_STATUS_KEYS = ("torch_enabled", "torch_available", "zoom_factor", "zoom_stops")
+
+
+def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
+    """A zoom factor inside the limits, or None if `raw` is not a finite number."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    return round(max(low, min(high, value)), 2) if math.isfinite(value) else None
+
+
+def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
+    for key in ("torch_enabled", "torch_available"):
+        if isinstance(msg.get(key), bool):
+            meta[key] = msg[key]
+    zoom = _parse_zoom(msg.get("zoom_factor"), 0.25, 20.0)
+    if zoom is not None:
+        meta["zoom_factor"] = zoom
+    stops = msg.get("zoom_stops")
+    if isinstance(stops, list):
+        parsed = {_parse_zoom(stop, 0.25, 20.0) for stop in stops[:64]} - {None}
+        # An empty list means "no zoom", so a list with nothing usable in it must not turn into one.
+        if parsed or not stops:
+            meta["zoom_stops"] = sorted(parsed)[:8]
+
+
 class HubState:
     def __init__(self) -> None:
         self.lan_ip: str = detect_lan_ip()
@@ -673,6 +703,7 @@ class HubState:
                     "ready": meta.get("ready", False),
                     "supports_live_view": bool(meta.get("supports_live_view")),
                     "pending_uploads": int(meta.get("pending_uploads") or 0),
+                    **{key: meta[key] for key in _CAMERA_STATUS_KEYS if key in meta},
                 })
         return devices
 
@@ -3748,27 +3779,52 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
     return result
 
 
+# Which file each `version` of a project's model is, and where it came from.
+_MODEL_VERSIONS = {
+    "scan": ("calibrated_part_mm.stl", "metrology"),
+    "original": ("calibrated_part_mm.stl", "metrology"),
+    "stitched": ("stitched_full_360_mm.stl", "dual_pass_stitch"),
+    "cleaned": ("print_ready_cad_mm.stl", "cad_cleanup"),
+    "edited": ("edited_part_mm.stl", "mesh_edit"),
+    "cad": ("rebuilt_cad_mm.stl", "cad_rebuild"),
+}
+
+
 @app.post("/api/sessions/{session_id}/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
 async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...)) -> Dict:
-    """Open this project's best model (accepted CAD if there is one, otherwise the scan) in the user's slicer."""
+    """Open one `version` of this project's model in the user's slicer.
+
+    Without a version it is the best model: accepted CAD if there is one, otherwise the scan.
+    """
     data = _load_session(session_id)
-    best = _compute_pipeline_handoff(session_id, data)["best_stl"]
-    if best is None:
-        raise HTTPException(status_code=404, detail="Build the 3D model first.")
+    out_dir = _session_dir(session_id) / "output"
+    version = str(payload.get("version") or "").strip().lower()
+    if version in ("", "best"):
+        best = _compute_pipeline_handoff(session_id, data)["best_stl"]
+        if best is None:
+            raise HTTPException(status_code=404, detail="Build the 3D model first.")
+        filename, source = best["filename"], best["source"]
+    elif version in _MODEL_VERSIONS:
+        filename, source = _MODEL_VERSIONS[version]
+    else:
+        raise HTTPException(
+            status_code=400, detail="Unknown model version. Expected best, scan, stitched, cleaned, edited, or cad."
+        )
+    stl = out_dir / filename
+    if stl.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid model file")
+    if not stl.is_file():
+        raise HTTPException(status_code=404, detail="Requested model version is not available.")
     if not has_real_size(data):
         raise HTTPException(
             status_code=409, detail="This scan has no real size yet. Set one known dimension first, or it will print at the wrong size."
         )
-    out_dir = _session_dir(session_id) / "output"
-    stl = out_dir / best["filename"]
-    if stl.is_symlink():
-        raise HTTPException(status_code=400, detail="Invalid model file")
     result = await asyncio.to_thread(
         launch_3mf_in_slicer,
         ensure_within_dir(out_dir, stl),
         slicer_id=str(payload.get("slicer") or "auto"),
     )
-    return {**result, "stl_url": best["url"], "source": best["source"]}
+    return {**result, "stl_url": f"/api/sessions/{session_id}/artifacts/{filename}", "source": source}
 
 
 async def _clean_up_model(session_id: str, input_name: str = "calibrated_part_mm.stl", **options: Any) -> Dict:
@@ -3827,6 +3883,25 @@ async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Bod
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await hub.broadcast(session_id, {"type": "session_updated", "session": _load_session(session_id)})
     return report
+
+
+@app.delete("/api/sessions/{session_id}/cad-cleanup")
+async def revert_session_cad_cleanup(session_id: str) -> Dict:
+    """Go back to the scan as it was before CAD Cleanup. The scan, a stitched scan and edits are kept."""
+    _load_session(session_id)
+    out_dir = _session_dir(session_id) / "output"
+    cleaned = out_dir / "print_ready_cad_mm.stl"
+    # Checked before the path is resolved: a link could otherwise lead to the scan and delete that instead.
+    if cleaned.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid model file")
+    async with hub.session_lock(session_id):
+        ensure_within_dir(out_dir, cleaned).unlink(missing_ok=True)
+        data = _load_session(session_id)
+        data.pop("cad_cleanup", None)
+        _save_session(session_id, data)
+    await mesh_edit_sessions.scan_changed(session_id)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"ok": True, "reverted": True, "pipeline_handoff": _compute_pipeline_handoff(session_id, data)}
 
 
 @app.post("/api/sessions/{session_id}/stitch-flip")
@@ -5361,6 +5436,7 @@ async def websocket_endpoint(
                 meta["ready"] = bool(msg.get("ready", True))
                 pending = msg.get("pending_uploads")
                 meta["pending_uploads"] = max(0, min(9999, pending)) if isinstance(pending, int) else 0
+                _update_camera_status(meta, msg)
                 await hub.broadcast_devices(session_id)
             elif mtype == "trigger_capture":
                 # Low-latency 1-phone shutter trigger
@@ -5392,6 +5468,10 @@ async def websocket_endpoint(
                     {"type": "set_torch", "enabled": bool(msg.get("enabled", False))},
                     roles={"single"},
                 )
+            elif mtype == "set_zoom":
+                zoom = _parse_zoom(msg.get("zoom"), 0.5, 10.0)
+                if zoom is not None:
+                    await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})
     except WebSocketDisconnect:
         pass
     except Exception:
