@@ -343,7 +343,7 @@ def assemble_xl(kit_id: str) -> Assembly:
     X, P = xg.XL_PARAMS, cg.PARAMS
     z_piv, arm_r = X["pivot_z"], X["arm_radius_mm"]
     y_w = X["pivot_washer_out_y"]          # outer face of both pivot washers
-    y_arm = X["arm_y_inner"] + X["arm_t"]  # outer face of the arms, where the lap pin heads sit
+    y_arm = X["arm_y_outer"]  # outer face of the arms, where the lap pin heads sit
     motor = kit_id == "xl_motorized"
     bush, _ = cg.build_zero_hw_608_bushings()
     rails_in, _, rails_out, _ = xg.build_xl_outrigger_rails()
@@ -446,12 +446,11 @@ def assemble_xl(kit_id: str) -> Assembly:
     pins.append(_pin("center_pin", f["center_pin"], 4.0, down, (0.0, 0.0, zt), "platter hold-down", 4))
     for sy in (-1.0, 1.0):
         for x, dz in itertools.product(X["arm_lap_bolt_xs"], (-9.0, 9.0)):
-            pins.append(_pin("arm_lap", f["arm_lap"], 4.0, [("z", -sy * 90.0)], (x, sy * y_arm, z_piv + dz), "arm lap", 6))
+            pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", -sy * 90.0)], (x, sy * y_arm, z_piv + dz), "arm lap", 6))
         for y, dz in itertools.product((68.0, 88.0), (-10.0, 10.0)):
             pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", 180.0)], (-415.2, sy * y, z_piv + dz), "crossbar lap", 6))
         for dz in (-10.0, 10.0):
             pins.append(_pin("m4_23", f["m4_23"], 4.0, [], (-425.2, sy * 256.0, z_piv + dz), "arm-crossbar", 6))
-            pins.append(_pin("m4_23", f["m4_23"], 4.0, [], (-425.2, sy * X["arm_brace_foot_y"], z_piv + dz), "brace-crossbar", 6))
         for dz in (-17.0, 17.0):
             at = (xg.xl_cradle_back_x() - xg.XL_AIM["gap"] + xg.XL_AIM["web"], sy * 17.0, z_piv + dz)
             pins.append(_pin("m4_14", f["m4_14"], 4.0, [("z", 180.0)], at, "plate-crossbar", 7))
@@ -778,6 +777,20 @@ def check_loads(rep: KitReport, asm: Assembly) -> None:
     r_pin = (7.9 if xl else 5.9) / 2.0
     shear = 4.0 / 3.0 * (torque * 1e3 / r_lock) / (2.0 * math.sqrt(2.0) * r_pin**2)
     rep.add("Tilt lock pin strength", shear <= 5.0, f"{shear:.1f} MPa in one pin carrying everything", "<= 5 MPa (printed PLA shears at about 25-30)")
+
+    if xl:
+        # Share of the arm's weight the optional support spring carries. Over the limit the arm would stop sinking by itself.
+        dz = (arm_m * arm_c[2] + phone_m * phone_c[2]) / m - asm.pivot_z
+        shares, stretch = [], 0.0
+        for deg in (15.0, 30.0, 45.0, 60.0):
+            a = math.radians(deg)
+            load = m * 1e-3 * G * abs(xc * math.cos(a) + dz * math.sin(a)) * 1e-3
+            st = xg.xl_spring_state(deg)
+            shares += [t / load for t in st["torque"]]
+            stretch = max(stretch, xg.xl_spring_state(0.0)["stretch"])
+        ok = min(shares) >= 0.15 and max(shares) <= 0.7 and stretch <= xg.XL_SPRING["max_stretch"]
+        found = f"carries {min(shares):.0%} to {max(shares):.0%} of the arm, stretched {stretch:.0f} mm at most"
+        rep.add("Optional support spring helps but never lifts the arm", ok, found, f"15 to 70%, <= {xg.XL_SPRING['max_stretch']:.0f} mm")
 
     base_m, base_c = mass_props(asm.union([n for n in asm.parts if n not in asm.arm]))
     feet_x = min(asm.parts[n].bounding_box()[0] for n in asm.fixed if asm.parts[n].bounding_box()[2] < 0.5)

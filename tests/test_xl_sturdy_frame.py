@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""XL frame changes after the first real build: thicker braced arms, ribbed towers, pivot washers and cable clips.
+"""XL frame changes after the first real build: ribbed towers, pivot washers, cable clips and the support spring.
 
 Checked on the CAD builders directly, so they run without writing any print files.
 """
@@ -32,34 +32,37 @@ def yoke():
     return xg.build_xl_yoke_arm_segments()[0], xg.build_xl_crossbar_3piece()[0]
 
 
-def test_arms_are_20_mm_thick_and_grow_outward(yoke) -> None:
+def test_arm_parts_fit_the_first_printed_rigs(yoke) -> None:
+    """People have these parts in plastic: 10 mm arms, 4.3 mm holes for pins or M4 bolts, no brace."""
     arms, _ = yoke
-    y_out = X["arm_y_inner"] + X["arm_t"]
-    assert X["arm_t"] == 20.0
-    # Solid across the whole 20 mm at the middle of the arm, nothing past the outer face
-    probe = m3d.Manifold.cube([4.0, X["arm_t"] - 0.4, 4.0], center=True).translate([-205.0 + 30.0, -(X["arm_y_inner"] + X["arm_t"] / 2.0), Z_PIV + 12.0])
-    assert _vol(probe, arms) == pytest.approx(float(probe.volume()), rel=1e-3)
-    beyond = m3d.Manifold.cube([300.0, 5.0, 40.0], center=True).translate([-250.0, -(y_out + 2.6), Z_PIV])
-    assert _vol(beyond, arms) < 0.01
+    assert X["arm_y_outer"] - X["arm_y_inner"] == pytest.approx(10.0)
+    beyond = m3d.Manifold.cube([300.0, 5.0, 40.0], center=True).translate([-250.0, -(X["arm_y_outer"] + 2.6), Z_PIV])
+    inside = m3d.Manifold.cube([200.0, 5.0, 40.0], center=True).translate([-280.0, -(X["arm_y_inner"] - 2.6), Z_PIV])
+    assert _vol(beyond + inside, arms) < 0.01
+    for x in X["arm_lap_bolt_xs"]:
+        for dz in (-9.0, 9.0):
+            bolt = m3d.Manifold.cylinder(30.0, 2.0, 2.0, quality=24).rotate([-90.0, 0.0, 0.0]).translate([x, X["arm_y_inner"] - 10.0, Z_PIV + dz])
+            assert _vol(bolt, arms) < 0.01, f"M4 bolt is blocked at {x}, {dz}"
 
 
-def test_brace_feet_pin_holes_line_up_with_the_crossbar(yoke) -> None:
+def test_support_spring_hooks_up_to_tower_and_arm(yoke) -> None:
     arms, crossbar = yoke
-    for sy in (-1.0, 1.0):
-        for dz in (-10.0, 10.0):
-            rod = m3d.Manifold.cylinder(26.0, 1.9, 1.9, quality=24).rotate([0.0, 90.0, 0.0]).translate([-427.0, sy * X["arm_brace_foot_y"], Z_PIV + dz])
-            assert _vol(rod, arms + crossbar) < 0.01, "pin path through brace foot and crossbar is blocked"
-            assert _vol(rod.translate([0.0, 0.0, 3.0]), arms) > 1.0, "brace foot is not where its pins go"
-            assert _vol(rod.translate([0.0, 0.0, 3.0]), crossbar) > 1.0, "crossbar is not where the brace pins go"
+    tower = xg.build_xl_tower_idler()[0]
+    for deg in (0.0, 15.0, 30.0, 45.0, 60.0):
+        hook, peg, spring = xg.xl_spring_parts(deg)
+        turned = (arms + crossbar).translate([0.0, 0.0, -Z_PIV]).rotate([0.0, deg, 0.0]).translate([0.0, 0.0, Z_PIV])
+        assert _vol(hook, tower + turned) < 0.05 and _vol(peg, tower + turned) < 0.05, deg
+        assert _vol(spring, tower + turned) < 0.05, deg
+        # Both bolts go through their own part: shifted 3 mm they must hit plastic
+        assert _vol(hook.translate([3.0, 0.0, 0.0]), tower) > 20.0 and _vol(peg.translate([3.0, 0.0, 0.0]), turned) > 20.0, deg
+        st = xg.xl_spring_state(deg)
+        assert 0.0 < st["stretch"] < xg.XL_SPRING["max_stretch"], deg
 
 
-def test_brace_triangulates_the_corner(yoke) -> None:
-    """Midway between the arm and the foot, the brace is solid: a strut, not just a foot."""
-    arms, _ = yoke
-    y_mid = (X["arm_y_inner"] + X["arm_brace_foot_y"]) / 2.0
-    for sy in (-1.0, 1.0):
-        band = m3d.Manifold.cube([200.0, 4.0, 10.0], center=True).translate([-360.0, sy * y_mid, Z_PIV])
-        assert _vol(band, arms) > 50.0
+def test_support_spring_pulls_less_as_the_arm_gets_lighter() -> None:
+    """The arm's pull on the motor falls with the cosine of its angle, so the spring's must fall too."""
+    torque = [xg.xl_spring_state(d)["torque"][1] for d in (15.0, 30.0, 45.0, 60.0)]
+    assert torque == sorted(torque, reverse=True) and torque[-1] < 0.5 * torque[0]
 
 
 def test_tower_ribs_and_thicker_foot() -> None:
@@ -100,6 +103,7 @@ def test_tilt_motor_torque_is_what_the_motor_gives_not_the_gearbox_limit() -> No
     assert 4.6 < xg.tilt_motor_torque_nm(lo) < xg.tilt_motor_torque_nm(hi) < xg.TILT_MOTOR["gearbox_limit_nm"]
     assert xg.tilt_motor_torque_nm(2.5) <= 0.52 * 20.0 * 0.80 + 1e-9
 
+
 def test_pivot_washers_carry_the_pin_on_the_tower_wall() -> None:
     f = xg._xl_fasteners()
     y_w = X["pivot_washer_out_y"]
@@ -118,7 +122,7 @@ def test_pivot_washers_carry_the_pin_on_the_tower_wall() -> None:
     assert y_w - X["stepper_tower_outer_y"] == 8.0 and y_w - X["tower_outer_y"] == 4.0
 
 
-@pytest.mark.parametrize("t", [10.0, 14.0, 20.0])
+@pytest.mark.parametrize("t", [10.0, 14.0])
 def test_cable_clip_springs_onto_its_plate(t: float) -> None:
     plate = m3d.Manifold.cube([t, 30.0, 40.0]).translate([-t / 2.0, -30.0, -10.0])
     assert _vol(xg.build_xl_cable_clip(t, fit=0.0), plate) < 0.01

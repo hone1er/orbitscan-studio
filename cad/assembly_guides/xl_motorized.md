@@ -84,6 +84,12 @@ Close the pod lid `12` after wiring.
 
 {{xl_manual_zero_hw: Cables (only when you add electronics)}}
 
+## Optional: a spring that helps the motor
+
+{{xl_manual_zero_hw: Optional: a spring that helps hold the arm}}
+
+Do the check with the motor power off and both screws in the clamp of `05a` loose, so the arm swings freely. Then tighten them again. The motor is strong enough without the spring.
+
 ## Wire and test
 
 Follow `ASSEMBLY_AND_WIRING_GUIDE.md`. Do not skip the `PDN_UART` wire on the tilt driver: without it the arm can drop when the motor stops. It is in the `docs` folder of the kit download, and in `docs/wiring/` in the repository. Check every voltage with a meter before you connect the controller. Take the phone out for the first tilt test: the motor can start in the wrong direction and is strong enough to break the arm.

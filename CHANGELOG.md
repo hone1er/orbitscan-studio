@@ -18,20 +18,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The CAD model has its own 3D view.** The Scan tab always shows your scan, and the Mesh → CAD tab shows the rebuilt part next to the conversion form, with its own measuring tool and a switch to compare it with the raw scan.
 - **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
 - **Edit a scan directly.** In the Scan tab's 3D view, choose **Edit**, then draw a circle around something to remove it, or tap a spot and give a hole size. Or say what you want, if you have an AI connected. Studio shows the result first, with what is taken away in red and what is added in green, and changes nothing until you press **Keep**. Every edit can be undone. Works with a mouse, a finger or Apple Pencil.
-- **Sturdier XL arm, tower bases and tilt pivots, and cable clips** (from the first real XL build). Checked in software, not yet test-printed.
-  - The arms are twice as thick (20 mm), and each arm tip `05c` has a diagonal brace pinned to the crossbar. In a frame model, a sideways push at the phone moves it about 18 times less than before; the play of the printed pins comes on top of that.
+- **Sturdier XL tower bases and tilt pivots, cable clips, and bolts for the arm** (from the first real XL build). Checked in software, not yet test-printed.
   - The towers `04b` and `04c` have triangular ribs from the foot up the inside, and a 12 mm foot that also takes an M4 × 35 bolt.
   - New pivot washers `21` under the pivot pins, which are longer. The arm now pulls on the tower wall instead of pushing the `04b` bushing out through its seat.
   - New cable clip set `20`: clips for the arms, crossbar and towers and saddles for the rails, for one cable bundle on the `04b` side. The guides show the route.
-  - Every pinned joint that carries the arm also takes a steel M4 bolt; the bolt list is in the XL guides. The manual kit still needs nothing bought.
-  - The arm is heavier, and the tilt motor changes with it (see Fixed).
-  - Reprint for an earlier XL: `04b`, `04c`, `05a`, `05a2`, `05b` × 2, `05c` × 2, `05h` × 2, `18`, `20` and `21`.
+  - Any pinned joint that does not feel secure can take a steel M4 bolt instead; the bolt list is in the XL guides. The manual kit still needs nothing bought.
+  - Optional support spring: one hardware-store spring and two M4 × 30 bolts on the `04c` side carry about a quarter to a half of the arm's weight. Tower `04c` has a hole for it, which can also be drilled in an older tower.
+  - The arm and crossbar parts did not change. An earlier XL needs no reprints; new towers (with `18` and `21`) are optional.
 - **The XL phone mount can be aimed.** Four knobs behind the crossbar turn the phone up to 4° up, down, left or right and lock it there, with the phone in place. Nothing to buy: the plate `22` and the studs and knobs `23` are printed, and they use the same four pin holes as the old cradle. The cradle `06` changed too, and the light ring `11` is taller and wider to clear a tilted phone (it now takes M4 × 60 bolts). Checked in software, not yet test-printed.
 
 ### Fixed
 - **The XL tilt motor now fits and is strong enough.** Checked in software and against drawings, not yet on a real motor.
   - Tower `04b` had a square hole pattern that the recommended gearbox does not have. It now has the gearbox's own four M4 holes and 25 mm recess. Reprint `04b` before you fit a motor.
-  - The recommended motor is now the 20:1 `17HS19-1684S-MG20`. At the old driver setting the 10:1 one gives about 2.4–2.8 N·m and the arm needs 3.1. The load check compared the arm with the gearbox's limit instead of the motor.
+  - The recommended motor is now the 20:1 `17HS19-1684S-MG20`. At the old driver setting the 10:1 one gives about 2.4–2.8 N·m and the arm needs 2.5, which leaves almost no reserve. The load check compared the arm with the gearbox's limit instead of the motor.
   - The wiring guide now connects `PDN_UART` on the tilt driver to 3.3 V. Without it the driver cuts the holding current each time the arm stops.
   - Studio, the phone page and the rig's setup page offer 20:1 and 19.2:1, and show an unlisted ratio as it is instead of as 10:1.
 - **Scans with LiDAR depth build again.** Depth maps from the iPhone were not turned the same way as the photos, so the 3D engine rejected every photo with "The sample is not supported" and the build failed at any detail level. A depth map that still doesn't fit is now left out instead of costing you the photo.

@@ -468,7 +468,7 @@ def step_5_1() -> Figure:
         mirror = (lambda f: f) if side > 0 else (lambda f: 1.0 - f)
         rows.append([Panel(items, 270.0 + 18.0 if sign < 0 else 90.0 - 18.0, 24.0, title, guides=g, labels=[
             Label(hub, hub_name, (mirror(0.90), 0.86)), Label("05b", mid_name, (mirror(0.44), 0.90)), Label("05c", tip_name, (mirror(0.12), 0.90)),
-            Label("arm_lap or M4 bolt, 4 per joint", "pin", (mirror(0.64), 0.90)),
+            Label("lap_flush or M4 bolt, 4 per joint", "pin", (mirror(0.64), 0.90)),
         ], margin=0.06)])
     return rows, 860
 
@@ -483,12 +483,12 @@ def step_5_2() -> Figure:
 
 
 def step_5_3() -> Figure:
-    p, g = pulled(pins("arm-crossbar", "brace-crossbar"), 60.0, (-50.0, 0.0, 0.0))
+    p, g = pulled(pins("arm-crossbar"), 60.0, (-50.0, 0.0, 0.0))
     items = parts(ARM_L + ARM_R) + parts(CROSSBAR, NEW, (-50.0, 0.0, 0.0)) + fitted(pins("arm lap")) + p
     items += [Item("fitted pin", q.solid.translate([-50.0, 0.0, 0.0]), NEW) for q in pins("crossbar lap")]
     return [[Panel(items, FRONT, 34.0, guides=g, labels=[
         Label("crossbar", "crossbar mid", (0.30, 0.90)), Label("05c", "arm tip-", (0.72, 0.84)), Label("05c", "arm tip+", (0.14, 0.26)),
-        Label("05a", "arm hub-", (0.92, 0.30)), Label("05a2", "arm hub+", (0.56, 0.10)), Label("m4_23: 2 at each corner,\n2 at each brace foot", "pin", (0.44, 0.93)),
+        Label("05a", "arm hub-", (0.92, 0.30)), Label("05a2", "arm hub+", (0.56, 0.10)), Label("m4_23 or M4 bolt\n2 per side", "pin", (0.44, 0.93)),
     ], arrows=[Arrow([(-470.0, -60.0, 135.0), (-432.0, -60.0, 135.0)])])]], 680
 
 
@@ -499,7 +499,7 @@ BEHIND = {"az": 212.0, "el": 24.0}
 
 def arm_done(move: Callable[[m3d.Manifold], m3d.Manifold] = lambda m: m, color: str = DONE, cradle: bool = True) -> List[Item]:
     names = ARM_L + ARM_R + CROSSBAR + (["aim plate", "cradle", *AIM_SCREWS] if cradle else [])
-    joints = ("arm lap", "crossbar lap", "arm-crossbar", "brace-crossbar") + (("plate-crossbar",) if cradle else ())
+    joints = ("arm lap", "crossbar lap", "arm-crossbar") + (("plate-crossbar",) if cradle else ())
     return [Item(n, move(kit().parts[n]), color) for n in names] + [Item("fitted pin", move(p.solid), color) for p in pins(*joints)]
 
 
@@ -685,6 +685,49 @@ def step_cables() -> Figure:
     return [[left, right]], 640
 
 
+def step_spring() -> Figure:
+    """Optional: a steel spring on the +Y side takes part of the arm's weight. Its arm bolt replaces one lap pin."""
+    z = kit().pivot_z
+    px, pz = xg.XL_PARAMS["spring_peg_xz"]
+
+    def replaced(pin: ks.Pin) -> bool:
+        b = pin.solid.bounding_box()
+        return b[1] > 0.0 and abs((b[0] + b[3]) / 2.0 - px) < 3.0 and abs((b[2] + b[5]) / 2.0 - z - pz) < 3.0
+
+    lap_pins = [q for q in pins("arm lap") if q.solid.bounding_box()[1] > 0.0]
+    kept = [q for q in lap_pins if not replaced(q)]
+    if len(kept) != len(lap_pins) - 1:
+        raise RuntimeError("the spring bolt must replace exactly one arm pin")
+    still = parts(FRAME) + parts(["bushing tilt+", "pivot washer+"]) + fitted(pins("rail-tower", "tilt pivot +Y"))
+    still = [i for i in still if i.name != "tower-"]
+    X, deg = xg.XL_PARAMS, 30.0
+    y_out, hook = X["tower_outer_y"], (0.0, X["spring_hook_r"])
+    left = Panel(still, 90.0, 0.0, "Tower 04c from the outside", focus=[-75, 300, 65, 75, 318, 205], labels=[
+        Label(f"4.3 mm hole, {hook[1]:.0f} mm\nabove the pivot centre", (0.0, y_out, z + hook[1]), (0.22, 0.14)),
+        Label("pivot", "pivot washer+", (0.86, 0.40)),
+    ])
+    move, (hook_bolt, peg_bolt, _) = tilted(deg), xg.xl_spring_parts(deg)
+    peg = xg.xl_spring_state(deg)["peg"]
+    p0, p1 = np.array([hook[0], X["tower_inner_y"] - 9.8, z + hook[1]]), np.array([peg[0], X["arm_y_outer"] + 13.8, z + peg[1]])
+    length = float(np.linalg.norm(p1 - p0))
+    coil = [m3d.Manifold.cylinder(length, 0.8, 0.8, quality=12)]
+    coil += [m3d.Manifold.cylinder(1.7, 4.8, 4.8, quality=32).translate([0.0, 0.0, float(t)]) for t in np.arange(9.0, length - 10.0, 2.6)]
+    coil += [m3d.Manifold.cylinder(length - 19.0, 4.0, 4.0, quality=32).translate([0.0, 0.0, 9.0])]
+    d = (p1 - p0) / length
+    side = np.cross([0.0, 1.0, 0.0], d)
+    side /= np.linalg.norm(side)
+    basis = np.column_stack([side, np.cross(d, side), d])
+    spring = cg.union_all(coil).transform(np.column_stack([basis, p0]))
+    arm = [Item(n, move(kit().parts[n]), DONE) for n in ARM_R] + [Item("fitted pin", move(q.solid), DONE) for q in kept]
+    bolts = [Item("hook bolt", hook_bolt, PIN), Item("peg bolt", peg_bolt, PIN), Item("spring", spring, NEW)]
+    right = Panel(still + arm + bolts, 208.0, 48.0, "Arm at 30°, from above", focus=[-165, 262, 120, 25, 318, 235], labels=[
+        Label("tower 04c", "tower+", (0.84, 0.90)), Label("M4 × 30\nin the tower", "hook bolt", (0.14, 0.14)),
+        Label("M4 × 30\nin the arm", "peg bolt", (0.14, 0.46)), Label("spring", "spring", (0.56, 0.10)),
+    ])
+    row = [left, right]
+    return [row], 620
+
+
 def step_finished() -> Figure:
     move = tilted()
     items = machine() + parts(["bushing tilt-", "bushing tilt+", "pivot washer-", "pivot washer+"]) + fitted(pins("tilt pivot -Y", "tilt pivot +Y"))
@@ -700,7 +743,7 @@ STEPS: Dict[str, Callable[[], Figure]] = {
     "4-1": step_4_1, "4-2": step_4_2, "4-3": step_4_3, "4-3-markers": step_4_3_markers, "4-4": step_4_4, "4-5": step_4_5, "4-6": step_4_6, "4-7": step_4_7,
     "5-1": step_5_1, "5-2": step_5_2, "5-3": step_5_3, "5-4": step_5_4, "5-5": step_5_5,
     "6-1": step_6_1, "6-2": step_6_2, "6-3": step_6_3, "6-4": step_6_4,
-    "7-1": step_7_1, "7-2": step_7_2, "7-3": step_7_3, "cables": step_cables,
+    "7-1": step_7_1, "7-2": step_7_2, "7-3": step_7_3, "cables": step_cables, "spring": step_spring,
     "finished": step_finished,
 }
 

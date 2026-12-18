@@ -24,7 +24,7 @@
 | **Elevation Drive & Homing** | 1:1 direct-drive DS3225/DS3235 hobby servo (`GPIO 18`) | **Coaxial All-Metal Planetary NEMA 17 (STEPPERONLINE `17HS19-1684S-MG20`, 20:1)** + **2nd TMC2209** (`GPIO 18/22/13`) + **`Ø8.0 mm` shaft clamping hub w/ captive M4 steel nut** + **`KW11-3Z` 15.0° home microswitch** (`GPIO 14`) — ZERO hobby servo, ZERO printed elevation gears! |
 | **Power Architecture** | 6 V servo rail (`XL4015` + `2200 µF` cap) + 5 V ESP32 buck | **ONE `12 V 5 A (60 W)` PSU** → two TMC2209s (`C2`/`C3` `100 µF 25 V` VMOT caps) + **ONE `5 V MP1584EN` buck** → ESP32! Eliminates the 6 V buck & 2200 µF surge cap! |
 | **Electronics Pod & Start Button** | Mounted directly behind motor bay | Mounted outboard at `X = 268 mm` via `07b_xl_pod_extension_arm.stl` so the **Ø12 mm physical Start Scan button** stays 100% open outside the `Ø520 mm` platter! |
-| **Kit size** | 28 pieces, 1202 g | 61 pieces, 3497 g |
+| **Kit size** | 28 pieces, 1202 g | 61 pieces, 3329 g |
 
 ---
 
@@ -32,11 +32,11 @@
 
 | Component | Standard Turntable (`28BYJ-48`) + Planetary XL Elevation | **Dual-TMC2209 Silent Pro (`1.8° NEMA 17` + Planetary `MG20` — Recommended!)** | Est. Cost (Std / Pro) |
 |---|---|---|---|
-| **3D Printed Parts** | 61 pieces, about **3497 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
+| **3D Printed Parts** | 61 pieces, about **3329 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
 | **Microcontroller** | **ESP32-WROOM-32 DevKitC** (USB-C; do **not** use WROVER — reserves GPIO 16/17!) | Same | $5.00 |
 | **Physical Start Scan Button** | **1× Ø12 mm Panel-Mount Momentary Push Button** (NO SPST, e.g. PBS-33B w/ M12 locknut, mounts in `12_electronics_pod_lid.stl`) | Same | $1.50 |
 | **Turntable Stepper + Driver** | `28BYJ-48 (5V)` + `ULN2003` (`03a` pinion) | **`1.8°` NEMA 17** (200 steps/rev, 5 mm D-shaft) + **`TMC2209 #1`** (1/16 StealthChop2) + **`R1` `10 kΩ`** pull-up (`EN GPIO 23 → 3V3`) + **`C2` `100 µF 25 V`** across `VMOT`/`GND` | $3.00 / $14.50 |
-| **Elevation Planetary NEMA 17 + TMC2209 #2 + Home Switch** | **STEPPERONLINE `17HS19-1684S-MG20`** (20:1 all-metal planetary NEMA 17, 1.68 A, Ø8 mm shaft). Tower `04b` fits the **MG series only**: four M4 holes on a Ø35 mm circle and a Ø25 mm pilot. The 10:1 `MG10` bolts on too but is too weak for the 20 mm arms + **`TMC2209 #2`** (`STEP=18, DIR=22, EN=13`) + **`R2` `10 kΩ`** pull-up (`EN GPIO 13 → 3V3`) + **`C3` `100 µF 25 V`** across `VMOT`/`GND` + **`KW11-3Z` / `SS-5GL`** microswitch (`COM→GND, NO→GPIO 14`) + **`C4` `100 nF`** ceramic EMI filter cap (`GPIO 14 → GND`) | Same | $45.00 |
+| **Elevation Planetary NEMA 17 + TMC2209 #2 + Home Switch** | **STEPPERONLINE `17HS19-1684S-MG20`** (20:1 all-metal planetary NEMA 17, 1.68 A, Ø8 mm shaft). Tower `04b` fits the **MG series only**: four M4 holes on a Ø35 mm circle and a Ø25 mm pilot. The 10:1 `MG10` bolts on too but has almost no reserve with this arm + **`TMC2209 #2`** (`STEP=18, DIR=22, EN=13`) + **`R2` `10 kΩ`** pull-up (`EN GPIO 13 → 3V3`) + **`C3` `100 µF 25 V`** across `VMOT`/`GND` + **`KW11-3Z` / `SS-5GL`** microswitch (`COM→GND, NO→GPIO 14`) + **`C4` `100 nF`** ceramic EMI filter cap (`GPIO 14 → GND`) | Same | $45.00 |
 | **Power Supply (Simplified!)** | **ONE `12 V 5 A (60 W)`** DC adapter + **ONE `5.0 V 2 A MP1584EN`** buck (for ESP32 `VIN`) + `C1` `470 µF 16 V` + DC-022 jack (`Ø11.6 mm` panel mount) + 20/22/26 AWG wire *(ZERO 6 V buck, ZERO 2200 µF servo cap!)* | Same (**`12 V 5 A (60 W)`** cleanly powers both TMC2209 steppers + 5 V ESP32 buck with generous thermal margin!) | $13.50 |
 | **Bearings, rollers and phone clips** | None to buy. The glide ring `15`, bushings `16`, rollers and axles `04e`, and phone clips `19` are printed. Optional: 19 adhesive rubber feet, 10–12 mm. | Same | $0 |
 | **Screws** (the frame, platter and arm use printed pins, no glue) | 4× M3×20 socket head (shroud `13` and plate `01b`), 2× M3×10 flat head + nut (28BYJ-48), 4× M4×12 socket head (gearbox to `04b`; **longer screws hit the bottom of the holes**), 4× M4×20 + nut (collar `14`), 2× M2×16 (microswitch, no nuts), 1× M4×30 + nut and 1× M4×12 set screw + nut (arm `05a`), 4× M4×20 + nut (pod arm `07b` and pod `07`), 4× M3×8 (lid `12`). Optional light ring `11`: 4× M4×60 + washer + nut. Optional, for a stiffer arm: steel M4 bolts in place of the printed pins at the arm laps, crossbar laps, arm tips and tower feet (list in the manual XL guide, "Optional bolts for a stiffer frame"). | Same, but 4× M3×16 flat head (NEMA 17 through `01b` and `01c`) in place of the 2× M3×10 + nut | about $5 |
@@ -46,7 +46,7 @@
 
 ## Printed parts (`cad/autorig_xl/stl/`)
 
-Filament: 3106 g for the manual kit, 3497 g for the motorized kit. To rebuild the files and check them against your printer:
+Filament: 2938 g for the manual kit, 3329 g for the motorized kit. To rebuild the files and check them against your printer:
 
 ```bash
 .venv/bin/python cad/autorig_xl/generate_autorig_xl.py --printer bambu_h2d_h2c
@@ -54,7 +54,7 @@ Filament: 3106 g for the manual kit, 3497 g for the motorized kit. To rebuild th
 
 | STL | Print | Size (mm) | Filament | What it is |
 | :--- | :---: | :---: | :---: | :--- |
-| [`00_xl_fit_test.stl`](stl/00_xl_fit_test.stl) | 1× | 119 × 112 × 24 | 42 g | Fit test. Print this first (both kits) |
+| [`00_xl_fit_test.stl`](stl/00_xl_fit_test.stl) | 1× | 117 × 106 × 24 | 40 g | Fit test. Print this first (both kits) |
 | [`01_pedestal_base.stl`](stl/01_pedestal_base.stl) | 1× | 210 × 204 × 39 | 244 g | Centre base with motor bay (both kits) |
 | [`01b_stepper_bridge_plate.stl`](stl/01b_stepper_bridge_plate.stl) | 1× | 55 × 60 × 3 | 9 g | Turntable motor plate (motor only) |
 | [`01c_nema17_drop_spacer.stl`](stl/01c_nema17_drop_spacer.stl) | 1× | 42 × 42 × 10 | 9 g | Spacer under the motor plate (motor only; NEMA 17 motor only) |
@@ -71,10 +71,10 @@ Filament: 3106 g for the manual kit, 3497 g for the motorized kit. To rebuild th
 | [`04d_xl_perimeter_roller_pod_left_x2.stl`](stl/04d_xl_perimeter_roller_pod_left_x2.stl) | 2× | 171 × 40 × 37 | 101 g | Roller pod, left-handed (both kits) |
 | [`04d_xl_perimeter_roller_pod_right_x2.stl`](stl/04d_xl_perimeter_roller_pod_right_x2.stl) | 2× | 171 × 40 × 37 | 101 g | Roller pod, right-handed (both kits) |
 | [`04e_xl_roller_set.stl`](stl/04e_xl_roller_set.stl) | 1× | 149 × 106 × 9 | 53 g | 18 rollers in three sizes and 7 axles (both kits) |
-| [`05a2_xl_arm_hub_idler.stl`](stl/05a2_xl_arm_hub_idler.stl) | 1× | 185 × 46 × 37 | 60 g | Arm hub, dial side (both kits) |
-| [`05a_xl_yoke_arm_inner.stl`](stl/05a_xl_yoke_arm_inner.stl) | 1× | 192 × 52 × 37 | 68 g | Arm hub, motor side (both kits) |
-| [`05b_xl_arm_mid_x2.stl`](stl/05b_xl_arm_mid_x2.stl) | 2× | 194 × 34 × 20 | 93 g | Arm middle (both kits) |
-| [`05c_xl_arm_tip_x2.stl`](stl/05c_xl_arm_tip_x2.stl) | 2× | 167 × 166 × 34 | 161 g | Arm tip (both kits) |
+| [`05a2_xl_arm_hub_idler.stl`](stl/05a2_xl_arm_hub_idler.stl) | 1× | 185 × 46 × 37 | 46 g | Arm hub, dial side (both kits) |
+| [`05a_xl_yoke_arm_inner.stl`](stl/05a_xl_yoke_arm_inner.stl) | 1× | 192 × 52 × 37 | 56 g | Arm hub, motor side (both kits) |
+| [`05b_xl_arm_mid_x2.stl`](stl/05b_xl_arm_mid_x2.stl) | 2× | 194 × 34 × 10 | 60 g | Arm middle (both kits) |
+| [`05c_xl_arm_tip_x2.stl`](stl/05c_xl_arm_tip_x2.stl) | 2× | 167 × 25 × 34 | 64 g | Arm tip (both kits) |
 | [`05g_xl_crossbar_center.stl`](stl/05g_xl_crossbar_center.stl) | 1× | 210 × 54 × 10 | 40 g | Crossbar middle (both kits) |
 | [`05h_xl_crossbar_end_x2.stl`](stl/05h_xl_crossbar_end_x2.stl) | 2× | 209 × 34 × 10 | 74 g | Crossbar end (both kits) |
 | [`06_xl_iphone_cradle_landscape.stl`](stl/06_xl_iphone_cradle_landscape.stl) | 1× | 181 × 112 × 23 | 71 g | Phone cradle (both kits) |
@@ -87,9 +87,9 @@ Filament: 3106 g for the manual kit, 3497 g for the motorized kit. To rebuild th
 | [`14_xl_nema17_rear_collar.stl`](stl/14_xl_nema17_rear_collar.stl) | 1× | 72 × 52 × 38 | 22 g | Tilt motor support (motor only) |
 | [`15_zero_hw_glide_ring_r64.stl`](stl/15_zero_hw_glide_ring_r64.stl) | 1× | 134 × 134 × 6 | 12 g | Printed ring the platter turns on (both kits) |
 | [`16_zero_hw_608_bushing_x2.stl`](stl/16_zero_hw_608_bushing_x2.stl) | 2× | 52 × 22 × 6 | 7 g | 2 printed bushings (both kits) |
-| [`18_xl_fastener_kit.stl`](stl/18_xl_fastener_kit.stl) | 1× | 206 × 210 × 7 | 81 g | All printed pins, with spares (both kits) |
+| [`18_xl_fastener_kit.stl`](stl/18_xl_fastener_kit.stl) | 1× | 206 × 200 × 7 | 75 g | All printed pins, with spares (both kits) |
 | [`19_phone_clips_x4.stl`](stl/19_phone_clips_x4.stl) | 1× | 50 × 61 × 14 | 12 g | 4 phone clips (both kits) |
-| [`20_xl_cable_clip_set.stl`](stl/20_xl_cable_clip_set.stl) | 1× | 147 × 153 × 8 | 42 g | Cable clips for the arms, crossbar and towers, and 4 rail saddles (both kits) |
+| [`20_xl_cable_clip_set.stl`](stl/20_xl_cable_clip_set.stl) | 1× | 144 × 124 × 8 | 39 g | Cable clips for the arms, crossbar and towers, and 4 rail saddles (both kits) |
 | [`21_xl_pivot_washers.stl`](stl/21_xl_pivot_washers.stl) | 1× | 75 × 35 × 10 | 9 g | Pivot washers, thick for `04b` and thin for `04c` (both kits) |
 | [`22_xl_aim_plate.stl`](stl/22_xl_aim_plate.stl) | 1× | 59 × 95 × 16 | 17 g | Aiming plate between crossbar and phone cradle (both kits) |
 | [`23_xl_aim_screw_set.stl`](stl/23_xl_aim_screw_set.stl) | 1× | 87 × 55 × 11 | 15 g | 4 studs and 4 knobs that aim and lock the cradle (both kits) |
@@ -117,7 +117,7 @@ Filament: 3106 g for the manual kit, 3497 g for the motorized kit. To rebuild th
 0. Connect the **`PDN_UART`** pin (marked `PDN` or `UART`) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts the current whenever the motor stops, and the arm can drop while a photo is taken.
 1. Power the `12 V 5 A` rail and `3.3 V VIO` **with the planetary NEMA 17 unplugged**.
 2. Set a multimeter to DC Volts (`2 V` range): black probe on `GND`, red probe on the TMC2209 #2 `Vref` trimpot screw.
-3. For a standard `0.11 Ω` sense-resistor TMC2209 (`I_rms ≈ Vref / 1.414`) driving a **`1.68 A`-rated `17HS19-1684S-MG20`**, set **`Vref = 1.35 V – 1.45 V`** (`I_rms ≈ 0.95 – 1.03 A`, about 60% of rated current). That gives about **4.7–5.1 N·m** at the arm, worked out from the vendor's figures (0.52 N·m motor, 20:1, 80% efficiency). The arm needs 3.1 N·m. Do not go lower, and fit the heatsink.
+3. For a standard `0.11 Ω` sense-resistor TMC2209 (`I_rms ≈ Vref / 1.414`) driving a **`1.68 A`-rated `17HS19-1684S-MG20`**, set **`Vref = 1.35 V – 1.45 V`** (`I_rms ≈ 0.95 – 1.03 A`, about 60% of rated current). That gives about **4.7–5.1 N·m** at the arm, worked out from the vendor's figures (0.52 N·m motor, 20:1, 80% efficiency). The arm needs 2.5 N·m, and the rest is reserve. Do not go lower, and fit the heatsink.
 4. For **TMC2209 #1** (turntable NEMA 17), set **`Vref = 0.85 V – 1.00 V`** (`I_rms ≈ 0.60 – 0.70 A`).
 5. **Power OFF completely** before plugging in either 4-pin stepper motor cable (never hot-plug a stepper under 12 V!).
 

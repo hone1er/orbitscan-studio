@@ -46,7 +46,7 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 
 ## Phase 1 — Part Prep & 3D Print Checklist
 
-The parts are in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/stl/) (standard, 1202 g) and [`cad/autorig_xl/stl/`](../../cad/autorig_xl/stl/) (XL, 3497 g). The shopping lists are in [the standard BOM](../../cad/motorized_rig/BOM_AND_WIRING.md) and [the XL BOM](../../cad/autorig_xl/BOM_AND_WIRING.md). Every part fits a **220 × 220 mm** bed and prints without supports.
+The parts are in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/stl/) (standard, 1202 g) and [`cad/autorig_xl/stl/`](../../cad/autorig_xl/stl/) (XL, 3329 g). The shopping lists are in [the standard BOM](../../cad/motorized_rig/BOM_AND_WIRING.md) and [the XL BOM](../../cad/autorig_xl/BOM_AND_WIRING.md). Every part fits a **220 × 220 mm** bed and prints without supports.
 
 - **Slicer settings:** PLA or PETG · `0.20 mm` layers · `4` walls · `20%` gyroid infill · supports off.
 - **Pre-Printed Orientations:** Leave every STL in its exported orientation (`02_geared_platter.stl` and `12_electronics_pod_lid.stl` are intentionally pre-flipped upside-down for a glass-flat top finish and zero overhangs).
@@ -220,7 +220,7 @@ Irms ≈ Vref × 0.71      (equivalently, Vref ≈ Irms / 0.71)
 5. **Calibrate TMC2209 #2 (Elevation Planetary `17HS19-1684S-MG20`, 1.68 A rated):**
    - Move the **red probe** to the brass **Vref potentiometer** on **TMC2209 #2 (`U3`)**.
    - Adjust slowly until you read **`1.35–1.45 V`** (`Irms ≈ 0.95–1.03 A`, about 60% of the `1.68 A` motor rating).
-   - That gives about **4.7–5.1 N·m** at the arm, worked out from the vendor's figures. The arm needs 3.1 N·m, so do not go lower. Fit the heatsink on the driver.
+   - That gives about **4.7–5.1 N·m** at the arm, worked out from the vendor's figures. The arm needs 2.5 N·m, and the rest is reserve, so do not go lower. Fit the heatsink on the driver.
    - Connect the **`PDN_UART`** pin (marked `PDN` or `UART`) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts the current whenever the motor stops, and the arm can drop while a photo is taken.
 6. **Power OFF completely** (unplug the `12V 5A` PSU and wait 5 seconds for `C1`/`C2`/`C3` to discharge).
 7. Plug in both NEMA 17 motor harnesses (`Coil A → 1A/1B`, `Coil B → 2A/2B`), confirm **`VIO = MS1 = MS2 = 3.3V`** on both drivers, confirm **USB-C is unplugged**, and power on!
