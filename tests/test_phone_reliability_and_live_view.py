@@ -293,12 +293,13 @@ def test_phone_capture_pipeline_does_not_wait_for_encoding() -> None:
     assert shutter_css and "touch-action: manipulation" in shutter_css.group(1)
     assert "isCapturing" not in html
 
-    consts = re.findall(r"^    const (?:MAX_INFLIGHT|MAX_PENDING|UPLOAD)_\w+ = \d+;$", html, re.M)
-    assert len(consts) == 4
+    consts = re.findall(r"^    const (?:MAX_INFLIGHT|MAX_PENDING|MAX_FAILED|UPLOAD)_\w+ = \d+;", html, re.M)
+    assert len(consts) == 5
     names = (
         "pendingPhotoCount", "isCaptureSaturated", "updateShutterButton", "updateFinishButton", "updateUploadQueueUI",
         "waitForPendingUploads", "notifyIfUploadsIdle", "scheduleSyncedCapture", "runUploadWorker",
         "pumpUploadQueue", "showCaptureError", "grabVideoFrame", "encodeFrame", "encodeAndEnqueue", "captureAndUpload",
+        "enqueueUpload", "retryFailedUploads",
     )
     functions = []
     for name in names:
@@ -309,11 +310,11 @@ def test_phone_capture_pipeline_does_not_wait_for_encoding() -> None:
     js = r"""
 const assert = require("assert");
 const el = () => ({ style: {}, disabled: false, textContent: "", classList: { add() {}, remove() {} } });
-const btnTrigger = el(), btnFinishBuild = el(), flashEl = el(), shotPill = el(), pill = el();
+const btnTrigger = el(), btnFinishBuild = el(), flashEl = el(), shotPill = el(), els = {};
 const encodes = [], uploads = [], toasts = [], canvases = [];
 let failDrawImage = false;
 const document = {
-  getElementById: () => pill,
+  getElementById: (id) => (els[id] ??= el()),
   createElement: () => {
     const c = {
       width: 0,
@@ -326,11 +327,12 @@ const document = {
   },
 };
 const video = { videoWidth: 3840, videoHeight: 2160 }, stream = {}, cameraStarted = true, clockOffsetMs = 0;
-const uploadQueue = [], freeCaptureCanvases = [];
-let sessionId = "part_a", shotsTaken = 0, failedUploadsCount = 0, uploadIdleResolvers = [];
+const uploadQueue = [], failedUploads = [], freeCaptureCanvases = [], nodeBootTag = "test", nativeMode = false;
+let sessionId = "part_a", shotsTaken = 0, lostPhotosCount = 0, uploadSerial = 0, uploadIdleResolvers = [];
 let activeUploadWorkers = 0, inFlightEncodes = 0, flashTimer = null, autoScanActive = false;
 const playShutterClick = () => {}, isAutoReconEnabled = () => true, showToast = (msg) => toasts.push(msg);
-const uploadSingleFrameTask = (item) => new Promise((done) => uploads.push({ item, done: () => done({}) }));
+const uploadSingleFrameTask = (item) => new Promise((done, fail) =>
+  uploads.push({ item, done: () => done({}), refuse: () => fail(Object.assign(new Error("HTTP 403"), { httpStatus: 403 })) }));
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(5); assert(ok(), String(ok)); };
 """
@@ -369,7 +371,7 @@ const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(
   assert.strictEqual(idle, false);
   encodes.shift()(null);
   await until(() => idle);
-  assert.deepStrictEqual([inFlightEncodes, freeCaptureCanvases.length, failedUploadsCount], [0, 3, 1]);
+  assert.deepStrictEqual([inFlightEncodes, freeCaptureCanvases.length, lostPhotosCount], [0, 3, 1]);
   assert.strictEqual(toasts.at(-1), "Capture failed");
   assert.strictEqual(btnFinishBuild.textContent, "Finishing Uploads…");
   btnFinishBuild.disabled = false;
@@ -395,6 +397,28 @@ const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await tick(
   uploads.shift().done();
   await until(() => btnTrigger.disabled === false);
   assert.strictEqual(pendingPhotoCount(), 23);
+
+  // Photos the Mac did not take are kept, and are sent again under the same upload_id and to the same part
+  const sent = [];
+  while (pendingPhotoCount() > 2) {
+    await until(() => uploads.length > 0);
+    uploads.shift().done();
+    await tick();
+  }
+  await until(() => uploads.length === 2);
+  for (const u of uploads.splice(0)) { sent.push(u.item); u.refuse(); }
+  await until(() => activeUploadWorkers === 0);
+  assert.deepStrictEqual([failedUploads.length, pendingPhotoCount()], [2, 0]);
+  assert.deepStrictEqual([els.btnRetryFailedUploads.hidden, els.btnRetryFailedUploads.textContent], [false, "Retry Failed (2)"]);
+  sessionId = "part_c";
+  retryFailedUploads();
+  await until(() => uploads.length === 2);
+  assert.deepStrictEqual(uploads.map((u) => [u.item.uploadId, u.item.targetSessionId]), sent.map((i) => [i.uploadId, "part_b"]));
+  assert.strictEqual(new Set(sent.map((i) => i.uploadId)).size, 2);
+  for (const i of sent) assert.match(i.uploadId, /^[A-Za-z0-9-]{8,64}$/);
+  uploads.splice(0).forEach((u) => u.done());
+  await until(() => activeUploadWorkers === 0);
+  assert.deepStrictEqual([failedUploads.length, els.btnRetryFailedUploads.hidden], [0, true]);
 })().catch((err) => { console.error(err); process.exit(1); });
 """
     res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)

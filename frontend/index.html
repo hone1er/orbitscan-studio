@@ -139,7 +139,7 @@
 
     /* Shared Layout & Components */
     .scan-layout {
-      display: grid; grid-template-columns: 364px 1fr; min-height: calc(100vh - 65px);
+      display: grid; grid-template-columns: 364px minmax(0, 1fr); min-height: calc(100vh - 65px);
     }
     .sidebar {
       background: var(--bg2); border-right: 1px solid var(--border);
@@ -329,7 +329,7 @@
 
     /* Scan Grid */
     .grid-2 { display: grid; grid-template-columns: 348px 1fr; gap: 22px; }
-    .recon-grid { display: grid; grid-template-columns: minmax(340px, 400px) minmax(420px, 1fr); gap: 22px; align-items: start; }
+    .recon-grid { display: grid; grid-template-columns: clamp(340px, 34%, 400px) minmax(0, 1fr); gap: 22px; align-items: start; }
     @media (min-width: 1181px) {
       #viewportPanel { position: sticky; top: 80px; }
     }
@@ -379,7 +379,7 @@
     .b-b { background: rgba(245, 158, 11, 0.14); color: var(--amber); }
     .b-pass { background: rgba(16, 185, 129, 0.16); color: #34d399; }
     .b-warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
-    .b-reject { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .b-reject, .b-fail { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
     .b-muted { background: rgba(148, 163, 184, 0.13); color: var(--muted); }
     .b-indigo { background: rgba(99, 102, 241, 0.18); color: #a5b4fc; }
 
@@ -402,6 +402,11 @@
     /* 3D Viewer */
     .viewer-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .viewer-toolbar button { padding: 6px 12px; font-size: 12px; }
+    .seg-group {
+      display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
+      background: var(--input); border: 1px solid var(--border);
+    }
+    .seg-group button { border-color: transparent; background: transparent; color: var(--muted); border-radius: 7px; }
     .viewer-toolbar button.active { background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); }
     .viewer-box {
       background: radial-gradient(circle at 50% 35%, #162238, #070b12);
@@ -572,9 +577,11 @@
 
     /* Toast Stack */
     .toast-stack {
-      position: fixed; right: 22px; bottom: 22px; z-index: 90;
+      position: fixed; right: 22px; bottom: 22px; z-index: 1000; /* above open dialogs, which report through toasts */
       display: flex; flex-direction: column; gap: 10px; max-width: 380px; pointer-events: none;
     }
+    /* Over a dialog: top centre, clear of its Close button and of the buttons along its bottom */
+    body:has(.modal-backdrop.show) .toast-stack { top: 10px; bottom: auto; left: 0; right: 0; margin: 0 auto; width: min(380px, 94vw); }
     .toast-item {
       pointer-events: auto; background: rgba(15, 23, 38, 0.96);
       border: 1px solid var(--border-hi); border-left: 4px solid var(--cyan);
@@ -602,6 +609,7 @@
       backdrop-filter: blur(10px);
     }
     .modal-backdrop.show { display: flex; }
+    .modal-backdrop:focus, .modal-backdrop:focus-visible { outline: none; }
     .modal-card {
       background: var(--card); border: 1px solid var(--border-hi); border-radius: 18px;
       max-width: 94vw; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden;
@@ -651,26 +659,30 @@
       font-size: 12.5px; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
     }
 
-    @media (max-width: 1700px) {
+    /* Narrowing the header: spacing and status extras go first, then button labels, the title last */
+    @media (max-width: 1820px) {
       .nav-sub { display: none; }
-      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
-    }
-    @media (max-width: 1480px) {
-      .nav-title { display: none; }
-    }
-    @media (max-width: 1320px) {
-      #engineBadge { display: none; }
-      .project-btn { max-width: 210px; }
-      .nav-tab .tab-pill { display: none; }
-    }
-    @media (max-width: 1380px) {
       .topnav { padding: 9px 12px; column-gap: 7px; row-gap: 7px; }
       .nav-tab { padding: 6px 10px; font-size: 12px; gap: 5px; }
-      .status-chip { padding: 5px 8px; font-size: 11px; min-height: 32px; }
-      .alerts-nav-btn { padding: 5px 9px; font-size: 11px; gap: 4px; min-height: 32px; }
+      .status-chip { padding: 5px 8px; font-size: 11px; }
+      .alerts-nav-btn { padding: 5px 9px; font-size: 11.5px; gap: 4px; }
+    }
+    @media (max-width: 1640px) {
+      #engineBadge { display: none; }
+    }
+    @media (max-width: 1480px) {
+      .nav-tab .tab-pill { display: none; }
+      .project-btn { max-width: 210px; }
+    }
+    @media (max-width: 1240px) {
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+    }
+    @media (max-width: 1080px) {
+      .nav-title { display: none; }
     }
     @media (max-width: 1180px) {
       .scan-layout { grid-template-columns: 322px minmax(0, 1fr); }
+      .recon-grid { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 860px) {
       .scan-layout, .ext-grid, .ext-jobs-split { grid-template-columns: 1fr; }
@@ -796,28 +808,7 @@
       background: rgba(34, 211, 238, 0.18); border-color: rgba(34, 211, 238, 0.55); color: var(--cyan); font-weight: 700;
     }
 
-    /* Guided 3-Step Workflow Bar & Hardware WIP Notice */
-    .workflow-bar {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
-      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 10px 12px; box-shadow: var(--shadow);
-    }
-    .wf-step {
-      display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 11px;
-      background: rgba(10, 16, 27, 0.58); border: 1px solid var(--border); color: var(--muted);
-      cursor: pointer; text-align: left; transition: border-color 140ms, background 140ms, color 140ms;
-    }
-    .wf-step:hover { border-color: var(--border-hi); color: var(--text); }
-    .wf-step.active {
-      background: linear-gradient(135deg, rgba(34, 211, 238, 0.14), rgba(59, 130, 246, 0.14));
-      border-color: rgba(34, 211, 238, 0.45); color: var(--text);
-    }
-    .wf-num {
-      width: 24px; height: 24px; border-radius: 999px; flex-shrink: 0;
-      display: inline-flex; align-items: center; justify-content: center;
-      font-size: 11.5px; font-weight: 800; background: rgba(148, 163, 184, 0.16); color: var(--text);
-    }
-    .wf-step.active .wf-num { background: var(--cyan); color: #04131f; }
+    /* Hardware WIP Notice */
     .wip-notice {
       padding: 9px 12px; border-radius: 10px; font-size: 11.5px; line-height: 1.45;
       background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.36); color: #fde68a;
@@ -1151,10 +1142,17 @@
     .cad-ink-swatch { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
     .cad-annotate-stage {
       position: relative; background: #090e1a; display: flex; align-items: center; justify-content: center;
-      padding: 12px; max-height: 54vh; overflow: auto;
+      padding: 12px; flex-shrink: 0;
+    }
+    .cad-annotate-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .cad-annotate-notes { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); }
+    .cad-annotate-notes label { font-size: 12.5px; font-weight: 700; }
+    .cad-annotate-foot {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;
+      padding: 10px 16px; border-top: 1px solid var(--border); background: var(--card);
     }
     #cadAnnotateCanvas {
-      max-width: 100%; max-height: 50vh; width: auto; height: auto;
+      max-width: 100%; max-height: max(200px, min(50vh, 92vh - 350px)); width: auto; height: auto;
       border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.35);
       cursor: crosshair; touch-action: none; display: block;
     }
@@ -1303,7 +1301,7 @@
       .nav-tab .tab-pill { display: none; }
       #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
       #btnOpenOnboarding, #btnOpenPrintScanner { min-width: 44px; min-height: 44px; justify-content: center; }
-      .workflow-bar, .onboard-hw-grid, .onboard-split { grid-template-columns: 1fr; }
+      .onboard-hw-grid, .onboard-split { grid-template-columns: 1fr; }
       .onboard-steps { grid-template-columns: 1fr; padding: 10px 12px; gap: 6px; }
       .onboard-step-pill { padding: 7px 10px; text-align: left; }
       .rescale-row select, .rescale-row input, .rescale-row button { width: 100%; flex: 1 1 100%; }
@@ -1542,7 +1540,7 @@
             <div class="field">
               <label for="matDownloadPreset" style="font-size:11.5px;color:var(--muted);">Downloadable Mat Preset</label>
               <select id="matDownloadPreset" aria-label="Calibration Mat Download Preset">
-                <option value="standard">Standard Mat (up to 180 mm)</option>
+                <option value="standard">Standard Mat (~110 mm part zone)</option>
                 <option value="xl_450">XL Large Parts (up to 450 mm · 3×3 Tiled)</option>
                 <option value="macro">Macro Mat (Small parts)</option>
               </select>
@@ -1603,31 +1601,6 @@
       </aside>
 
       <main class="main">
-        <!-- Crisp 3-Step Guided Workflow Bar -->
-        <div class="workflow-bar" role="navigation" aria-label="Guided Scan-to-CAD Workflow">
-          <button type="button" id="wfStepSetup" class="wf-step">
-            <span class="wf-num">1</span>
-            <div style="min-width:0;">
-              <div style="font-size:12.5px;font-weight:700;color:var(--text);">Setup &amp; Rig</div>
-              <div style="font-size:11px;color:var(--muted);">Printer, iPhone &amp; AI/CAD wizard</div>
-            </div>
-          </button>
-          <button type="button" id="wfStepScan" class="wf-step active">
-            <span class="wf-num">2</span>
-            <div style="min-width:0;">
-              <div style="font-size:12.5px;font-weight:700;color:var(--text);">Capture 360° Scan</div>
-              <div style="font-size:11px;color:var(--muted);">3-ring orbit → millimeter STL</div>
-            </div>
-          </button>
-          <button type="button" id="wfStepCad" class="wf-step">
-            <span class="wf-num">3</span>
-            <div style="min-width:0;">
-              <div style="font-size:12.5px;font-weight:700;color:var(--text);">AI Mesh → CAD</div>
-              <div style="font-size:11px;color:var(--muted);">Cloud/Local AI + SolidCraft/CAD</div>
-            </div>
-          </button>
-        </div>
-
         <!-- Unified Guided Workspace Header + Capture Bar -->
         <div class="studio-hero">
           <div id="coachBanner" class="coach-banner">
@@ -1647,7 +1620,7 @@
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h2 style="margin:0;font-size:18px;font-weight:800;letter-spacing:-0.02em;" id="activeSessionTitle">Loading project…</h2>
                 <span class="role-pill role-mac" title="Project control, GPU 3D reconstruction, and CAD run locally on your Mac">🖥 On Your Mac</span>
-                <span class="role-pill role-iphone" title="Your iPhone captures 48MP photos over USB-C or Wi-Fi">📱 Camera on iPhone</span>
+                <span class="role-pill role-iphone" title="Your iPhone sends its photos over USB-C or Wi-Fi">📱 Camera on iPhone</span>
                 <button type="button" id="headerPrinterPill" class="printer-header-pill" title="Click to change Target 3D Printer or set default">🖨 Target Printer…</button>
                 <span id="physicalBtnChip" class="btn-armed-chip" title="ESP32 GPIO 27 Start Button Armed — Short press starts 360° scan, Long press (>=1.5s) aborts & homes"><span class="dot-sm"></span>Physical Button Armed</span>
               </div>
@@ -3103,22 +3076,25 @@
           <button type="button" id="btnCadAnnotateClear" class="sm ghost">Clear</button>
         </div>
       </div>
+      <div class="cad-annotate-body">
       <div class="cad-annotate-stage">
         <canvas id="cadAnnotateCanvas" aria-label="CAD annotation drawing canvas"></canvas>
       </div>
-      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border);background:var(--card);">
+      <div class="cad-annotate-notes">
         <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
-          Circle or point to any area directly on the render above (Red / Yellow / Cyan marks are automatically detected and mapped to <b>exact 3D CAD coordinates</b> on multi-view sheets), then describe the change you want below.
+          Circle an area on the render above, or click a point to drop a numbered pin (Red / Yellow / Cyan marks are automatically detected and mapped to <b>exact 3D CAD coordinates</b> on multi-view sheets), then describe the change you want below.
         </div>
+        <label for="cadAnnotateNotes">What should change?</label>
         <textarea id="cadAnnotateNotes" rows="3" placeholder="Example: Circle #1 — make the front mounting boss 3 mm taller and widen the screw slot by 1.5 mm. Circle #2 — thicken the underside rib to 3.2 mm..." style="width:100%;font-size:12.5px;"></textarea>
         <div id="cadAnnotateResultBox" class="panel-sub" style="display:none;padding:10px 12px;font-size:12px;line-height:1.45;"></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      </div>
+      </div>
+      <div class="cad-annotate-foot">
           <span id="cadAnnotateHint" style="font-size:11.5px;color:var(--muted);">Draw directly with mouse, trackpad, or touch.</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" id="btnCopyChangePrompt" class="sm ghost" style="display:none;">Copy Revision Prompt</button>
             <button type="button" id="btnSubmitCadAnnotation" class="sm primary">✨ Send Annotated Changes to AI Agent</button>
           </div>
-        </div>
       </div>
     </div>
   </div>
@@ -3151,28 +3127,28 @@
             <span class="role-pill role-mac" style="flex-shrink:0;">🖥 On Your Mac</span>
           </div>
           <div class="onboard-hw-grid">
-            <button type="button" class="onboard-hw-card selected" data-hw-choice="handheld">
+            <button type="button" class="onboard-hw-card selected" aria-pressed="true" data-hw-choice="handheld">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-weight:800;font-size:13px;color:var(--text);">Handheld (No Mat · Anywhere)</span>
                 <span class="badge b-pass">Ready Now</span>
               </div>
               <div style="font-size:11.5px;color:var(--muted);">No calibration mat or turntable needed. Shoot 24–48 overlapping angles anywhere, then snap scale with 1 known mm dimension.</div>
             </button>
-            <button type="button" class="onboard-hw-card" data-hw-choice="manual">
+            <button type="button" class="onboard-hw-card" aria-pressed="false" data-hw-choice="manual">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-weight:800;font-size:13px;color:var(--text);">Manual Upgradeable Lazy Susan ($0)</span>
                 <span class="badge b-warn">Simulated · Not yet built</span>
               </div>
               <div style="font-size:11.5px;color:var(--muted);">100% 3D-printable hand-spin turntable + 15°/30°/45°/60° locking iPhone mount. Upgrade to motorized later keeping ~95% of your printed plastic!</div>
             </button>
-            <button type="button" class="onboard-hw-card" data-hw-choice="compact">
+            <button type="button" class="onboard-hw-card" aria-pressed="false" data-hw-choice="compact">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-weight:800;font-size:13px;color:var(--text);">AutoRig Compact (202&nbsp;mm)</span>
                 <span class="badge b-warn">WIP · Untested</span>
               </div>
               <div style="font-size:11.5px;color:var(--muted);">CAD-verified &amp; simulated — bench-test without a phone mounted first.</div>
             </button>
-            <button type="button" class="onboard-hw-card" data-hw-choice="xl_450">
+            <button type="button" class="onboard-hw-card" aria-pressed="false" data-hw-choice="xl_450">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-weight:800;font-size:13px;color:var(--text);">AutoRig XL (450&nbsp;mm)</span>
                 <span class="badge b-warn">WIP · Untested</span>
@@ -3304,7 +3280,7 @@
           </div>
           <div class="role-flow-strip">
             <span class="role-pill role-iphone">📱 iPhone</span>
-            <span>captures 48MP photos</span>
+            <span>takes the photos</span>
             <span style="color:var(--cyan);font-weight:800;">→</span>
             <span class="role-pill role-mac">🖥 Mac</span>
             <span>reconstructs watertight STL in the background &amp; notifies you</span>
@@ -3548,6 +3524,7 @@
     const proStatusDefault = document.getElementById("proStatusBadge").textContent;
     let projectOpenCount = 0; // goes up each time a project is opened, so late answers can be recognised
     let allProjects = []; // used only by the Projects dialog
+    let projectsLoadState = "loading"; // "loading" | "ready" | "failed"
     let studioWs = null;
     let studioWsReconnectTimer = null;
     let studioWsAttempt = 0;
@@ -3570,7 +3547,8 @@
     let selectedExtId = null;
     let extJobs = [];
     let selectedExtJobId = null;
-    let extAutoPoll = null;
+    const extReplyDrafts = new Map(); // job id -> reply text not sent yet
+    let extDetailShown = { jobId: null, html: "" };
     let notificationsData = null;
 
     let pipelinesList = [];
@@ -3628,6 +3606,7 @@
         .replace(/'/g, "&#39;");
     }
 
+    const TOAST_TONES = { success: "ok", pass: "ok", bad: "error", failed: "error" };
     function showToast(title, body = "", tone = "info", durationMs = 4500) {
       const stack = document.getElementById("toastStack");
       if (!stack) return;
@@ -3639,7 +3618,7 @@
         stack.firstElementChild?.remove();
       }
       const item = document.createElement("div");
-      item.className = `toast-item ${tone}`;
+      item.className = `toast-item ${TOAST_TONES[tone] || tone}`;
       item.dataset.toastTitle = String(title);
       item.innerHTML = `<div class="toast-head"><div class="t-title">${escHtml(title)}</div><button type="button" class="toast-close" aria-label="Dismiss notification">×</button></div>${body ? `<div class="t-body">${escHtml(body)}</div>` : ""}`;
       item.querySelector(".toast-close")?.addEventListener("click", (ev) => {
@@ -3885,24 +3864,69 @@
     const mcpConfigModal = document.getElementById("mcpConfigModal");
     const printScannerModal = document.getElementById("printScannerModal");
 
+    // Open dialogs, topmost last. Every dialog opens with openModal() and closes with closeModal().
+    const modalStack = [];
+
     function anyModalOpen() {
-      return imageModal.classList.contains("show")
-        || alertsModal.classList.contains("show")
-        || connectionsModal.classList.contains("show")
-        || onboardingModal.classList.contains("show")
-        || projectsModal.classList.contains("show")
-        || mcpConfigModal.classList.contains("show")
-        || (printScannerModal && printScannerModal.classList.contains("show"));
+      return Boolean(document.querySelector(".modal-backdrop.show"));
+    }
+
+    /** Show a dialog above any other. `onEscape` closes it, and may ask the user first. */
+    function openModal(modal, onEscape) {
+      const at = modalStack.findIndex(m => m.modal === modal);
+      const opener = at >= 0 ? modalStack.splice(at, 1)[0].opener : document.activeElement;
+      const below = modalStack.at(-1);
+      modal.style.zIndex = below ? String(Number(below.modal.style.zIndex) + 1) : "100";
+      modalStack.push({ modal, opener, onEscape });
+      modal.classList.add("show");
+      modal.tabIndex = -1;
+      modal.focus({ preventScroll: true });
+    }
+
+    /** Hide a dialog. Focus returns to what opened it, unless another dialog is still above it. */
+    function closeModal(modal) {
+      const at = modalStack.findIndex(m => m.modal === modal);
+      if (at < 0) return;
+      const [{ opener }] = modalStack.splice(at, 1);
+      modal.classList.remove("show");
+      modal.style.zIndex = "";
+      if (at < modalStack.length) return;
+      const below = modalStack.at(-1)?.modal;
+      if (opener?.isConnected && (!below || below.contains(opener))) opener.focus({ preventScroll: true });
+      else below?.focus({ preventScroll: true });
+    }
+
+    function focusableIn(root) {
+      return [...root.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")].filter(el =>
+        !el.disabled && el.tabIndex >= 0
+        && (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0));
+    }
+
+    /** Escape closes only the topmost dialog, and Tab stays inside it. */
+    function handleModalKeydown(e) {
+      const top = modalStack.at(-1);
+      if (!top || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        top.onEscape();
+      } else if (e.key === "Tab") {
+        const items = focusableIn(top.modal);
+        const from = document.activeElement;
+        const leaving = from === top.modal || !top.modal.contains(from) || from === (e.shiftKey ? items[0] : items.at(-1));
+        if (!leaving) return;
+        e.preventDefault();
+        (e.shiftKey ? items.at(-1) : items[0])?.focus();
+      }
     }
 
     function openLightbox(url, title) {
       document.getElementById("modalTitle").textContent = title || "Preview";
       document.getElementById("modalImg").src = url;
       document.getElementById("modalOpenRaw").href = url;
-      imageModal.classList.add("show");
+      openModal(imageModal, closeLightbox);
     }
     function closeLightbox() {
-      imageModal.classList.remove("show");
+      closeModal(imageModal);
       document.getElementById("modalImg").removeAttribute("src");
       document.getElementById("modalOpenRaw").removeAttribute("href");
     }
@@ -3928,9 +3952,6 @@
       document.getElementById("tabBtnExtensions").classList.toggle("active", isExt);
       document.getElementById("tabBtnExtensions").setAttribute("aria-selected", String(isExt));
 
-      document.getElementById("wfStepScan")?.classList.toggle("active", isScan);
-      document.getElementById("wfStepCad")?.classList.toggle("active", isCad);
-
       if (isCad) {
         fetchCadAgentStatus();
       } else if (isExt) {
@@ -3942,9 +3963,6 @@
     document.getElementById("tabBtnScan").addEventListener("click", () => switchTab("scan"));
     document.getElementById("tabBtnCadAgent").addEventListener("click", () => switchTab("cad-agent"));
     document.getElementById("tabBtnExtensions").addEventListener("click", () => switchTab("extensions"));
-    document.getElementById("wfStepSetup").addEventListener("click", () => openOnboardingModal(1));
-    document.getElementById("wfStepScan").addEventListener("click", () => switchTab("scan"));
-    document.getElementById("wfStepCad").addEventListener("click", () => sendCurrentSessionToCadAgent());
 
     /** Empty the CAD progress panel. The open project's own job, if any, is attached by fetchCadAgentStatus(). */
     function resetCadJobPanel() {
@@ -3971,7 +3989,9 @@
       if (replyBox) replyBox.style.display = "none";
       const compBox = document.getElementById("cadComparisonBox");
       if (compBox) compBox.style.display = "none";
-      document.getElementById("cadComparisonPreviewImg").removeAttribute("src");
+      const previewImg = document.getElementById("cadComparisonPreviewImg");
+      previewImg.removeAttribute("src");
+      delete previewImg.dataset.shown;
       document.getElementById("cadComparisonViewTabs").innerHTML = "";
       document.getElementById("cadReplyQuestion").textContent = "";
       document.getElementById("cadReplyInput").value = "";
@@ -6245,7 +6265,7 @@
       activePipelineRunId = null;
       document.getElementById("extRunStatusMsg").textContent = "";
       document.getElementById("extJobsCount").textContent = "0 jobs";
-      document.getElementById("extJobDetail").innerHTML = "";
+      setExtJobDetail("");
       renderExtensionJobs(selectedExtId);
       renderPipelineRunsDropdown();
       document.getElementById("pipeRunCard").style.display = "none";
@@ -6334,8 +6354,14 @@
     }
 
     async function fetchProjects() {
-      const res = await fetch("/api/sessions");
-      if (res.ok) allProjects = await res.json();
+      try {
+        const res = await fetch("/api/sessions");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        allProjects = await res.json();
+        projectsLoadState = "ready";
+      } catch (_) {
+        projectsLoadState = "failed"; // the dialog says so, and keeps any list it already has
+      }
       return allProjects;
     }
 
@@ -6344,6 +6370,10 @@
       const current = await (await fetch("/api/projects/current")).json();
       if (current.id) return showProject(current.id);
       const list = await fetchProjects();
+      if (projectsLoadState === "failed") { // an unread list is not an empty one, so don't start a new project
+        showToast("Could not load your projects", "Reload the page once Studio is running.", "error", 8000);
+        return;
+      }
       let saved = null;
       try { saved = localStorage.getItem("orbitscan_last_session_id"); } catch (_) {} // written by earlier versions
       const target = list.find(p => p.id === saved) || list[0];
@@ -6384,9 +6414,9 @@
 
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Escape" && !anyModalOpen()) clearMeshSelection();
-      if (e.code === "Escape") { closeLightbox(); closeAlertsModal(); closeConnectionsModal(); closeOnboardingModal(false); closeMcpModal(); closePrintScannerModal(); closeCadAnnotateModal(); closeExtStoreModal(); closeProjects(); return; }
-      if (activeTab !== "scan" || anyModalOpen()) return;
+      if (anyModalOpen()) { handleModalKeydown(e); return; }
+      if (e.code === "Escape") { clearMeshSelection(); return; }
+      if (activeTab !== "scan") return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
       if (["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"].includes(tag) || el?.isContentEditable) return;
@@ -6427,7 +6457,7 @@
     let projectPick = null;
 
     function closeProjects() {
-      projectsModal.classList.remove("show");
+      closeModal(projectsModal);
       projectPick = null;
     }
 
@@ -6437,7 +6467,7 @@
       newProjectForm.hidden = Boolean(onPick);
       document.getElementById("projectSearch").value = "";
       renderProjectGrid();
-      projectsModal.classList.add("show");
+      openModal(projectsModal, closeProjects);
       document.getElementById(focusNew ? "newProjectName" : "projectSearch").focus();
       await fetchProjects();
       renderProjectGrid();
@@ -6476,9 +6506,12 @@
       const items = allProjects.filter(p =>
         (!projectPick || (p.has_model && p.id !== currentSession?.id))
         && (!query || p.name.toLowerCase().includes(query)));
-      grid.innerHTML = items.length ? "" : `<div style="grid-column:1/-1;padding:28px 16px;text-align:center;color:var(--muted);">${
-        query ? "No project matches that name." : projectPick ? "No other project has a finished 3D model yet. Scan the flipped part as a new project first." : "Loading projects…"
-      }</div>`;
+      const emptyText = projectsLoadState === "failed" ? "Could not load your projects. Check that Studio is running, then open this list again."
+        : projectsLoadState === "loading" ? "Loading projects…"
+        : projectPick && !query ? "No other project has a finished 3D model yet. Scan the flipped part as a new project first."
+        : allProjects.length ? "No project matches that name."
+        : "No projects yet. Name one above and choose Create Project to start your first scan.";
+      grid.innerHTML = items.length ? "" : `<div role="status" style="grid-column:1/-1;padding:28px 16px;text-align:center;color:var(--muted);">${emptyText}</div>`;
 
       for (const p of items) {
         const isOpen = p.id === currentSession?.id;
@@ -7337,8 +7370,7 @@
           await selectExtensionJob(extId, targetId);
         } else {
           selectedExtJobId = null;
-          document.getElementById("extJobDetail").innerHTML =
-            `<div style="font-size:12.5px;color:var(--muted);padding:20px;text-align:center;">No jobs yet. Send a calibrated STL above to start your first extension job.</div>`;
+          setExtJobDetail(`<div style="font-size:12.5px;color:var(--muted);padding:20px;text-align:center;">No jobs yet. Send a calibrated STL above to start your first extension job.</div>`);
         }
       } catch (err) {
         if (err instanceof ProjectChanged) return;
@@ -7376,16 +7408,47 @@
       });
     }
 
+    /**
+     * Draw the job detail. The 8 s refresh comes through here too, so a reply being written keeps its
+     * text, focus and cursor. Returns false when nothing changed and the buttons are still wired.
+     */
+    function setExtJobDetail(html, jobId = null) {
+      const sameJob = jobId !== null && extDetailShown.jobId === jobId;
+      if (sameJob && extDetailShown.html === html) return false;
+      const before = sameJob ? document.getElementById("extReplyInput") : null;
+      const height = before?.style.height || "";
+      const cursor = before && document.activeElement === before
+        ? [before.selectionStart, before.selectionEnd, before.selectionDirection] : null;
+      extDetailShown = { jobId, html };
+      document.getElementById("extJobDetail").innerHTML = html;
+      const input = document.getElementById("extReplyInput");
+      if (input) {
+        input.value = extReplyDrafts.get(jobId) || "";
+        input.style.height = height;
+        input.addEventListener("input", () => extReplyDrafts.set(jobId, input.value));
+        if (cursor) {
+          input.focus({ preventScroll: true });
+          input.setSelectionRange(...cursor);
+        }
+      }
+      return true;
+    }
+
+    function clearExtReplyDraft(jobId) {
+      extReplyDrafts.delete(jobId);
+      const input = document.getElementById("extReplyInput");
+      if (input && extDetailShown.jobId === jobId) input.value = "";
+    }
+
     async function selectExtensionJob(extId, jobId) {
       selectedExtJobId = jobId;
       renderExtensionJobs(extId);
-      const detailEl = document.getElementById("extJobDetail");
-      if (!detailEl) return;
       const ext = extensionsList.find(e => e.id === extId);
       try {
         const res = await projectFetch(`/api/extensions/${encodeURIComponent(extId)}/jobs/${encodeURIComponent(jobId)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const job = await res.json();
+        if (selectedExtJobId !== jobId) return; // another job was chosen while this one loaded
         const logs = Array.isArray(job.log) ? job.log : [];
         const artifacts = Array.isArray(job.artifacts) ? job.artifacts : [];
         const questions = Array.isArray(job.open_questions) ? job.open_questions : [];
@@ -7393,7 +7456,7 @@
         const showReply = Boolean(ext?.supports_reply || job.needs_reply || questions.length);
         const pct = typeof job.progress === "number" ? Math.max(0, Math.min(100, job.progress)) : null;
 
-        detailEl.innerHTML = `
+        const detailHtml = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div>
               <div style="font-weight:800;font-size:14px;">${escHtml(job.title || job.job_id)}</div>
@@ -7448,13 +7511,14 @@
                   <button type="button" id="btnExtRejectDecision" class="danger sm">✕ Reject &amp; Halt</button>
                 </div>
               ` : ""}
-              <textarea id="extReplyInput" rows="2" placeholder="Optional note or custom reply…"></textarea>
+              <textarea id="extReplyInput" rows="2" aria-label="Note or reply to the extension" placeholder="Optional note or custom reply…"></textarea>
               <div class="row-auto" style="justify-content:flex-end;">
                 <button type="button" id="btnSendExtReply" class="primary sm">Send Reply →</button>
               </div>
             </div>
           ` : ""}
         `;
+        if (!setExtJobDetail(detailHtml, jobId)) return;
 
         const sendExtDecision = async (decisionVal, btnEl) => {
           await withButtonBusy(btnEl, decisionVal === "approve" ? "Approving…" : "Rejecting…", async () => {
@@ -7474,6 +7538,7 @@
               decisionVal === "approve" ? "Extension job approved." : "Extension job rejected and halted.",
               decisionVal === "approve" ? "ok" : "warn",
             );
+            clearExtReplyDraft(jobId);
             await selectExtensionJob(extId, jobId);
           });
         };
@@ -7483,8 +7548,7 @@
         const replyBtn = document.getElementById("btnSendExtReply");
         if (replyBtn) {
           replyBtn.addEventListener("click", (ev) => withButtonBusy(ev.currentTarget, "Sending…", async () => {
-            const input = document.getElementById("extReplyInput");
-            const msg = (input?.value || "").trim();
+            const msg = (document.getElementById("extReplyInput")?.value || "").trim();
             if (!msg) {
               showToast("Empty reply", "Type a message before sending.", "warn");
               return;
@@ -7499,14 +7563,15 @@
               showToast("Reply failed", err.detail || r.statusText, "error");
               return;
             }
-            if (input) input.value = "";
+            clearExtReplyDraft(jobId);
             showToast("Reply sent", "Extension job updated.", "ok");
             await selectExtensionJob(extId, jobId);
           }));
         }
       } catch (err) {
-        if (err instanceof ProjectChanged) return;
-        detailEl.innerHTML = `<div style="font-size:12.5px;color:#fca5a5;">Could not load job detail: ${escHtml(err.message)}</div>`;
+        // A failed refresh keeps what is already on screen, with any reply being written
+        if (err instanceof ProjectChanged || selectedExtJobId !== jobId || extDetailShown.jobId === jobId) return;
+        setExtJobDetail(`<div style="font-size:12.5px;color:#fca5a5;">Could not load job detail: ${escHtml(err.message)}</div>`);
       }
     }
 
@@ -7528,7 +7593,7 @@
     let extStoreFilter = "all";
 
     function closeExtStoreModal() {
-      extStoreModal?.classList.remove("show");
+      closeModal(extStoreModal);
     }
 
     async function fetchExtStoreCatalog() {
@@ -7730,7 +7795,7 @@
     }
 
     async function openExtStoreModal() {
-      extStoreModal?.classList.add("show");
+      openModal(extStoreModal, closeExtStoreModal);
       const msgEl = document.getElementById("extStoreCustomMsg");
       if (msgEl) msgEl.textContent = "";
       await fetchExtStoreCatalog();
@@ -8812,11 +8877,11 @@
     // -----------------------------------------------------------------------
     // ALWAYS-ON SERVICE & PUSH ALERTS MODAL
     // -----------------------------------------------------------------------
-    function closeAlertsModal() { alertsModal.classList.remove("show"); }
+    function closeAlertsModal() { closeModal(alertsModal); }
     document.getElementById("btnCloseAlerts").addEventListener("click", closeAlertsModal);
     alertsModal.addEventListener("click", (e) => { if (e.target === alertsModal) closeAlertsModal(); });
     document.getElementById("btnAlertsModal").addEventListener("click", async () => {
-      alertsModal.classList.add("show");
+      openModal(alertsModal, closeAlertsModal);
       await fetchNotificationsConfig();
     });
 
@@ -8964,11 +9029,18 @@
     // -----------------------------------------------------------------------
     // PUBLIC OSS CONFIG, UNIFIED CONNECTIONS, COOKIE AUTH & PHYSICAL RIG BUTTON
     // -----------------------------------------------------------------------
-    function closeConnectionsModal() { connectionsModal.classList.remove("show"); }
+    function closeConnectionsModal() { closeModal(connectionsModal); }
+    function openConnectionsModal() { openModal(connectionsModal, closeConnectionsModal); }
+    function openConnectionDiagnostics() {
+      openConnectionsModal();
+      fetchRigStatusOnce();
+      refreshSystemNetworkInfo();
+      runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
+    }
     document.getElementById("btnCloseConnections").addEventListener("click", closeConnectionsModal);
     connectionsModal.addEventListener("click", (e) => { if (e.target === connectionsModal) closeConnectionsModal(); });
     document.getElementById("btnConnectionsModal").addEventListener("click", () => {
-      connectionsModal.classList.add("show");
+      openConnectionsModal();
       const body = connectionsModal.querySelector(".alerts-body");
       if (body) body.scrollTop = 0;
       fetchRigStatusOnce();
@@ -9212,12 +9284,7 @@
         el.querySelector(".btn-stall-usb")?.addEventListener("click", () => {
           setActiveTransport("usb", { userInitiated: true });
         });
-        el.querySelector(".btn-stall-diag")?.addEventListener("click", () => {
-          connectionsModal.classList.add("show");
-          fetchRigStatusOnce();
-          refreshSystemNetworkInfo();
-          runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
-        });
+        el.querySelector(".btn-stall-diag")?.addEventListener("click", openConnectionDiagnostics);
       });
     }
 
@@ -9476,12 +9543,7 @@
     document.querySelectorAll(".transport-btn").forEach(btn => {
       btn.addEventListener("click", () => setActiveTransport(btn.dataset.transport || "wifi", { userInitiated: true }));
     });
-    document.getElementById("btnSidebarConnHelp")?.addEventListener("click", () => {
-      connectionsModal.classList.add("show");
-      fetchRigStatusOnce();
-      refreshSystemNetworkInfo();
-      runConnectionDiagnostics(document.getElementById("btnConnDiagnostics"));
-    });
+    document.getElementById("btnSidebarConnHelp")?.addEventListener("click", openConnectionDiagnostics);
     document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
     document.getElementById("btnOnboardRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
     document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
@@ -9718,7 +9780,7 @@
 
     document.getElementById("btnDiscoverRigs").addEventListener("click", (e) => discoverLanRigs(e.currentTarget));
     document.getElementById("btnRigDiscoverSide").addEventListener("click", () => {
-      connectionsModal.classList.add("show");
+      openConnectionsModal();
       discoverLanRigs(document.getElementById("btnDiscoverRigs"));
     });
     document.getElementById("btnConnManualConnect").addEventListener("click", (e) => {
@@ -10042,9 +10104,12 @@
       showToast(`Downloaded ${data.filename || "plate.3mf"}`, "Open it in Bambu Studio to slice and print.", "ok");
     }
 
-    /** Open a .3mf plate the way the slicer menu says: in a slicer here, through a link, or as a download. */
-    async function openInSlicer({ url, body, fallbackDownloadUrl, btnEl }) {
-      const slicer = document.getElementById("modalSlicerSelect").value;
+    /** The first choice of the slicer menu, for the places that have no menu of their own. */
+    const defaultSlicerId = () => slicerChoices(slicerClientIsLocal, detectedLocalSlicers, remoteDeepLinkSlicers).options[0].value;
+
+    /** Open a .3mf plate in a slicer here, through a link, or as a download. */
+    async function openInSlicer({ url, body, fallbackDownloadUrl, btnEl, slicer }) {
+      slicer ||= defaultSlicerId();
       if (slicer === "download") {
         launchSlicerResponse({}, fallbackDownloadUrl);
         return;
@@ -10130,12 +10195,13 @@
     const platePath = (variantId, plateNum, query) =>
       `/api/printers/kits/${encodeURIComponent(variantId)}/plate/${plateNum}.3mf?${query}`;
 
-    function openPlateInSlicer(variantId, plateNum, btnEl) {
+    function openPlateInSlicer(variantId, plateNum, btnEl, slicer) {
       return openInSlicer({
         url: `/api/printers/kits/${encodeURIComponent(variantId)}/open-in-slicer`,
         body: { plate: plateNum, multicolor_platter: useMulticolorPlatter, ...selectedBedArgs() },
         fallbackDownloadUrl: platePath(variantId, plateNum, printKitQuery()),
         btnEl,
+        slicer,
       });
     }
 
@@ -10177,8 +10243,27 @@
     // "02b_xl_platter_rim_wedge_x8.stl" -> "02b platter rim wedge"
     const kitPartName = (filename) => String(filename).replace(/\.stl$/i, "").replace(/_x\d+$/, "").replace("_zero_hw", "").replace("_xl_", "_").replace(/_/g, " ");
 
+    function printerTooSmallBanner(tooBig, total) {
+      const printer = lastPrintKitsResponse?.printer || {};
+      const [bedX, bedY] = (printer.build_volume_mm || []).map(Math.round);
+      const name = printer.name || "The selected printer";
+      const banner = document.createElement("div");
+      banner.className = "fit-banner fit-warn";
+      banner.setAttribute("role", "status");
+      const title = document.createElement("strong");
+      title.textContent = tooBig === total ? `${name} is too small for ${total === 1 ? "this kit" : "these kits"}`
+        : `${tooBig} of these ${total} kits ${tooBig === 1 ? "does" : "do"} not fit ${name}`;
+      const text = document.createElement("span");
+      text.textContent = `${bedX && bedY ? `Its bed is ${bedX} × ${bedY} mm, and ` : "Its bed is too small: "}`
+        + "at least one part of each kit that does not fit is larger, so there are no plates to print. "
+        + "Choose a printer with a bed of 220 × 220 mm or more. You can also scan without a rig, holding the iPhone.";
+      banner.append(title, text);
+      return banner;
+    }
+
     function renderPrintKits(container, kits, queryStr, filter = "all") {
       container.textContent = "";
+      const inPrintDialog = container.id === "printModalKitsList"; // the only list with a slicer menu
       const filteredKits = Array.isArray(kits) ? kits.filter(k => kitMatchesFilter(k.id, filter)) : [];
       if (filteredKits.length === 0) {
         const empty = document.createElement("div");
@@ -10187,6 +10272,8 @@
         container.appendChild(empty);
         return;
       }
+      const tooBig = filteredKits.filter(k => !k.fits_printer).length;
+      if (tooBig) container.appendChild(printerTooSmallBanner(tooBig, filteredKits.length));
       const installedSlicer = slicerClientIsLocal ? detectedLocalSlicers.find(s => s.installed) : null;
       const openLabel = installedSlicer ? `Open in ${installedSlicer.name}` : "Open in Bambu Studio";
       filteredKits.forEach((kit) => {
@@ -10269,7 +10356,7 @@
           details.style.cssText = "font-size:11px;color:var(--muted);";
           const sum = document.createElement("summary");
           sum.style.cssText = "cursor:pointer;user-select:none;";
-          details.open = container.id === "printModalKitsList";
+          details.open = inPrintDialog;
           sum.textContent = kit.plates.length > 1 ? `What is on each plate (print all ${kit.plates.length})` : "What is on the plate";
           details.appendChild(sum);
 
@@ -10317,7 +10404,9 @@
             launchBtn.style.cssText = "white-space:nowrap;font-size:11px;padding:4px 8px;";
             launchBtn.textContent = openLabel;
             launchBtn.setAttribute("aria-label", `${openLabel}: plate ${pl.plate} of ${kit.short_name}`);
-            launchBtn.addEventListener("click", () => openPlateInSlicer(kit.id, pl.plate, launchBtn));
+            launchBtn.addEventListener("click", () => openPlateInSlicer(
+              kit.id, pl.plate, launchBtn, inPrintDialog ? document.getElementById("modalSlicerSelect").value : undefined
+            ));
             row.appendChild(launchBtn);
             rows.appendChild(row);
           });
@@ -10329,36 +10418,22 @@
       });
     }
 
-    let returnToOnboardingAfterPrintModal = false;
-    function openPrintScannerModal(initialFilter = null, fromOnboarding = false) {
-      returnToOnboardingAfterPrintModal = Boolean(fromOnboarding);
-      if (initialFilter) setPrintKitFilter(initialFilter);
-      const m = document.getElementById("printScannerModal");
-      if (m) {
-        m.classList.add("show");
-        const body = m.querySelector(".alerts-body");
-        if (body) body.scrollTop = 0;
-      }
+    function openPrintScannerModal(initialFilter = "all") {
+      setPrintKitFilter(initialFilter);
+      openModal(printScannerModal, closePrintScannerModal);
+      printScannerModal.querySelector(".alerts-body").scrollTop = 0;
       fetchLocalSlicers().then(() => fetchPrintKits());
     }
     function closePrintScannerModal() {
-      const m = document.getElementById("printScannerModal");
-      if (m) m.classList.remove("show");
-      // The sidebar uses the same menu, so a choice made here must not linger where it can't be seen
-      document.getElementById("modalSlicerSelect").selectedIndex = 0;
+      closeModal(printScannerModal);
       lastDeepLinkDownload = null;
       syncRemoteSlicerHint();
-      if (returnToOnboardingAfterPrintModal) {
-        returnToOnboardingAfterPrintModal = false;
-        openOnboardingModal(1);
-      }
     }
-    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all", false));
-    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", () => openPrintScannerModal("all", false));
+    document.getElementById("btnOpenPrintScanner")?.addEventListener("click", () => openPrintScannerModal());
+    document.getElementById("btnSidebarPrintScanner")?.addEventListener("click", () => openPrintScannerModal());
     document.getElementById("btnOnboardPrintScanner")?.addEventListener("click", () => {
       const hwToFilter = { handheld: "all", manual: "manual", compact: "compact", xl_450: "xl" };
-      closeOnboardingModal(false);
-      openPrintScannerModal(hwToFilter[onboardingHwChoice] || "all", true);
+      openPrintScannerModal(hwToFilter[onboardingHwChoice]);
     });
     document.getElementById("btnClosePrintScanner")?.addEventListener("click", closePrintScannerModal);
     document.getElementById("printScannerModal")?.addEventListener("click", (e) => {
@@ -10506,7 +10581,7 @@
     document.getElementById("btnSetDefaultPrinter").addEventListener("click", (e) => saveDefaultPrinter(e.currentTarget, false));
     document.getElementById("btnConnSetDefaultPrinter").addEventListener("click", (e) => saveDefaultPrinter(e.currentTarget, true));
     document.getElementById("headerPrinterPill").addEventListener("click", () => {
-      connectionsModal.classList.add("show");
+      openConnectionsModal();
       fetchRigStatusOnce();
       document.getElementById("connPrinterSection")?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
@@ -10918,15 +10993,16 @@
     }
 
     function openOnboardingModal(step = 1) {
+      restoreScanMode();
       setOnboardingStep(step);
-      onboardingModal.classList.add("show");
+      openModal(onboardingModal, () => closeOnboardingModal(false));
       const body = onboardingModal.querySelector(".alerts-body");
       if (body) body.scrollTop = 0;
       document.getElementById("btnOnboardNext")?.focus();
     }
 
     function closeOnboardingModal(markDone = true) {
-      onboardingModal.classList.remove("show");
+      closeModal(onboardingModal);
       if (markDone) {
         try { localStorage.setItem("orbitscan_onboarded_v1", "1"); } catch (_) {}
       }
@@ -10981,7 +11057,7 @@
       document.getElementById("btnOnboardTestConn")?.click();
     });
 
-    document.getElementById("btnOnboardNext").addEventListener("click", async () => {
+    document.getElementById("btnOnboardNext").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Saving…", async () => {
       if (onboardingStep === 2) {
         const provider = document.getElementById("onboardAiProvider")?.value;
         const model = document.getElementById("onboardAiModel")?.value;
@@ -10990,22 +11066,23 @@
         const nextStep = document.getElementById("onboardDefaultNextStep")?.value || "cad_agent";
         const reqRev = Boolean(document.getElementById("onboardRequireReview")?.checked ?? true);
         if (provider && adapter) {
-          try {
-            const cfgBody = { ai_provider: provider, cad_adapter: adapter };
-            if (model) cfgBody.model = model;
-            if (apiKey) cfgBody.api_key = apiKey;
-            await fetch("/api/cad-agent/config", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(cfgBody),
-            });
-            await fetchCadAgentStatus();
-          } catch (_) {}
+          const cfgBody = { ai_provider: provider, cad_adapter: adapter };
+          if (model) cfgBody.model = model;
+          if (apiKey) cfgBody.api_key = apiKey;
+          const problem = await postSettings("/api/cad-agent/config", cfgBody);
+          if (problem) {
+            const statusEl = document.getElementById("onboardTestStatus");
+            statusEl.style.color = "#fca5a5";
+            statusEl.textContent = `Not saved: ${problem.replace(/\.$/, "")}. Try again, or choose Skip for Later.`;
+            showToast("AI & CAD settings were not saved", problem, "error", 7000);
+            return;
+          }
+          await fetchCadAgentStatus();
         }
-        saveWorkflowPreferences({ default_next_step: nextStep, require_independent_review: reqRev });
+        await saveWorkflowPreferences({ default_next_step: nextStep, require_independent_review: reqRev });
       }
       setOnboardingStep(onboardingStep + 1);
-    });
+    }));
     document.getElementById("btnOnboardFinish").addEventListener("click", () => {
       closeOnboardingModal(true);
       switchTab("scan");
@@ -11015,17 +11092,31 @@
       showToast("Ready for Your First Scan", msg, "ok");
     });
 
+    function chooseScanMode(choice) {
+      onboardingHwChoice = choice;
+      document.querySelectorAll(".onboard-hw-card").forEach(c => {
+        const selected = c.dataset.hwChoice === choice;
+        c.classList.toggle("selected", selected);
+        c.setAttribute("aria-pressed", String(selected));
+      });
+      const matPreset = choice === "xl_450" ? "xl_450" : "standard";
+      document.getElementById("newMatPreset").value = matPreset;
+      syncMatDownloadLinks(matPreset);
+      syncOnboardingPrepHint();
+    }
     document.querySelectorAll(".onboard-hw-card").forEach(card => {
       card.addEventListener("click", () => {
-        onboardingHwChoice = card.dataset.hwChoice || "handheld";
-        document.querySelectorAll(".onboard-hw-card").forEach(c => c.classList.toggle("selected", c === card));
+        chooseScanMode(card.dataset.hwChoice);
         try { localStorage.setItem("orbitscan_scan_mode", onboardingHwChoice); } catch (_) {}
-        const presetSel = document.getElementById("newMatPreset");
-        if (presetSel) presetSel.value = onboardingHwChoice === "xl_450" ? "xl_450" : "standard";
-        syncMatDownloadLinks(onboardingHwChoice === "xl_450" ? "xl_450" : "standard");
-        syncOnboardingPrepHint();
       });
     });
+    /** Pick up the scan mode chosen on an earlier visit, or in another tab. */
+    function restoreScanMode() {
+      let saved = null;
+      try { saved = localStorage.getItem("orbitscan_scan_mode"); } catch (_) {}
+      const known = [...document.querySelectorAll(".onboard-hw-card")].some(c => c.dataset.hwChoice === saved);
+      if (known && saved !== onboardingHwChoice) chooseScanMode(saved);
+    }
 
     document.getElementById("onboardPrinterSelect").addEventListener("change", (e) => {
       activePrinterId = e.target.value;
@@ -11106,7 +11197,7 @@
     const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp_vllm"]);
     const HARNESS_PROVIDERS = new Set(["t3_code", "claude_code", "opencode"]);
 
-    function closeMcpModal() { mcpConfigModal.classList.remove("show"); }
+    function closeMcpModal() { closeModal(mcpConfigModal); }
     document.getElementById("btnCloseMcpModal").addEventListener("click", closeMcpModal);
     mcpConfigModal.addEventListener("click", (e) => { if (e.target === mcpConfigModal) closeMcpModal(); });
 
@@ -11606,7 +11697,6 @@
         }
       }
 
-      const compImg = document.getElementById("cadComparisonPreviewImg");
       const compBox = document.getElementById("cadComparisonBox");
       const compTabs = document.getElementById("cadComparisonViewTabs");
       const compRevBadge = document.getElementById("cadComparisonRevBadge");
@@ -11700,6 +11790,8 @@
         || availableViews[0]
         || null;
       const pngUrl = activeView?.url || null;
+      // A revision redraws its renders under the same URL, so the job's state decides when to load them again
+      const renderState = [job.id, job.revision_count, job.status, job.stage].join(":");
       if (compTabs) {
         if (availableViews.length > 1) {
           compTabs.style.display = "flex";
@@ -11713,8 +11805,7 @@
             b.textContent = v.label;
             b.addEventListener("click", () => {
               selectedCadPreviewViewName = v.name;
-              compImg.src = cacheBustUrl(v.url);
-              compImg.onclick = () => openLightbox(compImg.src, v.label);
+              setCadPreviewImage(v.url, v.label, renderState);
               compTabs.querySelectorAll("button").forEach(btn => {
                 btn.className = "sm " + (btn === b ? "primary" : "ghost");
               });
@@ -11727,8 +11818,7 @@
         }
       }
       if (pngUrl) {
-        compImg.src = cacheBustUrl(pngUrl);
-        compImg.onclick = () => openLightbox(compImg.src, activeView?.label || "Visual CAD Comparison");
+        setCadPreviewImage(pngUrl, activeView?.label || "Visual CAD Comparison", renderState);
         compBox.style.display = "flex";
       }
 
@@ -12077,7 +12167,7 @@
     document.getElementById("btnMcpTabOpenCode")?.addEventListener("click", () => { activeMcpConfigTab = "opencode"; renderMcpModalTab(); });
 
     async function openMcpConfigModal() {
-      mcpConfigModal.classList.add("show");
+      openModal(mcpConfigModal, closeMcpModal);
       const pre = document.getElementById("mcpJsonPre");
       const skillBox = document.getElementById("mcpSkillPathsBox");
       pre.textContent = "Generating universal mcp.json…";
@@ -12136,9 +12226,7 @@
         · ${escHtml(formatBedFitText(qa))}
       `;
       if (out.comparison_png_url) {
-        const img = document.getElementById("cadComparisonPreviewImg");
-        img.src = cacheBustUrl(out.comparison_png_url);
-        img.onclick = () => openLightbox(img.src, "4-View Mesh Comparison");
+        setCadPreviewImage(out.comparison_png_url, "4-View Mesh Comparison", String(Date.now()));
         document.getElementById("cadComparisonBox").style.display = "flex";
       }
       const artBox = document.getElementById("cadArtifactLinks");
@@ -12222,6 +12310,17 @@
       showToast("Reply sent to agent", "Agent resumed working on your CAD model.", "ok");
     });
 
+    /** Show a render in the CAD preview. Polling repeats this call, so the image only reloads when it changed. */
+    function setCadPreviewImage(url, label, version) {
+      const compImg = document.getElementById("cadComparisonPreviewImg");
+      const shown = `${url}|${version}`;
+      if (compImg.dataset.shown !== shown) {
+        compImg.dataset.shown = shown;
+        compImg.src = cacheBustUrl(url);
+      }
+      compImg.onclick = () => openLightbox(compImg.src, label);
+    }
+
     // Cancel an active CAD agent job cleanly
     document.getElementById("btnCancelCadJob")?.addEventListener("click", async () => {
       if (!activeCadJobId) return;
@@ -12245,6 +12344,8 @@
       job: null,
       baseImg: null,
       baseName: "",
+      baseUrl: "",
+      saved: false, // the marks and notes on screen were already sent
       inkColor: "#ff1e2d",
       penWidth: 6,
       strokes: [],
@@ -12252,6 +12353,36 @@
       curStroke: null,
       lastPrompt: "",
     };
+
+    const CAD_PIN_INK = "#04131f";
+
+    /** A click or tap, rather than something drawn. A finger always moves a little. */
+    function isCadAnnotatePin(st) {
+      const span = (axis) => {
+        const v = st.pts.map(p => p[axis]);
+        return Math.max(...v) - Math.min(...v);
+      };
+      return st.pts.length === 1 || Math.max(span(0), span(1)) < st.width * 1.5;
+    }
+
+    function drawCadAnnotatePin(ctx, st, number, scale) {
+      const [x, y] = st.pts[0];
+      const radius = Math.max(13 * scale, st.width * 1.6);
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = st.color;
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, 2 * scale);
+      ctx.strokeStyle = CAD_PIN_INK;
+      ctx.stroke();
+      ctx.fillStyle = CAD_PIN_INK;
+      ctx.font = `800 ${Math.round(radius * 1.25)}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(number), x, y);
+    }
+
+    const cadAnnotateScale = () => Math.max(1, document.getElementById("cadAnnotateCanvas").width / 1000);
 
     function redrawCadAnnotateCanvas() {
       const canvas = document.getElementById("cadAnnotateCanvas");
@@ -12264,8 +12395,12 @@
       }
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      for (const st of cadAnnState.strokes) {
-        if (!st.pts || st.pts.length < 2) continue;
+      const scale = cadAnnotateScale();
+      for (const [i, st] of cadAnnState.strokes.entries()) {
+        if (isCadAnnotatePin(st)) {
+          drawCadAnnotatePin(ctx, st, i + 1, scale);
+          continue;
+        }
         ctx.strokeStyle = st.color;
         ctx.lineWidth = st.width;
         ctx.beginPath();
@@ -12277,24 +12412,34 @@
       }
     }
 
+    function resetCadAnnotateCanvas() {
+      const canvas = document.getElementById("cadAnnotateCanvas");
+      canvas.width = 1200;
+      canvas.height = 900;
+      Object.assign(cadAnnState, { baseImg: null, baseName: "", baseUrl: "", strokes: [], drawing: false, curStroke: null });
+      redrawCadAnnotateCanvas();
+    }
+
     function loadCadAnnotateRender(url, name) {
       const canvas = document.getElementById("cadAnnotateCanvas");
       const hint = document.getElementById("cadAnnotateHint");
       if (!canvas || !url) return;
-      cadAnnState.baseName = name || "";
-      cadAnnState.strokes = [];
+      resetCadAnnotateCanvas();
+      cadAnnState.baseUrl = url;
       if (hint) hint.textContent = `Loading ${name || "render"}…`;
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
+        if (cadAnnState.baseUrl !== url) return; // another render or job was opened meanwhile
         canvas.width = img.naturalWidth || 1200;
         canvas.height = img.naturalHeight || 900;
         cadAnnState.baseImg = img;
+        cadAnnState.baseName = name || "";
         redrawCadAnnotateCanvas();
-        if (hint) hint.textContent = `Loaded ${name || "render"} (${canvas.width}×${canvas.height} px) — circle areas to change, then describe edits below.`;
+        if (hint) hint.textContent = `${name || "Render"} (${canvas.width}×${canvas.height} px)`;
       };
       img.onerror = () => {
-        if (hint) hint.textContent = "Could not load render image.";
+        if (cadAnnState.baseUrl === url && hint) hint.textContent = "Could not load render image.";
       };
       img.src = cacheBustUrl(url);
     }
@@ -12306,8 +12451,9 @@
         return;
       }
       cadAnnState.job = targetJob;
-      cadAnnState.strokes = [];
       cadAnnState.lastPrompt = "";
+      cadAnnState.saved = false;
+      resetCadAnnotateCanvas();
 
       const modal = document.getElementById("cadAnnotateModal");
       const sel = document.getElementById("cadAnnotateImageSelect");
@@ -12367,25 +12513,41 @@
         opt.textContent = a.name;
         sel.appendChild(opt);
       });
-      modal.classList.add("show");
+      openModal(modal, requestCloseCadAnnotate);
       if (pngArts.length) {
         loadCadAnnotateRender(pngArts[0].url, pngArts[0].name);
+      } else {
+        document.getElementById("cadAnnotateHint").textContent = "This job has no render yet. You can still describe the change.";
       }
     }
 
     function closeCadAnnotateModal() {
-      document.getElementById("cadAnnotateModal")?.classList.remove("show");
+      closeModal(document.getElementById("cadAnnotateModal"));
+    }
+
+    /** Close, but ask first if marks or notes would be lost. */
+    function requestCloseCadAnnotate() {
+      const unsent = !cadAnnState.saved
+        && (cadAnnState.strokes.length > 0 || document.getElementById("cadAnnotateNotes").value.trim() !== "");
+      if (unsent && !window.confirm("Discard your marks and notes? They have not been sent.")) return;
+      closeCadAnnotateModal();
     }
 
     document.getElementById("btnOpenAnnotateFromPreview")?.addEventListener("click", () => openCadAnnotateModal(activeCadJobObj));
-    document.getElementById("btnCloseCadAnnotate")?.addEventListener("click", closeCadAnnotateModal);
+    document.getElementById("btnCloseCadAnnotate")?.addEventListener("click", requestCloseCadAnnotate);
     document.getElementById("cadAnnotateModal")?.addEventListener("click", (e) => {
-      if (e.target && e.target.id === "cadAnnotateModal") closeCadAnnotateModal();
+      if (e.target && e.target.id === "cadAnnotateModal") requestCloseCadAnnotate();
     });
+    document.getElementById("cadAnnotateNotes").addEventListener("input", () => { cadAnnState.saved = false; });
     document.getElementById("cadAnnotateImageSelect")?.addEventListener("change", (e) => {
       const sel = e.currentTarget;
       const opt = sel.options[sel.selectedIndex];
-      if (opt) loadCadAnnotateRender(opt.value, opt.dataset.name || opt.textContent);
+      if (!opt) return;
+      if (cadAnnState.strokes.length && !cadAnnState.saved && !window.confirm("Switch to another render? Your marks on this one will be removed.")) {
+        sel.value = cadAnnState.baseUrl;
+        return;
+      }
+      loadCadAnnotateRender(opt.value, opt.dataset.name || opt.textContent);
     });
     document.querySelectorAll(".cad-ink-btn").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -12421,13 +12583,14 @@
         canvas.setPointerCapture(ev.pointerId);
         cadAnnState.drawing = true;
         const pt = getPt(ev);
-        const strokeScale = Math.max(1, canvas.width / 1000);
         cadAnnState.curStroke = {
           color: cadAnnState.inkColor,
-          width: Math.max(3, Math.round(cadAnnState.penWidth * strokeScale)),
+          width: Math.max(3, Math.round(cadAnnState.penWidth * cadAnnotateScale())),
           pts: [pt],
         };
         cadAnnState.strokes.push(cadAnnState.curStroke);
+        cadAnnState.saved = false;
+        redrawCadAnnotateCanvas();
       });
       canvas.addEventListener("pointermove", (ev) => {
         if (!cadAnnState.drawing || !cadAnnState.curStroke) return;
@@ -12461,9 +12624,12 @@
         showToast("Add a Mark or Note", "Circle an area on the render and/or type the change you want.", "warn");
         return;
       }
+      // The server numbers marks by position, so tell the AI which pin carries which number in the notes
+      const pins = cadAnnState.strokes.flatMap((st, i) => isCadAnnotatePin(st)
+        ? [`Pin #${i + 1} on the picture is the dot at px [${st.pts[0].map(Math.round).join(", ")}].`] : []);
       const payload = {
         base_image: cadAnnState.baseName || "",
-        instructions: notes,
+        instructions: notes && pins.length ? `${notes}\n\n${pins.join("\n")}` : notes,
         annotated_png_base64: (hasMarks && canvas && canvas.width > 0) ? canvas.toDataURL("image/png") : "",
       };
       const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/request-changes`, {
@@ -12479,6 +12645,7 @@
       }
       const out = await res.json();
       cadAnnState.lastPrompt = out.change_prompt || "";
+      cadAnnState.saved = true;
       const nCallouts = Number(out.markup_report?.callout_count || 0);
       const resBox = document.getElementById("cadAnnotateResultBox");
       const copyBtn = document.getElementById("btnCopyChangePrompt");
@@ -12613,14 +12780,25 @@
         if (cadRev) cadRev.checked = Boolean(p.require_independent_review ?? true);
       } catch (_) {}
     }
-    async function saveWorkflowPreferences(patch) {
+    /** POST settings. Returns why they were not saved, or null when they were. */
+    async function postSettings(url, body) {
       try {
-        await fetch("/api/workflow/preferences", {
+        const res = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
+          body: JSON.stringify(body),
         });
-      } catch (_) {}
+        if (res.ok) return null;
+        if (res.status === 401 || res.status === 403) return "Sign in under Connections, or open Studio on the Mac it runs on.";
+        const err = await res.json().catch(() => ({}));
+        return typeof err.detail === "string" ? err.detail : `Studio answered HTTP ${res.status}.`;
+      } catch (_) {
+        return "Studio could not be reached.";
+      }
+    }
+    async function saveWorkflowPreferences(patch) {
+      const problem = await postSettings("/api/workflow/preferences", patch);
+      if (problem) showToast("Preferences were not saved", problem, "error", 7000);
     }
     document.getElementById("onboardDefaultNextStep")?.addEventListener("change", (e) => {
       saveWorkflowPreferences({ default_next_step: e.target.value });
@@ -12650,7 +12828,7 @@
         if (sysResp.status === 401) {
           authSignedIn = false;
           await fetchPublicConfig();
-          connectionsModal.classList.add("show");
+          openConnectionsModal();
           document.getElementById("connAuthDrawer").open = true;
           showToast("Authentication required", "Enter ORBITSCAN_API_TOKEN in Connections to sign in.", "warn", 6000);
           return;
@@ -12699,6 +12877,7 @@
 
       syncBrowserNotificationControls();
       syncOnboardingPrepHint();
+      restoreScanMode();
 
       // Auto-open 3-step onboarding wizard once on first visit (persisted in localStorage)
       try {
@@ -12734,7 +12913,7 @@
       });
 
       // Gentle background refresh when Mesh -> CAD or Extensions tab is open (only poll active/waiting jobs!)
-      extAutoPoll = setInterval(() => {
+      setInterval(() => {
         if (document.visibilityState !== "visible") return;
         if (activeTab === "extensions" && selectedExtId) {
           const ext = extensionsList.find(e => e.id === selectedExtId);

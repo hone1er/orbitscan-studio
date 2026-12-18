@@ -353,3 +353,166 @@ def test_ui_ux_audit_fixes_regression() -> None:
     # 5. Toast stack capped to avoid covering right-side forms
     toast_fn = _extract_js_function(idx_html, "showToast")
     assert "stack.children.length >= 3" in toast_fn
+
+
+def _run_node(js: str) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_scan_page_has_one_set_of_tabs() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for gone in ("workflow-bar", "wfStepSetup", "wfStepScan", "wfStepCad"):
+        assert gone not in html
+    for kept in ('id="tabBtnScan"', 'id="tabBtnCadAgent"', 'id="scanNextStepBar"'):
+        assert html.count(kept) == 1
+
+
+def test_dialogs_stack_and_escape_closes_only_the_top_one() -> None:
+    """Runs the shared dialog helpers in node with a small fake DOM."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    names = ("anyModalOpen", "openModal", "closeModal", "focusableIn", "handleModalKeydown")
+    js = r"""
+const assert = require("assert");
+const els = [];
+const el = (name, items = []) => {
+  const classes = new Set();
+  const e = {
+    name, items, style: {}, tabIndex: 0, isConnected: true,
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+    shown: () => classes.has("show"),
+    contains: (x) => x === e || items.includes(x),
+    querySelectorAll: () => items,
+    checkVisibility: () => true,
+    focus: () => { document.activeElement = e; },
+  };
+  els.push(e);
+  return e;
+};
+const document = {
+  activeElement: null,
+  querySelector: (sel) => { assert.strictEqual(sel, ".modal-backdrop.show"); return els.find((e) => e.shown()) || null; },
+};
+const modalStack = [];
+""" + "\n".join(_extract_js_function(html, name) for name in names) + r"""
+const key = (name, shiftKey = false) => {
+  const e = { key: name, shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
+  handleModalKeydown(e);
+  return e.prevented;
+};
+const guideButton = el("Setup Guide"), diagnose = el("diagnose"), next = el("next"), close = el("close");
+const setup = el("setup", [diagnose, next]), connections = el("connections", [close]);
+guideButton.focus();
+assert.strictEqual(anyModalOpen(), false);
+openModal(setup, () => closeModal(setup));
+assert.strictEqual(document.activeElement, setup);
+
+// Tab goes round inside the dialog in both directions
+key("Tab"); assert.strictEqual(document.activeElement, diagnose);
+assert.strictEqual(key("Tab"), false); // the browser moves it itself between two controls
+next.focus(); key("Tab"); assert.strictEqual(document.activeElement, diagnose);
+key("Tab", true); assert.strictEqual(document.activeElement, next);
+
+// A dialog opened from a dialog goes on top, and Escape closes only that one
+diagnose.focus();
+openModal(connections, () => closeModal(connections));
+assert(Number(connections.style.zIndex) > Number(setup.style.zIndex));
+key("Escape");
+assert.deepStrictEqual([connections.shown(), setup.shown(), document.activeElement.name], [false, true, "diagnose"]);
+key("Escape");
+assert.deepStrictEqual([anyModalOpen(), document.activeElement.name], [false, "Setup Guide"]);
+"""
+    _run_node(js)
+
+    # Every dialog goes through the helpers, so none can be left out of the stack
+    assert not re.search(r"""[mM]odal\w*\.classList\.(?:add|remove|toggle)\("show\"""", html.replace(
+        _extract_js_function(html, "openModal"), "").replace(_extract_js_function(html, "closeModal"), ""))
+
+
+def test_extension_reply_draft_survives_a_refresh() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    js = r"""
+const assert = require("assert");
+let input = null;
+const detail = { set innerHTML(html) { input = html.includes("extReplyInput") ? makeInput() : null; } };
+const makeInput = () => ({
+  value: "", style: {}, on: {}, selectionStart: 0, selectionEnd: 0, selectionDirection: "none",
+  addEventListener(type, fn) { this.on[type] = fn; },
+  focus() { document.activeElement = this; },
+  setSelectionRange(a, b, d) { Object.assign(this, { selectionStart: a, selectionEnd: b, selectionDirection: d }); },
+});
+const document = { activeElement: null, getElementById: (id) => (id === "extJobDetail" ? detail : input) };
+const extReplyDrafts = new Map();
+let extDetailShown = { jobId: null, html: "" };
+""" + "\n".join(_extract_js_function(html, name) for name in ("setExtJobDetail", "clearExtReplyDraft")) + r"""
+const page = (n) => `progress ${n} <textarea id="extReplyInput"></textarea>`;
+setExtJobDetail(page(1), "a");
+const first = input;
+first.focus(); first.value = "make it taller"; first.on.input(); first.setSelectionRange(5, 7, "forward");
+assert.strictEqual(setExtJobDetail(page(1), "a"), false); // nothing new, so nothing is replaced
+assert.strictEqual(input, first);
+setExtJobDetail(page(2), "a");
+assert.notStrictEqual(input, first);
+assert.strictEqual(document.activeElement, input);
+assert.deepStrictEqual([input.value, input.selectionStart, input.selectionEnd], ["make it taller", 5, 7]);
+setExtJobDetail(page(1), "b");
+assert.strictEqual(input.value, ""); // another job has its own draft
+setExtJobDetail(page(2), "a");
+assert.strictEqual(input.value, "make it taller");
+clearExtReplyDraft("a");
+setExtJobDetail(page(3), "a");
+assert.strictEqual(input.value, "");
+"""
+    _run_node(js)
+
+
+def test_cad_annotation_dialog_keeps_send_visible_and_reads_taps_as_pins() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert re.search(r"\.cad-annotate-body \{[^}]*overflow-y: auto", html)
+    assert '<label for="cadAnnotateNotes"' in html
+    _run_node(_extract_js_function(html, "isCadAnnotatePin") + r"""
+const assert = require("assert");
+const pin = (pts) => isCadAnnotatePin({ width: 10, pts });
+assert.strictEqual(pin([[50, 50]]), true);
+assert.strictEqual(pin([[50, 50], [54, 53]]), true); // a tap that slipped a little
+assert.strictEqual(pin([[50, 50], [90, 50]]), false);
+""")
+
+
+def test_phone_zoom_choices_and_starting_zoom() -> None:
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    clamp = re.search(r"^    const clampZoom = .*;$", html, re.M)
+    assert clamp
+    _run_node(clamp.group(0) + "\n" + "\n".join(
+        _extract_js_function(html, name) for name in ("zoomChoices", "startingZoom")) + r"""
+const assert = require("assert");
+const lens = { min: 1, max: 10 };
+assert.deepStrictEqual(zoomChoices(lens), [1, 1.5, 2]);
+assert.deepStrictEqual(zoomChoices({ min: 1, max: 1.8 }), [1, 1.5, 1.8]);
+assert.deepStrictEqual(zoomChoices({ min: 2, max: 8 }), [2]);
+for (const none of [undefined, { min: 1, max: 1 }]) assert.deepStrictEqual(zoomChoices(none), []);
+const start = (mode) => startingZoom(lens, mode, null);
+assert.deepStrictEqual(["standard", "macro", "xl_450", "handheld"].map(start), [1.5, 1.5, 1, 1]);
+assert.strictEqual(startingZoom(lens, "xl_450", 2), 2);
+assert.strictEqual(startingZoom(lens, "standard", 1), 1);
+assert.strictEqual(startingZoom({ min: 1, max: 1.2 }, "macro", null), 1.2);
+""")
+    # The mode values the test uses are the ones the page offers
+    modes = re.findall(r'value="([^"]+)"', _extract_select_block(html, "benchMatPresetSelect"))
+    assert sorted(modes) == ["handheld", "macro", "standard", "xl_450"]
+
+
+def test_phone_text_fields_do_not_make_safari_zoom_in() -> None:
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    css = html[: html.index("</style>")]
+    sizes = {}  # a later rule for the same selector wins, as in the browser
+    for selectors, size in re.findall(r"([^{};/]+)\{[^}]*font-size:\s*([\d.]+)px", css):
+        sizes.update({s.strip(): float(size) for s in selectors.split(",")})
+    fields = {s: px for s, px in sizes.items() if re.search(r"\b(?:input|select|textarea)$", s)}
+    assert fields and min(fields.values()) >= 16, fields
+    for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", html):
+        inline = re.search(r"font-size:\s*([\d.]+)px", tag)
+        assert inline is None or float(inline.group(1)) >= 16, tag
