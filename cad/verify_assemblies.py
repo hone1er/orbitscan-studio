@@ -1266,7 +1266,7 @@ def verify_autorig_xl(render_dir: Optional[Path] = None, step: float = 1.0) -> T
         "06_xl_iphone_cradle_landscape.stl": 1,
         "15_zero_hw_glide_ring_r64.stl": 1,
         "16_zero_hw_608_bushing_x2.stl": 2,
-        "18_xl_fastener_kit.stl": 150,
+        "18_xl_fastener_kit.stl": 149,
         "19_phone_clips_x4.stl": 4,
         "20_xl_cable_clip_set.stl": 20,
         "21_xl_pivot_washers.stl": 2,
