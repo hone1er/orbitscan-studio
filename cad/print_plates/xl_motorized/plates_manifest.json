@@ -481,7 +481,7 @@
       "filename": "plate_18.3mf",
       "size_kb": 67.4,
       "piece_count": 4,
-      "est_pla_grams": 170.7,
+      "est_pla_grams": 170.8,
       "max_z_mm": 38.0,
       "parts": [
         {
@@ -520,7 +520,7 @@
         {
           "filename": "21_xl_pivot_washers.stl",
           "qty_on_plate": 1,
-          "grams_each": 8.6,
+          "grams_each": 8.7,
           "dims_mm": [
             75.0,
             35.0,
@@ -534,15 +534,15 @@
       "plate": 19,
       "file": "cad/print_plates/xl_motorized/plate_19.3mf",
       "filename": "plate_19.3mf",
-      "size_kb": 81.2,
+      "size_kb": 82.3,
       "piece_count": 3,
-      "est_pla_grams": 146.9,
+      "est_pla_grams": 146.8,
       "max_z_mm": 44.0,
       "parts": [
         {
           "filename": "04b_xl_tower_stepper_pg.stl",
           "qty_on_plate": 1,
-          "grams_each": 109.9,
+          "grams_each": 109.7,
           "dims_mm": [
             114.0,
             173.8,

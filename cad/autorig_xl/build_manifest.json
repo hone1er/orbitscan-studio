@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0 XL Large-Part Edition (\u00d8520mm modular platter, \u00d8450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
+  "version": "0.2.0 XL Large-Part Edition (\u00d8520mm modular platter, \u00d8450mm scan zone, Coaxial Planetary NEMA 17 MG20 20:1 + KW11-3Z home switch)",
   "target_printer": "creality_ender3_v3",
   "target_bed_mm": [
     220.0,
@@ -13,7 +13,7 @@
   ],
   "turntable_gear_ratio": 5.125,
   "elevation_drive": "coaxial_planetary_nema17_stepper",
-  "elevation_gear_ratio": 10.0,
+  "elevation_gear_ratio": 20.0,
   "arm_radius_mm": 415.0,
   "platter_diameter_mm": 520.0,
   "clear_scan_zone_mm": 450.0,
@@ -35,14 +35,13 @@
     "max_yoke_vs_rig_15_to_65_mm3": 0.0,
     "min_cradle_desk_clearance_mm": 104.37,
     "max_cable_route_vs_platter_mm3": 0.0,
-    "tilt_holding_torque_nm_at_15deg": 2.53,
     "all_stls_watertight_on_reload": true,
     "all_stls_fit_220x220_bed": true,
     "status": "PASS"
   },
   "stl_count": 38,
   "total_printed_pieces_standard": 57,
-  "total_estimated_pla_grams": 2961.1,
+  "total_estimated_pla_grams": 2961.0,
   "total_estimated_pla_grams_silent_pro": 3090.0,
   "estimated_filament_cost_usd": 53.3,
   "estimated_filament_cost_usd_silent_pro": 55.62,
@@ -302,14 +301,14 @@
       "optional_nema17": false,
       "description": "-Y XL coaxial Planetary NEMA 17 tower (31\u00d731mm M3 + \u00d822.4mm pilot + 608ZZ seat + KW11-3Z 15\u00b0 home switch pocket)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 60.6,
-      "triangles": 4200,
+      "flat_overhang_mm2": 54.4,
+      "triangles": 4312,
       "dimensions_mm": [
         114.0,
         173.8,
         44.0
       ],
-      "est_pla_grams": 105.5
+      "est_pla_grams": 105.3
     },
     {
       "file": "cad/autorig_xl/stl/04c_xl_tower_idler.stl",
@@ -709,7 +708,7 @@
         35.0,
         10.2
       ],
-      "est_pla_grams": 6.0
+      "est_pla_grams": 6.1
     }
   ]
 }

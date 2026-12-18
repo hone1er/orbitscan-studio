@@ -4,13 +4,13 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 
 | Part | Amount | Where |
 | :--- | :---: | :--- |
-| NEMA 17 with 10:1 planetary gearbox, 8 mm shaft (STEPPERONLINE 17HS19-1684S-PG10 or MG10), with TMC2209 | 1 | tilt |
+| NEMA 17 with 20:1 planetary gearbox, 8 mm shaft (STEPPERONLINE 17HS19-1684S-MG20), with TMC2209 | 1 | tilt. Tower `04b` fits the MG series only. Before you buy, check the drawing on the shop page: four M4 holes on a 35 mm circle and a 25 mm round step |
 | Turntable motor: NEMA 17 (1.8°, 5 mm D-shaft) with TMC2209, recommended. 28BYJ-48 parts are also in the kit. | 1 | turntable |
 | KW11-3Z microswitch | 1 | tilt home position |
 | M3 × 20 socket head | 4 | shroud `13` and plate `01b` into the pedestal |
 | M3 × 16 flat head | 4 | NEMA 17 through `01b` and `01c` |
 | M3 × 10 flat head + nut | 2 | only for a 28BYJ-48 |
-| M3 × 10 | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
+| M4 × 12 socket head | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
 | M4 × 20 + nut | 4 | motor collar `14` to tower `04b` |
 | M2 × 16 | 2 | microswitch. They cut their own thread, so no nuts. |
 | M4 × 30 + nut | 1 | clamp in arm `05a` |
@@ -55,8 +55,8 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 
 ## 6. Fit the tilt motor
 
-1. Push a bushing `16` into the round seat of each tower. At `04b` it goes in from the **outside**, at `04c` from the **platter side**.
-2. Put the gearbox shaft through the bushing in tower `04b`, from the outside, and fix the gearbox with the 4 M3 × 10 screws.
+1. Push a bushing `16` into the round seat of tower `04c`, from the **platter side**. Tower `04b` gets no bushing, because the gearbox carries its own shaft.
+2. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
 3. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
 4. Screw in the microswitch with the 2 M2 × 16 screws.
 
@@ -68,7 +68,7 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 
 ## 8. Hang the arm
 
-1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the flat of the shaft facing the set screw.
+1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the empty keyway of the shaft facing the set screw.
 2. Put the thin pivot washer `21` on a `pivot_pin` and push the pin through the bushing in tower `04c` into the arm, from the outside. It clicks. The thick washer is only for the manual build.
 3. Tighten the clamp screw, then the set screw.
 
@@ -86,4 +86,4 @@ Close the pod lid `12` after wiring.
 
 ## Wire and test
 
-Follow `ASSEMBLY_AND_WIRING_GUIDE.md`. It is in the `docs` folder of the kit download, and in `docs/wiring/` in the repository. Check every voltage with a meter before you connect the controller. Take the phone out for the first tilt test: the motor can start in the wrong direction and is strong enough to break the arm.
+Follow `ASSEMBLY_AND_WIRING_GUIDE.md`. Do not skip the `PDN_UART` wire on the tilt driver: without it the arm can drop when the motor stops. It is in the `docs` folder of the kit download, and in `docs/wiring/` in the repository. Check every voltage with a meter before you connect the controller. Take the phone out for the first tilt test: the motor can start in the wrong direction and is strong enough to break the arm.

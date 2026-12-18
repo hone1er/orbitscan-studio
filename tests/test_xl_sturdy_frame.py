@@ -83,6 +83,23 @@ def test_socket_reaches_tower_foot_nuts() -> None:
                 assert _vol(socket, tower) < 0.05
 
 
+def test_tilt_gearmotor_bolts_to_its_tower() -> None:
+    """MG-series output face: Ø25 pilot and 4x M4 on a Ø35 circle. The tower once had a 31 x 31 mm pattern the motor lacks."""
+    tower, gm = xg.build_xl_tower_stepper_pg()[0], xg.xl_tilt_gearmotor()
+    for name, part in gm.items():
+        assert _vol(part, tower) < 0.05, name
+    # The heads bear on the wall, and an M4 x 12 goes 6.2 mm into holes that are 8 mm deep
+    assert _vol(gm["screws"].translate([0.0, -0.3, 0.0]), tower) > 4.0
+    # Turned 45 degrees, the screws must hit plastic: the holes are where the drawing puts them, not just anywhere
+    turned = gm["screws"].translate([0.0, 0.0, -Z_PIV]).rotate([0.0, 45.0, 0.0]).translate([0.0, 0.0, Z_PIV])
+    assert _vol(turned, tower) > 100.0
+
+
+def test_tilt_motor_torque_is_what_the_motor_gives_not_the_gearbox_limit() -> None:
+    lo, hi = xg.TILT_MOTOR["vref"]
+    assert 4.6 < xg.tilt_motor_torque_nm(lo) < xg.tilt_motor_torque_nm(hi) < xg.TILT_MOTOR["gearbox_limit_nm"]
+    assert xg.tilt_motor_torque_nm(2.5) <= 0.52 * 20.0 * 0.80 + 1e-9
+
 def test_pivot_washers_carry_the_pin_on_the_tower_wall() -> None:
     f = xg._xl_fasteners()
     y_w = X["pivot_washer_out_y"]

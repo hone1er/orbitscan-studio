@@ -30,13 +30,13 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 
 | Part | Amount | Where |
 | :--- | :---: | :--- |
-| NEMA 17 with 10:1 planetary gearbox, 8 mm shaft (STEPPERONLINE 17HS19-1684S-PG10 or MG10), with TMC2209 | 1 | tilt |
+| NEMA 17 with 20:1 planetary gearbox, 8 mm shaft (STEPPERONLINE 17HS19-1684S-MG20), with TMC2209 | 1 | tilt. Tower `04b` fits the MG series only. Before you buy, check the drawing on the shop page: four M4 holes on a 35 mm circle and a 25 mm round step |
 | Turntable motor: NEMA 17 (1.8°, 5 mm D-shaft) with TMC2209, recommended. 28BYJ-48 parts are also in the kit. | 1 | turntable |
 | KW11-3Z microswitch | 1 | tilt home position |
 | M3 × 20 socket head | 4 | shroud `13` and plate `01b` into the pedestal |
 | M3 × 16 flat head | 4 | NEMA 17 through `01b` and `01c` |
 | M3 × 10 flat head + nut | 2 | only for a 28BYJ-48 |
-| M3 × 10 | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
+| M4 × 12 socket head | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
 | M4 × 20 + nut | 4 | motor collar `14` to tower `04b` |
 | M2 × 16 | 2 | microswitch. They cut their own thread, so no nuts. |
 | M4 × 30 + nut | 1 | clamp in arm `05a` |
@@ -47,6 +47,8 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 
 ## Before you print
 
+**Look at tower `04b` first.** The gearbox needs four holes in a cross around the pivot, opposite holes 35 mm apart. Earlier towers have them in a square instead, and the motor does not fit. If yours is one of those, reprint `04b`.
+
 Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_pin`, and the kit came with one spare of each. If you have lost them, print `18_xl_fastener_kit.stl` again. The cable clips `20` are part of the manual kit. If yours came without them, print `20_xl_cable_clip_set.stl`.
 
 ## Take the manual turntable apart
@@ -54,7 +56,7 @@ Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_p
 To take a snap pin out, squeeze its split tip with pliers and push it back. Cut the tip off if you cannot reach it properly, and use a spare.
 
 1. Take the phone out. Have someone hold the arm, then pull both `lock_pin`s.
-2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushings in the towers. Keep the thin washer from `04c`; the thick one from `04b` is not used with the motor.
+2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushing in tower `04c`, and push the one in `04b` out from the platter side: the gearbox carries its own shaft. Keep the thin washer from `04c`; the thick one from `04b` is not used with the motor.
 3. Take out `center_pin` and lift the platter off in one piece, straight up. Two people make this easier.
 
 The frame, platter and rollers stay as they are.
@@ -68,14 +70,14 @@ The frame, platter and rollers stay as they are.
 3. Screw pod arm `07b` to the frame and the electronics pod `07` to its end.
 4. With a NEMA 17 turntable motor, peel off any rubber feet and press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
 5. Lower the platter back on while turning it a little, so the teeth mesh with the pinion. Turn it by hand: it should move freely, and the motor turns with it. Push a `center_pin` down through the cap.
-6. Put the gearbox shaft through the bushing in tower `04b`, from the outside, and fix the gearbox with the 4 M3 × 10 screws.
+6. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
 7. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
 8. Screw in the microswitch with the 2 M2 × 16 screws.
 9. Fit the light ring `11` to the arm if you want it, and press an M4 nut into the pocket in arm `05a`.
 
 ## Hang the arm
 
-1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the flat of the shaft facing the set screw.
+1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the empty keyway of the shaft facing the set screw.
 2. Put the thin pivot washer `21` on a `pivot_pin` and push the pin through the bushing in tower `04c` into the arm, from the outside. It clicks. The thick washer is only for the manual build.
 3. Tighten the clamp screw, then the set screw.
 
@@ -95,7 +97,7 @@ The clips and saddles of `20` hold one cable bundle, up to 9 mm thick, on the `0
 
 ## Wire and test
 
-Follow `ASSEMBLY_AND_WIRING_GUIDE.md`. It is in the `docs` folder of the kit download, and in `docs/wiring/` in the repository. Check every voltage with a meter before you connect the controller. Take the phone out for the first tilt test: the motor can start in the wrong direction and is strong enough to break the arm.
+Follow `ASSEMBLY_AND_WIRING_GUIDE.md`. Do not skip the `PDN_UART` wire on the tilt driver: without it the arm can drop when the motor stops. It is in the `docs` folder of the kit download, and in `docs/wiring/` in the repository. Check every voltage with a meter before you connect the controller. Take the phone out for the first tilt test: the motor can start in the wrong direction and is strong enough to break the arm.
 
 ## Other printer sizes
 

@@ -362,7 +362,6 @@ def assemble_xl(kit_id: str) -> Assembly:
         "tower+": ("04c_xl_tower_idler.stl", xg.build_xl_tower_idler()[0]),
         "glide ring": ("15_zero_hw_glide_ring_r64.stl", cg.build_zero_hw_glide_ring_r64().translate([0.0, 0.0, P["ball_center_z"] - 3.18])),
         "bushing platter": ("16_zero_hw_608_bushing_x2.stl", bush.translate([0.0, 0.0, P["bearing_shoulder_z"] + 0.05])),
-        "bushing tilt-": ("16_zero_hw_608_bushing_x2.stl", bush.rotate([90.0, 0.0, 0.0]).translate([0.0, -301.1, z_piv])),
         "bushing tilt+": ("16_zero_hw_608_bushing_x2.stl", bush.rotate([-90.0, 0.0, 0.0]).translate([0.0, 300.5, z_piv])),
         "hub": ("02a_xl_platter_hub_82t.stl", xg.build_xl_platter_hub_82t()[0]),
         "cap": ("02c_xl_platter_center_cap.stl", xg.build_xl_platter_center_cap()[0]),
@@ -374,6 +373,7 @@ def assemble_xl(kit_id: str) -> Assembly:
         "pivot washer+": ("21_xl_pivot_washers.stl", xg.build_xl_pivot_washer("04c").rotate([90.0, 0.0, 0.0]).translate([0.0, y_w, z_piv])),
     }
     if not motor:  # the gearbox takes this side in the motor build
+        T["bushing tilt-"] = ("16_zero_hw_608_bushing_x2.stl", bush.rotate([90.0, 0.0, 0.0]).translate([0.0, -301.1, z_piv]))
         T["pivot washer-"] = ("21_xl_pivot_washers.stl", xg.build_xl_pivot_washer("04b").rotate([-90.0, 0.0, 0.0]).translate([0.0, -y_w, z_piv]))
     stage = {"glide ring": 2, "bushing platter": 2, "hub": 3, "cap": 4, "bushing tilt-": 5, "bushing tilt+": 5, "pivot washer-": 8, "pivot washer+": 8}
     for n, body in zip(("pod --", "pod -+", "pod +-", "pod ++"), pods, strict=True):
@@ -734,7 +734,9 @@ def check_loads(rep: KitReport, asm: Assembly) -> None:
     xc = (arm_m * arm_c[0] + phone_m * phone_c[0]) / m
     torque = m * 1e-3 * G * abs(xc) * 1e-3  # N·m with the arm level
     if asm.kit_id.endswith("motorized"):
-        cap, what = (5.0, "MG10 gearbox 5.0 N·m") if xl else (2.45, "DS3225 servo 2.45 N·m")
+        vref = xg.TILT_MOTOR["vref"][0]  # what the motor gives at the lowest driver setting in the guide, not the gearbox's limit
+        xl_cap = xg.tilt_motor_torque_nm(vref)
+        cap, what = (xl_cap, f"MG20 gearmotor gives {xl_cap:.2f} N·m at Vref {vref:.2f} V") if xl else (2.45, "DS3225 servo 2.45 N·m")
         rep.add("Motor can hold the arm", torque * 1.5 <= cap, f"{torque:.2f} N·m needed, {what}", "1.5 times the load or more")
     r_lock = xg.XL_PARAMS["tilt_lock_r"] if xl else cg.PARAMS["tilt_lock_r"]
     r_pin = (7.9 if xl else 5.9) / 2.0

@@ -15,7 +15,7 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 
 | Build Variant | Beginner Visual Wiring Guide | Engineering Schematic (KiCad / IEEE) |
 |---|---|---|
-| **AutoRig XL Dual-Stepper** (2× TMC2209 + PG10/14 Elev + 12V 5A) | [PNG](beginner_wiring_xl_dual_stepper.png) · [SVG](beginner_wiring_xl_dual_stepper.svg) | [PNG](schematic_xl_dual_stepper.png) · [SVG](schematic_xl_dual_stepper.svg) |
+| **AutoRig XL Dual-Stepper** (2× TMC2209 + MG20 Elev + 12V 5A) | [PNG](beginner_wiring_xl_dual_stepper.png) · [SVG](beginner_wiring_xl_dual_stepper.svg) | [PNG](schematic_xl_dual_stepper.png) · [SVG](schematic_xl_dual_stepper.svg) |
 | **Silent Pro** (1.8° NEMA 17 + TMC2209 + 12V) | [PNG](beginner_wiring_silent_pro.png) · [SVG](beginner_wiring_silent_pro.svg) | [PNG](schematic_silent_pro_nema17.png) · [SVG](schematic_silent_pro_nema17.svg) |
 | **Standard** (28BYJ-48 + ULN2003 + 6.0V) | [PNG](beginner_wiring_standard.png) · [SVG](beginner_wiring_standard.svg) | [PNG](schematic_standard_28byj48.png) · [SVG](schematic_standard_28byj48.svg) |
 
@@ -31,7 +31,7 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 <details>
 <summary><strong>Expand Engineering-Grade Schematics (KiCad / IEEE Orthogonal)</strong></summary>
 
-#### AutoRig XL Dual-Stepper Schematic (2× TMC2209 + PG10/PG14 Elevation + KW11-3Z Home)
+#### AutoRig XL Dual-Stepper Schematic (2× TMC2209 + MG20 Elevation + KW11-3Z Home)
 ![Engineering Schematic — AutoRig XL Dual-Stepper](schematic_xl_dual_stepper.png)
 
 #### Silent Pro Schematic (1.8° NEMA 17 + TMC2209)
@@ -159,7 +159,7 @@ Follow the exact ESP32-WROOM-32 v0.2.0 GPIO pin map below (matches `firmware/esp
 
 ## AutoRig XL — Dual-TMC2209 Planetary NEMA 17 Wiring & Vref Guide
 
-The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with a geared **PG10 / PG14 Planetary NEMA 17** (`17HS19-1684S-PG10` or `MG10`, 1.68 A rated) driven by a second silent **TMC2209** stepstick and homed cleanly against a **KW11-3Z 15.0° elevation microswitch**.
+The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with a geared **MG20 Planetary NEMA 17** (`17HS19-1684S-MG20`, 20:1, 1.68 A rated) driven by a second silent **TMC2209** stepstick and homed cleanly against a **KW11-3Z 15.0° elevation microswitch**.
 
 > **KEY ELECTRICAL DIFFERENCE (SIMPLER POWER TREE!):**
 > AutoRig XL has **ZERO 6V buck converter**, **ZERO hobby servo**, and **ZERO `2200 µF` servo surge capacitor**. Everything runs off **ONE `12V 5A (60W)` DC power supply** (`DC-005` barrel jack `J1`) plus **ONE `5.0V` `MP1584EN` buck converter** (`U4`) for the ESP32 logic rail.
@@ -187,9 +187,9 @@ The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with 
 | `GPIO 26` | `TT_STEP` | **TMC2209 #1** (Turntable) `STEP` | `26 AWG` Blue |
 | `GPIO 25` | `TT_DIR` | **TMC2209 #1** (Turntable) `DIR` | `26 AWG` Green |
 | `GPIO 23` | `TT_EN_N` | **TMC2209 #1** (Turntable) `EN` (+ `R1 10 kΩ → 3V3`) | `26 AWG` Cyan · Active-LOW, driven HIGH at boot |
-| **`GPIO 18`** | **`EL_STEP`** | **TMC2209 #2** (Elevation PG10/14) `STEP` | `26 AWG` Indigo |
-| **`GPIO 22`** | **`EL_DIR`** | **TMC2209 #2** (Elevation PG10/14) `DIR` | `26 AWG` Purple |
-| **`GPIO 13`** | **`EL_EN_N`** | **TMC2209 #2** (Elevation PG10/14) `EN` (+ `R2 10 kΩ → 3V3`) | `26 AWG` Violet · Active-LOW, driven HIGH at boot |
+| **`GPIO 18`** | **`EL_STEP`** | **TMC2209 #2** (Elevation MG20) `STEP` | `26 AWG` Indigo |
+| **`GPIO 22`** | **`EL_DIR`** | **TMC2209 #2** (Elevation MG20) `DIR` | `26 AWG` Purple |
+| **`GPIO 13`** | **`EL_EN_N`** | **TMC2209 #2** (Elevation MG20) `EN` (+ `R2 10 kΩ → 3V3`) | `26 AWG` Violet · Active-LOW, driven HIGH at boot |
 | **`GPIO 14`** | **`ELEV_HOME`** | **KW11-3Z 15.0° Home Microswitch `NO`** + **`C4 100 nF → GND`** | `26 AWG` Amber · `COM → GND`; internal `INPUT_PULLUP` (active-LOW) |
 | `GPIO 27` | `START_BTN` | **Ø12 mm Start Scan Push Button** `Pin 1` (`Pin 2 → GND`) | `26 AWG` Teal · `INPUT_PULLUP` (short: Start, long ≥1.5s: Abort/Home) |
 | `GPIO 16/17/19/21` | `LED_TOP/RIGHT/BOT/LEFT` | Optional 4-LED Photometric Stereo Ring (`2N2222A` / MOSFET) | `26 AWG` Green · Default **OFF (`0x00`)** at boot |
@@ -201,7 +201,7 @@ The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with 
 4. Solder or bridge **`C4` (`100 nF` / `0.1 µF` ceramic capacitor)** directly between **`GPIO 14`** and **`GND`** as close to the ESP32 header as possible to suppress stepper PWM / EMI false triggers on the homing line.
 5. Verify with a multimeter in continuity mode before power-on: `COM ↔ NO` should read **OPEN** when the lever is relaxed and **SHORT (`< 1 Ω`)** when depressed.
 
-### Step-by-Step TMC2209 #2 (`17HS19-1684S-PG10`) & #1 `Vref` Calibration Procedure
+### Step-by-Step TMC2209 #2 (`17HS19-1684S-MG20`) & #1 `Vref` Calibration Procedure
 
 Standard BigTreeTech / generic TMC2209 v1.2 stepsticks use **`Rsense = 0.11 Ω`** sense resistors, where RMS motor phase current is:
 
@@ -217,16 +217,17 @@ Irms ≈ Vref × 0.71      (equivalently, Vref ≈ Irms / 0.71)
 4. **Calibrate TMC2209 #1 (Turntable 1.8° NEMA 17):**
    - Touch the **red probe** to the tiny brass **Vref potentiometer** (or `VREF` test pad) on **TMC2209 #1 (`U2`)**.
    - Turn gently with an insulated/ceramic screwdriver until you read **`0.85–1.00 V`** (`Irms ≈ 0.60–0.71 A` — cool, whisper-quiet StealthChop2).
-5. **Calibrate TMC2209 #2 (Elevation Planetary `17HS19-1684S-PG10`, 1.68 A rated):**
+5. **Calibrate TMC2209 #2 (Elevation Planetary `17HS19-1684S-MG20`, 1.68 A rated):**
    - Move the **red probe** to the brass **Vref potentiometer** on **TMC2209 #2 (`U3`)**.
-   - Adjust slowly until you read **`1.20–1.40 V`** (`Irms ≈ 0.85–1.00 A`, which is **~55% of the `1.68 A` motor rating**).
-   - At `1.20–1.40 V`, the planetary NEMA 17 runs cool without active fan cooling while delivering **`2.5–3.0+ N·m`** of rock-solid, zero-jitter elevation torque through the PG10/PG14 gearbox!
+   - Adjust slowly until you read **`1.35–1.45 V`** (`Irms ≈ 0.95–1.03 A`, about 60% of the `1.68 A` motor rating).
+   - That gives about **4.7–5.1 N·m** at the arm, worked out from the vendor's figures. The arm needs 3.1 N·m, so do not go lower. Fit the heatsink on the driver.
+   - Connect the **`PDN_UART`** pin (marked `PDN` or `UART`) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts the current whenever the motor stops, and the arm can drop while a photo is taken.
 6. **Power OFF completely** (unplug the `12V 5A` PSU and wait 5 seconds for `C1`/`C2`/`C3` to discharge).
 7. Plug in both NEMA 17 motor harnesses (`Coil A → 1A/1B`, `Coil B → 2A/2B`), confirm **`VIO = MS1 = MS2 = 3.3V`** on both drivers, confirm **USB-C is unplugged**, and power on!
 
 ### MANDATORY First-Home Direction Check (No Phone Mounted!)
 
-> **CRITICAL SAFETY CHECK:** NEMA 17 coil-pair polarity is a 50/50 coin flip across wire harnesses. A 3.0+ N·m planetary gearbox seeking in the wrong direction will drive UP past 65° and damage printed yoke parts instead of stalling like a hobby servo. **Always run this 5-second direction check before your very first Home!**
+> **CRITICAL SAFETY CHECK:** NEMA 17 coil-pair polarity is a 50/50 coin flip across wire harnesses. A 5 N·m planetary gearbox seeking in the wrong direction will drive UP past 65° and damage printed yoke parts instead of stalling like a hobby servo. **Always run this 5-second direction check before your very first Home!**
 
 1. **Remove your iPhone** from the cradle and keep one hand near **Stop** (or the 12 V DC barrel plug).
 2. In OrbitScan Studio's *Arm Home Required* banner (or Connections modal), click **`Test -2° Probe`** (which sends `POST /api/rig/jog {"arm_probe_deg": -2.0}` → firmware `POST /move {"arm_probe_deg": -2.0}`, strictly bounded to `±3°` at a gentle `3°/s`).

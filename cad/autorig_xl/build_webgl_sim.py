@@ -3,7 +3,7 @@
 
 Imports the exact assembled Manifold3D geometry from `generate_autorig_xl.py` (guaranteeing true-to-CAD
 Ø520 mm modular platter, six printed platter rollers, coaxial towers, All-Metal Planetary
-NEMA 17 PG10 elevation drive + KW11-3Z 15° home switch, 415 mm 3-piece U-yoke arms with keyed Ø8 mm
+NEMA 17 MG20 elevation drive + KW11-3Z 15° home switch, 415 mm 3-piece U-yoke arms with keyed Ø8 mm
 D-shaft clamping hub, Landscape iPhone 17 Pro cradle, outboard Start Scan button pod, and a 438 mm
 large plastic part inside the Ø450 mm scan zone), packs the meshes as gzipped 0.05 mm-quantized binary
 buffers, and writes `cad/autorig_xl/autorig_xl_animation.html`.

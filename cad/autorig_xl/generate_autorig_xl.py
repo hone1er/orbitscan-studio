@@ -15,11 +15,11 @@ support-free on popular 220 x 220 mm+ 3D printers (Bambu Lab, Prusa, Creality, V
       * `02c_xl_platter_center_cap.stl`: bevelled centre cap that holds all eight inner tips down.
       * `04d_xl_perimeter_roller_pod_*.stl` and `04a2` outer rails: six rollers at R=215 mm, one every 60°. They are
         printed in three diameters, so the working gap can be set to suit the real print.
-  - Coaxial Dual-Tower Gantry w/ Factory All-Metal Planetary-Geared NEMA 17 (`PG10` 10:1 / `PG14` 13.73:1):
+  - Coaxial Dual-Tower Gantry w/ Factory All-Metal Planetary-Geared NEMA 17 (STEPPERONLINE `MG20`, 20:1):
       * `04a1_xl_rail_inner_x2.stl` & `04a2_xl_rail_outer_x2.stl`: Modular half-lap outrigger rails
         positioning the dual arched towers at Y = ±300 mm inner face (+40 mm outside the Ø520 mm platter!).
       * `04b_xl_tower_stepper_pg.stl` & `04c_xl_tower_idler.stl`: Coaxial dual-608ZZ arched towers (pivot at
-        X=0, Z=135 mm). `-Y` tower mounts a standard 42×42 mm Planetary NEMA 17 (`PG10`/`PG14`, 3.0+ N·m)
+        X=0, Z=135 mm). `-Y` tower mounts a 42×42 mm MG-series Planetary NEMA 17 (`17HS19-1684S-MG20`)
         directly coaxial on the pivot axis (31×31 mm M3 pattern + Ø22.4 mm pilot bore + coaxial 608ZZ radial
         bearing seat) plus an integral `KW11-3Z` 15.0° home microswitch pocket!
       * `14_xl_nema17_rear_collar.stl`: Bolted rear motor support cradle / trim collar for the planetary NEMA 17.
@@ -102,13 +102,17 @@ XL_PARAMS = {
     # Outboard Electronics Pod Extension (keeps Start Scan button 100% clear outside Ø520 mm platter!)
     "pod_world_x": 268.0,              # Pod spans X=[268..338] (+8mm radial clearance outside R=260!)
 
-    # Dual-Tower Coaxial Gantry w/ All-Metal Planetary-Geared NEMA 17 (STEPPERONLINE MG10 5.0 N·m / PG14!)
+    # Dual-Tower Coaxial Gantry w/ All-Metal Planetary-Geared NEMA 17 (STEPPERONLINE 17HS19-1684S-MG20)
     "tower_inner_y": 300.0,            # Inner face of ±Y towers (Y = ±300.0 mm)
     "tower_outer_y": 314.0,            # +Y idler tower outer face (14mm thick)
     "stepper_tower_outer_y": 310.0,    # -Y planetary stepper tower outer face (10mm thick: 2mm pilot + 7mm 608ZZ + 1mm retaining lip!)
     "tower_center_y": 307.0,
     "pivot_z": 135.0,                  # Coaxial planetary NEMA 17 + dual-608ZZ pivot axis (X=0, Z=135mm)
-    "elev_gear_ratio": 10.0,           # Default STEPPERONLINE 17HS19-1684S-MG10 (10:1, 5.0 N·m cont / 10.0 N·m peak; supports PG14!)
+    "elev_gear_ratio": 20.0,           # STEPPERONLINE 17HS19-1684S-MG20
+    "gearbox_pilot_r": 12.5,           # MG-series output face (drawing of the same gearbox, TQMG17-G20): Ø25 × 2 pilot,
+    "gearbox_bolt_r": 17.5,            # 4× M4, 8 mm deep, on a Ø35 circle in line with the sides of the 42 mm body
+    "gearbox_len": 51.0,
+    "gearbox_motor_len": 48.0,
     "elev_home_sw_xz": (-34.0, 108.5), # KW11-3Z 15.0° home microswitch body center (20.0 x 10.6 x 6.5 mm, M2 mounts)
     "collar_bolt_x": 28.0,             # 4x M4 rear motor collar bolts at (X=±28, Z=135±18)
     "collar_bolt_dz": 18.0,
@@ -147,6 +151,42 @@ XL_PARAMS = {
     "pivot_washer_r": 17.5,
     "pivot_washer_out_y": 318.0,
 }
+
+
+# What the tilt motor can do, from the vendor's figures for the 17HS19-1684S-MG20
+TILT_MOTOR = {
+    "holding_nm": 0.52,        # motor alone, at its rated current
+    "rated_a": 1.68,
+    "efficiency": 0.80,
+    "gearbox_limit_nm": 10.0,
+    "vref": (1.35, 1.45),      # driver setting in the wiring guide, 0.11 ohm TMC2209 module
+}
+
+
+def tilt_motor_torque_nm(vref: float) -> float:
+    """Torque at the arm for a TMC2209 reference voltage: the gearbox's own limit is not what the motor delivers."""
+    i_rms = vref / math.sqrt(2.0)
+    motor = TILT_MOTOR["holding_nm"] * min(1.0, i_rms / TILT_MOTOR["rated_a"])
+    return min(TILT_MOTOR["gearbox_limit_nm"], motor * XL_PARAMS["elev_gear_ratio"] * TILT_MOTOR["efficiency"])
+
+
+def xl_tilt_gearmotor() -> Dict[str, m3d.Manifold]:
+    """Stand-in for the 17HS19-1684S-MG20 on tower 04b, with its real output face, and its four M4 × 12 screws.
+    The key is left out: the clamp in 05a holds the bare shaft and its set screw sits in the keyway."""
+    y0, z_piv, length = -XL_PARAMS["stepper_tower_outer_y"], XL_PARAMS["pivot_z"], XL_PARAMS["gearbox_len"] + XL_PARAMS["gearbox_motor_len"]
+
+    def cyl(r: float, y_a: float, y_b: float, x: float = 0.0, z: float = 0.0) -> m3d.Manifold:
+        return m3d.Manifold.cylinder(y_b - y_a, r, r, quality=40).rotate([-90.0, 0.0, 0.0]).translate([x, y0 + y_a, z_piv + z])
+
+    r_b = XL_PARAMS["gearbox_bolt_r"]
+    spots = ((r_b, 0.0), (-r_b, 0.0), (0.0, r_b), (0.0, -r_b))
+    seat = 5.8  # the screw heads sit 4.2 mm deep in the 10 mm wall
+    return {
+        "body": m3d.Manifold.cube([42.3, length, 42.3], center=True).translate([0.0, y0 - length / 2.0, z_piv]),
+        "pilot": cyl(XL_PARAMS["gearbox_pilot_r"], 0.0, 2.0) + cyl(5.0, 0.0, 3.5),
+        "shaft": cyl(4.0, 0.0, 21.5),
+        "screws": compact.union_all([cyl(2.0, 0.05, seat, x, z) + cyl(3.5, seat, seat + 4.0, x, z) for x, z in spots]),
+    }
 
 
 def _m4_flush_stack_cuts(x: float, y: float, upper: bool) -> List[m3d.Manifold]:
@@ -563,9 +603,9 @@ def _build_xl_arched_tower_blank(
 
 
 def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 04b (-Y XL Planetary NEMA 17 Coaxial Tower): Mounts a standard 42×42 mm All-Metal
-    Planetary-Geared NEMA 17 (`PG10`/`PG14`) directly coaxial on (X=0, Z=135 mm) with 31×31 mm M3
-    bolt pattern, Ø22.4 mm NEMA pilot bore + coaxial 608ZZ radial bearing seat, 4× M4 rear support
+    """Part 04b (-Y XL Planetary NEMA 17 Coaxial Tower): Mounts a 42×42 mm MG-series
+    Planetary-Geared NEMA 17 (`17HS19-1684S-MG20`) directly coaxial on (X=0, Z=135 mm) with 4× M4 on a
+    Ø35 mm circle, a Ø25.5 mm pilot recess + a coaxial 608 bushing seat for the manual kit, 4× M4 rear support
     collar mounts, and an integral `KW11-3Z` 15.0° home microswitch pocket!
     Prints 100% flat on its outer face Y=-310.0 (0.0 mm² overhang!).
     """
@@ -619,24 +659,19 @@ def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
         .rotate([90.0, 0.0, 0.0])
         .translate([0.0, y_in + 0.05, z_piv])
     )
-    cuts.append(
-        m3d.Manifold.cylinder(3.0, 11.22, 11.22, quality=56)
-        .rotate([90.0, 0.0, 0.0])
-        .translate([0.0, y_out + 2.4, z_piv])
-    )
-    # Standard NEMA 17 / MG10 31.0 × 31.0 mm M3/M4 thru-holes (±15.5, 135 ± 15.5) WITH 4.2mm deep INNER counterbores
-    # (faces UP during flat print on Y=-310 -> 0.0mm² overhang; recesses bolt heads strictly below Y=-300 -> 0.0mm³ vs 05a!)
-    for bx in (-15.5, 15.5):
-        for bz in (z_piv - 15.5, z_piv + 15.5):
+    # Recess for the gearbox's Ø25 × 2 pilot, with a 45° ceiling down to the bushing seat (no flat overhang)
+    r_rec = XL_PARAMS["gearbox_pilot_r"] + 0.25
+    recess = m3d.Manifold.cylinder(2.7, r_rec, r_rec, quality=56) + m3d.Manifold.cylinder(
+        r_rec - 11.1, r_rec, 11.1, quality=56).translate([0.0, 0.0, 2.69])
+    cuts.append(recess.rotate([-90.0, 0.0, 0.0]).translate([0.0, y_out - 0.6, z_piv]))
+    # 4× M4 into the gearbox face, heads 4.2 mm deep in the inner face (faces UP during print; clear of 05a)
+    r_b = XL_PARAMS["gearbox_bolt_r"]
+    for bx, dz in ((r_b, 0.0), (-r_b, 0.0), (0.0, r_b), (0.0, -r_b)):
+        for length, r_h, y_top in ((wall_t + 6.0, 2.2, y_in + 3.0), (5.0, 3.9, y_in + 0.8)):
             cuts.append(
-                m3d.Manifold.cylinder(wall_t + 6.0, 2.15, 2.15, quality=24)
+                m3d.Manifold.cylinder(length, r_h, r_h, quality=24)
                 .rotate([90.0, 0.0, 0.0])
-                .translate([bx, y_in + 3.0, bz])
-            )
-            cuts.append(
-                m3d.Manifold.cylinder(5.0, 3.85, 3.85, quality=24)
-                .rotate([90.0, 0.0, 0.0])
-                .translate([bx, y_in + 0.8, bz])
+                .translate([bx, y_top, z_piv + dz])
             )
     # 4× M4 mounting thru-holes for 14_xl_nema17_rear_collar at (X=±28.0, Z=135.0 ± 18.0) WITH 4.2mm deep INNER counterbores!
     for bx in (-cb_x, cb_x):
@@ -738,7 +773,7 @@ def build_xl_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
     """Part 14_xl: Heavy-duty Bolted Rear Support Cradle & Trim Collar for the coaxial 42.3×42.3 mm
-    Planetary NEMA 17 (PG10/PG14) on `04b_xl_tower_stepper_pg`. Bolts to 4× M4 tower holes at
+    Planetary NEMA 17 (MG series) on `04b_xl_tower_stepper_pg`. Bolts to 4× M4 tower holes at
     (X=±28, Z=135±18) and cradles the planetary gearbox with open top/bottom thermal vents!
     Prints flat on its flange face (0.0 mm² overhang!).
     """
@@ -805,7 +840,7 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
     # cleanly by ~1.1mm at 15.0°, stays +1.6mm clear of switch body, and clears plunger completely by 18.0°!
     home_cam = compact.rounded_rect_prism(10.0, 13.0, 26.0, r=3.0, z0=0.0, segs=6).translate([-32.5, -22.1, 0.0])
 
-    # Universal Ø8.18mm clamping bore (works with BOTH MG10 keyed Ø8mm shaft & PG14 D-flat Ø8mm shaft!)
+    # Universal Ø8.18mm clamping bore (keyed Ø8mm shaft with its key taken out: the set screw sits in the keyway)
     d_bore = m3d.Manifold.cylinder(42.0, 4.09, 4.09, quality=48).translate([0.0, 0.0, -2.0])
 
     # Self-supporting octagonal M4 holes (vertex-up -> 0.0 mm² flat overhang!)
@@ -1186,15 +1221,15 @@ def xl_cable_clip_spots() -> Tuple[Dict[str, m3d.Manifold], Dict[str, m3d.Manifo
 def build_xl_pivot_washer(tower: str) -> m3d.Manifold:
     """Printed Ø35 pivot washer, flat on the bed. The pivot pin head bears on it and it bears on the tower's outer face,
     so pulling the arm inward loads the tower wall and not the bushing (the 04b bushing used to push out through its
-    1 mm lip). '04b': 8 mm thick, with a spigot that fills the old pin-head recess and keeps the bushing in its seat.
+    1 mm lip). '04b': 8 mm thick, with a spigot that fills the gearbox recess and keeps the bushing in its seat.
     '04c': 4 mm thick. Both outer faces end at |Y| = 318, so one pivot pin length fits both towers.
     """
     r, out_y = XL_PARAMS["pivot_washer_r"], XL_PARAMS["pivot_washer_out_y"]
     t = out_y - (XL_PARAMS["stepper_tower_outer_y"] if tower == "04b" else XL_PARAMS["tower_outer_y"])
     prof = [(4.2, 0.0), (r - 0.6, 0.0), (r, 0.6), (r, t - 0.8), (r - 0.8, t), (4.2, t)]
     if tower == "04b":
-        # Spigot: Ø22.0 in the Ø22.44 recess, 2.2 long, stops 0.2 mm short of the bushing
-        prof = [(4.2, 0.0), (r - 0.6, 0.0), (r, 0.6), (r, t - 0.8), (r - 0.8, t), (11.0, t), (11.0, t + 1.8), (10.6, t + 2.2), (4.2, t + 2.2)]
+        # Spigot: Ø25.0 in the Ø25.5 gearbox recess, 2.2 long, stops 0.2 mm short of the bushing
+        prof = [(4.2, 0.0), (r - 0.6, 0.0), (r, 0.6), (r, t - 0.8), (r - 0.8, t), (12.5, t), (12.5, t + 1.8), (12.1, t + 2.2), (4.2, t + 2.2)]
     return compact.revolve_profile(prof, segments=96)
 
 
@@ -1381,35 +1416,21 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         assert float((wheels ^ platter_full_asm).volume()) < 0.05, f"Ø{dia} rollers collide with the platter!"
         roller_gaps[dia] = round(XL_PARAMS["platter_deck_bot_z"] - wheels.bounding_box()[5], 3)
 
-    # 4. Virtual Coaxial Planetary NEMA 17 (42.3×42.3×78mm) + Ø22mm pilot + 608ZZ + Ø8mm D-shaft + KW11-3Z home switch!
+    # 4. Tilt gearmotor with its real output face + KW11-3Z home switch. The gearbox carries its own shaft: no bushing here.
     z_piv = XL_PARAMS["pivot_z"]
-    y_out_pg = -XL_PARAMS["stepper_tower_outer_y"]  # -310.0
     y_in_pg = -XL_PARAMS["tower_inner_y"]           # -300.0
     sw_x, sw_z = XL_PARAMS["elev_home_sw_xz"]
-    v_pg_body = m3d.Manifold.cube([42.3, 78.0, 42.3], center=True).translate([0.0, y_out_pg - 39.0, z_piv])
-    v_pg_pilot = m3d.Manifold.cylinder(2.0, 11.0, 11.0, quality=40).rotate([-90.0, 0.0, 0.0]).translate([0.0, y_out_pg, z_piv])
-    v_pg_608 = (
-        m3d.Manifold.cylinder(7.0, 11.0, 11.0, quality=40)
-        - m3d.Manifold.cylinder(9.0, 4.0, 4.0, quality=28).translate([0.0, 0.0, -1.0])
-    ).rotate([-90.0, 0.0, 0.0]).translate([0.0, y_out_pg + 2.0, z_piv])
-    # Hardened Ø8.0mm steel D-shaft (20.0mm from flange -310.0 -> -290.0; D-flat 7.5mm across flat on +Z side!)
-    # Under rotate([-90, 0, 0]), local -Y maps to +Z!
-    v_pg_shaft = (
-        m3d.Manifold.cylinder(20.0, 4.0, 4.0, quality=40)
-        - m3d.Manifold.cube([10.0, 4.0, 14.0], center=True).translate([0.0, -(3.5 + 2.0), 14.0])
-    ).rotate([-90.0, 0.0, 0.0]).translate([0.0, y_out_pg, z_piv])
+    gm = xl_tilt_gearmotor()
     v_kw11_body = m3d.Manifold.cube([20.0, 6.5, 10.6], center=True).translate([sw_x, y_in_pg + 13.3, sw_z])
 
-    assert float((v_pg_body ^ tower_pg_asm).volume()) < 0.05, "Planetary NEMA 17 body collides with -Y tower!"
-    assert float((v_pg_body ^ rear_collar_asm).volume()) < 0.05, "Planetary NEMA 17 body collides with rear collar!"
-    assert float((v_pg_pilot ^ tower_pg_asm).volume()) < 0.05, "Planetary NEMA 17 pilot collides with -Y tower!"
-    assert float((v_pg_608 ^ tower_pg_asm).volume()) < 0.05, "Coaxial 608ZZ collides with -Y tower!"
-    assert float((v_pg_shaft ^ tower_pg_asm).volume()) < 0.05, "Ø8mm D-shaft collides with -Y tower!"
-    assert float((v_pg_shaft ^ arms_asm).volume()) < 0.05, "Ø8mm D-shaft collides with 05a keyed clamping bore!"
+    for nm, mf in gm.items():
+        assert float((mf ^ (tower_pg_asm + rear_collar_asm)).volume()) < 0.05, f"Tilt gearmotor {nm} does not fit tower 04b and its collar!"
+    assert float(((gm["shaft"] + gm["pilot"] + gm["screws"]) ^ arms_asm).volume()) < 0.05, "Gearbox shaft or screws collide with 05a!"
+    assert float((gm["screws"].translate([0.0, -0.3, 0.0]) ^ tower_pg_asm).volume()) > 4.0, "Gearbox screw heads do not bear on tower 04b!"
     assert float((v_kw11_body ^ tower_pg_asm).volume()) < 0.05, "KW11-3Z switch collides with tower pocket!"
 
     # 5. Dynamic 360° Ø520mm platter + 82T/16T pinion + shroud + 4x rollers + all static chassis!
-    static_rig = compact.union_all([m for _, m in static_named] + [v_pg_body, v_pg_pilot, v_pg_608, v_kw11_body])
+    static_rig = compact.union_all([m for _, m in static_named] + [gm["body"], gm["pilot"], gm["screws"], v_kw11_body])
     cx_m = compact.PARAMS["gear_center_dist"]
     max_platter_static_ov = 0.0
     max_platter_pinion_ov = 0.0
@@ -1466,15 +1487,6 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         y_rot = yoke_full_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev, 0.0]).translate([0.0, 0.0, z_piv])
         assert float((moved_clips ^ (static_rig + platter_full_asm + clips_frame_all)).volume()) < 0.05, f"Arm cable clips hit the rig at {elev}°!"
         assert float((y_rot ^ clips_frame_all).volume()) < 0.05, f"Yoke hits a tower cable clip at {elev}°!"
-
-    # 6c. Holding torque the tilt motor needs at 15° (arm nearly level), PLA at the plate fill, phone 240 g
-    def _moment_nm(mf: m3d.Manifold, grams_per_mm3: float) -> float:
-        tm = compact.manifold_to_trimesh(mf.translate([0.0, 0.0, -z_piv]).rotate([0.0, 15.0, 0.0]))
-        return float(tm.volume) * grams_per_mm3 / 1000.0 * 9.81 * abs(float(tm.center_mass[0])) / 1000.0
-    pla_fill = 0.42 * 1.24e-3
-    tilt_torque_nm = sum(_moment_nm(m, pla_fill) for m in (arms_asm, crossbar_asm, cradle_asm, optical_ring_asm))
-    tilt_torque_nm += 0.240 * 9.81 * XL_PARAMS["arm_radius_mm"] * math.cos(math.radians(15.0)) / 1000.0
-    assert tilt_torque_nm < 4.0, f"Yoke needs {tilt_torque_nm:.2f} N·m at 15°: too close to the 5 N·m of the MG10 gearmotor!"
 
     # 6b. A 7 mm socket (11 mm across) reaches every tower-foot nut, for those who bolt the feet
     z_foot_top = 18.2 + XL_PARAMS["tower_foot_t"]
@@ -1612,7 +1624,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     max_part_z = max(p["dimensions_mm"][2] for p in report_parts)
 
     summary = {
-        "version": "0.2.0 XL Large-Part Edition (Ø520mm modular platter, Ø450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
+        "version": "0.2.0 XL Large-Part Edition (Ø520mm modular platter, Ø450mm scan zone, Coaxial Planetary NEMA 17 MG20 20:1 + KW11-3Z home switch)",
         "target_printer": printer_id,
         "target_bed_mm": [bed_x, bed_y, bed_z],
         "max_stl_footprint_mm": [max_part_x, max_part_y, max_part_z],
@@ -1636,7 +1648,6 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
             "max_yoke_vs_rig_15_to_65_mm3": round(max_yoke_ov, 4),
             "min_cradle_desk_clearance_mm": round(min_yoke_z, 2),
             "max_cable_route_vs_platter_mm3": round(max_cable_ov, 4),
-            "tilt_holding_torque_nm_at_15deg": round(tilt_torque_nm, 2),
             "all_stls_watertight_on_reload": True,
             "all_stls_fit_220x220_bed": True,
             "status": "PASS",
