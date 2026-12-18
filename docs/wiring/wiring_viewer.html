@@ -653,7 +653,7 @@
 <text x="1438" y="47" text-anchor="middle" font-size="13.5" font-weight="800" fill="#38BDF8">AUTORIG XL · DUAL NEMA 17</text>
 <rect x="28" y="102" width="520" height="62" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.2"/>
 <text x="44" y="128" font-size="13.2" font-weight="900" fill="#991B1B">⚠ STEP 2 FIRST: DIAL 5V BUCK &amp; BOTH VREFS BEFORE LOAD!</text>
-<text x="44" y="150" font-size="11.5" font-weight="600" fill="#334155">Set MP1584=5.00V, TMC #1 Vref≈0.9V, TMC #2 Vref≈1.3V BEFORE 12V!</text>
+<text x="44" y="150" font-size="11.5" font-weight="600" fill="#334155">Set MP1584=5.00V, TMC #1 Vref≈0.9V, TMC #2 Vref≈1.4V BEFORE 12V!</text>
 <rect x="564" y="102" width="496" height="62" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2.2"/>
 <text x="580" y="128" font-size="13.2" font-weight="900" fill="#5B21B6">⚡ CRITICAL: VIO + MS1 + MS2 → 3V3 ON BOTH TMC2209s!</text>
 <text x="580" y="150" font-size="11.5" font-weight="600" fill="#334155">Never feed 5V to VIO! Add R1 &amp; R2 10kΩ EN pull-ups to 3V3.</text>
@@ -703,10 +703,10 @@
 <text x="46" y="622" font-size="10.4" fill="#475569">Irms ≈ Vref × 0.71 (probe pot screw vs GND)</text>
 <text x="46" y="639" font-size="11.2" font-weight="800" fill="#1D4ED8">TMC2209 #1 (Turntable):</text>
 <text x="46" y="653" font-size="10.4" fill="#475569">Vref = 0.85–1.00 V (~0.6–0.7 A RMS)</text>
-<text x="46" y="670" font-size="11.2" font-weight="800" fill="#4338CA">TMC2209 #2 (PG10 Elev):</text>
-<text x="46" y="684" font-size="10.4" fill="#475569">Vref = 1.20–1.40 V (~0.85–1.0 A RMS)</text>
-<text x="46" y="701" font-size="11.2" font-weight="800" fill="#0F766E">Why 1.20–1.40 V?</text>
-<text x="46" y="715" font-size="10.4" fill="#475569">~55% of 1.68A rating → cool + 2.5–3.0+ N·m!</text>
+<text x="46" y="670" font-size="11.2" font-weight="800" fill="#4338CA">TMC2209 #2 (MG20 Elev):</text>
+<text x="46" y="684" font-size="10.4" fill="#475569">Vref = 1.35–1.45 V (~1.0 A RMS)</text>
+<text x="46" y="701" font-size="11.2" font-weight="800" fill="#B91C1C">TMC #2 PDN_UART:</text>
+<text x="46" y="715" font-size="10.4" fill="#475569">→ 3V3, or the arm can drop at rest!</text>
 <text x="46" y="732" font-size="11.2" font-weight="800" fill="#B91C1C">NO 6V Rail / NO Servo:</text>
 <text x="46" y="746" font-size="10.4" fill="#475569">ZERO 6V buck, ZERO DS3235, ZERO 2200µF cap!</text>
 <text x="46" y="763" font-size="11.2" font-weight="800" fill="#334155">Safe Bring-Up Order:</text>
@@ -803,7 +803,7 @@
 <text x="1444" y="396" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Never unplug coils with 12V ON!</text>
 <g filter="url(#cardShadow)"><rect x="894" y="430" width="214" height="214" rx="12" fill="#3730A3" stroke="#1E1B4B" stroke-width="2.2"/></g>
 <text x="1001" y="452" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">TMC2209 #2 (Elevation)</text>
-<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">1/16 Mode · Vref 1.20–1.40V</text>
+<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">1/16 Mode · Vref 1.35–1.45V</text>
 <rect x="980" y="478" width="44" height="40" rx="4" fill="#38BDF8" stroke="#0369A1" stroke-width="1.4"/>
 <line x1="987" y1="480" x2="987" y2="516" stroke="#E0F2FE" stroke-width="1.8"/>
 <line x1="995" y1="480" x2="995" y2="516" stroke="#E0F2FE" stroke-width="1.8"/>
@@ -818,8 +818,8 @@
 <text x="929.0" y="532.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">DIR</text>
 <rect x="900.0" y="547.0" width="78.0" height="22" rx="5" fill="#6366F1"/>
 <text x="939.0" y="562.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">EN+R2 10k</text>
-<rect x="900.0" y="577.0" width="78.0" height="22" rx="5" fill="#7C3AED"/>
-<text x="939.0" y="592.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">VIO+MS1/2</text>
+<rect x="900.0" y="577.0" width="86.0" height="22" rx="5" fill="#7C3AED"/>
+<text x="943.0" y="592.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">VIO+MS+PDN</text>
 <rect x="900.0" y="609.0" width="58.0" height="22" rx="5" fill="#0F172A"/>
 <text x="929.0" y="624.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">GND</text>
 <rect x="1032.0" y="485.0" width="70.0" height="22" rx="5" fill="#DC2626"/>
@@ -840,11 +840,11 @@
 <g filter="url(#cardShadow)"><rect x="1216" y="510" width="354" height="134" rx="14" fill="#1E1B4B" stroke="#0F172A" stroke-width="2.2"/></g>
 <circle cx="1282" cy="577" r="40" fill="#A5B4FC" stroke="#4338CA" stroke-width="2"/>
 <circle cx="1282" cy="577" r="14" fill="#E0E7FF" stroke="#1E1B4B" stroke-width="2"/>
-<text x="1444" y="542" text-anchor="middle" font-size="14.2" font-weight="900" fill="#FFFFFF">M2: PG10/14 Planetary NEMA 17</text>
-<text x="1444" y="562" text-anchor="middle" font-size="10.8" fill="#C7D2FE">17HS19-1684S-PG10 (1.68A Rated)</text>
+<text x="1444" y="542" text-anchor="middle" font-size="14.2" font-weight="900" fill="#FFFFFF">M2: MG20 Planetary NEMA 17</text>
+<text x="1444" y="562" text-anchor="middle" font-size="10.8" fill="#C7D2FE">17HS19-1684S-MG20 (20:1, 1.68A)</text>
 <text x="1444" y="586" text-anchor="middle" font-size="10.8" font-weight="700" fill="#60A5FA">Coil A → 1A/1B  ·  Coil B → 2A/2B</text>
-<text x="1444" y="608" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">Vref 1.20–1.40V → 2.5–3.0+ N·m!</text>
-<text x="1444" y="628" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Runs cool (~55% current) · Zero jitter!</text>
+<text x="1444" y="608" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">Vref 1.35–1.45V → about 5 N·m</text>
+<text x="1444" y="628" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Wire PDN_UART → 3V3 to hold the arm</text>
 <g filter="url(#cardShadow)"><rect x="894" y="664" width="350" height="134" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2.4"/></g>
 <rect x="916" y="718" width="52" height="34" rx="4" fill="#1E293B" stroke="#0F172A" stroke-width="1.8"/>
 <line x1="922" y1="714" x2="972" y2="698" stroke="#94A3B8" stroke-width="3.5" stroke-linecap="round"/>
@@ -2120,9 +2120,9 @@
 <line x1="1066" y1="991" x2="1566" y2="991" stroke="#94A3B8" stroke-width="1"/>
 <line x1="1332" y1="955" x2="1332" y2="1033" stroke="#94A3B8" stroke-width="1"/>
 <line x1="1460" y1="991" x2="1460" y2="1033" stroke="#94A3B8" stroke-width="1"/>
-<text x="1078" y="944" font-size="10.8" font-weight="600" fill="#1E293B">2× TMC2209 (TT + PG10/14 Elev) + KW11-3Z Home (IO14) + IO27 Btn</text>
+<text x="1078" y="944" font-size="10.8" font-weight="600" fill="#1E293B">2× TMC2209 (TT + MG20 Elev) + KW11-3Z Home (IO14) + IO27 Btn</text>
 <text x="1078" y="970" font-size="9.5" font-weight="700" fill="#64748B">DRIVE CONFIGURATION</text>
-<text x="1078" y="985" font-size="10.4" font-weight="600" fill="#0F172A">2× TMC2209 (1/16) · NEMA 17 + PG10/14</text>
+<text x="1078" y="985" font-size="10.4" font-weight="600" fill="#0F172A">2× TMC2209 (1/16) · NEMA 17 + MG20 20:1</text>
 <text x="1342" y="970" font-size="9.5" font-weight="700" fill="#64748B">PROJECT &amp; HARDWARE LICENSE</text>
 <text x="1342" y="985" font-size="10.5" font-weight="700" fill="#0E7490">OrbitScan AutoRig v0.2 · CERN-OHL-S v2</text>
 <text x="1078" y="1006" font-size="9.5" font-weight="700" fill="#64748B">FIRMWARE TARGET</text>
@@ -2203,7 +2203,7 @@
 <text x="314.0" y="377.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">STAR GND (20–22 AWG)</text>
 <circle cx="314.0" cy="346.0" r="3.8" fill="#0F172A"/>
 <rect x="68" y="396" width="424" height="38" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
-<text x="280" y="412" text-anchor="middle" font-size="9.4" font-weight="800" fill="#991B1B">PRE-POWER: Set U4=5.00V, Vref1≈0.9V, Vref2≈1.3V BEFORE 12V load!</text>
+<text x="280" y="412" text-anchor="middle" font-size="9.4" font-weight="800" fill="#991B1B">PRE-POWER: Set U4=5.00V, Vref1≈0.9V, Vref2≈1.4V BEFORE 12V load!</text>
 <text x="280" y="426" text-anchor="middle" font-size="9.0" fill="#7F1D1D">ZERO 6V buck / hobby servo / 2200µF cap. Never power USB + VIN together.</text>
 <rect x="54" y="460" width="452" height="226" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
 <text x="68" y="480" font-size="11.2" font-weight="800" fill="#0F172A" letter-spacing="0.4">4. ELEVATION HOME MICROSWITCH (SW2) &amp; START BUTTON (SW1)</text>
@@ -2506,7 +2506,7 @@
 <rect x="1100.0" y="436.0" width="138.0" height="194.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
 <text x="1100.0" y="415.0" font-size="12" font-weight="800" fill="#0E7490">U3</text>
 <text x="1132.0" y="415.0" font-size="12" font-weight="700" fill="#0F172A">TMC2209 #2</text>
-<text x="1100.0" y="429.0" font-size="10" fill="#475569">1/16 · Vref 1.20–1.40V (0.85–1A)</text>
+<text x="1100.0" y="429.0" font-size="10" fill="#475569">1/16 · Vref 1.35–1.45V (~1A)</text>
 <line x1="1078.0" y1="456.0" x2="1100.0" y2="456.0" stroke="#840000" stroke-width="2"/>
 <circle cx="1078.0" cy="456.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
 <text x="1096.0" y="452.0" text-anchor="end" font-size="8.8" fill="#64748B">EN</text>
@@ -2608,7 +2608,7 @@
 <polyline points="1374.0,498.0 1374.0,498.0" fill="none" stroke="#0F172A" stroke-width="2.0" stroke-linejoin="miter" stroke-linecap="square"/>
 <rect x="1394.0" y="540.0" width="140.0" height="96.0" rx="3" fill="#FFFDF5" stroke="#840000" stroke-width="2"/>
 <text x="1394.0" y="519.0" font-size="12" font-weight="800" fill="#0E7490">M2</text>
-<text x="1426.0" y="519.0" font-size="12" font-weight="700" fill="#0F172A">PG10/14 NEMA17</text>
+<text x="1426.0" y="519.0" font-size="12" font-weight="700" fill="#0F172A">MG20 NEMA17</text>
 <text x="1394.0" y="533.0" font-size="10" fill="#475569">17HS19-1684S · 1.68A</text>
 <line x1="1372.0" y1="554.0" x2="1394.0" y2="554.0" stroke="#840000" stroke-width="2"/>
 <circle cx="1372.0" cy="554.0" r="2.3" fill="#FFFFFF" stroke="#840000" stroke-width="1.4"/>
@@ -2631,7 +2631,7 @@
 <polyline points="1260.0,588.0 1320.0,588.0 1320.0,600.0 1372.0,600.0" fill="none" stroke="#16A34A" stroke-width="2.1" stroke-linejoin="miter" stroke-linecap="square"/>
 <polyline points="1260.0,612.0 1332.0,612.0 1332.0,623.0 1372.0,623.0" fill="none" stroke="#0F172A" stroke-width="2.1" stroke-linejoin="miter" stroke-linecap="square"/>
 <rect x="976" y="650" width="560" height="24" rx="4" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
-<text x="986" y="666" font-size="9.2" font-weight="700" fill="#334155">Vref 1.20–1.40V (~55% of 1.68A rated → cool, 2.5–3.0+ N·m) · R2 10kΩ EN pull-up · C3 100µF 25V at VMOT</text>
+<text x="986" y="666" font-size="9.2" font-weight="700" fill="#334155">Vref 1.35–1.45V (~5 N·m) · PDN_UART → 3V3 (keeps holding current on) · R2 10kΩ EN pull-up · C3 100µF 25V at VMOT</text>
 <rect x="54" y="708" width="986" height="308" rx="6" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4" stroke-dasharray="7,5"/>
 <rect x="68" y="697" width="576" height="22" rx="4" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
 <text x="78" y="712" font-size="11" font-weight="800" fill="#0369A1">OPTIONAL SUB-CIRCUIT: 4-LED PHOTOMETRIC STEREO RING (11_optical_led_ring_mount)</text>
@@ -2764,7 +2764,7 @@
 <text x="1080" y="791" font-size="9.5" font-weight="800" fill="#0E7490">Decoupling Caps:</text>
 <text x="1182" y="791" font-size="9.3" fill="#334155">C1 470µF 16V (5V); C2 &amp; C3 100µF 25V (VMOT); C4 100nF (IO14 EMI)</text>
 <text x="1080" y="812" font-size="9.5" font-weight="800" fill="#0E7490">Vref (0.11Ω):</text>
-<text x="1182" y="812" font-size="9.3" fill="#334155">TMC #1: 0.85–1.0V (0.6–0.7A); TMC #2 PG10: 1.20–1.40V (0.85–1.0A)</text>
+<text x="1182" y="812" font-size="9.3" fill="#334155">TMC #1: 0.85–1.0V (0.6–0.7A); TMC #2: 1.35–1.45V (~1.0A) + PDN→3V3</text>
 <text x="1080" y="833" font-size="9.5" font-weight="800" fill="#0E7490">No Servo Rail:</text>
 <text x="1182" y="833" font-size="9.3" fill="#334155">ZERO 6V buck, ZERO hobby servo, ZERO 2200µF cap on AutoRig XL!</text>
 <text x="1080" y="854" font-size="9.5" font-weight="800" fill="#0E7490">Boot &amp; Safety:</text>

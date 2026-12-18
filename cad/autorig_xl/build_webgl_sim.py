@@ -3,7 +3,7 @@
 
 Imports the exact assembled Manifold3D geometry from `generate_autorig_xl.py` (guaranteeing true-to-CAD
 Ø520 mm modular platter, six printed platter rollers, coaxial towers, All-Metal Planetary
-NEMA 17 PG10 elevation drive + KW11-3Z 15° home switch, 415 mm 3-piece U-yoke arms with keyed Ø8 mm
+NEMA 17 MG20 elevation drive + KW11-3Z 15° home switch, 415 mm 3-piece U-yoke arms with keyed Ø8 mm
 D-shaft clamping hub, Landscape iPhone 17 Pro cradle, outboard Start Scan button pod, and a 438 mm
 large plastic part inside the Ø450 mm scan zone), packs the meshes as gzipped 0.05 mm-quantized binary
 buffers, and writes `cad/autorig_xl/autorig_xl_animation.html`.
@@ -95,6 +95,7 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     arms_asm, _, _, _, _ = xl.build_xl_yoke_arm_segments()
     crossbar_asm, _, _ = xl.build_xl_crossbar_3piece()
     cradle_asm, _ = xl.build_xl_iphone_cradle_landscape()
+    aim_asm = compact.union_all([xl.build_xl_aim_plate()[0]] + [m.simplify(0.1) for pair in xl.xl_aim_screws() for m in pair])
     halo_asm, _ = xl.build_xl_optical_led_ring_mount()
 
     # Physical Start Scan button on outboard pod lid (30mm pod -> lid top Z=33.4)
@@ -141,7 +142,7 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
     test_part = ((fb_base + fb_ribs) - fb_holes).rotate([0.0, 0.0, 22.0])
 
     # Landscape Cased iPhone 17 Pro Max seated inside XL cradle (Group 4)
-    ph_x = -(arm_r - 0.2) + 12.2
+    ph_x = xl.xl_cradle_back_x() + 12.2
     phone_body = (
         compact.rounded_rect_prism(166.0, 81.0, 11.2, r=10.0, z0=0.0, segs=6)
         .rotate([90.0, 0.0, 0.0])
@@ -156,13 +157,14 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         m3d.Manifold.cylinder(2.2, 6.2, 6.2, quality=20).rotate([0.0, 90.0, 0.0]).translate([ph_x + 7.4, 48.0, z_piv + 14.0]),
     ])
 
-    # 4 Cardinal Photometric Stereo LEDs on XL optical halo (R=84.5mm, 38mm standoff, Groups 6..9)
+    # 4 Cardinal Photometric Stereo LEDs on XL optical halo (Groups 6..9)
+    r_led = xl.XL_PARAMS["ring_r_in"] + 6.5
     led_meshes = []
     for idx, deg in enumerate((0.0, 90.0, 180.0, 270.0)):
         rad = math.radians(deg)
-        ly = 84.5 * math.sin(rad)
-        lz = z_piv + 84.5 * math.cos(rad)
-        dome = m3d.Manifold.cylinder(4.5, 4.2, 3.2, quality=14).rotate([0.0, 90.0, 0.0]).translate([-(arm_r - 44.2), ly, lz])
+        ly = r_led * math.sin(rad)
+        lz = z_piv + r_led * math.cos(rad)
+        dome = m3d.Manifold.cylinder(4.5, 4.2, 3.2, quality=14).rotate([0.0, 90.0, 0.0]).translate([-(arm_r - xl.XL_PARAMS["ring_standoff"] - 6.2), ly, lz])
         led_meshes.append((f"led_{idx}", 6 + idx, c_led, dome))
 
     scene: List[Tuple[str, int, List[float], m3d.Manifold]] = [
@@ -205,6 +207,7 @@ def build_xl_scene_meshes() -> List[Tuple[str, int, List[float], m3d.Manifold]]:
         ("05abc_xl_arms", 4, c_titanium, arms_asm),
         ("05gh_xl_crossbar", 4, c_slate, crossbar_asm),
         ("06_xl_cradle", 4, c_charcoal, cradle_asm),
+        ("22_xl_aim_plate", 4, c_slate, aim_asm),
         ("11_xl_halo", 4, c_teal, halo_asm),
         ("iphone_body", 4, c_phone, phone_body),
         ("iphone_screen", 4, c_screen, phone_screen),
