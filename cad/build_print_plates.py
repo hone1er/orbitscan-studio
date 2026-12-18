@@ -521,6 +521,7 @@ def pack_variant_plates(
         raise ValueError(f"Bed dimensions {bed_x_mm}x{bed_y_mm} mm too small after {margin_mm} mm margin")
 
     bins: List[_MaxRectsBin] = []
+    bin_margins: List[float] = []  # each plate keeps the margin it was opened with
     plates: List[PackedPlate] = []
     reserved = 0  # plates that take no more parts
 
@@ -572,29 +573,18 @@ def pack_variant_plates(
                     break
 
         if placed_result is None:
-            if fits_usable:
-                new_bin = _MaxRectsBin(usable_x, usable_y, spacing_mm)
-                res = new_bin.try_place(pw, ph)
-                assert res is not None
-                bins.append(new_bin)
-                plate = PackedPlate(len(plates) + 1, bed_x_mm, bed_y_mm)
-                plates.append(plate)
-                placed_result = (len(plates) - 1, *res)
-                eff_margin = margin_mm
-            else:
-                # Tight-fit single-part plate with 1 mm margin
-                eff_margin = 1.0
-                new_bin = _MaxRectsBin(bed_x_mm - 2.0, bed_y_mm - 2.0, spacing_mm)
-                res = new_bin.try_place(pw, ph)
-                assert res is not None
-                bins.append(new_bin)
-                plate = PackedPlate(len(plates) + 1, bed_x_mm, bed_y_mm)
-                plates.append(plate)
-                placed_result = (len(plates) - 1, *res)
-        else:
-            eff_margin = margin_mm
+            # A part too big for the normal margin opens a plate with a 1 mm margin
+            margin = margin_mm if fits_usable else 1.0
+            new_bin = _MaxRectsBin(bed_x_mm - 2.0 * margin, bed_y_mm - 2.0 * margin, spacing_mm)
+            res = new_bin.try_place(pw, ph)
+            assert res is not None
+            bins.append(new_bin)
+            bin_margins.append(margin)
+            plates.append(PackedPlate(len(plates) + 1, bed_x_mm, bed_y_mm))
+            placed_result = (len(plates) - 1, *res)
 
         p_idx, rx, ry, cw, ch, rot = placed_result
+        eff_margin = bin_margins[p_idx]
         for (copy_idx, label), (sx, sy, w, d, srot) in zip(copies, spots, strict=True):
             if rot == 90:  # turn the whole unit 90° counter-clockwise
                 sx, sy, w, d = ph - sy - d, sx, d, w

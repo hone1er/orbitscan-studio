@@ -25,7 +25,7 @@ def _extract_select_block(html: str, select_id: str) -> str:
 
 
 def _extract_js_function(html: str, fn_name: str) -> str:
-    m = re.search(rf"function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", html)
+    m = re.search(rf"(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", html)
     assert m is not None, f"Missing JS function {fn_name}()"
     depth = 0
     for idx in range(m.end() - 1, len(html)):
@@ -353,3 +353,312 @@ def test_ui_ux_audit_fixes_regression() -> None:
     # 5. Toast stack capped to avoid covering right-side forms
     toast_fn = _extract_js_function(idx_html, "showToast")
     assert "stack.children.length >= 3" in toast_fn
+
+
+def _run_node(js: str) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_scan_page_has_one_set_of_tabs() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for gone in ("workflow-bar", "wfStepSetup", "wfStepScan", "wfStepCad"):
+        assert gone not in html
+    for kept in ('id="tabBtnScan"', 'id="tabBtnCadAgent"', 'id="scanNextStepBar"'):
+        assert html.count(kept) == 1
+
+
+def test_dialogs_stack_and_escape_closes_only_the_top_one() -> None:
+    """Runs the shared dialog helpers in node with a small fake DOM."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    names = ("anyModalOpen", "openModal", "closeModal", "focusableIn", "handleModalKeydown")
+    js = r"""
+const assert = require("assert");
+const els = [];
+const el = (name, items = []) => {
+  const classes = new Set();
+  const e = {
+    name, items, style: {}, tabIndex: 0, isConnected: true,
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+    shown: () => classes.has("show"),
+    contains: (x) => x === e || items.includes(x),
+    querySelectorAll: () => items,
+    checkVisibility: () => true,
+    focus: () => { document.activeElement = e; },
+  };
+  els.push(e);
+  return e;
+};
+const document = {
+  activeElement: null,
+  querySelector: (sel) => { assert.strictEqual(sel, ".modal-backdrop.show"); return els.find((e) => e.shown()) || null; },
+};
+const modalStack = [];
+""" + "\n".join(_extract_js_function(html, name) for name in names) + r"""
+const key = (name, shiftKey = false) => {
+  const e = { key: name, shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
+  handleModalKeydown(e);
+  return e.prevented;
+};
+const guideButton = el("Setup Guide"), diagnose = el("diagnose"), next = el("next"), close = el("close");
+const setup = el("setup", [diagnose, next]), connections = el("connections", [close]);
+guideButton.focus();
+assert.strictEqual(anyModalOpen(), false);
+openModal(setup, () => closeModal(setup));
+assert.strictEqual(document.activeElement, setup);
+
+// Tab goes round inside the dialog in both directions
+key("Tab"); assert.strictEqual(document.activeElement, diagnose);
+assert.strictEqual(key("Tab"), false); // the browser moves it itself between two controls
+next.focus(); key("Tab"); assert.strictEqual(document.activeElement, diagnose);
+key("Tab", true); assert.strictEqual(document.activeElement, next);
+
+// A dialog opened from a dialog goes on top, and Escape closes only that one
+diagnose.focus();
+openModal(connections, () => closeModal(connections));
+assert(Number(connections.style.zIndex) > Number(setup.style.zIndex));
+key("Escape");
+assert.deepStrictEqual([connections.shown(), setup.shown(), document.activeElement.name], [false, true, "diagnose"]);
+key("Escape");
+assert.deepStrictEqual([anyModalOpen(), document.activeElement.name], [false, "Setup Guide"]);
+"""
+    _run_node(js)
+
+    # Every dialog goes through the helpers, so none can be left out of the stack
+    assert not re.search(r"""[mM]odal\w*\.classList\.(?:add|remove|toggle)\("show\"""", html.replace(
+        _extract_js_function(html, "openModal"), "").replace(_extract_js_function(html, "closeModal"), ""))
+    for modal_id in ("cadAnnotateModal", "extStoreModal"):
+        tag = re.search(rf'<div\b[^>]*\bid="{modal_id}"[^>]*>', html)
+        assert tag and "modal-backdrop" in tag.group(0), modal_id
+    assert "openModal(modal, requestCloseCadAnnotate)" in html
+    assert "openModal(extStoreModal, closeExtStoreModal)" in html
+
+
+def test_extension_reply_draft_survives_a_refresh() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    js = r"""
+const assert = require("assert");
+let input = null;
+const detail = { set innerHTML(html) { input = html.includes("extReplyInput") ? makeInput() : null; } };
+const makeInput = () => ({
+  value: "", style: {}, on: {}, selectionStart: 0, selectionEnd: 0, selectionDirection: "none",
+  addEventListener(type, fn) { this.on[type] = fn; },
+  focus() { document.activeElement = this; },
+  setSelectionRange(a, b, d) { Object.assign(this, { selectionStart: a, selectionEnd: b, selectionDirection: d }); },
+});
+const document = { activeElement: null, getElementById: (id) => (id === "extJobDetail" ? detail : input) };
+const extReplyDrafts = new Map();
+let extDetailShown = { jobId: null, html: "" };
+""" + "\n".join(_extract_js_function(html, name) for name in ("setExtJobDetail", "clearExtReplyDraft")) + r"""
+const page = (n) => `progress ${n} <textarea id="extReplyInput"></textarea>`;
+setExtJobDetail(page(1), "a");
+const first = input;
+first.focus(); first.value = "make it taller"; first.on.input(); first.setSelectionRange(5, 7, "forward");
+assert.strictEqual(setExtJobDetail(page(1), "a"), false); // nothing new, so nothing is replaced
+assert.strictEqual(input, first);
+setExtJobDetail(page(2), "a");
+assert.notStrictEqual(input, first);
+assert.strictEqual(document.activeElement, input);
+assert.deepStrictEqual([input.value, input.selectionStart, input.selectionEnd], ["make it taller", 5, 7]);
+setExtJobDetail(page(1), "b");
+assert.strictEqual(input.value, ""); // another job has its own draft
+setExtJobDetail(page(2), "a");
+assert.strictEqual(input.value, "make it taller");
+clearExtReplyDraft("a");
+setExtJobDetail(page(3), "a");
+assert.strictEqual(input.value, "");
+"""
+    _run_node(js)
+
+
+def test_cad_annotation_dialog_keeps_send_visible_and_reads_taps_as_pins() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert re.search(r"\.cad-annotate-body \{[^}]*overflow-y: auto", html)
+    assert '<label for="cadAnnotateNotes"' in html
+    pin_ink = re.search(r"^    const CAD_PIN_INK = .*;$", html, re.M)
+    scale_fn = re.search(r"^    const cadAnnotateScale = .*;$", html, re.M)
+    assert pin_ink and scale_fn
+    extracted = "\n".join([
+        pin_ink.group(0),
+        scale_fn.group(0),
+        *(_extract_js_function(html, name) for name in ("isCadAnnotatePin", "drawCadAnnotatePin", "redrawCadAnnotateCanvas")),
+    ])
+    _run_node(r"""
+const assert = require("assert");
+const ops = [];
+const ctx = {
+  clearRect: (...a) => ops.push(["clearRect", ...a]),
+  drawImage: (...a) => ops.push(["drawImage", ...a]),
+  beginPath: () => ops.push(["beginPath"]),
+  arc: (...a) => ops.push(["arc", ...a]),
+  fill: () => ops.push(["fill"]),
+  stroke: () => ops.push(["stroke"]),
+  fillText: (...a) => ops.push(["fillText", ...a]),
+  moveTo: (...a) => ops.push(["moveTo", ...a]),
+  lineTo: (...a) => ops.push(["lineTo", ...a]),
+};
+const canvas = { width: 1200, height: 900, getContext: () => ctx };
+const document = { getElementById: (id) => (id === "cadAnnotateCanvas" ? canvas : null) };
+const cadAnnState = { baseImg: null, strokes: [] };
+""" + extracted + r"""
+const pin = (pts) => isCadAnnotatePin({ width: 10, pts });
+assert.strictEqual(pin([[50, 50]]), true);
+assert.strictEqual(pin([[50, 50], [54, 53]]), true); // a tap that slipped a little
+assert.strictEqual(pin([[50, 50], [90, 50]]), false);
+
+// Single-point tap renders a numbered circular pin (never an invisible 0-length polyline)
+cadAnnState.strokes = [{ color: "#ef4444", width: 10, pts: [[120, 240]] }];
+redrawCadAnnotateCanvas();
+assert.ok(ops.some((o) => o[0] === "arc" && o[1] === 120 && o[2] === 240));
+assert.ok(ops.some((o) => o[0] === "fillText" && o[1] === "1" && o[2] === 120 && o[3] === 240));
+assert.ok(!ops.some((o) => o[0] === "moveTo" || o[0] === "lineTo"));
+
+// Multi-point drag renders a polyline stroke
+ops.length = 0;
+cadAnnState.strokes = [{ color: "#22d3ee", width: 8, pts: [[10, 20], [180, 220]] }];
+redrawCadAnnotateCanvas();
+assert.ok(ops.some((o) => o[0] === "moveTo" && o[1] === 10 && o[2] === 20));
+assert.ok(ops.some((o) => o[0] === "lineTo" && o[1] === 180 && o[2] === 220));
+assert.ok(!ops.some((o) => o[0] === "arc"));
+""")
+
+
+def test_open_in_slicer_handles_403_with_download_and_token_toast() -> None:
+    """Verifies remote unauthenticated mat slicer launch (HTTP 403) falls back cleanly to download."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    default_slicer = re.search(r"^    const defaultSlicerId = .*;$", html, re.M)
+    assert default_slicer
+    extracted = "\n".join([
+        _extract_js_function(html, "slicerChoices"),
+        default_slicer.group(0),
+        _extract_js_function(html, "openInSlicer"),
+        _extract_js_function(html, "openMultiColorMatInSlicer"),
+    ])
+    _run_node(r"""
+const assert = require("assert");
+const calls = [], downloads = [], toasts = [];
+const slicerClientIsLocal = false;
+const detectedLocalSlicers = [];
+const remoteDeepLinkSlicers = [{ id: "bambu_studio", name: "Bambu Studio" }];
+const withButtonBusy = async (_btn, _label, fn) => fn();
+const launchSlicerResponse = () => { throw new Error("should not launch on 403"); };
+const triggerDownload = (url) => downloads.push(url);
+const showToast = (title, body, tone) => toasts.push({ title, body, tone });
+globalThis.fetch = async (url, init) => {
+  calls.push({ url, init: { ...init, body: JSON.parse(init.body) } });
+  return { ok: false, status: 403, json: async () => ({ detail: "Forbidden" }) };
+};
+""" + extracted + r"""
+(async () => {
+  await openMultiColorMatInSlicer("standard", 1, {});
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, "/api/calibration-mat/open-in-slicer");
+  assert.deepStrictEqual(calls[0].init.body, { preset: "standard", plate: 1, slicer: "bambu_studio", launch_mode: "deep_link" });
+  assert.deepStrictEqual(downloads, ["/api/calibration-mat/3mf?preset=standard&plate=1"]);
+  assert.strictEqual(toasts.length, 1);
+  assert.strictEqual(toasts[0].title, "Downloaded the plate instead");
+  assert.ok(toasts[0].body.includes("ORBITSCAN_API_TOKEN"));
+  assert.strictEqual(toasts[0].tone, "warn");
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_phone_scan_another_part_resets_failed_queue_and_state() -> None:
+    """Verifies /phone '+ Scan Another Part' confirms before discarding failed uploads and resets state."""
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    handler = re.search(
+        r'    document\.getElementById\("btnScanNextPart"\)\.addEventListener\("click", \(\) => \{.*?\n    \}\);',
+        html,
+        re.S,
+    )
+    assert handler, "missing btnScanNextPart click handler"
+    consts = re.findall(r"^    const (?:MAX_INFLIGHT|MAX_PENDING|MAX_FAILED|UPLOAD)_\w+ = \d+;", html, re.M)
+    fns = [
+        _extract_js_function(html, name)
+        for name in ("pendingPhotoCount", "isCaptureSaturated", "updateShutterButton", "updateFinishButton", "updateUploadQueueUI")
+    ]
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = () => {
+  const classes = new Set();
+  return {
+    style: {}, value: "", textContent: "", disabled: false, hidden: false,
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), has: (c) => classes.has(c) },
+  };
+};
+const els = {};
+const document = { getElementById: (id) => (els[id] ??= makeEl()) };
+const doneOverlay = makeEl(), shotPill = makeEl(), benchQuickForm = makeEl();
+const btnStart = makeEl(), startGate = makeEl(), btnTrigger = makeEl(), btnFinishBuild = makeEl();
+let confirmResult = false, confirmMsgs = [], disconnected = 0, syncedTips = 0, hidBuild = 0;
+const window = { confirm: (msg) => { confirmMsgs.push(msg); return confirmResult; } };
+const hideBuildProgress = () => { hidBuild += 1; };
+const syncPhoneScanModeTips = () => { syncedTips += 1; };
+const disconnectWS = () => { disconnected += 1; };
+const isAutoReconEnabled = () => true;
+const uploadQueue = [], failedUploads = [{ uploadId: "u1", targetSessionId: "part_a" }];
+let sessionId = "part_a", shotsTaken = 7, shotSequence = 8, lostPhotosCount = 2;
+let inFlightEncodes = 0, activeUploadWorkers = 0, cameraStarted = true, autoScanActive = false, nativeMode = true;
+""" + "\n".join(consts + fns + [handler.group(0)]) + r"""
+document.getElementById("benchPartName").value = "Bracket A";
+document.getElementById("phoneAppRoot").classList.add("native-mode");
+
+// Canceling confirm preserves failed uploads and session state so the user can retry them
+confirmResult = false;
+els.btnScanNextPart.listeners.click();
+assert.strictEqual(confirmMsgs.length, 1);
+assert.deepStrictEqual([failedUploads.length, lostPhotosCount, sessionId, shotsTaken, disconnected], [1, 2, "part_a", 7, 0]);
+
+// Confirming clears failed uploads, resets counters/flags, hides retry button, and disconnects WS
+confirmResult = true;
+els.btnScanNextPart.listeners.click();
+assert.deepStrictEqual(
+  [failedUploads.length, lostPhotosCount, sessionId, shotsTaken, shotSequence, nativeMode, disconnected, syncedTips, hidBuild],
+  [0, 0, "", 0, 0, false, 1, 1, 2],
+);
+assert.strictEqual(els.benchPartName.value, "");
+assert.strictEqual(els.btnRetryFailedUploads.hidden, true);
+assert.strictEqual(els.phoneAppRoot.classList.has("native-mode"), false);
+assert.strictEqual(els.phoneAppRoot.classList.has("gate-open"), true);
+""")
+
+
+def test_phone_zoom_choices_and_starting_zoom() -> None:
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    clamp = re.search(r"^    const clampZoom = .*;$", html, re.M)
+    assert clamp
+    _run_node(clamp.group(0) + "\n" + "\n".join(
+        _extract_js_function(html, name) for name in ("zoomChoices", "startingZoom")) + r"""
+const assert = require("assert");
+const lens = { min: 1, max: 10 };
+assert.deepStrictEqual(zoomChoices(lens), [1, 1.5, 2]);
+assert.deepStrictEqual(zoomChoices({ min: 1, max: 1.8 }), [1, 1.5, 1.8]);
+assert.deepStrictEqual(zoomChoices({ min: 2, max: 8 }), [2]);
+for (const none of [undefined, { min: 1, max: 1 }]) assert.deepStrictEqual(zoomChoices(none), []);
+const start = (mode) => startingZoom(lens, mode, null);
+assert.deepStrictEqual(["standard", "macro", "xl_450", "handheld"].map(start), [1.5, 1.5, 1, 1]);
+assert.strictEqual(startingZoom(lens, "xl_450", 2), 2);
+assert.strictEqual(startingZoom(lens, "standard", 1), 1);
+assert.strictEqual(startingZoom({ min: 1, max: 1.2 }, "macro", null), 1.2);
+""")
+    # The mode values the test uses are the ones the page offers
+    modes = re.findall(r'value="([^"]+)"', _extract_select_block(html, "benchMatPresetSelect"))
+    assert sorted(modes) == ["handheld", "macro", "standard", "xl_450"]
+
+
+def test_phone_text_fields_do_not_make_safari_zoom_in() -> None:
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    css = html[: html.index("</style>")]
+    sizes = {}  # a later rule for the same selector wins, as in the browser
+    for selectors, size in re.findall(r"([^{};/]+)\{[^}]*font-size:\s*([\d.]+)px", css):
+        sizes.update({s.strip(): float(size) for s in selectors.split(",")})
+    fields = {s: px for s, px in sizes.items() if re.search(r"\b(?:input|select|textarea)$", s)}
+    assert fields and min(fields.values()) >= 16, fields
+    for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", html):
+        inline = re.search(r"font-size:\s*([\d.]+)px", tag)
+        assert inline is None or float(inline.group(1)) >= 16, tag

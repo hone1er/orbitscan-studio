@@ -16,6 +16,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import print_kits
+from backend import server as server_mod
+from backend.calibration_mat import build_xl_multicolor_platter_zip
+from backend.printer_profiles import CURATED_PRINTERS
 from backend.security import make_signed_download_params, verify_signed_download_request
 from backend.server import app
 from cad.build_print_plates import (
@@ -410,3 +413,90 @@ def test_slicer_opens_locally_for_a_browser_on_the_studio_computer(monkeypatch: 
     # With no slicer found here, "auto" falls back to the link
     monkeypatch.setattr("backend.server.detect_local_slicers", lambda: [{**installed[0], "installed": False}])
     assert client.post(kit_url, json={"plate": 1}).json()["launch_mode"] == "deep_link"
+
+
+@pytest.mark.parametrize("multicolor_platter", [False, True])
+@pytest.mark.parametrize("printer", CURATED_PRINTERS, ids=lambda p: p.id)
+def test_every_curated_printer_lists_kits_with_parts_inside_the_bed(
+    printer, multicolor_platter: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = []
+    real_pack = print_kits.pack_variant_plates
+
+    def record(*args, **kwargs):
+        plates = real_pack(*args, **kwargs)
+        packed.extend(plates)
+        return plates
+
+    monkeypatch.setattr(print_kits, "pack_variant_plates", record)
+    kits = print_kits.list_print_kits(printer_id=printer.id, multicolor_platter=multicolor_platter)["kits"]
+
+    assert [k["id"] for k in kits] == list(VARIANT_ORDER)
+    for kit in kits:
+        if kit["fits_printer"]:
+            assert kit["fit_error"] is None and kit["plate_count"] > 0
+        else:
+            assert "does not fit on" in kit["fit_error"] and kit["plates"] == []
+    if printer.id == "bambu_a1_mini":
+        assert not all(k["fits_printer"] for k in kits)
+    if printer.id == "prusa_mk4s":
+        assert all(k["fits_printer"] for k in kits)
+
+    bed_x, bed_y, bed_z = printer.build_volume_mm
+    for plate in packed:
+        assert plate.max_z_mm <= bed_z
+        for it in plate.items:
+            assert it.x_mm >= 0 and it.y_mm >= 0, (plate.plate_number, it.instance_name)
+            assert it.x_mm + it.w_mm <= bed_x and it.y_mm + it.h_mm <= bed_y, (plate.plate_number, it.instance_name)
+
+
+def test_mat_open_in_slicer_is_gated_for_remote_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    def must_not_run(*_args, **_kwargs):
+        raise AssertionError("a rejected request must not build or open a plate")
+
+    monkeypatch.setattr(server_mod, "launch_3mf_in_slicer", must_not_run)
+    monkeypatch.setattr(server_mod, "generate_multicolor_mat_3mf_file", must_not_run)
+    remote = TestClient(app, client=("192.168.1.20", 50000))
+    url = "/api/calibration-mat/open-in-slicer"
+
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    for body in ({"preset": "standard"}, {"preset": "standard", "slicer": "bambu_studio", "launch_mode": "deep_link"}):
+        assert remote.post(url, json=body).status_code == 403
+
+    # A form post from another website cannot reach the route, even on the Studio computer
+    local = TestClient(app, client=("127.0.0.1", 50000))
+    assert local.post(url, content="{}", headers={"Content-Type": "text/plain"}).status_code == 415
+
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "test-token")
+    assert remote.post(url, json={"preset": "standard"}).status_code == 401
+
+
+@pytest.mark.parametrize("preset", ["standard", "macro"])
+def test_mat_3mf_download_never_writes_to_the_tracked_assets(
+    preset: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scans, mats = tmp_path / "scans", tmp_path / "mats"
+    scans.mkdir()
+    mats.mkdir()
+    tracked = mats / f"orbitscan_mat_{preset}_multicolor.3mf"
+    tracked.write_bytes(b"tracked")
+    monkeypatch.setattr(server_mod, "SCANS_DIR", scans)
+    monkeypatch.setattr(server_mod, "MATS_DIR", mats)
+
+    r = TestClient(app).get(f"/api/calibration-mat/3mf?preset={preset}")
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.testzip() is None
+
+    cached = scans / "_print_plates" / "multicolor_aruco" / tracked.name
+    assert cached.read_bytes() == r.content
+    assert [p for p in tmp_path.rglob("*") if p.is_file() and p != cached] == [tracked]
+    assert tracked.read_bytes() == b"tracked"
+
+
+def test_xl_multicolor_zip_readme_explains_wedge_order_and_status() -> None:
+    with zipfile.ZipFile(io.BytesIO(build_xl_multicolor_platter_zip())) as zf:
+        readme = zf.read("XL_MULTICOLOR_PLATTER_README.md").decode("utf-8")
+    assert "Follow the pips" in readme
+    assert "then 8, 7, 6, 5, 4, 3 and 2" in readme
+    assert "CAD and simulation only" in readme

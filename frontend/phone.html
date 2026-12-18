@@ -107,7 +107,7 @@
       display: flex; align-items: center; justify-content: center;
     }
     .reticle-box {
-      width: min(62vw, 240px, 52vh); aspect-ratio: 1 / 1;
+      width: min(62vw, 240px, 30dvh); aspect-ratio: 1 / 1;
       border: 1.5px dashed rgba(255, 255, 255, 0.34);
       border-radius: 20px; position: relative;
       transition: border-color 180ms ease;
@@ -120,10 +120,9 @@
     .reticle-box::before { width: 24px; height: 1.5px; }
     .reticle-box::after { width: 1.5px; height: 24px; }
     .reticle-hint {
-      position: absolute; bottom: -26px; left: 50%; transform: translateX(-50%);
-      font-size: 10.5px; color: rgba(241, 245, 249, 0.78);
+      font-size: 10.5px; color: rgba(241, 245, 249, 0.78); text-align: center;
       background: rgba(7, 11, 18, 0.65); padding: 2px 8px; border-radius: 999px;
-      white-space: nowrap; backdrop-filter: blur(6px);
+      backdrop-filter: blur(6px);
     }
 
     /* Flash Overlay */
@@ -147,6 +146,22 @@
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 6px;
       pointer-events: none; z-index: 6;
     }
+    /* Everything over the bottom of the camera picture stacks here and cannot overlap */
+    .hud-bottom {
+      position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 8;
+      display: flex; flex-direction: column; align-items: center; gap: 7px; pointer-events: none;
+    }
+    .hud-bottom:has(.toast.show) .reticle-hint,
+    .hud-bottom:has(.autoscan-hud.show) :is(.reticle-hint, .ring-coach-pill, .zoom-bar) { display: none; }
+    @media (max-height: 600px) { /* short screens show the message instead of the readings */
+      .hud-overlay:has(.conn-banner.show) .hud-group,
+      .hud-bottom:has(.toast.show) :is(.ring-coach-pill, .zoom-bar) { display: none; }
+    }
+    @media (max-height: 460px) { /* sideways phones: keep the connection banner clear of bottom overlays */
+      .conn-banner { padding: 6px 10px; font-size: 11px; }
+      .autoscan-hud { padding: 7px 10px; gap: 5px; }
+      .viewport:has(.conn-banner.show) .hud-bottom :is(.toast, .reticle-hint, .ring-coach-pill, .zoom-bar) { display: none; }
+    }
     .hud-group { display: flex; gap: 6px; flex-wrap: wrap; }
     .hud-chip {
       background: rgba(7, 11, 18, 0.76); backdrop-filter: blur(10px);
@@ -160,11 +175,29 @@
     .hud-chip.warn { border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; }
     .hud-chip.bad { border-color: rgba(239, 68, 68, 0.6); color: #f87171; }
     .hud-chip.cyan { border-color: rgba(34, 211, 238, 0.5); color: var(--cyan); }
+    button.hud-chip { min-height: 36px; }
     .hud-chip.interactive { pointer-events: auto; cursor: pointer; }
+    .zoom-bar {
+      display: flex; gap: 4px; padding: 3px; border-radius: 999px; pointer-events: auto;
+      background: rgba(7, 11, 18, 0.76); border: 1px solid rgba(255, 255, 255, 0.15);
+    }
+    .zoom-bar[hidden] { display: none; }
+    .zoom-bar button {
+      min-width: 48px; min-height: 36px; padding: 4px 10px; border-radius: 999px;
+      border-color: transparent; background: transparent; font-size: 12.5px; font-variant-numeric: tabular-nums;
+    }
+    .zoom-bar button[aria-pressed="true"] { background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); }
+
+    /* Photos come from the iPhone Camera app: no live picture, so no lens, zoom or rig controls */
+    .native-note {
+      display: none; max-width: 300px; padding: 0 16px; text-align: center; font-size: 13.5px; line-height: 1.5; color: var(--muted);
+    }
+    .app.native-mode .native-note { display: block; }
+    .app.native-mode :is(video, .reticle, .hud-group, .reticle-hint, .ring-coach-pill, .zoom-bar, .camera-row, #btnRigAutoScan) { display: none !important; }
 
     /* Offline / Reconnect Banner */
     .conn-banner {
-      position: absolute; left: 12px; right: 12px; top: 68px; z-index: 9;
+      flex: 1 1 100%; pointer-events: auto;
       background: rgba(127, 29, 29, 0.94); border: 1px solid rgba(248, 113, 113, 0.65);
       color: #fee2e2; border-radius: 12px; padding: 9px 12px;
       display: none; align-items: center; justify-content: space-between; gap: 10px;
@@ -179,7 +212,7 @@
 
     /* Toast */
     .toast {
-      position: absolute; left: 12px; right: 12px; bottom: 44px; z-index: 8;
+      width: 100%; pointer-events: auto;
       background: rgba(11, 19, 34, 0.94); border: 1px solid var(--border);
       border-left: 4px solid var(--cyan);
       border-radius: 12px; padding: 10px 12px; font-size: 12px;
@@ -206,7 +239,7 @@
       padding: 10px 11px; min-height: 44px;
     }
     select {
-      flex: 1; min-width: 0;
+      flex: 1; min-width: 0; font-size: 16px; /* below 16px iOS Safari zooms the page on focus */
       appearance: none;
       -webkit-appearance: none;
       -moz-appearance: none;
@@ -223,7 +256,7 @@
     button:disabled { opacity: 0.48; cursor: not-allowed; }
     button.secondary { background: var(--panel2); white-space: nowrap; }
     .controls .camera-row { gap: 7px; }
-    .controls .camera-row select { flex: 1 1 154px; min-width: 148px; font-size: 12.5px; padding: 9px 36px 9px 10px; }
+    .controls .camera-row select { flex: 1 1 154px; min-width: 148px; padding: 9px 36px 9px 10px; }
     .controls .camera-row button.secondary { flex: 0 0 auto; font-size: 12px; padding: 9px 9px; }
     button.secondary.active {
       background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan);
@@ -238,11 +271,10 @@
       -webkit-user-select: none; user-select: none;
     }
     .ring-coach-pill {
-      position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 6;
       background: rgba(7, 11, 18, 0.78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
       border: 1px solid rgba(34, 211, 238, 0.35); color: #e2e8f0;
       padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 700;
-      white-space: nowrap; pointer-events: none;
+      white-space: nowrap;
     }
     .ring-coach-pill.cyan { border-color: rgba(34, 211, 238, 0.7); color: var(--cyan); }
     .ring-coach-pill.warn { border-color: rgba(245, 158, 11, 0.7); color: #fbbf24; }
@@ -261,6 +293,8 @@
       font-variant-numeric: tabular-nums;
     }
     .upload-queue-pill.show { display: flex; }
+    .upload-queue-pill button { min-height: 36px; padding: 6px 12px; font-size: 12px; color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); }
+    .upload-queue-pill [hidden] { display: none; }
     .upload-queue-pill.done { background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.34); color: #34d399; }
     .upload-queue-pill.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.4); color: #fbbf24; }
     button.shutter.busy {
@@ -418,7 +452,7 @@
     .countdown-overlay.show, .done-overlay.show { display: flex; }
     .countdown-num { font-size: 76px; font-weight: 900; color: var(--cyan); line-height: 1; font-variant-numeric: tabular-nums; }
     .autoscan-hud {
-      position: absolute; left: 12px; right: 12px; bottom: 14px; z-index: 10;
+      width: 100%;
       background: rgba(10, 16, 27, 0.94); border: 1px solid rgba(16, 185, 129, 0.45);
       border-radius: 13px; padding: 11px 13px; display: none; flex-direction: column; gap: 7px;
       backdrop-filter: blur(10px);
@@ -452,7 +486,7 @@
     #btnPhoneProfileCompact, #btnPhoneProfileXl { white-space: normal; line-height: 1.25; padding: 8px 10px; }
     .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .sheet-card input {
-      width: 100%; font-family: inherit; font-size: 14px; border-radius: 10px;
+      width: 100%; font-family: inherit; font-size: 16px; border-radius: 10px;
       border: 1px solid var(--border); background: #09101c; color: var(--text); padding: 9px 11px;
     }
     .disc-rig-card {
@@ -487,10 +521,9 @@
     <main class="viewport">
       <video id="video" autoplay playsinline muted></video>
       <div class="reticle">
-        <div id="reticleBox" class="reticle-box">
-          <div id="reticleHint" class="reticle-hint">Keep mat ArUco border visible</div>
-        </div>
+        <div id="reticleBox" class="reticle-box"></div>
       </div>
+      <div class="native-note"><b>Using the iPhone Camera app.</b><br />Tap Take More Photos for each angle. You need at least 6 overlapping photos, and 24–48 give the best model.</div>
       <div id="flash" class="flash-overlay"></div>
 
       <div class="hud-overlay">
@@ -499,17 +532,17 @@
           <div class="hud-chip" id="aeafHud">AE/AF: Auto</div>
         </div>
         <div class="hud-group">
-          <div class="hud-chip" id="tiltHud">Tilt: --°</div>
+          <button type="button" class="hud-chip" id="tiltHud" aria-label="Camera tilt. Tap to allow motion access">Tilt: --°</button>
           <div class="hud-chip" id="glareHud">Glare: --%</div>
         </div>
-      </div>
-      <div id="ringCoachPill" class="ring-coach-pill">Low ~20° · Mid ~40° · High ~58°</div>
-
-      <div id="connBanner" class="conn-banner">
-        <span id="connBannerText">Disconnected from Mac Studio. Reconnecting…</span>
-        <button id="btnRetryWS">Retry Now</button>
+        <div id="connBanner" class="conn-banner">
+          <span id="connBannerText">Disconnected from Mac Studio. Reconnecting…</span>
+          <button id="btnRetryWS">Retry Now</button>
+        </div>
       </div>
 
+      <div class="hud-bottom">
+      <div id="reticleHint" class="reticle-hint">Keep mat ArUco border visible</div>
       <div id="toast" class="toast" role="status" aria-live="polite">
         <div>
           <div id="toastText" style="font-weight:700;">Ready</div>
@@ -525,6 +558,9 @@
         </div>
         <div class="as-prog-track"><div id="asProgFill" class="as-prog-fill"></div></div>
         <div id="asHudMsg" style="font-size:11.5px;color:var(--muted);">Moving elevation arm…</div>
+      </div>
+      <div id="zoomBar" class="zoom-bar" role="group" aria-label="Camera zoom" hidden></div>
+      <div id="ringCoachPill" class="ring-coach-pill">Low ~20° · Mid ~40° · High ~58°</div>
       </div>
 
       <div id="countdownOverlay" class="countdown-overlay">
@@ -554,7 +590,7 @@
           <div id="doneBuildSub" style="font-size:11.5px;color:var(--muted);">Waiting for Apple Silicon / COLMAP pipeline…</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:310px;margin-top:6px;">
-          <button id="btnDoneBuildNow" class="secondary" style="display:none;padding:12px 18px;font-size:14px;border-color:rgba(16,185,129,0.5);color:#34d399;">Build Millimeter STL Now →</button>
+          <button id="btnDoneBuildNow" class="secondary" style="display:none;padding:12px 18px;font-size:14px;border-color:rgba(16,185,129,0.5);color:#34d399;">Build 3D Model Now →</button>
           <a id="btnTrackOnPhone" href="/" class="start-btn" style="text-decoration:none;text-align:center;">Open 3D Model in Studio →</a>
           <button id="btnScanNextPart" class="secondary" style="padding:12px 18px;font-size:14px;">+ Scan Another Part</button>
         </div>
@@ -568,7 +604,7 @@
             <div id="gateTransportPill" class="transport-pill">Wi-Fi LAN</div>
           </div>
           <h1 id="gateTitle">Scan a Part to Millimeter CAD</h1>
-          <p id="gateDesc">Shoot handheld anywhere (no mat required) or use an ArUco calibration mat — photos stream to your Mac for background STL reconstruction.</p>
+          <p id="gateDesc">Shoot handheld anywhere, then give 1 known dimension in Studio to export a calibrated mm STL. An ArUco mat sets the scale for you. Your Mac builds the model in the background.</p>
 
           <div id="benchQuickForm" class="bench-form">
             <label>
@@ -579,14 +615,14 @@
               Scan Mode / Mat Preset
               <select id="benchMatPresetSelect">
                 <option value="handheld" selected>Handheld (No Mat · Anywhere)</option>
-                <option value="standard">Standard Mat (up to 180 mm)</option>
+                <option value="standard">Standard Mat (~110 mm part zone)</option>
                 <option value="xl_450">XL Large Parts (up to 450 mm)</option>
                 <option value="macro">Macro Mat (Small parts)</option>
               </select>
             </label>
             <label class="bench-check">
               <input type="checkbox" id="benchAutoReconChk" checked />
-              <span><b>Auto-Build STL:</b> Reconstruct calibrated millimeter mesh when scan finishes</span>
+              <span id="benchAutoReconText"></span>
             </label>
           </div>
 
@@ -598,7 +634,8 @@
 
           <div id="startError" class="start-error"></div>
           <button class="start-btn" id="btnStart">Start Handheld Scan</button>
-          <button type="button" id="btnNativeCameraFallback" class="secondary" style="display:none;width:100%;max-width:348px;min-height:46px;font-size:13.5px;font-weight:700;">📷 Use Native iPhone 48MP Camera Instead</button>
+          <button type="button" id="btnNativeCameraFallback" class="secondary" style="display:none;width:100%;max-width:348px;min-height:46px;font-size:13.5px;font-weight:700;">📷 Use the iPhone Camera App Instead</button>
+          <p style="font-size:11.5px;">In Safari, Capture Photo saves a frame of the live video, up to 4K (about 8 MP). For full-resolution photos use the OrbitScan iOS app, or import Camera app photos in Studio.</p>
           <input type="file" id="nativeCameraInput" accept="image/*" capture="environment" multiple style="display:none;" />
           <div class="gate-links" style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;">
             <a href="/#cad-agent" style="font-size:12.5px;color:var(--green);text-decoration:none;font-weight:700;padding:8px 4px;">✨ AI Mesh → CAD</a>
@@ -635,7 +672,11 @@
         <button class="secondary" id="btnLockAeAf" aria-label="Lock focus and exposure" title="Lock focus & exposure for consistent photogrammetry lighting">AE/AF Lock</button>
         <button class="secondary" id="btnTorch" aria-label="Toggle camera torch">Torch: Off</button>
       </div>
-      <div id="uploadQueuePill" class="upload-queue-pill" aria-live="polite"></div>
+      <div id="uploadQueuePill" class="upload-queue-pill">
+        <span id="uploadQueueText" role="status"></span>
+        <span id="uploadQueueNote"></span>
+        <button type="button" id="btnRetryFailedUploads" hidden></button>
+      </div>
       <div class="row">
         <button class="shutter" id="btnTriggerBoth" aria-label="Capture photo">Capture Photo</button>
       </div>
@@ -678,7 +719,7 @@
         </div>
         <div id="phoneXlGearRatioRow" style="display:none;align-items:center;gap:8px;">
           <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Gearbox</span>
-          <select id="phoneXlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="flex:1;font-size:12px;padding:6px 34px 6px 10px;">
+          <select id="phoneXlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="padding:6px 34px 6px 10px;">
             <option value="5.18">PG5 (5.18:1)</option>
             <option value="10">MG10 / PG10 (10:1)</option>
             <option value="13.73">PG14 (13.73:1)</option>
@@ -725,7 +766,7 @@
     const params = new URLSearchParams(location.search);
     let sessionId = (params.get("session") || "").trim();
     const role = "single";
-    const deviceName = "iPhone 48MP Scanner";
+    const deviceName = "iPhone Web Scanner";
     let rigConnected = false;
     let rigSimulated = false;
     let autoScanActive = false;
@@ -783,17 +824,18 @@
     const startError = document.getElementById("startError");
     const btnStart = document.getElementById("btnStart");
     const btnTorch = document.getElementById("btnTorch");
+    const zoomBar = document.getElementById("zoomBar");
     const btnLockAeAf = document.getElementById("btnLockAeAf");
     const btnTrigger = document.getElementById("btnTriggerBoth");
 
     if (sessionId) {
       document.getElementById("gateMeta").textContent = `Streams to 🖥 Mac`;
-      document.getElementById("gateTitle").textContent = "1-Phone 48MP Precision Scanner";
+      document.getElementById("gateTitle").textContent = "1-Phone Precision Scanner";
       document.getElementById("gateDesc").textContent = "Tap below to grant camera access, mount in your motorized rig or orbit Low (~20°), Mid (~40°), and High (~58°) rings.";
       benchQuickForm.style.display = "none";
       btnStart.textContent = "Start 1-Phone Camera";
     } else {
-      document.getElementById("gateMeta").textContent = "Streams to 🖥 Mac · 48MP";
+      document.getElementById("gateMeta").textContent = "Streams to 🖥 Mac";
       benchQuickForm.style.display = "flex";
       btnStart.textContent = "Start Handheld Scan";
     }
@@ -804,6 +846,9 @@
     let torchOn = false;
     let aeafLocked = false;
     let aeafSupported = false;
+    let trackSettings = {}; // what applyTrackSettings() last put on the open lens
+    let pickedZoom = null; // the zoom the user tapped, kept across lenses and parts
+    let nativeMode = false; // photos come from the iPhone Camera app, not the live video
     let ws = null;
     let wsConnected = false;
     let reconnectTimer = null;
@@ -821,7 +866,10 @@
     let inFlightEncodes = 0;
     const uploadQueue = [];
     let activeUploadWorkers = 0;
-    let failedUploadsCount = 0;
+    const failedUploads = []; // photos that never reached the Mac, kept so they can be sent again
+    const MAX_FAILED_PHOTOS = 40; // each one holds its JPEG in memory
+    let lostPhotosCount = 0; // could not be encoded, so there is nothing to send again
+    let uploadSerial = 0;
     let uploadIdleResolvers = [];
     let wakeLock = null;
     let audioCtx = null;
@@ -848,16 +896,17 @@
       } catch (_) {}
     }
 
-    function showToast(msg, { sub = "", badge = "", tone = "info", sticky = false } = {}) {
+    const TOAST_TONES = { bad: "error", ok: "pass", success: "pass" };
+    function showToast(msg, { sub = "", badge = "", tone = "info", sticky = false, durationMs = 4200 } = {}) {
       toastText.textContent = msg;
       toastSub.textContent = sub;
       toastSub.style.display = sub ? "block" : "none";
       toastBadge.textContent = badge;
-      toast.className = "toast show" + (tone !== "info" ? ` ${tone}` : "");
+      toast.className = "toast show" + (tone !== "info" ? ` ${TOAST_TONES[tone] || tone}` : "");
       shotPill.textContent = `${shotsTaken} shot${shotsTaken === 1 ? "" : "s"}`;
       if (toastTimer) clearTimeout(toastTimer);
       if (!sticky) {
-        toastTimer = setTimeout(() => toast.classList.remove("show"), 4200);
+        toastTimer = setTimeout(() => toast.classList.remove("show"), durationMs);
       }
     }
 
@@ -867,20 +916,20 @@
     }
 
     function isCaptureSaturated() {
-      return inFlightEncodes >= MAX_INFLIGHT_ENCODES || pendingPhotoCount() >= MAX_PENDING_PHOTOS;
+      return failedUploads.length >= MAX_FAILED_PHOTOS || inFlightEncodes >= MAX_INFLIGHT_ENCODES || pendingPhotoCount() >= MAX_PENDING_PHOTOS;
     }
 
     function updateShutterButton() {
       if (!cameraStarted) {
-        btnTrigger.disabled = true;
-        btnTrigger.className = "shutter offline";
-        btnTrigger.textContent = "Tap Start Above";
+        btnTrigger.disabled = !nativeMode;
+        btnTrigger.className = nativeMode ? "shutter" : "shutter offline";
+        btnTrigger.textContent = nativeMode ? "📷 Take More Photos" : "Tap Start Above";
         return;
       }
       if (isCaptureSaturated()) {
         btnTrigger.disabled = true;
         btnTrigger.className = "shutter busy";
-        btnTrigger.textContent = "Saving Burst…";
+        btnTrigger.textContent = failedUploads.length >= MAX_FAILED_PHOTOS ? "Retry Failed Photos First" : "Saving Burst…";
         return;
       }
       btnTrigger.disabled = false;
@@ -893,20 +942,41 @@
       const pill = document.getElementById("uploadQueuePill");
       if (!pill) return;
       const inFlight = pendingPhotoCount();
+      const failed = failedUploads.length;
+      const missing = failed + lostPhotosCount;
+      const photos = (n) => `${n} photo${n === 1 ? "" : "s"}`;
+      let tone = "", text = "", note = "";
       if (inFlight > 0) {
-        pill.className = "upload-queue-pill show";
-        pill.innerHTML = `<span>● Saving ${inFlight} photo${inFlight === 1 ? "" : "s"}…</span><span>${shotsTaken} saved</span>`;
-      } else if (failedUploadsCount > 0) {
-        pill.className = "upload-queue-pill show warn";
-        pill.innerHTML = `<span>⚠ ${shotsTaken} saved · ${failedUploadsCount} failed</span><span>Keep shooting or retry</span>`;
+        text = `● Saving ${photos(inFlight)}…`;
+        note = failed ? "" : `${shotsTaken} saved`;
+      } else if (missing > 0) {
+        tone = " warn";
+        text = `⚠ ${shotsTaken} saved · ${missing} failed`;
+        note = failed ? "" : "Take those angles again";
       } else if (shotsTaken > 0) {
-        pill.className = "upload-queue-pill show done";
-        pill.innerHTML = `<span>All ${shotsTaken} shot${shotsTaken === 1 ? "" : "s"} saved ✓</span><span>Ready</span>`;
-      } else {
-        pill.className = "upload-queue-pill";
-        pill.innerHTML = "";
+        tone = " done";
+        text = `All ${shotsTaken} shot${shotsTaken === 1 ? "" : "s"} saved ✓`;
+        note = "Ready";
       }
+      pill.className = `upload-queue-pill${text ? ` show${tone}` : ""}`;
+      document.getElementById("uploadQueueText").textContent = text;
+      document.getElementById("uploadQueueNote").textContent = note;
+      const btnRetry = document.getElementById("btnRetryFailedUploads");
+      btnRetry.hidden = failed === 0;
+      btnRetry.textContent = `Retry Failed (${failed})`;
       updateFinishButton();
+    }
+
+    function enqueueUpload(photo) {
+      // The Mac keeps one copy per upload_id, so a photo whose reply got lost can safely be sent again
+      uploadSerial += 1;
+      uploadQueue.push({ ...photo, uploadId: `web-${nodeBootTag}-${Date.now().toString(36)}-${uploadSerial}`, attempt: 0 });
+    }
+
+    function retryFailedUploads() {
+      uploadQueue.push(...failedUploads.splice(0).map(item => ({ ...item, attempt: 0 })));
+      pumpUploadQueue();
+      updateUploadQueueUI();
     }
 
     function waitForPendingUploads() {
@@ -923,6 +993,14 @@
         const waiters = uploadIdleResolvers.splice(0, uploadIdleResolvers.length);
         waiters.forEach(fn => { try { fn(); } catch (_) {} });
       }
+    }
+
+    /** A button while it can ask for motion access, then a plain reading. */
+    function setTiltHudInteractive(on) {
+      tiltHud.classList.toggle("interactive", on);
+      tiltHud.setAttribute("aria-disabled", String(!on));
+      if (on) tiltHud.setAttribute("aria-label", "Camera tilt. Tap to allow motion access");
+      else tiltHud.removeAttribute("aria-label"); // the reading itself is announced
     }
 
     function enableTiltHUD() {
@@ -969,20 +1047,20 @@
 
       const attach = () => {
         orientationAttached = true;
+        setTiltHudInteractive(false);
         window.addEventListener("deviceorientation", handleOrientation);
       };
       if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
         DeviceOrientationEvent.requestPermission().then(res => {
           if (res === "granted") {
-            tiltHud.classList.remove("interactive");
             attach();
           } else {
             tiltHud.textContent = "Tilt: Denied";
-            tiltHud.classList.remove("interactive");
+            setTiltHudInteractive(false);
           }
         }).catch(() => {
           tiltHud.textContent = "Tilt: Tap to Enable";
-          tiltHud.classList.add("interactive");
+          setTiltHudInteractive(true);
         });
       } else {
         attach();
@@ -995,7 +1073,8 @@
         // Never fire iOS Motion permission concurrently with getUserMedia() — iOS WebKit deadlocks
         // the second modal dialog! Let the user tap the Tilt HUD chip cleanly after the camera opens.
         tiltHud.textContent = "Tilt: Tap to Enable";
-        tiltHud.className = "hud-chip cyan interactive";
+        tiltHud.className = "hud-chip cyan";
+        setTiltHudInteractive(true);
       } else {
         enableTiltHUD();
       }
@@ -1005,7 +1084,7 @@
       if (!orientationAttached) enableTiltHUD();
     });
 
-    roleBadge.textContent = "📱 iPhone 48MP";
+    roleBadge.textContent = "📱 iPhone Camera";
     roleBadge.className = "role-badge role-a";
     reticleHint.textContent = "Orbit Low (~20°), Mid (~40°), High (~58°) · keep mat visible";
 
@@ -1037,6 +1116,65 @@
     renderTransportPills();
 
     updateShutterButton();
+
+    /** applyConstraints() drops whatever was applied before, so zoom, torch and AE/AF are always sent together. */
+    async function applyTrackSettings(change) {
+      const track = videoTrack;
+      const before = trackSettings;
+      trackSettings = { ...before, ...change };
+      try {
+        await track.applyConstraints({ advanced: [trackSettings] });
+      } catch (err) {
+        if (track === videoTrack) trackSettings = before;
+        throw err;
+      }
+    }
+
+    const clampZoom = (zoom, range) => Math.min(range.max, Math.max(range.min, zoom));
+
+    /** The quick zoom levels this lens can do, or none when it has no zoom. */
+    function zoomChoices(range) {
+      if (!range || !(range.max > range.min)) return [];
+      return [...new Set([1, 1.5, 2].map(z => clampZoom(z, range)))];
+    }
+
+    /** A zoom the user picked always wins. Small parts on a mat get a tighter frame than XL and handheld scans. */
+    function startingZoom(range, scanMode, picked) {
+      return clampZoom(picked ?? (scanMode === "standard" || scanMode === "macro" ? 1.5 : 1), range);
+    }
+
+    async function setZoom(zoom) {
+      const track = videoTrack;
+      try {
+        await applyTrackSettings({ zoom });
+        if (track !== videoTrack) return;
+        for (const btn of zoomBar.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === zoom));
+      } catch (err) {
+        showToast("Zoom did not change", { sub: err.message, tone: "warn" });
+      }
+    }
+
+    function setUpZoom() {
+      const range = videoTrack?.getCapabilities?.().zoom;
+      const choices = zoomChoices(range);
+      zoomBar.hidden = choices.length < 2;
+      zoomBar.replaceChildren(...choices.map(zoom => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.zoom = String(zoom);
+        btn.textContent = `${Number(zoom.toFixed(1))}×`;
+        btn.setAttribute("aria-pressed", "false");
+        btn.addEventListener("click", () => {
+          pickedZoom = zoom;
+          setZoom(zoom);
+          if (shotsTaken + pendingPhotoCount() > 0) {
+            showToast("Zoom changed during a scan", { sub: "One zoom for the whole scan gives the most accurate model.", tone: "warn" });
+          }
+        });
+        return btn;
+      }));
+      if (choices.length) setZoom(startingZoom(range, document.getElementById("benchMatPresetSelect").value, pickedZoom));
+    }
 
     function inspectTrackCapabilities() {
       if (!videoTrack || !videoTrack.getCapabilities) {
@@ -1080,7 +1218,7 @@
       if (Array.isArray(caps.exposureMode)) adv.exposureMode = next && caps.exposureMode.includes("manual") ? "manual" : "continuous";
       if (Array.isArray(caps.whiteBalanceMode)) adv.whiteBalanceMode = next && caps.whiteBalanceMode.includes("manual") ? "manual" : "continuous";
       try {
-        await videoTrack.applyConstraints({ advanced: [adv] });
+        await applyTrackSettings(adv);
         aeafLocked = next;
         btnLockAeAf.classList.toggle("active", aeafLocked);
         btnLockAeAf.textContent = aeafLocked ? "AE/AF: Locked" : "AE/AF Lock";
@@ -1184,6 +1322,9 @@
         stopMediaStream(stream);
         stream = null;
       }
+      trackSettings = {};
+      torchOn = false;
+      btnTorch.classList.remove("active");
       aeafLocked = false;
       btnLockAeAf.classList.remove("active");
       btnLockAeAf.textContent = "AE/AF Lock";
@@ -1274,6 +1415,7 @@
       resHud.textContent = resStr;
       resHud.className = "hud-chip ok";
       inspectTrackCapabilities();
+      setUpZoom();
 
       // Non-blocking device enumeration & wake lock so slow iOS WKWebView APIs never stall camera open
       withTimeout(navigator.mediaDevices.enumerateDevices(), 3000, "enumerateDevices")
@@ -1543,8 +1685,8 @@
           if (btnBuildNow) btnBuildNow.style.display = autoBuild ? "none" : "block";
           doneTitle.textContent = autoBuild ? "360° Auto-Scan Complete!" : "360° Auto-Scan Saved!";
           doneDesc.textContent = autoBuild
-            ? "OrbitScan Studio is building your calibrated millimeter STL. Live progress updates below:"
-            : "All 360° frames are captured and saved (Auto-Build STL is off). Tap Build Millimeter STL Now or open Studio.";
+            ? "OrbitScan Studio is building your 3D model. Live progress updates below:"
+            : "All 360° frames are captured and saved (Auto-Build STL is off). Tap Build 3D Model Now or open Studio.";
           if (autoBuild) {
             showBuildProgress(5, "Building 3D Model…", "Starting reconstruction on Mac Studio…");
           } else {
@@ -1633,6 +1775,7 @@
       form.append("camera_role", role);
       form.append("pair_id", item.pairId);
       form.append("device_name", deviceName);
+      form.append("upload_id", item.uploadId);
       form.append("capture_skew_ms", String(Math.round(item.skewMs * 10) / 10));
 
       const resp = await fetch(`/api/sessions/${encodeURIComponent(item.targetSessionId)}/upload`, {
@@ -1682,12 +1825,12 @@
               updateUploadQueueUI();
               continue;
             }
-            failedUploadsCount += 1;
+            failedUploads.push(item);
             playShutterClick(false);
             flashEl.classList.add("error");
             setTimeout(() => flashEl.classList.remove("error"), 220);
-            showToast("Photo upload failed (skipped)", {
-              sub: `${err.message} — keep shooting or check Mac link.`,
+            showToast("Photo not on your Mac yet", {
+              sub: `${err.message}. It is kept here: check the connection, then tap Retry Failed.`,
               tone: "warn",
             });
           }
@@ -1743,9 +1886,9 @@
     async function encodeAndEnqueue(canvas, shot) {
       try {
         const blob = await encodeFrame(canvas);
-        uploadQueue.push({ ...shot, blob, attempt: 0 });
+        enqueueUpload({ ...shot, blob });
       } catch (err) {
-        failedUploadsCount += 1;
+        lostPhotosCount += 1;
         showCaptureError(err);
       } finally {
         freeCaptureCanvases.push(canvas);
@@ -1767,7 +1910,10 @@
         return;
       }
       if (isCaptureSaturated()) {
-        showToast("Saving burst", { sub: "Waiting for earlier photos to save…", tone: "warn" });
+        showToast(failedUploads.length >= MAX_FAILED_PHOTOS ? "Too many photos are waiting on this iPhone" : "Saving burst", {
+          sub: failedUploads.length >= MAX_FAILED_PHOTOS ? "Tap Retry Failed to send them before taking more." : "Waiting for earlier photos to save…",
+          tone: "warn",
+        });
         return;
       }
       let canvas;
@@ -1797,7 +1943,7 @@
           showToast("Torch not supported on this lens", { tone: "warn" });
           return;
         }
-        await videoTrack.applyConstraints({ advanced: [{ torch: enable }] });
+        await applyTrackSettings({ torch: enable });
         torchOn = enable;
         btnTorch.textContent = torchOn ? "Torch: On" : "Torch: Off";
         btnTorch.classList.toggle("active", torchOn);
@@ -1837,6 +1983,7 @@
           s2: "<b>2. Orbit 360°</b>Walk smoothly at low, mid &amp; high angles",
           s3: "<b>3. Overlap</b>Overlap shots by 60–70% (24–48 pics)",
           hint: "Keep whole part centered · overlap 60–70%",
+          build: "<b>Auto-Build 3D Model</b> when the scan finishes. It needs 1 known dimension, entered in Studio, before you can export a calibrated mm STL.",
           cta: "Start Handheld Scan",
         },
         standard: {
@@ -1848,7 +1995,7 @@
         },
         xl_450: {
           s1: "<b>1. XL 450 Mat</b>Align 3×3 tiled mat flat around large part",
-          s2: "<b>2. Step Back</b>Keep outer Ø492 mm marker ring in frame",
+          s2: "<b>2. Step Back</b>Keep outer Ø484 mm marker ring in frame",
           s3: "<b>3. 3 Rings</b>Shoot 36–60 views across Low/Mid/High",
           hint: "Keep XL 450 ArUco ring markers visible",
           cta: "Start XL 450 Scan",
@@ -1866,6 +2013,8 @@
       if (s2) s2.innerHTML = cfg.s2;
       if (s3) s3.innerHTML = cfg.s3;
       if (rHint) rHint.textContent = cfg.hint;
+      document.getElementById("benchAutoReconText").innerHTML = cfg.build
+        || "<b>Auto-Build STL:</b> Reconstruct calibrated millimeter mesh when scan finishes";
       if (!sessionId && !btnStart.disabled) btnStart.textContent = cfg.cta;
     }
     document.getElementById("benchMatPresetSelect")?.addEventListener("change", syncPhoneScanModeTips);
@@ -1898,64 +2047,76 @@
     const nativeCamBtn = document.getElementById("btnNativeCameraFallback");
     const nativeCamInput = document.getElementById("nativeCameraInput");
     if (nativeCamBtn && nativeCamInput) {
-      nativeCamBtn.addEventListener("click", async () => {
-        try {
-          await ensureBenchSession();
-          nativeCamInput.click();
-        } catch (err) {
-          startError.textContent = `Could not start project: ${err.message}`;
-          startError.style.display = "block";
-        }
-      });
+      // Opened inside the tap, with no await before it, or Safari blocks the picker.
+      // The project is made once there are photos, so backing out leaves nothing behind.
+      nativeCamBtn.addEventListener("click", () => nativeCamInput.click());
       nativeCamInput.addEventListener("change", async () => {
         const files = Array.from(nativeCamInput.files || []);
+        nativeCamInput.value = "";
         if (!files.length) return;
+        nativeCamBtn.disabled = true;
         try {
           await ensureBenchSession();
-          for (const f of files) {
-            shotSequence += 1;
-            const pairId = `native_${String(shotSequence).padStart(3, "0")}`;
-            uploadQueue.push({
-              blob: f,
-              pairId,
-              skewMs: 0,
-              targetSessionId: sessionId,
-              attempt: 0,
-            });
-          }
-          nativeCamInput.value = "";
-          nativeCamBtn.textContent = `📷 Add More Native Photos (${shotSequence} sent)`;
-          document.getElementById("gateMeta").textContent = `${shotSequence} photo(s) streaming to Mac`;
-          updateUploadQueueUI();
-          pumpUploadQueue();
-          showToast(`Uploading ${files.length} native photo(s)…`, { sub: "Tap Native Camera again to add more angles", tone: "pass" });
         } catch (err) {
-          startError.textContent = `Upload error: ${err.message}`;
+          startError.textContent = `${err.message}. Your photos were not sent, so please choose them again.`;
           startError.style.display = "block";
+          return;
+        } finally {
+          nativeCamBtn.disabled = false;
         }
+        if (!nativeMode) enterNativeMode();
+        for (const blob of files) {
+          shotSequence += 1;
+          enqueueUpload({ blob, pairId: `native_${String(shotSequence).padStart(3, "0")}`, skewMs: 0, targetSessionId: sessionId });
+        }
+        updateUploadQueueUI();
+        pumpUploadQueue();
+        showToast(`Sending ${files.length} photo${files.length === 1 ? "" : "s"} to your Mac…`, { sub: "Tap Take More Photos to add the next angle", tone: "pass" });
       });
+    }
+
+    /** Leave the start screen for a scan made with the iPhone Camera app. */
+    function enterNativeMode() {
+      cameraOpenSeq += 1; // a camera prompt still open must not start the live picture later
+      stopMediaStream(stream);
+      stream = null;
+      videoTrack = null;
+      cameraStarted = false;
+      nativeMode = true;
+      resHud.textContent = "iPhone Camera app";
+      showScanScreen();
+    }
+
+    function showScanScreen() {
+      startError.style.display = "none";
+      startGate.style.display = "none";
+      const root = document.getElementById("phoneAppRoot");
+      root.classList.remove("gate-open");
+      root.classList.toggle("native-mode", nativeMode);
+      updateShutterButton();
+      connectWS();
     }
 
     btnStart.addEventListener("click", async () => {
       btnStart.disabled = true;
       btnStart.textContent = "Requesting Camera Access…";
       startError.style.display = "none";
+      let cameraIsOpen = false;
       try {
         // CRITICAL for iOS Safari & Brave/WKWebView:
         // 1) Invoke startCamera() SYNCHRONOUSLY inside the tap gesture BEFORE any await!
-        // 2) Run session creation in parallel rather than awaiting fetch() before getUserMedia().
+        // 2) Create the project only once the camera is open, so a refused camera leaves no empty project.
         // 3) NEVER request iOS Motion permission concurrently with getUserMedia() — two stacked
         //    iOS system permission alerts deadlock the camera prompt permanently!
-        const camPromise = startCamera();
-        const sessPromise = ensureBenchSession();
-        await Promise.all([camPromise, sessPromise]);
+        await startCamera();
+        if (!stream) return; // the iPhone Camera app was chosen meanwhile
+        cameraIsOpen = true;
+        btnStart.textContent = "Creating Project…";
+        await ensureBenchSession();
 
         cameraStarted = true;
-        startGate.style.display = "none";
-        document.getElementById("phoneAppRoot")?.classList.remove("gate-open");
+        showScanScreen();
         initTiltHudPostCamera();
-        updateShutterButton();
-        connectWS();
         probeAutoRig(false);
       } catch (err) {
         // Invalidate any still-pending getUserMedia() promise so late grants stop their tracks immediately
@@ -1965,11 +2126,16 @@
           stream = null;
         }
         btnStart.disabled = false;
-        btnStart.textContent = "Retry Camera";
+        btnStart.textContent = cameraIsOpen ? "Try Again" : "Retry Camera";
+        if (cameraIsOpen) {
+          startError.textContent = `${err?.message || err}. Check that your iPhone can still reach your Mac.`;
+          startError.style.display = "block";
+          return;
+        }
         const isTimedOut = /timed out/i.test(String(err?.message || ""));
         const extraHint = isTimedOut
-          ? " If you are in Brave/Chrome on iOS over self-signed HTTPS, try opening this link in Safari or tap Native iPhone Camera below."
-          : " Ensure this page is open over HTTPS and tap Allow for camera (or use Native iPhone Camera below).";
+          ? " If you are in Brave/Chrome on iOS over self-signed HTTPS, try opening this link in Safari or use the iPhone Camera app below."
+          : " Ensure this page is open over HTTPS and tap Allow for camera (or use the iPhone Camera app below).";
         startError.textContent = `Camera error: ${err?.message || err}.${extraHint}`;
         startError.style.display = "block";
         if (nativeCamBtn) nativeCamBtn.style.display = "inline-flex";
@@ -2030,7 +2196,7 @@
         playShutterClick(true);
         setTimeout(() => playShutterClick(true), 120);
         if (!cameraStarted || !sessionId) {
-          showToast(`${label} Pressed!`, { sub: "Tap Start Bench Scan first to enable the camera.", tone: "warn" });
+          showToast(`${label} Pressed!`, { sub: "Tap the Start button on this iPhone first to open the camera.", tone: "warn" });
           return;
         }
         showToast(`${label} Pressed!`, { sub: "Starting automated 360° scan sequence…", tone: "pass" });
@@ -2417,7 +2583,9 @@
       if (msg.type === "reconstruction_complete" || job.status === "completed") {
         const dims = msg.metrology?.dimensions_mm;
         const rms = msg.metrology?.rms_error_mm;
-        const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "3D STL ready";
+        const needsScale = msg.metrology?.calibrated === false && msg.metrology.calibration_method !== "imported_mesh_native_units";
+        const dimTxt = needsScale ? "Enter 1 known dimension in Studio to export a calibrated mm STL"
+          : dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "3D STL ready";
         const rmsTxt = rms != null ? ` · ArUco ±${rms} mm` : "";
         const btnBuildNow = document.getElementById("btnDoneBuildNow");
         if (btnBuildNow) btnBuildNow.style.display = "none";
@@ -2454,6 +2622,8 @@
       doneOverlay.classList.add("show");
     }
 
+    const failedHere = () => failedUploads.filter(item => item.targetSessionId === sessionId).length;
+
     async function startReconstructionFromPhone(triggerBtn) {
       if (!sessionId) return;
       if (triggerBtn) {
@@ -2462,6 +2632,7 @@
       }
       try {
         await waitForPendingUploads();
+        if (failedHere() && !window.confirm(`${failedHere()} photo(s) never reached your Mac. Build the model without them?`)) return;
         if (triggerBtn) triggerBtn.textContent = "Starting Build…";
         const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reconstruct`, {
           method: "POST",
@@ -2477,7 +2648,7 @@
         document.getElementById("phoneBgBanner")?.classList.add("show");
         doneTitle.textContent = "Building 3D Model… 5%";
         doneDesc.textContent = "Processing on your Mac in the background — safe to lock your iPhone or switch apps.";
-        showBuildProgress(5, "Building 3D Model… 5%", "Preparing 48MP frames on Mac…", "running");
+        showBuildProgress(5, "Building 3D Model… 5%", "Preparing photos on Mac…", "running");
         doneOverlay.classList.add("show");
       } catch (err) {
         showToast("Build could not start", { sub: err.message, tone: "error" });
@@ -2505,16 +2676,22 @@
         if (btnBuildNow) btnBuildNow.style.display = "block";
         hideBuildProgress();
         doneTitle.textContent = "Scan Saved!";
-        doneDesc.textContent = `Saved ${shotsTaken} frame${shotsTaken === 1 ? "" : "s"} in Studio (Auto-Build STL is off). Tap Build Millimeter STL Now or open Studio.`;
+        doneDesc.textContent = `Saved ${shotsTaken} frame${shotsTaken === 1 ? "" : "s"} in Studio (Auto-Build STL is off). Tap Build 3D Model Now or open Studio.`;
         doneOverlay.classList.add("show");
         return;
       }
       await startReconstructionFromPhone(btnFinishBuild);
     });
 
+    document.getElementById("btnRetryFailedUploads").addEventListener("click", retryFailedUploads);
+
     document.getElementById("btnScanNextPart").addEventListener("click", () => {
       doneOverlay.classList.remove("show");
       hideBuildProgress();
+      // Keeping them closes this panel, which brings back the Retry Failed button
+      if (failedUploads.length && !window.confirm(`${failedUploads.length} photo(s) never reached your Mac. Discard them and scan another part?`)) return;
+      failedUploads.length = 0;
+      lostPhotosCount = 0;
       // Photos still waiting to upload keep going to the part they were taken for
       sessionId = "";
       shotsTaken = 0;
@@ -2524,9 +2701,11 @@
       document.getElementById("benchPartName").value = "";
       benchQuickForm.style.display = "flex";
       btnStart.disabled = false;
-      btnStart.textContent = "Start Bench Scan";
+      syncPhoneScanModeTips(); // also names the Start button after the scan mode
       startGate.style.display = "flex";
-      document.getElementById("phoneAppRoot")?.classList.add("gate-open");
+      nativeMode = false;
+      document.getElementById("phoneAppRoot").classList.remove("native-mode");
+      document.getElementById("phoneAppRoot").classList.add("gate-open");
       document.getElementById("phoneBgBanner")?.classList.remove("show");
       disconnectWS();
     });
@@ -2551,6 +2730,10 @@
     btnLockAeAf.addEventListener("click", toggleAeAfLock);
 
     btnTrigger.addEventListener("click", () => {
+      if (nativeMode) {
+        nativeCamInput.click();
+        return;
+      }
       if (isCaptureSaturated()) return;
       shotSequence += 1;
       const uid = `shot_${nodeBootTag}_${Date.now().toString(36)}_${String(shotSequence).padStart(3, "0")}`;
