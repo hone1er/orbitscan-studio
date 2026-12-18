@@ -42,10 +42,10 @@
   },
   "stl_count": 38,
   "total_printed_pieces_standard": 57,
-  "total_estimated_pla_grams": 2962.9,
-  "total_estimated_pla_grams_silent_pro": 3091.9,
-  "estimated_filament_cost_usd": 53.33,
-  "estimated_filament_cost_usd_silent_pro": 55.65,
+  "total_estimated_pla_grams": 2961.1,
+  "total_estimated_pla_grams_silent_pro": 3090.0,
+  "estimated_filament_cost_usd": 53.3,
+  "estimated_filament_cost_usd_silent_pro": 55.62,
   "fasteners": {
     "deck_flush": {
       "needed": 52,
@@ -303,13 +303,13 @@
       "description": "-Y XL coaxial Planetary NEMA 17 tower (31\u00d731mm M3 + \u00d822.4mm pilot + 608ZZ seat + KW11-3Z 15\u00b0 home switch pocket)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 60.6,
-      "triangles": 4174,
+      "triangles": 4200,
       "dimensions_mm": [
         114.0,
         173.8,
         44.0
       ],
-      "est_pla_grams": 106.2
+      "est_pla_grams": 105.5
     },
     {
       "file": "cad/autorig_xl/stl/04c_xl_tower_idler.stl",
@@ -319,13 +319,13 @@
       "description": "+Y XL arched gantry tower (608ZZ pivot at Z=135mm + debossed 0\u00b0\u201360\u00b0 elevation dial)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 26.6,
-      "triangles": 1848,
+      "triangles": 1842,
       "dimensions_mm": [
         114.0,
         173.8,
         48.0
       ],
-      "est_pla_grams": 128.4
+      "est_pla_grams": 127.3
     },
     {
       "file": "cad/autorig_xl/stl/04d_xl_perimeter_roller_pod_right_x2.stl",

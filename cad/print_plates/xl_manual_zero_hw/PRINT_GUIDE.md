@@ -1,7 +1,7 @@
 # Print and assembly guide: Manual Upgradable Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 23 · **Pieces:** 48 · **Filament:** about 3078 g ($55.41 at $18/kg)
+- **Plates:** 23 · **Pieces:** 48 · **Filament:** about 3077 g ($55.39 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20% gyroid · no supports · PLA+ or PETG. Print plate 1 (fit test) first.
 
 ## Print
@@ -30,7 +30,7 @@
 | `plate_16.3mf` | 7 | 162 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a2_xl_arm_hub_idler.stl`, `02d_xl_platter_seam_key_x8.stl` ×3, `16_zero_hw_608_bushing_x2.stl` ×2 |
 | `plate_17.3mf` | 3 | 166 g | 37 mm | `06_xl_iphone_cradle_landscape.stl`, `05h_xl_crossbar_end_x2.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl` |
 | `plate_18.3mf` | 3 | 211 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl`, `04d_xl_perimeter_roller_pod_right_x2.stl` |
-| `plate_19.3mf` | 3 | 218 g | 48 mm | `04c_xl_tower_idler.stl`, `04d_xl_perimeter_roller_pod_right_x2.stl`, `05b_xl_arm_mid_x2.stl` |
+| `plate_19.3mf` | 3 | 217 g | 48 mm | `04c_xl_tower_idler.stl`, `04d_xl_perimeter_roller_pod_right_x2.stl`, `05b_xl_arm_mid_x2.stl` |
 | `plate_20.3mf` | 2 | 58 g | 20 mm | `15_zero_hw_glide_ring_r64.stl`, `05b_xl_arm_mid_x2.stl` |
 | `plate_21.3mf` | 2 | 184 g | 37 mm | `04a2_xl_rail_outer_x2.stl` ×2 |
 | `plate_22.3mf` | 1 | 53 g | 9 mm | `04e_xl_roller_set.stl` |
@@ -51,7 +51,7 @@ Steel bolts can replace the printed pins at the joints that carry the arm. The p
 | M4 × 30 countersunk + washer + nylon lock nut | 16 | arm laps, in place of `arm_lap`. The head sits in the countersink on the outside of `05b` |
 | M4 × 20 countersunk + washer + nylon lock nut | 8 | crossbar laps, in place of `lap_flush` |
 | M4 × 35 + 2 washers + nylon lock nut | 8 | arm tips and brace feet to the crossbar, in place of `m4_23` |
-| M4 × 30 + washer + nut | 8 | tower feet, in place of `m4_25`. The nut sits in the round recess under the rail; hold it with pliers |
+| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_25`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket. Use these if the printed pins do not click |
 | M8 × 70 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Keep the printed washers `21` under the bolt heads. Tighten until the arm still swings by hand |
 
 ## 1. Try the fits first
@@ -207,7 +207,16 @@ The arm, the tower bases and the tilt pivots were made stronger. To bring an ear
 - both crossbar ends `05h` (holes for the brace feet),
 - the pivot washers `21`, the cable clips `20` and the pin kit `18` (longer pins for the thicker parts).
 
-The rails, platter, crossbar centre `05g` and cradle stay as they are. If you do not want to reprint yet, put M4 bolts and lock nuts in place of the printed pins in the arm laps, crossbar laps, arm tips and tower feet: the holes already take them, and most of the wobble in the first build came from the play of the pins.
+The rails, platter, crossbar centre `05g` and cradle stay as they are.
+
+If you do not want to reprint yet, put steel bolts in place of the printed pins. Most of the wobble in the first build came from the play of the pins, and the holes already take these bolts. The lengths below are for the earlier, thinner parts:
+
+| Bolt | Amount | Where, in place of |
+| :--- | :---: | :--- |
+| M4 × 20 countersunk + washer + nylon lock nut | 24 | arm laps and crossbar laps, in place of `lap_flush` |
+| M4 × 35 + 2 washers + nylon lock nut | 4 | arm tips to the crossbar, in place of `m4_23` |
+| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_23`. Head up into the recess under the rail, nut on top of the foot |
+| M8 × 60 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Under the head, use a wide washer (M8 × 30 mm or larger) so the bushing cannot pull through the tower. Tighten until the arm still swings by hand |
 
 ## Add motors later
 

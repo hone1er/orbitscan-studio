@@ -24,7 +24,7 @@
 | **Elevation Drive & Homing** | 1:1 direct-drive DS3225/DS3235 hobby servo (`GPIO 18`) | **Coaxial All-Metal Planetary NEMA 17 (STEPPERONLINE `17HS19-1684S-MG10` 10:1, `5.0 N·m` continuous / `10.0 N·m` peak; or `PG14` 13.73:1)** + **2nd TMC2209** (`GPIO 18/22/13`) + **printed shaft bushing** + **keyed `Ø8.0 mm` D-shaft clamping hub w/ captive M4 steel nut** + **`KW11-3Z` 15.0° home microswitch** (`GPIO 14`) — ZERO hobby servo, ZERO printed elevation gears! |
 | **Power Architecture** | 6 V servo rail (`XL4015` + `2200 µF` cap) + 5 V ESP32 buck | **ONE `12 V 5 A (60 W)` PSU** → two TMC2209s (`C2`/`C3` `100 µF 25 V` VMOT caps) + **ONE `5 V MP1584EN` buck** → ESP32! Eliminates the 6 V buck & 2200 µF surge cap! |
 | **Electronics Pod & Start Button** | Mounted directly behind motor bay | Mounted outboard at `X = 268 mm` via `07b_xl_pod_extension_arm.stl` so the **Ø12 mm physical Start Scan button** stays 100% open outside the `Ø520 mm` platter! |
-| **Kit size** | 28 pieces, 1202 g | 59 pieces, 3466 g |
+| **Kit size** | 28 pieces, 1202 g | 59 pieces, 3465 g |
 
 ---
 
@@ -32,7 +32,7 @@
 
 | Component | Standard Turntable (`28BYJ-48`) + Planetary XL Elevation | **Dual-TMC2209 Silent Pro (`1.8° NEMA 17` + Planetary `MG10` — Recommended!)** | Est. Cost (Std / Pro) |
 |---|---|---|---|
-| **3D Printed Parts** | 59 pieces, about **3466 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
+| **3D Printed Parts** | 59 pieces, about **3465 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
 | **Microcontroller** | **ESP32-WROOM-32 DevKitC** (USB-C; do **not** use WROVER — reserves GPIO 16/17!) | Same | $5.00 |
 | **Physical Start Scan Button** | **1× Ø12 mm Panel-Mount Momentary Push Button** (NO SPST, e.g. PBS-33B w/ M12 locknut, mounts in `12_electronics_pod_lid.stl`) | Same | $1.50 |
 | **Turntable Stepper + Driver** | `28BYJ-48 (5V)` + `ULN2003` (`03a` pinion) | **`1.8°` NEMA 17** (200 steps/rev, 5 mm D-shaft) + **`TMC2209 #1`** (1/16 StealthChop2) + **`R1` `10 kΩ`** pull-up (`EN GPIO 23 → 3V3`) + **`C2` `100 µF 25 V`** across `VMOT`/`GND` | $3.00 / $14.50 |
@@ -46,7 +46,7 @@
 
 ## Printed parts (`cad/autorig_xl/stl/`)
 
-Filament: 3078 g for the manual kit, 3466 g for the motorized kit. To rebuild the files and check them against your printer:
+Filament: 3077 g for the manual kit, 3465 g for the motorized kit. To rebuild the files and check them against your printer:
 
 ```bash
 .venv/bin/python cad/autorig_xl/generate_autorig_xl.py --printer bambu_h2d_h2c
@@ -67,7 +67,7 @@ Filament: 3078 g for the manual kit, 3466 g for the motorized kit. To rebuild th
 | [`04a1_xl_rail_inner_x2.stl`](stl/04a1_xl_rail_inner_x2.stl) | 2× | 176 × 124 × 18 | 149 g | Inner rail (both kits) |
 | [`04a2_xl_rail_outer_x2.stl`](stl/04a2_xl_rail_outer_x2.stl) | 2× | 104 × 154 × 37 | 184 g | Outer rail with roller fork (both kits) |
 | [`04b_xl_tower_stepper_pg.stl`](stl/04b_xl_tower_stepper_pg.stl) | 1× | 114 × 174 × 44 | 110 g | Tower for the tilt motor (both kits) |
-| [`04c_xl_tower_idler.stl`](stl/04c_xl_tower_idler.stl) | 1× | 114 × 174 × 48 | 121 g | Tower with angle dial (both kits) |
+| [`04c_xl_tower_idler.stl`](stl/04c_xl_tower_idler.stl) | 1× | 114 × 174 × 48 | 120 g | Tower with angle dial (both kits) |
 | [`04d_xl_perimeter_roller_pod_left_x2.stl`](stl/04d_xl_perimeter_roller_pod_left_x2.stl) | 2× | 171 × 40 × 37 | 101 g | Roller pod, left-handed (both kits) |
 | [`04d_xl_perimeter_roller_pod_right_x2.stl`](stl/04d_xl_perimeter_roller_pod_right_x2.stl) | 2× | 171 × 40 × 37 | 101 g | Roller pod, right-handed (both kits) |
 | [`04e_xl_roller_set.stl`](stl/04e_xl_roller_set.stl) | 1× | 149 × 106 × 9 | 53 g | 18 rollers in three sizes and 7 axles (both kits) |

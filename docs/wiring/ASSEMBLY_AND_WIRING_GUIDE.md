@@ -46,7 +46,7 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 
 ## Phase 1 — Part Prep & 3D Print Checklist
 
-The parts are in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/stl/) (standard, 1202 g) and [`cad/autorig_xl/stl/`](../../cad/autorig_xl/stl/) (XL, 3466 g). The shopping lists are in [the standard BOM](../../cad/motorized_rig/BOM_AND_WIRING.md) and [the XL BOM](../../cad/autorig_xl/BOM_AND_WIRING.md). Every part fits a **220 × 220 mm** bed and prints without supports.
+The parts are in [`cad/motorized_rig/stl/`](../../cad/motorized_rig/stl/) (standard, 1202 g) and [`cad/autorig_xl/stl/`](../../cad/autorig_xl/stl/) (XL, 3465 g). The shopping lists are in [the standard BOM](../../cad/motorized_rig/BOM_AND_WIRING.md) and [the XL BOM](../../cad/autorig_xl/BOM_AND_WIRING.md). Every part fits a **220 × 220 mm** bed and prints without supports.
 
 - **Slicer settings:** PLA or PETG · `0.20 mm` layers · `4` walls · `20%` gyroid infill · supports off.
 - **Pre-Printed Orientations:** Leave every STL in its exported orientation (`02_geared_platter.stl` and `12_electronics_pod_lid.stl` are intentionally pre-flipped upside-down for a glass-flat top finish and zero overhangs).

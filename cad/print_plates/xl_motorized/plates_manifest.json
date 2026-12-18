@@ -10,7 +10,7 @@
   ],
   "plate_count": 24,
   "total_pieces": 59,
-  "total_est_pla_grams": 3465.9,
+  "total_est_pla_grams": 3465.0,
   "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.",
   "plates": [
     {
@@ -534,15 +534,15 @@
       "plate": 19,
       "file": "cad/print_plates/xl_motorized/plate_19.3mf",
       "filename": "plate_19.3mf",
-      "size_kb": 80.9,
+      "size_kb": 81.2,
       "piece_count": 3,
-      "est_pla_grams": 147.2,
+      "est_pla_grams": 146.9,
       "max_z_mm": 44.0,
       "parts": [
         {
           "filename": "04b_xl_tower_stepper_pg.stl",
           "qty_on_plate": 1,
-          "grams_each": 110.2,
+          "grams_each": 109.9,
           "dims_mm": [
             114.0,
             173.8,
@@ -580,13 +580,13 @@
       "filename": "plate_20.3mf",
       "size_kb": 57.6,
       "piece_count": 3,
-      "est_pla_grams": 208.5,
+      "est_pla_grams": 207.9,
       "max_z_mm": 48.0,
       "parts": [
         {
           "filename": "04c_xl_tower_idler.stl",
           "qty_on_plate": 1,
-          "grams_each": 120.8,
+          "grams_each": 120.2,
           "dims_mm": [
             114.0,
             173.8,

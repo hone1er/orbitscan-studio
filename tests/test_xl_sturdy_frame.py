@@ -73,6 +73,16 @@ def test_tower_ribs_and_thicker_foot() -> None:
         assert _vol(foot_probe, tower) == pytest.approx(8.0, rel=1e-3)
 
 
+def test_socket_reaches_tower_foot_nuts() -> None:
+    """Bolted feet: a 7 mm socket (11 mm across) must fit over each nut on top of the foot."""
+    top = 18.2 + X["tower_foot_t"]
+    for tower, sy in ((xg.build_xl_tower_stepper_pg()[0], -1.0), (xg.build_xl_tower_idler()[0], 1.0)):
+        for bx in X["tower_foot_xs"]:
+            for by in X["tower_foot_ys"]:
+                socket = m3d.Manifold.cylinder(40.0, 5.5, 5.5, quality=32).translate([bx, sy * by, top + 0.1])
+                assert _vol(socket, tower) < 0.05
+
+
 def test_pivot_washers_carry_the_pin_on_the_tower_wall() -> None:
     f = xg._xl_fasteners()
     y_w = X["pivot_washer_out_y"]

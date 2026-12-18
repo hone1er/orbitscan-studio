@@ -13,7 +13,7 @@ Steel bolts can replace the printed pins at the joints that carry the arm. The p
 | M4 × 30 countersunk + washer + nylon lock nut | 16 | arm laps, in place of `arm_lap`. The head sits in the countersink on the outside of `05b` |
 | M4 × 20 countersunk + washer + nylon lock nut | 8 | crossbar laps, in place of `lap_flush` |
 | M4 × 35 + 2 washers + nylon lock nut | 8 | arm tips and brace feet to the crossbar, in place of `m4_23` |
-| M4 × 30 + washer + nut | 8 | tower feet, in place of `m4_25`. The nut sits in the round recess under the rail; hold it with pliers |
+| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_25`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket. Use these if the printed pins do not click |
 | M8 × 70 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Keep the printed washers `21` under the bolt heads. Tighten until the arm still swings by hand |
 
 ## 1. Try the fits first
@@ -169,7 +169,16 @@ The arm, the tower bases and the tilt pivots were made stronger. To bring an ear
 - both crossbar ends `05h` (holes for the brace feet),
 - the pivot washers `21`, the cable clips `20` and the pin kit `18` (longer pins for the thicker parts).
 
-The rails, platter, crossbar centre `05g` and cradle stay as they are. If you do not want to reprint yet, put M4 bolts and lock nuts in place of the printed pins in the arm laps, crossbar laps, arm tips and tower feet: the holes already take them, and most of the wobble in the first build came from the play of the pins.
+The rails, platter, crossbar centre `05g` and cradle stay as they are.
+
+If you do not want to reprint yet, put steel bolts in place of the printed pins. Most of the wobble in the first build came from the play of the pins, and the holes already take these bolts. The lengths below are for the earlier, thinner parts:
+
+| Bolt | Amount | Where, in place of |
+| :--- | :---: | :--- |
+| M4 × 20 countersunk + washer + nylon lock nut | 24 | arm laps and crossbar laps, in place of `lap_flush` |
+| M4 × 35 + 2 washers + nylon lock nut | 4 | arm tips to the crossbar, in place of `m4_23` |
+| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_23`. Head up into the recess under the rail, nut on top of the foot |
+| M8 × 60 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Under the head, use a wide washer (M8 × 30 mm or larger) so the bushing cannot pull through the tower. Tighten until the arm still swings by hand |
 
 ## Add motors later
 

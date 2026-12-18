@@ -139,9 +139,9 @@ XL_PARAMS = {
     "rail_lap_bolt_ys": (174.0, 190.0),
     "tower_foot_xs": (-32.0, 32.0),
     "tower_foot_ys": (276.0, 292.0),
-    "tower_foot_t": 12.0,              # Foot 12 mm thick: an M4x30 bolt with its nut ends flush under the rail
-    "tower_rib_xs": (-41.0, 41.0),     # Triangular ribs inside each tower, from the foot to Z = 100
-    "tower_rib_t": 8.0,
+    "tower_foot_t": 12.0,              # Foot 12 mm thick, so the printed pin is m4_25 (or an M4x35 bolt, head in the rail recess)
+    "tower_rib_xs": (-42.5, 42.5),     # Triangular ribs inside each tower, from the foot to Z = 100, flush with its sides
+    "tower_rib_t": 7.0,                # leaves room for a 7 mm socket on the foot nuts at X = +/-32
     "tower_rib_top_z": 100.0,
     # Printed pivot washers: the pin pulls on the tower wall, never on the bushing. Both outer faces end at |Y| = 318.
     "pivot_washer_r": 17.5,
@@ -1475,6 +1475,14 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     tilt_torque_nm = sum(_moment_nm(m, pla_fill) for m in (arms_asm, crossbar_asm, cradle_asm, optical_ring_asm))
     tilt_torque_nm += 0.240 * 9.81 * XL_PARAMS["arm_radius_mm"] * math.cos(math.radians(15.0)) / 1000.0
     assert tilt_torque_nm < 4.0, f"Yoke needs {tilt_torque_nm:.2f} N·m at 15°: too close to the 5 N·m of the MG10 gearmotor!"
+
+    # 6b. A 7 mm socket (11 mm across) reaches every tower-foot nut, for those who bolt the feet
+    z_foot_top = 18.2 + XL_PARAMS["tower_foot_t"]
+    sockets = compact.union_all([
+        m3d.Manifold.cylinder(40.0, 5.5, 5.5, quality=32).translate([bx, sy * by, z_foot_top + 0.1])
+        for bx in XL_PARAMS["tower_foot_xs"] for by in XL_PARAMS["tower_foot_ys"] for sy in (-1.0, 1.0)
+    ])
+    assert float((sockets ^ (tower_pg_asm + tower_idler_asm)).volume()) < 0.05, "No room for a socket on the tower-foot nuts!"
 
     # 7. Manual tilt: printed bushings, pivot pins and lock pins at every detent, on both towers
     pins = _xl_fasteners()

@@ -5,9 +5,9 @@ Six kits, packed as `.3mf` plates for a 220 × 220 mm bed. No supports. Each fol
 | Kit | Status | Plates | Pieces | Filament | Guide |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Manual Upgradable Lazy Susan, Standard (202 mm)** | Checked in simulation, not yet built | 8 | 19 | 934 g | [`compact_manual_zero_hw/PRINT_GUIDE.md`](compact_manual_zero_hw/PRINT_GUIDE.md) |
-| **Manual Upgradable Lazy Susan, XL (520 mm)** | Checked in simulation, not yet built | 23 | 48 | 3078 g | [`xl_manual_zero_hw/PRINT_GUIDE.md`](xl_manual_zero_hw/PRINT_GUIDE.md) |
+| **Manual Upgradable Lazy Susan, XL (520 mm)** | Checked in simulation, not yet built | 23 | 48 | 3077 g | [`xl_manual_zero_hw/PRINT_GUIDE.md`](xl_manual_zero_hw/PRINT_GUIDE.md) |
 | **Full Motorized Lazy Susan, Standard (202 mm)** | Motors not yet tested on real hardware | 9 | 28 | 1202 g | [`compact_motorized/PRINT_GUIDE.md`](compact_motorized/PRINT_GUIDE.md) |
-| **Full Motorized Lazy Susan, XL (520 mm)** | Motors not yet tested on real hardware | 24 | 59 | 3466 g | [`xl_motorized/PRINT_GUIDE.md`](xl_motorized/PRINT_GUIDE.md) |
+| **Full Motorized Lazy Susan, XL (520 mm)** | Motors not yet tested on real hardware | 24 | 59 | 3465 g | [`xl_motorized/PRINT_GUIDE.md`](xl_motorized/PRINT_GUIDE.md) |
 | **Motor Upgrade for the Manual Lazy Susan, Standard (202 mm)** | Motors not yet tested on real hardware | 2 | 10 | 280 g | [`compact_upgrade/PRINT_GUIDE.md`](compact_upgrade/PRINT_GUIDE.md) |
 | **Motor Upgrade for the Manual Lazy Susan, XL (520 mm)** | Motors not yet tested on real hardware | 3 | 11 | 388 g | [`xl_upgrade/PRINT_GUIDE.md`](xl_upgrade/PRINT_GUIDE.md) |
 
