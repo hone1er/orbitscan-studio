@@ -31,9 +31,9 @@ from cad.build_print_plates import (
 def test_all_variants_pack_cleanly_across_bed_sizes() -> None:
     expected_pieces = {
         "compact_manual_zero_hw": 19,
-        "xl_manual_zero_hw": 46,
+        "xl_manual_zero_hw": 48,
         "compact_motorized": 28,
-        "xl_motorized": 57,
+        "xl_motorized": 59,
         "compact_upgrade": 10,
         "xl_upgrade": 11,
     }
@@ -85,8 +85,8 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
     assert len(data_h2d["kits"]) == len(VARIANT_ORDER)
     xl_kit = next(k for k in data_h2d["kits"] if k["id"] == "xl_motorized")
     assert xl_kit["fits_printer"] is True
-    assert xl_kit["plate_count"] == 11
-    assert xl_kit["total_pieces"] == 57
+    assert xl_kit["plate_count"] == 12
+    assert xl_kit["total_pieces"] == 59
 
     r_mini = client.get("/api/printers/kits?printer_id=bambu_a1_mini")
     assert r_mini.status_code == 200

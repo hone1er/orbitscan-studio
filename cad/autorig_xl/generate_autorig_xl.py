@@ -115,8 +115,11 @@ XL_PARAMS = {
 
     # 415 mm 3-Piece Modular U-Yoke & 544 mm 3-Piece Crossbar
     "arm_radius_mm": 415.0,            # 622 mm Landscape HFOV on iPhone 1x wide lens!
-    "arm_y_outer": 273.6,              # ±Y U-yoke arm plane Y = ±[263.6 .. 273.6] (+3.6mm outside R=260 platter!)
-    "arm_y_inner": 263.6,
+    "arm_y_inner": 263.6,              # ±Y U-yoke arm plane Y = ±[263.6 .. 283.6] (+3.6mm outside R=260 platter!)
+    "arm_t": 20.0,                     # Arm thickness across the U. 10 mm let the phone end sway sideways; 20 mm is 8x stiffer
+    "arm_brace_root_x": 318.0,         # Diagonal brace in 05c: from the arm (this far from the pivot) ...
+    "arm_brace_foot_y": 130.0,         # ... to the crossbar front face at Y = ±130, bolted with 2 pins / M4
+    "crossbar_zip_xs": (170.0, 222.0), # Zip-tie slots through 05h, clear of the brace foot
     "crossbar_arm_bolt_y": 256.0,      # Arm tip flange M4 bolt Y coordinate
     "crossbar_bolt_z_off": 10.0,
     "cradle_sq_bolt_off": 17.0,        # Symmetric 34x34mm square M4 mount (Landscape 0° OR Portrait 90°!)
@@ -136,6 +139,13 @@ XL_PARAMS = {
     "rail_lap_bolt_ys": (174.0, 190.0),
     "tower_foot_xs": (-32.0, 32.0),
     "tower_foot_ys": (276.0, 292.0),
+    "tower_foot_t": 12.0,              # Foot 12 mm thick: an M4x30 bolt with its nut ends flush under the rail
+    "tower_rib_xs": (-41.0, 41.0),     # Triangular ribs inside each tower, from the foot to Z = 100
+    "tower_rib_t": 8.0,
+    "tower_rib_top_z": 100.0,
+    # Printed pivot washers: the pin pulls on the tower wall, never on the bushing. Both outer faces end at |Y| = 318.
+    "pivot_washer_r": 17.5,
+    "pivot_washer_out_y": 318.0,
 }
 
 
@@ -515,7 +525,18 @@ def _build_xl_arched_tower_blank(
     sign = 1.0 if y_center > 0.0 else -1.0
     foot_depth = outer_y_abs - 266.0  # Inward edge always at Y = ±266.0 (clears Ø520 platter!)
     foot_yc = sign * (266.0 + foot_depth / 2.0)
-    foot = compact.rounded_rect_prism(104.0, foot_depth, 10.0, r=8.0, z0=z0, segs=8).translate([0.0, foot_yc, 0.0])
+    foot_t = XL_PARAMS["tower_foot_t"]
+    foot = compact.rounded_rect_prism(104.0, foot_depth, foot_t, r=8.0, z0=z0, segs=8).translate([0.0, foot_yc, 0.0])
+    # Triangular ribs from the foot up the inner face: the tower no longer rocks on the foot when the arm pushes on it.
+    # Their sloped face looks up when the tower prints on its outer face, so they need no support.
+    y_face = XL_PARAMS["tower_inner_y"]
+    z_ft, z_rt, rib_t = z0 + foot_t, XL_PARAMS["tower_rib_top_z"], XL_PARAMS["tower_rib_t"]
+    rib_tri = [(y_face + 0.5, z_ft - 0.5), (y_face + 0.5, z_rt), (y_face, z_rt), (268.0, z_ft - 0.5)]
+    rib_2d = m3d.CrossSection([[(sign * y, z) for y, z in (rib_tri if sign > 0 else list(reversed(rib_tri)))]])
+    ribs = compact.union_all([
+        m3d.Manifold.extrude(rib_2d, rib_t).rotate([90.0, 0.0, 90.0]).translate([rx - rib_t / 2.0, 0.0, 0.0])
+        for rx in XL_PARAMS["tower_rib_xs"]
+    ])
 
     # Tall arched upright plate (X = -46..+46, Z = z0..z_piv, topped by smooth arch around Z=135!)
     upright_rect = m3d.Manifold.cube([92.0, wall_t, z_piv - z0], center=True).translate([0.0, y_center, (z0 + z_piv) / 2.0])
@@ -538,7 +559,7 @@ def _build_xl_arched_tower_blank(
         .translate([-r_l * math.cos(math.radians(d)), y_center + wall_t / 2.0 + 2.0, z_piv + r_l * math.sin(math.radians(d))])
         for d in XL_PARAMS["tilt_lock_degs"]
     ]
-    return foot + upright_rect + top_arch + shoulder - compact.union_all(locks)
+    return foot + ribs + upright_rect + top_arch + shoulder - compact.union_all(locks)
 
 
 def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
@@ -761,13 +782,15 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
     arm_r = XL_PARAMS["arm_radius_mm"]  # 415.0
     z_piv = XL_PARAMS["pivot_z"]        # 135.0
     y_in = XL_PARAMS["arm_y_inner"]     # 263.6
+    t_arm = XL_PARAMS["arm_t"]          # 20.0: the arm grows outward, its inner face stays at |Y| = 263.6
+    t_lap = t_arm / 2.0 - 0.1           # 9.9 mm half-laps, 0.2 mm apart
 
     # --- 1A. 05a_xl_yoke_arm_inner (-Y Planetary Ø8mm Clamping Hub + Captive M4 Nut + Exact 15° KW11-3Z Cam) ---
     # +0.25 mm butt gap at X_p = -107.5 against the 05b lap (-107.75)
-    hub_base = m3d.Manifold.cylinder(10.0, 23.0, 23.0, quality=56)
-    hub_main = compact.rounded_rect_prism(109.25, 34.0, 10.0, r=5.0, z0=0.0, segs=6).translate([-52.875, 0.0, 0.0])
+    hub_base = m3d.Manifold.cylinder(t_arm, 23.0, 23.0, quality=56)
+    hub_main = compact.rounded_rect_prism(109.25, 34.0, t_arm, r=5.0, z0=0.0, segs=6).translate([-52.875, 0.0, 0.0])
     # Ends at X_p = -161.75: 0.25 mm butt gap to the full-depth core of 05b
-    hub_lap = compact.rounded_rect_prism(61.75, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-130.875, 0.0, 0.0])
+    hub_lap = compact.rounded_rect_prism(61.75, 34.0, t_lap, r=4.0, z0=0.0, segs=6).translate([-130.875, 0.0, 0.0])
     # Tilt-lock lug: reaches to 0.6 mm from the tower so the Ø7.9 lock pin is loaded in pure shear, 48 mm from the pivot
     r_lock = XL_PARAMS["tilt_lock_r"]
     lock_lug = compact.rounded_rect_prism(19.0, 24.0, 35.8, r=5.0, z0=0.0, segs=8).translate([-r_lock, 0.0, 0.0])
@@ -813,7 +836,7 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
     lap_xs = XL_PARAMS["arm_lap_bolt_xs"]
     for bx in lap_xs[:2]:
         for by in (-9.0, 9.0):
-            drive_cuts.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
+            drive_cuts.append(m3d.Manifold.cylinder(t_arm + 4.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
 
     seg_hub_drive = (hub_base + hub_main + hub_lap + clamp_cyl + ir_lip + pinch_ears + home_cam + lock_lug) - compact.union_all(drive_cuts)
 
@@ -823,44 +846,57 @@ def build_xl_yoke_arm_segments() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifo
     idler_holes = [m3d.Manifold.cylinder(42.0, 4.10, 4.10, quality=36).translate([0.0, 0.0, -2.0]), lock_bore]
     for bx in lap_xs[:2]:
         for by in (-9.0, 9.0):
-            idler_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
+            idler_holes.append(m3d.Manifold.cylinder(t_arm + 4.0, 2.15, 2.15, quality=20).translate([bx, by, -1.0]))
     seg_hub_idler = (hub_base + hub_main + hub_lap + pivot_boss + ir_lip + lock_lug) - compact.union_all(idler_holes)
 
     # --- 2. 05b_xl_arm_mid_x2 (Middle Segment ×2, laps on OUTER half when assembled; flush heads on its outer face) ---
-    mid_core = compact.rounded_rect_prism(86.0, 34.0, 10.0, r=4.0, z0=0.0, segs=6).translate([-205.0, 0.0, 0.0])
-    mid_lap1 = compact.rounded_rect_prism(62.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-138.75, 0.0, 0.0])
-    mid_lap2 = compact.rounded_rect_prism(62.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([-271.25, 0.0, 0.0])
+    mid_core = compact.rounded_rect_prism(86.0, 34.0, t_arm, r=4.0, z0=0.0, segs=6).translate([-205.0, 0.0, 0.0])
+    mid_lap1 = compact.rounded_rect_prism(62.0, 34.0, t_lap, r=4.0, z0=0.0, segs=6).translate([-138.75, 0.0, 0.0])
+    mid_lap2 = compact.rounded_rect_prism(62.0, 34.0, t_lap, r=4.0, z0=0.0, segs=6).translate([-271.25, 0.0, 0.0])
     mid_holes = []
     for bx in lap_xs:
         for by in (-9.0, 9.0):
-            mid_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
+            mid_holes.append(m3d.Manifold.cylinder(t_arm + 4.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
             mid_holes.append(m3d.Manifold.cylinder(2.45, 4.60, 2.15, quality=32).translate([bx, by, -0.20]))
-    mid_holes.append(compact.rounded_rect_prism(56.0, 14.0, 4.0, r=6.5, z0=7.4, segs=6).translate([-205.0, 0.0, 0.0]))
+    # Open-top weight-saving pocket in the inner face (prints facing up)
+    mid_holes.append(compact.rounded_rect_prism(56.0, 14.0, 10.0, r=6.5, z0=t_arm - 6.0, segs=6).translate([-205.0, 0.0, 0.0]))
     seg_mid_print = (mid_core + mid_lap1 + mid_lap2) - compact.union_all(mid_holes)
-    seg_mid_local = seg_mid_print.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, 10.0])
+    seg_mid_local = seg_mid_print.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, t_arm])
 
-    # --- 3. 05c_xl_arm_tip_x2 (Tip Segment ×2, 147×25×34mm; prints on side edge Y_p=-17 -> 0.0mm² overhang & 3× L-bend strength!) ---
-    # Local coords match seg_hub/seg_mid (Z_p=0 at INNER face ±263.6, Z_p=10 at OUTER face ±273.6;
-    # tip_flange extends inward Z_p=-15.0..+10.0 -> Y_world=±248.6..±273.6, crossbar bolts at Z_p=-7.6 -> Y_world=±256.0!)
-    tip_lap = m3d.Manifold.cube([62.0, 34.0, 4.9], center=True).translate([-279.25, 0.0, 2.45])
-    tip_main = m3d.Manifold.cube([112.5, 34.0, 10.0], center=True).translate([-358.75, 0.0, 5.0])
-    tip_flange = m3d.Manifold.cube([13.3, 34.0, 25.0], center=True).translate([-arm_r + 6.65, 0.0, -2.5])
+    # --- 3. 05c_xl_arm_tip_x2 (Tip Segment ×2 with its brace; prints on side edge Y_p=-17 -> 0.0mm² overhang) ---
+    # Local coords match seg_hub/seg_mid (Z_p=0 at INNER face ±263.6, Z_p=20 at OUTER face ±283.6;
+    # tip_flange extends inward Z_p=-15.0..+20.0 -> Y_world=±248.6..±283.6, crossbar bolts at Z_p=-7.6 -> Y_world=±256.0)
+    tip_lap = m3d.Manifold.cube([62.0, 34.0, t_lap], center=True).translate([-279.25, 0.0, t_lap / 2.0])
+    tip_main = m3d.Manifold.cube([112.5, 34.0, t_arm], center=True).translate([-358.75, 0.0, t_arm / 2.0])
+    tip_flange = m3d.Manifold.cube([13.3, 34.0, 15.0 + t_arm], center=True).translate([-arm_r + 6.65, 0.0, (t_arm - 15.0) / 2.0])
+    # Diagonal brace in the plane of the U, from the arm to a bolted foot on the crossbar 150 mm in from the corner.
+    # Arm, brace and crossbar make a triangle, so the phone end can no longer sway sideways on the corner joint.
+    # The whole tip prints on its side, so the brace lies flat on the bed.
+    zf = -(y_in - XL_PARAMS["arm_brace_foot_y"])  # -133.6: foot centre, measured from the arm's inner face
+    xr = -XL_PARAMS["arm_brace_root_x"]           # -318: root, past the lap nuts at -295
+    def _disc(x: float, z: float, r: float) -> List[Tuple[float, float]]:
+        return [(x + r * math.cos(math.radians(a)), z + r * math.sin(math.radians(a))) for a in range(0, 360, 15)]
+    brace_2d = m3d.CrossSection([_disc(xr - 8.0, -6.0, 4.5) + _disc(-arm_r + 8.8, zf + 6.0, 4.5)]).hull()  # stays behind the pad face, clear of the pin barbs
+    root_2d = m3d.CrossSection([[(xr + 6.0, 0.5), (xr - 30.0, 0.5), (xr - 14.0, -14.0)]]).hull()
+    foot_2d = m3d.CrossSection([[(-arm_r, zf - 12.0), (-arm_r + 13.3, zf - 12.0), (-arm_r + 13.3, zf + 12.0), (-arm_r, zf + 12.0)]])
+    brace = m3d.Manifold.extrude(brace_2d + root_2d + foot_2d, 34.0).rotate([90.0, 0.0, 0.0]).translate([0.0, 17.0, 0.0])
     # Self-supporting octagonal M4 holes along Z_p (horizontal when printed on Y_p=-17!) & along X_p!
-    oct_m4_z = m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), 14.0)
     oct_m4_x = m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), 18.0).rotate([0.0, 90.0, 0.0])
     tip_holes = []
+    oct_m4_z = m3d.Manifold.extrude(m3d.CrossSection([oct_m4_pts]), t_arm + 4.0)
     for bx in lap_xs[2:]:
         for by in (-9.0, 9.0):
             tip_holes.append(oct_m4_z.translate([bx, by, -2.0]))
     for by in (-XL_PARAMS["crossbar_bolt_z_off"], XL_PARAMS["crossbar_bolt_z_off"]):
         tip_holes.append(oct_m4_x.translate([-arm_r - 2.0, by, -7.6]))
-    seg_tip_local = (tip_lap + tip_main + tip_flange) - compact.union_all(tip_holes)
+        tip_holes.append(oct_m4_x.translate([-arm_r - 2.0, by, zf]))
+    seg_tip_local = (tip_lap + tip_main + tip_flange + brace) - compact.union_all(tip_holes)
     # Print on side edge Y_p = -17.0 flat on Z_print = 0 -> 0.0 mm² overhang!
     seg_tip_print_raw = seg_tip_local.rotate([-90.0, 0.0, 0.0])
 
-    # Assemble -Y arm (rotate([+90,0,0]) at Y=-263.6: Z_p=0->-263.6, Z_p=10->-273.6, Z_p=36.8->-300.4, Y_p=+1->+Z!)
+    # Assemble -Y arm (rotate([+90,0,0]) at Y=-263.6: Z_p=0->-263.6, Z_p=20->-283.6, Z_p=36.8->-300.4, Y_p=+1->+Z!)
     arm_neg_asm = (seg_hub_drive + seg_mid_local + seg_tip_local).rotate([90.0, 0.0, 0.0]).translate([0.0, -y_in, z_piv])
-    # Assemble +Y arm (rotate([-90,0,0]) at Y=+263.6: Z_p=0->+263.6, Z_p=10->+273.6, Z_p=-15->+248.6!)
+    # Assemble +Y arm (rotate([-90,0,0]) at Y=+263.6: Z_p=0->+263.6, Z_p=20->+283.6, Z_p=-15->+248.6!)
     arm_pos_asm = (seg_hub_idler + seg_mid_local + seg_tip_local).rotate([-90.0, 0.0, 0.0]).translate([0.0, y_in, z_piv])
 
     def _center_xy(mf: m3d.Manifold) -> m3d.Manifold:
@@ -911,13 +947,14 @@ def build_xl_crossbar_3piece() -> Tuple[m3d.Manifold, m3d.Manifold, m3d.Manifold
     e_lap = compact.rounded_rect_prism(52.0, 34.0, 4.9, r=4.0, z0=0.0, segs=6).translate([88.0, 0.0, 0.0])
     e_main = compact.rounded_rect_prism(165.95, 34.0, 10.0, r=6.0, z0=0.0, segs=8).translate([188.225, 0.0, 0.0])
     e_holes = []
-    for bx in (68.0, 88.0, opt_y, XL_PARAMS["crossbar_arm_bolt_y"]):
+    # Pins at the lap (68, 88), halo bolts (98), brace feet (130) and the arm tip flanges (256)
+    for bx in (68.0, 88.0, opt_y, XL_PARAMS["arm_brace_foot_y"], XL_PARAMS["crossbar_arm_bolt_y"]):
         z_off = XL_PARAMS["optical_bolt_z_off"] if bx == opt_y else XL_PARAMS["crossbar_bolt_z_off"]
         for by in (-z_off, z_off):
             e_holes.append(m3d.Manifold.cylinder(14.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
             if bx < 90.0:  # flush heads on the phone side
                 e_holes.append(m3d.Manifold.cylinder(2.45, 4.60, 2.15, quality=32).translate([bx, by, -0.20]))
-    for zx in (140.0, 200.0):
+    for zx in XL_PARAMS["crossbar_zip_xs"]:
         e_holes.append(m3d.Manifold.cube([7.0, 3.2, 14.0], center=True).translate([zx, 0.0, 5.0]))
     end_raw = (e_lap + e_main) - compact.union_all(e_holes)
 
@@ -1055,30 +1092,150 @@ def build_xl_optical_led_ring_mount() -> Tuple[m3d.Manifold, m3d.Manifold]:
     return ring_asm, ring_print
 
 
+# Cable clips: (plate thickness, how many). 20 = new arms, 10 = crossbar, tower 04b and old 10 mm arms, 14 = tower 04c.
+XL_CABLE_CLIPS: Tuple[Tuple[float, int], ...] = ((20.0, 8), (10.0, 6), (14.0, 2))
+XL_RAIL_SADDLES = 4
+XL_RAIL_W = 66.0         # Inner rail and outer rail neck, the stretch under the platter
+XL_CABLE_R = 4.5         # Room for a Ø9 bundle: motor, home switch, LED and a phone cable
+XL_CLIP_W = 8.0          # Clip width along the plate edge (print height)
+
+
+def _cable_hook_2d(cx: float, cy: float) -> m3d.CrossSection:
+    """Open ring for a cable, mouth facing +y. Push the cable in through the 3.6 mm mouth."""
+    r_in, r_out, mouth = XL_CABLE_R, XL_CABLE_R + 2.0, 3.6
+    ring = m3d.CrossSection.circle(r_out, 48) - m3d.CrossSection.circle(r_in, 48)
+    ring = ring - m3d.CrossSection.square([mouth, r_out + 1.0]).translate([-mouth / 2.0, 0.0])
+    return ring.translate([cx, cy])
+
+
+def _edge_clip_2d(t: float, jaw: float, hook_x: float = 0.0, fit: float = 0.25) -> m3d.CrossSection:
+    """C-clip over the edge of a plate t thick (plate edge face on y = 0, plate below), cable hook on its back.
+    The jaws open at the root and close `fit` mm at the tips, so they spring onto the plate and hold by friction.
+    """
+    w, back = 2.4, 2.6
+    g0, g1 = t / 2.0 + 0.05, t / 2.0 - fit / 2.0
+    pts = [(-g0 - w, back), (-g0 - w, -jaw), (-g1 - 1.0, -jaw), (-g1, -jaw + 1.5), (-g0, 0.0),
+           (g0, 0.0), (g1, -jaw + 1.5), (g1 + 1.0, -jaw), (g0 + w, -jaw), (g0 + w, back)]
+    body = m3d.CrossSection([pts])
+    hook_y = back + 1.0 + XL_CABLE_R
+    neck = m3d.CrossSection.square([4.0, 2.0]).translate([hook_x - 2.0, back - 0.2])
+    return body + neck + _cable_hook_2d(hook_x, hook_y)
+
+
+def build_xl_cable_clip(t: float, fit: float = 0.25) -> m3d.Manifold:
+    """Snap-on cable clip for the edge of a plate t mm thick (arms, crossbar, tower window and arch). Prints flat."""
+    return m3d.Manifold.extrude(_edge_clip_2d(t, 9.0, fit=fit), XL_CLIP_W)
+
+
+def build_xl_rail_cable_saddle(fit: float = 0.3) -> m3d.Manifold:
+    """Saddle over a 66 mm rail, under the platter: the cable runs along the rail top near its +X edge.
+    It stands no higher than Z = 18 + 15 = 33, clear of the platter underside at Z = 40.2. Prints flat.
+    """
+    return m3d.Manifold.extrude(_edge_clip_2d(XL_RAIL_W, 10.0, hook_x=XL_RAIL_W / 2.0 - 11.0, fit=fit), XL_CLIP_W)
+
+
+def build_xl_cable_clip_set() -> m3d.Manifold:
+    """Part 20_xl: cable clips and rail saddles for the motor, home switch, LED ring and phone cables."""
+    bodies: List[m3d.Manifold] = []
+    for t, n in XL_CABLE_CLIPS:
+        bodies.extend([build_xl_cable_clip(t)] * n)
+    bodies.extend([build_xl_rail_cable_saddle()] * XL_RAIL_SADDLES)
+    return compact.layout_bodies(bodies, 150.0, gap=3.0)
+
+
+def xl_cable_route_standin() -> Tuple[m3d.Manifold, m3d.Manifold]:
+    """(saddles, cable) along the -Y rails, as fitted, for the platter clearance check."""
+    rail_top = 18.0
+    saddle = build_xl_rail_cable_saddle(fit=0.0).rotate([90.0, 0.0, 0.0])  # profile in XZ, width along Y
+    saddles = compact.union_all([saddle.translate([0.0, -y + XL_CLIP_W / 2.0, rail_top]) for y in (140.0, 245.0)])
+    hook_x, hook_z = XL_RAIL_W / 2.0 - 11.0, rail_top + 2.6 + 1.0 + XL_CABLE_R
+    def run(y0: float, y1: float, z: float) -> m3d.Manifold:
+        return m3d.Manifold.cylinder(y1 - y0, XL_CABLE_R, XL_CABLE_R, quality=24).rotate([90.0, 0.0, 0.0]).translate([hook_x, -y0, z])
+    # Near the hub it lies flat on the rail (Z 18..27), under the 82T gear (Z 28); from r = 104 out it rides in the hooks
+    cable = run(76.0, 106.0, rail_top + XL_CABLE_R) + run(100.0, 266.0, hook_z)
+    return saddles, cable
+
+
+def _placed(mf: m3d.Manifold, cols: Tuple[Tuple[float, float, float], ...], at: Tuple[float, float, float]) -> m3d.Manifold:
+    """Turn a flat-printed clip so its profile x, profile y and width go along the three given world axes."""
+    r = [[cols[c][row] for c in range(3)] for row in range(3)]
+    return mf.transform([r[0] + [at[0]], r[1] + [at[1]], r[2] + [at[2]]])
+
+
+def xl_cable_clip_spots() -> Tuple[Dict[str, m3d.Manifold], Dict[str, m3d.Manifold]]:
+    """Where the clips go on the -Y side, as fitted (no grip): (on the frame, on the arm with the arm level).
+    Route: pod -> 07b trough -> round the pedestal on the desk -> saddles on the -Y rails -> over the 04b foot ->
+    through the 04b window -> up the outside -> over the arch -> slack loop -> along the top edge of the -Y arm ->
+    along the bottom edge of the crossbar to the light ring and the phone.
+    """
+    X, Y, Z, nZ = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)
+    z_piv, y_t = XL_PARAMS["pivot_z"], -XL_PARAMS["tower_inner_y"] - 5.0  # 04b plate centre
+    y_arm = -(XL_PARAMS["arm_y_inner"] + XL_PARAMS["arm_t"] / 2.0)
+    c10, c20 = build_xl_cable_clip(10.0, fit=0.0), build_xl_cable_clip(XL_PARAMS["arm_t"], fit=0.0)
+    w = XL_CLIP_W
+    frame = {
+        "clip 04b window": _placed(c10, (Y, X, nZ), (-21.0, y_t, 66.0)),
+        "clip 04b arch": _placed(c10, (Y, Z, X), (-w / 2.0, y_t, z_piv + XL_PARAMS["tower_arch_r"])),
+    }
+    arm = {f"clip arm {i + 1}": _placed(c20, (Y, Z, X), (x, y_arm, z_piv + 17.0)) for i, x in enumerate((-84.0, -209.0, -384.0))}
+    x_bar = -(XL_PARAMS["arm_radius_mm"] + 5.2)
+    arm.update({f"clip crossbar {i + 1}": _placed(c10, (X, nZ, Y), (x_bar, y, z_piv - 17.0)) for i, y in enumerate((-154.0, -204.0))})
+    return frame, arm
+
+
+def build_xl_pivot_washer(tower: str) -> m3d.Manifold:
+    """Printed Ø35 pivot washer, flat on the bed. The pivot pin head bears on it and it bears on the tower's outer face,
+    so pulling the arm inward loads the tower wall and not the bushing (the 04b bushing used to push out through its
+    1 mm lip). '04b': 8 mm thick, with a spigot that fills the old pin-head recess and keeps the bushing in its seat.
+    '04c': 4 mm thick. Both outer faces end at |Y| = 318, so one pivot pin length fits both towers.
+    """
+    r, out_y = XL_PARAMS["pivot_washer_r"], XL_PARAMS["pivot_washer_out_y"]
+    t = out_y - (XL_PARAMS["stepper_tower_outer_y"] if tower == "04b" else XL_PARAMS["tower_outer_y"])
+    prof = [(4.2, 0.0), (r - 0.6, 0.0), (r, 0.6), (r, t - 0.8), (r - 0.8, t), (4.2, t)]
+    if tower == "04b":
+        # Spigot: Ø22.0 in the Ø22.44 recess, 2.2 long, stops 0.2 mm short of the bushing
+        prof = [(4.2, 0.0), (r - 0.6, 0.0), (r, 0.6), (r, t - 0.8), (r - 0.8, t), (11.0, t), (11.0, t + 1.8), (10.6, t + 2.2), (4.2, t + 2.2)]
+    return compact.revolve_profile(prof, segments=96)
+
+
 def _xl_fasteners() -> Dict[str, m3d.Manifold]:
-    """Printed pins for every XL joint. Grip is measured from head seat to barb seat."""
+    """Printed pins (and the two pivot washers) for every XL joint. Grip is measured from head seat to barb seat.
+    Every M4 joint also takes a steel M4 bolt and nut instead (see the bolt list in BOM_AND_WIRING.md).
+    """
+    grip_pivot = XL_PARAMS["pivot_washer_out_y"] - XL_PARAMS["arm_y_inner"]  # 54.4: washer, tower, gap and arm hub
     return {
         "deck_flush": compact.make_snap_pin(4.00, 8.5, flush=True),    # 5 mm deck + 7 mm hub / key, less the 3.5 mm pocket
-        "lap_flush": compact.make_snap_pin(4.00, 10.0, flush=True),    # arm and crossbar half-laps
+        "lap_flush": compact.make_snap_pin(4.00, 10.0, flush=True),    # crossbar half-laps
+        "arm_lap": compact.make_snap_pin(4.00, XL_PARAMS["arm_t"], flush=True),  # 20 mm arm half-laps
         # Runs loose on purpose (0.5 mm): it is the axle of the platter hold-down, not a clamp
         "center_pin": compact.make_snap_pin(4.00, XL_PARAMS["platter_top_z"] - compact.PARAMS["holddown_seat_z"] + 0.45, flush=True),
         "m4_14": compact.make_snap_pin(4.00, 14.1),                    # rails, roller pods, cradle
-        "m4_23": compact.make_snap_pin(4.00, 23.5),                    # tower feet, arm tips
-        "pivot_pin": compact._make_oct_pin(7.90, 44.0 + 0.35 + 3.8, 14.0, 5.5, split_barb=True, barb_extra=0.60, barb_back=3.8),
+        "m4_23": compact.make_snap_pin(4.00, 23.5),                    # arm tips and brace feet to the crossbar
+        "m4_25": compact.make_snap_pin(4.00, 25.5),                    # tower feet: 12 mm foot + 18 mm rail - 4.4 mm pocket
+        "pivot_pin": compact._make_oct_pin(7.90, grip_pivot + 0.35 + 3.8, 14.0, 5.5, split_barb=True, barb_extra=0.60, barb_back=3.8),
         "lock_pin": compact.make_grip_pin(7.90, 34.0, head_w=18.0, head_len=14.0),
+        "pivot_washer_04b": build_xl_pivot_washer("04b"),
+        "pivot_washer_04c": build_xl_pivot_washer("04c"),
     }
 
 
 # key -> (needed, spares, where it goes)
 XL_PIN_SCHEDULE: Dict[str, Tuple[int, int, str]] = {
     "deck_flush": (52, 6, "platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap"),
-    "lap_flush": (24, 4, "16 arm laps (05a/05a2 to 05b to 05c), 8 crossbar laps (05g to 05h)"),
+    "arm_lap": (16, 3, "arm laps (05a/05a2 to 05b to 05c)"),
+    "lap_flush": (8, 2, "crossbar laps (05g to 05h)"),
     "m4_14": (36, 4, "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle"),
-    "m4_23": (12, 3, "8 tower feet, 4 arm tips to crossbar"),
+    "m4_23": (8, 2, "4 arm tips to crossbar, 4 brace feet to crossbar"),
+    "m4_25": (8, 2, "tower feet"),
     "center_pin": (1, 1, "platter hold-down, down through the centre cap, hub and spindle"),
-    "pivot_pin": (2, 1, "one through each tower bushing into the arm hub"),
+    "pivot_pin": (2, 1, "through each pivot washer and tower bushing into the arm hub"),
     "lock_pin": (2, 1, "tilt lock, one through each tower into the arm lug"),
 }
+
+
+def build_xl_pivot_washer_pair() -> m3d.Manifold:
+    """Part 21_xl: the two pivot washers, 04b (8 mm, with spigot) and 04c (4 mm)."""
+    return build_xl_pivot_washer("04b").translate([-20.0, 0.0, 0.0]) + build_xl_pivot_washer("04c").translate([20.0, 0.0, 0.0])
 
 
 def build_xl_fastener_kit() -> m3d.Manifold:
@@ -1087,7 +1244,7 @@ def build_xl_fastener_kit() -> m3d.Manifold:
     bodies: List[m3d.Manifold] = []
     for key, (need, spare, _where) in XL_PIN_SCHEDULE.items():
         bodies.extend([pins[key]] * (need + spare))
-    return compact.layout_bodies(bodies, 205.0, gap=2.6)
+    return compact.layout_bodies(bodies, 208.0, gap=2.3)
 
 
 def build_xl_fit_test() -> m3d.Manifold:
@@ -1109,6 +1266,9 @@ def build_xl_fit_test() -> m3d.Manifold:
         build_xl_roller_axle(),
         lock_bit,
         compact.make_grip_pin(7.90, 16.0, head_w=18.0, head_len=14.0),
+        # Cable clip gauge: steps 10 / 14 / 20 mm thick (crossbar and tower 04b, tower 04c, arms) and a 10 mm clip
+        compact.union_all([m3d.Manifold.cube([12.0, 14.0, t]).translate([12.0 * i, 0.0, 0.0]) for i, (t, _n) in enumerate(sorted(XL_CABLE_CLIPS))]),
+        build_xl_cable_clip(10.0),
     ]
     return compact.layout_bodies(bodies, 120.0)
 
@@ -1153,6 +1313,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
     platter_full_asm = hub_asm + wedges_8_asm + cap_asm + keys_8_asm
     roller_set_mf = build_xl_roller_set()
     fastener_kit_mf = build_xl_fastener_kit()
+    cable_clips_mf = build_xl_cable_clip_set()
     fit_test_mf = build_xl_fit_test()
     glide_mf = compact.build_zero_hw_glide_ring_r64()
     bushing_one_mf, bushings_pair_mf = compact.build_zero_hw_608_bushings()
@@ -1283,19 +1444,60 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
 
     assert max_yoke_ov < 0.05, f"XL Yoke collides with rig/platter/switch/motor: {max_yoke_ov:.3f} mm³!"
     assert min_yoke_z >= 15.0, f"Low XL desk clearance: {min_yoke_z:.2f} mm (< 15.0 mm)!"
+    assert float((arms_asm ^ (cradle_asm + optical_ring_asm + v_phone_asm)).volume()) < 0.05, "Arm braces collide with cradle, halo or phone!"
+    # Each brace foot is held to the crossbar by its two pins: shifting the arms 1 mm toward the phone must hit the crossbar
+    assert float((arms_asm.translate([-1.0, 0.0, 0.0]) ^ crossbar_asm).volume()) > 4.0 * 13.3 * 24.0, "Brace feet and tip flanges do not bear on the crossbar!"
+
+    # 6b. Cables under the platter: saddles on the -Y rails and a Ø9 bundle stay clear of the turning platter and the rollers
+    saddles_asm, cable_asm = xl_cable_route_standin()
+    cable_route = saddles_asm + cable_asm
+    max_cable_ov = max(float((platter_full_asm.rotate([0.0, 0.0, d]) ^ cable_route).volume()) for d in (0.0, 15.0, 30.0, 45.0))
+    assert max_cable_ov < 0.05, f"Cable route under the platter collides with the platter: {max_cable_ov:.3f} mm³!"
+    assert float((cable_route ^ (rollers_asm + static_rig - rails_out_asm - rails_in_asm)).volume()) < 0.05, "Cable route collides with the rig!"
+    assert float((cable_asm ^ (rails_in_asm + rails_out_asm)).volume()) < 0.05, "Cable bundle runs through a rail!"
+    clips_frame, clips_arm = xl_cable_clip_spots()
+    for nm, mf in clips_frame.items():
+        assert float((mf ^ (static_rig + platter_full_asm)).volume()) < 0.05, f"Cable {nm} collides with the rig!"
+    clips_arm_all = compact.union_all(list(clips_arm.values()))
+    assert float((clips_arm_all ^ yoke_full_asm).volume()) < 0.05, "Arm cable clips collide with the yoke!"
+    clips_frame_all = compact.union_all(list(clips_frame.values()))
+    for elev in (15.0, 25.0, 35.0, 45.0, 55.0, 65.0):
+        moved_clips = clips_arm_all.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev, 0.0]).translate([0.0, 0.0, z_piv])
+        y_rot = yoke_full_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev, 0.0]).translate([0.0, 0.0, z_piv])
+        assert float((moved_clips ^ (static_rig + platter_full_asm + clips_frame_all)).volume()) < 0.05, f"Arm cable clips hit the rig at {elev}°!"
+        assert float((y_rot ^ clips_frame_all).volume()) < 0.05, f"Yoke hits a tower cable clip at {elev}°!"
+
+    # 6c. Holding torque the tilt motor needs at 15° (arm nearly level), PLA at the plate fill, phone 240 g
+    def _moment_nm(mf: m3d.Manifold, grams_per_mm3: float) -> float:
+        tm = compact.manifold_to_trimesh(mf.translate([0.0, 0.0, -z_piv]).rotate([0.0, 15.0, 0.0]))
+        return float(tm.volume) * grams_per_mm3 / 1000.0 * 9.81 * abs(float(tm.center_mass[0])) / 1000.0
+    pla_fill = 0.42 * 1.24e-3
+    tilt_torque_nm = sum(_moment_nm(m, pla_fill) for m in (arms_asm, crossbar_asm, cradle_asm, optical_ring_asm))
+    tilt_torque_nm += 0.240 * 9.81 * XL_PARAMS["arm_radius_mm"] * math.cos(math.radians(15.0)) / 1000.0
+    assert tilt_torque_nm < 4.0, f"Yoke needs {tilt_torque_nm:.2f} N·m at 15°: too close to the 5 N·m of the MG10 gearmotor!"
 
     # 7. Manual tilt: printed bushings, pivot pins and lock pins at every detent, on both towers
     pins = _xl_fasteners()
     c8 = 3.95 * math.cos(math.radians(22.5))
     b_neg = bushing_one_mf.rotate([90.0, 0.0, 0.0]).translate([0.0, -301.1, z_piv])
     b_pos = bushing_one_mf.rotate([-90.0, 0.0, 0.0]).translate([0.0, 300.5, z_piv])
+    y_w = XL_PARAMS["pivot_washer_out_y"]
+    w_neg = pins["pivot_washer_04b"].rotate([-90.0, 0.0, 0.0]).translate([0.0, -y_w, z_piv])
+    w_pos = pins["pivot_washer_04c"].rotate([90.0, 0.0, 0.0]).translate([0.0, y_w, z_piv])
     piv = pins["pivot_pin"].translate([0.0, 0.0, -c8])
-    piv_neg = piv.rotate([0.0, 0.0, 90.0]).translate([0.0, -307.6, z_piv])
-    piv_pos = piv.rotate([0.0, 0.0, -90.0]).translate([0.0, 307.0, z_piv])
+    piv_neg = piv.rotate([0.0, 0.0, 90.0]).translate([0.0, -y_w, z_piv])
+    piv_pos = piv.rotate([0.0, 0.0, -90.0]).translate([0.0, y_w, z_piv])
     towers = tower_pg_asm + tower_idler_asm
-    for nm, mf in (("-Y bushing", b_neg), ("+Y bushing", b_pos), ("-Y pivot pin", piv_neg), ("+Y pivot pin", piv_pos)):
+    for nm, mf in (("-Y bushing", b_neg), ("+Y bushing", b_pos), ("-Y pivot pin", piv_neg), ("+Y pivot pin", piv_pos),
+                   ("-Y pivot washer", w_neg), ("+Y pivot washer", w_pos)):
         assert float((mf ^ (towers + arms_asm)).volume()) < 0.05, f"{nm} collides with tower or arm!"
-    assert float(((piv_neg + piv_pos) ^ (b_neg + b_pos)).volume()) < 0.05, "Pivot pins collide with their bushings!"
+    assert float(((piv_neg + piv_pos) ^ (b_neg + b_pos + w_neg + w_pos)).volume()) < 0.05, "Pivot pins collide with their bushings or washers!"
+    assert float(((w_neg + w_pos) ^ (b_neg + b_pos)).volume()) < 0.05, "Pivot washers collide with the bushings!"
+    # The pin heads bear on the washers, the washers on the towers' outer faces, and the 04b spigot keeps the bushing in
+    for nm, pin_mf, w_mf, tw, sgn in (("-Y", piv_neg, w_neg, tower_pg_asm, 1.0), ("+Y", piv_pos, w_pos, tower_idler_asm, -1.0)):
+        assert float((pin_mf.translate([0.0, sgn * 0.5, 0.0]) ^ w_mf).volume()) > 5.0, f"{nm} pivot pin head does not bear on its washer!"
+        assert float((w_mf.translate([0.0, sgn * 0.5, 0.0]) ^ tw).volume()) > 50.0, f"{nm} pivot washer does not bear on the tower!"
+    assert float((b_neg.translate([0.0, -0.6, 0.0]) ^ w_neg).volume()) > 1.0, "04b washer spigot does not hold the bushing in!"
     lock = pins["lock_pin"].translate([0.0, 0.0, -c8])
     r_l = XL_PARAMS["tilt_lock_r"]
     for d in XL_PARAMS["tilt_lock_degs"]:
@@ -1352,6 +1554,8 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, 2, False, "Pair of printed 608 bushings (turntable spindle, both tilt towers, one spare)"),
         ("18_xl_fastener_kit.stl", fastener_kit_mf, 1, False, "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares"),
         ("19_phone_clips_x4.stl", compact.build_phone_clips_set(23.0), 1, False, "4× snap-on clips that keep the phone in the cradle when the camera points down"),
+        ("20_xl_cable_clip_set.stl", cable_clips_mf, 1, False, "Cable clips for 20 / 10 / 14 mm plates (arms, crossbar and tower 04b, tower 04c) and 4 rail saddles"),
+        ("21_xl_pivot_washers.stl", build_xl_pivot_washer_pair(), 1, False, "Pivot washers: 8 mm with spigot for 04b, 4 mm for 04c. The pivot pin pulls on the tower, not the bushing"),
     ]
 
     report_parts = []
@@ -1423,6 +1627,8 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
             "max_platter_vs_pinion_360_mm3": round(max_platter_pinion_ov, 4),
             "max_yoke_vs_rig_15_to_65_mm3": round(max_yoke_ov, 4),
             "min_cradle_desk_clearance_mm": round(min_yoke_z, 2),
+            "max_cable_route_vs_platter_mm3": round(max_cable_ov, 4),
+            "tilt_holding_torque_nm_at_15deg": round(tilt_torque_nm, 2),
             "all_stls_watertight_on_reload": True,
             "all_stls_fit_220x220_bed": True,
             "status": "PASS",

@@ -45,18 +45,16 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M3 × 8 | 4 | pod lid `12` |
 | M4 × 40 + washer + nut | 4 | light ring `11` (optional) |
 
-The controller, power supply, capacitors and wires are listed in `BOM_AND_WIRING.md`. It is in the `docs` folder of the kit download, and in `cad/autorig_xl/` in the repository.
-
 ## Before you print
 
-Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_pin`, and the kit came with one spare of each. If you have lost them, print `18_xl_fastener_kit.stl` again.
+Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_pin`, and the kit came with one spare of each. If you have lost them, print `18_xl_fastener_kit.stl` again. The cable clips `20` are part of the manual kit. If yours came without them, print `20_xl_cable_clip_set.stl`.
 
 ## Take the manual turntable apart
 
 To take a snap pin out, squeeze its split tip with pliers and push it back. Cut the tip off if you cannot reach it properly, and use a spare.
 
 1. Take the phone out. Have someone hold the arm, then pull both `lock_pin`s.
-2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushings in the towers.
+2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushings in the towers. Keep the thin washer from `04c`; the thick one from `04b` is not used with the motor.
 3. Take out `center_pin` and lift the platter off in one piece, straight up. Two people make this easier.
 
 The frame, platter and rollers stay as they are.
@@ -78,12 +76,22 @@ The frame, platter and rollers stay as they are.
 ## Hang the arm
 
 1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the flat of the shaft facing the set screw.
-2. Push one `pivot_pin` through the bushing in tower `04c` into the arm, from the outside. It clicks.
+2. Put the thin pivot washer `21` on a `pivot_pin` and push the pin through the bushing in tower `04c` into the arm, from the outside. It clicks. The thick washer is only for the manual build.
 3. Tighten the clamp screw, then the set screw.
 
 Close the pod lid `12` after wiring.
 
 **Take both tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+
+## Cables
+
+The clips and saddles of `20` hold one cable bundle, up to 9 mm thick, on the `04b` side. Push each cable into a clip through its open mouth.
+
+1. Run the cables from the electronics pod round the pedestal on the desk, then along the top of the `04b` side rails, held by the 4 saddles. Keep them flat on the rail near the centre: the platter's gear is only 10 mm above it.
+2. Lead them over the foot of `04b`, between the bolts, and out through the window, held by the clip on the window edge.
+3. Take the motor and switch cables from there. Run the rest up the outside of the tower and over the top of the arch, through the clip there.
+4. From the arch, leave a loose loop of about 100 mm to the first clip on the top edge of the arm. Swing the arm from 15 to 60° and check that the loop never pulls tight and does not drop between the arm and the tower.
+5. Clip the cables along the top edge of the arm and under the crossbar to the light ring and the phone.
 
 ## Wire and test
 

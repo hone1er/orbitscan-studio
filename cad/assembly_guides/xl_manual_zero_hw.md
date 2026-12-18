@@ -4,6 +4,18 @@ Nothing. Every pin, roller and bearing is printed. You need a small pair of flat
 
 Optional: 16 stick-on rubber feet, 10 to 12 mm across, for the rings under the frame.
 
+## Optional bolts for a stiffer frame
+
+Steel bolts can replace the printed pins at the joints that carry the arm. The printed pins have a little play, and bolts take it out. Every hole these bolts go through is already 4.3 mm.
+
+| Bolt | Amount | Where, in place of |
+| :--- | :---: | :--- |
+| M4 × 30 countersunk + washer + nylon lock nut | 16 | arm laps, in place of `arm_lap`. The head sits in the countersink on the outside of `05b` |
+| M4 × 20 countersunk + washer + nylon lock nut | 8 | crossbar laps, in place of `lap_flush` |
+| M4 × 35 + 2 washers + nylon lock nut | 8 | arm tips and brace feet to the crossbar, in place of `m4_23` |
+| M4 × 30 + washer + nut | 8 | tower feet, in place of `m4_25`. The nut sits in the round recess under the rail; hold it with pliers |
+| M8 × 70 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Keep the printed washers `21` under the bolt heads. Tighten until the arm still swings by hand |
+
 ## 1. Try the fits first
 
 Print `00_xl_fit_test.stl` with the same filament and settings you will use for the rest. It takes about an hour and has a sample of every joint.
@@ -16,10 +28,11 @@ Print `00_xl_fit_test.stl` with the same filament and settings you will use for 
 | Bushing on the spindle | Turn freely | Same as above |
 | Axle through the fork, with the roller on it | Click in, and the roller spins when you flick it | Roller sticks: turn it by hand twenty times, then check its bore for strings |
 | Thick lock pin through the small block | Slide in and out by hand | Same as for the bushing |
+| Cable clip over the thinnest step of the stepped block | Snap on and stay put; it should not slide off under its own weight | Too loose: scale the clip set `20` to 98% across its width. Too tight: 102% |
 
 ![The six fit tests: snap pin, flat-head pin, bushing in the socket, bushing on the spindle, axle through fork and roller, lock pin](images/xl_manual/1.png)
 
-Change one setting, print the fit test again, and print the large parts only when all six work.
+Change one setting, print the fit test again, and print the large parts only when all of them work.
 
 ## 2. Build the frame (upside down)
 
@@ -34,9 +47,9 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 3. Fit the four roller pods `04d`, one at each corner, each with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
 
    ![The four roller pods 04d at the corners of the frame. The two left-handed pods sit diagonally across from each other, and so do the two right-handed ones](images/xl_manual/2-3.png)
-4. Fix a tower to the end of each side, with 4 `m4_23` pins each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
+4. Fix a tower to the end of each side, with 4 `m4_25` pins (or M4 × 30 bolts) each. The triangular ribs face the platter. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 
-   ![The two towers are pinned from below with m4_23 pins. Right way up, with the motor bay facing away, 04b is on the right and 04c on the left](images/xl_manual/2-4.png)
+   ![The two towers are pinned from below with m4_25 pins. Right way up, with the motor bay facing away, 04b is on the right and 04c on the left](images/xl_manual/2-4.png)
 5. Stick on the rubber feet if you have them, then turn the frame the right way up.
 
    ![Sixteen rubber feet on the rings under the frame, then the frame is turned over](images/xl_manual/2-5.png)
@@ -87,15 +100,15 @@ The roller plate has 18 rollers in three sizes, so you can match the height of y
 
 ## 5. Build the arm on the table
 
-1. Make the two side arms. `05a` (with the thick hub) and `05a2` are the pivot ends. To each, join a middle `05b` and then a tip `05c`, with 4 `lap_flush` pins per joint.
+1. Make the two side arms. `05a` (with the thick hub) and `05a2` are the pivot ends. To each, join a middle `05b` and then a tip `05c`, with 4 `arm_lap` pins (or M4 × 30 countersunk bolts) per joint. The pins go in from the outside, through the countersinks in `05b`. The brace on each `05c` points inward, towards the other arm.
 
-   ![The two side arms: 05a, 05b and 05c for tower 04b, and 05a2, 05b and 05c for tower 04c, with four lap_flush pins per joint](images/xl_manual/5-1.png)
+   ![The two side arms: 05a, 05b and 05c for tower 04b, and 05a2, 05b and 05c for tower 04c, with four arm_lap pins per joint](images/xl_manual/5-1.png)
 2. Make the crossbar: `05g` in the middle and a `05h` at each end, 4 `lap_flush` pins per joint.
 
    ![The crossbar: 05g in the middle and a 05h at each end, with four lap_flush pins per joint](images/xl_manual/5-2.png)
-3. Join the crossbar to the two arm tips with 2 `m4_23` pins per side.
+3. Join the crossbar to the two arm tips with 2 `m4_23` pins at each corner and 2 at each brace foot, 8 in all, pushed in from the back of the crossbar.
 
-   ![The crossbar goes onto the two arm tips 05c, with two m4_23 pins per side](images/xl_manual/5-3.png)
+   ![The crossbar goes onto the two arm tips 05c, with two m4_23 pins at each corner and two at each brace foot](images/xl_manual/5-3.png)
 4. Pin the phone cradle `06` to the middle of the crossbar with 4 `m4_14` pins. Use landscape.
 
    ![The phone cradle 06 on the platter side of the crossbar, with four m4_14 pins](images/xl_manual/5-4.png)
@@ -108,9 +121,9 @@ The roller plate has 18 rollers in three sizes, so you can match the height of y
 2. Lift the arm between the towers, with `05a` at tower `04b`. Spread the arms by about half a millimetre so the hubs slip in.
 
    ![The arm goes down between the towers, with 05a at tower 04b and 05a2 at tower 04c](images/xl_manual/6-2.png)
-3. Push a `pivot_pin` through each bushing into the arm, from the outside. It clicks. At `04b` the pin head also keeps the bushing in, at `04c` the arm does.
+3. Put a pivot washer `21` on each `pivot_pin`, then push the pin through the bushing into the arm, from the outside. It clicks. The thick washer with the short spigot goes on `04b`, spigot first, so it keeps the bushing in. The thin one goes on `04c`. The washers take the pull of the arm on the tower wall, so the bushing cannot be pulled through.
 
-   ![A pivot_pin goes through the bushing of each tower into the arm, from the outside](images/xl_manual/6-3.png)
+   ![A pivot_pin with its washer 21 goes through the bushing of each tower into the arm, from the outside](images/xl_manual/6-3.png)
 4. Swing the arm to 15, 30, 45 or 60° on the dial and slide a `lock_pin` through **each** tower into the arm. Use both, so the arm does not twist.
 
    ![The arm is swung up and a lock_pin goes through each tower. The holes in tower 04b are 15, 30, 45 and 60 degrees, from the bottom up](images/xl_manual/6-4.png)
@@ -126,6 +139,18 @@ Hold the arm whenever you pull the lock pins. Nothing else holds it up.
 
    ![Four clips 19 slide over the cradle edges, two from above and two from below, clear of the camera](images/xl_manual/7-2.png)
 
+## Cables (only when you add electronics)
+
+The clips and saddles of `20` hold one cable bundle, up to 9 mm thick, on the `04b` side. Push each cable into a clip through its open mouth.
+
+1. Run the cables from the electronics pod round the pedestal on the desk, then along the top of the `04b` side rails, held by the 4 saddles. Keep them flat on the rail near the centre: the platter's gear is only 10 mm above it.
+2. Lead them over the foot of `04b`, between the bolts, and out through the window, held by the clip on the window edge.
+3. Take the motor and switch cables from there. Run the rest up the outside of the tower and over the top of the arch, through the clip there.
+4. From the arch, leave a loose loop of about 100 mm to the first clip on the top edge of the arm. Swing the arm from 15 to 60° and check that the loop never pulls tight and does not drop between the arm and the tower.
+5. Clip the cables along the top edge of the arm and under the crossbar to the light ring and the phone.
+
+![Cable clips: saddles on the rails under the platter, a clip in the window and one over the arch of tower 04b, then clips along the top edge of the arm and under the crossbar](images/xl_manual/cables.png)
+
 ## Use it
 
 ![The finished scanner with a phone in the cradle and the arm locked at 45 degrees. The platter is turned by hand](images/xl_manual/finished.png)
@@ -134,6 +159,17 @@ Hold the arm whenever you pull the lock pins. Nothing else holds it up.
 - Lock the arm at one angle, turn the platter one full turn, then move to the next angle.
 - Keep parts under 2 kg. In the strength simulation that load at the edge of the scan area bends the platter by 0.8 mm.
 - Do not lean on the rim.
+
+## If you built an earlier XL
+
+The arm, the tower bases and the tilt pivots were made stronger. To bring an earlier XL up to date, reprint:
+
+- both towers `04b` and `04c` (thicker feet and ribs),
+- all six arm parts `05a`, `05a2`, `05b` × 2 and `05c` × 2 (twice as thick, with the corner braces),
+- both crossbar ends `05h` (holes for the brace feet),
+- the pivot washers `21`, the cable clips `20` and the pin kit `18` (longer pins for the thicker parts).
+
+The rails, platter, crossbar centre `05g` and cradle stay as they are. If you do not want to reprint yet, put M4 bolts and lock nuts in place of the printed pins in the arm laps, crossbar laps, arm tips and tower feet: the holes already take them, and most of the wobble in the first build came from the play of the pins.
 
 ## Add motors later
 

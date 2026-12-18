@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""XL frame changes after the first real build: thicker braced arms, ribbed towers, pivot washers and cable clips.
+
+Checked on the CAD builders directly, so they run without writing any print files.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import manifold3d as m3d
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (REPO_ROOT / "cad" / "autorig_xl", REPO_ROOT / "cad" / "motorized_rig"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import generate_autorig_xl as xg  # noqa: E402
+
+X = xg.XL_PARAMS
+Z_PIV = X["pivot_z"]
+
+
+def _vol(a: m3d.Manifold, b: m3d.Manifold) -> float:
+    return float((a ^ b).volume())
+
+
+@pytest.fixture(scope="module")
+def yoke():
+    return xg.build_xl_yoke_arm_segments()[0], xg.build_xl_crossbar_3piece()[0]
+
+
+def test_arms_are_20_mm_thick_and_grow_outward(yoke) -> None:
+    arms, _ = yoke
+    y_out = X["arm_y_inner"] + X["arm_t"]
+    assert X["arm_t"] == 20.0
+    # Solid across the whole 20 mm at the middle of the arm, nothing past the outer face
+    probe = m3d.Manifold.cube([4.0, X["arm_t"] - 0.4, 4.0], center=True).translate([-205.0 + 30.0, -(X["arm_y_inner"] + X["arm_t"] / 2.0), Z_PIV + 12.0])
+    assert _vol(probe, arms) == pytest.approx(float(probe.volume()), rel=1e-3)
+    beyond = m3d.Manifold.cube([300.0, 5.0, 40.0], center=True).translate([-250.0, -(y_out + 2.6), Z_PIV])
+    assert _vol(beyond, arms) < 0.01
+
+
+def test_brace_feet_pin_holes_line_up_with_the_crossbar(yoke) -> None:
+    arms, crossbar = yoke
+    for sy in (-1.0, 1.0):
+        for dz in (-10.0, 10.0):
+            rod = m3d.Manifold.cylinder(26.0, 1.9, 1.9, quality=24).rotate([0.0, 90.0, 0.0]).translate([-427.0, sy * X["arm_brace_foot_y"], Z_PIV + dz])
+            assert _vol(rod, arms + crossbar) < 0.01, "pin path through brace foot and crossbar is blocked"
+            assert _vol(rod.translate([0.0, 0.0, 3.0]), arms) > 1.0, "brace foot is not where its pins go"
+            assert _vol(rod.translate([0.0, 0.0, 3.0]), crossbar) > 1.0, "crossbar is not where the brace pins go"
+
+
+def test_brace_triangulates_the_corner(yoke) -> None:
+    """Midway between the arm and the foot, the brace is solid: a strut, not just a foot."""
+    arms, _ = yoke
+    y_mid = (X["arm_y_inner"] + X["arm_brace_foot_y"]) / 2.0
+    for sy in (-1.0, 1.0):
+        band = m3d.Manifold.cube([200.0, 4.0, 10.0], center=True).translate([-360.0, sy * y_mid, Z_PIV])
+        assert _vol(band, arms) > 50.0
+
+
+def test_tower_ribs_and_thicker_foot() -> None:
+    top = 18.2 + X["tower_foot_t"]
+    for tower, sy in ((xg.build_xl_tower_stepper_pg()[0], -1.0), (xg.build_xl_tower_idler()[0], 1.0)):
+        for rx in X["tower_rib_xs"]:
+            # Rib stands above the foot, 15 mm in from the inner face, at half the rib height
+            probe = m3d.Manifold.cube([2.0, 2.0, 2.0], center=True).translate([rx, sy * (X["tower_inner_y"] - 15.0), (top + X["tower_rib_top_z"]) / 2.0 - 10.0])
+            assert _vol(probe, tower) == pytest.approx(8.0, rel=1e-3)
+        foot_probe = m3d.Manifold.cube([2.0, 2.0, 2.0], center=True).translate([0.0, sy * 270.0, top - 1.5])
+        assert _vol(foot_probe, tower) == pytest.approx(8.0, rel=1e-3)
+
+
+def test_pivot_washers_carry_the_pin_on_the_tower_wall() -> None:
+    f = xg._xl_fasteners()
+    y_w = X["pivot_washer_out_y"]
+    c8 = 3.95 * 0.9238795
+    cases = (
+        ("04b", xg.build_xl_tower_stepper_pg()[0], -1.0, f["pivot_washer_04b"].rotate([-90.0, 0.0, 0.0])),
+        ("04c", xg.build_xl_tower_idler()[0], 1.0, f["pivot_washer_04c"].rotate([90.0, 0.0, 0.0])),
+    )
+    for name, tower, sy, washer in cases:
+        w = washer.translate([0.0, sy * y_w, Z_PIV])
+        pin = f["pivot_pin"].translate([0.0, 0.0, -c8]).rotate([0.0, 0.0, -sy * 90.0]).translate([0.0, sy * y_w, Z_PIV])
+        assert _vol(w, tower) < 0.05 and _vol(pin, tower + w) < 0.05, name
+        assert _vol(w.translate([0.0, -sy * 0.5, 0.0]), tower) > 50.0, f"{name} washer does not bear on the tower"
+        assert _vol(pin.translate([0.0, -sy * 0.5, 0.0]), w) > 5.0, f"{name} pin head does not bear on the washer"
+    # One pin length fits both towers
+    assert y_w - X["stepper_tower_outer_y"] == 8.0 and y_w - X["tower_outer_y"] == 4.0
+
+
+@pytest.mark.parametrize("t", [10.0, 14.0, 20.0])
+def test_cable_clip_springs_onto_its_plate(t: float) -> None:
+    plate = m3d.Manifold.cube([t, 30.0, 40.0]).translate([-t / 2.0, -30.0, -10.0])
+    assert _vol(xg.build_xl_cable_clip(t, fit=0.0), plate) < 0.01
+    grip = _vol(xg.build_xl_cable_clip(t), plate)
+    assert 1.0 < grip < 40.0, f"clip for {t} mm should press lightly on the plate, overlap {grip:.1f} mm³"
+
+
+def test_cable_route_and_clips_clear_the_platter() -> None:
+    saddles, cable = xg.xl_cable_route_standin()
+    assert (saddles + cable).bounding_box()[5] < X["platter_deck_bot_z"] - 2.0
+    on_frame, on_arm = xg.xl_cable_clip_spots()
+    assert set(on_frame) == {"clip 04b window", "clip 04b arch"} and len(on_arm) == 5

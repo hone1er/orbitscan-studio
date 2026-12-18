@@ -112,7 +112,7 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
         "manifest": "cad/autorig_xl/build_manifest.json",
         "mat_pdfs": _XL_MATS,
         "hardware_status": "simulated",
-        "summary": "All parts for a hand-turned 520 mm turntable for parts up to 450 mm, on six printed rollers, with a phone arm that locks at 15, 30, 45 and 60°. Everything is printed, including the pins: nothing to buy. Motors can be added later without reprinting the frame.",
+        "summary": "All parts for a hand-turned 520 mm turntable for parts up to 450 mm, on six printed rollers, with a phone arm that locks at 15, 30, 45 and 60°. Everything is printed, including the pins: nothing to buy. Steel M4 bolts can replace the pins for a stiffer arm. Motors can be added later without reprinting the frame.",
         "exclude_files": _MOTOR_ONLY,
         "slicer_notes": "0.20 mm layers · 4 walls · 20% gyroid · no supports · PLA+ or PETG. Print plate 1 (fit test) first.",
     },

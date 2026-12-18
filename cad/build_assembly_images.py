@@ -220,7 +220,7 @@ def step_2_4() -> Figure:
     rest = PEDESTAL + INNER + OUTER + PODS
     done = fitted(pins("pedestal-rail", "rail lap", "rail-pod"))
     left = Panel(parts(rest) + done + parts(["tower-"], NEW) + parts(["tower+"], NEW2) + p, TABLE_AZ, 30.0, "Upside down: pin the towers", guides=g, turn=UPSIDE_DOWN, width=1.1, labels=[
-        Label("m4_23\n4 per tower", "pin", (0.36, 0.15)), Label("04b", "tower-", (0.08, 0.72)), Label("04c", "tower+", (0.74, 0.84)),
+        Label("m4_25 pins or\nM4×30 bolts, 4 per tower", "pin", (0.36, 0.15)), Label("04b", "tower-", (0.08, 0.72)), Label("04c", "tower+", (0.74, 0.84)),
     ])
     right = Panel(parts(rest) + parts(["tower-"], NEW) + parts(["tower+"], NEW2), 180.0, 38.0, "Right way up: check the sides", labels=[
         Label("04c on\nthe left", "tower+", (0.13, 0.22)), Label("04b on the right\n(motor screw holes)", "tower-", (0.81, 0.22)),
@@ -468,7 +468,7 @@ def step_5_1() -> Figure:
         mirror = (lambda f: f) if side > 0 else (lambda f: 1.0 - f)
         rows.append([Panel(items, 270.0 + 18.0 if sign < 0 else 90.0 - 18.0, 24.0, title, guides=g, labels=[
             Label(hub, hub_name, (mirror(0.90), 0.86)), Label("05b", mid_name, (mirror(0.44), 0.90)), Label("05c", tip_name, (mirror(0.12), 0.90)),
-            Label("lap_flush, 4 per joint", "pin", (mirror(0.64), 0.90)),
+            Label("arm_lap or M4 bolt, 4 per joint", "pin", (mirror(0.64), 0.90)),
         ], margin=0.06)])
     return rows, 860
 
@@ -483,18 +483,18 @@ def step_5_2() -> Figure:
 
 
 def step_5_3() -> Figure:
-    p, g = pulled(pins("arm-crossbar"), 60.0, (-50.0, 0.0, 0.0))
+    p, g = pulled(pins("arm-crossbar", "brace-crossbar"), 60.0, (-50.0, 0.0, 0.0))
     items = parts(ARM_L + ARM_R) + parts(CROSSBAR, NEW, (-50.0, 0.0, 0.0)) + fitted(pins("arm lap")) + p
     items += [Item("fitted pin", q.solid.translate([-50.0, 0.0, 0.0]), NEW) for q in pins("crossbar lap")]
     return [[Panel(items, FRONT, 34.0, guides=g, labels=[
         Label("crossbar", "crossbar mid", (0.30, 0.90)), Label("05c", "arm tip-", (0.72, 0.84)), Label("05c", "arm tip+", (0.14, 0.26)),
-        Label("05a", "arm hub-", (0.92, 0.30)), Label("05a2", "arm hub+", (0.56, 0.10)), Label("m4_23\n2 per side", "pin", (0.44, 0.93)),
+        Label("05a", "arm hub-", (0.92, 0.30)), Label("05a2", "arm hub+", (0.56, 0.10)), Label("m4_23: 2 at each corner,\n2 at each brace foot", "pin", (0.44, 0.93)),
     ], arrows=[Arrow([(-470.0, -60.0, 135.0), (-432.0, -60.0, 135.0)])])]], 680
 
 
 def arm_done(move: Callable[[m3d.Manifold], m3d.Manifold] = lambda m: m, color: str = DONE, cradle: bool = True) -> List[Item]:
     names = ARM_L + ARM_R + CROSSBAR + (["cradle"] if cradle else [])
-    joints = ("arm lap", "crossbar lap", "arm-crossbar") + (("cradle-crossbar",) if cradle else ())
+    joints = ("arm lap", "crossbar lap", "arm-crossbar", "brace-crossbar") + (("cradle-crossbar",) if cradle else ())
     return [Item(n, move(kit().parts[n]), color) for n in names] + [Item("fitted pin", move(p.solid), color) for p in pins(*joints)]
 
 
@@ -544,13 +544,15 @@ def step_6_2() -> Figure:
 def step_6_3() -> Figure:
     bushings = parts(["bushing tilt-", "bushing tilt+"])
     row = []
-    for joint, az, title, focus in (
-        ("tilt pivot -Y", 238.0, "Tower 04b", [-75, -400, 60, 75, -262, 195]), ("tilt pivot +Y", 122.0, "Tower 04c", [-75, 262, 60, 75, 400, 195]),
+    for joint, washer, out, az, title, focus in (
+        ("tilt pivot -Y", "pivot washer-", -1.0, 238.0, "Tower 04b: thick washer, spigot in", [-75, -420, 60, 75, -262, 195]),
+        ("tilt pivot +Y", "pivot washer+", 1.0, 122.0, "Tower 04c: thin washer", [-75, 262, 60, 75, 420, 195]),
     ):
-        p, g = pulled(pins(joint), 72.0)
+        p, g = pulled(pins(joint), 80.0)
         left_side = az > 180.0
-        row.append(Panel(machine() + bushings + arm_done() + p, az, 22.0, title, guides=g, focus=focus, labels=[
-            Label("pivot_pin", "pin", (0.84 if left_side else 0.16, 0.72)), Label("arm", "arm hub-" if left_side else "arm hub+", (0.16 if left_side else 0.84, 0.26)),
+        row.append(Panel(machine() + bushings + arm_done() + parts([washer], NEW, (0.0, out * 32.0, 0.0)) + p, az, 22.0, title, guides=g, focus=focus, labels=[
+            Label("pivot_pin", "pin", (0.84 if left_side else 0.16, 0.72)), Label("21 washer", washer, (0.84 if left_side else 0.16, 0.36)),
+            Label("arm", "arm hub-" if left_side else "arm hub+", (0.16 if left_side else 0.84, 0.26)),
         ]))
     return [row], 620
 
@@ -566,7 +568,7 @@ def step_6_4() -> Figure:
     asm, X = kit(), xg.XL_PARAMS
     locks = ks.lock_pins(asm, LOCK_DEG)
     pivots = fitted(pins("tilt pivot -Y", "tilt pivot +Y"))
-    still = machine() + parts(["bushing tilt-", "bushing tilt+"]) + pivots
+    still = machine() + parts(["bushing tilt-", "bushing tilt+", "pivot washer-", "pivot washer+"]) + pivots
     back = [Item("lock", m.translate([0.0, s * 45.0, 0.0]), PIN) for m, s in zip(locks, (-1.0, 1.0), strict=True)]
     r = X["tilt_lock_r"]
     in_hole = {d: (-r * math.cos(math.radians(d)), -X["stepper_tower_outer_y"], asm.pivot_z + r * math.sin(math.radians(d))) for d in X["tilt_lock_degs"]}
@@ -623,9 +625,27 @@ def step_7_2() -> Figure:
     ])]], 660
 
 
+def step_cables() -> Figure:
+    """Only when electronics go on: one cable bundle on the -Y side, held by the clips and rail saddles of part 20."""
+    saddles, cable = xg.xl_cable_route_standin()
+    on_frame, on_arm = xg.xl_cable_clip_spots()
+    still = machine() + parts(["bushing tilt-", "bushing tilt+", "pivot washer-", "pivot washer+"]) + fitted(pins("tilt pivot -Y", "tilt pivot +Y"))
+    under = [Item("saddle", saddles, PIN), Item("cable", cable, MARKER)] + [Item(n, m, PIN) for n, m in on_frame.items()]
+    left = Panel(parts(FRAME) + fitted(pins("rail-tower")) + under, 60.0, 30.0, "Under the platter and up tower 04b", focus=[-70, -330, 0, 70, -80, 215], labels=[
+        Label("20 rail saddles", "saddle", (0.70, 0.84)), Label("20 clip in\nthe window", "clip 04b window", (0.86, 0.40)),
+        Label("20 clip over\nthe arch", "clip 04b arch", (0.52, 0.18)),
+    ])
+    move = tilted(30.0)
+    on_yoke = [Item(n, move(m), PIN) for n, m in on_arm.items()]
+    right = Panel(still + arm_done(move) + on_yoke, 300.0, 30.0, "Along the -Y arm and the crossbar", labels=[
+        Label("20 clips on the top edge\nof the arm", "clip arm 2", (0.66, 0.10)), Label("20 clips under\nthe crossbar", "clip crossbar 1", (0.18, 0.12)),
+    ])
+    return [[left, right]], 640
+
+
 def step_finished() -> Figure:
     move = tilted()
-    items = machine() + parts(["bushing tilt-", "bushing tilt+"]) + fitted(pins("tilt pivot -Y", "tilt pivot +Y"))
+    items = machine() + parts(["bushing tilt-", "bushing tilt+", "pivot washer-", "pivot washer+"]) + fitted(pins("tilt pivot -Y", "tilt pivot +Y"))
     items += [Item("lock", m, PIN) for m in ks.lock_pins(kit(), LOCK_DEG)]
     items += arm_done(move) + phone(move=move) + [Item(n, move(kit().parts[n]), PIN) for n in CLIPS]
     return [[Panel(items, 318.0, 26.0, arrows=[turn_arrow(235.0, 56.0, 285.0, 355.0)], margin=0.04)]], 760
@@ -638,7 +658,7 @@ STEPS: Dict[str, Callable[[], Figure]] = {
     "4-1": step_4_1, "4-2": step_4_2, "4-3": step_4_3, "4-3-markers": step_4_3_markers, "4-4": step_4_4, "4-5": step_4_5, "4-6": step_4_6, "4-7": step_4_7,
     "5-1": step_5_1, "5-2": step_5_2, "5-3": step_5_3, "5-4": step_5_4,
     "6-1": step_6_1, "6-2": step_6_2, "6-3": step_6_3, "6-4": step_6_4,
-    "7-1": step_7_1, "7-2": step_7_2,
+    "7-1": step_7_1, "7-2": step_7_2, "cables": step_cables,
     "finished": step_finished,
 }
 

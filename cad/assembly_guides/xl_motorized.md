@@ -19,6 +19,10 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M3 × 8 | 4 | pod lid `12` |
 | M4 × 40 + washer + nut | 4 | light ring `11` (optional) |
 
+## Optional bolts for a stiffer frame
+
+{{xl_manual_zero_hw: Optional bolts for a stiffer frame}}
+
 The controller, power supply, capacitors and wires are listed in `BOM_AND_WIRING.md`. It is in the `docs` folder of the kit download, and in `cad/autorig_xl/` in the repository.
 
 ## 1. Try the fits first
@@ -65,7 +69,7 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 ## 8. Hang the arm
 
 1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the flat of the shaft facing the set screw.
-2. Push one `pivot_pin` through the bushing in tower `04c` into the arm, from the outside. It clicks.
+2. Put the thin pivot washer `21` on a `pivot_pin` and push the pin through the bushing in tower `04c` into the arm, from the outside. It clicks. The thick washer is only for the manual build.
 3. Tighten the clamp screw, then the set screw.
 
 ## 9. Fit the phone
@@ -75,6 +79,10 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 Close the pod lid `12` after wiring.
 
 **Take both tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+
+## Cables
+
+{{xl_manual_zero_hw: Cables (only when you add electronics)}}
 
 ## Wire and test
 

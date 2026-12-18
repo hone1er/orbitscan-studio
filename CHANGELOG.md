@@ -18,6 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The CAD model has its own 3D view.** The Scan tab always shows your scan, and the Mesh → CAD tab shows the rebuilt part next to the conversion form, with its own measuring tool and a switch to compare it with the raw scan.
 - **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
 - **Edit a scan directly.** In the Scan tab's 3D view, choose **Edit**, then draw a circle around something to remove it, or tap a spot and give a hole size. Or say what you want, if you have an AI connected. Studio shows the result first, with what is taken away in red and what is added in green, and changes nothing until you press **Keep**. Every edit can be undone. Works with a mouse, a finger or Apple Pencil.
+- **Sturdier XL arm, tower bases and tilt pivots, and cable clips** (from the first real XL build). Checked in software, not yet test-printed.
+  - The arms are twice as thick (20 mm), and each arm tip `05c` has a diagonal brace pinned to the crossbar. In a frame model, a sideways push at the phone moves it about 18 times less than before; the play of the printed pins comes on top of that.
+  - The towers `04b` and `04c` have triangular ribs from the foot up the inside, and a 12 mm foot that takes an M4 × 30 bolt flush under the rail.
+  - New pivot washers `21` under the pivot pins, which are longer. The arm now pulls on the tower wall instead of pushing the `04b` bushing out through its seat.
+  - New cable clip set `20`: clips for the arms, crossbar and towers and saddles for the rails, for one cable bundle on the `04b` side. The guides show the route.
+  - Every pinned joint that carries the arm also takes a steel M4 bolt; the bolt list is in the XL guides. The manual kit still needs nothing bought.
+  - The arm is heavier: the tilt motor now needs 3.1 N·m to hold it at 15°, of the 5 N·m the MG10 gives.
+  - Reprint for an earlier XL: `04b`, `04c`, `05a`, `05a2`, `05b` × 2, `05c` × 2, `05h` × 2, `18`, `20` and `21`.
 
 ### Fixed
 - **Scans with LiDAR depth build again.** Depth maps from the iPhone were not turned the same way as the photos, so the 3D engine rejected every photo with "The sample is not supported" and the build failed at any detail level. A depth map that still doesn't fit is now left out instead of costing you the photo.

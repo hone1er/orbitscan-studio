@@ -342,6 +342,8 @@ CRADLE_SEAT = 8.0  # thickness of the cradle ears
 def assemble_xl(kit_id: str) -> Assembly:
     X, P = xg.XL_PARAMS, cg.PARAMS
     z_piv, arm_r = X["pivot_z"], X["arm_radius_mm"]
+    y_w = X["pivot_washer_out_y"]          # outer face of both pivot washers
+    y_arm = X["arm_y_inner"] + X["arm_t"]  # outer face of the arms, where the lap pin heads sit
     motor = kit_id == "xl_motorized"
     bush, _ = cg.build_zero_hw_608_bushings()
     rails_in, _, rails_out, _ = xg.build_xl_outrigger_rails()
@@ -369,8 +371,11 @@ def assemble_xl(kit_id: str) -> Assembly:
         "crossbar end-": ("05h_xl_crossbar_end_x2.stl", xb[0]), "crossbar mid": ("05g_xl_crossbar_center.stl", xb[1]), "crossbar end+": ("05h_xl_crossbar_end_x2.stl", xb[2]),
         "cradle": ("06_xl_iphone_cradle_landscape.stl", xg.build_xl_iphone_cradle_landscape()[0]),
         **_clip_targets(23.0, xg.XL_PHONE_CLIP_SPOTS, True, (-(arm_r - 0.2), 0.0, z_piv)),
+        "pivot washer+": ("21_xl_pivot_washers.stl", xg.build_xl_pivot_washer("04c").rotate([90.0, 0.0, 0.0]).translate([0.0, y_w, z_piv])),
     }
-    stage = {"glide ring": 2, "bushing platter": 2, "hub": 3, "cap": 4, "bushing tilt-": 5, "bushing tilt+": 5}
+    if not motor:  # the gearbox takes this side in the motor build
+        T["pivot washer-"] = ("21_xl_pivot_washers.stl", xg.build_xl_pivot_washer("04b").rotate([-90.0, 0.0, 0.0]).translate([0.0, -y_w, z_piv]))
+    stage = {"glide ring": 2, "bushing platter": 2, "hub": 3, "cap": 4, "bushing tilt-": 5, "bushing tilt+": 5, "pivot washer-": 8, "pivot washer+": 8}
     for n, body in zip(("pod --", "pod -+", "pod +-", "pod ++"), pods, strict=True):
         right = place(load_bodies(CAD_DIR / "autorig_xl/stl/04d_xl_perimeter_roller_pod_right_x2.stl")[0], body)
         T[n] = (f"04d_xl_perimeter_roller_pod_{'right' if right is not None else 'left'}_x2.stl", body)
@@ -420,7 +425,7 @@ def assemble_xl(kit_id: str) -> Assembly:
         for hx, by in itertools.product((44.0, 78.0), (97.5, 117.5)):
             pins.append(_pin("m4_14", f["m4_14"], 4.0, up, (sx * hx, sy * by, 3.97), "rail-pod", 1))
         for by in X["tower_foot_ys"]:
-            pins.append(_pin("m4_23", f["m4_23"], 4.0, up, (sx * 32.0, sy * by, 4.57), "rail-tower", 1))
+            pins.append(_pin("m4_25", f["m4_25"], 4.0, up, (sx * 32.0, sy * by, 4.57), "rail-tower", 1))
     axle_pin = xg.build_xl_roller_axle()
     for _x, _y, d in xg.roller_stations():
         r_head = X["roller_r"] + 11.2
@@ -439,16 +444,17 @@ def assemble_xl(kit_id: str) -> Assembly:
     pins.append(_pin("center_pin", f["center_pin"], 4.0, down, (0.0, 0.0, zt), "platter hold-down", 4))
     for sy in (-1.0, 1.0):
         for x, dz in itertools.product(X["arm_lap_bolt_xs"], (-9.0, 9.0)):
-            pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", -sy * 90.0)], (x, sy * 273.6, z_piv + dz), "arm lap", 6))
+            pins.append(_pin("arm_lap", f["arm_lap"], 4.0, [("z", -sy * 90.0)], (x, sy * y_arm, z_piv + dz), "arm lap", 6))
         for y, dz in itertools.product((68.0, 88.0), (-10.0, 10.0)):
             pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", 180.0)], (-415.2, sy * y, z_piv + dz), "crossbar lap", 6))
         for dz in (-10.0, 10.0):
             pins.append(_pin("m4_23", f["m4_23"], 4.0, [], (-425.2, sy * 256.0, z_piv + dz), "arm-crossbar", 6))
+            pins.append(_pin("m4_23", f["m4_23"], 4.0, [], (-425.2, sy * X["arm_brace_foot_y"], z_piv + dz), "brace-crossbar", 6))
         for dz in (-17.0, 17.0):
             pins.append(_pin("m4_14", f["m4_14"], 4.0, [("z", 180.0)], (-(arm_r - 0.2) + 3.9, sy * 17.0, z_piv + dz), "cradle-crossbar", 7))
-    pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", -90.0)], (0.0, 307.0, z_piv), "tilt pivot +Y", 8))
+    pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", -90.0)], (0.0, y_w, z_piv), "tilt pivot +Y", 8))
     if not motor:  # the gearbox shaft takes its place in the motor build
-        pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", 90.0)], (0.0, -307.6, z_piv), "tilt pivot -Y", 8))
+        pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", 90.0)], (0.0, -y_w, z_piv), "tilt pivot -Y", 8))
 
     phone = m3d.Manifold.cube([168.0, 83.0, 13.0], center=True).translate([0.0, 0.0, 14.2]).rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate([-(arm_r - 0.2), 0.0, z_piv])
     turns = [n for n in parts if n in ("hub", "cap") or n.startswith(("wedge", "key"))]

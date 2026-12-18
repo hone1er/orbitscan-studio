@@ -1,7 +1,7 @@
 # Print and assembly guide: Full Motorized Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 23 · **Pieces:** 57 · **Filament:** about 3225 g ($58.05 at $18/kg)
+- **Plates:** 24 · **Pieces:** 59 · **Filament:** about 3466 g ($62.39 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.
 
 > **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.
@@ -10,14 +10,14 @@
 
 1. Open the plate files in Bambu Studio, OrcaSlicer, PrusaSlicer or Cura. The parts are already laid out and turned the right way up.
 2. Choose your filament and the settings above. Leave supports off.
-3. Print `plate_01.3mf` first and try the fits. Then print **every** other plate, 2 to 23. Each file is one plate, not the whole kit.
+3. Print `plate_01.3mf` first and try the fits. Then print **every** other plate, 2 to 24. Each file is one plate, not the whole kit.
 
 | Plate | Pieces | Filament | Height | Parts |
 | :--- | :---: | :---: | :---: | :--- |
-| `plate_01.3mf` | 1 | 32 g | 24 mm | `00_xl_fit_test.stl` |
-| `plate_02.3mf` | 1 | 178 g | 19 mm | `02a_xl_platter_hub_82t.stl` |
-| `plate_03.3mf` | 1 | 244 g | 39 mm | `01_pedestal_base.stl` |
-| `plate_04.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
+| `plate_01.3mf` | 1 | 38 g | 24 mm | `00_xl_fit_test.stl` |
+| `plate_02.3mf` | 1 | 81 g | 7 mm | `18_xl_fastener_kit.stl` |
+| `plate_03.3mf` | 1 | 178 g | 19 mm | `02a_xl_platter_hub_82t.stl` |
+| `plate_04.3mf` | 1 | 244 g | 39 mm | `01_pedestal_base.stl` |
 | `plate_05.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_06.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_07.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
@@ -25,18 +25,19 @@
 | `plate_09.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_10.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_11.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_12.3mf` | 1 | 72 g | 7 mm | `18_xl_fastener_kit.stl` |
+| `plate_12.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_13.3mf` | 4 | 75 g | 38 mm | `11_xl_optical_led_ring_mount.stl` (optional light ring), `02d_xl_platter_seam_key_x8.stl` ×3 |
-| `plate_14.3mf` | 4 | 128 g | 18 mm | `04a1_xl_rail_inner_x2.stl`, `05g_xl_crossbar_center.stl`, `02d_xl_platter_seam_key_x8.stl` ×2 |
-| `plate_15.3mf` | 7 | 158 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a_xl_yoke_arm_inner.stl`, `02d_xl_platter_seam_key_x8.stl` ×3, `16_zero_hw_608_bushing_x2.stl` ×2 |
-| `plate_16.3mf` | 3 | 161 g | 37 mm | `06_xl_iphone_cradle_landscape.stl`, `05a2_xl_arm_hub_idler.stl`, `05h_xl_crossbar_end_x2.stl` |
-| `plate_17.3mf` | 4 | 219 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `07_electronics_pod.stl`, `05c_xl_arm_tip_x2.stl`, `14_xl_nema17_rear_collar.stl` |
-| `plate_18.3mf` | 4 | 178 g | 48 mm | `04c_xl_tower_idler.stl`, `12_electronics_pod_lid.stl`, `05c_xl_arm_tip_x2.stl`, `01b_stepper_bridge_plate.stl` |
-| `plate_19.3mf` | 3 | 102 g | 22 mm | `15_zero_hw_glide_ring_r64.stl`, `05h_xl_crossbar_end_x2.stl`, `07b_xl_pod_extension_arm.stl` |
-| `plate_20.3mf` | 3 | 234 g | 37 mm | `04a2_xl_rail_outer_x2.stl` ×2, `04d_xl_perimeter_roller_pod_left_x2.stl` |
-| `plate_21.3mf` | 3 | 226 g | 39 mm | `04e_xl_roller_set.stl`, `09_nema17_riser_feet.stl` (NEMA 17 motor only), `04d_xl_perimeter_roller_pod_left_x2.stl` |
-| `plate_22.3mf` | 6 | 190 g | 37 mm | `02c_xl_platter_center_cap.stl`, `04d_xl_perimeter_roller_pod_right_x2.stl` ×2, `05b_xl_arm_mid_x2.stl`, `13_pinion_gear_shroud.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only) |
-| `plate_23.3mf` | 4 | 53 g | 14 mm | `05b_xl_arm_mid_x2.stl`, `19_phone_clips_x4.stl`, `03a_pinion_16t_28byj48.stl` (28BYJ-48 motor only), `03b_pinion_16t_nema17.stl` (NEMA 17 motor only) |
+| `plate_14.3mf` | 3 | 198 g | 34 mm | `05c_xl_arm_tip_x2.stl` ×2, `05h_xl_crossbar_end_x2.stl` |
+| `plate_15.3mf` | 3 | 135 g | 22 mm | `20_xl_cable_clip_set.stl`, `05g_xl_crossbar_center.stl`, `07b_xl_pod_extension_arm.stl` |
+| `plate_16.3mf` | 7 | 176 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a_xl_yoke_arm_inner.stl`, `02d_xl_platter_seam_key_x8.stl` ×5 |
+| `plate_17.3mf` | 4 | 142 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a2_xl_arm_hub_idler.stl`, `16_zero_hw_608_bushing_x2.stl` ×2 |
+| `plate_18.3mf` | 4 | 171 g | 38 mm | `06_xl_iphone_cradle_landscape.stl`, `07_electronics_pod.stl`, `14_xl_nema17_rear_collar.stl`, `21_xl_pivot_washers.stl` |
+| `plate_19.3mf` | 3 | 147 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `12_electronics_pod_lid.stl`, `01b_stepper_bridge_plate.stl` |
+| `plate_20.3mf` | 3 | 208 g | 48 mm | `04c_xl_tower_idler.stl`, `05h_xl_crossbar_end_x2.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl` |
+| `plate_21.3mf` | 5 | 121 g | 37 mm | `15_zero_hw_glide_ring_r64.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl`, `05b_xl_arm_mid_x2.stl`, `03a_pinion_16t_28byj48.stl` (28BYJ-48 motor only), `03b_pinion_16t_nema17.stl` (NEMA 17 motor only) |
+| `plate_22.3mf` | 3 | 234 g | 37 mm | `04a2_xl_rail_outer_x2.stl` ×2, `04d_xl_perimeter_roller_pod_right_x2.stl` |
+| `plate_23.3mf` | 3 | 226 g | 39 mm | `04e_xl_roller_set.stl`, `09_nema17_riser_feet.stl` (NEMA 17 motor only), `04d_xl_perimeter_roller_pod_right_x2.stl` |
+| `plate_24.3mf` | 5 | 116 g | 20 mm | `02c_xl_platter_center_cap.stl`, `05b_xl_arm_mid_x2.stl`, `13_pinion_gear_shroud.stl`, `19_phone_clips_x4.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only) |
 
 ## What to buy
 
@@ -59,6 +60,18 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M3 × 8 | 4 | pod lid `12` |
 | M4 × 40 + washer + nut | 4 | light ring `11` (optional) |
 
+## Optional bolts for a stiffer frame
+
+Steel bolts can replace the printed pins at the joints that carry the arm. The printed pins have a little play, and bolts take it out. Every hole these bolts go through is already 4.3 mm.
+
+| Bolt | Amount | Where, in place of |
+| :--- | :---: | :--- |
+| M4 × 30 countersunk + washer + nylon lock nut | 16 | arm laps, in place of `arm_lap`. The head sits in the countersink on the outside of `05b` |
+| M4 × 20 countersunk + washer + nylon lock nut | 8 | crossbar laps, in place of `lap_flush` |
+| M4 × 35 + 2 washers + nylon lock nut | 8 | arm tips and brace feet to the crossbar, in place of `m4_23` |
+| M4 × 30 + washer + nut | 8 | tower feet, in place of `m4_25`. The nut sits in the round recess under the rail; hold it with pliers |
+| M8 × 70 + 2 washers + nylon lock nut | 2 | tilt pivots, in place of `pivot_pin`. Keep the printed washers `21` under the bolt heads. Tighten until the arm still swings by hand |
+
 The controller, power supply, capacitors and wires are listed in `BOM_AND_WIRING.md`. It is in the `docs` folder of the kit download, and in `cad/autorig_xl/` in the repository.
 
 ## 1. Try the fits first
@@ -73,8 +86,9 @@ Print `00_xl_fit_test.stl` with the same filament and settings you will use for 
 | Bushing on the spindle | Turn freely | Same as above |
 | Axle through the fork, with the roller on it | Click in, and the roller spins when you flick it | Roller sticks: turn it by hand twenty times, then check its bore for strings |
 | Thick lock pin through the small block | Slide in and out by hand | Same as for the bushing |
+| Cable clip over the thinnest step of the stepped block | Snap on and stay put; it should not slide off under its own weight | Too loose: scale the clip set `20` to 98% across its width. Too tight: 102% |
 
-Change one setting, print the fit test again, and print the large parts only when all six work.
+Change one setting, print the fit test again, and print the large parts only when all of them work.
 
 ## 2. Build the frame (upside down)
 
@@ -83,7 +97,7 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 1. Join an inner rail `04a1` to each side of the pedestal `01`: 4 `m4_14` pins per side.
 2. Join an outer rail `04a2` to the end of each inner rail: 4 `m4_14` pins per side.
 3. Fit the four roller pods `04d`, one at each corner, each with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
-4. Fix a tower to the end of each side, with 4 `m4_23` pins each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
+4. Fix a tower to the end of each side, with 4 `m4_25` pins (or M4 × 30 bolts) each. The triangular ribs face the platter. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 5. Stick on the rubber feet if you have them, then turn the frame the right way up.
 
 If you use a NEMA 17 turntable motor, press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
@@ -129,9 +143,9 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 
 ## 7. Build the arm on the table
 
-1. Make the two side arms. `05a` (with the thick hub) and `05a2` are the pivot ends. To each, join a middle `05b` and then a tip `05c`, with 4 `lap_flush` pins per joint.
+1. Make the two side arms. `05a` (with the thick hub) and `05a2` are the pivot ends. To each, join a middle `05b` and then a tip `05c`, with 4 `arm_lap` pins (or M4 × 30 countersunk bolts) per joint. The pins go in from the outside, through the countersinks in `05b`. The brace on each `05c` points inward, towards the other arm.
 2. Make the crossbar: `05g` in the middle and a `05h` at each end, 4 `lap_flush` pins per joint.
-3. Join the crossbar to the two arm tips with 2 `m4_23` pins per side.
+3. Join the crossbar to the two arm tips with 2 `m4_23` pins at each corner and 2 at each brace foot, 8 in all, pushed in from the back of the crossbar.
 4. Pin the phone cradle `06` to the middle of the crossbar with 4 `m4_14` pins. Use landscape.
 5. Fit the light ring `11` if you want it. The slots in its posts leave room for the charging cable.
 6. Press an M4 nut into the pocket in arm `05a`.
@@ -139,7 +153,7 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 ## 8. Hang the arm
 
 1. Lift the arm between the towers and slide `05a` onto the gearbox shaft, with the flat of the shaft facing the set screw.
-2. Push one `pivot_pin` through the bushing in tower `04c` into the arm, from the outside. It clicks.
+2. Put the thin pivot washer `21` on a `pivot_pin` and push the pin through the bushing in tower `04c` into the arm, from the outside. It clicks. The thick washer is only for the manual build.
 3. Tighten the clamp screw, then the set screw.
 
 ## 9. Fit the phone
@@ -150,6 +164,16 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 Close the pod lid `12` after wiring.
 
 **Take both tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+
+## Cables
+
+The clips and saddles of `20` hold one cable bundle, up to 9 mm thick, on the `04b` side. Push each cable into a clip through its open mouth.
+
+1. Run the cables from the electronics pod round the pedestal on the desk, then along the top of the `04b` side rails, held by the 4 saddles. Keep them flat on the rail near the centre: the platter's gear is only 10 mm above it.
+2. Lead them over the foot of `04b`, between the bolts, and out through the window, held by the clip on the window edge.
+3. Take the motor and switch cables from there. Run the rest up the outside of the tower and over the top of the arch, through the clip there.
+4. From the arch, leave a loose loop of about 100 mm to the first clip on the top edge of the arm. Swing the arm from 15 to 60° and check that the loop never pulls tight and does not drop between the arm and the tower.
+5. Clip the cables along the top edge of the arm and under the crossbar to the light ring and the phone.
 
 ## Wire and test
 
@@ -162,11 +186,13 @@ Lengths run from end to end, head included.
 | Pin | Length | Needed | Spare | Where |
 | :--- | :---: | :---: | :---: | :--- |
 | `deck_flush` | 12 mm | 52 | 6 | platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap |
-| `lap_flush` | 13 mm | 24 | 4 | 16 arm laps (05a/05a2 to 05b to 05c), 8 crossbar laps (05g to 05h) |
+| `arm_lap` | 23 mm | 16 | 3 | arm laps (05a/05a2 to 05b to 05c) |
+| `lap_flush` | 13 mm | 8 | 2 | crossbar laps (05g to 05h) |
 | `m4_14` | 21 mm | 36 | 4 | 8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle |
-| `m4_23` | 30 mm | 12 | 3 | 8 tower feet, 4 arm tips to crossbar |
+| `m4_23` | 30 mm | 8 | 2 | 4 arm tips to crossbar, 4 brace feet to crossbar |
+| `m4_25` | 32 mm | 8 | 2 | tower feet |
 | `center_pin` | 31 mm | 1 | 1 | platter hold-down, down through the centre cap, hub and spindle |
-| `pivot_pin` | 54 mm | 2 | 1 | one through each tower bushing into the arm hub |
+| `pivot_pin` | 64 mm | 2 | 1 | through each pivot washer and tower bushing into the arm hub |
 | `lock_pin` | 48 mm | 2 | 1 | tilt lock, one through each tower into the arm lug |
 
 ## Other printer sizes

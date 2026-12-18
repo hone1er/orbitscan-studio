@@ -10,14 +10,14 @@ Every printed part of the manual XL stays in use.
 
 ## Before you print
 
-Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_pin`, and the kit came with one spare of each. If you have lost them, print `18_xl_fastener_kit.stl` again.
+Keep the spare pins from your manual kit. You need a `center_pin` and a `pivot_pin`, and the kit came with one spare of each. If you have lost them, print `18_xl_fastener_kit.stl` again. The cable clips `20` are part of the manual kit. If yours came without them, print `20_xl_cable_clip_set.stl`.
 
 ## Take the manual turntable apart
 
 To take a snap pin out, squeeze its split tip with pliers and push it back. Cut the tip off if you cannot reach it properly, and use a spare.
 
 1. Take the phone out. Have someone hold the arm, then pull both `lock_pin`s.
-2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushings in the towers.
+2. Take out the two `pivot_pin`s and lift the arm away in one piece. Leave the bushings in the towers. Keep the thin washer from `04c`; the thick one from `04b` is not used with the motor.
 3. Take out `center_pin` and lift the platter off in one piece, straight up. Two people make this easier.
 
 The frame, platter and rollers stay as they are.
@@ -43,6 +43,10 @@ The frame, platter and rollers stay as they are.
 Close the pod lid `12` after wiring.
 
 **Take both tilt lock pins out before you power the motors.** They are only for holding the arm by hand.
+
+## Cables
+
+{{xl_manual_zero_hw: Cables (only when you add electronics)}}
 
 ## Wire and test
 
