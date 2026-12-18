@@ -19,7 +19,7 @@ What it checks (strict, real-world FDM + mechanical engineering gates):
   - Real COTS Hardware & Fastener Envelopes: models true bolt heads/shanks/nyloc nuts, 608ZZ
     bearings (shield vs inner-race separation), 6.0 / 5.95 mm balls, 28BYJ-48 + rear wire box,
     NEMA 17 + JST plug, real 40.5 mm DS3225/DS3235 servo + 25T horn + +X cable exit, real
-    STEPPERONLINE MG10/PG14 planetary stepper + Ø8x21.5 mm shaft, KW11-3Z home switch, ESP32 +
+    STEPPERONLINE MG20 planetary stepper + Ø8x21.5 mm shaft, KW11-3Z home switch, ESP32 +
     2200 uF cap + PBS-33B Start button + DC-022 barrel jack, and cased iPhone 17 Pro Max
     (168 x 83 x 13 mm + 4.5 mm camera plateau + 32 mm straight USB-C plug).
   - Exact Volumetric Interference (`manifold3d`) + Minimum-Gap Clearance Checks:
@@ -283,17 +283,20 @@ def cots_nema17(shaft_x: float, mount_z: float, body_len: float = 40.0) -> Dict[
     return {"body": body + jst, "pilot": pilot, "shaft": shaft, "jst": jst}
 
 
-def cots_planetary_nema17_mg10(mount_y: float, pivot_z: float) -> Dict[str, m3d.Manifold]:
-    """Real STEPPERONLINE 17HS19-1684S-MG10 (10:1, 5.0 N·m continuous, 42.3x42.3x88 mm total,
-    Ø22x2 mm pilot, Ø8.0 x 21.5 mm output shaft extending in +Y from mount_y).
+def cots_planetary_nema17_mg20(mount_y: float, pivot_z: float) -> Dict[str, m3d.Manifold]:
+    """Real STEPPERONLINE 17HS19-1684S-MG20 (20:1, 10 N·m gearbox limit, 42.3x42.3x99 mm total,
+    Ø25x2 mm pilot, Ø10 shoulder to 3.5 mm, Ø8.0 x 21.5 mm output shaft extending in +Y from mount_y,
+    4x M4, 8 mm deep, at 0/90/180/270 degrees on a Ø35 circle). The face is from the drawing and the
+    STEP file of the same gearbox sold as TQMG17-G20; STEPPERONLINE's own drawing was not checked.
     """
-    gearbox = _box(42.3, 40.0, 42.3, 0.0, mount_y - 20.0, pivot_z)
-    motor = _box(42.3, 48.0, 42.3, 0.0, mount_y - 40.0 - 24.0, pivot_z)
-    pilot = (
-        m3d.Manifold.cylinder(2.0, 11.0, 11.0, quality=36)
-        .rotate([-90.0, 0.0, 0.0])
-        .translate([0.0, mount_y, pivot_z])
-    )
+    gearbox = _box(42.3, 51.0, 42.3, 0.0, mount_y - 25.5, pivot_z)
+    motor = _box(42.3, 48.0, 42.3, 0.0, mount_y - 51.0 - 24.0, pivot_z)
+
+    def along_y(length: float, r: float, x: float = 0.0, z: float = 0.0) -> m3d.Manifold:
+        return m3d.Manifold.cylinder(length, r, r, quality=36).rotate([-90.0, 0.0, 0.0]).translate([x, mount_y, pivot_z + z])
+
+    pilot = along_y(2.0, 12.5) + along_y(3.5, 5.0)
+    bolts = [along_y(10.0, 2.0, x, z) for x, z in ((17.5, 0.0), (-17.5, 0.0), (0.0, 17.5), (0.0, -17.5))]
     shaft = (
         m3d.Manifold.cylinder(21.5, 4.0, 4.0, quality=32)
         .rotate([-90.0, 0.0, 0.0])
@@ -305,6 +308,7 @@ def cots_planetary_nema17_mg10(mount_y: float, pivot_z: float) -> Dict[str, m3d.
         "motor": motor,
         "pilot": pilot,
         "shaft": shaft,
+        "bolts": _union(bolts),
         "shaft_tip_y": mount_y + 21.5,
     }
 
@@ -1190,15 +1194,15 @@ def check_xl_bought_parts(rep: RigReport, asm: ks.Assembly) -> None:
         "0 mm³ against the frame and the platter",
     )
 
-    mg10 = cots_planetary_nema17_mg10(-XP["stepper_tower_outer_y"], z_piv)
-    motor = mg10["body"] + mg10["pilot"] + mg10["shaft"]
+    gm = cots_planetary_nema17_mg20(-XP["stepper_tower_outer_y"], z_piv)
+    motor = gm["body"] + gm["pilot"] + gm["shaft"] + gm["bolts"]
     still = intersect_vol(motor, fixed + platter)
     arm = asm.union(asm.arm)
     swing = max(intersect_vol(motor, _rotate_yoke(arm, float(d), z_piv)) for d in range(15, 61, 5))
     hub = asm.parts["arm hub-"].bounding_box()
-    grip = mg10["shaft_tip_y"] - hub[1]
+    grip = gm["shaft_tip_y"] - hub[1]
     rep.add(
-        "Planetary tilt motor fits tower, collar, bushing and arm",
+        "Planetary tilt motor and its 4 screws fit tower, collar and arm",
         still < 0.05 and swing < 0.05 and grip >= 8.0,
         f"frame {still:.2f} mm³, moving arm {swing:.2f} mm³, shaft reaches {grip:.1f} mm into the arm",
         "0 mm³ and at least 8 mm of shaft in the arm",
@@ -1240,7 +1244,7 @@ def verify_autorig_xl(render_dir: Optional[Path] = None, step: float = 1.0) -> T
     rep_man = RigReport("xl_manual_zero_hw", "Manual XL (520 mm)")
     stl_dir = CAD_DIR / "autorig_xl" / "stl"
     manual = {
-        "00_xl_fit_test.stl": 14,
+        "00_xl_fit_test.stl": 18,
         "01_pedestal_base.stl": 1,
         "02a_xl_platter_hub_82t.stl": 1,
         "02b_xl_platter_rim_wedge_x8.stl": 1,
@@ -1264,6 +1268,10 @@ def verify_autorig_xl(render_dir: Optional[Path] = None, step: float = 1.0) -> T
         "16_zero_hw_608_bushing_x2.stl": 2,
         "18_xl_fastener_kit.stl": 149,
         "19_phone_clips_x4.stl": 4,
+        "20_xl_cable_clip_set.stl": 20,
+        "21_xl_pivot_washers.stl": 2,
+        "22_xl_aim_plate.stl": 1,
+        "23_xl_aim_screw_set.stl": 8,
     }
     motor_only = {
         "01b_stepper_bridge_plate.stl": 1,

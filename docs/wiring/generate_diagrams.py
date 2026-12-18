@@ -897,9 +897,9 @@ def build_schematic_xl_dual_stepper() -> str:
     _add_eng_sheet_frame(
         svg,
         title="ORBITSCAN AUTORIG XL — DUAL-STEPPER SCHEMATIC",
-        subtitle="2× TMC2209 (TT + PG10/14 Elev) + KW11-3Z Home (IO14) + IO27 Btn",
+        subtitle="2× TMC2209 (TT + MG20 Elev) + KW11-3Z Home (IO14) + IO27 Btn",
         sheet_id="SCH-XL-3.0",
-        motor_summary="2× TMC2209 (1/16) · NEMA 17 + PG10/14",
+        motor_summary="2× TMC2209 (1/16) · NEMA 17 + MG20 20:1",
     )
 
     # -------------------------------------------------------------------------
@@ -957,7 +957,7 @@ def build_schematic_xl_dual_stepper() -> str:
 
     # Safety note inside power box
     svg.add('<rect x="68" y="396" width="424" height="38" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>')
-    svg.add('<text x="280" y="412" text-anchor="middle" font-size="9.4" font-weight="800" fill="#991B1B">PRE-POWER: Set U4=5.00V, Vref1≈0.9V, Vref2≈1.3V BEFORE 12V load!</text>')
+    svg.add('<text x="280" y="412" text-anchor="middle" font-size="9.4" font-weight="800" fill="#991B1B">PRE-POWER: Set U4=5.00V, Vref1≈0.9V, Vref2≈1.4V BEFORE 12V load!</text>')
     svg.add('<text x="280" y="426" text-anchor="middle" font-size="9.0" fill="#7F1D1D">ZERO 6V buck / hobby servo / 2200µF cap. Never power USB + VIN together.</text>')
 
     # -------------------------------------------------------------------------
@@ -1187,15 +1187,15 @@ def build_schematic_xl_dual_stepper() -> str:
         zone_title="3. ELEVATION DRIVE: TMC2209 #2 (U3) + PLANETARY NEMA 17 (M2)",
         u_des="U3",
         u_name="TMC2209 #2",
-        u_sub="1/16 · Vref 1.20–1.40V (0.85–1A)",
+        u_sub="1/16 · Vref 1.35–1.45V (~1A)",
         r_pullup="R2 10kΩ",
         c_des="C3",
         m_des="M2",
-        m_name="PG10/14 NEMA17",
+        m_name="MG20 NEMA17",
         m_sub="17HS19-1684S · 1.68A",
         nets=("EL_EN_N", "EL_STEP", "EL_DIR"),
         net_colors=("#EEF2FF", "#4338CA", "#4F46E5"),
-        footer_note="Vref 1.20–1.40V (~55% of 1.68A rated → cool, 2.5–3.0+ N·m) · R2 10kΩ EN pull-up · C3 100µF 25V at VMOT",
+        footer_note="Vref 1.35–1.45V (~5 N·m) · PDN_UART → 3V3 (keeps holding current on) · R2 10kΩ EN pull-up · C3 100µF 25V at VMOT",
     )
 
     # -------------------------------------------------------------------------
@@ -1212,7 +1212,7 @@ def build_schematic_xl_dual_stepper() -> str:
         ("20–22 AWG Pwr:", "+12V_VMOT (5A/60W PSU → U2/U3/U4), +5.0V_LOGIC, Star GND, coils"),
         ("26 AWG Signal:", "TT(26/25/23), EL(18/22/13), HOME(14+C4 100nF), BTN(27), VIO(3V3)"),
         ("Decoupling Caps:", "C1 470µF 16V (5V); C2 & C3 100µF 25V (VMOT); C4 100nF (IO14 EMI)"),
-        ("Vref (0.11Ω):", "TMC #1: 0.85–1.0V (0.6–0.7A); TMC #2 PG10: 1.20–1.40V (0.85–1.0A)"),
+        ("Vref (0.11Ω):", "TMC #1: 0.85–1.0V (0.6–0.7A); TMC #2: 1.35–1.45V (~1.0A) + PDN→3V3"),
         ("No Servo Rail:", "ZERO 6V buck, ZERO hobby servo, ZERO 2200µF cap on AutoRig XL!"),
         ("Boot & Safety:", "R1/R2 10kΩ EN→3V3; LEDs boot OFF; never unplug coils w/ 12V ON!"),
     ]
@@ -1829,7 +1829,7 @@ def build_beginner_xl_dual_stepper() -> str:
     banners = [
         (28, 520, "#FEF2F2", "#DC2626", "#991B1B",
          "⚠ STEP 2 FIRST: DIAL 5V BUCK & BOTH VREFS BEFORE LOAD!",
-         "Set MP1584=5.00V, TMC #1 Vref≈0.9V, TMC #2 Vref≈1.3V BEFORE 12V!"),
+         "Set MP1584=5.00V, TMC #1 Vref≈0.9V, TMC #2 Vref≈1.4V BEFORE 12V!"),
         (564, 496, "#F5F3FF", "#7C3AED", "#5B21B6",
          "⚡ CRITICAL: VIO + MS1 + MS2 → 3V3 ON BOTH TMC2209s!",
          "Never feed 5V to VIO! Add R1 & R2 10kΩ EN pull-ups to 3V3."),
@@ -1881,8 +1881,8 @@ def build_beginner_xl_dual_stepper() -> str:
     vref_lines = [
         ("Formula:", "Irms ≈ Vref × 0.71 (probe pot screw vs GND)", "#0F172A"),
         ("TMC2209 #1 (Turntable):", "Vref = 0.85–1.00 V (~0.6–0.7 A RMS)", "#1D4ED8"),
-        ("TMC2209 #2 (PG10 Elev):", "Vref = 1.20–1.40 V (~0.85–1.0 A RMS)", "#4338CA"),
-        ("Why 1.20–1.40 V?", "~55% of 1.68A rating → cool + 2.5–3.0+ N·m!", "#0F766E"),
+        ("TMC2209 #2 (MG20 Elev):", "Vref = 1.35–1.45 V (~1.0 A RMS)", "#4338CA"),
+        ("TMC #2 PDN_UART:", "→ 3V3, or the arm can drop at rest!", "#B91C1C"),
         ("NO 6V Rail / NO Servo:", "ZERO 6V buck, ZERO DS3235, ZERO 2200µF cap!", "#B91C1C"),
         ("Safe Bring-Up Order:", "1) Flash USB  2) Trim 5.00V & Vrefs  3) Plug 12V", "#334155"),
     ]
@@ -1940,10 +1940,10 @@ def build_beginner_xl_dual_stepper() -> str:
     svg.add('<text x="1444" y="376" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">~0.6–0.7A RMS · Silent StealthChop2</text>')
     svg.add('<text x="1444" y="396" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Never unplug coils with 12V ON!</text>')
 
-    # Step 5: TMC2209 #2 (Elevation) + C3 + Planetary PG10/PG14 NEMA 17
+    # Step 5: TMC2209 #2 (Elevation) + C3 + Planetary MG20 NEMA 17
     svg.add('<g filter="url(#cardShadow)"><rect x="894" y="430" width="214" height="214" rx="12" fill="#3730A3" stroke="#1E1B4B" stroke-width="2.2"/></g>')
     svg.add('<text x="1001" y="452" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">TMC2209 #2 (Elevation)</text>')
-    svg.add('<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">1/16 Mode · Vref 1.20–1.40V</text>')
+    svg.add('<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">1/16 Mode · Vref 1.35–1.45V</text>')
     svg.add('<rect x="980" y="478" width="44" height="40" rx="4" fill="#38BDF8" stroke="#0369A1" stroke-width="1.4"/>')
     for hx in range(987, 1020, 8):
         svg.add(f'<line x1="{hx}" y1="480" x2="{hx}" y2="516" stroke="#E0F2FE" stroke-width="1.8"/>')
@@ -1953,7 +1953,7 @@ def build_beginner_xl_dual_stepper() -> str:
     _beg_pin_chip(svg, 900, 498, "STEP", "#4F46E5", align="left", w=58)
     _beg_pin_chip(svg, 900, 528, "DIR", "#9333EA", align="left", w=58)
     _beg_pin_chip(svg, 900, 558, "EN+R2 10k", "#6366F1", align="left", w=78)
-    _beg_pin_chip(svg, 900, 588, "VIO+MS1/2", "#7C3AED", align="left", w=78)
+    _beg_pin_chip(svg, 900, 588, "VIO+MS+PDN", "#7C3AED", align="left", w=86)
     _beg_pin_chip(svg, 900, 620, "GND", "#0F172A", align="left", w=58)
     _beg_pin_chip(svg, 1102, 496, "VMOT 12V", "#DC2626", align="right", w=70)
     _beg_pin_chip(svg, 1102, 528, "GND_M", "#0F172A", align="right", w=60)
@@ -1973,11 +1973,11 @@ def build_beginner_xl_dual_stepper() -> str:
     svg.add('<g filter="url(#cardShadow)"><rect x="1216" y="510" width="354" height="134" rx="14" fill="#1E1B4B" stroke="#0F172A" stroke-width="2.2"/></g>')
     svg.add('<circle cx="1282" cy="577" r="40" fill="#A5B4FC" stroke="#4338CA" stroke-width="2"/>')
     svg.add('<circle cx="1282" cy="577" r="14" fill="#E0E7FF" stroke="#1E1B4B" stroke-width="2"/>')
-    svg.add('<text x="1444" y="542" text-anchor="middle" font-size="14.2" font-weight="900" fill="#FFFFFF">M2: PG10/14 Planetary NEMA 17</text>')
-    svg.add('<text x="1444" y="562" text-anchor="middle" font-size="10.8" fill="#C7D2FE">17HS19-1684S-PG10 (1.68A Rated)</text>')
+    svg.add('<text x="1444" y="542" text-anchor="middle" font-size="14.2" font-weight="900" fill="#FFFFFF">M2: MG20 Planetary NEMA 17</text>')
+    svg.add('<text x="1444" y="562" text-anchor="middle" font-size="10.8" fill="#C7D2FE">17HS19-1684S-MG20 (20:1, 1.68A)</text>')
     svg.add('<text x="1444" y="586" text-anchor="middle" font-size="10.8" font-weight="700" fill="#60A5FA">Coil A → 1A/1B  ·  Coil B → 2A/2B</text>')
-    svg.add('<text x="1444" y="608" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">Vref 1.20–1.40V → 2.5–3.0+ N·m!</text>')
-    svg.add('<text x="1444" y="628" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Runs cool (~55% current) · Zero jitter!</text>')
+    svg.add('<text x="1444" y="608" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">Vref 1.35–1.45V → about 5 N·m</text>')
+    svg.add('<text x="1444" y="628" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Wire PDN_UART → 3V3 to hold the arm</text>')
 
     # Step 6a: KW11-3Z 15.0° Elevation Home Microswitch (x=894..1244, y=664..798)
     svg.add('<g filter="url(#cardShadow)"><rect x="894" y="664" width="350" height="134" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2.4"/></g>')

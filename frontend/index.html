@@ -2815,7 +2815,7 @@
             </div>
             <div class="rig-profile-btns">
               <button type="button" id="btnRigProfileCompact" class="sm active">Compact (Servo 1:1)</button>
-              <button type="button" id="btnRigProfileXl" class="sm">AutoRig XL (Planetary NEMA 17 · 10:1)</button>
+              <button type="button" id="btnRigProfileXl" class="sm">AutoRig XL (Planetary NEMA 17)</button>
             </div>
           </div>
           <div id="connHomeArmBanner" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 11px;border-radius:9px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.42);font-size:11.5px;color:#fcd34d;">
@@ -2829,8 +2829,10 @@
             <label for="xlGearRatioSelect" style="font-size:11.5px;color:var(--muted);flex:0 0 auto;">XL Planetary Gearbox Ratio</label>
             <select id="xlGearRatioSelect" aria-label="AutoRig XL Planetary Gearbox Ratio" style="flex:1;">
               <option value="5.18">PG5 Planetary (5.18:1)</option>
-              <option value="10" selected>PG10 Planetary (10:1 · Recommended)</option>
+              <option value="10">MG10 / PG10 Planetary (10:1)</option>
               <option value="13.73">PG14 Planetary (13.73:1)</option>
+              <option value="19.2">PG19 Planetary (19.2:1)</option>
+              <option value="20" selected>MG20 Planetary (20:1 · Recommended)</option>
             </select>
           </div>
           <div id="xlDirInvertRow" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -6053,8 +6055,7 @@
         if (chkDir) chkDir.checked = Boolean(rig.elev_dir_invert);
         const xlRatioSel = document.getElementById("xlGearRatioSelect");
         if (xlRatioSel && isXl) {
-          const matchVal = Math.abs(ratio - 5.18) < 0.5 ? "5.18" : Math.abs(ratio - 13.73) < 0.8 ? "13.73" : "10";
-          xlRatioSel.value = matchVal;
+          selectGearRatio(xlRatioSel, ratio);
         }
 
         if (connected) {
@@ -9793,6 +9794,13 @@
     // -----------------------------------------------------------------------
     // RIG ELEVATION PROFILE (COMPACT SERVO 1:1 vs AUTORIG XL PLANETARY NEMA 17)
     // -----------------------------------------------------------------------
+    // Show the rig's own gear ratio. One that is not in the list gets its own entry, so it is never shown as another gearbox.
+    function selectGearRatio(sel, ratio) {
+      const near = [...sel.options].find((o) => Math.abs(Number(o.value) - ratio) / ratio < 0.02);
+      if (near) { sel.value = near.value; return; }
+      sel.add(new Option(`${ratio}:1`, String(ratio)));
+      sel.value = String(ratio);
+    }
     async function setRigProfile(profile, triggerBtn, ratioOverride = null) {
       const isXl = profile === "xl_450";
       const elevMode = isXl ? "stepper" : "servo";

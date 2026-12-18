@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0 XL Large-Part Edition (\u00d8520mm modular platter, \u00d8450mm scan zone, Coaxial Planetary NEMA 17 PG10 + KW11-3Z home switch)",
+  "version": "0.2.0 XL Large-Part Edition (\u00d8520mm modular platter, \u00d8450mm scan zone, Coaxial Planetary NEMA 17 MG20 20:1 + KW11-3Z home switch)",
   "target_printer": "creality_ender3_v3",
   "target_bed_mm": [
     220.0,
@@ -9,11 +9,11 @@
   "max_stl_footprint_mm": [
     211.9,
     208.0,
-    48.0
+    54.0
   ],
   "turntable_gear_ratio": 5.125,
   "elevation_drive": "coaxial_planetary_nema17_stepper",
-  "elevation_gear_ratio": 10.0,
+  "elevation_gear_ratio": 20.0,
   "arm_radius_mm": 415.0,
   "platter_diameter_mm": 520.0,
   "clear_scan_zone_mm": 450.0,
@@ -33,17 +33,20 @@
     "max_platter_vs_rig_360_mm3": 0.0,
     "max_platter_vs_pinion_360_mm3": 0.0,
     "max_yoke_vs_rig_15_to_65_mm3": 0.0,
+    "phone_aim_deg": 4.0,
+    "max_phone_aim_collision_mm3": 0.0059,
     "min_cradle_desk_clearance_mm": 104.37,
+    "max_cable_route_vs_platter_mm3": 0.0,
     "all_stls_watertight_on_reload": true,
     "all_stls_fit_220x220_bed": true,
     "status": "PASS"
   },
-  "stl_count": 36,
-  "total_printed_pieces_standard": 55,
-  "total_estimated_pla_grams": 2711.9,
-  "total_estimated_pla_grams_silent_pro": 2840.9,
-  "estimated_filament_cost_usd": 48.81,
-  "estimated_filament_cost_usd_silent_pro": 51.14,
+  "stl_count": 40,
+  "total_printed_pieces_standard": 59,
+  "total_estimated_pla_grams": 2747.9,
+  "total_estimated_pla_grams_silent_pro": 2876.8,
+  "estimated_filament_cost_usd": 49.46,
+  "estimated_filament_cost_usd_silent_pro": 51.78,
   "fasteners": {
     "deck_flush": {
       "needed": 52,
@@ -61,7 +64,7 @@
       "needed": 36,
       "spare": 4,
       "length_mm": 20.6,
-      "where": "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 cradle"
+      "where": "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22"
     },
     "m4_23": {
       "needed": 12,
@@ -78,8 +81,8 @@
     "pivot_pin": {
       "needed": 2,
       "spare": 1,
-      "length_mm": 53.6,
-      "where": "one through each tower bushing into the arm hub"
+      "length_mm": 64.0,
+      "where": "through each pivot washer and tower bushing into the arm hub"
     },
     "lock_pin": {
       "needed": 2,
@@ -96,14 +99,14 @@
       "optional_nema17": false,
       "description": "PRINT FIRST: small samples of every XL fit (deck pin, rail pin, bushing, spindle, roller fork, wheel, axle, lock pin)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 45.1,
-      "triangles": 8688,
+      "flat_overhang_mm2": 45.6,
+      "triangles": 24050,
       "dimensions_mm": [
-        109.98,
-        80.9,
+        116.6,
+        105.61,
         24.0
       ],
-      "est_pla_grams": 18.8
+      "est_pla_grams": 23.4
     },
     {
       "file": "cad/autorig_xl/stl/01_pedestal_base.stl",
@@ -288,14 +291,14 @@
       "optional_nema17": false,
       "description": "-Y XL coaxial Planetary NEMA 17 tower (31\u00d731mm M3 + \u00d822.4mm pilot + 608ZZ seat + KW11-3Z 15\u00b0 home switch pocket)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 56.2,
-      "triangles": 4250,
+      "flat_overhang_mm2": 50.0,
+      "triangles": 4362,
       "dimensions_mm": [
         114.0,
         173.8,
         44.0
       ],
-      "est_pla_grams": 96.7
+      "est_pla_grams": 96.5
     },
     {
       "file": "cad/autorig_xl/stl/04c_xl_tower_idler.stl",
@@ -305,13 +308,13 @@
       "description": "+Y XL arched gantry tower (608ZZ pivot at Z=135mm + debossed 0\u00b0\u201360\u00b0 elevation dial)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 22.2,
-      "triangles": 1824,
+      "triangles": 1924,
       "dimensions_mm": [
         114.0,
         173.8,
         48.0
       ],
-      "est_pla_grams": 115.5
+      "est_pla_grams": 115.4
     },
     {
       "file": "cad/autorig_xl/stl/04d_xl_perimeter_roller_pod_right_x2.stl",
@@ -430,7 +433,7 @@
       "filename": "05g_xl_crossbar_center.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for Landscape/Portrait + \u00b196mm halo)",
+      "description": "XL 3-piece crossbar center beam (symmetric 34\u00d734mm square M4 mount for aiming plate 22 + \u00b198mm halo)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
       "triangles": 2048,
@@ -462,16 +465,48 @@
       "filename": "06_xl_iphone_cradle_landscape.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "XL rotatable Landscape/Portrait universal iPhone 17 Pro Max cradle (622mm HFOV @ R=415mm!)",
+      "description": "XL landscape iPhone 17 Pro Max cradle, rocks on the dome of plate 22",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.0,
-      "triangles": 1960,
+      "flat_overhang_mm2": 61.6,
+      "triangles": 3232,
       "dimensions_mm": [
         181.0,
         112.0,
         23.0
       ],
-      "est_pla_grams": 65.3
+      "est_pla_grams": 56.2
+    },
+    {
+      "file": "cad/autorig_xl/stl/22_xl_aim_plate.stl",
+      "filename": "22_xl_aim_plate.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Phone aiming plate: pins to the crossbar, the cradle rocks on its dome (4\u00b0 up, down, left and right)",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 6312,
+      "dimensions_mm": [
+        59.2,
+        95.2,
+        15.79
+      ],
+      "est_pla_grams": 12.3
+    },
+    {
+      "file": "cad/autorig_xl/stl/23_xl_aim_screw_set.stl",
+      "filename": "23_xl_aim_screw_set.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "4 studs and 4 knobs that aim the cradle and lock it against plate 22",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 1.8,
+      "triangles": 59976,
+      "dimensions_mm": [
+        87.11,
+        54.61,
+        10.88
+      ],
+      "est_pla_grams": 7.8
     },
     {
       "file": "cad/autorig_xl/stl/07_electronics_pod.stl",
@@ -542,16 +577,16 @@
       "filename": "11_xl_optical_led_ring_mount.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b196mm clearing Landscape Pro Max)",
+      "description": "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses \u00b198 mm, clears a phone aimed 4\u00b0)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 0.3,
-      "triangles": 4742,
+      "flat_overhang_mm2": 6.6,
+      "triangles": 4736,
       "dimensions_mm": [
         210.0,
-        182.0,
-        38.0
+        194.0,
+        54.0
       ],
-      "est_pla_grams": 38.8
+      "est_pla_grams": 38.2
     },
     {
       "file": "cad/autorig_xl/stl/12_electronics_pod_lid.stl",
@@ -643,11 +678,11 @@
       "flat_overhang_mm2": 0.0,
       "triangles": 18334,
       "dimensions_mm": [
-        201.4,
-        191.2,
+        206.16,
+        199.5,
         7.3
       ],
-      "est_pla_grams": 23.5
+      "est_pla_grams": 24.2
     },
     {
       "file": "cad/autorig_xl/stl/19_phone_clips_x4.stl",
@@ -664,6 +699,38 @@
         14.0
       ],
       "est_pla_grams": 5.5
+    },
+    {
+      "file": "cad/autorig_xl/stl/20_xl_cable_clip_set.stl",
+      "filename": "20_xl_cable_clip_set.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Cable clips for 10 and 14 mm plates (arms, crossbar and tower 04b; tower 04c) and 4 rail saddles",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 6960,
+      "dimensions_mm": [
+        144.2,
+        123.58,
+        8.0
+      ],
+      "est_pla_grams": 14.4
+    },
+    {
+      "file": "cad/autorig_xl/stl/21_xl_pivot_washers.stl",
+      "filename": "21_xl_pivot_washers.stl",
+      "qty": 1,
+      "optional_nema17": false,
+      "description": "Pivot washers: 8 mm with spigot for 04b, 4 mm for 04c. The pivot pin pulls on the tower, not the bushing",
+      "watertight_on_reload": true,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 2880,
+      "dimensions_mm": [
+        75.0,
+        35.0,
+        10.2
+      ],
+      "est_pla_grams": 6.1
     }
   ]
 }

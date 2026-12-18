@@ -34,9 +34,9 @@ from cad.build_print_plates import (
 def test_all_variants_pack_cleanly_across_bed_sizes() -> None:
     expected_pieces = {
         "compact_manual_zero_hw": 19,
-        "xl_manual_zero_hw": 46,
+        "xl_manual_zero_hw": 50,
         "compact_motorized": 28,
-        "xl_motorized": 57,
+        "xl_motorized": 61,
         "compact_upgrade": 10,
         "xl_upgrade": 11,
     }
@@ -89,7 +89,7 @@ def test_print_kits_api_endpoints_and_zip_contents() -> None:
     xl_kit = next(k for k in data_h2d["kits"] if k["id"] == "xl_motorized")
     assert xl_kit["fits_printer"] is True
     assert xl_kit["plate_count"] == 11
-    assert xl_kit["total_pieces"] == 57
+    assert xl_kit["total_pieces"] == 61
 
     r_mini = client.get("/api/printers/kits?printer_id=bambu_a1_mini")
     assert r_mini.status_code == 200
@@ -205,7 +205,7 @@ def test_every_manual_xl_step_has_a_picture() -> None:
             assert f"](images/xl_manual/{section}-{step}.png)" in rest, (section, step)
             steps.append(f"{section}-{step}")
         assert len(re.findall(r"^\d\. ", body, re.M)) == sum(s.startswith(f"{section}-") for s in steps), section
-    assert len(steps) == 25
+    assert len(steps) == 27
     # No picture is left over, and the kits that borrow these steps do not show a frame without their motor
     assert set(guide_images(text).values()) == set((GUIDES_DIR / "images" / "xl_manual").glob("*.png"))
     for vid in ("xl_motorized", "xl_upgrade"):

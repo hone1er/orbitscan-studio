@@ -342,6 +342,8 @@ CRADLE_SEAT = 8.0  # thickness of the cradle ears
 def assemble_xl(kit_id: str) -> Assembly:
     X, P = xg.XL_PARAMS, cg.PARAMS
     z_piv, arm_r = X["pivot_z"], X["arm_radius_mm"]
+    y_w = X["pivot_washer_out_y"]          # outer face of both pivot washers
+    y_arm = X["arm_y_outer"]  # outer face of the arms, where the lap pin heads sit
     motor = kit_id == "xl_motorized"
     bush, _ = cg.build_zero_hw_608_bushings()
     rails_in, _, rails_out, _ = xg.build_xl_outrigger_rails()
@@ -360,17 +362,22 @@ def assemble_xl(kit_id: str) -> Assembly:
         "tower+": ("04c_xl_tower_idler.stl", xg.build_xl_tower_idler()[0]),
         "glide ring": ("15_zero_hw_glide_ring_r64.stl", cg.build_zero_hw_glide_ring_r64().translate([0.0, 0.0, P["ball_center_z"] - 3.18])),
         "bushing platter": ("16_zero_hw_608_bushing_x2.stl", bush.translate([0.0, 0.0, P["bearing_shoulder_z"] + 0.05])),
-        "bushing tilt-": ("16_zero_hw_608_bushing_x2.stl", bush.rotate([90.0, 0.0, 0.0]).translate([0.0, -301.1, z_piv])),
         "bushing tilt+": ("16_zero_hw_608_bushing_x2.stl", bush.rotate([-90.0, 0.0, 0.0]).translate([0.0, 300.5, z_piv])),
         "hub": ("02a_xl_platter_hub_82t.stl", xg.build_xl_platter_hub_82t()[0]),
         "cap": ("02c_xl_platter_center_cap.stl", xg.build_xl_platter_center_cap()[0]),
         "arm hub-": ("05a_xl_yoke_arm_inner.stl", arms[0]), "arm mid-": ("05b_xl_arm_mid_x2.stl", arms[1]), "arm tip-": ("05c_xl_arm_tip_x2.stl", arms[2]),
         "arm hub+": ("05a2_xl_arm_hub_idler.stl", arms[3]), "arm mid+": ("05b_xl_arm_mid_x2.stl", arms[4]), "arm tip+": ("05c_xl_arm_tip_x2.stl", arms[5]),
         "crossbar end-": ("05h_xl_crossbar_end_x2.stl", xb[0]), "crossbar mid": ("05g_xl_crossbar_center.stl", xb[1]), "crossbar end+": ("05h_xl_crossbar_end_x2.stl", xb[2]),
+        "aim plate": ("22_xl_aim_plate.stl", xg.build_xl_aim_plate()[0]),
         "cradle": ("06_xl_iphone_cradle_landscape.stl", xg.build_xl_iphone_cradle_landscape()[0]),
-        **_clip_targets(23.0, xg.XL_PHONE_CLIP_SPOTS, True, (-(arm_r - 0.2), 0.0, z_piv)),
+        **{f"aim {kind} {i + 1}": ("23_xl_aim_screw_set.stl", pair[k]) for i, pair in enumerate(xg.xl_aim_screws()) for k, kind in enumerate(("stud", "knob"))},
+        **_clip_targets(23.0, xg.XL_PHONE_CLIP_SPOTS, True, (xg.xl_cradle_back_x(), 0.0, z_piv)),
+        "pivot washer+": ("21_xl_pivot_washers.stl", xg.build_xl_pivot_washer("04c").rotate([90.0, 0.0, 0.0]).translate([0.0, y_w, z_piv])),
     }
-    stage = {"glide ring": 2, "bushing platter": 2, "hub": 3, "cap": 4, "bushing tilt-": 5, "bushing tilt+": 5}
+    if not motor:  # the gearbox takes this side in the motor build
+        T["bushing tilt-"] = ("16_zero_hw_608_bushing_x2.stl", bush.rotate([90.0, 0.0, 0.0]).translate([0.0, -301.1, z_piv]))
+        T["pivot washer-"] = ("21_xl_pivot_washers.stl", xg.build_xl_pivot_washer("04b").rotate([-90.0, 0.0, 0.0]).translate([0.0, -y_w, z_piv]))
+    stage = {"glide ring": 2, "bushing platter": 2, "hub": 3, "cap": 4, "bushing tilt-": 5, "bushing tilt+": 5, "pivot washer-": 8, "pivot washer+": 8}
     for n, body in zip(("pod --", "pod -+", "pod +-", "pod ++"), pods, strict=True):
         right = place(load_bodies(CAD_DIR / "autorig_xl/stl/04d_xl_perimeter_roller_pod_right_x2.stl")[0], body)
         T[n] = (f"04d_xl_perimeter_roller_pod_{'right' if right is not None else 'left'}_x2.stl", body)
@@ -439,22 +446,24 @@ def assemble_xl(kit_id: str) -> Assembly:
     pins.append(_pin("center_pin", f["center_pin"], 4.0, down, (0.0, 0.0, zt), "platter hold-down", 4))
     for sy in (-1.0, 1.0):
         for x, dz in itertools.product(X["arm_lap_bolt_xs"], (-9.0, 9.0)):
-            pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", -sy * 90.0)], (x, sy * 273.6, z_piv + dz), "arm lap", 6))
+            pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", -sy * 90.0)], (x, sy * y_arm, z_piv + dz), "arm lap", 6))
         for y, dz in itertools.product((68.0, 88.0), (-10.0, 10.0)):
             pins.append(_pin("lap_flush", f["lap_flush"], 4.0, [("z", 180.0)], (-415.2, sy * y, z_piv + dz), "crossbar lap", 6))
         for dz in (-10.0, 10.0):
             pins.append(_pin("m4_23", f["m4_23"], 4.0, [], (-425.2, sy * 256.0, z_piv + dz), "arm-crossbar", 6))
         for dz in (-17.0, 17.0):
-            pins.append(_pin("m4_14", f["m4_14"], 4.0, [("z", 180.0)], (-(arm_r - 0.2) + 3.9, sy * 17.0, z_piv + dz), "cradle-crossbar", 7))
-    pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", -90.0)], (0.0, 307.0, z_piv), "tilt pivot +Y", 8))
+            at = (xg.xl_cradle_back_x() - xg.XL_AIM["gap"] + xg.XL_AIM["web"], sy * 17.0, z_piv + dz)
+            pins.append(_pin("m4_14", f["m4_14"], 4.0, [("z", 180.0)], at, "plate-crossbar", 7))
+    pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", -90.0)], (0.0, y_w, z_piv), "tilt pivot +Y", 8))
     if not motor:  # the gearbox shaft takes its place in the motor build
-        pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", 90.0)], (0.0, -307.6, z_piv), "tilt pivot -Y", 8))
+        pins.append(_pin("pivot_pin", f["pivot_pin"], 7.9, [("z", 90.0)], (0.0, -y_w, z_piv), "tilt pivot -Y", 8))
 
-    phone = m3d.Manifold.cube([168.0, 83.0, 13.0], center=True).translate([0.0, 0.0, 14.2]).rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate([-(arm_r - 0.2), 0.0, z_piv])
+    phone = xg.xl_mount_to_world(m3d.Manifold.cube([168.0, 83.0, 13.0], center=True).translate([0.0, 0.0, 14.2]))
     turns = [n for n in parts if n in ("hub", "cap") or n.startswith(("wedge", "key"))]
-    tilts = [n for n in parts if n.startswith(("arm ", "crossbar", "phone clip")) or n in ("cradle", "halo")]
+    tilts = [n for n in parts if n.startswith(("arm ", "crossbar", "phone clip", "aim ")) or n in ("cradle", "halo")]
     for n in tilts:
-        stage[n] = 9 if n.startswith("phone clip") else 7 if n in ("halo", "cradle") else 6
+        # Plate 22 is pinned on first; the cradle, its studs and knobs and the light ring follow
+        stage[n] = 9 if n.startswith("phone clip") else 7 if n == "aim plate" else 8 if n.startswith("aim ") or n in ("halo", "cradle") else 6
     return Assembly(kit_id, parts, {n: stage.get(n, 1) for n in parts}, pins, turns, tilts, z_piv, arm_r, phone, missing)
 
 
@@ -534,6 +543,10 @@ def travel(a: m3d.Manifold, b: m3d.Manifold, d: np.ndarray, limit: float = 0.5) 
     return lo
 
 
+# Parts of the XL phone mount that the knobs pull into cone seats
+AIM_SEATS = ({"aim plate", "cradle"}, {"aim stud", "cradle"}, {"aim knob", "aim plate"})
+
+
 def check_fits(rep: KitReport, asm: Assembly, min_play: float = 0.20, min_butt: float = 0.15) -> None:
     names = list(asm.parts)
     clashes, tight, seen = [], [], []
@@ -550,6 +563,8 @@ def check_fits(rep: KitReport, asm: Assembly, min_play: float = 0.20, min_butt: 
             d = np.eye(3)[ax]
             if "glide ring" in (a, b):
                 continue  # rides in a V groove, so it centres itself
+            if {a.rstrip(" 1234"), b.rstrip(" 1234")} in AIM_SEATS:
+                continue  # round faces pulled into cones by the knobs, so they centre themselves too
             fwd, back = travel(A, B, d), travel(A, B, -d)
             if fwd < 0.5 and back < 0.5:
                 seen.append((fwd + back, f"{a} / {b}"))      # one part sits inside the other: total play
@@ -560,6 +575,32 @@ def check_fits(rep: KitReport, asm: Assembly, min_play: float = 0.20, min_butt: 
     rep.add("No two parts overlap", not clashes, "; ".join(clashes[:6]) or f"{len(names)} parts, all pairs clear", "0 mm³")
     seen.sort()
     rep.add("Every joint slides together", not tight, "; ".join(tight[:6]) or "tightest: " + ", ".join(f"{n} {g:.2f} mm" for g, n in seen[:3]), f">= {min_play:.2f} mm of play, >= {min_butt:.2f} mm between pinned ends")
+
+
+def check_phone_aim(rep: KitReport, asm: Assembly, step: float) -> None:
+    """Aim the phone to every limit and corner, with the printed parts, through the whole arm tilt."""
+    lim = xg.XL_AIM["max_deg"]
+    b = np.array(asm.phone.bounding_box())
+    x_mid, y_mid = (b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0
+    load = asm.phone + m3d.Manifold.cube([4.5, 46.0, 78.0], center=True).translate([b[3] + 2.25, b[4] - 26.0, asm.pivot_z])
+    load = load + m3d.Manifold.cube([10.0, 32.0, 14.0], center=True).translate([x_mid, y_mid - 100.0, asm.pivot_z])
+    clips = [n for n in asm.parts if n.startswith("phone clip")]
+    rides = asm.parts["cradle"] + asm.union(clips) + load
+    pins = cg.union_all([p.solid for p in asm.pins if p.joint == "plate-crossbar"])
+    still = asm.union([n for n in asm.arm if n != "cradle" and n not in clips and not n.startswith(("aim stud", "aim knob"))]) + pins
+    machine = asm.union([n for n in asm.fixed if not n.startswith("bushing tilt")]) + asm.union(asm.platter)
+    worst, where, low = 0.0, "", 999.0
+    for up, side in itertools.product((-lim, 0.0, lim), repeat=2):
+        aimed = xg.xl_aim_world(rides, up, side)
+        screws = cg.union_all([m for pair in xg.xl_aim_screws(up, side) for m in pair])
+        hits = [overlap(aimed, still), overlap(screws, still + aimed)]
+        for deg in np.arange(15.0, 65.0 + 1e-6 if asm.kit_id.endswith("motorized") else 60.0 + 1e-6, max(step, 5.0)):
+            at = tilt(aimed + screws, float(deg), asm.pivot_z)
+            hits.append(overlap(at, machine))
+            low = min(low, at.bounding_box()[2])
+        if max(hits) > worst:
+            worst, where = max(hits), f" at {up:+.0f}° up, {side:+.0f}° sideways"
+    rep.add("Phone aims 4° up, down, left and right", worst <= 0.05 and low >= 2.0, f"{worst:.3f} mm³{where}, lowest point {low:.1f} mm up", "0 mm³ in every corner with phone, clips and cable, >= 2 mm off the desk")
 
 
 def radial_play(a: m3d.Manifold, b: m3d.Manifold) -> float:
@@ -664,7 +705,7 @@ def check_platter_motion(rep: KitReport, asm: Assembly, step: float) -> None:
 
 
 def check_arm_motion(rep: KitReport, asm: Assembly, step: float) -> None:
-    arm_pins = [p.solid for p in asm.pins if p.joint in ("arm lap", "crossbar lap", "arm-crossbar", "cradle-crossbar")]
+    arm_pins = [p.solid for p in asm.pins if p.joint in ("arm lap", "crossbar lap", "arm-crossbar", "cradle-crossbar", "plate-crossbar")]
     arm = asm.union(asm.arm) + cg.union_all(arm_pins)
     plug = m3d.Manifold.cube([10.0, 14.0, 32.0], center=True)
     b = np.array(asm.phone.bounding_box())
@@ -728,12 +769,33 @@ def check_loads(rep: KitReport, asm: Assembly) -> None:
     xc = (arm_m * arm_c[0] + phone_m * phone_c[0]) / m
     torque = m * 1e-3 * G * abs(xc) * 1e-3  # N·m with the arm level
     if asm.kit_id.endswith("motorized"):
-        cap, what = (5.0, "MG10 gearbox 5.0 N·m") if xl else (2.45, "DS3225 servo 2.45 N·m")
+        vref = xg.TILT_MOTOR["vref"][0]  # what the motor gives at the lowest driver setting in the guide, not the gearbox's limit
+        xl_cap = xg.tilt_motor_torque_nm(vref)
+        cap, what = (xl_cap, f"MG20 gearmotor gives {xl_cap:.2f} N·m at Vref {vref:.2f} V") if xl else (2.45, "DS3225 servo 2.45 N·m")
         rep.add("Motor can hold the arm", torque * 1.5 <= cap, f"{torque:.2f} N·m needed, {what}", "1.5 times the load or more")
     r_lock = xg.XL_PARAMS["tilt_lock_r"] if xl else cg.PARAMS["tilt_lock_r"]
     r_pin = (7.9 if xl else 5.9) / 2.0
     shear = 4.0 / 3.0 * (torque * 1e3 / r_lock) / (2.0 * math.sqrt(2.0) * r_pin**2)
     rep.add("Tilt lock pin strength", shear <= 5.0, f"{shear:.1f} MPa in one pin carrying everything", "<= 5 MPa (printed PLA shears at about 25-30)")
+
+    if xl:
+        # Share of the arm's weight the optional support spring carries, with a phone and with the cradle empty.
+        # Near 100% the arm would float instead of resting on its lock pins or the motor.
+        shares: Dict[float, List[float]] = {}
+        for p_m in (phone_m, 0.0):
+            t_m = arm_m + p_m
+            cx = (arm_m * arm_c[0] + p_m * phone_c[0]) / t_m
+            cz = (arm_m * arm_c[2] + p_m * phone_c[2]) / t_m - asm.pivot_z
+            shares[p_m] = []
+            for deg in np.arange(15.0, 65.1, 5.0):
+                a = math.radians(float(deg))
+                load = t_m * 1e-3 * G * abs(cx * math.cos(a) + cz * math.sin(a)) * 1e-3
+                shares[p_m] += [t / load for t in xg.xl_spring_state(float(deg))["torque"]]
+        full, empty = shares[phone_m], shares[0.0]
+        stretch = xg.xl_spring_state(0.0)["stretch"]
+        ok = min(full) >= 0.15 and max(full + empty) <= 0.7 and stretch <= xg.XL_SPRING["max_stretch"]
+        found = f"carries {min(full):.0%} to {max(full):.0%} of the arm with a phone, {max(empty):.0%} at most without, stretched {stretch:.0f} mm at most"
+        rep.add("Optional support spring helps but never lifts the arm", ok, found, f"15 to 70%, <= {xg.XL_SPRING['max_stretch']:.0f} mm")
 
     base_m, base_c = mass_props(asm.union([n for n in asm.parts if n not in asm.arm]))
     feet_x = min(asm.parts[n].bounding_box()[0] for n in asm.fixed if asm.parts[n].bounding_box()[2] < 0.5)
@@ -809,6 +871,8 @@ def simulate(kit_id: str, step: float = 1.0) -> Tuple[KitReport, Assembly]:
     check_assembly_path(rep, asm)
     check_platter_motion(rep, asm, step)
     check_arm_motion(rep, asm, step)
+    if kit_id.startswith("xl"):
+        check_phone_aim(rep, asm, step)
     check_lock(rep, asm)
     check_gears(rep, asm, max(step, 1.0))
     check_risers(rep, asm)

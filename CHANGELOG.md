@@ -19,11 +19,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
 - **Edit a scan directly.** In the Scan tab's 3D view, choose **Edit**, then draw a circle around something to remove it, or tap a spot and give a hole size. Or say what you want, if you have an AI connected. Studio shows the result first, with what is taken away in red and what is added in green, and changes nothing until you press **Keep**. Every edit can be undone. Works with a mouse, a finger or Apple Pencil.
 - **Phone web camera zoom.** `/phone` now offers `1×`, `1.5×`, and `2×` zoom controls when the camera supports zoom, defaulting tighter (`1.5×`) for standard and macro mat modes and `1×` for XL and handheld.
+- **Firmer XL arm and pivots, and cable clips** (from the first real XL build). Checked in software, not yet test-printed. An earlier XL needs no reprints.
+  - Any pinned joint that does not feel secure can take a steel M4 bolt instead, the tower feet included; the bolt list is in the XL guides. The manual kit still needs nothing bought.
+  - New pivot washers `21` under the pivot pins, which are longer. The arm now pulls on the tower wall instead of pushing the `04b` bushing out through its seat.
+  - Optional support spring: one hardware-store spring and two M4 × 30 bolts on the `04c` side carry about a sixth to a third of the arm's weight. Tower `04c` has a hole for it, which can also be drilled in an older tower.
+  - New cable clip set `20`: clips for the arms, crossbar and towers and saddles for the rails, for one cable bundle on the `04b` side. The guides show the route.
+- **The XL phone mount can be aimed.** Four knobs behind the crossbar turn the phone up to 4° up, down, left or right and lock it there, with the phone in place. Nothing to buy: the plate `22` and the studs and knobs `23` are printed, and they use the same four pin holes as the old cradle. The cradle `06` changed too, and the light ring `11` is taller and wider to clear a tilted phone (it now takes M4 × 60 bolts). Checked in software, not yet test-printed.
 
 ### Changed
 - Removed the redundant second row of tabs inside the Scan page (Setup & Rig / Capture 360° Scan / AI Mesh → CAD); top-bar tabs and the next-step bar handle navigation cleanly.
 
 ### Fixed
+- **The XL tilt motor now fits and is strong enough.** Checked in software and against drawings, not yet on a real motor.
+  - Tower `04b` had a square hole pattern that the recommended gearbox does not have. It now has the gearbox's own four M4 holes and 25 mm recess. Reprint `04b` before you fit a motor.
+  - The recommended motor is now the 20:1 `17HS19-1684S-MG20`. At the old driver setting the 10:1 one gives about 2.4–2.8 N·m and the arm needs 2.5, which leaves almost no reserve. The load check compared the arm with the gearbox's limit instead of the motor.
+  - The wiring guide now connects `PDN_UART` on the tilt driver to 3.3 V. Without it the driver cuts the holding current each time the arm stops.
+  - Studio, the phone page and the rig's setup page offer 20:1 and 19.2:1, and show an unlisted ratio as it is instead of as 10:1.
 - **Mat slicer launch protected.** `POST /api/calibration-mat/open-in-slicer` now uses the same mutation/loopback/token gate as the kit and session slicer routes. Remote callers with a token still receive signed deep links; remote callers without a token receive `403` and fall back to downloading the `.3mf`.
 - **Prusa MK4S plate packing crash fixed.** Each print plate now retains its own margin (`1 mm` tight-fit plates vs. `8 mm` default), preventing out-of-bounds assertion crashes across all 14 curated printer profiles in both platter modes.
 - **Tracked calibration mats stay clean.** Downloading `standard` and `macro` multi-color `.3mf` plates now caches generated files under `scans/_print_plates/multicolor_aruco/` instead of overwriting git-tracked copies in `assets/calibration_mats/`.
