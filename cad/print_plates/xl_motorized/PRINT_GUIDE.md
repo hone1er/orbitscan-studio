@@ -1,7 +1,7 @@
 # Print and assembly guide: Full Motorized Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 24 · **Pieces:** 61 · **Filament:** about 3329 g ($59.92 at $18/kg)
+- **Plates:** 24 · **Pieces:** 61 · **Filament:** about 3310 g ($59.58 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.
 
 > **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.
@@ -25,13 +25,13 @@
 | `plate_09.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_10.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
 | `plate_11.3mf` | 1 | 122 g | 12 mm | `02b_xl_platter_rim_wedge_x8.stl` |
-| `plate_12.3mf` | 1 | 75 g | 7 mm | `18_xl_fastener_kit.stl` |
+| `plate_12.3mf` | 1 | 74 g | 7 mm | `18_xl_fastener_kit.stl` |
 | `plate_13.3mf` | 1 | 57 g | 54 mm | `11_xl_optical_led_ring_mount.stl` (optional light ring) |
 | `plate_14.3mf` | 4 | 128 g | 18 mm | `04a1_xl_rail_inner_x2.stl`, `05g_xl_crossbar_center.stl`, `02d_xl_platter_seam_key_x8.stl` ×2 |
 | `plate_15.3mf` | 7 | 164 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a_xl_yoke_arm_inner.stl`, `02d_xl_platter_seam_key_x8.stl` ×5 |
 | `plate_16.3mf` | 5 | 164 g | 37 mm | `06_xl_iphone_cradle_landscape.stl`, `05a2_xl_arm_hub_idler.stl`, `05h_xl_crossbar_end_x2.stl`, `02d_xl_platter_seam_key_x8.stl`, `16_zero_hw_608_bushing_x2.stl` |
-| `plate_17.3mf` | 4 | 218 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `07_electronics_pod.stl`, `23_xl_aim_screw_set.stl`, `05c_xl_arm_tip_x2.stl` |
-| `plate_18.3mf` | 4 | 202 g | 48 mm | `04c_xl_tower_idler.stl`, `12_electronics_pod_lid.stl`, `05c_xl_arm_tip_x2.stl`, `14_xl_nema17_rear_collar.stl` |
+| `plate_17.3mf` | 4 | 211 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `07_electronics_pod.stl`, `23_xl_aim_screw_set.stl`, `05c_xl_arm_tip_x2.stl` |
+| `plate_18.3mf` | 4 | 191 g | 48 mm | `04c_xl_tower_idler.stl`, `12_electronics_pod_lid.stl`, `05c_xl_arm_tip_x2.stl`, `14_xl_nema17_rear_collar.stl` |
 | `plate_19.3mf` | 4 | 106 g | 22 mm | `15_zero_hw_glide_ring_r64.stl`, `05h_xl_crossbar_end_x2.stl`, `07b_xl_pod_extension_arm.stl`, `16_zero_hw_608_bushing_x2.stl` |
 | `plate_20.3mf` | 5 | 138 g | 37 mm | `20_xl_cable_clip_set.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl`, `05b_xl_arm_mid_x2.stl`, `21_xl_pivot_washers.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only) |
 | `plate_21.3mf` | 3 | 234 g | 37 mm | `04a2_xl_rail_outer_x2.stl` ×2, `04d_xl_perimeter_roller_pod_left_x2.stl` |
@@ -66,7 +66,7 @@ If a joint does not feel secure, put a steel bolt in place of its printed pin. T
 
 | Bolt | Amount | Where, in place of |
 | :--- | :---: | :--- |
-| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_25`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket |
+| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_23`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket |
 | M4 × 20 countersunk + washer + nylon lock nut | 24 | 16 arm joints and 8 crossbar joints, in place of `lap_flush` |
 | M4 × 35 + 2 washers + nylon lock nut | 4 | arm tips to the crossbar, in place of `m4_23` |
 | M4 × 25 socket head + washer + nylon lock nut | 4 | aiming plate `22` to the crossbar, in place of `m4_14`. The heads sit in the recesses, so fit them before the cradle. This is the joint that carries the phone |
@@ -100,7 +100,7 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 1. Join an inner rail `04a1` to each side of the pedestal `01`: 4 `m4_14` pins per side.
 2. Join an outer rail `04a2` to the end of each inner rail: 4 `m4_14` pins per side.
 3. Fit the four roller pods `04d`, one at each corner, each with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
-4. Fix a tower to the end of each side, with 4 `m4_25` pins (or M4 × 35 bolts) each. The triangular ribs face the platter. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
+4. Fix a tower to the end of each side, with 4 `m4_23` pins (or M4 × 35 bolts) each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 5. Stick on the rubber feet if you have them, then turn the frame the right way up.
 
 If you use a NEMA 17 turntable motor, press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
@@ -187,9 +187,9 @@ The clips and saddles of `20` hold one cable bundle, up to 9 mm thick, on the `0
 
 ## Optional: a spring that helps the motor
 
-A steel spring on the `04c` side, the side without a motor, carries about a quarter to a half of the arm's weight. The arm swings up more easily and pulls less on the lock pins, or on the motor if you add one.
+A steel spring on the `04c` side, the side without a motor, carries about a sixth to a third of the arm's weight. The arm swings up more easily and pulls less on the lock pins, or on the motor if you add one. The spring clears the arm and the tower over the whole swing.
 
-Use **one** spring. Two can lift the arm by themselves, and then it no longer rests on the pins.
+Use **one** spring, on this side only. Two can lift the arm by themselves when the phone is out.
 
 | Part | Amount | Notes |
 | :--- | :---: | :--- |
@@ -198,16 +198,16 @@ Use **one** spring. Two can lift the arm by themselves, and then it no longer re
 | M4 nylon lock nut | 4 | two per bolt |
 | M4 washer, 12 mm wide | 6 | three per bolt. The spring slips over a bare nut, so do not leave out the one at the tip |
 
-Another spring works if it is about 85 mm long over its loops, pulls about 0.3 N more for every millimetre of stretch, and may be stretched by at least 85 mm. A weaker one is fine. A stronger one is not.
+Another spring works if it is about 85 mm long over its loops, pulls about 0.3 N more for every millimetre of stretch, and may be stretched by at least 60 mm. A weaker one is fine. A stronger one is not.
 
-- **Tower:** use the 4.3 mm hole near the top of `04c`. If your tower was printed without it, drill it 50 mm straight above the centre of the pivot, 7 mm below the top edge. Push a bolt with a washer in from the outside. Fix it with a washer and nut on the inside.
-- **Arm:** at the joint of `05a2` and `05b`, take out the upper pin nearest the phone. Push the other bolt through that hole from the inside, with its head towards the platter. Fix it with a washer and nut on the tower side.
+- **Tower:** use the 4.3 mm hole above the pivot of `04c`. If your tower was printed without it, drill it: from the centre of the pivot, 35 mm straight up and 20 mm to the side **away** from the four lock holes. Measure well, because a hole higher up or closer to the lock holes makes the spring too strong or lets it rub. Push a bolt with a washer in from the outside. Fix it with a washer and nut on the inside.
+- **Arm:** at the joint of `05a2` and `05b`, take out the upper pin nearest the pivot. Push the other bolt through that hole from the inside, with its head towards the platter. Fix it with a washer and nut on the tower side.
 - **Spring:** lock the arm at 60° with both pins, where the spring pulls least. Hook the spring on the tower bolt, then on the arm bolt. Put a washer and nut on the tip of each bolt, so the spring cannot slip off.
-- **Check:** hold the arm, take out both lock pins and lower it slowly from 60° to 15°. It must still want to sink at every angle. If it rises or floats, take the spring off.
+- **Check, with the phone out:** hold the arm, take out both lock pins and lower it slowly from 60° to 15°. It must still want to sink at every angle. If it rises or floats, take the spring off.
 
 A stretched spring can snap back. Wear safety glasses when you hook it on, and keep your face away from it. Take it off before you take the arm or its pivots apart. Rubber bands work for a test, but they go brittle and break.
 
-Do the check with the motor power off and both screws in the clamp of `05a` loose, so the arm swings freely. Then tighten them again. The motor is strong enough without the spring.
+Do the check with the motor power off and both screws in the clamp of `05a` loose, so the arm swings freely. Then tighten them again. Use the 20:1 motor with or without the spring, so the arm stays up if the spring comes off.
 
 ## Wire and test
 
@@ -222,8 +222,7 @@ Lengths run from end to end, head included.
 | `deck_flush` | 12 mm | 52 | 6 | platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap |
 | `lap_flush` | 13 mm | 24 | 4 | 16 arm laps (05a/05a2 to 05b to 05c), 8 crossbar laps (05g to 05h) |
 | `m4_14` | 21 mm | 36 | 4 | 8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22 |
-| `m4_23` | 30 mm | 4 | 2 | arm tips to crossbar |
-| `m4_25` | 32 mm | 8 | 2 | tower feet |
+| `m4_23` | 30 mm | 12 | 3 | 8 tower feet, 4 arm tips to crossbar |
 | `center_pin` | 31 mm | 1 | 1 | platter hold-down, down through the centre cap, hub and spindle |
 | `pivot_pin` | 64 mm | 2 | 1 | through each pivot washer and tower bushing into the arm hub |
 | `lock_pin` | 48 mm | 2 | 1 | tilt lock, one through each tower into the arm lug |

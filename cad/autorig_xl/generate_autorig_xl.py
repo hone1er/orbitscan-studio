@@ -142,12 +142,12 @@ XL_PARAMS = {
     "rail_lap_bolt_ys": (174.0, 190.0),
     "tower_foot_xs": (-32.0, 32.0),
     "tower_foot_ys": (276.0, 292.0),
-    "tower_foot_t": 12.0,              # Foot 12 mm thick, so the printed pin is m4_25 (or an M4x35 bolt, head in the rail recess)
-    "tower_rib_xs": (-42.5, 42.5),     # Triangular ribs inside each tower, from the foot to Z = 100, flush with its sides
-    "tower_rib_t": 7.0,                # leaves room for a 7 mm socket on the foot nuts at X = +/-32
-    "tower_rib_top_z": 100.0,
-    "spring_hook_r": 50.0,             # Optional support spring on the +Y side: hook bolt in 04c, this far above the pivot ...
-    "spring_peg_xz": (-155.0, 9.0),    # ... to a peg bolt in this arm lap hole (arm level, measured from the pivot)
+    "tower_foot_t": 10.0,              # An M4x35 bolt fits too: head in the recess under the rail, nut on top of the foot
+    # Optional support spring on the +Y side: hook bolt in 04c at this X, Z from the pivot (away from the phone and up), peg
+    # bolt in this arm lap hole (arm level). Higher up or further out along the arm, the spring would float an empty arm;
+    # straight above the pivot, it would rub on the lock lug past 50 degrees.
+    "spring_hook_xz": (20.0, 35.0),
+    "spring_peg_xz": (-115.0, 9.0),
     # Printed pivot washers: the pin pulls on the tower wall, never on the bushing. Both outer faces end at |Y| = 318.
     "pivot_washer_r": 17.5,
     "pivot_washer_out_y": 318.0,
@@ -568,16 +568,6 @@ def _build_xl_arched_tower_blank(
     foot_yc = sign * (266.0 + foot_depth / 2.0)
     foot_t = XL_PARAMS["tower_foot_t"]
     foot = compact.rounded_rect_prism(104.0, foot_depth, foot_t, r=8.0, z0=z0, segs=8).translate([0.0, foot_yc, 0.0])
-    # Triangular ribs from the foot up the inner face: the tower no longer rocks on the foot when the arm pushes on it.
-    # Their sloped face looks up when the tower prints on its outer face, so they need no support.
-    y_face = XL_PARAMS["tower_inner_y"]
-    z_ft, z_rt, rib_t = z0 + foot_t, XL_PARAMS["tower_rib_top_z"], XL_PARAMS["tower_rib_t"]
-    rib_tri = [(y_face + 0.5, z_ft - 0.5), (y_face + 0.5, z_rt), (y_face, z_rt), (268.0, z_ft - 0.5)]
-    rib_2d = m3d.CrossSection([[(sign * y, z) for y, z in (rib_tri if sign > 0 else list(reversed(rib_tri)))]])
-    ribs = compact.union_all([
-        m3d.Manifold.extrude(rib_2d, rib_t).rotate([90.0, 0.0, 90.0]).translate([rx - rib_t / 2.0, 0.0, 0.0])
-        for rx in XL_PARAMS["tower_rib_xs"]
-    ])
 
     # Tall arched upright plate (X = -46..+46, Z = z0..z_piv, topped by smooth arch around Z=135!)
     upright_rect = m3d.Manifold.cube([92.0, wall_t, z_piv - z0], center=True).translate([0.0, y_center, (z0 + z_piv) / 2.0])
@@ -600,7 +590,7 @@ def _build_xl_arched_tower_blank(
         .translate([-r_l * math.cos(math.radians(d)), y_center + wall_t / 2.0 + 2.0, z_piv + r_l * math.sin(math.radians(d))])
         for d in XL_PARAMS["tilt_lock_degs"]
     ]
-    return foot + ribs + upright_rect + top_arch + shoulder - compact.union_all(locks)
+    return foot + upright_rect + top_arch + shoulder - compact.union_all(locks)
 
 
 def build_xl_tower_stepper_pg() -> Tuple[m3d.Manifold, m3d.Manifold]:
@@ -755,10 +745,10 @@ def build_xl_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
         )
         cuts.append(t_world)
 
-    # M4 hole over the pivot for the optional support-spring hook bolt
+    # M4 hole for the optional support-spring hook bolt
     cuts.append(
         m3d.Manifold.cylinder(wall_t + 4.0, 2.15, 2.15, quality=24).rotate([-90.0, 0.0, 0.0])
-        .translate([0.0, y_in - 2.0, z_piv + XL_PARAMS["spring_hook_r"]])
+        .translate([XL_PARAMS["spring_hook_xz"][0], y_in - 2.0, z_piv + XL_PARAMS["spring_hook_xz"][1]])
     )
     # 4× self-supporting 45° teardrop M4 foot bolt thru-holes (apex points -Y = +Z_print on 04c -> 0.0mm² overhang!)
     r_td = 2.20
@@ -1377,14 +1367,14 @@ XL_SPRING = {
 
 def xl_spring_state(deg: float) -> Dict[str, Any]:
     """Support spring with the arm at `deg`: peg position from the pivot, stretch (mm), pull range (N), torque range (N·m)."""
-    hook = (0.0, XL_PARAMS["spring_hook_r"])
+    hook = XL_PARAMS["spring_hook_xz"]
     px, pz = XL_PARAMS["spring_peg_xz"]
     a = math.radians(deg)
     peg = (px * math.cos(a) + pz * math.sin(a), -px * math.sin(a) + pz * math.cos(a))
     dist = math.hypot(peg[0] - hook[0], peg[1] - hook[1])
     # The loops bear on the far sides of two 4 mm bolts
     stretch = dist + 4.0 - (XL_SPRING["free_len"] - 2.0 * XL_SPRING["wire"])
-    lever = abs(hook[0] * peg[1] - hook[1] * peg[0]) / dist
+    lever = (hook[0] * peg[1] - hook[1] * peg[0]) / dist  # positive: lifts the arm
     pull = tuple(i + XL_SPRING["rate"] * max(stretch, 0.0) for i in XL_SPRING["initial_n"])
     return {"hook": hook, "peg": peg, "dist": dist, "stretch": stretch, "pull": pull, "torque": tuple(f * lever * 1e-3 for f in pull)}
 
@@ -1469,8 +1459,7 @@ def _xl_fasteners() -> Dict[str, m3d.Manifold]:
         # Runs loose on purpose (0.5 mm): it is the axle of the platter hold-down, not a clamp
         "center_pin": compact.make_snap_pin(4.00, XL_PARAMS["platter_top_z"] - compact.PARAMS["holddown_seat_z"] + 0.45, flush=True),
         "m4_14": compact.make_snap_pin(4.00, 14.1),                    # rails, roller pods, phone aiming plate
-        "m4_23": compact.make_snap_pin(4.00, 23.5),                    # arm tips to the crossbar
-        "m4_25": compact.make_snap_pin(4.00, 25.5),                    # tower feet: 12 mm foot + 18 mm rail - 4.4 mm pocket
+        "m4_23": compact.make_snap_pin(4.00, 23.5),                    # tower feet, arm tips to the crossbar
         "pivot_pin": compact._make_oct_pin(7.90, grip_pivot + 0.35 + 3.8, 14.0, 5.5, split_barb=True, barb_extra=0.60, barb_back=3.8),
         "lock_pin": compact.make_grip_pin(7.90, 34.0, head_w=18.0, head_len=14.0),
         "pivot_washer_04b": build_xl_pivot_washer("04b"),
@@ -1483,8 +1472,7 @@ XL_PIN_SCHEDULE: Dict[str, Tuple[int, int, str]] = {
     "deck_flush": (52, 6, "platter: 16 wedge to hub, 32 wedge to seam key, 4 centre cap"),
     "lap_flush": (24, 4, "16 arm laps (05a/05a2 to 05b to 05c), 8 crossbar laps (05g to 05h)"),
     "m4_14": (36, 4, "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22"),
-    "m4_23": (4, 2, "arm tips to crossbar"),
-    "m4_25": (8, 2, "tower feet"),
+    "m4_23": (12, 3, "8 tower feet, 4 arm tips to crossbar"),
     "center_pin": (1, 1, "platter hold-down, down through the centre cap, hub and spindle"),
     "pivot_pin": (2, 1, "through each pivot washer and tower bushing into the arm hub"),
     "lock_pin": (2, 1, "tilt lock, one through each tower into the arm lug"),
@@ -1734,9 +1722,9 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         assert float((y_rot ^ clips_frame_all).volume()) < 0.05, f"Yoke hits a tower cable clip at {elev}°!"
 
     # 6c. Optional support spring on the +Y side: nothing in its way at any angle
-    for elev in (15.0, 25.0, 35.0, 45.0, 55.0, 60.0, 65.0):
-        y_rot = yoke_full_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, elev, 0.0]).translate([0.0, 0.0, z_piv])
-        hook_bolt, peg_bolt, spring = xl_spring_parts(elev)
+    for elev in range(0, 71, 5):
+        y_rot = yoke_full_asm.translate([0.0, 0.0, -z_piv]).rotate([0.0, float(elev), 0.0]).translate([0.0, 0.0, z_piv])
+        hook_bolt, peg_bolt, spring = xl_spring_parts(float(elev))
         assert float((hook_bolt ^ (y_rot + tower_idler_asm)).volume()) < 0.05, f"Spring hook bolt collides at {elev}°!"
         assert float((spring ^ (y_rot + static_rig + platter_full_asm)).volume()) < 0.05, f"Support spring rubs at {elev}°!"
         assert float((peg_bolt ^ (y_rot + static_rig + platter_full_asm)).volume()) < 0.05, f"Spring peg bolt hits the rig at {elev}°!"

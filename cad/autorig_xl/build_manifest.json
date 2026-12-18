@@ -43,10 +43,10 @@
   },
   "stl_count": 40,
   "total_printed_pieces_standard": 59,
-  "total_estimated_pla_grams": 2768.8,
-  "total_estimated_pla_grams_silent_pro": 2897.8,
-  "estimated_filament_cost_usd": 49.84,
-  "estimated_filament_cost_usd_silent_pro": 52.16,
+  "total_estimated_pla_grams": 2747.9,
+  "total_estimated_pla_grams_silent_pro": 2876.8,
+  "estimated_filament_cost_usd": 49.46,
+  "estimated_filament_cost_usd_silent_pro": 51.78,
   "fasteners": {
     "deck_flush": {
       "needed": 52,
@@ -67,16 +67,10 @@
       "where": "8 pedestal to inner rail, 8 inner to outer rail, 16 roller pods, 4 phone aiming plate 22"
     },
     "m4_23": {
-      "needed": 4,
-      "spare": 2,
+      "needed": 12,
+      "spare": 3,
       "length_mm": 29.9,
-      "where": "arm tips to crossbar"
-    },
-    "m4_25": {
-      "needed": 8,
-      "spare": 2,
-      "length_mm": 31.9,
-      "where": "tower feet"
+      "where": "8 tower feet, 4 arm tips to crossbar"
     },
     "center_pin": {
       "needed": 1,
@@ -297,14 +291,14 @@
       "optional_nema17": false,
       "description": "-Y XL coaxial Planetary NEMA 17 tower (31\u00d731mm M3 + \u00d822.4mm pilot + 608ZZ seat + KW11-3Z 15\u00b0 home switch pocket)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 54.4,
-      "triangles": 4312,
+      "flat_overhang_mm2": 50.0,
+      "triangles": 4362,
       "dimensions_mm": [
         114.0,
         173.8,
         44.0
       ],
-      "est_pla_grams": 105.3
+      "est_pla_grams": 96.5
     },
     {
       "file": "cad/autorig_xl/stl/04c_xl_tower_idler.stl",
@@ -313,14 +307,14 @@
       "optional_nema17": false,
       "description": "+Y XL arched gantry tower (608ZZ pivot at Z=135mm + debossed 0\u00b0\u201360\u00b0 elevation dial)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 26.6,
-      "triangles": 1942,
+      "flat_overhang_mm2": 22.2,
+      "triangles": 1924,
       "dimensions_mm": [
         114.0,
         173.8,
         48.0
       ],
-      "est_pla_grams": 127.2
+      "est_pla_grams": 115.4
     },
     {
       "file": "cad/autorig_xl/stl/04d_xl_perimeter_roller_pod_right_x2.stl",
@@ -682,13 +676,13 @@
       "description": "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 18444,
+      "triangles": 18334,
       "dimensions_mm": [
-        206.5,
-        200.4,
+        206.16,
+        199.5,
         7.3
       ],
-      "est_pla_grams": 24.5
+      "est_pla_grams": 24.2
     },
     {
       "file": "cad/autorig_xl/stl/19_phone_clips_x4.stl",

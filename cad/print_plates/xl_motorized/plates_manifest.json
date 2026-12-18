@@ -10,7 +10,7 @@
   ],
   "plate_count": 24,
   "total_pieces": 61,
-  "total_est_pla_grams": 3328.8,
+  "total_est_pla_grams": 3310.0,
   "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.",
   "plates": [
     {
@@ -259,18 +259,18 @@
       "plate": 12,
       "file": "cad/print_plates/xl_motorized/plate_12.3mf",
       "filename": "plate_12.3mf",
-      "size_kb": 151.6,
+      "size_kb": 150.9,
       "piece_count": 1,
-      "est_pla_grams": 74.6,
+      "est_pla_grams": 73.6,
       "max_z_mm": 7.3,
       "parts": [
         {
           "filename": "18_xl_fastener_kit.stl",
           "qty_on_plate": 1,
-          "grams_each": 74.6,
+          "grams_each": 73.6,
           "dims_mm": [
-            206.5,
-            200.4,
+            206.2,
+            199.5,
             7.3
           ],
           "description": "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares"
@@ -457,15 +457,15 @@
       "plate": 17,
       "file": "cad/print_plates/xl_motorized/plate_17.3mf",
       "filename": "plate_17.3mf",
-      "size_kb": 722.9,
+      "size_kb": 723.4,
       "piece_count": 4,
-      "est_pla_grams": 218.5,
+      "est_pla_grams": 211.4,
       "max_z_mm": 44.0,
       "parts": [
         {
           "filename": "04b_xl_tower_stepper_pg.stl",
           "qty_on_plate": 1,
-          "grams_each": 109.7,
+          "grams_each": 102.6,
           "dims_mm": [
             114.0,
             173.8,
@@ -512,15 +512,15 @@
       "plate": 18,
       "file": "cad/print_plates/xl_motorized/plate_18.3mf",
       "filename": "plate_18.3mf",
-      "size_kb": 50.3,
+      "size_kb": 50.1,
       "piece_count": 4,
-      "est_pla_grams": 202.1,
+      "est_pla_grams": 191.4,
       "max_z_mm": 48.0,
       "parts": [
         {
           "filename": "04c_xl_tower_idler.stl",
           "qty_on_plate": 1,
-          "grams_each": 120.4,
+          "grams_each": 109.6,
           "dims_mm": [
             114.0,
             173.8,

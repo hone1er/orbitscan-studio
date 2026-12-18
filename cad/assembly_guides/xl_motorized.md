@@ -88,7 +88,7 @@ Close the pod lid `12` after wiring.
 
 {{xl_manual_zero_hw: Optional: a spring that helps hold the arm}}
 
-Do the check with the motor power off and both screws in the clamp of `05a` loose, so the arm swings freely. Then tighten them again. The motor is strong enough without the spring.
+Do the check with the motor power off and both screws in the clamp of `05a` loose, so the arm swings freely. Then tighten them again. Use the 20:1 motor with or without the spring, so the arm stays up if the spring comes off.
 
 ## Wire and test
 

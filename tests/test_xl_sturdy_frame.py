@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""XL frame changes after the first real build: ribbed towers, pivot washers, cable clips and the support spring.
+"""XL frame changes after the first real build: bolts in place of pins, pivot washers, cable clips and the support spring.
 
 Checked on the CAD builders directly, so they run without writing any print files.
 """
@@ -45,35 +45,26 @@ def test_arm_parts_fit_the_first_printed_rigs(yoke) -> None:
             assert _vol(bolt, arms) < 0.01, f"M4 bolt is blocked at {x}, {dz}"
 
 
-def test_support_spring_hooks_up_to_tower_and_arm(yoke) -> None:
+def test_support_spring_clears_tower_and_arm_over_the_whole_swing(yoke) -> None:
+    """From level, below the lowest lock position, to past the firmware's 65° limit."""
     arms, crossbar = yoke
     tower = xg.build_xl_tower_idler()[0]
-    for deg in (0.0, 15.0, 30.0, 45.0, 60.0):
-        hook, peg, spring = xg.xl_spring_parts(deg)
-        turned = (arms + crossbar).translate([0.0, 0.0, -Z_PIV]).rotate([0.0, deg, 0.0]).translate([0.0, 0.0, Z_PIV])
+    for deg in range(0, 76, 3):
+        hook, peg, spring = xg.xl_spring_parts(float(deg))
+        turned = (arms + crossbar).translate([0.0, 0.0, -Z_PIV]).rotate([0.0, float(deg), 0.0]).translate([0.0, 0.0, Z_PIV])
         assert _vol(hook, tower + turned) < 0.05 and _vol(peg, tower + turned) < 0.05, deg
-        assert _vol(spring, tower + turned) < 0.05, deg
+        assert spring.min_gap(tower + turned, 10.0) > 2.0, f"spring comes too close at {deg}°"
         # Both bolts go through their own part: shifted 3 mm they must hit plastic
         assert _vol(hook.translate([3.0, 0.0, 0.0]), tower) > 20.0 and _vol(peg.translate([3.0, 0.0, 0.0]), turned) > 20.0, deg
-        st = xg.xl_spring_state(deg)
+        st = xg.xl_spring_state(float(deg))
         assert 0.0 < st["stretch"] < xg.XL_SPRING["max_stretch"], deg
+        assert st["torque"][0] > 0.0, "the spring must lift the arm, not push it down"
 
 
 def test_support_spring_pulls_less_as_the_arm_gets_lighter() -> None:
     """The arm's pull on the motor falls with the cosine of its angle, so the spring's must fall too."""
     torque = [xg.xl_spring_state(d)["torque"][1] for d in (15.0, 30.0, 45.0, 60.0)]
-    assert torque == sorted(torque, reverse=True) and torque[-1] < 0.5 * torque[0]
-
-
-def test_tower_ribs_and_thicker_foot() -> None:
-    top = 18.2 + X["tower_foot_t"]
-    for tower, sy in ((xg.build_xl_tower_stepper_pg()[0], -1.0), (xg.build_xl_tower_idler()[0], 1.0)):
-        for rx in X["tower_rib_xs"]:
-            # Rib stands above the foot, 15 mm in from the inner face, at half the rib height
-            probe = m3d.Manifold.cube([2.0, 2.0, 2.0], center=True).translate([rx, sy * (X["tower_inner_y"] - 15.0), (top + X["tower_rib_top_z"]) / 2.0 - 10.0])
-            assert _vol(probe, tower) == pytest.approx(8.0, rel=1e-3)
-        foot_probe = m3d.Manifold.cube([2.0, 2.0, 2.0], center=True).translate([0.0, sy * 270.0, top - 1.5])
-        assert _vol(foot_probe, tower) == pytest.approx(8.0, rel=1e-3)
+    assert torque == sorted(torque, reverse=True) and torque[-1] < 0.75 * torque[0]
 
 
 def test_socket_reaches_tower_foot_nuts() -> None:

@@ -10,7 +10,7 @@
   ],
   "plate_count": 22,
   "total_pieces": 50,
-  "total_est_pla_grams": 2938.5,
+  "total_est_pla_grams": 2919.7,
   "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20% gyroid \u00b7 no supports \u00b7 PLA+ or PETG. Print plate 1 (fit test) first.",
   "plates": [
     {
@@ -259,18 +259,18 @@
       "plate": 12,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_12.3mf",
       "filename": "plate_12.3mf",
-      "size_kb": 151.6,
+      "size_kb": 150.9,
       "piece_count": 1,
-      "est_pla_grams": 74.6,
+      "est_pla_grams": 73.6,
       "max_z_mm": 7.3,
       "parts": [
         {
           "filename": "18_xl_fastener_kit.stl",
           "qty_on_plate": 1,
-          "grams_each": 74.6,
+          "grams_each": 73.6,
           "dims_mm": [
-            206.5,
-            200.4,
+            206.2,
+            199.5,
             7.3
           ],
           "description": "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares"
@@ -435,15 +435,15 @@
       "plate": 16,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_16.3mf",
       "filename": "plate_16.3mf",
-      "size_kb": 104.8,
+      "size_kb": 105.2,
       "piece_count": 4,
-      "est_pla_grams": 200.9,
+      "est_pla_grams": 193.8,
       "max_z_mm": 44.0,
       "parts": [
         {
           "filename": "04b_xl_tower_stepper_pg.stl",
           "qty_on_plate": 1,
-          "grams_each": 109.7,
+          "grams_each": 102.6,
           "dims_mm": [
             114.0,
             173.8,
@@ -490,15 +490,15 @@
       "plate": 17,
       "file": "cad/print_plates/xl_manual_zero_hw/plate_17.3mf",
       "filename": "plate_17.3mf",
-      "size_kb": 64.7,
+      "size_kb": 64.5,
       "piece_count": 4,
-      "est_pla_grams": 253.5,
+      "est_pla_grams": 242.8,
       "max_z_mm": 48.0,
       "parts": [
         {
           "filename": "04c_xl_tower_idler.stl",
           "qty_on_plate": 1,
-          "grams_each": 120.4,
+          "grams_each": 109.6,
           "dims_mm": [
             114.0,
             173.8,

@@ -427,7 +427,7 @@ def assemble_xl(kit_id: str) -> Assembly:
         for hx, by in itertools.product((44.0, 78.0), (97.5, 117.5)):
             pins.append(_pin("m4_14", f["m4_14"], 4.0, up, (sx * hx, sy * by, 3.97), "rail-pod", 1))
         for by in X["tower_foot_ys"]:
-            pins.append(_pin("m4_25", f["m4_25"], 4.0, up, (sx * 32.0, sy * by, 4.57), "rail-tower", 1))
+            pins.append(_pin("m4_23", f["m4_23"], 4.0, up, (sx * 32.0, sy * by, 4.57), "rail-tower", 1))
     axle_pin = xg.build_xl_roller_axle()
     for _x, _y, d in xg.roller_stations():
         r_head = X["roller_r"] + 11.2
@@ -779,17 +779,22 @@ def check_loads(rep: KitReport, asm: Assembly) -> None:
     rep.add("Tilt lock pin strength", shear <= 5.0, f"{shear:.1f} MPa in one pin carrying everything", "<= 5 MPa (printed PLA shears at about 25-30)")
 
     if xl:
-        # Share of the arm's weight the optional support spring carries. Over the limit the arm would stop sinking by itself.
-        dz = (arm_m * arm_c[2] + phone_m * phone_c[2]) / m - asm.pivot_z
-        shares, stretch = [], 0.0
-        for deg in (15.0, 30.0, 45.0, 60.0):
-            a = math.radians(deg)
-            load = m * 1e-3 * G * abs(xc * math.cos(a) + dz * math.sin(a)) * 1e-3
-            st = xg.xl_spring_state(deg)
-            shares += [t / load for t in st["torque"]]
-            stretch = max(stretch, xg.xl_spring_state(0.0)["stretch"])
-        ok = min(shares) >= 0.15 and max(shares) <= 0.7 and stretch <= xg.XL_SPRING["max_stretch"]
-        found = f"carries {min(shares):.0%} to {max(shares):.0%} of the arm, stretched {stretch:.0f} mm at most"
+        # Share of the arm's weight the optional support spring carries, with a phone and with the cradle empty.
+        # Near 100% the arm would float instead of resting on its lock pins or the motor.
+        shares: Dict[float, List[float]] = {}
+        for p_m in (phone_m, 0.0):
+            t_m = arm_m + p_m
+            cx = (arm_m * arm_c[0] + p_m * phone_c[0]) / t_m
+            cz = (arm_m * arm_c[2] + p_m * phone_c[2]) / t_m - asm.pivot_z
+            shares[p_m] = []
+            for deg in np.arange(15.0, 65.1, 5.0):
+                a = math.radians(float(deg))
+                load = t_m * 1e-3 * G * abs(cx * math.cos(a) + cz * math.sin(a)) * 1e-3
+                shares[p_m] += [t / load for t in xg.xl_spring_state(float(deg))["torque"]]
+        full, empty = shares[phone_m], shares[0.0]
+        stretch = xg.xl_spring_state(0.0)["stretch"]
+        ok = min(full) >= 0.15 and max(full + empty) <= 0.7 and stretch <= xg.XL_SPRING["max_stretch"]
+        found = f"carries {min(full):.0%} to {max(full):.0%} of the arm with a phone, {max(empty):.0%} at most without, stretched {stretch:.0f} mm at most"
         rep.add("Optional support spring helps but never lifts the arm", ok, found, f"15 to 70%, <= {xg.XL_SPRING['max_stretch']:.0f} mm")
 
     base_m, base_c = mass_props(asm.union([n for n in asm.parts if n not in asm.arm]))

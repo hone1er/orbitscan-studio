@@ -220,7 +220,7 @@ def step_2_4() -> Figure:
     rest = PEDESTAL + INNER + OUTER + PODS
     done = fitted(pins("pedestal-rail", "rail lap", "rail-pod"))
     left = Panel(parts(rest) + done + parts(["tower-"], NEW) + parts(["tower+"], NEW2) + p, TABLE_AZ, 30.0, "Upside down: pin the towers", guides=g, turn=UPSIDE_DOWN, width=1.1, labels=[
-        Label("m4_25 pins or\nM4×35 bolts, 4 per tower", "pin", (0.36, 0.15)), Label("04b", "tower-", (0.08, 0.72)), Label("04c", "tower+", (0.74, 0.84)),
+        Label("m4_23 pins or\nM4×35 bolts, 4 per tower", "pin", (0.36, 0.15)), Label("04b", "tower-", (0.08, 0.72)), Label("04c", "tower+", (0.74, 0.84)),
     ])
     right = Panel(parts(rest) + parts(["tower-"], NEW) + parts(["tower+"], NEW2), 180.0, 38.0, "Right way up: check the sides", labels=[
         Label("04c on\nthe left", "tower+", (0.13, 0.22)), Label("04b on the right\n(motor screw holes)", "tower-", (0.81, 0.22)),
@@ -701,9 +701,9 @@ def step_spring() -> Figure:
     still = parts(FRAME) + parts(["bushing tilt+", "pivot washer+"]) + fitted(pins("rail-tower", "tilt pivot +Y"))
     still = [i for i in still if i.name != "tower-"]
     X, deg = xg.XL_PARAMS, 30.0
-    y_out, hook = X["tower_outer_y"], (0.0, X["spring_hook_r"])
+    y_out, hook = X["tower_outer_y"], X["spring_hook_xz"]
     left = Panel(still, 90.0, 0.0, "Tower 04c from the outside", focus=[-75, 300, 65, 75, 318, 205], labels=[
-        Label(f"4.3 mm hole, {hook[1]:.0f} mm\nabove the pivot centre", (0.0, y_out, z + hook[1]), (0.22, 0.14)),
+        Label(f"4.3 mm hole: {hook[1]:.0f} mm up and\n{hook[0]:.0f} mm back from the pivot", (hook[0], y_out, z + hook[1]), (0.27, 0.15)),
         Label("pivot", "pivot washer+", (0.86, 0.40)),
     ])
     move, (hook_bolt, peg_bolt, _) = tilted(deg), xg.xl_spring_parts(deg)

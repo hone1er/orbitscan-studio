@@ -10,7 +10,7 @@ If a joint does not feel secure, put a steel bolt in place of its printed pin. T
 
 | Bolt | Amount | Where, in place of |
 | :--- | :---: | :--- |
-| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_25`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket |
+| M4 × 35 socket head + washer + nylon lock nut | 8 | tower feet, in place of `m4_23`. Push the bolt up from under the rail so its head sits in the round recess, then put the washer and nut on top of the foot. Hold the head with a 3 mm hex key and turn the nut with a 7 mm socket |
 | M4 × 20 countersunk + washer + nylon lock nut | 24 | 16 arm joints and 8 crossbar joints, in place of `lap_flush` |
 | M4 × 35 + 2 washers + nylon lock nut | 4 | arm tips to the crossbar, in place of `m4_23` |
 | M4 × 25 socket head + washer + nylon lock nut | 4 | aiming plate `22` to the crossbar, in place of `m4_14`. The heads sit in the recesses, so fit them before the cradle. This is the joint that carries the phone |
@@ -50,9 +50,9 @@ Lay the parts upside down on a towel. Every pin here goes in from the underside.
 3. Fit the four roller pods `04d`, one at each corner, each with its roller fork at the outer end and pointing down at the towel: 4 `m4_14` pins each. Two are left-handed and two are right-handed, so a pod only lines up in its own corners.
 
    ![The four roller pods 04d at the corners of the frame. The two left-handed pods sit diagonally across from each other, and so do the two right-handed ones](images/xl_manual/2-3.png)
-4. Fix a tower to the end of each side, with 4 `m4_25` pins (or M4 × 35 bolts) each. The triangular ribs face the platter. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
+4. Fix a tower to the end of each side, with 4 `m4_23` pins (or M4 × 35 bolts) each. With the frame the right way up and the pedestal's open motor bay facing away from you, `04b` (the one with the motor screw holes) is on the right and `04c` is on the left.
 
-   ![The two towers are pinned from below with m4_25 pins. Right way up, with the motor bay facing away, 04b is on the right and 04c on the left](images/xl_manual/2-4.png)
+   ![The two towers are pinned from below with m4_23 pins. Right way up, with the motor bay facing away, 04b is on the right and 04c on the left](images/xl_manual/2-4.png)
 5. Stick on the rubber feet if you have them, then turn the frame the right way up.
 
    ![Sixteen rubber feet on the rings under the frame, then the frame is turned over](images/xl_manual/2-5.png)
@@ -167,9 +167,9 @@ The clips and saddles of `20` hold one cable bundle, up to 9 mm thick, on the `0
 
 ## Optional: a spring that helps hold the arm
 
-A steel spring on the `04c` side, the side without a motor, carries about a quarter to a half of the arm's weight. The arm swings up more easily and pulls less on the lock pins, or on the motor if you add one.
+A steel spring on the `04c` side, the side without a motor, carries about a sixth to a third of the arm's weight. The arm swings up more easily and pulls less on the lock pins, or on the motor if you add one. The spring clears the arm and the tower over the whole swing.
 
-Use **one** spring. Two can lift the arm by themselves, and then it no longer rests on the pins.
+Use **one** spring, on this side only. Two can lift the arm by themselves when the phone is out.
 
 | Part | Amount | Notes |
 | :--- | :---: | :--- |
@@ -178,14 +178,14 @@ Use **one** spring. Two can lift the arm by themselves, and then it no longer re
 | M4 nylon lock nut | 4 | two per bolt |
 | M4 washer, 12 mm wide | 6 | three per bolt. The spring slips over a bare nut, so do not leave out the one at the tip |
 
-Another spring works if it is about 85 mm long over its loops, pulls about 0.3 N more for every millimetre of stretch, and may be stretched by at least 85 mm. A weaker one is fine. A stronger one is not.
+Another spring works if it is about 85 mm long over its loops, pulls about 0.3 N more for every millimetre of stretch, and may be stretched by at least 60 mm. A weaker one is fine. A stronger one is not.
 
-![Left: the 4.3 mm hole in tower 04c is 50 mm straight above the centre of the pivot. Right: the spring runs between the arm and the tower, from the bolt in the arm to the bolt in the tower](images/xl_manual/spring.png)
+![Left: the 4.3 mm hole in tower 04c is 35 mm up and 20 mm back from the centre of the pivot, on the side away from the lock holes. Right: the spring runs between the arm and the tower, from the bolt in the arm to the bolt in the tower](images/xl_manual/spring.png)
 
-- **Tower:** use the 4.3 mm hole near the top of `04c`. If your tower was printed without it, drill it 50 mm straight above the centre of the pivot, 7 mm below the top edge. Push a bolt with a washer in from the outside. Fix it with a washer and nut on the inside.
-- **Arm:** at the joint of `05a2` and `05b`, take out the upper pin nearest the phone. Push the other bolt through that hole from the inside, with its head towards the platter. Fix it with a washer and nut on the tower side.
+- **Tower:** use the 4.3 mm hole above the pivot of `04c`. If your tower was printed without it, drill it: from the centre of the pivot, 35 mm straight up and 20 mm to the side **away** from the four lock holes. Measure well, because a hole higher up or closer to the lock holes makes the spring too strong or lets it rub. Push a bolt with a washer in from the outside. Fix it with a washer and nut on the inside.
+- **Arm:** at the joint of `05a2` and `05b`, take out the upper pin nearest the pivot. Push the other bolt through that hole from the inside, with its head towards the platter. Fix it with a washer and nut on the tower side.
 - **Spring:** lock the arm at 60° with both pins, where the spring pulls least. Hook the spring on the tower bolt, then on the arm bolt. Put a washer and nut on the tip of each bolt, so the spring cannot slip off.
-- **Check:** hold the arm, take out both lock pins and lower it slowly from 60° to 15°. It must still want to sink at every angle. If it rises or floats, take the spring off.
+- **Check, with the phone out:** hold the arm, take out both lock pins and lower it slowly from 60° to 15°. It must still want to sink at every angle. If it rises or floats, take the spring off.
 
 A stretched spring can snap back. Wear safety glasses when you hook it on, and keep your face away from it. Take it off before you take the arm or its pivots apart. Rubber bands work for a test, but they go brittle and break.
 
@@ -207,7 +207,8 @@ You do not have to print anything again. The arm parts and the crossbar are the 
 
 Some parts are better now, if you want to print them:
 
-- The towers `04b` and `04c` have thicker feet and ribs. Print the longer pins in `18` and the pivot washers `21` with them. Print `04b` again before you add a motor, because the old one does not fit the gearbox.
+- Print `04b` again before you add a motor, because the old one does not fit the gearbox. For a manual rig it is the same.
+- The pivot washers `21` and the longer pivot pins in `18` keep the bushing from pulling through the tower.
 - The clips `20` hold cables.
 - The cradle `06`, the plate `22` and the set `23` let you aim the phone. They go on the same four holes of `05g`, with the same 4 `m4_14` pins. If you have the light ring `11`, print that again too: the old one is too short.
 

@@ -18,13 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The CAD model has its own 3D view.** The Scan tab always shows your scan, and the Mesh → CAD tab shows the rebuilt part next to the conversion form, with its own measuring tool and a switch to compare it with the raw scan.
 - **Open plates in Bambu Studio from another computer.** When Studio runs on a different machine, **Open in Bambu Studio** hands the plate to Bambu Studio on the computer you are using, through a signed link that works for 2 minutes. A `.3mf` download is one click away if Bambu Studio refuses Studio's self-signed certificate.
 - **Edit a scan directly.** In the Scan tab's 3D view, choose **Edit**, then draw a circle around something to remove it, or tap a spot and give a hole size. Or say what you want, if you have an AI connected. Studio shows the result first, with what is taken away in red and what is added in green, and changes nothing until you press **Keep**. Every edit can be undone. Works with a mouse, a finger or Apple Pencil.
-- **Sturdier XL tower bases and tilt pivots, cable clips, and bolts for the arm** (from the first real XL build). Checked in software, not yet test-printed.
-  - The towers `04b` and `04c` have triangular ribs from the foot up the inside, and a 12 mm foot that also takes an M4 × 35 bolt.
+- **Firmer XL arm and pivots, and cable clips** (from the first real XL build). Checked in software, not yet test-printed. An earlier XL needs no reprints.
+  - Any pinned joint that does not feel secure can take a steel M4 bolt instead, the tower feet included; the bolt list is in the XL guides. The manual kit still needs nothing bought.
   - New pivot washers `21` under the pivot pins, which are longer. The arm now pulls on the tower wall instead of pushing the `04b` bushing out through its seat.
+  - Optional support spring: one hardware-store spring and two M4 × 30 bolts on the `04c` side carry about a sixth to a third of the arm's weight. Tower `04c` has a hole for it, which can also be drilled in an older tower.
   - New cable clip set `20`: clips for the arms, crossbar and towers and saddles for the rails, for one cable bundle on the `04b` side. The guides show the route.
-  - Any pinned joint that does not feel secure can take a steel M4 bolt instead; the bolt list is in the XL guides. The manual kit still needs nothing bought.
-  - Optional support spring: one hardware-store spring and two M4 × 30 bolts on the `04c` side carry about a quarter to a half of the arm's weight. Tower `04c` has a hole for it, which can also be drilled in an older tower.
-  - The arm and crossbar parts did not change. An earlier XL needs no reprints; new towers (with `18` and `21`) are optional.
 - **The XL phone mount can be aimed.** Four knobs behind the crossbar turn the phone up to 4° up, down, left or right and lock it there, with the phone in place. Nothing to buy: the plate `22` and the studs and knobs `23` are printed, and they use the same four pin holes as the old cradle. The cradle `06` changed too, and the light ring `11` is taller and wider to clear a tilted phone (it now takes M4 × 60 bolts). Checked in software, not yet test-printed.
 
 ### Fixed
