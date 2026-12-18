@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **The AI sees your scan.** CAD rebuilds send the AI model pictures of all six sides and measured cuts through the part, not just its size and name. Only drawings of the 3D model are sent, never your photos.
+- **The AI sees your scan.** CAD rebuilds send the AI model pictures of all six sides and measured cuts through the part, not just its size and name. Only drawings of the 3D model are sent, unless you turn on **Include Scan Photos**: then 4 to 16 of your photos, from different sides and heights, go along in one contact sheet to help with fine details.
 - **The AI gets to correct its shape.** When the CAD doesn't match the scan, Studio sends back a side-by-side picture and the largest errors, up to 3 attempts in total. It stops early when a correction doesn't help, and keeps the closest attempt with its own STEP and source files. Each attempt is one request to your AI provider.
 - **Print this scan.** After a build, Studio offers printing the scan and rebuilding it as CAD side by side and says what each is good for. Printing opens the model in Bambu Studio, OrcaSlicer or PrusaSlicer, or downloads it if none is installed. A scan without a real size asks for one dimension first.
 - **Calibration markers printed into the platter.** With a two-color printer you can print the ArUco markers into the standard, XL or pocket turntable platter instead of using a paper mat. The files open in Bambu Studio with white and black already assigned. In **Print Rig**, one switch replaces the plain platter or rim wedges so nothing is printed twice. Checked in software, not yet test-printed.

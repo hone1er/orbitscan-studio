@@ -61,11 +61,15 @@ from backend.cad_adapters import (
     validate_cad_settings_http,
 )
 from backend.cad_vision import (
+    MAX_SCAN_PHOTOS,
+    MIN_SCAN_PHOTOS,
     describe_geometry,
     describe_mismatch,
     render_reference_views,
+    render_scan_photo_sheet,
     render_scan_vs_cad,
     render_sections,
+    select_representative_scan_photos,
 )
 from backend.mcp_mesh_tools import (
     compare_cad_to_scan,
@@ -84,6 +88,7 @@ SKILL_MD_PATH = ROOT_DIR / "skills" / "mesh-to-cad" / "SKILL.md"
 
 SCAN_VIEWS_PNG = "scan_reference_views.png"
 SCAN_SECTIONS_PNG = "scan_sections.png"
+SCAN_PHOTOS_PNG = "scan_photos_sheet.png"
 _MAX_RETRY_SCRIPT_CHARS = 60_000
 
 OLLAMA_FIXED_URL = "http://127.0.0.1:11434"
@@ -1428,8 +1433,10 @@ def _restore_stashed_stl(job_dir: Path, backup_path: Optional[Path]) -> None:
         shutil.copy2(str(backup_path), str(preferred))
 
 
-def _encode_image_attachments(image_paths: Optional[Sequence[Path]] = None) -> list[tuple[str, str]]:
-    """Load up to 2 local PNG/JPEG files (no symlinks) as (mime_type, base64_data).
+def _encode_image_attachments(
+    image_paths: Optional[Sequence[Path]] = None, max_images: int = 4
+) -> list[tuple[str, str]]:
+    """Load up to `max_images` local PNG/JPEG files (no symlinks) as (mime_type, base64_data).
 
     Images exceeding 3.8 MB are automatically resized/compressed with Pillow so multimodal revisions
     never silently drop user annotations.
@@ -1439,7 +1446,7 @@ def _encode_image_attachments(image_paths: Optional[Sequence[Path]] = None) -> l
     max_bytes = int(3.8 * 1024 * 1024)
     out: list[tuple[str, str]] = []
     for raw_p in image_paths:
-        if len(out) >= 2:
+        if len(out) >= max_images:
             break
         try:
             p = Path(raw_p)
@@ -2570,6 +2577,16 @@ async def _run_cli_revision_job(
         _save_job_state(job_dir, job)
 
 
+def _build_scan_photo_sheet_sync(sdir: Path, job_dir: Path, count: int) -> Tuple[Optional[Path], list[Dict[str, Any]]]:
+    """Choose the scan's photos and pack them into one contact sheet in the job folder."""
+    session_data = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    if not isinstance(session_data, dict):
+        return None, []
+    selected = select_representative_scan_photos(sdir, session_data, count)
+    sheet = render_scan_photo_sheet(selected, ensure_within_dir(job_dir, job_dir / SCAN_PHOTOS_PNG))
+    return sheet, selected if sheet is not None else []
+
+
 async def _run_cad_agent_job(
     job_id: str,
     scan_id: str,
@@ -2588,6 +2605,8 @@ async def _run_cad_agent_job(
     cad_settings: Dict[str, Any],
     require_review: bool = True,
     scale_confirmed: bool = False,
+    include_scan_photos: bool = False,
+    scan_photo_count: int = 8,
 ) -> None:
     job = _JOBS[job_id]
     job_dir = ensure_within_dir(SCANS_DIR, sdir / "cad_job" / job_id)
@@ -2629,6 +2648,43 @@ async def _run_cad_agent_job(
             {"name": "agent_handoff.md", "url": analysis["handoff_md_url"]},
         ]
 
+        photo_sheet: Optional[Path] = None
+        photo_note = ""
+        if include_scan_photos:
+            selected: list[Dict[str, Any]] = []
+            try:
+                photo_sheet, selected = await asyncio.to_thread(
+                    _build_scan_photo_sheet_sync, sdir, job_dir, scan_photo_count
+                )
+            except Exception as photo_exc:
+                # The photos are extra help: without them the job still has the renders and measurements.
+                job["log"].append(f"Could not prepare the scan photos ({type(photo_exc).__name__}). Continuing without them.")
+            if photo_sheet is None:
+                job["log"].append("No scan photos were added: this scan has none that can be used.")
+            else:
+                # Labels are made from measured angles, never from file names, so they are safe in a prompt.
+                angles = ", ".join(str(p["label"]) for p in selected)
+                job["selected_scan_photos_count"] = len(selected)
+                job["artifacts"].append({
+                    "name": SCAN_PHOTOS_PNG,
+                    "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{SCAN_PHOTOS_PNG}",
+                })
+                job["log"].append(f"Added {len(selected)} scan photos in one contact sheet: {angles}.")
+                photo_note = (
+                    f"{SCAN_PHOTOS_PNG} shows {len(selected)} real photos of the part: {angles}. "
+                    "Take exact dimensions from the millimetre measurements. Use the photos only to understand fine "
+                    "geometry: fillets, ribs, bosses, chamfers and recesses. "
+                    "Front, Right, Back and Left in the photos are sides of the turntable and may not match the sides "
+                    "named in the renders, so match them by shape. "
+                    "Ignore the background, the calibration mat and any writing in the photos."
+                )
+                handoff_path = ensure_within_dir(SCANS_DIR, out_dir / "agent_handoff.md")
+                with handoff_path.open("a", encoding="utf-8") as handoff:
+                    handoff.write(
+                        f"\n## Representative Scan Photos (Opt-In)\n"
+                        f"File: `scans/{scan_id}/cad_job/{job_id}/{SCAN_PHOTOS_PNG}`. {photo_note}\n"
+                    )
+
         # Save universal mcp.json + OpenCode opencode.json inside job_dir for 1-click Agent Handoff / CLI execution
         mcp_cfg = build_universal_mcp_config(cad_adapter, cad_settings)
         (job_dir / "mcp.json").write_text(mcp_cfg["mcp_json_text"], encoding="utf-8")
@@ -2668,6 +2724,8 @@ async def _run_cad_agent_job(
                 if ref_sheet.is_file()
                 else ""
             )
+            if photo_sheet is not None:
+                ref_photos_line += f" Scan photos contact sheet: '{photo_sheet}'. {photo_note}"
             review_step = (
                 f"5. Independent Review & Bundle Verification (MANDATORY): generate a review packet with "
                 f"'./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'}', "
@@ -3132,7 +3190,8 @@ async def _run_cad_agent_job(
 
         max_attempts = 3
         user_prompt = task_text
-        images = [scan_views, scan_sections]
+        photos = [photo_sheet] if photo_sheet is not None else []
+        images = [scan_views, scan_sections, *photos]
         rebuilt_stl: Optional[Path] = None
         last_err: Optional[Exception] = None
         best: Optional[Tuple[float, int, Path]] = None  # (P95 error, attempt number, folder holding its files)
@@ -3220,7 +3279,7 @@ async def _run_cad_agent_job(
                         f"Previous script:\n```{lang_hints[0]}\n{script[:_MAX_RETRY_SCRIPT_CHARS]}\n```\n\n"
                         f"Fix the failing step(s) strictly following the command reference and return the complete corrected script in a single fenced ```{lang_hints[0]} code block."
                     )
-                    images = [scan_views, scan_sections]
+                    images = [scan_views, scan_sections, *photos]
                 continue
 
             p95 = float(check["p95_mm"])
@@ -3236,7 +3295,7 @@ async def _run_cad_agent_job(
                     f"Previous script:\n```{lang_hints[0]}\n{script[:_MAX_RETRY_SCRIPT_CHARS]}\n```\n\n"
                     f"Return the complete corrected script in a single fenced ```{lang_hints[0]} code block."
                 )
-                images = [comparison, scan_sections]
+                images = [comparison, scan_sections, *photos]
                 retry_reason = "shape"
             kept = job_dir / "attempts" / str(attempt)
             await asyncio.to_thread(_move_cad_outputs, job_dir, kept)
@@ -4087,6 +4146,15 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
     real_measurement_mm = str(payload.get("real_measurement_mm") or "").strip()[:120]
     require_review = bool(payload.get("require_review", True))
     scale_confirmed = bool(payload.get("scale_confirmed", False) or real_measurement_mm)
+    # Photos can show the user's home, so only a real `true` turns them on, not any truthy value such as "false".
+    include_scan_photos = payload.get("include_scan_photos", False) is True
+    raw_photo_count = payload.get("scan_photo_count", 8)
+    try:
+        if isinstance(raw_photo_count, bool) or (isinstance(raw_photo_count, float) and not raw_photo_count.is_integer()):
+            raise ValueError
+        scan_photo_count = max(MIN_SCAN_PHOTOS, min(MAX_SCAN_PHOTOS, int(raw_photo_count)))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail="scan_photo_count must be a whole number from 4 to 16") from exc
 
     job_id = f"cad_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     job: Dict[str, Any] = {
@@ -4102,6 +4170,9 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "cad_adapter": cad_adapter,
         "require_review": require_review,
         "scale_confirmed": scale_confirmed,
+        "include_scan_photos": include_scan_photos,
+        "scan_photo_count": scan_photo_count,
+        "selected_scan_photos_count": 0,
         "created_at": _now_iso(),
         "started_epoch": time.time(),
         "last_activity_at": _now_iso(),
@@ -4139,6 +4210,8 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
             cad_settings=dict(cur.get("cad_settings") or {}),
             require_review=require_review,
             scale_confirmed=scale_confirmed,
+            include_scan_photos=include_scan_photos,
+            scan_photo_count=scan_photo_count,
         ),
         name=f"orbitscan-cad-agent-{job_id}",
     )

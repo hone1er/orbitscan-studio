@@ -365,6 +365,36 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
     }
 
 
+# Camera state a phone may report; phones that don't report it simply lack these keys.
+_CAMERA_STATUS_KEYS = ("torch_enabled", "torch_available", "zoom_factor", "zoom_stops")
+
+
+def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
+    """A zoom factor inside the limits, or None if `raw` is not a finite number."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    return round(max(low, min(high, value)), 2) if math.isfinite(value) else None
+
+
+def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
+    for key in ("torch_enabled", "torch_available"):
+        if isinstance(msg.get(key), bool):
+            meta[key] = msg[key]
+    zoom = _parse_zoom(msg.get("zoom_factor"), 0.25, 20.0)
+    if zoom is not None:
+        meta["zoom_factor"] = zoom
+    stops = msg.get("zoom_stops")
+    if isinstance(stops, list):
+        parsed = {_parse_zoom(stop, 0.25, 20.0) for stop in stops[:64]} - {None}
+        # An empty list means "no zoom", so a list with nothing usable in it must not turn into one.
+        if parsed or not stops:
+            meta["zoom_stops"] = sorted(parsed)[:8]
+
+
 class HubState:
     def __init__(self) -> None:
         self.lan_ip: str = detect_lan_ip()
@@ -673,6 +703,7 @@ class HubState:
                     "ready": meta.get("ready", False),
                     "supports_live_view": bool(meta.get("supports_live_view")),
                     "pending_uploads": int(meta.get("pending_uploads") or 0),
+                    **{key: meta[key] for key in _CAMERA_STATUS_KEYS if key in meta},
                 })
         return devices
 
@@ -5361,6 +5392,7 @@ async def websocket_endpoint(
                 meta["ready"] = bool(msg.get("ready", True))
                 pending = msg.get("pending_uploads")
                 meta["pending_uploads"] = max(0, min(9999, pending)) if isinstance(pending, int) else 0
+                _update_camera_status(meta, msg)
                 await hub.broadcast_devices(session_id)
             elif mtype == "trigger_capture":
                 # Low-latency 1-phone shutter trigger
@@ -5392,6 +5424,10 @@ async def websocket_endpoint(
                     {"type": "set_torch", "enabled": bool(msg.get("enabled", False))},
                     roles={"single"},
                 )
+            elif mtype == "set_zoom":
+                zoom = _parse_zoom(msg.get("zoom"), 0.5, 10.0)
+                if zoom is not None:
+                    await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})
     except WebSocketDisconnect:
         pass
     except Exception:
