@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import os
 import sys
 import time
@@ -544,3 +545,32 @@ def test_scan_photo_count_accepts_ints_and_clamps_high(
     resp, job = _post_and_wait({"scan_photo_count": raw_count})
     assert resp.status_code == 200 and job is not None
     assert job["scan_photo_count"] == expected
+
+
+def test_maybe_compute_per_face_deviation_real_meshes(tmp_path: Path) -> None:
+    # Identical canonical box -> all 6 faces near 0.0 mm
+    scan_box = trimesh.creation.box((40.0, 30.0, 12.0))
+    scan_box.apply_translation([0.0, 0.0, 6.0])
+    scan_path = tmp_path / "scan.stl"
+    same_path = tmp_path / "same.stl"
+    scan_box.export(scan_path)
+    scan_box.export(same_path)
+
+    same_pf = cad_agent._maybe_compute_per_face_deviation(scan_path, same_path)
+    assert same_pf is not None
+    expected_faces = {"top", "bottom", "front", "back", "left", "right"}
+    assert set(same_pf.keys()) == expected_faces
+    for val in same_pf.values():
+        assert isinstance(val, float) and math.isfinite(val) and 0.0 <= val < 0.05
+
+    # Taller CAD box (+3 mm on top) -> top face error > 1.0 mm
+    tall_box = trimesh.creation.box((40.0, 30.0, 15.0))
+    tall_box.apply_translation([0.0, 0.0, 7.5])
+    tall_path = tmp_path / "tall.stl"
+    tall_box.export(tall_path)
+
+    tall_pf = cad_agent._maybe_compute_per_face_deviation(scan_path, tall_path)
+    assert tall_pf is not None
+    assert set(tall_pf.keys()) == expected_faces
+    assert isinstance(tall_pf["top"], float) and tall_pf["top"] > 1.0
+    assert isinstance(tall_pf["bottom"], float) and tall_pf["bottom"] < 0.1

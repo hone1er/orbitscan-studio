@@ -1047,14 +1047,41 @@ def _persist_session_cad_context(sdir: Path, cad_context: Optional[Dict[str, Any
         pass
 
 
-def _maybe_compute_per_face_deviation(eval_scan: Path, rebuilt_stl: Path) -> Optional[Any]:
-    """Optionally call `backend.cad_detail_vision.compute_per_face_deviation` if available."""
+def _maybe_compute_per_face_deviation(eval_scan: Path, rebuilt_stl: Path) -> Optional[Dict[str, Optional[float]]]:
+    """Optionally call `backend.cad_detail_vision.compute_per_face_deviation` if available.
+
+    Normalizes both rich per-face detail dicts (`{"p95_mm": ...}`) and flat `{face: float}` dicts
+    into `{top, bottom, front, back, left, right}` P95 millimeter values for Web/iOS UI chips.
+    """
     try:
         mod = importlib.import_module("backend.cad_detail_vision")
         fn = getattr(mod, "compute_per_face_deviation", None)
         if not callable(fn):
             return None
-        return fn(str(eval_scan), str(rebuilt_stl))
+        from backend.cad_vision import load_in_build_frame
+        from backend.mcp_mesh_tools import _load_trimesh
+
+        scan_mesh = load_in_build_frame(eval_scan)
+        cad_mesh = _load_trimesh(rebuilt_stl)
+        raw = fn(scan_mesh, cad_mesh)
+        if not isinstance(raw, dict):
+            return None
+        out: Dict[str, Optional[float]] = {}
+        for face in ("top", "bottom", "front", "back", "left", "right"):
+            if face not in raw:
+                continue
+            val = raw[face]
+            if isinstance(val, dict):
+                p95 = val.get("p95_mm")
+                if isinstance(p95, (int, float)) and not isinstance(p95, bool) and math.isfinite(float(p95)):
+                    out[face] = round(float(p95), 2)
+                else:
+                    out[face] = None
+            elif val is None:
+                out[face] = None
+            elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                out[face] = round(float(val), 2)
+        return out or None
     except Exception:
         return None
 
