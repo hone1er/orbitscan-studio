@@ -944,6 +944,69 @@
       0%, 100% { opacity: 1; }
       50% { opacity: 0.55; }
     }
+    .cad-goal-group {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%;
+    }
+    .cad-goal-group button {
+      padding: 7px 8px; font-size: 12px; font-weight: 600; text-align: center;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .cad-goal-group button[aria-checked="true"],
+    .cad-goal-group button.active {
+      background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); font-weight: 700;
+    }
+    .cad-flag-grid {
+      display: flex; flex-wrap: wrap; gap: 6px;
+    }
+    .cad-flag-chip {
+      padding: 5px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--input); color: var(--muted);
+      cursor: pointer; transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .cad-flag-chip:hover { border-color: var(--border-hi); color: var(--text); }
+    .cad-flag-chip[aria-pressed="true"],
+    .cad-flag-chip.active {
+      background: rgba(34, 211, 238, 0.16); border-color: var(--cyan); color: var(--cyan);
+    }
+    .cad-meas-list { display: flex; flex-direction: column; gap: 6px; }
+    .cad-meas-row {
+      display: grid; grid-template-columns: minmax(0, 1fr) 92px auto; gap: 6px; align-items: center;
+    }
+    .cad-meas-row input { min-width: 0; font-size: 12px; padding: 6px 9px; }
+    .cad-meas-row.invalid input { border-color: rgba(239, 68, 68, 0.7); }
+    .cad-meas-remove { padding: 5px 8px; font-size: 11.5px; color: var(--muted); }
+    .cad-inline-error {
+      font-size: 11.5px; color: #fca5a5; background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 8px; padding: 6px 9px;
+    }
+    .cad-per-face-box {
+      display: none; flex-direction: column; gap: 10px; padding: 12px 14px;
+    }
+    .cad-per-face-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .cad-per-face-caption { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+    .cad-per-face-caption.pass { color: #34d399; }
+    .cad-per-face-grid {
+      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px;
+    }
+    @media (max-width: 720px) {
+      .cad-per-face-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    .cad-face-chip {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      padding: 8px 6px; border-radius: 9px; border: 1px solid transparent;
+      font-variant-numeric: tabular-nums; text-align: center; width: 100%;
+    }
+    .cad-face-chip .cad-face-name {
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.88;
+    }
+    .cad-face-chip .cad-face-val { font-size: 12px; font-weight: 800; white-space: nowrap; }
+    button.cad-face-chip { cursor: pointer; transition: transform 110ms ease, border-color 140ms ease; }
+    button.cad-face-chip:hover { border-color: currentColor; transform: translateY(-1px); }
+    .cad-per-face-actions {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
 
     /* 3-Step Guided Onboarding Wizard Modal */
     .onboard-card { width: min(800px, 95vw); max-height: 92vh; }
@@ -2238,6 +2301,16 @@
             </div>
           </div>
 
+          <div class="field" style="gap:6px;">
+            <label id="cadGoalLabel">Rebuild Goal</label>
+            <div id="cadGoalGroup" class="seg-group cad-goal-group" role="radiogroup" aria-labelledby="cadGoalLabel">
+              <button type="button" role="radio" class="cad-goal-btn active" data-goal="exact_replica" aria-checked="true" tabindex="0">Exact Replica</button>
+              <button type="button" role="radio" class="cad-goal-btn" data-goal="functional_replacement" aria-checked="false" tabindex="-1">Functional</button>
+              <button type="button" role="radio" class="cad-goal-btn" data-goal="fit_dummy" aria-checked="false" tabindex="-1">Fit Dummy</button>
+            </div>
+            <div id="cadGoalHint" style="font-size:11.5px;color:var(--muted);">Reproduces outer contour, recesses, and fine cosmetic details as closely as possible.</div>
+          </div>
+
           <div class="field">
             <label for="cadMeasurementMm">Scale Check (mm) — Caliper Dimension or Confirm 1:1 mm</label>
             <input id="cadMeasurementMm" type="number" step="0.1" min="1" placeholder="Enter 1 real mm dimension (optional if ArUco-calibrated or confirmed below)" />
@@ -2251,6 +2324,47 @@
             <label for="cadNotes">Brief Notes (Optional)</label>
             <textarea id="cadNotes" rows="3" placeholder="Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…"></textarea>
           </div>
+
+          <details id="cadContextDrawer" class="drawer subtle">
+            <summary>
+              <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">
+                <span>Help the AI Nail Small Details (Optional)</span>
+                <span id="cadContextBadge" class="badge b-a" hidden></span>
+              </span>
+              <span class="chev" aria-hidden="true">▸</span>
+            </summary>
+            <div class="drawer-body" style="padding:14px;gap:12px;">
+              <div class="field" style="gap:5px;">
+                <label for="cadPurpose">What does it fit or do?</label>
+                <input id="cadPurpose" maxlength="400" placeholder="e.g. Clips onto a 22 mm handlebar, routes cable through rear slot…" />
+              </div>
+
+              <div class="field" style="gap:6px;">
+                <label>Features to Keep or Ignore</label>
+                <div id="cadFeatureFlagsGroup" class="cad-flag-grid">
+                  <button type="button" class="cad-flag-chip" data-flag="keep_vents_louvers" data-label="Keep vents / louvers" aria-pressed="false">Keep vents / louvers</button>
+                  <button type="button" class="cad-flag-chip" data-flag="keep_buttons_recesses" data-label="Keep buttons / recesses" aria-pressed="false">Keep buttons / recesses</button>
+                  <button type="button" class="cad-flag-chip" data-flag="ignore_movable_clips_hooks" data-label="Ignore movable clips / hooks" aria-pressed="false">Ignore movable clips / hooks</button>
+                  <button type="button" class="cad-flag-chip" data-flag="ignore_logos_text" data-label="Ignore logos / text" aria-pressed="false">Ignore logos / text</button>
+                  <button type="button" class="cad-flag-chip" data-flag="flat_base_for_printing" data-label="Flat base for printing" aria-pressed="false">Flat base for printing</button>
+                  <button type="button" class="cad-flag-chip" data-flag="symmetric_lr" data-label="Symmetric L ↔ R" aria-pressed="false">Symmetric L ↔ R</button>
+                </div>
+              </div>
+
+              <div class="field" style="gap:6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <label style="margin:0;">Caliper Dimensions (Optional · up to 12)</label>
+                  <button type="button" id="btnAddCadMeasurement" class="sm ghost" style="padding:3px 9px;font-size:11.5px;">+ Add Caliper Dimension</button>
+                </div>
+                <div id="cadMeasurementsList" class="cad-meas-list"></div>
+                <div id="cadMeasurementsError" class="cad-inline-error" role="alert" hidden></div>
+              </div>
+
+              <div style="display:flex;justify-content:flex-end;">
+                <button type="button" id="btnResetCadContext" class="sm ghost" style="padding:4px 10px;font-size:11.5px;color:var(--muted);">Reset Details</button>
+              </div>
+            </div>
+          </details>
 
           <div class="field" style="gap:6px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -2358,6 +2472,17 @@
 
             <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
               Click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
+            </div>
+
+            <div id="cadPerFaceBox" class="panel-sub cad-per-face-box" style="display:none;">
+              <div class="cad-per-face-head">
+                <div class="section-kicker" style="margin:0;">Per-Face Accuracy (CAD vs Scan)</div>
+                <span id="cadPerFaceCaption" class="cad-per-face-caption" hidden></span>
+              </div>
+              <div id="cadPerFaceGrid" class="cad-per-face-grid" role="list" aria-label="Per-face deviation accuracy"></div>
+              <div id="cadPerFaceActions" class="cad-per-face-actions" hidden>
+                <button type="button" id="btnRefineMissedAreas" class="sm ghost"></button>
+              </div>
             </div>
 
             <div id="cadFailedBox" class="panel-sub" style="display:none;flex-direction:column;gap:8px;padding:12px 14px;border-color:rgba(245,158,11,0.45);">
@@ -4016,6 +4141,14 @@
       }
       const t3Box = document.getElementById("cadT3DetailBox");
       if (t3Box) { t3Box.style.display = "none"; t3Box.innerHTML = ""; }
+      const perFaceBox = document.getElementById("cadPerFaceBox");
+      if (perFaceBox) perFaceBox.style.display = "none";
+      const perFaceGrid = document.getElementById("cadPerFaceGrid");
+      if (perFaceGrid) perFaceGrid.replaceChildren();
+      const perFaceCaption = document.getElementById("cadPerFaceCaption");
+      if (perFaceCaption) { perFaceCaption.hidden = true; perFaceCaption.textContent = ""; }
+      const perFaceActions = document.getElementById("cadPerFaceActions");
+      if (perFaceActions) perFaceActions.hidden = true;
       const replyBox = document.getElementById("cadReplyBox");
       if (replyBox) replyBox.style.display = "none";
       const compBox = document.getElementById("cadComparisonBox");
@@ -6403,7 +6536,8 @@
     // -----------------------------------------------------------------------
 
     /** Forget everything on screen that belonged to the project being left. */
-    function clearProjectScreen() {
+    function clearProjectScreen(opts) {
+      const preserveCadContext = Boolean(opts && opts.preserveCadContext);
       projectOpenCount += 1;
       stopAutoBurst();
       stopPipelineRunPoll();
@@ -6433,6 +6567,9 @@
       document.getElementById("cadConfirmScale1to1").checked = false;
       document.getElementById("cadIncludeScanPhotos").checked = false; // photos are agreed to per project
       syncScanPhotoCount();
+      if (!preserveCadContext && typeof resetCadContextForm === "function") {
+        resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
+      }
 
       // Extensions
       extJobs = [];
@@ -6474,12 +6611,14 @@
           }
           const s = await resp.json();
           if (showingProject !== run) return false;
-          clearProjectScreen();
+          const preserveCadContext = Boolean(currentSession?.id === s.id && cadContextDirty);
+          clearProjectScreen({ preserveCadContext });
           meshEditState = edits;
           renderSession(s, { switchedSession: true });
           if (edits?.pending) openMeshEdit();
           renderMeshEdit();
           document.getElementById("cadPartName").value = s.name;
+          if (typeof hydrateCadContextFromSession === "function") hydrateCadContextFromSession(s);
           renderReferencePhotoStatus(s.reference_photos?.length || 0);
           connectStudioWS(s.id);
           window.scrollTo(0, 0);
@@ -11817,6 +11956,7 @@
       sumEl.innerHTML = parts.length
         ? parts.join(" &nbsp;·&nbsp; ")
         : `Job <b>${escHtml(job.part_name || job.scan_id || job.id)}</b> (${escHtml(job.ai_provider || "")} → ${escHtml(job.cad_adapter || "")}) · Stage: <b>${escHtml(job.stage || job.status || "running")}</b>`;
+      if (typeof renderCadPerFaceAccuracy === "function") renderCadPerFaceAccuracy(job);
 
       const cadMissedScan = stLower === "failed" && job.promoted === false
         && String(job.deviation?.grade || "").toUpperCase() === "FAIL";
@@ -12458,6 +12598,458 @@
       showToast("Mesh analysis complete", "Features, cross-sections, printability QA, and 4-view render ready.", "ok");
     }));
 
+    const CAD_GOAL_HINTS = {
+      exact_replica: "Reproduces outer contour, recesses, and fine cosmetic details as closely as possible.",
+      functional_replacement: "Prioritizes mounting holes, mating faces, and print strength over cosmetic surface details.",
+      fit_dummy: "Fast outer-envelope block for clearance checks — skips fine cosmetic features.",
+    };
+    const CAD_FEATURE_FLAG_LABELS = {
+      keep_vents_louvers: "Keep vents / louvers",
+      keep_buttons_recesses: "Keep buttons / recesses",
+      ignore_movable_clips_hooks: "Ignore movable clips / hooks",
+      ignore_logos_text: "Ignore logos / text",
+      flat_base_for_printing: "Flat base for printing",
+      symmetric_lr: "Symmetric L ↔ R",
+    };
+    const CAD_MAX_MEASUREMENTS = 12;
+    const CAD_FACE_SPECS = [
+      ["top", "Top"],
+      ["bottom", "Bottom"],
+      ["front", "Front"],
+      ["back", "Back"],
+      ["left", "Left"],
+      ["right", "Right"],
+    ];
+    let cadContextGoal = "exact_replica";
+    const cadContextFlags = new Set();
+    let cadContextDirty = false;
+
+    function setCadRebuildGoal(goal, opts) {
+      const next = Object.prototype.hasOwnProperty.call(CAD_GOAL_HINTS, goal) ? goal : "exact_replica";
+      const markDirty = opts ? opts.markDirty !== false : true;
+      cadContextGoal = next;
+      const group = document.getElementById("cadGoalGroup");
+      if (group) {
+        group.querySelectorAll('button[role="radio"]').forEach(btn => {
+          const active = btn.dataset.goal === next;
+          btn.classList.toggle("active", active);
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+          btn.tabIndex = active ? 0 : -1;
+        });
+      }
+      const hint = document.getElementById("cadGoalHint");
+      if (hint) hint.textContent = CAD_GOAL_HINTS[next];
+      if (markDirty) cadContextDirty = true;
+    }
+
+    function syncCadFlagChip(btn, active) {
+      if (!btn) return;
+      const flag = btn.dataset.flag || "";
+      const baseLabel = btn.dataset.label || CAD_FEATURE_FLAG_LABELS[flag] || "";
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.classList.toggle("active", active);
+      btn.textContent = active ? `✓ ${baseLabel}` : baseLabel;
+    }
+
+    function clearCadMeasurementError() {
+      const errEl = document.getElementById("cadMeasurementsError");
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = "";
+      }
+      const list = document.getElementById("cadMeasurementsList");
+      if (list) list.querySelectorAll(".cad-meas-row.invalid").forEach(r => r.classList.remove("invalid"));
+    }
+
+    function updateCadContextBadge() {
+      const badge = document.getElementById("cadContextBadge");
+      const purpose = (document.getElementById("cadPurpose")?.value || "").trim();
+      const list = document.getElementById("cadMeasurementsList");
+      const rows = list ? Array.from(list.querySelectorAll(".cad-meas-row")) : [];
+      const nonEmptyRows = rows.filter(r => {
+        const feat = (r.querySelector(".cad-meas-feature")?.value || "").trim();
+        const mm = (r.querySelector(".cad-meas-mm")?.value || "").trim();
+        return Boolean(feat || mm);
+      }).length;
+      const addBtn = document.getElementById("btnAddCadMeasurement");
+      if (addBtn) addBtn.disabled = rows.length >= CAD_MAX_MEASUREMENTS;
+      const count = (purpose ? 1 : 0) + cadContextFlags.size + nonEmptyRows;
+      if (badge) {
+        badge.hidden = count === 0;
+        badge.textContent = count > 0 ? `${count} set` : "";
+      }
+    }
+
+    function addCadMeasurementRow(feature, mm, opts) {
+      const list = document.getElementById("cadMeasurementsList");
+      if (!list) return null;
+      const existing = list.querySelectorAll(".cad-meas-row");
+      if (existing.length >= CAD_MAX_MEASUREMENTS) {
+        updateCadContextBadge();
+        return null;
+      }
+      const focus = opts ? opts.focus !== false : true;
+      const markDirty = opts ? opts.markDirty !== false : true;
+
+      const row = document.createElement("div");
+      row.className = "cad-meas-row";
+
+      const featInput = document.createElement("input");
+      featInput.type = "text";
+      featInput.className = "cad-meas-feature";
+      featInput.maxLength = 80;
+      featInput.placeholder = "Feature (e.g. Bore Ø)";
+      featInput.setAttribute("aria-label", "Measured feature name");
+      featInput.value = typeof feature === "string" ? feature : "";
+
+      const mmInput = document.createElement("input");
+      mmInput.type = "number";
+      mmInput.className = "cad-meas-mm";
+      mmInput.step = "0.1";
+      mmInput.min = "0.1";
+      mmInput.max = "5000";
+      mmInput.placeholder = "mm";
+      mmInput.setAttribute("aria-label", "Measurement in millimeters");
+      mmInput.value = (mm !== undefined && mm !== null && mm !== "") ? String(mm) : "";
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "sm ghost cad-meas-remove";
+      rmBtn.setAttribute("aria-label", "Remove caliper dimension");
+      rmBtn.textContent = "✕";
+
+      const onInput = () => {
+        cadContextDirty = true;
+        clearCadMeasurementError();
+        updateCadContextBadge();
+      };
+      featInput.addEventListener("input", onInput);
+      mmInput.addEventListener("input", onInput);
+      rmBtn.addEventListener("click", () => {
+        row.remove();
+        cadContextDirty = true;
+        clearCadMeasurementError();
+        updateCadContextBadge();
+      });
+
+      row.appendChild(featInput);
+      row.appendChild(mmInput);
+      row.appendChild(rmBtn);
+      list.appendChild(row);
+      if (markDirty) cadContextDirty = true;
+      updateCadContextBadge();
+      if (focus && typeof featInput.focus === "function") featInput.focus();
+      return row;
+    }
+
+    function collectCadContext() {
+      clearCadMeasurementError();
+      const purpose = (document.getElementById("cadPurpose")?.value || "").trim().slice(0, 400);
+      const flags = Object.keys(CAD_FEATURE_FLAG_LABELS).filter(f => cadContextFlags.has(f));
+      const list = document.getElementById("cadMeasurementsList");
+      const rows = list ? Array.from(list.querySelectorAll(".cad-meas-row")) : [];
+      const measurements = [];
+      for (const row of rows) {
+        const featInput = row.querySelector(".cad-meas-feature");
+        const mmInput = row.querySelector(".cad-meas-mm");
+        const feat = (featInput?.value || "").trim();
+        const mmRaw = (mmInput?.value || "").trim();
+        if (!feat && !mmRaw) continue;
+        if (!feat || !mmRaw) {
+          row.classList.add("invalid");
+          return {
+            ok: false,
+            error: "Fill both the feature name and millimeter value, or remove the incomplete row.",
+            badInput: !feat ? featInput : mmInput,
+          };
+        }
+        const mmVal = Number(mmRaw);
+        if (!Number.isFinite(mmVal) || mmVal < 0.1 || mmVal > 5000.0) {
+          row.classList.add("invalid");
+          return {
+            ok: false,
+            error: "Caliper dimensions must be between 0.1 and 5000 mm.",
+            badInput: mmInput,
+          };
+        }
+        if (measurements.length < CAD_MAX_MEASUREMENTS) {
+          measurements.push({ feature: feat.slice(0, 80), mm: Math.round(mmVal * 1000) / 1000 });
+        }
+      }
+      const isDefault = cadContextGoal === "exact_replica"
+        && flags.length === 0
+        && measurements.length === 0
+        && !purpose;
+      if (isDefault) return { ok: true, cadContext: undefined };
+      return {
+        ok: true,
+        cadContext: {
+          rebuild_goal: cadContextGoal,
+          feature_flags: flags,
+          critical_measurements: measurements,
+          part_function: purpose,
+        },
+      };
+    }
+
+    function resetCadContextForm(opts) {
+      const includeGoal = opts ? opts.includeGoal !== false : true;
+      const collapseDrawer = opts ? opts.collapseDrawer !== false : true;
+      const markDirty = Boolean(opts && opts.markDirty);
+      if (includeGoal) setCadRebuildGoal("exact_replica", { markDirty: false });
+      cadContextFlags.clear();
+      const flagsGroup = document.getElementById("cadFeatureFlagsGroup");
+      if (flagsGroup) {
+        flagsGroup.querySelectorAll(".cad-flag-chip").forEach(btn => syncCadFlagChip(btn, false));
+      }
+      const purposeEl = document.getElementById("cadPurpose");
+      if (purposeEl) purposeEl.value = "";
+      const list = document.getElementById("cadMeasurementsList");
+      if (list) list.replaceChildren();
+      clearCadMeasurementError();
+      const drawer = document.getElementById("cadContextDrawer");
+      if (drawer && collapseDrawer) drawer.open = false;
+      updateCadContextBadge();
+      cadContextDirty = markDirty;
+    }
+
+    function hydrateCadContextFromSession(session, opts) {
+      const force = Boolean(opts && opts.force);
+      if (!force && cadContextDirty) return;
+      const ctx = session?.last_cad_context;
+      if (!ctx || typeof ctx !== "object") return;
+      resetCadContextForm({ includeGoal: true, collapseDrawer: false, markDirty: false });
+      if (typeof ctx.rebuild_goal === "string") {
+        setCadRebuildGoal(ctx.rebuild_goal, { markDirty: false });
+      }
+      const purposeEl = document.getElementById("cadPurpose");
+      if (purposeEl && typeof ctx.part_function === "string") {
+        purposeEl.value = ctx.part_function.trim().slice(0, 400);
+      }
+      if (Array.isArray(ctx.feature_flags)) {
+        const flagsGroup = document.getElementById("cadFeatureFlagsGroup");
+        ctx.feature_flags.forEach(f => {
+          if (Object.prototype.hasOwnProperty.call(CAD_FEATURE_FLAG_LABELS, f)) {
+            cadContextFlags.add(f);
+          }
+        });
+        if (flagsGroup) {
+          flagsGroup.querySelectorAll(".cad-flag-chip").forEach(btn => {
+            syncCadFlagChip(btn, cadContextFlags.has(btn.dataset.flag));
+          });
+        }
+      }
+      if (Array.isArray(ctx.critical_measurements)) {
+        ctx.critical_measurements.slice(0, CAD_MAX_MEASUREMENTS).forEach(item => {
+          if (!item || typeof item !== "object") return;
+          const feat = typeof item.feature === "string" ? item.feature.trim() : "";
+          const mm = Number(item.mm);
+          if (feat && Number.isFinite(mm) && mm >= 0.1 && mm <= 5000.0) {
+            addCadMeasurementRow(feat, mm, { focus: false, markDirty: false });
+          }
+        });
+      }
+      updateCadContextBadge();
+      cadContextDirty = false;
+    }
+
+    function isCadJobRevisable(job) {
+      if (!job || !job.id) return false;
+      const st = String(job.status || "").toLowerCase();
+      if (st === "failed" || st === "error" || st === "cancelled" || st === "running" || st === "queued") return false;
+      const arts = Array.isArray(job.artifacts) ? job.artifacts : [];
+      return arts.some(a => String(a?.name || "").toLowerCase().endsWith(".png"))
+        || Boolean(job.analysis?.comparison_png_url);
+    }
+
+    function buildMissedFacePrompt(faces) {
+      const list = Array.isArray(faces) ? faces.filter(f => f && typeof f.mm === "number" && Number.isFinite(f.mm)) : [];
+      if (list.length === 1) {
+        const f = list[0];
+        return `Focus on the ${f.label} face (${f.mm.toFixed(2)} mm off scan): match its exact contour and small details to the scan.`;
+      }
+      if (list.length > 1) {
+        const summary = list.map(f => `${f.label} ${f.mm.toFixed(2)} mm`).join(", ");
+        return `Refine the worst-matching faces (${summary}) so they closely match the scan.`;
+      }
+      return "Tighten overall surface fit and small feature details to match the scan comparison views.";
+    }
+
+    function triggerRefineMissedFaces(job, targetFaces) {
+      const promptText = buildMissedFacePrompt(targetFaces);
+      if (isCadJobRevisable(job)) {
+        openCadAnnotateModal(job, { preferredImage: "cad_vs_scan_views.png", prefillNotes: promptText });
+        return;
+      }
+      const drawer = document.getElementById("cadContextDrawer");
+      if (drawer) drawer.open = true;
+      const notesEl = document.getElementById("cadNotes");
+      if (notesEl) {
+        const cur = notesEl.value.trim();
+        if (!cur) notesEl.value = promptText;
+        else if (!cur.includes(promptText)) notesEl.value = `${cur}\n${promptText}`;
+      }
+      const anchor = document.getElementById("cadGoalGroup") || notesEl;
+      if (anchor && typeof anchor.scrollIntoView === "function") {
+        anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      if (notesEl && typeof notesEl.focus === "function") notesEl.focus();
+    }
+
+    function renderCadPerFaceAccuracy(job) {
+      const box = document.getElementById("cadPerFaceBox");
+      const grid = document.getElementById("cadPerFaceGrid");
+      const caption = document.getElementById("cadPerFaceCaption");
+      const actions = document.getElementById("cadPerFaceActions");
+      const refineBtn = document.getElementById("btnRefineMissedAreas");
+      if (!box || !grid) return;
+
+      const st = String(job?.status || "").toLowerCase();
+      const perFace = job?.deviation?.per_face_mm;
+      const isInFlight = st === "running" || st === "queued" || st === "waiting_input";
+      const hasAnyValue = Boolean(
+        perFace && typeof perFace === "object"
+        && CAD_FACE_SPECS.some(([key]) => typeof perFace[key] === "number" && Number.isFinite(perFace[key]))
+      );
+      if (!job || isInFlight || !hasAnyValue) {
+        box.style.display = "none";
+        grid.replaceChildren();
+        if (caption) { caption.hidden = true; caption.textContent = ""; }
+        if (actions) actions.hidden = true;
+        return;
+      }
+
+      grid.replaceChildren();
+      const missedFaces = [];
+      let passCount = 0;
+
+      CAD_FACE_SPECS.forEach(([key, label]) => {
+        const raw = perFace[key];
+        const val = (typeof raw === "number" && Number.isFinite(raw)) ? raw : null;
+        let badgeCls = "b-muted";
+        let icon = "—";
+        let statusTxt = "not measured";
+        let displayVal = "—";
+        if (val !== null) {
+          displayVal = `${val.toFixed(2)} mm`;
+          if (val <= 0.50) {
+            badgeCls = "b-pass";
+            icon = "✓";
+            statusTxt = "within tolerance";
+            passCount += 1;
+          } else if (val <= 1.50) {
+            badgeCls = "b-warn";
+            icon = "!";
+            statusTxt = "minor mismatch";
+            missedFaces.push({ key, label, mm: val });
+          } else {
+            badgeCls = "b-fail";
+            icon = "✕";
+            statusTxt = "missed area";
+            missedFaces.push({ key, label, mm: val });
+          }
+        }
+
+        const clickable = val !== null && val > 0.50;
+        const chip = document.createElement(clickable ? "button" : "div");
+        if (clickable) chip.type = "button";
+        else chip.setAttribute("role", "listitem");
+        chip.className = `cad-face-chip badge ${badgeCls}`;
+        chip.dataset.face = key;
+        chip.setAttribute(
+          "aria-label",
+          clickable
+            ? `${label} face: ${displayVal} (${statusTxt}). Click to refine this face.`
+            : `${label} face: ${val === null ? statusTxt : `${displayVal} (${statusTxt})`}`
+        );
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "cad-face-name";
+        nameSpan.textContent = label;
+        const valSpan = document.createElement("span");
+        valSpan.className = "cad-face-val";
+        valSpan.textContent = val === null ? icon : `${icon} ${displayVal}`;
+        chip.appendChild(nameSpan);
+        chip.appendChild(valSpan);
+
+        if (clickable) {
+          chip.addEventListener("click", () => triggerRefineMissedFaces(job, [{ key, label, mm: val }]));
+        }
+        grid.appendChild(chip);
+      });
+
+      missedFaces.sort((a, b) => b.mm - a.mm);
+      const gradeUpper = String(job.deviation?.grade || "").trim().toUpperCase();
+      const needsRefine = missedFaces.length > 0 || gradeUpper === "WARN" || gradeUpper === "FAIL";
+      const allSixPass = passCount === CAD_FACE_SPECS.length && !needsRefine;
+
+      if (caption) {
+        if (allSixPass) {
+          caption.hidden = false;
+          caption.className = "cad-per-face-caption pass";
+          caption.textContent = "All 6 faces within 0.50 mm";
+        } else {
+          caption.hidden = true;
+          caption.className = "cad-per-face-caption";
+          caption.textContent = "";
+        }
+      }
+      if (actions && refineBtn) {
+        if (needsRefine) {
+          actions.hidden = false;
+          refineBtn.textContent = isCadJobRevisable(job)
+            ? "✨ Refine Missed Areas"
+            : "Retry with Missed-Face Hints";
+          refineBtn.onclick = () => triggerRefineMissedFaces(job, missedFaces);
+        } else {
+          actions.hidden = true;
+          refineBtn.onclick = null;
+        }
+      }
+      box.style.display = "flex";
+    }
+
+    (function bindCadContextControls() {
+      const goalGroup = document.getElementById("cadGoalGroup");
+      if (goalGroup) {
+        const goalBtns = Array.from(goalGroup.querySelectorAll('button[role="radio"]'));
+        goalBtns.forEach((btn, idx) => {
+          btn.addEventListener("click", () => setCadRebuildGoal(btn.dataset.goal, { markDirty: true }));
+          btn.addEventListener("keydown", (ev) => {
+            if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) return;
+            ev.preventDefault();
+            const step = (ev.key === "ArrowRight" || ev.key === "ArrowDown") ? 1 : -1;
+            const nextBtn = goalBtns[(idx + step + goalBtns.length) % goalBtns.length];
+            setCadRebuildGoal(nextBtn.dataset.goal, { markDirty: true });
+            nextBtn.focus();
+          });
+        });
+      }
+      document.getElementById("cadPurpose")?.addEventListener("input", () => {
+        cadContextDirty = true;
+        updateCadContextBadge();
+      });
+      document.getElementById("cadFeatureFlagsGroup")?.querySelectorAll(".cad-flag-chip").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const flag = btn.dataset.flag;
+          if (!Object.prototype.hasOwnProperty.call(CAD_FEATURE_FLAG_LABELS, flag)) return;
+          const active = !cadContextFlags.has(flag);
+          if (active) cadContextFlags.add(flag);
+          else cadContextFlags.delete(flag);
+          syncCadFlagChip(btn, active);
+          cadContextDirty = true;
+          updateCadContextBadge();
+        });
+      });
+      document.getElementById("btnAddCadMeasurement")?.addEventListener("click", () => {
+        addCadMeasurementRow("", "", { focus: true, markDirty: true });
+      });
+      document.getElementById("btnResetCadContext")?.addEventListener("click", () => {
+        resetCadContextForm({ includeGoal: false, collapseDrawer: false, markDirty: true });
+      });
+      updateCadContextBadge();
+    })();
+
     function syncScanPhotoCount() {
       document.getElementById("cadScanPhotoCount").disabled = !document.getElementById("cadIncludeScanPhotos").checked;
     }
@@ -12467,6 +13059,18 @@
     document.getElementById("btnRunCadAgent").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Launching…", async () => {
       const sid = currentSession?.id;
       if (!sid) return;
+      const ctxResult = typeof collectCadContext === "function" ? collectCadContext() : { ok: true, cadContext: undefined };
+      if (!ctxResult.ok) {
+        const drawer = document.getElementById("cadContextDrawer");
+        if (drawer) drawer.open = true;
+        const errEl = document.getElementById("cadMeasurementsError");
+        if (errEl) {
+          errEl.textContent = ctxResult.error;
+          errEl.hidden = false;
+        }
+        if (ctxResult.badInput && typeof ctxResult.badInput.focus === "function") ctxResult.badInput.focus();
+        return;
+      }
       const measRaw = document.getElementById("cadMeasurementMm").value.trim();
       const confirmScale = Boolean(document.getElementById("cadConfirmScale1to1")?.checked);
       const payload = {
@@ -12482,6 +13086,7 @@
         require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
         include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
         scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
+        cad_context: ctxResult.cadContext,
       };
       const res = await projectFetch("/api/cad-agent/run", {
         method: "POST",
@@ -12658,12 +13263,13 @@
       img.src = cacheBustUrl(url);
     }
 
-    function openCadAnnotateModal(job) {
+    function openCadAnnotateModal(job, opts) {
       const targetJob = job || activeCadJobObj;
       if (!targetJob || !targetJob.id) {
         showToast("No CAD Job Selected", "Run or select a Mesh → CAD job first to annotate its renders.", "warn");
         return;
       }
+      const sameJob = cadAnnState.job?.id === targetJob.id;
       cadAnnState.job = targetJob;
       cadAnnState.lastPrompt = "";
       cadAnnState.saved = false;
@@ -12678,8 +13284,16 @@
       if (!modal || !sel) return;
 
       if (badge) badge.textContent = targetJob.part_name || targetJob.id;
-      if (notesEl) notesEl.value = "";
-      if (resBox) { resBox.style.display = "none"; resBox.innerHTML = ""; }
+      const prefillNotes = opts && typeof opts.prefillNotes === "string" ? opts.prefillNotes.trim() : "";
+      if (notesEl) {
+        if (prefillNotes) {
+          if (!sameJob) notesEl.value = "";
+          if (!notesEl.value.trim()) notesEl.value = prefillNotes;
+        } else {
+          notesEl.value = "";
+        }
+      }
+      if (resBox) { resBox.style.display = "none"; resBox.replaceChildren(); }
       if (copyBtn) copyBtn.style.display = "none";
 
       const artList = Array.isArray(targetJob.artifacts) ? targetJob.artifacts : [];
@@ -12719,7 +13333,7 @@
           ? `✨ Send Changes to ${provLabel}`
           : "✨ Send Annotated Changes to AI Agent";
       }
-      sel.innerHTML = "";
+      sel.replaceChildren();
       pngArts.forEach(a => {
         const opt = document.createElement("option");
         opt.value = a.url;
@@ -12727,9 +13341,14 @@
         opt.textContent = a.name;
         sel.appendChild(opt);
       });
+      const preferredName = opts && typeof opts.preferredImage === "string" ? opts.preferredImage.toLowerCase() : "";
+      const initialArt = (preferredName && pngArts.find(a => String(a.name || "").toLowerCase() === preferredName))
+        || pngArts[0]
+        || null;
+      if (initialArt) sel.value = initialArt.url;
       openModal(modal, requestCloseCadAnnotate);
-      if (pngArts.length) {
-        loadCadAnnotateRender(pngArts[0].url, pngArts[0].name);
+      if (initialArt) {
+        loadCadAnnotateRender(initialArt.url, initialArt.name);
       } else {
         document.getElementById("cadAnnotateHint").textContent = "This job has no render yet. You can still describe the change.";
       }

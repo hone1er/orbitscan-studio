@@ -1146,3 +1146,596 @@ def test_phone_landscape_media_rules_after_base_and_side_by_side() -> None:
     assert ".viewport:has(.conn-banner.show):has(.toast.show, .autoscan-hud.show) .hud-bottom" in side_block
     assert "left: calc(50% + 4px);" in side_block
 
+
+def test_cad_context_ui_markup_and_xss_safety() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # 1. #cadGoalGroup appears AFTER #cadPartName/#cadMaterial and BEFORE #cadMeasurementMm
+    idx_part_name = html.index('id="cadPartName"')
+    idx_material = html.index('id="cadMaterial"')
+    idx_goal_group = html.index('id="cadGoalGroup"')
+    idx_meas_mm = html.index('id="cadMeasurementMm"')
+    assert max(idx_part_name, idx_material) < idx_goal_group < idx_meas_mm
+
+    goal_tag = re.search(r'<div[^>]*\bid="cadGoalGroup"[^>]*>', html)
+    assert goal_tag and 'role="radiogroup"' in goal_tag.group(0)
+    goal_block = html[idx_goal_group : html.index('id="cadMeasurementMm"')]
+    radios = re.findall(r'<button[^>]*role="radio"[^>]*>', goal_block)
+    assert len(radios) == 3
+    for goal in ("exact_replica", "functional_replacement", "fit_dummy"):
+        assert any(f'data-goal="{goal}"' in r for r in radios), f"Missing radio {goal}"
+    exact_radio = next(r for r in radios if 'data-goal="exact_replica"' in r)
+    assert 'aria-checked="true"' in exact_radio
+    assert 'id="cadGoalHint"' in goal_block
+
+    # 2. <details id="cadContextDrawer" class="drawer subtle"> appears AFTER #cadNotes and BEFORE #btnAttachRefPhotos
+    idx_notes = html.index('id="cadNotes"')
+    drawer_match = re.search(r'<details id="cadContextDrawer" class="drawer subtle"[^>]*>', html)
+    assert drawer_match is not None
+    idx_drawer = drawer_match.start()
+    idx_attach_photos = html.index('id="btnAttachRefPhotos"')
+    assert idx_notes < idx_drawer < idx_attach_photos
+    assert not re.search(r"\bopen\b", drawer_match.group(0)), "cadContextDrawer must be collapsed by default"
+
+    drawer_block = html[idx_drawer : html.index("</details>", idx_drawer)]
+    assert "Help the AI Nail Small Details (Optional)" in drawer_block
+    badge_tag = re.search(r'<span[^>]*\bid="cadContextBadge"[^>]*>', drawer_block)
+    assert badge_tag and re.search(r"\bhidden\b", badge_tag.group(0))
+    purpose_tag = re.search(r'<input[^>]*\bid="cadPurpose"[^>]*>', drawer_block)
+    assert purpose_tag and 'maxlength="400"' in purpose_tag.group(0)
+
+    expected_flags = (
+        "keep_vents_louvers",
+        "keep_buttons_recesses",
+        "ignore_movable_clips_hooks",
+        "ignore_logos_text",
+        "flat_base_for_printing",
+        "symmetric_lr",
+    )
+    flag_chips = re.findall(r'<button[^>]*class="[^"]*cad-flag-chip[^"]*"[^>]*>', drawer_block)
+    assert len(flag_chips) == 6
+    for flag in expected_flags:
+        assert any(f'data-flag="{flag}"' in c for c in flag_chips), f"Missing flag chip {flag}"
+
+    for eid in ("btnAddCadMeasurement", "cadMeasurementsList", "cadMeasurementsError", "btnResetCadContext"):
+        assert f'id="{eid}"' in drawer_block, f"Missing #{eid} in cadContextDrawer"
+
+    # 3. #cadPerFaceBox appears AFTER #cadAnalysisSummary and BEFORE #cadComparisonBox
+    idx_analysis = html.index('id="cadAnalysisSummary"')
+    idx_per_face = html.index('id="cadPerFaceBox"')
+    idx_comparison = html.index('id="cadComparisonBox"')
+    assert idx_analysis < idx_per_face < idx_comparison
+    per_face_block = html[idx_per_face:idx_comparison]
+    for eid in ("cadPerFaceGrid", "cadPerFaceCaption", "btnRefineMissedAreas"):
+        assert f'id="{eid}"' in per_face_block, f"Missing #{eid} in cadPerFaceBox"
+
+    # 4. Zero .innerHTML usage inside new JS functions
+    new_fns = (
+        "setCadRebuildGoal",
+        "syncCadFlagChip",
+        "addCadMeasurementRow",
+        "collectCadContext",
+        "resetCadContextForm",
+        "hydrateCadContextFromSession",
+        "renderCadPerFaceAccuracy",
+        "triggerRefineMissedFaces",
+    )
+    for fn_name in new_fns:
+        src = _extract_js_function(html, fn_name)
+        assert ".innerHTML" not in src, f"Unexpected .innerHTML in {fn_name}()"
+
+
+def test_cad_context_behavior_validation_hydration_and_submit() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "resetCadContextForm(" in _extract_js_function(html, "clearProjectScreen")
+
+    block = re.search(
+        r"    const CAD_GOAL_HINTS = \{.*?document\.getElementById\(\"btnRunCadAgent\"\)\.addEventListener\(.*?\n    \}\)\);\n",
+        html,
+        re.S,
+    )
+    assert block, "Could not locate CAD context block through btnRunCadAgent listener"
+
+    _run_node(r"""
+const assert = require("assert");
+
+function makeClassList() {
+  const set = new Set();
+  return {
+    add: (...cs) => cs.forEach((c) => set.add(c)),
+    remove: (...cs) => cs.forEach((c) => set.delete(c)),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return Boolean(force);
+    },
+    contains: (c) => set.has(c),
+  };
+}
+
+let activeEl = null;
+function makeEl(tag, id = "") {
+  const el = {
+    tagName: tag.toUpperCase(),
+    id,
+    className: "",
+    type: "",
+    value: "",
+    textContent: "",
+    placeholder: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    tabIndex: 0,
+    maxLength: 0,
+    step: "",
+    min: "",
+    max: "",
+    dataset: {},
+    attrs: {},
+    children: [],
+    parentNode: null,
+    listeners: {},
+    classList: makeClassList(),
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+    dispatch(type, ev = {}) {
+      for (const fn of this.listeners[type] || []) fn({ target: this, currentTarget: this, preventDefault() {}, ...ev });
+    },
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren(...kids) {
+      this.children = [];
+      for (const k of kids) this.appendChild(k);
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    },
+    focus() { activeEl = this; },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const matches = (node) => {
+        if (sel === 'button[role="radio"]') return node.tagName === "BUTTON" && node.attrs.role === "radio";
+        if (sel === ".cad-flag-chip") return node.className.split(/\s+/).includes("cad-flag-chip");
+        if (sel === ".cad-meas-row") return node.className.split(/\s+/).includes("cad-meas-row");
+        if (sel === ".cad-meas-row.invalid") {
+          return node.className.split(/\s+/).includes("cad-meas-row") && node.classList.contains("invalid");
+        }
+        if (sel === ".cad-meas-feature") return node.className.split(/\s+/).includes("cad-meas-feature");
+        if (sel === ".cad-meas-mm") return node.className.split(/\s+/).includes("cad-meas-mm");
+        if (sel === ".cad-meas-remove") return node.className.split(/\s+/).includes("cad-meas-remove");
+        return false;
+      };
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (matches(c)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    },
+  };
+  return el;
+}
+
+const els = {};
+const reg = (id, tag = "div") => (els[id] = makeEl(tag, id));
+reg("cadGoalGroup");
+reg("cadGoalHint");
+for (const [goal, checked] of [["exact_replica", "true"], ["functional_replacement", "false"], ["fit_dummy", "false"]]) {
+  const b = makeEl("button");
+  b.setAttribute("role", "radio");
+  b.setAttribute("aria-checked", checked);
+  b.dataset.goal = goal;
+  if (checked === "true") b.classList.add("active");
+  els.cadGoalGroup.appendChild(b);
+}
+reg("cadContextDrawer", "details").open = false;
+reg("cadContextBadge", "span").hidden = true;
+reg("cadPurpose", "input");
+reg("cadFeatureFlagsGroup");
+const flagSpecs = [
+  ["keep_vents_louvers", "Keep vents / louvers"],
+  ["keep_buttons_recesses", "Keep buttons / recesses"],
+  ["ignore_movable_clips_hooks", "Ignore movable clips / hooks"],
+  ["ignore_logos_text", "Ignore logos / text"],
+  ["flat_base_for_printing", "Flat base for printing"],
+  ["symmetric_lr", "Symmetric L ↔ R"],
+];
+for (const [flag, label] of flagSpecs) {
+  const chip = makeEl("button");
+  chip.className = "cad-flag-chip";
+  chip.dataset.flag = flag;
+  chip.dataset.label = label;
+  chip.textContent = label;
+  chip.setAttribute("aria-pressed", "false");
+  els.cadFeatureFlagsGroup.appendChild(chip);
+}
+reg("btnAddCadMeasurement", "button");
+reg("cadMeasurementsList");
+reg("cadMeasurementsError").hidden = true;
+reg("btnResetCadContext", "button");
+reg("cadIncludeScanPhotos", "input");
+reg("cadScanPhotoCount", "select").value = "8";
+reg("cadMeasurementMm", "input");
+reg("cadConfirmScale1to1", "input");
+reg("cadPartName", "input");
+reg("cadMaterial", "select").value = "PETG";
+reg("cadNotes", "textarea");
+reg("cadAiProvider", "select").value = "claude_code";
+reg("cadAiModel", "input");
+reg("cadRequireReview", "input").checked = true;
+reg("btnRunCadAgent", "button");
+
+const document = {
+  getElementById: (id) => els[id] || null,
+  createElement: (tag) => makeEl(tag),
+};
+const sent = [];
+const currentSession = { id: "scan_1" };
+const selectedCadAdapter = "solidcraft";
+const withButtonBusy = (_btn, _label, fn) => fn();
+const projectFetch = async (url, init) => {
+  sent.push([url, JSON.parse(init.body)]);
+  return { ok: true, json: async () => ({ job_id: "j1" }) };
+};
+const handleCadAgentForbidden = () => false;
+const renderCadJobDetail = () => {};
+const fetchCadAgentStatus = async () => {};
+const selectCadAgentJob = async () => {};
+const showToast = () => {};
+""" + block.group(0) + r"""
+(async () => {
+  const runSubmit = async () => { await els.btnRunCadAgent.dispatch("click"); };
+  const goalBtns = els.cadGoalGroup.querySelectorAll('button[role="radio"]');
+  const flagChips = els.cadFeatureFlagsGroup.querySelectorAll(".cad-flag-chip");
+
+  // (a) Default/empty state omits cad_context completely from POST payload
+  await runSubmit();
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0][0], "/api/cad-agent/run");
+  assert.strictEqual("cad_context" in sent[0][1], false);
+
+  // (c) Toggling flag chip sets aria-pressed, prefixes "✓ ", and updates live badge count
+  flagChips[0].dispatch("click");
+  assert.strictEqual(flagChips[0].getAttribute("aria-pressed"), "true");
+  assert.strictEqual(flagChips[0].textContent, "✓ Keep vents / louvers");
+  assert.strictEqual(els.cadContextBadge.hidden, false);
+  assert.strictEqual(els.cadContextBadge.textContent, "1 set");
+
+  // (b) Switching goal (click + ArrowRight / ArrowLeft) updates aria-checked, hint, and preserves flags
+  goalBtns[1].dispatch("click");
+  assert.strictEqual(goalBtns[1].getAttribute("aria-checked"), "true");
+  assert.strictEqual(goalBtns[0].getAttribute("aria-checked"), "false");
+  assert.strictEqual(els.cadGoalHint.textContent, CAD_GOAL_HINTS.functional_replacement);
+  assert.strictEqual(cadContextFlags.has("keep_vents_louvers"), true);
+
+  let prevented = false;
+  goalBtns[1].dispatch("keydown", { key: "ArrowRight", preventDefault() { prevented = true; } });
+  assert.strictEqual(prevented, true);
+  assert.strictEqual(goalBtns[2].getAttribute("aria-checked"), "true");
+  assert.strictEqual(els.cadGoalHint.textContent, CAD_GOAL_HINTS.fit_dummy);
+  assert.strictEqual(activeEl, goalBtns[2]);
+
+  goalBtns[2].dispatch("keydown", { key: "ArrowLeft", preventDefault() {} });
+  assert.strictEqual(goalBtns[1].getAttribute("aria-checked"), "true");
+  assert.strictEqual(cadContextFlags.has("keep_vents_louvers"), true);
+
+  // (d) + Add Caliper Dimension creates rows, auto-focuses feature input, disables at 12, re-enables on remove
+  els.btnAddCadMeasurement.dispatch("click");
+  let rows = els.cadMeasurementsList.querySelectorAll(".cad-meas-row");
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(activeEl, rows[0].querySelector(".cad-meas-feature"));
+  for (let i = 1; i < 12; i++) els.btnAddCadMeasurement.dispatch("click");
+  rows = els.cadMeasurementsList.querySelectorAll(".cad-meas-row");
+  assert.strictEqual(rows.length, 12);
+  assert.strictEqual(els.btnAddCadMeasurement.disabled, true);
+  rows[11].querySelector(".cad-meas-remove").dispatch("click");
+  assert.strictEqual(els.cadMeasurementsList.querySelectorAll(".cad-meas-row").length, 11);
+  assert.strictEqual(els.btnAddCadMeasurement.disabled, false);
+
+  // (e) Blank rows dropped silently; half-filled & out-of-range block submit, open drawer, show error
+  sent.length = 0;
+  els.cadContextDrawer.open = false;
+  await runSubmit(); // all 11 rows are blank -> allowed
+  assert.strictEqual(sent.length, 1);
+  assert.deepStrictEqual(sent[0][1].cad_context.critical_measurements, []);
+
+  rows = els.cadMeasurementsList.querySelectorAll(".cad-meas-row");
+  // feature without mm
+  rows[0].querySelector(".cad-meas-feature").value = "Bore ID";
+  rows[0].querySelector(".cad-meas-mm").value = "";
+  sent.length = 0;
+  els.cadContextDrawer.open = false;
+  await runSubmit();
+  assert.strictEqual(sent.length, 0);
+  assert.strictEqual(els.cadContextDrawer.open, true);
+  assert.strictEqual(els.cadMeasurementsError.hidden, false);
+  assert.ok(els.cadMeasurementsError.textContent.length > 0);
+
+  // mm without feature
+  rows[0].querySelector(".cad-meas-feature").value = "";
+  rows[0].querySelector(".cad-meas-mm").value = "12.5";
+  els.cadContextDrawer.open = false;
+  await runSubmit();
+  assert.strictEqual(sent.length, 0);
+  assert.strictEqual(els.cadContextDrawer.open, true);
+  assert.strictEqual(els.cadMeasurementsError.hidden, false);
+
+  // out-of-range low (0.05) and high (6000)
+  for (const badMm of ["0.05", "6000"]) {
+    rows[0].querySelector(".cad-meas-feature").value = "Slot width";
+    rows[0].querySelector(".cad-meas-mm").value = badMm;
+    els.cadContextDrawer.open = false;
+    await runSubmit();
+    assert.strictEqual(sent.length, 0);
+    assert.strictEqual(els.cadContextDrawer.open, true);
+    assert.strictEqual(els.cadMeasurementsError.hidden, false);
+    assert.ok(els.cadMeasurementsError.textContent.includes("0.1"));
+  }
+
+  // (f) Valid populated context submits exact canonical cad_context shape
+  rows[0].querySelector(".cad-meas-feature").value = "Bore ID";
+  rows[0].querySelector(".cad-meas-mm").value = "12.5";
+  els.cadPurpose.value = "Mounts on 22 mm bar";
+  sent.length = 0;
+  await runSubmit();
+  assert.strictEqual(sent.length, 1);
+  assert.deepStrictEqual(sent[0][1].cad_context, {
+    rebuild_goal: "functional_replacement",
+    feature_flags: ["keep_vents_louvers"],
+    critical_measurements: [{ feature: "Bore ID", mm: 12.5 }],
+    part_function: "Mounts on 22 mm bar",
+  });
+
+  // (g) hydrateCadContextFromSession hydrates when clean, does NOT clobber dirty edits; reset resets cleanly
+  const savedCtx = {
+    rebuild_goal: "fit_dummy",
+    feature_flags: ["symmetric_lr", "flat_base_for_printing"],
+    critical_measurements: [{ feature: "Overall width", mm: 44.2 }],
+    part_function: "Clearance check",
+  };
+  cadContextDirty = true;
+  hydrateCadContextFromSession({ last_cad_context: savedCtx });
+  assert.strictEqual(els.cadPurpose.value, "Mounts on 22 mm bar");
+  assert.strictEqual(cadContextGoal, "functional_replacement");
+
+  resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
+  assert.strictEqual(cadContextGoal, "exact_replica");
+  assert.strictEqual(cadContextFlags.size, 0);
+  assert.strictEqual(els.cadPurpose.value, "");
+  assert.strictEqual(els.cadMeasurementsList.querySelectorAll(".cad-meas-row").length, 0);
+  assert.strictEqual(els.cadContextDrawer.open, false);
+  assert.strictEqual(els.cadContextBadge.hidden, true);
+  assert.strictEqual(cadContextDirty, false);
+  assert.strictEqual(goalBtns[0].getAttribute("aria-checked"), "true");
+
+  hydrateCadContextFromSession({ last_cad_context: savedCtx });
+  assert.strictEqual(cadContextGoal, "fit_dummy");
+  assert.strictEqual(els.cadPurpose.value, "Clearance check");
+  assert.deepStrictEqual(Array.from(cadContextFlags).sort(), ["flat_base_for_printing", "symmetric_lr"]);
+  assert.strictEqual(els.cadMeasurementsList.querySelectorAll(".cad-meas-row").length, 1);
+  assert.strictEqual(els.cadMeasurementsList.querySelector(".cad-meas-feature").value, "Overall width");
+  assert.strictEqual(els.cadMeasurementsList.querySelector(".cad-meas-mm").value, "44.2");
+  assert.strictEqual(els.cadContextBadge.hidden, false);
+  assert.strictEqual(els.cadContextBadge.textContent, "4 set");
+  assert.strictEqual(cadContextDirty, false);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_post_job_per_face_accuracy_and_refine_actions() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    face_specs = re.search(r"    const CAD_FACE_SPECS = \[.*?\];", html, re.S)
+    assert face_specs, "Missing CAD_FACE_SPECS"
+    fns = [
+        _extract_js_function(html, name)
+        for name in (
+            "isCadJobRevisable",
+            "buildMissedFacePrompt",
+            "triggerRefineMissedFaces",
+            "renderCadPerFaceAccuracy",
+            "openCadAnnotateModal",
+        )
+    ]
+    _run_node(r"""
+const assert = require("assert");
+
+function makeClassList() {
+  const set = new Set();
+  return {
+    add: (...cs) => cs.forEach((c) => set.add(c)),
+    remove: (...cs) => cs.forEach((c) => set.delete(c)),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return Boolean(force);
+    },
+    contains: (c) => set.has(c),
+  };
+}
+
+function makeEl(tag, id = "") {
+  const el = {
+    tagName: tag.toUpperCase(),
+    id,
+    className: "",
+    type: "",
+    value: "",
+    textContent: "",
+    hidden: false,
+    open: false,
+    style: {},
+    dataset: {},
+    attrs: {},
+    children: [],
+    listeners: {},
+    onclick: null,
+    scrolled: 0,
+    focused: 0,
+    classList: makeClassList(),
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+    dispatch(type, ev = {}) {
+      for (const fn of this.listeners[type] || []) fn({ target: this, currentTarget: this, ...ev });
+    },
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren(...kids) { this.children = [...kids]; },
+    scrollIntoView() { this.scrolled += 1; },
+    focus() { this.focused += 1; },
+  };
+  return el;
+}
+
+const els = {};
+for (const id of [
+  "cadPerFaceBox", "cadPerFaceGrid", "cadPerFaceCaption", "cadPerFaceActions",
+  "btnRefineMissedAreas", "cadContextDrawer", "cadNotes", "cadGoalGroup",
+  "cadAnnotateModal", "cadAnnotateImageSelect", "cadAnnotateJobBadge",
+  "cadAnnotateNotes", "cadAnnotateResultBox", "btnCopyChangePrompt",
+  "btnSubmitCadAnnotation", "cadAnnotateHint",
+]) {
+  els[id] = makeEl("div", id);
+}
+const document = {
+  getElementById: (id) => els[id] || null,
+  createElement: (tag) => makeEl(tag),
+};
+const activeCadJobObj = null;
+const cadAnnState = { job: null, lastPrompt: "", saved: false };
+let loadedRender = null;
+const openModalCalls = [];
+const resetCadAnnotateCanvas = () => {};
+const openModal = (m) => { openModalCalls.push(m.id); };
+const requestCloseCadAnnotate = () => {};
+const loadCadAnnotateRender = (url, name) => { loadedRender = { url, name }; };
+const showToast = () => {};
+""" + face_specs.group(0) + "\n" + "\n".join(fns) + r"""
+// (a) Hidden when job is running or when deviation.per_face_mm is absent/empty
+renderCadPerFaceAccuracy({ id: "j1", status: "running", deviation: { per_face_mm: { top: 0.2 } } });
+assert.strictEqual(els.cadPerFaceBox.style.display, "none");
+renderCadPerFaceAccuracy({ id: "j1", status: "completed", deviation: {} });
+assert.strictEqual(els.cadPerFaceBox.style.display, "none");
+renderCadPerFaceAccuracy({ id: "j1", status: "completed", deviation: { per_face_mm: {} } });
+assert.strictEqual(els.cadPerFaceBox.style.display, "none");
+
+// (b) Renders all 6 faces with exact threshold classes, icons, and descriptive aria-labels
+renderCadPerFaceAccuracy({
+  id: "j2",
+  status: "completed",
+  artifacts: [{ name: "rebuilt_cad_mm_corners.png", url: "/c.png" }, { name: "cad_vs_scan_views.png", url: "/v.png" }],
+  deviation: {
+    grade: "WARN",
+    per_face_mm: { top: 0.9, bottom: 0.2, front: 0.5, back: 2.1, left: null, right: 1.5 },
+  },
+});
+assert.strictEqual(els.cadPerFaceBox.style.display, "flex");
+const chips = els.cadPerFaceGrid.children;
+assert.strictEqual(chips.length, 6);
+const byFace = Object.fromEntries(chips.map((c) => [c.dataset.face, c]));
+assert.deepStrictEqual(
+  chips.map((c) => c.children[0].textContent),
+  ["Top", "Bottom", "Front", "Back", "Left", "Right"],
+);
+assert.ok(byFace.bottom.className.includes("b-pass"));
+assert.strictEqual(byFace.bottom.children[1].textContent, "✓ 0.20 mm");
+assert.ok(byFace.front.className.includes("b-pass"));
+assert.strictEqual(byFace.front.children[1].textContent, "✓ 0.50 mm");
+assert.ok(byFace.top.className.includes("b-warn"));
+assert.strictEqual(byFace.top.children[1].textContent, "! 0.90 mm");
+assert.ok(byFace.right.className.includes("b-warn"));
+assert.strictEqual(byFace.right.children[1].textContent, "! 1.50 mm");
+assert.ok(byFace.back.className.includes("b-fail"));
+assert.strictEqual(byFace.back.children[1].textContent, "✕ 2.10 mm");
+assert.ok(byFace.left.className.includes("b-muted"));
+assert.strictEqual(byFace.left.children[1].textContent, "—");
+for (const c of chips) {
+  assert.ok(c.getAttribute("aria-label").includes(c.children[0].textContent));
+}
+
+// (c) All 6 faces <= 0.50 mm and grade PASS shows caption and hides actions
+renderCadPerFaceAccuracy({
+  id: "j3",
+  status: "completed",
+  deviation: {
+    grade: "PASS",
+    per_face_mm: { top: 0.1, bottom: 0.2, front: 0.3, back: 0.4, left: 0.5, right: 0.25 },
+  },
+});
+assert.strictEqual(els.cadPerFaceCaption.hidden, false);
+assert.strictEqual(els.cadPerFaceCaption.textContent, "All 6 faces within 0.50 mm");
+assert.strictEqual(els.cadPerFaceActions.hidden, true);
+
+// (d) & (f) Revisable job with missed faces opens annotate modal with cad_vs_scan_views.png & worst-first notes
+const revisableJob = {
+  id: "j4",
+  status: "completed",
+  artifacts: [
+    { name: "rebuilt_cad_mm_corners.png", url: "/corners.png" },
+    { name: "cad_vs_scan_views.png", url: "/views.png" },
+  ],
+  deviation: {
+    grade: "FAIL",
+    per_face_mm: { top: 0.9, bottom: 0.2, front: 0.3, back: 2.1, left: 0.1, right: 0.4 },
+  },
+};
+renderCadPerFaceAccuracy(revisableJob);
+assert.strictEqual(els.cadPerFaceActions.hidden, false);
+assert.strictEqual(els.btnRefineMissedAreas.textContent, "✨ Refine Missed Areas");
+els.btnRefineMissedAreas.onclick();
+assert.strictEqual(openModalCalls.length, 1);
+assert.strictEqual(els.cadAnnotateImageSelect.value, "/views.png");
+assert.deepStrictEqual(loadedRender, { url: "/views.png", name: "cad_vs_scan_views.png" });
+assert.ok(els.cadAnnotateNotes.value.includes("Back 2.10 mm, Top 0.90 mm"));
+
+// Clicking individual Warn/Miss chip pre-fills specifically for that face without overwriting existing notes for same job
+els.cadAnnotateNotes.value = "Existing user note";
+const topChip = els.cadPerFaceGrid.children[0];
+assert.strictEqual(topChip.tagName, "BUTTON");
+topChip.dispatch("click");
+assert.strictEqual(els.cadAnnotateNotes.value, "Existing user note");
+
+// When notes are empty for the same job, clicking the chip fills that single face prompt
+els.cadAnnotateNotes.value = "";
+topChip.dispatch("click");
+assert.ok(els.cadAnnotateNotes.value.includes("Top face (0.90 mm off scan)"));
+
+// (e) Failed/non-revisable job shows "Retry with Missed-Face Hints", opens drawer, scrolls, pre-fills #cadNotes
+els.cadContextDrawer.open = false;
+els.cadNotes.value = "";
+els.cadGoalGroup.scrolled = 0;
+renderCadPerFaceAccuracy({
+  id: "j5",
+  status: "failed",
+  artifacts: [{ name: "cad_vs_scan_views.png", url: "/views.png" }],
+  deviation: {
+    grade: "FAIL",
+    per_face_mm: { top: 0.9, bottom: 0.2, front: 0.3, back: 2.1, left: 0.1, right: 0.4 },
+  },
+});
+assert.strictEqual(els.cadPerFaceActions.hidden, false);
+assert.strictEqual(els.btnRefineMissedAreas.textContent, "Retry with Missed-Face Hints");
+els.btnRefineMissedAreas.onclick();
+assert.strictEqual(els.cadContextDrawer.open, true);
+assert.strictEqual(els.cadGoalGroup.scrolled, 1);
+assert.ok(els.cadNotes.value.includes("Back 2.10 mm, Top 0.90 mm"));
+""")
+
+
