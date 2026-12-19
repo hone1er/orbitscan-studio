@@ -224,6 +224,77 @@
   }
 
   // ---------------------------------------------------------------------
+  // Rigid 4×4 alignment transforms (row-major [R | t; 0 | 1] from Studio)
+  // ---------------------------------------------------------------------
+
+  /** Validate and clone a row-major 4×4 proper rigid transform matrix, or return null. */
+  function parseRigid4x4(raw) {
+    if (!Array.isArray(raw) || raw.length !== 4) return null;
+    const m = [];
+    for (let r = 0; r < 4; r++) {
+      const row = raw[r];
+      if (!Array.isArray(row) || row.length !== 4) return null;
+      const outRow = [];
+      for (let c = 0; c < 4; c++) {
+        const v = row[c];
+        if (typeof v !== "number" || !Number.isFinite(v)) return null;
+        outRow.push(v);
+      }
+      m.push(outRow);
+    }
+    if (
+      Math.abs(m[3][0]) > 1e-3 ||
+      Math.abs(m[3][1]) > 1e-3 ||
+      Math.abs(m[3][2]) > 1e-3 ||
+      Math.abs(m[3][3] - 1) > 1e-3
+    ) {
+      return null;
+    }
+    // Check R^T R ≈ I and det(R) ≈ +1 (no reflections or scaling)
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) {
+        const dot = m[0][i] * m[0][j] + m[1][i] * m[1][j] + m[2][i] * m[2][j];
+        const expected = i === j ? 1 : 0;
+        if (Math.abs(dot - expected) >= 1e-2) return null;
+      }
+    }
+    const det =
+      m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+      m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+      m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (Math.abs(det - 1) >= 1e-2) return null;
+    return m;
+  }
+
+  /** Invert a row-major 4×4 rigid transform: [R^T | -R^T t; 0 | 1]. */
+  function invertRigid4x4(m) {
+    const rt = [
+      [m[0][0], m[1][0], m[2][0]],
+      [m[0][1], m[1][1], m[2][1]],
+      [m[0][2], m[1][2], m[2][2]],
+    ];
+    const t = [m[0][3], m[1][3], m[2][3]];
+    const z = (v) => (v === 0 ? 0 : v);
+    return [
+      [z(rt[0][0]), z(rt[0][1]), z(rt[0][2]), z(-(rt[0][0] * t[0] + rt[0][1] * t[1] + rt[0][2] * t[2]))],
+      [z(rt[1][0]), z(rt[1][1]), z(rt[1][2]), z(-(rt[1][0] * t[0] + rt[1][1] * t[1] + rt[1][2] * t[2]))],
+      [z(rt[2][0]), z(rt[2][1]), z(rt[2][2]), z(-(rt[2][0] * t[0] + rt[2][1] * t[1] + rt[2][2] * t[2]))],
+      [0, 0, 0, 1],
+    ];
+  }
+
+  /** Convert a 4×4 row-major matrix to a 16-element column-major array for THREE.Matrix4.fromArray. */
+  function rowMajorToColMajor(m) {
+    const out = new Array(16);
+    for (let col = 0; col < 4; col++) {
+      for (let row = 0; row < 4; row++) {
+        out[col * 4 + row] = m[row][col];
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------
   // State from Studio
   // ---------------------------------------------------------------------
 
@@ -234,5 +305,6 @@
 
   return {
     stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState,
+    parseRigid4x4, invertRigid4x4, rowMajorToColMajor,
   };
 });

@@ -1041,6 +1041,8 @@ def _persist_session_cad_context(sdir: Path, cad_context: Optional[Dict[str, Any
             if isinstance(sdata, dict):
                 sdata["last_cad_context"] = cad_context
                 tmp_meta = meta_path.with_suffix(".tmp")
+                if tmp_meta.is_symlink():
+                    return
                 tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
                 tmp_meta.replace(meta_path)
     except Exception:

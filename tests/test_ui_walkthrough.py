@@ -141,7 +141,13 @@ def test_cad_viewport_model_choice() -> None:
     consts = [re.search(rf"^    const {name} = .*;$", html, re.M) for name in ("acceptedCad", "dimsText")]
     assert all(consts)
     functions = [_extract_js_function(html, name) for name in ("cadJobStlUrl", "isCadJobBusy", "currentCadModel")]
-    js = "\n".join(["let lastDisplayedCadJob = null;", *(c.group(0) for c in consts), *functions])
+    mesh_edit_js = str(INDEX_HTML.parent / "assets" / "mesh_edit_logic.js")
+    js = "\n".join([
+        f"const {{ parseRigid4x4, invertRigid4x4, rowMajorToColMajor }} = require({mesh_edit_js!r});",
+        "let lastDisplayedCadJob = null;",
+        *(c.group(0) for c in consts),
+        *functions,
+    ])
     js += r"""
 const assert = require("assert");
 const dims = { x: 1, y: 2, z: 3 };
@@ -150,7 +156,7 @@ const accepted = { id: "s", cad_rebuild: { stl_url: "/accepted.stl", promoted: t
 const job = { id: "j1", scan_id: "s", status: "completed", promoted: true, revision_count: 2, rebuilt_stl_url: "/job.stl", printability: { extents_mm: dims } };
 
 assert.strictEqual(pick({ id: "s" }, null), null);
-assert.deepStrictEqual(pick(accepted, null), { url: "/accepted.stl", key: "cad:j1:2", rev: 2, label: "CAD Rev #2: 1 × 2 × 3 mm" });
+assert.deepStrictEqual(pick(accepted, null), { url: "/accepted.stl", key: "cad:j1:2", rev: 2, label: "CAD Rev #2: 1 × 2 × 3 mm", scanToCadColMajor: null });
 // The job that produced the accepted CAD is the same model, so showing it loads nothing new
 assert.strictEqual(pick(accepted, job).key, "cad:j1:2");
 // Its STL is moved away during a revision: keep the accepted one, or nothing if there is none
@@ -161,6 +167,14 @@ assert.strictEqual(pick({ id: "s" }, busy), null);
 const held = pick(accepted, { ...job, promoted: false, status: "failed", revision_count: 3 });
 assert.deepStrictEqual([held.url, held.key], ["/job.stl", "cad:j1:3"]);
 assert.ok(held.label.endsWith("not the accepted CAD"));
+// Unpromoted session fallback without a loaded job is also inspectable and extracts inverted rigid transform
+const tf = [[0, -1, 0, 5], [1, 0, 0, -2], [0, 0, 1, 0], [0, 0, 0, 1]];
+const unpromoted = { id: "s", cad_rebuild: { stl_url: "/unp.stl", promoted: false, job_id: "j2", revision_count: 0, dimensions_mm: dims, deviation: { cad_to_scan_transform: tf } } };
+const pickedUnp = pick(unpromoted, null);
+assert.deepStrictEqual([pickedUnp.url, pickedUnp.key], ["/unp.stl", "cad:j2:0"]);
+assert.ok(pickedUnp.label.endsWith("not the accepted CAD"));
+assert.strictEqual(pickedUnp.scanToCadColMajor.length, 16);
+assert.deepStrictEqual(pickedUnp.scanToCadColMajor.slice(12, 16), [2, 5, 0, 1]);
 // Another project's job is ignored
 assert.strictEqual(pick({ id: "other" }, job), null);
 """

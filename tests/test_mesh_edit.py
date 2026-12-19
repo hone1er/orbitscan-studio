@@ -249,3 +249,59 @@ def test_validation_keeps_only_known_fields():
     assert validate_operations(clean) == clean
     point = {"kind": "point", "point": [1, 2, 3], "normal": [0, 1, 0]}
     assert validate_selection({**point, "extra": 1}) == {"kind": "point", "point": [1.0, 2.0, 3.0], "normal": [0.0, 1.0, 0.0]}
+
+
+def test_rigid_transform_js_helpers_and_viewer_wiring():
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    js_path = root / "frontend" / "assets" / "mesh_edit_logic.js"
+    script = f"""
+const assert = require("assert");
+const {{ parseRigid4x4, invertRigid4x4, rowMajorToColMajor }} = require({str(js_path)!r});
+
+const a = -25.21 * Math.PI / 180;
+const c = Math.cos(a), s = Math.sin(a);
+const m = [
+  [c, -s, 0, 3.25],
+  [s, c, 0, -4.5],
+  [0, 0, 1, 0.75],
+  [0, 0, 0, 1],
+];
+const parsed = parseRigid4x4(m);
+assert.ok(parsed);
+const inv = invertRigid4x4(parsed);
+for (let r = 0; r < 4; r++) {{
+  for (let col = 0; col < 4; col++) {{
+    let sum = 0;
+    for (let k = 0; k < 4; k++) sum += parsed[r][k] * inv[k][col];
+    assert.ok(Math.abs(sum - (r === col ? 1 : 0)) < 1e-6);
+  }}
+}}
+const cm = rowMajorToColMajor(inv);
+assert.strictEqual(cm.length, 16);
+assert.strictEqual(cm[12], inv[0][3]);
+assert.strictEqual(cm[13], inv[1][3]);
+assert.strictEqual(cm[14], inv[2][3]);
+assert.strictEqual(cm[15], 1);
+
+// Reject reflection, scale, bad bottom row, booleans, strings, NaN
+assert.strictEqual(parseRigid4x4([[-1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]), null);
+assert.strictEqual(parseRigid4x4([[2,0,0,0],[0,2,0,0],[0,0,2,0],[0,0,0,1]]), null);
+assert.strictEqual(parseRigid4x4([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,2]]), null);
+assert.strictEqual(parseRigid4x4([[true,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]), null);
+assert.strictEqual(parseRigid4x4([["1",0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]), null);
+assert.strictEqual(parseRigid4x4([[NaN,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]), null);
+assert.strictEqual(parseRigid4x4(null), null);
+console.log("RIGID_JS_OK");
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    assert "RIGID_JS_OK" in proc.stdout
+
+    html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert "keepCamera" in html
+    assert "alignedPair" in html
+    assert "preTransform" in html
+    assert "parseRigid4x4" in html
+    assert "shownBox = null;" in html

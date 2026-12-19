@@ -2686,7 +2686,7 @@ def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, An
         return None
     try:
         parsed = json.loads(raw_str)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None

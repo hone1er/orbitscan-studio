@@ -379,3 +379,50 @@ def test_render_scan_photo_sheet_resolution_bump(tmp_path: Path, count: int, exp
     assert res == out_png and out_png.is_file()
     with Image.open(out_png) as img:
         assert img.size == expected_size
+
+
+def test_compare_cad_to_scan_returns_rigid_transform_for_rotated_part(tmp_path: Path) -> None:
+    from backend.mcp_mesh_tools import compare_cad_to_scan
+
+    body = trimesh.creation.box(extents=(64.0, 62.0, 56.0))
+    body.apply_translation((0.0, 0.0, 28.0))
+    boss = trimesh.creation.box(extents=(18.0, 14.0, 12.0))
+    boss.apply_translation((16.0, -14.0, 60.0))
+    notch_tab = trimesh.creation.box(extents=(10.0, 22.0, 16.0))
+    notch_tab.apply_translation((-34.0, 10.0, 18.0))
+    cad_mesh = trimesh.boolean.union([body, boss, notch_tab], engine="manifold")
+
+    # Simulate a scan rotated by +25° yaw and translated off-origin relative to the canonical CAD
+    angle = math.radians(25.0)
+    c, s = math.cos(angle), math.sin(angle)
+    expected_tf = np.array(
+        [
+            [c, -s, 0.0, 7.5],
+            [s, c, 0.0, -4.2],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    scan_mesh = cad_mesh.copy()
+    scan_mesh.apply_transform(expected_tf)
+
+    cad_path = tmp_path / "cad.stl"
+    scan_path = tmp_path / "scan.stl"
+    cad_mesh.export(cad_path)
+    scan_mesh.export(scan_path)
+
+    res = compare_cad_to_scan(str(scan_path), str(cad_path))
+    raw_tf = res.get("cad_to_scan_transform")
+    assert isinstance(raw_tf, list) and len(raw_tf) == 4 and all(len(r) == 4 for r in raw_tf)
+    tf = np.asarray(raw_tf, dtype=np.float64)
+    rot = tf[:3, :3]
+    assert np.allclose(rot.T @ rot, np.eye(3), atol=1e-3)
+    assert np.isclose(np.linalg.det(rot), 1.0, atol=1e-3)
+    assert np.allclose(tf[3, :], [0.0, 0.0, 0.0, 1.0], atol=1e-6)
+
+    verts = np.asarray(cad_mesh.vertices, dtype=np.float64)
+    actual_pts = (verts @ tf[:3, :3].T) + tf[:3, 3]
+    expected_pts = (verts @ expected_tf[:3, :3].T) + expected_tf[:3, 3]
+    max_err = float(np.max(np.linalg.norm(actual_pts - expected_pts, axis=1)))
+    assert max_err < 1.5, f"Expected recovered transform max vertex err < 1.5 mm, got {max_err:.3f} mm"

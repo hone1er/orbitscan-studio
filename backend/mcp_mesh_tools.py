@@ -184,6 +184,7 @@ def _trimmed_svd_icp(
     dst_pts: np.ndarray,
     max_iters: int = 24,
     trim_fraction: float = 0.85,
+    extra_rotations: Optional[Sequence[np.ndarray]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Deterministic multi-start (identity + PCA SO(3) seeds) trimmed SVD ICP returning (4x4 transform, transformed src_pts)."""
     src0 = src_pts.astype(np.float64)
@@ -207,6 +208,18 @@ def _trimmed_svd_icp(
         if np.linalg.det(R_cand) < 0:
             continue
         candidates.append(R_cand)
+    for raw_r in extra_rotations or ():
+        try:
+            r_cand = np.asarray(raw_r, dtype=np.float64)
+            if (
+                r_cand.shape == (3, 3)
+                and np.all(np.isfinite(r_cand))
+                and np.linalg.det(r_cand) > 0.5
+                and np.max(np.abs(r_cand.T @ r_cand - np.eye(3))) < 1e-2
+            ):
+                candidates.append(r_cand)
+        except Exception:
+            continue
 
     # Pick the best initial rotation by trimmed median distance on a fast subsample
     sub = src0[:: max(1, len(src0) // 600)]
@@ -640,11 +653,21 @@ def compare_cad_to_scan(
 
     icp_applied = False
     cad_aligned = cad
+    tf_used = np.eye(4, dtype=np.float64)
     if align_icp:
         sub_n = min(3000, n)
         sub_idx_c = rng.choice(n, size=sub_n, replace=False)
         sub_idx_s = rng.choice(n, size=sub_n, replace=False)
-        tf, _ = _trimmed_svd_icp(cad_pts[sub_idx_c], scan_pts[sub_idx_s])
+        extra_rots: List[np.ndarray] = []
+        try:
+            from backend.cad_detail_vision import compute_canonical_build_transform
+
+            canon_tf, canon_yaw = compute_canonical_build_transform(scan)
+            if abs(canon_yaw) > 0.5:
+                extra_rots.append(np.asarray(canon_tf[:3, :3], dtype=np.float64).T)
+        except Exception:
+            pass
+        tf, _ = _trimmed_svd_icp(cad_pts[sub_idx_c], scan_pts[sub_idx_s], extra_rotations=extra_rots)
         # Only accept ICP transform if it improves or preserves alignment (avoids tiny sampling jitter on already-aligned meshes)
         pre_d = _surface_to_mesh_distances(cad_pts[sub_idx_c[:500]], scan_pts, scan_fidx, scan_tris, k_candidates=4, tree=scan_tree)
         post_pts = (cad_pts[sub_idx_c[:500]] @ tf[:3, :3].T) + tf[:3, 3]
@@ -653,6 +676,7 @@ def compare_cad_to_scan(
             cad_pts = (cad_pts @ tf[:3, :3].T) + tf[:3, 3]
             cad_aligned = cad.copy()
             cad_aligned.apply_transform(tf)
+            tf_used = tf
         icp_applied = True
 
     # H6: Detect open-bottom mat scans (non-watertight scan with no downward-facing bottom surface
@@ -720,6 +744,7 @@ def compare_cad_to_scan(
         "within_025mm_pct": round(within_025, 1),
         "within_050mm_pct": round(within_050, 1),
         "within_100mm_pct": round(within_100, 1),
+        "cad_to_scan_transform": [[round(float(v), 6) for v in row] for row in tf_used.tolist()],
     }
 
 
@@ -989,7 +1014,16 @@ def render_comparison_views(
             rng = np.random.default_rng(42)
             s_pts, _ = _fast_sample_surface(scan, min(3000, max(500, len(scan.faces))), rng)
             c_pts, _ = _fast_sample_surface(cad, min(3000, max(500, len(cad.faces))), rng)
-            tf, _ = _trimmed_svd_icp(c_pts, s_pts)
+            extra_rots: List[np.ndarray] = []
+            try:
+                from backend.cad_detail_vision import compute_canonical_build_transform
+
+                canon_tf, canon_yaw = compute_canonical_build_transform(scan)
+                if abs(canon_yaw) > 0.5:
+                    extra_rots.append(np.asarray(canon_tf[:3, :3], dtype=np.float64).T)
+            except Exception:
+                pass
+            tf, _ = _trimmed_svd_icp(c_pts, s_pts, extra_rotations=extra_rots)
             cad = cad.copy()
             cad.apply_transform(tf)
         except Exception:

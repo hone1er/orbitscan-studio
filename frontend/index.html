@@ -4536,22 +4536,24 @@
         resizeObserver.observe(container);
 
         if (pendingLoad) {
-          const { url, key } = pendingLoad;
+          const { url, ...opts } = pendingLoad;
           pendingLoad = null;
-          load(url, { key });
+          load(url, opts);
         }
       }
 
       /**
        * Show an STL. A model that is already shown or loading is left alone unless `force` is set.
        * `keepView` leaves the camera and the model's place alone, for an edited version of the same part.
+       * `keepCamera` preserves orbit/zoom when switching between versions (and keeps origin too when `alignedPair`).
+       * `preTransform` (column-major 16-element matrix) maps the loaded STL into the comparison frame before framing.
        */
-      function load(rawUrl, { force = false, key = null, keepView = false } = {}) {
+      function load(rawUrl, { force = false, key = null, keepView = false, keepCamera = false, alignedPair = false, preTransform = null } = {}) {
         const path = new URL(rawUrl, location.origin).pathname;
         const modelKey = key || path;
         setEmpty(false);
         if (!scene) {
-          pendingLoad = { url: rawUrl, key };
+          pendingLoad = { url: rawUrl, key, keepView, keepCamera, alignedPair, preTransform };
           return;
         }
         if (!force && loadedKey === modelKey) return;
@@ -4562,15 +4564,21 @@
           cacheBustUrl(path),
           (geom) => {
             if (seq !== loadSeq) { geom.dispose(); return; } // another model or project was opened
+            if (Array.isArray(preTransform) && preTransform.length === 16) {
+              geom.applyMatrix4(new THREE.Matrix4().fromArray(preTransform));
+            }
             geom.computeBoundingBox();
             const { min, max } = geom.boundingBox;
             // A cleaned-up or stitched file can have another origin: then the old place means nothing
-            const stay = keepView && Boolean(shownBox?.intersectsBox(geom.boundingBox));
+            const hadMesh = Boolean(activeMesh && shownBox);
+            const boxesOverlap = Boolean(shownBox?.intersectsBox(geom.boundingBox));
+            const keepOrigin = (keepView || (keepCamera && alignedPair)) && hadMesh && boxesOverlap;
+            const preserveCamera = (keepView && hadMesh && boxesOverlap) || (keepCamera && hadMesh);
             shownBox = geom.boundingBox.clone();
             removeMesh();
             clearMeasurements();
             const size = [max.x - min.x, max.y - min.y, max.z - min.z];
-            if (!stay) stlToView = stlToViewMatrix(min.toArray(), max.toArray());
+            if (!keepOrigin) stlToView = stlToViewMatrix(min.toArray(), max.toArray());
             geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
             geom.computeVertexNormals();
 
@@ -4579,7 +4587,7 @@
             );
             scene.add(activeMesh);
 
-            if (!stay) {
+            if (!preserveCamera) {
               const maxDim = Math.max(...size, 30);
               camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
               controls.target.set(0, size[2] * 0.45, 0);
@@ -4602,6 +4610,8 @@
         loadSeq += 1;
         loadedKey = null;
         pendingLoad = null;
+        shownBox = null;
+        stlToView = null;
         removeMesh();
         clearMeasurements();
         setMeasureMode(false);
@@ -4700,7 +4710,7 @@
       closeMeshEdit();
       scanViewport.load(url, { force: true });
     }
-    const loadSTLIntoCadViewer = (url, force = false, key = null) => cadViewport.load(url, { force, key });
+    const loadSTLIntoCadViewer = (url, force = false, key = null, opts = {}) => cadViewport.load(url, { force, key, ...opts });
 
     function clearStudioMesh() {
       scanViewport.clear();
@@ -4717,7 +4727,10 @@
     // -----------------------------------------------------------------------
     // Editing the scan (docs/MESH_EDIT.md): circle or tap a place, look at the preview, then keep or discard it
     // -----------------------------------------------------------------------
-    const { stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState } = window.OrbitScanMeshEdit;
+    const {
+      stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState,
+      parseRigid4x4, invertRigid4x4, rowMajorToColMajor,
+    } = window.OrbitScanMeshEdit;
     const TAP_SLOP_PX = 6;
     const HINTS = {
       tap: "Tap the model where you want something changed. Drag to turn it.",
@@ -5314,14 +5327,38 @@
       const isAcceptedJob = Boolean(cad && job && cad.job_id === job.id && job.promoted !== false);
       // While a revision runs, Studio moves the job's STL away, so keep showing the accepted one
       const jobUrl = job && !isAcceptedJob && !isCadJobBusy(job) ? cadJobStlUrl(job) : null;
-      const toModel = (url, jobId, rev, dims, note) => ({
-        url, key: `cad:${jobId}:${rev}`, rev,
-        label: dims ? `CAD${rev > 0 ? ` Rev #${rev}` : ""}: ${dimsText(dims)} mm${note}` : "Parametric CAD (1:1 mm)",
-      });
+      const toModel = (url, jobId, rev, dims, note, rawTf) => {
+        const parsed = parseRigid4x4(rawTf);
+        const scanToCadColMajor = parsed ? rowMajorToColMajor(invertRigid4x4(parsed)) : null;
+        return {
+          url, key: `cad:${jobId}:${rev}`, rev,
+          label: dims ? `CAD${rev > 0 ? ` Rev #${rev}` : ""}: ${dimsText(dims)} mm${note}` : "Parametric CAD (1:1 mm)",
+          scanToCadColMajor,
+        };
+      };
       if (jobUrl) {
-        return toModel(jobUrl, job.id, Number(job.revision_count || 0), job.printability?.extents_mm, " · not the accepted CAD");
+        const fallbackTf = s?.cad_rebuild?.job_id === job.id ? s.cad_rebuild?.deviation?.cad_to_scan_transform : null;
+        return toModel(
+          jobUrl, job.id, Number(job.revision_count || 0), job.printability?.extents_mm, " · not the accepted CAD",
+          job.deviation?.cad_to_scan_transform || fallbackTf
+        );
       }
-      return cad ? toModel(cad.stl_url, cad.job_id, Number(cad.revision_count || 0), cad.dimensions_mm, "") : null;
+      if (cad) {
+        const jobTf = isAcceptedJob ? job?.deviation?.cad_to_scan_transform : null;
+        return toModel(
+          cad.stl_url, cad.job_id, Number(cad.revision_count || 0), cad.dimensions_mm, "",
+          cad.deviation?.cad_to_scan_transform || jobTf
+        );
+      }
+      const unpromoted = s?.cad_rebuild?.stl_url ? s.cad_rebuild : null;
+      if (unpromoted && (!job || !isCadJobBusy(job))) {
+        const jobTf = job && job.id === unpromoted.job_id ? job.deviation?.cad_to_scan_transform : null;
+        return toModel(
+          unpromoted.stl_url, unpromoted.job_id, Number(unpromoted.revision_count || 0), unpromoted.dimensions_mm, " · not the accepted CAD",
+          unpromoted.deviation?.cad_to_scan_transform || jobTf
+        );
+      }
+      return null;
     }
 
     function syncCadViewportFromSession(s, force = false) {
@@ -5333,10 +5370,17 @@
         return;
       }
       syncViewerModelToggleUI(true, cad.rev);
+      const keepCamera = cadViewport.hasMesh();
+      const scanToCad = cad.scanToCadColMajor || null;
+      const alignedPair = Boolean(scanToCad);
       const scan = viewerModelMode === "scan" ? scanModel(s) : null;
       document.getElementById("cadViewerDimsHud").textContent = (scan || cad).label;
-      if (scan) loadSTLIntoCadViewer(scan.url, force, scan.key);
-      else loadSTLIntoCadViewer(cad.url, force, cad.key);
+      if (scan) {
+        const scanKey = scanToCad ? `${scan.key}|aligned:${cad.key}` : scan.key;
+        loadSTLIntoCadViewer(scan.url, force, scanKey, { keepCamera, alignedPair, preTransform: scanToCad });
+      } else {
+        loadSTLIntoCadViewer(cad.url, force, cad.key, { keepCamera, alignedPair, preTransform: null });
+      }
     }
 
     [["btnViewCadModel", "cad"], ["btnViewScanModel", "scan"]].forEach(([id, mode]) => {
