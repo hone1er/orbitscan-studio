@@ -18,6 +18,14 @@ import trimesh
 from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial import cKDTree
 
+from backend.cad_detail_vision import (
+    compute_canonical_build_transform,
+    compute_per_face_deviation,
+    extract_detail_features,
+    format_detail_features,
+    format_per_face_deviation,
+    render_scan_vs_cad_6x3,
+)
 from backend.mcp_mesh_tools import (
     _fast_sample_surface,
     _load_trimesh,
@@ -62,14 +70,20 @@ _VIEW_TITLES = {
 
 
 def build_frame_offset(mesh: trimesh.Trimesh) -> np.ndarray:
-    """The point of the mesh that becomes (0, 0, 0) in the build frame."""
+    """The point of the mesh that becomes (0, 0, 0) in the build frame (translation-only, backwards-compatible)."""
     lo, hi = np.asarray(mesh.bounds, dtype=np.float64)
     return np.array([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]])
 
 
+def build_frame_transform(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Canonical 4x4 build-frame transform (yaw-aligned walls, longest XY axis along X, XY centred, Z_min = 0)."""
+    tf, _ = compute_canonical_build_transform(mesh)
+    return tf
+
+
 def load_in_build_frame(mesh_path: str | Path) -> trimesh.Trimesh:
     mesh = _load_trimesh(mesh_path).copy()
-    mesh.apply_translation(-build_frame_offset(mesh))
+    mesh.apply_transform(build_frame_transform(mesh))
     return mesh
 
 
@@ -158,25 +172,13 @@ def render_reference_views(mesh_path: str | Path, out_png: Path) -> Path:
 
 
 def render_scan_vs_cad(scan_path: str | Path, cad_path: str | Path, out_png: Path) -> Path:
-    """The scan above and the CAD below, from the same sides and at the same scale.
+    """All 6 views (front, right, back, left, top, bottom) x 3 rows: SCAN, YOUR CAD, and SIGNED ERROR heatmap.
 
     The CAD is drawn exactly where the script put it, so a part built backwards or on its side looks wrong.
     """
     scan = load_in_build_frame(scan_path)
     cad = _load_trimesh(cad_path)
-    bounds = np.asarray(scan.bounds, dtype=np.float64)
-    centre = bounds.mean(axis=0)
-    size = float(max(np.max(scan.extents), np.max(cad.extents))) * 1.05
-    cell = 440
-    views = ("front", "right", "back", "top")
-    img = Image.new("RGB", (cell * len(views), cell * 2), _BG)
-    for row, (mesh, rgb, name) in enumerate(((scan, _SCAN_RGB, "SCAN"), (cad, _CAD_RGB, "YOUR CAD"))):
-        for col, view in enumerate(views):
-            x, y = col * cell, row * cell
-            img = _draw_view(img, mesh, rgb, view, f"{name}: {view}",
-                             (x + 3, y + 3, x + cell - 3, y + cell - 3), centre, size)
-    img.save(out_png, format="PNG")
-    return out_png
+    return render_scan_vs_cad_6x3(scan, cad, out_png)
 
 
 def _section_loops(mesh: trimesh.Trimesh, axis: int, position: float) -> List[np.ndarray]:
@@ -229,20 +231,23 @@ def render_sections(mesh_path: str | Path, out_png: Path) -> Path:
 
 
 def describe_geometry(mesh_path: str | Path, circular_features: Optional[List[Dict[str, Any]]] = None) -> str:
-    """The scan's measured shape as text, in the build frame."""
+    """The scan's measured shape as text, in the canonical build frame."""
     raw = _load_trimesh(mesh_path)
-    offset = build_frame_offset(raw)
-    mesh = load_in_build_frame(mesh_path)
+    tf, yaw_deg = compute_canonical_build_transform(raw)
+    mesh = raw.copy()
+    mesh.apply_transform(tf)
     ext = [float(v) for v in mesh.extents]
     names = "XYZ"
     lines = [
         "## Measured shape (millimetres)",
-        "Build the model in this frame: centred on X and Y, bottom at Z = 0. "
-        "The attached pictures and every number in this section use it.",
+        "Build the model in this canonical frame: walls aligned to X/Y, longest XY axis along X, "
+        "centred on X and Y, bottom at Z = 0. The attached pictures and every number in this section use it.",
         f"- Size: X {ext[0]:.1f}, Y {ext[1]:.1f}, Z {ext[2]:.1f}",
         f"- Volume: {abs(float(mesh.volume)) / 1000.0:.1f} cm3" if mesh.is_watertight else "- Volume: unknown (open mesh)",
-        "- Cuts through the part (outer outline first, then up to 4 more loops, which are holes or separate pieces):",
     ]
+    if abs(yaw_deg) > 0.1:
+        lines.append(f"- Canonical yaw alignment applied: {yaw_deg:+.1f}° around Z (eliminates scan rotation skew)")
+    lines.append("- Cuts through the part (outer outline first, then up to 4 more loops, which are holes or separate pieces):")
     for axis in (2, 1, 0):
         u, v = (i for i in range(3) if i != axis)
         for pos in _section_positions(mesh, axis, 6 if axis == int(np.argmax(ext)) else 4):
@@ -255,13 +260,20 @@ def describe_geometry(mesh_path: str | Path, circular_features: Optional[List[Di
             lines.append(f"  - {names[axis]} = {pos:.1f}: " + (" | ".join(parts) if parts else "nothing"))
     if circular_features:
         lines.append("- Round holes and bosses found (vertical axis):")
+        rot = tf[:3, :3]
+        trans = tf[:3, 3]
         for feat in circular_features[:12]:
             cx, cy = feat["center_xy_mm"]
             z0, z1 = feat["z_range_mm"]
+            p0 = rot @ np.array([cx, cy, z0], dtype=np.float64) + trans
+            p1 = rot @ np.array([cx, cy, z1], dtype=np.float64) + trans
             lines.append(
-                f"  - {feat['kind']}: diameter {feat['diameter_mm']}, centre X {cx - offset[0]:.1f} Y {cy - offset[1]:.1f}, "
-                f"seen from Z {z0 - offset[2]:.1f} to {z1 - offset[2]:.1f}"
+                f"  - {feat['kind']}: diameter {feat['diameter_mm']}, centre X {p0[0]:.1f} Y {p0[1]:.1f}, "
+                f"seen from Z {p0[2]:.1f} to {p1[2]:.1f}"
             )
+    detail_text = format_detail_features(extract_detail_features(mesh))
+    if detail_text:
+        lines.append(detail_text)
     lines.append(
         "Model the shape in the pictures and measurements. The part name is only a label: "
         "never add or place a feature because the name suggests it."
@@ -269,20 +281,29 @@ def describe_geometry(mesh_path: str | Path, circular_features: Optional[List[Di
     return "\n".join(lines)
 
 
-def _worst_regions(points: np.ndarray, distances: np.ndarray, bounds: np.ndarray, limit: int) -> List[str]:
-    """Where the error is, as boxes a script author can act on."""
+def _worst_regions(
+    points: np.ndarray,
+    distances: np.ndarray,
+    bounds: np.ndarray,
+    limit: int,
+    *,
+    grid_n: int = 6,
+    threshold_mm: float = 0.4,
+    min_pts: int = 8,
+) -> List[str]:
+    """Where the error is, as 6x6x6 boxes a script author can act on."""
     lo, hi = bounds
     span = np.maximum(hi - lo, 1e-6)
-    cells = np.clip(((points - lo) / span * 4).astype(int), 0, 3)
+    cells = np.clip(((points - lo) / span * grid_n).astype(int), 0, grid_n - 1)
     found: List[Tuple[float, str]] = []
     for cell in np.unique(cells, axis=0):
         mask = np.all(cells == cell, axis=1)
-        if int(mask.sum()) < 12:
+        if int(mask.sum()) < min_pts:
             continue
         typical = float(np.median(distances[mask]))
-        if typical < 1.0:
+        if typical < threshold_mm:
             continue
-        a, b = lo + cell * span / 4, lo + (cell + 1) * span / 4
+        a, b = lo + cell * span / grid_n, lo + (cell + 1) * span / grid_n
         where = ", ".join(f"{n} {a[i]:.0f}..{b[i]:.0f}" for i, n in enumerate("XYZ"))
         found.append((typical, f"  - {where}: about {typical:.1f} mm off"))
     found.sort(key=lambda item: item[0], reverse=True)
@@ -294,8 +315,8 @@ def describe_mismatch(scan_path: str | Path, cad_path: str | Path, deviation: Di
     scan = load_in_build_frame(scan_path)
     cad = _load_trimesh(cad_path)
     rng = np.random.default_rng(7)
-    scan_pts, scan_fi = _fast_sample_surface(scan, 6000, rng)
-    cad_pts, cad_fi = _fast_sample_surface(cad, 6000, rng)
+    scan_pts, scan_fi = _fast_sample_surface(scan, 8000, rng)
+    cad_pts, cad_fi = _fast_sample_surface(cad, 8000, rng)
     to_cad = _surface_to_mesh_distances(scan_pts, cad_pts, cad_fi, cad.triangles, tree=cKDTree(cad_pts))
     to_scan = _surface_to_mesh_distances(cad_pts, scan_pts, scan_fi, scan.triangles, tree=cKDTree(scan_pts))
 
@@ -309,14 +330,21 @@ def describe_mismatch(scan_path: str | Path, cad_path: str | Path, deviation: Di
         f"- Scan occupies: {size(scan)}",
         f"- Your CAD occupies: {size(cad)}",
     ]
-    missing = _worst_regions(scan_pts, to_cad, np.asarray(scan.bounds), 8)
-    extra = _worst_regions(cad_pts, to_scan, np.asarray(cad.bounds), 8)
+    missing = _worst_regions(scan_pts, to_cad, np.asarray(scan.bounds), 10)
+    extra = _worst_regions(cad_pts, to_scan, np.asarray(cad.bounds), 10)
     if missing:
         lines += ["- Scan surface your CAD is missing or has in the wrong place:", *missing]
     if extra:
         lines += ["- CAD surface that is not on the scan:", *extra]
+    per_face = compute_per_face_deviation(
+        scan,
+        cad,
+        precomputed=(scan_pts, scan_fi, to_cad, cad_pts, cad_fi, to_scan),
+    )
+    lines.append(format_per_face_deviation(per_face))
     lines.append(
-        "In the attached comparison the scan is the top row and your CAD the bottom row, from the same sides. "
+        "In the attached 6-view comparison, Row 1 is SCAN, Row 2 is YOUR CAD, and Row 3 is SIGNED ERROR "
+        "(Blue = CAD missing material, Red = CAD excess material, Green = within ±0.5 mm). "
         "Check first that the part faces the right way and is not upside down, then fix the largest errors."
     )
     return "\n".join(lines)
@@ -549,7 +577,7 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
     if not selected:
         return None
     cols = 2 if len(selected) <= 4 else 3 if len(selected) <= 9 else 4
-    tile_w, tile_h = (520, 390) if len(selected) <= 9 else (480, 360)
+    tile_w, tile_h = (640, 480) if len(selected) <= 8 else (520, 390) if len(selected) <= 9 else (480, 360)
     header = 28
     sheet = Image.new("RGB", (cols * tile_w, math.ceil(len(selected) / cols) * tile_h), _BG)
     draw = ImageDraw.Draw(sheet)
@@ -560,7 +588,7 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
         draw.rectangle((x + 2, y + 2, x + tile_w - 3, y + tile_h - 3), fill=_PANEL, outline=_LINE)
         draw.text((x + 10, y + 5), str(photo["label"]), fill=_TEXT, font=font)
         try:
-            rgb, _ = load_image_rgb_and_exif(photo["path"], max_decode_dim=900)
+            rgb, _ = load_image_rgb_and_exif(photo["path"], max_decode_dim=1200)
         except Exception:
             draw.text((x + 10, y + header + 10), "This photo could not be read", fill=_TEXT, font=font)
             continue

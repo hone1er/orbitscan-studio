@@ -52,8 +52,8 @@ def test_feedback_shows_a_part_built_backwards(tmp_path: Path) -> None:
 
     text = cad_vision.describe_mismatch(scan, cad, {"p95_mm": 9.0, "max_mm": 20.0})
     missing, extra = text.split("- CAD surface that is not on the scan:")
-    assert "X -30..-15" in missing, "the missing upright is on the -X side"
-    assert "X 15..30" in extra, "the extra upright is on the +X side"
+    assert "X -30..-20" in missing, "the missing upright is on the -X side"
+    assert "X 20..30" in extra, "the extra upright is on the +X side"
 
 
 
