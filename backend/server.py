@@ -3894,6 +3894,8 @@ async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...
     """
     data = _load_session(session_id)
     out_dir = _session_dir(session_id) / "output"
+    if out_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid model file")
     version = str(payload.get("version") or "").strip().lower()
     if version in ("", "best"):
         best = _compute_pipeline_handoff(session_id, data)["best_stl"]
@@ -3909,7 +3911,12 @@ async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...
     stl = out_dir / filename
     if stl.is_symlink():
         raise HTTPException(status_code=400, detail="Invalid model file")
-    if not stl.is_file():
+    try:
+        safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+        safe_stl = ensure_within_dir(safe_out_dir, stl)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid model file") from exc
+    if not safe_stl.is_file():
         raise HTTPException(status_code=404, detail="Requested model version is not available.")
     if not has_real_size(data):
         raise HTTPException(
@@ -3917,7 +3924,7 @@ async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...
         )
     result = await asyncio.to_thread(
         launch_3mf_in_slicer,
-        ensure_within_dir(out_dir, stl),
+        safe_stl,
         slicer_id=str(payload.get("slicer") or "auto"),
     )
     return {**result, "stl_url": f"/api/sessions/{session_id}/artifacts/{filename}", "source": source}
@@ -3987,11 +3994,16 @@ async def revert_session_cad_cleanup(session_id: str) -> Dict:
     _load_session(session_id)
     out_dir = _session_dir(session_id) / "output"
     cleaned = out_dir / "print_ready_cad_mm.stl"
-    # Checked before the path is resolved: a link could otherwise lead to the scan and delete that instead.
-    if cleaned.is_symlink():
-        raise HTTPException(status_code=400, detail="Invalid model file")
     async with hub.session_lock(session_id):
-        ensure_within_dir(out_dir, cleaned).unlink(missing_ok=True)
+        # Checked under session_lock before resolution: prevents TOCTOU swaps or symlinked output/files deleting the scan.
+        if out_dir.is_symlink() or cleaned.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid model file")
+        try:
+            safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+            safe_cleaned = ensure_within_dir(safe_out_dir, cleaned)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid model file") from exc
+        safe_cleaned.unlink(missing_ok=True)
         data = _load_session(session_id)
         data.pop("cad_cleanup", None)
         _save_session(session_id, data)
@@ -5558,13 +5570,13 @@ async def websocket_endpoint(
                     },
                     roles={"single", "studio"},
                 )
-            elif mtype == "set_torch":
+            elif mtype == "set_torch" and meta.get("role") == "studio":
                 await hub.broadcast(
                     session_id,
                     {"type": "set_torch", "enabled": bool(msg.get("enabled", False))},
                     roles={"single"},
                 )
-            elif mtype == "set_zoom":
+            elif mtype == "set_zoom" and meta.get("role") == "studio":
                 zoom = _parse_zoom(msg.get("zoom"), 0.5, 10.0)
                 if zoom is not None:
                     await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})

@@ -512,3 +512,66 @@ def test_handheld_tilt_and_yaw_labeling(tmp_path: Path) -> None:
     ]
     picked_jitter = select_representative_scan_photos(tmp_path, {"frames": jitter_yaw}, 4)
     assert all("Yaw" not in p["label"] for p in picked_jitter)
+
+
+def test_non_studio_ws_client_cannot_relay_torch_or_zoom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server_mod, "SCANS_DIR", tmp_path)
+    with TestClient(server_mod.app, client=("127.0.0.1", 50000)) as client:
+        sid = client.post("/api/sessions", json={"name": "WsRelay"}).json()["id"]
+        with (
+            client.websocket_connect(f"/ws/{sid}?role=single&device_name=Phone1") as phone1,
+            client.websocket_connect(f"/ws/{sid}?role=single&device_name=Phone2") as phone2,
+            client.websocket_connect(f"/ws/{sid}?role=studio") as studio,
+        ):
+            # Drain initial devices_updated broadcasts on each client.
+            for _ in range(3):
+                assert phone1.receive_json()["type"] == "devices_updated"
+            for _ in range(2):
+                assert phone2.receive_json()["type"] == "devices_updated"
+            assert studio.receive_json()["type"] == "devices_updated"
+
+            phone1.send_json({"type": "set_torch", "enabled": True})
+            phone1.send_json({"type": "set_zoom", "zoom": 2.5})
+
+            studio.send_json({"type": "set_torch", "enabled": False})
+            studio.send_json({"type": "set_zoom", "zoom": 1.5})
+
+            assert phone2.receive_json() == {"type": "set_torch", "enabled": False}
+            assert phone2.receive_json() == {"type": "set_zoom", "zoom": 1.5}
+            assert phone1.receive_json() == {"type": "set_torch", "enabled": False}
+            assert phone1.receive_json() == {"type": "set_zoom", "zoom": 1.5}
+
+
+def test_cad_cleanup_and_open_in_slicer_reject_symlinked_output_dir(cleaned_project, tmp_path: Path) -> None:
+    client, base, out, opened = cleaned_project
+    outside = tmp_path / "outside_dir"
+    out.rename(outside)
+    out.symlink_to(outside, target_is_directory=True)
+
+    assert client.delete(f"{base}/cad-cleanup").status_code == 400
+    assert (outside / "print_ready_cad_mm.stl").is_file()
+
+    assert client.post(f"{base}/open-in-slicer", json={"version": "scan"}).status_code == 400
+    assert client.post(f"{base}/open-in-slicer", json={"version": "best"}).status_code == 400
+    assert opened == []
+
+
+def test_cad_cleanup_and_open_in_slicer_return_400_on_path_escape(
+    cleaned_project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, base, out, opened = cleaned_project
+    orig_ensure = server_mod.ensure_within_dir
+
+    def fake_ensure(base_dir: Path, target: Path) -> Path:
+        if target.name == "output" or target.suffix == ".stl":
+            raise ValueError("Path escapes allowed directory")
+        return orig_ensure(base_dir, target)
+
+    monkeypatch.setattr(server_mod, "ensure_within_dir", fake_ensure)
+
+    assert client.delete(f"{base}/cad-cleanup").status_code == 400
+    assert (out / "print_ready_cad_mm.stl").is_file()
+
+    assert client.post(f"{base}/open-in-slicer", json={"version": "scan"}).status_code == 400
+    assert opened == []
