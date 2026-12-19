@@ -614,6 +614,7 @@
       backdrop-filter: blur(10px);
     }
     .modal-backdrop.show { display: flex; }
+    body:has(.modal-backdrop.show) { overflow: hidden; }
     .modal-backdrop:focus, .modal-backdrop:focus-visible { outline: none; }
     .modal-card {
       background: var(--card); border: 1px solid var(--border-hi); border-radius: 18px;
@@ -10417,7 +10418,8 @@
       try {
         const query = printKitQuery();
         const res = await fetch(`/api/printers/kits?${query}`);
-        if (!res.ok || seq !== _printKitsReqSeq) return;
+        if (seq !== _printKitsReqSeq) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (seq !== _printKitsReqSeq) return;
         lastPrintKitsResponse = data;
@@ -12841,7 +12843,7 @@
         ? [`Pin #${i + 1} on the picture is the dot at px [${st.pts[0].map(Math.round).join(", ")}].`] : []);
       const payload = {
         base_image: cadAnnState.baseName || "",
-        instructions: notes && pins.length ? `${notes}\n\n${pins.join("\n")}` : notes,
+        instructions: [notes, pins.join("\n")].filter(Boolean).join("\n\n"),
         annotated_png_base64: (hasMarks && canvas && canvas.width > 0) ? canvas.toDataURL("image/png") : "",
       };
       const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/request-changes`, {

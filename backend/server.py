@@ -2646,6 +2646,81 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
     return data
 
 
+_FRAME_META_MAX_BYTES = 4096
+_FRAME_META_MAX_KEYS = 32
+_FRAME_META_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
+_FRAME_META_MAX_STR_LEN = 64
+_MOTION_META_STR_KEYS = frozenset(
+    {"source", "reference_frame", "orientation", "device_orientation", "capture_mode", "quality"}
+)
+_MOTION_META_BOOL_KEYS = frozenset(
+    {"valid", "calibrated", "heading_valid", "is_stable", "stationary"}
+)
+_CAMERA_META_STR_KEYS = frozenset(
+    {
+        "lens",
+        "lens_type",
+        "camera_position",
+        "device_type",
+        "focus_mode",
+        "exposure_mode",
+        "white_balance_mode",
+        "color_space",
+        "capture_mode",
+        "source",
+        "format",
+        "orientation",
+    }
+)
+_CAMERA_META_BOOL_KEYS = frozenset(
+    {"ae_locked", "af_locked", "torch_on", "flash_fired", "has_depth", "stabilized", "hdr"}
+)
+
+
+def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, Any]]:
+    """Parse and sanitize bounded JSON frame metadata from upload form fields."""
+    if not raw or not isinstance(raw, str) or len(raw.encode("utf-8")) > _FRAME_META_MAX_BYTES:
+        return None
+    raw_str = raw.strip()
+    if not raw_str:
+        return None
+    try:
+        parsed = json.loads(raw_str)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if kind == "motion":
+        str_keys, bool_keys = _MOTION_META_STR_KEYS, _MOTION_META_BOOL_KEYS
+    else:
+        str_keys, bool_keys = _CAMERA_META_STR_KEYS, _CAMERA_META_BOOL_KEYS
+    clean: Dict[str, Any] = {}
+    for k, v in parsed.items():
+        if len(clean) >= _FRAME_META_MAX_KEYS:
+            break
+        if not isinstance(k, str) or not _FRAME_META_KEY_RE.fullmatch(k):
+            continue
+        if isinstance(v, bool):
+            if k in bool_keys:
+                clean[k] = v
+        elif isinstance(v, (int, float)):
+            try:
+                fv = float(v)
+            except OverflowError:
+                continue
+            if not math.isfinite(fv) or abs(fv) > 1e9:
+                continue
+            clean[k] = int(v) if isinstance(v, int) else round(fv, 4)
+        elif isinstance(v, str) and k in str_keys:
+            sv = v.strip()
+            if not sv or len(sv) > _FRAME_META_MAX_STR_LEN:
+                continue
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in sv):
+                continue
+            clean[k] = sv
+    return clean or None
+
+
 def _validate_upload_id(raw: str) -> str:
     """Phone-generated unique ID per photo; lets the phone safely resend when it never saw our reply."""
     upload_id = (raw or "").strip()
@@ -2669,9 +2744,21 @@ async def upload_frame(
     capture_skew_ms: float = Form(0.0),
     depth_file: Optional[UploadFile] = File(None),
     depth_meta: Optional[str] = Form(None),
+    motion_meta: Optional[str] = Form(None),
+    camera_meta: Optional[str] = Form(None),
     upload_id: str = Form(""),
 ) -> Dict:
-    args = (session_id, file, pair_id, device_name, capture_skew_ms, depth_file, depth_meta)
+    args = (
+        session_id,
+        file,
+        pair_id,
+        device_name,
+        capture_skew_ms,
+        depth_file,
+        depth_meta,
+        motion_meta,
+        camera_meta,
+    )
     safe_upload_id = _validate_upload_id(upload_id)
     if not safe_upload_id:
         return await _ingest_frame(*args)
@@ -2688,6 +2775,8 @@ async def _ingest_frame(
     capture_skew_ms: float,
     depth_file: Optional[UploadFile],
     depth_meta: Optional[str],
+    motion_meta: Optional[str] = None,
+    camera_meta: Optional[str] = None,
     *,
     upload_id: str = "",
 ) -> Dict:
@@ -2718,6 +2807,9 @@ async def _ingest_frame(
         await asyncio.to_thread(depth_json_path.write_text, depth_meta)
         has_native_depth = True
 
+    parsed_motion_meta = _parse_frame_meta(motion_meta, kind="motion")
+    parsed_camera_meta = _parse_frame_meta(camera_meta, kind="camera")
+
     # Single-pass decode: generates thumbnail AND runs fast ArUco + optical analysis in one read!
     analysis = await asyncio.to_thread(
         analyze_frame,
@@ -2742,6 +2834,10 @@ async def _ingest_frame(
     }
     if upload_id:
         frame_record["upload_id"] = upload_id
+    if parsed_motion_meta:
+        frame_record["motion_meta"] = parsed_motion_meta
+    if parsed_camera_meta:
+        frame_record["camera_meta"] = parsed_camera_meta
 
     # Serialize session.json read-modify-write under per-session lock so concurrent burst/focus uploads never clobber!
     async with hub.session_lock(session_id):

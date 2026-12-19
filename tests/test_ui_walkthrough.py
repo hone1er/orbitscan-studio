@@ -1003,3 +1003,146 @@ const scan = best("metrology", "calibrated_part_mm.stl"), cleaned = best("cad_cl
   assert.strictEqual(downloads.at(-1), art("print_ready_cad_mm.stl"));
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
+
+
+def test_modal_scroll_lock_css() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    css = html[: html.index("</style>")]
+    assert "body:has(.modal-backdrop.show) { overflow: hidden; }" in css
+
+
+def test_cad_annotation_pin_only_submission() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    handler = re.search(
+        r'    document\.getElementById\("btnSubmitCadAnnotation"\)\?\.addEventListener\(.*?\n    \}\)\);\n',
+        html,
+        re.S,
+    )
+    assert handler, "missing btnSubmitCadAnnotation click handler"
+    _run_node(r"""
+const assert = require("assert");
+const els = {}, sent = [], toasts = [];
+const makeEl = () => ({
+  value: "", width: 1200, height: 900, textContent: "", style: {}, on: {},
+  addEventListener(type, fn) { this.on[type] = fn; },
+  toDataURL: () => "data:image/png;base64,abc",
+  scrollIntoView: () => {},
+});
+const document = { getElementById: (id) => (els[id] ??= makeEl()) };
+const cadAnnState = { job: { id: "j1" }, baseName: "render.png", strokes: [], lastPrompt: "", saved: false };
+const activeCadJobObj = null;
+const isCadAnnotatePin = (st) => st.pts && st.pts.length === 1;
+const withButtonBusy = (_btn, _label, fn) => fn();
+const projectFetch = async (url, init) => {
+  sent.push([url, JSON.parse(init.body)]);
+  return { ok: true, json: async () => ({ mode: "live_t3", revision: 1, change_prompt: "ok", markup_report: { callout_count: 1 } }) };
+};
+const handleCadAgentForbidden = () => false;
+const renderCadJobDetail = () => {};
+const closeCadAnnotateModal = () => {};
+const selectCadAgentJob = async () => {};
+const showToast = (title, body, tone) => toasts.push({ title, body, tone });
+""" + handler.group(0) + r"""
+(async () => {
+  const notes = document.getElementById("cadAnnotateNotes");
+  const submit = () => els.btnSubmitCadAnnotation.on.click({ currentTarget: {} });
+
+  // Pin-only submission sends pin descriptions in instructions
+  notes.value = "   ";
+  cadAnnState.strokes = [{ color: "#ef4444", width: 10, pts: [[120.4, 240.6]] }];
+  await submit();
+  assert.strictEqual(sent.at(-1)[1].instructions, "Pin #1 on the picture is the dot at px [120, 241].");
+
+  // Notes + pins joins with blank line
+  notes.value = "Widen this hole";
+  cadAnnState.strokes = [{ color: "#ef4444", width: 10, pts: [[50, 60]] }];
+  await submit();
+  assert.strictEqual(sent.at(-1)[1].instructions, "Widen this hole\n\nPin #1 on the picture is the dot at px [50, 60].");
+
+  // Notes-only sends just notes
+  notes.value = "Make it thicker";
+  cadAnnState.strokes = [];
+  await submit();
+  assert.strictEqual(sent.at(-1)[1].instructions, "Make it thicker");
+  assert.strictEqual(sent.at(-1)[1].annotated_png_base64, "");
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_fetch_print_kits_error_and_stale_response_handling() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    fn = _extract_js_function(html, "fetchPrintKits")
+    _run_node(r"""
+const assert = require("assert");
+const els = {
+  printKitsList: { textContent: "Loading print-ready kits…" },
+  printModalKitsList: { textContent: "Loading print-ready kits…" },
+  printKitsPrinterBadge: { textContent: "" },
+};
+const document = { getElementById: (id) => els[id] || null };
+let _printKitsReqSeq = 0, lastPrintKitsResponse = null, lastPrintKitsQuery = "", rendered = 0;
+const printKitQuery = () => "printer_id=test";
+const renderAllPrintKits = () => {
+  rendered += 1;
+  els.printKitsList.textContent = "rendered";
+  els.printModalKitsList.textContent = "rendered";
+};
+let fetchImpl;
+globalThis.fetch = (url) => fetchImpl(url);
+""" + fn + r"""
+(async () => {
+  // Non-OK response shows error message instead of sticking on loading placeholder
+  fetchImpl = async () => ({ ok: false, status: 500 });
+  await fetchPrintKits();
+  assert.strictEqual(els.printKitsList.textContent, "Could not load print kits.");
+  assert.strictEqual(els.printModalKitsList.textContent, "Could not load print kits.");
+  assert.strictEqual(rendered, 0);
+
+  // Stale failed (non-OK) request must not overwrite a newer successful response
+  let resolveStale;
+  const stalePromise = new Promise((res) => { resolveStale = res; });
+  let call = 0;
+  fetchImpl = () => {
+    call += 1;
+    if (call === 1) return stalePromise;
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({ printer: { build_volume_mm: [256, 256, 256] }, kits: [] }),
+    });
+  };
+  const p1 = fetchPrintKits();
+  const p2 = fetchPrintKits();
+  await p2;
+  assert.strictEqual(rendered, 1);
+  assert.strictEqual(els.printKitsPrinterBadge.textContent, "256×256 mm");
+  assert.strictEqual(els.printKitsList.textContent, "rendered");
+  resolveStale({ ok: false, status: 500 });
+  await p1;
+  assert.strictEqual(els.printKitsList.textContent, "rendered");
+  assert.strictEqual(els.printModalKitsList.textContent, "rendered");
+  assert.notStrictEqual(lastPrintKitsResponse, null);
+  assert.strictEqual(rendered, 1);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_phone_landscape_media_rules_after_base_and_side_by_side() -> None:
+    html = PHONE_HTML.read_text(encoding="utf-8")
+    css = html[: html.index("</style>")]
+
+    base_conn = re.search(r"^\s*\.conn-banner\s*\{", css, re.M)
+    base_autoscan = re.search(r"^\s*\.autoscan-hud\s*\{", css, re.M)
+    mq_460 = re.search(r"@media\s*\(max-height:\s*460px\)\s*\{", css)
+    mq_side = re.search(r"@media\s*\(max-height:\s*460px\)\s*and\s*\(min-width:\s*520px\)\s*\{", css)
+
+    assert base_conn and base_autoscan and mq_460 and mq_side
+    assert mq_460.start() > base_conn.start(), "max-height: 460px must follow base .conn-banner"
+    assert mq_460.start() > base_autoscan.start(), "max-height: 460px must follow base .autoscan-hud"
+    assert mq_side.start() > mq_460.start()
+
+    side_block = css[mq_side.start() : css.find("\n    }", mq_side.start())]
+    assert ".viewport:has(.conn-banner.show):has(.toast.show, .autoscan-hud.show) .hud-overlay" in side_block
+    assert "right: calc(50% + 4px);" in side_block
+    assert ".viewport:has(.conn-banner.show):has(.toast.show, .autoscan-hud.show) .hud-bottom" in side_block
+    assert "left: calc(50% + 4px);" in side_block
+

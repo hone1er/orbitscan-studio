@@ -157,11 +157,6 @@
       .hud-overlay:has(.conn-banner.show) .hud-group,
       .hud-bottom:has(.toast.show) :is(.ring-coach-pill, .zoom-bar) { display: none; }
     }
-    @media (max-height: 460px) { /* sideways phones: keep the connection banner clear of bottom overlays */
-      .conn-banner { padding: 6px 10px; font-size: 11px; }
-      .autoscan-hud { padding: 7px 10px; gap: 5px; }
-      .viewport:has(.conn-banner.show) .hud-bottom :is(.toast, .reticle-hint, .ring-coach-pill, .zoom-bar) { display: none; }
-    }
     .hud-group { display: flex; gap: 6px; flex-wrap: wrap; }
     .hud-chip {
       background: rgba(7, 11, 18, 0.76); backdrop-filter: blur(10px);
@@ -500,6 +495,33 @@
     }
     .oss-gate-footer a { color: #fda4af; text-decoration: none; font-weight: 700; display: inline-flex; align-items: center; min-height: 36px; padding: 4px 2px; }
     .gate-links a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 6px !important; }
+    @media (max-height: 460px) { /* sideways phones (e.g. 667x375): compact chrome and keep banner clear of bottom overlays */
+      .topbar { padding: max(6px, env(safe-area-inset-top)) 12px 6px; }
+      .controls { padding: 8px 12px max(10px, env(safe-area-inset-bottom)); gap: 6px; }
+      .rig-bar { padding: 6px 9px; }
+      button.shutter { padding: 10px 16px; min-height: 48px; font-size: 15px; }
+      .hud-overlay { top: 6px; left: 8px; right: 8px; }
+      .hud-bottom { bottom: 6px; left: 8px; right: 8px; gap: 5px; }
+      .conn-banner { padding: 6px 10px; font-size: 11px; }
+      .toast { padding: 6px 10px; font-size: 11px; }
+      .autoscan-hud { padding: 6px 10px; gap: 4px; }
+      .viewport:has(.conn-banner.show) .hud-bottom :is(.reticle-hint, .ring-coach-pill, .zoom-bar) { display: none; }
+      .viewport:has(.autoscan-hud.show) .hud-overlay .hud-group { display: none; }
+      .hud-bottom:has(.autoscan-hud.show) .toast { display: none; }
+    }
+    @media (max-height: 460px) and (min-width: 520px) { /* landscape phone: place connection banner and toast/auto-scan side-by-side */
+      .viewport:has(.conn-banner.show):has(.toast.show, .autoscan-hud.show) .hud-overlay {
+        right: calc(50% + 4px);
+      }
+      .viewport:has(.conn-banner.show):has(.toast.show, .autoscan-hud.show) .hud-bottom {
+        left: calc(50% + 4px);
+        top: 6px;
+        bottom: auto;
+      }
+    }
+    @media (max-height: 460px) and (max-width: 519.98px) { /* narrow short viewport: keep banner clear of bottom toast/auto-scan */
+      .viewport:has(.conn-banner.show) .hud-bottom :is(.toast, .autoscan-hud) { display: none; }
+    }
   </style>
 </head>
 <body>

@@ -362,7 +362,8 @@ def _photo_candidates(sdir: Path, session_data: Dict[str, Any]) -> List[Dict[str
         az = _finite(pose.get("azimuth_deg")) if pose.get("pose_valid") is True else None
         el = _finite(pose.get("elevation_deg")) if pose.get("pose_valid") is True else None
         score = int(min(100.0, max(0.0, _finite(analysis.get("quality_score")) or 0.0)))
-        tilts = (_finite(motion.get(key)) for key in ("elevation_deg", "pitch_deg", "pitch"))
+        tilts = (_finite(motion.get(key)) for key in ("tilt_elevation_deg", "elevation_deg", "pitch_deg", "pitch"))
+        yaws = (_finite(motion.get(key)) for key in ("yaw_deg", "yaw"))
         found.append({
             "path": path,
             "filename": name,
@@ -374,13 +375,16 @@ def _photo_candidates(sdir: Path, session_data: Dict[str, Any]) -> List[Dict[str
             "azimuth_deg": az % 360.0 if az is not None and el is not None else None,
             "elevation_deg": el if az is not None else None,
             "tilt": next((t for t in tilts if t is not None), None),
+            "yaw_deg": next((y % 360.0 for y in yaws if y is not None), None),
         })
     return found
 
 
-def _assign_height_bands(photos: List[Dict[str, Any]]) -> None:
+def _assign_height_bands(photos: List[Dict[str, Any]], key: str = "elevation_deg") -> None:
     """Low, Mid and High by fixed angles, or relative to each other when every photo falls in one of them."""
-    heights = np.array([p["elevation_deg"] for p in photos])
+    if not photos:
+        return
+    heights = np.array([p[key] for p in photos])
     bands = [0 if h < 30.0 else 1 if h <= 50.0 else 2 for h in heights]
     span = float(np.ptp(heights))
     if len(set(bands)) == 1 and span >= 6.0:
@@ -392,6 +396,15 @@ def _assign_height_bands(photos: List[Dict[str, Any]]) -> None:
             bands = [0 if h <= middle else 2 for h in heights]
     for photo, band in zip(photos, bands, strict=True):
         photo["band"] = band
+
+
+def _circular_span_deg(angles: List[float]) -> float:
+    """Smallest arc in degrees covering all angles modulo 360."""
+    if len(angles) < 2:
+        return 0.0
+    ordered = sorted(a % 360.0 for a in angles)
+    gaps = [ordered[i + 1] - ordered[i] for i in range(len(ordered) - 1)] + [360.0 - ordered[-1] + ordered[0]]
+    return 360.0 - max(gaps)
 
 
 def _view_direction(photo: Dict[str, Any]) -> np.ndarray:
@@ -437,15 +450,22 @@ def _pick_by_time(photos: List[Dict[str, Any]], limit: int) -> List[Dict[str, An
     """Without positions: split by phone tilt if it is known, then take the best photo from even steps in time."""
     if limit <= 0 or not photos:
         return []
+    tilted = [p for p in photos if p["tilt"] is not None]
+    if tilted:
+        _assign_height_bands(tilted, key="tilt")
     if len(photos) <= limit:
         return list(photos)
-    tilts = [p["tilt"] for p in photos if p["tilt"] is not None]
     groups = [photos]
-    if len(tilts) == len(photos) and limit >= 4 and float(np.ptp(tilts)) > 0:
-        by_tilt = sorted(photos, key=lambda p: (p["tilt"], p["order"]))
-        count = 3 if limit >= 6 else 2
-        groups = [sorted((by_tilt[i] for i in part), key=lambda p: p["order"])
-                  for part in np.array_split(np.arange(len(by_tilt)), count)]
+    if limit >= 4 and len(tilted) >= limit:
+        band_groups = [sorted((p for p in tilted if p["band"] == b), key=lambda p: p["order"]) for b in range(len(_BANDS))]
+        band_groups = [g for g in band_groups if g]
+        if len(band_groups) >= 2:
+            groups = band_groups
+        elif len(tilted) == len(photos) and float(np.ptp([p["tilt"] for p in tilted])) > 0:
+            by_tilt = sorted(photos, key=lambda p: (p["tilt"], p["order"]))
+            count = 3 if limit >= 6 else 2
+            groups = [sorted((by_tilt[i] for i in part), key=lambda p: p["order"])
+                      for part in np.array_split(np.arange(len(by_tilt)), count)]
     chosen: List[Dict[str, Any]] = []
     for i, group in enumerate(groups):
         share = limit // len(groups) + (1 if i < limit % len(groups) else 0)
@@ -483,20 +503,40 @@ def select_representative_scan_photos(
     else:
         chosen = sorted(_pick_by_time(pool, limit), key=lambda p: p["order"])
 
+    unposed_chosen = [p for p in chosen if "side" not in p]
+    unposed_yaws = [p["yaw_deg"] for p in unposed_chosen if p["yaw_deg"] is not None]
+    use_rel_yaw = _circular_span_deg(unposed_yaws) >= 30.0
+    yaw0 = unposed_yaws[0] if use_rel_yaw else None
+
     result: List[Dict[str, Any]] = []
     for i, photo in enumerate(chosen, start=1):
         if "side" in photo:
             bucket, band = side_names[photo["side"]], _BANDS[photo["band"]]
             label = f"#{i} {bucket} · {band} {photo['elevation_deg']:.0f}°"
+            el_out = photo["elevation_deg"]
+        elif photo["tilt"] is not None:
+            band = _BANDS[photo["band"]]
+            bucket = "Handheld"
+            el_out = round(photo["tilt"], 1)
+            label = f"#{i} {band} {round(photo['tilt'])}°"
+            if use_rel_yaw and photo["yaw_deg"] is not None and yaw0 is not None:
+                rel_yaw = round((photo["yaw_deg"] - yaw0) % 360.0) % 360
+                label = f"{label} · Yaw +{rel_yaw}°"
+        elif use_rel_yaw and photo["yaw_deg"] is not None and yaw0 is not None:
+            band = "Unknown"
+            bucket = "Handheld"
+            el_out = None
+            rel_yaw = round((photo["yaw_deg"] - yaw0) % 360.0) % 360
+            label = f"#{i} Yaw +{rel_yaw}°"
         else:
-            bucket, band = "Unknown", "Unknown"
+            bucket, band, el_out = "Unknown", "Unknown", None
             label = f"#{i} Angle not recorded"
         result.append({
             "path": photo["path"],
             "filename": photo["filename"],
             "label": label,
             "azimuth_deg": photo["azimuth_deg"],
-            "elevation_deg": photo["elevation_deg"],
+            "elevation_deg": el_out,
             "height_band": band,
             "view_bucket": bucket,
             "quality_score": photo["quality_score"],

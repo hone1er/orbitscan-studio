@@ -387,3 +387,128 @@ def test_one_version_can_be_opened_in_the_slicer(cleaned_project) -> None:
     (out.parent / "session.json").write_text(json.dumps(session))
     assert client.post(f"{base}/open-in-slicer", json={"version": "scan"}).status_code == 409
     assert opened == []
+
+
+def _jpeg_bytes() -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 24), (100, 120, 140)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def test_upload_persists_sanitized_motion_and_camera_meta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server_mod, "SCANS_DIR", tmp_path)
+    img_bytes = _jpeg_bytes()
+    motion_payload = (
+        '{"tilt_elevation_deg": 42.123456, "yaw_deg": 90, "source": "device_motion", '
+        '"calibrated": true, "device_id": "secret-id", "udid": "0000-UDID", '
+        '"notes": "private", "orientation": "portrait\\nline", "nested": {"a": 1}, '
+        '"items": [1, 2], "bad_nan": NaN, "bad_inf": Infinity, "unknown_bool": true, '
+        '"huge": 1e12, "bad-key": 5}'
+    )
+    camera_payload = json.dumps({
+        "lens": "wide",
+        "exposure_ms": 12.34567,
+        "iso": 100,
+        "ae_locked": True,
+        "af_locked": False,
+        "device_serial": "SN12345",
+        "extra": {"x": 1},
+    })
+    with TestClient(server_mod.app, client=("127.0.0.1", 50000)) as client:
+        sid = client.post("/api/sessions", json={"name": "Meta"}).json()["id"]
+        r = client.post(
+            f"/api/sessions/{sid}/upload",
+            files={"file": ("shot.jpg", img_bytes, "image/jpeg")},
+            data={"motion_meta": motion_payload, "camera_meta": camera_payload},
+        )
+        assert r.status_code == 200, r.text
+        rec = r.json()
+        assert rec["motion_meta"] == {
+            "tilt_elevation_deg": 42.1235,
+            "yaw_deg": 90,
+            "source": "device_motion",
+            "calibrated": True,
+        }
+        assert rec["camera_meta"] == {
+            "lens": "wide",
+            "exposure_ms": 12.3457,
+            "iso": 100,
+            "ae_locked": True,
+            "af_locked": False,
+        }
+        saved = json.loads((tmp_path / sid / "session.json").read_text())
+        assert saved["frames"][0]["motion_meta"] == rec["motion_meta"]
+        assert saved["frames"][0]["camera_meta"] == rec["camera_meta"]
+
+
+@pytest.mark.parametrize(
+    "bad_meta",
+    [
+        "{not valid json",
+        "[1, 2, 3]",
+        json.dumps({"source": "ok", "pad": "x" * 4200}),
+    ],
+)
+def test_upload_ignores_invalid_or_oversized_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_meta: str
+) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server_mod, "SCANS_DIR", tmp_path)
+    img_bytes = _jpeg_bytes()
+    with TestClient(server_mod.app, client=("127.0.0.1", 50000)) as client:
+        sid = client.post("/api/sessions", json={"name": "BadMeta"}).json()["id"]
+        r = client.post(
+            f"/api/sessions/{sid}/upload",
+            files={"file": ("shot.jpg", img_bytes, "image/jpeg")},
+            data={"motion_meta": bad_meta, "camera_meta": bad_meta},
+        )
+        assert r.status_code == 200, r.text
+        rec = r.json()
+        assert "motion_meta" not in rec
+        assert "camera_meta" not in rec
+
+
+def test_handheld_tilt_and_yaw_labeling(tmp_path: Path) -> None:
+    frames = [
+        _frame(tmp_path, "low.jpg", motion_meta={"tilt_elevation_deg": 18.0, "pitch_deg": 75.0}),
+        _frame(tmp_path, "mid.jpg", motion_meta={"tilt_elevation_deg": 42.0, "pitch_deg": 10.0}),
+        _frame(tmp_path, "high.jpg", motion_meta={"tilt_elevation_deg": 68.0, "pitch_deg": 5.0}),
+        _frame(tmp_path, "none.jpg"),
+    ]
+    picked = select_representative_scan_photos(tmp_path, {"frames": frames}, 4)
+    assert [p["label"] for p in picked] == [
+        "#1 Low 18°",
+        "#2 Mid 42°",
+        "#3 High 68°",
+        "#4 Angle not recorded",
+    ]
+    assert [p["height_band"] for p in picked] == ["Low", "Mid", "High", "Unknown"]
+    assert [p["elevation_deg"] for p in picked] == [18.0, 42.0, 68.0, None]
+    assert all(p["azimuth_deg"] is None for p in picked)
+
+    with_yaw = [
+        _frame(tmp_path, "y0.jpg", motion_meta={"tilt_elevation_deg": 20.0, "yaw_deg": 10.0}),
+        _frame(tmp_path, "y1.jpg", motion_meta={"tilt_elevation_deg": 40.0, "yaw_deg": 100.0}),
+        _frame(tmp_path, "y2.jpg", motion_meta={"tilt_elevation_deg": 60.0, "yaw_deg": 200.0}),
+        _frame(tmp_path, "y3.jpg", motion_meta={"yaw_deg": 280.0}),
+    ]
+    picked_yaw = select_representative_scan_photos(tmp_path, {"frames": with_yaw}, 4)
+    assert [p["label"] for p in picked_yaw] == [
+        "#1 Low 20° · Yaw +0°",
+        "#2 Mid 40° · Yaw +90°",
+        "#3 High 60° · Yaw +190°",
+        "#4 Yaw +270°",
+    ]
+
+    # Narrow wrap-around yaw jitter (355°..5° = 10° circular span < 30°) must NOT append yaw.
+    jitter_yaw = [
+        _frame(tmp_path, "j0.jpg", motion_meta={"tilt_elevation_deg": 20.0, "yaw_deg": 355.0}),
+        _frame(tmp_path, "j1.jpg", motion_meta={"tilt_elevation_deg": 40.0, "yaw_deg": 0.0}),
+        _frame(tmp_path, "j2.jpg", motion_meta={"tilt_elevation_deg": 60.0, "yaw_deg": 5.0}),
+        _frame(tmp_path, "j3.jpg", motion_meta={"tilt_elevation_deg": 25.0, "yaw_deg": 358.0}),
+    ]
+    picked_jitter = select_representative_scan_photos(tmp_path, {"frames": jitter_yaw}, 4)
+    assert all("Yaw" not in p["label"] for p in picked_jitter)
