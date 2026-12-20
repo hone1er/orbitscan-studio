@@ -25,10 +25,10 @@ import os
 from pathlib import Path
 import threading
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Body, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 import httpx
 
 from backend.part_models import model_dimensions, pick_part_model
@@ -47,10 +47,128 @@ SAFE_ARTIFACT_CONTENT_TYPES = frozenset({
     "application/octet-stream",
     "image/png",
     "image/jpeg",
+    "image/webp",
     "application/pdf",
     "text/plain",
     "application/json",
 })
+SAFE_INLINE_IMAGE_MIMES: Dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+SAFE_INLINE_PDF_MIMES: Dict[str, str] = {
+    ".pdf": "application/pdf",
+}
+SAFE_INLINE_TEXT_EXTS = frozenset({
+    ".html",
+    ".htm",
+    ".svg",
+    ".xml",
+    ".md",
+    ".json",
+    ".txt",
+    ".log",
+    ".py",
+    ".scad",
+    ".sc",
+    ".step",
+    ".stp",
+    ".yaml",
+    ".yml",
+    ".csv",
+    ".toml",
+})
+_ATTACHMENT_MEDIA_TYPES: Dict[str, str] = {
+    **SAFE_INLINE_IMAGE_MIMES,
+    **SAFE_INLINE_PDF_MIMES,
+    ".stl": "model/stl",
+    ".3mf": "model/3mf",
+    ".step": "application/step",
+    ".stp": "application/step",
+    ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".log": "text/plain; charset=utf-8",
+    ".py": "text/plain; charset=utf-8",
+    ".scad": "text/plain; charset=utf-8",
+    ".sc": "text/plain; charset=utf-8",
+    ".csv": "text/plain; charset=utf-8",
+    ".yaml": "text/plain; charset=utf-8",
+    ".yml": "text/plain; charset=utf-8",
+    ".toml": "text/plain; charset=utf-8",
+}
+
+
+def parse_inline_query_param(inline: Optional[str]) -> bool:
+    """Return True only for explicit `?inline=1` or `?inline=true` query values."""
+    return str(inline or "").strip().lower() in ("1", "true")
+
+
+def sanitize_artifact_header_filename(raw_name: str, fallback: str = "artifact.bin") -> str:
+    """Return an ASCII basename stripped of CR/LF/quotes/backslashes/control chars for Content-Disposition."""
+    base = Path(str(raw_name or "").replace("\\", "/")).name
+    cleaned = "".join(
+        ch for ch in base if ch not in ('"', "\\", "\r", "\n", "\x00") and 32 <= ord(ch) < 127
+    ).strip().lstrip(".")
+    return cleaned or fallback
+
+
+def _resolve_attachment_media_type(ext: str, default_media_type: Optional[str] = None) -> str:
+    if ext in (".html", ".htm", ".svg", ".xml"):
+        return "application/octet-stream"
+    if default_media_type:
+        raw = default_media_type.split(";", 1)[0].strip().lower()
+        if raw in SAFE_ARTIFACT_CONTENT_TYPES:
+            return raw
+    return _ATTACHMENT_MEDIA_TYPES.get(ext, "application/octet-stream")
+
+
+def safe_inline_artifact_response(
+    source: Union[Path, bytes],
+    safe_name: str,
+    inline: bool = False,
+    *,
+    default_media_type: Optional[str] = None,
+) -> Response:
+    """Build a nosniff, sandboxed artifact response honoring an explicit safe inline allowlist.
+
+    - Default (`inline=False`): `Content-Disposition: attachment`.
+    - `inline=True`:
+      - `.png`/`.jpg`/`.jpeg`/`.webp` -> safe image MIME + `inline`
+      - `.pdf` -> `application/pdf` + `inline`
+      - text/code/CAD/HTML/SVG/XML extensions -> forced `text/plain; charset=utf-8` + `inline` (zero executable HTML/SVG)
+      - all other extensions (`.stl`, `.3mf`, `.obj`, `.zip`, binary) -> stay `attachment`
+    """
+    clean_name = sanitize_artifact_header_filename(safe_name)
+    ext = Path(clean_name).suffix.lower()
+
+    if inline:
+        if ext in SAFE_INLINE_IMAGE_MIMES:
+            media_type = SAFE_INLINE_IMAGE_MIMES[ext]
+            disposition = "inline"
+        elif ext in SAFE_INLINE_PDF_MIMES:
+            media_type = SAFE_INLINE_PDF_MIMES[ext]
+            disposition = "inline"
+        elif ext in SAFE_INLINE_TEXT_EXTS:
+            media_type = "text/plain; charset=utf-8"
+            disposition = "inline"
+        else:
+            disposition = "attachment"
+            media_type = _resolve_attachment_media_type(ext, default_media_type)
+    else:
+        disposition = "attachment"
+        media_type = _resolve_attachment_media_type(ext, default_media_type)
+
+    headers = {
+        "Content-Disposition": f'{disposition}; filename="{clean_name}"',
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if isinstance(source, Path):
+        return FileResponse(source, media_type=media_type, headers=headers)
+    return Response(content=source, media_type=media_type, headers=headers)
 
 router = APIRouter(prefix="/api/extensions", tags=["extensions"])
 
@@ -985,14 +1103,16 @@ async def api_extension_job_reply(
 
 
 @router.get("/{ext_id}/jobs/{job_id}/artifacts/{name:path}")
-async def api_extension_job_artifact(ext_id: str, job_id: str, name: str) -> Response:
+async def api_extension_job_artifact(
+    ext_id: str,
+    job_id: str,
+    name: str,
+    inline: Optional[str] = None,
+) -> Response:
     content, safe_ct, safe_name = await fetch_extension_job_artifact(ext_id, job_id, name)
-    return Response(
-        content=content,
-        media_type=safe_ct,
-        headers={
-            "Content-Disposition": f'attachment; filename="{safe_name}"',
-            "Content-Security-Policy": "sandbox",
-            "X-Content-Type-Options": "nosniff",
-        },
+    return safe_inline_artifact_response(
+        content,
+        safe_name,
+        inline=parse_inline_query_param(inline),
+        default_media_type=safe_ct,
     )

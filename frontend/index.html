@@ -630,6 +630,80 @@
     .modal-body { overflow: auto; padding: 18px; display: flex; justify-content: center; align-items: center; }
     .modal-body img { max-width: 86vw; max-height: 76vh; border-radius: 10px; }
 
+    /* Safe In-App Artifact File Preview Modal */
+    .file-preview-card {
+      width: min(1040px, 94vw);
+      height: min(88vh, 840px);
+      max-width: 94vw;
+      max-height: 92vh;
+    }
+    .file-preview-head-meta {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+    }
+    .file-preview-title {
+      font-weight: 800; font-size: 13.5px; color: var(--text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48vw;
+    }
+    .file-preview-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 16px; border-bottom: 1px solid var(--border); background: rgba(11, 18, 30, 0.92);
+    }
+    .file-preview-toolbar:empty { display: none; }
+    .file-preview-body {
+      flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px;
+      display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 12px;
+      background: #060a12;
+    }
+    .file-preview-img-stage {
+      width: 100%; flex: 1 1 auto; min-height: 240px; overflow: auto;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .file-preview-img-stage.zoomed {
+      align-items: flex-start; justify-content: flex-start;
+    }
+    .file-preview-img {
+      border-radius: 10px; border: 1px solid var(--border); background: #04070e; display: block;
+      max-width: 100%; max-height: 68vh; width: auto; height: auto; object-fit: contain;
+    }
+    .file-preview-img.zoom-100,
+    .file-preview-img.zoom-200 { max-width: none; max-height: none; }
+    .file-preview-pre {
+      width: 100%; margin: 0; padding: 14px 16px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--input); color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+      tab-size: 2; user-select: text;
+    }
+    .file-preview-note {
+      width: 100%; padding: 8px 12px; border-radius: 9px; font-size: 12px; color: #fde68a;
+      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .file-preview-pdf {
+      width: 100%; flex: 1 1 auto; min-height: 62vh; border: 1px solid var(--border);
+      border-radius: 10px; background: #0f172a;
+    }
+    .file-preview-card-box {
+      width: min(560px, 100%); margin: auto; padding: 20px; border-radius: 14px;
+      border: 1px solid var(--border); background: var(--card2);
+      display: flex; flex-direction: column; gap: 12px; align-items: flex-start;
+    }
+    .file-preview-status {
+      margin: auto; font-size: 13px; color: var(--muted); text-align: center; padding: 24px;
+    }
+    .file-preview-status.error { color: #fca5a5; }
+    .artifact-chip {
+      display: inline-flex; align-items: stretch; border-radius: 9px; overflow: hidden;
+      border: 1px solid rgba(16, 185, 129, 0.36); background: rgba(16, 185, 129, 0.08);
+      max-width: 100%;
+    }
+    .artifact-chip .artifact-preview-link {
+      border: 0; border-radius: 0; background: transparent;
+    }
+    .artifact-chip .artifact-dl-btn {
+      border: 0; border-left: 1px solid rgba(16, 185, 129, 0.28); border-radius: 0;
+      padding: 4px 8px; min-width: 28px; justify-content: center;
+    }
+
     /* Nav Alerts Button */
     .alerts-nav-btn {
       font-size: 12px; font-weight: 700; padding: 6px 11px; min-height: 32px; border-radius: 999px;
@@ -954,6 +1028,30 @@
     .cad-goal-group button[aria-checked="true"],
     .cad-goal-group button.active {
       background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); font-weight: 700;
+    }
+    .cad-continue-bar {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 11px 12px; border-radius: 12px;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.08), rgba(99, 102, 241, 0.08));
+      border: 1px solid rgba(34, 211, 238, 0.34);
+    }
+    .cad-continue-bar[hidden] { display: none; }
+    .cad-continue-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .cad-continue-toggle {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%;
+    }
+    .cad-continue-toggle button {
+      padding: 7px 8px; font-size: 12px; font-weight: 600; text-align: center;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .cad-continue-toggle button[aria-pressed="true"],
+    .cad-continue-toggle button.active {
+      background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan); font-weight: 700;
+    }
+    .cad-continue-summary {
+      font-size: 11.5px; color: var(--muted); line-height: 1.4;
     }
     .cad-flag-grid {
       display: flex; flex-wrap: wrap; gap: 6px;
@@ -2320,9 +2418,22 @@
             </label>
           </div>
 
+          <div id="cadContinuationBar" class="cad-continue-bar" hidden>
+            <div class="cad-continue-head">
+              <span style="font-size:11.5px;font-weight:800;color:var(--text);">CAD Iteration Mode</span>
+              <button type="button" id="btnCadClearAndFresh" class="sm ghost" style="padding:3px 9px;font-size:11px;color:var(--muted);" title="Switch to starting a fresh CAD rebuild from the original scan without deleting the scan">Clear &amp; Start Fresh</button>
+            </div>
+            <div id="cadContinueModeGroup" class="seg-group cad-continue-toggle" role="group" aria-label="CAD Continuation Mode">
+              <button type="button" id="btnCadModeContinue" class="active" data-mode="continue" aria-pressed="true">Continue Current CAD</button>
+              <button type="button" id="btnCadModeFresh" data-mode="fresh" aria-pressed="false">Start Fresh from Scan</button>
+            </div>
+            <div id="cadContinuationSummary" class="cad-continue-summary"></div>
+          </div>
+
           <div class="field">
-            <label for="cadNotes">Brief Notes (Optional)</label>
+            <label id="cadNotesLabel" for="cadNotes">Brief Notes (Optional)</label>
             <textarea id="cadNotes" rows="3" placeholder="Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…"></textarea>
+            <div id="cadContinueError" class="cad-inline-error" role="alert" hidden></div>
           </div>
 
           <details id="cadContextDrawer" class="drawer subtle">
@@ -2358,6 +2469,16 @@
                 </div>
                 <div id="cadMeasurementsList" class="cad-meas-list"></div>
                 <div id="cadMeasurementsError" class="cad-inline-error" role="alert" hidden></div>
+              </div>
+
+              <div class="field" style="gap:5px;">
+                <label for="cadMaxAttempts">Max refinement attempts</label>
+                <select id="cadMaxAttempts" aria-label="Max refinement attempts">
+                  <option value="5">5 attempts (faster)</option>
+                  <option value="8" selected>8 attempts (default)</option>
+                  <option value="10">10 attempts (thorough)</option>
+                  <option value="12">12 attempts (deepest)</option>
+                </select>
               </div>
 
               <div style="display:flex;justify-content:flex-end;">
@@ -2796,6 +2917,26 @@
       <div class="modal-body">
         <img id="modalImg" alt="Full Preview" />
       </div>
+    </div>
+  </div>
+
+  <!-- Safe In-App Artifact File Preview Modal -->
+  <div id="filePreviewModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="filePreviewTitle">
+    <div class="modal-card file-preview-card">
+      <div class="modal-head">
+        <div class="file-preview-head-meta">
+          <span id="filePreviewTitle" class="file-preview-title">Artifact Preview</span>
+          <span id="filePreviewTypeBadge" class="badge b-muted">FILE</span>
+          <span id="filePreviewSizeBadge" class="badge b-muted" hidden></span>
+        </div>
+        <div class="row-auto" style="gap:7px;">
+          <a id="filePreviewOpenRaw" class="link-btn sm ghost" target="_blank" rel="noopener noreferrer" hidden>Open Raw ↗</a>
+          <button type="button" id="btnFilePreviewDownload" class="sm emerald">↓ Download</button>
+          <button type="button" id="btnCloseFilePreview" class="sm ghost" aria-label="Close File Preview">✕ Close</button>
+        </div>
+      </div>
+      <div id="filePreviewToolbar" class="file-preview-toolbar"></div>
+      <div id="filePreviewBody" class="file-preview-body"></div>
     </div>
   </div>
 
@@ -4014,6 +4155,7 @@
 
     // Lightbox & Modals
     const imageModal = document.getElementById("imageModal");
+    const filePreviewModal = document.getElementById("filePreviewModal");
     const alertsModal = document.getElementById("alertsModal");
     const connectionsModal = document.getElementById("connectionsModal");
     const onboardingModal = document.getElementById("onboardingModal");
@@ -4088,6 +4230,482 @@
     }
     document.getElementById("btnCloseModal").addEventListener("click", closeLightbox);
     imageModal.addEventListener("click", (e) => { if (e.target === imageModal) closeLightbox(); });
+
+    // -----------------------------------------------------------------------
+    // Safe In-App File Preview Modal (Strict DOM createElement/textContent only)
+    // -----------------------------------------------------------------------
+    const FILE_PREVIEW_MAX_TEXT_BYTES = 512 * 1024;
+    const FILE_PREVIEW_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+    const FILE_PREVIEW_TEXT_EXTS = new Set([
+      ".md", ".txt", ".log", ".json", ".py", ".scad", ".sc", ".step", ".stp",
+      ".csv", ".yaml", ".yml", ".xml", ".html", ".htm", ".svg", ".toml",
+    ]);
+    const FILE_PREVIEW_UNSAFE_RAW_EXTS = new Set([".html", ".htm", ".svg", ".xml"]);
+    const filePreviewState = {
+      reqId: 0,
+      objectUrls: [],
+      rawUrl: "",
+      filename: "",
+    };
+
+    function getArtifactExtension(nameOrUrl) {
+      const clean = String(nameOrUrl || "").split("#")[0].split("?")[0].trim();
+      const base = clean.split("/").pop() || clean;
+      const dot = base.lastIndexOf(".");
+      return dot > 0 ? base.slice(dot).toLowerCase() : "";
+    }
+
+    function getArtifactDisplayName(name, url) {
+      const candidate = String(name || "").trim();
+      if (candidate) return candidate.split("/").pop() || candidate;
+      const cleanUrl = String(url || "").split("#")[0].split("?")[0];
+      try {
+        return decodeURIComponent(cleanUrl.split("/").pop() || "artifact");
+      } catch (_) {
+        return cleanUrl.split("/").pop() || "artifact";
+      }
+    }
+
+    function appendInlineParam(url) {
+      const u = new URL(url, location.origin);
+      u.searchParams.set("inline", "1");
+      return u.pathname + u.search;
+    }
+
+    function stripInlineParam(url) {
+      const u = new URL(url, location.origin);
+      u.searchParams.delete("inline");
+      return u.pathname + u.search;
+    }
+
+    function isSafeSameOriginArtifactUrl(url) {
+      if (!url || url === "#") return false;
+      try {
+        const u = new URL(url, location.origin);
+        return u.origin === location.origin && (u.protocol === "http:" || u.protocol === "https:");
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function revokeFilePreviewObjectUrls() {
+      while (filePreviewState.objectUrls.length) {
+        const objUrl = filePreviewState.objectUrls.pop();
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+      }
+    }
+
+    async function downloadArtifactFile(url, filename) {
+      if (!isSafeSameOriginArtifactUrl(url)) return;
+      const dlUrl = stripInlineParam(url);
+      const safeName = getArtifactDisplayName(filename, dlUrl);
+      try {
+        const res = await fetch(dlUrl, { credentials: "same-origin" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          clickHiddenLink(blobUrl, safeName);
+        } finally {
+          setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_) {} }, 15000);
+        }
+      } catch (_) {
+        triggerDownload(dlUrl, safeName);
+      }
+    }
+
+    function closeFilePreviewModal() {
+      filePreviewState.reqId += 1;
+      filePreviewState.rawUrl = "";
+      filePreviewState.filename = "";
+      revokeFilePreviewObjectUrls();
+      document.getElementById("filePreviewToolbar")?.replaceChildren();
+      document.getElementById("filePreviewBody")?.replaceChildren();
+      const openRaw = document.getElementById("filePreviewOpenRaw");
+      if (openRaw) {
+        openRaw.removeAttribute("href");
+        openRaw.hidden = true;
+      }
+      if (filePreviewModal) closeModal(filePreviewModal);
+    }
+
+    function setFilePreviewSizeBadge(sizeBytes) {
+      const badge = document.getElementById("filePreviewSizeBadge");
+      if (!badge) return;
+      const num = Number(sizeBytes);
+      if (Number.isFinite(num) && num > 0) {
+        badge.textContent = formatBytes(num);
+        badge.hidden = false;
+      } else {
+        badge.textContent = "";
+        badge.hidden = true;
+      }
+    }
+
+    function renderFilePreviewStatus(message, isError = false) {
+      const body = document.getElementById("filePreviewBody");
+      if (!body) return;
+      const msgEl = document.createElement("div");
+      msgEl.className = isError ? "file-preview-status error" : "file-preview-status";
+      msgEl.textContent = message;
+      body.replaceChildren(msgEl);
+    }
+
+    function previewStlInViewport(url, displayName) {
+      const cleanUrl = stripInlineParam(url);
+      closeFilePreviewModal();
+      const isScanSessionStl = activeTab === "scan" && cleanUrl.includes("/api/sessions/");
+      if (isScanSessionStl) {
+        loadSTLIntoViewer(cleanUrl, true, `preview:${cleanUrl}`);
+        const hud = document.getElementById("viewerDimsHud");
+        if (hud) hud.textContent = `Preview: ${displayName}`;
+        document.getElementById("viewportPanel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else {
+        if (activeTab !== "cad-agent") switchTab("cad-agent");
+        loadSTLIntoCadViewer(cleanUrl, true, `preview:${cleanUrl}`);
+        const hud = document.getElementById("cadViewerDimsHud");
+        if (hud) hud.textContent = `Preview: ${displayName}`;
+        document.getElementById("cadViewportPanel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      showToast("Loaded 3D Mesh", `Inspecting ${displayName} in the 3D Viewport.`, "ok");
+    }
+
+    async function openFilePreviewModal({ url, name = "", sizeBytes = null } = {}) {
+      if (!filePreviewModal || !isSafeSameOriginArtifactUrl(url)) return;
+      const reqId = ++filePreviewState.reqId;
+      revokeFilePreviewObjectUrls();
+
+      const rawUrl = stripInlineParam(url);
+      const inlineUrl = appendInlineParam(rawUrl);
+      const displayName = getArtifactDisplayName(name, rawUrl);
+      const ext = getArtifactExtension(displayName) || getArtifactExtension(rawUrl);
+      filePreviewState.rawUrl = rawUrl;
+      filePreviewState.filename = displayName;
+
+      const titleEl = document.getElementById("filePreviewTitle");
+      const typeBadge = document.getElementById("filePreviewTypeBadge");
+      const openRaw = document.getElementById("filePreviewOpenRaw");
+      const toolbar = document.getElementById("filePreviewToolbar");
+      const body = document.getElementById("filePreviewBody");
+
+      if (titleEl) titleEl.textContent = displayName;
+      if (typeBadge) {
+        typeBadge.className = "badge b-a";
+        typeBadge.textContent = ext ? ext.slice(1).toUpperCase() : "FILE";
+      }
+      setFilePreviewSizeBadge(sizeBytes);
+      toolbar?.replaceChildren();
+
+      const canOpenRaw = FILE_PREVIEW_IMAGE_EXTS.has(ext)
+        || ext === ".pdf"
+        || (FILE_PREVIEW_TEXT_EXTS.has(ext) && !FILE_PREVIEW_UNSAFE_RAW_EXTS.has(ext));
+      if (openRaw) {
+        if (canOpenRaw) {
+          openRaw.href = inlineUrl;
+          openRaw.hidden = false;
+        } else {
+          openRaw.removeAttribute("href");
+          openRaw.hidden = true;
+        }
+      }
+
+      openModal(filePreviewModal, closeFilePreviewModal);
+
+      if (ext === ".stl") {
+        const box = document.createElement("div");
+        box.className = "file-preview-card-box";
+
+        const heading = document.createElement("div");
+        heading.style.fontWeight = "800";
+        heading.style.fontSize = "15px";
+        heading.textContent = displayName;
+
+        const desc = document.createElement("div");
+        desc.style.fontSize = "12.5px";
+        desc.style.color = "var(--muted)";
+        desc.textContent = "3D STL mesh artifact. Load it directly into OrbitScan Studio's calibrated millimeter 3D Viewport to orbit, zoom, and measure, or download the raw file.";
+
+        const actions = document.createElement("div");
+        actions.className = "row-auto";
+        actions.style.gap = "8px";
+        actions.style.marginTop = "4px";
+
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "primary";
+        viewBtn.textContent = "👁 View in 3D Viewport";
+        viewBtn.addEventListener("click", () => previewStlInViewport(rawUrl, displayName));
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "emerald";
+        dlBtn.textContent = "↓ Download STL";
+        dlBtn.addEventListener("click", () => downloadArtifactFile(rawUrl, displayName));
+
+        actions.appendChild(viewBtn);
+        actions.appendChild(dlBtn);
+        box.appendChild(heading);
+        box.appendChild(desc);
+        box.appendChild(actions);
+        body?.replaceChildren(box);
+        return;
+      }
+
+      if (FILE_PREVIEW_IMAGE_EXTS.has(ext)) {
+        renderFilePreviewStatus(`Loading image ${displayName}…`);
+        try {
+          const res = await fetch(inlineUrl, { credentials: "same-origin" });
+          if (reqId !== filePreviewState.reqId) return;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          if (reqId !== filePreviewState.reqId) return;
+          setFilePreviewSizeBadge(blob.size || sizeBytes);
+
+          const objUrl = URL.createObjectURL(blob);
+          filePreviewState.objectUrls.push(objUrl);
+
+          const stage = document.createElement("div");
+          stage.className = "file-preview-img-stage";
+
+          const img = document.createElement("img");
+          img.className = "file-preview-img";
+          img.alt = displayName;
+          img.src = objUrl;
+          stage.appendChild(img);
+
+          const zoomGroup = document.createElement("div");
+          zoomGroup.className = "seg-group";
+          zoomGroup.setAttribute("role", "group");
+          zoomGroup.setAttribute("aria-label", "Image zoom level");
+
+          const infoSpan = document.createElement("span");
+          infoSpan.style.fontSize = "11.5px";
+          infoSpan.style.color = "var(--muted)";
+          infoSpan.textContent = "Zoom: Fit";
+
+          let currentZoom = "fit";
+          const zoomBtns = [];
+          const applyZoom = (mode) => {
+            currentZoom = mode;
+            zoomBtns.forEach(b => {
+              const active = b.dataset.zoom === mode;
+              b.classList.toggle("active", active);
+              b.setAttribute("aria-pressed", active ? "true" : "false");
+            });
+            img.classList.remove("zoom-100", "zoom-200");
+            if (mode === "fit") {
+              img.style.width = "";
+              stage.classList.remove("zoomed");
+              infoSpan.textContent = img.naturalWidth ? `${img.naturalWidth} × ${img.naturalHeight} px · Fit` : "Zoom: Fit";
+            } else if (mode === "100") {
+              img.classList.add("zoom-100");
+              img.style.width = img.naturalWidth ? `${img.naturalWidth}px` : "auto";
+              stage.classList.add("zoomed");
+              infoSpan.textContent = img.naturalWidth ? `${img.naturalWidth} × ${img.naturalHeight} px · 100%` : "Zoom: 100%";
+            } else {
+              img.classList.add("zoom-200");
+              img.style.width = img.naturalWidth ? `${img.naturalWidth * 2}px` : "200%";
+              stage.classList.add("zoomed");
+              infoSpan.textContent = img.naturalWidth ? `${img.naturalWidth} × ${img.naturalHeight} px · 200%` : "Zoom: 200%";
+            }
+          };
+
+          [
+            ["fit", "Fit"],
+            ["100", "100%"],
+            ["200", "200%"],
+          ].forEach(([mode, label]) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = mode === "fit" ? "sm active" : "sm";
+            btn.dataset.zoom = mode;
+            btn.setAttribute("aria-pressed", mode === "fit" ? "true" : "false");
+            btn.textContent = label;
+            btn.addEventListener("click", () => applyZoom(mode));
+            zoomBtns.push(btn);
+            zoomGroup.appendChild(btn);
+          });
+
+          img.addEventListener("load", () => applyZoom(currentZoom));
+
+          toolbar?.replaceChildren(zoomGroup, infoSpan);
+          body?.replaceChildren(stage);
+        } catch (err) {
+          if (reqId !== filePreviewState.reqId) return;
+          renderFilePreviewStatus(`Could not load image preview: ${err.message}`, true);
+        }
+        return;
+      }
+
+      if (FILE_PREVIEW_TEXT_EXTS.has(ext)) {
+        renderFilePreviewStatus(`Loading ${displayName}…`);
+        try {
+          const res = await fetch(inlineUrl, { credentials: "same-origin" });
+          if (reqId !== filePreviewState.reqId) return;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const buf = await res.arrayBuffer();
+          if (reqId !== filePreviewState.reqId) return;
+          const totalBytes = buf.byteLength;
+          setFilePreviewSizeBadge(totalBytes || sizeBytes);
+
+          const truncated = totalBytes > FILE_PREVIEW_MAX_TEXT_BYTES;
+          const slice = truncated ? buf.slice(0, FILE_PREVIEW_MAX_TEXT_BYTES) : buf;
+          const decoded = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+
+          const noteSpan = document.createElement("span");
+          noteSpan.style.fontSize = "11.5px";
+          noteSpan.style.color = "var(--muted)";
+          noteSpan.textContent = FILE_PREVIEW_UNSAFE_RAW_EXTS.has(ext)
+            ? "Safe plain-text view (HTML/SVG script execution disabled)"
+            : (truncated ? `Showing first ${formatBytes(FILE_PREVIEW_MAX_TEXT_BYTES)} of ${formatBytes(totalBytes)}` : `${formatBytes(totalBytes)} · UTF-8 text`);
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "sm primary";
+          copyBtn.textContent = "📋 Copy";
+          copyBtn.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(decoded);
+              showToast("Copied to Clipboard", `${displayName} text copied.`, "ok");
+            } catch (_) {
+              showToast("Copy Failed", "Clipboard permission denied by browser.", "warn");
+            }
+          });
+          toolbar?.replaceChildren(noteSpan, copyBtn);
+
+          const frag = [];
+          if (truncated) {
+            const banner = document.createElement("div");
+            banner.className = "file-preview-note";
+            banner.textContent = `Preview truncated to ${formatBytes(FILE_PREVIEW_MAX_TEXT_BYTES)} (total file size: ${formatBytes(totalBytes)}). Click ↓ Download to inspect the complete file.`;
+            frag.push(banner);
+          }
+          const pre = document.createElement("pre");
+          pre.className = "file-preview-pre";
+          pre.textContent = decoded;
+          frag.push(pre);
+          body?.replaceChildren(...frag);
+        } catch (err) {
+          if (reqId !== filePreviewState.reqId) return;
+          renderFilePreviewStatus(`Could not load text preview: ${err.message}`, true);
+        }
+        return;
+      }
+
+      if (ext === ".pdf") {
+        renderFilePreviewStatus(`Loading PDF ${displayName}…`);
+        try {
+          const res = await fetch(inlineUrl, { credentials: "same-origin" });
+          if (reqId !== filePreviewState.reqId) return;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const buf = await res.arrayBuffer();
+          if (reqId !== filePreviewState.reqId) return;
+          setFilePreviewSizeBadge(buf.byteLength || sizeBytes);
+
+          const pdfBlob = new Blob([buf], { type: "application/pdf" });
+          const pdfUrl = URL.createObjectURL(pdfBlob);
+          filePreviewState.objectUrls.push(pdfUrl);
+
+          const frame = document.createElement("iframe");
+          frame.className = "file-preview-pdf";
+          frame.setAttribute("sandbox", "");
+          frame.title = `PDF Preview: ${displayName}`;
+          frame.src = pdfUrl;
+
+          const note = document.createElement("div");
+          note.style.fontSize = "11.5px";
+          note.style.color = "var(--muted)";
+          note.textContent = "Sandboxed PDF preview. If your browser blocks embedded PDF rendering in sandboxed frames, use Open Raw ↗ or ↓ Download above.";
+
+          body?.replaceChildren(frame, note);
+        } catch (err) {
+          if (reqId !== filePreviewState.reqId) return;
+          renderFilePreviewStatus(`Could not load PDF preview: ${err.message}`, true);
+        }
+        return;
+      }
+
+      // Generic binary artifact (e.g. .3mf, .obj, .zip)
+      const box = document.createElement("div");
+      box.className = "file-preview-card-box";
+
+      const heading = document.createElement("div");
+      heading.style.fontWeight = "800";
+      heading.style.fontSize = "15px";
+      heading.textContent = displayName;
+
+      const desc = document.createElement("div");
+      desc.style.fontSize = "12.5px";
+      desc.style.color = "var(--muted)";
+      desc.textContent = "Binary artifact cannot be previewed inline in the browser. Download it directly to open in your slicer or local tool.";
+
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "emerald";
+      dlBtn.textContent = "↓ Download File";
+      dlBtn.addEventListener("click", () => downloadArtifactFile(rawUrl, displayName));
+
+      box.appendChild(heading);
+      box.appendChild(desc);
+      box.appendChild(dlBtn);
+      body?.replaceChildren(box);
+    }
+
+    function renderArtifactPreviewLinks(container, items) {
+      if (!container) return;
+      container.replaceChildren();
+      const list = Array.isArray(items) ? items : [];
+      list.forEach(item => {
+        if (!item) return;
+        const url = item.proxy_url || item.url || "";
+        if (!url || url === "#") return;
+        const name = item.name || getArtifactDisplayName("", url);
+        const sizeBytes = item.size_bytes ?? item.size ?? null;
+
+        const chip = document.createElement("span");
+        chip.className = "artifact-chip";
+
+        const previewLink = document.createElement("a");
+        previewLink.className = "link-btn sm emerald artifact-preview-link";
+        previewLink.href = url;
+        previewLink.textContent = sizeBytes ? `👁 ${name} (${formatBytes(sizeBytes)})` : `👁 ${name}`;
+        previewLink.title = `Preview ${name}`;
+        previewLink.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          openFilePreviewModal({ url, name, sizeBytes });
+        });
+
+        const dlLink = document.createElement("a");
+        dlLink.className = "link-btn sm ghost artifact-dl-btn";
+        dlLink.href = stripInlineParam(url);
+        dlLink.download = name;
+        dlLink.title = `Download ${name}`;
+        dlLink.setAttribute("aria-label", `Download ${name}`);
+        dlLink.textContent = "↓";
+        dlLink.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          downloadArtifactFile(url, name);
+        });
+
+        chip.appendChild(previewLink);
+        chip.appendChild(dlLink);
+        container.appendChild(chip);
+      });
+    }
+
+    document.getElementById("btnCloseFilePreview")?.addEventListener("click", closeFilePreviewModal);
+    document.getElementById("btnFilePreviewDownload")?.addEventListener("click", () => {
+      if (filePreviewState.rawUrl) downloadArtifactFile(filePreviewState.rawUrl, filePreviewState.filename);
+    });
+    filePreviewModal?.addEventListener("click", (e) => {
+      if (e.target === filePreviewModal) closeFilePreviewModal();
+    });
+    document.getElementById("orthoDebugLink")?.addEventListener("click", (e) => {
+      const href = e.currentTarget.getAttribute("href");
+      if (!href || href === "#") return;
+      e.preventDefault();
+      openFilePreviewModal({ url: href, name: "ortho_metrology_debug.png" });
+    });
 
     // -----------------------------------------------------------------------
     // Top-Level Tab Switcher (1. Scan · 2. Mesh -> CAD · 3. Extensions)
@@ -4166,6 +4784,7 @@
       const logEl = document.getElementById("cadJobLog");
       if (logEl) logEl.textContent = "Ready.";
       document.getElementById("cadFailedBox").style.display = "none";
+      if (typeof syncCadContinuationBar === "function") syncCadContinuationBar();
     }
 
     /** The project's CAD rebuild, or null if there is none or it failed its checks. */
@@ -6000,6 +6619,7 @@
         syncCadViewportFromSession(s, switchedSession);
       }
       renderProTools(s);
+      if (typeof syncCadContinuationBar === "function") syncCadContinuationBar(s);
     }
 
     function renderProTools(s) {
@@ -6586,6 +7206,7 @@
       stopAutoBurst();
       stopPipelineRunPoll();
       closeLightbox();
+      closeFilePreviewModal();
       closeCadAnnotateModal();
       document.getElementById("toastStack").innerHTML = "";
 
@@ -6613,6 +7234,9 @@
       syncScanPhotoCount();
       if (!preserveCadContext && typeof resetCadContextForm === "function") {
         resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
+      }
+      if (typeof resetCadContinuationState === "function") {
+        resetCadContinuationState();
       }
 
       // Extensions
@@ -7854,12 +8478,15 @@
           ${job.message ? `<div style="font-size:12.5px;color:#cbd5e1;">${escHtml(job.message)}</div>` : ""}
           ${artifacts.length ? `
             <div style="display:flex;flex-direction:column;gap:7px;">
-              <div class="section-kicker">Downloadable Artifacts</div>
+              <div class="section-kicker">Artifacts (Click to Preview)</div>
               <div class="ext-artifacts">
                 ${artifacts.map(a => `
-                  <a class="link-btn sm emerald" href="${escHtml(a.proxy_url || "#")}" download="${escHtml(a.name || "artifact")}">
-                    ↓ ${escHtml(a.name || "artifact")}${a.size_bytes ? ` (${escHtml(formatBytes(a.size_bytes))})` : ""}
-                  </a>
+                  <span class="artifact-chip">
+                    <a class="link-btn sm emerald artifact-preview-link" href="${escHtml(a.proxy_url || "#")}" data-preview-url="${escHtml(a.proxy_url || "")}" data-preview-name="${escHtml(a.name || "artifact")}" data-preview-size="${escHtml(a.size_bytes ?? "")}">
+                      👁 ${escHtml(a.name || "artifact")}${a.size_bytes ? ` (${escHtml(formatBytes(a.size_bytes))})` : ""}
+                    </a>
+                    <a class="link-btn sm ghost artifact-dl-btn" href="${escHtml(a.proxy_url || "#")}" download="${escHtml(a.name || "artifact")}" data-dl-url="${escHtml(a.proxy_url || "")}" data-dl-name="${escHtml(a.name || "artifact")}" title="Download ${escHtml(a.name || "artifact")}" aria-label="Download ${escHtml(a.name || "artifact")}">↓</a>
+                  </span>
                 `).join("")}
               </div>
             </div>
@@ -7955,6 +8582,30 @@
         setExtJobDetail(`<div style="font-size:12.5px;color:#fca5a5;">Could not load job detail: ${escHtml(err.message)}</div>`);
       }
     }
+
+    document.getElementById("extJobDetail")?.addEventListener("click", (ev) => {
+      const previewLink = ev.target.closest?.(".artifact-preview-link");
+      if (previewLink) {
+        const url = previewLink.dataset.previewUrl || previewLink.getAttribute("href");
+        if (url && url !== "#") {
+          ev.preventDefault();
+          openFilePreviewModal({
+            url,
+            name: previewLink.dataset.previewName || "",
+            sizeBytes: previewLink.dataset.previewSize ? Number(previewLink.dataset.previewSize) : null,
+          });
+        }
+        return;
+      }
+      const dlLink = ev.target.closest?.(".artifact-dl-btn");
+      if (dlLink) {
+        const url = dlLink.dataset.dlUrl || dlLink.getAttribute("href");
+        if (url && url !== "#") {
+          ev.preventDefault();
+          downloadArtifactFile(url, dlLink.dataset.dlName || "");
+        }
+      }
+    });
 
     document.getElementById("btnRefreshExtensions").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", async () => {
@@ -8942,11 +9593,6 @@
           : "";
 
         const arts = Array.isArray(sr.artifacts) ? sr.artifacts : [];
-        const artHtml = arts.length
-          ? `<div class="ext-artifacts">${arts.map(a =>
-              `<a class="link-btn sm emerald" href="${escHtml(a.proxy_url || "#")}" download="${escHtml(a.name || "artifact")}">↓ ${escHtml(a.name || "artifact")}</a>`
-            ).join("")}</div>`
-          : "";
 
         const sentMeta = sr.inputs_sent || {};
         const sentTags = [];
@@ -8963,8 +9609,13 @@
           ${sr.message ? `<div style="font-size:12px;color:var(--muted);">${escHtml(sr.message)}</div>` : ""}
           ${sentTags.length ? `<div style="font-size:11px;color:var(--cyan);">${escHtml(sentTags.join(" · "))}</div>` : ""}
           ${outHtml}
-          ${artHtml}
         `;
+        if (arts.length) {
+          const artRow = document.createElement("div");
+          artRow.className = "ext-artifacts";
+          renderArtifactPreviewLinks(artRow, arts);
+          item.appendChild(artRow);
+        }
         stepsEl.appendChild(item);
       });
     }
@@ -12267,17 +12918,17 @@
       }
       if (arts.length) {
         artBox.style.display = "flex";
-        artBox.innerHTML = arts.map(a =>
-          `<a class="link-btn sm emerald" href="${escHtml(a.url || "#")}" target="_blank" rel="noopener noreferrer">↓ ${escHtml(a.name || "artifact")}</a>`
-        ).join("");
+        renderArtifactPreviewLinks(artBox, arts);
       } else {
         artBox.style.display = "none";
+        artBox.replaceChildren();
       }
 
       const logEl = document.getElementById("cadJobLog");
       const logs = Array.isArray(job.log) ? job.log : [];
       logEl.textContent = logs.length ? logs.join("\n") : (job.error || "Waiting for job log…");
       logEl.scrollTop = logEl.scrollHeight;
+      if (typeof syncCadContinuationBar === "function") syncCadContinuationBar(currentSession, job);
     }
 
     function stopCadAgentJobPoll() {
@@ -12411,6 +13062,7 @@
           const targetJob = liveJob || data.recent_jobs[0];
           if (targetJob && targetJob.id) selectCadAgentJob(targetJob.id);
         }
+        if (typeof syncCadContinuationBar === "function") syncCadContinuationBar();
       } catch (err) {
         if (err instanceof ProjectChanged) return;
         if (chip) {
@@ -12627,9 +13279,7 @@
       ].filter(Boolean);
       if (links.length) {
         artBox.style.display = "flex";
-        artBox.innerHTML = links.map(a =>
-          `<a class="link-btn sm emerald" href="${escHtml(a.url)}" target="_blank" rel="noopener noreferrer">↓ ${escHtml(a.name)}</a>`
-        ).join("");
+        renderArtifactPreviewLinks(artBox, links);
       }
       document.getElementById("cadJobLog").textContent = JSON.stringify({
         extents_mm: out.inspection?.extents_mm,
@@ -12853,6 +13503,8 @@
       clearCadMeasurementError();
       const drawer = document.getElementById("cadContextDrawer");
       if (drawer && collapseDrawer) drawer.open = false;
+      const maxAttEl = document.getElementById("cadMaxAttempts");
+      if (maxAttEl) maxAttEl.value = "8";
       updateCadContextBadge();
       cadContextDirty = markDirty;
     }
@@ -13100,9 +13752,181 @@
     document.getElementById("cadIncludeScanPhotos").addEventListener("change", syncScanPhotoCount);
     syncScanPhotoCount();
 
+    const CAD_DEFAULT_NOTES_LABEL = "Brief Notes (Optional)";
+    const CAD_DEFAULT_NOTES_PLACEHOLDER = "Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…";
+    const CAD_CONTINUE_NOTES_LABEL = "Follow-Up Refinement Instructions";
+    const CAD_CONTINUE_NOTES_PLACEHOLDER = "Describe what to improve on the current CAD (e.g. Add the AC prong cutouts on top and embossed Milwaukee text on the side)…";
+    const CAD_ALLOWED_MAX_ATTEMPTS = new Set([5, 8, 10, 12]);
+    let cadContinuationMode = "fresh";
+    let cadContinuationUserPicked = false;
+    let cadContinuationTargetJobId = null;
+    let cadContinuationClearedJobId = null;
+
+    function getCadMaxAttempts() {
+      const raw = Number(document.getElementById("cadMaxAttempts")?.value || 8);
+      return CAD_ALLOWED_MAX_ATTEMPTS.has(raw) ? raw : 8;
+    }
+
+    function clearCadContinueError() {
+      const errEl = document.getElementById("cadContinueError");
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = "";
+      }
+    }
+
+    function getCadContinuationTarget(sessionArg, jobArg) {
+      const sess = sessionArg !== undefined
+        ? sessionArg
+        : (typeof currentSession !== "undefined" ? currentSession : null);
+      const job = jobArg !== undefined
+        ? jobArg
+        : (typeof activeCadJobObj !== "undefined" ? activeCadJobObj : null);
+      if (job && job.id && (!sess?.id || !job.scan_id || job.scan_id === sess.id)) {
+        return {
+          jobId: String(job.id),
+          status: String(job.status || ""),
+          grade: String(job.deviation?.grade || ""),
+          revisionCount: Number(job.revision_count || 0),
+          attemptCount: Number(job.attempt_count ?? job.attempts ?? job.deviation?.attempt ?? 0),
+        };
+      }
+      if (sess?.cad_rebuild?.job_id) {
+        return {
+          jobId: String(sess.cad_rebuild.job_id),
+          status: sess.cad_rebuild.promoted === false ? "draft" : "completed",
+          grade: String(sess.cad_rebuild.deviation?.grade || ""),
+          revisionCount: Number(sess.cad_rebuild.revision_count || 0),
+          attemptCount: Number(sess.cad_rebuild.attempt_count ?? sess.cad_rebuild.attempts ?? 0),
+        };
+      }
+      return null;
+    }
+
+    function syncCadContinuationBar(sessionArg, jobArg) {
+      const bar = document.getElementById("cadContinuationBar");
+      const summaryEl = document.getElementById("cadContinuationSummary");
+      const btnContinue = document.getElementById("btnCadModeContinue");
+      const btnFresh = document.getElementById("btnCadModeFresh");
+      const runBtn = document.getElementById("btnRunCadAgent");
+      const notesLabel = document.getElementById("cadNotesLabel");
+      const notesEl = document.getElementById("cadNotes");
+
+      const target = getCadContinuationTarget(sessionArg, jobArg);
+      if (!target || (cadContinuationClearedJobId && cadContinuationClearedJobId === target.jobId)) {
+        cadContinuationMode = "fresh";
+        cadContinuationTargetJobId = null;
+        if (bar) bar.hidden = true;
+        if (summaryEl) summaryEl.textContent = "";
+        if (runBtn && !runBtn.disabled) runBtn.textContent = "✨ AI Mesh → CAD";
+        if (notesLabel) notesLabel.textContent = CAD_DEFAULT_NOTES_LABEL;
+        if (notesEl) notesEl.placeholder = CAD_DEFAULT_NOTES_PLACEHOLDER;
+        clearCadContinueError();
+        return null;
+      }
+
+      if (target.jobId !== cadContinuationTargetJobId) {
+        cadContinuationTargetJobId = target.jobId;
+        if (!cadContinuationUserPicked) cadContinuationMode = "continue";
+      }
+
+      const isContinue = cadContinuationMode === "continue";
+      if (bar) bar.hidden = false;
+      if (btnContinue) {
+        btnContinue.classList.toggle("active", isContinue);
+        btnContinue.setAttribute("aria-pressed", isContinue ? "true" : "false");
+      }
+      if (btnFresh) {
+        btnFresh.classList.toggle("active", !isContinue);
+        btnFresh.setAttribute("aria-pressed", !isContinue ? "true" : "false");
+      }
+      if (summaryEl) {
+        if (isContinue) {
+          const parts = [`Job ${target.jobId}`];
+          parts.push(target.revisionCount > 0 ? `Rev #${target.revisionCount}` : "Initial CAD");
+          if (target.attemptCount > 0) {
+            parts.push(`${target.attemptCount} attempt${target.attemptCount === 1 ? "" : "s"}`);
+          }
+          if (target.grade) parts.push(`Grade ${target.grade.toUpperCase()}`);
+          else if (target.status) parts.push(target.status);
+          summaryEl.textContent = `Continuing ${parts.join(" · ")}`;
+        } else {
+          summaryEl.textContent = "Starting a fresh parametric rebuild from the original calibrated scan.";
+        }
+      }
+      if (runBtn && !runBtn.disabled) {
+        runBtn.textContent = isContinue ? "✨ Continue Refining CAD" : "✨ AI Mesh → CAD";
+      }
+      if (notesLabel) {
+        notesLabel.textContent = isContinue ? CAD_CONTINUE_NOTES_LABEL : CAD_DEFAULT_NOTES_LABEL;
+      }
+      if (notesEl) {
+        notesEl.placeholder = isContinue ? CAD_CONTINUE_NOTES_PLACEHOLDER : CAD_DEFAULT_NOTES_PLACEHOLDER;
+      }
+      return target;
+    }
+
+    function setCadContinuationMode(mode, opts) {
+      cadContinuationMode = mode === "continue" ? "continue" : "fresh";
+      if (!opts || opts.userPicked !== false) cadContinuationUserPicked = true;
+      clearCadContinueError();
+      syncCadContinuationBar();
+    }
+
+    function resetCadContinuationState() {
+      cadContinuationMode = "fresh";
+      cadContinuationUserPicked = false;
+      cadContinuationTargetJobId = null;
+      cadContinuationClearedJobId = null;
+      const maxAttEl = document.getElementById("cadMaxAttempts");
+      if (maxAttEl) maxAttEl.value = "8";
+      clearCadContinueError();
+      syncCadContinuationBar(null, null);
+    }
+
+    function handleCadClearAndStartFresh() {
+      const target = getCadContinuationTarget();
+      if (target) {
+        const askConfirm = typeof confirm === "function"
+          ? confirm
+          : (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm.bind(window) : null);
+        if (askConfirm && !askConfirm("Switch to starting a fresh CAD rebuild from the original scan? Your original 3D scan will NOT be deleted, and draft notes will be cleared.")) {
+          return false;
+        }
+        cadContinuationClearedJobId = target.jobId;
+      }
+      cadContinuationMode = "fresh";
+      cadContinuationUserPicked = true;
+      const notesEl = document.getElementById("cadNotes");
+      if (notesEl) notesEl.value = "";
+      clearCadContinueError();
+      syncCadContinuationBar();
+      if (typeof showToast === "function") {
+        showToast("Switched to Start Fresh", "Your original scan is untouched — ready for a fresh CAD rebuild.", "info");
+      }
+      return true;
+    }
+
+    (function bindCadContinuationControls() {
+      document.getElementById("btnCadModeContinue")?.addEventListener("click", () => {
+        setCadContinuationMode("continue", { userPicked: true });
+      });
+      document.getElementById("btnCadModeFresh")?.addEventListener("click", () => {
+        setCadContinuationMode("fresh", { userPicked: true });
+      });
+      document.getElementById("btnCadClearAndFresh")?.addEventListener("click", () => {
+        handleCadClearAndStartFresh();
+      });
+      document.getElementById("cadNotes")?.addEventListener("input", () => {
+        clearCadContinueError();
+      });
+      syncCadContinuationBar();
+    })();
+
     document.getElementById("btnRunCadAgent").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Launching…", async () => {
       const sid = currentSession?.id;
       if (!sid) return;
+      clearCadContinueError();
       const ctxResult = typeof collectCadContext === "function" ? collectCadContext() : { ok: true, cadContext: undefined };
       if (!ctxResult.ok) {
         const drawer = document.getElementById("cadContextDrawer");
@@ -13113,6 +13937,55 @@
           errEl.hidden = false;
         }
         if (ctxResult.badInput && typeof ctxResult.badInput.focus === "function") ctxResult.badInput.focus();
+        return;
+      }
+      const maxAttempts = getCadMaxAttempts();
+      const continueTarget = getCadContinuationTarget();
+      const isContinuing = Boolean(
+        continueTarget && cadContinuationMode === "continue"
+        && !(cadContinuationClearedJobId && cadContinuationClearedJobId === continueTarget.jobId)
+      );
+      if (isContinuing) {
+        const notesEl = document.getElementById("cadNotes");
+        const instructions = (notesEl?.value || "").trim();
+        if (!instructions) {
+          const errEl = document.getElementById("cadContinueError");
+          if (errEl) {
+            errEl.textContent = "Enter a brief follow-up instruction describing what to improve on the current CAD (or switch to Start Fresh from Scan).";
+            errEl.hidden = false;
+          }
+          if (notesEl && typeof notesEl.focus === "function") notesEl.focus();
+          return;
+        }
+        const continuePayload = {
+          instructions,
+          cad_context: ctxResult.cadContext,
+          include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
+          scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
+          max_attempts: maxAttempts,
+        };
+        const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(continueTarget.jobId)}/request-changes`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(continuePayload),
+        });
+        if (handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("CAD refinement failed", err.detail || res.statusText, "error");
+          return;
+        }
+        const out = await res.json();
+        if (notesEl) notesEl.value = "";
+        if (out.job) renderCadJobDetail(out.job);
+        await fetchCadAgentStatus();
+        await selectCadAgentJob(continueTarget.jobId);
+        if (typeof setTimeout === "function") setTimeout(() => syncCadContinuationBar(), 0);
+        showToast(
+          `Refining Current CAD${out.revision ? ` (Rev #${out.revision})` : ""}`,
+          `Sent follow-up refinement for job ${continueTarget.jobId} (max ${maxAttempts} attempts).`,
+          "ok"
+        );
         return;
       }
       const measRaw = document.getElementById("cadMeasurementMm").value.trim();
@@ -13130,6 +14003,7 @@
         require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
         include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
         scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
+        max_attempts: maxAttempts,
         cad_context: ctxResult.cadContext,
       };
       const res = await projectFetch("/api/cad-agent/run", {
@@ -13143,11 +14017,14 @@
         showToast("Mesh → CAD job failed", err.detail || res.statusText, "error");
         return;
       }
+      cadContinuationClearedJobId = null;
+      cadContinuationUserPicked = false;
       const out = await res.json();
       if (out.job) renderCadJobDetail(out.job);
       const jid = out.job_id || out.job?.id;
       await fetchCadAgentStatus();
       if (jid) await selectCadAgentJob(jid);
+      if (typeof setTimeout === "function") setTimeout(() => syncCadContinuationBar(), 0);
       showToast("AI Mesh → CAD Started", `Job ${jid || ""} queued with ${payload.ai_provider} → ${payload.cad_adapter}.`, "ok");
     }));
 

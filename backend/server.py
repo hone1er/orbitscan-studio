@@ -73,7 +73,11 @@ from backend.calibration_mat import (
 )
 from backend.dual_pass_stitch import stitch_dual_pass_meshes
 from backend import extensions
-from backend.extensions import router as extensions_router
+from backend.extensions import (
+    parse_inline_query_param,
+    router as extensions_router,
+    safe_inline_artifact_response,
+)
 from backend.focus_stack import focus_stack_files
 from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
 from backend import mesh_edit_sessions
@@ -116,6 +120,7 @@ from backend.vision_pipeline import (
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+_safe_inline_artifact_response = safe_inline_artifact_response
 SCANS_DIR = ROOT_DIR / "scans"
 CALIBRATIONS_DIR = ROOT_DIR / "calibrations"
 MATS_DIR = ROOT_DIR / "assets" / "calibration_mats"
@@ -3306,17 +3311,27 @@ async def serve_frame(session_id: str, filename: str) -> FileResponse:
 
 
 @app.get("/api/sessions/{session_id}/artifacts/{filename}")
-async def serve_artifact(session_id: str, filename: str) -> FileResponse:
+async def serve_artifact(
+    session_id: str,
+    filename: str,
+    inline: Optional[str] = None,
+) -> Response:
     safe_name = _validate_safe_filename(filename)
     sdir = _session_dir(session_id)
+    want_inline = parse_inline_query_param(inline)
     for sub in ("output", "recon_raw"):
         sub_dir = sdir / sub
+        if sub_dir.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid artifact directory")
+        raw_cand = sub_dir / safe_name
+        if raw_cand.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid artifact filename")
         try:
-            cand = ensure_within_dir(sub_dir, sub_dir / safe_name)
+            cand = ensure_within_dir(sub_dir, raw_cand)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid artifact filename") from exc
         if cand.is_file():
-            return FileResponse(cand, filename=safe_name)
+            return _safe_inline_artifact_response(cand, safe_name, inline=want_inline)
     raise HTTPException(status_code=404, detail="Artifact not found")
 
 

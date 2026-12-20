@@ -30,6 +30,7 @@ import uuid
 import weakref
 
 from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import Response
 
 from backend import extensions
 from backend.security import ensure_within_dir
@@ -1226,6 +1227,45 @@ async def api_get_pipeline_run(run_id: str) -> Dict[str, Any]:
     if run is None:
         raise HTTPException(status_code=404, detail="Pipeline run not found")
     return run
+
+
+@router.get("/runs/{run_id}/steps/{step_id}/artifacts/{name:path}")
+async def api_pipeline_run_step_artifact(
+    run_id: str,
+    step_id: str,
+    name: str,
+    inline: Optional[str] = None,
+) -> Response:
+    clean_run_id = str(run_id or "").strip()
+    clean_step_id = str(step_id or "").strip()
+    if not clean_run_id or not _SAFE_ID_RE.match(clean_run_id):
+        raise HTTPException(status_code=400, detail="Invalid run_id")
+    if not clean_step_id or not _SAFE_ID_RE.match(clean_step_id):
+        raise HTTPException(status_code=400, detail="Invalid step_id")
+    run = await get_run(clean_run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
+    step_res = next(
+        (
+            sr
+            for sr in (run.get("step_results") or [])
+            if isinstance(sr, dict) and sr.get("step_id") == clean_step_id
+        ),
+        None,
+    )
+    if step_res is None:
+        raise HTTPException(status_code=404, detail="Pipeline step not found")
+    ext_id = str(step_res.get("extension_id") or "").strip()
+    job_id = str(step_res.get("job_id") or "").strip()
+    if not ext_id or not job_id:
+        raise HTTPException(status_code=404, detail="Pipeline step has no extension job artifacts")
+    content, safe_ct, safe_name = await extensions.fetch_extension_job_artifact(ext_id, job_id, name)
+    return extensions.safe_inline_artifact_response(
+        content,
+        safe_name,
+        inline=extensions.parse_inline_query_param(inline),
+        default_media_type=safe_ct,
+    )
 
 
 @router.post("/runs/{run_id}/resume")
