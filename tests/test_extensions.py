@@ -17,8 +17,9 @@ from backend import extensions as ext_mod
 from backend.server import SCANS_DIR, app
 
 
-def test_extensions_discovery_local_and_ssrf_filtering(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_extensions_discovery_local_and_ssrf_filtering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(ext_mod, "SCANS_DIR", tmp_path)
     # Blocked cloud metadata / non-HTTP URLs must be silently filtered out of configured URLs
     monkeypatch.setenv(
         "ORBITSCAN_EXTENSION_URLS",

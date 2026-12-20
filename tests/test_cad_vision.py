@@ -108,7 +108,8 @@ def test_wrong_shape_is_sent_back_with_a_picture_and_fixed(tmp_path: Path, monke
 
     assert job["status"] == "completed", job["log"]
     assert len(calls) == 2
-    assert [p.name for p in calls[0]["image_paths"]] == ["scan_reference_views.png", "scan_sections.png"]
+    names0 = [p.name for p in calls[0]["image_paths"]]
+    assert names0 == ["scan_reference_views.png", "face_relief_sheet.png", "scan_sections.png"]
     assert calls[1]["image_paths"][0].name == "attempt1_vs_scan.png"
     assert all(p.is_file() for call in calls for p in call["image_paths"])
     assert "does not match the scan" in calls[1]["user_prompt"] and "// attempt 1" in calls[1]["user_prompt"]
@@ -120,7 +121,7 @@ def test_closest_attempt_is_kept_with_its_own_source(tmp_path: Path, monkeypatch
     far = trimesh.creation.box((60, 30, 48), transform=trimesh.transformations.translation_matrix((0, 0, 24)))
     job, job_dir, calls = _run_job(tmp_path, monkeypatch, [close, far, far, far])
 
-    assert len(calls) == 3, "allows one recovery retry then stops after two non-improving attempts"
+    assert len(calls) == 4, "allows recovery retries and stops after three non-improving attempts"
     assert job["status"] == "failed" and not job["promoted"]
     assert "// attempt 1" in (job_dir / "model.scad").read_text()
     kept = trimesh.load(job_dir / "rebuilt_cad_mm.stl", force="mesh")

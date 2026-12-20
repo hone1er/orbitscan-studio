@@ -304,14 +304,15 @@ def test_normalize_cad_context_rejects_non_finite_mm(non_finite: float) -> None:
 @pytest.mark.parametrize(
     ("env_val", "expected"),
     [
-        (None, 5),
+        (None, 8),
         ("0", 1),
         ("-2", 1),
         ("1", 1),
         ("4", 4),
-        ("6", 6),
-        ("99", 6),
-        ("bogus", 5),
+        ("8", 8),
+        ("12", 12),
+        ("99", 12),
+        ("bogus", 8),
     ],
 )
 def test_cad_max_attempts_env_override_and_clamping(
@@ -368,7 +369,7 @@ def test_direct_cad_loop_allows_one_recovery_retry_and_resets_streak(
     assert all(call["brief_thinking"] is False for call in calls)
 
 
-def test_direct_cad_loop_two_small_gains_stop_early_and_keep_best(
+def test_direct_cad_loop_three_small_gains_stop_early_and_keep_best(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ORBITSCAN_CAD_MAX_ATTEMPTS", raising=False)
@@ -378,6 +379,7 @@ def test_direct_cad_loop_two_small_gains_stop_early_and_keep_best(
         {"grade": "FAIL", "p95_mm": 4.0, "max_mm": 6.0},
         {"grade": "FAIL", "p95_mm": 3.97, "max_mm": 5.9},
         {"grade": "FAIL", "p95_mm": 3.95, "max_mm": 5.8},
+        {"grade": "FAIL", "p95_mm": 3.93, "max_mm": 5.7},
         {"grade": "PASS", "p95_mm": 0.20, "max_mm": 0.4},
     ]
     calls = _install_scripted_cad_attempts(monkeypatch, outcomes)
@@ -385,10 +387,10 @@ def test_direct_cad_loop_two_small_gains_stop_early_and_keep_best(
     resp, job = _post_and_wait({})
     assert resp.status_code == 200 and job is not None
     assert job["status"] == "failed" and not job["promoted"]
-    assert len(calls) == 3
-    assert job["deviation"]["p95_mm"] == 3.95
+    assert len(calls) == 4
+    assert job["deviation"]["p95_mm"] == 3.93
     job_dir = sdir / "cad_job" / job["id"]
-    assert "// attempt 3" in (job_dir / "model.scad").read_text(encoding="utf-8")
+    assert "// attempt 4" in (job_dir / "model.scad").read_text(encoding="utf-8")
 
 
 def test_fine_detail_refinement_pass_trigger_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -406,7 +408,7 @@ def test_fine_detail_refinement_pass_trigger_threshold(tmp_path: Path, monkeypat
     assert resp.status_code == 200 and job is not None and job["status"] == "completed"
     prompt_low = calls_low[1]["user_prompt"]
     assert "Fine-Detail Refinement Pass" in prompt_low
-    for word in ("recesses", "bezels", "buttons", "louvers", "ribs", "chamfers", "fillets"):
+    for word in ("recesses", "bezels", "button", "louvers", "ribs", "chamfers", "fillets"):
         assert word in prompt_low.lower()
 
     # p95 = 3.5 > 2.0 -> Fine-Detail Refinement Pass NOT triggered

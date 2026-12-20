@@ -398,7 +398,7 @@ def _seed_completed_direct_job(
     [
         {"instructions": "fix", "max_attempts": True},
         {"instructions": "fix", "max_attempts": 0},
-        {"instructions": "fix", "max_attempts": 9},
+        {"instructions": "fix", "max_attempts": 13},
         {"instructions": "fix", "max_attempts": 2.5},
         {"instructions": "fix", "max_attempts": "4"},
         {"instructions": "fix", "scan_photo_count": True},

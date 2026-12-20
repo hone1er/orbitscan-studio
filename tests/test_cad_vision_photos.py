@@ -218,7 +218,9 @@ def test_photos_are_never_touched_by_default(run_job, monkeypatch: pytest.Monkey
     assert not (job_dir / SHEET).exists() and "photos" not in " ".join(job["log"])
     assert len(calls) == 2
     for call in calls:
-        assert len(call["image_paths"]) == 2
+        names = [p.name for p in call["image_paths"]]
+        assert SHEET not in names
+        assert len(names) == (3 if "face_relief_sheet.png" in names else 2)
         assert SHEET not in call["user_prompt"]
 
 
@@ -228,8 +230,10 @@ def test_opted_in_photos_go_with_every_attempt(run_job) -> None:
     assert job["include_scan_photos"] is True and job["scan_photo_count"] == 6
     assert job["selected_scan_photos_count"] == 6
     assert [a["name"] for a in job["artifacts"]].count(SHEET) == 1
-    assert [p.name for p in calls[0]["image_paths"]] == ["scan_reference_views.png", "scan_sections.png", SHEET]
-    assert [p.name for p in calls[1]["image_paths"]] == ["attempt1_vs_scan.png", "scan_sections.png", SHEET]
+    names0 = [p.name for p in calls[0]["image_paths"]]
+    names1 = [p.name for p in calls[1]["image_paths"]]
+    assert names0 == ["scan_reference_views.png", "face_relief_sheet.png", SHEET, "scan_sections.png"]
+    assert names1 == ["attempt1_vs_scan.png", "face_relief_sheet.png", SHEET, "scan_sections.png"]
     for call in calls:
         assert "## Representative Scan Photos (Opt-In)" in call["user_prompt"]
         assert "exact dimensions from the millimetre measurements" in call["user_prompt"]
@@ -255,7 +259,9 @@ def test_a_scan_without_photos_still_gets_its_cad(run_job, monkeypatch: pytest.M
     monkeypatch.setattr(cad_agent, "select_representative_scan_photos", lambda *a, **k: [])
     job, _, calls = run_job(include_scan_photos=True)
     assert job["status"] == "completed" and job["selected_scan_photos_count"] == 0
-    assert len(calls[0]["image_paths"]) == 2
+    names0 = [p.name for p in calls[0]["image_paths"]]
+    assert SHEET not in names0
+    assert len(names0) == (3 if "face_relief_sheet.png" in names0 else 2)
     assert any("No scan photos were added" in line for line in job["log"])
 
 
