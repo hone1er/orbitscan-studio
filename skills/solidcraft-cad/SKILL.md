@@ -60,7 +60,8 @@ Use these verified schemas (checked against `solidcraft-cli 0.59.0` — never gu
 - **`sketch.text`** — linked text outlines in a sketch:
   `{sketch?, text | text_expression, at: Point2, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?, path?, reverse?}`
   - Required: `at` (`[x, y]` numbers/expressions or `{x, y}`) and either `text` (`\n` for line breaks) or `text_expression`.
-  - Defaults: `height: 5` mm, `angle: 0` deg, `font`: built-in Liberation Sans (or family name / `.ttf`/`.otf` path), `align: "left"`.
+  - Defaults: `height: 5` mm, `angle: 0` deg, `font`: built-in font (or installed family name / `.ttf`/`.otf` path), `align: "left"`.
+  - **Built-in font limitation (verified on `solidcraft-cli 0.59.0`):** Omit `bold` and `italic` when using the built-in font — it has no bold/italic face and rejects `bold: true` unless an installed font family or font file path is supplied.
 - **`sketch.edit_text`** — modify existing linked text without rebuilding sketches:
   `{link | entity | edits, sketch?, text?, text_expression?, at?, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?, path?, reverse?, live?}`
   - Requires one of `link` (text link id), `entity` (one of its curves), or `edits` (batch array of `{link | entity, ...}`); omitted properties are preserved.
@@ -68,6 +69,8 @@ Use these verified schemas (checked against `solidcraft-cli 0.59.0` — never gu
   `{sketch?, depth: LengthExpr, mode?: "emboss" | "deboss", face?: Point3, profiles?: "all" | {type: "text_regions", links: str[]} | ..., targets?, body_name?, body_names?, offset_x?, offset_y?, angle?, name?}`
   - Required: `depth`. `face` is a world `[x, y, z]` point on the target face (supports planar faces, tangent cylinder walls — including profiles extending onto adjacent tangent planar rectangles — and curved faces).
   - **Pairing `sketch.text` + `solid.emboss`:** Create a sketch on the target face plane, place text with `sketch.text` (keep the returned link id if the sketch holds other geometry), then run `solid.emboss` with `mode: "emboss"` (raised) or `"deboss"` (recessed), `depth` (typically `0.4`–`0.6 mm` for FDM legibility), `face: [x, y, z]`, and either `profiles: {"type": "text_regions", "links": ["<link_id>"]}` or a dedicated text sketch with `profiles: "all"` (or omitted).
+  - **Face-fit rule (verified on `solidcraft-cli 0.59.0`):** Every text glyph/profile must lie strictly inside the selected target face; reduce text `height` or adjust `at` on narrow or sloped panels so no profile extends past a face edge.
+  - **Fillet tip:** On tight multi-feature junctions, keep `solid.fillet` radii small (`0.2`–`0.5 mm`) or omit blends that would collide with adjacent feature faces/bands.
 - **`sketch.slot.overall`** — oblong slot by outer overall endpoints:
   `{p0: Point2, p1: Point2, width: LengthExpr, sketch?, connect?}`
   - Use for AC prong slots, USB-C/USB-A cutouts, and oblong vents measured edge-to-edge.

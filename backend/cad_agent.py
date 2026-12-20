@@ -2093,9 +2093,11 @@ def _move_cad_outputs(src: Path, dst: Path) -> None:
 
 _SOLIDCRAFT_FINE_DETAIL_CHEAT_SHEET = (
     "SOLIDCRAFT 0.59.0 VERIFIED FINE-DETAIL COMMAND CHEAT SHEET:\n"
-    "- `sketch.text`: `{sketch?, text | text_expression, at: [x,y], height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?}`\n"
+    "- `sketch.text`: `{sketch?, text | text_expression, at: [x,y], height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?}` "
+    "(IMPORTANT: built-in font has NO bold/italic face — omit `bold` and `italic` unless specifying an installed font family or font file path)\n"
     "- `sketch.edit_text`: `{link | entity | edits, sketch?, text?, text_expression?, at?, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?}`\n"
-    "- `solid.emboss`: `{sketch?, depth: LengthExpr, mode?: \"emboss\"|\"deboss\", face?: [x,y,z], profiles?: {type: \"text_regions\", links: str[]}, body_name?, targets?, name?}`\n"
+    "- `solid.emboss`: `{sketch?, depth: LengthExpr, mode?: \"emboss\"|\"deboss\", face?: [x,y,z], profiles?: {type: \"text_regions\", links: str[]}, body_name?, targets?, name?}` "
+    "(IMPORTANT: every text profile must fit strictly inside the selected target face — size text height/width and offset comfortably inside narrow or sloped panels)\n"
     "- `sketch.slot.overall`: `{p0: [x,y], p1: [x,y], width: LengthExpr, sketch?}` | "
     "`sketch.slot.center_point`: `{center: [x,y], end: [x,y], width: LengthExpr, sketch?}`\n"
     "- `solid.cell_grid`: `{web: LengthExpr, size?: LengthExpr, depth?: LengthExpr, through_all?: bool, shape?: \"hexagon\"|\"square\"|\"triangle\"|\"circle\"|\"polygon\"|\"voronoi\"|\"sketch\", mode?: \"cut\"|\"raised\", sketch?, profiles?, pitch_x?, pitch_y?, margin?, name?}`\n"
@@ -2103,7 +2105,8 @@ _SOLIDCRAFT_FINE_DETAIL_CHEAT_SHEET = (
     "- `solid.pattern.rectangular`: `{features?: str[] | bodies?: str[], dir1: [x,y,z], count1, spacing1, dir2?, count2?, spacing2?, distance1?, extent1?, skip?, name?}`\n"
     "- `solid.mirror`: `{features?: str[] | bodies?: str[], plane: \"XY\"|\"XZ\"|\"YZ\" | {origin, normal}, combine?: bool, name?}`\n"
     "- `solid.chamfer`: `{edges: [[x,y,z]], distance: LengthExpr, distance2?, angle?, body?, tangent_chain?, name?}`\n"
-    "- `solid.fillet`: `{edges: [[x,y,z]], radius: LengthExpr, body?, tangent_chain?, name?}`\n\n"
+    "- `solid.fillet`: `{edges: [[x,y,z]], radius: LengthExpr, body?, tangent_chain?, name?}` "
+    "(keep fine-detail edge fillets small — e.g. 0.2–0.5 mm — or omit on tight junctions so adjacent blends do not overlap)\n\n"
 )
 
 
@@ -5420,9 +5423,10 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             }
 
     # 3. Direct Cloud / Local AI model APIs (Google Gemini, Anthropic, OpenAI, OpenRouter, Ollama, LM Studio, etc.)
+    adapter_requires_exec = ADAPTER_SPECS[target_adapter].requires_code_exec_opt_in
     if (
         target_provider not in ("external_agent", "t3_code", "claude_code", "opencode")
-        and exec_enabled
+        and (not adapter_requires_exec or exec_enabled)
         and adapter_supports_direct_script(target_adapter, cad_settings)
         and (not target_spec.requires_api_key or bool(target_api_key))
     ):
@@ -5479,7 +5483,9 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
 
     # 4. External MCP Agent / manual handoff fallback (queues revision for MCP pickup)
     handoff_reason = "Waiting for external MCP agent pickup or manual prompt paste."
-    if not exec_enabled and target_provider != "external_agent":
+    if not exec_enabled and target_provider != "external_agent" and (
+        target_provider in ("t3_code", "claude_code", "opencode") or adapter_requires_exec
+    ):
         handoff_reason = (
             "1-Click Agent Execution is OFF — enable it in OrbitScan Settings to send annotated revisions directly to "
             f"{target_spec.name}, or copy the revision prompt below."

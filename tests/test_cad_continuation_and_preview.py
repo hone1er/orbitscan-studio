@@ -606,3 +606,42 @@ def test_job_artifact_safe_inline_preview_headers_and_allowlists(
         # Symlink rejected
         r_sym = client.get(f"/api/cad-agent/jobs/{job_id}/artifacts/escape.txt?inline=1")
         assert r_sym.status_code == 404
+
+
+def test_request_changes_direct_solidcraft_works_without_code_exec_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Declarative SolidCraft JSON revisions match /run and do not require arbitrary code-exec opt-in."""
+    _, job_dir, _, job_id = _seed_completed_direct_job(tmp_path, monkeypatch)
+    cad_agent._JOBS[job_id]["cad_adapter"] = "solidcraft"
+    monkeypatch.setattr(cad_agent, "is_cad_code_exec_enabled", lambda: False)
+    monkeypatch.setattr(
+        cad_agent,
+        "adapter_supports_direct_script",
+        lambda adapter, _settings: adapter in ("solidcraft", "build123d"),
+    )
+
+    async def fake_rev(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(cad_agent, "_run_direct_model_revision_job", fake_rev)
+
+    with TestClient(server_mod.app, client=("127.0.0.1", 50000)) as client:
+        r_sc = client.post(
+            f"/api/cad-agent/jobs/{job_id}/request-changes",
+            json={"instructions": "Deepen top AC prong slots", "max_attempts": 2},
+        )
+        assert r_sc.status_code == 200, r_sc.text
+        assert r_sc.json()["mode"] == "live_direct"
+
+        # Python-executing adapter (build123d) MUST still require code-exec opt-in.
+        cad_agent._JOBS[job_id]["cad_adapter"] = "build123d"
+        cad_agent._JOBS[job_id]["status"] = "completed"
+        cad_agent._save_job_state(job_dir, cad_agent._JOBS[job_id])
+        r_py = client.post(
+            f"/api/cad-agent/jobs/{job_id}/request-changes",
+            json={"instructions": "Deepen top AC prong slots", "max_attempts": 2},
+        )
+        assert r_py.status_code == 200, r_py.text
+        assert r_py.json()["mode"] == "handoff"
+        assert r_py.json()["job"]["status"] == "handoff_ready"
