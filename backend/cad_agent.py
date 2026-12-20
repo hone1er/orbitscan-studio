@@ -102,18 +102,6 @@ MAX_CAD_REVISION_MAX_ATTEMPTS = MAX_CAD_MAX_ATTEMPTS
 _MAX_IMAGE_FILE_BYTES = 50 * 1024 * 1024
 _MAX_TOTAL_IMAGE_ATTACHMENT_BYTES = 12 * 1024 * 1024
 
-_INLINE_SAFE_MEDIA_MAP: Dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".pdf": "application/pdf",
-}
-_INLINE_TEXT_EXTS = frozenset({
-    ".html", ".htm", ".svg", ".xml", ".md", ".json", ".txt", ".log",
-    ".py", ".scad", ".sc", ".step", ".stp", ".yaml", ".yml", ".csv", ".toml",
-})
-
 CAD_CONTEXT_REBUILD_GOALS: Tuple[str, ...] = (
     "exact_replica",
     "functional_replacement",
@@ -2938,6 +2926,7 @@ async def _run_direct_model_revision_job(
         rebuilt_stl: Optional[Path] = None
         last_err: Optional[Exception] = None
         best: Optional[Tuple[float, int, Path]] = None  # (P95 error, attempt number, folder holding its files)
+        best_script: Optional[str] = None
         no_gain_streak = 0
         fine_detail_done = False
         retry_reason = "initial"
@@ -3087,12 +3076,13 @@ async def _run_direct_model_revision_job(
                     pass
                 feedback = await asyncio.to_thread(describe_mismatch, eval_scan, candidate, check)
                 if best_p95 <= 2.0:
+                    ref_script = best_script if (best is not None and p95 > best[0] and best_script) else script
                     user_prompt = _build_fine_detail_refinement_prompt(
                         base_context=base_rev_prompt,
-                        attempt=attempt,
-                        p95=p95,
+                        attempt=best[1] if (best is not None and p95 > best[0]) else attempt,
+                        p95=best_p95,
                         feedback=feedback,
-                        prev_script=script,
+                        prev_script=ref_script,
                         lang_hint=lang_hints[0],
                     )
                     retry_reason = "fine_detail"
@@ -3117,6 +3107,7 @@ async def _run_direct_model_revision_job(
             await asyncio.to_thread(_move_cad_outputs, job_dir, kept)
             if best is None or p95 < best[0]:
                 best = (p95, attempt, kept)
+                best_script = script
             if passed or (not worth_another_try and not needs_guaranteed_fine_detail):
                 break
 
@@ -3921,6 +3912,7 @@ async def _run_cad_agent_job(
         rebuilt_stl: Optional[Path] = None
         last_err: Optional[Exception] = None
         best: Optional[Tuple[float, int, Path]] = None  # (P95 error, attempt number, folder holding its files)
+        best_script: Optional[str] = None
         no_gain_streak = 0
         fine_detail_done = False
         retry_reason = "compiler"
@@ -4048,12 +4040,13 @@ async def _run_cad_agent_job(
                     pass
                 feedback = await asyncio.to_thread(describe_mismatch, eval_scan, candidate, check)
                 if best_p95 <= 2.0:
+                    ref_script = best_script if (best is not None and p95 > best[0] and best_script) else script
                     user_prompt = _build_fine_detail_refinement_prompt(
                         base_context=task_text,
-                        attempt=attempt,
-                        p95=p95,
+                        attempt=best[1] if (best is not None and p95 > best[0]) else attempt,
+                        p95=best_p95,
                         feedback=feedback,
-                        prev_script=script,
+                        prev_script=ref_script,
                         lang_hint=lang_hints[0],
                     )
                     retry_reason = "fine_detail"
@@ -4072,6 +4065,7 @@ async def _run_cad_agent_job(
             await asyncio.to_thread(_move_cad_outputs, job_dir, kept)
             if best is None or p95 < best[0]:
                 best = (p95, attempt, kept)
+                best_script = script
             if passed or (not worth_another_try and not needs_guaranteed_fine_detail):
                 break
 
@@ -5542,8 +5536,13 @@ async def api_cad_agent_job_artifact(
     if not safe_name or ".." in safe_name or "/" in safe_name or "\\" in safe_name or "\x00" in safe_name or safe_name.startswith("."):
         raise HTTPException(status_code=400, detail="Invalid artifact filename")
 
+    from backend.extensions import parse_inline_query_param, safe_inline_artifact_response
+
     sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_scan_id(job["scan_id"]))
-    job_dir = ensure_within_dir(SCANS_DIR, sdir / "cad_job" / clean_id)
+    raw_job_dir = sdir / "cad_job" / clean_id
+    if raw_job_dir.is_symlink():
+        raise HTTPException(status_code=404, detail="Job artifact not found")
+    job_dir = ensure_within_dir(SCANS_DIR, raw_job_dir)
     raw_cand = job_dir / safe_name
     if raw_cand.is_symlink():
         raise HTTPException(status_code=404, detail="Job artifact not found")
@@ -5551,46 +5550,8 @@ async def api_cad_agent_job_artifact(
     if cand.is_symlink() or not cand.is_file():
         raise HTTPException(status_code=404, detail="Job artifact not found")
 
-    ext = cand.suffix.lower()
-    ct_map = {
-        ".stl": "model/stl",
-        ".step": "application/step",
-        ".stp": "application/step",
-        ".3mf": "model/3mf",
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-        ".pdf": "application/pdf",
-        ".json": "application/json",
-        ".md": "text/plain; charset=utf-8",
-        ".py": "text/plain; charset=utf-8",
-        ".scad": "text/plain; charset=utf-8",
-        ".sc": "text/plain; charset=utf-8",
-        ".txt": "text/plain; charset=utf-8",
-    }
-    want_inline = inline in ("1", "true")
-    if want_inline:
-        if ext in _INLINE_SAFE_MEDIA_MAP:
-            media_type = _INLINE_SAFE_MEDIA_MAP[ext]
-            disp = "inline"
-        elif ext in _INLINE_TEXT_EXTS:
-            media_type = "text/plain; charset=utf-8"
-            disp = "inline"
-        else:
-            media_type = ct_map.get(ext, "application/octet-stream")
-            disp = "attachment"
-    else:
-        media_type = ct_map.get(ext, "application/octet-stream")
-        disp = "inline" if ext in (".png", ".stl") else "attachment"
-
-    disp_name = re.sub(r'[\r\n"\\\x00-\x1f\x7f]', "_", cand.name)
-    return Response(
-        content=cand.read_bytes(),
-        media_type=media_type,
-        headers={
-            "Content-Disposition": f'{disp}; filename="{disp_name}"',
-            "Content-Security-Policy": "sandbox",
-            "X-Content-Type-Options": "nosniff",
-        },
+    return safe_inline_artifact_response(
+        cand,
+        cand.name,
+        inline=parse_inline_query_param(inline),
     )

@@ -4396,9 +4396,14 @@
       setFilePreviewSizeBadge(sizeBytes);
       toolbar?.replaceChildren();
 
-      const canOpenRaw = FILE_PREVIEW_IMAGE_EXTS.has(ext)
+      const rawExt = getArtifactExtension(rawUrl);
+      const nameExt = getArtifactExtension(displayName);
+      const hasUnsafeRawExt = FILE_PREVIEW_UNSAFE_RAW_EXTS.has(nameExt) || FILE_PREVIEW_UNSAFE_RAW_EXTS.has(rawExt);
+      const canOpenRaw = !hasUnsafeRawExt && (
+        FILE_PREVIEW_IMAGE_EXTS.has(ext)
         || ext === ".pdf"
-        || (FILE_PREVIEW_TEXT_EXTS.has(ext) && !FILE_PREVIEW_UNSAFE_RAW_EXTS.has(ext));
+        || FILE_PREVIEW_TEXT_EXTS.has(ext)
+      );
       if (openRaw) {
         if (canOpenRaw) {
           openRaw.href = inlineUrl;
@@ -4658,7 +4663,7 @@
       list.forEach(item => {
         if (!item) return;
         const url = item.proxy_url || item.url || "";
-        if (!url || url === "#") return;
+        if (!url || url === "#" || !isSafeSameOriginArtifactUrl(url)) return;
         const name = item.name || getArtifactDisplayName("", url);
         const sizeBytes = item.size_bytes ?? item.size ?? null;
 
