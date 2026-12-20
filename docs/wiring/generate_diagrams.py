@@ -9,6 +9,10 @@ Outputs under docs/wiring/:
   - beginner_wiring_silent_pro.svg
   - beginner_wiring_standard.svg
   - beginner_wiring_xl_dual_stepper.svg
+  - visual_esp32_pinout_map.svg
+  - visual_tmc2209_vref_and_coils.svg
+  - visual_power_buck_and_switches.svg
+  - visual_bench_bringup_steps.svg
   - wiring_viewer.html
 """
 
@@ -354,11 +358,11 @@ def build_schematic_silent_pro() -> str:
     svg.add('<rect x="54" y="54" width="458" height="626" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>')
     svg.add('<text x="68" y="75" font-size="11.5" font-weight="800" fill="#0F172A" letter-spacing="0.4">1. TRIPLE-RAIL BROWNOUT-PROOF POWER DISTRIBUTION</text>')
 
-    # J1 12V 3A Barrel Jack
+    # J1 12V 3A DC-022 Panel-Mount Barrel Jack
     j1 = _eng_ic_box(
         svg, 70, 128, 102, 84,
-        designator="J1", part_name="DC Jack",
-        subtitle="12V 3A (5.5×2.1mm)",
+        designator="J1", part_name="DC-022",
+        subtitle="12V 3A (Ø11.6mm 5.5×2.1)",
         left_pins=[],
         right_pins=[("1", "+12V IN", 26), ("2", "GND", 60)],
     )
@@ -489,7 +493,7 @@ def build_schematic_silent_pro() -> str:
 
     u2 = _eng_ic_box(
         svg, 1118, 122, 148, 224,
-        designator="U2", part_name="TMC2209 v1.2",
+        designator="U2", part_name="TMC2209 V1.3/v1.2",
         subtitle="1/16 µStep · Vref≈0.8V (Irms≈0.71×Vref)",
         left_pins=[
             ("EN", "EN", 26),
@@ -665,8 +669,8 @@ def build_schematic_standard() -> str:
 
     j1 = _eng_ic_box(
         svg, 74, 152, 108, 86,
-        designator="J1", part_name="DC Jack",
-        subtitle="6.0V 5A (5.5×2.1mm)",
+        designator="J1", part_name="DC-022",
+        subtitle="6.0V 5A (Ø11.6mm 5.5×2.1)",
         left_pins=[],
         right_pins=[("1", "+6.0V IN", 26), ("2", "GND", 62)],
     )
@@ -910,8 +914,8 @@ def build_schematic_xl_dual_stepper() -> str:
 
     j1 = _eng_ic_box(
         svg, 68, 128, 102, 84,
-        designator="J1", part_name="DC-005",
-        subtitle="12V 5A (60W · 5.5×2.1)",
+        designator="J1", part_name="DC-022",
+        subtitle="12V 5A · Ø11.6mm 5.5×2.1",
         left_pins=[],
         right_pins=[("1", "+12V IN", 24), ("2", "GND", 60)],
     )
@@ -1078,17 +1082,26 @@ def build_schematic_xl_dual_stepper() -> str:
         nets: Tuple[str, str, str],
         net_colors: Tuple[str, str, str],
         footer_note: str,
+        include_pdn_3v3: bool = False,
     ) -> None:
         en_net, step_net, dir_net = nets
         n_bg, n_fg, n_bd = net_colors
         svg.add(f'<rect x="964" y="{y0}" width="584" height="308" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>')
         svg.add(f'<text x="978" y="{y0 + 19}" font-size="11.2" font-weight="800" fill="#0F172A" letter-spacing="0.4">{esc(zone_title)}</text>')
 
-        u = _eng_ic_box(
-            svg, 1100, y0 + 60, 138, 194,
-            designator=u_des, part_name=u_name,
-            subtitle=u_sub,
-            left_pins=[
+        if include_pdn_3v3:
+            left_pins = [
+                ("EN", "EN", 18),
+                ("STEP", "STEP", 42),
+                ("DIR", "DIR", 66),
+                ("MS1", "MS1", 92),
+                ("MS2", "MS2", 114),
+                ("PDN", "PDN_UART", 136),
+                ("VIO", "VIO", 158),
+                ("GND", "GND", 180),
+            ]
+        else:
+            left_pins = [
                 ("EN", "EN", 20),
                 ("STEP", "STEP", 46),
                 ("DIR", "DIR", 72),
@@ -1096,7 +1109,13 @@ def build_schematic_xl_dual_stepper() -> str:
                 ("MS2", "MS2", 124),
                 ("VIO", "VIO", 148),
                 ("GND", "GND", 174),
-            ],
+            ]
+
+        u = _eng_ic_box(
+            svg, 1100, y0 + 60, 138, 194,
+            designator=u_des, part_name=u_name,
+            subtitle=u_sub,
+            left_pins=left_pins,
             right_pins=[
                 ("VM", "VMOT", 14),
                 ("GND", "GND_M", 62),
@@ -1119,10 +1138,13 @@ def build_schematic_xl_dual_stepper() -> str:
         _eng_net_tag(svg, u["L:STEP"][0], u["L:STEP"][1], step_net, side="left", bg=n_bg, fg=n_fg, border=n_bd)
         _eng_net_tag(svg, u["L:DIR"][0], u["L:DIR"][1], dir_net, side="left", bg=n_bg, fg=n_fg, border=n_bd)
 
-        # MS1 + MS2 + VIO -> +3.3V_VIO (1/16 microstep)
+        # MS1 + MS2 (+ PDN_UART on #2) + VIO -> +3.3V_VIO (1/16 microstep)
         _eng_wire(svg, [u["L:MS1"], (1064, u["L:MS1"][1]), (1064, u["L:VIO"][1]), u["L:VIO"]], color="#7C3AED", width=2.0)
         _eng_wire(svg, [u["L:MS2"], (1064, u["L:MS2"][1])], color="#7C3AED", width=2.0)
         _eng_junction(svg, 1064, u["L:MS2"][1], "#7C3AED")
+        if include_pdn_3v3:
+            _eng_wire(svg, [u["L:PDN_UART"], (1064, u["L:PDN_UART"][1])], color="#7C3AED", width=2.2)
+            _eng_junction(svg, 1064, u["L:PDN_UART"][1], "#7C3AED")
         _eng_junction(svg, 1064, u["L:VIO"][1], "#7C3AED")
         _eng_net_tag(svg, 1064, u["L:MS2"][1], "+3.3V_VIO", side="left", bg="#F5F3FF", fg="#6D28D9", border="#7C3AED")
 
@@ -1187,15 +1209,16 @@ def build_schematic_xl_dual_stepper() -> str:
         zone_title="3. ELEVATION DRIVE: TMC2209 #2 (U3) + PLANETARY NEMA 17 (M2)",
         u_des="U3",
         u_name="TMC2209 #2",
-        u_sub="1/16 · Vref 1.35–1.45V (~1A)",
+        u_sub="V1.3/v1.2 · 1.30–1.45V + PDN→3V3",
         r_pullup="R2 10kΩ",
         c_des="C3",
         m_des="M2",
         m_name="MG20 NEMA17",
-        m_sub="17HS19-1684S · 1.68A",
+        m_sub="17HS19 (1.68A) / 17HS15 (1.58A)",
         nets=("EL_EN_N", "EL_STEP", "EL_DIR"),
         net_colors=("#EEF2FF", "#4338CA", "#4F46E5"),
-        footer_note="Vref 1.35–1.45V (~5 N·m) · PDN_UART → 3V3 (keeps holding current on) · R2 10kΩ EN pull-up · C3 100µF 25V at VMOT",
+        footer_note="PDN_UART → 3V3 (holds arm at rest!) · 17HS19: 1.35–1.45V / 17HS15: 1.30–1.35V · R2 10kΩ · C3 100µF 25V",
+        include_pdn_3v3=True,
     )
 
     # -------------------------------------------------------------------------
@@ -1212,14 +1235,14 @@ def build_schematic_xl_dual_stepper() -> str:
         ("20–22 AWG Pwr:", "+12V_VMOT (5A/60W PSU → U2/U3/U4), +5.0V_LOGIC, Star GND, coils"),
         ("26 AWG Signal:", "TT(26/25/23), EL(18/22/13), HOME(14+C4 100nF), BTN(27), VIO(3V3)"),
         ("Decoupling Caps:", "C1 470µF 16V (5V); C2 & C3 100µF 25V (VMOT); C4 100nF (IO14 EMI)"),
-        ("Vref (0.11Ω):", "TMC #1: 0.85–1.0V (0.6–0.7A); TMC #2: 1.35–1.45V (~1.0A) + PDN→3V3"),
+        ("Vref (0.11Ω):", "#1: 0.85–1.0V (42-34: 0.8–0.9V); #2: 1.35–1.45V (17HS15: 1.30–1.35V) + PDN→3V3"),
         ("No Servo Rail:", "ZERO 6V buck, ZERO hobby servo, ZERO 2200µF cap on AutoRig XL!"),
         ("Boot & Safety:", "R1/R2 10kΩ EN→3V3; LEDs boot OFF; never unplug coils w/ 12V ON!"),
     ]
     for idx, (k, v) in enumerate(notes):
         ny = 749 + idx * 21
         svg.add(f'<text x="1080" y="{ny}" font-size="9.5" font-weight="800" fill="#0E7490">{esc(k)}</text>')
-        svg.add(f'<text x="1182" y="{ny}" font-size="9.3" fill="#334155">{esc(v)}</text>')
+        svg.add(f'<text x="1182" y="{ny}" font-size="8.9" fill="#334155">{esc(v)}</text>')
 
     return svg.render()
 
@@ -1382,7 +1405,7 @@ def build_beginner_silent_pro() -> str:
     # 12V 3A Wall Adapter
     svg.add('<g filter="url(#cardShadow)"><rect x="34" y="208" width="160" height="106" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2"/></g>')
     svg.add('<text x="114" y="238" text-anchor="middle" font-size="14" font-weight="900" fill="#F8FAFC">12V 3A Power</text>')
-    svg.add('<text x="114" y="256" text-anchor="middle" font-size="11" fill="#94A3B8">DC Barrel Jack</text>')
+    svg.add('<text x="114" y="256" text-anchor="middle" font-size="11" fill="#94A3B8">DC-022 Jack (Ø11.6mm)</text>')
     _beg_pin_chip(svg, 184, 276, "+12V Red", "#DC2626", align="right", w=82)
     _beg_pin_chip(svg, 184, 300, "GND Blk", "#334155", align="right", w=82)
     _beg_step_badge(svg, 42, 208, "1", "#DC2626")
@@ -1605,7 +1628,7 @@ def build_beginner_standard() -> str:
     # -------------------------------------------------------------------------
     svg.add('<g filter="url(#cardShadow)"><rect x="34" y="214" width="166" height="110" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2"/></g>')
     svg.add('<text x="117" y="244" text-anchor="middle" font-size="14" font-weight="900" fill="#F8FAFC">6.0V 5A Power</text>')
-    svg.add('<text x="117" y="262" text-anchor="middle" font-size="11" fill="#94A3B8">DC Barrel Jack</text>')
+    svg.add('<text x="117" y="262" text-anchor="middle" font-size="11" fill="#94A3B8">DC-022 Jack (Ø11.6mm)</text>')
     _beg_pin_chip(svg, 190, 282, "+6.0V Org", "#EA580C", align="right", w=86)
     _beg_pin_chip(svg, 190, 308, "GND Blk", "#334155", align="right", w=86)
     _beg_step_badge(svg, 42, 214, "1", "#EA580C")
@@ -1848,7 +1871,7 @@ def build_beginner_xl_dual_stepper() -> str:
     # Step 1: 12V 5A (60W) Power Supply
     svg.add('<g filter="url(#cardShadow)"><rect x="30" y="206" width="156" height="106" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2"/></g>')
     svg.add('<text x="108" y="236" text-anchor="middle" font-size="13.8" font-weight="900" fill="#F8FAFC">12V 5A (60W)</text>')
-    svg.add('<text x="108" y="254" text-anchor="middle" font-size="10.8" fill="#94A3B8">DC-005 Barrel Jack</text>')
+    svg.add('<text x="108" y="254" text-anchor="middle" font-size="10.8" fill="#94A3B8">DC-022 Jack (Ø11.6mm)</text>')
     _beg_pin_chip(svg, 178, 274, "+12V Red", "#DC2626", align="right", w=82)
     _beg_pin_chip(svg, 178, 300, "GND Blk", "#334155", align="right", w=82)
     _beg_step_badge(svg, 38, 206, "1", "#DC2626")
@@ -1879,12 +1902,12 @@ def build_beginner_xl_dual_stepper() -> str:
     svg.add('<rect x="30" y="548" width="400" height="36" rx="10" fill="#312E81"/>')
     svg.add('<text x="230" y="571" text-anchor="middle" font-size="13" font-weight="900" fill="#FFFFFF">MULTIMETER VREF QUICK GUIDE (Rsense = 0.11Ω)</text>')
     vref_lines = [
-        ("Formula:", "Irms ≈ Vref × 0.71 (probe pot screw vs GND)", "#0F172A"),
-        ("TMC2209 #1 (Turntable):", "Vref = 0.85–1.00 V (~0.6–0.7 A RMS)", "#1D4ED8"),
-        ("TMC2209 #2 (MG20 Elev):", "Vref = 1.35–1.45 V (~1.0 A RMS)", "#4338CA"),
-        ("TMC #2 PDN_UART:", "→ 3V3, or the arm can drop at rest!", "#B91C1C"),
+        ("Formula (BTT V1.3/v1.2):", "Irms ≈ Vref / 1.414 ≈ Vref × 0.71 (probe pot vs GND)", "#0F172A"),
+        ("TMC2209 #1 (Turntable):", "0.85–1.00 V (Ender 3 42-34: 0.80–0.90 V; ohm coils!)", "#1D4ED8"),
+        ("TMC2209 #2 (MG20 Elev):", "17HS19: 1.35–1.45 V · 17HS15: 1.30–1.35 V", "#4338CA"),
+        ("TMC #2 PDN_UART → 3V3:", "REQUIRED! Keeps arm holding torque between photos.", "#B91C1C"),
         ("NO 6V Rail / NO Servo:", "ZERO 6V buck, ZERO DS3235, ZERO 2200µF cap!", "#B91C1C"),
-        ("Safe Bring-Up Order:", "1) Flash USB  2) Trim 5.00V & Vrefs  3) Plug 12V", "#334155"),
+        ("Safe Bring-Up Order:", "1) 5.00V Buck  2) USB Flash  3) Vrefs  4) Plug Coils", "#334155"),
     ]
     for idx, (k, v, col) in enumerate(vref_lines):
         vy = 608 + idx * 31
@@ -1943,7 +1966,7 @@ def build_beginner_xl_dual_stepper() -> str:
     # Step 5: TMC2209 #2 (Elevation) + C3 + Planetary MG20 NEMA 17
     svg.add('<g filter="url(#cardShadow)"><rect x="894" y="430" width="214" height="214" rx="12" fill="#3730A3" stroke="#1E1B4B" stroke-width="2.2"/></g>')
     svg.add('<text x="1001" y="452" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">TMC2209 #2 (Elevation)</text>')
-    svg.add('<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">1/16 Mode · Vref 1.35–1.45V</text>')
+    svg.add('<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">V1.3/v1.2 · 1.30–1.45V + PDN</text>')
     svg.add('<rect x="980" y="478" width="44" height="40" rx="4" fill="#38BDF8" stroke="#0369A1" stroke-width="1.4"/>')
     for hx in range(987, 1020, 8):
         svg.add(f'<line x1="{hx}" y1="480" x2="{hx}" y2="516" stroke="#E0F2FE" stroke-width="1.8"/>')
@@ -1974,9 +1997,9 @@ def build_beginner_xl_dual_stepper() -> str:
     svg.add('<circle cx="1282" cy="577" r="40" fill="#A5B4FC" stroke="#4338CA" stroke-width="2"/>')
     svg.add('<circle cx="1282" cy="577" r="14" fill="#E0E7FF" stroke="#1E1B4B" stroke-width="2"/>')
     svg.add('<text x="1444" y="542" text-anchor="middle" font-size="14.2" font-weight="900" fill="#FFFFFF">M2: MG20 Planetary NEMA 17</text>')
-    svg.add('<text x="1444" y="562" text-anchor="middle" font-size="10.8" fill="#C7D2FE">17HS19-1684S-MG20 (20:1, 1.68A)</text>')
+    svg.add('<text x="1444" y="562" text-anchor="middle" font-size="10.4" fill="#C7D2FE">17HS19 (1.68A) / 17HS15 (1.58A)</text>')
     svg.add('<text x="1444" y="586" text-anchor="middle" font-size="10.8" font-weight="700" fill="#60A5FA">Coil A → 1A/1B  ·  Coil B → 2A/2B</text>')
-    svg.add('<text x="1444" y="608" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">Vref 1.35–1.45V → about 5 N·m</text>')
+    svg.add('<text x="1444" y="608" text-anchor="middle" font-size="10.0" font-weight="700" fill="#86EFAC">1.35–1.45V (17HS15: 1.30–1.35V)</text>')
     svg.add('<text x="1444" y="628" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Wire PDN_UART → 3V3 to hold the arm</text>')
 
     # Step 6a: KW11-3Z 15.0° Elevation Home Microswitch (x=894..1244, y=664..798)
@@ -2085,6 +2108,847 @@ def build_beginner_xl_dual_stepper() -> str:
 
 
 # =============================================================================
+# PART 2B: PHYSICAL BENCH VISUAL AIDS (4 HIGH-CLARITY HARDWARE REFERENCE CARDS)
+# =============================================================================
+
+
+def build_visual_esp32_pinout_map() -> str:
+    svg = SvgCanvas(1600, 1067, bg="#F8FAFC")
+    _beg_defs(svg)
+    _beg_header(
+        svg,
+        title="Physical ESP32-WROOM-32 DevKitC Pinout Map (XL & Compact)",
+        subtitle="Hold your board with USB-C at BOTTOM and Wi-Fi antenna at TOP — count pins directly along each header!",
+        badge="PHYSICAL PINOUT · ESP32",
+    )
+
+    # Top 3 warning banners (y=96..148)
+    banners = [
+        (28, 505, "#FEF2F2", "#DC2626", "#991B1B",
+         "DO NOT USE ESP32-WROVER!",
+         "WROVER reserves GPIO 16 & 17 for PSRAM — use ESP32-WROOM-32."),
+        (548, 505, "#FFFBEB", "#D97706", "#92400E",
+         "NEVER PLUG USB-C + 5V VIN TOGETHER!",
+         "Unplug DC jack before USB flash; unplug USB-C before 12V/6V."),
+        (1068, 504, "#EEF2FF", "#4F46E5", "#3730A3",
+         "30-PIN vs 38-PIN DEVKIT BOARDS",
+         "30-pin omits the 6 red SPI Flash pins (D0–D3/CMD/CLK) & moves 3V3/GND."),
+    ]
+    for bx, bw, bg, bd, fg, h1, h2 in banners:
+        svg.add(f'<rect x="{bx}" y="96" width="{bw}" height="52" rx="9" fill="{bg}" stroke="{bd}" stroke-width="2"/>')
+        svg.add(f'<text x="{bx + 14}" y="117" font-size="12.5" font-weight="900" fill="{fg}">{esc(h1)}</text>')
+        svg.add(f'<text x="{bx + 14}" y="136" font-size="10.8" font-weight="600" fill="#334155">{esc(h2)}</text>')
+
+    # Center Physical ESP32-WROOM-32 DevKitC PCB (x=634..966, w=332, y=164..956, h=792)
+    px, py, pw, ph = 634, 164, 332, 792
+    svg.add('<g filter="url(#cardShadow)">')
+    svg.add(f'<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="14" fill="#0F172A" stroke="#334155" stroke-width="2.5"/>')
+    svg.add('</g>')
+
+    # Corner mounting holes
+    for mx, my in ((px + 18, py + 16), (px + pw - 18, py + 16), (px + 18, py + ph - 16), (px + pw - 18, py + ph - 16)):
+        svg.add(f'<circle cx="{mx}" cy="{my}" r="6.5" fill="#F8FAFC" stroke="#CA8A04" stroke-width="2.2"/>')
+
+    # PCB Meander Wi-Fi Antenna graphic at top
+    svg.add(f'<rect x="{px + 90}" y="{py + 10}" width="152" height="34" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1"/>')
+    ant_pts = [
+        (px + 106, py + 38), (px + 106, py + 18), (px + 122, py + 18), (px + 122, py + 34),
+        (px + 138, py + 34), (px + 138, py + 18), (px + 154, py + 18), (px + 154, py + 34),
+        (px + 170, py + 34), (px + 170, py + 18), (px + 186, py + 18), (px + 186, py + 34),
+        (px + 202, py + 34), (px + 202, py + 18), (px + 224, py + 18), (px + 224, py + 38),
+    ]
+    svg.add(f'<polyline points="{polyline_str(ant_pts)}" fill="none" stroke="#EAB308" stroke-width="2.4" stroke-linecap="square"/>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 56}" text-anchor="middle" font-size="9.2" font-weight="800" fill="#94A3B8">WI-FI ANTENNA (TOP)</text>')
+
+    # Brushed metal ESP-WROOM-32 RF shield
+    svg.add(f'<rect x="{px + 86}" y="{py + 64}" width="160" height="122" rx="7" fill="#CBD5E1" stroke="#64748B" stroke-width="2"/>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 104}" text-anchor="middle" font-size="13.5" font-weight="900" fill="#0F172A">ESP-WROOM-32</text>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 124}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#334155">DevKitC V4 (38-Pin)</text>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 144}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0E7490">19 Left · 19 Right</text>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 164}" text-anchor="middle" font-size="9" font-weight="800" fill="#B91C1C">NOT WROVER!</text>')
+
+    # Center PCB details: CP2102 USB bridge, AMS1117, EN/BOOT buttons, Blue LED
+    svg.add(f'<rect x="{px + 132}" y="{py + 444}" width="68" height="44" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1.4"/>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 470}" text-anchor="middle" font-size="9" font-weight="700" fill="#94A3B8">AMS1117 3V3</text>')
+
+    svg.add(f'<rect x="{px + 132}" y="{py + 560}" width="68" height="58" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1.4"/>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 586}" text-anchor="middle" font-size="8.8" font-weight="700" fill="#94A3B8">CP2102 /</text>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + 600}" text-anchor="middle" font-size="8.8" font-weight="700" fill="#94A3B8">CH340 USB</text>')
+
+    # EN & BOOT tactile buttons
+    for bx_off, blbl in ((102, "EN"), (198, "BOOT")):
+        svg.add(f'<rect x="{px + bx_off}" y="{py + 688}" width="32" height="36" rx="4" fill="#CBD5E1" stroke="#64748B" stroke-width="1.4"/>')
+        svg.add(f'<circle cx="{px + bx_off + 16}" cy="{py + 706}" r="7.5" fill="#1E293B"/>')
+        svg.add(f'<text x="{px + bx_off + 16}" y="{py + 738}" text-anchor="middle" font-size="8.8" font-weight="800" fill="#CBD5E1">{blbl}</text>')
+
+    # Onboard blue LED
+    svg.add(f'<circle cx="{px + 184}" cy="{py + 654}" r="6" fill="#3B82F6" stroke="#93C5FD" stroke-width="2"/>')
+    svg.add(f'<text x="{px + 166}" y="{py + 658}" text-anchor="end" font-size="8.5" font-weight="700" fill="#93C5FD">LED (IO2)</text>')
+
+    # USB-C metal connector protruding at bottom center
+    svg.add(f'<rect x="{px + 126}" y="{py + ph - 26}" width="80" height="34" rx="6" fill="#94A3B8" stroke="#475569" stroke-width="2"/>')
+    svg.add(f'<rect x="{px + 140}" y="{py + ph - 14}" width="52" height="12" rx="4" fill="#1E293B"/>')
+    svg.add(f'<text x="{px + pw / 2}" y="{py + ph - 32}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#E2E8F0">USB-C PORT (BOTTOM)</text>')
+
+    # Left 19 physical pins (top -> bottom)
+    # Format: (pin_num, silkscreen, role_text, bg_color, fg_color, border_color, active)
+    left_pins = [
+        (1, "3V3", "+3.3V_VIO · TMC #1/#2 VIO+MS1+MS2, R1/R2, #2 PDN_UART", "#F5F3FF", "#5B21B6", "#7C3AED", True),
+        (2, "EN", "Chip Reset (leave unconnected)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (3, "VP", "GPIO 36 · Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (4, "VN", "GPIO 39 · Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (5, "IO34", "Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (6, "IO35", "Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (7, "IO32", "Compact Std ONLY: ULN2003 IN4 (XL: unused)", "#FEFCE8", "#854D0E", "#CA8A04", True),
+        (8, "IO33", "Compact Std ONLY: ULN2003 IN3 (XL: unused)", "#F0F9FF", "#0369A1", "#0284C7", True),
+        (9, "IO25", "TT_DIR · TMC #1 DIR  (or ULN2003 IN2)", "#F0FDF4", "#166534", "#16A34A", True),
+        (10, "IO26", "TT_STEP · TMC #1 STEP  (or ULN2003 IN1)", "#EFF6FF", "#1D4ED8", "#2563EB", True),
+        (11, "IO27", "START_BTN · SW1 Ø12mm Push Button (Pin 2 → GND)", "#ECFEFF", "#0E7490", "#0EA5B7", True),
+        (12, "IO14", "XL: ELEV_HOME · KW11-3Z NO + C4 100nF (104) → GND", "#FFFBEB", "#92400E", "#D97706", True),
+        (13, "IO12", "DO NOT USE — Boot Strapping Pin (Flash Voltage!)", "#FEF2F2", "#991B1B", "#DC2626", False),
+        (14, "GND", "STAR GND · Tie to Wago 221-415 Common Ground", "#1E293B", "#F8FAFC", "#0F172A", True),
+        (15, "IO13", "XL: EL_EN_N · TMC #2 EN + R2 10kΩ → 3V3 (Held /stop)", "#EEF2FF", "#3730A3", "#4F46E5", True),
+        (16, "D2", "DO NOT USE — Internal SPI Flash (IO9 · 38-pin only)", "#FEE2E2", "#7F1D1D", "#991B1B", False),
+        (17, "D3", "DO NOT USE — Internal SPI Flash (IO10 · 38-pin only)", "#FEE2E2", "#7F1D1D", "#991B1B", False),
+        (18, "CMD", "DO NOT USE — Internal SPI Flash (IO11 · 38-pin only)", "#FEE2E2", "#7F1D1D", "#991B1B", False),
+        (19, "5V", "+5.0V_LOGIC · MP1584EN OUT+ (5.00V · NO USB-C!)", "#FEF2F2", "#991B1B", "#DC2626", True),
+    ]
+
+    right_pins = [
+        (1, "GND", "STAR GND · Common Ground (38-pin top-right)", "#1E293B", "#F8FAFC", "#0F172A", True),
+        (2, "IO23", "TT_EN_N · TMC #1 EN + R1/R9 10kΩ → 3V3 (Boot HIGH)", "#E0F2FE", "#075985", "#0284C7", True),
+        (3, "IO22", "XL: EL_DIR · TMC #2 Elevation DIR", "#FAF5FF", "#6B21A8", "#9333EA", True),
+        (4, "TX0", "GPIO 1 · USB Serial TX (keep free for monitor)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (5, "RX0", "GPIO 3 · USB Serial RX (keep free for monitor)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (6, "IO21", "Optional LED Ring: LED_LEFT (boots OFF 0x00)", "#F0FDF4", "#166534", "#15803D", True),
+        (7, "GND", "STAR GND · Common Ground", "#1E293B", "#F8FAFC", "#0F172A", True),
+        (8, "IO19", "Optional LED Ring: LED_BOT (boots OFF 0x00)", "#F0FDF4", "#166534", "#15803D", True),
+        (9, "IO18", "XL: EL_STEP (TMC #2) · Compact: Servo PWM", "#EEF2FF", "#3730A3", "#4338CA", True),
+        (10, "IO5", "Strapping Pin — leave unused", "#FEF2F2", "#991B1B", "#DC2626", False),
+        (11, "IO17", "Optional LED Ring: LED_RIGHT (NO WROVER!)", "#F0FDF4", "#166534", "#15803D", True),
+        (12, "IO16", "Optional LED Ring: LED_TOP (NO WROVER!)", "#F0FDF4", "#166534", "#15803D", True),
+        (13, "IO4", "Spare GPIO (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (14, "IO0", "DO NOT USE — BOOT Mode Strapping Pin", "#FEF2F2", "#991B1B", "#DC2626", False),
+        (15, "IO2", "DO NOT WIRE — Onboard Blue Status LED + Strapping", "#FEF2F2", "#991B1B", "#DC2626", False),
+        (16, "IO15", "Strapping Pin — leave unused", "#FEF2F2", "#991B1B", "#DC2626", False),
+        (17, "D1", "DO NOT USE — Internal SPI Flash (IO8 · 38-pin only)", "#FEE2E2", "#7F1D1D", "#991B1B", False),
+        (18, "D0", "DO NOT USE — Internal SPI Flash (IO7 · 38-pin only)", "#FEE2E2", "#7F1D1D", "#991B1B", False),
+        (19, "CLK", "DO NOT USE — Internal SPI Flash (IO6 · 38-pin only)", "#FEE2E2", "#7F1D1D", "#991B1B", False),
+    ]
+
+    y_start = 204
+    y_step = 38.5
+    for idx, (num, silk, role, bg, fg, bd, active) in enumerate(left_pins):
+        cy = y_start + idx * y_step
+        pad_x = px + 18
+        # Gold through-hole pad
+        svg.add(f'<circle cx="{pad_x}" cy="{cy:.1f}" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>')
+        svg.add(f'<circle cx="{pad_x}" cy="{cy:.1f}" r="2.2" fill="#0F172A"/>')
+        # Silkscreen label inside PCB
+        svg.add(f'<text x="{pad_x + 12}" y="{cy + 3.8:.1f}" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="{"#F8FAFC" if active else "#94A3B8"}">{esc(silk)}</text>')
+        # Connecting line to left callout pill
+        line_w = 2.4 if active else 1.3
+        svg.add(f'<line x1="600" y1="{cy:.1f}" x2="{pad_x - 6.5}" y2="{cy:.1f}" stroke="{bd}" stroke-width="{line_w}"/>')
+        # Left callout pill (x=28..600, w=572, h=30)
+        sw = 2.0 if active else 1.2
+        svg.add(f'<rect x="28" y="{cy - 15:.1f}" width="572" height="30" rx="6" fill="{bg}" stroke="{bd}" stroke-width="{sw}"/>')
+        # Pin index circle on right end of pill
+        svg.add(f'<circle cx="582" cy="{cy:.1f}" r="10.5" fill="{bd}"/>')
+        svg.add(f'<text x="582" y="{cy + 3.6:.1f}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">{num}</text>')
+        # Silkscreen mini badge
+        svg.add(f'<rect x="518" y="{cy - 10.5:.1f}" width="48" height="21" rx="4" fill="{bd}" opacity="0.18"/>')
+        svg.add(f'<text x="542" y="{cy + 3.8:.1f}" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="{fg}">{esc(silk)}</text>')
+        # Role description
+        svg.add(f'<text x="510" y="{cy + 3.8:.1f}" text-anchor="end" font-size="10.8" font-weight="{"800" if active else "600"}" fill="{fg}">{esc(role)}</text>')
+
+    for idx, (num, silk, role, bg, fg, bd, active) in enumerate(right_pins):
+        cy = y_start + idx * y_step
+        pad_x = px + pw - 18
+        svg.add(f'<circle cx="{pad_x}" cy="{cy:.1f}" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>')
+        svg.add(f'<circle cx="{pad_x}" cy="{cy:.1f}" r="2.2" fill="#0F172A"/>')
+        svg.add(f'<text x="{pad_x - 12}" y="{cy + 3.8:.1f}" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="{"#F8FAFC" if active else "#94A3B8"}">{esc(silk)}</text>')
+        line_w = 2.4 if active else 1.3
+        svg.add(f'<line x1="{pad_x + 6.5}" y1="{cy:.1f}" x2="1000" y2="{cy:.1f}" stroke="{bd}" stroke-width="{line_w}"/>')
+        sw = 2.0 if active else 1.2
+        svg.add(f'<rect x="1000" y="{cy - 15:.1f}" width="572" height="30" rx="6" fill="{bg}" stroke="{bd}" stroke-width="{sw}"/>')
+        svg.add(f'<circle cx="1018" cy="{cy:.1f}" r="10.5" fill="{bd}"/>')
+        svg.add(f'<text x="1018" y="{cy + 3.6:.1f}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">{num}</text>')
+        svg.add(f'<rect x="1034" y="{cy - 10.5:.1f}" width="48" height="21" rx="4" fill="{bd}" opacity="0.18"/>')
+        svg.add(f'<text x="1058" y="{cy + 3.8:.1f}" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="{fg}">{esc(silk)}</text>')
+        svg.add(f'<text x="1090" y="{cy + 3.8:.1f}" text-anchor="start" font-size="10.8" font-weight="{"800" if active else "600"}" fill="{fg}">{esc(role)}</text>')
+
+    # Bottom 30-pin vs 38-pin & color key bar (y=978..1048)
+    svg.add('<rect x="28" y="978" width="1544" height="68" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.6"/>')
+    svg.add('<text x="48" y="1003" font-size="11.8" font-weight="900" fill="#0F172A">30-PIN BOARD NOTE:</text>')
+    svg.add('<text x="196" y="1003" font-size="11.4" font-weight="600" fill="#334155">Common 30-pin ESP32-WROOM-32 boards omit the 6 red SPI Flash pins (D0–D3/CMD/CLK) &amp; IO0, and place 3V3/GND/VIN near the USB-C end.</text>')
+    svg.add('<text x="48" y="1028" font-size="11.4" font-weight="800" fill="#0E7490">RULE OF THUMB:</text>')
+    svg.add('<text x="166" y="1028" font-size="11.2" font-weight="600" fill="#334155">All OrbitScan GPIO numbers (13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33) are identical on 30-pin &amp; 38-pin — always match printed silkscreen!</text>')
+
+    return svg.render()
+
+
+def build_visual_tmc2209_vref_and_coils() -> str:
+    svg = SvgCanvas(1600, 1067, bg="#F8FAFC")
+    _beg_defs(svg)
+    _beg_header(
+        svg,
+        title="BIGTREETECH TMC2209 V1.3 / v1.2 Pinout, Vref & Stepper Coil ID",
+        subtitle="Left: Physical top-down pinout, PDN_UART hold wire & multimeter Vref probing  ·  Right: Stepper coil-pair Ω test",
+        badge="BENCH CARD · TMC2209 & COILS",
+    )
+
+    # =========================================================================
+    # LEFT PANEL: TMC2209 V1.3 / v1.2 TOP-DOWN PINOUT & VREF (x=28..892, y=102..978)
+    # =========================================================================
+    svg.add('<g filter="url(#cardShadow)"><rect x="28" y="102" width="864" height="876" rx="14" fill="#FFFFFF" stroke="#4F46E5" stroke-width="2.2"/></g>')
+    svg.add('<rect x="28" y="102" width="864" height="40" rx="12" fill="#312E81"/>')
+    svg.add('<text x="460" y="128" text-anchor="middle" font-size="14" font-weight="900" fill="#FFFFFF">1. BIGTREETECH TMC2209 V1.3 / v1.2 — TOP-DOWN PINOUT &amp; VREF PROBE</text>')
+
+    # Orientation landmark banner
+    svg.add('<rect x="46" y="152" width="828" height="32" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.4"/>')
+    svg.add('<text x="460" y="173" text-anchor="middle" font-size="11.2" font-weight="800" fill="#92400E">ORIENTATION LANDMARK: Brass Vref trimpot is at the EN / VM (TOP) end on BTT V1.3 &amp; v1.2 — verify PCB underside silkscreen!</text>')
+
+    # Physical TMC2209 Carrier PCB (x=366..554, w=188, y=196..534, h=338)
+    cx, cy, cw, ch = 366, 196, 188, 338
+    svg.add('<g filter="url(#cardShadow)">')
+    svg.add(f'<rect x="{cx}" y="{cy}" width="{cw}" height="{ch}" rx="10" fill="#1E1B4B" stroke="#0F172A" stroke-width="2.4"/>')
+    svg.add('</g>')
+
+    # Brass Vref trimpot at TOP-CENTER (EN/VM end!)
+    pot_x, pot_y = cx + 94, cy + 26
+    svg.add(f'<rect x="{pot_x - 20}" y="{pot_y - 16}" width="40" height="32" rx="4" fill="#CBD5E1" stroke="#475569" stroke-width="1.6"/>')
+    svg.add(f'<circle cx="{pot_x}" cy="{pot_y}" r="12" fill="#EAB308" stroke="#854D0E" stroke-width="2"/>')
+    svg.add(f'<line x1="{pot_x - 7}" y1="{pot_y}" x2="{pot_x + 7}" y2="{pot_y}" stroke="#713F12" stroke-width="2.4"/>')
+    svg.add(f'<line x1="{pot_x}" y1="{pot_y - 7}" x2="{pot_x}" y2="{pot_y + 7}" stroke="#713F12" stroke-width="2.4"/>')
+    svg.add(f'<text x="{pot_x}" y="{pot_y + 28}" text-anchor="middle" font-size="8.4" font-weight="900" fill="#FDE047">VREF POT</text>')
+
+    # Two R110 (0.11 Ohm) sense resistors
+    for rx in (cx + 58, cx + 110):
+        svg.add(f'<rect x="{rx}" y="{cy + 66}" width="20" height="12" rx="2" fill="#0F172A" stroke="#94A3B8" stroke-width="1"/>')
+        svg.add(f'<text x="{rx + 10}" y="{cy + 75}" text-anchor="middle" font-size="6.8" font-weight="800" fill="#E2E8F0">R110</text>')
+
+    # Heatsink placement zone cleanly centered between left & right silkscreen columns
+    svg.add(f'<rect x="{cx + 60}" y="{cy + 94}" width="68" height="134" rx="6" fill="#0EA5E9" fill-opacity="0.22" stroke="#38BDF8" stroke-width="1.8" stroke-dasharray="5,4"/>')
+    for hx in range(cx + 68, cx + 124, 12):
+        svg.add(f'<line x1="{hx}" y1="{cy + 102}" x2="{hx}" y2="{cy + 220}" stroke="#38BDF8" stroke-width="2" opacity="0.5"/>')
+    svg.add(f'<text x="{cx + 94}" y="{cy + 148}" text-anchor="middle" font-size="9" font-weight="900" fill="#E0F2FE">HEATSINK</text>')
+    svg.add(f'<text x="{cx + 94}" y="{cy + 161}" text-anchor="middle" font-size="8.2" font-weight="700" fill="#BAE6FD">ZONE</text>')
+    svg.add(f'<text x="{cx + 94}" y="{cy + 178}" text-anchor="middle" font-size="7.2" fill="#E0F2FE">Keep clear</text>')
+    svg.add(f'<text x="{cx + 94}" y="{cy + 189}" text-anchor="middle" font-size="7.2" fill="#E0F2FE">of pins/pot!</text>')
+
+    # Bottom BTT extra pins (DIAG / INDEX) cleanly below DIR/GND row
+    svg.add(f'<text x="{cx + 94}" y="{cy + ch - 21}" text-anchor="middle" font-size="7.6" font-weight="700" fill="#94A3B8">DIAG / INDEX (open)</text>')
+    svg.add(f'<circle cx="{cx + 76}" cy="{cy + ch - 10}" r="4.2" fill="#94A3B8" stroke="#475569" stroke-width="1.2"/>')
+    svg.add(f'<circle cx="{cx + 112}" cy="{cy + ch - 10}" r="4.2" fill="#94A3B8" stroke="#475569" stroke-width="1.2"/>')
+
+    # 8 Left Pins (Logic & Control) — y = 232 + i*37 -> 232..491
+    tmc_left = [
+        ("EN", "EN + R1/R2 10kΩ → 3V3 (TT: IO23 · EL: IO13)", "#E0F2FE", "#075985", "#0284C7"),
+        ("MS1", "MS1 → 3V3  (1/16 microstepping)", "#F5F3FF", "#5B21B6", "#7C3AED"),
+        ("MS2", "MS2 → 3V3  (1/16 microstepping)", "#F5F3FF", "#5B21B6", "#7C3AED"),
+        ("PDN", "TMC #2 ONLY: PDN_UART → 3V3 (holds arm!)", "#FEF2F2", "#991B1B", "#DC2626"),
+        ("UART", "BTT V1.3: pins 4–5 factory-bridged (v1.2: pin 4)", "#FFF1F2", "#9F1239", "#E11D48"),
+        ("CLK", "CLK (leave unconnected — internal osc)", "#F1F5F9", "#64748B", "#94A3B8"),
+        ("STEP", "STEP  (TT #1: IO26 · EL #2: IO18)", "#EFF6FF", "#1D4ED8", "#2563EB"),
+        ("DIR", "DIR   (TT #1: IO25 · EL #2: IO22)", "#F0FDF4", "#166534", "#16A34A"),
+    ]
+    # 8 Right Pins (Power & Motor Coils)
+    tmc_right = [
+        ("VM", "+12V_VMOT + C2/C3 100µF 25V (+)", "#FEF2F2", "#991B1B", "#DC2626"),
+        ("GND", "GND_M → Star GND + C2/C3 (− stripe!)", "#1E293B", "#F8FAFC", "#0F172A"),
+        ("2B", "Motor Coil B (−)  [22 AWG]", "#F0FDF4", "#166534", "#16A34A"),
+        ("2A", "Motor Coil B (+)  [22 AWG]", "#F0FDF4", "#166534", "#16A34A"),
+        ("1A", "Motor Coil A (+)  [22 AWG]", "#EFF6FF", "#1D4ED8", "#2563EB"),
+        ("1B", "Motor Coil A (−)  [22 AWG]", "#EFF6FF", "#1D4ED8", "#2563EB"),
+        ("VIO", "+3.3V Logic (NEVER 5V!)", "#F5F3FF", "#5B21B6", "#7C3AED"),
+        ("GND", "Logic GND → Star GND", "#1E293B", "#F8FAFC", "#0F172A"),
+    ]
+
+    for i, (pin, desc, bg, fg, bd) in enumerate(tmc_left):
+        py_i = 230 + i * 37
+        pad_x = cx + 14
+        svg.add(f'<circle cx="{pad_x}" cy="{py_i}" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>')
+        svg.add(f'<text x="{pad_x + 10}" y="{py_i + 3.5}" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">{esc(pin)}</text>')
+        svg.add(f'<line x1="348" y1="{py_i}" x2="{pad_x - 5.5}" y2="{py_i}" stroke="{bd}" stroke-width="2.2"/>')
+        svg.add(f'<rect x="46" y="{py_i - 14}" width="302" height="28" rx="6" fill="{bg}" stroke="{bd}" stroke-width="1.6"/>')
+        svg.add(f'<text x="55" y="{py_i + 4}" font-size="10.0" font-weight="800" fill="{fg}">{esc(desc)}</text>')
+
+    for i, (pin, desc, bg, fg, bd) in enumerate(tmc_right):
+        py_i = 230 + i * 37
+        pad_x = cx + cw - 14
+        svg.add(f'<circle cx="{pad_x}" cy="{py_i}" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>')
+        svg.add(f'<text x="{pad_x - 10}" y="{py_i + 3.5}" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">{esc(pin)}</text>')
+        svg.add(f'<line x1="{pad_x + 5.5}" y1="{py_i}" x2="572" y2="{py_i}" stroke="{bd}" stroke-width="2.2"/>')
+        svg.add(f'<rect x="572" y="{py_i - 14}" width="302" height="28" rx="6" fill="{bg}" stroke="{bd}" stroke-width="1.6"/>')
+        svg.add(f'<text x="582" y="{py_i + 4}" font-size="10.0" font-weight="800" fill="{fg}">{esc(desc)}</text>')
+
+    # Multimeter Vref Probing Card (x=46..874, y=544..676)
+    svg.add('<rect x="46" y="544" width="828" height="132" rx="10" fill="#F8FAFC" stroke="#0F172A" stroke-width="1.8"/>')
+    # Stylized multimeter icon on left
+    svg.add('<rect x="64" y="558" width="96" height="104" rx="8" fill="#EAB308" stroke="#854D0E" stroke-width="2"/>')
+    svg.add('<rect x="74" y="568" width="76" height="30" rx="3" fill="#DCFCE7" stroke="#166534" stroke-width="1.4"/>')
+    svg.add('<text x="112" y="589" text-anchor="middle" font-size="13.5" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#0F172A">1.35 V</text>')
+    svg.add('<circle cx="112" cy="626" r="18" fill="#1E293B" stroke="#0F172A" stroke-width="1.5"/>')
+    svg.add('<line x1="112" y1="626" x2="100" y2="616" stroke="#F8FAFC" stroke-width="2.5" stroke-linecap="round"/>')
+    svg.add('<text x="112" y="656" text-anchor="middle" font-size="8.2" font-weight="900" fill="#713F12">2V DC MODE</text>')
+
+    svg.add('<text x="178" y="572" font-size="12.5" font-weight="900" fill="#0F172A">HOW TO MEASURE &amp; SET VREF (Rsense = 0.11 Ω  →  Irms ≈ Vref / 1.414 ≈ Vref × 0.71)</text>')
+    svg.add('<text x="178" y="596" font-size="11.2" font-weight="800" fill="#DC2626">• RED Probe (+): Touch brass Vref trimpot screw (or VREF via) using a ceramic/insulated screwdriver.</text>')
+    svg.add('<text x="178" y="618" font-size="11.2" font-weight="800" fill="#0F172A">• BLACK Probe (−): Clip solidly to Star GND (or ESP32 / TMC2209 GND pin).</text>')
+    svg.add('<text x="178" y="640" font-size="10.8" font-weight="700" fill="#334155">• Turn gently: on BTT V1.3/v1.2, CW decreases Vref &amp; CCW increases Vref (watch live reading!).</text>')
+    svg.add('<text x="178" y="662" font-size="10.8" font-weight="900" fill="#B91C1C">• SAFETY: Keep ALL stepper motors UNPLUGGED while setting Vref! Power OFF &amp; wait 5 s before plugging coils.</text>')
+
+    # Target Vref Table (x=46..874, y=692..958)
+    svg.add('<rect x="46" y="692" width="828" height="266" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.6"/>')
+    svg.add('<rect x="46" y="692" width="828" height="34" rx="8" fill="#1E293B"/>')
+    svg.add('<text x="62" y="714" font-size="11.2" font-weight="900" fill="#F8FAFC">MOTOR MODEL &amp; AXIS</text>')
+    svg.add('<text x="366" y="714" font-size="11.2" font-weight="900" fill="#F8FAFC">BODY / RATED</text>')
+    svg.add('<text x="504" y="714" font-size="11.2" font-weight="900" fill="#FDE047">TARGET VREF</text>')
+    svg.add('<text x="640" y="714" font-size="11.2" font-weight="900" fill="#F8FAFC">IRMS &amp; NOTES</text>')
+
+    vref_rows = [
+        ("XL Elev #2: 17HS19-1684S-MG20", "L=48mm · 1.68A", "1.35 – 1.45 V", "~0.95–1.03 A · PDN→3V3 + heatsink", "#EEF2FF", "#3730A3"),
+        ("XL Elev #2: 17HS15-1584S-MG20", "L=39mm · 1.58A", "1.30 – 1.35 V", "~0.92–0.96 A · PDN→3V3 + heatsink", "#F5F3FF", "#5B21B6"),
+        ("TT #1: Standard 1.8° NEMA 17", "L=40–48mm · 1.5A", "0.85 – 1.00 V", "~0.60–0.71 A · Silent StealthChop2", "#EFF6FF", "#1D4ED8"),
+        ("TT #1: Ender 3 / Creality 42-34", "L=34mm · 0.84–1A", "0.80 – 0.90 V", "~0.57–0.64 A · Check crossed cable!", "#FFFBEB", "#92400E"),
+    ]
+    for idx, (m, spec, vr, note, rbg, rfg) in enumerate(vref_rows):
+        ry = 732 + idx * 54
+        svg.add(f'<rect x="54" y="{ry}" width="812" height="46" rx="7" fill="{rbg}" stroke="#E2E8F0" stroke-width="1"/>')
+        svg.add(f'<text x="66" y="{ry + 27}" font-size="11.5" font-weight="900" fill="{rfg}">{esc(m)}</text>')
+        svg.add(f'<text x="366" y="{ry + 27}" font-size="10.8" font-weight="700" fill="#334155">{esc(spec)}</text>')
+        svg.add(f'<rect x="498" y="{ry + 9}" width="122" height="28" rx="6" fill="{rfg}"/>')
+        svg.add(f'<text x="559" y="{ry + 27}" text-anchor="middle" font-size="12" font-weight="900" fill="#FFFFFF">{esc(vr)}</text>')
+        svg.add(f'<text x="636" y="{ry + 27}" font-size="10.5" font-weight="700" fill="#1E293B">{esc(note)}</text>')
+
+    # =========================================================================
+    # RIGHT PANEL: STEPPER COIL PAIR IDENTIFICATION (x=912..1572, y=102..978)
+    # =========================================================================
+    svg.add('<g filter="url(#cardShadow)"><rect x="912" y="102" width="660" height="876" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.2"/></g>')
+    svg.add('<rect x="912" y="102" width="660" height="40" rx="12" fill="#1D4ED8"/>')
+    svg.add('<text x="1242" y="128" text-anchor="middle" font-size="14" font-weight="900" fill="#FFFFFF">2. STEPPER COIL PAIR IDENTIFICATION (MULTIMETER Ω TEST)</text>')
+
+    # Sub-card A: Multimeter Ohms test (y=156..420)
+    svg.add('<rect x="932" y="156" width="620" height="258" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.6"/>')
+    svg.add('<text x="950" y="182" font-size="12.5" font-weight="900" fill="#0F172A">STEP A: MEASURE RESISTANCE (Ω MODE · MOTOR UNPLUGGED!)</text>')
+
+    # Green PASS box (left)
+    svg.add('<rect x="950" y="198" width="282" height="156" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="2"/>')
+    svg.add('<rect x="1024" y="212" width="134" height="42" rx="6" fill="#DCFCE7" stroke="#166534" stroke-width="1.8"/>')
+    svg.add('<text x="1091" y="240" text-anchor="middle" font-size="20" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#14532D">2.4 Ω</text>')
+    svg.add('<text x="1091" y="276" text-anchor="middle" font-size="12.5" font-weight="900" fill="#166534">~1 – 5 Ω = SAME COIL PAIR!</text>')
+    svg.add('<text x="1091" y="298" text-anchor="middle" font-size="10.8" font-weight="700" fill="#15803D">Wire this pair to 1A &amp; 1B</text>')
+    svg.add('<text x="1091" y="318" text-anchor="middle" font-size="10.5" fill="#334155">Wire the remaining pair (~1–5 Ω)</text>')
+    svg.add('<text x="1091" y="336" text-anchor="middle" font-size="10.5" fill="#334155">to 2A &amp; 2B on the TMC2209.</text>')
+
+    # Red OPEN box (right)
+    svg.add('<rect x="1250" y="198" width="282" height="156" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>')
+    svg.add('<rect x="1324" y="212" width="134" height="42" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.8"/>')
+    svg.add('<text x="1391" y="240" text-anchor="middle" font-size="20" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">O.L</text>')
+    svg.add('<text x="1391" y="276" text-anchor="middle" font-size="12.5" font-weight="900" fill="#991B1B">OL (OPEN) = DIFFERENT COILS</text>')
+    svg.add('<text x="1391" y="298" text-anchor="middle" font-size="10.8" font-weight="700" fill="#B91C1C">Do NOT pair these two wires!</text>')
+    svg.add('<text x="1391" y="318" text-anchor="middle" font-size="10.5" fill="#334155">Keep one probe fixed and test the</text>')
+    svg.add('<text x="1391" y="336" text-anchor="middle" font-size="10.5" fill="#334155">other 3 leads until meter reads ~1–5 Ω.</text>')
+
+    svg.add('<rect x="950" y="366" width="582" height="36" rx="7" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2"/>')
+    svg.add('<text x="1241" y="388" text-anchor="middle" font-size="10.6" font-weight="700" fill="#1E40AF">NO-METER BACKUP: Touch 2 leads together &amp; spin shaft by hand — stiff/coggy = SAME coil pair!</text>')
+
+    # Sub-card B: STEPPERONLINE 4-Wire Standard Mapping (y=430..644)
+    svg.add('<rect x="932" y="430" width="620" height="212" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>')
+    svg.add('<text x="950" y="456" font-size="12.5" font-weight="900" fill="#0369A1">STEP B: STEPPERONLINE 4-WIRE COLOR KEY (17HS19 &amp; 17HS15)</text>')
+
+    # Mini NEMA 17 motor body on left
+    svg.add('<rect x="952" y="474" width="112" height="112" rx="12" fill="#1E293B" stroke="#0F172A" stroke-width="2"/>')
+    svg.add('<circle cx="1008" cy="530" r="34" fill="#94A3B8" stroke="#475569" stroke-width="2"/>')
+    svg.add('<circle cx="1008" cy="530" r="11" fill="#E2E8F0" stroke="#0F172A" stroke-width="2"/>')
+    svg.add('<text x="1008" y="606" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">4-Wire Bipolar</text>')
+
+    # 4 colored leads exiting motor cleanly
+    wire_rows = [
+        (488, "#0F172A", "BLACK", "1A  (Coil A+)", "#EFF6FF", "#1D4ED8"),
+        (518, "#16A34A", "GREEN", "1B  (Coil A−)", "#EFF6FF", "#1D4ED8"),
+        (552, "#DC2626", "RED", "2A  (Coil B+)", "#F0FDF4", "#166534"),
+        (582, "#2563EB", "BLUE", "2B  (Coil B−)", "#F0FDF4", "#166534"),
+    ]
+    for wy, wcol, cname, tmc_pin, pbg, pfg in wire_rows:
+        svg.add(f'<line x1="1064" y1="{wy}" x2="1156" y2="{wy}" stroke="{wcol}" stroke-width="6" stroke-linecap="round"/>')
+        svg.add(f'<rect x="1164" y="{wy - 12}" width="94" height="24" rx="5" fill="{wcol}"/>')
+        svg.add(f'<text x="1211" y="{wy + 4}" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">{cname}</text>')
+        svg.add(f'<line x1="1258" y1="{wy}" x2="1296" y2="{wy}" stroke="{pfg}" stroke-width="2.4"/>')
+        svg.add(f'<rect x="1296" y="{wy - 12}" width="234" height="24" rx="5" fill="{pbg}" stroke="{pfg}" stroke-width="1.4"/>')
+        svg.add(f'<text x="1413" y="{wy + 4}" text-anchor="middle" font-size="10.8" font-weight="800" fill="{pfg}">TMC2209 → {esc(tmc_pin)}</text>')
+
+    svg.add('<text x="950" y="628" font-size="10.2" font-weight="700" fill="#334155">Swapping 1A ↔ 1B (with 12V OFF!) simply reverses spin direction — or toggle elev_dir_invert in software.</text>')
+
+    # Sub-card C: Creality / Ender 3 6-Pin JST-PH Warning (y=658..958)
+    svg.add('<rect x="932" y="658" width="620" height="300" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.4"/>')
+    svg.add('<rect x="932" y="658" width="620" height="36" rx="8" fill="#B91C1C"/>')
+    svg.add('<text x="1242" y="681" text-anchor="middle" font-size="12.5" font-weight="900" fill="#FFFFFF">WARNING: REPURPOSED ENDER 3 / CREALITY 42-34 6-PIN JST-PH CABLE!</text>')
+
+    svg.add('<text x="950" y="716" font-size="11.2" font-weight="800" fill="#7F1D1D">Creality / Ender 3 steppers use a 6-pin JST-PH plug with CROSSED middle coil pairs:</text>')
+
+    # Physical 6-pin JST-PH housing graphic (centered x=1022..1462, y=734..800)
+    jx0, jy0 = 1032, 744
+    svg.add(f'<rect x="{jx0}" y="{jy0}" width="420" height="58" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="2.2"/>')
+    pin_info = [
+        (1, "1A", "#2563EB", True),
+        (2, "NC", "#94A3B8", False),
+        (3, "2A", "#16A34A", True),
+        (4, "1B", "#2563EB", True),
+        (5, "NC", "#94A3B8", False),
+        (6, "2B", "#16A34A", True),
+    ]
+    pin_xs = {}
+    for idx, (pnum, plbl, pcol, used) in enumerate(pin_info):
+        px_i = jx0 + 38 + idx * 69
+        pin_xs[pnum] = px_i
+        svg.add(f'<rect x="{px_i - 18}" y="{jy0 + 8}" width="36" height="42" rx="5" fill="{pcol if used else "#E2E8F0"}" stroke="#0F172A" stroke-width="1.4"/>')
+        svg.add(f'<text x="{px_i}" y="{jy0 + 25}" text-anchor="middle" font-size="9.5" font-weight="900" fill="{"#FFFFFF" if used else "#64748B"}">Pin {pnum}</text>')
+        svg.add(f'<text x="{px_i}" y="{jy0 + 42}" text-anchor="middle" font-size="10.5" font-weight="900" fill="{"#FFFFFF" if used else "#64748B"}">{plbl}</text>')
+
+    # Crossing coil arcs below the JST-PH connector (draw both wire paths first, then labels cleanly on top!)
+    svg.add(f'<path d="M {pin_xs[3]} {jy0 + 58} L {pin_xs[3]} {jy0 + 130} L {pin_xs[6]} {jy0 + 130} L {pin_xs[6]} {jy0 + 58}" fill="none" stroke="#16A34A" stroke-width="4" stroke-linejoin="round"/>')
+    svg.add(f'<path d="M {pin_xs[1]} {jy0 + 58} L {pin_xs[1]} {jy0 + 94} L {pin_xs[4]} {jy0 + 94} L {pin_xs[4]} {jy0 + 58}" fill="none" stroke="#FEF2F2" stroke-width="8" stroke-linejoin="round"/>')
+    svg.add(f'<path d="M {pin_xs[1]} {jy0 + 58} L {pin_xs[1]} {jy0 + 94} L {pin_xs[4]} {jy0 + 94} L {pin_xs[4]} {jy0 + 58}" fill="none" stroke="#2563EB" stroke-width="4" stroke-linejoin="round"/>')
+    svg.add(f'<rect x="{(pin_xs[1] + pin_xs[4]) / 2 - 78:.1f}" y="{jy0 + 82}" width="156" height="24" rx="5" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>')
+    svg.add(f'<text x="{(pin_xs[1] + pin_xs[4]) / 2:.1f}" y="{jy0 + 98}" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">COIL A: Pins 1 &amp; 4</text>')
+    svg.add(f'<rect x="{(pin_xs[3] + pin_xs[6]) / 2 - 78:.1f}" y="{jy0 + 118}" width="156" height="24" rx="5" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.5"/>')
+    svg.add(f'<text x="{(pin_xs[3] + pin_xs[6]) / 2:.1f}" y="{jy0 + 134}" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">COIL B: Pins 3 &amp; 6</text>')
+
+    svg.add('<rect x="950" y="902" width="584" height="42" rx="7" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.6"/>')
+    svg.add('<text x="1242" y="920" text-anchor="middle" font-size="10.6" font-weight="900" fill="#991B1B">NEVER trust wire order/colors on repurposed printer harnesses!</text>')
+    svg.add('<text x="1242" y="936" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7F1D1D">Verify ~1–5 Ω pairs at the 4-pin DuPont end before plugging into TMC2209 1A/1B &amp; 2A/2B.</text>')
+
+    _beg_footer_legend(svg, [
+        ("#DC2626", "+12V_VMOT / PDN Warn"),
+        ("#7C3AED", "3.3V VIO/MS1/MS2/PDN"),
+        ("#0F172A", "Star GND (Black)"),
+        ("#2563EB", "Coil A (1A / 1B)"),
+        ("#16A34A", "Coil B (2A / 2B)"),
+        ("#EAB308", "Vref Pot (EN/VM End)"),
+    ])
+    return svg.render()
+
+
+def build_visual_power_buck_and_switches() -> str:
+    svg = SvgCanvas(1600, 1067, bg="#F8FAFC")
+    _beg_defs(svg)
+    _beg_header(
+        svg,
+        title="Physical Component Guide — MP1584EN Buck, Caps, Switches & DC-022",
+        subtitle="Exact polarity markings, multimeter checks, pin order, and star-ground wiring before energizing 12V!",
+        badge="BENCH CARD · POWER & SWITCHES",
+    )
+
+    # =========================================================================
+    # QUADRANT 1 (Top-Left: x=28..792, y=102..532, w=764, h=430): MP1584EN BUCK
+    # =========================================================================
+    svg.add('<g filter="url(#cardShadow)"><rect x="28" y="102" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#0F766E" stroke-width="2.2"/></g>')
+    svg.add('<rect x="28" y="102" width="764" height="38" rx="12" fill="#0F766E"/>')
+    svg.add('<text x="410" y="126" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">1. MP1584EN 5.0V BUCK CONVERTER (ADJUSTABLE vs FIXED-5V BOARDS)</text>')
+
+    # Realistic green MP1584EN PCB graphic (x=58..330, y=160..336)
+    svg.add('<rect x="58" y="160" width="272" height="176" rx="10" fill="#15803D" stroke="#14532D" stroke-width="2.4"/>')
+    svg.add('<text x="194" y="180" text-anchor="middle" font-size="10.2" font-weight="900" fill="#DCFCE7">MP1584EN (22 × 17 mm)</text>')
+    # Corner solder pads: IN+, IN-, OUT+, OUT-
+    pads = [
+        (82, 204, "IN+", "#DC2626"),
+        (82, 310, "IN−", "#0F172A"),
+        (306, 204, "OUT+", "#DC2626"),
+        (306, 310, "OUT−", "#0F172A"),
+    ]
+    for px_i, py_i, lbl, col in pads:
+        svg.add(f'<circle cx="{px_i}" cy="{py_i}" r="10.5" fill="#FACC15" stroke="#854D0E" stroke-width="2"/>')
+        svg.add(f'<circle cx="{px_i}" cy="{py_i}" r="4.2" fill="#F8FAFC"/>')
+        _beg_pin_chip(svg, px_i + (19 if px_i < 200 else -19), py_i, lbl, col, "#FFFFFF",
+                      align=("left" if px_i < 200 else "right"), w=48)
+    # 4R7 Inductor + MP1584 IC + Brass Trimpot
+    svg.add('<rect x="130" y="226" width="52" height="52" rx="6" fill="#334155" stroke="#0F172A" stroke-width="1.8"/>')
+    svg.add('<text x="156" y="257" text-anchor="middle" font-size="12" font-weight="900" fill="#E2E8F0">4R7</text>')
+    svg.add('<rect x="196" y="236" width="38" height="32" rx="3" fill="#0F172A" stroke="#64748B" stroke-width="1.2"/>')
+    svg.add('<text x="215" y="255" text-anchor="middle" font-size="7.5" font-weight="800" fill="#CBD5E1">MP1584</text>')
+    svg.add('<circle cx="264" cy="252" r="14" fill="#EAB308" stroke="#854D0E" stroke-width="2"/>')
+    svg.add('<line x1="256" y1="252" x2="272" y2="252" stroke="#713F12" stroke-width="2.5"/>')
+    svg.add('<text x="264" y="280" text-anchor="middle" font-size="8.4" font-weight="900" fill="#FEF08A">ADJ POT</text>')
+
+    # Multimeter probing OUT+ / OUT- (x=358..770, y=164..332)
+    svg.add('<rect x="358" y="164" width="412" height="168" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>')
+    svg.add('<rect x="374" y="178" width="128" height="46" rx="6" fill="#DCFCE7" stroke="#166534" stroke-width="2"/>')
+    svg.add('<text x="438" y="208" text-anchor="middle" font-size="22" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#14532D">5.00 V</text>')
+    svg.add('<text x="516" y="196" font-size="11.5" font-weight="900" fill="#0F766E">NO-LOAD METER CHECK</text>')
+    svg.add('<text x="516" y="214" font-size="10.4" font-weight="700" fill="#115E59">Acceptable: 5.00 V ± 0.10 V</text>')
+    svg.add('<text x="374" y="246" font-size="10.8" font-weight="800" fill="#DC2626">• RED Probe → OUT+   ·   BLACK Probe → OUT−</text>')
+    svg.add('<text x="374" y="268" font-size="10.5" font-weight="700" fill="#334155">• Adjustable board: Trim pot (often CCW to lower)</text>')
+    svg.add('<text x="374" y="285" font-size="10.5" font-weight="700" fill="#334155">  until meter reads exact 5.00 V with NO ESP32 wired.</text>')
+    svg.add('<text x="374" y="308" font-size="10.5" font-weight="700" fill="#334155">• Fixed-5V / jumper board: Verify 5V solder bridge</text>')
+    svg.add('<text x="374" y="324" font-size="10.5" font-weight="800" fill="#0F766E">  AND still confirm 5.00 V ± 0.10 V on multimeter!</text>')
+
+    # Bottom warning strip inside Quadrant 1
+    svg.add('<rect x="58" y="352" width="712" height="162" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8"/>')
+    svg.add('<text x="76" y="378" font-size="12" font-weight="900" fill="#991B1B">CRITICAL BUCK SAFETY CHECKS BEFORE CONNECTING ESP32:</text>')
+    buck_notes = [
+        "1. NEVER connect a fresh adjustable MP1584EN straight to ESP32 — factory output is often 9–12 V (instant death)!",
+        "2. Wire MP1584EN OUT+ (5.00 V) ONLY to ESP32 5V / VIN (NEVER to ESP32 3V3 pin!).",
+        "3. NEVER plug USB-C and external 5.0V VIN simultaneously unless VBUS protection diode is verified.",
+        "4. Compact Silent Pro ONLY: Also trim XL4015 5A buck to 6.00 V no-load for the DS3225/35 servo.",
+        "5. Unplug DC power completely after verifying 5.00 V before soldering/wiring the ESP32!",
+    ]
+    for i, line in enumerate(buck_notes):
+        svg.add(f'<text x="76" y="{402 + i * 22}" font-size="10.6" font-weight="700" fill="#7F1D1D">{esc(line)}</text>')
+
+    # =========================================================================
+    # QUADRANT 2 (Top-Right: x=808..1572, y=102..532, w=764, h=430): CAPACITORS
+    # =========================================================================
+    svg.add('<g filter="url(#cardShadow)"><rect x="808" y="102" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/></g>')
+    svg.add('<rect x="808" y="102" width="764" height="38" rx="12" fill="#B91C1C"/>')
+    svg.add('<text x="1190" y="126" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">2. POLARIZED ELECTROLYTIC vs NON-POLARIZED CERAMIC (104) CAPS</text>')
+
+    # Left sub-card: Polarized Electrolytic (x=828..1224, y=158..514)
+    svg.add('<rect x="828" y="158" width="396" height="356" rx="10" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.8"/>')
+    svg.add('<text x="1026" y="182" text-anchor="middle" font-size="12" font-weight="900" fill="#9A3412">POLARIZED ELECTROLYTIC (C1, C2, C3)</text>')
+
+    # Large realistic electrolytic cylinder with white stripe + unequal legs
+    ex, ey = 964, 200
+    svg.add(f'<rect x="{ex}" y="{ey}" width="84" height="114" rx="12" fill="#1E293B" stroke="#0F172A" stroke-width="2.4"/>')
+    svg.add(f'<rect x="{ex + 54}" y="{ey + 3}" width="24" height="108" rx="4" fill="#E2E8F0"/>')
+    for sy in (ey + 28, ey + 60, ey + 92):
+        svg.add(f'<text x="{ex + 66}" y="{sy}" text-anchor="middle" font-size="20" font-weight="900" fill="#0F172A">−</text>')
+    svg.add(f'<text x="{ex + 26}" y="{ey + 64}" text-anchor="middle" font-size="24" font-weight="900" fill="#F87171">+</text>')
+    # Legs: Left leg LONGER (+), Right leg SHORTER (-)
+    svg.add(f'<line x1="{ex + 24}" y1="{ey + 114}" x2="{ex + 24}" y2="{ey + 174}" stroke="#94A3B8" stroke-width="4.5" stroke-linecap="round"/>')
+    svg.add(f'<line x1="{ex + 60}" y1="{ey + 114}" x2="{ex + 60}" y2="{ey + 152}" stroke="#64748B" stroke-width="4.5" stroke-linecap="round"/>')
+    # Callouts pointing to legs
+    svg.add(f'<text x="{ex - 6}" y="{ey + 150}" text-anchor="end" font-size="11" font-weight="900" fill="#DC2626">LONGER LEG</text>')
+    svg.add(f'<text x="{ex - 6}" y="{ey + 166}" text-anchor="end" font-size="10.2" font-weight="800" fill="#991B1B">(+) Positive Rail</text>')
+    svg.add(f'<text x="{ex + 92}" y="{ey + 56}" font-size="11" font-weight="900" fill="#0F172A">WHITE STRIPE</text>')
+    svg.add(f'<text x="{ex + 92}" y="{ey + 72}" font-size="10.2" font-weight="800" fill="#334155">= Negative (−)</text>')
+    svg.add(f'<text x="{ex + 92}" y="{ey + 142}" font-size="11" font-weight="900" fill="#0F172A">SHORTER LEG</text>')
+    svg.add(f'<text x="{ex + 92}" y="{ey + 158}" font-size="10.2" font-weight="800" fill="#334155">(−) Black GND</text>')
+
+    svg.add('<rect x="844" y="390" width="364" height="110" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.5"/>')
+    svg.add('<text x="856" y="410" font-size="10.5" font-weight="900" fill="#B91C1C">REVERSING POLARITY CAN POP / VENT THE CAP!</text>')
+    svg.add('<text x="856" y="432" font-size="10.2" font-weight="700" fill="#0F172A">• C1 (XL): 470 µF 16V → +5.0V_LOGIC (+) / GND (−)</text>')
+    svg.add('<text x="856" y="452" font-size="10.2" font-weight="700" fill="#0F172A">• C2 &amp; C3: 100 µF 25V → TMC VMOT (+) / GND_M (−)</text>')
+    svg.add('<text x="856" y="472" font-size="10.2" font-weight="700" fill="#0F172A">• C1 (Compact): 2200 µF ≥16V → 6.0V Servo ONLY</text>')
+    svg.add('<text x="856" y="492" font-size="9.8" fill="#64748B">Higher voltage rating (e.g. 25V or 35V) is always safe.</text>')
+
+    # Right sub-card: Non-Polarized Ceramic 100nF (104) (x=1240..1552, y=158..514)
+    svg.add('<rect x="1240" y="158" width="312" height="356" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.8"/>')
+    svg.add('<text x="1396" y="182" text-anchor="middle" font-size="12" font-weight="900" fill="#166534">NON-POLARIZED CERAMIC (C4)</text>')
+
+    # Ceramic disc capacitor marked "104"
+    dx, dy = 1396, 258
+    svg.add(f'<line x1="{dx - 16}" y1="{dy + 34}" x2="{dx - 16}" y2="{dy + 102}" stroke="#64748B" stroke-width="4" stroke-linecap="round"/>')
+    svg.add(f'<line x1="{dx + 16}" y1="{dy + 34}" x2="{dx + 16}" y2="{dy + 102}" stroke="#64748B" stroke-width="4" stroke-linecap="round"/>')
+    svg.add(f'<ellipse cx="{dx}" cy="{dy}" rx="44" ry="40" fill="#F59E0B" stroke="#B45309" stroke-width="2.5"/>')
+    svg.add(f'<text x="{dx}" y="{dy + 8}" text-anchor="middle" font-size="24" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#451A03">104</text>')
+    svg.add(f'<text x="{dx}" y="{dy + 124}" text-anchor="middle" font-size="11.2" font-weight="900" fill="#166534">100 nF = 0.1 µF (Code "104")</text>')
+
+    svg.add('<rect x="1256" y="396" width="280" height="104" rx="8" fill="#FFFFFF" stroke="#16A34A" stroke-width="1.5"/>')
+    svg.add('<text x="1396" y="418" text-anchor="middle" font-size="10.8" font-weight="900" fill="#166534">NO POLARITY — EITHER WAY WORKS!</text>')
+    svg.add('<text x="1268" y="440" font-size="10.1" font-weight="700" fill="#334155">• Wire directly across GPIO 14 ↔ GND</text>')
+    svg.add('<text x="1268" y="458" font-size="10.1" font-weight="700" fill="#334155">  right at the ESP32 header pins.</text>')
+    svg.add('<text x="1268" y="478" font-size="10.1" font-weight="700" fill="#334155">• Blocks stepper PWM EMI from false-</text>')
+    svg.add('<text x="1268" y="494" font-size="10.1" font-weight="700" fill="#334155">  triggering the KW11-3Z home switch.</text>')
+
+    # =========================================================================
+    # QUADRANT 3 (Bottom-Left: x=28..792, y=548..978, w=764, h=430): SWITCHES
+    # =========================================================================
+    svg.add('<g filter="url(#cardShadow)"><rect x="28" y="548" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#D97706" stroke-width="2.2"/></g>')
+    svg.add('<rect x="28" y="548" width="764" height="38" rx="12" fill="#B45309"/>')
+    svg.add('<text x="410" y="572" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">3. KW11-3Z 15.0° HOME MICROSWITCH (SW2) &amp; Ø12mm START BUTTON (SW1)</text>')
+
+    # Left sub-card: KW11-3Z (x=46..478, y=602..960)
+    svg.add('<rect x="46" y="602" width="432" height="358" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>')
+    svg.add('<text x="262" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#92400E">KW11-3Z LEVER MICROSWITCH (XL HOME)</text>')
+
+    # Realistic KW11-3Z body (hinge on LEFT, lever sloping up-right, 3 pins pointing down)
+    kx, ky = 148, 686
+    # Metal lever hinged at left
+    svg.add(f'<line x1="{kx + 18}" y1="{ky - 4}" x2="{kx + 210}" y2="{ky - 40}" stroke="#94A3B8" stroke-width="5" stroke-linecap="round"/>')
+    svg.add(f'<circle cx="{kx + 18}" cy="{ky - 4}" r="5.5" fill="#475569"/>')
+    svg.add(f'<circle cx="{kx + 210}" cy="{ky - 40}" r="8" fill="#F59E0B" stroke="#92400E" stroke-width="2"/>')
+    svg.add(f'<text x="{kx + 18}" y="{ky - 18}" font-size="9.5" font-weight="800" fill="#78350F">HINGE (LEFT)</text>')
+    # Red plunger button
+    svg.add(f'<rect x="{kx + 126}" y="{ky - 16}" width="16" height="16" rx="3" fill="#DC2626"/>')
+    # Black body (20 x 10.6 mm scaled)
+    svg.add(f'<rect x="{kx}" y="{ky}" width="196" height="84" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/>')
+    # 2x M2 mount holes
+    svg.add(f'<circle cx="{kx + 48}" cy="{ky + 42}" r="9" fill="#FFFBEB" stroke="#64748B" stroke-width="2"/>')
+    svg.add(f'<circle cx="{kx + 148}" cy="{ky + 42}" r="9" fill="#FFFBEB" stroke="#64748B" stroke-width="2"/>')
+    svg.add(f'<text x="{kx + 98}" y="{ky + 26}" text-anchor="middle" font-size="10.5" font-weight="900" fill="#F8FAFC">KW11-3Z</text>')
+    svg.add(f'<text x="{kx + 98}" y="{ky + 68}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#94A3B8">2× M2×16 (9.5mm)</text>')
+
+    # 3 silver solder tabs pointing down: COM (left), NO (middle), NC (right)
+    tabs = [
+        (kx + 32, kx + 10, "COM", "→ Black", "Star GND", "#0F172A", True),
+        (kx + 98, kx + 98, "NO", "→ GPIO 14", "+ C4 (104)", "#D97706", True),
+        (kx + 164, kx + 186, "NC", "Leave", "OPEN", "#94A3B8", False),
+    ]
+    for tx, lx_lbl, tlbl, tdst1, tdst2, tcol, tused in tabs:
+        svg.add(f'<rect x="{tx - 7}" y="{ky + 84}" width="14" height="30" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.5"/>')
+        svg.add(f'<circle cx="{tx}" cy="{ky + 105}" r="3" fill="#FFFBEB"/>')
+        svg.add(f'<rect x="{lx_lbl - 26}" y="{ky + 118}" width="52" height="21" rx="5" fill="{tcol}"/>')
+        svg.add(f'<text x="{lx_lbl}" y="{ky + 132.5}" text-anchor="middle" font-size="10.2" font-weight="900" fill="#FFFFFF">{tlbl}</text>')
+        svg.add(f'<text x="{lx_lbl}" y="{ky + 153}" text-anchor="middle" font-size="9.5" font-weight="{"900" if tused else "700"}" fill="{tcol}">{esc(tdst1)}</text>')
+        svg.add(f'<text x="{lx_lbl}" y="{ky + 166}" text-anchor="middle" font-size="9.2" font-weight="{"800" if tused else "600"}" fill="{tcol}">{esc(tdst2)}</text>')
+
+    # Continuity check box
+    svg.add('<rect x="62" y="870" width="400" height="76" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.5"/>')
+    svg.add('<text x="74" y="891" font-size="10.8" font-weight="900" fill="#92400E">MULTIMETER CONTINUITY CHECK (COM ↔ NO):</text>')
+    svg.add('<text x="74" y="912" font-size="10.4" font-weight="700" fill="#166534">• Lever RELAXED: OPEN (OL / no beep)</text>')
+    svg.add('<text x="74" y="932" font-size="10.2" font-weight="700" fill="#1D4ED8">• Lever PRESSED: SHORT (&lt; 1 Ω / beep) · Check body text!</text>')
+
+    # Right sub-card: SW1 Ø12mm Start Button (x=494..774, y=602..960)
+    svg.add('<rect x="494" y="602" width="280" height="358" rx="10" fill="#ECFEFF" stroke="#0EA5B7" stroke-width="1.8"/>')
+    svg.add('<text x="634" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#0E7490">SW1 — Ø12mm START BUTTON</text>')
+    # Button icon
+    svg.add('<circle cx="634" cy="704" r="46" fill="#CBD5E1" stroke="#475569" stroke-width="2.5"/>')
+    svg.add('<circle cx="634" cy="704" r="32" fill="#0EA5B7" stroke="#0E7490" stroke-width="2"/>')
+    svg.add('<text x="634" y="709" text-anchor="middle" font-size="13" font-weight="900" fill="#FFFFFF">START</text>')
+    # Two bottom lugs (non-polarized)
+    svg.add('<rect x="606" y="750" width="10" height="24" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.4"/>')
+    svg.add('<rect x="652" y="750" width="10" height="24" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.4"/>')
+    svg.add('<text x="598" y="794" text-anchor="middle" font-size="10.5" font-weight="900" fill="#0E7490">Pin 1 → IO 27</text>')
+    svg.add('<text x="676" y="794" text-anchor="middle" font-size="10.5" font-weight="900" fill="#0F172A">Pin 2 → GND</text>')
+
+    svg.add('<rect x="510" y="814" width="248" height="132" rx="8" fill="#FFFFFF" stroke="#0EA5B7" stroke-width="1.4"/>')
+    svg.add('<text x="522" y="836" font-size="10.4" font-weight="800" fill="#0F172A">Mounts in Pod Lid (Ø12.2mm):</text>')
+    svg.add('<text x="522" y="858" font-size="10.2" font-weight="700" fill="#334155">• Non-polarized (NO SPST)</text>')
+    svg.add('<text x="522" y="878" font-size="10.2" font-weight="700" fill="#334155">• Short (&lt;1.2s): Start Scan</text>')
+    svg.add('<text x="522" y="898" font-size="10.2" font-weight="700" fill="#334155">• Long (≥1.5s): Abort &amp; Stop</text>')
+    svg.add('<text x="522" y="918" font-size="10.2" font-weight="700" fill="#334155">• Hold ≥2s at boot: Wi-Fi AP</text>')
+    svg.add('<text x="522" y="938" font-size="9.8" font-weight="700" fill="#0E7490">Continuity: OPEN → SHORT</text>')
+
+    # =========================================================================
+    # QUADRANT 4 (Bottom-Right: x=808..1572, y=548..978, w=764, h=430): DC-022 & WAGO
+    # =========================================================================
+    svg.add('<g filter="url(#cardShadow)"><rect x="808" y="548" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#1E293B" stroke-width="2.2"/></g>')
+    svg.add('<rect x="808" y="548" width="764" height="38" rx="12" fill="#1E293B"/>')
+    svg.add('<text x="1190" y="572" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">4. DC-022 PANEL-MOUNT JACK (Ø11.6 mm) &amp; WAGO 221-415 STAR GROUND</text>')
+
+    # Left sub-card: DC-022 Barrel Jack (x=828..1186, y=602..960)
+    svg.add('<rect x="828" y="602" width="358" height="358" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.8"/>')
+    svg.add('<text x="1007" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#0F172A">DC-022 BARREL JACK (5.5 × 2.1 mm)</text>')
+
+    # Front concentric barrel polarity graphic
+    svg.add('<circle cx="916" cy="706" r="42" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/>')
+    svg.add('<circle cx="916" cy="706" r="28" fill="#CBD5E1" stroke="#64748B" stroke-width="2"/>')
+    svg.add('<circle cx="916" cy="706" r="19" fill="#0F172A"/>')
+    svg.add('<circle cx="916" cy="706" r="8" fill="#FACC15" stroke="#DC2626" stroke-width="2.2"/>')
+    svg.add('<text x="916" y="768" text-anchor="middle" font-size="9.8" font-weight="800" fill="#475569">Fits Ø11.6 mm Pod Bore</text>')
+
+    # Rear solder lugs diagram
+    svg.add('<rect x="1014" y="660" width="152" height="106" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4"/>')
+    svg.add('<text x="1090" y="680" text-anchor="middle" font-size="10.2" font-weight="900" fill="#0F172A">POLARITY (CENTER +)</text>')
+    svg.add('<circle cx="1032" cy="704" r="6" fill="#DC2626"/>')
+    svg.add('<text x="1044" y="708" font-size="10.6" font-weight="900" fill="#DC2626">Center Pin = +12V</text>')
+    svg.add('<text x="1044" y="724" font-size="9.5" fill="#475569">(Red 20 AWG → Bus)</text>')
+    svg.add('<circle cx="1032" cy="744" r="6" fill="#0F172A"/>')
+    svg.add('<text x="1044" y="748" font-size="10.6" font-weight="900" fill="#0F172A">Outer Sleeve = GND</text>')
+    svg.add('<text x="1044" y="762" font-size="9.5" fill="#475569">(Black 20 AWG → Wago)</text>')
+
+    svg.add('<rect x="844" y="786" width="326" height="158" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>')
+    svg.add('<text x="856" y="808" font-size="10.8" font-weight="900" fill="#991B1B">VERIFY LUGS WITH MULTIMETER FIRST!</text>')
+    svg.add('<text x="856" y="830" font-size="10.2" font-weight="700" fill="#7F1D1D">• Plug in your 12V PSU with nothing else</text>')
+    svg.add('<text x="856" y="846" font-size="10.2" font-weight="700" fill="#7F1D1D">  wired &amp; probe lugs in DC Volts mode:</text>')
+    svg.add('<text x="856" y="868" font-size="10.2" font-weight="800" fill="#166534">  +12.0 V = Red on (+), Black on (−)!</text>')
+    svg.add('<text x="856" y="888" font-size="10.2" font-weight="800" fill="#B91C1C">  −12.0 V = SWAPPED! Reverse leads.</text>')
+    svg.add('<text x="856" y="910" font-size="9.8" fill="#334155">• Nut installs inside pod 18mm recess</text>')
+    svg.add('<text x="856" y="926" font-size="9.8" fill="#334155">  (2.5 mm wall thickness — zero clash).</text>')
+
+    # Right sub-card: Wago 221-415 Star Ground (x=1202..1552, y=602..960)
+    svg.add('<rect x="1202" y="602" width="350" height="358" rx="10" fill="#F1F5F9" stroke="#334155" stroke-width="1.8"/>')
+    svg.add('<text x="1377" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#0F172A">WAGO 221-415 STAR GROUND HUB</text>')
+
+    # Realistic 5-way Wago lever nut drawing
+    wx, wy = 1244, 650
+    svg.add(f'<rect x="{wx}" y="{wy}" width="266" height="96" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="2.2"/>')
+    svg.add(f'<rect x="{wx + 12}" y="{wy + 54}" width="242" height="14" rx="3" fill="#B45309"/>')
+    for i in range(5):
+        lx = wx + 22 + i * 50
+        svg.add(f'<rect x="{lx}" y="{wy + 10}" width="32" height="40" rx="5" fill="#F97316" stroke="#C2410C" stroke-width="1.8"/>')
+        svg.add(f'<line x1="{lx + 16}" y1="{wy + 96}" x2="{lx + 16}" y2="{wy + 132}" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>')
+    svg.add(f'<text x="{wx + 133}" y="{wy + 86}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#0F172A">INTERNAL COPPER BUS (ALL 5 PORTS TIED)</text>')
+
+    svg.add('<rect x="1218" y="796" width="318" height="148" rx="8" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>')
+    svg.add('<text x="1230" y="818" font-size="10.6" font-weight="900" fill="#0F172A">ALL BLACK GROUNDS MEET HERE:</text>')
+    svg.add('<text x="1230" y="840" font-size="10.1" font-weight="700" fill="#334155">• Port 1: DC-022 (−) PSU Return (20 AWG)</text>')
+    svg.add('<text x="1230" y="858" font-size="10.1" font-weight="700" fill="#334155">• Port 2: MP1584EN IN− / OUT− + C1 (−)</text>')
+    svg.add('<text x="1230" y="876" font-size="10.1" font-weight="700" fill="#334155">• Port 3: ESP32 GND + C4 (104) + SW1/SW2</text>')
+    svg.add('<text x="1230" y="894" font-size="10.1" font-weight="700" fill="#334155">• Port 4: TMC2209 #1 GND &amp; GND_M + C2 (−)</text>')
+    svg.add('<text x="1230" y="912" font-size="10.1" font-weight="700" fill="#334155">• Port 5: TMC2209 #2 GND &amp; GND_M + C3 (−)</text>')
+    svg.add('<text x="1230" y="934" font-size="9.6" font-weight="800" fill="#0E7490">Wire: 20 AWG power · 22–26 AWG logic/coils</text>')
+
+    _beg_footer_legend(svg, [
+        ("#0F766E", "MP1584EN = 5.00V ±0.10V"),
+        ("#DC2626", "Center (+) / Longer Leg (+)"),
+        ("#0F172A", "White Stripe (−) / Star GND"),
+        ("#16A34A", "Ceramic 104 = Non-Polarized"),
+        ("#D97706", "KW11-3Z: COM→GND, NO→IO14"),
+    ])
+    return svg.render()
+
+
+def build_visual_bench_bringup_steps() -> str:
+    svg = SvgCanvas(1600, 1067, bg="#F8FAFC")
+    _beg_defs(svg)
+    _beg_header(
+        svg,
+        title="6-Step Safe Bench Bring-Up Flowchart (Smoke-Free Bring-Up Order)",
+        subtitle="Execute Steps 1 → 6 strictly in order. Never pass a red STOP & CHECK gate until every item is verified!",
+        badge="SAFETY FLOWCHART · BRING-UP",
+    )
+
+    # Top Hard Safety Banner (y=98..148)
+    svg.add('<rect x="28" y="98" width="1544" height="50" rx="10" fill="#7F1D1D" stroke="#DC2626" stroke-width="2.2"/>')
+    svg.add('<text x="800" y="128" text-anchor="middle" font-size="13.2" font-weight="900" fill="#FEF2F2">HARD RULES:   (1) NEVER plug USB-C + 5V VIN together    ·    (2) NEVER hot-plug stepper coils w/ 12V ON (wait 5 s!)    ·    (3) NO PHONE for -2° probe!</text>')
+
+    def _draw_step_card(
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        num: str,
+        title: str,
+        stage_tag: str,
+        stage_bg: str,
+        stage_fg: str,
+        accent: str,
+        bullets: List[str],
+        gate_text: str,
+        gate_is_pass: bool = False,
+    ) -> None:
+        svg.add(f'<g filter="url(#cardShadow)"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="#FFFFFF" stroke="{accent}" stroke-width="2.4"/></g>')
+        svg.add(f'<rect x="{x}" y="{y}" width="{w}" height="48" rx="12" fill="{accent}"/>')
+        svg.add(f'<circle cx="{x + 28}" cy="{y + 24}" r="16" fill="#FFFFFF"/>')
+        svg.add(f'<text x="{x + 28}" y="{y + 30}" text-anchor="middle" font-size="16" font-weight="900" fill="{accent}">{esc(num)}</text>')
+        svg.add(f'<text x="{x + 54}" y="{y + 30}" font-size="14.2" font-weight="900" fill="#FFFFFF">{esc(title)}</text>')
+
+        # Stage status pill
+        svg.add(f'<rect x="{x + 16}" y="{y + 60}" width="{w - 32}" height="28" rx="6" fill="{stage_bg}" stroke="{stage_fg}" stroke-width="1.3"/>')
+        svg.add(f'<text x="{x + w / 2}" y="{y + 78}" text-anchor="middle" font-size="10.8" font-weight="900" fill="{stage_fg}">{esc(stage_tag)}</text>')
+
+        # Bullet items
+        for idx, line in enumerate(bullets):
+            by = y + 114 + idx * 36
+            svg.add(f'<circle cx="{x + 24}" cy="{by - 4}" r="3.5" fill="{accent}"/>')
+            svg.add(f'<text x="{x + 36}" y="{by}" font-size="11.2" font-weight="700" fill="#1E293B">{esc(line)}</text>')
+
+        # Bottom STOP / PASS Gate box
+        g_bg = "#DCFCE7" if gate_is_pass else "#FEF2F2"
+        g_bd = "#16A34A" if gate_is_pass else "#DC2626"
+        g_fg = "#14532D" if gate_is_pass else "#991B1B"
+        svg.add(f'<rect x="{x + 14}" y="{y + h - 54}" width="{w - 28}" height="40" rx="8" fill="{g_bg}" stroke="{g_bd}" stroke-width="2"/>')
+        svg.add(f'<text x="{x + w / 2}" y="{y + h - 29}" text-anchor="middle" font-size="11.2" font-weight="900" fill="{g_fg}">{esc(gate_text)}</text>')
+
+    def _draw_flow_arrow(x1: float, y: float, x2: float) -> None:
+        svg.add(f'<line x1="{x1}" y1="{y}" x2="{x2 - 14}" y2="{y}" stroke="#DC2626" stroke-width="5" stroke-linecap="round"/>')
+        svg.add(f'<polygon points="{x2},{y} {x2 - 18},{y - 11} {x2 - 18},{y + 11}" fill="#DC2626"/>')
+        svg.add(f'<rect x="{(x1 + x2) / 2 - 22:.1f}" y="{y - 26}" width="44" height="18" rx="4" fill="#DC2626"/>')
+        svg.add(f'<text x="{(x1 + x2) / 2:.1f}" y="{y - 13.5}" text-anchor="middle" font-size="9" font-weight="900" fill="#FFFFFF">GATE</text>')
+
+    # Row 1: Steps 1 -> 2 -> 3 (y=168..524, h=356; cards w=468 at x=28, 566, 1104)
+    _draw_step_card(
+        28, 168, 468, 356, "1", "Trim / Verify Buck 5.00 V",
+        "SAFE TODAY (With Any 12V Bench Source · NO LOAD!)", "#ECFDF5", "#047857", "#0F766E",
+        [
+            "Connect ONLY 12V DC to MP1584EN IN+ / IN−.",
+            "Keep ESP32 & all loads completely DISCONNECTED.",
+            "Probe OUT+ / OUT−: exact 5.00 V ± 0.10 V on meter.",
+            "Adjustable: trim pot · Fixed-5V: verify 5V bridge.",
+            "Compact Silent Pro: also trim XL4015 to 6.00 V.",
+        ],
+        "STOP & CHECK: Unplug 12V DC before Step 2!",
+    )
+    _draw_flow_arrow(500, 346, 562)
+
+    _draw_step_card(
+        566, 168, 468, 356, "2", "Bare USB-C Flash & XL Config",
+        "SAFE TODAY (DC UNPLUGGED — USB-C ONLY!)", "#EFF6FF", "#1D4ED8", "#2563EB",
+        [
+            "Plug bare ESP32-WROOM-32 via USB-C (no VIN!).",
+            "Flash firmware/esp32_orbitscan_rig (pio upload).",
+            "Join WPA2 OrbitScan-Rig-Setup (192.168.4.1).",
+            "Pick AutoRig XL (MG20 20:1) or Silent Pro NEMA17.",
+            "Confirm saved in NVS (confirm_hardware: true).",
+        ],
+        "STOP & CHECK: Unplug USB-C before wiring VIN!",
+    )
+    _draw_flow_arrow(1038, 346, 1100)
+
+    _draw_step_card(
+        1104, 168, 468, 356, "3", "Power Bus & Polarity Check",
+        "POWER OFF! (Wait for Caps, R1/R2 & DC-022)", "#FFFBEB", "#B45309", "#D97706",
+        [
+            "Wire DC-022, Wago Star GND, C1 (470µF), C2/C3 (100µF).",
+            "Wire R1/R2 10kΩ (EN→3V3) & C4 100nF (104) on IO14.",
+            "Check EVERY electrolytic white stripe (−) → GND.",
+            "Ohm-check +12V↔GND & +5V↔GND: NO shorts!",
+            "Confirm VIO=MS1=MS2=3V3 + TMC #2 PDN_UART→3V3.",
+        ],
+        "STOP & CHECK: Fix any short/reversed cap first!",
+    )
+
+    # Row transition bar (y=538..576)
+    svg.add('<rect x="28" y="538" width="1544" height="38" rx="9" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.8"/>')
+    svg.add('<text x="800" y="562" text-anchor="middle" font-size="12" font-weight="900" fill="#991B1B">ALL GATES 1–3 VERIFIED?  ⬇  PROCEED TO LIVE CALIBRATION &amp; MOTOR CONNECTION (STEPS 4 → 6)  ⬇</text>')
+
+    # Row 2: Steps 4 -> 5 -> 6 (y=590..978, h=388)
+    _draw_step_card(
+        28, 590, 468, 388, "4", "TMC2209 Logic & Vref Tune",
+        "LIVE 12V — MOTORS MUST BE UNPLUGGED!", "#F5F3FF", "#6D28D9", "#7C3AED",
+        [
+            "Confirm USB-C out, heatsinks clear, motors UNPLUGGED.",
+            "Plug 12V 5A PSU (DC-022): check nothing gets hot.",
+            "Verify 3.3V on VIO, MS1, MS2 & TMC #2 PDN_UART.",
+            "Probe Vref (Black→GND, Red→brass pot screw):",
+            "• TT #1: 0.85–1.00V (42-34: 0.80–0.90V)",
+            "• EL #2: 1.35–1.45V (17HS15: 1.30–1.35V)",
+        ],
+        "STOP & CHECK: Unplug 12V & WAIT 5 SECONDS!",
+    )
+    _draw_flow_arrow(500, 784, 562)
+
+    _draw_step_card(
+        566, 590, 468, 388, "5", "Plug Coils & Switches",
+        "POWER OFF! (Confirm Caps Discharged < 0.5V)", "#E0F2FE", "#0369A1", "#0284C7",
+        [
+            "Confirm 12V PSU is UNPLUGGED for at least 5 seconds.",
+            "Ohm-verify motor coil pairs (~1–5 Ω = same coil).",
+            "Watch Ender 3 6-pin JST-PH crossed pins (1-4 & 3-6)!",
+            "Plug Coil A → 1A/1B and Coil B → 2A/2B firmly.",
+            "Wire KW11-3Z (COM→GND, NO→IO14) & SW1 (IO27).",
+            "Remove printed tilt lock pins from XL towers!",
+        ],
+        "STOP & CHECK: NO PHONE on cradle & USB-C out!",
+    )
+    _draw_flow_arrow(1038, 784, 1100)
+
+    _draw_step_card(
+        1104, 590, 468, 388, "6", "Smoke Test, Switch & -2° Probe",
+        "FINAL CHECK — KEEP PHONE OFF CRADLE!", "#F0FDF4", "#15803D", "#16A34A",
+        [
+            "Power 12V: IO23/IO13 boot HIGH (motors cool & silent).",
+            "Tap SW1 Start Button → blue LED double-blinks.",
+            "Check /api/status: press KW11-3Z → home flips true.",
+            "Run Test -2° Probe (bounded ±3° @ 3°/s, NO phone!):",
+            "• Moves DOWN to KW11-3Z → Click Home Arm Now!",
+            "• Moves UP → Toggle elev_dir_invert & re-probe!",
+        ],
+        "PASS: Homed at 15° (park 20°) · Safe to mount phone!",
+        gate_is_pass=True,
+    )
+
+    # Bottom Firmware Interlocks Strip (y=994..1048)
+    svg.add('<rect x="28" y="994" width="1544" height="54" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.6"/>')
+    svg.add('<text x="800" y="1017" text-anchor="middle" font-size="11.8" font-weight="900" fill="#38BDF8">FIRMWARE SAFETY INTERLOCKS (main.cpp v0.2.0)</text>')
+    svg.add('<text x="800" y="1037" text-anchor="middle" font-size="11" font-weight="600" fill="#E2E8F0">GPIO 23 &amp; 13 EN driven HIGH first in setup()  ·  HTTP 409 unhomed stepper lock  ·  confirm_hardware: true  ·  ±3° probe  ·  ELEV_EN held on /stop</text>')
+
+    return svg.render()
+
+
+# =============================================================================
 # PART 3: INTERACTIVE SELF-CONTAINED HTML VIEWER (wiring_viewer.html)
 # =============================================================================
 
@@ -2095,12 +2959,16 @@ def build_wiring_viewer_html(svgs: dict[str, str]) -> str:
         return s
 
     panels = [
-        ("beg-pro", "Beginner: Silent Pro (NEMA 17)", "beginner_wiring_silent_pro.svg", strip_xml_decl(svgs["beginner_wiring_silent_pro.svg"])),
-        ("beg-std", "Beginner: Standard (28BYJ-48)", "beginner_wiring_standard.svg", strip_xml_decl(svgs["beginner_wiring_standard.svg"])),
         ("beg-xl", "AutoRig XL Beginner Guide", "beginner_wiring_xl_dual_stepper.svg", strip_xml_decl(svgs["beginner_wiring_xl_dual_stepper.svg"])),
-        ("eng-pro", "Engineering: Silent Pro (NEMA 17)", "schematic_silent_pro_nema17.svg", strip_xml_decl(svgs["schematic_silent_pro_nema17.svg"])),
-        ("eng-std", "Engineering: Standard (28BYJ-48)", "schematic_standard_28byj48.svg", strip_xml_decl(svgs["schematic_standard_28byj48.svg"])),
-        ("eng-xl", "AutoRig XL Dual-Stepper Schematic", "schematic_xl_dual_stepper.svg", strip_xml_decl(svgs["schematic_xl_dual_stepper.svg"])),
+        ("vis-bringup", "6-Step Safe Bring-Up", "visual_bench_bringup_steps.svg", strip_xml_decl(svgs["visual_bench_bringup_steps.svg"])),
+        ("vis-esp32", "ESP32 Physical Pinout", "visual_esp32_pinout_map.svg", strip_xml_decl(svgs["visual_esp32_pinout_map.svg"])),
+        ("vis-tmc", "TMC2209 Vref & Coils", "visual_tmc2209_vref_and_coils.svg", strip_xml_decl(svgs["visual_tmc2209_vref_and_coils.svg"])),
+        ("vis-pwr", "Buck, Caps, Switches & DC-022", "visual_power_buck_and_switches.svg", strip_xml_decl(svgs["visual_power_buck_and_switches.svg"])),
+        ("eng-xl", "AutoRig XL Schematic", "schematic_xl_dual_stepper.svg", strip_xml_decl(svgs["schematic_xl_dual_stepper.svg"])),
+        ("beg-pro", "Compact: Silent Pro", "beginner_wiring_silent_pro.svg", strip_xml_decl(svgs["beginner_wiring_silent_pro.svg"])),
+        ("beg-std", "Compact: Standard", "beginner_wiring_standard.svg", strip_xml_decl(svgs["beginner_wiring_standard.svg"])),
+        ("eng-pro", "Schematic: Silent Pro", "schematic_silent_pro_nema17.svg", strip_xml_decl(svgs["schematic_silent_pro_nema17.svg"])),
+        ("eng-std", "Schematic: Standard", "schematic_standard_28byj48.svg", strip_xml_decl(svgs["schematic_standard_28byj48.svg"])),
     ]
 
     tab_btns = []
@@ -2305,6 +3173,10 @@ def main() -> None:
         "beginner_wiring_silent_pro.svg": build_beginner_silent_pro(),
         "beginner_wiring_standard.svg": build_beginner_standard(),
         "beginner_wiring_xl_dual_stepper.svg": build_beginner_xl_dual_stepper(),
+        "visual_esp32_pinout_map.svg": build_visual_esp32_pinout_map(),
+        "visual_tmc2209_vref_and_coils.svg": build_visual_tmc2209_vref_and_coils(),
+        "visual_power_buck_and_switches.svg": build_visual_power_buck_and_switches(),
+        "visual_bench_bringup_steps.svg": build_visual_bench_bringup_steps(),
     }
     for name, content in svgs.items():
         ET.fromstring(content)  # Strict XML validation before saving!

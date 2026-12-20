@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1067" width="1600" height="1067" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<defs>
+<filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.10"/></filter>
+</defs>
+<rect x="0" y="0" width="1600" height="1067" fill="#F8FAFC"/>
+<rect x="0" y="0" width="1600" height="86" fill="#0F172A"/>
+<rect x="0" y="82" width="1600" height="4" fill="#0EA5B7"/>
+<text x="34" y="39" font-size="25" font-weight="800" fill="#F8FAFC">BIGTREETECH TMC2209 V1.3 / v1.2 Pinout, Vref &amp; Stepper Coil ID</text>
+<text x="34" y="65" font-size="13.5" font-weight="500" fill="#94A3B8">Left: Physical top-down pinout, PDN_UART hold wire &amp; multimeter Vref probing  ·  Right: Stepper coil-pair Ω test</text>
+<rect x="1310" y="21" width="256" height="42" rx="21" fill="#1E293B" stroke="#0EA5B7" stroke-width="1.8"/>
+<text x="1438" y="47" text-anchor="middle" font-size="13.5" font-weight="800" fill="#38BDF8">BENCH CARD · TMC2209 &amp; COILS</text>
+<g filter="url(#cardShadow)"><rect x="28" y="102" width="864" height="876" rx="14" fill="#FFFFFF" stroke="#4F46E5" stroke-width="2.2"/></g>
+<rect x="28" y="102" width="864" height="40" rx="12" fill="#312E81"/>
+<text x="460" y="128" text-anchor="middle" font-size="14" font-weight="900" fill="#FFFFFF">1. BIGTREETECH TMC2209 V1.3 / v1.2 — TOP-DOWN PINOUT &amp; VREF PROBE</text>
+<rect x="46" y="152" width="828" height="32" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.4"/>
+<text x="460" y="173" text-anchor="middle" font-size="11.2" font-weight="800" fill="#92400E">ORIENTATION LANDMARK: Brass Vref trimpot is at the EN / VM (TOP) end on BTT V1.3 &amp; v1.2 — verify PCB underside silkscreen!</text>
+<g filter="url(#cardShadow)">
+<rect x="366" y="196" width="188" height="338" rx="10" fill="#1E1B4B" stroke="#0F172A" stroke-width="2.4"/>
+</g>
+<rect x="440" y="206" width="40" height="32" rx="4" fill="#CBD5E1" stroke="#475569" stroke-width="1.6"/>
+<circle cx="460" cy="222" r="12" fill="#EAB308" stroke="#854D0E" stroke-width="2"/>
+<line x1="453" y1="222" x2="467" y2="222" stroke="#713F12" stroke-width="2.4"/>
+<line x1="460" y1="215" x2="460" y2="229" stroke="#713F12" stroke-width="2.4"/>
+<text x="460" y="250" text-anchor="middle" font-size="8.4" font-weight="900" fill="#FDE047">VREF POT</text>
+<rect x="424" y="262" width="20" height="12" rx="2" fill="#0F172A" stroke="#94A3B8" stroke-width="1"/>
+<text x="434" y="271" text-anchor="middle" font-size="6.8" font-weight="800" fill="#E2E8F0">R110</text>
+<rect x="476" y="262" width="20" height="12" rx="2" fill="#0F172A" stroke="#94A3B8" stroke-width="1"/>
+<text x="486" y="271" text-anchor="middle" font-size="6.8" font-weight="800" fill="#E2E8F0">R110</text>
+<rect x="426" y="290" width="68" height="134" rx="6" fill="#0EA5E9" fill-opacity="0.22" stroke="#38BDF8" stroke-width="1.8" stroke-dasharray="5,4"/>
+<line x1="434" y1="298" x2="434" y2="416" stroke="#38BDF8" stroke-width="2" opacity="0.5"/>
+<line x1="446" y1="298" x2="446" y2="416" stroke="#38BDF8" stroke-width="2" opacity="0.5"/>
+<line x1="458" y1="298" x2="458" y2="416" stroke="#38BDF8" stroke-width="2" opacity="0.5"/>
+<line x1="470" y1="298" x2="470" y2="416" stroke="#38BDF8" stroke-width="2" opacity="0.5"/>
+<line x1="482" y1="298" x2="482" y2="416" stroke="#38BDF8" stroke-width="2" opacity="0.5"/>
+<text x="460" y="344" text-anchor="middle" font-size="9" font-weight="900" fill="#E0F2FE">HEATSINK</text>
+<text x="460" y="357" text-anchor="middle" font-size="8.2" font-weight="700" fill="#BAE6FD">ZONE</text>
+<text x="460" y="374" text-anchor="middle" font-size="7.2" fill="#E0F2FE">Keep clear</text>
+<text x="460" y="385" text-anchor="middle" font-size="7.2" fill="#E0F2FE">of pins/pot!</text>
+<text x="460" y="513" text-anchor="middle" font-size="7.6" font-weight="700" fill="#94A3B8">DIAG / INDEX (open)</text>
+<circle cx="442" cy="524" r="4.2" fill="#94A3B8" stroke="#475569" stroke-width="1.2"/>
+<circle cx="478" cy="524" r="4.2" fill="#94A3B8" stroke="#475569" stroke-width="1.2"/>
+<circle cx="380" cy="230" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="233.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">EN</text>
+<line x1="348" y1="230" x2="374.5" y2="230" stroke="#0284C7" stroke-width="2.2"/>
+<rect x="46" y="216" width="302" height="28" rx="6" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.6"/>
+<text x="55" y="234" font-size="10.0" font-weight="800" fill="#075985">EN + R1/R2 10kΩ → 3V3 (TT: IO23 · EL: IO13)</text>
+<circle cx="380" cy="267" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="270.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">MS1</text>
+<line x1="348" y1="267" x2="374.5" y2="267" stroke="#7C3AED" stroke-width="2.2"/>
+<rect x="46" y="253" width="302" height="28" rx="6" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="55" y="271" font-size="10.0" font-weight="800" fill="#5B21B6">MS1 → 3V3  (1/16 microstepping)</text>
+<circle cx="380" cy="304" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="307.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">MS2</text>
+<line x1="348" y1="304" x2="374.5" y2="304" stroke="#7C3AED" stroke-width="2.2"/>
+<rect x="46" y="290" width="302" height="28" rx="6" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="55" y="308" font-size="10.0" font-weight="800" fill="#5B21B6">MS2 → 3V3  (1/16 microstepping)</text>
+<circle cx="380" cy="341" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="344.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">PDN</text>
+<line x1="348" y1="341" x2="374.5" y2="341" stroke="#DC2626" stroke-width="2.2"/>
+<rect x="46" y="327" width="302" height="28" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6"/>
+<text x="55" y="345" font-size="10.0" font-weight="800" fill="#991B1B">TMC #2 ONLY: PDN_UART → 3V3 (holds arm!)</text>
+<circle cx="380" cy="378" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="381.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">UART</text>
+<line x1="348" y1="378" x2="374.5" y2="378" stroke="#E11D48" stroke-width="2.2"/>
+<rect x="46" y="364" width="302" height="28" rx="6" fill="#FFF1F2" stroke="#E11D48" stroke-width="1.6"/>
+<text x="55" y="382" font-size="10.0" font-weight="800" fill="#9F1239">BTT V1.3: pins 4–5 factory-bridged (v1.2: pin 4)</text>
+<circle cx="380" cy="415" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="418.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">CLK</text>
+<line x1="348" y1="415" x2="374.5" y2="415" stroke="#94A3B8" stroke-width="2.2"/>
+<rect x="46" y="401" width="302" height="28" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.6"/>
+<text x="55" y="419" font-size="10.0" font-weight="800" fill="#64748B">CLK (leave unconnected — internal osc)</text>
+<circle cx="380" cy="452" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="455.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">STEP</text>
+<line x1="348" y1="452" x2="374.5" y2="452" stroke="#2563EB" stroke-width="2.2"/>
+<rect x="46" y="438" width="302" height="28" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.6"/>
+<text x="55" y="456" font-size="10.0" font-weight="800" fill="#1D4ED8">STEP  (TT #1: IO26 · EL #2: IO18)</text>
+<circle cx="380" cy="489" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="390" y="492.5" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">DIR</text>
+<line x1="348" y1="489" x2="374.5" y2="489" stroke="#16A34A" stroke-width="2.2"/>
+<rect x="46" y="475" width="302" height="28" rx="6" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.6"/>
+<text x="55" y="493" font-size="10.0" font-weight="800" fill="#166534">DIR   (TT #1: IO25 · EL #2: IO22)</text>
+<circle cx="540" cy="230" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="233.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">VM</text>
+<line x1="545.5" y1="230" x2="572" y2="230" stroke="#DC2626" stroke-width="2.2"/>
+<rect x="572" y="216" width="302" height="28" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6"/>
+<text x="582" y="234" font-size="10.0" font-weight="800" fill="#991B1B">+12V_VMOT + C2/C3 100µF 25V (+)</text>
+<circle cx="540" cy="267" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="270.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<line x1="545.5" y1="267" x2="572" y2="267" stroke="#0F172A" stroke-width="2.2"/>
+<rect x="572" y="253" width="302" height="28" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="1.6"/>
+<text x="582" y="271" font-size="10.0" font-weight="800" fill="#F8FAFC">GND_M → Star GND + C2/C3 (− stripe!)</text>
+<circle cx="540" cy="304" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="307.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">2B</text>
+<line x1="545.5" y1="304" x2="572" y2="304" stroke="#16A34A" stroke-width="2.2"/>
+<rect x="572" y="290" width="302" height="28" rx="6" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.6"/>
+<text x="582" y="308" font-size="10.0" font-weight="800" fill="#166534">Motor Coil B (−)  [22 AWG]</text>
+<circle cx="540" cy="341" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="344.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">2A</text>
+<line x1="545.5" y1="341" x2="572" y2="341" stroke="#16A34A" stroke-width="2.2"/>
+<rect x="572" y="327" width="302" height="28" rx="6" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.6"/>
+<text x="582" y="345" font-size="10.0" font-weight="800" fill="#166534">Motor Coil B (+)  [22 AWG]</text>
+<circle cx="540" cy="378" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="381.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">1A</text>
+<line x1="545.5" y1="378" x2="572" y2="378" stroke="#2563EB" stroke-width="2.2"/>
+<rect x="572" y="364" width="302" height="28" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.6"/>
+<text x="582" y="382" font-size="10.0" font-weight="800" fill="#1D4ED8">Motor Coil A (+)  [22 AWG]</text>
+<circle cx="540" cy="415" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="418.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">1B</text>
+<line x1="545.5" y1="415" x2="572" y2="415" stroke="#2563EB" stroke-width="2.2"/>
+<rect x="572" y="401" width="302" height="28" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.6"/>
+<text x="582" y="419" font-size="10.0" font-weight="800" fill="#1D4ED8">Motor Coil A (−)  [22 AWG]</text>
+<circle cx="540" cy="452" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="455.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">VIO</text>
+<line x1="545.5" y1="452" x2="572" y2="452" stroke="#7C3AED" stroke-width="2.2"/>
+<rect x="572" y="438" width="302" height="28" rx="6" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.6"/>
+<text x="582" y="456" font-size="10.0" font-weight="800" fill="#5B21B6">+3.3V Logic (NEVER 5V!)</text>
+<circle cx="540" cy="489" r="5.5" fill="#FACC15" stroke="#92400E" stroke-width="1.6"/>
+<text x="530" y="492.5" text-anchor="end" font-size="8.6" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<line x1="545.5" y1="489" x2="572" y2="489" stroke="#0F172A" stroke-width="2.2"/>
+<rect x="572" y="475" width="302" height="28" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="1.6"/>
+<text x="582" y="493" font-size="10.0" font-weight="800" fill="#F8FAFC">Logic GND → Star GND</text>
+<rect x="46" y="544" width="828" height="132" rx="10" fill="#F8FAFC" stroke="#0F172A" stroke-width="1.8"/>
+<rect x="64" y="558" width="96" height="104" rx="8" fill="#EAB308" stroke="#854D0E" stroke-width="2"/>
+<rect x="74" y="568" width="76" height="30" rx="3" fill="#DCFCE7" stroke="#166534" stroke-width="1.4"/>
+<text x="112" y="589" text-anchor="middle" font-size="13.5" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#0F172A">1.35 V</text>
+<circle cx="112" cy="626" r="18" fill="#1E293B" stroke="#0F172A" stroke-width="1.5"/>
+<line x1="112" y1="626" x2="100" y2="616" stroke="#F8FAFC" stroke-width="2.5" stroke-linecap="round"/>
+<text x="112" y="656" text-anchor="middle" font-size="8.2" font-weight="900" fill="#713F12">2V DC MODE</text>
+<text x="178" y="572" font-size="12.5" font-weight="900" fill="#0F172A">HOW TO MEASURE &amp; SET VREF (Rsense = 0.11 Ω  →  Irms ≈ Vref / 1.414 ≈ Vref × 0.71)</text>
+<text x="178" y="596" font-size="11.2" font-weight="800" fill="#DC2626">• RED Probe (+): Touch brass Vref trimpot screw (or VREF via) using a ceramic/insulated screwdriver.</text>
+<text x="178" y="618" font-size="11.2" font-weight="800" fill="#0F172A">• BLACK Probe (−): Clip solidly to Star GND (or ESP32 / TMC2209 GND pin).</text>
+<text x="178" y="640" font-size="10.8" font-weight="700" fill="#334155">• Turn gently: on BTT V1.3/v1.2, CW decreases Vref &amp; CCW increases Vref (watch live reading!).</text>
+<text x="178" y="662" font-size="10.8" font-weight="900" fill="#B91C1C">• SAFETY: Keep ALL stepper motors UNPLUGGED while setting Vref! Power OFF &amp; wait 5 s before plugging coils.</text>
+<rect x="46" y="692" width="828" height="266" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.6"/>
+<rect x="46" y="692" width="828" height="34" rx="8" fill="#1E293B"/>
+<text x="62" y="714" font-size="11.2" font-weight="900" fill="#F8FAFC">MOTOR MODEL &amp; AXIS</text>
+<text x="366" y="714" font-size="11.2" font-weight="900" fill="#F8FAFC">BODY / RATED</text>
+<text x="504" y="714" font-size="11.2" font-weight="900" fill="#FDE047">TARGET VREF</text>
+<text x="640" y="714" font-size="11.2" font-weight="900" fill="#F8FAFC">IRMS &amp; NOTES</text>
+<rect x="54" y="732" width="812" height="46" rx="7" fill="#EEF2FF" stroke="#E2E8F0" stroke-width="1"/>
+<text x="66" y="759" font-size="11.5" font-weight="900" fill="#3730A3">XL Elev #2: 17HS19-1684S-MG20</text>
+<text x="366" y="759" font-size="10.8" font-weight="700" fill="#334155">L=48mm · 1.68A</text>
+<rect x="498" y="741" width="122" height="28" rx="6" fill="#3730A3"/>
+<text x="559" y="759" text-anchor="middle" font-size="12" font-weight="900" fill="#FFFFFF">1.35 – 1.45 V</text>
+<text x="636" y="759" font-size="10.5" font-weight="700" fill="#1E293B">~0.95–1.03 A · PDN→3V3 + heatsink</text>
+<rect x="54" y="786" width="812" height="46" rx="7" fill="#F5F3FF" stroke="#E2E8F0" stroke-width="1"/>
+<text x="66" y="813" font-size="11.5" font-weight="900" fill="#5B21B6">XL Elev #2: 17HS15-1584S-MG20</text>
+<text x="366" y="813" font-size="10.8" font-weight="700" fill="#334155">L=39mm · 1.58A</text>
+<rect x="498" y="795" width="122" height="28" rx="6" fill="#5B21B6"/>
+<text x="559" y="813" text-anchor="middle" font-size="12" font-weight="900" fill="#FFFFFF">1.30 – 1.35 V</text>
+<text x="636" y="813" font-size="10.5" font-weight="700" fill="#1E293B">~0.92–0.96 A · PDN→3V3 + heatsink</text>
+<rect x="54" y="840" width="812" height="46" rx="7" fill="#EFF6FF" stroke="#E2E8F0" stroke-width="1"/>
+<text x="66" y="867" font-size="11.5" font-weight="900" fill="#1D4ED8">TT #1: Standard 1.8° NEMA 17</text>
+<text x="366" y="867" font-size="10.8" font-weight="700" fill="#334155">L=40–48mm · 1.5A</text>
+<rect x="498" y="849" width="122" height="28" rx="6" fill="#1D4ED8"/>
+<text x="559" y="867" text-anchor="middle" font-size="12" font-weight="900" fill="#FFFFFF">0.85 – 1.00 V</text>
+<text x="636" y="867" font-size="10.5" font-weight="700" fill="#1E293B">~0.60–0.71 A · Silent StealthChop2</text>
+<rect x="54" y="894" width="812" height="46" rx="7" fill="#FFFBEB" stroke="#E2E8F0" stroke-width="1"/>
+<text x="66" y="921" font-size="11.5" font-weight="900" fill="#92400E">TT #1: Ender 3 / Creality 42-34</text>
+<text x="366" y="921" font-size="10.8" font-weight="700" fill="#334155">L=34mm · 0.84–1A</text>
+<rect x="498" y="903" width="122" height="28" rx="6" fill="#92400E"/>
+<text x="559" y="921" text-anchor="middle" font-size="12" font-weight="900" fill="#FFFFFF">0.80 – 0.90 V</text>
+<text x="636" y="921" font-size="10.5" font-weight="700" fill="#1E293B">~0.57–0.64 A · Check crossed cable!</text>
+<g filter="url(#cardShadow)"><rect x="912" y="102" width="660" height="876" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.2"/></g>
+<rect x="912" y="102" width="660" height="40" rx="12" fill="#1D4ED8"/>
+<text x="1242" y="128" text-anchor="middle" font-size="14" font-weight="900" fill="#FFFFFF">2. STEPPER COIL PAIR IDENTIFICATION (MULTIMETER Ω TEST)</text>
+<rect x="932" y="156" width="620" height="258" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.6"/>
+<text x="950" y="182" font-size="12.5" font-weight="900" fill="#0F172A">STEP A: MEASURE RESISTANCE (Ω MODE · MOTOR UNPLUGGED!)</text>
+<rect x="950" y="198" width="282" height="156" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="2"/>
+<rect x="1024" y="212" width="134" height="42" rx="6" fill="#DCFCE7" stroke="#166534" stroke-width="1.8"/>
+<text x="1091" y="240" text-anchor="middle" font-size="20" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#14532D">2.4 Ω</text>
+<text x="1091" y="276" text-anchor="middle" font-size="12.5" font-weight="900" fill="#166534">~1 – 5 Ω = SAME COIL PAIR!</text>
+<text x="1091" y="298" text-anchor="middle" font-size="10.8" font-weight="700" fill="#15803D">Wire this pair to 1A &amp; 1B</text>
+<text x="1091" y="318" text-anchor="middle" font-size="10.5" fill="#334155">Wire the remaining pair (~1–5 Ω)</text>
+<text x="1091" y="336" text-anchor="middle" font-size="10.5" fill="#334155">to 2A &amp; 2B on the TMC2209.</text>
+<rect x="1250" y="198" width="282" height="156" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+<rect x="1324" y="212" width="134" height="42" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.8"/>
+<text x="1391" y="240" text-anchor="middle" font-size="20" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">O.L</text>
+<text x="1391" y="276" text-anchor="middle" font-size="12.5" font-weight="900" fill="#991B1B">OL (OPEN) = DIFFERENT COILS</text>
+<text x="1391" y="298" text-anchor="middle" font-size="10.8" font-weight="700" fill="#B91C1C">Do NOT pair these two wires!</text>
+<text x="1391" y="318" text-anchor="middle" font-size="10.5" fill="#334155">Keep one probe fixed and test the</text>
+<text x="1391" y="336" text-anchor="middle" font-size="10.5" fill="#334155">other 3 leads until meter reads ~1–5 Ω.</text>
+<rect x="950" y="366" width="582" height="36" rx="7" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2"/>
+<text x="1241" y="388" text-anchor="middle" font-size="10.6" font-weight="700" fill="#1E40AF">NO-METER BACKUP: Touch 2 leads together &amp; spin shaft by hand — stiff/coggy = SAME coil pair!</text>
+<rect x="932" y="430" width="620" height="212" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>
+<text x="950" y="456" font-size="12.5" font-weight="900" fill="#0369A1">STEP B: STEPPERONLINE 4-WIRE COLOR KEY (17HS19 &amp; 17HS15)</text>
+<rect x="952" y="474" width="112" height="112" rx="12" fill="#1E293B" stroke="#0F172A" stroke-width="2"/>
+<circle cx="1008" cy="530" r="34" fill="#94A3B8" stroke="#475569" stroke-width="2"/>
+<circle cx="1008" cy="530" r="11" fill="#E2E8F0" stroke="#0F172A" stroke-width="2"/>
+<text x="1008" y="606" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">4-Wire Bipolar</text>
+<line x1="1064" y1="488" x2="1156" y2="488" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+<rect x="1164" y="476" width="94" height="24" rx="5" fill="#0F172A"/>
+<text x="1211" y="492" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">BLACK</text>
+<line x1="1258" y1="488" x2="1296" y2="488" stroke="#1D4ED8" stroke-width="2.4"/>
+<rect x="1296" y="476" width="234" height="24" rx="5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.4"/>
+<text x="1413" y="492" text-anchor="middle" font-size="10.8" font-weight="800" fill="#1D4ED8">TMC2209 → 1A  (Coil A+)</text>
+<line x1="1064" y1="518" x2="1156" y2="518" stroke="#16A34A" stroke-width="6" stroke-linecap="round"/>
+<rect x="1164" y="506" width="94" height="24" rx="5" fill="#16A34A"/>
+<text x="1211" y="522" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">GREEN</text>
+<line x1="1258" y1="518" x2="1296" y2="518" stroke="#1D4ED8" stroke-width="2.4"/>
+<rect x="1296" y="506" width="234" height="24" rx="5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.4"/>
+<text x="1413" y="522" text-anchor="middle" font-size="10.8" font-weight="800" fill="#1D4ED8">TMC2209 → 1B  (Coil A−)</text>
+<line x1="1064" y1="552" x2="1156" y2="552" stroke="#DC2626" stroke-width="6" stroke-linecap="round"/>
+<rect x="1164" y="540" width="94" height="24" rx="5" fill="#DC2626"/>
+<text x="1211" y="556" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">RED</text>
+<line x1="1258" y1="552" x2="1296" y2="552" stroke="#166534" stroke-width="2.4"/>
+<rect x="1296" y="540" width="234" height="24" rx="5" fill="#F0FDF4" stroke="#166534" stroke-width="1.4"/>
+<text x="1413" y="556" text-anchor="middle" font-size="10.8" font-weight="800" fill="#166534">TMC2209 → 2A  (Coil B+)</text>
+<line x1="1064" y1="582" x2="1156" y2="582" stroke="#2563EB" stroke-width="6" stroke-linecap="round"/>
+<rect x="1164" y="570" width="94" height="24" rx="5" fill="#2563EB"/>
+<text x="1211" y="586" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">BLUE</text>
+<line x1="1258" y1="582" x2="1296" y2="582" stroke="#166534" stroke-width="2.4"/>
+<rect x="1296" y="570" width="234" height="24" rx="5" fill="#F0FDF4" stroke="#166534" stroke-width="1.4"/>
+<text x="1413" y="586" text-anchor="middle" font-size="10.8" font-weight="800" fill="#166534">TMC2209 → 2B  (Coil B−)</text>
+<text x="950" y="628" font-size="10.2" font-weight="700" fill="#334155">Swapping 1A ↔ 1B (with 12V OFF!) simply reverses spin direction — or toggle elev_dir_invert in software.</text>
+<rect x="932" y="658" width="620" height="300" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.4"/>
+<rect x="932" y="658" width="620" height="36" rx="8" fill="#B91C1C"/>
+<text x="1242" y="681" text-anchor="middle" font-size="12.5" font-weight="900" fill="#FFFFFF">WARNING: REPURPOSED ENDER 3 / CREALITY 42-34 6-PIN JST-PH CABLE!</text>
+<text x="950" y="716" font-size="11.2" font-weight="800" fill="#7F1D1D">Creality / Ender 3 steppers use a 6-pin JST-PH plug with CROSSED middle coil pairs:</text>
+<rect x="1032" y="744" width="420" height="58" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="2.2"/>
+<rect x="1052" y="752" width="36" height="42" rx="5" fill="#2563EB" stroke="#0F172A" stroke-width="1.4"/>
+<text x="1070" y="769" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">Pin 1</text>
+<text x="1070" y="786" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">1A</text>
+<rect x="1121" y="752" width="36" height="42" rx="5" fill="#E2E8F0" stroke="#0F172A" stroke-width="1.4"/>
+<text x="1139" y="769" text-anchor="middle" font-size="9.5" font-weight="900" fill="#64748B">Pin 2</text>
+<text x="1139" y="786" text-anchor="middle" font-size="10.5" font-weight="900" fill="#64748B">NC</text>
+<rect x="1190" y="752" width="36" height="42" rx="5" fill="#16A34A" stroke="#0F172A" stroke-width="1.4"/>
+<text x="1208" y="769" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">Pin 3</text>
+<text x="1208" y="786" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">2A</text>
+<rect x="1259" y="752" width="36" height="42" rx="5" fill="#2563EB" stroke="#0F172A" stroke-width="1.4"/>
+<text x="1277" y="769" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">Pin 4</text>
+<text x="1277" y="786" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">1B</text>
+<rect x="1328" y="752" width="36" height="42" rx="5" fill="#E2E8F0" stroke="#0F172A" stroke-width="1.4"/>
+<text x="1346" y="769" text-anchor="middle" font-size="9.5" font-weight="900" fill="#64748B">Pin 5</text>
+<text x="1346" y="786" text-anchor="middle" font-size="10.5" font-weight="900" fill="#64748B">NC</text>
+<rect x="1397" y="752" width="36" height="42" rx="5" fill="#16A34A" stroke="#0F172A" stroke-width="1.4"/>
+<text x="1415" y="769" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">Pin 6</text>
+<text x="1415" y="786" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">2B</text>
+<path d="M 1208 802 L 1208 874 L 1415 874 L 1415 802" fill="none" stroke="#16A34A" stroke-width="4" stroke-linejoin="round"/>
+<path d="M 1070 802 L 1070 838 L 1277 838 L 1277 802" fill="none" stroke="#FEF2F2" stroke-width="8" stroke-linejoin="round"/>
+<path d="M 1070 802 L 1070 838 L 1277 838 L 1277 802" fill="none" stroke="#2563EB" stroke-width="4" stroke-linejoin="round"/>
+<rect x="1095.5" y="826" width="156" height="24" rx="5" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+<text x="1173.5" y="842" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">COIL A: Pins 1 &amp; 4</text>
+<rect x="1233.5" y="862" width="156" height="24" rx="5" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.5"/>
+<text x="1311.5" y="878" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">COIL B: Pins 3 &amp; 6</text>
+<rect x="950" y="902" width="584" height="42" rx="7" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.6"/>
+<text x="1242" y="920" text-anchor="middle" font-size="10.6" font-weight="900" fill="#991B1B">NEVER trust wire order/colors on repurposed printer harnesses!</text>
+<text x="1242" y="936" text-anchor="middle" font-size="10.2" font-weight="700" fill="#7F1D1D">Verify ~1–5 Ω pairs at the 4-pin DuPont end before plugging into TMC2209 1A/1B &amp; 2A/2B.</text>
+<rect x="28" y="994" width="1544" height="54" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="48" y="1026" font-size="12.5" font-weight="900" fill="#0F172A">WIRE COLOR KEY:</text>
+<line x1="192.0" y1="1021" x2="220.0" y2="1021" stroke="#DC2626" stroke-width="6" stroke-linecap="round"/>
+<text x="228.0" y="1026" font-size="12" font-weight="700" fill="#334155">+12V_VMOT / PDN Warn</text>
+<line x1="419.3" y1="1021" x2="447.3" y2="1021" stroke="#7C3AED" stroke-width="6" stroke-linecap="round"/>
+<text x="455.3" y="1026" font-size="12" font-weight="700" fill="#334155">3.3V VIO/MS1/MS2/PDN</text>
+<line x1="646.7" y1="1021" x2="674.7" y2="1021" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+<text x="682.7" y="1026" font-size="12" font-weight="700" fill="#334155">Star GND (Black)</text>
+<line x1="874.0" y1="1021" x2="902.0" y2="1021" stroke="#2563EB" stroke-width="6" stroke-linecap="round"/>
+<text x="910.0" y="1026" font-size="12" font-weight="700" fill="#334155">Coil A (1A / 1B)</text>
+<line x1="1101.3" y1="1021" x2="1129.3" y2="1021" stroke="#16A34A" stroke-width="6" stroke-linecap="round"/>
+<text x="1137.3" y="1026" font-size="12" font-weight="700" fill="#334155">Coil B (2A / 2B)</text>
+<line x1="1328.7" y1="1021" x2="1356.7" y2="1021" stroke="#EAB308" stroke-width="6" stroke-linecap="round"/>
+<text x="1364.7" y="1026" font-size="12" font-weight="700" fill="#334155">Vref Pot (EN/VM End)</text>
+</svg>

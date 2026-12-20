@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1067" width="1600" height="1067" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<defs>
+<filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.10"/></filter>
+</defs>
+<rect x="0" y="0" width="1600" height="1067" fill="#F8FAFC"/>
+<rect x="0" y="0" width="1600" height="86" fill="#0F172A"/>
+<rect x="0" y="82" width="1600" height="4" fill="#0EA5B7"/>
+<text x="34" y="39" font-size="25" font-weight="800" fill="#F8FAFC">Physical Component Guide — MP1584EN Buck, Caps, Switches &amp; DC-022</text>
+<text x="34" y="65" font-size="13.5" font-weight="500" fill="#94A3B8">Exact polarity markings, multimeter checks, pin order, and star-ground wiring before energizing 12V!</text>
+<rect x="1310" y="21" width="256" height="42" rx="21" fill="#1E293B" stroke="#0EA5B7" stroke-width="1.8"/>
+<text x="1438" y="47" text-anchor="middle" font-size="13.5" font-weight="800" fill="#38BDF8">BENCH CARD · POWER &amp; SWITCHES</text>
+<g filter="url(#cardShadow)"><rect x="28" y="102" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#0F766E" stroke-width="2.2"/></g>
+<rect x="28" y="102" width="764" height="38" rx="12" fill="#0F766E"/>
+<text x="410" y="126" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">1. MP1584EN 5.0V BUCK CONVERTER (ADJUSTABLE vs FIXED-5V BOARDS)</text>
+<rect x="58" y="160" width="272" height="176" rx="10" fill="#15803D" stroke="#14532D" stroke-width="2.4"/>
+<text x="194" y="180" text-anchor="middle" font-size="10.2" font-weight="900" fill="#DCFCE7">MP1584EN (22 × 17 mm)</text>
+<circle cx="82" cy="204" r="10.5" fill="#FACC15" stroke="#854D0E" stroke-width="2"/>
+<circle cx="82" cy="204" r="4.2" fill="#F8FAFC"/>
+<rect x="101.0" y="193.0" width="48.0" height="22" rx="5" fill="#DC2626"/>
+<text x="125.0" y="208.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IN+</text>
+<circle cx="82" cy="310" r="10.5" fill="#FACC15" stroke="#854D0E" stroke-width="2"/>
+<circle cx="82" cy="310" r="4.2" fill="#F8FAFC"/>
+<rect x="101.0" y="299.0" width="48.0" height="22" rx="5" fill="#0F172A"/>
+<text x="125.0" y="314.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">IN−</text>
+<circle cx="306" cy="204" r="10.5" fill="#FACC15" stroke="#854D0E" stroke-width="2"/>
+<circle cx="306" cy="204" r="4.2" fill="#F8FAFC"/>
+<rect x="239.0" y="193.0" width="48.0" height="22" rx="5" fill="#DC2626"/>
+<text x="263.0" y="208.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">OUT+</text>
+<circle cx="306" cy="310" r="10.5" fill="#FACC15" stroke="#854D0E" stroke-width="2"/>
+<circle cx="306" cy="310" r="4.2" fill="#F8FAFC"/>
+<rect x="239.0" y="299.0" width="48.0" height="22" rx="5" fill="#0F172A"/>
+<text x="263.0" y="314.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">OUT−</text>
+<rect x="130" y="226" width="52" height="52" rx="6" fill="#334155" stroke="#0F172A" stroke-width="1.8"/>
+<text x="156" y="257" text-anchor="middle" font-size="12" font-weight="900" fill="#E2E8F0">4R7</text>
+<rect x="196" y="236" width="38" height="32" rx="3" fill="#0F172A" stroke="#64748B" stroke-width="1.2"/>
+<text x="215" y="255" text-anchor="middle" font-size="7.5" font-weight="800" fill="#CBD5E1">MP1584</text>
+<circle cx="264" cy="252" r="14" fill="#EAB308" stroke="#854D0E" stroke-width="2"/>
+<line x1="256" y1="252" x2="272" y2="252" stroke="#713F12" stroke-width="2.5"/>
+<text x="264" y="280" text-anchor="middle" font-size="8.4" font-weight="900" fill="#FEF08A">ADJ POT</text>
+<rect x="358" y="164" width="412" height="168" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
+<rect x="374" y="178" width="128" height="46" rx="6" fill="#DCFCE7" stroke="#166534" stroke-width="2"/>
+<text x="438" y="208" text-anchor="middle" font-size="22" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#14532D">5.00 V</text>
+<text x="516" y="196" font-size="11.5" font-weight="900" fill="#0F766E">NO-LOAD METER CHECK</text>
+<text x="516" y="214" font-size="10.4" font-weight="700" fill="#115E59">Acceptable: 5.00 V ± 0.10 V</text>
+<text x="374" y="246" font-size="10.8" font-weight="800" fill="#DC2626">• RED Probe → OUT+   ·   BLACK Probe → OUT−</text>
+<text x="374" y="268" font-size="10.5" font-weight="700" fill="#334155">• Adjustable board: Trim pot (often CCW to lower)</text>
+<text x="374" y="285" font-size="10.5" font-weight="700" fill="#334155">  until meter reads exact 5.00 V with NO ESP32 wired.</text>
+<text x="374" y="308" font-size="10.5" font-weight="700" fill="#334155">• Fixed-5V / jumper board: Verify 5V solder bridge</text>
+<text x="374" y="324" font-size="10.5" font-weight="800" fill="#0F766E">  AND still confirm 5.00 V ± 0.10 V on multimeter!</text>
+<rect x="58" y="352" width="712" height="162" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8"/>
+<text x="76" y="378" font-size="12" font-weight="900" fill="#991B1B">CRITICAL BUCK SAFETY CHECKS BEFORE CONNECTING ESP32:</text>
+<text x="76" y="402" font-size="10.6" font-weight="700" fill="#7F1D1D">1. NEVER connect a fresh adjustable MP1584EN straight to ESP32 — factory output is often 9–12 V (instant death)!</text>
+<text x="76" y="424" font-size="10.6" font-weight="700" fill="#7F1D1D">2. Wire MP1584EN OUT+ (5.00 V) ONLY to ESP32 5V / VIN (NEVER to ESP32 3V3 pin!).</text>
+<text x="76" y="446" font-size="10.6" font-weight="700" fill="#7F1D1D">3. NEVER plug USB-C and external 5.0V VIN simultaneously unless VBUS protection diode is verified.</text>
+<text x="76" y="468" font-size="10.6" font-weight="700" fill="#7F1D1D">4. Compact Silent Pro ONLY: Also trim XL4015 5A buck to 6.00 V no-load for the DS3225/35 servo.</text>
+<text x="76" y="490" font-size="10.6" font-weight="700" fill="#7F1D1D">5. Unplug DC power completely after verifying 5.00 V before soldering/wiring the ESP32!</text>
+<g filter="url(#cardShadow)"><rect x="808" y="102" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/></g>
+<rect x="808" y="102" width="764" height="38" rx="12" fill="#B91C1C"/>
+<text x="1190" y="126" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">2. POLARIZED ELECTROLYTIC vs NON-POLARIZED CERAMIC (104) CAPS</text>
+<rect x="828" y="158" width="396" height="356" rx="10" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.8"/>
+<text x="1026" y="182" text-anchor="middle" font-size="12" font-weight="900" fill="#9A3412">POLARIZED ELECTROLYTIC (C1, C2, C3)</text>
+<rect x="964" y="200" width="84" height="114" rx="12" fill="#1E293B" stroke="#0F172A" stroke-width="2.4"/>
+<rect x="1018" y="203" width="24" height="108" rx="4" fill="#E2E8F0"/>
+<text x="1030" y="228" text-anchor="middle" font-size="20" font-weight="900" fill="#0F172A">−</text>
+<text x="1030" y="260" text-anchor="middle" font-size="20" font-weight="900" fill="#0F172A">−</text>
+<text x="1030" y="292" text-anchor="middle" font-size="20" font-weight="900" fill="#0F172A">−</text>
+<text x="990" y="264" text-anchor="middle" font-size="24" font-weight="900" fill="#F87171">+</text>
+<line x1="988" y1="314" x2="988" y2="374" stroke="#94A3B8" stroke-width="4.5" stroke-linecap="round"/>
+<line x1="1024" y1="314" x2="1024" y2="352" stroke="#64748B" stroke-width="4.5" stroke-linecap="round"/>
+<text x="958" y="350" text-anchor="end" font-size="11" font-weight="900" fill="#DC2626">LONGER LEG</text>
+<text x="958" y="366" text-anchor="end" font-size="10.2" font-weight="800" fill="#991B1B">(+) Positive Rail</text>
+<text x="1056" y="256" font-size="11" font-weight="900" fill="#0F172A">WHITE STRIPE</text>
+<text x="1056" y="272" font-size="10.2" font-weight="800" fill="#334155">= Negative (−)</text>
+<text x="1056" y="342" font-size="11" font-weight="900" fill="#0F172A">SHORTER LEG</text>
+<text x="1056" y="358" font-size="10.2" font-weight="800" fill="#334155">(−) Black GND</text>
+<rect x="844" y="390" width="364" height="110" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.5"/>
+<text x="856" y="410" font-size="10.5" font-weight="900" fill="#B91C1C">REVERSING POLARITY CAN POP / VENT THE CAP!</text>
+<text x="856" y="432" font-size="10.2" font-weight="700" fill="#0F172A">• C1 (XL): 470 µF 16V → +5.0V_LOGIC (+) / GND (−)</text>
+<text x="856" y="452" font-size="10.2" font-weight="700" fill="#0F172A">• C2 &amp; C3: 100 µF 25V → TMC VMOT (+) / GND_M (−)</text>
+<text x="856" y="472" font-size="10.2" font-weight="700" fill="#0F172A">• C1 (Compact): 2200 µF ≥16V → 6.0V Servo ONLY</text>
+<text x="856" y="492" font-size="9.8" fill="#64748B">Higher voltage rating (e.g. 25V or 35V) is always safe.</text>
+<rect x="1240" y="158" width="312" height="356" rx="10" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.8"/>
+<text x="1396" y="182" text-anchor="middle" font-size="12" font-weight="900" fill="#166534">NON-POLARIZED CERAMIC (C4)</text>
+<line x1="1380" y1="292" x2="1380" y2="360" stroke="#64748B" stroke-width="4" stroke-linecap="round"/>
+<line x1="1412" y1="292" x2="1412" y2="360" stroke="#64748B" stroke-width="4" stroke-linecap="round"/>
+<ellipse cx="1396" cy="258" rx="44" ry="40" fill="#F59E0B" stroke="#B45309" stroke-width="2.5"/>
+<text x="1396" y="266" text-anchor="middle" font-size="24" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#451A03">104</text>
+<text x="1396" y="382" text-anchor="middle" font-size="11.2" font-weight="900" fill="#166534">100 nF = 0.1 µF (Code "104")</text>
+<rect x="1256" y="396" width="280" height="104" rx="8" fill="#FFFFFF" stroke="#16A34A" stroke-width="1.5"/>
+<text x="1396" y="418" text-anchor="middle" font-size="10.8" font-weight="900" fill="#166534">NO POLARITY — EITHER WAY WORKS!</text>
+<text x="1268" y="440" font-size="10.1" font-weight="700" fill="#334155">• Wire directly across GPIO 14 ↔ GND</text>
+<text x="1268" y="458" font-size="10.1" font-weight="700" fill="#334155">  right at the ESP32 header pins.</text>
+<text x="1268" y="478" font-size="10.1" font-weight="700" fill="#334155">• Blocks stepper PWM EMI from false-</text>
+<text x="1268" y="494" font-size="10.1" font-weight="700" fill="#334155">  triggering the KW11-3Z home switch.</text>
+<g filter="url(#cardShadow)"><rect x="28" y="548" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#D97706" stroke-width="2.2"/></g>
+<rect x="28" y="548" width="764" height="38" rx="12" fill="#B45309"/>
+<text x="410" y="572" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">3. KW11-3Z 15.0° HOME MICROSWITCH (SW2) &amp; Ø12mm START BUTTON (SW1)</text>
+<rect x="46" y="602" width="432" height="358" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>
+<text x="262" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#92400E">KW11-3Z LEVER MICROSWITCH (XL HOME)</text>
+<line x1="166" y1="682" x2="358" y2="646" stroke="#94A3B8" stroke-width="5" stroke-linecap="round"/>
+<circle cx="166" cy="682" r="5.5" fill="#475569"/>
+<circle cx="358" cy="646" r="8" fill="#F59E0B" stroke="#92400E" stroke-width="2"/>
+<text x="166" y="668" font-size="9.5" font-weight="800" fill="#78350F">HINGE (LEFT)</text>
+<rect x="274" y="670" width="16" height="16" rx="3" fill="#DC2626"/>
+<rect x="148" y="686" width="196" height="84" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/>
+<circle cx="196" cy="728" r="9" fill="#FFFBEB" stroke="#64748B" stroke-width="2"/>
+<circle cx="296" cy="728" r="9" fill="#FFFBEB" stroke="#64748B" stroke-width="2"/>
+<text x="246" y="712" text-anchor="middle" font-size="10.5" font-weight="900" fill="#F8FAFC">KW11-3Z</text>
+<text x="246" y="754" text-anchor="middle" font-size="8.5" font-weight="700" fill="#94A3B8">2× M2×16 (9.5mm)</text>
+<rect x="173" y="770" width="14" height="30" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.5"/>
+<circle cx="180" cy="791" r="3" fill="#FFFBEB"/>
+<rect x="132" y="804" width="52" height="21" rx="5" fill="#0F172A"/>
+<text x="158" y="818.5" text-anchor="middle" font-size="10.2" font-weight="900" fill="#FFFFFF">COM</text>
+<text x="158" y="839" text-anchor="middle" font-size="9.5" font-weight="900" fill="#0F172A">→ Black</text>
+<text x="158" y="852" text-anchor="middle" font-size="9.2" font-weight="800" fill="#0F172A">Star GND</text>
+<rect x="239" y="770" width="14" height="30" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.5"/>
+<circle cx="246" cy="791" r="3" fill="#FFFBEB"/>
+<rect x="220" y="804" width="52" height="21" rx="5" fill="#D97706"/>
+<text x="246" y="818.5" text-anchor="middle" font-size="10.2" font-weight="900" fill="#FFFFFF">NO</text>
+<text x="246" y="839" text-anchor="middle" font-size="9.5" font-weight="900" fill="#D97706">→ GPIO 14</text>
+<text x="246" y="852" text-anchor="middle" font-size="9.2" font-weight="800" fill="#D97706">+ C4 (104)</text>
+<rect x="305" y="770" width="14" height="30" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.5"/>
+<circle cx="312" cy="791" r="3" fill="#FFFBEB"/>
+<rect x="308" y="804" width="52" height="21" rx="5" fill="#94A3B8"/>
+<text x="334" y="818.5" text-anchor="middle" font-size="10.2" font-weight="900" fill="#FFFFFF">NC</text>
+<text x="334" y="839" text-anchor="middle" font-size="9.5" font-weight="700" fill="#94A3B8">Leave</text>
+<text x="334" y="852" text-anchor="middle" font-size="9.2" font-weight="600" fill="#94A3B8">OPEN</text>
+<rect x="62" y="870" width="400" height="76" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.5"/>
+<text x="74" y="891" font-size="10.8" font-weight="900" fill="#92400E">MULTIMETER CONTINUITY CHECK (COM ↔ NO):</text>
+<text x="74" y="912" font-size="10.4" font-weight="700" fill="#166534">• Lever RELAXED: OPEN (OL / no beep)</text>
+<text x="74" y="932" font-size="10.2" font-weight="700" fill="#1D4ED8">• Lever PRESSED: SHORT (&lt; 1 Ω / beep) · Check body text!</text>
+<rect x="494" y="602" width="280" height="358" rx="10" fill="#ECFEFF" stroke="#0EA5B7" stroke-width="1.8"/>
+<text x="634" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#0E7490">SW1 — Ø12mm START BUTTON</text>
+<circle cx="634" cy="704" r="46" fill="#CBD5E1" stroke="#475569" stroke-width="2.5"/>
+<circle cx="634" cy="704" r="32" fill="#0EA5B7" stroke="#0E7490" stroke-width="2"/>
+<text x="634" y="709" text-anchor="middle" font-size="13" font-weight="900" fill="#FFFFFF">START</text>
+<rect x="606" y="750" width="10" height="24" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.4"/>
+<rect x="652" y="750" width="10" height="24" rx="2" fill="#CBD5E1" stroke="#475569" stroke-width="1.4"/>
+<text x="598" y="794" text-anchor="middle" font-size="10.5" font-weight="900" fill="#0E7490">Pin 1 → IO 27</text>
+<text x="676" y="794" text-anchor="middle" font-size="10.5" font-weight="900" fill="#0F172A">Pin 2 → GND</text>
+<rect x="510" y="814" width="248" height="132" rx="8" fill="#FFFFFF" stroke="#0EA5B7" stroke-width="1.4"/>
+<text x="522" y="836" font-size="10.4" font-weight="800" fill="#0F172A">Mounts in Pod Lid (Ø12.2mm):</text>
+<text x="522" y="858" font-size="10.2" font-weight="700" fill="#334155">• Non-polarized (NO SPST)</text>
+<text x="522" y="878" font-size="10.2" font-weight="700" fill="#334155">• Short (&lt;1.2s): Start Scan</text>
+<text x="522" y="898" font-size="10.2" font-weight="700" fill="#334155">• Long (≥1.5s): Abort &amp; Stop</text>
+<text x="522" y="918" font-size="10.2" font-weight="700" fill="#334155">• Hold ≥2s at boot: Wi-Fi AP</text>
+<text x="522" y="938" font-size="9.8" font-weight="700" fill="#0E7490">Continuity: OPEN → SHORT</text>
+<g filter="url(#cardShadow)"><rect x="808" y="548" width="764" height="430" rx="14" fill="#FFFFFF" stroke="#1E293B" stroke-width="2.2"/></g>
+<rect x="808" y="548" width="764" height="38" rx="12" fill="#1E293B"/>
+<text x="1190" y="572" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">4. DC-022 PANEL-MOUNT JACK (Ø11.6 mm) &amp; WAGO 221-415 STAR GROUND</text>
+<rect x="828" y="602" width="358" height="358" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.8"/>
+<text x="1007" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#0F172A">DC-022 BARREL JACK (5.5 × 2.1 mm)</text>
+<circle cx="916" cy="706" r="42" fill="#1E293B" stroke="#0F172A" stroke-width="2.2"/>
+<circle cx="916" cy="706" r="28" fill="#CBD5E1" stroke="#64748B" stroke-width="2"/>
+<circle cx="916" cy="706" r="19" fill="#0F172A"/>
+<circle cx="916" cy="706" r="8" fill="#FACC15" stroke="#DC2626" stroke-width="2.2"/>
+<text x="916" y="768" text-anchor="middle" font-size="9.8" font-weight="800" fill="#475569">Fits Ø11.6 mm Pod Bore</text>
+<rect x="1014" y="660" width="152" height="106" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4"/>
+<text x="1090" y="680" text-anchor="middle" font-size="10.2" font-weight="900" fill="#0F172A">POLARITY (CENTER +)</text>
+<circle cx="1032" cy="704" r="6" fill="#DC2626"/>
+<text x="1044" y="708" font-size="10.6" font-weight="900" fill="#DC2626">Center Pin = +12V</text>
+<text x="1044" y="724" font-size="9.5" fill="#475569">(Red 20 AWG → Bus)</text>
+<circle cx="1032" cy="744" r="6" fill="#0F172A"/>
+<text x="1044" y="748" font-size="10.6" font-weight="900" fill="#0F172A">Outer Sleeve = GND</text>
+<text x="1044" y="762" font-size="9.5" fill="#475569">(Black 20 AWG → Wago)</text>
+<rect x="844" y="786" width="326" height="158" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+<text x="856" y="808" font-size="10.8" font-weight="900" fill="#991B1B">VERIFY LUGS WITH MULTIMETER FIRST!</text>
+<text x="856" y="830" font-size="10.2" font-weight="700" fill="#7F1D1D">• Plug in your 12V PSU with nothing else</text>
+<text x="856" y="846" font-size="10.2" font-weight="700" fill="#7F1D1D">  wired &amp; probe lugs in DC Volts mode:</text>
+<text x="856" y="868" font-size="10.2" font-weight="800" fill="#166534">  +12.0 V = Red on (+), Black on (−)!</text>
+<text x="856" y="888" font-size="10.2" font-weight="800" fill="#B91C1C">  −12.0 V = SWAPPED! Reverse leads.</text>
+<text x="856" y="910" font-size="9.8" fill="#334155">• Nut installs inside pod 18mm recess</text>
+<text x="856" y="926" font-size="9.8" fill="#334155">  (2.5 mm wall thickness — zero clash).</text>
+<rect x="1202" y="602" width="350" height="358" rx="10" fill="#F1F5F9" stroke="#334155" stroke-width="1.8"/>
+<text x="1377" y="626" text-anchor="middle" font-size="12" font-weight="900" fill="#0F172A">WAGO 221-415 STAR GROUND HUB</text>
+<rect x="1244" y="650" width="266" height="96" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="2.2"/>
+<rect x="1256" y="704" width="242" height="14" rx="3" fill="#B45309"/>
+<rect x="1266" y="660" width="32" height="40" rx="5" fill="#F97316" stroke="#C2410C" stroke-width="1.8"/>
+<line x1="1282" y1="746" x2="1282" y2="782" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
+<rect x="1316" y="660" width="32" height="40" rx="5" fill="#F97316" stroke="#C2410C" stroke-width="1.8"/>
+<line x1="1332" y1="746" x2="1332" y2="782" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
+<rect x="1366" y="660" width="32" height="40" rx="5" fill="#F97316" stroke="#C2410C" stroke-width="1.8"/>
+<line x1="1382" y1="746" x2="1382" y2="782" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
+<rect x="1416" y="660" width="32" height="40" rx="5" fill="#F97316" stroke="#C2410C" stroke-width="1.8"/>
+<line x1="1432" y1="746" x2="1432" y2="782" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
+<rect x="1466" y="660" width="32" height="40" rx="5" fill="#F97316" stroke="#C2410C" stroke-width="1.8"/>
+<line x1="1482" y1="746" x2="1482" y2="782" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>
+<text x="1377" y="736" text-anchor="middle" font-size="9.5" font-weight="900" fill="#0F172A">INTERNAL COPPER BUS (ALL 5 PORTS TIED)</text>
+<rect x="1218" y="796" width="318" height="148" rx="8" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>
+<text x="1230" y="818" font-size="10.6" font-weight="900" fill="#0F172A">ALL BLACK GROUNDS MEET HERE:</text>
+<text x="1230" y="840" font-size="10.1" font-weight="700" fill="#334155">• Port 1: DC-022 (−) PSU Return (20 AWG)</text>
+<text x="1230" y="858" font-size="10.1" font-weight="700" fill="#334155">• Port 2: MP1584EN IN− / OUT− + C1 (−)</text>
+<text x="1230" y="876" font-size="10.1" font-weight="700" fill="#334155">• Port 3: ESP32 GND + C4 (104) + SW1/SW2</text>
+<text x="1230" y="894" font-size="10.1" font-weight="700" fill="#334155">• Port 4: TMC2209 #1 GND &amp; GND_M + C2 (−)</text>
+<text x="1230" y="912" font-size="10.1" font-weight="700" fill="#334155">• Port 5: TMC2209 #2 GND &amp; GND_M + C3 (−)</text>
+<text x="1230" y="934" font-size="9.6" font-weight="800" fill="#0E7490">Wire: 20 AWG power · 22–26 AWG logic/coils</text>
+<rect x="28" y="994" width="1544" height="54" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="48" y="1026" font-size="12.5" font-weight="900" fill="#0F172A">WIRE COLOR KEY:</text>
+<line x1="192.0" y1="1021" x2="220.0" y2="1021" stroke="#0F766E" stroke-width="6" stroke-linecap="round"/>
+<text x="228.0" y="1026" font-size="12" font-weight="700" fill="#334155">MP1584EN = 5.00V ±0.10V</text>
+<line x1="464.8" y1="1021" x2="492.8" y2="1021" stroke="#DC2626" stroke-width="6" stroke-linecap="round"/>
+<text x="500.8" y="1026" font-size="12" font-weight="700" fill="#334155">Center (+) / Longer Leg (+)</text>
+<line x1="737.6" y1="1021" x2="765.6" y2="1021" stroke="#0F172A" stroke-width="6" stroke-linecap="round"/>
+<text x="773.6" y="1026" font-size="12" font-weight="700" fill="#334155">White Stripe (−) / Star GND</text>
+<line x1="1010.4" y1="1021" x2="1038.4" y2="1021" stroke="#16A34A" stroke-width="6" stroke-linecap="round"/>
+<text x="1046.4" y="1026" font-size="12" font-weight="700" fill="#334155">Ceramic 104 = Non-Polarized</text>
+<line x1="1283.2" y1="1021" x2="1311.2" y2="1021" stroke="#D97706" stroke-width="6" stroke-linecap="round"/>
+<text x="1319.2" y="1026" font-size="12" font-weight="700" fill="#334155">KW11-3Z: COM→GND, NO→IO14</text>
+</svg>

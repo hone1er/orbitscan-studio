@@ -1,0 +1,438 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1067" width="1600" height="1067" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<defs>
+<filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.10"/></filter>
+</defs>
+<rect x="0" y="0" width="1600" height="1067" fill="#F8FAFC"/>
+<rect x="0" y="0" width="1600" height="86" fill="#0F172A"/>
+<rect x="0" y="82" width="1600" height="4" fill="#0EA5B7"/>
+<text x="34" y="39" font-size="25" font-weight="800" fill="#F8FAFC">Physical ESP32-WROOM-32 DevKitC Pinout Map (XL &amp; Compact)</text>
+<text x="34" y="65" font-size="13.5" font-weight="500" fill="#94A3B8">Hold your board with USB-C at BOTTOM and Wi-Fi antenna at TOP — count pins directly along each header!</text>
+<rect x="1310" y="21" width="256" height="42" rx="21" fill="#1E293B" stroke="#0EA5B7" stroke-width="1.8"/>
+<text x="1438" y="47" text-anchor="middle" font-size="13.5" font-weight="800" fill="#38BDF8">PHYSICAL PINOUT · ESP32</text>
+<rect x="28" y="96" width="505" height="52" rx="9" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+<text x="42" y="117" font-size="12.5" font-weight="900" fill="#991B1B">DO NOT USE ESP32-WROVER!</text>
+<text x="42" y="136" font-size="10.8" font-weight="600" fill="#334155">WROVER reserves GPIO 16 &amp; 17 for PSRAM — use ESP32-WROOM-32.</text>
+<rect x="548" y="96" width="505" height="52" rx="9" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+<text x="562" y="117" font-size="12.5" font-weight="900" fill="#92400E">NEVER PLUG USB-C + 5V VIN TOGETHER!</text>
+<text x="562" y="136" font-size="10.8" font-weight="600" fill="#334155">Unplug DC jack before USB flash; unplug USB-C before 12V/6V.</text>
+<rect x="1068" y="96" width="504" height="52" rx="9" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="1082" y="117" font-size="12.5" font-weight="900" fill="#3730A3">30-PIN vs 38-PIN DEVKIT BOARDS</text>
+<text x="1082" y="136" font-size="10.8" font-weight="600" fill="#334155">30-pin omits the 6 red SPI Flash pins (D0–D3/CMD/CLK) &amp; moves 3V3/GND.</text>
+<g filter="url(#cardShadow)">
+<rect x="634" y="164" width="332" height="792" rx="14" fill="#0F172A" stroke="#334155" stroke-width="2.5"/>
+</g>
+<circle cx="652" cy="180" r="6.5" fill="#F8FAFC" stroke="#CA8A04" stroke-width="2.2"/>
+<circle cx="948" cy="180" r="6.5" fill="#F8FAFC" stroke="#CA8A04" stroke-width="2.2"/>
+<circle cx="652" cy="940" r="6.5" fill="#F8FAFC" stroke="#CA8A04" stroke-width="2.2"/>
+<circle cx="948" cy="940" r="6.5" fill="#F8FAFC" stroke="#CA8A04" stroke-width="2.2"/>
+<rect x="724" y="174" width="152" height="34" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1"/>
+<polyline points="740.0,202.0 740.0,182.0 756.0,182.0 756.0,198.0 772.0,198.0 772.0,182.0 788.0,182.0 788.0,198.0 804.0,198.0 804.0,182.0 820.0,182.0 820.0,198.0 836.0,198.0 836.0,182.0 858.0,182.0 858.0,202.0" fill="none" stroke="#EAB308" stroke-width="2.4" stroke-linecap="square"/>
+<text x="800.0" y="220" text-anchor="middle" font-size="9.2" font-weight="800" fill="#94A3B8">WI-FI ANTENNA (TOP)</text>
+<rect x="720" y="228" width="160" height="122" rx="7" fill="#CBD5E1" stroke="#64748B" stroke-width="2"/>
+<text x="800.0" y="268" text-anchor="middle" font-size="13.5" font-weight="900" fill="#0F172A">ESP-WROOM-32</text>
+<text x="800.0" y="288" text-anchor="middle" font-size="10.5" font-weight="700" fill="#334155">DevKitC V4 (38-Pin)</text>
+<text x="800.0" y="308" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0E7490">19 Left · 19 Right</text>
+<text x="800.0" y="328" text-anchor="middle" font-size="9" font-weight="800" fill="#B91C1C">NOT WROVER!</text>
+<rect x="766" y="608" width="68" height="44" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1.4"/>
+<text x="800.0" y="634" text-anchor="middle" font-size="9" font-weight="700" fill="#94A3B8">AMS1117 3V3</text>
+<rect x="766" y="724" width="68" height="58" rx="4" fill="#1E293B" stroke="#475569" stroke-width="1.4"/>
+<text x="800.0" y="750" text-anchor="middle" font-size="8.8" font-weight="700" fill="#94A3B8">CP2102 /</text>
+<text x="800.0" y="764" text-anchor="middle" font-size="8.8" font-weight="700" fill="#94A3B8">CH340 USB</text>
+<rect x="736" y="852" width="32" height="36" rx="4" fill="#CBD5E1" stroke="#64748B" stroke-width="1.4"/>
+<circle cx="752" cy="870" r="7.5" fill="#1E293B"/>
+<text x="752" y="902" text-anchor="middle" font-size="8.8" font-weight="800" fill="#CBD5E1">EN</text>
+<rect x="832" y="852" width="32" height="36" rx="4" fill="#CBD5E1" stroke="#64748B" stroke-width="1.4"/>
+<circle cx="848" cy="870" r="7.5" fill="#1E293B"/>
+<text x="848" y="902" text-anchor="middle" font-size="8.8" font-weight="800" fill="#CBD5E1">BOOT</text>
+<circle cx="818" cy="818" r="6" fill="#3B82F6" stroke="#93C5FD" stroke-width="2"/>
+<text x="800" y="822" text-anchor="end" font-size="8.5" font-weight="700" fill="#93C5FD">LED (IO2)</text>
+<rect x="760" y="930" width="80" height="34" rx="6" fill="#94A3B8" stroke="#475569" stroke-width="2"/>
+<rect x="774" y="942" width="52" height="12" rx="4" fill="#1E293B"/>
+<text x="800.0" y="924" text-anchor="middle" font-size="9.5" font-weight="900" fill="#E2E8F0">USB-C PORT (BOTTOM)</text>
+<circle cx="652" cy="204.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="204.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="207.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">3V3</text>
+<line x1="600" y1="204.0" x2="645.5" y2="204.0" stroke="#7C3AED" stroke-width="2.4"/>
+<rect x="28" y="189.0" width="572" height="30" rx="6" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2.0"/>
+<circle cx="582" cy="204.0" r="10.5" fill="#7C3AED"/>
+<text x="582" y="207.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">1</text>
+<rect x="518" y="193.5" width="48" height="21" rx="4" fill="#7C3AED" opacity="0.18"/>
+<text x="542" y="207.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#5B21B6">3V3</text>
+<text x="510" y="207.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#5B21B6">+3.3V_VIO · TMC #1/#2 VIO+MS1+MS2, R1/R2, #2 PDN_UART</text>
+<circle cx="652" cy="242.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="242.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="246.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">EN</text>
+<line x1="600" y1="242.5" x2="645.5" y2="242.5" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="28" y="227.5" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="582" cy="242.5" r="10.5" fill="#CBD5E1"/>
+<text x="582" y="246.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">2</text>
+<rect x="518" y="232.0" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="542" y="246.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">EN</text>
+<text x="510" y="246.3" text-anchor="end" font-size="10.8" font-weight="600" fill="#64748B">Chip Reset (leave unconnected)</text>
+<circle cx="652" cy="281.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="281.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="284.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">VP</text>
+<line x1="600" y1="281.0" x2="645.5" y2="281.0" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="28" y="266.0" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="582" cy="281.0" r="10.5" fill="#CBD5E1"/>
+<text x="582" y="284.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">3</text>
+<rect x="518" y="270.5" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="542" y="284.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">VP</text>
+<text x="510" y="284.8" text-anchor="end" font-size="10.8" font-weight="600" fill="#64748B">GPIO 36 · Input-only (unused)</text>
+<circle cx="652" cy="319.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="319.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="323.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">VN</text>
+<line x1="600" y1="319.5" x2="645.5" y2="319.5" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="28" y="304.5" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="582" cy="319.5" r="10.5" fill="#CBD5E1"/>
+<text x="582" y="323.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">4</text>
+<rect x="518" y="309.0" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="542" y="323.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">VN</text>
+<text x="510" y="323.3" text-anchor="end" font-size="10.8" font-weight="600" fill="#64748B">GPIO 39 · Input-only (unused)</text>
+<circle cx="652" cy="358.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="358.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="361.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO34</text>
+<line x1="600" y1="358.0" x2="645.5" y2="358.0" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="28" y="343.0" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="582" cy="358.0" r="10.5" fill="#CBD5E1"/>
+<text x="582" y="361.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">5</text>
+<rect x="518" y="347.5" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="542" y="361.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">IO34</text>
+<text x="510" y="361.8" text-anchor="end" font-size="10.8" font-weight="600" fill="#64748B">Input-only (unused)</text>
+<circle cx="652" cy="396.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="396.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="400.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO35</text>
+<line x1="600" y1="396.5" x2="645.5" y2="396.5" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="28" y="381.5" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="582" cy="396.5" r="10.5" fill="#CBD5E1"/>
+<text x="582" y="400.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">6</text>
+<rect x="518" y="386.0" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="542" y="400.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">IO35</text>
+<text x="510" y="400.3" text-anchor="end" font-size="10.8" font-weight="600" fill="#64748B">Input-only (unused)</text>
+<circle cx="652" cy="435.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="435.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="438.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO32</text>
+<line x1="600" y1="435.0" x2="645.5" y2="435.0" stroke="#CA8A04" stroke-width="2.4"/>
+<rect x="28" y="420.0" width="572" height="30" rx="6" fill="#FEFCE8" stroke="#CA8A04" stroke-width="2.0"/>
+<circle cx="582" cy="435.0" r="10.5" fill="#CA8A04"/>
+<text x="582" y="438.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">7</text>
+<rect x="518" y="424.5" width="48" height="21" rx="4" fill="#CA8A04" opacity="0.18"/>
+<text x="542" y="438.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#854D0E">IO32</text>
+<text x="510" y="438.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#854D0E">Compact Std ONLY: ULN2003 IN4 (XL: unused)</text>
+<circle cx="652" cy="473.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="473.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="477.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO33</text>
+<line x1="600" y1="473.5" x2="645.5" y2="473.5" stroke="#0284C7" stroke-width="2.4"/>
+<rect x="28" y="458.5" width="572" height="30" rx="6" fill="#F0F9FF" stroke="#0284C7" stroke-width="2.0"/>
+<circle cx="582" cy="473.5" r="10.5" fill="#0284C7"/>
+<text x="582" y="477.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">8</text>
+<rect x="518" y="463.0" width="48" height="21" rx="4" fill="#0284C7" opacity="0.18"/>
+<text x="542" y="477.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#0369A1">IO33</text>
+<text x="510" y="477.3" text-anchor="end" font-size="10.8" font-weight="800" fill="#0369A1">Compact Std ONLY: ULN2003 IN3 (XL: unused)</text>
+<circle cx="652" cy="512.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="512.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="515.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO25</text>
+<line x1="600" y1="512.0" x2="645.5" y2="512.0" stroke="#16A34A" stroke-width="2.4"/>
+<rect x="28" y="497.0" width="572" height="30" rx="6" fill="#F0FDF4" stroke="#16A34A" stroke-width="2.0"/>
+<circle cx="582" cy="512.0" r="10.5" fill="#16A34A"/>
+<text x="582" y="515.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">9</text>
+<rect x="518" y="501.5" width="48" height="21" rx="4" fill="#16A34A" opacity="0.18"/>
+<text x="542" y="515.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#166534">IO25</text>
+<text x="510" y="515.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#166534">TT_DIR · TMC #1 DIR  (or ULN2003 IN2)</text>
+<circle cx="652" cy="550.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="550.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="554.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO26</text>
+<line x1="600" y1="550.5" x2="645.5" y2="550.5" stroke="#2563EB" stroke-width="2.4"/>
+<rect x="28" y="535.5" width="572" height="30" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.0"/>
+<circle cx="582" cy="550.5" r="10.5" fill="#2563EB"/>
+<text x="582" y="554.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">10</text>
+<rect x="518" y="540.0" width="48" height="21" rx="4" fill="#2563EB" opacity="0.18"/>
+<text x="542" y="554.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#1D4ED8">IO26</text>
+<text x="510" y="554.3" text-anchor="end" font-size="10.8" font-weight="800" fill="#1D4ED8">TT_STEP · TMC #1 STEP  (or ULN2003 IN1)</text>
+<circle cx="652" cy="589.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="589.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="592.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO27</text>
+<line x1="600" y1="589.0" x2="645.5" y2="589.0" stroke="#0EA5B7" stroke-width="2.4"/>
+<rect x="28" y="574.0" width="572" height="30" rx="6" fill="#ECFEFF" stroke="#0EA5B7" stroke-width="2.0"/>
+<circle cx="582" cy="589.0" r="10.5" fill="#0EA5B7"/>
+<text x="582" y="592.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">11</text>
+<rect x="518" y="578.5" width="48" height="21" rx="4" fill="#0EA5B7" opacity="0.18"/>
+<text x="542" y="592.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#0E7490">IO27</text>
+<text x="510" y="592.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#0E7490">START_BTN · SW1 Ø12mm Push Button (Pin 2 → GND)</text>
+<circle cx="652" cy="627.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="627.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="631.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO14</text>
+<line x1="600" y1="627.5" x2="645.5" y2="627.5" stroke="#D97706" stroke-width="2.4"/>
+<rect x="28" y="612.5" width="572" height="30" rx="6" fill="#FFFBEB" stroke="#D97706" stroke-width="2.0"/>
+<circle cx="582" cy="627.5" r="10.5" fill="#D97706"/>
+<text x="582" y="631.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">12</text>
+<rect x="518" y="617.0" width="48" height="21" rx="4" fill="#D97706" opacity="0.18"/>
+<text x="542" y="631.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#92400E">IO14</text>
+<text x="510" y="631.3" text-anchor="end" font-size="10.8" font-weight="800" fill="#92400E">XL: ELEV_HOME · KW11-3Z NO + C4 100nF (104) → GND</text>
+<circle cx="652" cy="666.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="666.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="669.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO12</text>
+<line x1="600" y1="666.0" x2="645.5" y2="666.0" stroke="#DC2626" stroke-width="1.3"/>
+<rect x="28" y="651.0" width="572" height="30" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+<circle cx="582" cy="666.0" r="10.5" fill="#DC2626"/>
+<text x="582" y="669.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">13</text>
+<rect x="518" y="655.5" width="48" height="21" rx="4" fill="#DC2626" opacity="0.18"/>
+<text x="542" y="669.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#991B1B">IO12</text>
+<text x="510" y="669.8" text-anchor="end" font-size="10.8" font-weight="600" fill="#991B1B">DO NOT USE — Boot Strapping Pin (Flash Voltage!)</text>
+<circle cx="652" cy="704.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="704.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="708.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<line x1="600" y1="704.5" x2="645.5" y2="704.5" stroke="#0F172A" stroke-width="2.4"/>
+<rect x="28" y="689.5" width="572" height="30" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="2.0"/>
+<circle cx="582" cy="704.5" r="10.5" fill="#0F172A"/>
+<text x="582" y="708.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">14</text>
+<rect x="518" y="694.0" width="48" height="21" rx="4" fill="#0F172A" opacity="0.18"/>
+<text x="542" y="708.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<text x="510" y="708.3" text-anchor="end" font-size="10.8" font-weight="800" fill="#F8FAFC">STAR GND · Tie to Wago 221-415 Common Ground</text>
+<circle cx="652" cy="743.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="743.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="746.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO13</text>
+<line x1="600" y1="743.0" x2="645.5" y2="743.0" stroke="#4F46E5" stroke-width="2.4"/>
+<rect x="28" y="728.0" width="572" height="30" rx="6" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2.0"/>
+<circle cx="582" cy="743.0" r="10.5" fill="#4F46E5"/>
+<text x="582" y="746.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">15</text>
+<rect x="518" y="732.5" width="48" height="21" rx="4" fill="#4F46E5" opacity="0.18"/>
+<text x="542" y="746.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#3730A3">IO13</text>
+<text x="510" y="746.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#3730A3">XL: EL_EN_N · TMC #2 EN + R2 10kΩ → 3V3 (Held /stop)</text>
+<circle cx="652" cy="781.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="781.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="785.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">D2</text>
+<line x1="600" y1="781.5" x2="645.5" y2="781.5" stroke="#991B1B" stroke-width="1.3"/>
+<rect x="28" y="766.5" width="572" height="30" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.2"/>
+<circle cx="582" cy="781.5" r="10.5" fill="#991B1B"/>
+<text x="582" y="785.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">16</text>
+<rect x="518" y="771.0" width="48" height="21" rx="4" fill="#991B1B" opacity="0.18"/>
+<text x="542" y="785.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">D2</text>
+<text x="510" y="785.3" text-anchor="end" font-size="10.8" font-weight="600" fill="#7F1D1D">DO NOT USE — Internal SPI Flash (IO9 · 38-pin only)</text>
+<circle cx="652" cy="820.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="820.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="823.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">D3</text>
+<line x1="600" y1="820.0" x2="645.5" y2="820.0" stroke="#991B1B" stroke-width="1.3"/>
+<rect x="28" y="805.0" width="572" height="30" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.2"/>
+<circle cx="582" cy="820.0" r="10.5" fill="#991B1B"/>
+<text x="582" y="823.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">17</text>
+<rect x="518" y="809.5" width="48" height="21" rx="4" fill="#991B1B" opacity="0.18"/>
+<text x="542" y="823.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">D3</text>
+<text x="510" y="823.8" text-anchor="end" font-size="10.8" font-weight="600" fill="#7F1D1D">DO NOT USE — Internal SPI Flash (IO10 · 38-pin only)</text>
+<circle cx="652" cy="858.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="858.5" r="2.2" fill="#0F172A"/>
+<text x="664" y="862.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">CMD</text>
+<line x1="600" y1="858.5" x2="645.5" y2="858.5" stroke="#991B1B" stroke-width="1.3"/>
+<rect x="28" y="843.5" width="572" height="30" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.2"/>
+<circle cx="582" cy="858.5" r="10.5" fill="#991B1B"/>
+<text x="582" y="862.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">18</text>
+<rect x="518" y="848.0" width="48" height="21" rx="4" fill="#991B1B" opacity="0.18"/>
+<text x="542" y="862.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">CMD</text>
+<text x="510" y="862.3" text-anchor="end" font-size="10.8" font-weight="600" fill="#7F1D1D">DO NOT USE — Internal SPI Flash (IO11 · 38-pin only)</text>
+<circle cx="652" cy="897.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="652" cy="897.0" r="2.2" fill="#0F172A"/>
+<text x="664" y="900.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">5V</text>
+<line x1="600" y1="897.0" x2="645.5" y2="897.0" stroke="#DC2626" stroke-width="2.4"/>
+<rect x="28" y="882.0" width="572" height="30" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.0"/>
+<circle cx="582" cy="897.0" r="10.5" fill="#DC2626"/>
+<text x="582" y="900.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">19</text>
+<rect x="518" y="886.5" width="48" height="21" rx="4" fill="#DC2626" opacity="0.18"/>
+<text x="542" y="900.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#991B1B">5V</text>
+<text x="510" y="900.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#991B1B">+5.0V_LOGIC · MP1584EN OUT+ (5.00V · NO USB-C!)</text>
+<circle cx="948" cy="204.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="204.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="207.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<line x1="954.5" y1="204.0" x2="1000" y2="204.0" stroke="#0F172A" stroke-width="2.4"/>
+<rect x="1000" y="189.0" width="572" height="30" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="2.0"/>
+<circle cx="1018" cy="204.0" r="10.5" fill="#0F172A"/>
+<text x="1018" y="207.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">1</text>
+<rect x="1034" y="193.5" width="48" height="21" rx="4" fill="#0F172A" opacity="0.18"/>
+<text x="1058" y="207.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<text x="1090" y="207.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#F8FAFC">STAR GND · Common Ground (38-pin top-right)</text>
+<circle cx="948" cy="242.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="242.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="246.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO23</text>
+<line x1="954.5" y1="242.5" x2="1000" y2="242.5" stroke="#0284C7" stroke-width="2.4"/>
+<rect x="1000" y="227.5" width="572" height="30" rx="6" fill="#E0F2FE" stroke="#0284C7" stroke-width="2.0"/>
+<circle cx="1018" cy="242.5" r="10.5" fill="#0284C7"/>
+<text x="1018" y="246.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">2</text>
+<rect x="1034" y="232.0" width="48" height="21" rx="4" fill="#0284C7" opacity="0.18"/>
+<text x="1058" y="246.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#075985">IO23</text>
+<text x="1090" y="246.3" text-anchor="start" font-size="10.8" font-weight="800" fill="#075985">TT_EN_N · TMC #1 EN + R1/R9 10kΩ → 3V3 (Boot HIGH)</text>
+<circle cx="948" cy="281.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="281.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="284.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO22</text>
+<line x1="954.5" y1="281.0" x2="1000" y2="281.0" stroke="#9333EA" stroke-width="2.4"/>
+<rect x="1000" y="266.0" width="572" height="30" rx="6" fill="#FAF5FF" stroke="#9333EA" stroke-width="2.0"/>
+<circle cx="1018" cy="281.0" r="10.5" fill="#9333EA"/>
+<text x="1018" y="284.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">3</text>
+<rect x="1034" y="270.5" width="48" height="21" rx="4" fill="#9333EA" opacity="0.18"/>
+<text x="1058" y="284.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#6B21A8">IO22</text>
+<text x="1090" y="284.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#6B21A8">XL: EL_DIR · TMC #2 Elevation DIR</text>
+<circle cx="948" cy="319.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="319.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="323.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">TX0</text>
+<line x1="954.5" y1="319.5" x2="1000" y2="319.5" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="1000" y="304.5" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="1018" cy="319.5" r="10.5" fill="#CBD5E1"/>
+<text x="1018" y="323.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">4</text>
+<rect x="1034" y="309.0" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="1058" y="323.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">TX0</text>
+<text x="1090" y="323.3" text-anchor="start" font-size="10.8" font-weight="600" fill="#64748B">GPIO 1 · USB Serial TX (keep free for monitor)</text>
+<circle cx="948" cy="358.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="358.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="361.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">RX0</text>
+<line x1="954.5" y1="358.0" x2="1000" y2="358.0" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="1000" y="343.0" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="1018" cy="358.0" r="10.5" fill="#CBD5E1"/>
+<text x="1018" y="361.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">5</text>
+<rect x="1034" y="347.5" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="1058" y="361.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">RX0</text>
+<text x="1090" y="361.8" text-anchor="start" font-size="10.8" font-weight="600" fill="#64748B">GPIO 3 · USB Serial RX (keep free for monitor)</text>
+<circle cx="948" cy="396.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="396.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="400.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO21</text>
+<line x1="954.5" y1="396.5" x2="1000" y2="396.5" stroke="#15803D" stroke-width="2.4"/>
+<rect x="1000" y="381.5" width="572" height="30" rx="6" fill="#F0FDF4" stroke="#15803D" stroke-width="2.0"/>
+<circle cx="1018" cy="396.5" r="10.5" fill="#15803D"/>
+<text x="1018" y="400.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">6</text>
+<rect x="1034" y="386.0" width="48" height="21" rx="4" fill="#15803D" opacity="0.18"/>
+<text x="1058" y="400.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#166534">IO21</text>
+<text x="1090" y="400.3" text-anchor="start" font-size="10.8" font-weight="800" fill="#166534">Optional LED Ring: LED_LEFT (boots OFF 0x00)</text>
+<circle cx="948" cy="435.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="435.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="438.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<line x1="954.5" y1="435.0" x2="1000" y2="435.0" stroke="#0F172A" stroke-width="2.4"/>
+<rect x="1000" y="420.0" width="572" height="30" rx="6" fill="#1E293B" stroke="#0F172A" stroke-width="2.0"/>
+<circle cx="1018" cy="435.0" r="10.5" fill="#0F172A"/>
+<text x="1018" y="438.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">7</text>
+<rect x="1034" y="424.5" width="48" height="21" rx="4" fill="#0F172A" opacity="0.18"/>
+<text x="1058" y="438.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">GND</text>
+<text x="1090" y="438.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#F8FAFC">STAR GND · Common Ground</text>
+<circle cx="948" cy="473.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="473.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="477.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO19</text>
+<line x1="954.5" y1="473.5" x2="1000" y2="473.5" stroke="#15803D" stroke-width="2.4"/>
+<rect x="1000" y="458.5" width="572" height="30" rx="6" fill="#F0FDF4" stroke="#15803D" stroke-width="2.0"/>
+<circle cx="1018" cy="473.5" r="10.5" fill="#15803D"/>
+<text x="1018" y="477.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">8</text>
+<rect x="1034" y="463.0" width="48" height="21" rx="4" fill="#15803D" opacity="0.18"/>
+<text x="1058" y="477.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#166534">IO19</text>
+<text x="1090" y="477.3" text-anchor="start" font-size="10.8" font-weight="800" fill="#166534">Optional LED Ring: LED_BOT (boots OFF 0x00)</text>
+<circle cx="948" cy="512.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="512.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="515.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO18</text>
+<line x1="954.5" y1="512.0" x2="1000" y2="512.0" stroke="#4338CA" stroke-width="2.4"/>
+<rect x="1000" y="497.0" width="572" height="30" rx="6" fill="#EEF2FF" stroke="#4338CA" stroke-width="2.0"/>
+<circle cx="1018" cy="512.0" r="10.5" fill="#4338CA"/>
+<text x="1018" y="515.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">9</text>
+<rect x="1034" y="501.5" width="48" height="21" rx="4" fill="#4338CA" opacity="0.18"/>
+<text x="1058" y="515.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#3730A3">IO18</text>
+<text x="1090" y="515.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#3730A3">XL: EL_STEP (TMC #2) · Compact: Servo PWM</text>
+<circle cx="948" cy="550.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="550.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="554.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO5</text>
+<line x1="954.5" y1="550.5" x2="1000" y2="550.5" stroke="#DC2626" stroke-width="1.3"/>
+<rect x="1000" y="535.5" width="572" height="30" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+<circle cx="1018" cy="550.5" r="10.5" fill="#DC2626"/>
+<text x="1018" y="554.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">10</text>
+<rect x="1034" y="540.0" width="48" height="21" rx="4" fill="#DC2626" opacity="0.18"/>
+<text x="1058" y="554.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#991B1B">IO5</text>
+<text x="1090" y="554.3" text-anchor="start" font-size="10.8" font-weight="600" fill="#991B1B">Strapping Pin — leave unused</text>
+<circle cx="948" cy="589.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="589.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="592.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO17</text>
+<line x1="954.5" y1="589.0" x2="1000" y2="589.0" stroke="#15803D" stroke-width="2.4"/>
+<rect x="1000" y="574.0" width="572" height="30" rx="6" fill="#F0FDF4" stroke="#15803D" stroke-width="2.0"/>
+<circle cx="1018" cy="589.0" r="10.5" fill="#15803D"/>
+<text x="1018" y="592.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">11</text>
+<rect x="1034" y="578.5" width="48" height="21" rx="4" fill="#15803D" opacity="0.18"/>
+<text x="1058" y="592.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#166534">IO17</text>
+<text x="1090" y="592.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#166534">Optional LED Ring: LED_RIGHT (NO WROVER!)</text>
+<circle cx="948" cy="627.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="627.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="631.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO16</text>
+<line x1="954.5" y1="627.5" x2="1000" y2="627.5" stroke="#15803D" stroke-width="2.4"/>
+<rect x="1000" y="612.5" width="572" height="30" rx="6" fill="#F0FDF4" stroke="#15803D" stroke-width="2.0"/>
+<circle cx="1018" cy="627.5" r="10.5" fill="#15803D"/>
+<text x="1018" y="631.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">12</text>
+<rect x="1034" y="617.0" width="48" height="21" rx="4" fill="#15803D" opacity="0.18"/>
+<text x="1058" y="631.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#166534">IO16</text>
+<text x="1090" y="631.3" text-anchor="start" font-size="10.8" font-weight="800" fill="#166534">Optional LED Ring: LED_TOP (NO WROVER!)</text>
+<circle cx="948" cy="666.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="666.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="669.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO4</text>
+<line x1="954.5" y1="666.0" x2="1000" y2="666.0" stroke="#CBD5E1" stroke-width="1.3"/>
+<rect x="1000" y="651.0" width="572" height="30" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+<circle cx="1018" cy="666.0" r="10.5" fill="#CBD5E1"/>
+<text x="1018" y="669.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">13</text>
+<rect x="1034" y="655.5" width="48" height="21" rx="4" fill="#CBD5E1" opacity="0.18"/>
+<text x="1058" y="669.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#64748B">IO4</text>
+<text x="1090" y="669.8" text-anchor="start" font-size="10.8" font-weight="600" fill="#64748B">Spare GPIO (unused)</text>
+<circle cx="948" cy="704.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="704.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="708.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO0</text>
+<line x1="954.5" y1="704.5" x2="1000" y2="704.5" stroke="#DC2626" stroke-width="1.3"/>
+<rect x="1000" y="689.5" width="572" height="30" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+<circle cx="1018" cy="704.5" r="10.5" fill="#DC2626"/>
+<text x="1018" y="708.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">14</text>
+<rect x="1034" y="694.0" width="48" height="21" rx="4" fill="#DC2626" opacity="0.18"/>
+<text x="1058" y="708.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#991B1B">IO0</text>
+<text x="1090" y="708.3" text-anchor="start" font-size="10.8" font-weight="600" fill="#991B1B">DO NOT USE — BOOT Mode Strapping Pin</text>
+<circle cx="948" cy="743.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="743.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="746.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO2</text>
+<line x1="954.5" y1="743.0" x2="1000" y2="743.0" stroke="#DC2626" stroke-width="1.3"/>
+<rect x="1000" y="728.0" width="572" height="30" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+<circle cx="1018" cy="743.0" r="10.5" fill="#DC2626"/>
+<text x="1018" y="746.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">15</text>
+<rect x="1034" y="732.5" width="48" height="21" rx="4" fill="#DC2626" opacity="0.18"/>
+<text x="1058" y="746.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#991B1B">IO2</text>
+<text x="1090" y="746.8" text-anchor="start" font-size="10.8" font-weight="600" fill="#991B1B">DO NOT WIRE — Onboard Blue Status LED + Strapping</text>
+<circle cx="948" cy="781.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="781.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="785.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO15</text>
+<line x1="954.5" y1="781.5" x2="1000" y2="781.5" stroke="#DC2626" stroke-width="1.3"/>
+<rect x="1000" y="766.5" width="572" height="30" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+<circle cx="1018" cy="781.5" r="10.5" fill="#DC2626"/>
+<text x="1018" y="785.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">16</text>
+<rect x="1034" y="771.0" width="48" height="21" rx="4" fill="#DC2626" opacity="0.18"/>
+<text x="1058" y="785.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#991B1B">IO15</text>
+<text x="1090" y="785.3" text-anchor="start" font-size="10.8" font-weight="600" fill="#991B1B">Strapping Pin — leave unused</text>
+<circle cx="948" cy="820.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="820.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="823.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">D1</text>
+<line x1="954.5" y1="820.0" x2="1000" y2="820.0" stroke="#991B1B" stroke-width="1.3"/>
+<rect x="1000" y="805.0" width="572" height="30" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.2"/>
+<circle cx="1018" cy="820.0" r="10.5" fill="#991B1B"/>
+<text x="1018" y="823.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">17</text>
+<rect x="1034" y="809.5" width="48" height="21" rx="4" fill="#991B1B" opacity="0.18"/>
+<text x="1058" y="823.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">D1</text>
+<text x="1090" y="823.8" text-anchor="start" font-size="10.8" font-weight="600" fill="#7F1D1D">DO NOT USE — Internal SPI Flash (IO8 · 38-pin only)</text>
+<circle cx="948" cy="858.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="858.5" r="2.2" fill="#0F172A"/>
+<text x="936" y="862.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">D0</text>
+<line x1="954.5" y1="858.5" x2="1000" y2="858.5" stroke="#991B1B" stroke-width="1.3"/>
+<rect x="1000" y="843.5" width="572" height="30" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.2"/>
+<circle cx="1018" cy="858.5" r="10.5" fill="#991B1B"/>
+<text x="1018" y="862.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">18</text>
+<rect x="1034" y="848.0" width="48" height="21" rx="4" fill="#991B1B" opacity="0.18"/>
+<text x="1058" y="862.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">D0</text>
+<text x="1090" y="862.3" text-anchor="start" font-size="10.8" font-weight="600" fill="#7F1D1D">DO NOT USE — Internal SPI Flash (IO7 · 38-pin only)</text>
+<circle cx="948" cy="897.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
+<circle cx="948" cy="897.0" r="2.2" fill="#0F172A"/>
+<text x="936" y="900.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">CLK</text>
+<line x1="954.5" y1="897.0" x2="1000" y2="897.0" stroke="#991B1B" stroke-width="1.3"/>
+<rect x="1000" y="882.0" width="572" height="30" rx="6" fill="#FEE2E2" stroke="#991B1B" stroke-width="1.2"/>
+<circle cx="1018" cy="897.0" r="10.5" fill="#991B1B"/>
+<text x="1018" y="900.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">19</text>
+<rect x="1034" y="886.5" width="48" height="21" rx="4" fill="#991B1B" opacity="0.18"/>
+<text x="1058" y="900.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#7F1D1D">CLK</text>
+<text x="1090" y="900.8" text-anchor="start" font-size="10.8" font-weight="600" fill="#7F1D1D">DO NOT USE — Internal SPI Flash (IO6 · 38-pin only)</text>
+<rect x="28" y="978" width="1544" height="68" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.6"/>
+<text x="48" y="1003" font-size="11.8" font-weight="900" fill="#0F172A">30-PIN BOARD NOTE:</text>
+<text x="196" y="1003" font-size="11.4" font-weight="600" fill="#334155">Common 30-pin ESP32-WROOM-32 boards omit the 6 red SPI Flash pins (D0–D3/CMD/CLK) &amp; IO0, and place 3V3/GND/VIN near the USB-C end.</text>
+<text x="48" y="1028" font-size="11.4" font-weight="800" fill="#0E7490">RULE OF THUMB:</text>
+<text x="166" y="1028" font-size="11.2" font-weight="600" fill="#334155">All OrbitScan GPIO numbers (13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33) are identical on 30-pin &amp; 38-pin — always match printed silkscreen!</text>
+</svg>

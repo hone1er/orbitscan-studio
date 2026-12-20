@@ -21,7 +21,7 @@
 <text x="1092" y="150" font-size="11.8" font-weight="600" fill="#334155">6V (−), Buck GND, Cap (−), ESP32, ULN2003, Servo &amp; Button share GND.</text>
 <g filter="url(#cardShadow)"><rect x="34" y="214" width="166" height="110" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2"/></g>
 <text x="117" y="244" text-anchor="middle" font-size="14" font-weight="900" fill="#F8FAFC">6.0V 5A Power</text>
-<text x="117" y="262" text-anchor="middle" font-size="11" fill="#94A3B8">DC Barrel Jack</text>
+<text x="117" y="262" text-anchor="middle" font-size="11" fill="#94A3B8">DC-022 Jack (Ø11.6mm)</text>
 <rect x="104.0" y="271.0" width="86.0" height="22" rx="5" fill="#EA580C"/>
 <text x="147.0" y="286.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">+6.0V Org</text>
 <rect x="104.0" y="297.0" width="86.0" height="22" rx="5" fill="#334155"/>

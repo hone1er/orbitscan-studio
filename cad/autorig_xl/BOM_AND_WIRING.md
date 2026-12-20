@@ -35,9 +35,9 @@
 | **3D Printed Parts** | 61 pieces, about **3310 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
 | **Microcontroller** | **ESP32-WROOM-32 DevKitC** (USB-C; do **not** use WROVER — reserves GPIO 16/17!) | Same | $5.00 |
 | **Physical Start Scan Button** | **1× Ø12 mm Panel-Mount Momentary Push Button** (NO SPST, e.g. PBS-33B w/ M12 locknut, mounts in `12_electronics_pod_lid.stl`) | Same | $1.50 |
-| **Turntable Stepper + Driver** | `28BYJ-48 (5V)` + `ULN2003` (`03a` pinion) | **`1.8°` NEMA 17** (200 steps/rev, 5 mm D-shaft) + **`TMC2209 #1`** (1/16 StealthChop2) + **`R1` `10 kΩ`** pull-up (`EN GPIO 23 → 3V3`) + **`C2` `100 µF 25 V`** across `VMOT`/`GND` | $3.00 / $14.50 |
-| **Elevation Planetary NEMA 17 + TMC2209 #2 + Home Switch** | **STEPPERONLINE `17HS19-1684S-MG20`** (20:1 all-metal planetary NEMA 17, 1.68 A, Ø8 mm shaft). Tower `04b` fits the **MG series only**: four M4 holes on a Ø35 mm circle and a Ø25 mm pilot. The 10:1 `MG10` bolts on too but has almost no reserve with this arm + **`TMC2209 #2`** (`STEP=18, DIR=22, EN=13`) + **`R2` `10 kΩ`** pull-up (`EN GPIO 13 → 3V3`) + **`C3` `100 µF 25 V`** across `VMOT`/`GND` + **`KW11-3Z` / `SS-5GL`** microswitch (`COM→GND, NO→GPIO 14`) + **`C4` `100 nF`** ceramic EMI filter cap (`GPIO 14 → GND`) | Same | $45.00 |
-| **Power Supply (Simplified!)** | **ONE `12 V 5 A (60 W)`** DC adapter + **ONE `5.0 V 2 A MP1584EN`** buck (for ESP32 `VIN`) + `C1` `470 µF 16 V` + DC-022 jack (`Ø11.6 mm` panel mount) + 20/22/26 AWG wire *(ZERO 6 V buck, ZERO 2200 µF servo cap!)* | Same (**`12 V 5 A (60 W)`** cleanly powers both TMC2209 steppers + 5 V ESP32 buck with generous thermal margin!) | $13.50 |
+| **Turntable Stepper + Driver** | `28BYJ-48 (5V)` + `ULN2003` (`03a` pinion) | **`1.8°` NEMA 17** (200 steps/rev, 5 mm D-shaft; repurposed **Ender 3 / Creality `42-34`** also works — verify crossed 6-pin JST-PH coils with multimeter!) + **BIGTREETECH `TMC2209` V1.3 / v1.2** (1/16 StealthChop2) + **`R1` `10 kΩ`** pull-up (`EN GPIO 23 → 3V3`) + **`C2` `100 µF 25 V`** across `VMOT`/`GND_M` | $3.00 / $14.50 |
+| **Elevation Planetary NEMA 17 + TMC2209 #2 + Home Switch** | **STEPPERONLINE `17HS19-1684S-MG20`** (`L=48 mm`, 1.68 A) or **`17HS15-1584S-MG20`** (`L=39 mm`, 1.58 A) — 20:1 all-metal planetary NEMA 17, Ø8 mm shaft. Tower `04b` fits the **MG series only**: four M4 holes on a Ø35 mm circle and a Ø25 mm pilot. The 10:1 `MG10` bolts on too but has almost no reserve with this arm + **BIGTREETECH `TMC2209` V1.3 / v1.2 #2** (`STEP=18, DIR=22, EN=13`, **`PDN_UART → 3V3`**) + **`R2` `10 kΩ`** pull-up (`EN GPIO 13 → 3V3`) + **`C3` `100 µF 25 V`** across `VMOT`/`GND_M` + **`KW11-3Z` / `SS-5GL`** microswitch (`COM→GND, NO→GPIO 14`) + **`C4` `100 nF`** ceramic EMI filter cap (marked `104`, `GPIO 14 → GND`) | Same | $45.00 |
+| **Power Supply (Simplified!)** | **ONE `12 V 5 A (60 W)`** DC adapter + **ONE `5.0 V 2 A MP1584EN`** buck (adjustable or fixed-5V — **always verify `5.00 V ± 0.10 V` with multimeter BEFORE connecting ESP32 `VIN`!**) + `C1` `470 µF 16 V` + **`DC-022`** panel-mount `5.5×2.1 mm` jack (`Ø11.6 mm` pod bore) + `20 AWG` power / `22–26 AWG` signal wire *(ZERO 6 V buck, ZERO 2200 µF servo cap!)* | Same (**`12 V 5 A (60 W)`** cleanly powers both TMC2209 steppers + 5 V ESP32 buck with generous thermal margin!) | $13.50 |
 | **Bearings, rollers and phone clips** | None to buy. The glide ring `15`, bushings `16`, rollers and axles `04e`, and phone clips `19` are printed. Optional: 19 adhesive rubber feet, 10–12 mm. | Same | $0 |
 | **Screws** (the frame, platter and arm use printed pins, no glue) | 4× M3×20 socket head (shroud `13` and plate `01b`), 2× M3×10 flat head + nut (28BYJ-48), 4× M4×12 socket head (gearbox to `04b`; **longer screws hit the bottom of the holes**), 4× M4×20 + nut (collar `14`), 2× M2×16 (microswitch, no nuts), 1× M4×30 + nut and 1× M4×12 set screw + nut (arm `05a`), 4× M4×20 + nut (pod arm `07b` and pod `07`), 4× M3×8 (lid `12`). Optional light ring `11`: 4× M4×60 + washer + nut. Optional, for a stiffer arm: steel M4 bolts in place of the printed pins at the arm laps, crossbar laps, arm tips and tower feet (list in the manual XL guide, "Optional bolts for a stiffer frame"). | Same, but 4× M3×16 flat head (NEMA 17 through `01b` and `01c`) in place of the 2× M3×10 + nut | about $5 |
 | **Total** | **~$74** without filament | **~$85** without filament | |
@@ -98,28 +98,35 @@ Filament: 2920 g for the manual kit, 3310 g for the motorized kit. To rebuild th
 
 ## Dual-TMC2209 Wiring, `Vref` Calibration & ESP32 Firmware v0.2.0 Setup
 
-> **Full Illustrated Schematics & Beginner Guides:**
-> - **AutoRig XL Dual-Stepper Engineering Schematic:** [`docs/wiring/schematic_xl_dual_stepper.svg`](../../docs/wiring/schematic_xl_dual_stepper.svg) ([PNG](../../docs/wiring/schematic_xl_dual_stepper.png))
+> **Full Illustrated Schematics, Physical Bench Cards & Beginner Guides:**
 > - **AutoRig XL Dual-Stepper Beginner Visual Guide:** [`docs/wiring/beginner_wiring_xl_dual_stepper.svg`](../../docs/wiring/beginner_wiring_xl_dual_stepper.svg) ([PNG](../../docs/wiring/beginner_wiring_xl_dual_stepper.png))
-> - **Interactive Pan/Zoom Viewer & Full Guide:** [`docs/wiring/wiring_viewer.html`](../../docs/wiring/wiring_viewer.html) & [**`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`**](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md)
+> - **AutoRig XL Dual-Stepper Engineering Schematic:** [`docs/wiring/schematic_xl_dual_stepper.svg`](../../docs/wiring/schematic_xl_dual_stepper.svg) ([PNG](../../docs/wiring/schematic_xl_dual_stepper.png))
+> - **Physical Bench Reference Cards:** [ESP32 Pinout Map](../../docs/wiring/visual_esp32_pinout_map.png) · [TMC2209 V1.3/v1.2 `Vref` & Coils](../../docs/wiring/visual_tmc2209_vref_and_coils.png) · [Buck, Caps, `KW11-3Z` & `DC-022`](../../docs/wiring/visual_power_buck_and_switches.png) · [6-Step Safe Bring-Up](../../docs/wiring/visual_bench_bringup_steps.png)
+> - **Interactive Pan/Zoom Viewer (10 Tabs) & Full Guide:** [`docs/wiring/wiring_viewer.html`](../../docs/wiring/wiring_viewer.html) & [**`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`**](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md)
 
 ### AutoRig XL ESP32-WROOM-32 Pinout (Dual-Stepper Mode)
 
-| Signal | ESP32 GPIO | Connected Hardware & Safety Notes |
+| Signal | ESP32 Pin | Connected Hardware & Safety Notes |
 |---|---|---|
-| **Turntable `STEP` / `DIR` / `EN`** | `GPIO 26` / `25` / **`23`** | TMC2209 #1 (`VIO/MS1/MS2 → 3V3`, **`R1 10 kΩ`** pull-up `GPIO 23 → 3V3`, **`C2 100 µF 25 V`** on `VMOT–GND`) |
-| **Elevation `STEP` / `DIR` / `EN`** | `GPIO 18` / **`22`** / **`13`** | TMC2209 #2 (`VIO/MS1/MS2 → 3V3`, **`R2 10 kΩ`** pull-up `GPIO 13 → 3V3`, **`C3 100 µF 25 V`** on `VMOT–GND`). Both `EN` pins are driven `HIGH` FIRST in `setup()`! |
-| **Elevation `15.0°` Home Switch** | **`GPIO 14`** | `KW11-3Z` / `SS-5GL` wired **`COM → GND`**, **`NO → GPIO 14`** (`INPUT_PULLUP`, firmware 5 ms EMI debounce + **`C4 100 nF`** ceramic capacitor `GPIO 14 → GND`!) |
+| **`+5.0V_LOGIC` Input** | `5V / VIN` | `MP1584EN` `OUT+` (`5.00 V ± 0.10 V` verified no-load first!) + `C1 470 µF 16 V` (`+`). **Never plug USB-C + VIN simultaneously!** |
+| **`+3.3V_VIO` Logic Rail** | **`3V3`** | Both TMC2209 #1 & #2 `VIO` + `MS1` + `MS2` + `R1`/`R2` **+ TMC2209 #2 `PDN_UART`!** *(NEVER feed 5V to `VIO`!)* |
+| **Common Star Ground** | `GND` | Wago 221-415 hub tying `DC-022 (−)`, `MP1584EN`, `C1−`, ESP32, TMC #1/#2 (`GND` & `GND_M`), `SW1`, `SW2` `COM`, `C4` |
+| **Turntable `STEP` / `DIR` / `EN`** | `GPIO 26` / `25` / **`23`** | TMC2209 #1 (`VIO/MS1/MS2 → 3V3`, **`R1 10 kΩ`** pull-up `GPIO 23 → 3V3`, **`C2 100 µF 25 V`** on `VMOT–GND_M`) |
+| **Elevation `STEP` / `DIR` / `EN`** | `GPIO 18` / **`22`** / **`13`** | TMC2209 #2 (`VIO/MS1/MS2/PDN_UART → 3V3`, **`R2 10 kΩ`** pull-up `GPIO 13 → 3V3`, **`C3 100 µF 25 V`** on `VMOT–GND_M`). Both `EN` pins are driven `HIGH` FIRST in `setup()`! |
+| **Elevation `15.0°` Home Switch** | **`GPIO 14`** | `KW11-3Z` / `SS-5GL` wired **`COM → GND`**, **`NO → GPIO 14`** (`INPUT_PULLUP`, firmware 5 ms EMI debounce + **`C4 100 nF`** ceramic marked `104` across `GPIO 14 → GND`!) |
 | **Physical Start Scan Button** | `GPIO 27` | Ø12 mm momentary push button → `GND` (`INPUT_PULLUP`; short `<1.2 s` start, long `≥1.5 s` abort, hold `≥2 s` at boot = SoftAP setup) |
 | **4-LED Photometric Ring (Opt.)** | `GPIO 16, 17, 19, 21` | Via 4× 2N2222A / logic MOSFET drivers (defaults `0x00` OFF at boot) |
 
-### TMC2209 #2 (`17HS19-1684S-MG20`) `Vref` Calibration Procedure
-0. Connect the **`PDN_UART`** pin (marked `PDN` or `UART`) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts the current whenever the motor stops, and the arm can drop while a photo is taken.
-1. Power the `12 V 5 A` rail and `3.3 V VIO` **with the planetary NEMA 17 unplugged**.
-2. Set a multimeter to DC Volts (`2 V` range): black probe on `GND`, red probe on the TMC2209 #2 `Vref` trimpot screw.
-3. For a standard `0.11 Ω` sense-resistor TMC2209 (`I_rms ≈ Vref / 1.414`) driving a **`1.68 A`-rated `17HS19-1684S-MG20`**, set **`Vref = 1.35 V – 1.45 V`** (`I_rms ≈ 0.95 – 1.03 A`, about 60% of rated current). That gives about **4.7–5.1 N·m** at the arm, worked out from the vendor's figures (0.52 N·m motor, 20:1, 80% efficiency). The arm needs 2.5 N·m, and the rest is reserve. Do not go lower, and fit the heatsink.
-4. For **TMC2209 #1** (turntable NEMA 17), set **`Vref = 0.85 V – 1.00 V`** (`I_rms ≈ 0.60 – 0.70 A`).
-5. **Power OFF completely** before plugging in either 4-pin stepper motor cable (never hot-plug a stepper under 12 V!).
+### TMC2209 V1.3 / v1.2 `Vref` Calibration Procedure
+0. Connect the **`PDN_UART`** pin (marked `PDN` or `UART`; pins 4 & 5 are factory-bridged on BIGTREETECH **V1.3**) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts current whenever the motor stops, and the arm can drop while a photo is taken.
+1. Verify **`MP1584EN`** output is **`5.00 V ± 0.10 V`** under no load (trim adjustable boards; confirm `5V` jumper on fixed boards), then power `12 V 5 A` and `3.3 V VIO` **with both steppers unplugged**.
+2. Set a multimeter to DC Volts (`2 V` range): black probe on `GND`, red probe on the TMC2209 brass `Vref` trimpot screw (at the `EN`/`VM` end on BTT V1.3/v1.2).
+3. For standard `0.11 Ω` sense-resistor TMC2209 (`I_rms ≈ Vref / 1.414 ≈ Vref × 0.71`):
+   - **`17HS19-1684S-MG20`** (`L=48 mm`, `1.68 A` rated): set **`Vref = 1.35 V – 1.45 V`** (`I_rms ≈ 0.95 – 1.03 A`, ~60% rated → ~4.7–5.1 N·m at arm).
+   - **`17HS15-1584S-MG20`** (`L=39 mm`, `1.58 A` rated): set **`Vref = 1.30 V – 1.35 V`** (`I_rms ≈ 0.92 – 0.96 A`, ~60% rated).
+   Fit the aluminum heatsink on the driver (clear of pins & trimpot).
+4. For **TMC2209 #1** (turntable NEMA 17), set **`Vref = 0.85 V – 1.00 V`** (`I_rms ≈ 0.60 – 0.71 A`), or **`0.80 V – 0.90 V`** for a repurposed **Ender 3 / Creality `42-34`** (`0.84–1.0 A`, always verify crossed 6-pin JST-PH coil pairs `1–4` & `3–6` in `Ω` mode!).
+5. **Power OFF completely** (wait 5 s) before plugging in either 4-pin stepper motor cable (never hot-plug a stepper under 12 V!).
 
 ### Mechanical Indexing & First Power-On Safety Sequence
 1. Fix the gearbox to the outside of `04b_xl_tower_stepper_pg.stl` with `4× M4×12 mm`, from the platter side. No bushing `16` goes in this tower: the gearbox carries its own shaft. Then fit `14_xl_nema17_rear_collar.stl` with `4× M4×20 mm` + nuts, and screw in the `KW11-3Z` switch with `2× M2×16 mm` (they cut their own thread; `COM → GND`, `NO → GPIO 14`).

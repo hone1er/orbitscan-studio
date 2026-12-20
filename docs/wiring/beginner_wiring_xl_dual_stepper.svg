@@ -21,7 +21,7 @@
 <text x="1092" y="150" font-size="11.5" font-weight="600" fill="#334155">Never plug USB + VIN together. Never unplug motors with 12V ON!</text>
 <g filter="url(#cardShadow)"><rect x="30" y="206" width="156" height="106" rx="12" fill="#0F172A" stroke="#334155" stroke-width="2"/></g>
 <text x="108" y="236" text-anchor="middle" font-size="13.8" font-weight="900" fill="#F8FAFC">12V 5A (60W)</text>
-<text x="108" y="254" text-anchor="middle" font-size="10.8" fill="#94A3B8">DC-005 Barrel Jack</text>
+<text x="108" y="254" text-anchor="middle" font-size="10.8" fill="#94A3B8">DC-022 Jack (Ø11.6mm)</text>
 <rect x="96.0" y="263.0" width="82.0" height="22" rx="5" fill="#DC2626"/>
 <text x="137.0" y="278.0" text-anchor="middle" font-size="11" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#FFFFFF">+12V Red</text>
 <rect x="96.0" y="289.0" width="82.0" height="22" rx="5" fill="#334155"/>
@@ -58,18 +58,18 @@
 <rect x="30" y="548" width="400" height="250" rx="12" fill="#FFFFFF" stroke="#4F46E5" stroke-width="2.0"/>
 <rect x="30" y="548" width="400" height="36" rx="10" fill="#312E81"/>
 <text x="230" y="571" text-anchor="middle" font-size="13" font-weight="900" fill="#FFFFFF">MULTIMETER VREF QUICK GUIDE (Rsense = 0.11Ω)</text>
-<text x="46" y="608" font-size="11.2" font-weight="800" fill="#0F172A">Formula:</text>
-<text x="46" y="622" font-size="10.4" fill="#475569">Irms ≈ Vref × 0.71 (probe pot screw vs GND)</text>
+<text x="46" y="608" font-size="11.2" font-weight="800" fill="#0F172A">Formula (BTT V1.3/v1.2):</text>
+<text x="46" y="622" font-size="10.4" fill="#475569">Irms ≈ Vref / 1.414 ≈ Vref × 0.71 (probe pot vs GND)</text>
 <text x="46" y="639" font-size="11.2" font-weight="800" fill="#1D4ED8">TMC2209 #1 (Turntable):</text>
-<text x="46" y="653" font-size="10.4" fill="#475569">Vref = 0.85–1.00 V (~0.6–0.7 A RMS)</text>
+<text x="46" y="653" font-size="10.4" fill="#475569">0.85–1.00 V (Ender 3 42-34: 0.80–0.90 V; ohm coils!)</text>
 <text x="46" y="670" font-size="11.2" font-weight="800" fill="#4338CA">TMC2209 #2 (MG20 Elev):</text>
-<text x="46" y="684" font-size="10.4" fill="#475569">Vref = 1.35–1.45 V (~1.0 A RMS)</text>
-<text x="46" y="701" font-size="11.2" font-weight="800" fill="#B91C1C">TMC #2 PDN_UART:</text>
-<text x="46" y="715" font-size="10.4" fill="#475569">→ 3V3, or the arm can drop at rest!</text>
+<text x="46" y="684" font-size="10.4" fill="#475569">17HS19: 1.35–1.45 V · 17HS15: 1.30–1.35 V</text>
+<text x="46" y="701" font-size="11.2" font-weight="800" fill="#B91C1C">TMC #2 PDN_UART → 3V3:</text>
+<text x="46" y="715" font-size="10.4" fill="#475569">REQUIRED! Keeps arm holding torque between photos.</text>
 <text x="46" y="732" font-size="11.2" font-weight="800" fill="#B91C1C">NO 6V Rail / NO Servo:</text>
 <text x="46" y="746" font-size="10.4" fill="#475569">ZERO 6V buck, ZERO DS3235, ZERO 2200µF cap!</text>
 <text x="46" y="763" font-size="11.2" font-weight="800" fill="#334155">Safe Bring-Up Order:</text>
-<text x="46" y="777" font-size="10.4" fill="#475569">1) Flash USB  2) Trim 5.00V &amp; Vrefs  3) Plug 12V</text>
+<text x="46" y="777" font-size="10.4" fill="#475569">1) 5.00V Buck  2) USB Flash  3) Vrefs  4) Plug Coils</text>
 <g filter="url(#cardShadow)">
 <rect x="496" y="210" width="266" height="566" rx="14" fill="#1E293B" stroke="#0F172A" stroke-width="2.5"/>
 </g>
@@ -162,7 +162,7 @@
 <text x="1444" y="396" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Never unplug coils with 12V ON!</text>
 <g filter="url(#cardShadow)"><rect x="894" y="430" width="214" height="214" rx="12" fill="#3730A3" stroke="#1E1B4B" stroke-width="2.2"/></g>
 <text x="1001" y="452" text-anchor="middle" font-size="13.5" font-weight="900" fill="#FFFFFF">TMC2209 #2 (Elevation)</text>
-<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">1/16 Mode · Vref 1.35–1.45V</text>
+<text x="1001" y="468" text-anchor="middle" font-size="10" font-weight="700" fill="#C7D2FE">V1.3/v1.2 · 1.30–1.45V + PDN</text>
 <rect x="980" y="478" width="44" height="40" rx="4" fill="#38BDF8" stroke="#0369A1" stroke-width="1.4"/>
 <line x1="987" y1="480" x2="987" y2="516" stroke="#E0F2FE" stroke-width="1.8"/>
 <line x1="995" y1="480" x2="995" y2="516" stroke="#E0F2FE" stroke-width="1.8"/>
@@ -200,9 +200,9 @@
 <circle cx="1282" cy="577" r="40" fill="#A5B4FC" stroke="#4338CA" stroke-width="2"/>
 <circle cx="1282" cy="577" r="14" fill="#E0E7FF" stroke="#1E1B4B" stroke-width="2"/>
 <text x="1444" y="542" text-anchor="middle" font-size="14.2" font-weight="900" fill="#FFFFFF">M2: MG20 Planetary NEMA 17</text>
-<text x="1444" y="562" text-anchor="middle" font-size="10.8" fill="#C7D2FE">17HS19-1684S-MG20 (20:1, 1.68A)</text>
+<text x="1444" y="562" text-anchor="middle" font-size="10.4" fill="#C7D2FE">17HS19 (1.68A) / 17HS15 (1.58A)</text>
 <text x="1444" y="586" text-anchor="middle" font-size="10.8" font-weight="700" fill="#60A5FA">Coil A → 1A/1B  ·  Coil B → 2A/2B</text>
-<text x="1444" y="608" text-anchor="middle" font-size="10.2" font-weight="700" fill="#86EFAC">Vref 1.35–1.45V → about 5 N·m</text>
+<text x="1444" y="608" text-anchor="middle" font-size="10.0" font-weight="700" fill="#86EFAC">1.35–1.45V (17HS15: 1.30–1.35V)</text>
 <text x="1444" y="628" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FCA5A5">Wire PDN_UART → 3V3 to hold the arm</text>
 <g filter="url(#cardShadow)"><rect x="894" y="664" width="350" height="134" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2.4"/></g>
 <rect x="916" y="718" width="52" height="34" rx="4" fill="#1E293B" stroke="#0F172A" stroke-width="1.8"/>
