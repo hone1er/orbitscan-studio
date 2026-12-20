@@ -39,10 +39,20 @@ Use this skill whenever converting a 3D scan into a clean, print-ready parametri
    - Keep fine raised text/logos/emblems printable on a `0.4 mm` nozzle (`>= 0.50–0.60 mm` stroke width, `>= 0.40 mm` minimum gap between adjacent raised islands).
    - Choose a smart print orientation (flat on primary mounting face OR lying on a crisp outer wall / diagonal on bed for long parts) and verify bed fit against the user's selected printer profile.
 
-5. **Visual Self-Critique & Quantitative Iteration Before Declaring Done:**
-   - Never ship an uninspected first draft!
-   - Inspect **multi-angle shaded renders** (all 4 orthographic + isometric views via `render_comparison_views` AND multi-corner inspection sheets + Scan-vs-CAD cross-section overlays through critical features like bolt holes, ribs, hooks, and bends).
-   - Run `compare_cad_to_scan` and `qa_printability`, inspect where deviation peaks, refine parametric dimensions/bend radii/profiles, and re-verify (at least 2–3 refinement passes) until the geometry tightly matches the scan!
+5. **Visual Self-Critique & Complex-Part Iteration Rule (6–8+ Passes):**
+   - Never ship an uninspected first draft, and **never stop at `WARN` when visible features remain missing**!
+   - Inspect **multi-angle shaded renders**, **`face_relief_sheet.png`** (6-face signed-relief heatmap), **two-tier relief features** (`pocket`/`boss` + `fine_recess`/`fine_emboss`), **6×3 signed-error overlays**, and **per-face deviation metrics** (P95 + worst missing/excess boxes).
+   - For simple brackets, 2–3 passes suffice; for **complex parts** (housings, chargers, enclosures, adapters with slots/ports/bezels/text), run **6–8+ structured passes**:
+     1. **Passes 1–2 (Base Envelope & Orientation):** Confirm canonical orientation, overall dimensions, slanted/tapered walls, and outer fillets.
+     2. **Passes 3–4 (Major Structural Features):** Model primary bosses, pockets, stepped profiles, bays, and wall shells.
+     3. **Passes 5–6 (Fine Surface Details):** Add AC prong slots, USB cutouts, button bezels, raised ribs, vent/louver grids, and embossed/debossed text guided by `face_relief_sheet.png` and per-face deviation metrics.
+     4. **Passes 7–8+ (Per-Face Deviation Closure & Printability QA):** Close remaining per-face missing/excess regions, verify watertightness, and confirm FDM printability.
+   - When using **SolidCraft 0.59.0** for fine details, use these verified schemas (full details in `skills/solidcraft-cad/SKILL.md`):
+     - `sketch.text`: `{sketch?, text | text_expression, at: Point2, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?, path?, reverse?}`
+     - `sketch.edit_text`: `{link | entity | edits, ...}`
+     - `solid.emboss`: `{sketch?, depth: LengthExpr, mode?: "emboss" | "deboss", face?: Point3, profiles?: "all" | {type: "text_regions", links: str[]} | ..., targets?, body_name?, name?}` (supports planar faces and tangent cylinder walls; pair `sketch.text` on a face plane with `solid.emboss` via `mode: "emboss"|"deboss"` and `profiles: {"type": "text_regions", "links": [...]}` or a dedicated text sketch)
+     - `sketch.slot.overall` (`{p0, p1, width, sketch?}`) & `sketch.slot.center_point` (`{center, end, width, sketch?}`) for AC prong slots, USB cutouts, and oblong vents
+     - `solid.cell_grid` (`{web, size?, depth?, through_all?, shape?: "hexagon"|"square"|"triangle"|"circle"|"polygon"|"voronoi"|"sketch", mode?: "cut"|"raised", sketch?, profiles?, ...}`) for louver/vent grids
 
 ---
 
@@ -82,7 +92,7 @@ All 6 measurement & QA tools are exposed via **`./bin/orbitscan-mcp`** (both JSO
 - **Target Accuracy:**
   - Rigid matte calibrated parts: `median <= 0.35 mm`, `P95 <= 0.50 mm` (`>= 90%` within `0.50 mm`).
   - Raw handheld/single-sided phone scans (especially scans with an attached table skirt or unscanned hidden cavities): evaluate **both** `cad_to_scan` (part-surface fit, target `median <= 0.60 mm`, `P95 <= 1.50 mm`) and cleaned part-only Scan-to-CAD deviation; iterate bend angle/radius, width, thickness, and hook/boss positions until deviation is minimized!
-- Do **not** stop on the first pass when deviation shows systematic offset (e.g., toe sitting 2 mm high or wall 1.5 mm narrow) — refine the parametric model and re-verify (2–3 passes).
+- Do **not** stop on the first pass when deviation shows systematic offset (e.g., toe sitting 2 mm high or wall 1.5 mm narrow), and **never stop at `WARN` when visible features remain missing** — follow the **Complex-Part Iteration Rule (6–8+ passes)** guided by `face_relief_sheet.png` and per-face deviation metrics until base envelope, major bosses/pockets, and fine details (AC slots, USB cutouts, button bezels, raised ribs, louver grids, embossed/debossed text) are all cleanly captured.
 
 ### Stage 5 — Printability & Printer-Bed QA (`qa_printability`)
 - Run `qa_printability(mesh_path=cad_stl_path, printer_id=..., min_wall_mm=1.6)`.

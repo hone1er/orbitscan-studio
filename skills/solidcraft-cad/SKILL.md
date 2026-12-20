@@ -25,7 +25,7 @@ Full reverse-engineering & plastic-replica command recipes live in `references/s
 1. **SolidCraft MCP (`solidcraft` server, `--compact --allow-any-path`):**
    - Exposes 8 compact core tools: `find_commands`, `call_command`, `batch`, `measure`, `inspect_design`, `body_topology`, `pending`, `skill_reference`.
    - Auto-bridges to the open SolidCraft desktop window when running (so the user sees edits live) and runs headless automatically otherwise.
-   - **Rule:** Before your first build command in an MCP session, call `skill_reference {"skill":"solidcraft-modeling"}` (and `inspect_design {"measure":false,"sketches":false}`) so you follow v0.57.0 command schemas and avoid known traps without dumping the 100 KB command list.
+   - **Rule:** Before your first build command in an MCP session, call `skill_reference {"skill":"solidcraft-modeling"}` (and `inspect_design {"measure":false,"sketches":false}`) so you follow v0.59.0 command schemas and avoid known traps without dumping the 100 KB command list.
 2. **Headless CLI (`./bin/solidcraft` & `./bin/meshkit sc_*`):**
    - **Always use headless CLI (not MCP)** inside parallel subagents or reproducible repo build scripts (`{"commands": [...]}` JSON scripts), because MCP shares one design session.
    - Quick commands:
@@ -52,3 +52,38 @@ Full reverse-engineering & plastic-replica command recipes live in `references/s
    - Mark the flat print face with `body.print_face` (check `body.print_faces` → `all_set: true`).
    - Export `.3mf`/`.stl` with `--quality fine` (or `--chord 0.02`) and `lay_on_print_faces: true`, plus `.step` and `.sc`.
    - **Always gate the exported `.3mf` through `./bin/meshkit qa_preflight`**, check scan fidelity with `deviation_audit`, and slice/audit for the H2C via `bambu_slice` + `gcode_audit`.
+
+## Verified SolidCraft 0.59.0 Fine-Detail Command Schemas
+
+Use these verified schemas (checked against `solidcraft-cli 0.59.0` — never guess field names):
+
+- **`sketch.text`** — linked text outlines in a sketch:
+  `{sketch?, text | text_expression, at: Point2, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?, path?, reverse?}`
+  - Required: `at` (`[x, y]` numbers/expressions or `{x, y}`) and either `text` (`\n` for line breaks) or `text_expression`.
+  - Defaults: `height: 5` mm, `angle: 0` deg, `font`: built-in Liberation Sans (or family name / `.ttf`/`.otf` path), `align: "left"`.
+- **`sketch.edit_text`** — modify existing linked text without rebuilding sketches:
+  `{link | entity | edits, sketch?, text?, text_expression?, at?, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?, path?, reverse?, live?}`
+  - Requires one of `link` (text link id), `entity` (one of its curves), or `edits` (batch array of `{link | entity, ...}`); omitted properties are preserved.
+- **`solid.emboss`** — raise or recess profiles/text onto planar, tangent cylinder, or curved walls:
+  `{sketch?, depth: LengthExpr, mode?: "emboss" | "deboss", face?: Point3, profiles?: "all" | {type: "text_regions", links: str[]} | ..., targets?, body_name?, body_names?, offset_x?, offset_y?, angle?, name?}`
+  - Required: `depth`. `face` is a world `[x, y, z]` point on the target face (supports planar faces, tangent cylinder walls — including profiles extending onto adjacent tangent planar rectangles — and curved faces).
+  - **Pairing `sketch.text` + `solid.emboss`:** Create a sketch on the target face plane, place text with `sketch.text` (keep the returned link id if the sketch holds other geometry), then run `solid.emboss` with `mode: "emboss"` (raised) or `"deboss"` (recessed), `depth` (typically `0.4`–`0.6 mm` for FDM legibility), `face: [x, y, z]`, and either `profiles: {"type": "text_regions", "links": ["<link_id>"]}` or a dedicated text sketch with `profiles: "all"` (or omitted).
+- **`sketch.slot.overall`** — oblong slot by outer overall endpoints:
+  `{p0: Point2, p1: Point2, width: LengthExpr, sketch?, connect?}`
+  - Use for AC prong slots, USB-C/USB-A cutouts, and oblong vents measured edge-to-edge.
+- **`sketch.slot.center_point`** — oblong slot by center and one arc center:
+  `{center: Point2, end: Point2, width: LengthExpr, sketch?, connect?}`
+  - Use for symmetric/centered AC prong slots, USB cutouts, and oblong vents.
+- **`solid.cell_grid`** — cut or raised louver/vent/grip grids (up to 1,000 cells in one feature):
+  `{web: LengthExpr, size?: LengthExpr, depth?: LengthExpr, through_all?: bool, shape?: "hexagon"|"square"|"triangle"|"circle"|"polygon"|"voronoi"|"sketch", mode?: "cut"|"raised", direction?: "positive"|"negative"|"symmetric", sketch?, profiles?, targets?, angle?, anchor?, clip?: "whole"|"snap"|"free", margin?, name?}`
+  - Required: `web` (wall thickness between cells), plus `depth` or `through_all: true` (`mode: "raised"` requires `depth`, not `through_all`). `size` is the cell's inscribed diameter (omit `size` when `shape: "sketch"`, which instead uses `cell_sketch`, `pitch_x`, `pitch_y`).
+
+## Complex-Part Iteration Rule (6–8+ Passes)
+
+Do not treat a multi-feature housing, charger, adapter, or enclosure as a 2-pass job:
+
+1. **Passes 1–2 — Base Envelope & Orientation:** Lock canonical build-frame orientation, outer dimensions, primary slanted/tapered walls, and major outer fillets/chamfers.
+2. **Passes 3–4 — Major Structural Features:** Build primary bosses, pockets, stepped decks, battery/port bays, mounting tabs, and shelling/wall thickness.
+3. **Passes 5–6 — Fine Surface Details:** Inspect `face_relief_sheet.png`, two-tier relief outputs (`fine_recess` / `fine_emboss`), and reference photos to model every visible fine feature: AC prong slots (`sketch.slot.overall` / `sketch.slot.center_point`), USB cutouts, button bezels, raised ribs, vent/louver grids (`solid.cell_grid`), and embossed/debossed text (`sketch.text` + `solid.emboss`).
+4. **Passes 7–8+ — Per-Face Deviation Closure & QA:** Use per-face P95 metrics, worst missing/excess boxes, and 6×3 signed-error renders to close remaining face-level errors and pass watertight/FDM QA.
+5. **Never stop at `WARN` when visible features remain missing.** If `face_relief_sheet.png`, reference views/photos, or per-face deviation still show unmodeled slots, cutouts, bezels, ribs, vents, or text, continue iterating until every visible feature is modeled cleanly.

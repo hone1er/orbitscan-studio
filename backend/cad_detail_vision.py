@@ -401,7 +401,11 @@ def _subdivide_large_tris(tris_uvd: np.ndarray, max_edge_mm: float = 2.5, max_pa
 def _rasterize_face_depth_map(
     mesh: trimesh.Trimesh,
     face_name: str,
-    target_px_mm: float = 0.45,
+    target_px_mm: float = 0.25,
+    *,
+    min_dim: int = 128,
+    max_dim: int = 320,
+    fixed_px_mm: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """Rasterize the front-most orthographic depth map for one canonical face using exact 16-bit z-buffer."""
     u_name, u_idx, u_sign, v_name, v_idx, v_sign, view_dir = _FACE_SPECS[face_name]
@@ -432,9 +436,12 @@ def _rasterize_face_depth_map(
     v_span = max(v_max - v_min, 1e-3)
     d_span = max(d_max - d_min, 1e-3)
 
-    # Choose pixel scale around target_px_mm, clamped to [96, 220] px on longest side
-    px_mm = max(target_px_mm, max(u_span, v_span) / 220.0)
-    px_mm = min(px_mm, max(u_span, v_span) / 96.0)
+    if fixed_px_mm is not None and fixed_px_mm > 0.0:
+        px_mm = float(fixed_px_mm)
+    else:
+        # Choose pixel scale around target_px_mm, clamped to [min_dim, max_dim] px on longest side
+        px_mm = max(target_px_mm, max(u_span, v_span) / float(max_dim))
+        px_mm = min(px_mm, max(u_span, v_span) / float(min_dim))
     pad = 2
     w_px = max(16, int(math.ceil(u_span / px_mm)) + 2 * pad)
     h_px = max(16, int(math.ceil(v_span / px_mm)) + 2 * pad)
@@ -477,6 +484,11 @@ def _rasterize_face_depth_map(
         "face": face_name,
         "u_axis": u_name,
         "v_axis": v_name,
+        "u_min": u_min,
+        "u_max": u_max,
+        "v_min": v_min,
+        "v_max": v_max,
+        "pad": pad,
         "u_grid": u_grid,
         "v_grid": v_grid,
         "depth": depth,
@@ -542,18 +554,49 @@ def _fit_dominant_face_plane(
     return ref_plane, slope_deg
 
 
+def _compute_face_relief(
+    u_grid: np.ndarray,
+    v_grid: np.ndarray,
+    depth: np.ndarray,
+    valid: np.ndarray,
+    interior: np.ndarray,
+    *,
+    allow_smooth_fallback: bool = False,
+) -> Tuple[np.ndarray, float]:
+    """Compute signed relief relative to the dominant planar face (with optional curved-face smooth baseline)."""
+    ref_plane, slope_deg = _fit_dominant_face_plane(u_grid, v_grid, depth, interior)
+    relief = depth - ref_plane
+    if allow_smooth_fallback and int(interior.sum()) > 64:
+        med_abs = float(np.median(np.abs(relief[interior])))
+        if med_abs > 1.2:
+            # Strongly curved face (e.g. cylinder/dome): subtract normalized Gaussian baseline to expose local relief
+            h_px, w_px = depth.shape
+            sigma = max(5.0, min(28.0, min(h_px, w_px) * 0.10))
+            ksize = int(math.ceil(sigma * 3.0)) * 2 + 1
+            vf = valid.astype(np.float32)
+            df = np.where(valid, depth, 0.0).astype(np.float32)
+            num = cv2.GaussianBlur(df, (ksize, ksize), sigma)
+            den = cv2.GaussianBlur(vf, (ksize, ksize), sigma)
+            baseline = num / np.maximum(den, 1e-5)
+            relief = depth - baseline.astype(np.float64)
+    return relief, slope_deg
+
+
 def _extract_face_relief_features(
     mesh: trimesh.Trimesh,
     face_name: str,
     *,
     pocket_thresh_mm: float = -0.8,
     boss_thresh_mm: float = 0.8,
-    min_area_mm2: float = 6.0,
+    min_area_mm2: float = 5.0,
     max_features: int = 8,
+    fine_thresh_mm: float = 0.30,
+    fine_min_area_mm2: float = 1.5,
+    fine_max_features: int = 8,
 ) -> Dict[str, Any]:
     dm = _rasterize_face_depth_map(mesh, face_name)
     if dm is None:
-        return {"face": face_name, "slope_deg": 0.0, "pockets": [], "bosses": []}
+        return {"face": face_name, "slope_deg": 0.0, "pockets": [], "bosses": [], "fine_details": []}
 
     valid = dm["valid"]
     px_mm = float(dm["px_mm"])
@@ -567,47 +610,111 @@ def _extract_face_relief_features(
     if int(interior.sum()) < 20:
         interior = valid
 
-    ref_plane, slope_deg = _fit_dominant_face_plane(u_grid, v_grid, depth, interior)
-    relief = depth - ref_plane  # negative = pocket/recess, positive = raised boss/protrusion
+    relief, slope_deg = _compute_face_relief(u_grid, v_grid, depth, valid, interior)
 
-    def _collect(mask: np.ndarray, kind: str) -> List[Dict[str, Any]]:
+    def _collect(
+        mask: np.ndarray,
+        kind: str,
+        *,
+        is_recess: bool,
+        thresh_mm: float,
+        area_min: float,
+        limit: Optional[int],
+        exclude_overlap_mask: Optional[np.ndarray] = None,
+        min_px_extent: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], np.ndarray]:
         labeled, n_comp = nd_label(mask)
-        items: List[Dict[str, Any]] = []
+        candidates: List[Tuple[float, int, Dict[str, Any]]] = []
         for cid in range(1, n_comp + 1):
             cmask = labeled == cid
+            if exclude_overlap_mask is not None and np.any(cmask & exclude_overlap_mask):
+                continue
+            if min_px_extent > 1:
+                cys, cxs = np.nonzero(cmask)
+                if (int(cys.max()) - int(cys.min()) + 1) < min_px_extent or (
+                    int(cxs.max()) - int(cxs.min()) + 1
+                ) < min_px_extent:
+                    continue
             n_px = int(cmask.sum())
             area = n_px * px_area
-            if area < min_area_mm2:
+            if area < area_min:
                 continue
             cu = u_grid[cmask]
             cv = v_grid[cmask]
             cd = relief[cmask]
-            depth_mm = float(np.percentile(cd, 15)) if kind == "pocket" else float(np.percentile(cd, 85))
-            if kind == "pocket" and depth_mm > pocket_thresh_mm:
+            depth_mm = float(np.percentile(cd, 15)) if is_recess else float(np.percentile(cd, 85))
+            if is_recess and depth_mm > thresh_mm:
                 continue
-            if kind == "boss" and depth_mm < boss_thresh_mm:
+            if not is_recess and depth_mm < thresh_mm:
                 continue
             score = abs(depth_mm) * math.sqrt(area)
-            items.append({
-                "kind": kind,
-                "face": face_name,
-                "u_axis": dm["u_axis"],
-                "v_axis": dm["v_axis"],
-                "u0": round(float(cu.min()), 1),
-                "u1": round(float(cu.max()), 1),
-                "v0": round(float(cv.min()), 1),
-                "v1": round(float(cv.max()), 1),
-                "depth_mm": round(depth_mm, 2),
-                "area_mm2": round(area, 1),
-                "_score": score,
-            })
-        items.sort(key=lambda it: it["_score"], reverse=True)
-        for it in items:
-            it.pop("_score", None)
-        return items[:max_features]
+            candidates.append((
+                score,
+                cid,
+                {
+                    "kind": kind,
+                    "face": face_name,
+                    "u_axis": dm["u_axis"],
+                    "v_axis": dm["v_axis"],
+                    "u0": round(float(cu.min()), 1),
+                    "u1": round(float(cu.max()), 1),
+                    "v0": round(float(cv.min()), 1),
+                    "v1": round(float(cv.max()), 1),
+                    "depth_mm": round(depth_mm, 2),
+                    "area_mm2": round(area, 1),
+                },
+            ))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        if limit is not None:
+            candidates = candidates[:limit]
+        matched_mask = np.zeros_like(mask, dtype=bool)
+        for _, cid, _ in candidates:
+            matched_mask |= labeled == cid
+        return [feat for _, _, feat in candidates], matched_mask
 
-    pockets = _collect(interior & (relief < pocket_thresh_mm), "pocket")
-    bosses = _collect(interior & (relief > boss_thresh_mm), "boss")
+    # Tier 1: structural pockets (<= -0.8 mm, >= 5.0 mm2) and bosses (>= +0.8 mm, >= 5.0 mm2)
+    pockets, struct_pocket_mask = _collect(
+        interior & (relief < pocket_thresh_mm),
+        "pocket",
+        is_recess=True,
+        thresh_mm=pocket_thresh_mm,
+        area_min=min_area_mm2,
+        limit=max_features,
+    )
+    bosses, struct_boss_mask = _collect(
+        interior & (relief > boss_thresh_mm),
+        "boss",
+        is_recess=False,
+        thresh_mm=boss_thresh_mm,
+        area_min=min_area_mm2,
+        limit=max_features,
+    )
+
+    # Tier 2: fine-detail recesses & embossings (>= 0.30 mm, >= 1.5 mm2), excluding matched structural features
+    fine_recesses, _ = _collect(
+        interior & (relief <= -fine_thresh_mm),
+        "fine_recess",
+        is_recess=True,
+        thresh_mm=-fine_thresh_mm,
+        area_min=fine_min_area_mm2,
+        limit=None,
+        exclude_overlap_mask=struct_pocket_mask,
+        min_px_extent=2,
+    )
+    fine_embosses, _ = _collect(
+        interior & (relief >= fine_thresh_mm),
+        "fine_emboss",
+        is_recess=False,
+        thresh_mm=fine_thresh_mm,
+        area_min=fine_min_area_mm2,
+        limit=None,
+        exclude_overlap_mask=struct_boss_mask,
+        min_px_extent=2,
+    )
+    fine_details = fine_recesses + fine_embosses
+    fine_details.sort(key=lambda f: abs(float(f["depth_mm"])) * math.sqrt(max(float(f["area_mm2"]), 0.0)), reverse=True)
+    fine_details = fine_details[:fine_max_features]
+
     return {
         "face": face_name,
         "u_axis": dm["u_axis"],
@@ -615,6 +722,7 @@ def _extract_face_relief_features(
         "slope_deg": round(slope_deg, 1),
         "pockets": pockets,
         "bosses": bosses,
+        "fine_details": fine_details,
     }
 
 
@@ -667,7 +775,8 @@ def format_detail_features(details: Dict[str, Any]) -> str:
         fd = reliefs.get(face) or {}
         pockets = fd.get("pockets") or []
         bosses = fd.get("bosses") or []
-        if not pockets and not bosses:
+        fine_details = fd.get("fine_details") or []
+        if not pockets and not bosses and not fine_details:
             continue
         slope_note = f" (face slope {fd['slope_deg']:.1f}°)" if float(fd.get("slope_deg", 0.0)) >= 4.0 else ""
         face_dir = VIEWS_6[face][3]
@@ -684,8 +793,24 @@ def format_detail_features(details: Dict[str, Any]) -> str:
                 f"{feat['v_axis']} {feat['v0']:.1f}..{feat['v1']:.1f}, height +{feat['depth_mm']:.1f} mm "
                 f"(area {feat['area_mm2']:.0f} mm2)"
             )
+        for feat in fine_details:
+            if feat["kind"] == "fine_recess":
+                face_lines.append(
+                    f"    - fine_recess: {feat['u_axis']} {feat['u0']:.1f}..{feat['u1']:.1f}, "
+                    f"{feat['v_axis']} {feat['v0']:.1f}..{feat['v1']:.1f}, depth {feat['depth_mm']:.2f} mm "
+                    f"(area {feat['area_mm2']:.1f} mm2)"
+                )
+            else:
+                face_lines.append(
+                    f"    - fine_emboss: {feat['u_axis']} {feat['u0']:.1f}..{feat['u1']:.1f}, "
+                    f"{feat['v_axis']} {feat['v0']:.1f}..{feat['v1']:.1f}, height +{feat['depth_mm']:.2f} mm "
+                    f"(area {feat['area_mm2']:.1f} mm2)"
+                )
     if face_lines:
-        lines.append("- Surface pockets (< -0.8 mm) and bosses (> +0.8 mm, area >= 6 mm2) by face:")
+        lines.append(
+            "- Surface relief by face (structural: >= 0.8 mm, >= 5 mm2; "
+            "fine detail: >= 0.30 mm, >= 1.5 mm2 — slots, cutouts, bezels, ribs, text):"
+        )
         lines.extend(face_lines)
 
     return "\n".join(lines)
@@ -1243,3 +1368,237 @@ def format_per_face_deviation(per_face: Dict[str, Dict[str, Any]]) -> str:
         else:
             lines.append(header)
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 5. 6-Face Orthographic Signed-Relief Heatmap Sheet (Pure CPU, Zero GPU)
+# ---------------------------------------------------------------------------
+
+_RELIEF_PANEL_ORDER: Tuple[Tuple[str, str], ...] = (
+    ("top", "Top +Z"),
+    ("bottom", "Bottom -Z"),
+    ("front", "Front -Y"),
+    ("back", "Back +Y"),
+    ("left", "Left -X"),
+    ("right", "Right +X"),
+)
+
+
+def _relief_to_rgb(relief_mm: np.ndarray, clamp_mm: float = 2.5) -> np.ndarray:
+    """Diverging signed-relief colormap clamped to [-clamp_mm, +clamp_mm].
+
+    Blue = recess (negative), neutral light grey = flush (~0), orange/red = raised/emboss (positive).
+    Uses a steeper low-amplitude ramp (0..0.6 mm) so fine slots, bezels, ribs, and text stand out clearly.
+    """
+    r = np.clip(np.asarray(relief_mm, dtype=np.float64), -clamp_mm, clamp_mm)
+    orig_shape = r.shape
+    flat = r.ravel()
+    rgb = np.empty((len(flat), 3), dtype=np.float64)
+
+    neutral = np.array([220.0, 226.0, 234.0])  # crisp neutral light grey for flush surfaces
+    mid_blue = np.array([96.0, 165.0, 250.0])  # clearly visible blue around -0.6 mm fine recess
+    deep_blue = np.array([29.0, 78.0, 216.0])  # saturated deep blue at -2.5 mm
+    mid_orange = np.array([251.0, 146.0, 60.0])  # clearly visible orange around +0.6 mm fine emboss
+    deep_red = np.array([220.0, 38.0, 38.0])  # saturated deep red at +2.5 mm
+
+    rgb[:] = neutral
+    knee = min(0.6, clamp_mm * 0.35)
+    rest = max(clamp_mm - knee, 1e-6)
+
+    neg = flat < 0.0
+    if np.any(neg):
+        a = -flat[neg]
+        c_neg = np.empty((int(neg.sum()), 3), dtype=np.float64)
+        lo = a <= knee
+        if np.any(lo):
+            s = (a[lo] / max(knee, 1e-6))[:, None]
+            c_neg[lo] = neutral * (1.0 - s) + mid_blue * s
+        if np.any(~lo):
+            s = np.clip((a[~lo] - knee) / rest, 0.0, 1.0)[:, None]
+            c_neg[~lo] = mid_blue * (1.0 - s) + deep_blue * s
+        rgb[neg] = c_neg
+
+    pos = flat > 0.0
+    if np.any(pos):
+        a = flat[pos]
+        c_pos = np.empty((int(pos.sum()), 3), dtype=np.float64)
+        lo = a <= knee
+        if np.any(lo):
+            s = (a[lo] / max(knee, 1e-6))[:, None]
+            c_pos[lo] = neutral * (1.0 - s) + mid_orange * s
+        if np.any(~lo):
+            s = np.clip((a[~lo] - knee) / rest, 0.0, 1.0)[:, None]
+            c_pos[~lo] = mid_orange * (1.0 - s) + deep_red * s
+        rgb[pos] = c_pos
+
+    return np.clip(np.rint(rgb), 0, 255).astype(np.uint8).reshape(orig_shape + (3,))
+
+
+def _draw_relief_colorbar_legend(img: Image.Image, y0: int, height: int, clamp_mm: float = 2.5) -> None:
+    """Draw a horizontal signed-relief colorbar legend (-2.5 mm recess .. 0 .. +2.5 mm emboss)."""
+    w = img.width
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, y0, w - 1, y0 + height - 1), fill=_PANEL, outline=_LINE)
+
+    bar_w = min(560, max(240, w - 520))
+    bar_x0 = (w - bar_w) // 2
+    bar_y0 = y0 + 10
+    bar_h = 16
+    vals = np.linspace(-clamp_mm, clamp_mm, bar_w)
+    cols = _relief_to_rgb(vals, clamp_mm=clamp_mm)
+    for dx in range(bar_w):
+        c = (int(cols[dx, 0]), int(cols[dx, 1]), int(cols[dx, 2]))
+        draw.line([(bar_x0 + dx, bar_y0), (bar_x0 + dx, bar_y0 + bar_h)], fill=c)
+    draw.rectangle((bar_x0, bar_y0, bar_x0 + bar_w, bar_y0 + bar_h), outline=_LINE)
+    # Center 0 tick
+    mid_x = bar_x0 + bar_w // 2
+    draw.line([(mid_x, bar_y0 - 2), (mid_x, bar_y0 + bar_h + 2)], fill=_TEXT)
+
+    draw.text((18, y0 + 18), "SIGNED RELIEF (mm):", fill=_TEXT)
+    draw.text((bar_x0 - 150, y0 + 12), f"-{clamp_mm:.1f} mm recess", fill=(147, 197, 253))
+    draw.text((mid_x - 24, bar_y0 + bar_h + 5), "0 flush", fill=_TEXT)
+    draw.text((bar_x0 + bar_w + 14, y0 + 12), f"+{clamp_mm:.1f} mm emboss", fill=(253, 186, 116))
+
+
+def _load_mesh_for_relief(mesh_or_path: trimesh.Trimesh | str | Path) -> trimesh.Trimesh:
+    """Load mesh in the canonical build frame via `backend.cad_vision.load_in_build_frame`."""
+    if isinstance(mesh_or_path, trimesh.Trimesh):
+        mesh = mesh_or_path.copy()
+        if len(mesh.vertices) > 0:
+            tf, _ = compute_canonical_build_transform(mesh)
+            mesh.apply_transform(tf)
+        return mesh
+    from backend.cad_vision import load_in_build_frame
+
+    return load_in_build_frame(mesh_or_path)
+
+
+def render_face_relief_sheet(
+    mesh_or_path: trimesh.Trimesh | str | Path,
+    out_png: Path,
+    *,
+    cell: int = 500,
+    clamp_mm: float = 2.5,
+) -> Path:
+    """Render a 3x2 orthographic 6-face signed-relief heatmap sheet (pure CPU, zero GPU).
+
+    Panels: Top +Z, Bottom -Z, Front -Y, Back +Y, Left -X, Right +X.
+    Colors show signed relief relative to each face's local dominant plane / smoothed baseline,
+    clamped to [-clamp_mm, +clamp_mm] (blue = recess, neutral light grey = flush, orange/red = emboss).
+    """
+    mesh = _load_mesh_for_relief(mesh_or_path)
+    out_path = Path(out_png)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cols, rows = 3, 2
+    legend_h = 56
+    img = Image.new("RGB", (cell * cols, cell * rows + legend_h), _BG)
+    draw = ImageDraw.Draw(img)
+
+    has_verts = len(mesh.vertices) > 0
+    verts = np.asarray(mesh.vertices, dtype=np.float64) if has_verts else np.zeros((0, 3), dtype=np.float64)
+
+    panel_jobs: List[Tuple[str, Tuple[int, int, int, int], float, Tuple[float, float], Tuple[float, float], float]] = []
+    for idx, (face, label) in enumerate(_RELIEF_PANEL_ORDER):
+        col, row = idx % cols, idx // cols
+        x0, y0 = col * cell + 3, row * cell + 3
+        x1, y1 = (col + 1) * cell - 3, (row + 1) * cell - 3
+        draw.rectangle((x0, y0, x1, y1), fill=_PANEL, outline=_LINE)
+        inner = (x0 + 8, y0 + 26, x1 - 8, y1 - 8)
+
+        rot, right_lbl, up_lbl, _ = VIEWS_6[face]
+        u_name, u_idx, u_sign, v_name, v_idx, v_sign, _ = _FACE_SPECS[face]
+        flip_u = float(rot[0, u_idx]) * u_sign < 0.0
+        flip_v = float(rot[1, v_idx]) * v_sign < 0.0
+        sign_u = -1.0 if flip_u else 1.0
+        sign_v = -1.0 if flip_v else 1.0
+
+        if not has_verts:
+            draw.text((x0 + 10, y0 + 7), f"{label}   ({right_lbl}/{up_lbl})", fill=_TEXT)
+            continue
+
+        u_vals = verts[:, u_idx] * u_sign
+        v_vals = verts[:, v_idx] * v_sign
+        u_min, u_max = float(u_vals.min()), float(u_vals.max())
+        v_min, v_max = float(v_vals.min()), float(v_vals.max())
+        u_span = max(u_max - u_min, 1e-3)
+        v_span = max(v_max - v_min, 1e-3)
+        u_c = 0.5 * (u_min + u_max)
+        v_c = 0.5 * (v_min + v_max)
+
+        inner_w = max(16, inner[2] - inner[0])
+        inner_h = max(16, inner[3] - inner[1])
+        px_per_mm = min(inner_w, inner_h) * 0.82 / max(u_span, v_span)
+
+        draw.text(
+            (x0 + 10, y0 + 7),
+            f"{label}  ({u_name} {u_span:.1f} x {v_name} {v_span:.1f} mm)  {right_lbl}/{up_lbl}",
+            fill=_TEXT,
+        )
+        _draw_panel_grid(
+            draw,
+            inner,
+            (u_c, v_c),
+            (sign_u, sign_v),
+            px_per_mm,
+            _nice_step(max(u_span, v_span)),
+        )
+        panel_jobs.append((face, inner, px_per_mm, (u_c, v_c), (sign_u, sign_v), max(u_span, v_span)))
+
+    canvas = np.array(img, dtype=np.uint8)
+    for face, inner, px_per_mm, (u_c, v_c), (sign_u, sign_v), _ in panel_jobs:
+        dm = _rasterize_face_depth_map(mesh, face, fixed_px_mm=1.0 / px_per_mm)
+        if dm is None:
+            continue
+        valid = dm["valid"]
+        u_grid = dm["u_grid"]
+        v_grid = dm["v_grid"]
+        depth = dm["depth"]
+
+        interior = binary_erosion(valid, iterations=1) if int(valid.sum()) > 100 else valid
+        if int(interior.sum()) < 20:
+            interior = valid
+
+        relief, _ = _compute_face_relief(
+            u_grid, v_grid, depth, valid, interior, allow_smooth_fallback=True
+        )
+        rgb = _relief_to_rgb(relief, clamp_mm=clamp_mm)
+
+        # Crisp subtle dark silhouette border so flush grey edges stand out against dark panel
+        rim = valid & ~binary_erosion(valid, iterations=1)
+        rgb[rim] = np.clip(rgb[rim].astype(np.int32) * 3 // 4, 0, 255).astype(np.uint8)
+
+        if sign_u < 0.0:
+            rgb = rgb[:, ::-1]
+            valid = valid[:, ::-1]
+            u_grid = u_grid[:, ::-1]
+        if sign_v < 0.0:
+            rgb = rgb[::-1, :]
+            valid = valid[::-1, :]
+            v_grid = v_grid[::-1, :]
+
+        ix0, iy0, ix1, iy1 = inner
+        mx, my = (ix0 + ix1) / 2.0, (iy0 + iy1) / 2.0
+        dst_x0 = int(round(mx + sign_u * (float(u_grid[0, 0]) - u_c) * px_per_mm))
+        dst_y0 = int(round(my - sign_v * (float(v_grid[0, 0]) - v_c) * px_per_mm))
+        rh, rw = rgb.shape[:2]
+
+        # Clip paste region cleanly to panel interior
+        sx0 = max(0, ix0 - dst_x0)
+        sy0 = max(0, iy0 - dst_y0)
+        sx1 = min(rw, ix1 - dst_x0)
+        sy1 = min(rh, iy1 - dst_y0)
+        if sx1 <= sx0 or sy1 <= sy0:
+            continue
+
+        dx0, dy0 = dst_x0 + sx0, dst_y0 + sy0
+        dx1, dy1 = dst_x0 + sx1, dst_y0 + sy1
+        vmask = valid[sy0:sy1, sx0:sx1]
+        roi = canvas[dy0:dy1, dx0:dx1]
+        roi[vmask] = rgb[sy0:sy1, sx0:sx1][vmask]
+        canvas[dy0:dy1, dx0:dx1] = roi
+
+    out_img = Image.fromarray(canvas)
+    _draw_relief_colorbar_legend(out_img, cell * rows, legend_h, clamp_mm=clamp_mm)
+    out_img.save(out_path, format="PNG")
+    return out_path

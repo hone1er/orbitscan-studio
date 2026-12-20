@@ -161,7 +161,7 @@ def render_reference_views(mesh_path: str | Path, out_png: Path) -> Path:
     mesh = load_in_build_frame(mesh_path)
     centre = np.asarray(mesh.bounds, dtype=np.float64).mean(axis=0)
     size = float(np.max(mesh.extents)) * 1.05
-    cell = 500
+    cell = 640
     img = Image.new("RGB", (cell * 3, cell * 2), _BG)
     for i, view in enumerate(("front", "right", "top", "back", "left", "bottom")):
         x, y = (i % 3) * cell, (i // 3) * cell

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 from typing import Tuple
 
@@ -426,3 +427,139 @@ def test_compare_cad_to_scan_returns_rigid_transform_for_rotated_part(tmp_path: 
     expected_pts = (verts @ expected_tf[:3, :3].T) + expected_tf[:3, 3]
     max_err = float(np.max(np.linalg.norm(actual_pts - expected_pts, axis=1)))
     assert max_err < 1.5, f"Expected recovered transform max vertex err < 1.5 mm, got {max_err:.3f} mm"
+
+
+# ---------------------------------------------------------------------------
+# 6. Two-Tier Fine-Detail Relief, Relief Heatmap Sheet & 640px Reference Views
+# ---------------------------------------------------------------------------
+
+def _make_fine_detail_test_housing() -> trimesh.Trimesh:
+    """Housing (60 x 44 x 30 mm) with structural pocket, shallow 0.45 mm emboss, narrow 0.60 mm slot, and 10 front ribs."""
+    mesh = trimesh.creation.box((60.0, 44.0, 30.0))
+    mesh.apply_translation((0.0, 0.0, 15.0))
+
+    # Structural top (+Z) pocket: 14 x 10 x 2.5 mm (area 140 mm2, depth -2.5 mm) at X -22..-8, Y -5..5
+    struct_pocket = trimesh.creation.box((14.0, 10.0, 4.5))
+    struct_pocket.apply_translation((-15.0, 0.0, 30.0 - 2.5 + 2.25))
+    mesh = trimesh.boolean.difference([mesh, struct_pocket], engine="manifold")
+
+    # Shallow 0.45 mm embossed bar/text proxy on top (+Z): 8.0 x 1.4 x 0.45 mm (area ~11.2 mm2) at X 8..16, Y 8..9.4
+    emboss_bar = trimesh.creation.box((8.0, 1.4, 0.45))
+    emboss_bar.apply_translation((12.0, 8.7, 30.0 + 0.45 / 2.0))
+    mesh = trimesh.boolean.union([mesh, emboss_bar], engine="manifold")
+
+    # Narrow 0.60 mm recessed slot on top (+Z): 4.0 x 1.1 x 0.60 mm (area ~4.4 mm2 < 5.0 mm2) at X 10..14, Y -10..-8.9
+    narrow_slot = trimesh.creation.box((4.0, 1.1, 2.6))
+    narrow_slot.apply_translation((12.0, -9.45, 30.0 - 0.60 + 1.3))
+    mesh = trimesh.boolean.difference([mesh, narrow_slot], engine="manifold")
+
+    # 10 distinct shallow fine features on front (-Y, Y = -22) to verify the 8-per-face cap:
+    # 5 embossed ribs (+0.45 mm) on upper row (Z = 20..24), 5 recessed slots (-0.50 mm) on lower row (Z = 6..10)
+    xs = (-20.0, -10.0, 0.0, 10.0, 20.0)
+    for i, cx in enumerate(xs):
+        rib = trimesh.creation.box((2.4 + 0.3 * i, 0.45, 4.0))
+        rib.apply_translation((cx, -22.0 - 0.45 / 2.0, 22.0))
+        mesh = trimesh.boolean.union([mesh, rib], engine="manifold")
+
+        slot = trimesh.creation.box((2.4 + 0.3 * i, 2.5, 4.0))
+        slot.apply_translation((cx, -22.0 + 0.50 - 1.25, 8.0))
+        mesh = trimesh.boolean.difference([mesh, slot], engine="manifold")
+
+    return mesh
+
+
+def test_fine_detail_tier_detects_shallow_emboss_and_narrow_slot_and_caps_at_8() -> None:
+    part = _make_fine_detail_test_housing()
+    details = cad_detail_vision.extract_detail_features(part)
+
+    top_relief = details["face_reliefs"]["top"]
+    # Structural pocket is in structural tier, while shallow emboss & narrow slot are NOT in structural tier
+    assert len(top_relief["pockets"]) == 1
+    assert top_relief["pockets"][0]["depth_mm"] < -1.5
+    assert top_relief["bosses"] == []
+
+    top_fine = top_relief["fine_details"]
+    assert top_fine, f"Expected fine details on top face, got {top_relief}"
+
+    # Shallow 0.45 mm embossed bar/text proxy caught as fine_emboss
+    embosses = [f for f in top_fine if f["kind"] == "fine_emboss"]
+    assert embosses, f"Expected fine_emboss in {top_fine}"
+    bar = embosses[0]
+    assert bar["depth_mm"] == pytest.approx(0.45, abs=0.12)
+    assert bar["area_mm2"] >= 1.5
+    assert bar["u0"] == pytest.approx(8.0, abs=1.5)
+    assert bar["u1"] == pytest.approx(16.0, abs=1.5)
+    assert bar["v0"] == pytest.approx(8.0, abs=1.5)
+    assert bar["v1"] == pytest.approx(9.4, abs=1.5)
+
+    # Narrow 0.60 mm recessed slot caught as fine_recess (missed by structural 0.8 mm / 5.0 mm2)
+    recesses = [f for f in top_fine if f["kind"] == "fine_recess"]
+    assert recesses, f"Expected fine_recess in {top_fine}"
+    slot = next((r for r in recesses if r["u0"] > 5.0 and r["v1"] < -5.0), None)
+    assert slot is not None, f"Expected narrow slot around X 10..14, Y -10..-8.9 in {recesses}"
+    assert slot["depth_mm"] == pytest.approx(-0.60, abs=0.15)
+    assert slot["area_mm2"] >= 1.5
+    # Structural pocket at X -22..-8 must NOT be duplicated in fine_details
+    assert not any(r["u1"] < -2.0 for r in recesses), f"Structural pocket leaked into fine_recess: {recesses}"
+
+    # Front face has 10 fine features -> capped to top 8
+    front_fine = details["face_reliefs"]["front"]["fine_details"]
+    assert len(front_fine) == 8, f"Expected 8 capped fine features on front face, got {len(front_fine)}"
+    assert all(f["kind"] in {"fine_recess", "fine_emboss"} for f in front_fine)
+
+    # format_detail_features concisely exposes both structural and fine-detail tags
+    formatted = cad_detail_vision.format_detail_features(details)
+    assert "pocket:" in formatted
+    assert "fine_emboss:" in formatted
+    assert "fine_recess:" in formatted
+
+
+def test_render_face_relief_sheet_outputs_valid_png_fast_and_shows_relief_colors(tmp_path: Path) -> None:
+    part = _make_fine_detail_test_housing()
+    stl_path = tmp_path / "fine_housing.stl"
+    part.export(stl_path)
+
+    out_png = tmp_path / "nested" / "face_relief_sheet.png"
+    t0 = time.perf_counter()
+    res = cad_detail_vision.render_face_relief_sheet(stl_path, out_png)
+    elapsed = time.perf_counter() - t0
+
+    assert res == out_png and out_png.is_file()
+    assert out_png.stat().st_size > 10_000
+    assert elapsed < 1.5, f"render_face_relief_sheet took {elapsed:.3f}s (target < 1.5s)"
+
+    with Image.open(out_png) as img:
+        assert img.format == "PNG"
+        assert img.mode in ("RGB", "RGBA")
+        assert img.size == (500 * 3, 500 * 2 + 56)
+        arr = np.asarray(img.convert("RGB"), dtype=np.int16)
+
+    # Inspect Top +Z panel (row 0, col 0) interior for blue recess, warm emboss, flush grey, and dark background
+    top_panel = arr[30:490, 10:490, :]
+    r, g, b = top_panel[:, :, 0], top_panel[:, :, 1], top_panel[:, :, 2]
+    blue_px = int(np.sum((b > r + 25) & (b > 120)))
+    warm_px = int(np.sum((r > b + 25) & (r > 150)))
+    flush_px = int(np.sum((r > 190) & (g > 190) & (b > 190) & (np.abs(r - b) < 25)))
+    assert blue_px > 200, f"Expected blue recess pixels in Top +Z panel, got {blue_px}"
+    assert warm_px > 40, f"Expected warm orange/red emboss pixels in Top +Z panel, got {warm_px}"
+    assert flush_px > 5_000, f"Expected neutral light grey flush pixels in Top +Z panel, got {flush_px}"
+
+    # Direct Trimesh input works identically
+    out_png_mesh = tmp_path / "face_relief_from_mesh.png"
+    res2 = cad_detail_vision.render_face_relief_sheet(part, out_png_mesh)
+    assert res2 == out_png_mesh and out_png_mesh.is_file()
+    with Image.open(out_png_mesh) as img2:
+        assert img2.size == (1500, 1056)
+
+
+def test_render_reference_views_uses_640px_cells(tmp_path: Path) -> None:
+    box = trimesh.creation.box((50.0, 30.0, 20.0))
+    stl_path = tmp_path / "box.stl"
+    box.export(stl_path)
+
+    out_png = tmp_path / "ref_views.png"
+    res = cad_vision.render_reference_views(stl_path, out_png)
+    assert res == out_png and out_png.is_file()
+    with Image.open(out_png) as img:
+        assert img.size == (640 * 3, 640 * 2)
+        assert img.size == (1920, 1280)
