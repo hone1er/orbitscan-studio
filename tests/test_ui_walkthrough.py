@@ -1753,3 +1753,21 @@ assert.ok(els.cadNotes.value.includes("Back 2.10 mm, Top 0.90 mm"));
 """)
 
 
+
+
+def test_cad_run_button_is_the_wide_main_action_and_the_local_check_says_what_it_does() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    actions = html.split('<div class="cad-run-actions">', 1)[1].split("</div>", 1)[0]
+    run, inspect = re.findall(r"<button[^>]*>[^<]*</button>", actions)
+    assert 'id="btnRunCadAgent" class="accent-cta"' in run and "✨ AI Mesh → CAD" in run
+    assert 'id="btnAnalyzeMesh" class="ghost"' in inspect and "🔍 Inspect Scan Only (Local, No AI)" in inspect
+    assert "nowrap" not in actions and "style=" not in actions
+    # One button per line, and long labels wrap inside the button
+    assert re.search(r"\.cad-run-actions \{ display: grid; gap: \d+px; \}", html)
+    css = re.search(r"\.cad-run-actions button \{([^}]*)\}", html)
+    assert css
+    for rule in ("width: 100%", "white-space: normal", "overflow-wrap: anywhere"):
+        assert rule in css.group(1)
+    # No text still uses the old name, and the results panel it points to exists
+    assert "Analyze Mesh" not in html
+    assert html.count("<span>Pipeline Progress, Visual Comparison &amp; Exports</span>") == 1

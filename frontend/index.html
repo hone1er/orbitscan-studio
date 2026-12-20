@@ -969,6 +969,13 @@
       70% { box-shadow: 0 0 0 9px rgba(34, 211, 238, 0); }
       100% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0); }
     }
+    .cad-run-actions { display: grid; gap: 10px; }
+    .cad-run-actions button {
+      width: 100%; min-width: 0; white-space: normal; text-align: center; line-height: 1.25; overflow-wrap: anywhere;
+    }
+    .cad-run-help {
+      display: flex; flex-direction: column; gap: 10px; font-size: 11.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere;
+    }
     #cadAnalysisSummary { display: block !important; line-height: 1.55; }
     .cad-adapter-card:hover { border-color: var(--border-hi); }
     .cad-adapter-card.selected {
@@ -2517,12 +2524,12 @@
             <span><b>Independent Reviewer Gate</b> — fresh reviewer audits renders, QA &amp; hashes before final export</span>
           </label>
 
-          <div class="row" style="align-items:stretch;">
-            <button type="button" id="btnAnalyzeMesh" class="primary" style="white-space:nowrap;">Analyze Mesh</button>
-            <button type="button" id="btnRunCadAgent" class="accent-cta" style="white-space:nowrap;">✨ AI Mesh → CAD</button>
+          <div class="cad-run-actions">
+            <button type="button" id="btnRunCadAgent" class="accent-cta">✨ AI Mesh → CAD</button>
+            <button type="button" id="btnAnalyzeMesh" class="ghost" aria-describedby="cadInspectHelp">🔍 Inspect Scan Only (Local, No AI)</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:5px;">
-            <div><b>Analyze Mesh</b> runs deterministic <code>trimesh</code> inspection, cross-sections, feature detection, printability QA, and 4-view renders locally in seconds.</div>
+          <div class="cad-run-help">
+            <div id="cadInspectHelp"><b>Inspect Scan Only</b> is an optional quick check on your Mac that uses <b>no AI credits</b>. It measures the part, finds holes, checks if it will print well, and draws a 4-view preview. Results appear in the <b>Pipeline Progress</b> panel. The AI run does this check for you automatically.</div>
             <div id="cadExecModeHint" style="display:none;"></div>
           </div>
         </div>
@@ -2592,7 +2599,7 @@
             </div>
 
             <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
-              Click <b>Analyze Mesh</b> or <b>Run AI Mesh → CAD</b> to inspect features, cross-sections, printability, and parametric rebuild outputs.
+              Your results appear here. <b>✨ AI Mesh → CAD</b> checks the scan and rebuilds it as an editable CAD model. To see only the size, holes, printability and a 4-view preview first, choose <b>🔍 Inspect Scan Only</b>. It uses no AI credits.
             </div>
 
             <div id="cadPerFaceBox" class="panel-sub cad-per-face-box" style="display:none;">
@@ -4743,6 +4750,8 @@
     document.getElementById("tabBtnCadAgent").addEventListener("click", () => switchTab("cad-agent"));
     document.getElementById("tabBtnExtensions").addEventListener("click", () => switchTab("extensions"));
 
+    const cadSummaryPlaceholder = document.getElementById("cadAnalysisSummary").innerHTML;
+
     /** Empty the CAD progress panel. The open project's own job, if any, is attached by fetchCadAgentStatus(). */
     function resetCadJobPanel() {
       stopCadAgentJobPoll();
@@ -4760,7 +4769,7 @@
       document.getElementById("viewportRevisingBadge").style.display = "none";
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
-        sumEl.innerHTML = `Ready. Click <b>Analyze Mesh</b> for a fast 4-view inspection or <b>✨ AI Mesh → CAD</b> to start the full parametric rebuild.`;
+        sumEl.innerHTML = cadSummaryPlaceholder;
       }
       const t3Box = document.getElementById("cadT3DetailBox");
       if (t3Box) { t3Box.style.display = "none"; t3Box.innerHTML = ""; }
@@ -13242,7 +13251,7 @@
       }
     });
 
-    document.getElementById("btnAnalyzeMesh").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Analyzing…", async () => {
+    document.getElementById("btnAnalyzeMesh").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Inspecting…", async () => {
       const sid = currentSession?.id;
       if (!sid) return;
       renderCadStageTrack("inspect", "running");
@@ -13256,8 +13265,8 @@
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
         renderCadStageTrack("inspect", "error");
-        document.getElementById("cadJobLog").textContent = `Analysis failed: ${err.detail || res.statusText}`;
-        showToast("Mesh analysis failed", err.detail || res.statusText, "error");
+        document.getElementById("cadJobLog").textContent = `Scan inspection failed: ${err.detail || res.statusText}`;
+        showToast("Scan inspection failed", err.detail || res.statusText, "error");
         return;
       }
       const out = await res.json();
@@ -13294,7 +13303,7 @@
         circular_features: holes,
         printability_grade: qa.grade || (qa.watertight ? "pass" : "warn"),
       }, null, 2);
-      showToast("Mesh analysis complete", "Features, cross-sections, printability QA, and 4-view render ready.", "ok");
+      showToast("Scan inspection complete", "Size, holes, printability and the 4-view preview are in the Pipeline Progress panel.", "ok");
     }));
 
     const CAD_GOAL_HINTS = {
