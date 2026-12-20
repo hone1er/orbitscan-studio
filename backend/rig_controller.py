@@ -20,6 +20,8 @@ import asyncio
 from datetime import datetime
 import ipaddress
 import os
+import socket
+import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import urllib.parse
@@ -34,6 +36,64 @@ from backend.tls_certs import detect_lan_ip
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _norm_mdns_host(name: Optional[str]) -> str:
+    host = str(name or "").strip().lower().rstrip(".")
+    if host.endswith(".local"):
+        host = host[:-6]
+    return host
+
+
+def _replace_url_host(raw_url: str, new_host: str) -> str:
+    parsed = urllib.parse.urlparse(raw_url)
+    port = parsed.port
+    host_part = f"[{new_host}]" if ":" in new_host and not new_host.startswith("[") else new_host
+    netloc = f"{host_part}:{port}" if port is not None else host_part
+    return urllib.parse.urlunparse(parsed._replace(netloc=netloc))
+
+
+async def _resolve_local_ipv4(hostname: str, timeout_s: float = 0.8) -> Optional[str]:
+    """Resolve a `.local` mDNS hostname to IPv4 in a daemon thread with a hard timeout."""
+    clean_host = str(hostname or "").strip().rstrip(".")
+    if not clean_host.lower().endswith(".local"):
+        return None
+    loop = asyncio.get_running_loop()
+    done = asyncio.Event()
+    result: Dict[str, Optional[str]] = {"ip": None}
+
+    def _lookup() -> None:
+        try:
+            infos = socket.getaddrinfo(clean_host, None, socket.AF_INET, socket.SOCK_STREAM)
+            for info in infos:
+                candidate = info[4][0]
+                try:
+                    ip_obj = ipaddress.IPv4Address(candidate)
+                except ValueError:
+                    continue
+                if (
+                    not ip_obj.is_loopback
+                    and not ip_obj.is_link_local
+                    and not ip_obj.is_multicast
+                    and not ip_obj.is_unspecified
+                ):
+                    result["ip"] = str(ip_obj)
+                    break
+        except OSError:
+            pass
+        finally:
+            try:
+                loop.call_soon_threadsafe(done.set)
+            except RuntimeError:
+                pass
+
+    t = threading.Thread(target=_lookup, name="orbitscan-mdns-resolve", daemon=True)
+    t.start()
+    try:
+        await asyncio.wait_for(done.wait(), timeout=max(0.1, float(timeout_s)))
+    except asyncio.TimeoutError:
+        return None
+    return result["ip"]
 
 
 class RigNotHomedError(RuntimeError):
@@ -280,16 +340,79 @@ class RigController:
 
         try:
             client = self._get_client()
-            t0 = time.perf_counter()
-            # Probe GET /status unauthenticated first so we never send ORBITSCAN_RIG_TOKEN
-            # to an unverified host before confirming it is a genuine OrbitScan ESP32 rig.
-            resp = await client.get(f"{clean}/status", timeout=4.0)
-            resp.raise_for_status()
-            self.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            data = resp.json()
-            if not self._is_valid_rig_status(data):
-                raise RuntimeError("Host did not return a valid OrbitScan ESP32 rig status payload")
+            parsed_target = urllib.parse.urlparse(clean)
+            target_port = parsed_target.port
+            is_local_mdns = bool(target_host and target_host.rstrip(".").endswith(".local"))
 
+            async def _fetch_status(candidate_url: str) -> Tuple[Dict[str, Any], float]:
+                t0 = time.perf_counter()
+                # Probe GET /status unauthenticated first so we never send ORBITSCAN_RIG_TOKEN
+                # to an unverified host before confirming it is a genuine OrbitScan ESP32 rig.
+                resp = await client.get(f"{candidate_url}/status", timeout=4.0)
+                resp.raise_for_status()
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                payload = resp.json()
+                if not self._is_valid_rig_status(payload):
+                    raise RuntimeError("Host did not return a valid OrbitScan ESP32 rig status payload")
+                return payload, lat
+
+            probe_url = clean
+            data: Optional[Dict[str, Any]] = None
+            latency_ms = 0.0
+            first_exc: Optional[Exception] = None
+
+            if is_local_mdns:
+                resolved_ip = await _resolve_local_ipv4(target_host or "", timeout_s=0.8)
+                if resolved_ip:
+                    probe_url = self._normalize_rig_url(_replace_url_host(clean, resolved_ip))
+                    try:
+                        data, latency_ms = await _fetch_status(probe_url)
+                    except Exception as exc:
+                        first_exc = exc
+                else:
+                    first_exc = RuntimeError(f"Could not resolve mDNS hostname {target_host}")
+            else:
+                data, latency_ms = await _fetch_status(probe_url)
+
+            if data is None:
+                can_fallback = (
+                    is_local_mdns
+                    and parsed_target.scheme == "http"
+                    and target_port in (None, 80)
+                )
+                if not can_fallback:
+                    assert first_exc is not None
+                    raise first_exc
+                want_host = _norm_mdns_host(target_host)
+                disc = await self.discover_rigs(scan_lan=True, timeout_s=0.65, include_mdns=False)
+                matched = next(
+                    (
+                        r
+                        for r in (disc.get("rigs") or [])
+                        if _norm_mdns_host(r.get("hostname")) == want_host
+                    ),
+                    None,
+                )
+                if not matched or not matched.get("url"):
+                    assert first_exc is not None
+                    raise first_exc
+                fallback_url = self._normalize_rig_url(str(matched["url"]))
+                fb_data, fb_latency = await _fetch_status(fallback_url)
+                if _norm_mdns_host(fb_data.get("hostname")) != want_host:
+                    raise RuntimeError(
+                        f"Discovered rig at {fallback_url} reported hostname {fb_data.get('hostname')!r}, "
+                        f"expected {target_host!r}"
+                    )
+                probe_url = fallback_url
+                data = fb_data
+                latency_ms = fb_latency
+
+            clean = probe_url
+            resolved_host = (urllib.parse.urlparse(clean).hostname or "").strip().lower() or None
+            if token is not None and self._auth_token:
+                self._auth_token_host = resolved_host
+
+            self.latency_ms = latency_ms
             self.url = clean
             self.saved_url = clean
             self.connected = True
@@ -304,7 +427,7 @@ class RigController:
             if studio_callback_url:
                 try:
                     cfg_payload: Dict[str, Any] = {"studio_callback_url": studio_callback_url}
-                    if self._auth_token and self._auth_token_host and target_host == self._auth_token_host:
+                    if self._auth_token and self._auth_token_host and resolved_host == self._auth_token_host:
                         cfg_payload["auth_token"] = self._auth_token
                     cfg_resp = await client.post(
                         f"{clean}/config",
@@ -695,6 +818,7 @@ class RigController:
         extra_urls: Optional[List[str]] = None,
         scan_lan: bool = True,
         timeout_s: float = 0.55,
+        include_mdns: bool = True,
     ) -> Dict[str, Any]:
         """Auto-discover OrbitScan ESP32 rigs on the local network (saved URL, mDNS, + bounded /24 scan)."""
         t_start = time.perf_counter()
@@ -715,6 +839,10 @@ class RigController:
                 return
             if norm.startswith("mock://") or norm in seen_urls:
                 return
+            if not include_mdns:
+                host = (urllib.parse.urlparse(norm).hostname or "").strip().lower().rstrip(".")
+                if host.endswith(".local"):
+                    return
             seen_urls.add(norm)
             candidates.append(norm)
 
@@ -722,8 +850,9 @@ class RigController:
             _add_candidate(self.url)
         if self.saved_url and not self.saved_url.startswith("mock://"):
             _add_candidate(self.saved_url)
-        _add_candidate(os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local"))
-        _add_candidate("http://orbitscan-rig.local")
+        if include_mdns:
+            _add_candidate(os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local"))
+            _add_candidate("http://orbitscan-rig.local")
         for u in extra_urls or []:
             _add_candidate(u)
 
@@ -748,11 +877,22 @@ class RigController:
 
         async def _probe(client: httpx.AsyncClient, base_url: str) -> None:
             async with sem:
+                probe_url = base_url
+                try:
+                    p = urllib.parse.urlparse(base_url)
+                    host = (p.hostname or "").strip().lower().rstrip(".")
+                    if host.endswith(".local"):
+                        resolved_ip = await _resolve_local_ipv4(host, timeout_s=min(timeout_s, 0.5))
+                        if not resolved_ip:
+                            return
+                        probe_url = self._normalize_rig_url(_replace_url_host(base_url, resolved_ip))
+                except ValueError:
+                    return
                 t0 = time.perf_counter()
                 try:
                     # Never send X-OrbitScan-Token during LAN discovery sweeps!
                     resp = await asyncio.wait_for(
-                        client.get(f"{base_url}/status", timeout=timeout_s),
+                        client.get(f"{probe_url}/status", timeout=timeout_s),
                         timeout=timeout_s + 0.2,
                     )
                     if resp.status_code != 200:
@@ -762,7 +902,7 @@ class RigController:
                         return
                     latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                     discovered.append({
-                        "url": base_url,
+                        "url": probe_url,
                         "hostname": data.get("hostname") or "orbitscan-rig.local",
                         "ip": data.get("ip"),
                         "fw_version": str(data.get("fw_version") or "unknown"),

@@ -398,3 +398,126 @@ def test_rig_discover_never_leaks_rig_token(monkeypatch: pytest.MonkeyPatch) -> 
     for hdrs in seen_headers:
         assert "X-OrbitScan-Token" not in hdrs
         assert "Authorization" not in hdrs
+
+
+def test_connect_local_mdns_falls_back_to_lan_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend import rig_controller
+
+    rig = rig_controller.RigController()
+    seen_urls: list[str] = []
+
+    async def _no_mdns(hostname: str, timeout_s: float = 0.8) -> str | None:
+        return None
+
+    async def _fake_discover(*, extra_urls=None, scan_lan=True, timeout_s=0.55, include_mdns=True):
+        assert include_mdns is False
+        assert scan_lan is True
+        return {
+            "scanned_count": 254,
+            "elapsed_ms": 12,
+            "rigs": [
+                {
+                    "url": "http://192.168.10.121",
+                    "hostname": "orbitscan-rig.local",
+                    "ip": "192.168.10.121",
+                    "fw_version": "0.2.0",
+                    "motor_type": "NEMA17",
+                }
+            ],
+        }
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if request.url.host == "192.168.10.121":
+            return httpx.Response(
+                200,
+                json={
+                    "online": True,
+                    "fw_version": "0.2.0",
+                    "hostname": "orbitscan-rig.local",
+                    "motor_type": "NEMA17",
+                    "rig_profile": "xl_450",
+                    "elev_mode": "stepper",
+                    "elevation_gear_ratio": 20.0,
+                    "ip": "192.168.10.121",
+                },
+            )
+        raise httpx.ConnectError("mDNS failed", request=request)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(rig_controller, "_resolve_local_ipv4", _no_mdns)
+    monkeypatch.setattr(rig, "discover_rigs", _fake_discover)
+    monkeypatch.setattr(rig_controller.httpx, "AsyncClient", lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(_handler), **kw))
+
+    st = asyncio.run(rig.connect("http://orbitscan-rig.local"))
+    assert rig.connected is True
+    assert rig.url == "http://192.168.10.121"
+    assert rig.hostname == "orbitscan-rig.local"
+    assert st["rig_profile"] == "xl_450"
+    assert seen_urls == ["http://192.168.10.121/status"]
+
+
+def test_connect_local_mdns_uses_fast_ipv4_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend import rig_controller
+
+    rig = rig_controller.RigController()
+    seen_urls: list[str] = []
+
+    async def _fast_mdns(hostname: str, timeout_s: float = 0.8) -> str | None:
+        assert hostname == "orbitscan-rig.local"
+        return "192.168.10.121"
+
+    async def _fail_discover(**kwargs):
+        raise AssertionError("discover_rigs must not be called when fast IPv4 resolve succeeds")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "online": True,
+                "fw_version": "0.2.0",
+                "hostname": "orbitscan-rig.local",
+                "rig_profile": "xl_450",
+                "ip": "192.168.10.121",
+            },
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(rig_controller, "_resolve_local_ipv4", _fast_mdns)
+    monkeypatch.setattr(rig, "discover_rigs", _fail_discover)
+    monkeypatch.setattr(rig_controller.httpx, "AsyncClient", lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(_handler), **kw))
+
+    asyncio.run(rig.connect("http://orbitscan-rig.local"))
+    assert rig.connected is True
+    assert rig.url == "http://192.168.10.121"
+    assert seen_urls == ["http://192.168.10.121/status"]
+
+
+def test_connect_local_mdns_fallback_rejects_mismatched_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend import rig_controller
+
+    rig = rig_controller.RigController()
+
+    async def _no_mdns(hostname: str, timeout_s: float = 0.8) -> str | None:
+        return None
+
+    async def _fake_discover(*, extra_urls=None, scan_lan=True, timeout_s=0.55, include_mdns=True):
+        return {
+            "scanned_count": 254,
+            "elapsed_ms": 12,
+            "rigs": [
+                {
+                    "url": "http://192.168.10.199",
+                    "hostname": "other-rig.local",
+                    "ip": "192.168.10.199",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(rig_controller, "_resolve_local_ipv4", _no_mdns)
+    monkeypatch.setattr(rig, "discover_rigs", _fake_discover)
+
+    with pytest.raises(RuntimeError, match="orbitscan-rig.local"):
+        asyncio.run(rig.connect("http://orbitscan-rig.local"))
+    assert rig.connected is False
