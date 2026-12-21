@@ -41,6 +41,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <Wire.h>
 #include <atomic>
 #include <esp_system.h>
 #include <math.h>
@@ -106,7 +107,20 @@ static constexpr float TURNTABLE_MIN_DEG = -36000.0f;
 static constexpr float TURNTABLE_MAX_DEG =  36000.0f;
 static constexpr float STEP_DELTA_MAX_DEG = 3600.0f;
 
-// GPIO Pin Assignments (ESP32-WROOM-32; avoids strapping 0/5/12/15, SPI flash 6-11, and input-only 34-39.
+// Smooth zero-jerk cosine-v^2 S-curve turntable motion parameters
+// NEMA 17 (16,400 usteps/rev = 45.556 steps/deg): <= 0.136 g at 450 mm XL rim, 3s idle hold avoids backlash snap
+static constexpr float         TT_NEMA_V_MIN_DEG_S   = 14.0f;
+static constexpr float         TT_NEMA_V_CRUISE_DEG_S = 100.0f;
+static constexpr float         TT_NEMA_A_MAX_DEG_S2  = 340.0f;
+static constexpr unsigned long TT_NEMA_COIL_HOLD_MS  = 3000UL;
+// 28BYJ-48 (20,888.34 half-steps/rev = 58.02 steps/deg): stay safely inside pull-in/pull-out torque
+static constexpr float         TT_28BYJ_V_MIN_DEG_S   = 5.0f;
+static constexpr float         TT_28BYJ_V_CRUISE_DEG_S = 12.0f;
+static constexpr float         TT_28BYJ_A_MAX_DEG_S2  = 35.0f;
+
+// GPIO Pin Assignments (ESP32-WROOM-32; avoids strapping 0/12/15, SPI flash 6-11, and input-only 34-39.
+// Optional 1602 I2C LCD uses GPIO 4 (SDA) & GPIO 5 (SCL) via a BSS138 3.3V<->5V level shifter — GPIO 5's
+// default boot strapping state is HIGH, matching I2C idle HIGH.
 // Note: GPIO 13/14/25/26/27 are ADC2 pins used strictly as digital I/O here, safe alongside Wi-Fi.
 // GPIO 14 emits a brief boot PWM burst on some DevKitC boards — harmless for pulled-up switch input;
 // NEVER move ELEV_EN onto GPIO 12 or 14! Use ESP32-WROOM-32, not WROVER, as WROVER uses GPIO 16/17.)
@@ -131,6 +145,17 @@ static constexpr int PIN_TMC_EN = 23;
 
 // 4-LED Photometric Stereo Ring Pins (Top=0, Right=1, Bottom=2, Left=3 — via 2N2222A / logic MOSFET drivers)
 static constexpr int PIN_LEDS[4] = {16, 17, 19, 21};
+
+// Optional 1602 (16x2) I2C Character LCD (PCF8574 0x27 / PCF8574A 0x3F — auto-detected at boot!)
+// GPIO 5 boot strapping default is HIGH, matching I2C idle HIGH.
+// IMPORTANT: Standard 1602 backpacks have 4.7 kOhm pull-ups tied to 5V VCC -> ALWAYS wire SDA/SCL
+// through a BSS138 3.3V<->5V bi-directional I2C level shifter (never feed 5V pull-ups to ESP32 GPIOs!).
+static constexpr int PIN_LCD_SDA = 4;
+static constexpr int PIN_LCD_SCL = 5;
+static constexpr uint8_t LCD_I2C_ADDR_PCF8574A = 0x3F;
+static constexpr uint8_t LCD_I2C_ADDR_PCF8574  = 0x27;
+static constexpr unsigned long LCD_MIN_UPDATE_MS = 200UL;
+static constexpr float LCD_OVERRIDE_TTL_MAX_S = 3600.0f;
 
 // Elevation Arm Mechanical Bounds & Exact Servo Microsecond Calibration
 static constexpr float ARM_MIN_DEG  = 15.0f;
@@ -201,6 +226,9 @@ static long          g_targetSteps = 0;
 static long          g_moveStartSteps = 0;
 static unsigned long g_lastStepUs = 0;
 static bool          g_stepperMoving = false;
+static unsigned long g_ttNextStepIntervalUs = 1500UL;
+static bool          g_ttCoilHoldPending = false;
+static unsigned long g_ttCoilReleaseAtMs = 0;
 
 // Elevation arm state (shared across servo & planetary NEMA 17 stepper modes)
 static float         g_armDeg = ARM_PARK_DEG;
@@ -259,6 +287,28 @@ static bool          g_blinkPinState = false;
 static bool          g_pendingReboot = false;
 static unsigned long g_rebootAtMs = 0;
 
+// Optional 1602 I2C LCD state (zero I2C writes performed when g_lcdDetected == false!)
+static bool          g_lcdDetected = false;
+static uint8_t       g_lcdAddr = 0x00;
+static bool          g_lcdBacklight = true;
+static bool          g_lcdDisplayedBacklight = true;
+static char          g_lcdDesired[2][17] = {"                ", "                "};
+static char          g_lcdDisplayed[2][17] = {"", ""};
+static bool          g_lcdDirty = false;
+static unsigned long g_lcdLastWriteMs = 0UL;
+
+// External POST /display override state
+static bool          g_lcdOverrideActive = false;
+static bool          g_lcdOverrideHasExpiry = false;
+static unsigned long g_lcdOverrideUntilMs = 0UL;
+static bool          g_lcdOverrideBacklight = true;
+static char          g_lcdOverrideLines[2][17] = {"                ", "                "};
+
+// Short-lived local event banner (E-Stop, physical button trigger)
+static bool          g_lcdBannerActive = false;
+static unsigned long g_lcdBannerUntilMs = 0UL;
+static char          g_lcdBannerLines[2][17] = {"                ", "                "};
+
 static const uint8_t HALF_STEP_SEQ[8][4] = {
     {1, 0, 0, 0}, {1, 1, 0, 0}, {0, 1, 0, 0}, {0, 1, 1, 0},
     {0, 0, 1, 0}, {0, 0, 1, 1}, {0, 0, 0, 1}, {1, 0, 0, 1},
@@ -281,6 +331,11 @@ bool startArmMove(float targetDeg, float degPerSec = 24.0f);
 bool startArmProbe(float deltaDeg);
 void startElevationHoming();
 void startTurntableMove(float targetDeg);
+void lcdInit();
+void lcdShowImmediate(const char* line1, const char* line2);
+void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durationMs, bool clearOverride);
+void lcdService();
+void handleDisplay();
 // ================================================================
 
 static void lockState() {
@@ -404,6 +459,234 @@ static inline bool isHomeSwitchTriggered() {
   return !g_homeSwStable;  // Active-LOW (COM -> GND, NO -> GPIO 14)
 }
 
+static inline bool isMotionActive() {
+  return (g_stepperMoving || g_armMoving || g_homePhase != HOME_IDLE || g_elevProbeActive);
+}
+
+// ===================== OPTIONAL 1602 I2C CHARACTER LCD (PCF8574 / PCF8574A) =====================
+// Standard HD44780 4-bit backpack pinout: P0=RS, P1=RW, P2=E, P3=BL, P4..P7=D4..D7
+static constexpr uint8_t LCD_BIT_RS = 0x01;
+static constexpr uint8_t LCD_BIT_EN = 0x04;
+static constexpr uint8_t LCD_BIT_BL = 0x08;
+
+static void sanitizeLcdLine(const char* src, char dst[17]) {
+  size_t outIdx = 0;
+  if (src != nullptr) {
+    for (size_t i = 0; src[i] != '\0' && outIdx < 16; i++) {
+      uint8_t c = static_cast<uint8_t>(src[i]);
+      dst[outIdx++] = (c >= 0x20 && c <= 0x7E) ? static_cast<char>(c) : ' ';
+    }
+  }
+  while (outIdx < 16) {
+    dst[outIdx++] = ' ';
+  }
+  dst[16] = '\0';
+}
+
+static bool probeI2cAddress(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return (Wire.endTransmission() == 0);
+}
+
+static void lcdExpanderWrite(uint8_t data) {
+  if (!g_lcdDetected) return;
+  uint8_t bl = g_lcdBacklight ? LCD_BIT_BL : 0x00;
+  Wire.beginTransmission(g_lcdAddr);
+  Wire.write(data | bl);
+  Wire.endTransmission();
+}
+
+static void lcdPulseEnable(uint8_t data) {
+  lcdExpanderWrite(data | LCD_BIT_EN);
+  delayMicroseconds(1);
+  lcdExpanderWrite(data & static_cast<uint8_t>(~LCD_BIT_EN));
+  delayMicroseconds(50);
+}
+
+static void lcdWrite4Bits(uint8_t nibbleWithCtrl) {
+  lcdExpanderWrite(nibbleWithCtrl);
+  lcdPulseEnable(nibbleWithCtrl);
+}
+
+static void lcdSend(uint8_t value, uint8_t mode) {
+  uint8_t highNibble = static_cast<uint8_t>(value & 0xF0) | mode;
+  uint8_t lowNibble = static_cast<uint8_t>((value << 4) & 0xF0) | mode;
+  lcdWrite4Bits(highNibble);
+  lcdWrite4Bits(lowNibble);
+}
+
+static void lcdCommand(uint8_t cmd) {
+  lcdSend(cmd, 0x00);
+}
+
+static void lcdWriteChar(char ch) {
+  lcdSend(static_cast<uint8_t>(ch), LCD_BIT_RS);
+}
+
+static void lcdSetDesired(const char* line1, const char* line2, bool backlight) {
+  char clean1[17];
+  char clean2[17];
+  sanitizeLcdLine(line1, clean1);
+  sanitizeLcdLine(line2, clean2);
+  if (strcmp(clean1, g_lcdDesired[0]) != 0 ||
+      strcmp(clean2, g_lcdDesired[1]) != 0 ||
+      backlight != g_lcdBacklight) {
+    memcpy(g_lcdDesired[0], clean1, 17);
+    memcpy(g_lcdDesired[1], clean2, 17);
+    g_lcdBacklight = backlight;
+    g_lcdDirty = true;
+  }
+}
+
+static void lcdFlushNow() {
+  if (!g_lcdDetected) return;
+  bool row0Changed = (strcmp(g_lcdDesired[0], g_lcdDisplayed[0]) != 0);
+  bool row1Changed = (strcmp(g_lcdDesired[1], g_lcdDisplayed[1]) != 0);
+  bool blChanged = (g_lcdBacklight != g_lcdDisplayedBacklight);
+
+  if (row0Changed) {
+    lcdCommand(0x80);
+    for (int i = 0; i < 16; i++) {
+      lcdWriteChar(g_lcdDesired[0][i]);
+    }
+    memcpy(g_lcdDisplayed[0], g_lcdDesired[0], 17);
+  }
+  if (row1Changed) {
+    lcdCommand(0xC0);
+    for (int i = 0; i < 16; i++) {
+      lcdWriteChar(g_lcdDesired[1][i]);
+    }
+    memcpy(g_lcdDisplayed[1], g_lcdDesired[1], 17);
+  }
+  if (blChanged && !row0Changed && !row1Changed) {
+    lcdExpanderWrite(0x00);
+  }
+  g_lcdDisplayedBacklight = g_lcdBacklight;
+  g_lcdDirty = false;
+  g_lcdLastWriteMs = millis();
+}
+
+void lcdShowImmediate(const char* line1, const char* line2) {
+  // Only flush immediately when no stepper/homing motion is active!
+  if (!g_lcdDetected || isMotionActive()) return;
+  lcdSetDesired(line1, line2, true);
+  if (g_lcdDirty) {
+    lcdFlushNow();
+  }
+}
+
+void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durationMs, bool clearOverride) {
+  if (clearOverride) {
+    g_lcdOverrideActive = false;
+    g_lcdOverrideHasExpiry = false;
+  }
+  sanitizeLcdLine(line1, g_lcdBannerLines[0]);
+  sanitizeLcdLine(line2, g_lcdBannerLines[1]);
+  g_lcdBannerActive = true;
+  g_lcdBannerUntilMs = millis() + durationMs;
+  g_lcdDirty = true;
+}
+
+void lcdInit() {
+  g_lcdDetected = false;
+  g_lcdAddr = 0x00;
+
+  Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL);
+  Wire.setClock(100000);
+  Wire.setTimeOut(20);  // Short timeout so a loose SDA/SCL wire never stalls setup() or loop()
+
+  if (probeI2cAddress(LCD_I2C_ADDR_PCF8574A)) {
+    g_lcdAddr = LCD_I2C_ADDR_PCF8574A;
+    g_lcdDetected = true;
+  } else if (probeI2cAddress(LCD_I2C_ADDR_PCF8574)) {
+    g_lcdAddr = LCD_I2C_ADDR_PCF8574;
+    g_lcdDetected = true;
+  }
+
+  if (!g_lcdDetected) {
+    Serial.printf("[LCD] No 1602 I2C display detected on SDA=GPIO%d, SCL=GPIO%d (probed 0x3F, 0x27).\n",
+                  PIN_LCD_SDA, PIN_LCD_SCL);
+    return;
+  }
+
+  g_lcdBacklight = true;
+  g_lcdDisplayedBacklight = true;
+  g_lcdDisplayed[0][0] = '\0';
+  g_lcdDisplayed[1][0] = '\0';
+
+  // Standard HD44780 4-bit initialization sequence
+  delay(40);
+  lcdExpanderWrite(0x00);
+  delay(10);
+  lcdWrite4Bits(0x30);
+  delayMicroseconds(4500);
+  lcdWrite4Bits(0x30);
+  delayMicroseconds(4500);
+  lcdWrite4Bits(0x30);
+  delayMicroseconds(150);
+  lcdWrite4Bits(0x20);  // Switch to 4-bit bus mode
+
+  lcdCommand(0x28);  // 4-bit, 2 lines, 5x8 font
+  lcdCommand(0x0C);  // Display ON, cursor OFF, blink OFF
+  lcdCommand(0x01);  // Clear display
+  delay(2);
+  lcdCommand(0x06);  // Entry mode: increment, no display shift
+
+  Serial.printf("[LCD] Detected 1602 I2C display at 0x%02X (SDA=GPIO%d, SCL=GPIO%d).\n",
+                (unsigned int)g_lcdAddr, PIN_LCD_SDA, PIN_LCD_SCL);
+
+  char line2[17];
+  snprintf(line2, sizeof(line2), "Booting v%s", FW_VERSION);
+  lcdShowImmediate("OrbitScan Rig", line2);
+}
+
+static void lcdComposeLocalState(char line1[17], char line2[17]) {
+  if (g_apMode) {
+    sanitizeLcdLine("OrbitScan-Rig", line1);
+    sanitizeLcdLine(currentIpString().c_str(), line2);
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    sanitizeLcdLine("Wi-Fi Retrying..", line1);
+    sanitizeLcdLine(g_wifiSsid.length() > 0 ? g_wifiSsid.c_str() : "Check Router", line2);
+    return;
+  }
+  sanitizeLcdLine(currentIpString().c_str(), line1);
+  sanitizeLcdLine("Tap Btn: Start", line2);
+}
+
+void lcdService() {
+  // Zero I2C writes when no display is attached, AND never write I2C while any stepper/homing is active!
+  if (!g_lcdDetected || isMotionActive()) return;
+
+  unsigned long now = millis();
+  if (g_lcdBannerActive && (long)(now - g_lcdBannerUntilMs) >= 0) {
+    g_lcdBannerActive = false;
+    g_lcdDirty = true;
+  }
+  if (g_lcdOverrideActive && g_lcdOverrideHasExpiry && (long)(now - g_lcdOverrideUntilMs) >= 0) {
+    g_lcdOverrideActive = false;
+    g_lcdOverrideHasExpiry = false;
+    g_lcdDirty = true;
+  }
+
+  if (g_lcdBannerActive) {
+    lcdSetDesired(g_lcdBannerLines[0], g_lcdBannerLines[1], true);
+  } else if (g_lcdOverrideActive) {
+    lcdSetDesired(g_lcdOverrideLines[0], g_lcdOverrideLines[1], g_lcdOverrideBacklight);
+  } else {
+    char l1[17];
+    char l2[17];
+    lcdComposeLocalState(l1, l2);
+    lcdSetDesired(l1, l2, true);
+  }
+
+  if (!g_lcdDirty) return;
+  if ((unsigned long)(now - g_lcdLastWriteMs) < LCD_MIN_UPDATE_MS) return;
+  lcdFlushNow();
+}
+// ================================================================================================
+
 void updateHomeSwitch() {
   bool raw = (digitalRead(PIN_ELEV_HOME) != LOW);  // true = open/HIGH, false = triggered/LOW
   unsigned long now = millis();
@@ -513,8 +796,9 @@ void configureElevationPins() {
 }
 
 void releaseStepperCoils() {
-  // Disable turntable TMC2209 on dedicated GPIO 23 (active-low EN => HIGH = disabled)
+  // Cancel any pending NEMA 17 inter-stop hold and disable turntable TMC2209 immediately on GPIO 23.
   // NOTE: Intentionally does NOT release XL PIN_ELEV_EN so the 415 mm arm never drops or back-drives!
+  g_ttCoilHoldPending = false;
   digitalWrite(PIN_TMC_EN, HIGH);
   if (g_motorType == 0) {
     digitalWrite(PIN_IN1, LOW);
@@ -567,6 +851,9 @@ void startElevationHoming() {
     return;
   }
   // AutoRig XL Planetary NEMA 17 Homing Routine via KW11-3Z 15.0° microswitch on GPIO 14
+  if (!isMotionActive() && !g_lcdOverrideActive) {
+    lcdShowImmediate("Homing Arm...", "Seeking 15 deg");
+  }
   g_elevProbeActive = false;
   g_elevProbeStepsRemaining = 0;
   g_elevNetProbeSteps = 0;
@@ -607,6 +894,11 @@ bool startArmProbe(float deltaDeg) {
     g_armMoving = false;
     return true;
   }
+  if (!isMotionActive() && !g_lcdOverrideActive) {
+    char probeBuf[17];
+    snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
+    lcdShowImmediate("Arm Dir Probe", probeBuf);
+  }
   bool movingUp = (deltaDeg > 0.0f);
   g_elevProbeDir = movingUp ? 1 : -1;
   g_elevProbeStepsRemaining = steps;
@@ -638,6 +930,12 @@ bool startArmMove(float targetDeg, float degPerSec) {
       g_armMoving = false;
       return true;
     }
+    if (!isMotionActive() && !g_lcdOverrideActive &&
+        (unsigned long)(millis() - g_lcdLastWriteMs) >= LCD_MIN_UPDATE_MS) {
+      char armBuf[17];
+      snprintf(armBuf, sizeof(armBuf), "Arm %.1f deg", targetDeg);
+      lcdShowImmediate("Elevation Move", armBuf);
+    }
     g_elevMoveStartSteps = g_elevCurrSteps;
     g_elevTargetSteps = tgtSteps;
     g_armStartDeg = g_armDeg;
@@ -665,6 +963,32 @@ bool startArmMove(float targetDeg, float degPerSec) {
   return true;
 }
 
+static unsigned long computeTurntableStepIntervalUs(long done, long rem, long total) {
+  (void)total;
+  float stepsPerDeg = stepsPerRev() / 360.0f;
+  float vMin = (g_motorType == 0) ? TT_28BYJ_V_MIN_DEG_S : TT_NEMA_V_MIN_DEG_S;
+  float vCruise = (g_motorType == 0) ? TT_28BYJ_V_CRUISE_DEG_S : TT_NEMA_V_CRUISE_DEG_S;
+  float aMax = (g_motorType == 0) ? TT_28BYJ_A_MAX_DEG_S2 : TT_NEMA_A_MAX_DEG_S2;
+
+  float rampMaxDeg = (PI * 0.25f) * (vCruise * vCruise - vMin * vMin) / max(1.0f, aMax);
+  long rampMaxSteps = max(16L, lroundf(rampMaxDeg * stepsPerDeg));
+  long ramp = min(total / 2L, rampMaxSteps);
+  float vPeakSq = vMin * vMin + (vCruise * vCruise - vMin * vMin) * ((float)ramp / (float)rampMaxSteps);
+
+  float vSq = vPeakSq;
+  if (ramp > 0 && done < ramp) {
+    float u = (float)done / (float)max(1L, ramp);
+    vSq = vMin * vMin + (vPeakSq - vMin * vMin) * (0.5f - 0.5f * cosf(u * PI));
+  } else if (ramp > 0 && rem < ramp) {
+    float u = (float)rem / (float)max(1L, ramp);
+    vSq = vMin * vMin + (vPeakSq - vMin * vMin) * (0.5f - 0.5f * cosf(u * PI));
+  }
+
+  float vStepsPerSec = max(1.0f, sqrtf(max(1.0f, vSq)) * stepsPerDeg);
+  unsigned long intervalUs = (unsigned long)(1000000.0f / vStepsPerSec);
+  return constrain(intervalUs, (g_motorType == 0) ? 1350UL : 190UL, 6000UL);
+}
+
 void startTurntableMove(float targetDeg) {
   if (!isfinite(targetDeg)) return;
   float clamped = constrain(targetDeg, TURNTABLE_MIN_DEG, TURNTABLE_MAX_DEG);
@@ -673,8 +997,17 @@ void startTurntableMove(float targetDeg) {
     g_stepperMoving = false;
     return;
   }
+  if (!isMotionActive() && !g_lcdOverrideActive &&
+      (unsigned long)(millis() - g_lcdLastWriteMs) >= LCD_MIN_UPDATE_MS) {
+    char ttBuf[17];
+    snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
+    lcdShowImmediate("Turntable Move", ttBuf);
+  }
+  long totalSteps = labs(tgt - g_currSteps);
+  g_ttCoilHoldPending = false;
   g_moveStartSteps = g_currSteps;
   g_targetSteps = tgt;
+  g_ttNextStepIntervalUs = computeTurntableStepIntervalUs(0L, totalSteps, totalSteps);
   g_lastStepUs = micros();
   g_stepperMoving = true;
   if (g_motorType == 1) {
@@ -873,7 +1206,7 @@ void updateMotion() {
     }
   }
 
-  // 2. Non-blocking trapezoidal stepper advance
+  // 2. Non-blocking zero-jerk cosine-v^2 S-curve turntable advance
   if (g_stepperMoving) {
     long total = labs(g_targetSteps - g_moveStartSteps);
     long done = labs(g_currSteps - g_moveStartSteps);
@@ -881,25 +1214,17 @@ void updateMotion() {
 
     if (rem == 0) {
       g_stepperMoving = false;
-      releaseStepperCoils();
+      if (g_motorType == 1) {
+        g_ttCoilHoldPending = true;
+        g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
+      } else {
+        releaseStepperCoils();
+      }
       return;
     }
 
-    // Safe loaded speeds: 1650us (~8.9 RPM) for 28BYJ-48, 520us for NEMA 17
-    unsigned long minDelayUs = (g_motorType == 0) ? 1650UL : 520UL;
-    unsigned long maxDelayUs = (g_motorType == 0) ? 3400UL : 1800UL;
-    long ramp = min(total / 4, 220L);
-    unsigned long stepIntervalUs = minDelayUs;
-    if (done < ramp) {
-      float f = 1.0f - ((float)done / (float)max(1L, ramp));
-      stepIntervalUs = minDelayUs + (unsigned long)(f * (maxDelayUs - minDelayUs));
-    } else if (rem < ramp) {
-      float f = 1.0f - ((float)rem / (float)max(1L, ramp));
-      stepIntervalUs = minDelayUs + (unsigned long)(f * (maxDelayUs - minDelayUs));
-    }
-
     unsigned long nowUs = micros();
-    if ((unsigned long)(nowUs - g_lastStepUs) >= stepIntervalUs) {
+    if ((unsigned long)(nowUs - g_lastStepUs) >= g_ttNextStepIntervalUs) {
       g_lastStepUs = nowUs;
       int dir = (g_targetSteps > g_currSteps) ? 1 : -1;
       g_currSteps += dir;
@@ -911,14 +1236,24 @@ void updateMotion() {
         digitalWrite(PIN_IN4, HALF_STEP_SEQ[phase][3]);
       } else {
         digitalWrite(PIN_STEP, HIGH);
-        delayMicroseconds(12);
+        delayMicroseconds(4);  // 40x TMC2209 100 ns t_STEP requirement
         digitalWrite(PIN_STEP, LOW);
       }
       if (g_currSteps == g_targetSteps) {
         g_stepperMoving = false;
-        releaseStepperCoils();
+        if (g_motorType == 1) {
+          g_ttCoilHoldPending = true;
+          g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
+        } else {
+          releaseStepperCoils();
+        }
+      } else {
+        g_ttNextStepIntervalUs = computeTurntableStepIntervalUs(done + 1L, rem - 1L, total);
       }
     }
+  } else if (g_ttCoilHoldPending && (long)(millis() - g_ttCoilReleaseAtMs) >= 0) {
+    g_ttCoilHoldPending = false;
+    releaseStepperCoils();
   }
 }
 
@@ -975,8 +1310,10 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
   if (strcmp(action, "abort_scan") == 0) {
     emergencyStopAndHomeServo();
     triggerStatusBlink(4, 70UL);
+    lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
   } else {
     triggerStatusBlink(2, 110UL);
+    lcdTriggerBanner("Button Pressed", "Starting Scan...", 3000UL, !g_lcdOverrideHasExpiry);
   }
 
   if (cbUrl[0] != '\0' && !g_apMode && WiFi.status() == WL_CONNECTED) {
@@ -1219,6 +1556,18 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   }
   doc["callback_configured"] = (cbUrl[0] != '\0');
   doc["auth_required"] = authReq;
+  JsonObject displayObj = doc["display"].to<JsonObject>();
+  displayObj["detected"] = g_lcdDetected;
+  displayObj["type"] = g_lcdDetected ? "lcd1602_i2c" : "none";
+  if (g_lcdDetected) {
+    char addrBuf[8];
+    snprintf(addrBuf, sizeof(addrBuf), "0x%02x", (unsigned int)g_lcdAddr);
+    displayObj["address"] = addrBuf;
+  } else {
+    displayObj["address"] = nullptr;
+  }
+  displayObj["sda_pin"] = PIN_LCD_SDA;
+  displayObj["scl_pin"] = PIN_LCD_SCL;
   // Never leak studio_callback_url to unauthenticated callers when auth is enabled (or on unauth /status)
   if (includePrivateFields && (!authReq || hasValidAuthHeader())) {
     doc["studio_callback_url"] = cbUrl;
@@ -1601,9 +1950,66 @@ void handleStop() {
   g_elevTargetSteps = g_elevCurrSteps;
   g_armTargetDeg = g_armDeg;
   releaseStepperCoils();
+  lcdTriggerBanner("STOPPED!", "E-Stop Activated", 4000UL, true);
   sendCorsHeaders(false);
   JsonDocument resp;
   populateStatusJson(resp, false);
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
+void handleDisplay() {
+  if (!requireAuth()) return;
+  if (!requireJsonContentType()) return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+    sendCorsHeaders(true);
+    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  const char* rawLine1 = doc["line1"].is<const char*>() ? doc["line1"].as<const char*>() : "";
+  const char* rawLine2 = doc["line2"].is<const char*>() ? doc["line2"].as<const char*>() : "";
+  bool backlight = doc["backlight"].is<bool>() ? doc["backlight"].as<bool>() : true;
+  float ttlSec = 0.0f;
+  if (doc["ttl_s"].is<float>() || doc["ttl_s"].is<int>()) {
+    float rawTtl = doc["ttl_s"].as<float>();
+    if (isfinite(rawTtl) && rawTtl > 0.0f) {
+      ttlSec = constrain(rawTtl, 0.0f, LCD_OVERRIDE_TTL_MAX_S);
+    }
+  }
+
+  char clean1[17];
+  char clean2[17];
+  sanitizeLcdLine(rawLine1, clean1);
+  sanitizeLcdLine(rawLine2, clean2);
+
+  // Store sanitized override (cleared automatically after ttl_s when > 0, or held until next local event/override when 0)
+  memcpy(g_lcdOverrideLines[0], clean1, 17);
+  memcpy(g_lcdOverrideLines[1], clean2, 17);
+  g_lcdOverrideBacklight = backlight;
+  g_lcdOverrideActive = true;
+  g_lcdOverrideHasExpiry = (ttlSec > 0.0f);
+  g_lcdOverrideUntilMs = millis() + static_cast<unsigned long>(ttlSec * 1000.0f);
+  g_lcdBannerActive = false;
+  g_lcdDirty = true;
+
+  sendCorsHeaders(true);
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["detected"] = g_lcdDetected;
+  if (g_lcdDetected) {
+    char addrBuf[8];
+    snprintf(addrBuf, sizeof(addrBuf), "0x%02x", (unsigned int)g_lcdAddr);
+    resp["address"] = addrBuf;
+  } else {
+    resp["address"] = nullptr;
+  }
+  resp["line1"] = clean1;
+  resp["line2"] = clean2;
+  resp["backlight"] = backlight;
   String out;
   serializeJson(resp, out);
   server.send(200, "application/json", out);
@@ -1852,6 +2258,7 @@ void startSoftApPortal() {
   delay(150);
   IPAddress apIp = WiFi.softAPIP();
   dnsServer.start(DNS_PORT, "*", apIp);
+  lcdShowImmediate("OrbitScan-Rig", apIp.toString().c_str());
   Serial.printf("\n[Wi-Fi] WPA2 SoftAP Setup Portal active -> SSID: %s | Password: %s | URL: http://%s\n",
                 SETUP_AP_SSID, g_apPassword, apIp.toString().c_str());
 }
@@ -1881,6 +2288,7 @@ void connectWifiOrPortal(bool forcePortal) {
   WiFi.setAutoReconnect(true);
   WiFi.setHostname(g_hostname.c_str());
   WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
+  lcdShowImmediate("Connecting WiFi", g_wifiSsid.c_str());
   Serial.printf("[Wi-Fi] Connecting to '%s'", g_wifiSsid.c_str());
 
   unsigned long t0 = millis();
@@ -1957,6 +2365,7 @@ void setup() {
   configureMotorPins();
   configureElevationPins();
   applyLedMask(0x00);
+  lcdInit();
 
   // Reserve LEDC timer 0 in RAM (does not drive any pin until Compact servo attaches)
   ESP32PWM::allocateTimer(0);
@@ -1976,6 +2385,7 @@ void setup() {
   server.on("/zero", HTTP_POST, handleZero);
   server.on("/stop", HTTP_POST, handleStop);
   server.on("/leds", HTTP_POST, handleLeds);
+  server.on("/display", HTTP_POST, handleDisplay);
   server.on("/button/ack", HTTP_POST, handleButtonAck);
   server.on("/config", HTTP_POST, handleConfig);
 
@@ -2026,7 +2436,10 @@ void loop() {
   // When steppers are actively moving, throttle WebServer handleClient() to ~250 Hz (every 4 ms)
   // so WebServer's internal idle delay(1) never caps NEMA 17 step rates to ~1,000 steps/s,
   // while keeping /stop emergency-halt latency under 4 ms!
-  const bool motionActive = (g_stepperMoving || g_armMoving || g_homePhase != HOME_IDLE || g_elevProbeActive);
+  const bool motionActive = isMotionActive();
+  if (!motionActive) {
+    lcdService();
+  }
   if (!motionActive || (unsigned long)(nowUs - lastNetServiceUs) >= 4000UL) {
     lastNetServiceUs = nowUs;
     if (g_apMode) {

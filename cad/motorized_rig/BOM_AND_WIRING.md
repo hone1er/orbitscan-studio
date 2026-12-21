@@ -21,6 +21,7 @@ The standard motorized kit is 28 printed pieces. Every file fits a **220 × 220 
 | **Screws** (the frame uses printed pins) | 4× M3×20 socket head (shroud `13` and plate `01b`), 2× M3×10 flat head + nut (28BYJ-48), 4× M3×25 + nut (servo and cap `14`), 4× M3×16 (servo horn), 2× M4×20 + nut (pod `07`), 4× M3×8 (lid `12`). Optional light ring `11`: 4× M4×35 + nut. | Same, but 4× M3×16 flat head (NEMA 17 through `01b` and `01c`) in place of the M3×10 | about $4 |
 | **Total** | **~$41** without filament | **~$57** without filament | |
 | **+ Optional Optics & Studio Prep Kit** | Cross-polarized ring light + 52 mm CPL ($28), 4-LED photometric kit ($4.50), matte black velvet + washable scan spray + cardstock + calipers + putty ($27) | Same | +$60 *(+$48 if you own calipers)* |
+| **+ Optional 1602A I²C Status LCD** | `1602A` `16×2` LCD w/ `PCF8574A` (`0x3F`) / `PCF8574` (`0x27`) backpack + **`BSS138` 3.3V↔5V I²C level shifter** (`GPIO 4` SDA / `GPIO 5` SCL; auto-detected at boot) | Same | +$5.50 |
 | **Total with the optics kit** | **~$101** without filament | **~$117** without filament | |
 
 ## Brownout-Proof Power Rails & ESP32-WROOM-32 Wiring (FW v0.2.0)
@@ -38,6 +39,7 @@ The standard motorized kit is 28 printed pieces. Every file fits a **220 × 220 
 > - **No Simultaneous USB + VIN:** Unplug DC power before connecting USB-C to an ESP32 DevKitC clone (unless verified to have an onboard VBUS protection diode), and unplug USB-C before powering the DC jack.
 > - **Capacitors:** Wire `C1` (`2200 µF ≥16 V`, 25 V preferred) across the **6.0 V servo rail ONLY**; on Silent Pro, wire `C2` (`100 µF 25 V`) right across TMC2209 `VMOT`/`GND`.
 > - **1W Photometric LEDs:** Firmware boots with all 4 LEDs **OFF (`0x00`)**. For 5 mm LEDs use `2N2222A` + `1 kΩ`/`100 Ω`; for high-power **1W LEDs**, use a **separate 5 V rail** and logic-level N-MOSFETs (`AO3400` or `IRLB8721`) with **`100 kΩ` gate-to-GND pull-down resistors** so floating boot GPIOs never turn LEDs on.
+> - **Optional 1602A I²C LCD (`GPIO 4` SDA / `GPIO 5` SCL):** Auto-detects `0x3F` (`PCF8574A`) and `0x27` (`PCF8574`) at boot (zero I²C writes if absent). Because the backpack's `4.7 kΩ` (`472`) pull-up resistors are tied to **`5V VCC`**, **ALWAYS wire `SDA`/`SCL` through a `BSS138` 3.3V↔5V bi-directional I²C level shifter** (`LV=3V3`, `HV=5V`) — never connect 5V pull-ups straight to ESP32 3.3V GPIOs!
 
 ```text
   [Standard Power: 6.0V 5A DC Jack]
@@ -55,6 +57,7 @@ The standard motorized kit is 28 printed pieces. Every file fits a **220 × 220 
   ESP32 GPIO 18         ----> DS3225 / DS3235 Servo PWM Signal (Orange/Yellow)
   ESP32 GPIO 27         ----> Start Scan Momentary Push Button Pin 1 (Pin 2 -> GND; INPUT_PULLUP)
   ESP32 GPIO 16/17/19/21 ---> Optional 4-LED Ring (Top/Right/Bottom/Left; boots OFF 0x00)
+  ESP32 GPIO 4 / 5 ---------> [BSS138 3.3V<->5V Shifter] ---> Opt. 1602A I2C LCD SDA/SCL (5V VCC; 0x3F/0x27 auto)
 
   [Option A: 28BYJ-48 + ULN2003 (MOTOR_TYPE 0)]
   ESP32 GPIO 26/25/33/32 ---> ULN2003 IN1 / IN2 / IN3 / IN4

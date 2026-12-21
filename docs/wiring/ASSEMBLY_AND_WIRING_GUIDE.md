@@ -86,7 +86,7 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 
 ## Physical ESP32-WROOM-32 Pinout Reference (Shared by XL & Compact)
 
-Use the physical left/right board map below to count pins directly on your **ESP32-WROOM-32 DevKitC** (USB-C port facing **down**, antenna at **top**). Do **NOT** use an **ESP32-WROVER** module (WROVER reserves `GPIO 16` and `GPIO 17` for onboard PSRAM), and avoid SPI flash (`IO6–IO11`) and boot-strapping pins (`IO0`, `IO2`, `IO5`, `IO12`, `IO15`).
+Use the physical left/right board map below to count pins directly on your **ESP32-WROOM-32 DevKitC** (USB-C port facing **down**, antenna at **top**). Do **NOT** use an **ESP32-WROVER** module (WROVER reserves `GPIO 16` and `GPIO 17` for onboard PSRAM), and avoid SPI flash (`IO6–IO11`) and boot-strapping pins (`IO0`, `IO2`, `IO12`, `IO15`). *(Optional 1602 I²C LCD uses `GPIO 4` SDA and `GPIO 5` SCL **only through a `BSS138` 3.3V↔5V level shifter** — `GPIO 5`'s boot-strapping default is HIGH, matching I²C idle HIGH.)*
 
 ![Physical ESP32-WROOM-32 DevKitC Pinout Map](visual_esp32_pinout_map.png)
 
@@ -130,6 +130,25 @@ The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with 
 | **`GPIO 14`** | **`ELEV_HOME`** | **`KW11-3Z` 15.0° Home Microswitch `NO`** + **`C4 100 nF (104) → GND`** | `22–26 AWG` Amber · `COM → GND`; internal `INPUT_PULLUP` (active-LOW) |
 | `GPIO 27` | `START_BTN` | **Ø12 mm Start Scan Push Button** `Pin 1` (`Pin 2 → GND`) | `22–26 AWG` Teal · `INPUT_PULLUP` (short `<1.2s`: Start, long `≥1.5s`: Abort, hold `≥2s` at boot: SoftAP) |
 | `GPIO 16/17/19/21` | `LED_TOP/RIGHT/BOT/LEFT` | Optional 4-LED Photometric Stereo Ring (`2N2222A` / MOSFET) | `26 AWG` Green · Default **OFF (`0x00`)** at boot |
+| `GPIO 4` / `GPIO 5` | `LCD_SDA` / `LCD_SCL` | Optional **1602A `16×2` I²C LCD** (`PCF8574A` `0x3F` / `PCF8574` `0x27`) **via `BSS138` 3.3V↔5V level shifter** | `26 AWG` Cyan · **NEVER wire 5V pull-ups straight to ESP32!** Auto-detected at boot; zero overhead if absent |
+
+### Optional `1602A` (`16×2`) I²C Character LCD (`PCF8574A` `0x3F` / `PCF8574` `0x27`)
+
+Want a live bench readout (IP address, Wi-Fi/SoftAP status, homing/probe progress, scan ring status, and E-Stop banner) right on your electronics pod? Firmware `v0.2.0` includes a built-in HD44780 4-bit I²C driver that **auto-detects `0x3F` (`PCF8574A`, e.g., QAPASS `1602A` black backpack with `A0/A1/A2` open) and `0x27` (`PCF8574`)** at boot with **zero I²C traffic** when no screen is attached (and pauses I²C writes during active stepper pulses so motion stays jitter-free).
+
+> [!CAUTION]
+> **REQUIRED `BSS138` 3.3V↔5V Bi-Directional I²C Level Shifter:** Standard `1602A` I²C backpacks have onboard **`472` (`4.7 kΩ`) SMD pull-up resistors tied to `5V VCC`**. **NEVER wire a 5V-powered `1602` backpack's `SDA`/`SCL` directly to ESP32 `GPIO 4`/`GPIO 5`** — feeding 5V pull-ups into 3.3V ESP32 GPIOs stresses or damages the ESP32! Always route `SDA`/`SCL` through a 4-channel **`BSS138` bi-directional I²C level shifter**.
+
+| Signal | ESP32 Side (`3.3V` LV) | `BSS138` Level Shifter | `1602A` Backpack Side (`5.0V` HV) | Notes |
+|---|---|---|---|---|
+| **Logic Reference** | `3V3` | `LV` | *(LV side only)* | 3.3V reference for ESP32 I²C lines |
+| **LCD Power** | `+5.0V_LOGIC` (`MP1584EN` `OUT+`) | `HV` | **`VCC`** | Do NOT power 1602 LCD backlight from ESP32 `3V3` pin |
+| **Ground** | Star `GND` | `GND` (both sides) | **`GND`** | Common Star Ground |
+| **I²C Data (`SDA`)** | **`GPIO 4`** | `LV1 ↔ HV1` | **`SDA`** | Auto-probes `0x3F` then `0x27` @ `100 kHz` (`20 ms` timeout) |
+| **I²C Clock (`SCL`)** | **`GPIO 5`** | `LV2 ↔ HV2` | **`SCL`** | `GPIO 5` boot strapping default is HIGH, matching I²C idle HIGH |
+
+- **Bench Setup Tips:** Keep the black **`LED` backlight jumper** installed on the backpack header. If the screen lights up blank or shows solid top-row blocks on first boot, slowly turn the **blue `3362` contrast trimpot** on the back until text snaps into sharp focus.
+- **Status & Remote API:** Detected screens appear in `GET /status` under `"display"` (`detected`, `type: "lcd1602_i2c"`, `address: "0x3f"` or `"0x27"`, `sda_pin: 4`, `scl_pin: 5`), and OrbitScan Studio can push custom 2-line ASCII messages via authenticated `POST /display` (`{"line1", "line2", "backlight", "ttl_s"}`).
 
 ### KW11-3Z 15.0° Elevation Home Microswitch (`SW2`) Wiring
 1. Hold the **`KW11-3Z`** microswitch with the **lever hinge on the left** and solder tabs pointing down: the three tabs from left to right are **`COM`** (Common), **`NO`** (Normally Open — center tab), and **`NC`** (Normally Closed — leave unconnected). Always confirm against the tiny letters molded on the switch body.
@@ -274,6 +293,7 @@ Follow the exact ESP32-WROOM-32 v0.2.0 GPIO pin map below (matches `firmware/esp
 | `GPIO 18` | Elevation Servo PWM | DS3235/DS3225 Signal (Orange) | DS3235/DS3225 Signal (Orange) | Purple (`22–26 AWG`) |
 | `GPIO 27` | **Start Scan Button** | `SW1` Pin 1 (`Pin 2 → GND`) | `SW1` Pin 1 (`Pin 2 → GND`) | Teal (`22–26 AWG`) |
 | `GPIO 16/17/19/21` | Optional 4-LED Ring *(boots OFF)* | 5mm LEDs: `1kΩ → 2N2222A`; 1W LEDs: `AO3400/IRLB8721` + `100kΩ` gate pull-downs + separate 5V rail | Same | Green (`26 AWG`) |
+| `GPIO 4` / `GPIO 5` | Optional **1602A I²C LCD** (`0x3F`/`0x27` auto) | `SDA`/`SCL` **via `BSS138` 3.3V↔5V level shifter** (`VCC → +5.0V`, never 5V pull-ups direct to ESP32!) | Same | Cyan (`26 AWG`) |
 
 ### Final Double-Check Before Power-On (All Builds)
 - [ ] **All Black Grounds Connected:** Power supply `−` (`DC-022` sleeve), Buck `GND`, Capacitor `−` (white stripe!), ESP32 `GND`, Driver `GND` (both `GND` & `GND_M` on every TMC2209), Servo Brown `GND` (Compact) or `KW11-3Z` `COM` + `C4` (XL), and Start Button `Pin 2` all meet at your Wago 221-415 Star Ground hub.

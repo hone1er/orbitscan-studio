@@ -41,6 +41,7 @@
 | **Bearings, rollers and phone clips** | None to buy. The glide ring `15`, bushings `16`, rollers and axles `04e`, and phone clips `19` are printed. Optional: 19 adhesive rubber feet, 10–12 mm. | Same | $0 |
 | **Screws** (the frame, platter and arm use printed pins, no glue) | 4× M3×20 socket head (shroud `13` and plate `01b`), 2× M3×10 flat head + nut (28BYJ-48), 4× M4×12 socket head (gearbox to `04b`; **longer screws hit the bottom of the holes**), 4× M4×20 + nut (collar `14`), 2× M2×16 (microswitch, no nuts), 1× M4×30 + nut and 1× M4×12 set screw + nut (arm `05a`), 4× M4×20 + nut (pod arm `07b` and pod `07`), 4× M3×8 (lid `12`). Optional light ring `11`: 4× M4×60 + washer + nut. Optional, for a stiffer arm: steel M4 bolts in place of the printed pins at the arm laps, crossbar laps, arm tips and tower feet (list in the manual XL guide, "Optional bolts for a stiffer frame"). | Same, but 4× M3×16 flat head (NEMA 17 through `01b` and `01c`) in place of the 2× M3×10 + nut | about $5 |
 | **Total** | **~$74** without filament | **~$85** without filament | |
+| **+ Optional 1602A I²C Status LCD** | **QAPASS `1602A` `16×2` LCD w/ `PCF8574A` (`0x3F`) or `PCF8574` (`0x27`) I²C backpack** + **4-ch `BSS138` 3.3V↔5V bi-directional I²C level shifter** *(REQUIRED: backpack `4.7 kΩ` pull-ups go to `5V VCC`!)* | Same (auto-detected at boot on `GPIO 4` SDA / `GPIO 5` SCL; zero I²C overhead if absent) | +$5.50 |
 
 ---
 
@@ -116,6 +117,7 @@ Filament: 2920 g for the manual kit, 3310 g for the motorized kit. To rebuild th
 | **Elevation `15.0°` Home Switch** | **`GPIO 14`** | `KW11-3Z` / `SS-5GL` wired **`COM → GND`**, **`NO → GPIO 14`** (`INPUT_PULLUP`, firmware 5 ms EMI debounce + **`C4 100 nF`** ceramic marked `104` across `GPIO 14 → GND`!) |
 | **Physical Start Scan Button** | `GPIO 27` | Ø12 mm momentary push button → `GND` (`INPUT_PULLUP`; short `<1.2 s` start, long `≥1.5 s` abort, hold `≥2 s` at boot = SoftAP setup) |
 | **4-LED Photometric Ring (Opt.)** | `GPIO 16, 17, 19, 21` | Via 4× 2N2222A / logic MOSFET drivers (defaults `0x00` OFF at boot) |
+| **1602A `16×2` I²C LCD (Opt.)** | **`GPIO 4` (`SDA`) / `GPIO 5` (`SCL`)** | `PCF8574A` (`0x3F`) / `PCF8574` (`0x27`) auto-detected at boot; `VCC → +5.0V_LOGIC` (`MP1584EN`). **MUST use a `BSS138` 3.3V↔5V level shifter** (`LV=3V3, HV=5V`) because backpack `4.7 kΩ` (`472`) pull-ups tie to `5V VCC`! `GPIO 5` boot default is HIGH (matches I²C idle). |
 
 ### TMC2209 V1.3 / v1.2 `Vref` Calibration Procedure
 0. Connect the **`PDN_UART`** pin (marked `PDN` or `UART`; pins 4 & 5 are factory-bridged on BIGTREETECH **V1.3**) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts current whenever the motor stops, and the arm can drop while a photo is taken.

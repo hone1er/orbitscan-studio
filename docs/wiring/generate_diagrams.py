@@ -2249,10 +2249,10 @@ def build_visual_esp32_pinout_map() -> str:
         (7, "GND", "STAR GND · Common Ground", "#1E293B", "#F8FAFC", "#0F172A", True),
         (8, "IO19", "Optional LED Ring: LED_BOT (boots OFF 0x00)", "#F0FDF4", "#166534", "#15803D", True),
         (9, "IO18", "XL: EL_STEP (TMC #2) · Compact: Servo PWM", "#EEF2FF", "#3730A3", "#4338CA", True),
-        (10, "IO5", "Strapping Pin — leave unused", "#FEF2F2", "#991B1B", "#DC2626", False),
+        (10, "IO5", "Opt. 1602 LCD SCL via BSS138 (boot HIGH ok; NO 5V!)", "#ECFEFF", "#155E75", "#0891B2", True),
         (11, "IO17", "Optional LED Ring: LED_RIGHT (NO WROVER!)", "#F0FDF4", "#166534", "#15803D", True),
         (12, "IO16", "Optional LED Ring: LED_TOP (NO WROVER!)", "#F0FDF4", "#166534", "#15803D", True),
-        (13, "IO4", "Spare GPIO (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
+        (13, "IO4", "Opt. 1602 LCD SDA via BSS138 (0x3F/0x27 auto; NO 5V!)", "#ECFEFF", "#155E75", "#0891B2", True),
         (14, "IO0", "DO NOT USE — BOOT Mode Strapping Pin", "#FEF2F2", "#991B1B", "#DC2626", False),
         (15, "IO2", "DO NOT WIRE — Onboard Blue Status LED + Strapping", "#FEF2F2", "#991B1B", "#DC2626", False),
         (16, "IO15", "Strapping Pin — leave unused", "#FEF2F2", "#991B1B", "#DC2626", False),
@@ -2307,7 +2307,7 @@ def build_visual_esp32_pinout_map() -> str:
     svg.add('<text x="48" y="1003" font-size="11.8" font-weight="900" fill="#0F172A">30-PIN BOARD NOTE:</text>')
     svg.add('<text x="196" y="1003" font-size="11.4" font-weight="600" fill="#334155">Common 30-pin ESP32-WROOM-32 boards omit the 6 red SPI Flash pins (D0–D3/CMD/CLK) &amp; IO0, and place 3V3/GND/VIN near the USB-C end.</text>')
     svg.add('<text x="48" y="1028" font-size="11.4" font-weight="800" fill="#0E7490">RULE OF THUMB:</text>')
-    svg.add('<text x="166" y="1028" font-size="11.2" font-weight="600" fill="#334155">All OrbitScan GPIO numbers (13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33) are identical on 30-pin &amp; 38-pin — always match printed silkscreen!</text>')
+    svg.add('<text x="166" y="1028" font-size="11.2" font-weight="600" fill="#334155">All OrbitScan GPIOs (4, 5, 13, 14, 16–19, 21–23, 25–27, 32, 33) match silkscreen on 30-pin &amp; 38-pin (use BSS138 3.3V↔5V shifter for 1602 LCD)!</text>')
 
     return svg.render()
 

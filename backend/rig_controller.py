@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import ipaddress
+import math
 import os
 import socket
 import threading
@@ -131,6 +132,8 @@ class RigController:
         self.studio_callback_url: Optional[str] = None
         self.last_button_event: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
+        self.display_detected: bool = False
+        self.display_info: Optional[Dict[str, Any]] = None
 
         self._auth_token: Optional[str] = None
         self._auth_token_host: Optional[str] = None
@@ -270,6 +273,8 @@ class RigController:
             "button_trigger_seq": self.button_trigger_seq,
             "last_button_event": self.last_button_event,
             "last_error": self.last_error,
+            "display_detected": self.display_detected,
+            "display_info": dict(self.display_info) if isinstance(self.display_info, dict) else None,
         }
 
     def _normalize_rig_url(self, raw_url: str) -> str:
@@ -335,6 +340,8 @@ class RigController:
             self.auth_required = False
             self.button_pressed = False
             self.pending_action = None
+            self.display_detected = False
+            self.display_info = None
             await self._emit_status_update()
             return self.status_dict()
 
@@ -418,6 +425,8 @@ class RigController:
             self.connected = True
             self.is_simulated = False
             self._stop_requested = False
+            self.display_detected = False
+            self.display_info = None
             self._apply_remote_status(data)
             # Initialize sequence baseline to avoid firing stale historical presses on fresh connect
             if self.pending_action is None and self.button_trigger_seq > self._last_handled_seq:
@@ -455,6 +464,8 @@ class RigController:
         self.button_pressed = False
         self.pending_action = None
         self.latency_ms = None
+        self.display_detected = False
+        self.display_info = None
         self._stop_requested = True
         await self._close_client()
         await self._emit_status_update()
@@ -523,6 +534,43 @@ class RigController:
             self.pending_action = str(pa) if pa in ("start_scan", "abort_scan") else None
         if "studio_callback_url" in data and data["studio_callback_url"]:
             self.studio_callback_url = str(data["studio_callback_url"])
+        if "display" in data:
+            disp = data["display"]
+            if isinstance(disp, dict):
+                detected = bool(disp.get("detected", False))
+                raw_type = disp.get("type")
+                disp_type = str(raw_type).strip() if isinstance(raw_type, str) and raw_type.strip() else (
+                    "lcd1602_i2c" if detected else "none"
+                )
+                raw_addr = disp.get("address")
+                address = (
+                    str(raw_addr).strip().lower()
+                    if isinstance(raw_addr, str) and raw_addr.strip()
+                    else None
+                )
+                sda_pin: Optional[int] = None
+                scl_pin: Optional[int] = None
+                try:
+                    if disp.get("sda_pin") is not None:
+                        sda_pin = int(disp["sda_pin"])
+                except (TypeError, ValueError):
+                    sda_pin = None
+                try:
+                    if disp.get("scl_pin") is not None:
+                        scl_pin = int(disp["scl_pin"])
+                except (TypeError, ValueError):
+                    scl_pin = None
+                self.display_detected = detected
+                self.display_info = {
+                    "detected": detected,
+                    "type": disp_type,
+                    "address": address,
+                    "sda_pin": sda_pin,
+                    "scl_pin": scl_pin,
+                }
+            else:
+                self.display_detected = False
+                self.display_info = None
 
     async def update_config(
         self,
@@ -973,12 +1021,73 @@ class RigController:
         self._apply_remote_status(resp.json())
         return self.status_dict()
 
+    @staticmethod
+    def _sanitize_display_line(text: Any) -> str:
+        """Clamp to 16 printable ASCII characters (0x20..0x7E) for HD44780 1602 LCDs."""
+        if text is None:
+            return ""
+        raw = str(text)
+        cleaned = "".join(ch if 0x20 <= ord(ch) <= 0x7E else " " for ch in raw)
+        return cleaned[:16]
+
+    async def set_display(
+        self,
+        line1: str,
+        line2: str = "",
+        *,
+        backlight: bool = True,
+        ttl_s: float = 0.0,
+    ) -> bool:
+        """Best-effort non-blocking update for optional 1602 I2C LCD (`POST /display`).
+
+        Silently returns False when simulated, disconnected, display not detected,
+        on older firmware (HTTP 404), or on any transient network/timeout error so it
+        NEVER slows down or interrupts a scan.
+        """
+        if not self.connected or not self.url or self.is_simulated or not self.display_detected:
+            return False
+        clean1 = self._sanitize_display_line(line1)
+        clean2 = self._sanitize_display_line(line2)
+        try:
+            ttl_val = float(ttl_s)
+        except (TypeError, ValueError):
+            ttl_val = 0.0
+        if not math.isfinite(ttl_val) or ttl_val < 0.0:
+            ttl_val = 0.0
+        ttl_val = min(3600.0, ttl_val)
+        payload: Dict[str, Any] = {
+            "line1": clean1,
+            "line2": clean2,
+            "backlight": bool(backlight),
+            "ttl_s": round(ttl_val, 2),
+        }
+        try:
+            client = self._get_client()
+            resp = await client.post(
+                f"{self.url}/display",
+                json=payload,
+                headers=self._headers(self.url),
+                timeout=1.5,
+            )
+            if resp.status_code == 404 or resp.status_code != 200:
+                return False
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("detected") is False:
+                    self.display_detected = False
+                    return False
+            except Exception:
+                pass
+            return True
+        except Exception:
+            return False
+
     async def _wait_until_idle(self, client: httpx.AsyncClient, timeout_s: float = 90.0) -> None:
         """Poll ESP32 GET /status cooperatively while non-blocking motion finishes (keeps /stop instant!)."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while self.busy and not self._stop_requested and loop.time() < deadline:
-            await asyncio.sleep(0.12)
+            await asyncio.sleep(0.05)
             if self._stop_requested or not self.connected or not self.url:
                 break
             resp = await client.get(f"{self.url}/status", headers=self._headers(), timeout=5.0)

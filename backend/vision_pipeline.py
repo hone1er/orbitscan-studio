@@ -448,6 +448,74 @@ def analyze_frame(
     }
 
 
+def _finite_float(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        fv = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return fv if math.isfinite(fv) else None
+
+
+def _phone_motion_elevation_deg(motion: Optional[Dict[str, Any]]) -> Optional[float]:
+    if not isinstance(motion, dict):
+        return None
+    tilt = _finite_float(motion.get("tilt_elevation_deg"))
+    if tilt is not None:
+        return max(0.0, min(90.0, tilt))
+    pitch = _finite_float(motion.get("pitch_deg"))
+    if pitch is not None:
+        return max(0.0, min(90.0, abs(pitch)))
+    return None
+
+
+def _phone_motion_azimuth_deg(motion: Optional[Dict[str, Any]]) -> Optional[float]:
+    if not isinstance(motion, dict):
+        return None
+    az = _finite_float(motion.get("camera_azimuth_deg"))
+    if az is not None:
+        return az
+    return _finite_float(motion.get("yaw_deg"))
+
+
+def _extract_frame_radar_pose(
+    frame: Dict[str, Any],
+    *,
+    base_yaw: Optional[float],
+    use_manual_rig_az: bool,
+) -> Optional[Tuple[float, float, str]]:
+    """Return `(azimuth_deg, elevation_deg, source)` using ArUco, rig+phone tilt, or phone IMU."""
+    pose = frame.get("analysis", {}).get("pose", {}) if isinstance(frame.get("analysis"), dict) else {}
+    if isinstance(pose, dict) and pose.get("pose_valid") is True:
+        az = _finite_float(pose.get("azimuth_deg"))
+        el = _finite_float(pose.get("elevation_deg"))
+        if az is not None and el is not None:
+            return (az % 360.0, el, "aruco")
+
+    motion = frame.get("motion_meta") if isinstance(frame.get("motion_meta"), dict) else None
+    phone_el = _phone_motion_elevation_deg(motion)
+
+    rig_pose = frame.get("rig_pose") if isinstance(frame.get("rig_pose"), dict) else None
+    if rig_pose is not None:
+        tt = _finite_float(rig_pose.get("turntable_deg"))
+        from_auto = rig_pose.get("from_autoscan") is True
+        if tt is not None and (from_auto or use_manual_rig_az):
+            el = phone_el if phone_el is not None else _finite_float(rig_pose.get("arm_deg"))
+            if el is not None:
+                return (tt % 360.0, max(0.0, min(90.0, el)), "rig_sensor")
+
+    if phone_el is not None:
+        az_raw = _phone_motion_azimuth_deg(motion)
+        if az_raw is not None:
+            anchor = base_yaw if base_yaw is not None else az_raw
+            return ((anchor - az_raw) % 360.0, phone_el, "phone_sensor")
+        if _finite_float(motion.get("tilt_elevation_deg")) is not None:
+            return (0.0, phone_el, "phone_sensor")
+
+    return None
+
+
 def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
     """Compute 1-Phone 3-Ring Multi-Elevation 360° coverage radar.
 
@@ -456,6 +524,11 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
       - mid_el  : 30° <= elevation_deg < 48° (Ring 2 · Mid ~40° balanced body geometry)
       - high_el : elevation_deg >= 48° (Ring 3 · High ~58° top faces, ribs & screw holes)
       - all     : combined shots per azimuth sector across all 3 elevation rings
+
+    Pose priority per frame:
+      1. Calibrated ArUco optical pose (`aruco`)
+      2. Motorized rig turntable angle + real phone tilt sensor (`rig_sensor`)
+      3. Handheld CoreMotion phone azimuth + tilt (`phone_sensor`)
     """
     step = 360.0 / bins
     rings = {
@@ -467,29 +540,82 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
     elevations: Dict[str, List[float]] = {"low_el": [], "mid_el": [], "high_el": [], "all": []}
     distances: List[float] = []
     marker_counts: List[int] = []
+    source_counts = {"aruco": 0, "rig_sensor": 0, "phone_sensor": 0}
+    last_sector: Optional[Dict[str, Any]] = None
+
+    manual_rig_angles: List[float] = []
+    for f in frames:
+        rp = f.get("rig_pose")
+        if isinstance(rp, dict) and rp.get("from_autoscan") is not True:
+            tt = _finite_float(rp.get("turntable_deg"))
+            if tt is not None:
+                manual_rig_angles.append(tt)
+    use_manual_rig_az = len(manual_rig_angles) >= 2 and (max(manual_rig_angles) - min(manual_rig_angles)) >= 5.0
+
+    base_yaw: Optional[float] = None
+    for f in frames:
+        pose = f.get("analysis", {}).get("pose", {}) if isinstance(f.get("analysis"), dict) else {}
+        if isinstance(pose, dict) and pose.get("pose_valid") is True:
+            if _finite_float(pose.get("azimuth_deg")) is not None and _finite_float(pose.get("elevation_deg")) is not None:
+                continue
+        rp = f.get("rig_pose") if isinstance(f.get("rig_pose"), dict) else None
+        if rp is not None and _finite_float(rp.get("turntable_deg")) is not None and (rp.get("from_autoscan") is True or use_manual_rig_az):
+            continue
+        motion = f.get("motion_meta") if isinstance(f.get("motion_meta"), dict) else None
+        if _phone_motion_elevation_deg(motion) is not None:
+            az_raw = _phone_motion_azimuth_deg(motion)
+            if az_raw is not None:
+                base_yaw = az_raw
+                break
 
     for f in frames:
-        pose = f.get("analysis", {}).get("pose", {})
-        if not pose.get("pose_valid"):
+        pose = f.get("analysis", {}).get("pose", {}) if isinstance(f.get("analysis"), dict) else {}
+        if isinstance(pose, dict) and pose.get("pose_valid") is True:
+            if pose.get("distance_mm") is not None:
+                distances.append(float(pose["distance_mm"]))
+            if pose.get("detected_markers") is not None:
+                marker_counts.append(int(pose["detected_markers"]))
+
+        extracted = _extract_frame_radar_pose(
+            f,
+            base_yaw=base_yaw,
+            use_manual_rig_az=use_manual_rig_az,
+        )
+        if extracted is None:
             continue
-        az = float(pose["azimuth_deg"])
-        el = float(pose["elevation_deg"])
+        az, el, src = extracted
         b = int(az // step) % bins
         rings["all"][b] += 1
         elevations["all"].append(el)
         if el < 30.0:
+            ring_name = "low_el"
             rings["low_el"][b] += 1
             elevations["low_el"].append(el)
         elif el < 48.0:
+            ring_name = "mid_el"
             rings["mid_el"][b] += 1
             elevations["mid_el"].append(el)
         else:
+            ring_name = "high_el"
             rings["high_el"][b] += 1
             elevations["high_el"].append(el)
-        if pose.get("distance_mm") is not None:
-            distances.append(float(pose["distance_mm"]))
-        if pose.get("detected_markers") is not None:
-            marker_counts.append(int(pose["detected_markers"]))
+        source_counts[src] += 1
+        last_sector = {
+            "ring": ring_name,
+            "bin": b,
+            "azimuth_deg": round(az, 1),
+            "elevation_deg": round(el, 1),
+            "source": src,
+        }
+
+    if source_counts["aruco"] > 0:
+        pose_source = "aruco"
+    elif source_counts["rig_sensor"] > 0:
+        pose_source = "rig_sensor"
+    elif source_counts["phone_sensor"] > 0:
+        pose_source = "phone_sensor"
+    else:
+        pose_source = "none"
 
     filled_low = sum(1 for c in rings["low_el"] if c > 0)
     filled_mid = sum(1 for c in rings["mid_el"] if c > 0)
@@ -509,18 +635,23 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
 
     if pct_low < 75.0:
         next_ring = "low_el"
-        guidance = (
-            f"Pass 1 (Low ~20°): {int(pct_low)}% around 360° — fill the outer cyan ring keeping perimeter ArUco markers visible."
-        )
+        if pose_source == "aruco":
+            guidance = (
+                f"Pass 1 (Low ~20°): {int(pct_low)}% around 360° — fill the outer cyan ring keeping perimeter ArUco markers visible."
+            )
+        else:
+            guidance = (
+                f"Pass 1 (Low ~20°): {int(pct_low)}% around 360° — fill the outer cyan ring around the full base."
+            )
     elif pct_mid < 65.0:
         next_ring = "mid_el"
         guidance = (
-            f"Pass 2 (Mid ~40°): {int(pct_mid)}% covered — raise your iPhone to ~40° to fill the middle violet ring."
+            f"Pass 2 (Mid ~40°): {int(pct_mid)}% covered — raise your iPhone to ~40° to fill the middle amber ring."
         )
     elif pct_high < 65.0:
         next_ring = "high_el"
         guidance = (
-            f"Pass 3 (High ~58°): {int(pct_high)}% covered — tilt up to ~55–60° to fill the inner amber ring for crisp top faces & screw holes."
+            f"Pass 3 (High ~58°): {int(pct_high)}% covered — tilt up to ~55–60° to fill the inner emerald ring for crisp top faces & screw holes."
         )
     else:
         next_ring = "complete"
@@ -545,6 +676,8 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
         "missing_bins": missing_bins,
         "next_ring": next_ring,
         "guidance": guidance,
+        "last_sector": last_sector,
+        "pose_source": pose_source,
     }
 
 
