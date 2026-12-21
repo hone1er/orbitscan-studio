@@ -1616,6 +1616,10 @@
             </div>
             <div style="font-size:11.5px;color:var(--muted);">Scan with the <b>OrbitScan app</b>, or with iPhone Camera (opens in <b>Safari</b>)</div>
             <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
+            <div id="qrPairCodeStatus" style="display:none;align-items:center;justify-content:center;gap:6px;font-size:11px;color:var(--muted);margin-top:2px;">
+              <span id="qrPairCodeNote">1-scan pairing active (2 min)</span>
+              <button type="button" id="btnRefreshPairCode" class="ghost sm" style="padding:2px 7px;font-size:10.5px;min-height:24px;">Refresh QR</button>
+            </div>
             <div id="qrPhoneUsbPlaceholder" class="qr-usb-placeholder">
               <div style="font-weight:800;color:#fbbf24;">USB-C waiting for 169.254.x.x / 172.20.10.x</div>
               <div>Plug in USB-C + tap Trust on iPhone (Personal Hotspot optional), then tap ↻</div>
@@ -10434,7 +10438,12 @@
     // PUBLIC OSS CONFIG, UNIFIED CONNECTIONS, COOKIE AUTH & PHYSICAL RIG BUTTON
     // -----------------------------------------------------------------------
     function closeConnectionsModal() { closeModal(connectionsModal); }
-    function openConnectionsModal() { openModal(connectionsModal, closeConnectionsModal); }
+    function openConnectionsModal() {
+      openModal(connectionsModal, closeConnectionsModal);
+      if (publicConfig?.auth_required) {
+        refreshSessionPairQr({ force: true });
+      }
+    }
     function openConnectionDiagnostics() {
       openConnectionsModal();
       fetchRigStatusOnce();
@@ -10490,6 +10499,7 @@
           authBadge.className = "badge b-pass";
           authBadge.textContent = "Open LAN";
         }
+        syncTransportUI();
       } catch (_) {}
     }
 
@@ -10514,18 +10524,21 @@
         return;
       }
       authSignedIn = true;
+      pairQrAuthBlocked = false;
       document.getElementById("connApiTokenInput").value = "";
       showToast("Signed in via HttpOnly cookie", "Reloading your project, extensions, and live events…", "ok");
       await fetchPublicConfig();
       await openCurrentOrLatestProject();
       await Promise.all([fetchPrinters(), fetchExtensions(), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
+      refreshSessionPairQr({ force: true });
     }));
 
     document.getElementById("btnClearApiToken").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Signing out…", async () => {
       document.getElementById("connApiTokenInput").value = "";
       await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
       authSignedIn = false;
+      clearSessionPairCode();
       showToast("Signed out", "Session cookie cleared.", "warn");
       await fetchPublicConfig();
     }));
@@ -10739,6 +10752,71 @@
       }
     }
 
+    let pairQrNonce = 0;
+    let pairQrExpiresAt = 0;
+    let pairQrError = false;
+    let pairQrAuthBlocked = false;
+    let pairQrExpireTimer = null;
+
+    function clearSessionPairCode() {
+      pairQrExpiresAt = 0;
+      pairQrError = false;
+      if (pairQrExpireTimer) {
+        clearTimeout(pairQrExpireTimer);
+        pairQrExpireTimer = null;
+      }
+      updatePairCodeUI();
+    }
+
+    function updatePairCodeUI() {
+      const box = document.getElementById("qrPairCodeStatus");
+      const note = document.getElementById("qrPairCodeNote");
+      const btn = document.getElementById("btnRefreshPairCode");
+      if (!box || !note) return;
+      const usbReady = Boolean(systemNetInfo?.usb_ip);
+      const isUsbWaiting = activeTransport === "usb" && !usbReady;
+      const show = Boolean(publicConfig?.auth_required && currentSession?.id && !isUsbWaiting);
+      box.style.display = show ? "flex" : "none";
+      if (!show) return;
+      const isLive = Boolean(!pairQrError && Date.now() < pairQrExpiresAt);
+      if (isLive) {
+        note.textContent = "1-scan pairing active (2 min)";
+        note.style.color = "var(--cyan)";
+        if (btn) btn.textContent = "↻ Refresh";
+      } else if (pairQrAuthBlocked) {
+        note.textContent = "Sign in to enable 1-scan QR pairing";
+        note.style.color = "var(--muted)";
+        if (btn) btn.textContent = "Refresh QR";
+      } else {
+        note.textContent = "Pairing code expired — refresh QR";
+        note.style.color = "#fbbf24";
+        if (btn) btn.textContent = "Refresh QR";
+      }
+    }
+
+    function refreshSessionPairQr({ force = false } = {}) {
+      if (!publicConfig?.auth_required || !currentSession?.id) {
+        clearSessionPairCode();
+        return;
+      }
+      if (!force && !pairQrError && Date.now() < (pairQrExpiresAt - 5000)) {
+        updatePairCodeUI();
+        return;
+      }
+      pairQrNonce += 1;
+      pairQrError = false;
+      pairQrAuthBlocked = false;
+      const ttlMs = 120000;
+      pairQrExpiresAt = Date.now() + ttlMs;
+      if (pairQrExpireTimer) clearTimeout(pairQrExpireTimer);
+      pairQrExpireTimer = setTimeout(() => {
+        pairQrExpireTimer = null;
+        pairQrExpiresAt = 0;
+        updatePairCodeUI();
+      }, ttlMs);
+      syncTransportUI();
+    }
+
     function syncTransportUI() {
       const usbMeta = getUsbStatusMeta(systemNetInfo);
       const usbReady = Boolean(systemNetInfo?.usb_ip);
@@ -10815,12 +10893,41 @@
         if (connPh) connPh.style.display = "none";
 
         const benchQrSrc = `/api/bench-qr?transport=${encodeURIComponent(activeTransport)}`;
+        const useServerPairQr = Boolean(publicConfig?.auth_required && currentSession?.id && authSignedIn && !pairQrAuthBlocked);
+        if (useServerPairQr && pairQrNonce === 0) {
+          pairQrNonce = 1;
+          pairQrExpiresAt = Date.now() + 120000;
+          if (pairQrExpireTimer) clearTimeout(pairQrExpireTimer);
+          pairQrExpireTimer = setTimeout(() => {
+            pairQrExpireTimer = null;
+            pairQrExpiresAt = 0;
+            updatePairCodeUI();
+          }, 120000);
+        }
         const sessionQrSrc = currentSession?.id
-          ? `/api/qr?session_id=${encodeURIComponent(currentSession.id)}&transport=${encodeURIComponent(activeTransport)}`
+          ? `/api/qr?session_id=${encodeURIComponent(currentSession.id)}&transport=${encodeURIComponent(activeTransport)}${useServerPairQr ? `&pair=1&nonce=${encodeURIComponent(pairQrNonce)}` : ""}`
           : benchQrSrc;
 
         if (qrPhone) {
           qrPhone.style.display = "block";
+          if (!qrPhone.dataset.pairBound) {
+            qrPhone.dataset.pairBound = "1";
+            qrPhone.addEventListener("load", () => {
+              if (qrPhone.getAttribute("src")?.includes("pair=1")) {
+                pairQrError = false;
+                pairQrAuthBlocked = false;
+                updatePairCodeUI();
+              }
+            });
+            qrPhone.addEventListener("error", () => {
+              if (qrPhone.getAttribute("src")?.includes("pair=1")) {
+                pairQrError = true;
+                pairQrAuthBlocked = true;
+                pairQrExpiresAt = 0;
+                updatePairCodeUI();
+              }
+            });
+          }
           if (qrPhone.getAttribute("src") !== sessionQrSrc) qrPhone.src = sessionQrSrc;
         }
         if (obQr) {
@@ -10847,6 +10954,7 @@
         }
       }
 
+      updatePairCodeUI();
       updateWifiHangTimer();
 
       const printTransport = isUsbWaiting ? "wifi" : activeTransport;
@@ -10948,9 +11056,16 @@
       btn.addEventListener("click", () => setActiveTransport(btn.dataset.transport || "wifi", { userInitiated: true }));
     });
     document.getElementById("btnSidebarConnHelp")?.addEventListener("click", openConnectionDiagnostics);
-    document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
+    document.getElementById("btnRefreshPairCode")?.addEventListener("click", () => refreshSessionPairQr({ force: true }));
+    document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", async () => {
+      await refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true });
+      if (publicConfig?.auth_required) refreshSessionPairQr({ force: true });
+    }));
     document.getElementById("btnOnboardRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
-    document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
+    document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", async () => {
+      await refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true });
+      if (publicConfig?.auth_required) refreshSessionPairQr({ force: true });
+    }));
 
     const MACOS_FIREWALL_FIX_CMD = 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode off && open "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"';
 
