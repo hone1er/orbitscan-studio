@@ -1470,6 +1470,37 @@ def _is_authenticated_request(request: Request, api_token: str) -> bool:
     return _resolve_request_auth(request, api_token)[0]
 
 
+def _is_device_paired(device_id: str) -> bool:
+    clean_id = str(device_id or "").strip()
+    if not clean_id:
+        return False
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+    return any(str(d.get("device_id") or "") == clean_id for d in devices)
+
+
+def _is_master_only_api_request(path: str, method: str) -> bool:
+    """Routes reserved for the Mac master API token (denied with 403 to paired-device principals)."""
+    _ = method
+    norm = path.rstrip("/") or "/"
+    if norm in ("/api/auth/pair-code", "/api/auth/devices") or norm.startswith("/api/auth/devices/"):
+        return True
+    if norm in (
+        "/api/cad-agent/execution-consent",
+        "/api/cad-agent/config",
+        "/api/cad-agent/test-connection",
+        "/api/cad-agent/mcp-config",
+    ):
+        return True
+    if norm == "/api/notifications" or norm.startswith("/api/notifications/"):
+        return True
+    if norm == "/api/extensions/store" or norm.startswith("/api/extensions/store/"):
+        return True
+    if norm.endswith("/open-in-slicer"):
+        return True
+    return False
+
+
 def _require_master_auth(request: Request) -> None:
     api_token = get_api_token()
     if not api_token:
@@ -1752,7 +1783,7 @@ async def security_and_auth_middleware(request: Request, call_next):
             "/api/auth/pair-exchange",
         }
         if path not in public_paths:
-            allowed = _is_authenticated_request(request, api_token)
+            allowed, is_master, _ = _resolve_request_auth(request, api_token)
             if not allowed and path == "/api/rig/button-trigger":
                 rig_tok = get_rig_token()
                 provided = _extract_request_token(request)
@@ -1764,6 +1795,16 @@ async def security_and_auth_middleware(request: Request, call_next):
                 resp = JSONResponse(
                     status_code=401,
                     content={"detail": "Unauthorized: valid session cookie, X-OrbitScan-Token, or Bearer token required."},
+                )
+                resp.headers["X-Content-Type-Options"] = "nosniff"
+                resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+                resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+                return resp
+            if not is_master and _is_master_only_api_request(path, request.method):
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": "Master Studio API token required for host administration and execution controls."},
                 )
                 resp.headers["X-Content-Type-Options"] = "nosniff"
                 resp.headers["X-Frame-Options"] = "SAMEORIGIN"
@@ -6742,6 +6783,13 @@ async def websocket_endpoint(
         evicted_sids = await hub.evict_duplicate_instance(clean_instance_id, ws)
 
     hub.clients.setdefault(session_id, {})[ws] = meta
+    if auth_device_id is not None and not _is_device_paired(auth_device_id):
+        hub.clients.get(session_id, {}).pop(ws, None)
+        try:
+            await ws.close(code=1008, reason="device_revoked")
+        except Exception:
+            pass
+        return
     _append_connection_log(
         "WS_CONNECT",
         role=norm_role,

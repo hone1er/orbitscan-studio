@@ -2942,9 +2942,44 @@
       startAutoScanWithCountdown();
     });
 
-    loadPublicConfig();
-    fetchRigStatusOnce();
-    connectRigEventsSSE();
+    async function redeemPairCodeFromHash() {
+      const rawHash = window.location.hash || "";
+      if (!rawHash) return;
+      let pairCode = "";
+      try {
+        const params = new URLSearchParams(rawHash.startsWith("#") ? rawHash.slice(1) : rawHash);
+        pairCode = (params.get("pair") || "").trim();
+      } catch (_) {
+        pairCode = "";
+      }
+      if (!pairCode) return;
+      // Strip the one-time code immediately so it never lingers in Safari history or iCloud sync
+      try {
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+      } catch (_) {}
+      try {
+        const res = await fetch("/api/auth/pair-exchange", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ code: pairCode, device_name: "Mobile Browser" }),
+        });
+        if (res.ok) {
+          showToast("Paired with Studio", { tone: "pass" });
+        } else {
+          showToast("Pairing code expired or invalid", { sub: "Scan a fresh QR code or enter your LAN token.", tone: "warn" });
+        }
+      } catch (_) {
+        showToast("Could not redeem pairing code", { sub: "Check Wi-Fi and retry.", tone: "warn" });
+      }
+    }
+
+    (async () => {
+      await redeemPairCodeFromHash();
+      loadPublicConfig();
+      fetchRigStatusOnce();
+      connectRigEventsSSE();
+    })();
 
     document.getElementById("btnCancelCountdown").addEventListener("click", () => {
       if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }

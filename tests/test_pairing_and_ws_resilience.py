@@ -278,6 +278,25 @@ def test_ephemeral_pair_code_exchange_auth_revocation_ttl_and_rate_limit(
             assert client.post("/api/auth/pair-code", headers=dev_headers).status_code == 403
             assert client.get("/api/auth/devices", headers=dev_headers).status_code == 403
             assert client.delete(f"/api/auth/devices/{device_id}", headers=dev_headers).status_code == 403
+            # Track C2 Medium: Device token AND device cookie denied (403) on host-admin, execution-consent & secrets routes
+            dev_cookie_headers = {"Cookie": f"{server.SESSION_COOKIE_NAME}={dev_cookie}"}
+            admin_checks = [
+                ("POST", "/api/cad-agent/execution-consent", {"enabled": True, "acknowledged_risk": True}),
+                ("POST", "/api/cad-agent/config", {"ai_provider": "ollama"}),
+                ("POST", "/api/cad-agent/test-connection", {}),
+                ("GET", "/api/cad-agent/mcp-config", None),
+                ("GET", "/api/notifications/config", None),
+                ("POST", "/api/extensions/store/install", {"id": "demo"}),
+                ("POST", f"/api/sessions/{sid}/open-in-slicer", {"version": "scan"}),
+            ]
+            for method, path, body in admin_checks:
+                kwargs = {"json": body} if body is not None else {}
+                assert client.request(method, path, headers=dev_headers, **kwargs).status_code == 403, f"token allowed {method} {path}"
+                assert client.request(method, path, headers=dev_cookie_headers, **kwargs).status_code == 403, f"cookie allowed {method} {path}"
+            # Master token is never blocked with 403 on those routes
+            assert client.get("/api/notifications/config", headers=master_headers).status_code != 403
+            assert client.get("/api/cad-agent/mcp-config", headers=master_headers).status_code != 403
+            assert server._is_device_paired(device_id) is True
             assert client.get(f"/api/qr?session_id={sid}&pair=1", headers=dev_headers).status_code == 403
 
             assert client.get("/api/rig/status", headers={"X-OrbitScan-Token": device_token}).status_code == 200
@@ -853,6 +872,9 @@ def test_frontend_phone_keepalive_and_bench_qr_never_attaches_pair_code() -> Non
     assert 'window.addEventListener("pageshow"' in phone_html
     assert 'document.addEventListener("visibilitychange"' in phone_html
     assert 'window.addEventListener("online"' in phone_html
+    assert "redeemPairCodeFromHash" in phone_html
+    assert "history.replaceState" in phone_html
+    assert "/api/auth/pair-exchange" in phone_html
 
     # index.html uses server-side /api/qr?pair=1 (never leaking pair_code in query string!) and never touches /api/bench-qr
     assert "pair=1&nonce=" in index_html
