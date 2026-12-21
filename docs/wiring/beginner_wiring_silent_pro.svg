@@ -233,6 +233,20 @@
 <polyline points="532.0,598.0 446.0,598.0" fill="none" stroke="#0F172A" stroke-width="4.8" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="240.0,628.0 240.0,656.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="240.0,628.0 240.0,656.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1144.0,314.0 1198.0,314.0 1198.0,492.0 904.0,492.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1144.0,314.0 1198.0,314.0 1198.0,492.0 904.0,492.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="920.0,444.0 904.0,444.0 904.0,492.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="920.0,444.0 904.0,444.0 904.0,492.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="904.0" cy="492.0" r="5.5" fill="#0F172A" stroke="#FFFFFF" stroke-width="2"/>
+<polyline points="904.0,492.0 904.0,662.0 920.0,662.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="904.0,492.0 904.0,662.0 920.0,662.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="904.0" cy="662.0" r="5.5" fill="#0F172A" stroke="#FFFFFF" stroke-width="2"/>
+<polyline points="904.0,662.0 904.0,718.0 496.0,718.0 496.0,598.0" fill="none" stroke="#F8FAFC" stroke-width="7.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="904.0,662.0 904.0,718.0 496.0,718.0 496.0,598.0" fill="none" stroke="#0F172A" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="496.0" cy="598.0" r="5.5" fill="#0F172A" stroke="#FFFFFF" stroke-width="2"/>
+<polyline points="904.0,718.0 1384.0,718.0 1384.0,676.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="904.0,718.0 1384.0,718.0 1384.0,676.0" fill="none" stroke="#0F172A" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="904.0" cy="718.0" r="5.5" fill="#0F172A" stroke="#FFFFFF" stroke-width="2"/>
 <polyline points="796.0,366.0 856.0,366.0 856.0,290.0 920.0,290.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="796.0,366.0 856.0,366.0 856.0,290.0 920.0,290.0" fill="none" stroke="#2563EB" stroke-width="4.2" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="796.0,408.0 872.0,408.0 872.0,326.0 920.0,326.0" fill="none" stroke="#F8FAFC" stroke-width="7.6" stroke-linejoin="round" stroke-linecap="round"/>
@@ -245,8 +259,8 @@
 <polyline points="1144.0,396.0 1256.0,396.0" fill="none" stroke="#15803D" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="796.0,506.0 856.0,506.0 856.0,608.0 920.0,608.0" fill="none" stroke="#F8FAFC" stroke-width="7.8" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="796.0,506.0 856.0,506.0 856.0,608.0 920.0,608.0" fill="none" stroke="#9333EA" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="796.0,556.0 832.0,556.0 832.0,706.0 1334.0,706.0 1334.0,676.0" fill="none" stroke="#F8FAFC" stroke-width="8.0" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="796.0,556.0 832.0,556.0 832.0,706.0 1334.0,706.0 1334.0,676.0" fill="none" stroke="#0EA5B7" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,556.0 832.0,556.0 832.0,704.0 1334.0,704.0 1334.0,676.0" fill="none" stroke="#F8FAFC" stroke-width="8.0" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="796.0,556.0 832.0,556.0 832.0,704.0 1334.0,704.0 1334.0,676.0" fill="none" stroke="#0EA5B7" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="28" y="994" width="1544" height="54" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
 <text x="48" y="1026" font-size="12.5" font-weight="900" fill="#0F172A">WIRE COLOR KEY:</text>
 <line x1="192.0" y1="1021" x2="220.0" y2="1021" stroke="#DC2626" stroke-width="6" stroke-linecap="round"/>

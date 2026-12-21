@@ -1570,6 +1570,17 @@ def build_beginner_silent_pro() -> str:
     _beg_wire(svg, [(532, 598), (446, 598)], "#0F172A", 4.8)
     _beg_wire(svg, [(240, 628), (240, 656)], "#0F172A", 4.2)
 
+    # TMC2209 GND_M + logic GND + Servo Brown GND + Start Button GND -> Wago Hub
+    _beg_wire(svg, [(1144, 314), (1198, 314), (1198, 492), (904, 492)], "#0F172A", 4.2)
+    _beg_wire(svg, [(920, 444), (904, 444), (904, 492)], "#0F172A", 4.2)
+    _beg_dot(svg, 904, 492, "#0F172A")
+    _beg_wire(svg, [(904, 492), (904, 662), (920, 662)], "#0F172A", 4.2)
+    _beg_dot(svg, 904, 662, "#0F172A")
+    _beg_wire(svg, [(904, 662), (904, 718), (496, 718), (496, 598)], "#0F172A", 4.4)
+    _beg_dot(svg, 496, 598, "#0F172A")
+    _beg_wire(svg, [(904, 718), (1384, 718), (1384, 676)], "#0F172A", 4.2)
+    _beg_dot(svg, 904, 718, "#0F172A")
+
     # ESP32 -> TMC2209 signal wires (clean parallel staircase in x=852..896)
     _beg_wire(svg, [esp["R:GPIO 26 · STEP"], (856, 366), (856, 290), tmc_l["STEP"]], "#2563EB", 4.2)
     _beg_wire(svg, [esp["R:GPIO 25 · DIR"], (872, 408), (872, 326), tmc_l["DIR"]], "#16A34A", 4.2)
@@ -1582,8 +1593,8 @@ def build_beginner_silent_pro() -> str:
     # ESP32 GPIO 18 -> Servo Orange Signal
     _beg_wire(svg, [esp["R:GPIO 18 · SERVO"], (856, 506), (856, 608), (920, 608)], "#9333EA", 4.4)
 
-    # ESP32 GPIO 27 -> Start Button (routed cleanly at y=706 -> Button bottom!)
-    _beg_wire(svg, [esp["R:GPIO 27 · BTN"], (832, 556), (832, 706), (1334, 706), (1334, 676)], "#0EA5B7", 4.6)
+    # ESP32 GPIO 27 -> Start Button (routed cleanly at y=704 -> Button bottom!)
+    _beg_wire(svg, [esp["R:GPIO 27 · BTN"], (832, 556), (832, 704), (1334, 704), (1334, 676)], "#0EA5B7", 4.6)
 
     _beg_footer_legend(svg, [
         ("#DC2626", "+12V / +5.0V Power"),
@@ -2073,6 +2084,20 @@ def build_beginner_xl_dual_stepper() -> str:
     _beg_wire(svg, [(496, 390), (430, 390)], "#0F172A", 4.8)
     _beg_wire(svg, [(230, 424), (230, 442)], "#0F172A", 4.2)
 
+    # TMC2209 #1 & #2 GND_M + logic GND + KW11-3Z COM + Start Button Pin 2 -> Common Ground Hub
+    _beg_wire(svg, [(1108, 296), (1168, 296), (1168, 654), (886, 654)], "#0F172A", 4.2)
+    _beg_wire(svg, [(1108, 528), (1168, 528)], "#0F172A", 4.2)
+    _beg_dot(svg, 1168, 528, "#0F172A")
+    _beg_wire(svg, [(894, 388), (886, 388), (886, 421), (1168, 421)], "#0F172A", 4.2)
+    _beg_dot(svg, 1168, 421, "#0F172A")
+    _beg_wire(svg, [(894, 620), (886, 620), (886, 654)], "#0F172A", 4.2)
+    _beg_dot(svg, 886, 654, "#0F172A")
+    _beg_wire(svg, [(886, 654), (886, 818), (444, 818), (444, 410), (430, 410)], "#0F172A", 4.4)
+    _beg_wire(svg, [(886, 818), (1340, 818), (1340, 798)], "#0F172A", 4.2)
+    _beg_dot(svg, 886, 818, "#0F172A")
+    _beg_wire(svg, [(1050, 818), (1050, 798)], "#0F172A", 4.2)
+    _beg_dot(svg, 1050, 818, "#0F172A")
+
     # ESP32 -> TMC2209 #1 (Turntable) wires in x=812..838
     _beg_wire(svg, [esp["R:IO 26 · TT STEP"], (812, 332), (812, 266), tmc1_l["STEP"]], "#2563EB", 4.0)
     _beg_wire(svg, [esp["R:IO 25 · TT DIR"], (826, 372), (826, 296), tmc1_l["DIR"]], "#16A34A", 4.0)
@@ -2092,8 +2117,8 @@ def build_beginner_xl_dual_stepper() -> str:
     # ESP32 GPIO 14 -> KW11-3Z 15.0° Home Switch (clean drop down x=826 -> y=732)
     _beg_wire(svg, [esp["R:IO 14 · HOME SW"], (826, 602), (826, 732), (894, 732)], "#D97706", 4.4)
 
-    # ESP32 GPIO 27 -> Ø12mm Start Button (clean drop down x=804 -> corridor y=812 -> button bottom!)
-    _beg_wire(svg, [esp["R:IO 27 · BTN"], (804, 652), (804, 812), (1416, 812), (1416, 798)], "#0EA5B7", 4.4)
+    # ESP32 GPIO 27 -> Ø12mm Start Button (clean drop down x=804 -> corridor y=806 -> button bottom!)
+    _beg_wire(svg, [esp["R:IO 27 · BTN"], (804, 652), (804, 806), (1416, 806), (1416, 798)], "#0EA5B7", 4.4)
 
     _beg_footer_legend(svg, [
         ("#DC2626", "+12V / +5.0V Power"),
