@@ -1693,9 +1693,14 @@
             <div id="rigTelemetryRow" style="display:none;font-size:11.5px;color:var(--muted);justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
               <span id="rigTelemetryText">--</span>
               <div class="row-auto" style="gap:5px;">
+                <span id="rigSideLcdBadge" class="badge b-a" style="display:none;">LCD 16×2</span>
                 <span id="rigSideHomedBadge" class="badge b-warn" style="display:none;">Home Required</span>
                 <span id="rigSideBtnArmed" class="badge b-pass" style="display:none;">Button Armed ✓</span>
               </div>
+            </div>
+            <div id="rigLcdControlsRow" class="row" style="display:none;gap:6px;">
+              <button type="button" id="btnRigLcdBacklight" class="sm ghost" style="flex:1;">LCD Backlight: On</button>
+              <button type="button" id="btnRigLcdTest" class="sm ghost" style="flex:1;">Test LCD</button>
             </div>
             <div id="rigControlsBox" style="display:none;flex-direction:column;gap:12px;border-top:1px solid var(--border);padding-top:12px;">
               <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums;">
@@ -6134,33 +6139,58 @@
       const ringMid = coverage?.rings?.mid_el || new Array(bins).fill(0);
       const ringHigh = coverage?.rings?.high_el || new Array(bins).fill(0);
 
+      let lastHighlight = null;
+      const lastSec = coverage?.last_sector || null;
       for (let i = 0; i < bins; i++) {
         const a0 = i * step - Math.PI / 2;
         const a1 = a0 + step - 0.045;
 
         // Outer ring: Low elevation (<30°, ~20°) — Cyan
+        const lowCount = Number(ringLow[i] || 0);
         ctx.beginPath();
         ctx.arc(cx, cy, 114, a0, a1);
         ctx.arc(cx, cy, 90, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = ringLow[i] > 0 ? "rgba(34, 211, 238, 0.78)" : "rgba(30, 41, 59, 0.7)";
+        ctx.fillStyle = lowCount > 0 ? (lowCount >= 2 ? "rgba(34, 211, 238, 0.94)" : "rgba(34, 211, 238, 0.72)") : "rgba(30, 41, 59, 0.7)";
         ctx.fill();
+        if (lastSec && lastSec.ring === "low_el" && Number(lastSec.bin) === i) {
+          lastHighlight = { rOut: 114, rIn: 90, a0, a1 };
+        }
 
         // Middle ring: Mid elevation (30°–48°, ~40°) — Amber
+        const midCount = Number(ringMid[i] || 0);
         ctx.beginPath();
         ctx.arc(cx, cy, 85, a0, a1);
         ctx.arc(cx, cy, 62, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = ringMid[i] > 0 ? "rgba(245, 158, 11, 0.78)" : "rgba(30, 41, 59, 0.58)";
+        ctx.fillStyle = midCount > 0 ? (midCount >= 2 ? "rgba(245, 158, 11, 0.94)" : "rgba(245, 158, 11, 0.72)") : "rgba(30, 41, 59, 0.58)";
         ctx.fill();
+        if (lastSec && lastSec.ring === "mid_el" && Number(lastSec.bin) === i) {
+          lastHighlight = { rOut: 85, rIn: 62, a0, a1 };
+        }
 
         // Inner ring: High elevation (>=48°, ~58°) — Emerald
+        const highCount = Number(ringHigh[i] || 0);
         ctx.beginPath();
         ctx.arc(cx, cy, 57, a0, a1);
         ctx.arc(cx, cy, 35, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = ringHigh[i] > 0 ? "rgba(16, 185, 129, 0.8)" : "rgba(30, 41, 59, 0.46)";
+        ctx.fillStyle = highCount > 0 ? (highCount >= 2 ? "rgba(16, 185, 129, 0.95)" : "rgba(16, 185, 129, 0.74)") : "rgba(30, 41, 59, 0.46)";
         ctx.fill();
+        if (lastSec && lastSec.ring === "high_el" && Number(lastSec.bin) === i) {
+          lastHighlight = { rOut: 57, rIn: 35, a0, a1 };
+        }
+      }
+
+      if (lastHighlight) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, lastHighlight.rOut, lastHighlight.a0, lastHighlight.a1);
+        ctx.arc(cx, cy, lastHighlight.rIn, lastHighlight.a1, lastHighlight.a0, true);
+        ctx.closePath();
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = "#f8fafc";
+        ctx.stroke();
+        ctx.lineWidth = 1;
       }
 
       ctx.beginPath();
@@ -6546,7 +6576,10 @@
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
       drawRadar(s.coverage);
-      if (isHandheldNoMat && Math.round(s.coverage?.overall_coverage_pct || 0) === 0) {
+      const overallPct = Math.round(s.coverage?.overall_coverage_pct ?? 0);
+      if (overallPct > 0) {
+        document.getElementById("coveragePct").textContent = `${overallPct}% 3-Ring`;
+      } else if (isHandheldNoMat) {
         document.getElementById("coveragePct").textContent = `Handheld · ${framesForMode.length} shots`;
       }
 
@@ -6644,8 +6677,13 @@
             const q = f.analysis?.quality || {};
             const qScore = f.analysis?.quality_score;
             const p = f.analysis?.pose || {};
-            const elev = p.elevation_deg;
-            const bandLabel = elev == null ? "48MP" : (elev < 30 ? "Low" : (elev < 48 ? "Mid" : "High"));
+            const rawElev = (p.pose_valid && p.elevation_deg != null)
+              ? Number(p.elevation_deg)
+              : (f.motion_meta?.tilt_elevation_deg != null
+                ? Number(f.motion_meta.tilt_elevation_deg)
+                : (f.rig_pose?.arm_deg != null ? Number(f.rig_pose.arm_deg) : null));
+            const elev = rawElev != null && Number.isFinite(rawElev) ? Math.round(rawElev) : null;
+            const bandLabel = elev == null ? "48MP" : (elev < 30 ? `Low ${elev}°` : (elev < 48 ? `Mid ${elev}°` : `High ${elev}°`));
             const bandCls = elev == null ? "b-a" : (elev < 30 ? "b-a" : (elev < 48 ? "b-b" : "b-pass"));
             card = document.createElement("div");
             card.className = `frame-card ${verdict}`;
@@ -7197,6 +7235,11 @@
           sideTelRow.style.display = "flex";
           sideTelTxt.textContent = telParts.join(" · ");
           sideBtnBadge.style.display = btnReady ? "inline-flex" : "none";
+          const lcdDetected = Boolean(effRig.display?.detected);
+          const sideLcdBadge = document.getElementById("rigSideLcdBadge");
+          const lcdCtrlRow = document.getElementById("rigLcdControlsRow");
+          if (sideLcdBadge) sideLcdBadge.style.display = lcdDetected ? "inline-flex" : "none";
+          if (lcdCtrlRow) lcdCtrlRow.style.display = lcdDetected ? "flex" : "none";
 
           connStatusBadge.className = "badge b-pass";
           connStatusBadge.textContent = effRig.is_simulated ? "SIMULATED" : "CONNECTED";
@@ -7211,6 +7254,10 @@
           navLbl.textContent = "Connections";
           physChip.classList.remove("show");
           sideTelRow.style.display = "none";
+          const sideLcdBadgeOff = document.getElementById("rigSideLcdBadge");
+          const lcdCtrlRowOff = document.getElementById("rigLcdControlsRow");
+          if (sideLcdBadgeOff) sideLcdBadgeOff.style.display = "none";
+          if (lcdCtrlRowOff) lcdCtrlRowOff.style.display = "none";
           connStatusBadge.className = "badge b-muted";
           connStatusBadge.textContent = "Rig Offline";
           connBtnBadge.className = "badge b-muted";
@@ -7469,7 +7516,24 @@
           handleRigButtonEvent(msg.event);
         } else if (msg.type === "autoscan_update") {
           renderRigState(msg.rig, msg.auto_scan);
-        } else if (msg.type === "frame_added" || msg.type === "session_updated") {
+        } else if (msg.type === "frame_added") {
+          if (msg.coverage) {
+            drawRadar(msg.coverage);
+            const statRingsEl = document.getElementById("statRings");
+            if (statRingsEl) {
+              statRingsEl.textContent =
+                `${Math.round(msg.coverage.coverage_pct_low_el ?? 0)}% · ${Math.round(msg.coverage.coverage_pct_mid_el ?? 0)}% · ${Math.round(msg.coverage.coverage_pct_high_el ?? 0)}%`;
+            }
+            const pctVal = Math.round(msg.coverage.overall_coverage_pct ?? 0);
+            const pctEl = document.getElementById("coveragePct");
+            if (pctEl && pctVal > 0) pctEl.textContent = `${pctVal}% 3-Ring`;
+          }
+          if (msg.frame_count != null) {
+            const statShotsEl = document.getElementById("statShots");
+            if (statShotsEl) statShotsEl.textContent = String(msg.frame_count);
+          }
+          await refreshProject();
+        } else if (msg.type === "session_updated") {
           await refreshProject();
         } else if (msg.type === "project_opened") {
           // Opened on the phone or in another Studio window: every screen shows the same project
@@ -8007,6 +8071,35 @@
 
     document.getElementById("btnDismissStopAlert")?.addEventListener("click", hideRigStopFailedAlert);
 
+    let rigLcdBacklightOn = true;
+    document.getElementById("btnRigLcdBacklight")?.addEventListener("click", async () => {
+      rigLcdBacklightOn = !rigLcdBacklightOn;
+      const btn = document.getElementById("btnRigLcdBacklight");
+      try {
+        await fetch("/api/rig/display", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            line1: "OrbitScan Studio",
+            line2: rigLcdBacklightOn ? "Backlight On" : "Backlight Off",
+            backlight: rigLcdBacklightOn,
+            ttl_s: 3.0,
+          }),
+        });
+        if (btn) btn.textContent = rigLcdBacklightOn ? "LCD Backlight: On" : "LCD Backlight: Off";
+      } catch (_) {}
+    });
+    document.getElementById("btnRigLcdTest")?.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/rig/display", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ line1: "OrbitScan LCD OK", line2: "16x2 I2C Ready", backlight: true, ttl_s: 5.0 }),
+        });
+        if (res.ok) showToast("LCD test sent", "Check the 16×2 screen on your rig.", "ok");
+      } catch (_) {}
+    });
+
     async function startMotorizedAutoScan(fromPhysicalButton = false) {
       if (!currentSession) {
         return;
@@ -8027,7 +8120,7 @@
         ? {
             manual_arm: true,
             shots_per_ring: isSimDryRun ? 6 : manualShots,
-            settle_ms: isSimDryRun ? 50 : 450,
+            settle_ms: isSimDryRun ? 50 : 200,
             dry_run: isSimDryRun,
             auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
             auto_connect_rig: true,
@@ -8037,7 +8130,7 @@
         : {
             ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
             manual_arm: false,
-            settle_ms: isSimDryRun ? 50 : 450,
+            settle_ms: isSimDryRun ? 50 : 200,
             dry_run: isSimDryRun,
             auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
             auto_connect_rig: true,

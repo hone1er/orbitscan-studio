@@ -462,6 +462,10 @@ class HubState:
         self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
         # (session_id, pair_id) -> list of uploaded frame dicts + asyncio.Event waiter
         self.upload_waiters: Dict[tuple[str, str], tuple[asyncio.Event, List[Dict]]] = {}
+        # (session_id, pair_id) -> event set immediately when iPhone finishes shutter exposure
+        self.shutter_waiters: Dict[tuple[str, str], asyncio.Event] = {}
+        # (session_id, pair_id) -> rig turntable/arm pose captured when fire_shutter was sent
+        self.shot_rig_poses: Dict[tuple[str, str], Dict[str, Any]] = {}
         # Per-(event_loop, session_id) asyncio locks to serialize session.json read-modify-write safely
         # (session_id, upload_id) -> lock held while that upload is processed, so a phone retry never adds a photo twice
         self.upload_id_locks: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -1787,8 +1791,25 @@ async def security_and_auth_middleware(request: Request, call_next):
             if not allowed and path == "/api/rig/button-trigger":
                 rig_tok = get_rig_token()
                 provided = _extract_request_token(request)
-                if rig_tok and verify_token_match(provided, rig_tok):
-                    allowed = True
+                if rig_tok:
+                    if verify_token_match(provided, rig_tok):
+                        allowed = True
+                elif hub.rig.connected and not hub.rig.is_simulated:
+                    peer = ((request.client.host if request.client else "") or "").strip()
+                    if peer.startswith("::ffff:"):
+                        peer = peer[7:]
+                    allowed_rig_peers = set()
+                    if hub.rig.ip:
+                        allowed_rig_peers.add(str(hub.rig.ip).strip())
+                    if hub.rig.url:
+                        try:
+                            url_host = (urllib.parse.urlparse(hub.rig.url).hostname or "").strip()
+                            if url_host:
+                                allowed_rig_peers.add(url_host)
+                        except ValueError:
+                            pass
+                    if peer and peer in allowed_rig_peers:
+                        allowed = True
             if not allowed and _is_signed_3mf_download_request(request, api_token):
                 allowed = True
             if not allowed:
@@ -3557,6 +3578,15 @@ async def _ingest_frame(
         frame_record["motion_meta"] = parsed_motion_meta
     if parsed_camera_meta:
         frame_record["camera_meta"] = parsed_camera_meta
+    rig_pose = hub.shot_rig_poses.pop((session_id, safe_pair_id), None) if safe_pair_id else None
+    if rig_pose is None and hub.rig.connected and not hub.rig.is_simulated:
+        rig_pose = {
+            "turntable_deg": round(float(hub.rig.turntable_deg), 2),
+            "arm_deg": round(float(hub.rig.arm_deg), 1),
+            "from_autoscan": False,
+        }
+    if rig_pose is not None:
+        frame_record["rig_pose"] = rig_pose
 
     # Serialize session.json read-modify-write under per-session lock so concurrent burst/focus uploads never clobber!
     async with hub.session_lock(session_id):
@@ -3957,6 +3987,77 @@ async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Di
     return await asyncio.to_thread(_save_workflow_prefs, cur)
 
 
+@app.delete("/api/sessions/{session_id}/frames")
+async def clear_session_frames(session_id: str) -> Dict:
+    """Atomically remove all captured frames from a session and reset coverage radar."""
+    sdir = _session_dir(session_id)
+    if (hub.auto_scans.get(session_id) or {}).get("status") == "running":
+        raise HTTPException(status_code=409, detail="Stop the running Auto-Scan before clearing frames.")
+    if (hub.active_jobs.get(session_id) or {}).get("status") in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="Cancel the running 3D build before clearing frames.")
+
+    files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
+    deleted_count = 0
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        existing_frames = list(data.get("frames") or [])
+        deleted_count = len(existing_frames)
+        frames_dir = sdir / "frames"
+        thumbs_dir = sdir / "thumbs"
+        brackets_dir = sdir / "brackets"
+        for f in existing_frames:
+            fname = Path(str(f.get("filename") or "")).name
+            stem = Path(fname).stem if fname else ""
+            if fname:
+                for base, name in (
+                    (frames_dir, fname),
+                    (thumbs_dir, f"{stem}.jpg"),
+                    (frames_dir, f"{stem}_depth.bin"),
+                    (frames_dir, f"{stem}_depth.json"),
+                ):
+                    cand = base / name
+                    if cand.is_symlink() or base.is_symlink():
+                        continue
+                    try:
+                        safe_fp = ensure_within_dir(base, cand)
+                    except ValueError:
+                        continue
+                    files_to_unlink.append(safe_fp)
+            fid = str(f.get("id") or "").strip()
+            if fid and f.get("is_focus_stacked") and not brackets_dir.is_symlink():
+                bdir = brackets_dir / Path(fid).name
+                if not bdir.is_symlink():
+                    try:
+                        dirs_to_rmtree.append(ensure_within_dir(brackets_dir, bdir))
+                    except ValueError:
+                        pass
+
+        data["frames"] = []
+        data["capture_mode"] = "single"
+        data.pop("rig_calibration", None)
+        data["coverage"] = compute_coverage_radar([])
+        _save_session(session_id, data)
+
+    def _cleanup_all() -> None:
+        for fp in files_to_unlink:
+            try:
+                fp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for dp in dirs_to_rmtree:
+            try:
+                if dp.is_dir() and not dp.is_symlink():
+                    shutil.rmtree(dp, ignore_errors=True)
+            except OSError:
+                pass
+
+    if files_to_unlink or dirs_to_rmtree:
+        await asyncio.to_thread(_cleanup_all)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"deleted": deleted_count, "remaining": 0}
+
+
 @app.delete("/api/sessions/{session_id}/frames/{frame_id}")
 async def delete_frame(session_id: str, frame_id: str) -> Dict:
     sdir = _session_dir(session_id)
@@ -4164,6 +4265,46 @@ async def rig_auto_connect(payload: Optional[Dict] = Body(default=None)) -> Dict
             "rig": hub.rig.status_dict(),
             "message": f"ESP32 rig not detected at {target_url} ({exc}). You can still scan manually or power on the rig.",
         }
+
+
+def _push_rig_lcd(line1: str, line2: str = "", *, backlight: bool = True, ttl_s: float = 0.0) -> None:
+    """Fire-and-forget update to the optional 1602A I2C LCD (no-op unless detected on real rig)."""
+    if not hub.rig.connected or hub.rig.is_simulated or not hub.rig.display_detected:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _send() -> None:
+        try:
+            await hub.rig.set_display(line1, line2, backlight=backlight, ttl_s=ttl_s)
+        except Exception:
+            pass
+
+    loop.create_task(_send())
+
+
+@app.post("/api/rig/display")
+async def rig_set_display(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Update or toggle backlight on the optional 1602A I2C LCD (`POST /display` on ESP32)."""
+    payload = payload or {}
+    line1 = str(payload.get("line1") or "OrbitScan Studio")
+    line2 = str(payload.get("line2") or "")
+    backlight = bool(payload.get("backlight", True))
+    try:
+        ttl_s = float(payload.get("ttl_s", 0.0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="ttl_s must be a number") from exc
+    if not math.isfinite(ttl_s) or ttl_s < 0.0:
+        ttl_s = 0.0
+    ttl_s = min(3600.0, ttl_s)
+    ok = await hub.rig.set_display(line1, line2, backlight=backlight, ttl_s=ttl_s)
+    return {
+        "ok": bool(ok),
+        "display_detected": bool(hub.rig.display_detected),
+        "display": hub.rig.display_info,
+    }
 
 
 @app.post("/api/rig/button-trigger")
@@ -5000,7 +5141,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         return int(round(clamped)) if as_int else float(clamped)
 
     shots_per_ring = _parse_bounded_num("shots_per_ring", 18, 6, 36, as_int=True, reject_below=1.0)
-    settle_ms = _parse_bounded_num("settle_ms", 450, 0, 3000, as_int=True, reject_below=0.0)
+    settle_ms = _parse_bounded_num("settle_ms", 200, 0, 3000, as_int=True, reject_below=0.0)
     upload_timeout_s = _parse_bounded_num("upload_timeout_s", 12.0, 0.2, 30.0, as_int=False, reject_below=0.05)
     dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
@@ -5225,6 +5366,8 @@ async def stop_auto_scan(session_id: str) -> Dict:
                 f"Auto-Scan stopped after {state.get('completed_shots', 0)} positions. Rig halted safely."
             )
     await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
+    if state and state.get("status") == "stopped":
+        _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
     return state or {"status": "idle"}
 
 
@@ -5253,6 +5396,7 @@ async def _wait_for_phone_reconnect(
     await push()
     deadline = time.monotonic() + max(0.0, float(reconnect_grace_s))
     last_push = time.monotonic()
+    _push_rig_lcd("Phone Reconnect", f"Paused  Wait {max(0, int(round(reconnect_grace_s)))}s")
     while True:
         if state.get("stop_requested") or hub.rig._stop_requested:
             state["stop_requested"] = True
@@ -5286,9 +5430,74 @@ async def _wait_for_phone_reconnect(
                 f"iPhone disconnected mid-scan and did not reconnect within {int(round(reconnect_grace_s))}s"
             )
         if now - last_push >= 2.0:
+            rem_s = max(0, int(round(deadline - now)))
+            _push_rig_lcd("Phone Reconnect", f"Paused  Wait {rem_s}s")
             await push()
             last_push = now
         await asyncio.sleep(min(0.25, max(0.01, deadline - now)))
+
+
+async def _reap_ready_uploads(
+    *,
+    session_id: str,
+    state: Dict,
+    pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]],
+) -> None:
+    still_pending: List[tuple[str, asyncio.Event, List[Dict]]] = []
+    for pair_id, ev, rec in pending_uploads:
+        if ev.is_set():
+            hub.upload_waiters.pop((session_id, pair_id), None)
+            hub.shot_rig_poses.pop((session_id, pair_id), None)
+            if rec:
+                state["captured_photos"] = int(state.get("captured_photos") or 0) + len(rec)
+        else:
+            still_pending.append((pair_id, ev, rec))
+    pending_uploads[:] = still_pending
+
+
+async def _drain_pending_uploads(
+    *,
+    session_id: str,
+    state: Dict,
+    pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]],
+    upload_timeout_s: float,
+    push: Any,
+    keep_at_most: int = 0,
+) -> None:
+    await _reap_ready_uploads(session_id=session_id, state=state, pending_uploads=pending_uploads)
+    while len(pending_uploads) > keep_at_most:
+        if state.get("stop_requested") or hub.rig._stop_requested:
+            break
+        pair_id, ev, rec = pending_uploads.pop(0)
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=upload_timeout_s)
+            if rec:
+                state["captured_photos"] = int(state.get("captured_photos") or 0) + len(rec)
+        except asyncio.TimeoutError:
+            _append_connection_log(
+                "AUTOSCAN_UPLOAD_TIMEOUT",
+                session=session_id,
+                pair_id=pair_id,
+                connected=len(hub.connected_devices(session_id)),
+                pipelined=1,
+            )
+            state["message"] = f"Timed out waiting for pipelined upload {pair_id} — continuing..."
+            await push()
+        finally:
+            hub.upload_waiters.pop((session_id, pair_id), None)
+            hub.shot_rig_poses.pop((session_id, pair_id), None)
+        await _reap_ready_uploads(session_id=session_id, state=state, pending_uploads=pending_uploads)
+
+
+def _cleanup_pending_waiters(
+    session_id: str,
+    pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]],
+) -> None:
+    for pair_id, _ev, _rec in pending_uploads:
+        hub.upload_waiters.pop((session_id, pair_id), None)
+        hub.shutter_waiters.pop((session_id, pair_id), None)
+        hub.shot_rig_poses.pop((session_id, pair_id), None)
+    pending_uploads.clear()
 
 
 async def _trigger_and_capture_shot(
@@ -5301,14 +5510,29 @@ async def _trigger_and_capture_shot(
     push: Any,
     dry_run: bool = False,
     reconnect_grace_s: float = 30.0,
+    pending_uploads: Optional[List[tuple[str, asyncio.Event, List[Dict]]]] = None,
+    max_in_flight: int = 3,
 ) -> None:
-    """Trigger connected iPhone shutter & wait for upload (retrying once on blur or mid-scan disconnect)."""
+    """Trigger connected iPhone shutter & pipeline upload behind rotation (or wait for full upload if client omits shutter_captured)."""
     disconnect_retried = False
     blur_retried = False
     while True:
         if state.get("stop_requested") or hub.rig._stop_requested:
             state["stop_requested"] = True
             return
+
+        if pending_uploads is not None:
+            await _drain_pending_uploads(
+                session_id=session_id,
+                state=state,
+                pending_uploads=pending_uploads,
+                upload_timeout_s=upload_timeout_s,
+                push=push,
+                keep_at_most=max(0, max_in_flight - 1),
+            )
+            if state.get("stop_requested") or hub.rig._stop_requested:
+                state["stop_requested"] = True
+                return
 
         connected = hub.connected_devices(session_id)
         if len(connected) == 0:
@@ -5336,10 +5560,21 @@ async def _trigger_and_capture_shot(
             pair_id = f"auto_r{ring_num}_{data['pair_counter']:03d}"
             _save_session(session_id, data)
 
-        ev = asyncio.Event()
+        upload_ev = asyncio.Event()
+        shutter_ev = asyncio.Event()
         received: List[Dict] = []
         disconnect_seq_before = hub.phone_disconnect_seq.get(session_id, 0)
-        hub.upload_waiters[(session_id, pair_id)] = (ev, received)
+        hub.upload_waiters[(session_id, pair_id)] = (upload_ev, received)
+        hub.shutter_waiters[(session_id, pair_id)] = shutter_ev
+        if len(hub.shot_rig_poses) >= 256:
+            oldest_key = next(iter(hub.shot_rig_poses))
+            hub.shot_rig_poses.pop(oldest_key, None)
+        hub.shot_rig_poses[(session_id, pair_id)] = {
+            "turntable_deg": round(float(target_angle), 2),
+            "arm_deg": round(float(hub.rig.arm_deg), 1),
+            "from_autoscan": True,
+        }
+        keep_upload_waiter = False
         try:
             await hub.broadcast(
                 session_id,
@@ -5347,14 +5582,26 @@ async def _trigger_and_capture_shot(
                     "type": "fire_shutter",
                     "pair_id": pair_id,
                     "capture_mode": "single",
-                    "fire_at_server_ms": _now_ms() + 90,
+                    "fire_at_server_ms": _now_ms() + 25,
                     "server_now_ms": _now_ms(),
                 },
                 roles={"single", "studio"},
             )
+            shutter_task = asyncio.create_task(shutter_ev.wait())
+            upload_task = asyncio.create_task(upload_ev.wait())
             try:
-                await asyncio.wait_for(ev.wait(), timeout=upload_timeout_s)
-            except asyncio.TimeoutError:
+                done, pending = await asyncio.wait(
+                    [shutter_task, upload_task],
+                    timeout=upload_timeout_s,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for t in (shutter_task, upload_task):
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(shutter_task, upload_task, return_exceptions=True)
+
+            if not done:
                 phone_dropped = (
                     len(hub.connected_devices(session_id)) == 0
                     or hub.phone_disconnect_seq.get(session_id, 0) > disconnect_seq_before
@@ -5383,6 +5630,20 @@ async def _trigger_and_capture_shot(
                     continue
                 state["message"] = f"Timed out waiting for iPhone upload at {target_angle:.0f}° — continuing..."
                 return
+
+            if shutter_ev.is_set() and not upload_ev.is_set() and pending_uploads is not None:
+                # Exposure finished! Rotate turntable immediately while the 48MP upload runs in background.
+                pending_uploads.append((pair_id, upload_ev, received))
+                keep_upload_waiter = True
+                return
+
+            if not upload_ev.is_set():
+                try:
+                    await asyncio.wait_for(upload_ev.wait(), timeout=upload_timeout_s)
+                except asyncio.TimeoutError:
+                    state["message"] = f"Timed out waiting for iPhone upload at {target_angle:.0f}° — continuing..."
+                    return
+
             if received:
                 state["captured_photos"] = int(state.get("captured_photos") or 0) + len(received)
             # Auto-retry once if the frame came back blurry!
@@ -5394,18 +5655,22 @@ async def _trigger_and_capture_shot(
                 continue
             return
         finally:
-            hub.upload_waiters.pop((session_id, pair_id), None)
+            hub.shutter_waiters.pop((session_id, pair_id), None)
+            if not keep_upload_waiter:
+                hub.upload_waiters.pop((session_id, pair_id), None)
+                hub.shot_rig_poses.pop((session_id, pair_id), None)
 
 
 async def _run_manual_arm_ring_loop(session_id: str) -> None:
     """Spin turntable 360° for one Manual Arm ring (NEVER homes or moves elevation arm)."""
     state = hub.auto_scans[session_id]
     shots_per_ring = int(state.get("shots_per_ring") or 18)
-    settle_ms = int(state.get("settle_ms") if state.get("settle_ms") is not None else 450)
+    settle_ms = int(state.get("settle_ms") if state.get("settle_ms") is not None else 200)
     upload_timeout_s = float(state.get("upload_timeout_s") or 12.0)
     dry_run = bool(state.get("dry_run", False))
     ring_num = max(1, int(state.get("ring_index") or 1))
     guidance_angles = state.get("elevation_angles") or []
+    pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
@@ -5444,6 +5709,10 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             if settle_ms > 0:
                 await asyncio.sleep(settle_ms / 1000.0)
 
+            _push_rig_lcd(
+                f"Ring {ring_num}   {int(state.get('ring_completed_shots') or 0)}/{shots_per_ring}",
+                f"TT:{int(round(target_angle)) % 360}d   Manual",
+            )
             await _trigger_and_capture_shot(
                 session_id=session_id,
                 state=state,
@@ -5453,6 +5722,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
                 push=push,
                 dry_run=dry_run,
                 reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
+                pending_uploads=pending_uploads,
             )
 
             if state["stop_requested"] or hub.rig._stop_requested:
@@ -5465,6 +5735,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
@@ -5472,16 +5743,25 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             state["status"] = "stopped"
             state["next_suggested_deg"] = None
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
-        # Complete the final step_deg move to finish the clean 360° revolution seamlessly
+        # Complete the final step_deg move while the last shot uploads in parallel
         final_angle = round(ring_start_deg + sign * 360.0, 2)
         await hub.rig.move(turntable_deg=final_angle)
+        await _drain_pending_uploads(
+            session_id=session_id,
+            state=state,
+            pending_uploads=pending_uploads,
+            upload_timeout_s=upload_timeout_s,
+            push=push,
+        )
 
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
@@ -5489,6 +5769,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             state["status"] = "stopped"
             state["next_suggested_deg"] = None
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
@@ -5504,17 +5785,23 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         state["status"] = "waiting_for_arm"
         state["next_suggested_deg"] = next_deg
         state["message"] = _manual_arm_paused_message(ring_num, int(state.get("captured_photos") or 0), next_deg)
+        _push_rig_lcd(
+            f"Move Arm -> ~{int(round(next_deg))}d" if next_deg is not None else "Manual Ring Done",
+            f"Tap Btn: Ring {ring_num + 1}",
+        )
         await push()
     except Exception as exc:
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
         if state.get("stop_requested") or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["next_suggested_deg"] = None
             state["message"] = f"Auto-Scan stopped after {state.get('completed_shots', 0)} positions. Rig halted in place."
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
         state["status"] = "failed"
@@ -5530,7 +5817,10 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
             await hub._broadcast_stop_failure(str(stop_exc), session_id)
+        _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
         await push()
+    finally:
+        _cleanup_pending_waiters(session_id, pending_uploads)
 
 
 async def _run_auto_scan_loop(
@@ -5551,6 +5841,7 @@ async def _run_auto_scan_loop(
     state.setdefault("ring_completed_shots", 0)
     state.setdefault("shots_per_ring", shots_per_ring)
     state.setdefault("next_suggested_deg", None)
+    pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
@@ -5581,6 +5872,7 @@ async def _run_auto_scan_loop(
             raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
         await push()
 
+        total_shots = len(elevation_angles) * shots_per_ring
         for ring_idx, arm_deg in enumerate(elevation_angles):
             if state["stop_requested"]:
                 break
@@ -5601,6 +5893,10 @@ async def _run_auto_scan_loop(
                 if settle_ms > 0:
                     await asyncio.sleep(settle_ms / 1000.0)
 
+                _push_rig_lcd(
+                    f"Ring {ring_idx + 1}/{len(elevation_angles)}  {int(state.get('completed_shots') or 0)}/{total_shots}",
+                    f"TT:{int(round(target_angle)) % 360}d  Arm:{int(round(arm_deg))}d",
+                )
                 await _trigger_and_capture_shot(
                     session_id=session_id,
                     state=state,
@@ -5610,6 +5906,7 @@ async def _run_auto_scan_loop(
                     push=push,
                     dry_run=dry_run,
                     reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
+                    pending_uploads=pending_uploads,
                 )
 
                 if state["stop_requested"] or hub.rig._stop_requested:
@@ -5619,15 +5916,25 @@ async def _run_auto_scan_loop(
                 state["completed_shots"] += 1
                 await push()
 
+            await _drain_pending_uploads(
+                session_id=session_id,
+                state=state,
+                pending_uploads=pending_uploads,
+                upload_timeout_s=upload_timeout_s,
+                push=push,
+            )
+
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
@@ -5650,6 +5957,7 @@ async def _run_auto_scan_loop(
                 f"360° Multi-Angle Capture Complete ({state['captured_photos']} photos across "
                 f"{state['completed_shots']} positions, {len(elevation_angles)} rings)!"
             )
+        _push_rig_lcd("Scan Complete!", f"{int(state.get('captured_photos') or 0)} photos saved", ttl_s=12.0)
         await push()
 
         # Automatically kick off Apple Silicon GPU 3D reconstruction if enough sharp photos exist!
@@ -5680,7 +5988,10 @@ async def _run_auto_scan_loop(
             state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
             await hub._broadcast_stop_failure(str(stop_exc), session_id)
+        _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
         await push()
+    finally:
+        _cleanup_pending_waiters(session_id, pending_uploads)
 
 
 @app.post("/api/sessions/{session_id}/reconstruct")
@@ -6908,6 +7219,12 @@ async def websocket_endpoint(
                     hub.live_view_sessions.discard(session_id)
                 await hub.broadcast_devices(session_id)
                 await hub.sync_live_view(session_id)
+            elif mtype == "shutter_captured" and meta.get("role") == "single":
+                pid = str(msg.get("pair_id") or "").strip()[:64]
+                if pid:
+                    shutter_ev = hub.shutter_waiters.get((session_id, pid))
+                    if shutter_ev is not None:
+                        shutter_ev.set()
             elif mtype == "device_status":
                 meta["device_name"] = str(msg.get("device_name") or meta["device_name"])
                 meta["rtt_ms"] = msg.get("rtt_ms")
