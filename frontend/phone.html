@@ -453,6 +453,37 @@
       backdrop-filter: blur(10px);
     }
     .autoscan-hud.show { display: flex; }
+    .autoscan-hud.paused {
+      background: linear-gradient(135deg, rgba(17, 24, 39, 0.96), rgba(15, 23, 42, 0.96));
+      border-color: rgba(245, 158, 11, 0.58);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+    }
+    .autoscan-hud.paused .as-prog-fill {
+      background: linear-gradient(90deg, #f59e0b, #22d3ee);
+    }
+    .as-hud-actions {
+      display: none; gap: 8px; flex-wrap: wrap; margin-top: 2px;
+    }
+    .as-hud-actions.show { display: flex; }
+    .as-hud-actions > button {
+      flex: 1 1 130px; min-height: 44px; padding: 9px 12px; font-size: 13px; font-weight: 800;
+      border-radius: 10px; white-space: nowrap;
+    }
+    .as-hud-min-note {
+      display: none; font-size: 11px; color: #fcd34d; line-height: 1.35;
+    }
+    .as-hud-min-note.show { display: block; }
+    .phone-seg-group {
+      display: flex; gap: 4px; padding: 3px; border-radius: 10px;
+      background: #060b14; border: 1px solid var(--border);
+    }
+    .phone-seg-group button {
+      flex: 1; min-height: 40px; padding: 7px 8px; font-size: 12px; font-weight: 700;
+      border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted);
+    }
+    .phone-seg-group button[aria-checked="true"] {
+      background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); color: var(--cyan);
+    }
     .as-prog-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
     .as-prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #22d3ee, #10b981); transition: width 220ms; }
 
@@ -505,6 +536,7 @@
       .conn-banner { padding: 6px 10px; font-size: 11px; }
       .toast { padding: 6px 10px; font-size: 11px; }
       .autoscan-hud { padding: 6px 10px; gap: 4px; }
+      .as-hud-actions > button { min-height: 44px; padding: 7px 10px; font-size: 12px; flex: 1 1 110px; }
       .viewport:has(.conn-banner.show) .hud-bottom :is(.reticle-hint, .ring-coach-pill, .zoom-bar) { display: none; }
       .viewport:has(.autoscan-hud.show) .hud-overlay .hud-group { display: none; }
       .hud-bottom:has(.autoscan-hud.show) .toast { display: none; }
@@ -574,21 +606,26 @@
       </div>
 
       <div id="autoscanHud" class="autoscan-hud">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <span id="asHudTitle" style="font-size:12.5px;font-weight:800;color:#34d399;">● Auto-Scan Running</span>
           <span id="asHudCount" style="font-size:12px;font-weight:700;color:var(--cyan);font-variant-numeric:tabular-nums;">0 / 36</span>
         </div>
         <div class="as-prog-track"><div id="asProgFill" class="as-prog-fill"></div></div>
-        <div id="asHudMsg" style="font-size:11.5px;color:var(--muted);">Moving elevation arm…</div>
+        <div id="asHudMsg" style="font-size:11.5px;color:var(--muted);line-height:1.35;">Moving elevation arm…</div>
+        <div id="asHudMinNote" class="as-hud-min-note">Capture at least 6 photos to build</div>
+        <div id="asHudActions" class="as-hud-actions">
+          <button type="button" id="btnPhoneManualNextRing" class="auto-scan-btn">▶ Start Ring 2</button>
+          <button type="button" id="btnPhoneManualFinish" class="finish-btn">✓ Finish &amp; Build</button>
+        </div>
       </div>
       <div id="zoomBar" class="zoom-bar" role="group" aria-label="Camera zoom" hidden></div>
       <div id="ringCoachPill" class="ring-coach-pill">Low ~20° · Mid ~40° · High ~58°</div>
       </div>
 
       <div id="countdownOverlay" class="countdown-overlay">
-        <div style="font-size:14px;font-weight:700;color:#cbd5e1;">Slide iPhone into AutoRig Cradle</div>
+        <div id="countdownTitle" style="font-size:14px;font-weight:700;color:#cbd5e1;">Slide iPhone into AutoRig Cradle</div>
         <div id="countdownNum" class="countdown-num">3</div>
-        <div style="font-size:12.5px;color:var(--muted);max-width:280px;">Loop the silicone band &amp; step back — 360° multi-angle scan starts automatically.</div>
+        <div id="countdownSub" style="font-size:12.5px;color:var(--muted);max-width:280px;">Loop the silicone band &amp; step back — 360° multi-angle scan starts automatically.</div>
         <button id="btnCancelCountdown" class="secondary" style="padding:10px 20px;">Cancel</button>
       </div>
 
@@ -728,6 +765,24 @@
         <button type="button" id="btnPhoneConnectUrl" class="secondary" style="white-space:nowrap;">Connect</button>
       </div>
       <div style="display:flex;flex-direction:column;gap:7px;background:#09101c;border:1px solid var(--border);border-radius:10px;padding:9px 11px;">
+        <div style="font-size:12px;font-weight:700;color:var(--text);">Elevation Arm Mode</div>
+        <div id="phoneRigArmModeGroup" class="phone-seg-group" role="radiogroup" aria-label="Elevation Arm Mode">
+          <button type="button" data-mode="auto" role="radio" aria-checked="true">Full Auto (2-Axis)</button>
+          <button type="button" data-mode="manual" role="radio" aria-checked="false">Manual Arm</button>
+        </div>
+        <div id="phoneManualArmHelper" style="display:none;font-size:11px;color:var(--muted);line-height:1.4;">
+          Turntable spins 360° automatically. Move the arm to a new angle between rings.
+        </div>
+        <div id="phoneManualArmShotsRow" style="display:none;align-items:center;gap:8px;">
+          <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Shots per 360° Ring</span>
+          <select id="phoneManualArmShotsSelect" aria-label="Shots per 360° Ring" style="padding:6px 34px 6px 10px;">
+            <option value="12">12 shots (Fast · 30°)</option>
+            <option value="18" selected>18 shots (Recommended · 20°)</option>
+            <option value="24">24 shots (High Detail · 15°)</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:7px;background:#09101c;border:1px solid var(--border);border-radius:10px;padding:9px 11px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
           <span style="font-size:12px;font-weight:700;color:var(--text);">Rig Elevation Drive</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -759,6 +814,7 @@
             <button type="button" id="btnPhoneProbeArm" class="secondary" style="flex:1;min-height:40px;font-size:12px;">Test -2° Probe</button>
             <button type="button" id="btnPhoneHomeArm" class="auto-scan-btn" style="flex:1;min-height:40px;font-size:12px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#1c1002;">Home Arm Now</button>
           </div>
+          <button type="button" id="btnPhoneSwitchManualArmInline" class="secondary" style="align-self:flex-start;min-height:36px;padding:4px 9px;font-size:11px;color:#67e8f9;">No motorized arm? Switch to Manual Arm</button>
         </div>
       </div>
       <div class="row">
@@ -1636,9 +1692,61 @@
       };
     }
 
+    let phoneRigArmMode = (localStorage.getItem("orbitscan_rig_arm_mode") === "manual") ? "manual" : "auto";
+    let autoScanWaitingForArm = false;
+    let lastPhoneRigSnapshot = null;
+    let lastPhoneAutoScanState = null;
+
+    function isPhoneManualArmMode() {
+      if (lastPhoneAutoScanState && (lastPhoneAutoScanState.status === "running" || lastPhoneAutoScanState.status === "waiting_for_arm")) {
+        return Boolean(lastPhoneAutoScanState.manual_arm);
+      }
+      return phoneRigArmMode === "manual";
+    }
+
+    function phoneManualArmGuidanceText(ringIdx, nextSuggestedDeg) {
+      const r = Number(ringIdx) || 1;
+      if (nextSuggestedDeg != null && Number.isFinite(Number(nextSuggestedDeg))) {
+        return `Move the arm to ~${Math.round(Number(nextSuggestedDeg))}°, then start Ring ${r + 1}.`;
+      }
+      if (r === 1) return "Move the arm to a middle angle (around 40°), then start Ring 2.";
+      if (r === 2) return "Move the arm to a high angle (around 58°), then start Ring 3 — or finish now.";
+      return "Adjust the arm for another angle if needed, or finish your scan.";
+    }
+
+    function syncPhoneRigArmModeUI() {
+      const manual = isPhoneManualArmMode();
+      const locked = autoScanActive || autoScanWaitingForArm;
+      const grp = document.getElementById("phoneRigArmModeGroup");
+      if (grp) {
+        grp.querySelectorAll("button[data-mode]").forEach((btn) => {
+          const active = btn.dataset.mode === (manual ? "manual" : "auto");
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+          btn.disabled = locked;
+        });
+      }
+      const helper = document.getElementById("phoneManualArmHelper");
+      if (helper) helper.style.display = manual ? "block" : "none";
+      const shotsRow = document.getElementById("phoneManualArmShotsRow");
+      if (shotsRow) shotsRow.style.display = manual ? "flex" : "none";
+      if (!autoScanActive && !autoScanWaitingForArm) {
+        btnRigAutoScan.textContent = manual ? "● Start Ring 1" : "● Auto-Scan 360°";
+        btnRigAutoScan.className = "auto-scan-btn";
+      }
+    }
+
+    function setPhoneRigArmMode(mode) {
+      phoneRigArmMode = mode === "manual" ? "manual" : "auto";
+      localStorage.setItem("orbitscan_rig_arm_mode", phoneRigArmMode);
+      syncPhoneRigArmModeUI();
+      if (lastPhoneRigSnapshot) updateRigBarUI(lastPhoneRigSnapshot);
+    }
+
     function updateRigBarUI(rig) {
+      lastPhoneRigSnapshot = rig;
       rigConnected = !!(rig && rig.connected);
       rigSimulated = !!(rig && rig.is_simulated);
+      const manualMode = isPhoneManualArmMode();
       const btnReady = rigConnected && (rig.button_ready !== false);
       const ratio = Number(rig?.elevation_gear_ratio ?? 1.0);
       const elevMode = rig?.elev_mode || (rig?.rig_profile === "xl_450" || ratio >= 2.0 ? "stepper" : "servo");
@@ -1651,7 +1759,7 @@
       if (profBadge) profBadge.textContent = profileLabel;
       const homedBadge = document.getElementById("phoneArmHomedBadge");
       if (homedBadge) {
-        homedBadge.style.display = isXl ? "inline-flex" : "none";
+        homedBadge.style.display = (isXl && !manualMode) ? "inline-flex" : "none";
         homedBadge.textContent = armHomed ? "Arm Homed ✓" : "Home Required";
         homedBadge.style.background = armHomed ? "rgba(16,185,129,0.2)" : "rgba(245,158,11,0.18)";
         homedBadge.style.color = armHomed ? "#34d399" : "#fbbf24";
@@ -1665,7 +1773,7 @@
       const chkDir = document.getElementById("chkPhoneElevDirInvert");
       if (chkDir) chkDir.checked = Boolean(rig?.elev_dir_invert);
       const homeBanner = document.getElementById("phoneHomeArmBanner");
-      if (homeBanner) homeBanner.style.display = (rigConnected && isXl && !armHomed) ? "flex" : "none";
+      if (homeBanner) homeBanner.style.display = (rigConnected && isXl && !armHomed && !manualMode) ? "flex" : "none";
       const xlSel = document.getElementById("phoneXlGearRatioSelect");
       if (xlSel && isXl) {
         selectGearRatio(xlSel, ratio);
@@ -1676,12 +1784,15 @@
         rigDot.className = "dot ok";
         const rssiStr = rig.rssi != null ? ` (${rig.rssi} dBm)` : "";
         const xlTag = isXl ? ` · XL ${ratioStr}` : "";
-        rigStatusLabel.textContent = rigSimulated ? `Simulated Rig${xlTag}` : `ESP32 Live${xlTag}${rssiStr}`;
+        const manualTag = manualMode ? " · Manual Arm" : "";
+        rigStatusLabel.textContent = rigSimulated
+          ? `Simulated Rig${xlTag}${manualTag}`
+          : `ESP32 Live${xlTag}${rssiStr}${manualTag}`;
         rigBtnArmedPill.classList.toggle("show", btnReady);
         btnRigAutoScan.style.display = "inline-block";
         btnRigTestMobile.style.display = "inline-block";
         btnRigRetry.textContent = "⚡";
-        rigSheetTelemetry.textContent = `Connected: ${rig.hostname || rig.url || "ESP32"} · ${profileLabel}${isXl ? (armHomed ? " · Arm Homed ✓" : " · Home Required") : ""}${rig.fw_version ? ` · v${rig.fw_version}` : ""}${rssiStr}${rig.latency_ms != null ? ` · ${Math.round(rig.latency_ms)} ms` : ""}${btnReady ? " · GPIO 27 Armed ✓" : ""}`;
+        rigSheetTelemetry.textContent = `Connected: ${rig.hostname || rig.url || "ESP32"} · ${profileLabel}${manualMode ? " · Manual Arm" : (isXl ? (armHomed ? " · Arm Homed ✓" : " · Home Required") : "")}${rig.fw_version ? ` · v${rig.fw_version}` : ""}${rssiStr}${rig.latency_ms != null ? ` · ${Math.round(rig.latency_ms)} ms` : ""}${btnReady ? " · GPIO 27 Armed ✓" : ""}`;
       } else {
         rigBar.className = "rig-bar offline";
         rigDot.className = "dot warn";
@@ -1692,6 +1803,7 @@
         btnRigRetry.textContent = "⚡ Rig";
         rigSheetTelemetry.textContent = "Not connected yet. Tap Auto-Discover Rigs or enter an IP / mDNS hostname.";
       }
+      syncPhoneRigArmModeUI();
       updateFinishButton();
     }
 
@@ -1702,37 +1814,91 @@
 
     function updateFinishButton() {
       const pending = pendingPhotoCount();
-      btnFinishBuild.style.display = (!autoScanActive && (shotsTaken + pending) >= 6) ? "inline-block" : "none";
+      const waitingArm = typeof autoScanWaitingForArm !== "undefined" && autoScanWaitingForArm;
+      btnFinishBuild.style.display = (!autoScanActive && !waitingArm && (shotsTaken + pending) >= 6) ? "inline-block" : "none";
       if (!btnFinishBuild.disabled) {
         btnFinishBuild.textContent = isAutoReconEnabled() ? "Finish & Build →" : "Finish Scan →";
       }
     }
-    document.getElementById("benchAutoReconChk")?.addEventListener("change", updateFinishButton);
+    document.getElementById("benchAutoReconChk")?.addEventListener("change", () => {
+      updateFinishButton();
+      if (autoScanWaitingForArm && lastPhoneAutoScanState) handleAutoScanUpdate(lastPhoneAutoScanState);
+    });
 
     function handleAutoScanUpdate(as) {
       if (!as) return;
+      lastPhoneAutoScanState = as;
       autoScanActive = as.status === "running";
+      autoScanWaitingForArm = as.status === "waiting_for_arm" && Boolean(as.manual_arm);
+      const hudActions = document.getElementById("asHudActions");
+      const hudMinNote = document.getElementById("asHudMinNote");
+      const btnNext = document.getElementById("btnPhoneManualNextRing");
+      const btnFin = document.getElementById("btnPhoneManualFinish");
+
       if (autoScanActive) {
         autoscanHud.classList.add("show");
+        autoscanHud.classList.remove("paused");
+        if (hudActions) hudActions.classList.remove("show");
+        if (hudMinNote) hudMinNote.classList.remove("show");
         btnRigAutoScan.textContent = "■ Stop";
         btnRigAutoScan.className = "auto-scan-btn stop";
-        const pct = as.total_shots ? Math.round((as.completed_shots / as.total_shots) * 100) : 0;
-        asProgFill.style.width = `${pct}%`;
-        asHudTitle.textContent = `● Ring ${as.ring_index || 1}/${as.total_rings || 2} (${Math.round(as.arm_deg || 20)}°)`;
-        asHudCount.textContent = `${as.completed_shots} / ${as.total_shots}`;
-        asHudMsg.textContent = as.message || "Scanning…";
+        asHudTitle.style.color = "#34d399";
+        if (as.manual_arm) {
+          const ringIdx = Number(as.ring_index) || 1;
+          const shotsPerRing = Number(as.shots_per_ring) || 18;
+          const ringDone = Number(as.ring_completed_shots ?? 0);
+          const totalPhotos = Number(as.captured_photos) || 0;
+          const pct = shotsPerRing ? Math.min(100, Math.round((ringDone / shotsPerRing) * 100)) : 0;
+          asProgFill.style.width = `${pct}%`;
+          asHudTitle.textContent = `Ring ${ringIdx} · Spinning 360°`;
+          asHudCount.textContent = ringIdx > 1
+            ? `${ringDone} / ${shotsPerRing} · ${totalPhotos} total`
+            : `${ringDone} / ${shotsPerRing}`;
+          asHudMsg.textContent = "Hands off — turntable spinning and capturing photos…";
+        } else {
+          const pct = as.total_shots ? Math.round((as.completed_shots / as.total_shots) * 100) : 0;
+          asProgFill.style.width = `${pct}%`;
+          asHudTitle.textContent = `● Ring ${as.ring_index || 1}/${as.total_rings || 2} (${Math.round(as.arm_deg || 20)}°)`;
+          asHudCount.textContent = `${as.completed_shots} / ${as.total_shots}`;
+          asHudMsg.textContent = as.message || "Scanning…";
+        }
+      } else if (autoScanWaitingForArm) {
+        const ringIdx = Number(as.ring_index) || 1;
+        const photos = Number(as.captured_photos) || 0;
+        const ringWord = ringIdx === 1 ? "ring" : "rings";
+        const autoBuild = isAutoReconEnabled();
+        const canBuild = photos >= 6 || Boolean(as.dry_run);
+        const needMore = autoBuild && !canBuild;
+
+        autoscanHud.classList.add("show", "paused");
+        btnRigAutoScan.textContent = "■ Stop";
+        btnRigAutoScan.className = "auto-scan-btn stop";
+        asProgFill.style.width = "100%";
+        asHudTitle.style.color = "#fcd34d";
+        asHudTitle.textContent = `Ring ${ringIdx} Complete — Move Arm`;
+        asHudCount.textContent = `${ringIdx} ${ringWord} done · ${photos} photos saved`;
+        asHudMsg.textContent = phoneManualArmGuidanceText(ringIdx, as.next_suggested_deg);
+        if (hudMinNote) hudMinNote.classList.toggle("show", needMore);
+        if (hudActions) hudActions.classList.add("show");
+        if (btnNext) btnNext.textContent = `▶ Start Ring ${ringIdx + 1}`;
+        if (btnFin) {
+          btnFin.textContent = (autoBuild && canBuild) ? "✓ Finish & Build" : "✓ Finish Scan";
+          btnFin.dataset.autoRecon = (autoBuild && canBuild) ? "true" : "false";
+        }
       } else {
-        autoscanHud.classList.remove("show");
-        btnRigAutoScan.textContent = "● Auto-Scan 360°";
+        autoscanHud.classList.remove("show", "paused");
+        if (hudActions) hudActions.classList.remove("show");
+        if (hudMinNote) hudMinNote.classList.remove("show");
+        btnRigAutoScan.textContent = isPhoneManualArmMode() ? "● Start Ring 1" : "● Auto-Scan 360°";
         btnRigAutoScan.className = "auto-scan-btn";
         if (as.status === "completed") {
-          const autoBuild = isAutoReconEnabled();
+          const autoBuild = isAutoReconEnabled() && (as.auto_reconstruct !== false);
           const btnBuildNow = document.getElementById("btnDoneBuildNow");
           if (btnBuildNow) btnBuildNow.style.display = autoBuild ? "none" : "block";
           doneTitle.textContent = autoBuild ? "360° Auto-Scan Complete!" : "360° Auto-Scan Saved!";
           doneDesc.textContent = autoBuild
             ? "OrbitScan Studio is building your 3D model. Live progress updates below:"
-            : "All 360° frames are captured and saved (Auto-Build STL is off). Tap Build 3D Model Now or open Studio.";
+            : (as.message || "All 360° frames are captured and saved (Auto-Build STL is off). Tap Build 3D Model Now or open Studio.");
           if (autoBuild) {
             showBuildProgress(5, "Building 3D Model…", "Starting reconstruction on Mac Studio…");
           } else {
@@ -1743,6 +1909,7 @@
           showToast("Auto-Scan Error", { sub: as.message || "Check ESP32 power", tone: "error" });
         }
       }
+      syncPhoneRigArmModeUI();
       updateFinishButton();
     }
 
@@ -1772,18 +1939,32 @@
       if (aeafSupported && !aeafLocked) {
         await toggleAeAfLock();
       }
+      const manualMode = phoneRigArmMode === "manual";
+      const shotsPerRing = Number(document.getElementById("phoneManualArmShotsSelect")?.value) || 18;
+      const autoRecon = Boolean(document.getElementById("benchAutoReconChk")?.checked ?? true);
+      const bodyPayload = manualMode
+        ? {
+            manual_arm: true,
+            shots_per_ring: shotsPerRing,
+            settle_ms: 450,
+            auto_reconstruct: autoRecon,
+            auto_connect_rig: true,
+            detail: "full",
+          }
+        : {
+            manual_arm: false,
+            elevation_angles: [18, 38, 58],
+            shots_per_ring: 18,
+            settle_ms: 450,
+            auto_reconstruct: autoRecon,
+            auto_connect_rig: true,
+            detail: "full",
+          };
       try {
         const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/start`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            elevation_angles: [18, 38, 58],
-            shots_per_ring: 18,
-            settle_ms: 450,
-            auto_reconstruct: document.getElementById("benchAutoReconChk")?.checked ?? true,
-            auto_connect_rig: true,
-            detail: "full",
-          }),
+          body: JSON.stringify(bodyPayload),
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -1792,6 +1973,48 @@
         handleAutoScanUpdate(await res.json());
       } catch (err) {
         showToast("Could not start Auto-Scan", { sub: err.message, tone: "error" });
+      }
+    }
+
+    async function startPhoneNextManualRing() {
+      if (!sessionId || autoScanActive || !autoScanWaitingForArm) return;
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/next-ring`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_reconstruct: isAutoReconEnabled() }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        handleAutoScanUpdate(await res.json());
+      } catch (err) {
+        showToast("Could not start next ring", { sub: err.message, tone: "error" });
+      }
+    }
+
+    async function finishPhoneManualArmScan() {
+      if (!sessionId || !autoScanWaitingForArm) return;
+      const btnFin = document.getElementById("btnPhoneManualFinish");
+      const wantAutoRecon = btnFin ? btnFin.dataset.autoRecon === "true" : isAutoReconEnabled();
+      if (btnFin) btnFin.disabled = true;
+      try {
+        await waitForPendingUploads();
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/finish`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_reconstruct: wantAutoRecon }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        handleAutoScanUpdate(await res.json());
+      } catch (err) {
+        showToast("Could not finish scan", { sub: err.message, tone: "error" });
+      } finally {
+        if (btnFin) btnFin.disabled = false;
       }
     }
 
@@ -2191,7 +2414,16 @@
     });
 
     function startAutoScanWithCountdown() {
-      if (autoScanActive || countdownTimer) return;
+      if (autoScanActive || autoScanWaitingForArm || countdownTimer) return;
+      const manualMode = phoneRigArmMode === "manual";
+      const cdTitle = document.getElementById("countdownTitle");
+      const cdSub = document.getElementById("countdownSub");
+      if (cdTitle) cdTitle.textContent = manualMode ? "Ready for Ring 1 (360°)" : "Slide iPhone into AutoRig Cradle";
+      if (cdSub) {
+        cdSub.textContent = manualMode
+          ? "Step back — turntable will spin 360° for Ring 1 automatically."
+          : "Loop the silicone band & step back — 360° multi-angle scan starts automatically.";
+      }
       let sec = 3;
       countdownNum.textContent = String(sec);
       countdownOverlay.classList.add("show");
@@ -2212,12 +2444,15 @@
 
     async function stopActiveAutoScan() {
       if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; countdownOverlay.classList.remove("show"); }
-      if (autoScanActive && sessionId) {
+      if ((autoScanActive || autoScanWaitingForArm) && sessionId) {
         try {
           const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/stop`, { method: "POST" });
           if (!r.ok) {
             const err = await r.json().catch(() => ({ detail: `HTTP ${r.status}` }));
             showToast("🚨 STOP FAILED — CUT POWER!", { sub: err.detail || "Unplug rig power immediately!", tone: "bad", durationMs: 12000 });
+          } else {
+            const st = await r.json().catch(() => null);
+            if (st) handleAutoScanUpdate(st);
           }
         } catch (err) {
           showToast("🚨 STOP FAILED — CUT POWER!", { sub: err.message || "Unplug rig power immediately!", tone: "bad", durationMs: 12000 });
@@ -2238,11 +2473,15 @@
       const label = ev.source === "simulated" ? "Test Rig Button" : "Physical Start Button";
       if (ev.action === "abort_scan") {
         playShutterClick(false);
-        showToast(`${label}: Long-Press Abort`, { sub: "Stopping scan & homing rig safely.", tone: "warn" });
+        showToast(`${label}: Long-Press Abort`, { sub: "Stopping scan & halting rig safely.", tone: "warn" });
         stopActiveAutoScan();
       } else if (ev.action === "start_scan") {
         playShutterClick(true);
         setTimeout(() => playShutterClick(true), 120);
+        if (ev.handled_by_server === true || autoScanWaitingForArm) {
+          showToast(`${label} Pressed!`, { sub: "Starting next 360° ring…", tone: "pass" });
+          return;
+        }
         if (!cameraStarted || !sessionId) {
           showToast(`${label} Pressed!`, { sub: "Tap the Start button on this iPhone first to open the camera.", tone: "warn" });
           return;
@@ -2574,8 +2813,28 @@
       }
     });
 
+    document.getElementById("phoneRigArmModeGroup")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-mode]");
+      if (!btn || btn.disabled) return;
+      setPhoneRigArmMode(btn.dataset.mode);
+    });
+    document.getElementById("btnPhoneSwitchManualArmInline")?.addEventListener("click", () => {
+      setPhoneRigArmMode("manual");
+    });
+    const phoneManualShotsSel = document.getElementById("phoneManualArmShotsSelect");
+    if (phoneManualShotsSel) {
+      const savedShots = localStorage.getItem("orbitscan_manual_arm_shots");
+      if (savedShots && ["12", "18", "24"].includes(savedShots)) phoneManualShotsSel.value = savedShots;
+      phoneManualShotsSel.addEventListener("change", () => {
+        localStorage.setItem("orbitscan_manual_arm_shots", phoneManualShotsSel.value);
+      });
+    }
+    document.getElementById("btnPhoneManualNextRing")?.addEventListener("click", () => startPhoneNextManualRing());
+    document.getElementById("btnPhoneManualFinish")?.addEventListener("click", () => finishPhoneManualArmScan());
+    syncPhoneRigArmModeUI();
+
     btnRigAutoScan.addEventListener("click", async () => {
-      if (autoScanActive) {
+      if (autoScanActive || autoScanWaitingForArm) {
         await stopActiveAutoScan();
         return;
       }
@@ -2744,6 +3003,11 @@
       sessionId = "";
       shotsTaken = 0;
       shotSequence = 0;
+      autoScanActive = false;
+      if (typeof autoScanWaitingForArm !== "undefined") autoScanWaitingForArm = false;
+      if (typeof lastPhoneAutoScanState !== "undefined") lastPhoneAutoScanState = null;
+      document.getElementById("autoscanHud")?.classList.remove("show", "paused");
+      if (typeof syncPhoneRigArmModeUI === "function") syncPhoneRigArmModeUI();
       shotPill.textContent = "0 shots";
       updateUploadQueueUI();
       document.getElementById("benchPartName").value = "";

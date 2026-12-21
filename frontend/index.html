@@ -837,6 +837,33 @@
       background: linear-gradient(135deg, #b91c1c, #991b1b); color: #fff;
       box-shadow: 0 4px 16px rgba(185, 28, 28, 0.35);
     }
+    #rigArmModeGroup { display: flex; width: 100%; }
+    #rigArmModeGroup button { flex: 1; padding: 6px 8px; font-size: 11.5px; font-weight: 700; }
+    #rigArmModeGroup button[aria-checked="true"] {
+      background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); color: var(--cyan);
+    }
+    .manual-arm-paused-card {
+      display: none; flex-direction: column; gap: 7px; padding: 10px 11px; border-radius: 10px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(34, 211, 238, 0.08));
+      border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+    .manual-arm-paused-card.show { display: flex; }
+    .manual-arm-paused-title { font-size: 12.5px; font-weight: 800; color: #fcd34d; }
+    .manual-arm-paused-summary { font-size: 11.5px; font-weight: 700; color: var(--cyan); font-variant-numeric: tabular-nums; }
+    .manual-arm-paused-guidance { font-size: 12px; color: var(--text); line-height: 1.4; }
+    .manual-arm-paused-tip { font-size: 11px; color: var(--muted); line-height: 1.35; }
+    .manual-arm-min-note { font-size: 11px; color: #fcd34d; line-height: 1.35; }
+    .hero-manual-cluster {
+      display: none; align-items: center; gap: 7px; flex-wrap: wrap;
+      padding: 5px 8px; border-radius: 11px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(34, 211, 238, 0.08));
+      border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+    .hero-manual-cluster.show { display: inline-flex; }
+    .hero-manual-status {
+      font-size: 11.5px; font-weight: 800; color: #fcd34d; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
     .conn-card { width: min(720px, 95vw); max-height: 92vh; }
     .discovered-list { display: flex; flex-direction: column; gap: 7px; }
     .discovered-item {
@@ -1677,28 +1704,57 @@
                   <button type="button" id="btnProbeArmInline" class="sm">Test -2° Probe</button>
                   <button type="button" id="btnHomeArmInline" class="amber sm">Home Arm Now</button>
                 </div>
+                <button type="button" id="btnSwitchManualArmInline" class="sm ghost" style="align-self:flex-start;padding:3px 6px;font-size:11px;color:#67e8f9;text-decoration:underline;">No motorized arm? Switch to Manual Arm</button>
               </div>
               <div class="row">
                 <button id="btnJogLeft">-15°</button>
                 <button id="btnJogHome">Home</button>
                 <button id="btnJogRight">+15°</button>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--muted);">
+              <div id="armSliderRow" style="display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--muted);">
                 <span>Arm</span>
                 <input id="armSlider" type="range" min="15" max="65" value="25" style="flex:1;padding:0;" aria-label="Elevation Arm Pitch" />
                 <span id="armSliderVal" style="width:32px;text-align:right;">25°</span>
+              </div>
+              <div id="rigArmModeGroup" class="seg-group" role="radiogroup" aria-label="Elevation Arm Mode">
+                <button type="button" data-mode="auto" role="radio" aria-checked="true">Full Auto (2-Axis)</button>
+                <button type="button" data-mode="manual" role="radio" aria-checked="false">Manual Arm</button>
+              </div>
+              <div id="manualArmHelper" style="display:none;font-size:11.5px;color:var(--muted);line-height:1.4;">
+                Turntable spins 360° automatically. Move the arm to a new angle between rings.
               </div>
               <select id="autoScanRecipe" aria-label="Auto-Scan Recipe">
                 <option value="fast">Fast 2-Ring (20°, 50° · 36 shots)</option>
                 <option value="high" selected>High-Detail 3-Ring (18°, 38°, 58° · 54 shots)</option>
                 <option value="ultra">Ultra CAD 3-Ring (16°, 36°, 56° · 72 shots)</option>
               </select>
+              <select id="manualArmShotsSelect" aria-label="Shots per 360° Ring" style="display:none;">
+                <option value="12">12 shots (Fast · 30°)</option>
+                <option value="18" selected>18 shots (Recommended · 20°)</option>
+                <option value="24">24 shots (High Detail · 15°)</option>
+              </select>
               <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
                 <input type="checkbox" id="chkAutoRecon" checked style="width:auto;" />
                 Auto-build calibrated STL when done
               </label>
               <button class="emerald" id="btnAutoScanRecord">● Record Full 360° Auto-Scan</button>
+              <div id="manualArmSidePanel" class="manual-arm-paused-card" role="region" aria-label="Manual Arm Next Ring Controls">
+                <div id="manualArmSideTitle" class="manual-arm-paused-title">Ring 1 Complete — Move Arm</div>
+                <div id="manualArmSideSummary" class="manual-arm-paused-summary">1 ring done · 0 photos saved</div>
+                <div id="manualArmSideGuidance" class="manual-arm-paused-guidance">Move the arm to ~40°, then start Ring 2.</div>
+                <div id="manualArmSideTip" class="manual-arm-paused-tip" style="display:none;"></div>
+                <div class="row" style="flex-wrap:wrap;gap:6px;">
+                  <button type="button" id="btnManualNextRingSide" class="emerald" style="flex:1 1 130px;">▶ Start Ring 2</button>
+                  <button type="button" id="btnManualFinishSide" class="primary" style="flex:1 1 130px;">✓ Finish &amp; Build (0)</button>
+                </div>
+                <div id="manualArmSideMinRow" style="display:none;flex-direction:column;gap:5px;">
+                  <div class="manual-arm-min-note">Capture at least 6 photos to build</div>
+                  <button type="button" id="btnManualFinishNoBuildSide" class="sm ghost">Finish Scan (0)</button>
+                </div>
+                <button type="button" id="btnManualStopSide" class="danger sm">■ Stop</button>
+              </div>
               <button class="sm ghost" id="btnRigTestBtnSide" title="Simulate a physical GPIO 27 Start Button press on the lazy Susan">Test Rig Start Button</button>
+              <div id="autoScanTitle" style="display:none;font-size:12px;font-weight:700;color:var(--cyan);"></div>
               <div class="progress-bar"><div id="autoScanBar" class="progress-fill"></div></div>
               <div id="autoScanMsg" style="font-size:12px;color:var(--muted);">Tape part to mat, then hit Record or press the physical Start button.</div>
             </div>
@@ -1797,12 +1853,20 @@
                 <span class="role-pill role-mac" title="Project control, GPU 3D reconstruction, and CAD run locally on your Mac">🖥 On Your Mac</span>
                 <span class="role-pill role-iphone" title="Your iPhone sends its photos over USB-C or Wi-Fi">📱 Camera on iPhone</span>
                 <button type="button" id="headerPrinterPill" class="printer-header-pill" title="Click to change Target 3D Printer or set default">🖨 Target Printer…</button>
-                <span id="physicalBtnChip" class="btn-armed-chip" title="ESP32 GPIO 27 Start Button Armed — Short press starts 360° scan, Long press (>=1.5s) aborts & homes"><span class="dot-sm"></span>Physical Button Armed</span>
+                <span id="physicalBtnChip" class="btn-armed-chip" title="ESP32 GPIO 27 Start Button Armed — Short press starts scan or next ring, Long press (>=1.5s) aborts"><span class="dot-sm"></span>Physical Button Armed</span>
               </div>
               <div style="font-size:12.5px;color:var(--muted);margin-top:2px;" id="activeSessionSub">1-Phone Multi-Angle Precision · Space to capture · R for 360° Auto-Scan</div>
             </div>
             <div class="row-auto">
               <button class="motor-hero-btn" id="btnHeroMotorizedScan" style="display:none;" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
+              <div id="heroManualArmCluster" class="hero-manual-cluster" role="region" aria-label="Manual Arm Scan Controls">
+                <span id="heroManualArmStatus" class="hero-manual-status">Ring 1 Complete — Move Arm</span>
+                <button type="button" id="btnHeroManualNextRing" class="emerald sm">▶ Start Ring 2 (360°) [R]</button>
+                <button type="button" id="btnHeroManualFinish" class="primary sm">✓ Finish &amp; Build (0)</button>
+                <button type="button" id="btnHeroManualFinishNoBuild" class="ghost sm" style="display:none;">Finish Scan (0)</button>
+                <button type="button" id="btnHeroManualStop" class="danger sm">■ Stop</button>
+                <span id="heroManualMinNote" class="manual-arm-min-note" style="display:none;">Capture at least 6 photos to build</span>
+              </div>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
               <button type="button" id="btnLiveView" aria-pressed="false" aria-controls="liveViewPanel" title="See what your iPhone camera sees" hidden>Live View: Off</button>
               <button type="button" id="btnRemoteTorch" aria-pressed="false" title="Turn the iPhone's light on or off from here" hidden>🔦 Light: Off</button>
@@ -6973,6 +7037,53 @@
       syncCadViewportFromSession(currentSession, forceViewerReload);
     }
 
+    let rigArmMode = (localStorage.getItem("orbitscan_rig_arm_mode") === "manual") ? "manual" : "auto";
+    let lastAutoScanState = null;
+
+    function isManualArmMode() {
+      if (lastAutoScanState && (lastAutoScanState.status === "running" || lastAutoScanState.status === "waiting_for_arm")) {
+        return Boolean(lastAutoScanState.manual_arm);
+      }
+      return rigArmMode === "manual";
+    }
+
+    function manualArmGuidanceText(ringIdx, nextSuggestedDeg) {
+      const r = Number(ringIdx) || 1;
+      if (nextSuggestedDeg != null && Number.isFinite(Number(nextSuggestedDeg))) {
+        return `Move the arm to ~${Math.round(Number(nextSuggestedDeg))}°, then start Ring ${r + 1}.`;
+      }
+      if (r === 1) return "Move the arm to a middle angle (around 40°), then start Ring 2.";
+      if (r === 2) return "Move the arm to a high angle (around 58°), then start Ring 3 — or finish now.";
+      return "Adjust the arm for another angle if needed, or finish your scan.";
+    }
+
+    function syncRigArmModeControls() {
+      const manual = isManualArmMode();
+      const locked = Boolean(
+        lastAutoScanState && (lastAutoScanState.status === "running" || lastAutoScanState.status === "waiting_for_arm")
+      );
+      const grp = document.getElementById("rigArmModeGroup");
+      if (grp) {
+        grp.querySelectorAll("button[data-mode]").forEach((btn) => {
+          const active = btn.dataset.mode === (manual ? "manual" : "auto");
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+          btn.disabled = locked;
+        });
+      }
+      const helper = document.getElementById("manualArmHelper");
+      if (helper) helper.style.display = manual ? "block" : "none";
+      const recipeEl = document.getElementById("autoScanRecipe");
+      if (recipeEl) recipeEl.style.display = manual ? "none" : "block";
+      const shotsEl = document.getElementById("manualArmShotsSelect");
+      if (shotsEl) shotsEl.style.display = manual ? "block" : "none";
+    }
+
+    function setRigArmMode(mode) {
+      rigArmMode = mode === "manual" ? "manual" : "auto";
+      localStorage.setItem("orbitscan_rig_arm_mode", rigArmMode);
+      renderRigState(lastRigSnapshot, lastAutoScanState);
+    }
+
     function renderRigState(rig, autoScan) {
       const badge = document.getElementById("rigBadge");
       const box = document.getElementById("rigControlsBox");
@@ -6986,16 +7097,25 @@
       const connBtnBadge = document.getElementById("connButtonBadge");
       const connDetailLine = document.getElementById("connRigDetailLine");
 
+      if (autoScan !== null && autoScan !== undefined) {
+        lastAutoScanState = autoScan;
+      }
+      const effRig = rig || lastRigSnapshot;
+      const effScan = lastAutoScanState;
+      const manualMode = isManualArmMode();
+
       if (rig) {
         lastRigSnapshot = rig;
-        const connected = !!rig.connected;
-        const btnReady = connected && (rig.button_ready !== false);
-        const ratio = Number(rig.elevation_gear_ratio ?? 1.0);
-        const elevMode = rig.elev_mode || (rig.rig_profile === "xl_450" || ratio >= 2.0 ? "stepper" : "servo");
-        const isXl = rig.rig_profile === "xl_450" || elevMode === "stepper" || ratio >= 2.0;
+      }
+      if (effRig) {
+        const connected = !!effRig.connected;
+        const btnReady = connected && (effRig.button_ready !== false);
+        const ratio = Number(effRig.elevation_gear_ratio ?? 1.0);
+        const elevMode = effRig.elev_mode || (effRig.rig_profile === "xl_450" || ratio >= 2.0 ? "stepper" : "servo");
+        const isXl = effRig.rig_profile === "xl_450" || elevMode === "stepper" || ratio >= 2.0;
         const ratioStr = Number.isInteger(ratio) ? `${ratio}:1` : `${ratio.toFixed(2).replace(/0$/, "")}:1`;
         const profText = isXl ? `AutoRig XL · Planetary ${ratioStr}` : `Compact · Servo ${ratioStr}`;
-        const armHomed = Boolean(rig.arm_homed);
+        const armHomed = Boolean(effRig.arm_homed);
 
         const profBadge = document.getElementById("connRigProfileBadge");
         if (profBadge) {
@@ -7010,24 +7130,28 @@
         }
         const sideHomedBadge = document.getElementById("rigSideHomedBadge");
         if (sideHomedBadge) {
-          sideHomedBadge.style.display = (connected && isXl) ? "inline-flex" : "none";
+          sideHomedBadge.style.display = (connected && isXl && !manualMode) ? "inline-flex" : "none";
           sideHomedBadge.className = "badge " + (armHomed ? "b-pass" : "b-warn");
           sideHomedBadge.textContent = armHomed ? "Arm Homed ✓" : "Home Required";
         }
         const needsHome = isXl && !armHomed;
         const sideHomeBanner = document.getElementById("rigHomeRequiredBanner");
-        if (sideHomeBanner) sideHomeBanner.style.display = (connected && needsHome) ? "flex" : "none";
+        if (sideHomeBanner) sideHomeBanner.style.display = (connected && needsHome && !manualMode) ? "flex" : "none";
         const connHomeBanner = document.getElementById("connHomeArmBanner");
         if (connHomeBanner) connHomeBanner.style.display = needsHome ? "flex" : "none";
+        const sliderRow = document.getElementById("armSliderRow");
+        if (sliderRow) sliderRow.style.display = manualMode ? "none" : "flex";
         const sliderEl = document.getElementById("armSlider");
         if (sliderEl) {
-          sliderEl.disabled = needsHome;
-          sliderEl.title = needsHome ? "Home the planetary stepper arm first before jogging elevation" : "Elevation Arm Pitch";
+          sliderEl.disabled = manualMode || needsHome;
+          sliderEl.title = manualMode
+            ? "Manual Arm mode active — move arm by hand between rings"
+            : (needsHome ? "Home the planetary stepper arm first before jogging elevation" : "Elevation Arm Pitch");
         }
         const jogHomeBtn = document.getElementById("btnJogHome");
         if (jogHomeBtn) {
-          jogHomeBtn.className = needsHome ? "amber" : "";
-          jogHomeBtn.textContent = needsHome ? "Home Arm" : "Home";
+          jogHomeBtn.className = (needsHome && !manualMode) ? "amber" : "";
+          jogHomeBtn.textContent = (needsHome && !manualMode) ? "Home Arm" : "Home";
         }
         document.getElementById("btnRigProfileCompact")?.classList.toggle("active", !isXl);
         document.getElementById("btnRigProfileXl")?.classList.toggle("active", isXl);
@@ -7036,7 +7160,7 @@
         const xlDirRow = document.getElementById("xlDirInvertRow");
         if (xlDirRow) xlDirRow.style.display = isXl ? "flex" : "none";
         const chkDir = document.getElementById("chkElevDirInvert");
-        if (chkDir) chkDir.checked = Boolean(rig.elev_dir_invert);
+        if (chkDir) chkDir.checked = Boolean(effRig.elev_dir_invert);
         const xlRatioSel = document.getElementById("xlGearRatioSelect");
         if (xlRatioSel && isXl) {
           selectGearRatio(xlRatioSel, ratio);
@@ -7044,35 +7168,37 @@
 
         if (connected) {
           badge.className = "status-line online";
-          badge.textContent = rig.is_simulated ? (isXl ? `● Sim (XL ${ratioStr})` : "● Simulated") : `● ${rig.motor_type || "ESP32"}${isXl ? " XL" : ""}`;
+          badge.textContent = effRig.is_simulated ? (isXl ? `● Sim (XL ${ratioStr})` : "● Simulated") : `● ${effRig.motor_type || "ESP32"}${isXl ? " XL" : ""}`;
           box.style.display = "flex";
-          const espDrawer = document.getElementById("esp32Drawer");
-          if (espDrawer) espDrawer.open = true;
-          document.getElementById("rigTableDeg").textContent = `${Math.round(rig.turntable_deg ?? 0)}°`;
-          document.getElementById("rigArmDeg").textContent = `${Math.round(rig.arm_deg ?? 25)}°`;
-          document.getElementById("armSlider").value = String(Math.round(rig.arm_deg ?? 25));
-          document.getElementById("armSliderVal").textContent = `${Math.round(rig.arm_deg ?? 25)}°`;
+          if (rig) {
+            const espDrawer = document.getElementById("esp32Drawer");
+            if (espDrawer) espDrawer.open = true;
+          }
+          document.getElementById("rigTableDeg").textContent = `${Math.round(effRig.turntable_deg ?? 0)}°`;
+          document.getElementById("rigArmDeg").textContent = `${Math.round(effRig.arm_deg ?? 25)}°`;
+          document.getElementById("armSlider").value = String(Math.round(effRig.arm_deg ?? 25));
+          document.getElementById("armSliderVal").textContent = `${Math.round(effRig.arm_deg ?? 25)}°`;
 
           navDot.className = "svc-dot on";
-          navLbl.textContent = rig.is_simulated ? "Rig (Sim)" : (isXl ? "AutoRig XL" : "Rig Live");
+          navLbl.textContent = effRig.is_simulated ? "Rig (Sim)" : (isXl ? "AutoRig XL" : "Rig Live");
           physChip.classList.toggle("show", btnReady);
 
           const telParts = [
-            rig.hostname || rig.url || (rig.is_simulated ? "Simulator" : "ESP32"),
+            effRig.hostname || effRig.url || (effRig.is_simulated ? "Simulator" : "ESP32"),
             profText,
-            rig.fw_version ? `v${rig.fw_version}` : null,
-            rig.rssi != null ? `${rig.rssi} dBm` : null,
-            rig.latency_ms != null ? `${Math.round(rig.latency_ms)} ms` : null,
+            effRig.fw_version ? `v${effRig.fw_version}` : null,
+            effRig.rssi != null ? `${effRig.rssi} dBm` : null,
+            effRig.latency_ms != null ? `${Math.round(effRig.latency_ms)} ms` : null,
           ].filter(Boolean);
           sideTelRow.style.display = "flex";
           sideTelTxt.textContent = telParts.join(" · ");
           sideBtnBadge.style.display = btnReady ? "inline-flex" : "none";
 
           connStatusBadge.className = "badge b-pass";
-          connStatusBadge.textContent = rig.is_simulated ? "SIMULATED" : "CONNECTED";
+          connStatusBadge.textContent = effRig.is_simulated ? "SIMULATED" : "CONNECTED";
           connBtnBadge.className = "badge " + (btnReady ? "b-pass" : "b-muted");
           connBtnBadge.textContent = btnReady ? "GPIO 27 Armed ✓" : "Button Standby";
-          connDetailLine.textContent = `Connected: ${telParts.join(" · ")} · Turntable ${Math.round(rig.turntable_deg ?? 0)}° · Arm ${Math.round(rig.arm_deg ?? 25)}°`;
+          connDetailLine.textContent = `Connected: ${telParts.join(" · ")} · Turntable ${Math.round(effRig.turntable_deg ?? 0)}° · Arm ${Math.round(effRig.arm_deg ?? 25)}°`;
         } else {
           badge.className = "status-line";
           badge.textContent = "Offline";
@@ -7089,43 +7215,192 @@
         }
       }
 
+      syncRigArmModeControls();
+
+      const prevStatus = lastAutoScanStatus;
       if (autoScan) {
-        const prevStatus = lastAutoScanStatus;
         lastAutoScanStatus = autoScan.status;
-        autoScanRunning = autoScan.status === "running";
-        const pct = autoScan.total_shots ? Math.round((autoScan.completed_shots / autoScan.total_shots) * 100) : 0;
-        document.getElementById("autoScanBar").style.width = `${pct}%`;
-        const msgEl = document.getElementById("autoScanMsg");
-        msgEl.textContent = autoScan.message || "";
-        msgEl.style.color = (autoScan.stop_failed || autoScan.status === "stop_failed" || autoScan.status === "failed") ? "#fca5a5" : "";
+      }
+      const st = effScan;
+      const isRunning = Boolean(st && st.status === "running");
+      const isWaiting = Boolean(st && st.status === "waiting_for_arm" && st.manual_arm);
+      const isManualScan = Boolean(st && st.manual_arm);
+      autoScanRunning = isRunning;
+
+      const titleEl = document.getElementById("autoScanTitle");
+      const msgEl = document.getElementById("autoScanMsg");
+      const barEl = document.getElementById("autoScanBar");
+      const recBtn = document.getElementById("btnAutoScanRecord");
+      const sidePaused = document.getElementById("manualArmSidePanel");
+      const heroBtn = document.getElementById("btnHeroMotorizedScan");
+      const heroCluster = document.getElementById("heroManualArmCluster");
+      const heroTestBtn = document.getElementById("btnTestRigButtonHero");
+      const showRigHero = Boolean(effRig?.connected || isRunning || isWaiting);
+
+      if (autoScan) {
         if (autoScan.stop_failed || autoScan.status === "stop_failed") {
           showRigStopFailedAlert(autoScan.stop_error || autoScan.error || "Rig did not confirm emergency halt.");
         } else if (autoScan.status === "stopped" || autoScan.status === "completed") {
           hideRigStopFailedAlert();
-          if (prevStatus === "running" && autoScan.status === "completed") {
+          if ((prevStatus === "running" || prevStatus === "waiting_for_arm") && autoScan.status === "completed") {
             showToast("Auto-Scan Complete ✓", autoScan.message || "360° scan finished.", "ok", 6000);
           }
         } else if (prevStatus === "running" && autoScan.status === "failed") {
           showToast("Auto-Scan Failed", autoScan.error || autoScan.message || "Auto-Scan did not complete.", "error", 8000);
         }
-        const recBtn = document.getElementById("btnAutoScanRecord");
-        recBtn.textContent = autoScanRunning
-          ? `■ Stop Auto-Scan (${autoScan.completed_shots}/${autoScan.total_shots})`
-          : "● Record Full 360° Auto-Scan";
-        recBtn.className = autoScanRunning ? "danger" : "emerald";
+      }
 
-        const heroBtn = document.getElementById("btnHeroMotorizedScan");
-        const heroTestBtn = document.getElementById("btnTestRigButtonHero");
-        const showRigHero = Boolean(rig?.connected || autoScanRunning);
-        if (heroBtn) {
-          heroBtn.style.display = showRigHero ? "inline-flex" : "none";
-          heroBtn.classList.toggle("running", autoScanRunning);
-          heroBtn.textContent = autoScanRunning
-            ? `■ Stop 360° Scan (${autoScan.completed_shots}/${autoScan.total_shots})`
-            : "● Start Motorized 360° Scan [R]";
+      if (isWaiting) {
+        const ringIdx = Number(st.ring_index) || 1;
+        const photos = Number(st.captured_photos) || 0;
+        const ringWord = ringIdx === 1 ? "ring" : "rings";
+        const headerTxt = `Ring ${ringIdx} Complete — Move Arm`;
+        const summaryTxt = `${ringIdx} ${ringWord} done · ${photos} photos saved`;
+        const guidanceTxt = manualArmGuidanceText(ringIdx, st.next_suggested_deg);
+        const btnReady = Boolean(effRig?.connected && effRig.button_ready !== false);
+        const autoReconOn = Boolean(document.getElementById("chkAutoRecon")?.checked);
+        const canBuild = photos >= 6 || Boolean(st.dry_run);
+        const needMoreForBuild = autoReconOn && !canBuild;
+
+        if (barEl) barEl.style.width = "100%";
+        if (titleEl) {
+          titleEl.style.display = "block";
+          titleEl.style.color = "#fcd34d";
+          titleEl.textContent = headerTxt;
+        }
+        if (msgEl) {
+          msgEl.textContent = summaryTxt;
+          msgEl.style.color = "";
+        }
+        if (recBtn) recBtn.style.display = "none";
+        if (sidePaused) sidePaused.classList.add("show");
+        const sideTitle = document.getElementById("manualArmSideTitle");
+        const sideSummary = document.getElementById("manualArmSideSummary");
+        const sideGuidance = document.getElementById("manualArmSideGuidance");
+        const sideTip = document.getElementById("manualArmSideTip");
+        const sideNextBtn = document.getElementById("btnManualNextRingSide");
+        const sideFinishBtn = document.getElementById("btnManualFinishSide");
+        const sideMinRow = document.getElementById("manualArmSideMinRow");
+        const sideNoBuildBtn = document.getElementById("btnManualFinishNoBuildSide");
+        if (sideTitle) sideTitle.textContent = headerTxt;
+        if (sideSummary) sideSummary.textContent = summaryTxt;
+        if (sideGuidance) sideGuidance.textContent = guidanceTxt;
+        if (sideTip) {
+          sideTip.style.display = btnReady ? "block" : "none";
+          sideTip.textContent = `Tip: Short-press the rig button to start Ring ${ringIdx + 1} · Hold 1.5 s to stop.`;
+        }
+        if (sideNextBtn) sideNextBtn.textContent = `▶ Start Ring ${ringIdx + 1}`;
+        if (sideFinishBtn) {
+          sideFinishBtn.textContent = autoReconOn ? `✓ Finish & Build (${photos})` : `✓ Finish Scan (${photos})`;
+          sideFinishBtn.disabled = needMoreForBuild;
+        }
+        if (sideMinRow) sideMinRow.style.display = needMoreForBuild ? "flex" : "none";
+        if (sideNoBuildBtn) sideNoBuildBtn.textContent = `Finish Scan (${photos})`;
+
+        if (heroBtn) heroBtn.style.display = "none";
+        if (heroCluster) {
+          heroCluster.classList.toggle("show", showRigHero);
+          const heroStatus = document.getElementById("heroManualArmStatus");
+          const heroNext = document.getElementById("btnHeroManualNextRing");
+          const heroFin = document.getElementById("btnHeroManualFinish");
+          const heroNoBuild = document.getElementById("btnHeroManualFinishNoBuild");
+          const heroMinNote = document.getElementById("heroManualMinNote");
+          if (heroStatus) heroStatus.textContent = `${headerTxt} · ${summaryTxt}`;
+          if (heroNext) heroNext.textContent = `▶ Start Ring ${ringIdx + 1} (360°) [R]`;
+          if (heroFin) {
+            heroFin.textContent = autoReconOn ? `✓ Finish & Build (${photos})` : `✓ Finish Scan (${photos})`;
+            heroFin.disabled = needMoreForBuild;
+          }
+          if (heroNoBuild) {
+            heroNoBuild.style.display = needMoreForBuild ? "inline-flex" : "none";
+            heroNoBuild.textContent = `Finish Scan (${photos})`;
+          }
+          if (heroMinNote) heroMinNote.style.display = needMoreForBuild ? "inline" : "none";
         }
         if (heroTestBtn) heroTestBtn.style.display = showRigHero ? "inline-flex" : "none";
+        return;
       }
+
+      if (sidePaused) sidePaused.classList.remove("show");
+      if (heroCluster) heroCluster.classList.remove("show");
+      if (recBtn) recBtn.style.display = "";
+
+      if (isRunning) {
+        const ringIdx = Number(st.ring_index) || 1;
+        const shotsPerRing = Number(st.shots_per_ring) || 18;
+        const ringDone = Number(st.ring_completed_shots ?? 0);
+        if (isManualScan) {
+          const pct = shotsPerRing ? Math.min(100, Math.round((ringDone / shotsPerRing) * 100)) : 0;
+          if (barEl) barEl.style.width = `${pct}%`;
+          if (titleEl) {
+            titleEl.style.display = "block";
+            titleEl.style.color = "var(--cyan)";
+            titleEl.textContent = `Ring ${ringIdx} · Spinning 360°`;
+          }
+          if (msgEl) {
+            msgEl.textContent = "Hands off — turntable spinning and capturing photos…";
+            msgEl.style.color = "";
+          }
+          if (recBtn) {
+            recBtn.textContent = "■ Stop Auto-Scan";
+            recBtn.className = "danger";
+          }
+          if (heroBtn) {
+            heroBtn.style.display = showRigHero ? "inline-flex" : "none";
+            heroBtn.classList.add("running");
+            heroBtn.textContent = `■ Stop Ring ${ringIdx} (${ringDone}/${shotsPerRing})`;
+          }
+        } else {
+          const pct = st.total_shots ? Math.round((st.completed_shots / st.total_shots) * 100) : 0;
+          if (barEl) barEl.style.width = `${pct}%`;
+          if (titleEl) titleEl.style.display = "none";
+          if (msgEl) {
+            msgEl.textContent = st.message || "";
+            msgEl.style.color = "";
+          }
+          if (recBtn) {
+            recBtn.textContent = `■ Stop Auto-Scan (${st.completed_shots}/${st.total_shots})`;
+            recBtn.className = "danger";
+          }
+          if (heroBtn) {
+            heroBtn.style.display = showRigHero ? "inline-flex" : "none";
+            heroBtn.classList.add("running");
+            heroBtn.textContent = `■ Stop 360° Scan (${st.completed_shots}/${st.total_shots})`;
+          }
+        }
+        if (heroTestBtn) heroTestBtn.style.display = showRigHero ? "inline-flex" : "none";
+        return;
+      }
+
+      // Idle / completed / stopped / failed
+      if (titleEl) titleEl.style.display = "none";
+      if (barEl && st) {
+        const pct = st.status === "completed"
+          ? 100
+          : (st.total_shots ? Math.round((st.completed_shots / st.total_shots) * 100) : 0);
+        barEl.style.width = `${pct}%`;
+      }
+      if (msgEl) {
+        const isErr = Boolean(st && (st.stop_failed || st.status === "stop_failed" || st.status === "failed"));
+        if (st && st.message) {
+          msgEl.textContent = st.message;
+        } else {
+          msgEl.textContent = manualMode
+            ? "Set arm to your first angle (e.g. Low ~20°), then start Ring 1 or press the rig button."
+            : "Tape part to mat, then hit Record or press the physical Start button.";
+        }
+        msgEl.style.color = isErr ? "#fca5a5" : "";
+      }
+      if (recBtn) {
+        recBtn.textContent = manualMode ? "● Start Ring 1 (360°)" : "● Record Full 360° Auto-Scan";
+        recBtn.className = "emerald";
+      }
+      if (heroBtn) {
+        heroBtn.style.display = showRigHero ? "inline-flex" : "none";
+        heroBtn.classList.remove("running");
+        heroBtn.textContent = manualMode ? "● Start Ring 1 (360°) [R]" : "● Start Motorized 360° Scan [R]";
+      }
+      if (heroTestBtn) heroTestBtn.style.display = showRigHero ? "inline-flex" : "none";
     }
 
     function disconnectStudioWS() {
@@ -7229,8 +7504,11 @@
       meshEditState = null;
       renderMeshEdit();
       lastAutoScanStatus = null;
+      lastAutoScanState = null;
+      autoScanRunning = false;
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
+      renderRigState(lastRigSnapshot, null);
       document.getElementById("rescaleKnownMm").value = "";
       document.getElementById("proStatusBadge").textContent = proStatusDefault;
       const live = document.getElementById("liveViewCanvas");
@@ -7423,6 +7701,7 @@
       } else if (e.code === "KeyR" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         if (autoScanRunning) stopMotorizedAutoScan();
+        else if (lastAutoScanStatus === "waiting_for_arm") startNextManualArmRing();
         else startMotorizedAutoScan();
       }
     });
@@ -7728,7 +8007,8 @@
       if (!currentSession) {
         return;
       }
-      if (autoScanRunning) return;
+      if (autoScanRunning || lastAutoScanStatus === "waiting_for_arm") return;
+      const manualMode = rigArmMode === "manual";
       const recipe = document.getElementById("autoScanRecipe").value;
       const presets = {
         fast:  { elevation_angles: [20, 50], shots_per_ring: 18 },
@@ -7738,20 +8018,31 @@
       const isSimDryRun = Boolean(
         lastRigSnapshot?.is_simulated && (!currentSession.connected_devices || currentSession.connected_devices.length === 0)
       );
-      const chosenPreset = isSimDryRun
-        ? { elevation_angles: [20, 48], shots_per_ring: 6 }
-        : (presets[recipe] || presets.high);
+      const manualShots = Number(document.getElementById("manualArmShotsSelect")?.value) || 18;
+      const bodyPayload = manualMode
+        ? {
+            manual_arm: true,
+            shots_per_ring: isSimDryRun ? 6 : manualShots,
+            settle_ms: isSimDryRun ? 50 : 450,
+            dry_run: isSimDryRun,
+            auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
+            auto_connect_rig: true,
+            detail: document.getElementById("reconDetail").value,
+            cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+          }
+        : {
+            ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
+            manual_arm: false,
+            settle_ms: isSimDryRun ? 50 : 450,
+            dry_run: isSimDryRun,
+            auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
+            auto_connect_rig: true,
+            detail: document.getElementById("reconDetail").value,
+            cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+          };
       const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...chosenPreset,
-          settle_ms: isSimDryRun ? 50 : 450,
-          dry_run: isSimDryRun,
-          auto_reconstruct: isSimDryRun ? false : document.getElementById("chkAutoRecon").checked,
-          auto_connect_rig: true,
-          detail: document.getElementById("reconDetail").value,
-          cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -7761,13 +8052,51 @@
       renderRigState(null, await res.json());
       if (!fromPhysicalButton) {
         showToast(
-          isSimDryRun ? "Simulated Motion Dry-Run Started" : "Motorized 360° Scan Started",
-          isSimDryRun
-            ? "Testing 360° rig motion without an iPhone connected (dry-run)."
-            : "Capturing full multi-angle orbit automatically.",
+          manualMode
+            ? "Ring 1 · Spinning 360°"
+            : (isSimDryRun ? "Simulated Motion Dry-Run Started" : "Motorized 360° Scan Started"),
+          manualMode
+            ? "Hands off — turntable spinning and capturing photos…"
+            : (isSimDryRun
+              ? "Testing 360° rig motion without an iPhone connected (dry-run)."
+              : "Capturing full multi-angle orbit automatically."),
           "ok",
         );
       }
+    }
+
+    async function startNextManualArmRing() {
+      if (!currentSession || autoScanRunning || lastAutoScanStatus !== "waiting_for_arm") return;
+      const autoRecon = Boolean(document.getElementById("chkAutoRecon")?.checked);
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/next-ring`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_reconstruct: autoRecon }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Could not start next ring", err.detail || res.statusText, "error");
+        return;
+      }
+      renderRigState(null, await res.json());
+    }
+
+    async function finishManualArmScan(autoReconstructOverride = null) {
+      if (!currentSession || lastAutoScanStatus !== "waiting_for_arm") return;
+      const autoRecon = autoReconstructOverride !== null
+        ? Boolean(autoReconstructOverride)
+        : Boolean(document.getElementById("chkAutoRecon")?.checked);
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/finish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_reconstruct: autoRecon }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Could not finish scan", err.detail || res.statusText, "error");
+        return;
+      }
+      renderRigState(null, await res.json());
     }
 
     async function stopMotorizedAutoScan() {
@@ -7788,6 +8117,34 @@
       }
     }
 
+    document.getElementById("rigArmModeGroup")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-mode]");
+      if (!btn || btn.disabled) return;
+      setRigArmMode(btn.dataset.mode);
+    });
+    document.getElementById("btnSwitchManualArmInline")?.addEventListener("click", () => {
+      setRigArmMode("manual");
+    });
+    const manualShotsSel = document.getElementById("manualArmShotsSelect");
+    if (manualShotsSel) {
+      const savedShots = localStorage.getItem("orbitscan_manual_arm_shots");
+      if (savedShots && ["12", "18", "24"].includes(savedShots)) manualShotsSel.value = savedShots;
+      manualShotsSel.addEventListener("change", () => {
+        localStorage.setItem("orbitscan_manual_arm_shots", manualShotsSel.value);
+      });
+    }
+    document.getElementById("chkAutoRecon")?.addEventListener("change", () => {
+      if (lastAutoScanStatus === "waiting_for_arm") renderRigState(lastRigSnapshot, lastAutoScanState);
+    });
+    document.getElementById("btnManualNextRingSide")?.addEventListener("click", () => startNextManualArmRing());
+    document.getElementById("btnHeroManualNextRing")?.addEventListener("click", () => startNextManualArmRing());
+    document.getElementById("btnManualFinishSide")?.addEventListener("click", () => finishManualArmScan(null));
+    document.getElementById("btnHeroManualFinish")?.addEventListener("click", () => finishManualArmScan(null));
+    document.getElementById("btnManualFinishNoBuildSide")?.addEventListener("click", () => finishManualArmScan(false));
+    document.getElementById("btnHeroManualFinishNoBuild")?.addEventListener("click", () => finishManualArmScan(false));
+    document.getElementById("btnManualStopSide")?.addEventListener("click", () => stopMotorizedAutoScan());
+    document.getElementById("btnHeroManualStop")?.addEventListener("click", () => stopMotorizedAutoScan());
+
     document.getElementById("btnAutoScanRecord").addEventListener("click", () => {
       if (autoScanRunning) stopMotorizedAutoScan();
       else startMotorizedAutoScan(false);
@@ -7796,6 +8153,7 @@
       if (autoScanRunning) stopMotorizedAutoScan();
       else startMotorizedAutoScan(false);
     });
+    syncRigArmModeControls();
 
     const reconCpuModeEl = document.getElementById("reconCpuMode");
     if (reconCpuModeEl) {
@@ -11676,6 +12034,11 @@
         stopMotorizedAutoScan();
       } else if (ev.action === "start_scan") {
         playButtonChime(false);
+        if (ev.handled_by_server === true || lastAutoScanStatus === "waiting_for_arm") {
+          showToast(`${srcLabel} Pressed!`, "Starting next 360° ring…", "ok", 4500);
+          if (activeTab !== "scan") switchTab("scan");
+          return;
+        }
         showToast(`${srcLabel} Pressed!`, "Launching automated 360° multi-angle scan…", "ok", 5000);
         if (activeTab !== "scan") switchTab("scan");
         startMotorizedAutoScan(true);
