@@ -220,6 +220,9 @@
     button.danger { background: rgba(239, 68, 68, 0.13); border-color: rgba(239, 68, 68, 0.34); color: #fca5a5; }
     button.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
     button.ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-hi); }
+    button.ghost-danger { background: transparent; border-color: rgba(239, 68, 68, 0.34); color: #fca5a5; }
+    .clear-frames-confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: #fca5a5; }
+    .clear-frames-confirm[hidden] { display: none; }
     button.sm { padding: 6px 12px; font-size: 12px; border-radius: 9px; }
 
     .row { display: flex; gap: 10px; align-items: center; }
@@ -1951,6 +1954,12 @@
               <div class="row-auto" style="gap:6px;">
                 <span id="frameSummary" style="color:var(--muted);">0 usable</span>
                 <button id="btnCleanBlurry" class="sm danger" style="display:none;">Clean Blurry</button>
+                <button type="button" id="btnClearAllFrames" class="sm ghost-danger" title="Delete every captured photo in this project" hidden>Clear All</button>
+                <span id="clearFramesConfirm" class="clear-frames-confirm" role="group" aria-labelledby="clearFramesConfirmText" hidden>
+                  <span id="clearFramesConfirmText"></span>
+                  <button type="button" id="btnClearFramesCancel" class="sm ghost">Cancel</button>
+                  <button type="button" id="btnClearFramesConfirm" class="sm danger">Clear All</button>
+                </span>
               </div>
             </div>
             <div id="filmstrip" class="filmstrip"></div>
@@ -3909,6 +3918,8 @@
     let autoCountdownTimer = null;
     let nextAutoFireAt = 0;
     let autoScanRunning = false;
+    let clearFramesAsking = false; // the "Clear all N frames?" question is showing
+    let clearFramesBusy = false;
     let audioCtx = null;
     let publicConfig = null;
     let authSignedIn = false;
@@ -6632,6 +6643,7 @@
       const btnClean = document.getElementById("btnCleanBlurry");
       btnClean.style.display = rejected > 0 ? "inline-block" : "none";
       btnClean.textContent = `Clean ${rejected} Blurry`;
+      syncClearAllFrames();
 
       if (!filmstrip.dataset.delWired) {
         filmstrip.dataset.delWired = "1";
@@ -6858,6 +6870,7 @@
     function renderJob(job) {
       if (!job) {
         resetReconMonitor();
+        syncClearAllFrames();
         return;
       }
       const status = String(job.status || "idle").toLowerCase();
@@ -6967,6 +6980,7 @@
       const tag = document.getElementById("reconStatusTag");
       tag.textContent = status.toUpperCase();
       tag.className = "badge " + (running ? "b-a" : status === "completed" ? "b-pass" : status === "cancelled" ? "b-warn" : status === "failed" ? "b-reject" : "b-muted");
+      syncClearAllFrames();
 
       if (prevStatus === "running" && status === "failed") {
         notifyReconOutcome("failed", job, null, sid);
@@ -7277,6 +7291,7 @@
       const isWaiting = Boolean(st && st.status === "waiting_for_arm" && st.manual_arm);
       const isManualScan = Boolean(st && st.manual_arm);
       autoScanRunning = isRunning;
+      syncClearAllFrames();
 
       const titleEl = document.getElementById("autoScanTitle");
       const msgEl = document.getElementById("autoScanMsg");
@@ -7574,6 +7589,7 @@
       lastAutoScanStatus = null;
       lastAutoScanState = null;
       autoScanRunning = false;
+      clearFramesAsking = false;
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
       renderRigState(lastRigSnapshot, null);
@@ -7731,6 +7747,64 @@
         showToast("Studio WebSocket offline", "Reconnecting before shutter capture…", "warn");
       }
     }
+
+    /** Photos can't be cleared while an Auto-Scan takes more or a 3D build reads them. */
+    function frameClearBlocked() {
+      const build = reconJobState.sessionId === currentSession?.id ? reconJobState.status : currentSession?.reconstruction?.status;
+      return autoScanRunning || build === "running" || build === "queued";
+    }
+
+    /** "Clear All" asks once more, with the number of photos, before anything is deleted. */
+    function syncClearAllFrames() {
+      const count = (currentSession?.frames || []).length;
+      if (!count) clearFramesAsking = false;
+      const blocked = frameClearBlocked();
+      const btn = document.getElementById("btnClearAllFrames");
+      btn.hidden = !count || clearFramesAsking;
+      btn.disabled = blocked || clearFramesBusy;
+      btn.title = blocked ? "Stop the Auto-Scan or 3D build first" : "Delete every captured photo in this project";
+      document.getElementById("clearFramesConfirm").hidden = !clearFramesAsking;
+      document.getElementById("clearFramesConfirmText").textContent = `Clear all ${count} frame${count === 1 ? "" : "s"}?`;
+      document.getElementById("btnClearFramesConfirm").disabled = blocked || clearFramesBusy;
+      document.getElementById("btnClearFramesCancel").disabled = clearFramesBusy;
+    }
+
+    function askClearFrames(asking) {
+      clearFramesAsking = asking;
+      syncClearAllFrames();
+      // Cancel gets the focus, so Enter or a second tap can't delete by accident
+      document.getElementById(asking ? "btnClearFramesCancel" : "btnClearAllFrames").focus({ preventScroll: true });
+    }
+    document.getElementById("btnClearAllFrames").addEventListener("click", () => askClearFrames(true));
+    document.getElementById("btnClearFramesCancel").addEventListener("click", () => askClearFrames(false));
+    document.getElementById("clearFramesConfirm").addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !clearFramesBusy) { e.stopPropagation(); askClearFrames(false); }
+    });
+    document.getElementById("btnClearFramesConfirm").addEventListener("click", async () => {
+      const sid = currentSession?.id;
+      if (!sid || clearFramesBusy || frameClearBlocked()) return;
+      clearFramesBusy = true;
+      syncClearAllFrames();
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/frames`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const why = typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`;
+          showToast(res.status === 409 ? "Can't clear the frames yet" : "Couldn't clear the frames", why, res.status === 409 ? "warn" : "error");
+          return;
+        }
+        const n = Number(data.deleted) || 0;
+        clearFramesAsking = false;
+        showToast(`Cleared ${n} frame${n === 1 ? "" : "s"}`, "Capture or import new photos to start over.", "ok");
+        await refreshProject();
+      } catch (err) {
+        if (err instanceof ProjectChanged) return;
+        showToast("Couldn't clear the frames", String(err?.message || err), "error");
+      } finally {
+        clearFramesBusy = false;
+        syncClearAllFrames();
+      }
+    });
 
     document.getElementById("btnCleanBlurry").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Cleaning…", async () => {
       if (!currentSession) return;

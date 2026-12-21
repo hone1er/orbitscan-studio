@@ -1771,3 +1771,88 @@ def test_cad_run_button_is_the_wide_main_action_and_the_local_check_says_what_it
     # No text still uses the old name, and the results panel it points to exists
     assert "Analyze Mesh" not in html
     assert html.count("<span>Pipeline Progress, Visual Comparison &amp; Exports</span>") == 1
+
+
+def test_clear_all_frames_asks_first_and_waits_for_running_work() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    title = html.split('id="filmstripPanel"', 1)[1].split('id="filmstrip"', 1)[0]
+    assert title.index('id="btnCleanBlurry"') < title.index('id="btnClearAllFrames"')
+    assert re.search(r'<button type="button" id="btnClearAllFrames" class="sm ghost-danger"[^>]* hidden>Clear All</button>', title)
+    assert ".clear-frames-confirm[hidden] { display: none; }" in html
+    assert "clearFramesAsking = false;" in _extract_js_function(html, "clearProjectScreen")
+    for caller in ("renderSession", "renderJob", "renderRigState"):
+        assert "syncClearAllFrames();" in _extract_js_function(html, caller), caller
+
+    block = re.search(r"    /\*\* Photos can't be cleared.*?(?=    document\.getElementById\(\"btnCleanBlurry\"\))", html, re.S)
+    assert block and "innerHTML" not in block.group(0)
+    _run_node(r"""
+const assert = require("assert");
+const els = {}, calls = [], toasts = [];
+const el = (id) => ({
+  id, hidden: false, disabled: false, textContent: "", title: "", on: {},
+  addEventListener(type, fn) { this.on[type] = fn; },
+  focus() { document.activeElement = this; },
+});
+const document = { activeElement: null, getElementById: (id) => (els[id] ??= el(id)) };
+class ProjectChanged extends Error {}
+let autoScanRunning = false, clearFramesAsking = false, clearFramesBusy = false;
+const reconJobState = { sessionId: "s1", status: "completed" };
+let currentSession = { id: "s1", frames: [{}, {}, {}] }, reply = null;
+const projectFetch = async (url, opts) => { calls.push([opts.method, url]); if (reply instanceof Error) throw reply; return reply; };
+const refreshProject = async () => { calls.push(["refresh"]); currentSession = { id: "s1", frames: [] }; syncClearAllFrames(); };
+const showToast = (title, text, tone) => toasts.push([title, text, tone]);
+""" + block.group(0) + r"""
+const btn = els.btnClearAllFrames, ask = els.clearFramesConfirm, yes = els.btnClearFramesConfirm, no = els.btnClearFramesCancel;
+const answer = (status, body) => ({ ok: status < 300, status, json: async () => body });
+(async () => {
+  syncClearAllFrames();
+  assert.deepStrictEqual([btn.hidden, btn.disabled, ask.hidden], [false, false, true]);
+
+  // The first tap only asks, with the number of photos, and puts the focus on Cancel
+  btn.on.click();
+  assert.deepStrictEqual([btn.hidden, ask.hidden, els.clearFramesConfirmText.textContent], [true, false, "Clear all 3 frames?"]);
+  assert.strictEqual(document.activeElement, no);
+  assert.strictEqual(calls.length, 0);
+  no.on.click();
+  assert.deepStrictEqual([btn.hidden, ask.hidden, document.activeElement, calls.length], [false, true, btn, 0]);
+  btn.on.click();
+  ask.on.keydown({ key: "Escape", stopPropagation() {} });
+  assert.deepStrictEqual([ask.hidden, calls.length], [true, 0]);
+
+  // Not while an Auto-Scan or a 3D build runs
+  for (const [scan, build] of [[true, "completed"], [false, "running"], [false, "queued"]]) {
+    autoScanRunning = scan; reconJobState.status = build;
+    syncClearAllFrames();
+    assert.deepStrictEqual([btn.disabled, yes.disabled], [true, true], `${scan} ${build}`);
+    await yes.on.click();
+  }
+  assert.strictEqual(calls.length, 0);
+  autoScanRunning = false; reconJobState.status = "completed";
+
+  // The server can still refuse; the question stays so the user can try again
+  btn.on.click();
+  reply = answer(409, { detail: "Stop the running Auto-Scan before clearing frames." });
+  await yes.on.click();
+  assert.deepStrictEqual(toasts.at(-1), ["Can't clear the frames yet", "Stop the running Auto-Scan before clearing frames.", "warn"]);
+  reply = new Error("Load failed");
+  await yes.on.click();
+  assert.deepStrictEqual([toasts.at(-1)[0], toasts.at(-1)[2], ask.hidden, yes.disabled], ["Couldn't clear the frames", "error", false, false]);
+
+  reply = answer(200, { deleted: 3, remaining: 0 });
+  calls.length = 0;
+  await yes.on.click();
+  assert.deepStrictEqual(calls, [["DELETE", "/api/sessions/s1/frames"], ["refresh"]]);
+  assert.strictEqual(toasts.at(-1)[0], "Cleared 3 frames");
+  assert.deepStrictEqual([btn.hidden, ask.hidden, clearFramesAsking], [true, true, false]);
+
+  // With no photos left, a question still open is dropped
+  currentSession = { id: "s1", frames: [{}] };
+  btn.on.click();
+  currentSession = { id: "s1", frames: [] };
+  syncClearAllFrames();
+  assert.deepStrictEqual([clearFramesAsking, ask.hidden, btn.hidden], [false, true, true]);
+  currentSession = { id: "s1", frames: [{}] };
+  syncClearAllFrames();
+  assert.strictEqual(els.clearFramesConfirmText.textContent, "Clear all 1 frame?");
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
