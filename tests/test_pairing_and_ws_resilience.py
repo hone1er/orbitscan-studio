@@ -153,30 +153,32 @@ def test_qr_fragments_pk_alt_pair_and_bench_qr_isolation(
             pair_code = pc_res.json()["code"]
             assert pair_code and len(pair_code) >= 20
 
-            # /api/qr with active pair_code embeds pk, alt (excluding primary host), and pair
-            r_qr = client.get(f"/api/qr?session_id={sid}&transport=wifi&pair_code={pair_code}", headers=headers)
+            # /api/qr?pair=1 mints an ephemeral single-use pair code server-side (never in query string!)
+            r_qr = client.get(f"/api/qr?session_id={sid}&transport=wifi&pair=1&nonce=1", headers=headers)
             assert r_qr.status_code == 200
             assert r_qr.headers.get("cache-control") == "private, no-store"
             qr_url = captured[-1]
             assert qr_url.startswith(f"https://192.0.2.25:8443/phone?session={sid}#")
             frag = _parse_qr_fragment(qr_url)
             assert frag["pk"] == expected_pk
-            assert frag["pair"] == pair_code
+            assert "pair" in frag and len(frag["pair"]) >= 20
+            assert server._has_active_pair_code(frag["pair"]) is True
             alts = [urllib.parse.unquote(a) for a in frag["alt"].split(",")]
+            assert "https://172.16.0.2:8443" not in alts  # sanity
             assert "https://172.20.10.2:8443" in alts
             assert "https://studio-test.local:8443" in alts
             assert all("192.0.2.25" not in a for a in alts)
             assert len(alts) <= 4
 
-            # /api/qr with unknown pair_code omits pair= cleanly
-            r_bad_qr = client.get(f"/api/qr?session_id={sid}&transport=wifi&pair_code=not-active-code", headers=headers)
-            assert r_bad_qr.status_code == 200
-            bad_frag = _parse_qr_fragment(captured[-1])
-            assert bad_frag["pk"] == expected_pk
-            assert "pair" not in bad_frag
+            # /api/qr without pair=1 omits pair= cleanly
+            r_plain_qr = client.get(f"/api/qr?session_id={sid}&transport=wifi", headers=headers)
+            assert r_plain_qr.status_code == 200
+            plain_frag = _parse_qr_fragment(captured[-1])
+            assert plain_frag["pk"] == expected_pk
+            assert "pair" not in plain_frag
 
             # /api/bench-qr MUST NEVER embed pair= even if passed in query string
-            r_bench = client.get(f"/api/bench-qr?transport=wifi&pair_code={pair_code}", headers=headers)
+            r_bench = client.get(f"/api/bench-qr?transport=wifi&pair=1&pair_code={pair_code}", headers=headers)
             assert r_bench.status_code == 200
             bench_frag = _parse_qr_fragment(captured[-1])
             assert bench_frag["pk"] == expected_pk
@@ -249,6 +251,10 @@ def test_ephemeral_pair_code_exchange_auth_revocation_ttl_and_rate_limit(
         assert "orbitscan_session=" in set_cookie
         assert "httponly" in set_cookie
         assert "samesite=strict" in set_cookie
+        dev_cookie = client.cookies.get(server.SESSION_COOKIE_NAME)
+        assert dev_cookie is not None
+        assert dev_cookie != server.make_session_cookie_value(master_token)
+        assert dev_cookie.startswith(f"dev.{device_id}.")
 
         # Paired devices file has strict 0o600 permissions and stores ONLY token_sha256
         pd_path = server.CERTS_DIR / "paired_devices.json"
@@ -268,16 +274,22 @@ def test_ephemeral_pair_code_exchange_auth_revocation_ttl_and_rate_limit(
         dev_headers = {"Authorization": f"Bearer {device_token}"}
         sid = client.post("/api/sessions", json={"name": "Device Auth Test"}, headers=dev_headers).json()["id"]
         try:
+            # H1: Device token CANNOT perform pairing administration (403)
+            assert client.post("/api/auth/pair-code", headers=dev_headers).status_code == 403
+            assert client.get("/api/auth/devices", headers=dev_headers).status_code == 403
+            assert client.delete(f"/api/auth/devices/{device_id}", headers=dev_headers).status_code == 403
+            assert client.get(f"/api/qr?session_id={sid}&pair=1", headers=dev_headers).status_code == 403
+
             assert client.get("/api/rig/status", headers={"X-OrbitScan-Token": device_token}).status_code == 200
-            with client.websocket_connect(f"/ws/{sid}?role=single", headers=dev_headers) as ws:
-                ws.send_json({"type": "clock_ping", "t0": 1.0})
-                assert ws.receive_json()["type"] in ("devices_updated", "clock_pong")
 
             r_sess = client.post("/api/auth/session", json={"token": device_token})
             assert r_sess.status_code == 200
             assert r_sess.json()["ok"] is True
+            sess_cookie = client.cookies.get(server.SESSION_COOKIE_NAME)
+            assert sess_cookie is not None
+            assert sess_cookie != server.make_session_cookie_value(master_token)
+            assert sess_cookie.startswith(f"dev.{device_id}.")
             assert client.get("/api/rig/status").status_code == 200
-            client.cookies.clear()
 
             # GET /api/auth/devices exposes metadata only (never hashes/tokens)
             dev_list_res = client.get("/api/auth/devices", headers=master_headers)
@@ -289,10 +301,28 @@ def test_ephemeral_pair_code_exchange_auth_revocation_ttl_and_rate_limit(
             assert "token_sha256" not in dev_list_res.text
             assert device_token not in dev_list_res.text
 
-            # DELETE /api/auth/devices/{device_id} revokes token immediately across HTTP, WS, and session exchange
-            r_del = client.delete(f"/api/auth/devices/{device_id}", headers=master_headers)
-            assert r_del.status_code == 200
-            assert r_del.json() == {"ok": True, "revoked": device_id}
+            # H2: Keep a live WebSocket open using the device token while revoking
+            with client.websocket_connect(f"/ws/{sid}?role=single", headers=dev_headers) as live_dev_ws:
+                assert live_dev_ws.receive_json()["type"] == "devices_updated"
+
+                # DELETE /api/auth/devices/{device_id} revokes token, cookie, AND live WebSocket immediately!
+                r_del = client.delete(f"/api/auth/devices/{device_id}", headers=master_headers)
+                assert r_del.status_code == 200
+                assert r_del.json() == {"ok": True, "revoked": device_id}
+
+                with pytest.raises(WebSocketDisconnect) as live_exc:
+                    live_dev_ws.receive_json()
+                assert live_exc.value.code == 1008
+                assert live_exc.value.reason == "device_revoked"
+
+            # B1: Revocation must reject requests even WITHOUT clearing cookies!
+            assert client.get("/api/rig/status").status_code == 401  # cookie only
+            assert client.get("/api/rig/status", headers=dev_headers).status_code == 401  # revoked header + cookie
+            # Invalid header must fail closed even if a valid master cookie is present
+            client.cookies.set(server.SESSION_COOKIE_NAME, server.make_session_cookie_value(master_token))
+            assert client.get("/api/rig/status", headers=dev_headers).status_code == 401
+            client.cookies.clear()
+
             assert client.delete(f"/api/auth/devices/{device_id}", headers=master_headers).status_code == 404
             assert client.get("/api/rig/status", headers=dev_headers).status_code == 401
             assert client.post("/api/auth/session", json={"token": device_token}).status_code == 401
@@ -649,6 +679,34 @@ def test_autoscan_disconnect_grace_recovery_timeout_retry_and_estop(
         assert fire_count["n"] == 1  # First socket saw 1 fire, second socket saw the retry and uploaded
         assert state_c["captured_photos"] == 1
 
+        # Case C2 (L3): Phone drops mid-upload AND reconnects before timeout -> disconnect_seq triggers retry once
+        fire_count_c2 = {"n": 0}
+
+        def _on_fire_fast_drop(pair_id: str) -> None:
+            fire_count_c2["n"] += 1
+            if fire_count_c2["n"] == 1:
+                hub.record_phone_disconnect(sid, {"role": "single"})
+            else:
+                _complete_upload(pair_id)
+
+        ws_fast_drop = _DummyWS(on_fire=_on_fire_fast_drop)
+        hub.clients[sid] = {
+            ws_fast_drop: {"client_id": "p_fast", "role": "single", "device_name": "iPhone", "send_lock": asyncio.Lock()}
+        }
+        state_c2: Dict[str, Any] = {"stop_requested": False, "captured_photos": 0, "message": ""}
+        await server._trigger_and_capture_shot(
+            session_id=sid,
+            state=state_c2,
+            ring_num=1,
+            target_angle=110.0,
+            upload_timeout_s=0.10,
+            push=_push_b,
+            dry_run=False,
+            reconnect_grace_s=2.0,
+        )
+        assert fire_count_c2["n"] == 2
+        assert state_c2["captured_photos"] == 1
+
         # Case D: Immediate E-stop abort during reconnect grace exits promptly (<< reconnect_grace_s)
         hub.clients[sid] = {}
         state_d: Dict[str, Any] = {"stop_requested": False, "captured_photos": 0, "message": ""}
@@ -796,11 +854,11 @@ def test_frontend_phone_keepalive_and_bench_qr_never_attaches_pair_code() -> Non
     assert 'document.addEventListener("visibilitychange"' in phone_html
     assert 'window.addEventListener("online"' in phone_html
 
-    # index.html requests /api/auth/pair-code for #qrPhone only and NEVER attaches pair_code to /api/bench-qr
-    assert 'fetch("/api/auth/pair-code"' in index_html
+    # index.html uses server-side /api/qr?pair=1 (never leaking pair_code in query string!) and never touches /api/bench-qr
+    assert "pair=1&nonce=" in index_html
+    assert "pair_code=" not in index_html
     assert "1-scan pairing active (2 min)" in index_html
     assert "/api/bench-qr?transport=" in index_html
-    assert "bench-qr" not in index_html.split("pair_code=")[0].splitlines()[-1]
     assert "bench-qr?" in index_html and "bench-qr?transport=${encodeURIComponent(activeTransport)}`" in index_html
 
     node = shutil.which("node")

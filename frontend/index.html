@@ -10441,7 +10441,7 @@
     function openConnectionsModal() {
       openModal(connectionsModal, closeConnectionsModal);
       if (publicConfig?.auth_required) {
-        ensureSessionPairCode({ force: true });
+        refreshSessionPairQr({ force: true });
       }
     }
     function openConnectionDiagnostics() {
@@ -10524,14 +10524,14 @@
         return;
       }
       authSignedIn = true;
-      pairCodeAuthBlocked = false;
+      pairQrAuthBlocked = false;
       document.getElementById("connApiTokenInput").value = "";
       showToast("Signed in via HttpOnly cookie", "Reloading your project, extensions, and live events…", "ok");
       await fetchPublicConfig();
       await openCurrentOrLatestProject();
       await Promise.all([fetchPrinters(), fetchExtensions(), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
-      ensureSessionPairCode({ force: true });
+      refreshSessionPairQr({ force: true });
     }));
 
     document.getElementById("btnClearApiToken").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Signing out…", async () => {
@@ -10752,18 +10752,18 @@
       }
     }
 
-    let activePairCode = null;
-    let activePairCodeExpiresAt = 0;
-    let pairCodeRequestInFlight = false;
-    let pairCodeAuthBlocked = false;
-    let pairCodeExpireTimer = null;
+    let pairQrNonce = 0;
+    let pairQrExpiresAt = 0;
+    let pairQrError = false;
+    let pairQrAuthBlocked = false;
+    let pairQrExpireTimer = null;
 
     function clearSessionPairCode() {
-      activePairCode = null;
-      activePairCodeExpiresAt = 0;
-      if (pairCodeExpireTimer) {
-        clearTimeout(pairCodeExpireTimer);
-        pairCodeExpireTimer = null;
+      pairQrExpiresAt = 0;
+      pairQrError = false;
+      if (pairQrExpireTimer) {
+        clearTimeout(pairQrExpireTimer);
+        pairQrExpireTimer = null;
       }
       updatePairCodeUI();
     }
@@ -10778,12 +10778,12 @@
       const show = Boolean(publicConfig?.auth_required && currentSession?.id && !isUsbWaiting);
       box.style.display = show ? "flex" : "none";
       if (!show) return;
-      const isLive = Boolean(activePairCode && Date.now() < activePairCodeExpiresAt);
+      const isLive = Boolean(!pairQrError && Date.now() < pairQrExpiresAt);
       if (isLive) {
         note.textContent = "1-scan pairing active (2 min)";
         note.style.color = "var(--cyan)";
         if (btn) btn.textContent = "↻ Refresh";
-      } else if (pairCodeAuthBlocked) {
+      } else if (pairQrAuthBlocked) {
         note.textContent = "Sign in to enable 1-scan QR pairing";
         note.style.color = "var(--muted)";
         if (btn) btn.textContent = "Refresh QR";
@@ -10794,50 +10794,27 @@
       }
     }
 
-    async function ensureSessionPairCode({ force = false } = {}) {
+    function refreshSessionPairQr({ force = false } = {}) {
       if (!publicConfig?.auth_required || !currentSession?.id) {
         clearSessionPairCode();
-        return null;
+        return;
       }
-      if (!force && activePairCode && Date.now() < (activePairCodeExpiresAt - 5000)) {
+      if (!force && !pairQrError && Date.now() < (pairQrExpiresAt - 5000)) {
         updatePairCodeUI();
-        return activePairCode;
+        return;
       }
-      if (pairCodeRequestInFlight || (!force && pairCodeAuthBlocked)) {
-        return activePairCode;
-      }
-      pairCodeRequestInFlight = true;
-      try {
-        const res = await fetch("/api/auth/pair-code", { method: "POST" });
-        if (res.status === 401 || res.status === 403) {
-          pairCodeAuthBlocked = true;
-          clearSessionPairCode();
-          return null;
-        }
-        if (!res.ok) return activePairCode;
-        const data = await res.json();
-        pairCodeAuthBlocked = false;
-        if (data?.auth_required && data?.code) {
-          activePairCode = data.code;
-          const ttlMs = Math.max(15000, Number(data.expires_in || 120) * 1000);
-          activePairCodeExpiresAt = Date.now() + ttlMs;
-          if (pairCodeExpireTimer) clearTimeout(pairCodeExpireTimer);
-          pairCodeExpireTimer = setTimeout(() => {
-            pairCodeExpireTimer = null;
-            activePairCode = null;
-            activePairCodeExpiresAt = 0;
-            updatePairCodeUI();
-          }, ttlMs);
-          syncTransportUI();
-          return activePairCode;
-        }
-        clearSessionPairCode();
-        return null;
-      } catch (_) {
-        return activePairCode;
-      } finally {
-        pairCodeRequestInFlight = false;
-      }
+      pairQrNonce += 1;
+      pairQrError = false;
+      pairQrAuthBlocked = false;
+      const ttlMs = 120000;
+      pairQrExpiresAt = Date.now() + ttlMs;
+      if (pairQrExpireTimer) clearTimeout(pairQrExpireTimer);
+      pairQrExpireTimer = setTimeout(() => {
+        pairQrExpireTimer = null;
+        pairQrExpiresAt = 0;
+        updatePairCodeUI();
+      }, ttlMs);
+      syncTransportUI();
     }
 
     function syncTransportUI() {
@@ -10916,19 +10893,42 @@
         if (connPh) connPh.style.display = "none";
 
         const benchQrSrc = `/api/bench-qr?transport=${encodeURIComponent(activeTransport)}`;
-        const hasLivePairCode = Boolean(
-          publicConfig?.auth_required && activePairCode && Date.now() < activePairCodeExpiresAt
-        );
+        const useServerPairQr = Boolean(publicConfig?.auth_required && currentSession?.id && authSignedIn && !pairQrAuthBlocked);
+        if (useServerPairQr && pairQrNonce === 0) {
+          pairQrNonce = 1;
+          pairQrExpiresAt = Date.now() + 120000;
+          if (pairQrExpireTimer) clearTimeout(pairQrExpireTimer);
+          pairQrExpireTimer = setTimeout(() => {
+            pairQrExpireTimer = null;
+            pairQrExpiresAt = 0;
+            updatePairCodeUI();
+          }, 120000);
+        }
         const sessionQrSrc = currentSession?.id
-          ? `/api/qr?session_id=${encodeURIComponent(currentSession.id)}&transport=${encodeURIComponent(activeTransport)}${hasLivePairCode ? `&pair_code=${encodeURIComponent(activePairCode)}` : ""}`
+          ? `/api/qr?session_id=${encodeURIComponent(currentSession.id)}&transport=${encodeURIComponent(activeTransport)}${useServerPairQr ? `&pair=1&nonce=${encodeURIComponent(pairQrNonce)}` : ""}`
           : benchQrSrc;
 
         if (qrPhone) {
           qrPhone.style.display = "block";
+          if (!qrPhone.dataset.pairBound) {
+            qrPhone.dataset.pairBound = "1";
+            qrPhone.addEventListener("load", () => {
+              if (qrPhone.getAttribute("src")?.includes("pair=1")) {
+                pairQrError = false;
+                pairQrAuthBlocked = false;
+                updatePairCodeUI();
+              }
+            });
+            qrPhone.addEventListener("error", () => {
+              if (qrPhone.getAttribute("src")?.includes("pair=1")) {
+                pairQrError = true;
+                pairQrAuthBlocked = true;
+                pairQrExpiresAt = 0;
+                updatePairCodeUI();
+              }
+            });
+          }
           if (qrPhone.getAttribute("src") !== sessionQrSrc) qrPhone.src = sessionQrSrc;
-        }
-        if (publicConfig?.auth_required && currentSession?.id && !hasLivePairCode && !pairCodeRequestInFlight && !pairCodeAuthBlocked) {
-          ensureSessionPairCode();
         }
         if (obQr) {
           obQr.style.display = "block";
@@ -11056,15 +11056,15 @@
       btn.addEventListener("click", () => setActiveTransport(btn.dataset.transport || "wifi", { userInitiated: true }));
     });
     document.getElementById("btnSidebarConnHelp")?.addEventListener("click", openConnectionDiagnostics);
-    document.getElementById("btnRefreshPairCode")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => ensureSessionPairCode({ force: true })));
+    document.getElementById("btnRefreshPairCode")?.addEventListener("click", () => refreshSessionPairQr({ force: true }));
     document.getElementById("btnSidebarRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", async () => {
       await refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true });
-      if (publicConfig?.auth_required) await ensureSessionPairCode({ force: true });
+      if (publicConfig?.auth_required) refreshSessionPairQr({ force: true });
     }));
     document.getElementById("btnOnboardRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "…", () => refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true })));
     document.getElementById("btnConnRefreshNet")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Refreshing…", async () => {
       await refreshSystemNetworkInfo({ toastOnComplete: true, resetWifiTimer: true });
-      if (publicConfig?.auth_required) await ensureSessionPairCode({ force: true });
+      if (publicConfig?.auth_required) refreshSessionPairQr({ force: true });
     }));
 
     const MACOS_FIREWALL_FIX_CMD = 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode off && open "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"';

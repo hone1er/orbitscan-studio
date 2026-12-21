@@ -452,6 +452,8 @@ class HubState:
         self.protocol: str = "https"
         # session_id -> set of WebSocket connections with metadata
         self.clients: Dict[str, Dict[WebSocket, Dict]] = {}
+        # session_id -> monotonic count of disconnected "single" phone sockets (for mid-upload retry detection)
+        self.phone_disconnect_seq: Dict[str, int] = {}
         self.active_jobs: Dict[str, Dict] = {}
         self.active_procs: Dict[str, asyncio.subprocess.Process] = {}
         self.active_tasks: Dict[str, asyncio.Task] = {}
@@ -816,6 +818,15 @@ class HubState:
         async with send_lock:
             await asyncio.wait_for(ws.send_text(text), timeout=timeout)
 
+    def record_phone_disconnect(self, session_id: str, meta: Optional[Dict]) -> None:
+        """Increment per-session disconnect counter once per disconnected phone socket."""
+        if not isinstance(meta, dict) or meta.get("role") != "single":
+            return
+        if meta.get("disconnect_seq_counted"):
+            return
+        meta["disconnect_seq_counted"] = True
+        self.phone_disconnect_seq[session_id] = self.phone_disconnect_seq.get(session_id, 0) + 1
+
     async def _close_and_evict_ws(
         self,
         session_id: str,
@@ -826,21 +837,35 @@ class HubState:
         reason: str = "",
     ) -> bool:
         """Actively close a broken/replaced socket BEFORE popping it from `self.clients`."""
-        try:
-            if reason:
-                await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=1.0)
-            else:
-                await asyncio.wait_for(ws.close(code=code), timeout=1.0)
-        except TypeError:
+        target_meta = meta or self.clients.get(session_id, {}).get(ws)
+        send_lock = target_meta.get("send_lock") if isinstance(target_meta, dict) else None
+        lock_acquired = False
+        if send_lock is not None:
             try:
-                await asyncio.wait_for(ws.close(code=code), timeout=1.0)
+                await asyncio.wait_for(send_lock.acquire(), timeout=0.5)
+                lock_acquired = True
+            except Exception:
+                lock_acquired = False
+        try:
+            try:
+                if reason:
+                    await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=1.0)
+                else:
+                    await asyncio.wait_for(ws.close(code=code), timeout=1.0)
+            except TypeError:
+                try:
+                    await asyncio.wait_for(ws.close(code=code), timeout=1.0)
+                except Exception:
+                    pass
             except Exception:
                 pass
-        except Exception:
-            pass
+        finally:
+            if lock_acquired and send_lock is not None:
+                send_lock.release()
         popped = self.clients.get(session_id, {}).pop(ws, None)
-        target_meta = popped or meta
+        target_meta = popped or target_meta
         if isinstance(target_meta, dict):
+            self.record_phone_disconnect(session_id, target_meta)
             live_task = target_meta.get("live_task")
             if live_task is not None:
                 live_task.cancel()
@@ -855,6 +880,25 @@ class HubState:
                     reason=reason or "send_failed",
                 )
         return popped is not None
+
+    async def evict_revoked_device(self, device_id: str) -> List[str]:
+        """Immediately close (`code=1008`, reason `"device_revoked"`) all live sockets for a revoked device."""
+        matches: List[tuple[str, WebSocket, Dict]] = []
+        for sid, conns in list(self.clients.items()):
+            for ws, meta in list(conns.items()):
+                if meta.get("auth_device_id") == device_id:
+                    matches.append((sid, ws, meta))
+        affected_sids: List[str] = []
+        for sid, ws, meta in matches:
+            meta["evicted_code"] = 1008
+            meta["evicted_reason"] = "device_revoked"
+            await self._close_and_evict_ws(sid, ws, meta, code=1008, reason="device_revoked")
+            if sid not in affected_sids:
+                affected_sids.append(sid)
+        for sid in affected_sids:
+            await self.broadcast_devices(sid)
+            await self.sync_live_view(sid)
+        return affected_sids
 
     async def evict_duplicate_instance(self, instance_id: str, keep_ws: WebSocket) -> List[str]:
         """Close (`code=4000`, reason `"replaced"`) and evict any older socket with the same `instance_id`."""
@@ -890,7 +934,7 @@ class HubState:
                 continue
             meta["live_view_sent"] = active
             try:
-                await self._send_text_locked(ws, meta, text, timeout=8.0)
+                await self._send_text_locked(ws, meta, text, timeout=5.0)
             except Exception:
                 meta["live_view_sent"] = None
                 dead.append((ws, meta))
@@ -940,7 +984,7 @@ class HubState:
 
         async def _send_one(ws: WebSocket, meta: Dict) -> None:
             try:
-                await self._send_text_locked(ws, meta, text, timeout=8.0)
+                await self._send_text_locked(ws, meta, text, timeout=5.0)
             except Exception:
                 dead.append((ws, meta))
 
@@ -951,16 +995,18 @@ class HubState:
         for ws, meta in dead:
             if await self._close_and_evict_ws(session_id, ws, meta, code=1011, reason="broadcast_failed"):
                 evicted = True
-        if evicted and not _from_eviction and self.clients.get(session_id):
-            await self.broadcast(
-                session_id,
-                {
-                    "type": "devices_updated",
-                    "devices": self.connected_devices(session_id),
-                    "live_view": session_id in self.live_view_sessions,
-                },
-                _from_eviction=True,
-            )
+        if evicted and not _from_eviction:
+            if self.clients.get(session_id):
+                await self.broadcast(
+                    session_id,
+                    {
+                        "type": "devices_updated",
+                        "devices": self.connected_devices(session_id),
+                        "live_view": session_id in self.live_view_sessions,
+                    },
+                    _from_eviction=True,
+                )
+            await self.sync_live_view(session_id)
 
 
 hub = HubState()
@@ -1099,6 +1145,8 @@ _PAIR_CODE_TTL_S = 120.0
 _PAIR_CODE_MAX_ACTIVE = 5
 _PAIR_EXCHANGE_WINDOW_S = 60.0
 _PAIR_EXCHANGE_MAX_FAILS = 5
+_PAIR_EXCHANGE_MAX_TRACKED_IPS = 1024
+_DEVICE_ID_RE = re.compile(r"^dev_[0-9a-f]{16}$")
 _PAIR_CODES_LOCK = threading.Lock()
 _PAIR_CODES: Dict[str, float] = {}  # sha256_hex(code) -> monotonic expiry
 _PAIR_EXCHANGE_FAILS_LOCK = threading.Lock()
@@ -1163,11 +1211,31 @@ def _consume_pair_code(code: Optional[str]) -> bool:
         return False
 
 
+def _prune_pair_exchange_fails_locked(now: float) -> None:
+    cutoff = now - _PAIR_EXCHANGE_WINDOW_S
+    expired_ips: List[str] = []
+    for key, raw_attempts in list(_PAIR_EXCHANGE_FAILS.items()):
+        fresh = [ts for ts in raw_attempts if ts > cutoff]
+        if fresh:
+            _PAIR_EXCHANGE_FAILS[key] = fresh
+        else:
+            expired_ips.append(key)
+    for key in expired_ips:
+        _PAIR_EXCHANGE_FAILS.pop(key, None)
+    if len(_PAIR_EXCHANGE_FAILS) > _PAIR_EXCHANGE_MAX_TRACKED_IPS:
+        overflow = len(_PAIR_EXCHANGE_FAILS) - _PAIR_EXCHANGE_MAX_TRACKED_IPS
+        oldest = sorted(_PAIR_EXCHANGE_FAILS.items(), key=lambda item: item[1][-1])[:overflow]
+        for key, _ in oldest:
+            _PAIR_EXCHANGE_FAILS.pop(key, None)
+
+
 def _is_pair_exchange_rate_limited(client_ip: str) -> bool:
     ip = str(client_ip or "unknown").strip() or "unknown"
     now = time.monotonic()
     cutoff = now - _PAIR_EXCHANGE_WINDOW_S
     with _PAIR_EXCHANGE_FAILS_LOCK:
+        if len(_PAIR_EXCHANGE_FAILS) > _PAIR_EXCHANGE_MAX_TRACKED_IPS:
+            _prune_pair_exchange_fails_locked(now)
         attempts = [ts for ts in _PAIR_EXCHANGE_FAILS.get(ip, []) if ts > cutoff]
         if attempts:
             _PAIR_EXCHANGE_FAILS[ip] = attempts
@@ -1184,6 +1252,8 @@ def _record_pair_exchange_failure(client_ip: str) -> None:
         attempts = [ts for ts in _PAIR_EXCHANGE_FAILS.get(ip, []) if ts > cutoff]
         attempts.append(now)
         _PAIR_EXCHANGE_FAILS[ip] = attempts
+        if len(_PAIR_EXCHANGE_FAILS) > _PAIR_EXCHANGE_MAX_TRACKED_IPS:
+            _prune_pair_exchange_fails_locked(now)
 
 
 def _paired_devices_path() -> Path:
@@ -1243,19 +1313,54 @@ def _sanitize_paired_device_name(raw: Optional[str]) -> str:
     return clean[:64] or "Paired iPhone"
 
 
-def _verify_device_token(provided: Optional[str]) -> bool:
+def _lookup_device_token(provided: Optional[str]) -> Optional[str]:
     tok = str(provided or "").strip()
     if not tok.startswith("osd_") or len(tok) < 16:
-        return False
+        return None
     digest = _hash_secret_sha256(tok)
     with _PAIRED_DEVICES_LOCK:
         devices = _load_paired_devices_locked()
-    matched = False
+    matched_id: Optional[str] = None
     for dev in devices:
         stored = str(dev.get("token_sha256") or "")
         if len(stored) == 64 and hmac.compare_digest(digest, stored):
-            matched = True
-    return matched
+            matched_id = str(dev.get("device_id") or "") or None
+    return matched_id
+
+
+def _verify_device_token(provided: Optional[str]) -> bool:
+    return _lookup_device_token(provided) is not None
+
+
+def _make_device_session_cookie(api_token: str, device_id: str) -> str:
+    mac = hmac.new(
+        api_token.encode("utf-8"),
+        f"dev-sess-v2|{device_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"dev.{device_id}.{mac}"
+
+
+def _verify_device_session_cookie(cookie_val: Optional[str], api_token: str) -> Optional[str]:
+    raw = str(cookie_val or "").strip()
+    parts = raw.split(".")
+    if len(parts) != 3 or parts[0] != "dev":
+        return None
+    device_id, provided_mac = parts[1], parts[2]
+    if not _DEVICE_ID_RE.fullmatch(device_id) or len(provided_mac) != 64:
+        return None
+    expected_mac = hmac.new(
+        api_token.encode("utf-8"),
+        f"dev-sess-v2|{device_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(provided_mac, expected_mac):
+        return None
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+    if any(str(d.get("device_id") or "") == device_id for d in devices):
+        return device_id
+    return None
 
 
 def _sanitize_instance_id(raw: Optional[str]) -> Optional[str]:
@@ -1341,14 +1446,45 @@ def _extract_request_token(request: Request) -> Optional[str]:
     return None
 
 
-def _is_authenticated_request(request: Request, api_token: str) -> bool:
+def _resolve_request_auth(request: Request, api_token: str) -> tuple[bool, bool, Optional[str]]:
+    """Return `(authed, is_master, device_id)`. Fails closed when an explicit token header is invalid."""
     provided = _extract_request_token(request)
-    if provided and (verify_token_match(provided, api_token) or _verify_device_token(provided)):
-        return True
+    if provided:
+        if verify_token_match(provided, api_token):
+            return True, True, None
+        dev_id = _lookup_device_token(provided)
+        if dev_id:
+            return True, False, dev_id
+        return False, False, None
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
-    if cookie_val and verify_session_cookie_value(cookie_val, api_token):
-        return True
-    return False
+    if cookie_val:
+        if verify_session_cookie_value(cookie_val, api_token):
+            return True, True, None
+        dev_id = _verify_device_session_cookie(cookie_val, api_token)
+        if dev_id:
+            return True, False, dev_id
+    return False, False, None
+
+
+def _is_authenticated_request(request: Request, api_token: str) -> bool:
+    return _resolve_request_auth(request, api_token)[0]
+
+
+def _require_master_auth(request: Request) -> None:
+    api_token = get_api_token()
+    if not api_token:
+        return
+    authed, is_master, _ = _resolve_request_auth(request, api_token)
+    if not authed:
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: valid session cookie, X-OrbitScan-Token, or Bearer token required.",
+        )
+    if not is_master:
+        raise HTTPException(
+            status_code=403,
+            detail="Master Studio API token required for device pairing administration.",
+        )
 
 
 def _is_allowed_ws_origin(ws: WebSocket) -> bool:
@@ -1669,16 +1805,21 @@ async def create_auth_session(
     if not api_token:
         return JSONResponse({"ok": True, "auth_required": False})
     token = str((payload or {}).get("token") or "").strip()
-    if not (verify_token_match(token, api_token) or _verify_device_token(token)):
-        raise HTTPException(status_code=401, detail="Invalid API token")
     is_https = (
         request.url.scheme == "https"
         or request.headers.get("x-forwarded-proto", "").lower() == "https"
     )
+    if verify_token_match(token, api_token):
+        cookie_value = make_session_cookie_value(api_token)
+    else:
+        dev_id = _lookup_device_token(token)
+        if not dev_id:
+            raise HTTPException(status_code=401, detail="Invalid API token")
+        cookie_value = _make_device_session_cookie(api_token, dev_id)
     resp = JSONResponse({"ok": True, "auth_required": True})
     resp.set_cookie(
         key=SESSION_COOKIE_NAME,
-        value=make_session_cookie_value(api_token),
+        value=cookie_value,
         httponly=True,
         samesite="strict",
         secure=is_https,
@@ -1696,8 +1837,9 @@ async def clear_auth_session() -> Response:
 
 
 @app.post("/api/auth/pair-code")
-async def create_ephemeral_pair_code() -> Dict[str, Any]:
-    """Mint a short-lived (120s), single-use pairing code for on-screen session QR codes."""
+async def create_ephemeral_pair_code(request: Request) -> Dict[str, Any]:
+    """Mint a short-lived (120s), single-use pairing code for on-screen session QR codes (master-only)."""
+    _require_master_auth(request)
     if not get_api_token():
         return {"auth_required": False, "code": None, "expires_in": 0}
     code, expires_in = _create_pair_code(_PAIR_CODE_TTL_S)
@@ -1758,7 +1900,7 @@ async def exchange_ephemeral_pair_code(
     if api_token:
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
-            value=make_session_cookie_value(api_token),
+            value=_make_device_session_cookie(api_token, device_id),
             httponly=True,
             samesite="strict",
             secure=is_https,
@@ -1768,8 +1910,9 @@ async def exchange_ephemeral_pair_code(
 
 
 @app.get("/api/auth/devices")
-async def list_paired_devices() -> Dict[str, Any]:
-    """List paired devices without ever exposing token hashes or secrets."""
+async def list_paired_devices(request: Request) -> Dict[str, Any]:
+    """List paired devices without ever exposing token hashes or secrets (master-only)."""
+    _require_master_auth(request)
     with _PAIRED_DEVICES_LOCK:
         devices = _load_paired_devices_locked()
     return {
@@ -1786,8 +1929,9 @@ async def list_paired_devices() -> Dict[str, Any]:
 
 
 @app.delete("/api/auth/devices/{device_id}")
-async def revoke_paired_device(device_id: str) -> Dict[str, Any]:
-    """Immediately revoke a paired device's bearer token."""
+async def revoke_paired_device(device_id: str, request: Request) -> Dict[str, Any]:
+    """Immediately revoke a paired device's token, cookie, and live WebSockets (master-only)."""
+    _require_master_auth(request)
     target = str(device_id or "").strip()
     if not target:
         raise HTTPException(status_code=400, detail="Invalid device_id")
@@ -1797,6 +1941,7 @@ async def revoke_paired_device(device_id: str) -> Dict[str, Any]:
         if len(remaining) == len(devices):
             raise HTTPException(status_code=404, detail="Paired device not found")
         _save_paired_devices_locked(remaining)
+    await hub.evict_revoked_device(target)
     return {"ok": True, "revoked": target}
 
 
@@ -2595,15 +2740,21 @@ async def permanent_bench_qr(
 
 @app.get("/api/qr")
 async def qr_code_image(
+    request: Request,
     session_id: str = Query(...),
     role: Optional[str] = Query(None),  # Accepted for backwards compatibility; always single-phone
     transport: str = Query("auto"),
-    pair_code: Optional[str] = Query(None),
+    pair: bool = Query(False),
+    nonce: Optional[str] = Query(None),  # Cache-buster ignored by server
 ) -> Response:
     _session_dir(session_id)
+    _ = nonce
+    valid_pair: Optional[str] = None
+    if pair and get_api_token():
+        _require_master_auth(request)
+        valid_pair, _ = _create_pair_code(_PAIR_CODE_TTL_S)
     auto_host = hub.lan_ip if (hub.lan_ip and hub.lan_ip != "127.0.0.1") else _mdns_hostname()
     host = await _resolve_transport_host(transport, auto_host=auto_host)
-    valid_pair = pair_code.strip() if (pair_code and _has_active_pair_code(pair_code)) else None
     url = _append_qr_fragment(
         f"{hub.protocol}://{host}:{hub.port}/phone?session={session_id}",
         primary_host=host,
@@ -5146,6 +5297,7 @@ async def _trigger_and_capture_shot(
 
         ev = asyncio.Event()
         received: List[Dict] = []
+        disconnect_seq_before = hub.phone_disconnect_seq.get(session_id, 0)
         hub.upload_waiters[(session_id, pair_id)] = (ev, received)
         try:
             await hub.broadcast(
@@ -5162,6 +5314,10 @@ async def _trigger_and_capture_shot(
             try:
                 await asyncio.wait_for(ev.wait(), timeout=upload_timeout_s)
             except asyncio.TimeoutError:
+                phone_dropped = (
+                    len(hub.connected_devices(session_id)) == 0
+                    or hub.phone_disconnect_seq.get(session_id, 0) > disconnect_seq_before
+                )
                 _append_connection_log(
                     "AUTOSCAN_UPLOAD_TIMEOUT",
                     session=session_id,
@@ -5169,8 +5325,9 @@ async def _trigger_and_capture_shot(
                     angle=f"{target_angle:.1f}",
                     pair_id=pair_id,
                     connected=len(hub.connected_devices(session_id)),
+                    dropped=int(phone_dropped),
                 )
-                if not dry_run and not disconnect_retried and len(hub.connected_devices(session_id)) == 0:
+                if not dry_run and not disconnect_retried and phone_dropped:
                     disconnect_retried = True
                     reconnected = await _wait_for_phone_reconnect(
                         session_id=session_id,
@@ -6520,16 +6677,27 @@ async def websocket_endpoint(
     hub.record_remote_client(ws_client, f"/ws/{session_id}", ws_host)
 
     api_token = get_api_token()
+    auth_device_id: Optional[str] = None
     if api_token:
         hdr_tok = ws.headers.get("x-orbitscan-token")
         auth = ws.headers.get("authorization", "")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else None
-        provided = hdr_tok or bearer
+        provided = (hdr_tok or bearer or "").strip()
         cookie_val = ws.cookies.get(SESSION_COOKIE_NAME)
-        authed = bool(
-            (provided and (verify_token_match(provided, api_token) or _verify_device_token(provided)))
-            or (cookie_val and verify_session_cookie_value(cookie_val, api_token))
-        )
+        if provided:
+            if verify_token_match(provided, api_token):
+                authed = True
+            else:
+                auth_device_id = _lookup_device_token(provided)
+                authed = auth_device_id is not None
+        elif cookie_val:
+            if verify_session_cookie_value(cookie_val, api_token):
+                authed = True
+            else:
+                auth_device_id = _verify_device_session_cookie(cookie_val, api_token)
+                authed = auth_device_id is not None
+        else:
+            authed = False
         if not authed:
             await ws.close(code=1008)
             return
@@ -6561,6 +6729,7 @@ async def websocket_endpoint(
         "device_name": device_name,
         "client_ip": ws_client or "unknown",
         "instance_id": clean_instance_id,
+        "auth_device_id": auth_device_id,
         "send_lock": asyncio.Lock(),
         "rtt_ms": None,
         "clock_offset_ms": None,
@@ -6743,6 +6912,8 @@ async def websocket_endpoint(
         close_reason = type(exc).__name__
     finally:
         popped = hub.clients.get(session_id, {}).pop(ws, None)
+        if popped is not None:
+            hub.record_phone_disconnect(session_id, popped)
         live_task = meta.get("live_task")
         if live_task is not None:
             live_task.cancel()
