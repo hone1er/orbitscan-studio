@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import functools
+import hashlib
+import hmac
 import inspect
 import io
 import ipaddress
@@ -22,6 +24,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -30,7 +33,7 @@ import threading
 import time
 import uuid
 import weakref
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 import urllib.parse
@@ -55,6 +58,7 @@ from backend.security import (
     verify_signed_download_request,
     verify_token_match,
 )
+from backend.bonjour import BonjourAdvertiser
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
     cancel_jobs_for_scan,
@@ -106,6 +110,7 @@ from backend.printer_profiles import (
 from backend.rig_controller import RigController, RigNotHomedError
 from backend.tls_certs import (
     build_reloading_ssl_context,
+    cert_public_key_sha256,
     detect_lan_ip,
     detect_network_interfaces,
     ensure_tls_certificate,
@@ -136,6 +141,26 @@ MATS_DIR.mkdir(parents=True, exist_ok=True)
 
 def _now_ms() -> float:
     return time.time() * 1000.0
+
+
+def _append_connection_log(event: str, **fields: Any) -> None:
+    """Append a sanitized connection/WS/auto-scan diagnostic line to `scans/_connection.log`."""
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    parts: List[str] = [now_iso, str(event or "EVENT")]
+    for key, val in fields.items():
+        if val is None or val == "":
+            continue
+        clean = re.sub(r"[\r\n\t]+", " ", str(val)).strip()[:120]
+        if clean:
+            parts.append(f"{key}={clean}")
+    try:
+        SCANS_DIR.mkdir(parents=True, exist_ok=True)
+        with (SCANS_DIR / "_connection.log").open("a", encoding="utf-8") as fh:
+            fh.write(" ".join(parts) + "\n")
+    except OSError:
+        pass
 
 
 def _ensure_mats_exist() -> None:
@@ -246,8 +271,7 @@ def _save_session(session_id: str, data: Dict) -> None:
         _evict_session_cache(session_id)
 
 
-@functools.lru_cache(maxsize=64)
-def _render_qr_png(url: str) -> bytes:
+def _make_qr_png(url: str) -> bytes:
     qr = qrcode.QRCode(border=2, box_size=8)
     qr.add_data(url)
     qr.make(fit=True)
@@ -255,6 +279,18 @@ def _render_qr_png(url: str) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+@functools.lru_cache(maxsize=64)
+def _render_qr_png_cached(url: str) -> bytes:
+    return _make_qr_png(url)
+
+
+def _render_qr_png(url: str) -> bytes:
+    # Never retain ephemeral single-use pairing codes in the in-memory QR cache.
+    if "pair=" in url:
+        return _make_qr_png(url)
+    return _render_qr_png_cached(url)
 
 
 def _detect_heic_native_depth(path: Path) -> bool:
@@ -550,6 +586,10 @@ class HubState:
                 return sid
         return None
 
+    def active_auto_scan_session(self) -> Optional[str]:
+        """Alias for `active_autoscan_session()`."""
+        return self.active_autoscan_session()
+
     async def emergency_stop_rig(
         self,
         attempts: int = 3,
@@ -760,12 +800,79 @@ class HubState:
                 hosts.append(host)
         return [f"{self.protocol}://{host}:{self.port}" for host in hosts]
 
-    def refresh_network_soon(self, max_age_s: float = 10.0) -> None:
+    def refresh_network_soon(self, max_age_s: float = 30.0) -> None:
         """Re-check Wi-Fi/USB-C addresses in the background, so phones hear about them with no Studio page open."""
         fresh = self._net_cache_at is not None and time.monotonic() - self._net_cache_at < max_age_s
         if fresh or (self._net_refresh_task is not None and not self._net_refresh_task.done()):
             return
         self._net_refresh_task = asyncio.create_task(asyncio.to_thread(self.refresh_network_state))
+
+    @staticmethod
+    async def _send_text_locked(ws: WebSocket, meta: Dict, text: str, *, timeout: float = 8.0) -> None:
+        send_lock = meta.get("send_lock")
+        if send_lock is None:
+            send_lock = asyncio.Lock()
+            meta["send_lock"] = send_lock
+        async with send_lock:
+            await asyncio.wait_for(ws.send_text(text), timeout=timeout)
+
+    async def _close_and_evict_ws(
+        self,
+        session_id: str,
+        ws: WebSocket,
+        meta: Optional[Dict] = None,
+        *,
+        code: int = 1011,
+        reason: str = "",
+    ) -> bool:
+        """Actively close a broken/replaced socket BEFORE popping it from `self.clients`."""
+        try:
+            if reason:
+                await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=1.0)
+            else:
+                await asyncio.wait_for(ws.close(code=code), timeout=1.0)
+        except TypeError:
+            try:
+                await asyncio.wait_for(ws.close(code=code), timeout=1.0)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        popped = self.clients.get(session_id, {}).pop(ws, None)
+        target_meta = popped or meta
+        if isinstance(target_meta, dict):
+            live_task = target_meta.get("live_task")
+            if live_task is not None:
+                live_task.cancel()
+            if not target_meta.get("disconnect_logged"):
+                target_meta["disconnect_logged"] = True
+                _append_connection_log(
+                    "WS_DISCONNECT",
+                    role=target_meta.get("role", "unknown"),
+                    session=session_id,
+                    ip=target_meta.get("client_ip", "unknown"),
+                    code=code,
+                    reason=reason or "send_failed",
+                )
+        return popped is not None
+
+    async def evict_duplicate_instance(self, instance_id: str, keep_ws: WebSocket) -> List[str]:
+        """Close (`code=4000`, reason `"replaced"`) and evict any older socket with the same `instance_id`."""
+        matches: List[tuple[str, WebSocket, Dict]] = []
+        for sid, conns in list(self.clients.items()):
+            for old_ws, old_meta in list(conns.items()):
+                if old_ws is keep_ws:
+                    continue
+                if old_meta.get("instance_id") == instance_id:
+                    matches.append((sid, old_ws, old_meta))
+        affected_sids: List[str] = []
+        for sid, old_ws, old_meta in matches:
+            old_meta["evicted_code"] = 4000
+            old_meta["evicted_reason"] = "replaced"
+            await self._close_and_evict_ws(sid, old_ws, old_meta, code=4000, reason="replaced")
+            if sid not in affected_sids:
+                affected_sids.append(sid)
+        return affected_sids
 
     def live_view_active(self, session_id: str) -> bool:
         """Live view runs only when switched on AND someone has the Studio page open to watch it."""
@@ -777,14 +884,22 @@ class HubState:
         """Tell each phone that supports live view to start or stop, only when its instruction changes."""
         active = self.live_view_active(session_id)
         text = json.dumps({"type": "set_live_view", "enabled": active})
+        dead: List[tuple[WebSocket, Dict]] = []
         for ws, meta in list(self.clients.get(session_id, {}).items()):
             if not meta.get("supports_live_view") or meta.get("live_view_sent") == active:
                 continue
             meta["live_view_sent"] = active
             try:
-                await asyncio.wait_for(ws.send_text(text), timeout=2.5)
+                await self._send_text_locked(ws, meta, text, timeout=8.0)
             except Exception:
                 meta["live_view_sent"] = None
+                dead.append((ws, meta))
+        evicted = False
+        for ws, meta in dead:
+            if await self._close_and_evict_ws(session_id, ws, meta, code=1011, reason="sync_live_view_failed"):
+                evicted = True
+        if evicted and self.clients.get(session_id):
+            await self.broadcast_devices(session_id)
 
     def relay_live_frame(self, session_id: str, frame: bytes) -> None:
         """Hand the newest preview frame to each Studio page. Slow pages skip frames; nothing is queued or saved."""
@@ -798,31 +913,58 @@ class HubState:
 
     @staticmethod
     async def _send_live_frames(ws: WebSocket, meta: Dict) -> None:
+        send_lock = meta.get("send_lock")
+        if send_lock is None:
+            send_lock = asyncio.Lock()
+            meta["send_lock"] = send_lock
         while (frame := meta.pop("live_latest", None)) is not None:
+            if send_lock.locked():
+                return
             try:
-                await asyncio.wait_for(ws.send_bytes(frame), timeout=2.5)
+                async with send_lock:
+                    await asyncio.wait_for(ws.send_bytes(frame), timeout=2.5)
             except Exception:
                 return
 
-    async def broadcast(self, session_id: str, payload: Dict, roles: Optional[Set[str]] = None) -> None:
+    async def broadcast(
+        self,
+        session_id: str,
+        payload: Dict,
+        roles: Optional[Set[str]] = None,
+        *,
+        _from_eviction: bool = False,
+    ) -> None:
         conns = list(self.clients.get(session_id, {}).items())
-        dead: List[WebSocket] = []
+        dead: List[tuple[WebSocket, Dict]] = []
         text = json.dumps(payload)
 
-        async def _send_one(ws: WebSocket) -> None:
+        async def _send_one(ws: WebSocket, meta: Dict) -> None:
             try:
-                await asyncio.wait_for(ws.send_text(text), timeout=2.5)
+                await self._send_text_locked(ws, meta, text, timeout=8.0)
             except Exception:
-                dead.append(ws)
+                dead.append((ws, meta))
 
-        targets = [ws for ws, meta in conns if roles is None or meta.get("role") in roles]
+        targets = [(ws, meta) for ws, meta in conns if roles is None or meta.get("role") in roles]
         if targets:
-            await asyncio.gather(*(_send_one(ws) for ws in targets))
-        for ws in dead:
-            self.clients.get(session_id, {}).pop(ws, None)
+            await asyncio.gather(*(_send_one(ws, meta) for ws, meta in targets))
+        evicted = False
+        for ws, meta in dead:
+            if await self._close_and_evict_ws(session_id, ws, meta, code=1011, reason="broadcast_failed"):
+                evicted = True
+        if evicted and not _from_eviction and self.clients.get(session_id):
+            await self.broadcast(
+                session_id,
+                {
+                    "type": "devices_updated",
+                    "devices": self.connected_devices(session_id),
+                    "live_view": session_id in self.live_view_sessions,
+                },
+                _from_eviction=True,
+            )
 
 
 hub = HubState()
+bonjour = BonjourAdvertiser()
 
 def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
     """Compute a plain-English 1-Phone guided next-step prompt (Low → Mid → High → Build)."""
@@ -947,9 +1089,182 @@ MAX_WS_CONNECTIONS = 32
 MAX_LIVE_FRAME_BYTES = 512 * 1024
 MIN_LIVE_FRAME_INTERVAL_S = 0.05
 _UPLOAD_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
+_INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 MAX_SSE_SUBSCRIBERS = 32
 MAX_RIG_DISCOVER_EXTRA_URLS = 16
 DEFAULT_REPO_URL = "https://github.com/hone1er/orbitscan-studio"
+
+# Ephemeral single-use QR pairing codes & per-device revocable tokens
+_PAIR_CODE_TTL_S = 120.0
+_PAIR_CODE_MAX_ACTIVE = 5
+_PAIR_EXCHANGE_WINDOW_S = 60.0
+_PAIR_EXCHANGE_MAX_FAILS = 5
+_PAIR_CODES_LOCK = threading.Lock()
+_PAIR_CODES: Dict[str, float] = {}  # sha256_hex(code) -> monotonic expiry
+_PAIR_EXCHANGE_FAILS_LOCK = threading.Lock()
+_PAIR_EXCHANGE_FAILS: Dict[str, List[float]] = {}
+_PAIRED_DEVICES_LOCK = threading.Lock()
+_PAIRED_DEVICES_CACHE: Optional[tuple[Path, tuple[int, int, int], List[Dict[str, Any]]]] = None
+
+
+def _hash_secret_sha256(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _evict_expired_pair_codes_locked(now: float) -> None:
+    expired = [k for k, exp in _PAIR_CODES.items() if exp <= now]
+    for k in expired:
+        _PAIR_CODES.pop(k, None)
+
+
+def _create_pair_code(ttl_s: float = _PAIR_CODE_TTL_S) -> tuple[str, int]:
+    code = secrets.token_urlsafe(24)
+    digest = _hash_secret_sha256(code)
+    now = time.monotonic()
+    with _PAIR_CODES_LOCK:
+        _evict_expired_pair_codes_locked(now)
+        while len(_PAIR_CODES) >= _PAIR_CODE_MAX_ACTIVE:
+            oldest = min(_PAIR_CODES.items(), key=lambda item: item[1])[0]
+            _PAIR_CODES.pop(oldest, None)
+        _PAIR_CODES[digest] = now + float(ttl_s)
+    return code, int(round(ttl_s))
+
+
+def _has_active_pair_code(code: Optional[str]) -> bool:
+    clean = str(code or "").strip()
+    if not clean:
+        return False
+    digest = _hash_secret_sha256(clean)
+    now = time.monotonic()
+    with _PAIR_CODES_LOCK:
+        _evict_expired_pair_codes_locked(now)
+        matched = False
+        for key in list(_PAIR_CODES.keys()):
+            if hmac.compare_digest(digest, key):
+                matched = True
+        return matched
+
+
+def _consume_pair_code(code: Optional[str]) -> bool:
+    clean = str(code or "").strip()
+    if not clean:
+        return False
+    digest = _hash_secret_sha256(clean)
+    now = time.monotonic()
+    with _PAIR_CODES_LOCK:
+        _evict_expired_pair_codes_locked(now)
+        matched_key: Optional[str] = None
+        for key in list(_PAIR_CODES.keys()):
+            if hmac.compare_digest(digest, key):
+                matched_key = key
+        if matched_key is not None:
+            _PAIR_CODES.pop(matched_key, None)
+            return True
+        return False
+
+
+def _is_pair_exchange_rate_limited(client_ip: str) -> bool:
+    ip = str(client_ip or "unknown").strip() or "unknown"
+    now = time.monotonic()
+    cutoff = now - _PAIR_EXCHANGE_WINDOW_S
+    with _PAIR_EXCHANGE_FAILS_LOCK:
+        attempts = [ts for ts in _PAIR_EXCHANGE_FAILS.get(ip, []) if ts > cutoff]
+        if attempts:
+            _PAIR_EXCHANGE_FAILS[ip] = attempts
+        else:
+            _PAIR_EXCHANGE_FAILS.pop(ip, None)
+        return len(attempts) >= _PAIR_EXCHANGE_MAX_FAILS
+
+
+def _record_pair_exchange_failure(client_ip: str) -> None:
+    ip = str(client_ip or "unknown").strip() or "unknown"
+    now = time.monotonic()
+    cutoff = now - _PAIR_EXCHANGE_WINDOW_S
+    with _PAIR_EXCHANGE_FAILS_LOCK:
+        attempts = [ts for ts in _PAIR_EXCHANGE_FAILS.get(ip, []) if ts > cutoff]
+        attempts.append(now)
+        _PAIR_EXCHANGE_FAILS[ip] = attempts
+
+
+def _paired_devices_path() -> Path:
+    return CERTS_DIR / "paired_devices.json"
+
+
+def _load_paired_devices_locked() -> List[Dict[str, Any]]:
+    global _PAIRED_DEVICES_CACHE
+    path = _paired_devices_path()
+    try:
+        st = path.stat()
+    except OSError:
+        _PAIRED_DEVICES_CACHE = None
+        return []
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    if _PAIRED_DEVICES_CACHE is not None and _PAIRED_DEVICES_CACHE[0] == path and _PAIRED_DEVICES_CACHE[1] == sig:
+        return [dict(item) for item in _PAIRED_DEVICES_CACHE[2]]
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        raw_devices = parsed.get("devices") if isinstance(parsed, dict) else []
+        devices = [dict(d) for d in raw_devices if isinstance(d, dict)]
+    except Exception:
+        devices = []
+    _PAIRED_DEVICES_CACHE = (path, sig, [dict(d) for d in devices])
+    return devices
+
+
+def _save_paired_devices_locked(devices: List[Dict[str, Any]]) -> None:
+    global _PAIRED_DEVICES_CACHE
+    path = _paired_devices_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".paired_devices.{uuid.uuid4().hex[:8]}.tmp"
+    encoded = json.dumps({"devices": devices}, indent=2)
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            pass
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(encoded)
+    tmp_path.replace(path)
+    try:
+        st = path.stat()
+        _PAIRED_DEVICES_CACHE = (path, (st.st_mtime_ns, st.st_size, st.st_ino), [dict(d) for d in devices])
+    except OSError:
+        _PAIRED_DEVICES_CACHE = None
+
+
+def _sanitize_paired_device_name(raw: Optional[str]) -> str:
+    clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or "")).strip()
+    clean = re.sub(r"\s+", " ", clean)
+    return clean[:64] or "Paired iPhone"
+
+
+def _verify_device_token(provided: Optional[str]) -> bool:
+    tok = str(provided or "").strip()
+    if not tok.startswith("osd_") or len(tok) < 16:
+        return False
+    digest = _hash_secret_sha256(tok)
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+    matched = False
+    for dev in devices:
+        stored = str(dev.get("token_sha256") or "")
+        if len(stored) == 64 and hmac.compare_digest(digest, stored):
+            matched = True
+    return matched
+
+
+def _sanitize_instance_id(raw: Optional[str]) -> Optional[str]:
+    if raw is None or raw == "":
+        return None
+    val = str(raw).strip()
+    if _INSTANCE_ID_RE.fullmatch(val):
+        return val
+    return None
 
 
 async def _fetch_jobs_for_status_watcher() -> List[Dict]:
@@ -980,9 +1295,22 @@ async def _lifespan(_app: FastAPI):
     if bg_enabled:
         notifier.start_status_watcher(_fetch_jobs_for_status_watcher, poll_interval_s=30.0)
         hub.rig.start_monitor()
+        bonjour.start(
+            port=hub.port,
+            protocol=hub.protocol,
+            version=APP_VERSION,
+            auth_required=bool(get_api_token()),
+            public_key_sha256=(
+                cert_public_key_sha256(CERTS_DIR / "orbitscan.crt")
+                if hub.protocol == "https"
+                else None
+            ),
+            hostname=_mdns_hostname(),
+        )
     try:
         yield
     finally:
+        bonjour.stop()
         await hub.rig.stop_monitor()
         await notifier.stop_status_watcher()
         await hub.rig.disconnect()
@@ -1015,7 +1343,7 @@ def _extract_request_token(request: Request) -> Optional[str]:
 
 def _is_authenticated_request(request: Request, api_token: str) -> bool:
     provided = _extract_request_token(request)
-    if provided and verify_token_match(provided, api_token):
+    if provided and (verify_token_match(provided, api_token) or _verify_device_token(provided)):
         return True
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
     if cookie_val and verify_session_cookie_value(cookie_val, api_token):
@@ -1280,7 +1608,13 @@ async def security_and_auth_middleware(request: Request, call_next):
     # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
     api_token = get_api_token()
     if api_token and request.method != "OPTIONS" and path.startswith("/api/"):
-        public_paths = {"/api/health", "/api/config/public", "/api/auth/session", "/api/auth/logout"}
+        public_paths = {
+            "/api/health",
+            "/api/config/public",
+            "/api/auth/session",
+            "/api/auth/logout",
+            "/api/auth/pair-exchange",
+        }
         if path not in public_paths:
             allowed = _is_authenticated_request(request, api_token)
             if not allowed and path == "/api/rig/button-trigger":
@@ -1330,12 +1664,12 @@ async def create_auth_session(
     request: Request,
     payload: Optional[Dict[str, Any]] = Body(default=None),
 ) -> Response:
-    """Exchange a valid ORBITSCAN_API_TOKEN for an HttpOnly SameSite=Strict session cookie."""
+    """Exchange a valid ORBITSCAN_API_TOKEN or paired device_token for an HttpOnly SameSite=Strict session cookie."""
     api_token = get_api_token()
     if not api_token:
         return JSONResponse({"ok": True, "auth_required": False})
     token = str((payload or {}).get("token") or "").strip()
-    if not verify_token_match(token, api_token):
+    if not (verify_token_match(token, api_token) or _verify_device_token(token)):
         raise HTTPException(status_code=401, detail="Invalid API token")
     is_https = (
         request.url.scheme == "https"
@@ -1359,6 +1693,111 @@ async def clear_auth_session() -> Response:
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return resp
+
+
+@app.post("/api/auth/pair-code")
+async def create_ephemeral_pair_code() -> Dict[str, Any]:
+    """Mint a short-lived (120s), single-use pairing code for on-screen session QR codes."""
+    if not get_api_token():
+        return {"auth_required": False, "code": None, "expires_in": 0}
+    code, expires_in = _create_pair_code(_PAIR_CODE_TTL_S)
+    return {"auth_required": True, "code": code, "expires_in": expires_in}
+
+
+@app.post("/api/auth/pair-exchange")
+async def exchange_ephemeral_pair_code(
+    request: Request,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Response:
+    """Exchange a single-use QR pair code for a revocable per-device token + HttpOnly session cookie."""
+    client_ip = (request.client.host if request.client else "") or "unknown"
+    if _is_pair_exchange_rate_limited(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed pairing attempts. Try again in 60 seconds.",
+        )
+
+    body = payload or {}
+    code = str(body.get("code") or "").strip()
+    if not _consume_pair_code(code):
+        _record_pair_exchange_failure(client_ip)
+        raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
+
+    clean_name = _sanitize_paired_device_name(body.get("device_name"))
+    device_id = f"dev_{secrets.token_hex(8)}"
+    device_token = f"osd_{secrets.token_urlsafe(32)}"
+    token_sha256 = _hash_secret_sha256(device_token)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+        devices.append(
+            {
+                "device_id": device_id,
+                "token_sha256": token_sha256,
+                "device_name": clean_name,
+                "created_at": created_at,
+            }
+        )
+        _save_paired_devices_locked(devices)
+
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "device_id": device_id,
+            "device_token": device_token,
+            "device_name": clean_name,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+    api_token = get_api_token()
+    if api_token:
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=make_session_cookie_value(api_token),
+            httponly=True,
+            samesite="strict",
+            secure=is_https,
+            path="/",
+        )
+    return resp
+
+
+@app.get("/api/auth/devices")
+async def list_paired_devices() -> Dict[str, Any]:
+    """List paired devices without ever exposing token hashes or secrets."""
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+    return {
+        "devices": [
+            {
+                "device_id": str(d.get("device_id") or ""),
+                "device_name": str(d.get("device_name") or "Paired iPhone"),
+                "created_at": str(d.get("created_at") or ""),
+            }
+            for d in devices
+            if d.get("device_id")
+        ]
+    }
+
+
+@app.delete("/api/auth/devices/{device_id}")
+async def revoke_paired_device(device_id: str) -> Dict[str, Any]:
+    """Immediately revoke a paired device's bearer token."""
+    target = str(device_id or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Invalid device_id")
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+        remaining = [d for d in devices if str(d.get("device_id") or "") != target]
+        if len(remaining) == len(devices):
+            raise HTTPException(status_code=404, detail="Paired device not found")
+        _save_paired_devices_locked(remaining)
+    return {"ok": True, "revoked": target}
 
 
 @app.get("/api/config/public")
@@ -2099,15 +2538,57 @@ async def _resolve_transport_host(transport: str, *, auto_host: str) -> str:
     )
 
 
+def _append_qr_fragment(
+    base_url: str,
+    *,
+    primary_host: str,
+    pair_code: Optional[str] = None,
+) -> str:
+    """Append verified `#pk=...&alt=...` (and optional `&pair=...`) fragment metadata for native/Safari QR scans."""
+    frag_parts: List[str] = []
+    if hub.protocol == "https":
+        pk = cert_public_key_sha256(CERTS_DIR / "orbitscan.crt")
+        if pk:
+            frag_parts.append(f"pk={pk}")
+
+    primary_host_low = str(primary_host or "").strip().lower()
+    alts: List[str] = []
+    seen_alts: Set[str] = set()
+    for addr in hub.studio_addresses():
+        try:
+            parsed = urllib.parse.urlparse(addr)
+        except ValueError:
+            continue
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            continue
+        cand_host = parsed.hostname.strip().lower()
+        if not cand_host or cand_host == primary_host_low or cand_host in ("127.0.0.1", "localhost"):
+            continue
+        norm_addr = f"{parsed.scheme}://{parsed.netloc}"
+        if norm_addr not in seen_alts:
+            seen_alts.add(norm_addr)
+            alts.append(norm_addr)
+        if len(alts) >= 4:
+            break
+
+    if alts:
+        frag_parts.append("alt=" + ",".join(urllib.parse.quote(a, safe="") for a in alts))
+    if pair_code:
+        frag_parts.append(f"pair={urllib.parse.quote(pair_code, safe='')}")
+    if not frag_parts:
+        return base_url
+    return f"{base_url}#{'&'.join(frag_parts)}"
+
+
 @app.get("/api/bench-qr")
 async def permanent_bench_qr(
     use_ip: bool = Query(True),
     transport: str = Query("auto"),
 ) -> Response:
-    """Permanent QR code sticker for the Lazy Susan bench (opens standalone /phone without a hardcoded session)."""
+    """Permanent QR code sticker for the Lazy Susan bench (never embeds ephemeral pair codes)."""
     auto_host = (hub.lan_ip if (use_ip and hub.lan_ip and hub.lan_ip != "127.0.0.1") else _mdns_hostname())
     host = await _resolve_transport_host(transport, auto_host=auto_host)
-    url = f"{hub.protocol}://{host}:{hub.port}/phone"
+    url = _append_qr_fragment(f"{hub.protocol}://{host}:{hub.port}/phone", primary_host=host)
     png_bytes = _render_qr_png(url)
     return Response(content=png_bytes, media_type="image/png")
 
@@ -2117,13 +2598,20 @@ async def qr_code_image(
     session_id: str = Query(...),
     role: Optional[str] = Query(None),  # Accepted for backwards compatibility; always single-phone
     transport: str = Query("auto"),
+    pair_code: Optional[str] = Query(None),
 ) -> Response:
     _session_dir(session_id)
     auto_host = hub.lan_ip if (hub.lan_ip and hub.lan_ip != "127.0.0.1") else _mdns_hostname()
     host = await _resolve_transport_host(transport, auto_host=auto_host)
-    url = f"{hub.protocol}://{host}:{hub.port}/phone?session={session_id}"
+    valid_pair = pair_code.strip() if (pair_code and _has_active_pair_code(pair_code)) else None
+    url = _append_qr_fragment(
+        f"{hub.protocol}://{host}:{hub.port}/phone?session={session_id}",
+        primary_host=host,
+        pair_code=valid_pair,
+    )
     png_bytes = _render_qr_png(url)
-    return Response(content=png_bytes, media_type="image/png")
+    headers = {"Cache-Control": "private, no-store"} if valid_pair else None
+    return Response(content=png_bytes, media_type="image/png", headers=headers)
 
 
 async def _serve_calibration_mat(preset: str, paper: str) -> FileResponse:
@@ -2491,10 +2979,13 @@ async def new_project(payload: Dict) -> Dict:
     payload = {**payload, "name": str(payload.get("name") or "").strip() or f"Project {now:%b} {now.day}, {now:%H:%M}"}
     current = _open_project_id()
     if current:
+        reused = False
         async with hub.session_lock(current):
             if _project_is_empty(current, _load_session(current)):
                 _save_session(current, _blank_session(current, payload))
-                return await _open_project(current)
+                reused = True
+        if reused:
+            return await _open_project(current)
     return await _open_project((await create_session(payload))["id"])
 
 
@@ -4545,6 +5036,69 @@ async def stop_auto_scan(session_id: str) -> Dict:
     return state or {"status": "idle"}
 
 
+async def _wait_for_phone_reconnect(
+    *,
+    session_id: str,
+    state: Dict,
+    ring_num: int,
+    target_angle: float,
+    reconnect_grace_s: float,
+    push: Any,
+) -> bool:
+    """Hold turntable in place waiting up to `reconnect_grace_s` for an iPhone to reconnect.
+
+    Returns True if a phone reconnected, False if stop was requested, or raises RuntimeError on timeout.
+    """
+    _append_connection_log(
+        "AUTOSCAN_RECONNECT_WAIT",
+        session=session_id,
+        ring=ring_num,
+        angle=f"{target_angle:.1f}",
+        grace_s=f"{reconnect_grace_s:.1f}",
+        status="waiting",
+    )
+    state["message"] = "iPhone connection interrupted — pausing turntable while waiting to reconnect…"
+    await push()
+    deadline = time.monotonic() + max(0.0, float(reconnect_grace_s))
+    last_push = time.monotonic()
+    while True:
+        if state.get("stop_requested") or hub.rig._stop_requested:
+            state["stop_requested"] = True
+            _append_connection_log(
+                "AUTOSCAN_RECONNECT_WAIT",
+                session=session_id,
+                ring=ring_num,
+                angle=f"{target_angle:.1f}",
+                status="stopped",
+            )
+            return False
+        if len(hub.connected_devices(session_id)) > 0:
+            _append_connection_log(
+                "AUTOSCAN_RECONNECT_WAIT",
+                session=session_id,
+                ring=ring_num,
+                angle=f"{target_angle:.1f}",
+                status="reconnected",
+            )
+            return True
+        now = time.monotonic()
+        if now >= deadline:
+            _append_connection_log(
+                "AUTOSCAN_RECONNECT_WAIT",
+                session=session_id,
+                ring=ring_num,
+                angle=f"{target_angle:.1f}",
+                status="expired",
+            )
+            raise RuntimeError(
+                f"iPhone disconnected mid-scan and did not reconnect within {int(round(reconnect_grace_s))}s"
+            )
+        if now - last_push >= 2.0:
+            await push()
+            last_push = now
+        await asyncio.sleep(min(0.25, max(0.01, deadline - now)))
+
+
 async def _trigger_and_capture_shot(
     *,
     session_id: str,
@@ -4553,20 +5107,42 @@ async def _trigger_and_capture_shot(
     target_angle: float,
     upload_timeout_s: float,
     push: Any,
+    dry_run: bool = False,
+    reconnect_grace_s: float = 30.0,
 ) -> None:
-    """Trigger connected iPhone shutter & wait for upload (auto-retrying once if blurry)."""
-    connected = hub.connected_devices(session_id)
-    for attempt in range(2):
+    """Trigger connected iPhone shutter & wait for upload (retrying once on blur or mid-scan disconnect)."""
+    disconnect_retried = False
+    blur_retried = False
+    while True:
+        if state.get("stop_requested") or hub.rig._stop_requested:
+            state["stop_requested"] = True
+            return
+
+        connected = hub.connected_devices(session_id)
+        if len(connected) == 0:
+            if dry_run:
+                async with hub.session_lock(session_id):
+                    data = _load_session(session_id)
+                    data["pair_counter"] = int(data.get("pair_counter", 0)) + 1
+                    _save_session(session_id, data)
+                await asyncio.sleep(0.05)
+                return
+            reconnected = await _wait_for_phone_reconnect(
+                session_id=session_id,
+                state=state,
+                ring_num=ring_num,
+                target_angle=target_angle,
+                reconnect_grace_s=reconnect_grace_s,
+                push=push,
+            )
+            if not reconnected:
+                return
+
         async with hub.session_lock(session_id):
             data = _load_session(session_id)
             data["pair_counter"] = int(data.get("pair_counter", 0)) + 1
             pair_id = f"auto_r{ring_num}_{data['pair_counter']:03d}"
             _save_session(session_id, data)
-
-        if len(connected) == 0:
-            # Dry-run simulator mode with no phone connected yet
-            await asyncio.sleep(0.05)
-            break
 
         ev = asyncio.Event()
         received: List[Dict] = []
@@ -4586,17 +5162,39 @@ async def _trigger_and_capture_shot(
             try:
                 await asyncio.wait_for(ev.wait(), timeout=upload_timeout_s)
             except asyncio.TimeoutError:
+                _append_connection_log(
+                    "AUTOSCAN_UPLOAD_TIMEOUT",
+                    session=session_id,
+                    ring=ring_num,
+                    angle=f"{target_angle:.1f}",
+                    pair_id=pair_id,
+                    connected=len(hub.connected_devices(session_id)),
+                )
+                if not dry_run and not disconnect_retried and len(hub.connected_devices(session_id)) == 0:
+                    disconnect_retried = True
+                    reconnected = await _wait_for_phone_reconnect(
+                        session_id=session_id,
+                        state=state,
+                        ring_num=ring_num,
+                        target_angle=target_angle,
+                        reconnect_grace_s=reconnect_grace_s,
+                        push=push,
+                    )
+                    if not reconnected:
+                        return
+                    continue
                 state["message"] = f"Timed out waiting for iPhone upload at {target_angle:.0f}° — continuing..."
-                break
+                return
             if received:
                 state["captured_photos"] = int(state.get("captured_photos") or 0) + len(received)
             # Auto-retry once if the frame came back blurry!
-            if attempt == 0 and received and all(r.get("analysis", {}).get("verdict") == "reject" for r in received):
+            if not blur_retried and received and all(r.get("analysis", {}).get("verdict") == "reject" for r in received):
+                blur_retried = True
                 state["message"] = f"Blur detected at {target_angle:.0f}° — waiting extra 350ms and retrying..."
                 await push()
                 await asyncio.sleep(0.35)
                 continue
-            break
+            return
         finally:
             hub.upload_waiters.pop((session_id, pair_id), None)
 
@@ -4624,6 +5222,14 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         )
 
     try:
+        if not dry_run and len(hub.connected_devices(session_id)) == 0 and int(state.get("captured_photos") or 0) == 0:
+            state["status"] = "failed"
+            state["next_suggested_deg"] = None
+            state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
+            state["message"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
+            await push()
+            return
+
         step_deg = 360.0 / float(shots_per_ring)
         ring_start_deg = float(hub.rig.turntable_deg)
         sign = -1.0 if (ring_start_deg + 360.0 > 35500.0) else 1.0
@@ -4647,6 +5253,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
                 target_angle=target_angle,
                 upload_timeout_s=upload_timeout_s,
                 push=push,
+                dry_run=dry_run,
+                reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
             )
 
             if state["stop_requested"] or hub.rig._stop_requested:
@@ -4713,6 +5321,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             return
         state["status"] = "failed"
         state["next_suggested_deg"] = None
+        state["error"] = str(exc)
         state["message"] = f"Auto-Scan error: {exc}"
         try:
             await hub.emergency_stop_rig(attempts=3, session_id=session_id)
@@ -4755,6 +5364,16 @@ async def _run_auto_scan_loop(
         })
 
     try:
+        if not dry_run and len(hub.connected_devices(session_id)) == 0 and int(state.get("captured_photos") or 0) == 0:
+            state["status"] = "failed"
+            state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
+            state["message"] = (
+                "Auto-Scan failed: no iPhone connected. "
+                "Connect your iPhone scanner (or enable Motion Dry-Run for a test without photos)."
+            )
+            await push()
+            return
+
         step_deg = 360.0 / float(shots_per_ring)
         if hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
             state["message"] = "Homing planetary NEMA 17 elevation arm to 15° limit switch..."
@@ -4791,6 +5410,8 @@ async def _run_auto_scan_loop(
                     target_angle=target_angle,
                     upload_timeout_s=upload_timeout_s,
                     push=push,
+                    dry_run=dry_run,
+                    reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
                 )
 
                 if state["stop_requested"] or hub.rig._stop_requested:
@@ -4850,6 +5471,7 @@ async def _run_auto_scan_loop(
                 )
     except Exception as exc:
         state["status"] = "failed"
+        state["error"] = str(exc)
         state["message"] = f"Auto-Scan error: {exc}"
         try:
             await hub.emergency_stop_rig(attempts=3)
@@ -5885,6 +6507,7 @@ async def websocket_endpoint(
     session_id: str,
     role: str = Query("studio"),
     device_name: str = Query("Mac Studio"),
+    instance_id: Optional[str] = Query(None),
 ) -> None:
     ws_host = ws.headers.get("host", "")
     ws_client = (ws.client.host if ws.client else "") or ""
@@ -5904,10 +6527,17 @@ async def websocket_endpoint(
         provided = hdr_tok or bearer
         cookie_val = ws.cookies.get(SESSION_COOKIE_NAME)
         authed = bool(
-            (provided and verify_token_match(provided, api_token))
+            (provided and (verify_token_match(provided, api_token) or _verify_device_token(provided)))
             or (cookie_val and verify_session_cookie_value(cookie_val, api_token))
         )
         if not authed:
+            await ws.close(code=1008)
+            return
+
+    clean_instance_id: Optional[str] = None
+    if instance_id is not None and instance_id != "":
+        clean_instance_id = _sanitize_instance_id(instance_id)
+        if clean_instance_id is None:
             await ws.close(code=1008)
             return
 
@@ -5925,31 +6555,60 @@ async def websocket_endpoint(
     client_id = uuid.uuid4().hex[:8]
     # Single-phone architecture: only "studio" and "single" roles exist (normalize legacy roles cleanly)
     norm_role = "studio" if role == "studio" else "single"
-    meta = {
+    meta: Dict[str, Any] = {
         "client_id": client_id,
         "role": norm_role,
         "device_name": device_name,
+        "client_ip": ws_client or "unknown",
+        "instance_id": clean_instance_id,
+        "send_lock": asyncio.Lock(),
         "rtt_ms": None,
         "clock_offset_ms": None,
         "resolution": None,
         "ready": norm_role == "studio",
     }
+
+    evicted_sids: List[str] = []
+    if clean_instance_id and norm_role == "single":
+        evicted_sids = await hub.evict_duplicate_instance(clean_instance_id, ws)
+
     hub.clients.setdefault(session_id, {})[ws] = meta
+    _append_connection_log(
+        "WS_CONNECT",
+        role=norm_role,
+        session=session_id,
+        ip=meta["client_ip"],
+    )
+
+    for old_sid in evicted_sids:
+        if old_sid != session_id:
+            await hub.broadcast_devices(old_sid)
+            await hub.sync_live_view(old_sid)
 
     await hub.broadcast_devices(session_id)
     await hub.sync_live_view(session_id)
     open_id = _open_project_id()
     if open_id and open_id != session_id:
         # A phone or page coming back after another project was opened
-        await ws.send_text(json.dumps({
-            "type": "project_opened", "session_id": open_id, "session_name": _load_session(open_id)["name"],
-        }))
+        await hub._send_text_locked(
+            ws,
+            meta,
+            json.dumps({
+                "type": "project_opened",
+                "session_id": open_id,
+                "session_name": _load_session(open_id)["name"],
+            }),
+        )
 
     last_live_frame_at = 0.0
+    close_code: Optional[int] = None
+    close_reason: str = ""
     try:
         while True:
             packet = await ws.receive()
             if packet["type"] == "websocket.disconnect":
+                close_code = packet.get("code")
+                close_reason = str(packet.get("reason") or "")
                 break
             frame = packet.get("bytes")
             if frame is not None:
@@ -5975,33 +6634,54 @@ async def websocket_endpoint(
             mtype = msg.get("type")
 
             if mtype == "clock_ping":
-                await ws.send_text(json.dumps({
-                    "type": "clock_pong",
-                    "t0": msg.get("t0"),
-                    "server_time_ms": _now_ms(),
-                }))
+                await hub._send_text_locked(
+                    ws,
+                    meta,
+                    json.dumps({
+                        "type": "clock_pong",
+                        "t0": msg.get("t0"),
+                        "server_time_ms": _now_ms(),
+                    }),
+                )
                 # Keep paired phones up to date on where to find Studio, e.g. after USB-C is plugged in
                 if "addresses_sent" not in meta:
                     continue
-                hub.refresh_network_soon()
+                if hub.active_autoscan_session() is None:
+                    hub.refresh_network_soon(max_age_s=30.0)
                 addresses = hub.studio_addresses()
                 if meta["addresses_sent"] != addresses:
                     meta["addresses_sent"] = addresses
-                    await ws.send_text(json.dumps({"type": "studio_addresses", "addresses": addresses}))
+                    await hub._send_text_locked(
+                        ws,
+                        meta,
+                        json.dumps({"type": "studio_addresses", "addresses": addresses}),
+                    )
             elif mtype == "hello" and meta["role"] == "single":
                 # Native app handshake. Browsers and older clients never send it, so they see no new messages.
+                hello_iid = _sanitize_instance_id(msg.get("instance_id"))
+                if hello_iid:
+                    meta["instance_id"] = hello_iid
+                    hello_evicted = await hub.evict_duplicate_instance(hello_iid, ws)
+                    for old_sid in hello_evicted:
+                        if old_sid != session_id:
+                            await hub.broadcast_devices(old_sid)
+                            await hub.sync_live_view(old_sid)
                 meta["supports_live_view"] = bool(msg.get("supports_live_view", False))
                 meta["addresses_sent"] = hub.studio_addresses()
                 try:
                     session_data = _load_session(session_id)
                 except HTTPException:
                     session_data = {}
-                await ws.send_text(json.dumps({
-                    "type": "studio_hello",
-                    "session_name": session_data.get("name"),
-                    "frame_count": len(session_data.get("frames", [])),
-                    "addresses": meta["addresses_sent"],
-                }))
+                await hub._send_text_locked(
+                    ws,
+                    meta,
+                    json.dumps({
+                        "type": "studio_hello",
+                        "session_name": session_data.get("name"),
+                        "frame_count": len(session_data.get("frames", [])),
+                        "addresses": meta["addresses_sent"],
+                    }),
+                )
                 await hub.broadcast_devices(session_id)
                 await hub.sync_live_view(session_id)
             elif mtype == "set_live_view":
@@ -6055,17 +6735,30 @@ async def websocket_endpoint(
                 zoom = _parse_zoom(msg.get("zoom"), 0.5, 10.0)
                 if zoom is not None:
                     await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
+    except WebSocketDisconnect as exc:
+        close_code = exc.code
+        close_reason = str(getattr(exc, "reason", None) or "")
+    except Exception as exc:
+        close_code = 1011
+        close_reason = type(exc).__name__
     finally:
-        hub.clients.get(session_id, {}).pop(ws, None)
+        popped = hub.clients.get(session_id, {}).pop(ws, None)
         live_task = meta.get("live_task")
         if live_task is not None:
             live_task.cancel()
-        await hub.broadcast_devices(session_id)
-        await hub.sync_live_view(session_id)
+        if not meta.get("disconnect_logged"):
+            meta["disconnect_logged"] = True
+            _append_connection_log(
+                "WS_DISCONNECT",
+                role=meta.get("role", "unknown"),
+                session=session_id,
+                ip=meta.get("client_ip", "unknown"),
+                code=meta.get("evicted_code", close_code if close_code is not None else 1000),
+                reason=meta.get("evicted_reason") or close_reason or "closed",
+            )
+        if popped is not None:
+            await hub.broadcast_devices(session_id)
+            await hub.sync_live_view(session_id)
 
 
 def run_server() -> None:
@@ -6074,9 +6767,9 @@ def run_server() -> None:
     load_repo_dotenv()
     host = os.environ.get("ORBITSCAN_HOST", "0.0.0.0").strip() or "0.0.0.0"
     port = int(os.environ.get("ORBITSCAN_PORT", "8443"))
-    # Notice within ~25 s when a phone drops off without saying goodbye (cable pulled, out of Wi-Fi range),
-    # while leaving enough time for busy Wi-Fi and heavy mesh work
-    ws_keepalive: Dict[str, Any] = {"ws_ping_interval": 5.0, "ws_ping_timeout": 20.0}
+    # Notice within ~40 s when a phone drops off without saying goodbye (cable pulled, out of Wi-Fi range),
+    # while riding out transient 15-20 s Wi-Fi stalls and heavy mesh work without zombie disconnects
+    ws_keepalive: Dict[str, Any] = {"ws_ping_interval": 10.0, "ws_ping_timeout": 30.0}
     no_tls = os.environ.get("ORBITSCAN_NO_TLS", "0") == "1"
     hub.refresh_network_state(force=True)
     lan_ip = hub.lan_ip

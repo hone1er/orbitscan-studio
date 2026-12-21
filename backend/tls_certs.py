@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import ipaddress
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ import uuid
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 _USBMUXD_SOCKET_PATH = "/var/run/usbmuxd"
@@ -458,6 +459,39 @@ def read_cert_sans(cert_path: Path) -> List[str]:
         return out
     except Exception:
         return []
+
+
+def cert_public_key_sha256(cert_path: Path) -> Optional[str]:
+    """Return lowercase SHA-256 hex digest of a PEM cert's raw public key bytes.
+
+    Matches Apple's `SecKeyCopyExternalRepresentation` byte-for-byte:
+    - RSA public keys -> DER PKCS#1 (`RSAPublicKey`)
+    - EC public keys  -> X9.62 uncompressed point (`04 || X || Y`)
+    Returns `None` for missing/unreadable certs or unsupported key types.
+    """
+    if not cert_path:
+        return None
+    path = Path(cert_path)
+    if not path.is_file():
+        return None
+    try:
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        pub = cert.public_key()
+        if isinstance(pub, rsa.RSAPublicKey):
+            raw = pub.public_bytes(
+                encoding=serialization.Encoding.DER,
+                format=serialization.PublicFormat.PKCS1,
+            )
+            return hashlib.sha256(raw).hexdigest()
+        if isinstance(pub, ec.EllipticCurvePublicKey):
+            raw = pub.public_bytes(
+                encoding=serialization.Encoding.X962,
+                format=serialization.PublicFormat.UncompressedPoint,
+            )
+            return hashlib.sha256(raw).hexdigest()
+    except Exception:
+        return None
+    return None
 
 
 def _load_reusable_key(key_path: Path) -> Optional[rsa.RSAPrivateKey]:

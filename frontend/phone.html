@@ -931,9 +931,38 @@
     let wsConnected = false;
     let reconnectTimer = null;
     let reconnectAttempt = 0;
+    let lastWsMsgAt = 0;
+    let wsHeartbeatTimer = null;
+    let wsProbeTimer = null;
+    let awaitingLivenessPong = false;
+    const WS_HEARTBEAT_MS = 8000;
+    const WS_SILENCE_TIMEOUT_MS = 24000;
+    const WS_LIVENESS_PROBE_MS = 4000;
     let clockOffsetMs = 0;
     let rttMs = 0;
     let syncSamples = [];
+
+    function getOrCreateInstanceId() {
+      const storageKey = "orbitscan_phone_instance_id";
+      const validRe = /^[A-Za-z0-9_-]{8,64}$/;
+      try {
+        const existing = sessionStorage.getItem(storageKey);
+        if (existing && validRe.test(existing)) return existing;
+      } catch (_) {}
+      let id = "";
+      if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+        const bytes = new Uint8Array(12);
+        window.crypto.getRandomValues(bytes);
+        id = "web_" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      } else {
+        id = "web_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      }
+      id = id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48);
+      if (id.length < 8) id = (id + "00000000").slice(0, 12);
+      try { sessionStorage.setItem(storageKey, id); } catch (_) {}
+      return id;
+    }
+    const wsInstanceId = getOrCreateInstanceId();
     let shotsTaken = 0;
     let shotSequence = 0;
     const MAX_INFLIGHT_ENCODES = 3;
@@ -1533,14 +1562,54 @@
       sendDeviceStatus(true);
     }
 
+    function clearWsKeepaliveTimers() {
+      if (wsHeartbeatTimer) {
+        clearInterval(wsHeartbeatTimer);
+        wsHeartbeatTimer = null;
+      }
+      if (wsProbeTimer) {
+        clearTimeout(wsProbeTimer);
+        wsProbeTimer = null;
+      }
+      awaitingLivenessPong = false;
+    }
+
+    function probeWsLiveness() {
+      if (!sessionId) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !wsConnected) {
+        connectWS();
+        return;
+      }
+      const sock = ws;
+      awaitingLivenessPong = true;
+      if (wsProbeTimer) clearTimeout(wsProbeTimer);
+      try {
+        sock.send(JSON.stringify({ type: "clock_ping", t0: Date.now() }));
+      } catch (_) {
+        connectWS();
+        return;
+      }
+      wsProbeTimer = setTimeout(() => {
+        wsProbeTimer = null;
+        if (ws === sock && awaitingLivenessPong) {
+          awaitingLivenessPong = false;
+          connectWS();
+        }
+      }, WS_LIVENESS_PROBE_MS);
+    }
+
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         if (stream) requestWakeLock();
-        if (sessionId && !wsConnected) connectWS();
+        probeWsLiveness();
       }
     });
+    window.addEventListener("pageshow", () => {
+      if (stream) requestWakeLock();
+      probeWsLiveness();
+    });
     window.addEventListener("online", () => {
-      if (sessionId && !wsConnected) connectWS();
+      probeWsLiveness();
     });
 
     function sendDeviceStatus(ready) {
@@ -1573,6 +1642,7 @@
     }
 
     function disconnectWS() {
+      clearWsKeepaliveTimers();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -1616,7 +1686,7 @@
       connDot.className = "dot warn";
       syncText.textContent = "Connecting…";
       const wsProto = location.protocol === "https:" ? "wss" : "ws";
-      const url = `${wsProto}://${location.host}/ws/${encodeURIComponent(sessionId)}?role=${encodeURIComponent(role)}&device_name=${encodeURIComponent(deviceName)}`;
+      const url = `${wsProto}://${location.host}/ws/${encodeURIComponent(sessionId)}?role=${encodeURIComponent(role)}&device_name=${encodeURIComponent(deviceName)}&instance_id=${encodeURIComponent(wsInstanceId)}`;
       const sock = new WebSocket(url);
       ws = sock;
 
@@ -1624,6 +1694,20 @@
         if (ws !== sock) return;
         wsConnected = true;
         reconnectAttempt = 0;
+        lastWsMsgAt = Date.now();
+        clearWsKeepaliveTimers();
+        wsHeartbeatTimer = setInterval(() => {
+          if (ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+          if (Date.now() - lastWsMsgAt > WS_SILENCE_TIMEOUT_MS) {
+            connectWS();
+            return;
+          }
+          try {
+            sock.send(JSON.stringify({ type: "clock_ping", t0: Date.now() }));
+          } catch (_) {
+            connectWS();
+          }
+        }, WS_HEARTBEAT_MS);
         connDot.className = "dot ok";
         syncText.textContent = "Connected to Mac ✓";
         connBanner.classList.remove("show");
@@ -1637,10 +1721,18 @@
         connDot.className = "dot";
       };
 
-      sock.onclose = () => {
+      sock.onclose = (ev) => {
         if (ws !== sock) return;
+        clearWsKeepaliveTimers();
         wsConnected = false;
         connDot.className = "dot";
+        if (ev && ev.code === 4000) {
+          syncText.textContent = "Replaced by newer connection";
+          connBannerText.textContent = "This tab was replaced by a newer OrbitScan connection.";
+          connBanner.classList.add("show");
+          updateShutterButton();
+          return;
+        }
         reconnectAttempt += 1;
         const delayMs = Math.min(8000, 1000 * Math.pow(1.6, Math.min(reconnectAttempt - 1, 5)));
         syncText.textContent = "Reconnecting…";
@@ -1652,13 +1744,22 @@
 
       sock.onmessage = (ev) => {
         if (ws !== sock) return;
+        lastWsMsgAt = Date.now();
         let msg;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
         if (msg.type === "clock_pong") {
+          if (awaitingLivenessPong) {
+            awaitingLivenessPong = false;
+            if (wsProbeTimer) {
+              clearTimeout(wsProbeTimer);
+              wsProbeTimer = null;
+            }
+          }
           const t1 = Date.now();
           const rtt = t1 - msg.t0;
           const offset = msg.server_time_ms - (t1 - rtt / 2);
           syncSamples.push({ rtt, offset });
+          if (syncSamples.length > 16) syncSamples.shift();
           if (syncSamples.length >= 4) {
             const sorted = [...syncSamples].sort((a, b) => a.rtt - b.rtt);
             const best = sorted.slice(0, Math.min(4, sorted.length));
