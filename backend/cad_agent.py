@@ -1417,7 +1417,7 @@ _USAGE_LIMIT_400_403_PHRASES: Tuple[str, ...] = (
     "out of extra usage",
 )
 _RESET_HINT_RE = re.compile(
-    r"(resets?\s+[^\n.;,]{2,40}|try again in\s+[^\n.;,]{2,30})",
+    r"(resets?\s+[^\n.;,()]{2,30}(?:\([^)\n]{2,32}\))?|try again in\s+[^\n.;,]{2,30})",
     re.IGNORECASE,
 )
 _SECRET_REDACT_RE = re.compile(

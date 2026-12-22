@@ -262,6 +262,15 @@ def test_detect_usage_limit_status_codes_and_retry_after() -> None:
     assert res_529 is not None
     assert "overloaded" in res_529["message"].lower()
 
+    real_5hr = (
+        "Claude Code (opus) exited with code 1: [Tool] Bash "
+        "You've hit your 5-hour limit · resets 1:50pm (America/Los_Angeles) "
+        "You've hit your 5-hour limit · resets 1:50pm (America/Los_Angeles)"
+    )
+    res_5hr = cad_agent._detect_usage_limit(real_5hr)
+    assert res_5hr is not None
+    assert res_5hr["reset_hint"] == "resets 1:50pm (America/Los_Angeles)"
+
     res_400_quota = cad_agent._detect_usage_limit(
         "insufficient_quota: please check your plan",
         status_code=400,

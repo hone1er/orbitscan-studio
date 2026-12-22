@@ -2924,6 +2924,14 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
   // 1. Paused + usage_limit detection & UI state
   assert.strictEqual(isCadUsageLimitPaused({ status: "paused", pause_reason: "usage_limit" }), true);
   assert.strictEqual(isCadUsageLimitPaused({ status: "failed", error: "HTTP 429 rate limit exceeded" }), true);
+  assert.strictEqual(
+    isCadUsageLimitPaused({
+      status: "failed",
+      error: "Claude Code (opus) exited with code 1: [Tool] Bash You've hit your 5-hour limit · resets 1:50pm (America/Los_Angeles)",
+    }),
+    true
+  );
+  assert.strictEqual(isCadUsageLimitPaused({ status: "failed", error: "exceeds build plate limit" }), false);
   assert.strictEqual(isCadUsageLimitPaused({ status: "paused", pause_reason: "manual" }), false);
   assert.strictEqual(isCadUsageLimitPaused({ status: "completed" }), false);
 

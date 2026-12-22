@@ -14236,7 +14236,7 @@
     };
     const CAD_ACTIVE_STATUSES = new Set(["queued", "running", "waiting_input"]);
     const CAD_STILL_RUNNING_AFTER_S = 20;
-    const CAD_USAGE_LIMIT_RE = /rate[\s_-]*limit|usage[\s_-]*limit|hit your limit|quota exceeded|insufficient_quota|429/i;
+    const CAD_USAGE_LIMIT_RE = /rate[\s_-]*limit|usage[\s_-]*limit|(?:hit|reached|exceeded)[^.\n]{0,40}\b(?:(?:5-hour|weekly|daily|monthly|session|usage)\s+)?limit\b|quota[\s_-]*exceeded|insufficient[\s_-]*quota|resource_exhausted|credit balance is too low|overloaded_error|\b429\b/i;
     const CAD_RESUME_FALLBACK_PROVIDERS = [
       { id: "claude_code", name: "Claude Code CLI (Direct)" },
       { id: "opencode", name: "OpenCode CLI (Direct)" },
