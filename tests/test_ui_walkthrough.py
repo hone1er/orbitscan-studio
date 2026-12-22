@@ -1966,7 +1966,9 @@ const assert = require("assert");
 const makeEl = (id) => {
   const el = {
     id, value: "", style: {}, dataset: {}, children: [], textContent: "", title: "", type: "", className: "", on: {},
-    options: [],
+    options: [], attrs: {}, hidden: false,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
     addEventListener(type, fn) { this.on[type] = fn; },
     replaceChildren(...kids) { this.children = kids; },
     appendChild(kid) { this.children.push(kid); },
@@ -2024,8 +2026,7 @@ def test_model_picker_labels_any_model_and_loads_live_lists() -> None:
     # Both pickers are free-text comboboxes with a refresh button, quick picks and a status line
     assert '<select id="onboardAiModel"' not in html
     assert (
-        '<input id="onboardAiModel" list="onboardAiModelList" placeholder="Pick a live model or type any model ID…" '
-        'aria-label="Onboarding AI Model"'
+        '<input id="onboardAiModel" placeholder="Pick a live model or type any model ID…" aria-label="Onboarding AI Model"'
     ) in html
     for eid in ("onboardAiModelList", "cadAiModelList"):
         assert f'<datalist id="{eid}"></datalist>' in html
@@ -2153,10 +2154,10 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
   renderModelSurface("cad");
   assert.strictEqual(els.btnDetectLocalModels.style.display, "none");
   assert.strictEqual(els.cadLocalDiscoveryStatus.style.display, "none");
-  // Before status loads, only claude_code and external_agent hide it
+  // Before status loads, only external_agent hides it
   const saved = cadAgentStatus;
   cadAgentStatus = null;
-  assert.deepStrictEqual(["ollama", "openai", "t3_code", "claude_code", "external_agent"].map(providerSupportsDiscovery), [true, true, true, false, false]);
+  assert.deepStrictEqual(["ollama", "openai", "t3_code", "claude_code", "external_agent"].map(providerSupportsDiscovery), [true, true, true, true, false]);
   cadAgentStatus = saved;
 
   // A slow answer for the old provider is dropped once the user switched
@@ -2377,3 +2378,158 @@ def test_onboarding_next_clears_typed_api_key_after_save() -> None:
     body = m.group(0)
     assert "clearTypedKey(\"onboard\")" in body
     assert body.index('postSettings("/api/cad-agent/config", cfgBody)') < body.index('clearTypedKey("onboard")') < body.index("await fetchCadAgentStatus();")
+
+
+def test_model_combobox_lists_every_model_and_filters_as_you_type() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for inp, toggle, menu in (
+        ("cadAiModel", "btnCadModelMenu", "cadAiModelMenu"),
+        ("onboardAiModel", "btnOnboardModelMenu", "onboardAiModelMenu"),
+    ):
+        tag = re.search(rf'<input id="{inp}"[^>]*>', html).group(0)
+        assert " list=" not in tag  # Chrome's datalist popup only shows matches for what is already typed
+        assert 'role="combobox"' in tag and f'aria-controls="{menu}"' in tag
+        assert re.search(rf'<button type="button" id="{toggle}" class="model-combo-toggle"[^>]*>▾</button>', html)
+        assert f'<div id="{menu}" class="model-menu" role="listbox"' in html
+    assert re.search(r"\.model-menu \{\s*position: fixed; z-index: 200;", html)  # above the setup dialog (100)
+    assert 'initModelCombobox("cad");' in html and 'initModelCombobox("onboard");' in html
+
+    block = re.search(r"    const MODEL_ALIAS_LABELS = \{.*?(?=    let cachedLocalModels = null;)", html, re.S)
+    assert block and "innerHTML" not in block.group(0)
+    _run_node(_MODEL_PICKER_PRELUDE + block.group(0) + r"""
+const docListeners = {};
+document.body = makeEl("body");
+document.body.appendChild = function (kid) { this.children.push(kid); kid.parentElement = this; };
+document.addEventListener = (type, fn) => { docListeners[type] = fn; };
+document.activeElement = null;
+const window = { innerHeight: 900, innerWidth: 1280, addEventListener() {} };
+for (const id of ["cadAiModel", "onboardAiModel"]) {
+  els[id].parentElement = { getBoundingClientRect: () => ({ top: 300, bottom: 336, left: 100, width: 420 }) };
+  els[id].focus = function () { document.activeElement = this; this.on.focus?.(); };
+}
+for (const id of ["cadAiModelMenu", "onboardAiModelMenu", "btnCadModelMenu", "btnOnboardModelMenu"]) {
+  els[id].contains = function (t) { return t === this || this.children.some((c) => c === t || c.children.includes(t)); };
+}
+const key = (surface, k) => {
+  const e = { key: k, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  els[MODEL_SURFACES[surface].input].on.keydown(e);
+  return e;
+};
+const rows = (menuId) => els[menuId].children.filter((r) => r.attrs.role === "option");
+const labels = (menuId) => rows(menuId).map((r) => r.children[0].textContent);
+
+cadAgentStatus.providers.find((p) => p.id === "anthropic").models = ["claude-opus-5-6", "opus", "claude-haiku-4-5"];
+providerModelsCache.anthropic = {
+  items: normalizeModelItems([
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6", source: "live" },
+    { id: "claude-sonnet-5-6", label: "", source: "live" },
+    { id: "evil", label: XSS, source: "live" },
+    { id: "opus", label: "", source: "alias" },
+  ]),
+  live: true, cached: false, note: "", warning: "", needsApiKey: false,
+};
+
+// Quick picks keep aliases and defaults when only a few live models came back
+const picks = modelChipPicks("anthropic", "", modelChoicesFor("anthropic")).map((c) => c.id);
+assert.deepStrictEqual(picks, ["claude-opus-5-6", "claude-sonnet-5-6", "evil", "opus", "claude-haiku-4-5"]);
+assert.strictEqual(modelChipPicks("anthropic", "x", modelChoicesFor("anthropic")).length, 6);
+
+els.cadAiProvider.value = "anthropic";
+els.cadAiModel.value = "opus";
+initModelCombobox("cad");
+assert.strictEqual(els.cadAiModelMenu.parentElement, document.body);  // not clipped by the panel
+
+// ▾ lists every model even though "opus" is already typed
+els.btnCadModelMenu.on.click();
+assert.strictEqual(els.cadAiModelMenu.hidden, false);
+assert.strictEqual(els.cadAiModel.attrs["aria-expanded"], "true");
+assert.deepStrictEqual(labels("cadAiModelMenu"), ["Claude Opus 5.6", "Claude Sonnet 5.6", XSS, "Opus (Always Latest)", "Claude Haiku 4.5"]);
+assert.deepStrictEqual(rows("cadAiModelMenu").map((r) => r.children.at(-1).textContent), ["Live", "Live", "Live", "Latest", "claude-haiku-4-5"]);
+assert.strictEqual(rows("cadAiModelMenu")[3].attrs["aria-selected"], "true");
+assert.strictEqual(rows("cadAiModelMenu")[0].children[1].textContent, "claude-opus-5-6");  // the raw id under the name
+assert.strictEqual(els.cadAiModelMenu.style.top, "340px");
+assert.strictEqual(els.cadAiModelMenu.style.width, "420px");
+// ▾ again closes it
+els.btnCadModelMenu.on.click();
+assert.strictEqual(els.cadAiModelMenu.hidden, true);
+
+// Typing filters by id or name; an unlisted id is offered as-is
+els.cadAiModel.focus();
+assert.strictEqual(labels("cadAiModelMenu").length, 5);
+els.cadAiModel.value = "5.6";
+els.cadAiModel.on.input();
+assert.deepStrictEqual(labels("cadAiModelMenu"), ["Claude Opus 5.6", "Claude Sonnet 5.6", "Use custom model: 5.6"]);
+assert.ok(rows("cadAiModelMenu").at(-1).className.includes("custom"));
+cadConnectorFormDirty = false;
+assert.ok(key("cad", "ArrowDown").prevented);
+assert.ok(rows("cadAiModelMenu")[0].className.includes("active"));
+assert.strictEqual(els.cadAiModel.attrs["aria-activedescendant"], "cadAiModelMenu-opt-0");
+assert.ok(key("cad", "Enter").prevented);
+assert.deepStrictEqual([els.cadAiModel.value, els.cadAiModelMenu.hidden, cadConnectorFormDirty], ["claude-opus-5-6", true, true]);
+
+// Mouse pick, brand-new ids, Escape and outside clicks
+els.cadAiModel.value = "claude-opus-9-9";
+els.cadAiModel.on.input();
+assert.deepStrictEqual(labels("cadAiModelMenu").at(-1), "Use custom model: claude-opus-9-9");
+assert.strictEqual(els.cadAiModelMenu.children[0].textContent, "No listed model matches");
+const down = { prevented: false, preventDefault() { this.prevented = true; } };
+rows("cadAiModelMenu").at(-1).on.mousedown(down);
+assert.deepStrictEqual([down.prevented, els.cadAiModel.value, els.cadAiModelMenu.hidden], [true, "claude-opus-9-9", true]);
+els.cadAiModel.on.focus();
+key("cad", "ArrowDown"); key("cad", "ArrowDown"); key("cad", "ArrowUp");
+assert.ok(rows("cadAiModelMenu")[0].className.includes("active"));
+const esc = key("cad", "Escape");
+assert.deepStrictEqual([esc.prevented, esc.stopped, els.cadAiModelMenu.hidden], [true, true, true]);  // the dialog stays open
+assert.strictEqual(key("cad", "Escape").stopped, false);  // a closed menu lets Escape through
+els.cadAiModel.on.focus();
+docListeners.mousedown({ target: rows("cadAiModelMenu")[0] });
+assert.strictEqual(els.cadAiModelMenu.hidden, false);
+docListeners.mousedown({ target: makeEl("elsewhere") });
+assert.strictEqual(els.cadAiModelMenu.hidden, true);
+els.cadAiModel.on.focus();
+els.cadAiModel.on.blur();
+assert.strictEqual(els.cadAiModelMenu.hidden, true);
+
+// An open menu picks up a freshly loaded list
+els.cadAiModel.on.focus();
+providerModelsCache.anthropic.items.push(...normalizeModelItems([{ id: "claude-opus-6-0", source: "live" }]));
+renderModelSurface("cad");
+assert.ok(labels("cadAiModelMenu").includes("Claude Opus 6.0"));
+
+// Near the bottom of the window the menu opens upward
+els.cadAiModel.parentElement = { getBoundingClientRect: () => ({ top: 760, bottom: 796, left: 100, width: 420 }) };
+els.cadAiModel.on.focus();
+assert.deepStrictEqual([els.cadAiModelMenu.style.top, els.cadAiModelMenu.style.bottom], ["", "144px"]);
+
+// Onboarding: same combobox
+els.onboardAiProvider.value = "anthropic";
+els.onboardAiModel.value = "opus";
+initModelCombobox("onboard");
+els.onboardAiModel.on.focus();
+assert.strictEqual(els.onboardAiModelMenu.hidden, false);
+assert.ok(labels("onboardAiModelMenu").includes("Claude Opus 5.6") && labels("onboardAiModelMenu").length >= 5);
+els.onboardAiModel.value = "5.6";
+els.onboardAiModel.on.input();
+const pick = rows("onboardAiModelMenu").find((r) => r.children[1]?.textContent === "claude-opus-5-6");
+pick.on.mousedown({ preventDefault() {} });
+assert.strictEqual(els.onboardAiModel.value, "claude-opus-5-6");
+""")
+
+
+def test_3d_viewport_uses_shadow_free_camera_lighting() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    viewport = html.split("function createOrbit3DViewport(", 1)[1].split("const scanViewport =", 1)[0]
+    assert "renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;" in viewport
+    assert "renderer.toneMappingExposure = 1.05;" in viewport
+    assert "new THREE.HemisphereLight(0xf8fafc, 0xdbeafe, 0.95)" in viewport
+    for light in ("camKey", "camFill", "camRim"):
+        assert f"{light}.target.position.set(0, 0, 0);" in viewport
+    assert "camera.add(camKey, camKey.target, camFill, camFill.target, camRim, camRim.target);" in viewport
+    assert "scene.add(camera, grid, measureGroup, hemi, ambient);" in viewport
+    assert "dir1" not in viewport and "dir2" not in viewport
+    assert "castShadow" not in viewport and "shadowMap.enabled = true" not in viewport
+    # One matte-satin surface for the model and the edit preview
+    assert "const MESH_SURFACE = { metalness: 0.04, roughness: 0.58 };" in html
+    assert "metalness: 0.14" not in viewport
+    assert "const surface = MESH_SURFACE;" in viewport
+    assert "new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor })" in viewport

@@ -47,12 +47,16 @@ def _isolate_cad_agent_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(server.hub, "last_remote_client", None)
     monkeypatch.setattr(server.hub, "last_remote_by_transport", {})
     cad_agent._MODEL_CATALOG_CACHE.clear()
+    cad_agent._PUBLIC_CATALOG_CACHE.clear()
     cad_agent._JOBS.clear()
     cad_agent._JOB_TASKS.clear()
     monkeypatch.setattr(cad_agent, "_ACTIVE_JOB_TASK", None)
     monkeypatch.setattr(cad_agent, "_PERSISTED_JOBS_LOADED", False)
+    # Default offline HTTP stub so tests without an explicit mock never reach external networks.
+    _install_mock_async_client(monkeypatch, lambda _req: httpx.Response(503))
     yield
     cad_agent._MODEL_CATALOG_CACHE.clear()
+    cad_agent._PUBLIC_CATALOG_CACHE.clear()
     cad_agent._JOBS.clear()
     cad_agent._JOB_TASKS.clear()
 
@@ -61,17 +65,19 @@ def _make_client() -> TestClient:
     return TestClient(app, client=("127.0.0.1", 50000))
 
 
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
 def _install_mock_async_client(
     monkeypatch: pytest.MonkeyPatch,
     handler: Callable[[httpx.Request], httpx.Response],
 ) -> None:
     """Route all cad_agent httpx.AsyncClient calls through httpx.MockTransport."""
     transport = httpx.MockTransport(handler)
-    orig_async_client = httpx.AsyncClient
 
     def _factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         kwargs["transport"] = transport
-        return orig_async_client(*args, **kwargs)
+        return _REAL_ASYNC_CLIENT(*args, **kwargs)
 
     monkeypatch.setattr(cad_agent.httpx, "AsyncClient", _factory)
 
@@ -581,6 +587,8 @@ def test_opencode_and_t3_code_discovery_and_local_models(monkeypatch: pytest.Mon
             return httpx.Response(200, json={"data": [{"id": "lm-live"}]})
         if url == f"{cad_agent.LLAMACPP_FIXED_URL}/models":
             return httpx.Response(200, json={"data": [{"id": "vllm-live"}]})
+        if url == cad_agent._PUBLIC_OPENROUTER_MODELS_URL:
+            return httpx.Response(503)
         raise AssertionError(f"Unexpected HTTP URL: {url}")
 
     _install_mock_async_client(monkeypatch, _handler)
@@ -1194,12 +1202,11 @@ def test_discover_provider_models_does_not_follow_302_redirect(
         )
 
     transport = httpx.MockTransport(_handler)
-    orig_async_client = httpx.AsyncClient
 
     def _factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         follow_flags.append(kwargs.get("follow_redirects"))
         kwargs["transport"] = transport
-        return orig_async_client(*args, **kwargs)
+        return _REAL_ASYNC_CLIENT(*args, **kwargs)
 
     monkeypatch.setattr(cad_agent.httpx, "AsyncClient", _factory)
     with _make_client() as client:
@@ -1324,12 +1331,11 @@ def test_test_connection_enforces_no_redirects_and_bounded_response_size(
         return httpx.Response(200, content=big_body, headers={"content-type": "application/json"})
 
     transport = httpx.MockTransport(_handler)
-    orig_async_client = cad_agent.httpx.AsyncClient
 
     def _factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         follow_flags.append(kwargs.get("follow_redirects"))
         kwargs["transport"] = transport
-        return orig_async_client(*args, **kwargs)
+        return _REAL_ASYNC_CLIENT(*args, **kwargs)
 
     monkeypatch.setattr(cad_agent.httpx, "AsyncClient", _factory)
     with _make_client() as client:
@@ -1361,3 +1367,247 @@ def test_test_connection_enforces_no_redirects_and_bounded_response_size(
         assert big_ai["ok"] is False
         assert "byte limit" in big_ai["message"].lower()
         assert follow_flags == [False, False]
+
+
+# ---------------------------------------------------------------------------
+# 9. Public release catalog discovery for claude_code & t3_code
+# ---------------------------------------------------------------------------
+
+
+def test_claude_code_discovers_live_public_releases_and_falls_back_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    online = True
+    calls = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert str(request.url) == cad_agent._PUBLIC_OPENROUTER_MODELS_URL
+        if not online:
+            raise httpx.ConnectError("offline")
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "anthropic/claude-sonnet-5.6",
+                        "name": "Anthropic: Claude Sonnet 5.6",
+                        "created": 1785000000,
+                    },
+                    {
+                        "id": "anthropic/claude-opus-5.6",
+                        "name": "Anthropic: Claude Opus 5.6",
+                        "created": 1790000000,
+                    },
+                    {
+                        "id": "anthropic/claude-opus-5.6:thinking",
+                        "name": "Anthropic: Claude Opus 5.6 (Thinking)",
+                        "created": 1795000000,
+                    },
+                    {
+                        "id": "google/gemini-4-neon",
+                        "name": "Google: Gemini 4 Neon",
+                        "created": 1799000000,
+                    },
+                ]
+            },
+        )
+
+    _install_mock_async_client(monkeypatch, _handler)
+    with _make_client() as client:
+        r = client.post("/api/cad-agent/models", json={"ai_provider": "claude_code"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        _assert_locked_discovery_shape(body, "claude_code")
+        assert body["live"] is True
+        assert body["cached"] is False
+        assert body["source"] == "live"
+        assert "live Claude release(s)" in body["note"]
+        live_items = [m for m in body["models"] if m["source"] == "live"]
+        assert [m["id"] for m in live_items] == ["claude-opus-5-6", "claude-sonnet-5-6"]
+        assert live_items[0]["label"] == "Claude Opus 5.6"
+        assert live_items[1]["label"] == "Claude Sonnet 5.6"
+        assert "claude-opus-5-6:thinking" not in body["model_ids"]
+        aliases = {m["id"] for m in body["models"] if m["source"] == "alias"}
+        assert aliases == {"sonnet", "opus", "haiku", "default"}
+        assert calls == 1
+
+        # Second call hits 300s TTL cache
+        r_cached = client.post("/api/cad-agent/models", json={"ai_provider": "claude_code"})
+        assert r_cached.status_code == 200, r_cached.text
+        assert r_cached.json()["cached"] is True
+        assert calls == 1
+
+        # GET /status stays non-blocking and reports supports_live_discovery + uses_rolling_aliases
+        st = client.get("/api/cad-agent/status").json()
+        providers = {p["id"]: p for p in st["providers"]}
+        assert providers["claude_code"]["supports_live_discovery"] is True
+        assert providers["claude_code"]["uses_rolling_aliases"] is True
+        assert providers["claude_code"]["models"][:2] == ["claude-opus-5-6", "claude-sonnet-5-6"]
+        assert providers["external_agent"]["supports_live_discovery"] is False
+        assert calls == 1
+
+        # Offline fallback degrades cleanly to rolling aliases
+        online = False
+        cad_agent._MODEL_CATALOG_CACHE.clear()
+        cad_agent._PUBLIC_CATALOG_CACHE.clear()
+        r_off = client.post("/api/cad-agent/models", json={"ai_provider": "claude_code"})
+        assert r_off.status_code == 200, r_off.text
+        off_body = r_off.json()
+        assert off_body["live"] is False
+        assert off_body["source"] == "alias"
+        assert {"sonnet", "opus", "haiku", "default"}.issubset(set(off_body["model_ids"]))
+
+
+def test_t3_code_augments_threads_with_public_releases_prioritizing_thread_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fake_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "/fake/opencode" and cmd[1:] == ["models"]:
+            return _fake_completed(cmd, stdout="opencode/big-pickle\n")
+        if cmd[0] == "/fake/t3" and cmd[:3] == ["/fake/t3", "thread", "list"]:
+            # Threads have ONLY gemini-4-carbon (no Opus 5.6 yet)
+            payload = [
+                {
+                    "id": "thr_existing",
+                    "providerInstanceId": "antigravity",
+                    "model": "gemini-4-carbon",
+                    "updatedAt": "2026-06-01T10:00:00Z",
+                }
+            ]
+            return _fake_completed(cmd, stdout=json.dumps(payload))
+        raise AssertionError(f"Unexpected subprocess call: {cmd}")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == cad_agent._PUBLIC_OPENROUTER_MODELS_URL
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "anthropic/claude-opus-5.6",
+                        "name": "Anthropic: Claude Opus 5.6",
+                        "created": 1790000000,
+                    },
+                    {
+                        "id": "anthropic/claude-sonnet-5.6",
+                        "name": "Anthropic: Claude Sonnet 5.6",
+                        "created": 1785000000,
+                    },
+                    {
+                        "id": "google/gemini-4-neon",
+                        "name": "Google: Gemini 4 Neon",
+                        "created": 1788000000,
+                    },
+                    {
+                        "id": "google/gemini-4-neon:free",
+                        "name": "Google: Gemini 4 Neon (Free)",
+                        "created": 1789000000,
+                    },
+                    {
+                        "id": "google/gemini-2.5-flash-tts",
+                        "name": "Google: Gemini 2.5 Flash TTS",
+                        "created": 1787000000,
+                    },
+                    {
+                        "id": "google/gemini-2.5-flash-nano-banana",
+                        "name": "Google: Nano Banana",
+                        "created": 1787000001,
+                    },
+                ]
+            },
+        )
+
+    monkeypatch.setattr(cad_agent, "_find_t3_bin", lambda: "/fake/t3")
+    monkeypatch.setattr(cad_agent, "_find_opencode_bin", lambda: "/fake/opencode")
+    monkeypatch.setattr(cad_agent.subprocess, "run", _fake_run)
+    _install_mock_async_client(monkeypatch, _handler)
+
+    with _make_client() as client:
+        r = client.post("/api/cad-agent/models", json={"ai_provider": "t3_code"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        _assert_locked_discovery_shape(body, "t3_code")
+        assert body["live"] is True
+        live_items = [m for m in body["models"] if m["source"] == "live"]
+        live_ids = [m["id"] for m in live_items]
+        # Active thread model comes first, then public claudeAgent, then public antigravity, then opencode
+        assert live_ids == [
+            "antigravity:gemini-4-carbon",
+            "claudeAgent:claude-opus-5-6",
+            "claudeAgent:claude-sonnet-5-6",
+            "antigravity:gemini-4-neon",
+            "opencode:opencode/big-pickle",
+        ]
+        opus_item = next(m for m in live_items if m["id"] == "claudeAgent:claude-opus-5-6")
+        assert opus_item["group"] == "claudeAgent"
+        assert opus_item["label"] == "Claude Opus 5.6"
+        neon_item = next(m for m in live_items if m["id"] == "antigravity:gemini-4-neon")
+        assert neon_item["group"] == "antigravity"
+        assert neon_item["label"] == "Gemini 4 Neon"
+        assert "antigravity:gemini-2.5-flash-tts" not in body["model_ids"]
+        assert "antigravity:gemini-2.5-flash-nano-banana" not in body["model_ids"]
+        assert "antigravity:gemini-4-neon:free" not in body["model_ids"]
+
+
+def test_public_catalog_sends_zero_api_keys_or_auth_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved_secret = "fake-saved-provider-credential-99"
+    draft_secret = "fake-draft-provider-credential-88"
+    captured: List[httpx.Request] = []
+    follow_flags: List[Any] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "anthropic/claude-opus-5.6",
+                        "name": "Anthropic: Claude Opus 5.6",
+                        "created": 1790000000,
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(_handler)
+
+    def _factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        follow_flags.append(kwargs.get("follow_redirects"))
+        kwargs["transport"] = transport
+        return _REAL_ASYNC_CLIENT(*args, **kwargs)
+
+    monkeypatch.setattr(cad_agent.httpx, "AsyncClient", _factory)
+    monkeypatch.setattr(cad_agent, "_find_t3_bin", lambda: None)
+    monkeypatch.setattr(cad_agent, "_find_opencode_bin", lambda: None)
+
+    with _make_client() as client:
+        r_cfg = client.post(
+            "/api/cad-agent/config",
+            json={"ai_provider": "anthropic", "api_key": saved_secret},
+        )
+        assert r_cfg.status_code == 200, r_cfg.text
+
+        for prov in ("claude_code", "t3_code"):
+            cad_agent._MODEL_CATALOG_CACHE.clear()
+            cad_agent._PUBLIC_CATALOG_CACHE.clear()
+            r = client.post(
+                "/api/cad-agent/models",
+                json={"ai_provider": prov, "api_key": draft_secret, "refresh": True},
+            )
+            assert r.status_code == 200, r.text
+
+    assert len(captured) == 2
+    assert follow_flags == [False, False]
+    for req in captured:
+        assert str(req.url) == cad_agent._PUBLIC_OPENROUTER_MODELS_URL
+        assert req.headers.get("authorization") is None
+        assert req.headers.get("x-api-key") is None
+        assert req.headers.get("x-goog-api-key") is None
+        serialized = json.dumps(dict(req.headers)) + str(req.url)
+        assert saved_secret not in serialized
+        assert draft_secret not in serialized

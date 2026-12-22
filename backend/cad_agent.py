@@ -153,6 +153,7 @@ LMSTUDIO_FIXED_URL = "http://127.0.0.1:1234/v1"
 LLAMACPP_FIXED_URL = "http://127.0.0.1:8000/v1"
 
 LIVE_DISCOVERY_PROVIDERS = frozenset({
+    "claude_code",
     "t3_code",
     "opencode",
     "ollama",
@@ -166,6 +167,8 @@ LIVE_DISCOVERY_PROVIDERS = frozenset({
 })
 ROLLING_ALIAS_PROVIDERS = frozenset({"claude_code"})
 _MODEL_CATALOG_TTL_S = 300.0
+_PUBLIC_CATALOG_TTL_S = 900.0
+_PUBLIC_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 _MAX_MODEL_CACHE_ENTRIES = 64
 _MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_RECENT_MODELS_PER_PROVIDER = 8
@@ -188,6 +191,7 @@ _OPENAI_NON_CHAT_TOKENS: Tuple[str, ...] = (
     "search-api",
 )
 _GEMINI_EXCLUDED_TOKENS: Tuple[str, ...] = ("embedding", "aqa", "imagen", "veo", "tts")
+_PUBLIC_GEMINI_EXCLUDED_TOKENS: Tuple[str, ...] = ("embedding", "aqa", "imagen", "veo", "tts", "nano-banana")
 _OPENROUTER_FLAGSHIP_PREFIXES: Tuple[str, ...] = (
     "anthropic/",
     "openai/",
@@ -201,6 +205,8 @@ _OPENROUTER_FLAGSHIP_PREFIXES: Tuple[str, ...] = (
 # In-memory 300s TTL cache for discovered model catalogs.
 # Keyed by (provider_id, effective_base_url, sha256(api_key)[:16]) — never stores raw API keys.
 _MODEL_CATALOG_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+# Single bounded in-memory 900s TTL cache for the unauthenticated public release directory.
+_PUBLIC_CATALOG_CACHE: Dict[str, Any] = {}
 
 router = APIRouter(prefix="/api/cad-agent", tags=["cad-agent"])
 
@@ -307,10 +313,17 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         id="anthropic",
         name="Anthropic Claude (Cloud)",
         kind="cloud",
-        default_model="claude-sonnet-4-6",
+        default_model="claude-sonnet-5-6",
         default_base_url="https://api.anthropic.com",
         requires_api_key=True,
-        models=("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"),
+        models=(
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+            "claude-haiku-5-5",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6",
+            "claude-haiku-4-5",
+        ),
     ),
     "google_gemini": ProviderSpec(
         id="google_gemini",
@@ -1531,6 +1544,110 @@ async def _fetch_bounded_json(
     return status, resp.json()
 
 
+async def _fetch_public_release_catalog(*, refresh: bool = False) -> list[Dict[str, Any]]:
+    """Fetch unauthenticated public model release entries from OpenRouter with 900s TTL cache.
+
+    Sends ZERO API keys and ZERO user headers, enforces `follow_redirects=False` and bounded
+    reads (`_MAX_MODEL_RESPONSE_BYTES`), and degrades gracefully to `[]` on any error.
+    """
+    if not refresh:
+        cached_entries = _PUBLIC_CATALOG_CACHE.get("entries")
+        fetched_epoch = float(_PUBLIC_CATALOG_CACHE.get("fetched_epoch") or 0.0)
+        if isinstance(cached_entries, list) and (time.time() - fetched_epoch) < _PUBLIC_CATALOG_TTL_S:
+            return [dict(e) for e in cached_entries if isinstance(e, dict)]
+
+    timeout = httpx.Timeout(connect=3.0, read=8.0, write=5.0, pool=3.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            status, payload_json = await _fetch_bounded_json(
+                client,
+                _PUBLIC_OPENROUTER_MODELS_URL,
+                headers=None,
+                max_bytes=_MAX_MODEL_RESPONSE_BYTES,
+            )
+            if status != 200 or not isinstance(payload_json, dict):
+                return []
+            raw_list = payload_json.get("data")
+            if not isinstance(raw_list, list):
+                return []
+            entries = [dict(e) for e in raw_list if isinstance(e, dict)]
+            if entries:
+                _PUBLIC_CATALOG_CACHE.clear()
+                _PUBLIC_CATALOG_CACHE["fetched_epoch"] = time.time()
+                _PUBLIC_CATALOG_CACHE["entries"] = entries
+            return entries
+    except Exception:
+        return []
+
+
+def _extract_public_anthropic_models(raw_entries: Sequence[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    """Normalize `anthropic/claude-*` public catalog entries into Anthropic release IDs sorted newest first."""
+    candidates: list[Tuple[int, int, Dict[str, Any]]] = []
+    seen: set[str] = set()
+    for idx, entry in enumerate(raw_entries):
+        if not isinstance(entry, dict):
+            continue
+        raw_id = str(entry.get("id") or "").strip()
+        if not raw_id.startswith("anthropic/claude-") or ":" in raw_id:
+            continue
+        slug = raw_id[len("anthropic/"):]
+        norm_id = re.sub(r"(?<=\d)\.(?=\d)", "-", slug)
+        raw_name = entry.get("name")
+        label = raw_name.removeprefix("Anthropic: ").strip() if isinstance(raw_name, str) else None
+        item = _sanitize_model_item(
+            norm_id,
+            label=label,
+            source="live",
+            created=entry.get("created"),
+        )
+        if item is not None:
+            candidates.append((int(item.get("created") or 0), -idx, item))
+    candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    out: list[Dict[str, Any]] = []
+    for _ts, _neg_idx, item in candidates:
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            out.append(item)
+            if len(out) >= 25:
+                break
+    return out
+
+
+def _extract_public_google_gemini_models(raw_entries: Sequence[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    """Normalize `google/gemini-*` public catalog entries sorted newest first (excluding non-chat models)."""
+    candidates: list[Tuple[int, int, Dict[str, Any]]] = []
+    seen: set[str] = set()
+    for idx, entry in enumerate(raw_entries):
+        if not isinstance(entry, dict):
+            continue
+        raw_id = str(entry.get("id") or "").strip()
+        low_id = raw_id.lower()
+        if not low_id.startswith("google/gemini-") or ":" in raw_id:
+            continue
+        if any(tok in low_id for tok in _PUBLIC_GEMINI_EXCLUDED_TOKENS):
+            continue
+        slug = raw_id[len("google/"):]
+        raw_name = entry.get("name")
+        label = raw_name.removeprefix("Google: ").strip() if isinstance(raw_name, str) else None
+        item = _sanitize_model_item(
+            slug,
+            label=label,
+            source="live",
+            created=entry.get("created"),
+        )
+        if item is not None:
+            candidates.append((int(item.get("created") or 0), -idx, item))
+    candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    out: list[Dict[str, Any]] = []
+    for _ts, _neg_idx, item in candidates:
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            out.append(item)
+            if len(out) >= 15:
+                break
+    return out
+
+
 async def _discover_provider_models(
     ai_provider: str,
     base_url: str,
@@ -1577,17 +1694,7 @@ async def _discover_provider_models(
             "model_ids": [m["id"] for m in merged],
         }
 
-    # Static / rolling-alias providers
-    if ai_provider == "claude_code":
-        return _response(
-            live=False,
-            cached=False,
-            needs_api_key=False,
-            fetched_at=_now_iso(),
-            note="Claude Code uses rolling model aliases (sonnet, opus, haiku, default).",
-            warning=None,
-            live_items=(),
-        )
+    # Static provider (no live discovery)
     if ai_provider == "external_agent":
         return _response(
             live=False,
@@ -1612,6 +1719,43 @@ async def _discover_provider_models(
                 warning=cached_entry["warning"],
                 live_items=cached_entry["items"],
             )
+
+    if ai_provider == "claude_code":
+        raw_catalog = await _fetch_public_release_catalog(refresh=refresh)
+        live_items = _extract_public_anthropic_models(raw_catalog)
+        fetched_at = _now_iso()
+        if live_items:
+            note = (
+                f"Fetched {len(live_items)} live Claude release(s) + rolling aliases "
+                "(opus/sonnet/haiku always track latest)."
+            )
+            _set_cached_model_entry(
+                ai_provider,
+                eff_url,
+                eff_key,
+                live=True,
+                items=live_items,
+                note=note,
+                fetched_at=fetched_at,
+            )
+            return _response(
+                live=True,
+                cached=False,
+                needs_api_key=False,
+                fetched_at=fetched_at,
+                note=note,
+                warning=None,
+                live_items=live_items,
+            )
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=False,
+            fetched_at=fetched_at,
+            note="Claude Code uses rolling model aliases (sonnet, opus, haiku, default).",
+            warning=None,
+            live_items=(),
+        )
 
     # Local CLI harness discovery
     if ai_provider == "opencode":
@@ -1649,9 +1793,67 @@ async def _discover_provider_models(
 
     if ai_provider == "t3_code":
         t3_bin = _find_t3_bin()
-        reachable, _cnt, live_items = await asyncio.to_thread(
-            _discover_t3_live_models_sync, t3_bin, include_status_fallback=False
+        oc_bin = _find_opencode_bin()
+        thread_task = (
+            asyncio.to_thread(_probe_t3_threads_sync, t3_bin, include_status_fallback=False)
+            if t3_bin
+            else None
         )
+        oc_task = asyncio.to_thread(_list_opencode_models_sync, oc_bin) if oc_bin else None
+        catalog_task = _fetch_public_release_catalog(refresh=refresh)
+
+        reachable = False
+        thread_items: list[Dict[str, Any]] = []
+        oc_models: list[str] = []
+        if thread_task is not None and oc_task is not None:
+            (reachable, _cnt, thread_items), oc_models, raw_catalog = await asyncio.gather(
+                thread_task, oc_task, catalog_task
+            )
+        elif thread_task is not None:
+            (reachable, _cnt, thread_items), raw_catalog = await asyncio.gather(thread_task, catalog_task)
+        elif oc_task is not None:
+            oc_models, raw_catalog = await asyncio.gather(oc_task, catalog_task)
+        else:
+            raw_catalog = await catalog_task
+
+        live_items: list[Dict[str, Any]] = []
+        seen_t3: set[str] = set()
+        # 1. Active thread models first
+        for item in thread_items:
+            if item["id"] not in seen_t3:
+                seen_t3.add(item["id"])
+                live_items.append(item)
+        # 2. Public Claude releases (claudeAgent:<slug>)
+        for anth_item in _extract_public_anthropic_models(raw_catalog):
+            prefixed = _sanitize_model_item(
+                f"claudeAgent:{anth_item['id']}",
+                label=anth_item.get("label"),
+                source="live",
+                group="claudeAgent",
+                created=anth_item.get("created"),
+            )
+            if prefixed is not None and prefixed["id"] not in seen_t3:
+                seen_t3.add(prefixed["id"])
+                live_items.append(prefixed)
+        # 3. Public Google Gemini releases (antigravity:<slug>)
+        for gem_item in _extract_public_google_gemini_models(raw_catalog):
+            prefixed = _sanitize_model_item(
+                f"antigravity:{gem_item['id']}",
+                label=gem_item.get("label"),
+                source="live",
+                group="antigravity",
+                created=gem_item.get("created"),
+            )
+            if prefixed is not None and prefixed["id"] not in seen_t3:
+                seen_t3.add(prefixed["id"])
+                live_items.append(prefixed)
+        # 4. Local OpenCode CLI models (opencode:<slug>, cap 30)
+        for slug in oc_models[:30]:
+            oc_item = _sanitize_model_item(f"opencode:{slug}", source="live", group="opencode")
+            if oc_item is not None and oc_item["id"] not in seen_t3:
+                seen_t3.add(oc_item["id"])
+                live_items.append(oc_item)
+
         fetched_at = _now_iso()
         is_live = bool(reachable or live_items)
         if is_live:

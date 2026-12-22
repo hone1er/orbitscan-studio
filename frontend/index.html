@@ -1336,6 +1336,37 @@
     .cad-model-chip.active {
       background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.58); color: var(--cyan);
     }
+    .model-combo { position: relative; display: flex; }
+    .model-combo > input { flex: 1; width: 100%; padding-right: 38px; }
+    button.model-combo-toggle {
+      position: absolute; right: 4px; top: 4px; bottom: 4px; width: 30px; min-height: 0;
+      padding: 0; border: none; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px;
+    }
+    button.model-combo-toggle:hover:not(:disabled) { color: var(--text); background: rgba(148, 163, 184, 0.14); }
+    button.model-combo-toggle[aria-expanded="true"] { color: var(--cyan); }
+    .model-menu {
+      position: fixed; z-index: 200; /* above open dialogs (100), below toasts (1000) */
+      overflow-y: auto; overscroll-behavior: contain; padding: 4px;
+      background: rgba(10, 15, 25, 0.98); border: 1px solid var(--border-hi); border-radius: 10px;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+    }
+    .model-menu[hidden] { display: none; }
+    .model-menu-option {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-items: center;
+      padding: 6px 9px; border-radius: 7px; cursor: pointer;
+    }
+    .model-menu-option:hover, .model-menu-option.active { background: rgba(56, 189, 248, 0.14); }
+    .model-menu-label { grid-column: 1; font-size: 12.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+    .model-menu-option[aria-selected="true"] .model-menu-label, .model-menu-option.custom .model-menu-label { color: var(--cyan); }
+    .model-menu-id {
+      grid-column: 1; font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .model-menu-tag {
+      grid-column: 2; grid-row: 1 / span 2; font-size: 9.5px; font-weight: 800; letter-spacing: 0.05em;
+      text-transform: uppercase; color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 999px; padding: 1px 6px;
+    }
+    .model-menu-empty { padding: 6px 9px; font-size: 11.5px; color: var(--muted); }
     .cad-annotate-card { max-width: 1080px; width: min(96vw, 1080px); }
     .cad-annotate-toolbar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -2403,7 +2434,11 @@
                 <span>Model</span>
                 <button type="button" id="btnDetectLocalModels" class="ghost sm" style="padding:2px 8px;font-size:11px;min-height:22px;">↻ Refresh Models</button>
               </label>
-              <input id="cadAiModel" list="cadAiModelList" placeholder="Pick a live model or type any model ID…" aria-label="AI Model Name" autocomplete="off" spellcheck="false" />
+              <div class="model-combo">
+                <input id="cadAiModel" placeholder="Pick a live model or type any model ID…" aria-label="AI Model Name" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cadAiModelMenu" />
+                <button type="button" id="btnCadModelMenu" class="model-combo-toggle" tabindex="-1" aria-label="Show all models" aria-controls="cadAiModelMenu" aria-expanded="false">▾</button>
+              </div>
+              <div id="cadAiModelMenu" class="model-menu" role="listbox" aria-label="AI models" hidden></div>
               <datalist id="cadAiModelList"></datalist>
               <div id="cadModelQuickChips" class="cad-model-chips"></div>
             </div>
@@ -3620,7 +3655,11 @@
                 <span>AI Model</span>
                 <button type="button" id="btnOnboardRefreshModels" class="ghost sm" style="padding:2px 8px;font-size:11px;min-height:22px;">↻ Refresh Models</button>
               </label>
-              <input id="onboardAiModel" list="onboardAiModelList" placeholder="Pick a live model or type any model ID…" aria-label="Onboarding AI Model" autocomplete="off" spellcheck="false" />
+              <div class="model-combo">
+                <input id="onboardAiModel" placeholder="Pick a live model or type any model ID…" aria-label="Onboarding AI Model" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="onboardAiModelMenu" />
+                <button type="button" id="btnOnboardModelMenu" class="model-combo-toggle" tabindex="-1" aria-label="Show all models" aria-controls="onboardAiModelMenu" aria-expanded="false">▾</button>
+              </div>
+              <div id="onboardAiModelMenu" class="model-menu" role="listbox" aria-label="Onboarding AI models" hidden></div>
               <datalist id="onboardAiModelList"></datalist>
               <div id="onboardModelQuickChips" class="cad-model-chips"></div>
               <div id="onboardModelDiscoveryStatus" style="font-size:11.5px;color:var(--muted);display:none;"></div>
@@ -5079,6 +5118,9 @@
     }
 
     /** One orbitable STL viewport. Each instance owns its scene, mesh, caliper points and GPU resources. */
+    // Matte satin: reads curvature without going dark (there is no environment map to reflect)
+    const MESH_SURFACE = { metalness: 0.04, roughness: 0.58 };
+
     function createOrbit3DViewport({
       containerId, statusId, readoutId, measureBtnId, clearBtnId, emptyOverlayId = null,
       meshColor, emptyStatus, measureHint,
@@ -5181,7 +5223,7 @@
         const behind = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 }; // so equal surfaces don't count
         const depthOnly = { colorWrite: false };
         const added = { stencilWrite: true, stencilRef: 1 };
-        const surface = { metalness: 0.14, roughness: 0.4 };
+        const surface = MESH_SURFACE;
         const layers = [
           // 1. The old model's depth. 2. Mark where the new model is in front of it.
           [activeMesh.geometry, new THREE.MeshBasicMaterial(depthOnly)],
@@ -5259,6 +5301,9 @@
           return;
         }
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
+        renderer.shadowMap.enabled = false; // no cast shadows: every side of the part stays readable
         container.prepend(renderer.domElement);
 
         scene = new THREE.Scene();
@@ -5271,11 +5316,24 @@
         grid.renderOrder = 10; // after showChanges() has drawn its layers
         measureGroup = new THREE.Group();
         measureGroup.renderOrder = 10;
-        const dir1 = new THREE.DirectionalLight(0xffffff, 1.0);
-        dir1.position.set(120, 200, 150);
-        const dir2 = new THREE.DirectionalLight(0x38bdf8, 0.45);
-        dir2.position.set(-140, 80, -120);
-        scene.add(grid, measureGroup, new THREE.AmbientLight(0xffffff, 0.78), dir1, dir2);
+        // Lights ride with the camera, so whichever side you orbit to is lit like the front
+        const hemi = new THREE.HemisphereLight(0xf8fafc, 0xdbeafe, 0.95); // bright ground: no black undersides
+        const ambient = new THREE.AmbientLight(0xffffff, 0.35);
+
+        const camKey = new THREE.DirectionalLight(0xffffff, 1.65);
+        camKey.position.set(0.55, 0.65, 1.0);
+        camKey.target.position.set(0, 0, 0);
+
+        const camFill = new THREE.DirectionalLight(0xe0f2fe, 0.75);
+        camFill.position.set(-0.75, -0.45, 0.85);
+        camFill.target.position.set(0, 0, 0);
+
+        const camRim = new THREE.DirectionalLight(0xf8fafc, 0.50);
+        camRim.position.set(-0.35, 0.85, -0.6);
+        camRim.target.position.set(0, 0, 0);
+
+        camera.add(camKey, camKey.target, camFill, camFill.target, camRim, camRim.target);
+        scene.add(camera, grid, measureGroup, hemi, ambient);
 
         raycaster = new THREE.Raycaster();
         renderer.domElement.addEventListener("pointerdown", addMeasurePoint);
@@ -5332,7 +5390,7 @@
             geom.computeVertexNormals();
 
             activeMesh = new THREE.Mesh(
-              geom, new THREE.MeshStandardMaterial({ color: meshColor, metalness: 0.14, roughness: 0.4 })
+              geom, new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor })
             );
             scene.add(activeMesh);
 
@@ -12790,10 +12848,12 @@
       cad: {
         provider: "cadAiProvider", input: "cadAiModel", list: "cadAiModelList", chips: "cadModelQuickChips",
         status: "cadLocalDiscoveryStatus", key: "cadAiApiKey", baseUrl: "cadAiBaseUrl", refresh: "btnDetectLocalModels",
+        menu: "cadAiModelMenu", toggle: "btnCadModelMenu",
       },
       onboard: {
         provider: "onboardAiProvider", input: "onboardAiModel", list: "onboardAiModelList", chips: "onboardModelQuickChips",
         status: "onboardModelDiscoveryStatus", key: "onboardAiApiKey", baseUrl: "", refresh: "btnOnboardRefreshModels",
+        menu: "onboardAiModelMenu", toggle: "btnOnboardModelMenu",
       },
     };
     // Keyed by provider for the saved config, or "provider::baseUrl" for unsaved drafts:
@@ -12811,7 +12871,7 @@
     function providerSupportsDiscovery(provId) {
       const meta = providerMeta(provId);
       if (meta && typeof meta.supports_live_discovery === "boolean") return meta.supports_live_discovery;
-      return Boolean(provId) && provId !== "claude_code" && provId !== "external_agent";
+      return Boolean(provId) && provId !== "external_agent";
     }
 
     /** The key typed into a picker's form, only for cloud providers (never a hidden field's leftover). */
@@ -12937,7 +12997,7 @@
     /** Up to 8 quick picks: the active model, recent ones, then the top live (or default) models. */
     function modelChipPicks(provId, current, choices) {
       const live = choices.filter(c => c.source === "live");
-      const ids = normalizeModelItems(current ? [current] : [], recentModelsFor(provId), live.length ? live : choices);
+      const ids = normalizeModelItems(current ? [current] : [], recentModelsFor(provId), live, choices);
       return ids.slice(0, 8).map(p => choices.find(c => c.id === p.id) || p);
     }
 
@@ -13100,6 +13160,7 @@
       setModelStatus(surface, modelSurfaceLoading[surface] && modelSurfaceLoading[surface] === provId
         ? `Fetching models from ${providerSourceName(provId)}…`
         : describeModelDiscovery(provId, modelEntryFor(provId, cacheKey), apiKey));
+      if (modelMenuState[surface]?.open) renderModelMenu(surface);
     }
 
     /** Ask the server for this picker's live model list without blocking the form. */
@@ -13135,6 +13196,192 @@
         setModelStatus(surface, `Couldn't load models (${err.message}) · Type any model ID`);
         return null;
       }
+    }
+
+    // -----------------------------------------------------------------------
+    // MODEL COMBOBOX: the full list on open (a native <datalist> hides everything
+    // that doesn't match what is already typed), filtering as you type
+    // -----------------------------------------------------------------------
+    const MODEL_SOURCE_TAGS = { live: "Live", alias: "Latest", recent: "Recent" };
+    const modelMenuState = { cad: { open: false, filter: "", active: -1, items: [] }, onboard: { open: false, filter: "", active: -1, items: [] } };
+
+    function modelMenuEls(surface) {
+      const s = MODEL_SURFACES[surface];
+      return {
+        input: document.getElementById(s.input),
+        menu: document.getElementById(s.menu),
+        toggle: document.getElementById(s.toggle),
+      };
+    }
+
+    /** Menu rows for a filter: matches on the id or its label; a typed id that isn't listed can be used as-is. */
+    function modelMenuItems(surface, filter) {
+      const { provId, cacheKey } = modelSurfaceDraft(surface);
+      const choices = modelChoicesFor(provId, cacheKey);
+      const recent = recentModelsFor(provId);
+      const needle = String(filter || "").trim().toLowerCase();
+      const rows = choices
+        .map(c => ({
+          id: c.id,
+          label: formatModelLabel(c.id, c.label),
+          tag: MODEL_SOURCE_TAGS[c.source] || (recent.includes(c.id) ? "Recent" : ""),
+        }))
+        .filter(r => !needle || r.id.toLowerCase().includes(needle) || r.label.toLowerCase().includes(needle));
+      const typed = (modelMenuEls(surface).input?.value || "").trim();
+      if (typed && !choices.some(c => c.id === typed)) rows.push({ id: typed, label: `Use custom model: ${typed}`, tag: "", custom: true });
+      return rows;
+    }
+
+    function placeModelMenu(surface) {
+      const { input, menu } = modelMenuEls(surface);
+      const anchor = input?.parentElement || input;
+      if (!anchor || !menu || typeof anchor.getBoundingClientRect !== "function") return;
+      const r = anchor.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > window.innerHeight) { closeModelMenu(surface); return; } // scrolled away
+      const below = window.innerHeight - r.bottom - 8;
+      const above = r.top - 8;
+      const up = below < 200 && above > below;
+      const width = Math.max(r.width, 260);
+      menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
+      menu.style.width = `${Math.min(width, window.innerWidth - 16)}px`;
+      menu.style.maxHeight = `${Math.max(120, Math.min(320, up ? above : below))}px`;
+      menu.style.top = up ? "" : `${r.bottom + 4}px`;
+      menu.style.bottom = up ? `${window.innerHeight - r.top + 4}px` : "";
+    }
+
+    function renderModelMenu(surface) {
+      const st = modelMenuState[surface];
+      const { input, menu } = modelMenuEls(surface);
+      if (!menu) return;
+      st.items = modelMenuItems(surface, st.filter);
+      if (st.active >= st.items.length) st.active = st.items.length - 1;
+      const cur = (input?.value || "").trim();
+      const rows = st.items.map((item, i) => {
+        const row = document.createElement("div");
+        row.id = `${menu.id}-opt-${i}`;
+        row.className = "model-menu-option" + (item.custom ? " custom" : "") + (i === st.active ? " active" : "");
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(item.id === cur));
+        const name = document.createElement("span");
+        name.className = "model-menu-label";
+        name.textContent = item.label;
+        row.appendChild(name);
+        if (!item.custom) {
+          const id = document.createElement("span");
+          id.className = "model-menu-id";
+          id.textContent = item.id;
+          row.appendChild(id);
+        }
+        if (item.tag) {
+          const tag = document.createElement("span");
+          tag.className = "model-menu-tag";
+          tag.textContent = item.tag;
+          row.appendChild(tag);
+        }
+        // mousedown, not click: the input keeps focus, so its blur can't close the menu first
+        row.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          chooseModelFromMenu(surface, item.id);
+        });
+        return row;
+      });
+      if (!st.items.length || (st.items.length === 1 && st.items[0].custom)) {
+        const empty = document.createElement("div");
+        empty.className = "model-menu-empty";
+        empty.textContent = st.filter ? "No listed model matches" : "No models listed yet · type any model ID";
+        rows.unshift(empty);
+      }
+      menu.replaceChildren(...rows);
+      if (input) {
+        if (st.active >= 0) input.setAttribute("aria-activedescendant", `${menu.id}-opt-${st.active}`);
+        else input.removeAttribute("aria-activedescendant");
+      }
+      const activeRow = st.active >= 0 ? menu.children[rows.length - st.items.length + st.active] : null;
+      activeRow?.scrollIntoView?.({ block: "nearest" });
+    }
+
+    function setModelMenuExpanded(surface, open) {
+      const { input, menu, toggle } = modelMenuEls(surface);
+      modelMenuState[surface].open = open;
+      if (menu) menu.hidden = !open;
+      input?.setAttribute("aria-expanded", String(open));
+      toggle?.setAttribute("aria-expanded", String(open));
+    }
+
+    /** Open the menu; with no filter it lists every model for the provider, whatever the field holds. */
+    function openModelMenu(surface, { filter = "" } = {}) {
+      const st = modelMenuState[surface];
+      st.filter = filter;
+      st.active = -1;
+      setModelMenuExpanded(surface, true);
+      renderModelMenu(surface);
+      placeModelMenu(surface);
+    }
+
+    function closeModelMenu(surface) {
+      if (!modelMenuState[surface].open) return;
+      setModelMenuExpanded(surface, false);
+      modelMenuState[surface].active = -1;
+      modelMenuEls(surface).input?.removeAttribute("aria-activedescendant");
+    }
+
+    function chooseModelFromMenu(surface, id) {
+      const { input } = modelMenuEls(surface);
+      cadConnectorFormDirty = true;
+      if (input) input.value = id;
+      closeModelMenu(surface);
+      markActiveModelChip(surface);
+    }
+
+    function handleModelMenuKey(surface, e) {
+      const st = modelMenuState[surface];
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!st.open) openModelMenu(surface);
+        const n = st.items.length;
+        if (!n) return;
+        st.active = e.key === "ArrowDown" ? Math.min(st.active + 1, n - 1) : Math.max(st.active - 1, 0);
+        renderModelMenu(surface);
+      } else if (e.key === "Enter" && st.open) {
+        e.preventDefault();
+        if (st.active >= 0 && st.items[st.active]) chooseModelFromMenu(surface, st.items[st.active].id);
+        else closeModelMenu(surface);
+      } else if (e.key === "Escape" && st.open) {
+        e.preventDefault();
+        e.stopPropagation(); // close the menu, not the dialog around it
+        closeModelMenu(surface);
+      } else if (e.key === "Tab") {
+        closeModelMenu(surface);
+      }
+    }
+
+    function initModelCombobox(surface) {
+      const { input, menu, toggle } = modelMenuEls(surface);
+      if (!input || !menu) return;
+      // Live in <body>: panels and the setup dialog clip (overflow) or re-anchor (backdrop-filter) fixed children
+      if (menu.parentElement !== document.body) document.body.appendChild(menu);
+      input.addEventListener("focus", () => openModelMenu(surface));
+      input.addEventListener("input", () => openModelMenu(surface, { filter: input.value }));
+      input.addEventListener("keydown", (e) => handleModelMenuKey(surface, e));
+      input.addEventListener("blur", () => closeModelMenu(surface));
+      toggle?.addEventListener("mousedown", (e) => e.preventDefault());
+      toggle?.addEventListener("click", () => {
+        if (modelMenuState[surface].open) {
+          closeModelMenu(surface);
+          return;
+        }
+        openModelMenu(surface);
+        if (document.activeElement !== input) input.focus();
+      });
+      document.addEventListener("mousedown", (e) => {
+        if (!modelMenuState[surface].open) return;
+        const t = e.target;
+        if (menu.contains(t) || t === input || (toggle && toggle.contains(t))) return;
+        closeModelMenu(surface);
+      }, true);
+      const follow = () => { if (modelMenuState[surface].open) placeModelMenu(surface); };
+      window.addEventListener("resize", follow);
+      window.addEventListener("scroll", follow, true);
     }
 
     let cachedLocalModels = null;
@@ -13436,6 +13683,7 @@
         markActiveModelChip("onboard");
       });
     });
+    initModelCombobox("onboard");
     document.getElementById("btnOnboardRefreshModels")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", () => refreshModelSurface("onboard", { force: true })));
     document.getElementById("onboardAiApiKey")?.addEventListener("input", () => {
@@ -13660,6 +13908,7 @@
     ["cadAiModel", "cadAiBaseUrl", "cadAiApiKey", "cadMcpUrl"].forEach(id => {
       document.getElementById(id)?.addEventListener("input", () => { cadConnectorFormDirty = true; });
     });
+    initModelCombobox("cad");
     ["input", "change"].forEach(type => {
       document.getElementById("cadAiModel")?.addEventListener(type, () => markActiveModelChip("cad"));
       document.getElementById("cadAiApiKey")?.addEventListener(type, noteKeyOrigin);
