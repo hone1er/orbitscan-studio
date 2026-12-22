@@ -5454,15 +5454,19 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     )
 
     if will_build:
-        recon_job = await _launch_reconstruction_job(
-            session_id,
-            {
-                "detail": state.get("detail") or "full",
-                "sensitivity": "high",
-                "cpu_mode": state.get("cpu_mode"),
-            },
-            preloaded_data=data,
-        )
+        recon_payload = {
+            "detail": state.get("detail") or "full",
+            "sensitivity": "high",
+            "cpu_mode": state.get("cpu_mode"),
+        }
+        if start_reconstruction is _DEFAULT_START_RECONSTRUCTION:
+            recon_job = await _launch_reconstruction_job(
+                session_id,
+                recon_payload,
+                preloaded_data=data,
+            )
+        else:
+            recon_job = await start_reconstruction(session_id, recon_payload)
         return {**state, "reconstruction": recon_job}
 
     return state
@@ -6278,6 +6282,9 @@ async def _launch_reconstruction_job(
 @app.post("/api/sessions/{session_id}/reconstruct")
 async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
     return await _launch_reconstruction_job(session_id, payload)
+
+
+_DEFAULT_START_RECONSTRUCTION = start_reconstruction
 
 
 @app.post("/api/sessions/{session_id}/reconstruct/cancel")

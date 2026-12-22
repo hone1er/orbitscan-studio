@@ -153,7 +153,7 @@ def test_manual_arm_start_on_unhomed_stepper_and_multi_ring_stepping(
         assert paused1["ring_completed_shots"] == 6
         assert paused1["completed_shots"] == 6
         assert paused1["total_shots"] == 6
-        assert paused1["next_suggested_deg"] == 40.0
+        assert paused1["next_suggested_deg"] == 30.0
         assert "Ring 1 Complete — Move Arm" in paused1["message"]
         # Reconstruction MUST NOT trigger early while paused!
         assert recon_calls == []
@@ -200,7 +200,7 @@ def test_manual_arm_start_on_unhomed_stepper_and_multi_ring_stepping(
         assert paused2["ring_completed_shots"] == 6
         assert paused2["completed_shots"] == 12
         assert paused2["captured_photos"] == 6
-        assert paused2["next_suggested_deg"] == 58.0
+        assert paused2["next_suggested_deg"] == 46.0
         assert [tt for tt, _arm in moves] == [405.0, 465.0, 525.0, 585.0, 645.0, 705.0, 765.0]
         assert home_calls == []
         assert all(arm is None for _tt, arm in moves)
@@ -212,7 +212,8 @@ def test_manual_arm_start_on_unhomed_stepper_and_multi_ring_stepping(
         assert r3.status_code == 200
         paused3 = _wait_for_status(client, sid, ("waiting_for_arm",))
         assert paused3["ring_index"] == 3
-        assert paused3["next_suggested_deg"] is None
+        assert paused3["next_suggested_deg"] == 62.0
+        assert server._manual_arm_next_suggested_deg(4, None) is None
         assert [tt for tt, _arm in moves] == [35300.0, 35240.0, 35180.0, 35120.0, 35060.0, 35000.0, 34940.0]
         assert home_calls == []
 

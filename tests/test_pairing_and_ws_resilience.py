@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional
 import urllib.parse
@@ -484,40 +485,52 @@ def test_broadcast_closes_dead_sockets_and_serializes_writes(monkeypatch: pytest
 def test_clock_ping_skips_network_probe_during_active_autoscan(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
     refresh_calls: List[float] = []
+    refresh_seen = threading.Event()
+    orig_auto_scans = dict(hub.auto_scans)
+    hub.auto_scans.clear()
 
     def _spy_refresh(max_age_s: float = 30.0) -> None:
         refresh_calls.append(max_age_s)
+        refresh_seen.set()
 
     monkeypatch.setattr(hub, "refresh_network_soon", _spy_refresh)
 
-    with TestClient(app) as client:
-        sid = client.post("/api/sessions", json={"name": "Throttle Test"}).json()["id"]
-        try:
-            with client.websocket_connect(f"/ws/{sid}?role=single") as phone:
-                phone.send_json({"type": "hello"})
-                # Drain hello replies
-                for _ in range(4):
-                    if phone.receive_json().get("type") == "studio_hello":
-                        break
+    try:
+        with TestClient(app) as client:
+            sid = client.post("/api/sessions", json={"name": "Throttle Test"}).json()["id"]
+            try:
+                with client.websocket_connect(f"/ws/{sid}?role=single") as phone:
+                    phone.send_json({"type": "hello"})
+                    # Drain hello replies
+                    for _ in range(4):
+                        if phone.receive_json().get("type") == "studio_hello":
+                            break
 
-                # While auto-scan is active, clock_ping MUST NOT invoke refresh_network_soon
-                hub.auto_scans[sid] = {"status": "running"}
-                phone.send_json({"type": "clock_ping", "t0": 100.0})
-                for _ in range(4):
-                    if phone.receive_json().get("type") == "clock_pong":
-                        break
-                assert refresh_calls == []
+                    # While auto-scan is active, clock_ping MUST NOT invoke refresh_network_soon.
+                    # Send two sequential pings so receiving the second pong proves the server
+                    # finished executing the post-pong block of the first ping.
+                    hub.auto_scans[sid] = {"status": "running"}
+                    for t0 in (100.0, 101.0):
+                        phone.send_json({"type": "clock_ping", "t0": t0})
+                        for _ in range(4):
+                            if phone.receive_json().get("type") == "clock_pong":
+                                break
+                    assert refresh_calls == []
 
-                # Once auto-scan finishes, clock_ping calls refresh_network_soon with 30.0s throttle
+                    # Once auto-scan finishes, clock_ping calls refresh_network_soon with 30.0s throttle
+                    hub.auto_scans.pop(sid, None)
+                    phone.send_json({"type": "clock_ping", "t0": 200.0})
+                    for _ in range(4):
+                        if phone.receive_json().get("type") == "clock_pong":
+                            break
+                    assert refresh_seen.wait(timeout=1.0)
+                    assert refresh_calls == [30.0]
+            finally:
                 hub.auto_scans.pop(sid, None)
-                phone.send_json({"type": "clock_ping", "t0": 200.0})
-                for _ in range(4):
-                    if phone.receive_json().get("type") == "clock_pong":
-                        break
-                assert refresh_calls == [30.0]
-        finally:
-            hub.auto_scans.pop(sid, None)
-            shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+                shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+    finally:
+        hub.auto_scans.clear()
+        hub.auto_scans.update(orig_auto_scans)
 
 
 # ---------------------------------------------------------------------------
