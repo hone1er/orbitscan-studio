@@ -990,11 +990,24 @@
     }
     .cad-live-banner.show { display: flex; }
     .cad-live-telemetry { font-size: 11.5px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
-    .cad-handoff-card, .cad-exec-notice {
+    .cad-handoff-card, .cad-exec-notice, .cad-usage-limit-card {
       display: flex; flex-direction: column; gap: 7px; padding: 12px 14px; border-radius: 12px;
       border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08);
     }
-    .cad-handoff-card[hidden], .cad-exec-notice[hidden], .cad-live-telemetry[hidden] { display: none; }
+    .cad-handoff-card[hidden], .cad-exec-notice[hidden], .cad-usage-limit-card[hidden], .cad-live-telemetry[hidden] { display: none; }
+    .cad-resume-form { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+    .cad-resume-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .cad-resume-chips:empty { display: none; }
+    .cad-resume-chip {
+      padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--input); color: var(--muted);
+      cursor: pointer; transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .cad-resume-chip:hover { border-color: var(--border-hi); color: var(--text); }
+    .cad-resume-chip[aria-pressed="true"],
+    .cad-resume-chip.active {
+      background: rgba(34, 211, 238, 0.16); border-color: var(--cyan); color: var(--cyan);
+    }
     .cad-handoff-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .cad-handoff-title { font-weight: 800; font-size: 13px; color: var(--text); }
     .cad-handoff-text { font-size: 12px; color: var(--text); line-height: 1.5; }
@@ -1041,6 +1054,7 @@
     }
     .cad-stage-node.done { border-color: rgba(16, 185, 129, 0.42); background: rgba(16, 185, 129, 0.1); color: #34d399; }
     .cad-stage-node.active { border-color: rgba(34, 211, 238, 0.55); background: rgba(34, 211, 238, 0.12); color: var(--cyan); }
+    .cad-stage-node.paused { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.14); color: #fbbf24; }
     .cad-stage-node.error { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
     .cad-preview-wrap {
       position: relative; border-radius: 11px; overflow: hidden;
@@ -2772,6 +2786,37 @@
               <div id="cadHandoffActions" class="cad-handoff-actions"></div>
               <div id="cadHandoffNote" class="cad-handoff-note" hidden></div>
               <code id="cadHandoffCommand" class="ext-code cad-handoff-cmd" hidden></code>
+            </div>
+
+            <div id="cadUsageLimitCard" class="cad-usage-limit-card" role="region" aria-label="Usage limit paused — switch model to continue" hidden>
+              <div class="cad-handoff-head">
+                <span id="cadUsageLimitBadge" class="badge b-warn">USAGE LIMIT REACHED</span>
+                <span id="cadUsageLimitTitle" class="cad-handoff-title"></span>
+              </div>
+              <div id="cadUsageLimitText" class="cad-handoff-text"></div>
+              <div id="cadUsageLimitMeta" class="cad-handoff-detail" hidden></div>
+              <div id="cadUsageLimitReason" class="cad-handoff-note" hidden></div>
+              <div class="cad-resume-form">
+                <div class="field-grid-2">
+                  <div class="field" style="gap:4px;">
+                    <label for="cadResumeProvider">Switch Provider</label>
+                    <select id="cadResumeProvider" aria-label="Provider to continue CAD rebuild"></select>
+                  </div>
+                  <div class="field" style="gap:4px;">
+                    <label for="cadResumeModel">Alternate Model</label>
+                    <input id="cadResumeModel" type="text" autocomplete="off" spellcheck="false" placeholder="Choose a chip below or type any model ID" aria-label="Alternate model to continue CAD rebuild" />
+                  </div>
+                </div>
+                <div id="cadResumeModelChips" class="cad-resume-chips" role="group" aria-label="Suggested alternate models"></div>
+                <div class="field" style="gap:4px;">
+                  <input id="cadResumeNote" type="text" maxlength="500" placeholder="Optional note for the new model (leave blank to continue automatically)" aria-label="Optional note for the new model" />
+                </div>
+                <div id="cadResumeExecNote" class="cad-handoff-note" hidden></div>
+                <div id="cadResumeError" class="cad-inline-error" role="alert" hidden></div>
+                <div class="cad-handoff-actions">
+                  <button type="button" id="btnCadResumeContinue" class="sm emerald">▶ Continue with This Model</button>
+                </div>
+              </div>
             </div>
 
             <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
@@ -4960,6 +5005,7 @@
       document.getElementById("cadLiveBanner")?.classList.remove("show");
       stopCadLiveTicker();
       renderCadHandoffCard(null);
+      if (typeof renderCadUsageLimitCard === "function") renderCadUsageLimitCard(null);
       document.getElementById("viewportRevisingBadge").style.display = "none";
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
@@ -14095,10 +14141,16 @@
       };
       const stageKey = String(stage || status || "").toLowerCase();
       const statusKey = String(status || "").toLowerCase();
-      const isWaitingAgent = statusKey === "handoff_ready" || statusKey === "waiting_for_agent" || Boolean(job?.waiting_for_agent);
-      const isQaHeld = (statusKey === "completed" || statusKey === "failed") && job && job.promoted === false && job.deviation;
-      const curIdx = isWaitingAgent ? 1 : (stageMap[stageKey] ?? -1);
-      const isErr = ["error", "failed"].includes(statusKey);
+      const isUsagePaused = typeof isCadUsageLimitPaused === "function"
+        ? isCadUsageLimitPaused(job)
+        : (statusKey === "paused" && String(job?.pause_reason || "").toLowerCase() === "usage_limit");
+      const isPaused = statusKey === "paused" || isUsagePaused;
+      const isWaitingAgent = !isPaused && (statusKey === "handoff_ready" || statusKey === "waiting_for_agent" || Boolean(job?.waiting_for_agent));
+      const isQaHeld = !isPaused && (statusKey === "completed" || statusKey === "failed") && job && job.promoted === false && job.deviation;
+      const prevStageKey = String(job?.usage_limit?.previous_stage || "").toLowerCase();
+      const effectiveStageKey = isPaused && prevStageKey && stageMap[prevStageKey] !== undefined ? prevStageKey : stageKey;
+      const curIdx = isWaitingAgent ? 1 : (stageMap[effectiveStageKey] ?? (isPaused ? 1 : -1));
+      const isErr = !isPaused && ["error", "failed"].includes(statusKey);
       // R6 Blocker #3 & R7 Medium #3: Stage 4 (Indep. Review) and Stage 5 (Verified Export) MUST reflect real review/bundle verdicts
       // and NEVER stay spinning as "active" once a job is completed!
       const hasReviewMeta = job && (job.review_verdict !== undefined || job.review_passed !== undefined);
@@ -14107,8 +14159,8 @@
       const exportVerified = hasBundleMeta
         ? Boolean(job.verified_export ?? (job.promoted && job.bundle_verified && reviewPassed))
         : (job ? job.promoted !== false : true);
-      const isCompleted = !isWaitingAgent && !isQaHeld && statusKey === "completed" && (stageKey === "done" || curIdx >= 5);
-      const isPartialDone = statusKey === "done" && curIdx >= 0 && curIdx < 4;
+      const isCompleted = !isWaitingAgent && !isQaHeld && !isPaused && statusKey === "completed" && (stageKey === "done" || curIdx >= 5);
+      const isPartialDone = !isPaused && statusKey === "done" && curIdx >= 0 && curIdx < 4;
       document.querySelectorAll("#cadStageTrack .cad-stage-node").forEach((node, idx) => {
         node.className = "cad-stage-node";
         if (isCompleted) {
@@ -14122,6 +14174,13 @@
         } else if (isQaHeld) {
           if (idx < 2) node.classList.add("done");
           else if (idx === 2) node.classList.add("error");
+        } else if (isPaused) {
+          const pausedIdx = Math.max(0, Math.min(4, curIdx));
+          if (idx < pausedIdx) node.classList.add("done");
+          else if (idx === pausedIdx) {
+            node.classList.add("active");
+            node.classList.add("paused");
+          }
         } else if (isWaitingAgent) {
           if (idx === 0) node.classList.add("done");
           else if (idx === 1) node.classList.add("active");
@@ -14177,6 +14236,34 @@
     };
     const CAD_ACTIVE_STATUSES = new Set(["queued", "running", "waiting_input"]);
     const CAD_STILL_RUNNING_AFTER_S = 20;
+    const CAD_USAGE_LIMIT_RE = /rate[\s_-]*limit|usage[\s_-]*limit|hit your limit|quota exceeded|insufficient_quota|429/i;
+    const CAD_RESUME_FALLBACK_PROVIDERS = [
+      { id: "claude_code", name: "Claude Code CLI (Direct)" },
+      { id: "opencode", name: "OpenCode CLI (Direct)" },
+      { id: "t3_code", name: "T3 Code Harness" },
+      { id: "ollama", name: "Ollama (Local)" },
+      { id: "lmstudio", name: "LM Studio (Local)" },
+      { id: "llamacpp_vllm", name: "llama.cpp / vLLM (Local)" },
+      { id: "openai", name: "OpenAI" },
+      { id: "anthropic", name: "Anthropic Claude" },
+      { id: "google_gemini", name: "Google Gemini" },
+      { id: "openrouter", name: "OpenRouter" },
+      { id: "custom_openai", name: "Custom OpenAI-Compatible (HTTPS)" },
+    ];
+    let cadUsageLimitState = { jobId: null, job: null, userEdited: false, submitting: false };
+    let cadResumeModelSeq = 0;
+
+    function isCadUsageLimitPaused(job) {
+      if (!job || typeof job !== "object") return false;
+      const st = String(job.status || "").toLowerCase();
+      const reason = String(job.pause_reason || "").toLowerCase();
+      if (st === "paused" && reason === "usage_limit") return true;
+      if (st === "failed") {
+        if (job.usage_limit && typeof job.usage_limit === "object") return true;
+        if (CAD_USAGE_LIMIT_RE.test(String(job.error || ""))) return true;
+      }
+      return false;
+    }
 
     function cadAgentName(provId) {
       return CAD_AGENT_NAMES[provId] || providerMeta(provId)?.name || provId || "AI Agent";
@@ -14188,6 +14275,7 @@
 
     /** Why a job is waiting instead of building, or "" when it isn't waiting. */
     function cadHandoffReason(job) {
+      if (isCadUsageLimitPaused(job)) return "";
       const st = String(job?.status || "").toLowerCase();
       if (st !== "handoff_ready" && st !== "waiting_for_agent") return "";
       const told = String(job.handoff_reason || "");
@@ -14209,12 +14297,15 @@
     }
 
     function isCadJobLive(job) {
+      if (isCadUsageLimitPaused(job)) return false;
       const st = String(job?.status || "").toLowerCase();
       return st === "running" || (job?.process_alive === true && CAD_ACTIVE_STATUSES.has(st));
     }
 
     function cadJobBadge(job) {
       const st = String(job?.status || "running").toLowerCase();
+      if (isCadUsageLimitPaused(job)) return { cls: "b-warn", text: "USAGE LIMIT — PAUSED" };
+      if (st === "paused") return { cls: "b-warn", text: "PAUSED" };
       const reason = cadHandoffReason(job);
       if (reason) return { cls: CAD_HANDOFF_REASONS[reason].cls, text: CAD_HANDOFF_REASONS[reason].badge };
       if (st === "completed" && job.promoted === false) return { cls: "b-reject", text: "QA HELD (FAIL)" };
@@ -14495,6 +14586,379 @@
       }
     }
 
+    function runnableResumeProviders() {
+      const fromStatus = Array.isArray(cadAgentStatus?.providers)
+        ? cadAgentStatus.providers.filter(p => p && p.id && p.id !== "external_agent")
+        : [];
+      if (fromStatus.length) {
+        return fromStatus.map(p => ({ id: String(p.id), name: String(p.name || cadAgentName(p.id)) }));
+      }
+      const sel = document.getElementById("cadAiProvider");
+      const fromSelect = sel && typeof sel.querySelectorAll === "function"
+        ? Array.from(sel.querySelectorAll("option"))
+            .filter(o => o.value && o.value !== "external_agent")
+            .map(o => ({ id: String(o.value), name: String(o.textContent || o.value).trim() }))
+        : [];
+      return fromSelect.length ? fromSelect : CAD_RESUME_FALLBACK_PROVIDERS;
+    }
+
+    /** Rank alternate models for resuming after a usage limit, never pre-picking the exhausted model. */
+    function rankResumeAlternateModels(provId, rawChoices, exhaustedProvider, exhaustedModel) {
+      const pid = String(provId || "").toLowerCase();
+      const exProv = String(exhaustedProvider || "").toLowerCase();
+      const exModel = String(exhaustedModel || "").trim().toLowerCase();
+      const seen = new Set();
+      const items = [];
+      (Array.isArray(rawChoices) ? rawChoices : []).forEach(raw => {
+        const obj = typeof raw === "string" ? { id: raw, label: "" } : (raw && typeof raw === "object" ? raw : null);
+        const id = String(obj?.id || "").trim();
+        if (!id) return;
+        const lower = id.toLowerCase();
+        if (seen.has(lower)) return;
+        if (exProv && pid === exProv && exModel && lower === exModel) return;
+        seen.add(lower);
+        items.push({ id, label: typeof obj.label === "string" ? obj.label : "" });
+      });
+
+      if (pid === "claude_code" && /opus/i.test(exModel)) {
+        ["sonnet", "haiku"].forEach(alias => {
+          if (!seen.has(alias) && alias !== exModel) {
+            seen.add(alias);
+            items.push({ id: alias, label: "" });
+          }
+        });
+      }
+
+      const t3ClaudeLimit = pid === "t3_code" && (exModel.startsWith("claudeagent:") || /claude/i.test(exModel));
+      const opusLimit = (pid === "claude_code" || pid === "anthropic") && /opus/i.test(exModel);
+
+      const priorityOf = (item) => {
+        const idl = item.id.toLowerCase();
+        if (t3ClaudeLimit) {
+          const isClaude = idl.startsWith("claudeagent:") || /claude/i.test(idl);
+          if (!isClaude) {
+            if (idl.startsWith("codex:") || idl.startsWith("antigravity:")) return 0;
+            if (idl.startsWith("opencode:")) return 1;
+            return 2;
+          }
+          return 10;
+        }
+        if (opusLimit) {
+          if (/sonnet/i.test(idl)) return 0;
+          if (/haiku/i.test(idl)) return 1;
+          return 2;
+        }
+        return 5;
+      };
+
+      return items
+        .map((item, idx) => ({ item, idx, prio: priorityOf(item) }))
+        .sort((a, b) => a.prio - b.prio || a.idx - b.idx)
+        .map(x => x.item);
+    }
+
+    function syncCadResumeChipSelection() {
+      const chipsEl = document.getElementById("cadResumeModelChips");
+      const cur = (document.getElementById("cadResumeModel")?.value || "").trim().toLowerCase();
+      if (!chipsEl) return;
+      const children = Array.isArray(chipsEl.children) ? chipsEl.children : Array.from(chipsEl.children || []);
+      children.forEach(btn => {
+        const active = Boolean(cur) && String(btn.dataset?.modelId || "").toLowerCase() === cur;
+        if (btn.classList) {
+          if (active) btn.classList.add("active");
+          else btn.classList.remove("active");
+        }
+        if (typeof btn.setAttribute === "function") btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+
+    function renderCadResumeChips(items) {
+      const chipsEl = document.getElementById("cadResumeModelChips");
+      if (!chipsEl) return;
+      const cur = (document.getElementById("cadResumeModel")?.value || "").trim().toLowerCase();
+      const buttons = (Array.isArray(items) ? items : []).slice(0, 8).map(item => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cad-resume-chip";
+        btn.dataset.modelId = item.id;
+        btn.textContent = typeof formatModelLabel === "function"
+          ? formatModelLabel(item.id, item.label)
+          : (item.label || item.id);
+        const active = Boolean(cur) && item.id.toLowerCase() === cur;
+        if (active) btn.classList?.add?.("active");
+        if (typeof btn.setAttribute === "function") btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.addEventListener("click", () => {
+          const inp = document.getElementById("cadResumeModel");
+          if (inp) inp.value = item.id;
+          cadUsageLimitState.userEdited = true;
+          clearCadResumeError();
+          syncCadResumeChipSelection();
+          syncCadResumeButtonState();
+        });
+        return btn;
+      });
+      chipsEl.replaceChildren(...buttons);
+    }
+
+    function clearCadResumeError() {
+      const errEl = document.getElementById("cadResumeError");
+      if (errEl) {
+        errEl.textContent = "";
+        errEl.hidden = true;
+      }
+    }
+
+    function syncCadResumeButtonState() {
+      const btn = document.getElementById("btnCadResumeContinue");
+      const noteEl = document.getElementById("cadResumeExecNote");
+      const provId = document.getElementById("cadResumeProvider")?.value || "";
+      const isLocalCli = LOCAL_AGENT_PROVIDERS.has(provId);
+      const execBlocked = isLocalCli && (!cadAgentStatus?.code_exec_enabled || cadExecLockedOff());
+      const locked = cadExecLockedOff();
+      const needsKey = typeof providerNeedsKey === "function" ? providerNeedsKey(provId, "") : false;
+
+      if (btn) btn.disabled = cadUsageLimitState.submitting || execBlocked;
+      if (noteEl) {
+        if (execBlocked) {
+          noteEl.textContent = locked
+            ? `${cadAgentName(provId)} cannot be launched automatically while ORBITSCAN_ALLOW_CAD_CODE_EXEC=0 is set. Switch to a cloud or local HTTP provider, or ask your Studio admin to unlock local runs.`
+            : `Local agent runs are off by default. Enable "Allow Local Agent Runs" above, or switch to a cloud/local API provider to continue.`;
+          noteEl.hidden = false;
+        } else if (needsKey) {
+          noteEl.textContent = "This cloud provider has no saved API key yet — add one in Connect AI & CAD, or pick another provider.";
+          noteEl.hidden = false;
+        } else {
+          noteEl.textContent = "";
+          noteEl.hidden = true;
+        }
+      }
+    }
+
+    function loadCadResumeModelsForProvider(provId, exhaustedProvider, exhaustedModel, opts) {
+      const preserveInput = Boolean(opts && opts.preserveInput);
+      const seq = ++cadResumeModelSeq;
+      const baseChoices = typeof modelChoicesFor === "function" ? modelChoicesFor(provId) : [];
+      const applyChoices = (choices) => {
+        const ranked = rankResumeAlternateModels(provId, choices, exhaustedProvider, exhaustedModel);
+        const inp = document.getElementById("cadResumeModel");
+        if (inp) {
+          const cur = (inp.value || "").trim();
+          const curIsExhausted = String(provId || "").toLowerCase() === String(exhaustedProvider || "").toLowerCase()
+            && Boolean(exhaustedModel)
+            && cur.toLowerCase() === String(exhaustedModel).trim().toLowerCase();
+          if (!preserveInput || !cur || curIsExhausted) {
+            inp.value = ranked[0]?.id || "";
+          }
+        }
+        renderCadResumeChips(ranked);
+        syncCadResumeButtonState();
+      };
+      applyChoices(baseChoices);
+      if (typeof fetchProviderModels === "function") {
+        Promise.resolve(fetchProviderModels(provId)).then((entry) => {
+          if (seq !== cadResumeModelSeq) return;
+          if (!cadUsageLimitState.jobId) return;
+          if ((document.getElementById("cadResumeProvider")?.value || "") !== provId) return;
+          const merged = typeof modelChoicesFor === "function"
+            ? modelChoicesFor(provId)
+            : (Array.isArray(entry?.items) ? entry.items : baseChoices);
+          const ranked = rankResumeAlternateModels(provId, merged, exhaustedProvider, exhaustedModel);
+          const inp = document.getElementById("cadResumeModel");
+          if (inp && !cadUsageLimitState.userEdited) {
+            const cur = (inp.value || "").trim();
+            const curIsExhausted = String(provId || "").toLowerCase() === String(exhaustedProvider || "").toLowerCase()
+              && Boolean(exhaustedModel)
+              && cur.toLowerCase() === String(exhaustedModel).trim().toLowerCase();
+            if (!cur || curIsExhausted || ranked[0]?.id) {
+              inp.value = ranked[0]?.id || cur;
+            }
+          }
+          renderCadResumeChips(ranked);
+          syncCadResumeButtonState();
+        }).catch(() => {});
+      }
+    }
+
+    /** Render or hide the calm inline usage-limit recovery card with model switcher. */
+    function renderCadUsageLimitCard(job) {
+      const card = document.getElementById("cadUsageLimitCard");
+      if (!card) return;
+      if (!job || !isCadUsageLimitPaused(job)) {
+        card.hidden = true;
+        cadUsageLimitState = { jobId: null, job: null, userEdited: false, submitting: false };
+        cadResumeModelSeq++;
+        document.getElementById("cadResumeModelChips")?.replaceChildren();
+        clearCadResumeError();
+        const noteInp = document.getElementById("cadResumeNote");
+        if (noteInp) noteInp.value = "";
+        return;
+      }
+
+      const ul = (job.usage_limit && typeof job.usage_limit === "object") ? job.usage_limit : {};
+      const exhaustedProvider = String(ul.provider || job.ai_provider || "").trim();
+      const exhaustedModel = String(ul.model || job.model || "").trim();
+      const agentName = cadAgentName(exhaustedProvider);
+      const sameJob = cadUsageLimitState.jobId === job.id;
+      const keepEdits = sameJob && cadUsageLimitState.userEdited;
+      cadUsageLimitState = { jobId: job.id, job, userEdited: keepEdits, submitting: cadUsageLimitState.submitting };
+
+      const badge = document.getElementById("cadUsageLimitBadge");
+      if (badge) {
+        badge.className = "badge b-warn";
+        badge.textContent = "USAGE LIMIT REACHED";
+      }
+      const titleEl = document.getElementById("cadUsageLimitTitle");
+      if (titleEl) {
+        titleEl.textContent = exhaustedModel
+          ? `${agentName} (${exhaustedModel}) hit its usage limit`
+          : `${agentName} hit its usage limit`;
+      }
+      const wsFiles = Array.isArray(ul.workspace_files) ? ul.workspace_files.filter(Boolean) : [];
+      const filesPhrase = wsFiles.length > 0
+        ? `${wsFiles.length} ${wsFiles.length === 1 ? "file" : "files"} preserved in your job workspace — nothing was lost.`
+        : "Your job workspace is saved — nothing was lost.";
+      const textEl = document.getElementById("cadUsageLimitText");
+      if (textEl) {
+        textEl.textContent = `Your CAD rebuild paused safely before finishing. ${filesPhrase} Select another model or provider below to continue seamlessly from where it left off.`;
+      }
+
+      const metaParts = [];
+      const resetHint = typeof ul.reset_hint === "string" ? ul.reset_hint.trim() : "";
+      if (resetHint) metaParts.push(resetHint);
+      const retrySec = Number(ul.retry_after_seconds);
+      if (Number.isFinite(retrySec) && retrySec > 0) {
+        metaParts.push(retrySec >= 60 ? `Retry after ~${Math.ceil(retrySec / 60)} min` : `Retry after ~${Math.round(retrySec)}s`);
+      }
+      const metaEl = document.getElementById("cadUsageLimitMeta");
+      if (metaEl) {
+        metaEl.textContent = metaParts.join(" · ");
+        metaEl.hidden = metaParts.length === 0;
+      }
+
+      const rawReason = String(ul.message || job.error || "").replace(/\s+/g, " ").trim().slice(0, 260);
+      const reasonEl = document.getElementById("cadUsageLimitReason");
+      if (reasonEl) {
+        reasonEl.textContent = rawReason;
+        reasonEl.hidden = !rawReason;
+      }
+
+      const provSel = document.getElementById("cadResumeProvider");
+      const providers = runnableResumeProviders();
+      const prevSelected = keepEdits ? (provSel?.value || "") : "";
+      const defaultProv = (exhaustedProvider && providers.some(p => p.id === exhaustedProvider))
+        ? exhaustedProvider
+        : (providers[0]?.id || "");
+      const chosenProv = (prevSelected && providers.some(p => p.id === prevSelected)) ? prevSelected : defaultProv;
+
+      if (provSel) {
+        const opts = providers.map(p => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          const missingKey = typeof providerNeedsKey === "function" && providerNeedsKey(p.id, "");
+          opt.textContent = missingKey ? `${p.name} (needs API key in Settings)` : p.name;
+          return opt;
+        });
+        provSel.replaceChildren(...opts);
+        provSel.value = chosenProv;
+      }
+
+      if (!sameJob) {
+        clearCadResumeError();
+        const noteInp = document.getElementById("cadResumeNote");
+        if (noteInp) noteInp.value = "";
+      }
+      card.hidden = false;
+      loadCadResumeModelsForProvider(chosenProv, exhaustedProvider, exhaustedModel, { preserveInput: keepEdits });
+    }
+
+    async function submitCadJobResume(btn) {
+      const job = cadUsageLimitState.job || activeCadJobObj;
+      if (!job || !job.id) return;
+      const provId = (document.getElementById("cadResumeProvider")?.value || "").trim();
+      const model = (document.getElementById("cadResumeModel")?.value || "").trim();
+      const note = (document.getElementById("cadResumeNote")?.value || "").trim();
+      const errEl = document.getElementById("cadResumeError");
+
+      if (!provId) {
+        if (errEl) { errEl.textContent = "Choose a provider to continue."; errEl.hidden = false; }
+        return;
+      }
+      if (LOCAL_AGENT_PROVIDERS.has(provId) && (!cadAgentStatus?.code_exec_enabled || cadExecLockedOff())) {
+        syncCadResumeButtonState();
+        return;
+      }
+
+      clearCadResumeError();
+      cadUsageLimitState.submitting = true;
+      syncCadResumeButtonState();
+      try {
+        const body = { ai_provider: provId, model };
+        if (note) body.notes = note;
+        const fetcher = typeof projectFetch === "function" ? projectFetch : fetch;
+        const res = await fetcher(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/resume`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (typeof handleCadAgentForbidden === "function" && handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText || `HTTP ${res.status}` }));
+          const msg = String(err?.detail || err?.error || res.statusText || `HTTP ${res.status}`);
+          if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+          showToast("Could not continue rebuild", msg, "error");
+          return;
+        }
+        const out = await res.json();
+        clearCadResumeError();
+        const noteInp = document.getElementById("cadResumeNote");
+        if (noteInp) noteInp.value = "";
+        cadUsageLimitState.userEdited = false;
+        const nextJobId = out.job_id || out.job?.id || job.id;
+        if (out.job && typeof renderCadJobDetail === "function") {
+          renderCadJobDetail(out.job);
+        }
+        if (typeof fetchCadAgentStatus === "function") fetchCadAgentStatus(false);
+        if (typeof pollCadAgentJob === "function") pollCadAgentJob(nextJobId);
+        const switchedModel = out.model || model;
+        showToast(
+          "Continuing CAD Rebuild",
+          `Switched to ${cadAgentName(out.ai_provider || provId)}${switchedModel ? ` (${switchedModel})` : ""} from your saved workspace.`,
+          "ok"
+        );
+      } catch (err) {
+        const msg = String(err?.message || "Network error while resuming job.");
+        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+        showToast("Could not continue rebuild", msg, "error");
+      } finally {
+        cadUsageLimitState.submitting = false;
+        syncCadResumeButtonState();
+      }
+    }
+
+    (function bindCadUsageLimitControls() {
+      document.getElementById("cadResumeProvider")?.addEventListener("change", () => {
+        const job = cadUsageLimitState.job || activeCadJobObj;
+        const ul = (job?.usage_limit && typeof job.usage_limit === "object") ? job.usage_limit : {};
+        const provId = document.getElementById("cadResumeProvider")?.value || "";
+        cadUsageLimitState.userEdited = true;
+        clearCadResumeError();
+        loadCadResumeModelsForProvider(provId, String(ul.provider || job?.ai_provider || ""), String(ul.model || job?.model || ""), { preserveInput: false });
+      });
+      document.getElementById("cadResumeModel")?.addEventListener("input", () => {
+        cadUsageLimitState.userEdited = true;
+        clearCadResumeError();
+        syncCadResumeChipSelection();
+        syncCadResumeButtonState();
+      });
+      document.getElementById("btnCadResumeContinue")?.addEventListener("click", (e) => {
+        const target = e?.currentTarget;
+        if (typeof withButtonBusy === "function" && target) {
+          return withButtonBusy(target, "Continuing…", () => submitCadJobResume(target));
+        }
+        return submitCadJobResume(target);
+      });
+    })();
+
     function renderCadJobDetail(job) {
       if (!job) return;
       activeCadJobId = job.id;
@@ -14529,6 +14993,7 @@
       renderCadLiveBanner(job);
       const formattedElapsed = cadLiveClock?.jobId === job.id ? formatCadElapsed(cadLiveClock.elapsed) : "Elapsed 00:00";
       const handoffCommand = renderCadHandoffCard(job);
+      renderCadUsageLimitCard(job);
 
       activeCadJobObj = job;
       const sumEl = document.getElementById("cadAnalysisSummary");
@@ -14560,13 +15025,19 @@
       if (blockingReasons.length && !job.verified_export) {
         parts.push(`<span style="color:#fca5a5;">Export blocked: ${escHtml(blockingReasons.slice(0, 3).join(" · "))}</span>`);
       }
-      if (job.error) parts.push(`<span style="color:#fca5a5;">Error: ${escHtml(job.error)}</span>`);
+      const resumeCount = Number(job.resume_count || 0);
+      if (resumeCount > 0) {
+        const hist = Array.isArray(job.model_history) ? job.model_history : [];
+        const prevModel = hist.length && hist[hist.length - 1]?.model ? ` · prev ${hist[hist.length - 1].model}` : "";
+        parts.push(`<b>Resumed (${escHtml(String(resumeCount))}×)</b>${escHtml(prevModel)}`);
+      }
+      if (job.error && !isCadUsageLimitPaused(job)) parts.push(`<span style="color:#fca5a5;">Error: ${escHtml(job.error)}</span>`);
       sumEl.innerHTML = parts.length
         ? parts.join(" &nbsp;·&nbsp; ")
         : `Job <b>${escHtml(job.part_name || job.scan_id || job.id)}</b> (${escHtml(job.ai_provider || "")} → ${escHtml(job.cad_adapter || "")}) · Stage: <b>${escHtml(job.stage || job.status || "running")}</b>`;
       if (typeof renderCadPerFaceAccuracy === "function") renderCadPerFaceAccuracy(job);
 
-      const cadMissedScan = stLower === "failed" && job.promoted === false
+      const cadMissedScan = stLower === "failed" && !isCadUsageLimitPaused(job) && job.promoted === false
         && String(job.deviation?.grade || "").toUpperCase() === "FAIL";
       document.getElementById("cadFailedBox").style.display =
         cadMissedScan && currentSession?.id === job.scan_id ? "flex" : "none";
@@ -14852,6 +15323,12 @@
       }
     }
 
+    function pollCadAgentJob(jobId, delayMs = 1500) {
+      if (!jobId) return;
+      stopCadAgentJobPoll();
+      cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), delayMs);
+    }
+
     async function selectCadAgentJob(jobId) {
       if (!jobId) return;
       stopCadAgentJobPoll();
@@ -14860,19 +15337,34 @@
         if (!res.ok) return;
         const job = await res.json();
         const prevStatus = lastDisplayedCadJob?.id === job.id ? String(lastDisplayedCadJob.status || "").toLowerCase() : null;
+        const prevUsagePaused = lastDisplayedCadJob?.id === job.id && isCadUsageLimitPaused(lastDisplayedCadJob);
         const prevRev = lastDisplayedCadJob?.id === job.id ? Number(lastDisplayedCadJob.revision_count || 0) : null;
         const st = String(job.status || "").toLowerCase();
         const curRev = Number(job.revision_count || 0);
+        const nowUsagePaused = isCadUsageLimitPaused(job);
         const justFinished = st === "completed" && (
           (prevStatus && ["running", "waiting_input", "handoff_ready"].includes(prevStatus))
           || (prevRev !== null && curRev !== prevRev)
         );
+        const justUsagePaused = nowUsagePaused && !prevUsagePaused
+          && Boolean(prevStatus && ["running", "waiting_input", "handoff_ready", "waiting_for_agent"].includes(prevStatus));
         if (justFinished) {
           // Automatically focus the clean latest Rebuilt CAD view when a build or revision finishes
           selectedCadPreviewViewName = null;
         }
         renderCadJobDetail(job);
-        if (st === "running" || st === "waiting_input") {
+        if (st === "paused" || nowUsagePaused) {
+          stopCadAgentJobPoll();
+          if (justUsagePaused) {
+            fetchCadAgentStatus(false);
+            showToast(
+              "Usage limit reached",
+              "Select another model to seamlessly continue from your saved workspace.",
+              "warn",
+              8000
+            );
+          }
+        } else if (st === "running" || st === "waiting_input") {
           cadJobPollTimer = setTimeout(() => selectCadAgentJob(jobId), 1500);
         } else if (st === "handoff_ready" || st === "waiting_for_agent") {
           // Poll gently while waiting for an external MCP agent to claim or submit a revision
@@ -14970,6 +15462,7 @@
         syncCadProviderFields(true);
         renderCadAdapters();
         if (lastDisplayedCadJob) renderCadHandoffCard(lastDisplayedCadJob); // consent may have changed
+        if (lastDisplayedCadJob && typeof renderCadUsageLimitCard === "function") renderCadUsageLimitCard(lastDisplayedCadJob);
         if (shouldHydrateForm) {
           syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
         }
@@ -15682,8 +16175,14 @@
       const job = jobArg !== undefined
         ? jobArg
         : (typeof activeCadJobObj !== "undefined" ? activeCadJobObj : null);
-      // A job that never started (consent needed, or nothing built yet) is not something to continue
+      // A job that never started (consent needed, or nothing built yet) or paused on usage limit is not something to refine via /request-changes
       const unstarted = typeof isUnstartedCadJob === "function" && isUnstartedCadJob(job);
+      const usagePaused = typeof isCadUsageLimitPaused === "function"
+        ? isCadUsageLimitPaused(job)
+        : (String(job?.status || "").toLowerCase() === "paused" && String(job?.pause_reason || "").toLowerCase() === "usage_limit");
+      if (job && job.id && (!sess?.id || !job.scan_id || job.scan_id === sess.id) && usagePaused) {
+        return null;
+      }
       if (job && job.id && (!sess?.id || !job.scan_id || job.scan_id === sess.id) && !unstarted) {
         return {
           jobId: String(job.id),
