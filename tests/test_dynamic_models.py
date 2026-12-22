@@ -758,7 +758,7 @@ def test_run_and_test_connection_omit_auto_and_default_model_flags(monkeypatch: 
 
 def test_ttl_cache_refresh_expiry_and_no_raw_api_key_in_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
-    secret_key = "sk-ant-never-cache-raw-secret-42"
+    secret_key = "fake-anthropic-cache-test-42"
 
     def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
@@ -1285,3 +1285,79 @@ def test_local_models_calls_list_opencode_models_sync_only_once(
         assert body["opencode"]["models"] == ["opencode/model-alpha"]
         assert "claudeAgent:claude-opus-5-6" in body["t3_code"]["models"]
         assert "opencode:opencode/model-alpha" in body["t3_code"]["models"]
+
+
+def test_t3_command_uses_double_dash_before_positionals(monkeypatch: pytest.MonkeyPatch) -> None:
+    _create_scan_fixture(cad_agent.SCANS_DIR, "scan_t3_dd_01")
+    monkeypatch.setattr(cad_agent, "_find_t3_bin", lambda: "/fake/t3")
+    with _make_client() as client:
+        r = client.post(
+            "/api/cad-agent/run",
+            json={
+                "scan_id": "scan_t3_dd_01",
+                "ai_provider": "t3_code",
+                "model": "auto",
+                "cad_adapter": "solidcraft",
+            },
+        )
+        assert r.status_code == 200, r.text
+        job = _wait_for_job_terminal(client, r.json()["job_id"])
+        assert job["status"] == "handoff_ready"
+        tokens = shlex.split(job["t3_command"])
+        assert "--" in tokens
+        dd_idx = tokens.index("--")
+        assert tokens[dd_idx + 1] == str(cad_agent.ROOT_DIR)
+        assert tokens[:dd_idx][-1] == "--json"
+
+
+def test_test_connection_enforces_no_redirects_and_bounded_response_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    follow_flags: List[Any] = []
+    mode = "redirect"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if mode == "redirect":
+            return httpx.Response(302, headers={"Location": "https://evil.example.com/steal"})
+        big_body = b'{"data": [' + (b'"x",' * 1_200_000) + b'"y"]}'
+        assert len(big_body) > cad_agent._MAX_MODEL_RESPONSE_BYTES
+        return httpx.Response(200, content=big_body, headers={"content-type": "application/json"})
+
+    transport = httpx.MockTransport(_handler)
+    orig_async_client = cad_agent.httpx.AsyncClient
+
+    def _factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        follow_flags.append(kwargs.get("follow_redirects"))
+        kwargs["transport"] = transport
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(cad_agent.httpx, "AsyncClient", _factory)
+    with _make_client() as client:
+        r_redir = client.post(
+            "/api/cad-agent/test-connection",
+            json={
+                "ai_provider": "anthropic",
+                "api_key": "sk-ant-tc-redir",
+                "cad_adapter": "openscad",
+            },
+        )
+        assert r_redir.status_code == 200, r_redir.text
+        redir_ai = r_redir.json()["ai"]
+        assert redir_ai["ok"] is False
+        assert "HTTP 302" in redir_ai["message"]
+        assert follow_flags == [False]
+
+        mode = "oversized"
+        r_big = client.post(
+            "/api/cad-agent/test-connection",
+            json={
+                "ai_provider": "anthropic",
+                "api_key": "sk-ant-tc-big",
+                "cad_adapter": "openscad",
+            },
+        )
+        assert r_big.status_code == 200, r_big.text
+        big_ai = r_big.json()["ai"]
+        assert big_ai["ok"] is False
+        assert "byte limit" in big_ai["message"].lower()
+        assert follow_flags == [False, False]

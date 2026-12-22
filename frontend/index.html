@@ -13486,6 +13486,7 @@
             showToast("AI & CAD settings were not saved", problem, "error", 7000);
             return;
           }
+          clearTypedKey("onboard");
           await fetchCadAgentStatus();
         }
         await saveWorkflowPreferences({ default_next_step: nextStep, require_independent_review: reqRev });

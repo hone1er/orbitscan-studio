@@ -1511,9 +1511,9 @@ async def _fetch_bounded_json(
                     raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
             buf = bytearray()
             async for chunk in resp.aiter_bytes():
-                buf.extend(chunk)
-                if len(buf) > max_bytes:
+                if len(buf) + len(chunk) > max_bytes:
                     raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
+                buf.extend(chunk)
             return status, json.loads(buf.decode("utf-8"))
 
     req_kwargs: Dict[str, Any] = {}
@@ -2947,7 +2947,7 @@ async def _call_ai_provider_for_cad_script(
 
     # The answer arrives in one piece, and thinking models can take over 5 minutes to correct a shape from pictures.
     timeout = httpx.Timeout(connect=15.0, read=600.0, write=30.0, pool=15.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         if provider_id == "anthropic":
             if img_attachments:
                 user_content: Any = [
@@ -4746,7 +4746,7 @@ async def _run_cad_agent_job(
                 c.extend(["--title", f"OrbitScan CAD: {part_name}"])
                 if with_wait:
                     c.append("--wait")
-                c.extend(["--json", str(ROOT_DIR), handoff_prompt])
+                c.extend(["--json", "--", str(ROOT_DIR), handoff_prompt])
                 return c
 
             manual_cmd = _build_t3_start_cmd(with_wait=True)
@@ -5841,14 +5841,16 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
         ai_msg = f"No API key configured for {p_spec.name}."
     else:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=3.0, read=15.0, write=5.0, pool=3.0)) as client:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=3.0, read=15.0, write=5.0, pool=3.0),
+                follow_redirects=False,
+            ) as client:
                 if ai_provider == "ollama":
-                    r = await client.get(f"{base_url}/api/tags")
-                    if r.status_code != 200:
+                    status_code, ollama_payload = await _fetch_bounded_json(client, f"{base_url}/api/tags")
+                    if status_code != 200:
                         ai_ok = False
-                        ai_msg = f"Ollama returned HTTP {r.status_code} at {base_url}."
+                        ai_msg = f"Ollama returned HTTP {status_code} at {base_url}."
                     else:
-                        ollama_payload = r.json()
                         ollama_items = _parse_ollama_models_payload(ollama_payload)
                         installed = [m["id"] for m in ollama_items]
                         ai_extra["installed_models"] = installed
@@ -5899,50 +5901,65 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                 ai_ok = True
                                 ai_msg = f"Ollama connected ({len(installed)} models; '{matched_model}' ready)."
                 elif ai_provider == "anthropic":
-                    r = await client.get(
-                        f"{base_url}/v1/models",
-                        params={"limit": 100},
-                        headers={"x-api-key": eff_key, "anthropic-version": "2023-06-01"},
-                    )
-                    ai_ok = r.status_code == 200
-                    if ai_ok:
+                    try:
+                        status_code, raw_json = await _fetch_bounded_json(
+                            client,
+                            f"{base_url}/v1/models",
+                            params={"limit": 100},
+                            headers={"x-api-key": eff_key, "anthropic-version": "2023-06-01"},
+                        )
+                    except json.JSONDecodeError:
+                        status_code, raw_json = 200, None
+                    ai_ok = status_code == 200
+                    if ai_ok and raw_json is not None:
                         try:
-                            anth_items = _parse_anthropic_models_payload(r.json())
+                            anth_items = _parse_anthropic_models_payload(raw_json)
                             _attach_discovered_models(anth_items, f"Fetched {len(anth_items)} live models from Anthropic API.")
                         except Exception:
                             pass
                     ai_msg = (
                         f"Anthropic API authenticated ({len(ai_extra.get('available_models', []))} models available)."
                         if ai_ok and ai_extra.get("available_models")
-                        else ("Anthropic API authenticated." if ai_ok else f"Anthropic HTTP {r.status_code}")
+                        else ("Anthropic API authenticated." if ai_ok else f"Anthropic HTTP {status_code}")
                     )
                 elif ai_provider == "google_gemini":
-                    r = await client.get(
-                        f"{base_url}/models",
-                        params={"pageSize": 100},
-                        headers={"x-goog-api-key": eff_key},
-                    )
-                    ai_ok = r.status_code == 200
+                    try:
+                        status_code, raw_json = await _fetch_bounded_json(
+                            client,
+                            f"{base_url}/models",
+                            params={"pageSize": 100},
+                            headers={"x-goog-api-key": eff_key},
+                        )
+                    except json.JSONDecodeError:
+                        status_code, raw_json = 200, None
+                    ai_ok = status_code == 200
                     if ai_ok:
-                        try:
-                            g_items = _parse_google_gemini_models_payload(r.json())
-                            _attach_discovered_models(g_items, f"Fetched {len(g_items)} live models from Google Gemini API.")
-                        except Exception:
-                            pass
+                        if raw_json is not None:
+                            try:
+                                g_items = _parse_google_gemini_models_payload(raw_json)
+                                _attach_discovered_models(g_items, f"Fetched {len(g_items)} live models from Google Gemini API.")
+                            except Exception:
+                                pass
                         ai_msg = (
                             f"Google Gemini API authenticated ({len(ai_extra.get('available_models', []))} models available)."
                             if ai_extra.get("available_models")
                             else "Google Gemini API authenticated."
                         )
                     else:
-                        ai_msg = f"Gemini HTTP {r.status_code}"
+                        ai_msg = f"Gemini HTTP {status_code}"
                 else:
                     headers = {"authorization": f"Bearer {eff_key}"} if eff_key else {}
-                    r = await client.get(f"{base_url}/models", headers=headers)
-                    ai_ok = r.status_code == 200
-                    if ai_ok:
+                    try:
+                        status_code, raw_json = await _fetch_bounded_json(
+                            client,
+                            f"{base_url}/models",
+                            headers=headers,
+                        )
+                    except json.JSONDecodeError:
+                        status_code, raw_json = 200, None
+                    ai_ok = status_code == 200
+                    if ai_ok and raw_json is not None:
                         try:
-                            raw_json = r.json()
                             if ai_provider == "openai":
                                 live_items = _parse_openai_models_payload(raw_json)
                             elif ai_provider == "openrouter":
@@ -5954,7 +5971,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                             _attach_discovered_models(live_items, f"Fetched {len(live_items)} live models from {p_spec.name}.")
                         except Exception:
                             pass
-                    ai_msg = f"{p_spec.name} reachable." if ai_ok else f"HTTP {r.status_code}"
+                    ai_msg = f"{p_spec.name} reachable." if ai_ok else f"HTTP {status_code}"
         except Exception as exc:
             ai_ok = False
             if ai_provider == "ollama":
@@ -5997,7 +6014,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                 },
             }
             try:
-                async with httpx.AsyncClient(timeout=3.0) as client:
+                async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
                     r = await client.post(
                         validated_mcp_url,
                         json=init_payload,
@@ -6253,7 +6270,7 @@ async def api_cad_agent_job_reply(job_id: str, payload: Dict[str, Any] = Body(..
         raise HTTPException(status_code=400, detail="T3 Code CLI ('t3') not found.")
     proc = await asyncio.to_thread(
         subprocess.run,
-        [t3_bin, "thread", "send", thread_id, message],
+        [t3_bin, "thread", "send", "--", thread_id, message],
         cwd=str(ROOT_DIR),
         env=_t3_subprocess_env(),
         capture_output=True,
@@ -6471,7 +6488,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         if thread_id:
             proc = await asyncio.to_thread(
                 subprocess.run,
-                [t3_bin, "thread", "send", thread_id, change_prompt],
+                [t3_bin, "thread", "send", "--", thread_id, change_prompt],
                 cwd=str(ROOT_DIR),
                 env=_t3_subprocess_env(),
                 capture_output=True,
@@ -6491,7 +6508,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 start_cmd.extend(["--provider", prov, "--model", model_slug])
             elif model_slug:
                 start_cmd.extend(["--model", model_slug])
-            start_cmd.extend(["--title", f"OrbitScan Revision #{revision_num}: {job.get('part_name', scan_id)}", "--json", str(ROOT_DIR), change_prompt])
+            start_cmd.extend(["--title", f"OrbitScan Revision #{revision_num}: {job.get('part_name', scan_id)}", "--json", "--", str(ROOT_DIR), change_prompt])
             proc = await asyncio.to_thread(
                 subprocess.run,
                 start_cmd,

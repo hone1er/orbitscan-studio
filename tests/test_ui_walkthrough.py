@@ -2368,3 +2368,12 @@ const live = (ids) => answer({ ok: true, live: true, models: ids.map((id) => ({ 
   assert.strictEqual(els.onboardModelDiscoveryStatus.textContent, MODEL_KEY_HINT);
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
+
+
+def test_onboarding_next_clears_typed_api_key_after_save() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    m = re.search(r'    document\.getElementById\("btnOnboardNext"\)\.addEventListener\(.*?\n    \}\)\);\n', html, re.S)
+    assert m, "btnOnboardNext handler not found"
+    body = m.group(0)
+    assert "clearTypedKey(\"onboard\")" in body
+    assert body.index('postSettings("/api/cad-agent/config", cfgBody)') < body.index('clearTypedKey("onboard")') < body.index("await fetchCadAgentStatus();")
