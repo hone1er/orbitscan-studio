@@ -2401,9 +2401,9 @@
             <div class="field">
               <label for="cadAiModel">
                 <span>Model</span>
-                <button type="button" id="btnDetectLocalModels" class="ghost sm" style="padding:2px 8px;font-size:11px;min-height:22px;">🔍 Detect Local</button>
+                <button type="button" id="btnDetectLocalModels" class="ghost sm" style="padding:2px 8px;font-size:11px;min-height:22px;">↻ Refresh Models</button>
               </label>
-              <input id="cadAiModel" list="cadAiModelList" placeholder="e.g. antigravity:gemini-4-neon or gpt-4o" aria-label="AI Model Name" />
+              <input id="cadAiModel" list="cadAiModelList" placeholder="Pick a live model or type any model ID…" aria-label="AI Model Name" autocomplete="off" spellcheck="false" />
               <datalist id="cadAiModelList"></datalist>
               <div id="cadModelQuickChips" class="cad-model-chips"></div>
             </div>
@@ -3616,8 +3616,14 @@
               </select>
             </div>
             <div class="field">
-              <label for="onboardAiModel">AI Model</label>
-              <select id="onboardAiModel" aria-label="Onboarding AI Model"></select>
+              <label for="onboardAiModel">
+                <span>AI Model</span>
+                <button type="button" id="btnOnboardRefreshModels" class="ghost sm" style="padding:2px 8px;font-size:11px;min-height:22px;">↻ Refresh Models</button>
+              </label>
+              <input id="onboardAiModel" list="onboardAiModelList" placeholder="Pick a live model or type any model ID…" aria-label="Onboarding AI Model" autocomplete="off" spellcheck="false" />
+              <datalist id="onboardAiModelList"></datalist>
+              <div id="onboardModelQuickChips" class="cad-model-chips"></div>
+              <div id="onboardModelDiscoveryStatus" style="font-size:11.5px;color:var(--muted);display:none;"></div>
             </div>
           </div>
 
@@ -4849,7 +4855,7 @@
       document.getElementById("tabBtnExtensions").setAttribute("aria-selected", String(isExt));
 
       if (isCad) {
-        fetchCadAgentStatus();
+        fetchCadAgentStatus().then(() => refreshModelSurface("cad"));
       } else if (isExt) {
         fetchExtensions().then(() => fetchPipelines());
         renderProjectSummaries();
@@ -12688,22 +12694,447 @@
     // -----------------------------------------------------------------------
     // 3-STEP GUIDED ONBOARDING WIZARD (CONNECT IPHONE LAST)
     // -----------------------------------------------------------------------
-    const MODEL_FRIENDLY_LABELS = {
-      "antigravity:gemini-4-neon": "Gemini 4 Neon (Fast · Recommended)",
-      "antigravity:claude-opus-5-5": "Claude Opus 5.5 (Deep CAD Reasoning)",
-      "antigravity:gemini-4-carbon": "Gemini 4 Carbon",
-      "gemini-4-neon": "Gemini 4 Neon (Fast · Recommended)",
-      "gemini-4-carbon": "Gemini 4 Carbon",
-      "gemini-2.5-pro": "Gemini 2.5 Pro",
-      "gemini-2.5-flash": "Gemini 2.5 Flash",
-      "google/gemini-4-neon": "Gemini 4 Neon (OpenRouter)",
-      "claudeAgent:claude-opus-5-5": "Claude Code Opus 5.5",
-      "claudeAgent:claude-sonnet-5-5": "Claude Code Sonnet 5.5",
-      "external-mcp-agent": "External MCP Agent (Claude Code / Codex / Cursor)",
+    // -----------------------------------------------------------------------
+    // AI MODEL PICKER: future-proof labels + live per-provider model discovery
+    // -----------------------------------------------------------------------
+    const MODEL_ALIAS_LABELS = {
+      sonnet: "Sonnet (Always Latest)",
+      opus: "Opus (Always Latest)",
+      haiku: "Haiku (Always Latest)",
+      default: "Default",
+      auto: "T3 Project Default (Auto)",
+      "t3:default": "T3 Project Default (Auto)",
+      "external-mcp-agent": "External MCP Agent",
     };
+    // Harness prefixes before ":" (T3 / agent CLIs) and vendor prefixes before "/" (OpenRouter style)
+    const MODEL_HARNESS_NAMES = {
+      claudeagent: "Claude Code", antigravity: "Antigravity", opencode: "OpenCode", codex: "Codex", cursor: "Cursor", t3: "T3",
+    };
+    const MODEL_VENDOR_NAMES = {
+      openai: "OpenAI", anthropic: "Anthropic", google: "Google", opencode: "OpenCode", "meta-llama": "Meta Llama", mistralai: "Mistral",
+      deepseek: "DeepSeek", "x-ai": "xAI", qwen: "Qwen", cohere: "Cohere", nvidia: "NVIDIA", microsoft: "Microsoft",
+    };
+    const MODEL_WORD_NAMES = { gpt: "GPT", ai: "AI", vl: "VL", llm: "LLM", gguf: "GGUF", it: "IT", deepseek: "DeepSeek", openai: "OpenAI" };
 
-    function formatModelLabel(slug) {
-      return MODEL_FRIENDLY_LABELS[slug] ? `${MODEL_FRIENDLY_LABELS[slug]} — ${slug}` : slug;
+    function _formatModelWords(name) {
+      const tokens = String(name).split(/[-_\s]+/).filter(Boolean);
+      const words = [];
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const lower = tok.toLowerCase();
+        if (lower === "gpt" && i + 1 < tokens.length && /^\d/.test(tokens[i + 1])) {
+          words.push(`GPT-${tokens[++i]}`);
+        } else if (/^\d{1,2}$/.test(tok)) {
+          // "opus-5-6" -> "Opus 5.6": short numeric runs are one version number
+          let ver = tok;
+          while (i + 1 < tokens.length && /^\d{1,2}$/.test(tokens[i + 1])) ver += `.${tokens[++i]}`;
+          words.push(ver);
+        } else if (/^\d{8}$/.test(tok)) {
+          words.push(`(${tok.slice(0, 4)}-${tok.slice(4, 6)}-${tok.slice(6)})`);
+        } else if (/^\d+(\.\d+)?[bkm]$/i.test(tok)) {
+          words.push(tok.toUpperCase());
+        } else if (MODEL_WORD_NAMES[lower]) {
+          words.push(MODEL_WORD_NAMES[lower]);
+        } else if (/^o\d/.test(tok) || /^\d/.test(tok)) {
+          words.push(tok);
+        } else {
+          words.push(tok.charAt(0).toUpperCase() + tok.slice(1));
+        }
+      }
+      return words.join(" ");
+    }
+
+    /** A readable name for any model id, including ones that ship after this build. */
+    function formatModelLabel(slug, metaLabel) {
+      const label = typeof metaLabel === "string" ? metaLabel.trim() : "";
+      const id = String(slug ?? "").trim();
+      if (label) {
+        // Keep the harness visible so "Claude Code · X" and "Antigravity · X" stay distinct
+        const harness = id.includes(":") ? MODEL_HARNESS_NAMES[id.slice(0, id.indexOf(":")).toLowerCase()] : "";
+        return harness && !label.toLowerCase().startsWith(harness.toLowerCase()) ? `${harness} · ${label}` : label;
+      }
+      if (!id) return "";
+      if (MODEL_ALIAS_LABELS[id] || MODEL_ALIAS_LABELS[id.toLowerCase()]) {
+        return MODEL_ALIAS_LABELS[id] || MODEL_ALIAS_LABELS[id.toLowerCase()];
+      }
+      const colon = id.indexOf(":");
+      if (colon > 0) {
+        const head = id.slice(0, colon);
+        const rest = id.slice(colon + 1);
+        const harness = MODEL_HARNESS_NAMES[head.toLowerCase()];
+        if (harness) {
+          const inner = rest ? formatModelLabel(rest) : "";
+          if (!inner) return harness;
+          return inner.startsWith(`${harness} · `) ? inner : `${harness} · ${inner}`;
+        }
+        // Ollama style "name:tag"
+        return rest ? `${formatModelLabel(head)} · ${/^\d+(\.\d+)?[bkm]$/i.test(rest) ? rest.toUpperCase() : rest}` : formatModelLabel(head);
+      }
+      const path = id.replace(/^models\//, "");
+      const slash = path.indexOf("/");
+      if (slash > 0) {
+        const vendor = path.slice(0, slash);
+        const vendorName = MODEL_VENDOR_NAMES[vendor.toLowerCase()] || _formatModelWords(vendor);
+        return `${vendorName} · ${formatModelLabel(path.slice(slash + 1))}`;
+      }
+      return _formatModelWords(path) || id;
+    }
+
+    const PROVIDER_MODEL_SOURCES = {
+      openai: "OpenAI API", anthropic: "Anthropic API", google_gemini: "Gemini API", openrouter: "OpenRouter",
+      custom_openai: "your endpoint", ollama: "Ollama", lmstudio: "LM Studio", llamacpp_vllm: "your local server",
+      t3_code: "T3 Code", opencode: "OpenCode CLI",
+    };
+    const MODEL_KEY_HINT = "Fallback defaults · Enter API key & click Refresh Models, or type any model ID";
+    const MODEL_SURFACES = {
+      cad: {
+        provider: "cadAiProvider", input: "cadAiModel", list: "cadAiModelList", chips: "cadModelQuickChips",
+        status: "cadLocalDiscoveryStatus", key: "cadAiApiKey", baseUrl: "cadAiBaseUrl", refresh: "btnDetectLocalModels",
+      },
+      onboard: {
+        provider: "onboardAiProvider", input: "onboardAiModel", list: "onboardAiModelList", chips: "onboardModelQuickChips",
+        status: "onboardModelDiscoveryStatus", key: "onboardAiApiKey", baseUrl: "", refresh: "btnOnboardRefreshModels",
+      },
+    };
+    // Keyed by provider for the saved config, or "provider::baseUrl" for unsaved drafts:
+    // { items, live, cached, fetchedAt, note, warning, needsApiKey }
+    const providerModelsCache = {};
+    const providerModelsSeq = {};
+    const providerModelsInflight = {};
+    const modelSurfaceSeq = { cad: 0, onboard: 0 };
+    const modelSurfaceLoading = { cad: "", onboard: "" };
+
+    function providerMeta(provId) {
+      return (cadAgentStatus?.providers || []).find(p => p.id === provId) || null;
+    }
+
+    function providerSupportsDiscovery(provId) {
+      const meta = providerMeta(provId);
+      if (meta && typeof meta.supports_live_discovery === "boolean") return meta.supports_live_discovery;
+      return Boolean(provId) && provId !== "claude_code" && provId !== "external_agent";
+    }
+
+    /** The key typed into a picker's form, only for cloud providers (never a hidden field's leftover). */
+    function typedCloudKey(surface, provId) {
+      if (!CLOUD_PROVIDERS.has(provId)) return "";
+      return (document.getElementById(MODEL_SURFACES[surface].key)?.value || "").trim();
+    }
+
+    function urlOrigin(raw) {
+      const text = String(raw ?? "").trim();
+      try { return new URL(text).origin; } catch (_) { return text.toLowerCase(); }
+    }
+
+    /** Forget an unsaved key so it can never go to another provider or host. */
+    function clearTypedKey(surface) {
+      const el = document.getElementById(MODEL_SURFACES[surface].key);
+      if (!el) return;
+      el.value = "";
+      delete el.dataset.origin;
+    }
+
+    /** Remember which host a typed key was meant for (Tab 2 has an editable endpoint). */
+    function noteKeyOrigin() {
+      const keyEl = document.getElementById("cadAiApiKey");
+      if (keyEl) keyEl.dataset.origin = urlOrigin(document.getElementById("cadAiBaseUrl")?.value);
+    }
+
+    /** Clear the Tab 2 key when the endpoint now points at a different host. Returns true if cleared. */
+    function guardKeyForBaseUrl() {
+      const keyEl = document.getElementById("cadAiApiKey");
+      if (!keyEl?.value) return false;
+      if (urlOrigin(document.getElementById("cadAiBaseUrl")?.value) === keyEl.dataset.origin) return false;
+      clearTypedKey("cad");
+      return true;
+    }
+
+    /** Drop any in-flight load for a picker so its "Fetching…" line cannot stick. */
+    function resetModelSurfaceLoad(surface) {
+      modelSurfaceSeq[surface]++;
+      modelSurfaceLoading[surface] = "";
+    }
+
+    /** True when a cloud provider has neither a saved key nor a typed one, so a live fetch would fail. */
+    function providerNeedsKey(provId, typedKey) {
+      if (String(typedKey || "").trim()) return false;
+      const meta = providerMeta(provId);
+      const needsKey = meta && typeof meta.requires_api_key === "boolean" ? meta.requires_api_key : CLOUD_PROVIDERS.has(provId);
+      if (!needsKey) return false;
+      const cfg = cadAgentStatus?.config || {};
+      return !(cfg.ai_provider === provId && cfg.api_key_configured);
+    }
+
+    function providerSourceName(provId) {
+      return PROVIDER_MODEL_SOURCES[provId] || providerMeta(provId)?.name || provId;
+    }
+
+    /** Cache slot: the provider itself for the saved config, a separate slot for an unsaved key or endpoint. */
+    function modelCacheKey(provId, { apiKey = "", baseUrl = "" } = {}) {
+      return apiKey || baseUrl ? `${provId}::${baseUrl}` : provId;
+    }
+
+    /** The cached list to show: an unsaved draft's own list when it has one, else the saved config's. */
+    function modelEntryFor(provId, cacheKey = provId) {
+      return (cacheKey !== provId && providerModelsCache[cacheKey]) || providerModelsCache[provId] || null;
+    }
+
+    /** Model items as { id, label, source, group, created }, deduped by id; accepts ids or items. */
+    function normalizeModelItems(...lists) {
+      const seen = new Map();
+      lists.flat().forEach(raw => {
+        const item = typeof raw === "string" ? { id: raw } : (raw && typeof raw === "object" ? raw : {});
+        const id = String(item.id ?? "").trim();
+        if (!id) return;
+        const label = typeof item.label === "string" ? item.label.trim() : "";
+        const prev = seen.get(id);
+        if (prev) {
+          if (!prev.label && label) prev.label = label;
+          return;
+        }
+        seen.set(id, {
+          id,
+          label,
+          source: typeof item.source === "string" && item.source ? item.source : "fallback",
+          group: typeof item.group === "string" ? item.group : "",
+          created: Number(item.created) || 0,
+        });
+      });
+      return [...seen.values()];
+    }
+
+    function recentModelsFor(provId) {
+      const list = cadAgentStatus?.config?.recent_models?.[provId];
+      return Array.isArray(list) ? list.filter(m => typeof m === "string" && m.trim()) : [];
+    }
+
+    /** Every model we know for a provider: live discovery first, then installed, then the built-in defaults. */
+    function modelChoicesFor(provId, cacheKey = provId) {
+      const meta = providerMeta(provId);
+      const installed = cachedLocalModels && ["ollama", "lmstudio", "opencode"].includes(provId)
+        ? (cachedLocalModels[provId]?.models || []).map(id => ({ id, source: "live" }))
+        : [];
+      return normalizeModelItems(
+        modelEntryFor(provId, cacheKey)?.items || [],
+        installed,
+        Array.isArray(meta?.model_items) ? meta.model_items : [],
+        Array.isArray(meta?.models) ? meta.models : [],
+        meta?.default_model ? [meta.default_model] : [],
+      );
+    }
+
+    /** The model to preselect when switching to a provider. */
+    function defaultModelFor(provId, cacheKey = provId) {
+      const cfg = cadAgentStatus?.config || {};
+      if (cfg.ai_provider === provId && cfg.model) return cfg.model;
+      const recent = recentModelsFor(provId)[0];
+      if (recent) return recent;
+      const choices = modelChoicesFor(provId, cacheKey);
+      const isLocal = LOCAL_PROVIDERS.has(provId) || provId === "opencode";
+      const installed = isLocal ? choices.find(c => c.source === "live") : null;
+      return installed?.id || providerMeta(provId)?.default_model || choices[0]?.id || "";
+    }
+
+    /** Up to 8 quick picks: the active model, recent ones, then the top live (or default) models. */
+    function modelChipPicks(provId, current, choices) {
+      const live = choices.filter(c => c.source === "live");
+      const ids = normalizeModelItems(current ? [current] : [], recentModelsFor(provId), live.length ? live : choices);
+      return ids.slice(0, 8).map(p => choices.find(c => c.id === p.id) || p);
+    }
+
+    function describeModelDiscovery(provId, entry, typedKey) {
+      if (!providerSupportsDiscovery(provId)) return "";
+      if (!entry) return providerNeedsKey(provId, typedKey) ? MODEL_KEY_HINT : "";
+      const n = entry.items.length;
+      const parts = [entry.live
+        ? `${entry.cached ? "Cached" : "Live"} · ${n} model${n === 1 ? "" : "s"} from ${providerSourceName(provId)}`
+        : (entry.needsApiKey ? MODEL_KEY_HINT : "Fallback defaults · Click Refresh Models, or type any model ID")];
+      if (entry.note) parts.push(entry.note);
+      if (entry.warning) parts.push(`⚠ ${entry.warning}`);
+      return parts.join(" · ");
+    }
+
+    async function fetchProviderModels(provId, { force = false, apiKey = "", baseUrl = "" } = {}) {
+      if (!provId) return null;
+      const cacheKey = modelCacheKey(provId, { apiKey, baseUrl });
+      const plain = !force && cacheKey === provId;
+      if (plain && providerModelsCache[provId]) return providerModelsCache[provId];
+      // Opening a picker and switching provider can both ask at once: share one request
+      if (plain && providerModelsInflight[provId]) return providerModelsInflight[provId];
+      const request = _requestProviderModels(provId, cacheKey, { force, apiKey, baseUrl });
+      if (plain) {
+        providerModelsInflight[provId] = request;
+        request.finally(() => {
+          if (providerModelsInflight[provId] === request) delete providerModelsInflight[provId];
+        }).catch(() => {});
+      }
+      return request;
+    }
+
+    async function _requestProviderModels(provId, cacheKey, { force, apiKey, baseUrl }) {
+      const seq = (providerModelsSeq[cacheKey] || 0) + 1;
+      providerModelsSeq[cacheKey] = seq;
+      let res;
+      if (apiKey || baseUrl) {
+        // Unsaved key or endpoint: send it in the body, never in the URL
+        const body = { ai_provider: provId };
+        if (baseUrl) body.base_url = baseUrl;
+        if (apiKey) body.api_key = apiKey;
+        if (force) body.refresh = true;
+        res = await fetch("/api/cad-agent/models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      } else {
+        res = await fetch(`/api/cad-agent/models?provider=${encodeURIComponent(provId)}&refresh=${force ? 1 : 0}`);
+      }
+      if (res.status === 403) throw new Error("Sign in with your API token or use localhost");
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+      const entry = {
+        items: normalizeModelItems(Array.isArray(out.models) ? out.models : [], Array.isArray(out.model_ids) ? out.model_ids : []),
+        live: Boolean(out.live),
+        cached: Boolean(out.cached),
+        fetchedAt: out.fetched_at || null,
+        note: typeof out.note === "string" ? out.note.trim() : "",
+        warning: typeof out.warning === "string" ? out.warning.trim() : "",
+        needsApiKey: Boolean(out.needs_api_key),
+      };
+      // A newer request for this slot already started: keep its answer, not this one
+      if (providerModelsSeq[cacheKey] !== seq) return providerModelsCache[cacheKey] || entry;
+      providerModelsCache[cacheKey] = entry;
+      return entry;
+    }
+
+    /** Fold the model lists a connection test returns into the cache slot that test used. */
+    function mergeTestConnectionModels(provId, ai, cacheKey = provId) {
+      if (!provId || !ai) return false;
+      const ids = [ai.available_models, ai.installed_models].flatMap(l => (Array.isArray(l) ? l : []))
+        .map(id => ({ id, source: "live" }));
+      const found = normalizeModelItems(Array.isArray(ai.model_items) ? ai.model_items : [], ids);
+      if (!found.length) return false;
+      const prev = providerModelsCache[cacheKey];
+      providerModelsSeq[cacheKey] = (providerModelsSeq[cacheKey] || 0) + 1;
+      providerModelsCache[cacheKey] = {
+        note: "", warning: "", needsApiKey: false, ...(prev || {}),
+        items: normalizeModelItems(found, prev?.items || []),
+        live: true,
+        cached: false,
+        fetchedAt: Date.now() / 1000,
+      };
+      return true;
+    }
+
+    function modelSurfaceProvider(surface) {
+      return document.getElementById(MODEL_SURFACES[surface].provider)?.value || "";
+    }
+
+    function setModelStatus(surface, text) {
+      const el = document.getElementById(MODEL_SURFACES[surface].status);
+      if (!el) return;
+      el.textContent = text || "";
+      el.style.display = text ? "block" : "none";
+    }
+
+    function markActiveModelChip(surface) {
+      const s = MODEL_SURFACES[surface];
+      const cur = (document.getElementById(s.input)?.value || "").trim();
+      Array.from(document.getElementById(s.chips)?.children || []).forEach(chip => {
+        chip.classList.toggle("active", chip.title === cur);
+      });
+    }
+
+    /** An endpoint the user typed but has not saved, so the server cannot know it yet. */
+    function unsavedBaseUrl(surface, provId) {
+      const id = MODEL_SURFACES[surface].baseUrl;
+      const typed = id ? (document.getElementById(id)?.value || "").trim() : "";
+      if (!typed) return "";
+      const cfg = cadAgentStatus?.config || {};
+      const known = cfg.ai_provider === provId ? (cfg.base_url || "") : (providerMeta(provId)?.default_base_url || "");
+      return typed === known ? "" : typed;
+    }
+
+    /** What a picker would send for discovery right now: provider, cloud-only key, unsaved endpoint, cache slot. */
+    function modelSurfaceDraft(surface) {
+      const provId = modelSurfaceProvider(surface);
+      const apiKey = provId ? typedCloudKey(surface, provId) : "";
+      const baseUrl = provId ? unsavedBaseUrl(surface, provId) : "";
+      return { provId, apiKey, baseUrl, cacheKey: modelCacheKey(provId, { apiKey, baseUrl }) };
+    }
+
+    /** Fill one picker's datalist, quick chips, refresh button and status from what we know now. */
+    function renderModelSurface(surface) {
+      const s = MODEL_SURFACES[surface];
+      const { provId, apiKey, cacheKey } = modelSurfaceDraft(surface);
+      const input = document.getElementById(s.input);
+      const choices = modelChoicesFor(provId, cacheKey);
+      const listEl = document.getElementById(s.list);
+      if (listEl) {
+        listEl.replaceChildren(...choices.map(c => {
+          const opt = document.createElement("option");
+          opt.value = c.id;
+          opt.textContent = formatModelLabel(c.id, c.label);
+          return opt;
+        }));
+      }
+      const chipsEl = document.getElementById(s.chips);
+      if (chipsEl) {
+        const cur = (input?.value || "").trim();
+        const picks = modelChipPicks(provId, cur, choices);
+        chipsEl.replaceChildren(...(picks.length > 1 ? picks : []).map(c => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cad-model-chip" + (c.id === cur ? " active" : "");
+          btn.textContent = formatModelLabel(c.id, c.label);
+          btn.title = c.id;
+          btn.addEventListener("click", () => {
+            cadConnectorFormDirty = true;
+            if (input) input.value = c.id;
+            markActiveModelChip(surface);
+          });
+          return btn;
+        }));
+      }
+      const refreshBtn = document.getElementById(s.refresh);
+      if (refreshBtn) refreshBtn.style.display = providerSupportsDiscovery(provId) ? "inline-flex" : "none";
+      setModelStatus(surface, modelSurfaceLoading[surface] && modelSurfaceLoading[surface] === provId
+        ? `Fetching models from ${providerSourceName(provId)}…`
+        : describeModelDiscovery(provId, modelEntryFor(provId, cacheKey), apiKey));
+    }
+
+    /** Ask the server for this picker's live model list without blocking the form. */
+    async function refreshModelSurface(surface, { force = false } = {}) {
+      const s = MODEL_SURFACES[surface];
+      const { provId, apiKey, baseUrl, cacheKey } = modelSurfaceDraft(surface);
+      const usable = provId && providerSupportsDiscovery(provId) && !providerNeedsKey(provId, apiKey);
+      const fresh = !force && cacheKey === provId && providerModelsCache[provId];
+      if (!usable || fresh) {
+        resetModelSurfaceLoad(surface);
+        renderModelSurface(surface);
+        return modelEntryFor(provId, cacheKey);
+      }
+      const seq = ++modelSurfaceSeq[surface];
+      const stillCurrent = () => seq === modelSurfaceSeq[surface] && modelSurfaceProvider(surface) === provId;
+      modelSurfaceLoading[surface] = provId;
+      setModelStatus(surface, `Fetching models from ${providerSourceName(provId)}…`);
+      try {
+        const entry = await fetchProviderModels(provId, { force, apiKey, baseUrl });
+        if (!stillCurrent()) return null;
+        modelSurfaceLoading[surface] = "";
+        const input = document.getElementById(s.input);
+        // Fill an empty, untouched field only: never replace a model the user typed
+        if (input && !cadConnectorFormDirty && !input.value.trim() && entry?.items.length) {
+          input.value = defaultModelFor(provId, cacheKey);
+        }
+        renderModelSurface(surface);
+        return entry;
+      } catch (err) {
+        if (!stillCurrent()) return null;
+        modelSurfaceLoading[surface] = "";
+        renderModelSurface(surface);
+        setModelStatus(surface, `Couldn't load models (${err.message}) · Type any model ID`);
+        return null;
+      }
     }
 
     let cachedLocalModels = null;
@@ -12752,12 +13183,14 @@
       }
       if (draft.cadAdapter) selectedCadAdapter = draft.cadAdapter;
       syncOnboardingStep2UI(false);
-      if (obModel && draft.obModel && Array.from(obModel.options).some(o => o.value === draft.obModel)) {
+      if (obModel && draft.obModel) {
         obModel.value = draft.obModel;
+        markActiveModelChip("onboard");
       }
       syncCadProviderFields(true);
       if (cadModel && draft.cadModel) {
         cadModel.value = draft.cadModel;
+        markActiveModelChip("cad");
       }
     }
 
@@ -12868,40 +13301,22 @@
       }
 
       const provId = aiSel.value || "t3_code";
-      const provObj = (data?.providers || []).find(p => p.id === provId);
-      let models = provObj?.models?.length ? [...provObj.models] : [provObj?.default_model || "antigravity:gemini-4-neon"];
-      // Prefer dynamically discovered installed models for Ollama, LM Studio, and OpenCode (R3 Item 5 & 6)
-      if (cachedLocalModels) {
-        const dyn = provId === "ollama" ? (cachedLocalModels.ollama?.models || [])
-          : provId === "lmstudio" ? (cachedLocalModels.lmstudio?.models || [])
-          : provId === "opencode" ? (cachedLocalModels.opencode?.models || [])
-          : [];
-        if (dyn.length) {
-          models = [...dyn, ...models.filter(m => !dyn.includes(m))];
-        }
-      }
+      const provObj = providerMeta(provId);
       if (["ollama", "lmstudio", "opencode"].includes(provId) && !cachedLocalModels) {
-        ensureLocalModelsLoaded(false).then(() => {
-          if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
+        // Re-sync only when the list arrived, so a failed probe cannot loop
+        ensureLocalModelsLoaded(false).then((loaded) => {
+          if (loaded && onboardingModal?.classList.contains("show") && onboardingStep === 2) {
             syncOnboardingStep2UI(false);
           }
         });
       }
-      const prevModel = modelSel.value;
-      modelSel.innerHTML = "";
-      models.forEach(m => {
-        const opt = document.createElement("option");
-        opt.value = m;
-        opt.textContent = formatModelLabel(m);
-        modelSel.appendChild(opt);
-      });
-      if (prevModel && models.includes(prevModel)) {
-        modelSel.value = prevModel;
-      } else if (data?.config?.ai_provider === provId && data?.config?.model && models.includes(data.config.model)) {
-        modelSel.value = data.config.model;
-      } else {
-        modelSel.value = models[0];
+      // Free-text model: keep what is there unless it is empty or belongs to the previous provider
+      const prevProv = modelSel.dataset.provider || "";
+      if (!modelSel.value.trim() || (prevProv && prevProv !== provId)) {
+        modelSel.value = defaultModelFor(provId);
       }
+      modelSel.dataset.provider = provId;
+      renderModelSurface("onboard");
 
       if (keyRow) {
         keyRow.style.display = provObj?.requires_api_key ? "flex" : "none";
@@ -12960,6 +13375,7 @@
       document.getElementById("btnOnboardFinish").style.display = onboardingStep === 3 ? "inline-flex" : "none";
       if (onboardingStep === 2) {
         syncOnboardingStep2UI(true);
+        refreshModelSurface("onboard");
       }
       if (onboardingStep === 3) {
         if (activeTransport === "wifi" || activeTransport === "mdns") {
@@ -13009,11 +13425,19 @@
     document.getElementById("btnOnboardBack").addEventListener("click", () => setOnboardingStep(onboardingStep - 1));
     document.getElementById("onboardAiProvider")?.addEventListener("change", () => {
       cadConnectorFormDirty = true;
+      clearTypedKey("onboard");
+      resetModelSurfaceLoad("onboard");
       syncOnboardingStep2UI(false);
+      refreshModelSurface("onboard");
     });
-    document.getElementById("onboardAiModel")?.addEventListener("change", () => {
-      cadConnectorFormDirty = true;
+    ["input", "change"].forEach(type => {
+      document.getElementById("onboardAiModel")?.addEventListener(type, () => {
+        cadConnectorFormDirty = true;
+        markActiveModelChip("onboard");
+      });
     });
+    document.getElementById("btnOnboardRefreshModels")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Refreshing…", () => refreshModelSurface("onboard", { force: true })));
     document.getElementById("onboardAiApiKey")?.addEventListener("input", () => {
       cadConnectorFormDirty = true;
     });
@@ -13027,18 +13451,26 @@
       const modelSel = document.getElementById("onboardAiModel");
       const cadSel = document.getElementById("onboardCadAdapter");
       cadConnectorFormDirty = true;
-      if (aiSel) aiSel.value = det.recommended_provider || "t3_code";
+      const recProv = det.recommended_provider || "t3_code";
+      if (aiSel && aiSel.value !== recProv) {
+        clearTypedKey("onboard");
+        resetModelSurfaceLoad("onboard");
+      }
+      if (aiSel) aiSel.value = recProv;
       if (cadSel) cadSel.value = det.recommended_cad_adapter || "solidcraft";
       syncOnboardingStep2UI(false);
-      if (modelSel && det.recommended_model) modelSel.value = det.recommended_model;
+      if (modelSel && det.recommended_model) {
+        modelSel.value = det.recommended_model;
+        markActiveModelChip("onboard");
+      }
       document.getElementById("btnOnboardTestConn")?.click();
     });
 
     document.getElementById("btnOnboardNext").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Saving…", async () => {
       if (onboardingStep === 2) {
         const provider = document.getElementById("onboardAiProvider")?.value;
-        const model = document.getElementById("onboardAiModel")?.value;
-        const apiKey = (document.getElementById("onboardAiApiKey")?.value || "").trim();
+        const model = (document.getElementById("onboardAiModel")?.value || "").trim();
+        const apiKey = typedCloudKey("onboard", provider);
         const adapter = document.getElementById("onboardCadAdapter")?.value;
         const nextStep = document.getElementById("onboardDefaultNextStep")?.value || "cad_agent";
         const reqRev = Boolean(document.getElementById("onboardRequireReview")?.checked ?? true);
@@ -13107,8 +13539,8 @@
     document.getElementById("btnOnboardDisableExec")?.addEventListener("click", (e) => revokeLocalAgentExecConsent(e.currentTarget));
     document.getElementById("btnOnboardTestConn").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Testing…", async () => {
       const provider = document.getElementById("onboardAiProvider").value;
-      const model = document.getElementById("onboardAiModel")?.value || "";
-      const apiKey = (document.getElementById("onboardAiApiKey")?.value || "").trim();
+      const model = (document.getElementById("onboardAiModel")?.value || "").trim();
+      const apiKey = typedCloudKey("onboard", provider);
       const adapter = document.getElementById("onboardCadAdapter").value;
       const statusEl = document.getElementById("onboardTestStatus");
       statusEl.style.color = "var(--muted)";
@@ -13140,22 +13572,15 @@
         const compatSuffix = !compatOk && out.compatibility?.message ? ` · ⚠ ${out.compatibility.message}` : "";
         statusEl.style.color = (aiOk && cadOk && compatOk) ? "#34d399" : "#fbbf24";
         statusEl.textContent = `${aiOk ? "✓" : "✕"} ${aiTxt} · ${cadOk ? "✓" : "✕"} ${cadTxt}${compatSuffix}`;
-        if (Array.isArray(out.ai?.available_models) && out.ai.available_models.length) {
-          const pMeta = (cadAgentStatus?.providers || []).find(p => p.id === provider);
-          if (pMeta) {
-            const merged = [...(pMeta.models || [])];
-            out.ai.available_models.forEach(m => { if (!merged.includes(m)) merged.push(m); });
-            pMeta.models = merged;
-          }
-          syncOnboardingStep2UI(false);
+        const testSlot = modelCacheKey(provider, { apiKey });
+        if (mergeTestConnectionModels(provider, out.ai, testSlot)) syncOnboardingStep2UI(false);
+        const cadProvSel = document.getElementById("cadAiProvider");
+        if (cadProvSel.value !== provider) {
+          clearTypedKey("cad");
+          resetModelSurfaceLoad("cad");
+          document.getElementById("cadAiBaseUrl").value = providerMeta(provider)?.default_base_url || "";
         }
-        if (Array.isArray(out.ai?.installed_models) && out.ai.installed_models.length) {
-          cachedLocalModels = cachedLocalModels || { ollama: { models: [] }, lmstudio: { models: [] }, opencode: { models: [] } };
-          if (provider === "ollama") cachedLocalModels.ollama = { online: true, models: out.ai.installed_models };
-          if (provider === "opencode") cachedLocalModels.opencode = { installed: true, models: out.ai.installed_models };
-          syncOnboardingStep2UI(false);
-        }
-        document.getElementById("cadAiProvider").value = provider;
+        cadProvSel.value = provider;
         if (model) document.getElementById("cadAiModel").value = model;
         selectedCadAdapter = adapter;
         cadConnectorFormDirty = true;
@@ -13200,7 +13625,6 @@
 
       document.getElementById("cadAiApiKeyRow").style.display = isCloud ? "flex" : "none";
       document.getElementById("cadAiBaseUrlRow").style.display = (isExt || isHarness) ? "none" : "flex";
-      document.getElementById("btnDetectLocalModels").style.display = (isLocal || provId === "opencode") ? "inline-flex" : "none";
 
       const badge = document.getElementById("cadAiKindBadge");
       badge.className = "badge " + (isLocal || isHarness ? "b-pass" : isExt ? "b-b" : "b-a");
@@ -13212,68 +13636,35 @@
         baseUrlInput.readOnly = isGemini;
         baseUrlInput.title = isGemini ? "Pinned to official Google Gemini API (generativelanguage.googleapis.com/v1beta)" : "";
       }
-      const discEl = document.getElementById("cadLocalDiscoveryStatus");
-      if (discEl && !isLocal && provId !== "opencode") {
-        discEl.style.display = "none";
-        discEl.textContent = "";
-      }
-
-      const provMeta = (cadAgentStatus?.providers || []).find(p => p.id === provId);
-      let modelList = (provMeta && Array.isArray(provMeta.models)) ? [...provMeta.models] : [];
-      if (cachedLocalModels) {
-        const dyn = provId === "ollama" ? (cachedLocalModels.ollama?.models || [])
-          : provId === "lmstudio" ? (cachedLocalModels.lmstudio?.models || [])
-          : provId === "opencode" ? (cachedLocalModels.opencode?.models || [])
-          : [];
-        if (dyn.length) modelList = [...dyn, ...modelList.filter(m => !dyn.includes(m))];
-      }
+      const provMeta = providerMeta(provId);
       if (["ollama", "lmstudio", "opencode"].includes(provId) && !cachedLocalModels) {
-        ensureLocalModelsLoaded(false).then(() => syncCadProviderFields(true));
+        ensureLocalModelsLoaded(false).then((loaded) => { if (loaded) syncCadProviderFields(true); });
       }
       if (provMeta && !fromStatus) {
         document.getElementById("cadAiBaseUrl").value = provMeta.default_base_url || "";
-        if (modelList.length) document.getElementById("cadAiModel").value = modelList[0];
-        else if (provMeta.default_model) document.getElementById("cadAiModel").value = provMeta.default_model;
+        document.getElementById("cadAiModel").value = defaultModelFor(provId);
       }
-      const dl = document.getElementById("cadAiModelList");
-      const chipsEl = document.getElementById("cadModelQuickChips");
-      const curModel = (document.getElementById("cadAiModel")?.value || "").trim();
-      if (dl && modelList.length) {
-        dl.innerHTML = "";
-        modelList.forEach(m => {
-          const opt = document.createElement("option");
-          opt.value = m;
-          dl.appendChild(opt);
-        });
-      }
-      if (chipsEl) {
-        chipsEl.innerHTML = "";
-        if (modelList.length > 1) {
-          modelList.slice(0, 6).forEach(m => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "cad-model-chip" + (m === curModel ? " active" : "");
-            btn.textContent = MODEL_FRIENDLY_LABELS[m] ? MODEL_FRIENDLY_LABELS[m].replace(/\s*\(.*?\)/, "") : m;
-            btn.title = m;
-            btn.addEventListener("click", () => {
-              cadConnectorFormDirty = true;
-              document.getElementById("cadAiModel").value = m;
-              syncCadProviderFields(true);
-            });
-            chipsEl.appendChild(btn);
-          });
-        }
-      }
+      renderModelSurface("cad");
     }
     document.getElementById("cadAiProvider").addEventListener("change", () => {
       cadConnectorFormDirty = true;
+      clearTypedKey("cad");
+      resetModelSurfaceLoad("cad");
       syncCadProviderFields(false);
+      refreshModelSurface("cad");
       renderCadAdapters();
       const resEl = document.getElementById("cadTestResult");
       if (resEl) resEl.textContent = "";
     });
     ["cadAiModel", "cadAiBaseUrl", "cadAiApiKey", "cadMcpUrl"].forEach(id => {
       document.getElementById(id)?.addEventListener("input", () => { cadConnectorFormDirty = true; });
+    });
+    ["input", "change"].forEach(type => {
+      document.getElementById("cadAiModel")?.addEventListener(type, () => markActiveModelChip("cad"));
+      document.getElementById("cadAiApiKey")?.addEventListener(type, noteKeyOrigin);
+      document.getElementById("cadAiBaseUrl")?.addEventListener(type, () => {
+        if (guardKeyForBaseUrl()) renderModelSurface("cad");
+      });
     });
 
     function getSelectedCadAdapterObj() {
@@ -13925,12 +14316,18 @@
         const shouldHydrateForm = forceHydrate || !cadConnectorFormDirty;
         if (shouldHydrateForm) {
           if (cfg.ai_provider) {
-            document.getElementById("cadAiProvider").value = cfg.ai_provider;
+            const cadProv = document.getElementById("cadAiProvider");
+            if (cadProv.value !== cfg.ai_provider) clearTypedKey("cad");
+            cadProv.value = cfg.ai_provider;
             const obProv = document.getElementById("onboardAiProvider");
+            if (obProv && obProv.value !== cfg.ai_provider) clearTypedKey("onboard");
             if (obProv) obProv.value = cfg.ai_provider;
           }
           if (cfg.model) document.getElementById("cadAiModel").value = cfg.model;
-          if (cfg.base_url !== undefined) document.getElementById("cadAiBaseUrl").value = cfg.base_url || "";
+          if (cfg.base_url !== undefined) {
+            document.getElementById("cadAiBaseUrl").value = cfg.base_url || "";
+            guardKeyForBaseUrl();
+          }
           if (cfg.cad_adapter) {
             selectedCadAdapter = cfg.cad_adapter;
             const obCad = document.getElementById("onboardCadAdapter");
@@ -13973,7 +14370,7 @@
         if (pill) pill.textContent = cfg.cad_adapter || "AI";
         const connSummary = document.getElementById("cadConnectorSummaryPill");
         if (connSummary) {
-          const friendlyM = MODEL_FRIENDLY_LABELS[cfg.model] ? MODEL_FRIENDLY_LABELS[cfg.model].replace(/\s*\(.*?\)/, "") : (cfg.model || "");
+          const friendlyM = formatModelLabel(cfg.model);
           connSummary.className = "badge " + (data.configured ? "b-pass" : "b-warn");
           connSummary.textContent = data.configured
             ? `Saved: ${cfg.ai_provider} (${friendlyM}) → ${cfg.cad_adapter}`
@@ -13992,6 +14389,7 @@
         renderCadJobsList(data.recent_jobs || []);
         if (onboardingModal?.classList.contains("show") && onboardingStep === 2) {
           syncOnboardingStep2UI(shouldHydrateForm);
+          refreshModelSurface("onboard");
         }
         // Show this project's running job, or its newest one
         if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {
@@ -14012,34 +14410,8 @@
     document.getElementById("btnRefreshCadAgent").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", () => fetchCadAgentStatus(true)));
 
-    document.getElementById("btnDetectLocalModels").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Probing…", async () => {
-      const box = document.getElementById("cadLocalDiscoveryStatus");
-      box.style.display = "block";
-      box.textContent = "Probing 127.0.0.1 Ollama (11434) & LM Studio (1234)…";
-      try {
-        const res = await fetch("/api/cad-agent/local-models");
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const out = await res.json();
-        const found = out.models || [];
-        const dl = document.getElementById("cadAiModelList");
-        if (dl && found.length) {
-          dl.innerHTML = "";
-          found.forEach(item => {
-            const opt = document.createElement("option");
-            opt.value = item.model;
-            dl.appendChild(opt);
-          });
-          document.getElementById("cadAiModel").value = found[0].model;
-          document.getElementById("cadAiProvider").value = found[0].provider;
-          syncCadProviderFields(true);
-        }
-        const olTxt = out.ollama?.online ? `Ollama ✓ (${(out.ollama.models || []).length})` : "Ollama offline";
-        const lmTxt = out.lmstudio?.online ? `LM Studio ✓ (${(out.lmstudio.models || []).length})` : "LM Studio offline";
-        box.textContent = `${olTxt} · ${lmTxt}${found.length ? ` — populated ${found.length} model(s)` : ""}`;
-      } catch (err) {
-        box.textContent = `Local discovery failed: ${err.message}`;
-      }
-    }));
+    document.getElementById("btnDetectLocalModels").addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Refreshing…", () => refreshModelSurface("cad", { force: true })));
 
     document.getElementById("btnSaveCadConfig").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Saving…", async () => {
       const payload = {
@@ -14053,7 +14425,7 @@
         const mcpUrl = document.getElementById("cadMcpUrl")?.value.trim() || "";
         payload.cad_settings = mcpUrl ? { mcp_url: mcpUrl } : {};
       }
-      const apiKey = document.getElementById("cadAiApiKey").value.trim();
+      const apiKey = typedCloudKey("cad", payload.ai_provider);
       if (apiKey) payload.api_key = apiKey;
       const res = await fetch("/api/cad-agent/config", {
         method: "POST",
@@ -14066,11 +14438,12 @@
         showToast("Config save failed", err.detail || res.statusText, "error");
         return;
       }
-      document.getElementById("cadAiApiKey").value = "";
+      clearTypedKey("cad");
       cadConnectorFormDirty = false;
       const dr = document.getElementById("cadConnectorsDrawer");
       if (dr) { dr.dataset.userToggled = "1"; dr.open = false; }
       await fetchCadAgentStatus(true);
+      refreshModelSurface("cad", { force: true });
       showToast("AI & CAD config saved", `${payload.ai_provider} (${payload.model || "default"}) → ${payload.cad_adapter} ready.`, "ok");
     }));
 
@@ -14082,7 +14455,7 @@
       });
       if (handleCadAgentForbidden(res)) return;
       if (res.ok) {
-        document.getElementById("cadAiApiKey").value = "";
+        clearTypedKey("cad");
         await fetchCadAgentStatus();
         showToast("API key cleared", "", "warn");
       }
@@ -14090,6 +14463,7 @@
 
     document.getElementById("btnTestCadConn").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Testing…", async () => {
       const outEl = document.getElementById("cadTestResult");
+      const testSlot = modelSurfaceDraft("cad").cacheKey;
       outEl.textContent = "Testing AI & CAD connectors…";
       const payload = {
         ai_provider: document.getElementById("cadAiProvider").value,
@@ -14102,7 +14476,7 @@
         const mcpUrl = document.getElementById("cadMcpUrl")?.value.trim() || "";
         payload.cad_settings = mcpUrl ? { mcp_url: mcpUrl } : {};
       }
-      const apiKey = document.getElementById("cadAiApiKey").value.trim();
+      const apiKey = typedCloudKey("cad", payload.ai_provider);
       if (apiKey) payload.api_key = apiKey;
       const res = await fetch("/api/cad-agent/test-connection", {
         method: "POST",
@@ -14125,6 +14499,7 @@
       const compatHtml = !compatOk && out.compatibility?.message
         ? `<div style="margin-top:4px;color:#fbbf24;">⚠ ${escHtml(out.compatibility.message)}</div>`
         : "";
+      if (mergeTestConnectionModels(payload.ai_provider, out.ai, testSlot)) renderModelSurface("cad");
       outEl.innerHTML = `<span style="color:${aiOk ? "#34d399" : "#fbbf24"};">${aiOk ? "✓" : "✕"} AI:</span> ${escHtml(aiMsg)} &nbsp;·&nbsp; <span style="color:${cadOk ? "#34d399" : "#fbbf24"};">${cadOk ? "✓" : "✕"} CAD:</span> ${escHtml(cadMsg)}${compatHtml}`;
       const bothOk = aiOk && cadOk && compatOk;
       showToast(bothOk ? "AI & CAD verified" : (aiOk ? "Check CAD / compatibility" : "Connection check"), `${aiMsg} · ${cadMsg}`, bothOk ? "ok" : "warn");

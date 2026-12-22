@@ -1534,9 +1534,10 @@ def _is_device_paired(device_id: str) -> bool:
 
 def _is_master_only_api_request(path: str, method: str) -> bool:
     """Routes reserved for the Mac master API token (denied with 403 to paired-device principals)."""
-    _ = method
     norm = path.rstrip("/") or "/"
     if norm in ("/api/auth/pair-code", "/api/auth/devices") or norm.startswith("/api/auth/devices/"):
+        return True
+    if norm == "/api/cad-agent/models" and method.upper() == "POST":
         return True
     if norm in (
         "/api/cad-agent/execution-consent",

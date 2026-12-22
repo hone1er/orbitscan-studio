@@ -1959,3 +1959,412 @@ const options = () => els.scanPrintVersion.children.map((o) => o.textContent);
   assert.ok(stitchSummary({ fit_warning: true }).warning.startsWith("⚠ "));
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
+
+
+_MODEL_PICKER_PRELUDE = r"""
+const assert = require("assert");
+const makeEl = (id) => {
+  const el = {
+    id, value: "", style: {}, dataset: {}, children: [], textContent: "", title: "", type: "", className: "", on: {},
+    options: [],
+    addEventListener(type, fn) { this.on[type] = fn; },
+    replaceChildren(...kids) { this.children = kids; },
+    appendChild(kid) { this.children.push(kid); },
+  };
+  el.classList = {
+    toggle(c, on) {
+      const set = new Set(el.className.split(" ").filter(Boolean));
+      if (on ?? !set.has(c)) set.add(c); else set.delete(c);
+      el.className = [...set].join(" ");
+    },
+    contains: (c) => el.className.split(" ").includes(c),
+  };
+  return el;
+};
+const els = new Proxy({}, { get: (store, id) => (store[id] ??= makeEl(id)) });
+const document = { getElementById: (id) => els[id], createElement: () => makeEl() };
+const CLOUD_PROVIDERS = new Set(["openai", "anthropic", "google_gemini", "openrouter", "custom_openai"]);
+const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp_vllm"]);
+let cadConnectorFormDirty = false, cachedLocalModels = null, onboardingStep = 2;
+const onboardingModal = { classList: { contains: () => true } };
+const escHtml = (s) => String(s);
+const ensureLocalModelsLoaded = async () => null;
+const XSS = "<img src=x onerror=alert(1)>";
+let cadAgentStatus = {
+  config: { ai_provider: "t3_code", model: "antigravity:gemini-4-neon", api_key_configured: false,
+            recent_models: { t3_code: ["claudeAgent:claude-sonnet-5-6"] } },
+  providers: [
+    { id: "t3_code", supports_live_discovery: true, requires_api_key: false, default_model: "antigravity:gemini-4-neon",
+      models: ["antigravity:gemini-4-neon"] },
+    { id: "anthropic", supports_live_discovery: true, requires_api_key: true, default_model: "claude-opus-5-6",
+      default_base_url: "https://api.anthropic.com", models: ["claude-opus-5-6", "opus"] },
+    { id: "claude_code", supports_live_discovery: false, models: ["sonnet", "opus"] },
+    { id: "openai", supports_live_discovery: true, requires_api_key: true, default_model: "gpt-5.4",
+      default_base_url: "https://api.openai.com/v1", models: ["gpt-5.4"] },
+    { id: "lmstudio", supports_live_discovery: true, requires_api_key: false,
+      default_base_url: "http://127.0.0.1:1234/v1", models: [] },
+  ],
+};
+const calls = [];
+const pending = [];
+let reply = null;
+const fetch = (url, opts = {}) => {
+  calls.push([opts.method || "GET", url, opts.body ? JSON.parse(opts.body) : null]);
+  if (reply) return Promise.resolve(reply);
+  return new Promise((resolve) => pending.push(resolve));
+};
+const answer = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+"""
+
+
+def test_model_picker_labels_any_model_and_loads_live_lists() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "MODEL_FRIENDLY_LABELS" not in html
+
+    # Both pickers are free-text comboboxes with a refresh button, quick picks and a status line
+    assert '<select id="onboardAiModel"' not in html
+    assert (
+        '<input id="onboardAiModel" list="onboardAiModelList" placeholder="Pick a live model or type any model ID…" '
+        'aria-label="Onboarding AI Model"'
+    ) in html
+    for eid in ("onboardAiModelList", "cadAiModelList"):
+        assert f'<datalist id="{eid}"></datalist>' in html
+    for eid in ("onboardModelQuickChips", "cadModelQuickChips"):
+        assert f'<div id="{eid}" class="cad-model-chips"></div>' in html
+    assert 'id="onboardModelDiscoveryStatus"' in html and 'id="cadLocalDiscoveryStatus"' in html
+    for btn in ("btnOnboardRefreshModels", "btnDetectLocalModels"):
+        assert re.search(rf'<button type="button" id="{btn}" [^>]*>↻ Refresh Models</button>', html)
+    assert "Detect Local" not in html
+
+    # Refresh buttons force a live fetch; both connection tests fold their model lists into the cache
+    assert 'refreshModelSurface("onboard", { force: true })' in html
+    assert 'refreshModelSurface("cad", { force: true })' in html
+    assert "mergeTestConnectionModels(provider, out.ai, testSlot)" in html
+    assert "mergeTestConnectionModels(payload.ai_provider, out.ai, testSlot)" in html
+    assert 'friendlyM = formatModelLabel(cfg.model)' in html
+
+    block = re.search(r"    const MODEL_ALIAS_LABELS = \{.*?(?=    let cachedLocalModels = null;)", html, re.S)
+    sync = _extract_js_function(html, "syncOnboardingStep2UI")
+    assert block
+    assert "innerHTML" not in block.group(0)
+    _run_node(_MODEL_PICKER_PRELUDE + block.group(0) + "\n" + sync + r"""
+const texts = (id) => els[id].children.map((c) => c.textContent);
+const values = (id) => els[id].children.map((c) => c.value);
+const flush = () => new Promise((r) => setTimeout(r, 0));
+(async () => {
+  // Labels for model ids that do not exist yet, aliases, and the server's own labels
+  const cases = {
+    "claudeAgent:claude-opus-5-6": "Claude Code · Claude Opus 5.6",
+    "antigravity:claude-opus-5-6": "Antigravity · Claude Opus 5.6",
+    "claude-opus-5-6": "Claude Opus 5.6",
+    "claude-opus-6-0": "Claude Opus 6.0",
+    "gemini-4-neon": "Gemini 4 Neon",
+    "openai/gpt-5.4": "OpenAI · GPT-5.4",
+    "gpt-4o-mini": "GPT-4o Mini",
+    "google/gemini-2.5-pro": "Google · Gemini 2.5 Pro",
+    "qwen2.5-coder:7b": "Qwen2.5 Coder · 7B",
+    "claude-sonnet-4-5-20250929": "Claude Sonnet 4.5 (2025-09-29)",
+    opus: "Opus (Always Latest)", sonnet: "Sonnet (Always Latest)", haiku: "Haiku (Always Latest)",
+    default: "Default", auto: "T3 Project Default (Auto)", "t3:default": "T3 Project Default (Auto)",
+    "external-mcp-agent": "External MCP Agent",
+  };
+  for (const [slug, want] of Object.entries(cases)) assert.strictEqual(formatModelLabel(slug), want, slug);
+  assert.strictEqual(formatModelLabel("claude-opus-7-1", "  Claude Opus 7.1 (Preview) "), "Claude Opus 7.1 (Preview)");
+  // A live label keeps its harness, once
+  assert.strictEqual(formatModelLabel("claudeAgent:claude-opus-5-6", "Claude Opus 5.6"), "Claude Code · Claude Opus 5.6");
+  assert.strictEqual(formatModelLabel("antigravity:x", "Antigravity · Gemini 5"), "Antigravity · Gemini 5");
+  assert.strictEqual(formatModelLabel("opencode:opencode/big-pickle"), "OpenCode · Big Pickle");
+  assert.strictEqual(formatModelLabel("opencode:anthropic/claude-opus-5-6"), "OpenCode · Anthropic · Claude Opus 5.6");
+  assert.strictEqual(formatModelLabel("x-1", "   "), "X 1");
+  assert.strictEqual(formatModelLabel(""), "");
+
+  // Opening Step 2 fills the onboarding picker from the saved config, then loads the live list
+  els.onboardAiProvider.value = "t3_code";
+  syncOnboardingStep2UI(false);
+  assert.strictEqual(els.onboardAiModel.value, "antigravity:gemini-4-neon");
+  const first = refreshModelSurface("onboard");
+  assert.deepStrictEqual(calls.at(-1), ["GET", "/api/cad-agent/models?provider=t3_code&refresh=0", null]);
+  assert.strictEqual(els.onboardModelDiscoveryStatus.textContent, "Fetching models from T3 Code…");
+  // The user types a brand-new model id while the list is loading
+  els.onboardAiModel.value = "claudeAgent:claude-opus-6-0";
+  els.onboardAiModel.on.input?.();
+  cadConnectorFormDirty = true;
+  pending.shift()(answer({
+    ok: true, provider: "t3_code", live: true, cached: false, source: "live", note: "From T3 project settings",
+    models: [
+      { id: "claudeAgent:claude-opus-5-6", label: "Claude Opus 5.6", source: "live", group: "claudeAgent" },
+      { id: "antigravity:gemini-4-neon", label: "", source: "live", group: "antigravity" },
+      { id: "evil", label: XSS, source: "live" },
+    ],
+    model_ids: ["claudeAgent:claude-opus-5-6", "antigravity:gemini-4-neon", "evil", "auto"],
+  }));
+  await first;
+  assert.strictEqual(els.onboardAiModel.value, "claudeAgent:claude-opus-6-0", "typed model was replaced");
+  assert.deepStrictEqual(values("onboardAiModelList").slice(0, 4), ["claudeAgent:claude-opus-5-6", "antigravity:gemini-4-neon", "evil", "auto"]);
+  assert.deepStrictEqual(texts("onboardAiModelList").slice(0, 4), ["Claude Code · Claude Opus 5.6", "Antigravity · Gemini 4 Neon", XSS, "T3 Project Default (Auto)"]);
+  assert.strictEqual(els.onboardModelDiscoveryStatus.textContent, "Live · 4 models from T3 Code · From T3 project settings");
+  // Quick picks: the typed model (active), recent, then live ones; markup stays text
+  const chips = els.onboardModelQuickChips.children;
+  assert.deepStrictEqual(chips.slice(0, 3).map((c) => c.title), ["claudeAgent:claude-opus-6-0", "claudeAgent:claude-sonnet-5-6", "claudeAgent:claude-opus-5-6"]);
+  assert.strictEqual(chips[0].textContent, "Claude Code · Claude Opus 6.0");
+  assert.ok(chips[0].className.includes("active"));
+  assert.ok(chips.some((c) => c.textContent === XSS));
+  assert.ok(chips.length <= 8);
+  chips[2].on.click();
+  assert.strictEqual(els.onboardAiModel.value, "claudeAgent:claude-opus-5-6");
+  assert.ok(chips[2].className.includes("active") && !chips[0].className.includes("active"));
+  // Re-syncing keeps a custom id, switching provider replaces it
+  els.onboardAiModel.value = "my-own-finetune";
+  syncOnboardingStep2UI(false);
+  assert.strictEqual(els.onboardAiModel.value, "my-own-finetune");
+
+  // A cloud provider with no key shows a hint and makes no call
+  const before = calls.length;
+  els.onboardAiProvider.value = "anthropic";
+  syncOnboardingStep2UI(false);
+  assert.strictEqual(els.onboardAiModel.value, "claude-opus-5-6");
+  await refreshModelSurface("onboard", { force: true });
+  assert.strictEqual(calls.length, before);
+  assert.strictEqual(els.onboardModelDiscoveryStatus.textContent, MODEL_KEY_HINT);
+  assert.strictEqual(els.btnOnboardRefreshModels.style.display, "inline-flex");
+
+  // With a typed key the Tab 2 refresh POSTs it (never in the URL) along with a custom endpoint
+  els.cadAiProvider.value = "anthropic";
+  els.cadAiApiKey.value = " sk-test ";
+  els.cadAiBaseUrl.value = "https://proxy.example.com";
+  els.cadAiModel.value = "claude-opus-6-0";
+  cadConnectorFormDirty = true;
+  reply = answer({
+    ok: true, provider: "anthropic", live: true, cached: false, warning: XSS,
+    models: [{ id: "claude-opus-6-0", label: "Claude Opus 6.0", source: "live" }, { id: "claude-haiku-6-0", label: "", source: "live" }],
+  });
+  await refreshModelSurface("cad", { force: true });
+  reply = null;
+  assert.deepStrictEqual(calls.at(-1), ["POST", "/api/cad-agent/models",
+    { ai_provider: "anthropic", base_url: "https://proxy.example.com", api_key: "sk-test", refresh: true }]);
+  assert.strictEqual(els.cadAiModel.value, "claude-opus-6-0");
+  assert.deepStrictEqual(values("cadAiModelList"), ["claude-opus-6-0", "claude-haiku-6-0", "claude-opus-5-6", "opus"]);
+  assert.deepStrictEqual(texts("cadAiModelList"), ["Claude Opus 6.0", "Claude Haiku 6.0", "Claude Opus 5.6", "Opus (Always Latest)"]);
+  assert.strictEqual(els.cadLocalDiscoveryStatus.textContent, `Live · 2 models from Anthropic API · ⚠ ${XSS}`);
+  assert.strictEqual(els.cadLocalDiscoveryStatus.style.display, "block");
+
+  // Providers without live discovery hide the button and status
+  els.cadAiProvider.value = "claude_code";
+  renderModelSurface("cad");
+  assert.strictEqual(els.btnDetectLocalModels.style.display, "none");
+  assert.strictEqual(els.cadLocalDiscoveryStatus.style.display, "none");
+  // Before status loads, only claude_code and external_agent hide it
+  const saved = cadAgentStatus;
+  cadAgentStatus = null;
+  assert.deepStrictEqual(["ollama", "openai", "t3_code", "claude_code", "external_agent"].map(providerSupportsDiscovery), [true, true, true, false, false]);
+  cadAgentStatus = saved;
+
+  // A slow answer for the old provider is dropped once the user switched
+  els.cadAiProvider.value = "t3_code";
+  els.cadAiApiKey.value = "";
+  els.cadAiBaseUrl.value = "";
+  const slow = refreshModelSurface("cad", { force: true });
+  els.cadAiProvider.value = "claude_code";
+  renderModelSurface("cad");
+  pending.shift()(answer({ ok: true, live: true, models: [{ id: "stale-model", source: "live" }] }));
+  await slow;
+  assert.ok(!values("cadAiModelList").includes("stale-model"));
+  assert.strictEqual(els.cadLocalDiscoveryStatus.style.display, "none");
+  // Two plain asks at once share one request
+  const callsBefore = calls.length;
+  const askA = fetchProviderModels("llamacpp_vllm");
+  const askB = fetchProviderModels("llamacpp_vllm");
+  assert.strictEqual(calls.length, callsBefore + 1);
+  pending.shift()(answer({ ok: true, live: true, models: [{ id: "local-model", source: "live" }] }));
+  assert.strictEqual(await askA, await askB);
+  assert.strictEqual(await fetchProviderModels("llamacpp_vllm"), await askA);
+  assert.strictEqual(calls.length, callsBefore + 1);
+  // Two forced requests for one provider: the older answer never overwrites the newer one
+  const older = fetchProviderModels("lmstudio", { force: true });
+  const newer = fetchProviderModels("lmstudio", { force: true });
+  pending.shift()(answer({ ok: true, live: true, models: [{ id: "old-model", source: "live" }] }));
+  pending.shift()(answer({ ok: true, live: true, models: [{ id: "new-model", source: "live" }] }));
+  await Promise.all([older, newer]);
+  assert.deepStrictEqual(providerModelsCache.lmstudio.items.map((m) => m.id), ["new-model"]);
+
+  // An empty, untouched field takes the provider default after loading; failures say so in text
+  cadConnectorFormDirty = false;
+  els.cadAiProvider.value = "openrouter";
+  els.cadAiModel.value = "";
+  els.cadAiApiKey.value = "k";
+  reply = answer({ ok: true, live: false, needs_api_key: true, models: [{ id: "openai/gpt-5.4", source: "fallback" }] });
+  await refreshModelSurface("cad");
+  assert.strictEqual(els.cadAiModel.value, "openai/gpt-5.4");
+  assert.strictEqual(els.cadLocalDiscoveryStatus.textContent, MODEL_KEY_HINT);
+  reply = answer({ detail: XSS }, 502);
+  await refreshModelSurface("cad", { force: true });
+  assert.strictEqual(els.cadLocalDiscoveryStatus.textContent, `Couldn't load models (${XSS}) · Type any model ID`);
+  reply = null;
+
+  // Connection tests merge every model list they return
+  assert.strictEqual(mergeTestConnectionModels("ollama", {}), false);
+  assert.ok(mergeTestConnectionModels("ollama", {
+    model_items: [{ id: "llama4:8b", label: "Llama 4 8B", source: "live" }],
+    available_models: ["qwen3-coder:30b"], installed_models: ["llama4:8b", "gemma4"],
+  }));
+  assert.deepStrictEqual(providerModelsCache.ollama.items.map((m) => [m.id, m.label]),
+    [["llama4:8b", "Llama 4 8B"], ["qwen3-coder:30b", ""], ["gemma4", ""]]);
+  assert.strictEqual(providerModelsCache.ollama.live, true);
+  assert.strictEqual(defaultModelFor("ollama"), "llama4:8b");
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_model_picker_never_sends_a_key_to_another_provider_or_host() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    block = re.search(r"    const MODEL_ALIAS_LABELS = \{.*?(?=    let cachedLocalModels = null;)", html, re.S)
+    sync = _extract_js_function(html, "syncOnboardingStep2UI")
+    cad_change = re.search(
+        r'    document\.getElementById\("cadAiProvider"\)\.addEventListener\("change", \(\) => \{.*?\n    \}\);\n', html, re.S
+    )
+    ob_change = re.search(
+        r'    document\.getElementById\("onboardAiProvider"\)\?\.addEventListener\("change", \(\) => \{.*?\n    \}\);\n',
+        html,
+        re.S,
+    )
+    guards = re.search(
+        r'    \["input", "change"\]\.forEach\(type => \{\n      document\.getElementById\("cadAiModel"\).*?\n    \}\);\n', html, re.S
+    )
+    assert block and cad_change and ob_change and guards
+    assert "clearTypedKey(\"cad\")" in cad_change.group(0) and "clearTypedKey(\"onboard\")" in ob_change.group(0)
+    # Save and connection tests only ever send a key for a cloud provider too
+    assert html.count('const apiKey = typedCloudKey("cad", payload.ai_provider);') == 2
+    assert html.count('const apiKey = typedCloudKey("onboard", provider);') == 2
+    _run_node(_MODEL_PICKER_PRELUDE + block.group(0) + "\n" + sync + r"""
+const renderCadAdapters = () => {};
+function syncCadProviderFields(fromStatus = false) {
+  if (!fromStatus) els.cadAiBaseUrl.value = providerMeta(els.cadAiProvider.value)?.default_base_url || "";
+  renderModelSurface("cad");
+}
+""" + cad_change.group(0) + ob_change.group(0) + guards.group(0) + r"""
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const values = (id) => els[id].children.map((c) => c.value);
+const typeKey = (id, value) => { els[id].value = value; els[id].on.input?.(); };
+const pick = (id, value) => { els[id].value = value; els[id].on.change(); };
+const sentKeys = () => calls.map((c) => c[2]?.api_key).filter(Boolean);
+const live = (ids) => answer({ ok: true, live: true, models: ids.map((id) => ({ id, source: "live" })) });
+(async () => {
+  // Tab 2: a key typed for OpenAI goes to OpenAI only
+  pick("cadAiProvider", "openai");
+  assert.strictEqual(els.cadAiBaseUrl.value, "https://api.openai.com/v1");
+  typeKey("cadAiApiKey", "sk-openai");
+  reply = live(["gpt-5.4-draft"]);
+  await refreshModelSurface("cad", { force: true });
+  assert.deepStrictEqual(calls.at(-1), ["POST", "/api/cad-agent/models", { ai_provider: "openai", api_key: "sk-openai", refresh: true }]);
+
+  // Switching to Anthropic drops it: nothing is sent, the no-key hint shows
+  let before = calls.length;
+  pick("cadAiProvider", "anthropic");
+  assert.strictEqual(els.cadAiApiKey.value, "");
+  await refreshModelSurface("cad", { force: true });
+  assert.strictEqual(calls.length, before);
+  assert.strictEqual(els.cadLocalDiscoveryStatus.textContent, MODEL_KEY_HINT);
+
+  // Switching to LM Studio drops it too, and a leftover in the hidden field is never read
+  typeKey("cadAiApiKey", "sk-anthropic");
+  pick("cadAiProvider", "lmstudio");
+  assert.strictEqual(els.cadAiApiKey.value, "");
+  els.cadAiApiKey.value = "sk-hidden-leftover";
+  reply = live(["qwen3-coder"]);
+  await refreshModelSurface("cad", { force: true });
+  assert.deepStrictEqual(calls.at(-1), ["GET", "/api/cad-agent/models?provider=lmstudio&refresh=1", null]);
+  assert.deepStrictEqual(sentKeys(), ["sk-openai"]);
+
+  // Onboarding: same rules
+  els.onboardAiProvider.value = "openai";
+  syncOnboardingStep2UI(false);
+  typeKey("onboardAiApiKey", "sk-ob-openai");
+  pick("onboardAiProvider", "lmstudio");
+  await flush();
+  assert.strictEqual(els.onboardAiApiKey.value, "");
+  els.onboardAiApiKey.value = "sk-ob-hidden";
+  await refreshModelSurface("onboard", { force: true });
+  assert.deepStrictEqual(calls.at(-1)[0], "GET");
+  typeKey("onboardAiApiKey", "sk-ob-openai");
+  pick("onboardAiProvider", "anthropic");
+  await flush();
+  assert.strictEqual(els.onboardAiApiKey.value, "");
+  assert.deepStrictEqual(sentKeys(), ["sk-openai"]);
+  reply = null;
+
+  // Tab 2: a new path on the same host keeps the key, a different host clears it
+  pick("cadAiProvider", "openai");
+  typeKey("cadAiApiKey", "sk-openai-2");
+  typeKey("cadAiBaseUrl", "https://api.openai.com/v2");
+  assert.strictEqual(els.cadAiApiKey.value, "sk-openai-2");
+  typeKey("cadAiBaseUrl", "https://evil.example.com/v1");
+  assert.strictEqual(els.cadAiApiKey.value, "");
+  assert.strictEqual(els.cadLocalDiscoveryStatus.textContent, MODEL_KEY_HINT);
+  // A key with no known host (filled in without typing) is cleared on any endpoint edit
+  els.cadAiApiKey.value = "sk-autofill";
+  delete els.cadAiApiKey.dataset.origin;
+  els.cadAiBaseUrl.on.change();
+  assert.strictEqual(els.cadAiApiKey.value, "");
+
+  // Draft key lists stay apart from the saved-config list
+  cadAgentStatus.config = { ...cadAgentStatus.config, ai_provider: "openai", api_key_configured: true, base_url: "https://api.openai.com/v1" };
+  els.cadAiBaseUrl.value = "https://api.openai.com/v1";
+  reply = live(["gpt-saved"]);
+  await refreshModelSurface("cad", { force: true });
+  assert.deepStrictEqual(calls.at(-1)[0], "GET");
+  typeKey("cadAiApiKey", "sk-draft");
+  reply = live(["gpt-draft-only"]);
+  await refreshModelSurface("cad", { force: true });
+  assert.deepStrictEqual(providerModelsCache.openai.items.map((m) => m.id), ["gpt-saved"]);
+  assert.deepStrictEqual(providerModelsCache["openai::"].items.map((m) => m.id), ["gpt-draft-only"]);
+  assert.ok(values("cadAiModelList").includes("gpt-draft-only"));
+  els.cadAiApiKey.value = "";
+  renderModelSurface("cad");
+  assert.ok(values("cadAiModelList").includes("gpt-saved") && !values("cadAiModelList").includes("gpt-draft-only"));
+  // A plain (non-forced) ask is answered from the saved-config list, never the draft one
+  const callsNow = calls.length;
+  assert.deepStrictEqual((await fetchProviderModels("openai")).items.map((m) => m.id), ["gpt-saved"]);
+  assert.strictEqual(calls.length, callsNow);
+  // Connection-test results land in the slot that test used
+  assert.ok(mergeTestConnectionModels("openai", { available_models: ["gpt-test-draft"] }, modelCacheKey("openai", { apiKey: "k" })));
+  assert.ok(!providerModelsCache.openai.items.some((m) => m.id === "gpt-test-draft"));
+  reply = null;
+
+  // Leaving a provider mid-load never leaves "Fetching…" behind
+  pick("cadAiProvider", "t3_code");
+  await flush();
+  assert.strictEqual(modelSurfaceLoading.cad, "t3_code");
+  assert.strictEqual(els.cadLocalDiscoveryStatus.textContent, "Fetching models from T3 Code…");
+  pick("cadAiProvider", "claude_code");
+  assert.strictEqual(modelSurfaceLoading.cad, "");
+  pending.shift()(live(["antigravity:gemini-5"]));
+  await flush();
+  pick("cadAiProvider", "t3_code");
+  await flush();
+  assert.strictEqual(modelSurfaceLoading.cad, "");
+  assert.ok(els.cadLocalDiscoveryStatus.textContent.startsWith("Live · "), els.cadLocalDiscoveryStatus.textContent);
+  // A provider set in code (as saved-config hydration does) clears the load on the next early return
+  delete providerModelsCache.t3_code;
+  const pendingLoad = refreshModelSurface("cad", { force: true });
+  assert.strictEqual(modelSurfaceLoading.cad, "t3_code");
+  els.cadAiProvider.value = "anthropic";
+  await refreshModelSurface("cad");
+  assert.strictEqual(modelSurfaceLoading.cad, "");
+  pending.shift()(live(["antigravity:gemini-5"]));
+  await pendingLoad;
+  els.cadAiProvider.value = "t3_code";
+  renderModelSurface("cad");
+  assert.ok(!els.cadLocalDiscoveryStatus.textContent.startsWith("Fetching"), els.cadLocalDiscoveryStatus.textContent);
+  // Same for onboarding, and for an early return while another load is out
+  els.onboardAiProvider.value = "t3_code";
+  delete providerModelsCache.t3_code;
+  const slow = refreshModelSurface("onboard", { force: true });
+  assert.strictEqual(modelSurfaceLoading.onboard, "t3_code");
+  pick("onboardAiProvider", "anthropic");
+  await flush();
+  assert.strictEqual(modelSurfaceLoading.onboard, "");
+  pending.shift()(live(["late"]));
+  await slow;
+  assert.strictEqual(els.onboardModelDiscoveryStatus.textContent, MODEL_KEY_HINT);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")

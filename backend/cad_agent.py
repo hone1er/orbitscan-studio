@@ -35,6 +35,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -149,6 +150,57 @@ _CAD_FEATURE_FLAG_DIRECTIVES: Dict[str, str] = {
 
 OLLAMA_FIXED_URL = "http://127.0.0.1:11434"
 LMSTUDIO_FIXED_URL = "http://127.0.0.1:1234/v1"
+LLAMACPP_FIXED_URL = "http://127.0.0.1:8000/v1"
+
+LIVE_DISCOVERY_PROVIDERS = frozenset({
+    "t3_code",
+    "opencode",
+    "ollama",
+    "lmstudio",
+    "llamacpp_vllm",
+    "openai",
+    "anthropic",
+    "google_gemini",
+    "openrouter",
+    "custom_openai",
+})
+ROLLING_ALIAS_PROVIDERS = frozenset({"claude_code"})
+_MODEL_CATALOG_TTL_S = 300.0
+_MAX_MODEL_CACHE_ENTRIES = 64
+_MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024
+_MAX_RECENT_MODELS_PER_PROVIDER = 8
+_CONFIG_LOCK = threading.Lock()
+_ASCII_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_VALID_MODEL_SOURCES = frozenset({"live", "recent", "alias", "fallback"})
+_OPENAI_NON_CHAT_TOKENS: Tuple[str, ...] = (
+    "embedding",
+    "whisper",
+    "tts",
+    "dall-e",
+    "moderation",
+    "realtime",
+    "audio",
+    "transcribe",
+    "image",
+    "sora",
+    "babbage",
+    "davinci",
+    "search-api",
+)
+_GEMINI_EXCLUDED_TOKENS: Tuple[str, ...] = ("embedding", "aqa", "imagen", "veo", "tts")
+_OPENROUTER_FLAGSHIP_PREFIXES: Tuple[str, ...] = (
+    "anthropic/",
+    "openai/",
+    "google/",
+    "qwen/",
+    "deepseek/",
+    "x-ai/",
+    "meta-llama/",
+)
+
+# In-memory 300s TTL cache for discovered model catalogs.
+# Keyed by (provider_id, effective_base_url, sha256(api_key)[:16]) — never stores raw API keys.
+_MODEL_CATALOG_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 
 router = APIRouter(prefix="/api/cad-agent", tags=["cad-agent"])
 
@@ -172,7 +224,7 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
         default_model="sonnet",
         default_base_url="",
         requires_api_key=False,
-        models=("sonnet", "opus", "haiku"),
+        models=("sonnet", "opus", "haiku", "default"),
     ),
     "opencode": ProviderSpec(
         id="opencode",
@@ -198,6 +250,8 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
             "antigravity:gemini-4-neon",
             "antigravity:claude-opus-5-5",
             "antigravity:gemini-4-carbon",
+            "claudeAgent:claude-opus-5-6",
+            "claudeAgent:claude-sonnet-5-6",
             "claudeAgent:claude-opus-5-5",
             "claudeAgent:claude-sonnet-5-5",
             "opencode:opencode/big-pickle",
@@ -466,12 +520,11 @@ def _validate_provider_url(provider_id: str, raw_url: str) -> str:
             if parsed.query or parsed.fragment or "?" in valid or "#" in valid:
                 raise ValueError("Google Gemini base_url must not contain query parameters or fragments")
             clean_path = parsed.path.rstrip("/")
-            if (
-                not re.fullmatch(r"/v1(?:beta|alpha)?(?:/.*)?", clean_path)
-                or ";" in clean_path
-                or ".." in clean_path.split("/")
-            ):
-                raise ValueError("Google Gemini base_url path must be '/v1' or '/v1beta' (e.g. https://generativelanguage.googleapis.com/v1beta)")
+            if clean_path not in ("/v1", "/v1beta"):
+                raise ValueError(
+                    "Google Gemini base_url path must be '/v1' or '/v1beta' "
+                    "(e.g. https://generativelanguage.googleapis.com/v1beta)"
+                )
         return valid
     return validate_outbound_url(url, allow_loopback=True).rstrip("/")
 
@@ -561,11 +614,21 @@ def _list_opencode_models_sync(oc_bin: str) -> list[str]:
         if p.returncode != 0:
             return []
         out: list[str] = []
+        seen: set[str] = set()
         for line in (p.stdout or "").splitlines():
-            s = line.strip()
-            if s and "/" in s and not s.startswith(("USAGE", "DESCRIPTION", "ERROR", "WARN")):
+            s = _ASCII_CTRL_RE.sub("", line).strip()[:160]
+            if (
+                s
+                and "/" in s
+                and not s.startswith("-")
+                and not s.startswith(("USAGE", "DESCRIPTION", "ERROR", "WARN"))
+                and s not in seen
+            ):
+                seen.add(s)
                 out.append(s)
-        return out[:40]
+                if len(out) >= 150:
+                    break
+        return out
     except Exception:
         return []
 
@@ -620,17 +683,618 @@ def _provider_adapter_compatibility(
     )
 
 
+def _sanitize_model_id(raw: Any) -> str:
+    """Strip ASCII control chars, trim, and cap model ID length to 160 chars."""
+    if not isinstance(raw, str):
+        return ""
+    return _ASCII_CTRL_RE.sub("", raw).strip()[:160]
+
+
+def _safe_cli_model_arg(raw: Any) -> str:
+    """Sanitize a model identifier for CLI flags, rejecting leading '-' to prevent flag injection."""
+    clean = _sanitize_model_id(raw if isinstance(raw, str) else str(raw or ""))
+    if not clean or clean.startswith("-"):
+        return ""
+    return clean
+
+
+def _claude_cli_model_arg(raw: Any) -> str:
+    """Return `--model` argument for Claude Code CLI, omitting it for rolling `'default'` or flag-like input."""
+    clean = _safe_cli_model_arg(raw)
+    if not clean or clean.lower() == "default":
+        return ""
+    return clean
+
+
+def _parse_unix_timestamp(raw: Any) -> Optional[int]:
+    """Parse an integer/float unix timestamp (seconds or ms) or ISO-8601 string into unix seconds."""
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if not math.isfinite(val) or val <= 0:
+            return None
+        ts = int(val)
+        if ts > 10_000_000_000:
+            ts //= 1000
+        return ts if ts > 0 else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            ts = int(dt.timestamp())
+            return ts if ts > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _sanitize_model_item(
+    model_id: Any,
+    label: Any = None,
+    source: str = "live",
+    group: Any = None,
+    created: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """Build a sanitized model catalog item matching the locked backend<->frontend contract."""
+    clean_id = _sanitize_model_id(model_id)
+    if not clean_id:
+        return None
+    eff_source = source if source in _VALID_MODEL_SOURCES else "fallback"
+    item: Dict[str, Any] = {
+        "id": clean_id,
+        "source": eff_source,
+    }
+    if isinstance(label, str):
+        clean_label = _ASCII_CTRL_RE.sub("", label).strip()[:200]
+        if clean_label:
+            item["label"] = clean_label
+    if isinstance(group, str):
+        clean_group = _ASCII_CTRL_RE.sub("", group).strip()[:80]
+        if clean_group:
+            item["group"] = clean_group
+    ts = _parse_unix_timestamp(created)
+    if ts is not None:
+        item["created"] = ts
+    return item
+
+
+def _infer_model_group(provider_id: str, model_id: str) -> Optional[str]:
+    if provider_id == "t3_code" and ":" in model_id:
+        return model_id.split(":", 1)[0].strip() or None
+    if provider_id in ("openrouter", "opencode") and "/" in model_id:
+        return model_id.split("/", 1)[0].strip() or None
+    return None
+
+
+def _provider_alias_items(provider_id: str) -> list[Dict[str, Any]]:
+    if provider_id == "claude_code":
+        specs = (
+            ("sonnet", "Claude Sonnet (Always Latest)"),
+            ("opus", "Claude Opus (Always Latest)"),
+            ("haiku", "Claude Haiku (Always Latest)"),
+            ("default", "Claude Code Default"),
+        )
+        return [
+            item
+            for mid, lbl in specs
+            if (item := _sanitize_model_item(mid, label=lbl, source="alias")) is not None
+        ]
+    if provider_id == "t3_code":
+        auto_item = _sanitize_model_item("auto", label="T3 Project Default (Auto)", source="alias")
+        return [auto_item] if auto_item is not None else []
+    return []
+
+
+def _provider_fallback_items(provider_id: str) -> list[Dict[str, Any]]:
+    spec = PROVIDER_SPECS.get(provider_id)
+    if spec is None:
+        return []
+    out: list[Dict[str, Any]] = []
+    for mid in spec.models:
+        label = "External MCP Agent" if (provider_id == "external_agent" and mid == "external-mcp-agent") else None
+        item = _sanitize_model_item(
+            mid,
+            label=label,
+            source="fallback",
+            group=_infer_model_group(provider_id, mid),
+        )
+        if item is not None:
+            out.append(item)
+    return out
+
+
+def _merge_model_catalog_items(
+    provider_id: str,
+    recent_ids: Sequence[str],
+    live_items: Sequence[Dict[str, Any]],
+) -> list[Dict[str, Any]]:
+    """Merge recent (promoted to live if present in live) -> live -> alias -> fallback, deduplicated by id."""
+    sanitized_live: list[Dict[str, Any]] = []
+    live_by_id: Dict[str, Dict[str, Any]] = {}
+    for raw_item in live_items:
+        if not isinstance(raw_item, dict):
+            continue
+        item = _sanitize_model_item(
+            raw_item.get("id"),
+            label=raw_item.get("label"),
+            source="live",
+            group=raw_item.get("group") or _infer_model_group(provider_id, str(raw_item.get("id") or "")),
+            created=raw_item.get("created"),
+        )
+        if item is not None and item["id"] not in live_by_id:
+            live_by_id[item["id"]] = item
+            sanitized_live.append(item)
+
+    alias_items = _provider_alias_items(provider_id)
+    alias_by_id = {item["id"]: item for item in alias_items}
+    fallback_items = _provider_fallback_items(provider_id)
+    fallback_by_id = {item["id"]: item for item in fallback_items}
+
+    merged: list[Dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for raw_recent in recent_ids:
+        rid = _sanitize_model_id(raw_recent)
+        if not rid or rid in seen:
+            continue
+        if rid in live_by_id:
+            merged.append(dict(live_by_id[rid]))
+        else:
+            ref = alias_by_id.get(rid) or fallback_by_id.get(rid)
+            rec_item = _sanitize_model_item(
+                rid,
+                label=ref.get("label") if ref else None,
+                source="recent",
+                group=(ref.get("group") if ref else None) or _infer_model_group(provider_id, rid),
+            )
+            if rec_item is not None:
+                merged.append(rec_item)
+        seen.add(rid)
+
+    for item in sanitized_live:
+        if item["id"] not in seen:
+            merged.append(dict(item))
+            seen.add(item["id"])
+
+    for item in alias_items:
+        if item["id"] not in seen:
+            merged.append(dict(item))
+            seen.add(item["id"])
+
+    for item in fallback_items:
+        if item["id"] not in seen:
+            merged.append(dict(item))
+            seen.add(item["id"])
+
+    return merged
+
+
+def _model_cache_key(provider_id: str, effective_base_url: str, eff_key: str) -> Tuple[str, str, str]:
+    key_hash = hashlib.sha256(str(eff_key or "").encode("utf-8")).hexdigest()[:16]
+    return (provider_id, str(effective_base_url or "").strip().rstrip("/"), key_hash)
+
+
+def _get_cached_model_entry(provider_id: str, effective_base_url: str, eff_key: str) -> Optional[Dict[str, Any]]:
+    ckey = _model_cache_key(provider_id, effective_base_url, eff_key)
+    entry = _MODEL_CATALOG_CACHE.get(ckey)
+    if not isinstance(entry, dict):
+        return None
+    if (time.time() - float(entry.get("fetched_epoch") or 0.0)) >= _MODEL_CATALOG_TTL_S:
+        _MODEL_CATALOG_CACHE.pop(ckey, None)
+        return None
+    return {
+        "fetched_epoch": float(entry["fetched_epoch"]),
+        "fetched_at": str(entry.get("fetched_at") or _now_iso()),
+        "live": bool(entry.get("live", False)),
+        "items": [dict(x) for x in (entry.get("items") or []) if isinstance(x, dict)],
+        "note": str(entry.get("note") or ""),
+        "warning": entry.get("warning"),
+    }
+
+
+def _set_cached_model_entry(
+    provider_id: str,
+    effective_base_url: str,
+    eff_key: str,
+    *,
+    live: bool,
+    items: Sequence[Dict[str, Any]],
+    note: str,
+    warning: Optional[str] = None,
+    fetched_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    ckey = _model_cache_key(provider_id, effective_base_url, eff_key)
+    now_ts = time.time()
+    if len(_MODEL_CATALOG_CACHE) >= _MAX_MODEL_CACHE_ENTRIES and ckey not in _MODEL_CATALOG_CACHE:
+        for k in list(_MODEL_CATALOG_CACHE.keys()):
+            if (now_ts - float(_MODEL_CATALOG_CACHE[k].get("fetched_epoch") or 0.0)) >= _MODEL_CATALOG_TTL_S:
+                _MODEL_CATALOG_CACHE.pop(k, None)
+        while len(_MODEL_CATALOG_CACHE) >= _MAX_MODEL_CACHE_ENTRIES:
+            oldest_k = min(
+                _MODEL_CATALOG_CACHE,
+                key=lambda k: float(_MODEL_CATALOG_CACHE[k].get("fetched_epoch") or 0.0),
+            )
+            _MODEL_CATALOG_CACHE.pop(oldest_k, None)
+    rec = {
+        "fetched_epoch": now_ts,
+        "fetched_at": fetched_at or _now_iso(),
+        "live": bool(live),
+        "items": [dict(x) for x in items if isinstance(x, dict)],
+        "note": note,
+        "warning": warning,
+    }
+    _MODEL_CATALOG_CACHE[ckey] = rec
+    return rec
+
+
+def _sanitize_recent_models(raw: Any) -> Dict[str, list[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    clean: Dict[str, list[str]] = {}
+    for k, vals in raw.items():
+        pid = str(k or "").strip().lower()
+        if pid not in PROVIDER_SPECS or not isinstance(vals, list):
+            continue
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for v in vals:
+            mid = _sanitize_model_id(v)
+            if mid and mid not in seen:
+                seen.add(mid)
+                deduped.append(mid)
+                if len(deduped) >= _MAX_RECENT_MODELS_PER_PROVIDER:
+                    break
+        if deduped:
+            clean[pid] = deduped
+    return clean
+
+
+def _record_recent_model(cfg: Dict[str, Any], provider_id: str, model_id: str) -> Dict[str, list[str]]:
+    recent = _sanitize_recent_models(cfg.get("recent_models"))
+    pid = str(provider_id or "").strip().lower()
+    mid = _sanitize_model_id(model_id)
+    if pid in PROVIDER_SPECS and mid:
+        existing = [m for m in recent.get(pid, []) if m != mid]
+        recent[pid] = [mid, *existing][:_MAX_RECENT_MODELS_PER_PROVIDER]
+    return recent
+
+
+def _parse_anthropic_models_payload(data: Any) -> list[Dict[str, Any]]:
+    raw_list = (data.get("data") if isinstance(data, dict) else None) or []
+    if not isinstance(raw_list, list):
+        return []
+    parsed: list[Tuple[int, int, Dict[str, Any]]] = []
+    for idx, m in enumerate(raw_list):
+        if not isinstance(m, dict):
+            continue
+        item = _sanitize_model_item(
+            m.get("id"),
+            label=m.get("display_name"),
+            source="live",
+            created=m.get("created_at") if m.get("created_at") is not None else m.get("created"),
+        )
+        if item is not None:
+            parsed.append((int(item.get("created") or 0), -idx, item))
+    parsed.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    return [t[2] for t in parsed[:100]]
+
+
+def _parse_openai_models_payload(data: Any) -> list[Dict[str, Any]]:
+    raw_list = (data.get("data") if isinstance(data, dict) else None) or []
+    if not isinstance(raw_list, list):
+        return []
+    all_items: list[Dict[str, Any]] = []
+    filtered: list[Dict[str, Any]] = []
+    for m in raw_list:
+        if not isinstance(m, dict):
+            continue
+        item = _sanitize_model_item(
+            m.get("id"),
+            source="live",
+            created=m.get("created"),
+        )
+        if item is None:
+            continue
+        all_items.append(item)
+        low_id = item["id"].lower()
+        if not any(tok in low_id for tok in _OPENAI_NON_CHAT_TOKENS):
+            filtered.append(item)
+    chosen = filtered if filtered else all_items
+    chosen.sort(key=lambda x: (-int(x.get("created") or 0), x["id"].lower()))
+    return chosen[:100]
+
+
+def _gemini_version_sort_key(model_id: str) -> Tuple[Tuple[int, ...], int, str]:
+    low = model_id.lower()
+    nums = [int(n) for n in re.findall(r"\d+", low)[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    tier = 4 if "neon" in low else 3 if "ultra" in low else 2 if "pro" in low else 1 if ("carbon" in low or "flash" in low) else 0
+    return (tuple(nums), tier, low)
+
+
+def _parse_google_gemini_models_payload(data: Any) -> list[Dict[str, Any]]:
+    raw_list = (data.get("models") if isinstance(data, dict) else None) or []
+    if not isinstance(raw_list, list):
+        return []
+    out: list[Dict[str, Any]] = []
+    for m in raw_list:
+        if not isinstance(m, dict):
+            continue
+        raw_name = str(m.get("name") or "").removeprefix("models/")
+        low_name = raw_name.lower()
+        if not low_name.startswith("gemini-"):
+            continue
+        if any(tok in low_name for tok in _GEMINI_EXCLUDED_TOKENS):
+            continue
+        methods = m.get("supportedGenerationMethods")
+        if isinstance(methods, list) and "generateContent" not in methods:
+            continue
+        item = _sanitize_model_item(
+            raw_name,
+            label=m.get("displayName"),
+            source="live",
+        )
+        if item is not None:
+            out.append(item)
+    out.sort(key=lambda x: _gemini_version_sort_key(x["id"]), reverse=True)
+    return out[:100]
+
+
+def _parse_openrouter_models_payload(data: Any) -> list[Dict[str, Any]]:
+    raw_list = (data.get("data") if isinstance(data, dict) else None) or []
+    if not isinstance(raw_list, list):
+        return []
+    out: list[Dict[str, Any]] = []
+    for m in raw_list:
+        if not isinstance(m, dict):
+            continue
+        arch = m.get("architecture")
+        if isinstance(arch, dict):
+            out_mods = arch.get("output_modalities")
+            if isinstance(out_mods, list) and out_mods:
+                if "text" not in [str(x).lower() for x in out_mods]:
+                    continue
+            else:
+                mod_str = arch.get("modality")
+                if isinstance(mod_str, str) and "->" in mod_str:
+                    if "text" not in mod_str.split("->", 1)[1].lower():
+                        continue
+        mid = str(m.get("id") or "")
+        item = _sanitize_model_item(
+            mid,
+            label=m.get("name"),
+            source="live",
+            group=_infer_model_group("openrouter", mid),
+            created=m.get("created"),
+        )
+        if item is not None:
+            out.append(item)
+
+    def _or_sort_key(item: Dict[str, Any]) -> Tuple[int, int, int, str]:
+        low = item["id"].lower()
+        rank = len(_OPENROUTER_FLAGSHIP_PREFIXES)
+        for i, prefix in enumerate(_OPENROUTER_FLAGSHIP_PREFIXES):
+            if low.startswith(prefix):
+                rank = i
+                break
+        is_non_flagship = 0 if rank < len(_OPENROUTER_FLAGSHIP_PREFIXES) else 1
+        return (is_non_flagship, -int(item.get("created") or 0), rank, low)
+
+    out.sort(key=_or_sort_key)
+    return out[:150]
+
+
+def _parse_custom_openai_models_payload(data: Any) -> list[Dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    raw_list = data.get("data")
+    if not isinstance(raw_list, list):
+        raw_list = data.get("models")
+    if not isinstance(raw_list, list):
+        return []
+    out: list[Dict[str, Any]] = []
+    for m in raw_list:
+        if isinstance(m, str):
+            item = _sanitize_model_item(m, source="live")
+        elif isinstance(m, dict):
+            item = _sanitize_model_item(
+                m.get("id") or m.get("name"),
+                label=m.get("display_name") or m.get("name") if m.get("id") else None,
+                source="live",
+                created=m.get("created"),
+            )
+        else:
+            item = None
+        if item is not None:
+            out.append(item)
+    return out[:100]
+
+
+def _parse_ollama_models_payload(data: Any) -> list[Dict[str, Any]]:
+    raw_list = (data.get("models") if isinstance(data, dict) else None) or []
+    if not isinstance(raw_list, list):
+        return []
+    out: list[Dict[str, Any]] = []
+    for m in raw_list:
+        if not isinstance(m, dict):
+            continue
+        name = _sanitize_model_id(m.get("name"))
+        if not name:
+            continue
+        details = m.get("details") if isinstance(m.get("details"), dict) else {}
+        param_size = _ASCII_CTRL_RE.sub("", str(details.get("parameter_size") or "")).strip()[:32]
+        label = f"{name} ({param_size})" if param_size else None
+        item = _sanitize_model_item(
+            name,
+            label=label,
+            source="live",
+            created=m.get("modified_at"),
+        )
+        if item is not None:
+            out.append(item)
+    return out[:100]
+
+
+def _parse_openai_compat_models_payload(data: Any) -> list[Dict[str, Any]]:
+    raw_list = (data.get("data") if isinstance(data, dict) else None) or []
+    if not isinstance(raw_list, list):
+        return []
+    out: list[Dict[str, Any]] = []
+    for m in raw_list:
+        if not isinstance(m, dict):
+            continue
+        item = _sanitize_model_item(m.get("id"), source="live", created=m.get("created"))
+        if item is not None:
+            out.append(item)
+    return out[:100]
+
+
+def _extract_t3_models_from_threads(parsed: Any) -> Tuple[Optional[int], list[Dict[str, Any]]]:
+    """Extract thread count and unique `providerInstanceId:model` items sorted by updatedAt desc."""
+    threads: Optional[list[Any]] = None
+    if isinstance(parsed, list):
+        threads = parsed
+    elif isinstance(parsed, dict) and isinstance(parsed.get("threads"), list):
+        threads = parsed["threads"]
+    if threads is None:
+        return None, []
+    by_id: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+    for th in threads:
+        if not isinstance(th, dict):
+            continue
+        ms = th.get("modelSelection") if isinstance(th.get("modelSelection"), dict) else {}
+        prov_raw = (
+            th.get("providerInstanceId")
+            or th.get("provider")
+            or ms.get("providerInstanceId")
+            or ms.get("provider")
+            or ""
+        )
+        model_raw = th.get("model") or ms.get("model") or ""
+        prov = _sanitize_model_id(str(prov_raw)) if prov_raw else ""
+        mod = _sanitize_model_id(str(model_raw)) if model_raw else ""
+        if not mod:
+            continue
+        if ":" in mod and not prov:
+            prov_part, slug_part = mod.split(":", 1)
+            prov = prov_part.strip()
+            mod = slug_part.strip()
+        if not prov or not mod:
+            continue
+        full_id = mod if mod.startswith(f"{prov}:") else f"{prov}:{mod}"
+        updated_ts = _parse_unix_timestamp(
+            th.get("updatedAt") or th.get("updated_at") or th.get("createdAt") or th.get("created_at")
+        )
+        item = _sanitize_model_item(full_id, source="live", group=prov, created=updated_ts)
+        if item is None:
+            continue
+        prev = by_id.get(item["id"])
+        score = int(updated_ts or 0)
+        if prev is None or score > prev[0]:
+            by_id[item["id"]] = (score, item)
+    ordered = sorted(by_id.values(), key=lambda pair: (-pair[0], pair[1]["id"].lower()))
+    return len(threads), [pair[1] for pair in ordered]
+
+
+def _probe_t3_threads_sync(
+    t3_bin: str,
+    *,
+    include_status_fallback: bool = False,
+) -> Tuple[bool, Optional[int], list[Dict[str, Any]]]:
+    """Query T3 Code CLI for live threads and extract discovered `provider:model` entries."""
+    t3_env = _t3_subprocess_env()
+    for args in (
+        [t3_bin, "thread", "list", "--project", str(ROOT_DIR), "--json"],
+        [t3_bin, "thread", "list", "--json"],
+    ):
+        try:
+            proc = subprocess.run(
+                args,
+                env=t3_env,
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                shell=False,
+            )
+            if proc.returncode == 0:
+                cnt: Optional[int] = None
+                items: list[Dict[str, Any]] = []
+                try:
+                    parsed = json.loads(proc.stdout or "[]")
+                    cnt, items = _extract_t3_models_from_threads(parsed)
+                except json.JSONDecodeError:
+                    pass
+                return True, cnt, items
+        except Exception:
+            pass
+    if include_status_fallback:
+        try:
+            p_stat = subprocess.run(
+                [t3_bin, "status"],
+                env=t3_env,
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                shell=False,
+            )
+            if p_stat.returncode == 0:
+                return True, None, []
+        except Exception:
+            pass
+    return False, None, []
+
+
+def _discover_t3_live_models_sync(
+    t3_bin: Optional[str],
+    *,
+    include_status_fallback: bool = False,
+    opencode_models: Optional[Sequence[str]] = None,
+) -> Tuple[bool, Optional[int], list[Dict[str, Any]]]:
+    """Discover live T3 Code models from `t3 thread list --json` plus optional `opencode:<slug>` (cap 30)."""
+    reachable = False
+    thread_count: Optional[int] = None
+    items: list[Dict[str, Any]] = []
+    seen: set[str] = set()
+    if t3_bin:
+        reachable, thread_count, t3_items = _probe_t3_threads_sync(
+            t3_bin, include_status_fallback=include_status_fallback
+        )
+        for item in t3_items:
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                items.append(item)
+    if opencode_models is None:
+        oc_bin = _find_opencode_bin()
+        oc_list: Sequence[str] = _list_opencode_models_sync(oc_bin)[:30] if oc_bin else ()
+    else:
+        oc_list = list(opencode_models)[:30]
+    for slug in oc_list:
+        item = _sanitize_model_item(f"opencode:{slug}", source="live", group="opencode")
+        if item is not None and item["id"] not in seen:
+            seen.add(item["id"])
+            items.append(item)
+    return reachable, thread_count, items
+
+
 def _parse_t3_model(model: str) -> Tuple[Optional[str], str]:
-    """Split 'provider:model' into (provider, model_slug) or (None, model)."""
-    clean = str(model or "").strip()
+    """Split 'provider:model' into (provider, model_slug) or (None, model).
+
+    Treats '', 'auto', 'default', and 't3:default' (case-insensitive) as (None, '')
+    so `t3 thread start` omits `--provider`/`--model` and uses T3 Code's project default.
+    """
+    clean = _sanitize_model_id(str(model or ""))
+    if clean.lower() in ("", "auto", "default", "t3:default"):
+        return None, ""
     if ":" in clean:
         prov, slug = clean.split(":", 1)
-        p_clean = prov.strip()
-        s_clean = slug.strip()
+        p_clean = _safe_cli_model_arg(prov)
+        s_clean = _safe_cli_model_arg(slug)
         if p_clean and s_clean:
             return p_clean, s_clean
         return None, s_clean or p_clean
-    return None, clean
+    return None, _safe_cli_model_arg(clean)
 
 
 def _t3_subprocess_env() -> Dict[str, str]:
@@ -664,6 +1328,7 @@ def _load_raw_config() -> Dict[str, Any]:
         "api_key": "",
         "cad_adapter": "solidcraft",
         "cad_settings": {},
+        "recent_models": {},
     }
     if not cfg_path.is_file():
         return default_cfg
@@ -678,6 +1343,7 @@ def _load_raw_config() -> Dict[str, Any]:
                 merged["cad_adapter"] = "solidcraft"
             if not isinstance(merged.get("cad_settings"), dict):
                 merged["cad_settings"] = {}
+            merged["recent_models"] = _sanitize_recent_models(merged.get("recent_models"))
             return merged
     except Exception:
         pass
@@ -737,6 +1403,7 @@ def _public_config_view(raw: Dict[str, Any]) -> Dict[str, Any]:
         "allow_local_agent_exec": bool(raw.get("allow_local_agent_exec", False)),
         "code_exec_enabled": is_cad_code_exec_enabled(),
         "code_exec_source": cad_code_exec_source(),
+        "recent_models": _sanitize_recent_models(raw.get("recent_models")),
     }
 
 
@@ -803,6 +1470,374 @@ def has_active_job_for_scan(scan_id: str) -> bool:
     )
 
 
+def _build_status_model_items(provider_id: str, raw_cfg: Dict[str, Any]) -> list[Dict[str, Any]]:
+    """Non-blocking merge of any already-cached live models + recent + aliases + fallback seeds."""
+    p_spec = PROVIDER_SPECS[provider_id]
+    recent_map = _sanitize_recent_models(raw_cfg.get("recent_models"))
+    recent_ids = recent_map.get(provider_id, [])
+    if provider_id == raw_cfg.get("ai_provider"):
+        eff_url = str(raw_cfg.get("base_url") or p_spec.default_base_url).strip().rstrip("/")
+        eff_key = str(raw_cfg.get("api_key") or "")
+    else:
+        eff_url = p_spec.default_base_url.strip().rstrip("/")
+        eff_key = ""
+    cached_entry = _get_cached_model_entry(provider_id, eff_url, eff_key)
+    live_items = cached_entry["items"] if cached_entry else []
+    return _merge_model_catalog_items(provider_id, recent_ids, live_items)
+
+
+async def _fetch_bounded_json(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = _MAX_MODEL_RESPONSE_BYTES,
+) -> Tuple[int, Any]:
+    """GET a JSON payload while capping total bytes read to `max_bytes` (default 4 MiB)."""
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        async with stream_fn("GET", url, params=params, headers=headers) as resp:
+            status = int(resp.status_code)
+            if status != 200:
+                return status, None
+            raw_cl = resp.headers.get("content-length") if getattr(resp, "headers", None) else None
+            if raw_cl is not None:
+                try:
+                    cl_int = int(raw_cl)
+                except ValueError:
+                    cl_int = -1
+                if cl_int > max_bytes:
+                    raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
+            return status, json.loads(buf.decode("utf-8"))
+
+    req_kwargs: Dict[str, Any] = {}
+    if params is not None:
+        req_kwargs["params"] = params
+    if headers is not None:
+        req_kwargs["headers"] = headers
+    resp = await client.get(url, **req_kwargs)
+    status = int(resp.status_code)
+    if status != 200:
+        return status, None
+    raw_content = getattr(resp, "content", None)
+    if raw_content is not None and len(raw_content) > max_bytes:
+        raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
+    return status, resp.json()
+
+
+async def _discover_provider_models(
+    ai_provider: str,
+    base_url: str,
+    api_key: str,
+    *,
+    recent_ids: Sequence[str] = (),
+    refresh: bool = False,
+) -> Dict[str, Any]:
+    """Discover available models for `ai_provider` with 300s TTL caching and safe fallback merging."""
+    p_spec = PROVIDER_SPECS[ai_provider]
+    eff_url = str(base_url or "").strip().rstrip("/")
+    eff_key = str(api_key or "").strip()
+
+    def _response(
+        *,
+        live: bool,
+        cached: bool,
+        needs_api_key: bool,
+        fetched_at: str,
+        note: str,
+        warning: Optional[str],
+        live_items: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        merged = _merge_model_catalog_items(ai_provider, recent_ids, live_items)
+        if live:
+            top_source = "live"
+        elif ai_provider in ROLLING_ALIAS_PROVIDERS:
+            top_source = "alias"
+        elif any(m.get("source") == "recent" for m in merged):
+            top_source = "recent"
+        else:
+            top_source = "fallback"
+        return {
+            "ok": True,
+            "provider": ai_provider,
+            "live": bool(live),
+            "cached": bool(cached),
+            "source": top_source,
+            "needs_api_key": bool(needs_api_key),
+            "fetched_at": fetched_at,
+            "note": note,
+            "warning": warning,
+            "models": merged,
+            "model_ids": [m["id"] for m in merged],
+        }
+
+    # Static / rolling-alias providers
+    if ai_provider == "claude_code":
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=False,
+            fetched_at=_now_iso(),
+            note="Claude Code uses rolling model aliases (sonnet, opus, haiku, default).",
+            warning=None,
+            live_items=(),
+        )
+    if ai_provider == "external_agent":
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=False,
+            fetched_at=_now_iso(),
+            note="External MCP agent selects its own model in the host client.",
+            warning=None,
+            live_items=(),
+        )
+
+    # Return fresh cached live discovery unless refresh=True
+    if not refresh:
+        cached_entry = _get_cached_model_entry(ai_provider, eff_url, eff_key)
+        if cached_entry is not None:
+            return _response(
+                live=cached_entry["live"],
+                cached=True,
+                needs_api_key=False,
+                fetched_at=cached_entry["fetched_at"],
+                note=cached_entry["note"],
+                warning=cached_entry["warning"],
+                live_items=cached_entry["items"],
+            )
+
+    # Local CLI harness discovery
+    if ai_provider == "opencode":
+        oc_bin = _find_opencode_bin()
+        if not oc_bin:
+            return _response(
+                live=False,
+                cached=False,
+                needs_api_key=False,
+                fetched_at=_now_iso(),
+                note="OpenCode CLI not found; showing seed models.",
+                warning="OpenCode CLI ('opencode') is not installed or not on PATH.",
+                live_items=(),
+            )
+        oc_models = await asyncio.to_thread(_list_opencode_models_sync, oc_bin)
+        live_items = [
+            item
+            for slug in oc_models
+            if (item := _sanitize_model_item(slug, source="live", group=_infer_model_group("opencode", slug))) is not None
+        ]
+        fetched_at = _now_iso()
+        if live_items:
+            note = f"Fetched {len(live_items)} live models from OpenCode CLI."
+            _set_cached_model_entry(ai_provider, eff_url, eff_key, live=True, items=live_items, note=note, fetched_at=fetched_at)
+            return _response(live=True, cached=False, needs_api_key=False, fetched_at=fetched_at, note=note, warning=None, live_items=live_items)
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=False,
+            fetched_at=fetched_at,
+            note="OpenCode CLI returned no models; showing seed models.",
+            warning="Could not list models via `opencode models`.",
+            live_items=(),
+        )
+
+    if ai_provider == "t3_code":
+        t3_bin = _find_t3_bin()
+        reachable, _cnt, live_items = await asyncio.to_thread(
+            _discover_t3_live_models_sync, t3_bin, include_status_fallback=False
+        )
+        fetched_at = _now_iso()
+        is_live = bool(reachable or live_items)
+        if is_live:
+            note = f"Discovered {len(live_items)} live model(s) for T3 Code."
+            _set_cached_model_entry(ai_provider, eff_url, eff_key, live=True, items=live_items, note=note, fetched_at=fetched_at)
+            return _response(live=True, cached=False, needs_api_key=False, fetched_at=fetched_at, note=note, warning=None, live_items=live_items)
+        warn_msg = (
+            "T3 Code CLI ('t3') not found."
+            if not t3_bin
+            else "T3 Code server did not return threads; showing default aliases and seed models."
+        )
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=False,
+            fetched_at=fetched_at,
+            note="Showing T3 Code default aliases and seed models.",
+            warning=warn_msg,
+            live_items=(),
+        )
+
+    # Cloud APIs requiring an API key (note: openrouter & custom_openai can probe without a key)
+    if ai_provider in ("anthropic", "openai", "google_gemini") and not eff_key:
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=True,
+            fetched_at=_now_iso(),
+            note=f"Add an API key for {p_spec.name} to fetch live models.",
+            warning=None,
+            live_items=(),
+        )
+
+    timeout = httpx.Timeout(connect=3.0, read=10.0, write=5.0, pool=3.0)
+    fetched_at = _now_iso()
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            if ai_provider == "anthropic":
+                status, payload_json = await _fetch_bounded_json(
+                    client,
+                    f"{eff_url}/v1/models",
+                    params={"limit": 100},
+                    headers={"x-api-key": eff_key, "anthropic-version": "2023-06-01"},
+                )
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=status in (401, 403),
+                        fetched_at=fetched_at,
+                        note="Showing fallback Anthropic models.",
+                        warning=f"Anthropic API returned HTTP {status}.",
+                        live_items=(),
+                    )
+                live_items = _parse_anthropic_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} live models from Anthropic API."
+            elif ai_provider == "openai":
+                status, payload_json = await _fetch_bounded_json(
+                    client,
+                    f"{eff_url}/models",
+                    headers={"authorization": f"Bearer {eff_key}"},
+                )
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=status in (401, 403),
+                        fetched_at=fetched_at,
+                        note="Showing fallback OpenAI models.",
+                        warning=f"OpenAI API returned HTTP {status}.",
+                        live_items=(),
+                    )
+                live_items = _parse_openai_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} live models from OpenAI API."
+            elif ai_provider == "google_gemini":
+                status, payload_json = await _fetch_bounded_json(
+                    client,
+                    f"{eff_url}/models",
+                    params={"pageSize": 100},
+                    headers={"x-goog-api-key": eff_key},
+                )
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=status in (401, 403),
+                        fetched_at=fetched_at,
+                        note="Showing fallback Google Gemini models.",
+                        warning=f"Google Gemini API returned HTTP {status}.",
+                        live_items=(),
+                    )
+                live_items = _parse_google_gemini_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} live models from Google Gemini API."
+            elif ai_provider == "openrouter":
+                headers = {"authorization": f"Bearer {eff_key}"} if eff_key else {}
+                status, payload_json = await _fetch_bounded_json(client, f"{eff_url}/models", headers=headers)
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=False,
+                        fetched_at=fetched_at,
+                        note="Showing fallback OpenRouter models.",
+                        warning=f"OpenRouter API returned HTTP {status}.",
+                        live_items=(),
+                    )
+                live_items = _parse_openrouter_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} live models from OpenRouter API."
+            elif ai_provider == "custom_openai":
+                headers = {"authorization": f"Bearer {eff_key}"} if eff_key else {}
+                status, payload_json = await _fetch_bounded_json(client, f"{eff_url}/models", headers=headers)
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=(status in (401, 403) and not eff_key),
+                        fetched_at=fetched_at,
+                        note="Showing fallback Custom OpenAI-Compatible models.",
+                        warning=f"Custom endpoint returned HTTP {status}.",
+                        live_items=(),
+                    )
+                live_items = _parse_custom_openai_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} live models from Custom OpenAI-Compatible endpoint."
+            elif ai_provider == "ollama":
+                status, payload_json = await _fetch_bounded_json(client, f"{eff_url}/api/tags")
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=False,
+                        fetched_at=fetched_at,
+                        note="Showing fallback Ollama models.",
+                        warning=f"Ollama returned HTTP {status} at {eff_url}.",
+                        live_items=(),
+                    )
+                live_items = _parse_ollama_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} installed model(s) from Ollama."
+            else:
+                # lmstudio & llamacpp_vllm
+                headers = {"authorization": f"Bearer {eff_key}"} if eff_key else {}
+                status, payload_json = await _fetch_bounded_json(client, f"{eff_url}/models", headers=headers)
+                if status != 200:
+                    return _response(
+                        live=False,
+                        cached=False,
+                        needs_api_key=False,
+                        fetched_at=fetched_at,
+                        note=f"Showing fallback {p_spec.name} models.",
+                        warning=f"{p_spec.name} returned HTTP {status} at {eff_url}.",
+                        live_items=(),
+                    )
+                live_items = _parse_openai_compat_models_payload(payload_json)
+                note = f"Fetched {len(live_items)} live model(s) from {p_spec.name}."
+    except Exception as exc:
+        err_kind = type(exc).__name__
+        return _response(
+            live=False,
+            cached=False,
+            needs_api_key=False,
+            fetched_at=fetched_at,
+            note=f"Showing fallback {p_spec.name} models.",
+            warning=f"Could not reach {p_spec.name} ({err_kind}).",
+            live_items=(),
+        )
+
+    _set_cached_model_entry(
+        ai_provider,
+        eff_url,
+        eff_key,
+        live=True,
+        items=live_items,
+        note=note,
+        warning=None,
+        fetched_at=fetched_at,
+    )
+    return _response(
+        live=True,
+        cached=False,
+        needs_api_key=False,
+        fetched_at=fetched_at,
+        note=note,
+        warning=None,
+        live_items=live_items,
+    )
+
+
 def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
     raw = _load_raw_config()
     cad_adapters = list_cad_adapters(raw["cad_adapter"], raw.get("cad_settings"))
@@ -817,7 +1852,8 @@ def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
 
     providers = []
     for p in PROVIDER_SPECS.values():
-        p_models = list(p.models)
+        p_model_items = _build_status_model_items(p.id, raw)
+        p_models = [m["id"] for m in p_model_items]
         compatible = all_adapter_ids if p.kind in ("harness", "external") else direct_adapters
         detected = (
             t3_detected if p.id == "t3_code"
@@ -834,6 +1870,9 @@ def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
             "default_model": p.default_model,
             "default_base_url": p.default_base_url,
             "requires_api_key": p.requires_api_key,
+            "supports_live_discovery": p.id in LIVE_DISCOVERY_PROVIDERS,
+            "uses_rolling_aliases": p.id in ROLLING_ALIAS_PROVIDERS,
+            "model_items": p_model_items,
             "models": p_models,
             "detected": detected,
             "compatible_adapters": compatible,
@@ -1960,8 +2999,12 @@ async def _call_ai_provider_for_cad_script(
                 if level:
                     body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": level}}
                 try:
+                    clean_gemini_model = str(model or "").strip()
+                    if clean_gemini_model.startswith("models/"):
+                        clean_gemini_model = clean_gemini_model[len("models/"):]
+                    quoted_gemini_model = urllib.parse.quote(clean_gemini_model, safe="")
                     resp = await client.post(
-                        f"{eff_url}/models/{urllib.parse.quote(model)}:generateContent",
+                        f"{eff_url}/models/{quoted_gemini_model}:generateContent",
                         headers={"x-goog-api-key": api_key, "content-type": "application/json"},
                         json=body,
                     )
@@ -3636,8 +4679,9 @@ async def _run_cad_agent_job(
                 "--allowedTools",
                 allowed_tools,
             ]
-            if model:
-                cmd.extend(["--model", model])
+            claude_model_arg = _claude_cli_model_arg(model)
+            if claude_model_arg:
+                cmd.extend(["--model", claude_model_arg])
             cmd.extend(["--", handoff_prompt])
             job["cli_command"] = shlex.join(cmd)
             if not is_cad_code_exec_enabled():
@@ -3661,9 +4705,10 @@ async def _run_cad_agent_job(
             oc_bin = _find_opencode_bin()
             handoff_prompt = _build_autonomous_handoff_prompt()
             cmd = [oc_bin or "opencode", "run", "--standalone", "--auto", "--format", "json"]
-            if model:
-                cmd.extend(["-m", model])
-            cmd.append(handoff_prompt)
+            oc_model_arg = _safe_cli_model_arg(model)
+            if oc_model_arg:
+                cmd.extend(["-m", oc_model_arg])
+            cmd.extend(["--", handoff_prompt])
             job["cli_command"] = shlex.join(cmd)
             if not is_cad_code_exec_enabled():
                 job["stage"] = "handoff_ready"
@@ -4129,71 +5174,142 @@ async def api_cad_agent_save_config(payload: Dict[str, Any] = Body(...)) -> Dict
             detail=f"Unsupported or local-only config field(s) over HTTP: {', '.join(disallowed_top)}.",
         )
 
-    cur = _load_raw_config()
-    old_provider = cur["ai_provider"]
-    old_base_url = str(cur.get("base_url") or "").strip().rstrip("/")
+    def _apply_config_update() -> None:
+        with _CONFIG_LOCK:
+            cur = _load_raw_config()
+            old_provider = cur["ai_provider"]
+            old_base_url = str(cur.get("base_url") or "").strip().rstrip("/")
 
-    ai_provider = str(payload.get("ai_provider") or old_provider).strip().lower()
+            ai_provider = str(payload.get("ai_provider") or old_provider).strip().lower()
+            if ai_provider not in PROVIDER_SPECS:
+                raise HTTPException(status_code=400, detail=f"Unknown ai_provider '{ai_provider}'")
+            p_spec = PROVIDER_SPECS[ai_provider]
+
+            model = _sanitize_model_id(
+                str(payload.get("model") or (p_spec.default_model if ai_provider != old_provider else cur["model"]))
+            )
+            if not model:
+                model = p_spec.default_model
+
+            raw_base_url = payload.get("base_url")
+            if raw_base_url is None:
+                eff_base_url = p_spec.default_base_url if ai_provider != old_provider else old_base_url
+            else:
+                eff_base_url = str(raw_base_url).strip()
+            try:
+                validated_url = _validate_provider_url(ai_provider, eff_base_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            # Security #146.5: if provider or base_url changes, clear stored key unless a fresh key is supplied now!
+            provider_or_host_changed = (ai_provider != old_provider) or (validated_url != old_base_url)
+            new_key_input = payload.get("api_key")
+            if payload.get("clear_api_key") is True:
+                eff_api_key = ""
+            elif isinstance(new_key_input, str) and new_key_input.strip():
+                eff_api_key = new_key_input.strip()
+            elif provider_or_host_changed:
+                eff_api_key = ""
+            else:
+                eff_api_key = str(cur.get("api_key") or "")
+
+            cad_adapter = str(payload.get("cad_adapter") or cur["cad_adapter"]).strip().lower()
+            if cad_adapter not in ADAPTER_SPECS:
+                raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
+
+            if "cad_settings" in payload:
+                try:
+                    http_cad_settings = validate_cad_settings_http(cad_adapter, payload.get("cad_settings"))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                # Preserve any local-only fields already on disk (never writable over HTTP)
+                preserved_local = {
+                    k: v
+                    for k, v in (cur.get("cad_settings") or {}).items()
+                    if str(k).strip().lower() not in ALLOWED_HTTP_CAD_SETTINGS_KEYS
+                }
+                merged_cad_settings = {**preserved_local, **http_cad_settings}
+            else:
+                merged_cad_settings = dict(cur.get("cad_settings") or {})
+
+            recent_models = _record_recent_model(cur, ai_provider, model)
+            new_cfg = {
+                "ai_provider": ai_provider,
+                "model": model,
+                "base_url": validated_url,
+                "api_key": eff_api_key,
+                "cad_adapter": cad_adapter,
+                "cad_settings": merged_cad_settings,
+                "allow_local_agent_exec": bool(cur.get("allow_local_agent_exec", False)),
+                "recent_models": recent_models,
+            }
+            _write_config_atomic_0600(new_cfg)
+
+    await asyncio.to_thread(_apply_config_update)
+    return _build_status_payload()
+
+
+@router.get("/models")
+async def api_cad_agent_get_models(
+    provider: Optional[str] = Query(default=None),
+    refresh: bool = Query(default=False),
+) -> Dict[str, Any]:
+    """Read-only model discovery using only saved config base_url and api_key."""
+    cur = _load_raw_config()
+    eff_provider = str(provider if provider is not None else cur["ai_provider"]).strip().lower()
+    if eff_provider not in PROVIDER_SPECS:
+        raise HTTPException(status_code=400, detail=f"Unknown provider '{eff_provider}'")
+    p_spec = PROVIDER_SPECS[eff_provider]
+    same_provider = eff_provider == cur["ai_provider"]
+    raw_url = cur.get("base_url") if same_provider else p_spec.default_base_url
+    try:
+        base_url = _validate_provider_url(eff_provider, str(raw_url or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    eff_key = str(cur.get("api_key") or "") if same_provider else ""
+    recent_ids = _sanitize_recent_models(cur.get("recent_models")).get(eff_provider, [])
+    return await _discover_provider_models(
+        eff_provider,
+        base_url,
+        eff_key,
+        recent_ids=recent_ids,
+        refresh=bool(refresh),
+    )
+
+
+@router.post("/models", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+async def api_cad_agent_post_models(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """Discover models for a provider with optional draft base_url/api_key (never leaking saved keys across targets)."""
+    payload = payload or {}
+    cur = _load_raw_config()
+    ai_provider = str(payload.get("ai_provider") or payload.get("provider") or cur["ai_provider"]).strip().lower()
     if ai_provider not in PROVIDER_SPECS:
         raise HTTPException(status_code=400, detail=f"Unknown ai_provider '{ai_provider}'")
     p_spec = PROVIDER_SPECS[ai_provider]
 
-    model = str(payload.get("model") or (p_spec.default_model if ai_provider != old_provider else cur["model"])).strip()
-    if not model:
-        model = p_spec.default_model
-
-    raw_base_url = payload.get("base_url")
-    if raw_base_url is None:
-        eff_base_url = p_spec.default_base_url if ai_provider != old_provider else old_base_url
+    raw_url = payload.get("base_url")
+    if raw_url is None:
+        eff_url = cur.get("base_url") if ai_provider == cur["ai_provider"] else p_spec.default_base_url
     else:
-        eff_base_url = str(raw_base_url).strip()
+        eff_url = str(raw_url)
     try:
-        validated_url = _validate_provider_url(ai_provider, eff_base_url)
+        base_url = _validate_provider_url(ai_provider, str(eff_url or ""))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Security #146.5: if provider or base_url changes, clear stored key unless a fresh key is supplied now!
-    provider_or_host_changed = (ai_provider != old_provider) or (validated_url != old_base_url)
-    new_key_input = payload.get("api_key")
-    if payload.get("clear_api_key") is True:
-        eff_api_key = ""
-    elif isinstance(new_key_input, str) and new_key_input.strip():
-        eff_api_key = new_key_input.strip()
-    elif provider_or_host_changed:
-        eff_api_key = ""
-    else:
-        eff_api_key = str(cur.get("api_key") or "")
-
-    cad_adapter = str(payload.get("cad_adapter") or cur["cad_adapter"]).strip().lower()
-    if cad_adapter not in ADAPTER_SPECS:
-        raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
-
-    if "cad_settings" in payload:
-        try:
-            http_cad_settings = validate_cad_settings_http(cad_adapter, payload.get("cad_settings"))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        # Preserve any local-only fields already on disk (never writable over HTTP)
-        preserved_local = {
-            k: v
-            for k, v in (cur.get("cad_settings") or {}).items()
-            if str(k).strip().lower() not in ALLOWED_HTTP_CAD_SETTINGS_KEYS
-        }
-        merged_cad_settings = {**preserved_local, **http_cad_settings}
-    else:
-        merged_cad_settings = dict(cur.get("cad_settings") or {})
-
-    new_cfg = {
-        "ai_provider": ai_provider,
-        "model": model,
-        "base_url": validated_url,
-        "api_key": eff_api_key,
-        "cad_adapter": cad_adapter,
-        "cad_settings": merged_cad_settings,
-        "allow_local_agent_exec": bool(cur.get("allow_local_agent_exec", False)),
-    }
-    await asyncio.to_thread(_write_config_atomic_0600, new_cfg)
-    return _build_status_payload()
+    # Never send a stored API key to a different provider or overridden base_url
+    same_target = (ai_provider == cur["ai_provider"]) and (base_url == str(cur.get("base_url") or "").strip().rstrip("/"))
+    supplied_key = str(payload.get("api_key") or "").strip()
+    eff_key = supplied_key or (str(cur.get("api_key") or "") if same_target else "")
+    refresh = payload.get("refresh", False) is True
+    recent_ids = _sanitize_recent_models(cur.get("recent_models")).get(ai_provider, [])
+    return await _discover_provider_models(
+        ai_provider,
+        base_url,
+        eff_key,
+        recent_ids=recent_ids,
+        refresh=refresh,
+    )
 
 
 @router.post("/execution-consent", dependencies=[Depends(_require_cad_agent_mutation_gate)])
@@ -4214,15 +5330,19 @@ async def api_cad_agent_execution_consent(payload: Dict[str, Any] = Body(...)) -
             status_code=400,
             detail="Explicit consent requires acknowledged_risk=true.",
         )
-    cur = _load_raw_config()
-    cur["allow_local_agent_exec"] = enabled
-    await asyncio.to_thread(_write_config_atomic_0600, cur)
+    def _save_consent() -> None:
+        with _CONFIG_LOCK:
+            cur = _load_raw_config()
+            cur["allow_local_agent_exec"] = enabled
+            _write_config_atomic_0600(cur)
+
+    await asyncio.to_thread(_save_consent)
     return _build_status_payload()
 
 
 @router.get("/local-models")
 async def api_cad_agent_local_models() -> Dict[str, Any]:
-    """Probe ONLY fixed 127.0.0.1 Ollama & LM Studio endpoints plus local OpenCode CLI models."""
+    """Probe ONLY fixed 127.0.0.1 local endpoints plus local OpenCode and T3 Code CLI models."""
     ollama_info: Dict[str, Any] = {
         "online": False,
         "installed": bool(_find_ollama_bin()),
@@ -4230,44 +5350,149 @@ async def api_cad_agent_local_models() -> Dict[str, Any]:
         "models": [],
     }
     lmstudio_info: Dict[str, Any] = {"online": False, "url": LMSTUDIO_FIXED_URL, "models": []}
+    llamacpp_info: Dict[str, Any] = {"online": False, "url": LLAMACPP_FIXED_URL, "models": []}
     oc_bin = _find_opencode_bin()
     opencode_info: Dict[str, Any] = {"installed": bool(oc_bin), "models": []}
+    t3_bin = _find_t3_bin()
+    t3_info: Dict[str, Any] = {"installed": bool(t3_bin), "online": False, "models": []}
 
-    async with httpx.AsyncClient(timeout=1.5) as client:
+    t3_reachable = False
+    t3_thread_items: list[Dict[str, Any]] = []
+
+    async with httpx.AsyncClient(timeout=1.5, follow_redirects=False) as client:
         async def _probe_ollama() -> None:
             try:
-                r = await client.get(f"{OLLAMA_FIXED_URL}/api/tags")
-                if r.status_code == 200:
-                    data = r.json()
-                    names = [str(m.get("name")) for m in (data.get("models") or []) if isinstance(m, dict) and m.get("name")]
+                status, data = await _fetch_bounded_json(client, f"{OLLAMA_FIXED_URL}/api/tags")
+                if status == 200:
+                    items = _parse_ollama_models_payload(data)
+                    names = [m["id"] for m in items]
                     ollama_info["online"] = True
                     ollama_info["models"] = names
+                    _set_cached_model_entry(
+                        "ollama",
+                        OLLAMA_FIXED_URL,
+                        "",
+                        live=True,
+                        items=items,
+                        note=f"Fetched {len(items)} installed model(s) from Ollama.",
+                    )
             except Exception:
                 pass
 
         async def _probe_lmstudio() -> None:
             try:
-                r = await client.get(f"{LMSTUDIO_FIXED_URL}/models")
-                if r.status_code == 200:
-                    data = r.json()
-                    names = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+                status, data = await _fetch_bounded_json(client, f"{LMSTUDIO_FIXED_URL}/models")
+                if status == 200:
+                    items = _parse_openai_compat_models_payload(data)
+                    names = [m["id"] for m in items]
                     lmstudio_info["online"] = True
                     lmstudio_info["models"] = names
+                    _set_cached_model_entry(
+                        "lmstudio",
+                        LMSTUDIO_FIXED_URL,
+                        "",
+                        live=True,
+                        items=items,
+                        note=f"Fetched {len(items)} live model(s) from LM Studio (Local).",
+                    )
+            except Exception:
+                pass
+
+        async def _probe_llamacpp() -> None:
+            try:
+                status, data = await _fetch_bounded_json(client, f"{LLAMACPP_FIXED_URL}/models")
+                if status == 200:
+                    items = _parse_openai_compat_models_payload(data)
+                    names = [m["id"] for m in items]
+                    llamacpp_info["online"] = True
+                    llamacpp_info["models"] = names
+                    _set_cached_model_entry(
+                        "llamacpp_vllm",
+                        LLAMACPP_FIXED_URL,
+                        "",
+                        live=True,
+                        items=items,
+                        note=f"Fetched {len(items)} live model(s) from llama.cpp / vLLM (Local OpenAI API).",
+                    )
             except Exception:
                 pass
 
         async def _probe_opencode() -> None:
             if oc_bin:
-                opencode_info["models"] = await asyncio.to_thread(_list_opencode_models_sync, oc_bin)
+                names = await asyncio.to_thread(_list_opencode_models_sync, oc_bin)
+                opencode_info["models"] = names
+                if names:
+                    items = [
+                        item
+                        for slug in names
+                        if (item := _sanitize_model_item(slug, source="live", group=_infer_model_group("opencode", slug))) is not None
+                    ]
+                    _set_cached_model_entry(
+                        "opencode",
+                        "",
+                        "",
+                        live=True,
+                        items=items,
+                        note=f"Fetched {len(items)} live models from OpenCode CLI.",
+                    )
 
-        await asyncio.gather(_probe_ollama(), _probe_lmstudio(), _probe_opencode())
+        async def _probe_t3_threads() -> None:
+            nonlocal t3_reachable, t3_thread_items
+            if t3_bin:
+                t3_reachable, _cnt, t3_thread_items = await asyncio.to_thread(
+                    _discover_t3_live_models_sync,
+                    t3_bin,
+                    include_status_fallback=False,
+                    opencode_models=(),
+                )
+
+        await asyncio.gather(
+            _probe_ollama(),
+            _probe_lmstudio(),
+            _probe_llamacpp(),
+            _probe_opencode(),
+            _probe_t3_threads(),
+        )
+
+    if t3_bin or oc_bin:
+        merged_t3_items: list[Dict[str, Any]] = []
+        seen_t3: set[str] = set()
+        for item in t3_thread_items:
+            if item["id"] not in seen_t3:
+                seen_t3.add(item["id"])
+                merged_t3_items.append(item)
+        for slug in opencode_info["models"][:30]:
+            item = _sanitize_model_item(f"opencode:{slug}", source="live", group="opencode")
+            if item is not None and item["id"] not in seen_t3:
+                seen_t3.add(item["id"])
+                merged_t3_items.append(item)
+        t3_info["online"] = bool(t3_reachable)
+        t3_info["models"] = [m["id"] for m in merged_t3_items]
+        if t3_reachable or merged_t3_items:
+            _set_cached_model_entry(
+                "t3_code",
+                "",
+                "",
+                live=True,
+                items=merged_t3_items,
+                note=f"Discovered {len(merged_t3_items)} live model(s) for T3 Code.",
+            )
 
     combined = [
         *[{"provider": "ollama", "model": m} for m in ollama_info["models"]],
         *[{"provider": "lmstudio", "model": m} for m in lmstudio_info["models"]],
+        *[{"provider": "llamacpp_vllm", "model": m} for m in llamacpp_info["models"]],
         *[{"provider": "opencode", "model": m} for m in opencode_info["models"]],
+        *[{"provider": "t3_code", "model": m} for m in t3_info["models"]],
     ]
-    return {"ollama": ollama_info, "lmstudio": lmstudio_info, "opencode": opencode_info, "models": combined}
+    return {
+        "ollama": ollama_info,
+        "lmstudio": lmstudio_info,
+        "llamacpp_vllm": llamacpp_info,
+        "opencode": opencode_info,
+        "t3_code": t3_info,
+        "models": combined,
+    }
 
 
 @router.post("/test-connection", dependencies=[Depends(_require_cad_agent_mutation_gate)])
@@ -4290,7 +5515,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Never send a stored key to an overridden provider or base_url
-    same_target = (ai_provider == cur["ai_provider"]) and (base_url == str(cur.get("base_url") or "").rstrip("/"))
+    same_target = (ai_provider == cur["ai_provider"]) and (base_url == str(cur.get("base_url") or "").strip().rstrip("/"))
     supplied_key = str(payload.get("api_key") or "").strip()
     eff_key = supplied_key or (str(cur.get("api_key") or "") if same_target else "")
 
@@ -4316,6 +5541,13 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
     compat_ok, compat_msg = _provider_adapter_compatibility(ai_provider, cad_adapter, eff_cad_settings)
     req_model = str(payload.get("model") or (cur.get("model") if ai_provider == cur["ai_provider"] else p_spec.default_model) or p_spec.default_model).strip()
     do_ping = bool(payload.get("ping", True))
+    recent_ids = _sanitize_recent_models(cur.get("recent_models")).get(ai_provider, [])
+
+    def _attach_discovered_models(live_items: Sequence[Dict[str, Any]], note: str) -> None:
+        _set_cached_model_entry(ai_provider, base_url, eff_key, live=True, items=live_items, note=note)
+        merged_items = _merge_model_catalog_items(ai_provider, recent_ids, live_items)
+        ai_extra["model_items"] = merged_items
+        ai_extra["available_models"] = [m["id"] for m in merged_items]
 
     t0 = time.perf_counter()
     ai_ok = False
@@ -4396,8 +5628,9 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                     "--allowedTools",
                                     allowed,
                                 ]
-                                if req_model:
-                                    ping_cmd.extend(["--model", req_model])
+                                claude_model_arg = _claude_cli_model_arg(req_model)
+                                if claude_model_arg:
+                                    ping_cmd.extend(["--model", claude_model_arg])
                                 ping_cmd.extend([
                                     "--",
                                     'Call mcp__orbitscan-mesh__heartbeat_mcp_agent with agent_name="claude-code-ping".' + cad_check_prompt,
@@ -4482,6 +5715,13 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                     oc_models = await asyncio.to_thread(_list_opencode_models_sync, oc_bin)
                     ai_extra["cli_version"] = ver_str
                     ai_extra["installed_models"] = oc_models
+                    if oc_models:
+                        oc_live_items = [
+                            item
+                            for slug in oc_models
+                            if (item := _sanitize_model_item(slug, source="live", group=_infer_model_group("opencode", slug))) is not None
+                        ]
+                        _attach_discovered_models(oc_live_items, f"Fetched {len(oc_live_items)} live models from OpenCode CLI.")
                     if oc_models and req_model and req_model not in oc_models:
                         ai_ok = False
                         sample_list = ", ".join(oc_models[:5])
@@ -4498,11 +5738,13 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                 p_env["ORBITSCAN_SCANS_DIR"] = str(SCANS_DIR)
                                 before_ts = time.time()
                                 ping_cmd = [oc_bin, "run", "--standalone", "--auto", "--format", "default"]
-                                if req_model:
-                                    ping_cmd.extend(["-m", req_model])
-                                ping_cmd.append(
-                                    'Call the orbitscan-mesh MCP tool heartbeat_mcp_agent with agent_name="opencode-ping" and then reply with only: OK'
-                                )
+                                oc_model_arg = _safe_cli_model_arg(req_model)
+                                if oc_model_arg:
+                                    ping_cmd.extend(["-m", oc_model_arg])
+                                ping_cmd.extend([
+                                    "--",
+                                    'Call the orbitscan-mesh MCP tool heartbeat_mcp_agent with agent_name="opencode-ping" and then reply with only: OK',
+                                ])
                                 p = subprocess.run(
                                     ping_cmd,
                                     cwd=str(ROOT_DIR),
@@ -4572,72 +5814,9 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                     ai_extra = {"t3_version": None, "server_reachable": False, "thread_count": None}
                 else:
                     t3_version = ((ver_proc.stdout or ver_proc.stderr or "").strip().splitlines() or ["t3"])[0].strip()
-                    server_reachable = False
-                    thread_count: Optional[int] = None
-
-                    def _probe_t3_server() -> Tuple[bool, Optional[int]]:
-                        try:
-                            p_proj = subprocess.run(
-                                [t3_bin, "thread", "list", "--project", str(ROOT_DIR), "--json"],
-                                env=t3_env,
-                                capture_output=True,
-                                text=True,
-                                timeout=4.0,
-                                shell=False,
-                            )
-                            if p_proj.returncode == 0:
-                                cnt: Optional[int] = None
-                                try:
-                                    parsed = json.loads(p_proj.stdout or "[]")
-                                    if isinstance(parsed, list):
-                                        cnt = len(parsed)
-                                    elif isinstance(parsed, dict) and isinstance(parsed.get("threads"), list):
-                                        cnt = len(parsed["threads"])
-                                except json.JSONDecodeError:
-                                    pass
-                                return True, cnt
-                        except Exception:
-                            pass
-
-                        try:
-                            p_all = subprocess.run(
-                                [t3_bin, "thread", "list", "--json"],
-                                env=t3_env,
-                                capture_output=True,
-                                text=True,
-                                timeout=4.0,
-                                shell=False,
-                            )
-                            if p_all.returncode == 0:
-                                cnt_all: Optional[int] = None
-                                try:
-                                    parsed = json.loads(p_all.stdout or "[]")
-                                    if isinstance(parsed, list):
-                                        cnt_all = len(parsed)
-                                    elif isinstance(parsed, dict) and isinstance(parsed.get("threads"), list):
-                                        cnt_all = len(parsed["threads"])
-                                except json.JSONDecodeError:
-                                    pass
-                                return True, cnt_all
-                        except Exception:
-                            pass
-
-                        try:
-                            p_stat = subprocess.run(
-                                [t3_bin, "status"],
-                                env=t3_env,
-                                capture_output=True,
-                                text=True,
-                                timeout=4.0,
-                                shell=False,
-                            )
-                            if p_stat.returncode == 0:
-                                return True, None
-                        except Exception:
-                            pass
-                        return False, None
-
-                    server_reachable, thread_count = await asyncio.to_thread(_probe_t3_server)
+                    server_reachable, thread_count, t3_live_items = await asyncio.to_thread(
+                        _discover_t3_live_models_sync, t3_bin, include_status_fallback=True
+                    )
                     ai_ok = bool(server_reachable)
                     if server_reachable:
                         if thread_count is not None:
@@ -4651,6 +5830,8 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                         "server_reachable": server_reachable,
                         "thread_count": thread_count,
                     }
+                    if server_reachable or t3_live_items:
+                        _attach_discovered_models(t3_live_items, f"Discovered {len(t3_live_items)} live model(s) for T3 Code.")
             except Exception as exc:
                 ai_ok = False
                 ai_msg = f"T3 Code CLI probe failed: {str(exc)[:180]}"
@@ -4667,12 +5848,11 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                         ai_ok = False
                         ai_msg = f"Ollama returned HTTP {r.status_code} at {base_url}."
                     else:
-                        installed = [
-                            str(m.get("name"))
-                            for m in ((r.json() or {}).get("models") or [])
-                            if isinstance(m, dict) and m.get("name")
-                        ]
+                        ollama_payload = r.json()
+                        ollama_items = _parse_ollama_models_payload(ollama_payload)
+                        installed = [m["id"] for m in ollama_items]
                         ai_extra["installed_models"] = installed
+                        _attach_discovered_models(ollama_items, f"Fetched {len(ollama_items)} installed model(s) from Ollama.")
                         if not installed:
                             ai_ok = False
                             ai_msg = (
@@ -4721,25 +5901,32 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                 elif ai_provider == "anthropic":
                     r = await client.get(
                         f"{base_url}/v1/models",
+                        params={"limit": 100},
                         headers={"x-api-key": eff_key, "anthropic-version": "2023-06-01"},
                     )
                     ai_ok = r.status_code == 200
-                    ai_msg = "Anthropic API authenticated." if ai_ok else f"Anthropic HTTP {r.status_code}"
+                    if ai_ok:
+                        try:
+                            anth_items = _parse_anthropic_models_payload(r.json())
+                            _attach_discovered_models(anth_items, f"Fetched {len(anth_items)} live models from Anthropic API.")
+                        except Exception:
+                            pass
+                    ai_msg = (
+                        f"Anthropic API authenticated ({len(ai_extra.get('available_models', []))} models available)."
+                        if ai_ok and ai_extra.get("available_models")
+                        else ("Anthropic API authenticated." if ai_ok else f"Anthropic HTTP {r.status_code}")
+                    )
                 elif ai_provider == "google_gemini":
-                    r = await client.get(f"{base_url}/models", headers={"x-goog-api-key": eff_key})
+                    r = await client.get(
+                        f"{base_url}/models",
+                        params={"pageSize": 100},
+                        headers={"x-goog-api-key": eff_key},
+                    )
                     ai_ok = r.status_code == 200
                     if ai_ok:
                         try:
-                            raw_models = (r.json() or {}).get("models") or []
-                            g_models = [
-                                str(m.get("name") or "").removeprefix("models/")
-                                for m in raw_models
-                                if isinstance(m, dict)
-                                and str(m.get("name") or "").removeprefix("models/").startswith("gemini-")
-                                and "generateContent" in (m.get("supportedGenerationMethods") or ["generateContent"])
-                            ]
-                            if g_models:
-                                ai_extra["available_models"] = g_models[:30]
+                            g_items = _parse_google_gemini_models_payload(r.json())
+                            _attach_discovered_models(g_items, f"Fetched {len(g_items)} live models from Google Gemini API.")
                         except Exception:
                             pass
                         ai_msg = (
@@ -4753,6 +5940,20 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                     headers = {"authorization": f"Bearer {eff_key}"} if eff_key else {}
                     r = await client.get(f"{base_url}/models", headers=headers)
                     ai_ok = r.status_code == 200
+                    if ai_ok:
+                        try:
+                            raw_json = r.json()
+                            if ai_provider == "openai":
+                                live_items = _parse_openai_models_payload(raw_json)
+                            elif ai_provider == "openrouter":
+                                live_items = _parse_openrouter_models_payload(raw_json)
+                            elif ai_provider == "custom_openai":
+                                live_items = _parse_custom_openai_models_payload(raw_json)
+                            else:
+                                live_items = _parse_openai_compat_models_payload(raw_json)
+                            _attach_discovered_models(live_items, f"Fetched {len(live_items)} live models from {p_spec.name}.")
+                        except Exception:
+                            pass
                     ai_msg = f"{p_spec.name} reachable." if ai_ok else f"HTTP {r.status_code}"
         except Exception as exc:
             ai_ok = False
@@ -4896,7 +6097,9 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
     if ai_provider not in PROVIDER_SPECS:
         raise HTTPException(status_code=400, detail=f"Unknown ai_provider '{ai_provider}'")
     p_spec = PROVIDER_SPECS[ai_provider]
-    model = str(payload.get("model") or (cur["model"] if ai_provider == cur["ai_provider"] else p_spec.default_model)).strip()
+    model = _sanitize_model_id(
+        str(payload.get("model") or (cur["model"] if ai_provider == cur["ai_provider"] else p_spec.default_model))
+    ) or p_spec.default_model
     base_url = cur.get("base_url") if ai_provider == cur["ai_provider"] else p_spec.default_base_url
     api_key = str(cur.get("api_key") or "") if ai_provider == cur["ai_provider"] else ""
 
@@ -4934,6 +6137,19 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _persist_session_cad_context(sdir, cad_context)
+
+    def _persist_recent_model_locked() -> None:
+        with _CONFIG_LOCK:
+            latest = _load_raw_config()
+            updated_recent = _record_recent_model(latest, ai_provider, model)
+            if updated_recent != latest.get("recent_models"):
+                latest["recent_models"] = updated_recent
+                _write_config_atomic_0600(latest)
+
+    try:
+        await asyncio.to_thread(_persist_recent_model_locked)
+    except Exception:
+        pass
 
     job_id = f"cad_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     job: Dict[str, Any] = {
@@ -5363,8 +6579,9 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                     "--allowedTools",
                     allowed_tools,
                 ]
-                if target_model:
-                    cli_cmd.extend(["--model", target_model])
+                claude_rev_model = _claude_cli_model_arg(target_model)
+                if claude_rev_model:
+                    cli_cmd.extend(["--model", claude_rev_model])
                 cli_cmd.extend(["--", change_prompt])
                 cli_extra_env = None
                 is_oc_json = False
@@ -5372,9 +6589,10 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             else:
                 cli_label = f"OpenCode ({target_model})" if target_model else "OpenCode"
                 cli_cmd = [cli_bin, "run", "--standalone", "--auto", "--format", "json"]
-                if target_model:
-                    cli_cmd.extend(["-m", target_model])
-                cli_cmd.append(change_prompt)
+                oc_rev_model = _safe_cli_model_arg(target_model)
+                if oc_rev_model:
+                    cli_cmd.extend(["-m", oc_rev_model])
+                cli_cmd.extend(["--", change_prompt])
                 cli_extra_env = {"OPENCODE_CONFIG": str(job_dir / "opencode.json")}
                 is_oc_json = True
                 is_claude_json = False
