@@ -7,6 +7,7 @@ import asyncio
 import json
 import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -1611,3 +1612,250 @@ def test_public_catalog_sends_zero_api_keys_or_auth_headers(
         serialized = json.dumps(dict(req.headers)) + str(req.url)
         assert saved_secret not in serialized
         assert draft_secret not in serialized
+
+
+# ---------------------------------------------------------------------------
+# 10. Structured handoff reasons, Claude CLI live streaming telemetry, & timings
+# ---------------------------------------------------------------------------
+
+
+def test_handoff_reason_and_detail_across_exec_consent_external_mcp_and_no_stl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _create_scan_fixture(cad_agent.SCANS_DIR, "scan_handoff_01")
+    monkeypatch.setattr(cad_agent, "_find_claude_bin", lambda: "/fake/claude")
+    monkeypatch.setattr(cad_agent, "_find_t3_bin", lambda: "/fake/t3")
+
+    with _make_client() as client:
+        # 1. Default (env unset) keeps local execution OFF -> exec_consent_required
+        monkeypatch.delenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", raising=False)
+        assert cad_agent.is_cad_code_exec_enabled() is False
+
+        r_cc = client.post(
+            "/api/cad-agent/run",
+            json={
+                "scan_id": "scan_handoff_01",
+                "ai_provider": "claude_code",
+                "model": "opus",
+                "cad_adapter": "openscad",
+            },
+        )
+        assert r_cc.status_code == 200, r_cc.text
+        cc_job = _wait_for_job_terminal(client, r_cc.json()["job_id"])
+        assert cc_job["status"] == "handoff_ready"
+        assert cc_job["handoff_reason"] == "exec_consent_required"
+        assert cc_job["waiting_for_agent"] is False
+        assert "did NOT launch Claude Code CLI" in (cc_job.get("handoff_detail") or "")
+        assert "off by default" in (cc_job.get("handoff_detail") or "").lower()
+
+        # Verify ORBITSCAN_ALLOW_CAD_CODE_EXEC=0 hard-locks execution OFF even if config has consent
+        cfg = cad_agent._load_raw_config()
+        cfg["allow_local_agent_exec"] = True
+        cad_agent._write_config_atomic_0600(cfg)
+        monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "0")
+        assert cad_agent.is_cad_code_exec_enabled() is False
+        r_lock = client.post(
+            "/api/cad-agent/execution-consent",
+            json={"enabled": True, "acknowledged_risk": True},
+        )
+        assert r_lock.status_code == 409
+
+        # 2. External MCP agent -> external_mcp with waiting_for_agent=True
+        r_ext = client.post(
+            "/api/cad-agent/run",
+            json={
+                "scan_id": "scan_handoff_01",
+                "ai_provider": "external_agent",
+                "cad_adapter": "openscad",
+            },
+        )
+        assert r_ext.status_code == 200, r_ext.text
+        ext_job = _wait_for_job_terminal(client, r_ext.json()["job_id"])
+        assert ext_job["status"] == "handoff_ready"
+        assert ext_job["handoff_reason"] == "external_mcp"
+        assert ext_job["waiting_for_agent"] is True
+        assert "external MCP client" in (ext_job.get("handoff_detail") or "")
+
+        # 3. T3 Code enabled, finishes thread without writing rebuilt_cad_mm.stl -> no_stl_output
+        monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "1")
+        assert cad_agent.is_cad_code_exec_enabled() is True
+
+        def _fake_t3_start(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["/fake/t3", "thread", "start"]:
+                return _fake_completed(
+                    cmd,
+                    stdout=json.dumps({"threadId": "thr_nostl_1", "link": "t3://thr_nostl_1"}),
+                )
+            raise AssertionError(f"Unexpected subprocess call: {cmd}")
+
+        async def _fake_poll(*args: Any, **kwargs: Any) -> str:
+            return "Finished notes without writing STL."
+
+        monkeypatch.setattr(cad_agent.subprocess, "run", _fake_t3_start)
+        monkeypatch.setattr(cad_agent, "_poll_t3_thread_live", _fake_poll)
+
+        r_t3 = client.post(
+            "/api/cad-agent/run",
+            json={
+                "scan_id": "scan_handoff_01",
+                "ai_provider": "t3_code",
+                "model": "auto",
+                "cad_adapter": "openscad",
+            },
+        )
+        assert r_t3.status_code == 200, r_t3.text
+        t3_job = _wait_for_job_terminal(client, r_t3.json()["job_id"])
+        assert t3_job["status"] == "handoff_ready"
+        assert t3_job["handoff_reason"] == "no_stl_output"
+        assert t3_job["waiting_for_agent"] is True
+        assert "without writing rebuilt_cad_mm.stl" in (t3_job.get("handoff_detail") or "")
+
+
+def test_stream_cli_subprocess_claude_live_telemetry_and_persistence(tmp_path: Path) -> None:
+    sdir = cad_agent.SCANS_DIR / "scan_stream_01"
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "session.json").write_text(json.dumps({"id": "scan_stream_01"}), encoding="utf-8")
+    job_dir = sdir / "cad_job" / "cad_stream_01"
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    # Emit realistic Claude stream-json events, create a file in work/, pause briefly so mid-stream state can be observed
+    emitter_code = (
+        "import json, pathlib, sys, time\n"
+        f"work_dir = pathlib.Path({str(job_dir / 'work')!r})\n"
+        "work_dir.mkdir(parents=True, exist_ok=True)\n"
+        "events = [\n"
+        "  {'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6', 'env': {'SECRET': 'never-log-me'}},\n"
+        "  {'type': 'assistant', 'message': {'content': [\n"
+        "      {'type': 'tool_use', 'name': 'mcp__orbitscan-mesh__inspect_scan_mesh'},\n"
+        "      {'type': 'text', 'text': 'Inspecting scan geometry'},\n"
+        "  ]}},\n"
+        "]\n"
+        "for ev in events:\n"
+        "  print(json.dumps(ev), flush=True)\n"
+        "(work_dir / 'draft.py').write_text('x = 1\\n', encoding='utf-8')\n"
+        "time.sleep(0.25)\n"
+        "print(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'content': 'ok'}]}}), flush=True)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'num_turns': 2, 'result': 'Completed CAD draft'}), flush=True)\n"
+    )
+    job: Dict[str, Any] = {
+        "id": "cad_stream_01",
+        "scan_id": "scan_stream_01",
+        "status": "running",
+        "stage": "generating_cad",
+        "progress": 0.35,
+        "started_epoch": time.time(),
+        "last_activity_at": cad_agent._now_iso(),
+        "last_activity_epoch": time.time(),
+        "elapsed_seconds": 0,
+        "workspace_file_count": 0,
+        "log": [],
+    }
+    observed_alive: List[bool] = []
+    observed_step: List[int] = []
+    observed_tool: List[Optional[str]] = []
+
+    async def _run_and_observe() -> List[str]:
+        stream_task = asyncio.create_task(
+            cad_agent._stream_cli_subprocess(
+                cmd=[sys.executable, "-c", emitter_code],
+                run_env=cad_agent._t3_subprocess_env(),
+                job=job,
+                job_dir=job_dir,
+                provider_label="Claude Code",
+                is_claude_stream_json=True,
+            )
+        )
+        deadline = time.monotonic() + 5.0
+        while not stream_task.done() and time.monotonic() < deadline:
+            if job.get("process_alive") and job.get("agent_step_count", 0) >= 1:
+                observed_alive.append(bool(job["process_alive"]))
+                observed_step.append(int(job["agent_step_count"]))
+                observed_tool.append(job.get("latest_tool"))
+                break
+            await asyncio.sleep(0.02)
+        return await stream_task
+
+    out_lines = asyncio.run(_run_and_observe())
+    assert observed_alive == [True]
+    assert observed_step == [1]
+    assert observed_tool == ["mcp__orbitscan-mesh__inspect_scan_mesh"]
+    assert job["process_alive"] is False
+    assert job["agent_step_count"] == 1
+    assert job["latest_tool"] == "mcp__orbitscan-mesh__inspect_scan_mesh"
+    assert job["workspace_file_count"] >= 1
+    assert job["cli_result_subtype"] == "success"
+    assert job["cli_num_turns"] == 2
+    assert any("Completed CAD draft" in ln for ln in out_lines)
+    assert any(
+        "Tool finished (mcp__orbitscan-mesh__inspect_scan_mesh) — Claude Code analyzing result…" in ln
+        for ln in job["log"]
+    )
+    assert any("CLI session initialized (claude-opus-5-6)" in ln for ln in job["log"])
+    all_text = "\n".join(job["log"]) + str(job.get("latest_activity") or "")
+    assert "never-log-me" not in all_text
+
+    persisted = json.loads((job_dir / "job_state.json").read_text(encoding="utf-8"))
+    assert persisted["process_alive"] is False
+    assert persisted["agent_step_count"] == 1
+    assert persisted["latest_tool"] == "mcp__orbitscan-mesh__inspect_scan_mesh"
+    assert persisted["workspace_file_count"] >= 1
+
+
+def test_last_activity_age_seconds_computed_for_active_jobs_and_safe_when_missing() -> None:
+    now = time.time()
+    cad_agent._JOBS["job_active_run"] = {
+        "id": "job_active_run",
+        "scan_id": "s1",
+        "status": "running",
+        "started_epoch": now - 20.0,
+        "last_activity_epoch": now - 12.5,
+        "created_at": "2026-12-22T10:00:00",
+    }
+    cad_agent._JOBS["job_active_wait"] = {
+        "id": "job_active_wait",
+        "scan_id": "s1",
+        "status": "waiting_input",
+        "started_epoch": now - 10.0,
+        "last_activity_epoch": now - 4.0,
+        "created_at": "2026-12-22T10:01:00",
+    }
+    cad_agent._JOBS["job_missing_epoch"] = {
+        "id": "job_missing_epoch",
+        "scan_id": "s1",
+        "status": "running",
+        "started_epoch": now - 5.0,
+        "created_at": "2026-12-22T10:02:00",
+    }
+    cad_agent._JOBS["job_bad_epoch"] = {
+        "id": "job_bad_epoch",
+        "scan_id": "s1",
+        "status": "running",
+        "started_epoch": now - 5.0,
+        "last_activity_epoch": "not-a-number",
+        "created_at": "2026-12-22T10:03:00",
+    }
+
+    with _make_client() as client:
+        r_run = client.get("/api/cad-agent/jobs/job_active_run")
+        assert r_run.status_code == 200, r_run.text
+        age_run = r_run.json()["last_activity_age_seconds"]
+        assert isinstance(age_run, (int, float)) and 12.0 <= age_run <= 20.0
+
+        r_wait = client.get("/api/cad-agent/jobs/job_active_wait")
+        assert r_wait.status_code == 200, r_wait.text
+        age_wait = r_wait.json()["last_activity_age_seconds"]
+        assert isinstance(age_wait, (int, float)) and 3.5 <= age_wait <= 12.0
+
+        r_miss = client.get("/api/cad-agent/jobs/job_missing_epoch")
+        assert r_miss.status_code == 200, r_miss.text
+        assert r_miss.json()["last_activity_age_seconds"] is None
+
+        r_bad = client.get("/api/cad-agent/jobs/job_bad_epoch")
+        assert r_bad.status_code == 200, r_bad.text
+        assert r_bad.json()["last_activity_age_seconds"] is None
+
+        r_list = client.get("/api/cad-agent/jobs")
+        assert r_list.status_code == 200, r_list.text
+        by_id = {j["id"]: j for j in r_list.json()["jobs"]}
+        assert isinstance(by_id["job_active_run"]["last_activity_age_seconds"], (int, float))
+        assert by_id["job_missing_epoch"]["last_activity_age_seconds"] is None

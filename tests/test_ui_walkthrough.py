@@ -2533,3 +2533,234 @@ def test_3d_viewport_uses_shadow_free_camera_lighting() -> None:
     assert "metalness: 0.14" not in viewport
     assert "const surface = MESH_SURFACE;" in viewport
     assert "new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor })" in viewport
+
+
+def test_cad_handoff_card_says_why_nothing_is_running_and_what_to_do() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    # Layout: run notice right above the Run button; handoff card right below the live banner
+    assert html.index('id="cadRunExecNotice"') < html.index('id="btnRunCadAgent"')
+    assert html.index('id="cadLiveBanner"') < html.index('id="cadHandoffCard"') < html.index('id="cadAnalysisSummary"')
+    assert '<div id="cadLiveTelemetry" class="cad-live-telemetry" hidden></div>' in html
+    assert "WAITING FOR AGENT" not in html  # replaced by a reason the user can act on
+
+    detail = _extract_js_function(html, "renderCadJobDetail")
+    for call in ("cadJobBadge(job)", "renderCadLiveBanner(job);", "const handoffCommand = renderCadHandoffCard(job);"):
+        assert call in detail
+    # The T3 box doesn't repeat a command the handoff card already shows
+    assert 'const t3Command = job.t3_command && job.t3_command.trim() !== handoffCommand ? job.t3_command : "";' in detail
+    assert "if (t3Command || job.thread_link || job.thread_id)" in detail and "codeEl.textContent = t3Command;" in detail
+    reset = _extract_js_function(html, "resetCadJobPanel")
+    assert "stopCadLiveTicker();" in reset and "renderCadHandoffCard(null);" in reset
+
+    block = re.search(r"    const LOCAL_AGENT_PROVIDERS = new Set\(.*?(?=    function renderCadJobDetail\(job\) \{)", html, re.S)
+    assert block and "innerHTML" not in block.group(0)
+    fns = "\n".join(
+        _extract_js_function(html, name)
+        for name in ("extStatusBadgeClass", "cadJobStlUrl", "getCadContinuationTarget", "grantLocalAgentExecConsent")
+    )
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = (id = "") => {
+  const el = {
+    id, value: "", style: {}, dataset: {}, children: [], textContent: "", className: "", hidden: false, disabled: false, on: {},
+    addEventListener(type, fn) { this.on[type] = fn; },
+    replaceChildren(...kids) { this.children = kids; },
+    appendChild(kid) { this.children.push(kid); },
+  };
+  el.classList = {
+    add: (c) => { if (!el.className.split(" ").includes(c)) el.className = `${el.className} ${c}`.trim(); },
+    remove: (c) => { el.className = el.className.split(" ").filter((x) => x && x !== c).join(" "); },
+    contains: (c) => el.className.split(" ").includes(c),
+  };
+  return el;
+};
+const els = new Proxy({}, { get: (store, id) => (store[id] ??= makeEl(id)) });
+const document = { getElementById: (id) => els[id], createElement: () => makeEl() };
+let now = 1_000_000;
+Date.now = () => now;
+const timers = { set: [], cleared: [] };
+const setInterval = (fn, ms) => { timers.set.push({ fn, ms }); return timers.set.length; };
+const clearInterval = (id) => { timers.cleared.push(id); };
+const toasts = [], clipboard = [], calls = [];
+const showToast = (title, body, tone) => toasts.push([title, tone]);
+Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (t) => { clipboard.push(t); } } }, configurable: true });
+let answer = true, consentReply = { ok: true }, serverTurnsOn = true, runs = 0;
+const window = { confirm: () => { calls.push(["confirm"]); return answer; } };
+const fetch = async (url, opts = {}) => {
+  calls.push([opts.method || "GET", url]);
+  if (url === "/api/cad-agent/execution-consent") return { ...consentReply, status: consentReply.ok ? 200 : 500, statusText: "x", json: async () => ({ detail: "nope" }) };
+  if (url.includes("/artifacts/mcp.json")) return { ok: true, text: async () => '{"mcpServers":{"orbitscan":{}}}' };
+  return { ok: true, json: async () => ({ mcp_json_text: '{"from":"config"}' }) };
+};
+let cadAgentStatus = { code_exec_enabled: false, code_exec_source: "default" };
+let cadConnectorFormDirty = false, cadContinuationMode = "continue", cadContinuationUserPicked = false;
+let selectedCadAdapter = "solidcraft", currentSession = null, activeCadJobObj = null;
+const providerMeta = () => null;
+const withButtonBusy = async (_btn, _label, fn) => fn();
+const _captureConnectorDraftState = () => ({}), _restoreConnectorDraftState = () => {};
+const fetchCadAgentStatus = async () => { cadAgentStatus = { ...cadAgentStatus, code_exec_enabled: serverTurnsOn }; };
+const syncCadContinuationBar = () => {};
+els.btnRunCadAgent.click = () => { runs++; };
+""" + fns + "\n" + block.group(0) + r"""
+const XSS = "<img src=x onerror=alert(1)>";
+const action = (id) => els.cadHandoffActions.children.find((b) => b.id === id);
+const press = (id) => action(id).on.click({ currentTarget: action(id) });
+(async () => {
+  // 1. Claude Code held back by the consent switch (the reason the server sent)
+  const held = { id: "j1", status: "handoff_ready", handoff_reason: "exec_consent_required", ai_provider: "claude_code",
+                 cli_command: `claude -p --mcp-config job/mcp.json -- "Rebuild ${XSS}"` };
+  assert.strictEqual(renderCadHandoffCard(held), held.cli_command);
+  assert.strictEqual(els.cadHandoffCard.hidden, false);
+  assert.deepStrictEqual([els.cadHandoffBadge.textContent, els.cadHandoffBadge.className], ["NOT STARTED (CONSENT NEEDED)", "badge b-warn"]);
+  assert.deepStrictEqual(cadJobBadge(held), { cls: "b-warn", text: "NOT STARTED (CONSENT NEEDED)" });
+  assert.strictEqual(els.cadHandoffTitle.textContent, "Claude Code was not started");
+  assert.ok(/prepared the workspace for Claude Code \(mcp\.json, your scan photos and the instructions\) but did not launch it/.test(els.cadHandoffText.textContent));
+  assert.ok(els.cadHandoffText.textContent.includes("off by default"));
+  assert.deepStrictEqual(els.cadHandoffActions.children.map((b) => b.textContent), ["✓ Allow Local Execution & Run Now", "Copy CLI Command"]);
+  assert.strictEqual(action("btnHandoffRunNow").disabled, false);
+  assert.deepStrictEqual([els.cadHandoffCommand.textContent, els.cadHandoffCommand.hidden], [held.cli_command, false]);
+  await press("btnHandoffCopyCmd");
+  assert.deepStrictEqual([clipboard.at(-1), toasts.at(-1)], [held.cli_command, ["Copied CLI command", "ok"]]);
+
+  // Same answer for older jobs that don't say why, when it must be the consent switch
+  const legacy = { id: "j2", status: "handoff_ready", ai_provider: "opencode" };
+  assert.strictEqual(cadHandoffReason(legacy), "exec_consent_required");
+  assert.strictEqual(cadJobBadge(legacy).text, "NOT STARTED (CONSENT NEEDED)");
+  assert.strictEqual(cadHandoffReason({ ...legacy, ai_provider: "t3_code" }), "exec_consent_required");
+  assert.strictEqual(cadHandoffReason({ ...legacy, thread_id: "t-1" }), "external_mcp");
+  assert.strictEqual(cadHandoffReason({ ...legacy, ai_provider: "external_agent" }), "external_mcp");
+  assert.strictEqual(cadHandoffReason({ ...legacy, status: "waiting_for_agent" }), "external_mcp");
+  cadAgentStatus.code_exec_enabled = true;
+  assert.strictEqual(cadHandoffReason(legacy), "external_mcp");
+  cadAgentStatus.code_exec_enabled = false;
+  assert.strictEqual(cadHandoffReason({ ...legacy, status: "running" }), "");
+
+  // 2. Run Now only after consent really went through, and as a fresh run (never "continue")
+  answer = false;
+  assert.strictEqual(await press("btnHandoffRunNow"), false);
+  assert.strictEqual(runs, 0);
+  answer = true; consentReply = { ok: false };
+  assert.strictEqual(await allowExecAndRunNow(makeEl()), false);
+  assert.deepStrictEqual([runs, toasts.at(-1)], [0, ["Could not enable local execution", "error"]]);
+  consentReply = { ok: true }; serverTurnsOn = false;
+  assert.strictEqual(await allowExecAndRunNow(makeEl()), false);  // the server said OK but local runs are still off
+  assert.strictEqual(runs, 0);
+  serverTurnsOn = true;
+  assert.strictEqual(await press("btnHandoffRunNow"), true);
+  assert.deepStrictEqual([runs, cadContinuationMode, cadAgentStatus.code_exec_enabled], [1, "fresh", true]);
+  // Once allowed, the same card just offers to run it
+  renderCadHandoffCard(held);
+  assert.strictEqual(action("btnHandoffRunNow").textContent, "▶ Run Now");
+  assert.ok(els.cadHandoffText.textContent.endsWith("so you can start it here."));
+
+  // 3. Locked off on this Mac: the button is disabled and says why; consent is never even asked
+  cadAgentStatus = { code_exec_enabled: false, code_exec_source: "env_disabled" };
+  renderCadHandoffCard(held);
+  assert.strictEqual(action("btnHandoffRunNow").disabled, true);
+  assert.ok(els.cadHandoffNote.textContent.includes("ORBITSCAN_ALLOW_CAD_CODE_EXEC=0") && !els.cadHandoffNote.hidden);
+  const confirmsBefore = calls.filter((c) => c[0] === "confirm").length;
+  assert.strictEqual(await grantLocalAgentExecConsent(makeEl()), false);
+  assert.strictEqual(calls.filter((c) => c[0] === "confirm").length, confirmsBefore);
+  cadAgentStatus = { code_exec_enabled: false, code_exec_source: "default" };
+
+  // 4. External MCP agent: copy this job's own mcp.json (same-origin only)
+  const ext = { id: "j3", status: "waiting_for_agent", handoff_reason: "external_mcp", ai_provider: "external_agent",
+                artifacts: [{ name: "mcp.json", url: "/api/cad-agent/jobs/j3/artifacts/mcp.json" }] };
+  assert.strictEqual(renderCadHandoffCard(ext), "");
+  assert.strictEqual(els.cadHandoffBadge.textContent, "WAITING FOR MCP AGENT");
+  assert.strictEqual(cadJobBadge(ext).text, "WAITING FOR MCP AGENT");
+  assert.deepStrictEqual(els.cadHandoffActions.children.map((b) => b.textContent), ["Copy mcp.json"]);
+  assert.strictEqual(els.cadHandoffCommand.hidden, true);
+  await press("btnHandoffCopyMcp");
+  assert.deepStrictEqual([calls.at(-1), clipboard.at(-1)], [["GET", "/api/cad-agent/jobs/j3/artifacts/mcp.json"], '{"mcpServers":{"orbitscan":{}}}']);
+  renderCadHandoffCard({ ...ext, artifacts: [{ name: "mcp.json", url: "https://evil.example.com/mcp.json" }] });
+  await press("btnHandoffCopyMcp");
+  assert.deepStrictEqual([calls.at(-1), clipboard.at(-1)], [["GET", "/api/cad-agent/mcp-config?cad_adapter=solidcraft"], '{"from":"config"}']);
+
+  // 5. No STL, missing key, adapter needs MCP: the server's words (as text), or a plain fallback
+  renderCadHandoffCard({ id: "j4", status: "handoff_ready", handoff_reason: "no_stl_output", handoff_detail: `Agent exited 0 ${XSS}` });
+  assert.deepStrictEqual([els.cadHandoffBadge.textContent, els.cadHandoffBadge.className], ["NO STL GENERATED", "badge b-reject"]);
+  assert.deepStrictEqual([els.cadHandoffText.textContent, els.cadHandoffDetail.hidden, els.cadHandoffActions.children.length], [`Agent exited 0 ${XSS}`, true, 0]);
+  renderCadHandoffCard({ id: "j4", status: "handoff_ready", handoff_reason: "no_stl_output" });
+  assert.ok(els.cadHandoffText.textContent.startsWith("The agent stopped without writing an STL"));
+  renderCadHandoffCard({ id: "j5", status: "handoff_ready", handoff_reason: "missing_api_key", handoff_detail: "No key for OpenAI." });
+  assert.deepStrictEqual([els.cadHandoffBadge.textContent, els.cadHandoffText.textContent], ["API KEY REQUIRED", "No key for OpenAI."]);
+  renderCadHandoffCard({ id: "j6", status: "handoff_ready", handoff_reason: "adapter_requires_mcp" });
+  assert.strictEqual(els.cadHandoffBadge.textContent, "MCP ADAPTER REQUIRED");
+  // An explicit reason keeps its extra detail when the card has its own text
+  renderCadHandoffCard({ ...held, handoff_detail: "Consent is off for this Mac." });
+  assert.deepStrictEqual([els.cadHandoffDetail.textContent, els.cadHandoffDetail.hidden], ["Consent is off for this Mac.", false]);
+  // A T3 job shows its t3 command once, here
+  assert.strictEqual(renderCadHandoffCard({ id: "j7", status: "handoff_ready", ai_provider: "t3_code", t3_command: "t3 thread start --wait" }), "t3 thread start --wait");
+  // Not waiting: hidden
+  assert.strictEqual(renderCadHandoffCard({ id: "j8", status: "completed" }), "");
+  assert.strictEqual(els.cadHandoffCard.hidden, true);
+  renderCadHandoffCard(null);
+  assert.strictEqual(els.cadHandoffCard.hidden, true);
+
+  // 6. Run notice above the Run button
+  const notice = (prov, status) => { cadAgentStatus = status; els.cadAiProvider.value = prov; syncCadRunExecNotice(); return els.cadRunExecNotice.hidden; };
+  const off = { code_exec_enabled: false, code_exec_source: "default" };
+  assert.deepStrictEqual(["claude_code", "opencode", "t3_code", "ollama", "openai", "external_agent"].map((p) => notice(p, off)),
+    [false, false, false, true, true, true]);
+  assert.strictEqual(els.cadExecModeHint.style.display, "block");  // the general hint is back for other providers
+  notice("claude_code", off);
+  assert.strictEqual(els.cadExecModeHint.style.display, "none");  // one consent button, not two
+  assert.ok(els.cadRunExecNoticeText.textContent.startsWith("Claude Code won't start yet: local agent runs are off"));
+  assert.deepStrictEqual([els.btnRunExecConsent.disabled, els.cadRunExecNoticeNote.hidden], [false, true]);
+  assert.strictEqual(notice("claude_code", { code_exec_enabled: true, code_exec_source: "consent" }), true);
+  assert.strictEqual(notice("opencode", { code_exec_enabled: false, code_exec_source: "env_disabled" }), false);
+  assert.deepStrictEqual([els.btnRunExecConsent.disabled, els.cadRunExecNoticeNote.hidden], [true, false]);
+  assert.strictEqual(els.cadRunExecNoticeNote.textContent, "Locked off on this Mac by ORBITSCAN_ALLOW_CAD_CODE_EXEC=0.");
+  cadAgentStatus = off;
+
+  // 7. A job that never ran doesn't turn the Run button into "Continue Refining CAD"
+  const sess = { id: "s1" };
+  assert.strictEqual(getCadContinuationTarget(sess, { ...held, scan_id: "s1" }), null);
+  const empty = { id: "j9", scan_id: "s1", status: "handoff_ready", handoff_reason: "external_mcp", ai_provider: "external_agent" };
+  assert.strictEqual(getCadContinuationTarget(sess, empty), null);
+  assert.strictEqual(getCadContinuationTarget(sess, { ...empty, deviation: { grade: "B" } }).jobId, "j9");
+  assert.strictEqual(getCadContinuationTarget(sess, { ...empty, artifacts: [{ name: "rebuilt_cad_mm.stl", url: "/x.stl" }] }).jobId, "j9");
+  assert.strictEqual(getCadContinuationTarget(sess, { id: "j10", scan_id: "s1", status: "completed" }).jobId, "j10");
+  // ...but the project's earlier accepted CAD is still there to continue
+  const withCad = { id: "s1", cad_rebuild: { job_id: "old", promoted: true } };
+  assert.strictEqual(getCadContinuationTarget(withCad, { ...held, scan_id: "s1" }).jobId, "old");
+
+  // 8. Live banner: who is running, what it is doing, and a 1 s clock
+  const running = { id: "r1", status: "running", stage: "generating_cad", ai_provider: "claude_code", elapsed_seconds: 65,
+                    process_alive: true, agent_step_count: 12, workspace_file_count: 5, latest_tool: "mcp__orbitscan__slice_cross_sections",
+                    last_activity_age_seconds: 4, latest_activity: "Slicing the scan" };
+  assert.deepStrictEqual(cadJobBadge(running), { cls: "b-pass", text: "RUNNING LIVE" });
+  renderCadLiveBanner(running);
+  assert.ok(els.cadLiveBanner.classList.contains("show"));
+  assert.strictEqual(els.cadLiveTitle.textContent, "Claude Code · Stage 2: AI Agent Rebuilding Parametric CAD…");
+  assert.deepStrictEqual([els.cadLiveHeartbeat.textContent, els.cadLiveElapsed.textContent], ["RUNNING LIVE", "Elapsed 01:05"]);
+  assert.strictEqual(els.cadLiveTelemetry.textContent, "● Process alive · 12 steps · 5 files · Tool: mcp__orbitscan__slice_cross_sections · output 4s ago");
+  assert.strictEqual(els.cadLiveTelemetry.hidden, false);
+  assert.deepStrictEqual(timers.set.map((t) => t.ms), [1000]);
+  now += 17_000;
+  timers.set[0].fn();
+  assert.strictEqual(els.cadLiveElapsed.textContent, "Elapsed 01:22");
+  assert.strictEqual(els.cadLiveTelemetry.textContent,
+    "Still running (thinking/tool) · ● Process alive · 12 steps · 5 files · Tool: mcp__orbitscan__slice_cross_sections · last output 21s ago");
+  renderCadLiveBanner({ ...running, elapsed_seconds: 81, last_activity_age_seconds: 1 });  // the next poll, rounded down
+  assert.strictEqual(timers.set.length, 1);  // still one clock
+  assert.strictEqual(els.cadLiveElapsed.textContent, "Elapsed 01:22");  // never ticks back
+  assert.ok(els.cadLiveTelemetry.textContent.endsWith("output 1s ago"));
+  renderCadLiveBanner({ ...running, elapsed_seconds: 3 });  // a restarted run resets for real
+  assert.strictEqual(els.cadLiveElapsed.textContent, "Elapsed 00:03");
+  renderCadLiveBanner({ ...running, ai_provider: "t3_code", stage: "deviation_audit" });
+  assert.strictEqual(els.cadLiveTitle.textContent, "T3 Code · Stage 3: Running QA & Scan Deviation Audit…");
+  // A queued job whose process is up counts as live too
+  assert.strictEqual(cadJobBadge({ status: "queued", process_alive: true }).text, "RUNNING LIVE");
+  assert.strictEqual(cadJobBadge({ status: "queued" }).text, "QUEUED");
+  // Finished: the banner goes and the clock stops
+  renderCadLiveBanner({ ...running, status: "completed" });
+  assert.ok(!els.cadLiveBanner.classList.contains("show"));
+  assert.deepStrictEqual([timers.cleared, cadLiveClock], [[1], null]);
+  renderCadLiveBanner(running);
+  stopCadLiveTicker();
+  assert.deepStrictEqual(timers.cleared, [1, 2]);
+  assert.deepStrictEqual(cadJobBadge({ status: "completed", promoted: false }), { cls: "b-reject", text: "QA HELD (FAIL)" });
+})().catch((err) => { console.error(err); process.exit(1); });
+""")

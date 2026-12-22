@@ -2081,7 +2081,7 @@ def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
         })
     _load_persisted_jobs()
     jobs = [j for j in _JOBS.values() if scan_id is None or j.get("scan_id") == scan_id]
-    recent_jobs = sorted(jobs, key=lambda j: j.get("created_at", ""), reverse=True)[:20]
+    recent_jobs = [_enrich_job_live_timings(j) for j in sorted(jobs, key=lambda j: j.get("created_at", ""), reverse=True)[:20]]
     if claude_detected:
         rec_provider = "claude_code"
     elif opencode_detected:
@@ -2808,6 +2808,48 @@ async def _kill_process_group(proc: asyncio.subprocess.Process, grace_s: float =
             pass
 
 
+def _count_workspace_files(job_dir: Path) -> int:
+    """Count non-hidden regular files across job_dir, job_dir/work, and job_dir/run."""
+    total = 0
+    try:
+        for sub in (job_dir, job_dir / "work", job_dir / "run"):
+            if sub.is_dir():
+                total += sum(
+                    1
+                    for p in sub.iterdir()
+                    if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
+                )
+    except OSError:
+        pass
+    return total
+
+
+def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Compute live elapsed_seconds and last_activity_age_seconds on active jobs."""
+    status = str(job.get("status") or "").lower()
+    if status in ("running", "waiting_input"):
+        now_ts = time.time()
+        raw_started = job.get("started_epoch")
+        if raw_started is not None and not isinstance(raw_started, bool):
+            try:
+                started_f = float(raw_started)
+                if math.isfinite(started_f):
+                    job["elapsed_seconds"] = int(max(0.0, now_ts - started_f))
+            except (TypeError, ValueError):
+                pass
+        raw_act = job.get("last_activity_epoch")
+        age: Optional[float] = None
+        if raw_act is not None and not isinstance(raw_act, bool):
+            try:
+                act_f = float(raw_act)
+                if math.isfinite(act_f):
+                    age = round(max(0.0, now_ts - act_f), 1)
+            except (TypeError, ValueError):
+                age = None
+        job["last_activity_age_seconds"] = age
+    return job
+
+
 async def _stream_cli_subprocess(
     *,
     cmd: list[str],
@@ -2821,6 +2863,8 @@ async def _stream_cli_subprocess(
     """Run a direct CLI agent (Claude Code / OpenCode) in its own process group with chunked stdout
     (no 64 KB line crash), concurrent stderr drain (no pipe deadlock), live JSON event streaming,
     and process-group cancellation."""
+    job["agent_step_count"] = int(job.get("agent_step_count") or 0)
+    job.setdefault("latest_tool", None)
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(ROOT_DIR),
@@ -2833,10 +2877,16 @@ async def _stream_cli_subprocess(
     assert proc.stdout is not None
     assert proc.stderr is not None
 
+    job["process_alive"] = True
+    job["workspace_file_count"] = _count_workspace_files(job_dir)
+    _save_job_state(job_dir, job)
+
     # Concurrently drain stderr into a bounded 16 KB tail buffer so verbose stderr NEVER deadlocks!
     stderr_chunks: list[bytes] = []
     stderr_bytes = 0
     last_io_mono = time.monotonic()
+    last_persist_mono = last_io_mono
+    persist_interval_s = 6.0
 
     async def _drain_stderr() -> None:
         nonlocal stderr_bytes, last_io_mono
@@ -2884,6 +2934,13 @@ async def _stream_cli_subprocess(
                 pass
         return False
 
+    def _maybe_persist_state(force: bool = False) -> None:
+        nonlocal last_persist_mono
+        now_m = time.monotonic()
+        if force or (now_m - last_persist_mono) >= persist_interval_s:
+            _save_job_state(job_dir, job)
+            last_persist_mono = now_m
+
     def _consume_line(raw_bytes: bytes) -> None:
         line_txt = raw_bytes.decode("utf-8", errors="replace").strip()
         if not line_txt:
@@ -2892,12 +2949,28 @@ async def _stream_cli_subprocess(
         job["elapsed_seconds"] = int(max(0.0, now_ts - float(job.get("started_epoch") or now_ts)))
         job["last_activity_at"] = _now_iso()
         job["last_activity_epoch"] = now_ts
+        job["workspace_file_count"] = _count_workspace_files(job_dir)
+        step_changed = False
         display_txt = line_txt
         if is_claude_stream_json and line_txt.startswith("{"):
             try:
                 ev = json.loads(line_txt)
                 ev_type = str(ev.get("type") or "")
-                if ev_type == "assistant":
+                if ev_type == "system":
+                    subtype = _ASCII_CTRL_RE.sub("", str(ev.get("subtype") or "")).strip()[:40]
+                    safe_model = _sanitize_model_id(ev.get("model"))
+                    init_msg = (
+                        f"CLI session initialized ({safe_model})"
+                        if safe_model
+                        else f"CLI session initialized ({subtype or 'ready'})"
+                    )
+                    job["latest_activity"] = init_msg[:220]
+                    job["log"].append(f"[{provider_label}] {init_msg}")
+                    if len(job["log"]) > 150:
+                        job["log"] = job["log"][-150:]
+                    step_changed = True
+                    display_txt = ""
+                elif ev_type == "assistant":
                     msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
                     content = msg.get("content") if isinstance(msg.get("content"), list) else []
                     parts: list[str] = []
@@ -2906,11 +2979,37 @@ async def _stream_cli_subprocess(
                             continue
                         btype = block.get("type")
                         if btype == "tool_use" and block.get("name"):
-                            parts.append(f"[Tool] {block['name']}")
+                            tool_name = _ASCII_CTRL_RE.sub("", str(block["name"])).strip()[:120]
+                            if tool_name:
+                                job["agent_step_count"] = int(job.get("agent_step_count") or 0) + 1
+                                job["latest_tool"] = tool_name
+                                step_changed = True
+                                parts.append(f"[Tool] {tool_name} (step {job['agent_step_count']})")
                         elif btype == "text" and block.get("text"):
-                            parts.append(str(block["text"]).strip())
+                            snippet = str(block["text"]).strip()[:1600]
+                            if snippet:
+                                parts.append(snippet)
                     display_txt = " | ".join(p for p in parts if p)
+                elif ev_type == "user":
+                    msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                    content = msg.get("content") if isinstance(msg.get("content"), list) else []
+                    has_tool_result = any(
+                        isinstance(block, dict) and block.get("type") == "tool_result"
+                        for block in content
+                    )
+                    if has_tool_result:
+                        tool_label = str(job.get("latest_tool") or "").strip() or "tool"
+                        tr_msg = f"Tool finished ({tool_label}) — {provider_label} analyzing result…"
+                        job["latest_activity"] = tr_msg[:220]
+                        job["log"].append(f"[{provider_label}] {tr_msg}")
+                        if len(job["log"]) > 150:
+                            job["log"] = job["log"][-150:]
+                    display_txt = ""
                 elif ev_type == "result":
+                    if ev.get("subtype"):
+                        job["cli_result_subtype"] = _ASCII_CTRL_RE.sub("", str(ev.get("subtype"))).strip()[:40]
+                    if isinstance(ev.get("num_turns"), int) and not isinstance(ev.get("num_turns"), bool):
+                        job["cli_num_turns"] = ev["num_turns"]
                     res_txt = str(ev.get("result") or "").strip()
                     display_txt = res_txt if res_txt else ""
                 else:
@@ -2924,7 +3023,14 @@ async def _stream_cli_subprocess(
                 if ev.get("type") == "text" and part.get("text"):
                     display_txt = str(part["text"]).strip()
                 elif ev.get("type") == "tool_use" and part.get("tool"):
-                    display_txt = f"[Tool] {part['tool']}"
+                    tool_name = _ASCII_CTRL_RE.sub("", str(part["tool"])).strip()[:120]
+                    if tool_name:
+                        job["agent_step_count"] = int(job.get("agent_step_count") or 0) + 1
+                        job["latest_tool"] = tool_name
+                        step_changed = True
+                        display_txt = f"[Tool] {tool_name}"
+                    else:
+                        display_txt = ""
                 else:
                     display_txt = ""
             except Exception:
@@ -2943,6 +3049,7 @@ async def _stream_cli_subprocess(
         elif any(job_dir.glob("*.py")) or any(job_dir.glob("*.sc*")):
             job["stage"] = "executing_cad"
             job["progress"] = max(float(job.get("progress", 0.35)), 0.52)
+        _maybe_persist_state(force=step_changed)
 
     try:
         while True:
@@ -2957,9 +3064,11 @@ async def _stream_cli_subprocess(
                 chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=min(3.0, remaining))
             except asyncio.TimeoutError:
                 job["elapsed_seconds"] = int(max(0.0, time.time() - float(job.get("started_epoch") or time.time())))
+                job["workspace_file_count"] = _count_workspace_files(job_dir)
                 if stl_path.is_file():
                     job["stage"] = "deviation_audit"
                     job["progress"] = max(float(job.get("progress", 0.35)), 0.75)
+                _maybe_persist_state(force=False)
                 if _refresh_stl_watchdog():
                     job["log"].append(
                         f"[{provider_label}] Valid rebuilt_cad_mm.stl exists and CLI has been idle for "
@@ -3005,6 +3114,8 @@ async def _stream_cli_subprocess(
             raise RuntimeError(f"{provider_label} exited with code {rc}: {(err_txt or ' '.join(out_lines[-3:]))[:400]}")
         return out_lines
     finally:
+        job["process_alive"] = False
+        job["workspace_file_count"] = _count_workspace_files(job_dir)
         if proc.returncode is None:
             await _kill_process_group(proc)
         if not stderr_task.done():
@@ -3013,6 +3124,7 @@ async def _stream_cli_subprocess(
                 await stderr_task
             except (asyncio.CancelledError, Exception):
                 pass
+        _save_job_state(job_dir, job)
 
 
 def _stash_pre_revision_stl(job_dir: Path, revision_num: int) -> Optional[Path]:
@@ -3774,6 +3886,8 @@ async def _finalize_rebuilt_cad_job(
     job["printability"] = cad_qa
     job["promoted"] = passed_qa
     job["waiting_for_agent"] = False
+    job["handoff_reason"] = None
+    job["handoff_detail"] = None
     job["pending_revision_prompt"] = None
     job["pending_revision_file"] = None
     job["pending_revision_image"] = None
@@ -4648,6 +4762,11 @@ async def _run_cad_agent_job(
             job["progress"] = 0.25
             job["status"] = "handoff_ready"
             job["waiting_for_agent"] = True
+            job["handoff_reason"] = "external_mcp"
+            job["handoff_detail"] = (
+                "OrbitScan prepared the scan analysis and MCP bundle and is waiting for your external MCP client "
+                "(Cursor, Windsurf, Codex, or Claude Desktop) to claim this job and submit rebuilt_cad_mm.stl."
+            )
             job["latest_activity"] = "Waiting for external MCP agent to claim job via list_pending_cad_jobs / claim_cad_job"
             job["log"].append(
                 f"Handoff bundle ready (job_id={job_id}): generated mesh_analysis.json, comparison_views.png, "
@@ -4890,8 +5009,14 @@ async def _run_cad_agent_job(
                 job["stage"] = "handoff_ready"
                 job["progress"] = 0.25
                 job["status"] = "handoff_ready"
-                job["waiting_for_agent"] = True
-                job["latest_activity"] = "Waiting for local agent execution consent (or run Claude Code CLI manually)"
+                job["waiting_for_agent"] = False
+                job["handoff_reason"] = "exec_consent_required"
+                job["handoff_detail"] = (
+                    "OrbitScan prepared the workspace and prompt, but did NOT launch Claude Code CLI because local "
+                    "agent execution is turned off by default. Enable 1-Click Local Agent Execution in OrbitScan "
+                    "Settings (or run the generated CLI command manually) to build the CAD model."
+                )
+                job["latest_activity"] = "Local agent execution is off — enable 1-Click Agent Execution to launch Claude Code CLI"
                 job["log"].append(
                     "Claude Code handoff bundle ready (local agent execution is OFF by default). "
                     "Enable 1-Click Agent Execution in OrbitScan Settings (or set ORBITSCAN_ALLOW_CAD_CODE_EXEC=1) to run automatically."
@@ -4916,8 +5041,14 @@ async def _run_cad_agent_job(
                 job["stage"] = "handoff_ready"
                 job["progress"] = 0.25
                 job["status"] = "handoff_ready"
-                job["waiting_for_agent"] = True
-                job["latest_activity"] = "Waiting for local agent execution consent (or run OpenCode CLI manually)"
+                job["waiting_for_agent"] = False
+                job["handoff_reason"] = "exec_consent_required"
+                job["handoff_detail"] = (
+                    "OrbitScan prepared the workspace and prompt, but did NOT launch OpenCode CLI because local "
+                    "agent execution is turned off by default. Enable 1-Click Local Agent Execution in OrbitScan "
+                    "Settings (or run the generated CLI command manually) to build the CAD model."
+                )
+                job["latest_activity"] = "Local agent execution is off — enable 1-Click Agent Execution to launch OpenCode CLI"
                 job["log"].append(
                     "OpenCode handoff bundle ready (local agent execution is OFF by default). "
                     "Enable 1-Click Agent Execution in OrbitScan Settings (or set ORBITSCAN_ALLOW_CAD_CODE_EXEC=1) to run automatically."
@@ -4958,8 +5089,14 @@ async def _run_cad_agent_job(
                 job["stage"] = "handoff_ready"
                 job["progress"] = 0.25
                 job["status"] = "handoff_ready"
-                job["waiting_for_agent"] = True
-                job["latest_activity"] = "Waiting for local agent execution consent (or run t3_command manually)"
+                job["waiting_for_agent"] = False
+                job["handoff_reason"] = "exec_consent_required"
+                job["handoff_detail"] = (
+                    "OrbitScan prepared the workspace and prompt, but did NOT launch T3 Code because local agent "
+                    "execution is turned off by default. Enable 1-Click Local Agent Execution in OrbitScan Settings "
+                    "(or run the generated t3_command manually) to build the CAD model."
+                )
+                job["latest_activity"] = "Local agent execution is off — enable 1-Click Agent Execution to launch T3 Code"
                 job["log"].append(
                     "T3 Code handoff bundle ready (autonomous `t3 thread start` execution is OFF by default). "
                     "Enable 1-Click Agent Execution in OrbitScan Settings (or set ORBITSCAN_ALLOW_CAD_CODE_EXEC=1) to run T3 Code automatically."
@@ -5112,6 +5249,11 @@ async def _run_cad_agent_job(
                 job["status"] = "handoff_ready"
                 job["waiting_for_agent"] = True
                 t_info = f"thread {job.get('thread_id')}" if job.get("thread_id") else "T3 thread"
+                job["handoff_reason"] = "no_stl_output"
+                job["handoff_detail"] = (
+                    f"T3 Code {t_info} finished without writing rebuilt_cad_mm.stl. Review the saved ai_response.md "
+                    "output or send a follow-up reply to finish generating the CAD model."
+                )
                 job["latest_activity"] = f"T3 Code {t_info} finished without writing rebuilt_cad_mm.stl"
                 job["log"].append(
                     f"T3 Code {t_info} finished (saved ai_response.md) without writing rebuilt_cad_mm.stl. Review thread output or send a follow-up."
@@ -6396,6 +6538,11 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "elapsed_seconds": 0,
         "latest_activity": "Queued Mesh-to-CAD pipeline...",
         "workspace_file_count": 0,
+        "process_alive": False,
+        "agent_step_count": 0,
+        "latest_tool": None,
+        "handoff_reason": None,
+        "handoff_detail": None,
         "log": [f"Started Mesh-to-CAD job {job_id} for '{part_name}' ({ai_provider} / {cad_adapter})."],
         "analysis": None,
         "deviation": None,
@@ -6441,7 +6588,7 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
 @router.get("/jobs")
 async def api_cad_agent_list_jobs() -> Dict[str, Any]:
     _load_persisted_jobs()
-    jobs = sorted(_JOBS.values(), key=lambda j: j.get("created_at", ""), reverse=True)[:50]
+    jobs = [_enrich_job_live_timings(j) for j in sorted(_JOBS.values(), key=lambda j: j.get("created_at", ""), reverse=True)[:50]]
     return {"jobs": jobs}
 
 
@@ -6450,9 +6597,7 @@ async def api_cad_agent_job_detail(job_id: str) -> Dict[str, Any]:
     job = _get_or_load_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="CAD Agent job not found")
-    if str(job.get("status") or "").lower() in ("running", "waiting_input") and job.get("started_epoch"):
-        job["elapsed_seconds"] = int(max(0.0, time.time() - float(job["started_epoch"])))
-    return job
+    return _enrich_job_live_timings(job)
 
 
 @router.post("/jobs/{job_id}/reply", dependencies=[Depends(_require_cad_agent_mutation_gate)])
@@ -6919,28 +7064,48 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         }
 
     # 4. External MCP Agent / manual handoff fallback (queues revision for MCP pickup)
-    handoff_reason = "Waiting for external MCP agent pickup or manual prompt paste."
+    handoff_reason = "external_mcp"
+    handoff_detail = (
+        f"OrbitScan queued revision #{revision_num} for your external MCP client to pick up, "
+        "or you can copy and paste the revision prompt manually."
+    )
+    waiting_for_agent = True
     if not exec_enabled and target_provider != "external_agent" and (
         target_provider in ("t3_code", "claude_code", "opencode") or adapter_requires_exec
     ):
-        handoff_reason = (
-            "1-Click Agent Execution is OFF — enable it in OrbitScan Settings to send annotated revisions directly to "
-            f"{target_spec.name}, or copy the revision prompt below."
+        handoff_reason = "exec_consent_required"
+        handoff_detail = (
+            f"OrbitScan prepared revision #{revision_num}, but did NOT launch {target_spec.name} because local "
+            "agent execution is turned off by default. Enable 1-Click Local Agent Execution in OrbitScan Settings "
+            "or paste the revision prompt manually."
         )
+        waiting_for_agent = False
     elif target_spec.requires_api_key and not target_api_key:
-        handoff_reason = f"No API key configured for {target_spec.name} — save your key in Connect AI & CAD or copy the prompt below."
+        handoff_reason = "missing_api_key"
+        handoff_detail = (
+            f"No API key is configured for {target_spec.name}. Save your API key in Connect AI & CAD to run "
+            "revisions automatically, or copy the revision prompt below."
+        )
+        waiting_for_agent = False
     elif not adapter_supports_direct_script(target_adapter, cad_settings) and target_provider not in ("external_agent", "t3_code", "claude_code", "opencode"):
-        handoff_reason = f"CAD adapter '{target_adapter}' requires an MCP-capable agent (T3 Code, Claude Code, OpenCode, or External MCP)."
+        handoff_reason = "adapter_requires_mcp"
+        handoff_detail = (
+            f"CAD adapter '{target_adapter}' requires an MCP-capable agent (T3 Code, Claude Code, OpenCode, "
+            "or External MCP) to execute revisions automatically."
+        )
+        waiting_for_agent = False
 
     job["status"] = "handoff_ready"
     job["stage"] = "handoff_ready"
-    job["waiting_for_agent"] = True
+    job["waiting_for_agent"] = waiting_for_agent
+    job["handoff_reason"] = handoff_reason
+    job["handoff_detail"] = handoff_detail
     job["pending_revision_prompt"] = change_prompt
     job["pending_revision_file"] = req_md.name
     job["pending_revision_image"] = markup_png_path.name if markup_png_path else None
     job["latest_activity"] = f"Revision #{revision_num} queued for agent handoff"
     job["log"].append(
-        f"[User Revision #{revision_num}] Saved annotated markup ({markup_report.get('callout_count', 0)} callout(s)) and change_request_{revision_num}.md — {handoff_reason}"
+        f"[User Revision #{revision_num}] Saved annotated markup ({markup_report.get('callout_count', 0)} callout(s)) and change_request_{revision_num}.md — {handoff_detail}"
     )
     _save_job_state(job_dir, job)
     return {
@@ -6948,6 +7113,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         "mode": "handoff",
         "provider_label": target_spec.name,
         "handoff_reason": handoff_reason,
+        "handoff_detail": handoff_detail,
         "revision": revision_num,
         "markup_report": markup_report,
         "change_prompt": change_prompt,

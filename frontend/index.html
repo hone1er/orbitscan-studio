@@ -989,6 +989,23 @@
       border: 1px solid rgba(56, 189, 248, 0.42);
     }
     .cad-live-banner.show { display: flex; }
+    .cad-live-telemetry { font-size: 11.5px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+    .cad-handoff-card, .cad-exec-notice {
+      display: flex; flex-direction: column; gap: 7px; padding: 12px 14px; border-radius: 12px;
+      border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08);
+    }
+    .cad-handoff-card[hidden], .cad-exec-notice[hidden], .cad-live-telemetry[hidden] { display: none; }
+    .cad-handoff-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .cad-handoff-title { font-weight: 800; font-size: 13px; color: var(--text); }
+    .cad-handoff-text { font-size: 12px; color: var(--text); line-height: 1.5; }
+    .cad-handoff-detail, .cad-handoff-note { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .cad-handoff-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .cad-handoff-actions:empty { display: none; }
+    .cad-handoff-cmd {
+      display: block; padding: 8px 10px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere;
+      max-height: 6.5em; overflow-y: auto;
+    }
+    .cad-exec-notice { font-size: 12px; color: var(--text); line-height: 1.45; }
     .cad-pulse-dot {
       width: 9px;
       height: 9px;
@@ -2663,6 +2680,13 @@
             <span><b>Independent Reviewer Gate</b> — fresh reviewer audits renders, QA &amp; hashes before final export</span>
           </label>
 
+          <div id="cadRunExecNotice" class="cad-exec-notice" role="note" hidden>
+            <div id="cadRunExecNoticeText"></div>
+            <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btnRunExecConsent" class="sm emerald">✓ Allow Local Agent Runs</button>
+              <span id="cadRunExecNoticeNote" style="font-size:11.5px;color:var(--muted);" hidden></span>
+            </div>
+          </div>
           <div class="cad-run-actions">
             <button type="button" id="btnRunCadAgent" class="accent-cta">✨ AI Mesh → CAD</button>
             <button type="button" id="btnAnalyzeMesh" class="ghost" aria-describedby="cadInspectHelp">🔍 Inspect Scan Only (Local, No AI)</button>
@@ -2732,9 +2756,22 @@
                 </div>
               </div>
               <div id="cadLiveActivity" style="font-size:12px;color:var(--cyan);font-weight:600;line-height:1.4;">Analyzing scan &amp; running CAD tools…</div>
+              <div id="cadLiveTelemetry" class="cad-live-telemetry" hidden></div>
               <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
                 ⏳ <b>Heads up:</b> Complex curved parts, multi-pass deviation refinement, Blender renders, and independent QA review can take <b>5–25+ minutes</b> depending on part complexity and scan quality. It is safe to switch tabs — this job continues running in the background.
               </div>
+            </div>
+
+            <div id="cadHandoffCard" class="cad-handoff-card" role="status" aria-live="polite" hidden>
+              <div class="cad-handoff-head">
+                <span id="cadHandoffBadge" class="badge b-warn"></span>
+                <span id="cadHandoffTitle" class="cad-handoff-title"></span>
+              </div>
+              <div id="cadHandoffText" class="cad-handoff-text"></div>
+              <div id="cadHandoffDetail" class="cad-handoff-detail" hidden></div>
+              <div id="cadHandoffActions" class="cad-handoff-actions"></div>
+              <div id="cadHandoffNote" class="cad-handoff-note" hidden></div>
+              <code id="cadHandoffCommand" class="ext-code cad-handoff-cmd" hidden></code>
             </div>
 
             <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
@@ -4921,6 +4958,8 @@
       if (badge) { badge.className = "badge b-muted"; badge.textContent = "Ready"; }
       renderCadStageTrack("", "");
       document.getElementById("cadLiveBanner")?.classList.remove("show");
+      stopCadLiveTicker();
+      renderCadHandoffCard(null);
       document.getElementById("viewportRevisingBadge").style.display = "none";
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
@@ -13441,16 +13480,21 @@
       }
     }
 
+    /** Ask, then turn local agent runs on. True only when the server agreed. */
     async function grantLocalAgentExecConsent(btnEl) {
+      if (cadAgentStatus?.code_exec_source === "env_disabled") {
+        showToast("Local runs are locked off", "This Mac sets ORBITSCAN_ALLOW_CAD_CODE_EXEC=0, so OrbitScan can't launch local agents.", "warn", 7000);
+        return false;
+      }
       const ok = window.confirm(
         "Allow OrbitScan Studio to launch local AI agent CLIs (Claude Code, OpenCode, T3 Code) and local CAD compilers on this Mac?\n\n"
         + "This is OFF by default for security and can be turned off at any time."
       );
-      if (!ok) return;
+      if (!ok) return false;
       const draft = _captureConnectorDraftState();
       const prevDirty = cadConnectorFormDirty;
       cadConnectorFormDirty = true;
-      await withButtonBusy(btnEl, "Enabling…", async () => {
+      const granted = await withButtonBusy(btnEl, "Enabling…", async () => {
         const res = await fetch("/api/cad-agent/execution-consent", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -13460,12 +13504,18 @@
           cadConnectorFormDirty = prevDirty;
           const err = await res.json().catch(() => ({ detail: res.statusText }));
           showToast("Could not enable local execution", err.detail || res.statusText, "error", 7000);
-          return;
+          return false;
         }
         await fetchCadAgentStatus(false);
         _restoreConnectorDraftState(draft);
+        if (cadAgentStatus && cadAgentStatus.code_exec_enabled === false) {
+          showToast("Local runs are still off", "The server did not turn local execution on.", "warn", 7000);
+          return false;
+        }
         showToast("1-Click Agent Execution Enabled ✓", "OrbitScan can now run your selected local AI & CAD tools directly.", "ok", 5000);
+        return true;
       });
+      return granted === true;
     }
 
     async function revokeLocalAgentExecConsent(btnEl) {
@@ -13894,6 +13944,7 @@
         document.getElementById("cadAiModel").value = defaultModelFor(provId);
       }
       renderModelSurface("cad");
+      syncCadRunExecNotice();
     }
     document.getElementById("cadAiProvider").addEventListener("change", () => {
       cadConnectorFormDirty = true;
@@ -14109,6 +14160,341 @@
       });
     }
 
+    // -----------------------------------------------------------------------
+    // CAD HANDOFF CARD, RUN NOTICE & LIVE TELEMETRY: say plainly whether the agent is running,
+    // and if not, why not and what to do
+    // -----------------------------------------------------------------------
+    const LOCAL_AGENT_PROVIDERS = new Set(["claude_code", "opencode", "t3_code"]);
+    const CAD_AGENT_NAMES = {
+      claude_code: "Claude Code", t3_code: "T3 Code", opencode: "OpenCode", external_agent: "External MCP Agent",
+    };
+    const CAD_HANDOFF_REASONS = {
+      exec_consent_required: { badge: "NOT STARTED (CONSENT NEEDED)", cls: "b-warn" },
+      external_mcp: { badge: "WAITING FOR MCP AGENT", cls: "b-a" },
+      no_stl_output: { badge: "NO STL GENERATED", cls: "b-reject" },
+      missing_api_key: { badge: "API KEY REQUIRED", cls: "b-warn" },
+      adapter_requires_mcp: { badge: "MCP ADAPTER REQUIRED", cls: "b-warn" },
+    };
+    const CAD_ACTIVE_STATUSES = new Set(["queued", "running", "waiting_input"]);
+    const CAD_STILL_RUNNING_AFTER_S = 20;
+
+    function cadAgentName(provId) {
+      return CAD_AGENT_NAMES[provId] || providerMeta(provId)?.name || provId || "AI Agent";
+    }
+
+    function cadExecLockedOff() {
+      return cadAgentStatus?.code_exec_source === "env_disabled";
+    }
+
+    /** Why a job is waiting instead of building, or "" when it isn't waiting. */
+    function cadHandoffReason(job) {
+      const st = String(job?.status || "").toLowerCase();
+      if (st !== "handoff_ready" && st !== "waiting_for_agent") return "";
+      const told = String(job.handoff_reason || "");
+      if (CAD_HANDOFF_REASONS[told]) return told;
+      // Older jobs don't say: a local CLI agent that never got a thread was held back by the consent switch
+      if (st === "handoff_ready" && LOCAL_AGENT_PROVIDERS.has(job.ai_provider)
+          && !cadAgentStatus?.code_exec_enabled && !job.thread_id) {
+        return "exec_consent_required";
+      }
+      return "external_mcp";
+    }
+
+    /** A job that never ran: nothing in it to continue from. */
+    function isUnstartedCadJob(job) {
+      if (!job) return false;
+      if (cadHandoffReason(job) === "exec_consent_required") return true;
+      return String(job.status || "").toLowerCase() === "handoff_ready"
+        && !job.deviation && !job.printability && !cadJobStlUrl(job);
+    }
+
+    function isCadJobLive(job) {
+      const st = String(job?.status || "").toLowerCase();
+      return st === "running" || (job?.process_alive === true && CAD_ACTIVE_STATUSES.has(st));
+    }
+
+    function cadJobBadge(job) {
+      const st = String(job?.status || "running").toLowerCase();
+      const reason = cadHandoffReason(job);
+      if (reason) return { cls: CAD_HANDOFF_REASONS[reason].cls, text: CAD_HANDOFF_REASONS[reason].badge };
+      if (st === "completed" && job.promoted === false) return { cls: "b-reject", text: "QA HELD (FAIL)" };
+      if (isCadJobLive(job)) return { cls: "b-pass", text: "RUNNING LIVE" };
+      return { cls: extStatusBadgeClass(job?.status), text: String(job?.status || "running").toUpperCase() };
+    }
+
+    function formatCadElapsed(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      return `Elapsed ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    }
+
+    /** One line: alive · steps · files · tool · how fresh the last output is. */
+    function cadLiveTelemetryText(t) {
+      const parts = [];
+      if (t.processAlive === true) parts.push("● Process alive");
+      else if (t.processAlive === false) parts.push("○ Process not detected");
+      if (Number(t.steps) > 0) parts.push(`${t.steps} step${Number(t.steps) === 1 ? "" : "s"}`);
+      if (Number(t.files) > 0) parts.push(`${t.files} file${Number(t.files) === 1 ? "" : "s"}`);
+      if (t.tool) parts.push(`Tool: ${t.tool}`);
+      if (Number.isFinite(t.ageSeconds)) {
+        const age = Math.max(0, Math.floor(t.ageSeconds));
+        if (age >= CAD_STILL_RUNNING_AFTER_S) return ["Still running (thinking/tool)", ...parts, `last output ${age}s ago`].join(" · ");
+        parts.push(`output ${age}s ago`);
+      }
+      return parts.join(" · ");
+    }
+
+    // One clock for the live banner: the server's numbers plus the seconds since they arrived
+    let cadLiveTicker = null;
+    let cadLiveClock = null;
+
+    function stopCadLiveTicker() {
+      if (cadLiveTicker) clearInterval(cadLiveTicker);
+      cadLiveTicker = null;
+      cadLiveClock = null;
+    }
+
+    function tickCadLive() {
+      const c = cadLiveClock;
+      if (!c) return;
+      const since = (Date.now() - c.at) / 1000;
+      const elapsedText = formatCadElapsed(c.elapsed + since);
+      const elEl = document.getElementById("cadLiveElapsed");
+      if (elEl) elEl.textContent = elapsedText;
+      const ovEl = document.getElementById("cadOverlayRevElapsed");
+      if (ovEl && ovEl.style.display !== "none") ovEl.textContent = elapsedText;
+      const telEl = document.getElementById("cadLiveTelemetry");
+      if (telEl) {
+        const text = c.live ? cadLiveTelemetryText({ ...c.telemetry, ageSeconds: c.age == null ? NaN : c.age + since }) : "";
+        telEl.textContent = text;
+        telEl.hidden = !text;
+      }
+    }
+
+    /** The "agent is working" banner: who is running, for how long, and whether it is still doing something. */
+    function renderCadLiveBanner(job) {
+      const banner = document.getElementById("cadLiveBanner");
+      if (!banner) return;
+      const st = String(job.status || "running").toLowerCase();
+      const live = isCadJobLive(job);
+      if (!live && st !== "waiting_input") {
+        banner.classList.remove("show");
+        stopCadLiveTicker();
+        return;
+      }
+      banner.classList.add("show");
+      const revNum = Number(job.revision_count || 0);
+      const isRevision = revNum > 0;
+      const name = cadAgentName(job.ai_provider);
+      const agentLabel = job.model ? `${name} (${job.model})` : name;
+      const startedMs = job.started_epoch
+        ? Number(job.started_epoch) * 1000
+        : (job.created_at ? Date.parse(job.created_at) : Date.now());
+      let elapsed = job.elapsed_seconds != null
+        ? Math.max(0, Number(job.elapsed_seconds))
+        : Math.max(0, Math.floor((Date.now() - (Number.isFinite(startedMs) ? startedMs : Date.now())) / 1000));
+      // The server rounds down to whole seconds: don't let a poll tick the clock back by one
+      const shown = cadLiveClock?.jobId === job.id ? cadLiveClock.elapsed + (Date.now() - cadLiveClock.at) / 1000 : null;
+      if (shown != null && elapsed < shown && shown - elapsed < 2) elapsed = shown;
+      const age = Number(job.last_activity_age_seconds);
+      cadLiveClock = {
+        jobId: job.id,
+        at: Date.now(),
+        elapsed,
+        age: Number.isFinite(age) ? Math.max(0, age) : null,
+        live,
+        telemetry: {
+          processAlive: typeof job.process_alive === "boolean" ? job.process_alive : undefined,
+          steps: Number(job.agent_step_count || 0),
+          files: Number(job.workspace_file_count || 0),
+          tool: typeof job.latest_tool === "string" ? job.latest_tool.trim() : "",
+        },
+      };
+
+      const hbEl = document.getElementById("cadLiveHeartbeat");
+      if (hbEl) {
+        hbEl.className = "badge " + (live ? "b-pass" : "b-warn");
+        hbEl.textContent = st === "waiting_input" ? "Waiting for your reply" : (isRevision ? `RUNNING LIVE · Rev #${revNum}` : "RUNNING LIVE");
+      }
+      const titleEl = document.getElementById("cadLiveTitle");
+      if (titleEl) {
+        const stageNames = {
+          queued: "Starting Pipeline…",
+          analyzing_mesh: "Stage 1: Triaging & Slicing Scan…",
+          generating_cad: "Stage 2: AI Agent Rebuilding Parametric CAD…",
+          executing_cad: "Stage 2: Generating & Refining CAD Geometry…",
+          deviation_audit: "Stage 3: Running QA & Scan Deviation Audit…",
+          independent_review: "Stage 4: Independent Fresh-Agent Review…",
+        };
+        if (st === "waiting_input") titleEl.textContent = `${name} Paused — Waiting for Your Answer`;
+        else if (isRevision) titleEl.textContent = `Waiting for Revision #${revNum} from ${agentLabel}…`;
+        else titleEl.textContent = `${name} · ${stageNames[String(job.stage || "").toLowerCase()] || "Actively Working…"}`;
+      }
+      const actEl = document.getElementById("cadLiveActivity");
+      if (actEl) {
+        const lastLog = (Array.isArray(job.log) && job.log.length) ? job.log[job.log.length - 1] : "";
+        const reqNote = isRevision && job.last_change_request?.instructions
+          ? ` · Request: "${String(job.last_change_request.instructions).slice(0, 120)}"`
+          : "";
+        actEl.textContent = (job.latest_activity || lastLog || "Running CAD reverse-engineering tools…") + reqNote;
+      }
+      tickCadLive();
+      if (!cadLiveTicker) cadLiveTicker = setInterval(tickCadLive, 1000);
+    }
+
+    async function copyTextToClipboard(text, okTitle, okBody = "") {
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(String(text));
+        showToast(okTitle, okBody, "ok");
+        return true;
+      } catch (_) {
+        showToast("Couldn't copy", "The browser blocked the clipboard. Select the text and copy it yourself.", "warn");
+        return false;
+      }
+    }
+
+    /** The job's own mcp.json (same-origin only), or the current config if the job has none. */
+    async function copyJobMcpJson(job) {
+      try {
+        const art = (Array.isArray(job.artifacts) ? job.artifacts : []).find(a => String(a?.name || "") === "mcp.json");
+        const artUrl = typeof art?.url === "string" && art.url.startsWith("/api/") ? art.url : "";
+        let text = "";
+        if (artUrl) {
+          const res = await fetch(artUrl);
+          if (res.ok) text = await res.text();
+        }
+        if (!text) {
+          const res = await fetch(`/api/cad-agent/mcp-config?cad_adapter=${encodeURIComponent(job.cad_adapter || selectedCadAdapter || "")}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          text = data.mcp_json_text || JSON.stringify(data.mcp_json || {}, null, 2);
+        }
+        return copyTextToClipboard(text, "Copied mcp.json", "Add it to your MCP agent's settings, then ask it to pick up this job.");
+      } catch (err) {
+        showToast("Couldn't load mcp.json", err.message, "error");
+        return false;
+      }
+    }
+
+    /** Start a new run (never "continue") after local runs were allowed. */
+    async function allowExecAndRunNow(btn) {
+      const alreadyOn = Boolean(cadAgentStatus?.code_exec_enabled);
+      const granted = alreadyOn || await grantLocalAgentExecConsent(btn);
+      if (!granted) return false;
+      cadContinuationMode = "fresh";
+      cadContinuationUserPicked = true;
+      syncCadContinuationBar();
+      document.getElementById("btnRunCadAgent")?.click();
+      return true;
+    }
+
+    function makeCadButton(id, label, cls, onClick) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = id;
+      btn.className = cls;
+      btn.textContent = label;
+      btn.addEventListener("click", (e) => onClick(e.currentTarget));
+      return btn;
+    }
+
+    /** Explain a waiting job in plain words, with the one button that moves it forward. Returns the command it shows, if any. */
+    function renderCadHandoffCard(job) {
+      const card = document.getElementById("cadHandoffCard");
+      if (!card) return "";
+      const reason = job ? cadHandoffReason(job) : "";
+      if (!reason) {
+        card.hidden = true;
+        document.getElementById("cadHandoffActions")?.replaceChildren();
+        return "";
+      }
+      const name = cadAgentName(job.ai_provider);
+      const detail = typeof job.handoff_detail === "string" ? job.handoff_detail.trim() : "";
+      const execOn = Boolean(cadAgentStatus?.code_exec_enabled);
+      const command = String(job.cli_command || job.t3_command || "").trim();
+      const meta = CAD_HANDOFF_REASONS[reason];
+      let title = "";
+      let text = "";
+      let note = "";
+      let showCommand = false;
+      const actions = [];
+      if (reason === "exec_consent_required") {
+        title = `${name} was not started`;
+        text = `OrbitScan prepared the workspace for ${name} (mcp.json, your scan photos and the instructions) but did not launch it, `
+          + "because running local AI agents on this Mac is off by default. Nothing is running right now."
+          + (execOn ? " Local runs are allowed now, so you can start it here." : "");
+        const runBtn = makeCadButton("btnHandoffRunNow", execOn ? "▶ Run Now" : "✓ Allow Local Execution & Run Now", "sm emerald", allowExecAndRunNow);
+        if (!execOn && cadExecLockedOff()) {
+          runBtn.disabled = true;
+          note = "Local runs are locked off on this Mac (ORBITSCAN_ALLOW_CAD_CODE_EXEC=0). Copy the command and run it yourself, or ask whoever runs this Studio to change that setting.";
+        }
+        actions.push(runBtn);
+        if (command) {
+          actions.push(makeCadButton("btnHandoffCopyCmd", "Copy CLI Command", "sm ghost",
+            () => copyTextToClipboard(command, "Copied CLI command", "Run it in Terminal from the OrbitScan Studio folder.")));
+          showCommand = true;
+        }
+      } else if (reason === "external_mcp") {
+        title = "Waiting for an MCP agent";
+        text = "OrbitScan prepared the workspace and is waiting for an AI agent you run yourself (Claude Code, Cursor, Codex…) "
+          + "to connect over MCP and build the CAD. Add mcp.json to that agent and ask it to pick up this job. Nothing runs until it does.";
+        actions.push(makeCadButton("btnHandoffCopyMcp", "Copy mcp.json", "sm primary", () => copyJobMcpJson(job)));
+      } else if (reason === "no_stl_output") {
+        title = "The agent finished without a CAD model";
+        text = detail || "The agent stopped without writing an STL, so there is nothing to show or print. Check the log below, then try again with notes or another model.";
+      } else if (reason === "missing_api_key") {
+        title = "API key needed";
+        text = detail || "No API key is saved for this AI provider. Add one under Connect AI & CAD, then run again.";
+      } else {
+        title = "This CAD program needs an MCP agent";
+        text = detail || "This CAD program can only be driven by an MCP-capable agent (T3 Code, Claude Code, OpenCode or an external MCP agent). Pick one of those and run again.";
+      }
+
+      const badge = document.getElementById("cadHandoffBadge");
+      badge.className = `badge ${meta.cls}`;
+      badge.textContent = meta.badge;
+      document.getElementById("cadHandoffTitle").textContent = title;
+      document.getElementById("cadHandoffText").textContent = text;
+      const detailEl = document.getElementById("cadHandoffDetail");
+      const showDetail = Boolean(detail) && detail !== text;
+      detailEl.textContent = showDetail ? detail : "";
+      detailEl.hidden = !showDetail;
+      document.getElementById("cadHandoffActions").replaceChildren(...actions);
+      const noteEl = document.getElementById("cadHandoffNote");
+      noteEl.textContent = note;
+      noteEl.hidden = !note;
+      const cmdEl = document.getElementById("cadHandoffCommand");
+      cmdEl.textContent = showCommand ? command : "";
+      cmdEl.hidden = !showCommand;
+      card.hidden = false;
+      return showCommand ? command : "";
+    }
+
+    /** Before running: say that a local CLI agent won't start until local runs are allowed. */
+    function syncCadRunExecNotice() {
+      const box = document.getElementById("cadRunExecNotice");
+      if (!box) return;
+      const provId = document.getElementById("cadAiProvider")?.value || "";
+      const show = LOCAL_AGENT_PROVIDERS.has(provId) && !cadAgentStatus?.code_exec_enabled;
+      box.hidden = !show;
+      // The "execution is off" hint under the Run button would repeat this, with a second consent button
+      const offHint = document.getElementById("cadExecModeHint");
+      if (offHint && cadAgentStatus && !cadAgentStatus.code_exec_enabled) offHint.style.display = show ? "none" : "block";
+      if (!show) return;
+      const name = cadAgentName(provId);
+      document.getElementById("cadRunExecNoticeText").textContent =
+        `${name} won't start yet: local agent runs are off, so ✨ AI Mesh → CAD will only prepare a handoff bundle `
+        + `(mcp.json, photos and instructions) without launching ${name}. Allow local runs to have it build the CAD here.`;
+      const btn = document.getElementById("btnRunExecConsent");
+      const locked = cadExecLockedOff();
+      if (btn) btn.disabled = locked;
+      const noteEl = document.getElementById("cadRunExecNoticeNote");
+      if (noteEl) {
+        noteEl.textContent = locked ? "Locked off on this Mac by ORBITSCAN_ALLOW_CAD_CODE_EXEC=0." : "";
+        noteEl.hidden = !locked;
+      }
+    }
+
     function renderCadJobDetail(job) {
       if (!job) return;
       activeCadJobId = job.id;
@@ -14117,17 +14503,17 @@
       const badge = document.getElementById("cadJobStatusBadge");
       const stLower = String(job.status || "running").toLowerCase();
       const isWaitingAgent = stLower === "handoff_ready" || stLower === "waiting_for_agent" || Boolean(job.waiting_for_agent);
-      const isQaHeld = stLower === "completed" && job.promoted === false;
-      badge.className = "badge " + (isQaHeld ? "b-reject" : isWaitingAgent ? "b-warn" : extStatusBadgeClass(job.status));
-      badge.textContent = isQaHeld ? "QA HELD (FAIL)" : isWaitingAgent ? "WAITING FOR AGENT" : String(job.status || "running").toUpperCase();
+      const jobBadge = cadJobBadge(job);
+      badge.className = "badge " + jobBadge.cls;
+      badge.textContent = jobBadge.text;
       renderCadStageTrack(job.stage, job.status, job);
 
       const revNum = Number(job.revision_count || 0);
       const isRevisionInFlight = revNum > 0 && (stLower === "running" || stLower === "waiting_input");
       const isRevisionWaitingExternal = revNum > 0 && isWaitingAgent;
       const agentLabel = job.model
-        ? `${job.ai_provider || "AI Agent"} (${job.model})`
-        : (job.ai_provider || "AI Agent");
+        ? `${cadAgentName(job.ai_provider)} (${job.model})`
+        : cadAgentName(job.ai_provider);
 
       const vpRevBadge = document.getElementById("viewportRevisingBadge");
       if (vpRevBadge) {
@@ -14140,60 +14526,9 @@
       }
       if (currentSession?.id === job.scan_id) syncCadViewportFromSession(currentSession);
 
-      const liveBanner = document.getElementById("cadLiveBanner");
-      let formattedElapsed = "Elapsed 00:00";
-      if (liveBanner) {
-        if (stLower === "running" || stLower === "waiting_input") {
-          liveBanner.classList.add("show");
-          const createdMs = job.started_epoch
-            ? Number(job.started_epoch) * 1000
-            : (job.created_at ? Date.parse(job.created_at) : Date.now());
-          const elapsedSec = job.elapsed_seconds != null
-            ? Math.max(0, Number(job.elapsed_seconds))
-            : Math.max(0, Math.floor((Date.now() - (Number.isFinite(createdMs) ? createdMs : Date.now())) / 1000));
-          const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
-          const secs = String(elapsedSec % 60).padStart(2, "0");
-          formattedElapsed = `Elapsed ${mins}:${secs}`;
-          const elEl = document.getElementById("cadLiveElapsed");
-          if (elEl) elEl.textContent = formattedElapsed;
-          const hbEl = document.getElementById("cadLiveHeartbeat");
-          if (hbEl) {
-            const stepsTxt = job.agent_step_count ? ` · ${job.agent_step_count} steps` : "";
-            const filesTxt = job.workspace_file_count ? ` · ${job.workspace_file_count} files` : "";
-            hbEl.textContent = stLower === "waiting_input"
-              ? "Waiting for your reply"
-              : (isRevisionInFlight ? `Revising #${revNum}${stepsTxt}` : `Active${stepsTxt}${filesTxt}`);
-          }
-          const titleEl = document.getElementById("cadLiveTitle");
-          if (titleEl) {
-            const stageNames = {
-              queued: "Starting Pipeline…",
-              analyzing_mesh: "Stage 1: Triaging & Slicing Scan…",
-              generating_cad: "Stage 2: AI Agent Rebuilding Parametric CAD…",
-              executing_cad: "Stage 2: Generating & Refining CAD Geometry…",
-              deviation_audit: "Stage 3: Running QA & Scan Deviation Audit…",
-              independent_review: "Stage 4: Independent Fresh-Agent Review…",
-            };
-            if (stLower === "waiting_input") {
-              titleEl.textContent = "Agent Paused — Waiting for Your Answer";
-            } else if (isRevisionInFlight) {
-              titleEl.textContent = `Waiting for Revision #${revNum} from ${agentLabel}…`;
-            } else {
-              titleEl.textContent = stageNames[String(job.stage || "").toLowerCase()] || "AI CAD Agent Actively Working…";
-            }
-          }
-          const actEl = document.getElementById("cadLiveActivity");
-          if (actEl) {
-            const lastLog = (Array.isArray(job.log) && job.log.length) ? job.log[job.log.length - 1] : "";
-            const reqNote = job.last_change_request?.instructions
-              ? ` · Request: "${String(job.last_change_request.instructions).slice(0, 120)}"`
-              : "";
-            actEl.textContent = (job.latest_activity || lastLog || "Running CAD reverse-engineering tools…") + (isRevisionInFlight ? reqNote : "");
-          }
-        } else {
-          liveBanner.classList.remove("show");
-        }
-      }
+      renderCadLiveBanner(job);
+      const formattedElapsed = cadLiveClock?.jobId === job.id ? formatCadElapsed(cadLiveClock.elapsed) : "Elapsed 00:00";
+      const handoffCommand = renderCadHandoffCard(job);
 
       activeCadJobObj = job;
       const sumEl = document.getElementById("cadAnalysisSummary");
@@ -14250,7 +14585,8 @@
 
       const t3Box = document.getElementById("cadT3DetailBox");
       if (t3Box) {
-        if (job.t3_command || job.thread_link || job.thread_id) {
+        const t3Command = job.t3_command && job.t3_command.trim() !== handoffCommand ? job.t3_command : "";
+        if (t3Command || job.thread_link || job.thread_id) {
           t3Box.style.display = "flex";
           t3Box.innerHTML = "";
           const hdr = document.createElement("div");
@@ -14278,20 +14614,20 @@
           }
           t3Box.appendChild(hdr);
 
-          if (job.t3_command) {
+          if (t3Command) {
             const cmdRow = document.createElement("div");
             cmdRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;";
             const codeEl = document.createElement("code");
             codeEl.className = "ext-code";
             codeEl.style.cssText = "flex:1;min-width:0;padding:8px 10px;font-size:11.5px;";
-            codeEl.textContent = job.t3_command;
+            codeEl.textContent = t3Command;
             const copyBtn = document.createElement("button");
             copyBtn.type = "button";
             copyBtn.className = "sm ghost";
             copyBtn.textContent = "Copy Cmd";
             copyBtn.addEventListener("click", async () => {
               try {
-                await navigator.clipboard.writeText(job.t3_command);
+                await navigator.clipboard.writeText(t3Command);
                 showToast("Copied T3 command", "", "ok");
               } catch (_) {}
             });
@@ -14633,6 +14969,7 @@
 
         syncCadProviderFields(true);
         renderCadAdapters();
+        if (lastDisplayedCadJob) renderCadHandoffCard(lastDisplayedCadJob); // consent may have changed
         if (shouldHydrateForm) {
           syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
         }
@@ -14660,6 +14997,7 @@
     document.getElementById("btnRefreshCadAgent").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", () => fetchCadAgentStatus(true)));
 
+    document.getElementById("btnRunExecConsent")?.addEventListener("click", (e) => grantLocalAgentExecConsent(e.currentTarget));
     document.getElementById("btnDetectLocalModels").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", () => refreshModelSurface("cad", { force: true })));
 
@@ -15344,7 +15682,9 @@
       const job = jobArg !== undefined
         ? jobArg
         : (typeof activeCadJobObj !== "undefined" ? activeCadJobObj : null);
-      if (job && job.id && (!sess?.id || !job.scan_id || job.scan_id === sess.id)) {
+      // A job that never started (consent needed, or nothing built yet) is not something to continue
+      const unstarted = typeof isUnstartedCadJob === "function" && isUnstartedCadJob(job);
+      if (job && job.id && (!sess?.id || !job.scan_id || job.scan_id === sess.id) && !unstarted) {
         return {
           jobId: String(job.id),
           status: String(job.status || ""),
