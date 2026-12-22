@@ -4981,6 +4981,9 @@ async def revert_session_cad_cleanup(session_id: str) -> Dict:
     return {"ok": True, "reverted": True, "pipeline_handoff": _compute_pipeline_handoff(session_id, data)}
 
 
+_STITCH_MERGE_MODES = ("auto", "poisson", "union")
+
+
 @app.post("/api/sessions/{session_id}/stitch-flip")
 async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
     """Align & merge a flipped bottom-pass scan onto this session's top-pass scan via Trimmed SVD ICP + CSG union."""
@@ -4990,8 +4993,16 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
     if flip_sid == session_id:
         raise HTTPException(status_code=400, detail="Choose a different session for the flipped Pass B scan.")
 
-    _load_session(session_id)
-    _load_session(flip_sid)
+    merge_mode = payload.get("merge_mode", "auto")
+    if merge_mode not in _STITCH_MERGE_MODES:
+        raise HTTPException(status_code=400, detail="merge_mode must be one of: auto, poisson, union")
+    flip_pass_b = _parse_strict_bool(payload, "flip_pass_b", True)
+
+    calibrated = [
+        (_load_session(sid).get("metrology") or {}).get("calibrated") is True for sid in (session_id, flip_sid)
+    ]
+    # Two passes measured on the mat already share one scale; otherwise the stitch may have to correct it.
+    allow_scale = _parse_strict_bool(payload, "allow_scale", not all(calibrated))
 
     pass_a_stl = _session_dir(session_id) / "output" / "calibrated_part_mm.stl"
     pass_b_stl = _session_dir(flip_sid) / "output" / "calibrated_part_mm.stl"
@@ -5007,7 +5018,9 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
             pass_a_stl,
             pass_b_stl,
             out_stl,
-            flip_pass_b=bool(payload.get("flip_pass_b", True)),
+            flip_pass_b=flip_pass_b,
+            merge_mode=merge_mode,
+            allow_scale=allow_scale,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -5032,6 +5045,30 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
     await mesh_edit_sessions.scan_changed(session_id)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return report
+
+
+@app.delete("/api/sessions/{session_id}/stitch-flip")
+async def revert_session_stitch_flip(session_id: str) -> Dict:
+    """Go back to the top pass on its own. Both passes' scans are kept; a cleanup the stitch replaced is not restored."""
+    _load_session(session_id)
+    out_dir = _session_dir(session_id) / "output"
+    stitched = out_dir / "stitched_full_360_mm.stl"
+    async with hub.session_lock(session_id):
+        # Checked before resolving: a link could otherwise lead to the scan and delete that instead.
+        if out_dir.is_symlink() or stitched.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid model file")
+        try:
+            safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+            safe_stitched = ensure_within_dir(safe_out_dir, stitched)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid model file") from exc
+        safe_stitched.unlink(missing_ok=True)
+        data = _load_session(session_id)
+        data.pop("dual_pass_stitch", None)
+        _save_session(session_id, data)
+    await mesh_edit_sessions.scan_changed(session_id)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"ok": True, "reverted": True, "pipeline_handoff": _compute_pipeline_handoff(session_id, data)}
 
 
 def _parse_strict_bool(payload: Dict, key: str, default: bool) -> bool:

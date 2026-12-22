@@ -20,6 +20,7 @@ from pathlib import Path
 import cv2
 import manifold3d as m3d
 import numpy as np
+import pytest
 import trimesh
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -235,9 +236,152 @@ def test_dual_pass_flip_stitch_recovers_alignment_and_exports_watertight(tmp_pat
     assert report["icp_rms_mm"] < 0.25, f"ICP RMS too high: {report}"
     assert report["is_watertight"] is True
     assert report["merge_method"] == "manifold3d_boolean_union"
+    assert report["merge_mode"] == "auto"
+    assert report["scale_factor"] == 1.0
+    assert report["connected_components"] == 1
+    assert report["stray_components_removed"] == 0
+    assert report["p90_error_mm"] < 0.6
     assert abs(report["dimensions_mm"]["x"] - 40.0) < 0.4
     assert abs(report["dimensions_mm"]["y"] - 24.0) < 0.4
     assert abs(report["dimensions_mm"]["z"] - 24.0) < 0.4
+
+    with pytest.raises(ValueError, match="merge_mode"):
+        stitch_dual_pass_meshes(pa, pb, out, merge_mode="invalid_mode")
+
+
+def test_dual_pass_stitch_recovers_90_deg_side_flip(tmp_path: Path):
+    """Verify expanded SO(3) + PCA search recovers a 90° side-flip + arbitrary yaw."""
+    base = _make_m3d_box(40.0, 24.0, 14.0).translate([-20.0, -12.0, 0.0])
+    tower = _make_m3d_box(14.0, 14.0, 12.0).translate([4.0, -4.0, 12.0])
+    boss = _make_m3d_cyl(6.0, 5.0, 32).translate([-11.0, 5.0, 13.0])
+    full_part = m3d.Manifold.batch_boolean([base, tower, boss], m3d.OpType.Add)
+
+    mesh_a = _mf_to_trimesh(full_part)
+    mesh_b = mesh_a.copy()
+    T_side = trimesh.transformations.rotation_matrix(np.deg2rad(90.0), [0, 1, 0])
+    T_yaw = trimesh.transformations.rotation_matrix(np.deg2rad(53.0), [0, 0, 1])
+    mesh_b.apply_transform(T_yaw @ T_side)
+    mesh_b.apply_translation([11.0, -7.5, 25.0])
+
+    pa = tmp_path / "pass_a_side.stl"
+    pb = tmp_path / "pass_b_side.stl"
+    out = tmp_path / "stitched_side.stl"
+    mesh_a.export(str(pa))
+    mesh_b.export(str(pb))
+
+    report = stitch_dual_pass_meshes(pa, pb, out, flip_pass_b=True)
+    assert out.exists()
+    assert report["icp_rms_mm"] < 0.25, f"90° side-flip ICP RMS too high: {report}"
+    assert report["p90_error_mm"] < 0.6, f"90° side-flip P90 too high: {report}"
+    assert report["is_watertight"] is True
+    assert report["merge_method"] == "manifold3d_boolean_union"
+    assert report["connected_components"] == 1
+    assert report["best_init_mode"]
+    assert abs(report["dimensions_mm"]["x"] - 40.0) < 0.5
+    assert abs(report["dimensions_mm"]["y"] - 24.0) < 0.5
+    assert abs(report["dimensions_mm"]["z"] - 24.0) < 0.5
+
+
+def test_dual_pass_stitch_allow_scale_recovers_6pct_mismatch(tmp_path: Path):
+    """Verify bounded Umeyama Sim(3) (`allow_scale=True`) recovers a 6% scale mismatch."""
+    base = _make_m3d_box(40.0, 24.0, 14.0).translate([-20.0, -12.0, 0.0])
+    tower = _make_m3d_box(14.0, 14.0, 12.0).translate([4.0, -4.0, 12.0])
+    boss = _make_m3d_cyl(6.0, 5.0, 32).translate([-11.0, 5.0, 13.0])
+    full_part = m3d.Manifold.batch_boolean([base, tower, boss], m3d.OpType.Add)
+
+    mesh_a = _mf_to_trimesh(full_part)
+    mesh_b = mesh_a.copy()
+    mesh_b.apply_scale(1.06)
+    T_flip = trimesh.transformations.rotation_matrix(np.deg2rad(180.0), [1, 0, 0])
+    T_yaw = trimesh.transformations.rotation_matrix(np.deg2rad(41.0), [0, 0, 1])
+    mesh_b.apply_transform(T_yaw @ T_flip)
+    mesh_b.apply_translation([-6.0, 9.0, 26.0])
+
+    pa = tmp_path / "pass_a_scale.stl"
+    pb = tmp_path / "pass_b_scale.stl"
+    out = tmp_path / "stitched_scale.stl"
+    mesh_a.export(str(pa))
+    mesh_b.export(str(pb))
+
+    report = stitch_dual_pass_meshes(pa, pb, out, flip_pass_b=True, allow_scale=True)
+    expected_scale = 1.0 / 1.06
+    assert out.exists()
+    assert abs(report["scale_factor"] - expected_scale) < 0.015, (
+        f"Expected scale ~{expected_scale:.4f}, got {report['scale_factor']}"
+    )
+    assert report["icp_rms_mm"] < 0.25, f"Scaled ICP RMS too high: {report}"
+    assert report["is_watertight"] is True
+    assert report["connected_components"] == 1
+    assert abs(report["dimensions_mm"]["x"] - 40.0) < 0.5
+    assert abs(report["dimensions_mm"]["y"] - 24.0) < 0.5
+    assert abs(report["dimensions_mm"]["z"] - 24.0) < 0.5
+
+
+def test_dual_pass_stitch_suppresses_occluded_bottom_bulges_and_stray_shells(tmp_path: Path):
+    """
+    Pass A & Pass B each carry a 6 mm occluded resting-bottom bulge on opposite
+    ends (naive union would be 40 mm tall vs 28 mm true height). Auto Screened
+    Poisson blend must suppress both blobs and yield 1 watertight component with
+    0 stray shells; stray-shell cleanup must also drop floating micro-shells.
+    """
+    body = _make_m3d_box(44.0, 28.0, 28.0).translate([-22.0, -14.0, 0.0])
+    side_lug = _make_m3d_box(8.0, 14.0, 16.0).translate([20.0, -12.0, 6.0])
+    side_boss = _make_m3d_cyl(6.0, 4.5, 32).rotate([90.0, 0.0, 0.0]).translate([-8.0, -13.0, 17.0])
+    true_part = m3d.Manifold.batch_boolean([body, side_lug, side_boss], m3d.OpType.Add)
+
+    # Pass A: resting on Z=0 with a 6 mm occluded bottom bulge extending to Z=-6
+    bulge_a = _make_m3d_box(36.0, 20.0, 7.0).translate([-18.0, -10.0, -6.0])
+    mesh_a = _mf_to_trimesh(true_part + bulge_a)
+    mesh_a.apply_translation([0.0, 0.0, -float(mesh_a.bounds[0][2])])  # Z in [0, 34]
+
+    # Pass B: flipped 180° around X so original top rests on turntable, with its own 6 mm bulge
+    flipped_true = _mf_to_trimesh(true_part)
+    flipped_true.apply_transform(trimesh.transformations.rotation_matrix(np.deg2rad(180.0), [1, 0, 0]))
+    flipped_true.apply_translation([0.0, 0.0, -float(flipped_true.bounds[0][2])])  # Z in [0, 28]
+    mf_b_base = m3d.Manifold(
+        m3d.Mesh(
+            vert_properties=np.ascontiguousarray(flipped_true.vertices, dtype=np.float32),
+            tri_verts=np.ascontiguousarray(flipped_true.faces, dtype=np.uint32),
+        )
+    )
+    bulge_b = _make_m3d_box(36.0, 20.0, 7.0).translate([-18.0, -10.0, -6.0])
+    mesh_b = _mf_to_trimesh(mf_b_base + bulge_b)
+    mesh_b.apply_transform(trimesh.transformations.rotation_matrix(np.deg2rad(29.0), [0, 0, 1]))
+    mesh_b.apply_translation([7.0, -4.0, -float(mesh_b.bounds[0][2])])  # Z in [0, 34]
+
+    pa = tmp_path / "pass_a_bulge.stl"
+    pb = tmp_path / "pass_b_bulge.stl"
+    out = tmp_path / "stitched_poisson.stl"
+    mesh_a.export(str(pa))
+    mesh_b.export(str(pb))
+
+    report = stitch_dual_pass_meshes(pa, pb, out, flip_pass_b=True, merge_mode="auto")
+    assert out.exists()
+    assert report["merge_method"] == "screened_poisson_blend", f"Expected Poisson blend: {report}"
+    assert report["is_watertight"] is True
+    assert report["connected_components"] == 1
+    assert report["p90_error_mm"] >= 0.6
+    # True part height is 28 mm (naive union keeping both 6 mm bulges would be 40 mm!)
+    assert 26.8 <= report["dimensions_mm"]["z"] <= 29.5, (
+        f"Expected both 6 mm bottom bulges suppressed (~28 mm Z), got {report['dimensions_mm']}"
+    )
+    reloaded = trimesh.load(str(out), force="mesh")
+    assert len(reloaded.split(only_watertight=False)) == 1
+
+    # Also verify stray micro-shell removal on union mode
+    speck = _mf_to_trimesh(_make_m3d_box(1.2, 1.2, 1.2).translate([60.0, 40.0, 10.0]))
+    clean_a = _mf_to_trimesh(true_part)
+    clean_b_with_speck = trimesh.util.concatenate([clean_a.copy(), speck])
+    pa_s = tmp_path / "clean_a.stl"
+    pb_s = tmp_path / "clean_b_speck.stl"
+    out_s = tmp_path / "stitched_no_speck.stl"
+    clean_a.export(str(pa_s))
+    clean_b_with_speck.export(str(pb_s))
+
+    rep_s = stitch_dual_pass_meshes(pa_s, pb_s, out_s, flip_pass_b=False, merge_mode="union")
+    assert rep_s["stray_components_removed"] >= 1
+    assert rep_s["connected_components"] == 1
+    assert rep_s["is_watertight"] is True
 
 
 def test_cad_cleanup_denoises_snaps_planes_and_rebores_metric_m3_hole(tmp_path: Path):

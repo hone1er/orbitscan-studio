@@ -223,6 +223,9 @@
     button.ghost-danger { background: transparent; border-color: rgba(239, 68, 68, 0.34); color: #fca5a5; }
     .clear-frames-confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: #fca5a5; }
     .clear-frames-confirm[hidden] { display: none; }
+    .stitch-merge { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+    .stitch-merge select { flex: 1 1 180px; min-width: 0; width: auto; }
+    .stitch-warning { color: #fde68a; margin-top: 4px; }
     button.sm { padding: 6px 12px; font-size: 12px; border-radius: 9px; }
 
     .row { display: flex; gap: 10px; align-items: center; }
@@ -2303,12 +2306,23 @@
                   <button type="button" id="btnChooseFlip" class="ghost">Choose the flipped scan…</button>
                   <button class="primary" id="btnStitchFlip" style="max-width:120px;">Stitch 360°</button>
                 </div>
+                <label class="stitch-merge">
+                  <span>Join the halves as</span>
+                  <select id="stitchMergeMode">
+                    <option value="auto" selected>Auto (Seamless Blend)</option>
+                    <option value="poisson">Seamless Blend (Poisson)</option>
+                    <option value="union">Exact Union (CAD)</option>
+                  </select>
+                </label>
                 <div id="stitchSummary" style="font-size:11.5px;color:var(--muted);">
-                  Scan the part upside-down in a second project, then merge both halves via Trimmed SVD ICP + watertight union.
+                  Scan the part upside-down in a second project, then join both halves into one 360° model.
                 </div>
-                <div id="stitchLinks" class="row" style="display:none;">
-                  <a id="dlStitchedStl" class="link-btn" download>Download 360° STL</a>
-                  <button id="btnPreviewStitched" style="max-width:120px;">View in 3D</button>
+                <div id="stitchLinks" style="display:none;flex-direction:column;gap:7px;">
+                  <div class="row">
+                    <a id="dlStitchedStl" class="link-btn" download>Download 360° STL</a>
+                    <button type="button" id="btnPreviewStitched" style="max-width:120px;">View in 3D</button>
+                  </div>
+                  <button type="button" class="ghost sm" id="btnUndoStitch">↩ Undo Stitch (Revert to Single Scan)</button>
                 </div>
               </div>
             </div>
@@ -6796,6 +6810,32 @@
       if (typeof syncCadContinuationBar === "function") syncCadContinuationBar(s);
     }
 
+    const STITCH_METHOD_LABELS = {
+      screened_poisson_blend: "Seamless 360° Blend",
+      manifold3d_boolean_union: "Exact Union",
+      concat_repaired: "Merged and repaired",
+    };
+    const isNum = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+
+    /** The stitch report in words: how the halves were joined, how well they fit, and any warning. */
+    function stitchSummary(st) {
+      const parts = [`Stitched · ${STITCH_METHOD_LABELS[st.merge_method] || "Merged"}`];
+      if (isNum(st.icp_rms_mm)) parts.push(`ICP RMS ±${st.icp_rms_mm} mm`);
+      if (isNum(st.p90_error_mm)) parts.push(`p90 ${st.p90_error_mm} mm`);
+      if (st.fit_quality) parts.push(`fit ${st.fit_quality}`);
+      if (isNum(st.scale_factor) && Math.abs(Number(st.scale_factor) - 1) >= 0.002) {
+        parts.push(`Scale ${Number(st.scale_factor).toFixed(3)}×`);
+      }
+      const strays = Number(st.stray_components_removed) || 0;
+      if (strays > 0) parts.push(`${strays} stray piece${strays === 1 ? "" : "s"} removed`);
+      const d = st.dimensions_mm;
+      if (d && isNum(d.x) && isNum(d.y) && isNum(d.z)) parts.push(`${d.x}×${d.y}×${d.z} mm`);
+      parts.push(st.is_watertight ? "Watertight" : "Open");
+      const warnings = st.fit_warning && Array.isArray(st.warnings) ? st.warnings.filter(Boolean) : [];
+      const warning = st.fit_warning ? `⚠ ${warnings.length ? warnings.join(" ") : "The halves may not line up well. Check the model before printing."}` : "";
+      return { text: parts.join(" · "), warning };
+    }
+
     function renderProTools(s) {
       const lp = s.lens_profile;
       const lpBadge = document.getElementById("lensProfileBadge");
@@ -6839,19 +6879,16 @@
       const st = s.dual_pass_stitch;
       const stSum = document.getElementById("stitchSummary");
       if (st) {
-        const fitWarnTxt = st.fit_warning && Array.isArray(st.warnings) && st.warnings.length
-          ? ` ⚠ ${st.warnings.join(" ")}`
-          : "";
-        stSum.textContent =
-          `Stitched! ICP RMS ±${st.icp_rms_mm} mm (${st.merge_method}${st.fit_quality ? ` · fit ${st.fit_quality}` : ""}) · ` +
-          `${st.dimensions_mm.x}×${st.dimensions_mm.y}×${st.dimensions_mm.z} mm · ${st.is_watertight ? "Watertight" : "Open"}${fitWarnTxt}`;
-        stSum.style.color = st.fit_warning ? "#fde68a" : "";
+        const { text, warning } = stitchSummary(st);
+        const warnEl = document.createElement("div");
+        warnEl.className = "stitch-warning";
+        warnEl.textContent = warning;
+        stSum.replaceChildren(text, ...(warning ? [warnEl] : []));
         const url = st.download_url || `/api/sessions/${encodeURIComponent(s.id)}/artifacts/stitched_full_360_mm.stl`;
         document.getElementById("dlStitchedStl").href = url;
         document.getElementById("stitchLinks").style.display = "flex";
       } else {
-        stSum.textContent = "Scan the part upside-down in a second project, then merge both halves via Trimmed SVD ICP + watertight union.";
-        stSum.style.color = "";
+        stSum.textContent = "Scan the part upside-down in a second project, then join both halves into one 360° model.";
         document.getElementById("stitchLinks").style.display = "none";
       }
     }
@@ -8716,7 +8753,11 @@
       document.getElementById("proStatusBadge").textContent = "Running 2-pass ICP stitch…";
       const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/stitch-flip`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ flip_session_id: flipId, flip_pass_b: true }),
+        body: JSON.stringify({
+          flip_session_id: flipId,
+          flip_pass_b: true,
+          merge_mode: document.getElementById("stitchMergeMode")?.value || "auto",
+        }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -8738,6 +8779,28 @@
       await refreshProject();
       if (out.download_url) loadSTLIntoViewer(out.download_url);
     }));
+
+    document.getElementById("btnUndoStitch").addEventListener("click", (e) => {
+      if (!currentSession || !window.confirm("Remove the stitched 360° model and revert to your original single scan? Both source scans are kept.")) return;
+      return withButtonBusy(e.currentTarget, "Undoing…", async () => {
+        try {
+          const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/stitch-flip`, { method: "DELETE" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showToast("Couldn't undo the stitch", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+            return;
+          }
+          document.getElementById("proStatusBadge").textContent = proStatusDefault;
+          showToast("Reverted to single scan", "", "ok");
+          await refreshProject();
+          const scan = scanModel(currentSession);
+          if (scan) loadSTLIntoViewer(scan.url);
+        } catch (err) {
+          if (err instanceof ProjectChanged) throw err;
+          showToast("Couldn't undo the stitch", String(err?.message || err), "error");
+        }
+      });
+    });
 
     document.getElementById("btnPreviewStitched").addEventListener("click", () => {
       if (!currentSession) return;

@@ -1856,3 +1856,106 @@ const answer = (status, body) => ({ ok: status < 300, status, json: async () => 
   assert.strictEqual(els.clearFramesConfirmText.textContent, "Clear all 1 frame?");
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
+
+
+def test_stitch_merge_mode_undo_and_summary() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    options = re.findall(r"<option ([^>]*)>([^<]*)</option>", _extract_select_block(html, "stitchMergeMode"))
+    assert options == [
+        ('value="auto" selected', "Auto (Seamless Blend)"),
+        ('value="poisson"', "Seamless Blend (Poisson)"),
+        ('value="union"', "Exact Union (CAD)"),
+    ]
+    links = html.split('id="stitchLinks"', 1)[1].split("</div>\n              </div>", 1)[0]
+    assert links.index('id="dlStitchedStl"') < links.index('id="btnPreviewStitched"') < links.index('id="btnUndoStitch"')
+    assert '<button type="button" class="ghost sm" id="btnUndoStitch">↩ Undo Stitch (Revert to Single Scan)</button>' in links
+
+    stitch = re.search(r'    document\.getElementById\("btnStitchFlip"\)\.addEventListener\(.*?\n    \}\)\);\n', html, re.S)
+    undo = re.search(r'    document\.getElementById\("btnUndoStitch"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
+    summary = re.search(r"    const STITCH_METHOD_LABELS = \{.*?(?=    function renderProTools\()", html, re.S)
+    accepted = re.search(r"^    const acceptedCad = .*;$", html, re.M)
+    picker = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", html, re.S)
+    assert stitch and undo and summary and accepted and picker
+    assert "innerHTML" not in summary.group(0) + undo.group(0)
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = (id) => ({
+  id, value: "", style: {}, dataset: {}, children: [], textContent: "", on: {},
+  addEventListener(type, fn) { this.on[type] = fn; },
+  replaceChildren(...kids) { this.children = kids; },
+});
+const els = {}, calls = [], toasts = [], loaded = [];
+const document = { getElementById: (id) => (els[id] ??= makeEl(id)), createElement: () => makeEl() };
+class ProjectChanged extends Error {}
+let answer = true, reply = null, flipProjectId = "flip_b";
+const window = { confirm: () => answer };
+const withButtonBusy = (_btn, _label, fn) => fn();
+const showToast = (title, text, tone) => toasts.push([title, tone]);
+const proStatusDefault = "Ready", loadSTLIntoViewer = (url) => loaded.push(url);
+const scanModel = (s) => (s.metrology ? { url: `/api/sessions/${s.id}/artifacts/calibrated_part_mm.stl` } : null);
+const art = (name) => `/api/sessions/s1/artifacts/${name}`;
+const stitched = { download_url: art("stitched_full_360_mm.stl") };
+let currentSession = {
+  id: "s1", metrology: {}, dual_pass_stitch: stitched,
+  pipeline_handoff: { best_stl: { source: "dual_pass_stitch", url: art("stitched_full_360_mm.stl") } },
+};
+const projectFetch = async (url, opts) => {
+  calls.push([opts.method, url, opts.body ? JSON.parse(opts.body) : null]);
+  return reply;
+};
+const refreshProject = async () => {
+  // The server forgot the stitch, so the project comes back without it
+  currentSession = { id: "s1", metrology: {}, pipeline_handoff: { best_stl: { source: "metrology", url: art("calibrated_part_mm.stl") } } };
+  renderPrintChoice(currentSession);
+};
+""" + "\n".join([accepted.group(0), picker.group(0), summary.group(0), stitch.group(0), undo.group(0)]) + r"""
+const options = () => els.scanPrintVersion.children.map((o) => o.textContent);
+(async () => {
+  // The chosen merge mode goes with the stitch request
+  document.getElementById("stitchMergeMode").value = "union";
+  reply = { ok: false, status: 400, json: async () => ({ detail: "stop here" }) };
+  await els.btnStitchFlip.on.click({ currentTarget: {} });
+  assert.deepStrictEqual(calls.at(-1), ["POST", "/api/sessions/s1/stitch-flip", { flip_session_id: "flip_b", flip_pass_b: true, merge_mode: "union" }]);
+  els.stitchMergeMode.value = "";
+  await els.btnStitchFlip.on.click({ currentTarget: {} });
+  assert.strictEqual(calls.at(-1)[2].merge_mode, "auto");
+
+  // Undo asks first
+  renderPrintChoice(currentSession);
+  assert.deepStrictEqual(options(), ["Original Scan", "Both Sides"]);
+  answer = false;
+  calls.length = 0;
+  await els.btnUndoStitch.on.click({ currentTarget: {} });
+  assert.strictEqual(calls.length, 0);
+
+  answer = true;
+  reply = { ok: false, status: 409, json: async () => ({ detail: "A build is running." }) };
+  await els.btnUndoStitch.on.click({ currentTarget: {} });
+  assert.deepStrictEqual([toasts.at(-1), currentSession.dual_pass_stitch === stitched], [["Couldn't undo the stitch", "error"], true]);
+
+  els.proStatusBadge.textContent = "Stitched (±0.1 mm)";
+  reply = { ok: true, status: 200, json: async () => ({ ok: true, reverted: true }) };
+  await els.btnUndoStitch.on.click({ currentTarget: {} });
+  assert.deepStrictEqual(calls.at(-1).slice(0, 2), ["DELETE", "/api/sessions/s1/stitch-flip"]);
+  assert.deepStrictEqual([toasts.at(-1), els.proStatusBadge.textContent], [["Reverted to single scan", "ok"], "Ready"]);
+  assert.strictEqual(currentSession.dual_pass_stitch, undefined);
+  assert.deepStrictEqual([options(), els.scanPrintVersion.style.display], [["Original Scan"], "none"]);
+  assert.deepStrictEqual(loaded, [art("calibrated_part_mm.stl")]);
+
+  // The summary in words
+  const full = stitchSummary({
+    merge_method: "screened_poisson_blend", icp_rms_mm: 0.12, p90_error_mm: 0.31, scale_factor: 1.0042,
+    stray_components_removed: 2, dimensions_mm: { x: 40, y: 30, z: 24 }, is_watertight: true,
+  });
+  assert.deepStrictEqual(full, {
+    text: "Stitched · Seamless 360° Blend · ICP RMS ±0.12 mm · p90 0.31 mm · Scale 1.004× · 2 stray pieces removed · 40×30×24 mm · Watertight",
+    warning: "",
+  });
+  const plain = stitchSummary({ merge_method: "manifold3d_boolean_union", icp_rms_mm: 0.2, scale_factor: 1.001, stray_components_removed: 0 });
+  assert.strictEqual(plain.text, "Stitched · Exact Union · ICP RMS ±0.2 mm · Open");
+  assert.ok(stitchSummary({ merge_method: "concat_repaired" }).text.startsWith("Stitched · Merged and repaired"));
+  assert.ok(stitchSummary({ merge_method: "something_new" }).text.startsWith("Stitched · Merged ·"));
+  assert.strictEqual(stitchSummary({ fit_warning: true, warnings: ["Bottom pass is 4% larger."] }).warning, "⚠ Bottom pass is 4% larger.");
+  assert.ok(stitchSummary({ fit_warning: true }).warning.startsWith("⚠ "));
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
