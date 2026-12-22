@@ -909,7 +909,7 @@
     if (sessionId) {
       document.getElementById("gateMeta").textContent = `Streams to 🖥 Mac`;
       document.getElementById("gateTitle").textContent = "1-Phone Precision Scanner";
-      document.getElementById("gateDesc").textContent = "Tap below to grant camera access, mount in your motorized rig or orbit Low (~20°), Mid (~40°), and High (~58°) rings.";
+      document.getElementById("gateDesc").textContent = "Tap below to grant camera access, mount in your motorized rig or orbit Low (~15°), Mid-Low (~30°), Mid-High (~46°), and High (~62°) rings.";
       benchQuickForm.style.display = "none";
       btnStart.textContent = "Start 1-Phone Camera";
     } else {
@@ -1810,8 +1810,9 @@
       if (nextSuggestedDeg != null && Number.isFinite(Number(nextSuggestedDeg))) {
         return `Move the arm to ~${Math.round(Number(nextSuggestedDeg))}°, then start Ring ${r + 1}.`;
       }
-      if (r === 1) return "Move the arm to a middle angle (around 40°), then start Ring 2.";
-      if (r === 2) return "Move the arm to a high angle (around 58°), then start Ring 3 — or finish now.";
+      if (r === 1) return "Move the arm to a mid-low angle (around 30°), then start Ring 2.";
+      if (r === 2) return "Move the arm to a mid-high angle (around 46°), then start Ring 3.";
+      if (r === 3) return "Move the arm to a high angle (around 62°), then start Ring 4 — or finish now.";
       return "Adjust the arm for another angle if needed, or finish your scan.";
     }
 
@@ -2057,7 +2058,7 @@
           }
         : {
             manual_arm: false,
-            elevation_angles: [18, 38, 58],
+            elevation_angles: [15, 30, 46, 62],
             shots_per_ring: 18,
             settle_ms: 200,
             auto_reconstruct: autoRecon,
@@ -2102,7 +2103,14 @@
       if (!sessionId || !autoScanWaitingForArm) return;
       const btnFin = document.getElementById("btnPhoneManualFinish");
       const wantAutoRecon = btnFin ? btnFin.dataset.autoRecon === "true" : isAutoReconEnabled();
-      if (btnFin) btnFin.disabled = true;
+      const prevLabel = btnFin ? btnFin.textContent : "";
+      if (btnFin) {
+        btnFin.disabled = true;
+        btnFin.textContent = wantAutoRecon ? "Starting Build…" : "Finishing…";
+      }
+      if (wantAutoRecon) {
+        showBuildProgress(2, "Building 3D Model…", "Finishing scan & staging frames…");
+      }
       try {
         await waitForPendingUploads();
         const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-scan/finish`, {
@@ -2116,9 +2124,13 @@
         }
         handleAutoScanUpdate(await res.json());
       } catch (err) {
+        if (wantAutoRecon) hideBuildProgress();
         showToast("Could not finish scan", { sub: err.message, tone: "error" });
       } finally {
-        if (btnFin) btnFin.disabled = false;
+        if (btnFin) {
+          btnFin.disabled = false;
+          if (prevLabel) btnFin.textContent = prevLabel;
+        }
       }
     }
 

@@ -105,9 +105,15 @@ class RigNotHomedError(RuntimeError):
 
 
 class RigController:
-    def __init__(self, names_path_getter: Optional[Callable[[], Path]] = None) -> None:
+    def __init__(
+        self,
+        names_path_getter: Optional[Callable[[], Path]] = None,
+        state_path_getter: Optional[Callable[[], Path]] = None,
+    ) -> None:
         self.url: Optional[str] = None
         self.saved_url: Optional[str] = None
+        self.saved_ip: Optional[str] = None
+        self.saved_hostname: Optional[str] = None
         self.name: Optional[str] = None
         self.connected: bool = False
         self.is_simulated: bool = False
@@ -140,7 +146,11 @@ class RigController:
         self.display_info: Optional[Dict[str, Any]] = None
 
         self._names_path_getter: Optional[Callable[[], Path]] = names_path_getter
+        self._state_path_getter: Optional[Callable[[], Path]] = state_path_getter
         self._names_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._user_disconnected: bool = False
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._auth_token: Optional[str] = None
         self._auth_token_host: Optional[str] = None
         self._last_handled_seq: int = 0
@@ -165,6 +175,56 @@ class RigController:
         if self._names_path_getter is not None:
             return self._names_path_getter()
         return Path(__file__).resolve().parent.parent / "scans" / "_rig_names.json"
+
+    def _state_path(self) -> Path:
+        if self._state_path_getter is not None:
+            return self._state_path_getter()
+        return Path(__file__).resolve().parent.parent / "scans" / "_rig_state.json"
+
+    def load_saved_state(self) -> Dict[str, Optional[str]]:
+        """Load the last real rig's non-secret endpoint metadata (`url`, `ip`, `hostname`)."""
+        with self._state_lock:
+            path = self._state_path()
+            data: Dict[str, Any] = {}
+            try:
+                if path.is_file():
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+            except Exception:
+                data = {}
+        clean_url = str(data.get("url") or "").strip() or None
+        if clean_url and clean_url.startswith("mock://"):
+            clean_url = None
+        clean_ip = str(data.get("ip") or "").strip() or None
+        clean_host = str(data.get("hostname") or "").strip() or None
+        if clean_url:
+            self.saved_url = clean_url
+        if clean_ip:
+            self.saved_ip = clean_ip
+        if clean_host:
+            self.saved_hostname = clean_host
+        return {"url": self.saved_url, "ip": self.saved_ip, "hostname": self.saved_hostname}
+
+    def _save_rig_state(self) -> None:
+        if self.is_simulated or not (self.url or self.ip):
+            return
+        if self.url and self.url.startswith("mock://"):
+            return
+        payload = {
+            "url": self.url,
+            "ip": self.ip,
+            "hostname": self.hostname,
+        }
+        with self._state_lock:
+            path = self._state_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.parent / f".rig_state.{uuid.uuid4().hex[:8]}.tmp"
+                tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+                os.replace(tmp, path)
+            except Exception:
+                pass
 
     def _load_rig_names(self) -> Dict[str, str]:
         path = self._names_path()
@@ -391,6 +451,7 @@ class RigController:
         *,
         token: Optional[str] = None,
         studio_callback_url: Optional[str] = None,
+        ack_stale_pending: bool = True,
     ) -> Dict[str, Any]:
         self.last_error = None
         clean = self._normalize_rig_url(url)
@@ -514,11 +575,16 @@ class RigController:
             self.saved_url = clean
             self.connected = True
             self.is_simulated = False
+            self._user_disconnected = False
             self._stop_requested = False
             self.display_detected = False
             self.display_info = None
             self.name = None
             self._apply_remote_status(data)
+            self.saved_url = clean
+            self.saved_ip = self.ip
+            self.saved_hostname = self.hostname
+            self._save_rig_state()
             saved_name = self._lookup_saved_rig_name(
                 url=self.url,
                 hostname=self.hostname,
@@ -528,8 +594,16 @@ class RigController:
             if saved_name:
                 self.name = saved_name
             # Initialize sequence baseline to avoid firing stale historical presses on fresh connect
-            if self.pending_action is None and self.button_trigger_seq > self._last_handled_seq:
+            if self.button_trigger_seq > self._last_handled_seq:
                 self._last_handled_seq = self.button_trigger_seq
+            if ack_stale_pending and self.pending_action is not None:
+                stale_seq = self.button_trigger_seq
+                if stale_seq > 0:
+                    try:
+                        await self.ack_button(stale_seq)
+                    except Exception:
+                        pass
+                self.pending_action = None
 
             # Best-effort configure ESP32 outbound push callback URL for instant GPIO 27 button triggers
             if studio_callback_url:
@@ -555,7 +629,8 @@ class RigController:
             self.last_error = f"Could not reach ESP32 at {clean}: {exc}"
             raise RuntimeError(self.last_error) from exc
 
-    async def disconnect(self) -> Dict[str, Any]:
+    async def disconnect(self, *, user_initiated: bool = False) -> Dict[str, Any]:
+        self._user_disconnected = bool(user_initiated)
         self.connected = False
         self.url = None
         self.is_simulated = False
@@ -569,6 +644,33 @@ class RigController:
         await self._close_client()
         await self._emit_status_update()
         return self.status_dict()
+
+    async def auto_reconnect_saved(
+        self,
+        studio_callback_url: Optional[str] = None,
+        timeout_s: float = 2.5,
+    ) -> Optional[Dict[str, Any]]:
+        """Best-effort reconnect to the last real rig saved in `_rig_state.json`."""
+        if self._user_disconnected or self.connected:
+            return self.status_dict() if self.connected else None
+        candidates: List[str] = []
+        if self.saved_url and not str(self.saved_url).startswith("mock://"):
+            candidates.append(str(self.saved_url).strip())
+        if self.saved_ip:
+            ip_url = f"http://{str(self.saved_ip).strip()}"
+            if ip_url not in candidates:
+                candidates.append(ip_url)
+        if not candidates:
+            return None
+        for cand in candidates:
+            try:
+                return await asyncio.wait_for(
+                    self.connect(cand, studio_callback_url=studio_callback_url, ack_stale_pending=True),
+                    timeout=max(0.5, float(timeout_s)),
+                )
+            except Exception:
+                continue
+        return None
 
     def _apply_remote_status(self, data: Dict[str, Any]) -> None:
         if not isinstance(data, dict):
@@ -904,6 +1006,15 @@ class RigController:
         self.last_button_event = event
         self.pending_action = None
 
+        if source == "esp32_push" and self.connected and not self.is_simulated and eff_seq > 0:
+            try:
+                loop = asyncio.get_running_loop()
+                ack_task = loop.create_task(self.ack_button(eff_seq))
+                self._bg_tasks.add(ack_task)
+                ack_task.add_done_callback(self._bg_tasks.discard)
+            except RuntimeError:
+                pass
+
         for cb in list(self._button_listeners):
             try:
                 await cb(event)
@@ -912,8 +1023,14 @@ class RigController:
         return False, event
 
     async def ack_button(self, seq: int) -> None:
-        """Acknowledge a polled physical button trigger back to the ESP32 (`POST /button/ack`)."""
+        """Acknowledge a physical button trigger back to the ESP32 (`POST /button/ack`)."""
         if not self.connected or not self.url or self.is_simulated:
+            return
+        try:
+            url_host = (urllib.parse.urlparse(self.url).hostname or "").strip().lower()
+            if url_host in ("testclient", "testserver"):
+                return
+        except ValueError:
             return
         try:
             client = self._get_client()
@@ -921,7 +1038,7 @@ class RigController:
                 f"{self.url}/button/ack",
                 json={"seq": int(seq)},
                 headers=self._headers(),
-                timeout=3.0,
+                timeout=1.5,
             )
         except Exception:
             pass
@@ -961,8 +1078,15 @@ class RigController:
             self.last_error = f"Rig poll error: {exc}"
         return None
 
-    def start_monitor(self, poll_interval_s: Optional[float] = None) -> asyncio.Task:
-        """Start background health + physical button polling loop (no-op when disconnected/simulated)."""
+    def start_monitor(
+        self,
+        poll_interval_s: Optional[float] = None,
+        *,
+        studio_callback_url_getter: Optional[Callable[[], str]] = None,
+        on_reconnected: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+        reconnect_interval_s: float = 15.0,
+    ) -> asyncio.Task:
+        """Start background health, physical button polling, and gentle saved-rig reconnect loop."""
         if self._monitor_task is not None and not self._monitor_task.done():
             return self._monitor_task
 
@@ -972,12 +1096,29 @@ class RigController:
             except ValueError:
                 poll_interval_s = 1.5
         interval = max(0.4, min(30.0, float(poll_interval_s)))
+        recon_gap = max(2.0, float(reconnect_interval_s))
 
         async def _loop() -> None:
+            last_reconnect_attempt = 0.0
             while True:
                 try:
                     if self.connected and not self.is_simulated:
                         await self.poll_once()
+                    elif (
+                        not self.connected
+                        and not self._user_disconnected
+                        and (self.saved_url or self.saved_ip)
+                    ):
+                        now = time.monotonic()
+                        if (now - last_reconnect_attempt) >= recon_gap:
+                            last_reconnect_attempt = now
+                            cb_url = studio_callback_url_getter() if studio_callback_url_getter else None
+                            st = await self.auto_reconnect_saved(studio_callback_url=cb_url, timeout_s=2.5)
+                            if st is not None and on_reconnected is not None:
+                                try:
+                                    await on_reconnected(st)
+                                except Exception:
+                                    pass
                 except asyncio.CancelledError:
                     raise
                 except Exception:

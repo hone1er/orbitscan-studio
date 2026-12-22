@@ -5,7 +5,7 @@ Provides:
 - Local HTTPS FastAPI + WebSocket server for zero-install iOS Safari 48MP capture
 - Low-latency WebSocket clock & shutter alignment with motorized ESP32 Lazy Susan
 - Real-time optical quality gate (sharpness, specular glare, 6-DoF ArUco pose)
-- 1-Phone 3-Ring Multi-Elevation Coverage Radar (Low ~20° · Mid ~40° · High ~58°)
+- 1-Phone 4-Ring Multi-Elevation Coverage Radar (Low ~15° · Mid-Low ~30° · Mid-High ~46° · High ~62°)
 - Native Apple Silicon RealityKit PhotogrammetrySession & optional COLMAP orchestration
 - Automatic Ortho-Mesh ArUco Millimeter Calibration, 2-Pass Flip Stitching & CAD STL export
 """
@@ -21,6 +21,7 @@ import inspect
 import io
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -125,6 +126,7 @@ from backend.vision_pipeline import (
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 _safe_inline_artifact_response = safe_inline_artifact_response
 SCANS_DIR = ROOT_DIR / "scans"
 CALIBRATIONS_DIR = ROOT_DIR / "calibrations"
@@ -685,8 +687,8 @@ class HubState:
                     await _start_manual_arm_ring(waiting_sid)
                     event["handled_by_server"] = True
                     event["session_id"] = waiting_sid
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Physical rig button failed to advance Manual Arm ring for %s: %s", waiting_sid, exc)
         # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
         elif action == "abort_scan":
             affected_sids: List[str] = []
@@ -1015,15 +1017,27 @@ class HubState:
 
 hub = HubState()
 hub.rig._names_path_getter = lambda: SCANS_DIR / "_rig_names.json"
+hub.rig._state_path_getter = lambda: SCANS_DIR / "_rig_state.json"
 bonjour = BonjourAdvertiser()
 
+
+def _rig_callback_url() -> str:
+    return f"{hub.protocol}://{hub.lan_ip}:{hub.port}/api/rig/button-trigger"
+
+
+async def _broadcast_rig_updated(st: Dict) -> None:
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+
+
 def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
-    """Compute a plain-English 1-Phone guided next-step prompt (Low → Mid → High → Build)."""
+    """Compute a plain-English 1-Phone guided next-step prompt (Low → Mid-Low → Mid-High → High → Build)."""
     frames = data.get("frames", [])
     usable = [f for f in frames if f.get("analysis", {}).get("verdict") != "reject"]
     cov = data.get("coverage") or {}
     low_pct = float(cov.get("coverage_pct_low_el", 0.0))
-    mid_pct = float(cov.get("coverage_pct_mid_el", 0.0))
+    mid_low_pct = float(cov.get("coverage_pct_mid_low_el", cov.get("coverage_pct_mid_el", 0.0)))
+    mid_high_pct = float(cov.get("coverage_pct_mid_high_el", cov.get("coverage_pct_mid_el", 0.0)))
     high_pct = float(cov.get("coverage_pct_high_el", 0.0))
     metrology = data.get("metrology")
     has_model = bool(metrology)
@@ -1107,31 +1121,39 @@ def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
             "step": 2,
             "ready_to_build": len(usable) >= 12,
             "tone": "info",
-            "headline": f"Pass 1 (Low ~20°): {int(low_pct)}% around 360° ({len(usable)} sharp shots)",
+            "headline": f"Pass 1 (Low ~15°): {int(low_pct)}% around 360° ({len(usable)} sharp shots)",
             "hint": "Fill the outer cyan ring around the circle, keeping the perimeter ArUco markers visible.",
         }
-    if mid_pct < 65.0 and len(usable) < 32:
+    if mid_low_pct < 65.0 and len(usable) < 36:
         return {
             "step": 2,
             "ready_to_build": len(usable) >= 14,
             "tone": "info",
-            "headline": f"Pass 2 (Mid ~40°): Raise your iPhone! ({int(mid_pct)}% mid ring)",
-            "hint": "Tilt up to ~35–45° and orbit around 360° to fill the middle violet ring for clean sidewalls and bevels.",
+            "headline": f"Pass 2 (Mid-Low ~30°): Raise your iPhone! ({int(mid_low_pct)}% ring 2)",
+            "hint": "Tilt up to ~30° and orbit around 360° to fill the amber ring for clean lower sidewalls and bevels.",
+        }
+    if mid_high_pct < 65.0 and len(usable) < 52:
+        return {
+            "step": 2,
+            "ready_to_build": len(usable) >= 16,
+            "tone": "info",
+            "headline": f"Pass 3 (Mid-High ~46°): Raise your iPhone! ({int(mid_high_pct)}% ring 3)",
+            "hint": "Tilt up to ~46° and orbit around 360° to fill the violet ring for clean upper shoulders and faces.",
         }
     if high_pct < 65.0:
         return {
             "step": 2,
             "ready_to_build": len(usable) >= 16,
             "tone": "warn",
-            "headline": f"Pass 3 (High ~58°): Steep top-down ring! ({int(high_pct)}% high ring)",
-            "hint": "Tilt up to ~50–60° and orbit around 360° to fill the inner amber ring for crisp top faces & screw holes.",
+            "headline": f"Pass 4 (High ~62°): Steep top-down ring! ({int(high_pct)}% high ring)",
+            "hint": "Tilt up to ~60–65° and orbit around 360° to fill the inner emerald ring for crisp top faces & screw holes.",
         }
 
     return {
         "step": 3,
         "ready_to_build": True,
         "tone": "success",
-        "headline": f"Excellent 3-ring coverage! {len(usable)} sharp locked views ready",
+        "headline": f"Excellent 4-ring coverage! {len(usable)} sharp locked views ready",
         "hint": "Click 'Build Calibrated Millimeter 3D Model' to run Apple Silicon GPU reconstruction + ArUco metrology.",
     }
 
@@ -1402,9 +1424,29 @@ async def _lifespan(_app: FastAPI):
         os.environ.get("ORBITSCAN_DISABLE_BG_LOOPS") != "1"
         and "PYTEST_CURRENT_TEST" not in os.environ
     )
+    startup_reconnect_task: Optional[asyncio.Task[Any]] = None
     if bg_enabled:
+        hub.rig.load_saved_state()
         notifier.start_status_watcher(_fetch_jobs_for_status_watcher, poll_interval_s=30.0)
-        hub.rig.start_monitor()
+        hub.rig.start_monitor(
+            studio_callback_url_getter=_rig_callback_url,
+            on_reconnected=_broadcast_rig_updated,
+        )
+
+        async def _startup_reconnect_rig() -> None:
+            try:
+                st = await hub.rig.auto_reconnect_saved(
+                    studio_callback_url=_rig_callback_url(),
+                    timeout_s=2.5,
+                )
+                if st is not None:
+                    await _broadcast_rig_updated(st)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
+        startup_reconnect_task = asyncio.create_task(_startup_reconnect_rig(), name="orbitscan-rig-startup-reconnect")
         bonjour.start(
             port=hub.port,
             protocol=hub.protocol,
@@ -1420,6 +1462,12 @@ async def _lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        if startup_reconnect_task is not None and not startup_reconnect_task.done():
+            startup_reconnect_task.cancel()
+            try:
+                await startup_reconnect_task
+            except asyncio.CancelledError:
+                pass
         bonjour.stop()
         await hub.rig.stop_monitor()
         await notifier.stop_status_watcher()
@@ -1811,6 +1859,25 @@ async def security_and_auth_middleware(request: Request, call_next):
                             pass
                     if peer and peer in allowed_rig_peers:
                         allowed = True
+                elif not hub.rig.connected and not hub.rig._user_disconnected:
+                    if not (hub.rig.saved_ip or hub.rig.saved_url):
+                        hub.rig.load_saved_state()
+                    peer = ((request.client.host if request.client else "") or "").strip()
+                    if peer.startswith("::ffff:"):
+                        peer = peer[7:]
+                    saved_peers = set()
+                    if hub.rig.saved_ip:
+                        saved_peers.add(str(hub.rig.saved_ip).strip())
+                    if hub.rig.saved_url and not str(hub.rig.saved_url).startswith("mock://"):
+                        try:
+                            saved_host = (urllib.parse.urlparse(str(hub.rig.saved_url)).hostname or "").strip()
+                            if saved_host:
+                                saved_peers.add(saved_host)
+                        except ValueError:
+                            pass
+                    if peer and peer in saved_peers:
+                        allowed = True
+                        request.state.rig_saved_ip_wake = True
             if not allowed and _is_signed_3mf_download_request(request, api_token):
                 allowed = True
             if not allowed:
@@ -4220,7 +4287,7 @@ async def rig_connect(payload: Dict) -> Dict:
     default_host = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
     url = str(payload.get("url") or f"http://{default_host}").strip()
     token = payload.get("token")
-    callback_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}/api/rig/button-trigger"
+    callback_url = _rig_callback_url()
     try:
         st = await hub.rig.connect(url, token=token, studio_callback_url=callback_url)
     except ValueError as exc:
@@ -4229,8 +4296,7 @@ async def rig_connect(payload: Dict) -> Dict:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    for sid in list(hub.clients.keys()):
-        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    await _broadcast_rig_updated(st)
     return st
 
 
@@ -4243,14 +4309,13 @@ async def rig_auto_connect(payload: Optional[Dict] = Body(default=None)) -> Dict
 
     default_host = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
     target_url = str(payload.get("url") or f"http://{default_host}").strip()
-    callback_url = f"{hub.protocol}://{hub.lan_ip}:{hub.port}/api/rig/button-trigger"
+    callback_url = _rig_callback_url()
     try:
         st = await asyncio.wait_for(
             hub.rig.connect(target_url, studio_callback_url=callback_url),
             timeout=2.5,
         )
-        for sid in list(hub.clients.keys()):
-            await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+        await _broadcast_rig_updated(st)
         return {"connected": True, "already_connected": False, "rig": st, "message": f"Connected to {target_url}."}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4347,6 +4412,26 @@ async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
         if peer and peer not in allowed_peers:
             raise HTTPException(status_code=403, detail="Button trigger rejected from untrusted source IP")
 
+    if getattr(request.state, "rig_saved_ip_wake", False) and not hub.rig.connected:
+        peer = ((request.client.host if request.client else "") or "").strip()
+        if peer.startswith("::ffff:"):
+            peer = peer[7:]
+        try:
+            st = await asyncio.wait_for(
+                hub.rig.connect(
+                    f"http://{peer}",
+                    studio_callback_url=_rig_callback_url(),
+                    ack_stale_pending=False,
+                ),
+                timeout=2.0,
+            )
+            await _broadcast_rig_updated(st)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=403,
+                detail="Saved rig could not be verified at source IP",
+            ) from exc
+
     action = str(payload.get("action") or "start_scan").strip().lower()
     seq_raw = payload.get("seq")
     try:
@@ -4432,9 +4517,8 @@ async def rig_events_sse(request: Request, once: bool = Query(False)) -> Streami
 
 @app.post("/api/rig/disconnect")
 async def rig_disconnect() -> Dict:
-    st = await hub.rig.disconnect()
-    for sid in list(hub.clients.keys()):
-        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    st = await hub.rig.disconnect(user_initiated=True)
+    await _broadcast_rig_updated(st)
     return st
 
 
@@ -4980,9 +5064,11 @@ def _manual_arm_next_suggested_deg(ring_index: int, guidance_angles: Optional[Li
     if guidance_angles:
         return float(guidance_angles[ring_index]) if 0 <= ring_index < len(guidance_angles) else None
     if ring_index == 1:
-        return 40.0
+        return 30.0
     if ring_index == 2:
-        return 58.0
+        return 46.0
+    if ring_index == 3:
+        return 62.0
     return None
 
 
@@ -4992,9 +5078,11 @@ def _manual_arm_paused_message(ring_index: int, captured_photos: int, next_sugge
     if next_suggested_deg is not None:
         guidance = f"Move the arm to ~{round(next_suggested_deg)}°, then start Ring {ring_index + 1}."
     elif ring_index == 1:
-        guidance = "Move the arm to a middle angle (around 40°), then start Ring 2."
+        guidance = "Move the arm to a mid-low angle (around 30°), then start Ring 2."
     elif ring_index == 2:
-        guidance = "Move the arm to a high angle (around 58°), then start Ring 3 — or finish now."
+        guidance = "Move the arm to a mid-high angle (around 46°), then start Ring 3."
+    elif ring_index == 3:
+        guidance = "Move the arm to a high angle (around 62°), then start Ring 4 — or finish now."
     else:
         guidance = "Adjust the arm for another angle if needed, or finish your scan."
     return f"Ring {ring_index} Complete — Move Arm ({summary}). {guidance}"
@@ -5079,9 +5167,11 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     _load_session(session_id)
     if not hub.rig.connected and payload.get("auto_connect_rig", True):
         try:
-            st = await asyncio.wait_for(hub.rig.connect("http://orbitscan-rig.local"), timeout=2.5)
-            for sid in list(hub.clients.keys()):
-                await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+            st = await asyncio.wait_for(
+                hub.rig.connect("http://orbitscan-rig.local", studio_callback_url=_rig_callback_url()),
+                timeout=2.5,
+            )
+            await _broadcast_rig_updated(st)
         except Exception:
             pass
     if not hub.rig.connected:
@@ -5249,7 +5339,7 @@ async def next_auto_scan_ring(session_id: str, payload: Optional[Dict] = Body(de
 async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
     """Complete a paused Manual Arm scan and optionally launch 3D reconstruction (never homes arm)."""
     payload = payload or {}
-    _load_session(session_id)
+    data = await asyncio.to_thread(_load_session, session_id)
     state = hub.auto_scans.get(session_id)
     if not isinstance(state, dict) or state.get("manual_arm") is not True or state.get("status") != "waiting_for_arm":
         raise HTTPException(
@@ -5275,7 +5365,7 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
         if sid == session_id and not ev.is_set()
     ]
     if pending_waiters:
-        wait_timeout = min(3.0, float(state.get("upload_timeout_s") or 3.0))
+        wait_timeout = min(1.5, float(state.get("upload_timeout_s") or 1.5))
         wait_tasks = [asyncio.create_task(ev.wait()) for ev in pending_waiters]
         try:
             await asyncio.wait(wait_tasks, timeout=wait_timeout)
@@ -5283,6 +5373,7 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
             for wt in wait_tasks:
                 if not wt.done():
                     wt.cancel()
+        data = await asyncio.to_thread(_load_session, session_id)
 
     rings = max(1, int(state.get("ring_index") or 1))
     ring_word = "ring" if rings == 1 else "rings"
@@ -5292,7 +5383,24 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     state["next_suggested_deg"] = None
     state["arm_deg"] = hub.rig.arm_deg
     state["turntable_deg"] = hub.rig.turntable_deg
-    if state.get("dry_run") and photos == 0:
+
+    usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
+    will_build = auto_recon and len(usable) >= 6
+    if state.get("dry_run") and photos == 0 and not auto_recon:
+        state["message"] = (
+            f"360° Manual-Arm Dry-Run Complete ({rings} {ring_word} · {state.get('completed_shots', 0)} positions)."
+        )
+    elif will_build:
+        state["message"] = (
+            f"Scan complete ({rings} {ring_word} · {photos} photos saved) — "
+            "launching Apple Silicon GPU 3D reconstruction automatically!"
+        )
+    elif auto_recon:
+        state["message"] = (
+            f"360° Manual-Arm Scan Complete ({rings} {ring_word} · {photos} photos saved). "
+            "Capture at least 6 usable photos to build a 3D model."
+        )
+    elif state.get("dry_run") and photos == 0:
         state["message"] = (
             f"360° Manual-Arm Dry-Run Complete ({rings} {ring_word} · {state.get('completed_shots', 0)} positions)."
         )
@@ -5308,43 +5416,17 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
         },
     )
 
-    if auto_recon:
-        data = _load_session(session_id)
-        usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
-        if len(usable) >= 6:
-            state["message"] = (
-                f"Scan complete ({rings} {ring_word} · {photos} photos saved) — "
-                "launching Apple Silicon GPU 3D reconstruction automatically!"
-            )
-            await hub.broadcast(
-                session_id,
-                {
-                    "type": "autoscan_update",
-                    "auto_scan": state,
-                    "rig": hub.rig.status_dict(),
-                },
-            )
-            await start_reconstruction(
-                session_id,
-                {
-                    "detail": state.get("detail") or "full",
-                    "sensitivity": "high",
-                    "cpu_mode": state.get("cpu_mode"),
-                },
-            )
-        else:
-            state["message"] = (
-                f"360° Manual-Arm Scan Complete ({rings} {ring_word} · {photos} photos saved). "
-                "Capture at least 6 usable photos to build a 3D model."
-            )
-            await hub.broadcast(
-                session_id,
-                {
-                    "type": "autoscan_update",
-                    "auto_scan": state,
-                    "rig": hub.rig.status_dict(),
-                },
-            )
+    if will_build:
+        recon_job = await _launch_reconstruction_job(
+            session_id,
+            {
+                "detail": state.get("detail") or "full",
+                "sensitivity": "high",
+                "cpu_mode": state.get("cpu_mode"),
+            },
+            preloaded_data=data,
+        )
+        return {**state, "reconstruction": recon_job}
 
     return state
 
@@ -6009,10 +6091,14 @@ async def _run_auto_scan_loop(
         _cleanup_pending_waiters(session_id, pending_uploads)
 
 
-@app.post("/api/sessions/{session_id}/reconstruct")
-async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+async def _launch_reconstruction_job(
+    session_id: str,
+    payload: Optional[Dict] = None,
+    *,
+    preloaded_data: Optional[Dict] = None,
+) -> Dict:
     payload = payload or {}
-    data = _load_session(session_id)
+    data = preloaded_data if preloaded_data is not None else await asyncio.to_thread(_load_session, session_id)
 
     active = hub.active_jobs.get(session_id)
     if active and active.get("status") == "running":
@@ -6107,6 +6193,7 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
     job = {
         "status": "running",
         "stage": "staging",
+        "stage_detail": f"Staging 0 / {len(selected_frames)} frames…",
         "progress": 0.02,
         "engine": engine,
         "detail": detail,
@@ -6125,6 +6212,7 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
         "log": [stage_note + "..."],
     }
     hub.active_jobs[session_id] = job
+    await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
     task = asyncio.create_task(
         _run_reconstruction_pipeline(
             session_id=session_id,
@@ -6142,11 +6230,17 @@ async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(d
             max_image_dim=max_image_dim,
             detect_aruco_mat=has_mat,
             ordering=ordering,
+            preloaded_lens_profile=data.get("lens_profile"),
         )
     )
     hub.active_tasks[session_id] = task
     task.add_done_callback(lambda _t, sid=session_id: hub.active_tasks.pop(sid, None))
     return job
+
+
+@app.post("/api/sessions/{session_id}/reconstruct")
+async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    return await _launch_reconstruction_job(session_id, payload)
 
 
 @app.post("/api/sessions/{session_id}/reconstruct/cancel")
@@ -6287,7 +6381,7 @@ def _build_reconstruction_recovery_hint(exc_msg: str, detail: str, usable_count:
     if any(tok in low for tok in ("feature", "overlap", "mesh", "empty", "match", "point", "align", "model")):
         return (
             f"Not enough matched surface features across {usable_count} photos. "
-            "Capture 24–48 overlapping angles across Low (~20°), Mid (~40°), and High (~58°) rings with soft even lighting, "
+            "Capture 24–72 overlapping angles across Low (~15°), Mid-Low (~30°), Mid-High (~46°), and High (~62°) rings with soft even lighting, "
             "add matte chalk/scanning spray on glossy plastic, or retry with 'Medium' detail."
         )
     return (
@@ -6377,6 +6471,7 @@ async def _run_reconstruction_pipeline(
     max_image_dim: int = 4032,
     detect_aruco_mat: bool = True,
     ordering: str = "sequential",
+    preloaded_lens_profile: Optional[Dict] = None,
 ) -> None:
     sdir = _session_dir(session_id)
     stage_dir = sdir / "recon_input"
@@ -6412,16 +6507,26 @@ async def _run_reconstruction_pipeline(
             staged_out.mkdir(parents=True, exist_ok=True)
 
         await asyncio.to_thread(_reset_dirs)
+        await push_job()
 
-        data = _load_session(session_id)
-        lens_profile = data.get("lens_profile") if use_lens_undistort else None
+        if preloaded_lens_profile is not None or not use_lens_undistort:
+            lens_profile = preloaded_lens_profile if use_lens_undistort else None
+        else:
+            data = await asyncio.to_thread(_load_session, session_id)
+            lens_profile = data.get("lens_profile")
         staged_names: Dict[str, str] = {}
-        stage_workers = 2 if cpu_mode == "eco" else (min(4, os.cpu_count() or 4) if cpu_mode == "balanced" else min(6, os.cpu_count() or 4))
+        stage_workers = 2 if cpu_mode == "eco" else (min(6, os.cpu_count() or 4) if cpu_mode == "balanced" else min(8, os.cpu_count() or 4))
         stage_sem = asyncio.Semaphore(stage_workers)
+        total_stage = max(1, len(selected_frames))
+        staged_done = 0
+        last_stage_push = time.monotonic()
+        stage_log_idx = len(job["log"]) - 1
 
         async def _stage_one(f: Dict) -> tuple[bool, bool, bool]:
+            nonlocal staged_done, last_stage_push
             src = sdir / "frames" / f["filename"]
             if not src.exists():
+                staged_done += 1
                 return False, False, False
             did_undist = False
             did_enhance = False
@@ -6454,6 +6559,16 @@ async def _run_reconstruction_pipeline(
                     await asyncio.to_thread(_link_or_copy, src, dst)
                 staged_names[f["id"]] = dst.name
                 did_depth = await asyncio.to_thread(_stage_depth_sidecar, src, stage_dir, turned_upright=did_undist or did_enhance)
+            staged_done += 1
+            now = time.monotonic()
+            if staged_done == total_stage or (now - last_stage_push) >= 0.35:
+                last_stage_push = now
+                frac = staged_done / total_stage
+                _set_progress(0.02 + 0.09 * frac)
+                job["stage_detail"] = f"Staging frames ({staged_done}/{total_stage})…"
+                if 0 <= stage_log_idx < len(job["log"]):
+                    job["log"][stage_log_idx] = f"Staging frames ({staged_done}/{total_stage})..."
+                await push_job()
             return did_undist, did_enhance, did_depth
 
         stage_results = await asyncio.gather(*(_stage_one(f) for f in selected_frames))
@@ -6475,6 +6590,7 @@ async def _run_reconstruction_pipeline(
         used_object_masking = False
         if engine == "colmap":
             job["stage"] = "colmap"
+            job["stage_detail"] = None
             job["engine_stage"] = "colmap"
             _set_progress(0.15)
             job["log"].append("Running local COLMAP Metrology Pro pipeline (calibrated intrinsics + PatchMatch + Screened Poisson)...")
@@ -6503,6 +6619,7 @@ async def _run_reconstruction_pipeline(
             # Run Apple Silicon PhotogrammetrySession CLI (with automatic unmasked fallback
             # if built-in Neural Engine masking fails to track a low-texture part)
             job["stage"] = "photogrammetry"
+            job["stage_detail"] = None
             job["engine_stage"] = "photogrammetry"
             _set_progress(0.12)
             cpu_label = _RECON_CPU_MODE_LABELS.get(cpu_mode, cpu_mode)

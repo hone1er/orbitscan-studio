@@ -517,13 +517,15 @@ def _extract_frame_radar_pose(
 
 
 def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
-    """Compute 1-Phone 3-Ring Multi-Elevation 360° coverage radar.
+    """Compute 1-Phone 4-Ring Multi-Elevation 360° coverage radar.
 
-    Elevation bands:
-      - low_el  : elevation_deg < 30°  (Ring 1 · Low ~20° perimeter walls & undercuts)
-      - mid_el  : 30° <= elevation_deg < 48° (Ring 2 · Mid ~40° balanced body geometry)
-      - high_el : elevation_deg >= 48° (Ring 3 · High ~58° top faces, ribs & screw holes)
-      - all     : combined shots per azimuth sector across all 3 elevation rings
+    Elevation bands (centered on 14° / 30° / 46° / 62° real rig detents):
+      - low_el      : elevation_deg < 22.5°          (Ring 1 · Low ~15° perimeter walls & undercuts)
+      - mid_low_el  : 22.5° <= elevation_deg < 38.0° (Ring 2 · Mid-Low ~30° lower sidewalls & bevels)
+      - mid_high_el : 38.0° <= elevation_deg < 54.0° (Ring 3 · Mid-High ~46° upper shoulders & faces)
+      - high_el     : elevation_deg >= 54.0°         (Ring 4 · High ~62° top faces, ribs & screw holes)
+      - mid_el      : backwards-compatible union of mid_low_el + mid_high_el
+      - all         : combined shots per azimuth sector across all 4 elevation rings
 
     Pose priority per frame:
       1. Calibrated ArUco optical pose (`aruco`)
@@ -533,11 +535,20 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
     step = 360.0 / bins
     rings = {
         "low_el": [0] * bins,
-        "mid_el": [0] * bins,
+        "mid_low_el": [0] * bins,
+        "mid_high_el": [0] * bins,
         "high_el": [0] * bins,
+        "mid_el": [0] * bins,
         "all": [0] * bins,
     }
-    elevations: Dict[str, List[float]] = {"low_el": [], "mid_el": [], "high_el": [], "all": []}
+    elevations: Dict[str, List[float]] = {
+        "low_el": [],
+        "mid_low_el": [],
+        "mid_high_el": [],
+        "high_el": [],
+        "mid_el": [],
+        "all": [],
+    }
     distances: List[float] = []
     marker_counts: List[int] = []
     source_counts = {"aruco": 0, "rig_sensor": 0, "phone_sensor": 0}
@@ -587,12 +598,20 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
         b = int(az // step) % bins
         rings["all"][b] += 1
         elevations["all"].append(el)
-        if el < 30.0:
+        if el < 22.5:
             ring_name = "low_el"
             rings["low_el"][b] += 1
             elevations["low_el"].append(el)
-        elif el < 48.0:
-            ring_name = "mid_el"
+        elif el < 38.0:
+            ring_name = "mid_low_el"
+            rings["mid_low_el"][b] += 1
+            elevations["mid_low_el"].append(el)
+            rings["mid_el"][b] += 1
+            elevations["mid_el"].append(el)
+        elif el < 54.0:
+            ring_name = "mid_high_el"
+            rings["mid_high_el"][b] += 1
+            elevations["mid_high_el"].append(el)
             rings["mid_el"][b] += 1
             elevations["mid_el"].append(el)
         else:
@@ -618,57 +637,71 @@ def compute_coverage_radar(frames: List[Dict], bins: int = 12) -> Dict:
         pose_source = "none"
 
     filled_low = sum(1 for c in rings["low_el"] if c > 0)
-    filled_mid = sum(1 for c in rings["mid_el"] if c > 0)
+    filled_mid_low = sum(1 for c in rings["mid_low_el"] if c > 0)
+    filled_mid_high = sum(1 for c in rings["mid_high_el"] if c > 0)
     filled_high = sum(1 for c in rings["high_el"] if c > 0)
+    filled_mid = sum(1 for c in rings["mid_el"] if c > 0)
     filled_any = sum(1 for c in rings["all"] if c > 0)
 
     pct_low = round(100.0 * filled_low / bins, 1)
-    pct_mid = round(100.0 * filled_mid / bins, 1)
+    pct_mid_low = round(100.0 * filled_mid_low / bins, 1)
+    pct_mid_high = round(100.0 * filled_mid_high / bins, 1)
     pct_high = round(100.0 * filled_high / bins, 1)
+    pct_mid = round(100.0 * filled_mid / bins, 1)
     pct_any = round(100.0 * filled_any / bins, 1)
-    overall_pct = round((pct_low + pct_mid + pct_high) / 3.0, 1)
+    overall_pct = round((pct_low + pct_mid_low + pct_mid_high + pct_high) / 4.0, 1)
 
     missing_bins = {
         ring_name: [int(round(i * step)) for i, count in enumerate(rings[ring_name]) if count == 0]
-        for ring_name in ("low_el", "mid_el", "high_el")
+        for ring_name in ("low_el", "mid_low_el", "mid_high_el", "high_el", "mid_el")
     }
 
     if pct_low < 75.0:
         next_ring = "low_el"
         if pose_source == "aruco":
             guidance = (
-                f"Pass 1 (Low ~20°): {int(pct_low)}% around 360° — fill the outer cyan ring keeping perimeter ArUco markers visible."
+                f"Pass 1 (Low ~15°): {int(pct_low)}% around 360° — fill the outer cyan ring keeping perimeter ArUco markers visible."
             )
         else:
             guidance = (
-                f"Pass 1 (Low ~20°): {int(pct_low)}% around 360° — fill the outer cyan ring around the full base."
+                f"Pass 1 (Low ~15°): {int(pct_low)}% around 360° — fill the outer cyan ring around the full base."
             )
-    elif pct_mid < 65.0:
-        next_ring = "mid_el"
+    elif pct_mid_low < 65.0:
+        next_ring = "mid_low_el"
         guidance = (
-            f"Pass 2 (Mid ~40°): {int(pct_mid)}% covered — raise your iPhone to ~40° to fill the middle amber ring."
+            f"Pass 2 (Mid-Low ~30°): {int(pct_mid_low)}% covered — raise your iPhone to ~30° to fill the amber ring."
+        )
+    elif pct_mid_high < 65.0:
+        next_ring = "mid_high_el"
+        guidance = (
+            f"Pass 3 (Mid-High ~46°): {int(pct_mid_high)}% covered — raise your iPhone to ~46° to fill the violet ring."
         )
     elif pct_high < 65.0:
         next_ring = "high_el"
         guidance = (
-            f"Pass 3 (High ~58°): {int(pct_high)}% covered — tilt up to ~55–60° to fill the inner emerald ring for crisp top faces & screw holes."
+            f"Pass 4 (High ~62°): {int(pct_high)}% covered — tilt up to ~60–65° to fill the inner emerald ring for crisp top faces & screw holes."
         )
     else:
         next_ring = "complete"
         guidance = (
-            f"All 3 elevation rings well covered ({int(overall_pct)}% 3-ring / {int(pct_any)}% azimuth) — ready to build calibrated millimeter 3D model!"
+            f"All 4 elevation rings well covered ({int(overall_pct)}% 4-ring / {int(pct_any)}% azimuth) — ready to build calibrated millimeter 3D model!"
         )
 
     return {
+        "ring_count": 4,
         "bins": bins,
         "step_deg": step,
         "rings": rings,
         "coverage_pct_low_el": pct_low,
+        "coverage_pct_mid_low_el": pct_mid_low,
+        "coverage_pct_mid_high_el": pct_mid_high,
         "coverage_pct_mid_el": pct_mid,
         "coverage_pct_high_el": pct_high,
         "overall_coverage_pct": overall_pct,
         "coverage_pct_any": pct_any,
         "mean_elevation_low_el": round(float(np.mean(elevations["low_el"])), 1) if elevations["low_el"] else None,
+        "mean_elevation_mid_low_el": round(float(np.mean(elevations["mid_low_el"])), 1) if elevations["mid_low_el"] else None,
+        "mean_elevation_mid_high_el": round(float(np.mean(elevations["mid_high_el"])), 1) if elevations["mid_high_el"] else None,
         "mean_elevation_mid_el": round(float(np.mean(elevations["mid_el"])), 1) if elevations["mid_el"] else None,
         "mean_elevation_high_el": round(float(np.mean(elevations["high_el"])), 1) if elevations["high_el"] else None,
         "mean_distance_mm": round(float(np.mean(distances)), 1) if distances else None,
@@ -778,6 +811,11 @@ def preprocess_handheld_frame_file(
     """Load a handheld frame, apply geometry-preserving enhancement if needed, and save with EXIF."""
     with Image.open(src_path) as im:
         exif_obj = im.getexif()
+        if max_dim and max_dim > 0 and (im.format or "").upper() == "JPEG":
+            try:
+                im.draft("RGB", (max_dim, max_dim))
+            except Exception:
+                pass
         im_oriented = ImageOps.exif_transpose(im).convert("RGB")
         if max_dim and max_dim > 0 and max(im_oriented.size) > max_dim:
             im_oriented.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)

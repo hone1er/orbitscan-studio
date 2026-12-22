@@ -380,6 +380,7 @@
     }
     .b-a { background: rgba(34, 211, 238, 0.14); color: var(--cyan); }
     .b-b { background: rgba(245, 158, 11, 0.14); color: var(--amber); }
+    .b-v { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
     .b-pass { background: rgba(16, 185, 129, 0.16); color: #34d399; }
     .b-warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
     .b-reject, .b-fail { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
@@ -1742,9 +1743,9 @@
                 Turntable spins 360° automatically. Move the arm to a new angle between rings.
               </div>
               <select id="autoScanRecipe" aria-label="Auto-Scan Recipe">
-                <option value="fast">Fast 2-Ring (20°, 50° · 36 shots)</option>
-                <option value="high" selected>High-Detail 3-Ring (18°, 38°, 58° · 54 shots)</option>
-                <option value="ultra">Ultra CAD 3-Ring (16°, 36°, 56° · 72 shots)</option>
+                <option value="fast">Fast 2-Ring (18°, 50° · 36 shots)</option>
+                <option value="high" selected>High-Detail 4-Ring (15°, 30°, 46°, 62° · 72 shots)</option>
+                <option value="ultra">Ultra CAD 4-Ring (15°, 30°, 46°, 62° · 96 shots)</option>
               </select>
               <select id="manualArmShotsSelect" aria-label="Shots per 360° Ring" style="display:none;">
                 <option value="12">12 shots (Fast · 30°)</option>
@@ -1759,7 +1760,7 @@
               <div id="manualArmSidePanel" class="manual-arm-paused-card" role="region" aria-label="Manual Arm Next Ring Controls">
                 <div id="manualArmSideTitle" class="manual-arm-paused-title">Ring 1 Complete — Move Arm</div>
                 <div id="manualArmSideSummary" class="manual-arm-paused-summary">1 ring done · 0 photos saved</div>
-                <div id="manualArmSideGuidance" class="manual-arm-paused-guidance">Move the arm to ~40°, then start Ring 2.</div>
+                <div id="manualArmSideGuidance" class="manual-arm-paused-guidance">Move the arm to ~30°, then start Ring 2.</div>
                 <div id="manualArmSideTip" class="manual-arm-paused-tip" style="display:none;"></div>
                 <div class="row" style="flex-wrap:wrap;gap:6px;">
                   <button type="button" id="btnManualNextRingSide" class="emerald" style="flex:1 1 130px;">▶ Start Ring 2</button>
@@ -1842,7 +1843,7 @@
             <ul class="tips" style="border-top:1px solid var(--border);padding-top:8px;">
               <li><b>Large Parts (up to 450 mm):</b> Use the <b>XL 450 mm</b> 3×3 tiled mat (9 home-printer pages + 12 mm overlap crosshairs) on AutoRig XL.</li>
               <li><b>Glossy/black plastic:</b> Light mist of washable dry shampoo kills specular glare.</li>
-              <li><b>3-Ring Coverage:</b> Capture Low (~20° cyan), Mid (~40° amber), and High (~58° emerald) rings for crisp walls &amp; top faces.</li>
+              <li><b>4-Ring Coverage:</b> Capture Low (~15° cyan), Mid-Low (~30° amber), Mid-High (~46° violet), and High (~62° emerald) rings for crisp walls &amp; top faces.</li>
               <li><b>48MP AirDrop:</b> Drag &amp; drop HEIC photos directly onto the filmstrip.</li>
             </ul>
           </div>
@@ -1937,18 +1938,19 @@
         <div class="grid-2">
           <div class="panel radar-wrap">
             <div class="panel-title" style="width:100%;">
-              <span>3-Ring 360° Coverage Radar</span>
+              <span>4-Ring 360° Coverage Radar</span>
               <span id="coveragePct" style="color:var(--green);">0%</span>
             </div>
             <canvas id="radarCanvas" width="246" height="246"></canvas>
-            <div class="row-auto" style="justify-content:center;gap:10px;font-size:11px;color:var(--muted);">
-              <span><b style="color:#22d3ee;">●</b> Low ~20°</span>
-              <span><b style="color:#f59e0b;">●</b> Mid ~40°</span>
-              <span><b style="color:#10b981;">●</b> High ~58°</span>
+            <div class="row-auto" style="justify-content:center;gap:8px;font-size:10.5px;color:var(--muted);flex-wrap:wrap;">
+              <span><b style="color:#22d3ee;">●</b> Low ~15°</span>
+              <span><b style="color:#f59e0b;">●</b> Mid-Low ~30°</span>
+              <span><b style="color:#a855f7;">●</b> Mid-High ~46°</span>
+              <span><b style="color:#10b981;">●</b> High ~62°</span>
             </div>
             <div class="stat-grid">
               <div class="stat"><div class="k">Total Shots</div><div class="v" id="statShots">0</div></div>
-              <div class="stat"><div class="k">3-Ring (L/M/H)</div><div class="v" id="statRings" style="font-size:13px;">0% · 0% · 0%</div></div>
+              <div class="stat"><div class="k">4-Ring Coverage</div><div class="v" id="statRings" style="font-size:11.5px;white-space:nowrap;letter-spacing:-0.02em;">0% · 0% · 0% · 0%</div></div>
               <div class="stat"><div class="k">Mean Distance</div><div class="v" id="statDistance">-- mm</div></div>
               <div class="stat"><div class="k">Avg ArUco Lock</div><div class="v" id="statArUco">-- / 20</div></div>
             </div>
@@ -6147,6 +6149,14 @@
       });
     }
 
+    function formatRadarRingSummary(cov) {
+      const low = Math.round(cov?.coverage_pct_low_el ?? 0);
+      const midLow = Math.round(cov?.coverage_pct_mid_low_el ?? cov?.coverage_pct_mid_el ?? 0);
+      const midHigh = Math.round(cov?.coverage_pct_mid_high_el ?? cov?.coverage_pct_mid_el ?? 0);
+      const high = Math.round(cov?.coverage_pct_high_el ?? 0);
+      return `${low}% · ${midLow}% · ${midHigh}% · ${high}%`;
+    }
+
     function drawRadar(coverage) {
       const canvas = document.getElementById("radarCanvas");
       const ctx = canvas.getContext("2d");
@@ -6156,9 +6166,16 @@
 
       const bins = coverage?.bins || 12;
       const step = (Math.PI * 2) / bins;
-      const ringLow = coverage?.rings?.low_el || new Array(bins).fill(0);
-      const ringMid = coverage?.rings?.mid_el || new Array(bins).fill(0);
-      const ringHigh = coverage?.rings?.high_el || new Array(bins).fill(0);
+      const ringsObj = coverage?.rings || {};
+      const hasFourRings = Array.isArray(ringsObj.mid_low_el) || Array.isArray(ringsObj.mid_high_el);
+      const ringLow = ringsObj.low_el || new Array(bins).fill(0);
+      const ringMidLow = hasFourRings
+        ? (ringsObj.mid_low_el || new Array(bins).fill(0))
+        : (ringsObj.mid_el || new Array(bins).fill(0));
+      const ringMidHigh = hasFourRings
+        ? (ringsObj.mid_high_el || new Array(bins).fill(0))
+        : new Array(bins).fill(0);
+      const ringHigh = ringsObj.high_el || new Array(bins).fill(0);
 
       let lastHighlight = null;
       const lastSec = coverage?.last_sector || null;
@@ -6166,40 +6183,52 @@
         const a0 = i * step - Math.PI / 2;
         const a1 = a0 + step - 0.045;
 
-        // Outer ring: Low elevation (<30°, ~20°) — Cyan
+        // Ring 1 (outer): Low elevation (<22.5°, ~15°) — Cyan
         const lowCount = Number(ringLow[i] || 0);
         ctx.beginPath();
-        ctx.arc(cx, cy, 114, a0, a1);
-        ctx.arc(cx, cy, 90, a1, a0, true);
+        ctx.arc(cx, cy, 116, a0, a1);
+        ctx.arc(cx, cy, 96, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = lowCount > 0 ? (lowCount >= 2 ? "rgba(34, 211, 238, 0.94)" : "rgba(34, 211, 238, 0.72)") : "rgba(30, 41, 59, 0.7)";
+        ctx.fillStyle = lowCount > 0 ? (lowCount >= 2 ? "rgba(34, 211, 238, 0.94)" : "rgba(34, 211, 238, 0.72)") : "rgba(30, 41, 59, 0.72)";
         ctx.fill();
         if (lastSec && lastSec.ring === "low_el" && Number(lastSec.bin) === i) {
-          lastHighlight = { rOut: 114, rIn: 90, a0, a1 };
+          lastHighlight = { rOut: 116, rIn: 96, a0, a1 };
         }
 
-        // Middle ring: Mid elevation (30°–48°, ~40°) — Amber
-        const midCount = Number(ringMid[i] || 0);
+        // Ring 2: Mid-Low elevation (22.5°–38°, ~30°) — Amber
+        const midLowCount = Number(ringMidLow[i] || 0);
         ctx.beginPath();
-        ctx.arc(cx, cy, 85, a0, a1);
-        ctx.arc(cx, cy, 62, a1, a0, true);
+        ctx.arc(cx, cy, 92, a0, a1);
+        ctx.arc(cx, cy, 73, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = midCount > 0 ? (midCount >= 2 ? "rgba(245, 158, 11, 0.94)" : "rgba(245, 158, 11, 0.72)") : "rgba(30, 41, 59, 0.58)";
+        ctx.fillStyle = midLowCount > 0 ? (midLowCount >= 2 ? "rgba(245, 158, 11, 0.94)" : "rgba(245, 158, 11, 0.72)") : "rgba(30, 41, 59, 0.62)";
         ctx.fill();
-        if (lastSec && lastSec.ring === "mid_el" && Number(lastSec.bin) === i) {
-          lastHighlight = { rOut: 85, rIn: 62, a0, a1 };
+        if (lastSec && (lastSec.ring === "mid_low_el" || (!hasFourRings && lastSec.ring === "mid_el")) && Number(lastSec.bin) === i) {
+          lastHighlight = { rOut: 92, rIn: 73, a0, a1 };
         }
 
-        // Inner ring: High elevation (>=48°, ~58°) — Emerald
+        // Ring 3: Mid-High elevation (38°–54°, ~46°) — Violet
+        const midHighCount = Number(ringMidHigh[i] || 0);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 69, a0, a1);
+        ctx.arc(cx, cy, 51, a1, a0, true);
+        ctx.closePath();
+        ctx.fillStyle = midHighCount > 0 ? (midHighCount >= 2 ? "rgba(168, 85, 247, 0.94)" : "rgba(168, 85, 247, 0.72)") : "rgba(30, 41, 59, 0.52)";
+        ctx.fill();
+        if (lastSec && lastSec.ring === "mid_high_el" && Number(lastSec.bin) === i) {
+          lastHighlight = { rOut: 69, rIn: 51, a0, a1 };
+        }
+
+        // Ring 4 (inner): High elevation (>=54°, ~62°) — Emerald
         const highCount = Number(ringHigh[i] || 0);
         ctx.beginPath();
-        ctx.arc(cx, cy, 57, a0, a1);
-        ctx.arc(cx, cy, 35, a1, a0, true);
+        ctx.arc(cx, cy, 47, a0, a1);
+        ctx.arc(cx, cy, 30, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = highCount > 0 ? (highCount >= 2 ? "rgba(16, 185, 129, 0.95)" : "rgba(16, 185, 129, 0.74)") : "rgba(30, 41, 59, 0.46)";
+        ctx.fillStyle = highCount > 0 ? (highCount >= 2 ? "rgba(16, 185, 129, 0.95)" : "rgba(16, 185, 129, 0.74)") : "rgba(30, 41, 59, 0.44)";
         ctx.fill();
         if (lastSec && lastSec.ring === "high_el" && Number(lastSec.bin) === i) {
-          lastHighlight = { rOut: 57, rIn: 35, a0, a1 };
+          lastHighlight = { rOut: 47, rIn: 30, a0, a1 };
         }
       }
 
@@ -6215,22 +6244,22 @@
       }
 
       ctx.beginPath();
-      ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 25, 0, Math.PI * 2);
       ctx.fillStyle = "#0b1322";
       ctx.fill();
       ctx.strokeStyle = "#334155";
       ctx.stroke();
 
       ctx.fillStyle = "#e2e8f0";
-      ctx.font = "700 11px -apple-system, sans-serif";
+      ctx.font = "700 10.5px -apple-system, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("PART", cx, cy - 1);
       ctx.fillStyle = "#94a3b8";
       ctx.font = "8.5px -apple-system, sans-serif";
-      ctx.fillText("3-Ring", cx, cy + 10);
+      ctx.fillText("4-Ring", cx, cy + 9);
 
       const overall = coverage?.overall_coverage_pct ?? coverage?.coverage_pct_any ?? 0;
-      document.getElementById("coveragePct").textContent = `${Math.round(overall)}% 3-Ring`;
+      document.getElementById("coveragePct").textContent = `${Math.round(overall)}% 4-Ring`;
     }
 
     // --- Connect card: closed while the phone is connected, reopened when it is really gone ---
@@ -6585,7 +6614,7 @@
           : s.mat_preset === "macro" ? "Macro Mat" : "Standard Mat";
       document.getElementById("activeSessionSub").textContent = isHandheldNoMat
         ? `1-Phone Handheld Capture · ${matLabel}`
-        : `1-Phone 3-Ring Precision · ${matLabel} · Scale ${Number(s.printer_scale_factor).toFixed(4)}×`;
+        : `1-Phone 4-Ring Precision · ${matLabel} · Scale ${Number(s.printer_scale_factor).toFixed(4)}×`;
       syncScanCardHeadings(isHandheldNoMat && !(s.metrology && s.metrology.calibrated));
       syncMatDownloadLinks(s.mat_preset || "standard");
       if (switchedSession && (activeTransport === "wifi" || activeTransport === "mdns")) {
@@ -6599,7 +6628,7 @@
       drawRadar(s.coverage);
       const overallPct = Math.round(s.coverage?.overall_coverage_pct ?? 0);
       if (overallPct > 0) {
-        document.getElementById("coveragePct").textContent = `${overallPct}% 3-Ring`;
+        document.getElementById("coveragePct").textContent = `${overallPct}% 4-Ring`;
       } else if (isHandheldNoMat) {
         document.getElementById("coveragePct").textContent = `Handheld · ${framesForMode.length} shots`;
       }
@@ -6642,8 +6671,7 @@
           nextBar.style.display = "none";
         }
       }
-      document.getElementById("statRings").textContent =
-        `${Math.round(cov.coverage_pct_low_el ?? 0)}% · ${Math.round(cov.coverage_pct_mid_el ?? 0)}% · ${Math.round(cov.coverage_pct_high_el ?? 0)}%`;
+      document.getElementById("statRings").textContent = formatRadarRingSummary(cov);
       document.getElementById("statDistance").textContent = cov.mean_distance_mm != null ? `${cov.mean_distance_mm} mm` : "-- mm";
       document.getElementById("statArUco").textContent = cov.mean_markers_locked != null ? `${cov.mean_markers_locked} / ${totalMarkers}` : `-- / ${totalMarkers}`;
 
@@ -6705,8 +6733,12 @@
                 ? Number(f.motion_meta.tilt_elevation_deg)
                 : (f.rig_pose?.arm_deg != null ? Number(f.rig_pose.arm_deg) : null));
             const elev = rawElev != null && Number.isFinite(rawElev) ? Math.round(rawElev) : null;
-            const bandLabel = elev == null ? "48MP" : (elev < 30 ? `Low ${elev}°` : (elev < 48 ? `Mid ${elev}°` : `High ${elev}°`));
-            const bandCls = elev == null ? "b-a" : (elev < 30 ? "b-a" : (elev < 48 ? "b-b" : "b-pass"));
+            const bandLabel = elev == null
+              ? "48MP"
+              : (elev < 22.5 ? `Low ${elev}°` : (elev < 38 ? `Mid-Low ${elev}°` : (elev < 54 ? `Mid-High ${elev}°` : `High ${elev}°`)));
+            const bandCls = elev == null
+              ? "b-a"
+              : (elev < 22.5 ? "b-a" : (elev < 38 ? "b-b" : (elev < 54 ? "b-v" : "b-pass")));
             card = document.createElement("div");
             card.className = `frame-card ${verdict}`;
             card.dataset.frameId = fid;
@@ -6934,7 +6966,9 @@
         cancelled: "Build Cancelled",
         error: "Build Failed",
       };
-      const stageLabel = stageMap[job.stage] || (status === "completed" ? doneText : status === "cancelled" ? "Build Cancelled" : status === "failed" ? "Build Failed" : "Processing…");
+      const stageLabel = (job.stage === "staging" && job.stage_detail)
+        ? String(job.stage_detail)
+        : (stageMap[job.stage] || (status === "completed" ? doneText : status === "cancelled" ? "Build Cancelled" : status === "failed" ? "Build Failed" : "Processing…"));
 
       const statusBox = document.getElementById("reconStatus");
       if (running || status === "completed" || status === "failed" || status === "cancelled") {
@@ -7118,8 +7152,9 @@
       if (nextSuggestedDeg != null && Number.isFinite(Number(nextSuggestedDeg))) {
         return `Move the arm to ~${Math.round(Number(nextSuggestedDeg))}°, then start Ring ${r + 1}.`;
       }
-      if (r === 1) return "Move the arm to a middle angle (around 40°), then start Ring 2.";
-      if (r === 2) return "Move the arm to a high angle (around 58°), then start Ring 3 — or finish now.";
+      if (r === 1) return "Move the arm to a mid-low angle (around 30°), then start Ring 2.";
+      if (r === 2) return "Move the arm to a mid-high angle (around 46°), then start Ring 3.";
+      if (r === 3) return "Move the arm to a high angle (around 62°), then start Ring 4 — or finish now.";
       return "Adjust the arm for another angle if needed, or finish your scan.";
     }
 
@@ -7558,12 +7593,11 @@
             drawRadar(msg.coverage);
             const statRingsEl = document.getElementById("statRings");
             if (statRingsEl) {
-              statRingsEl.textContent =
-                `${Math.round(msg.coverage.coverage_pct_low_el ?? 0)}% · ${Math.round(msg.coverage.coverage_pct_mid_el ?? 0)}% · ${Math.round(msg.coverage.coverage_pct_high_el ?? 0)}%`;
+              statRingsEl.textContent = formatRadarRingSummary(msg.coverage);
             }
             const pctVal = Math.round(msg.coverage.overall_coverage_pct ?? 0);
             const pctEl = document.getElementById("coveragePct");
-            if (pctEl && pctVal > 0) pctEl.textContent = `${pctVal}% 3-Ring`;
+            if (pctEl && pctVal > 0) pctEl.textContent = `${pctVal}% 4-Ring`;
           }
           if (msg.frame_count != null) {
             const statShotsEl = document.getElementById("statShots");
@@ -8204,9 +8238,9 @@
       const manualMode = rigArmMode === "manual";
       const recipe = document.getElementById("autoScanRecipe").value;
       const presets = {
-        fast:  { elevation_angles: [20, 50], shots_per_ring: 18 },
-        high:  { elevation_angles: [18, 38, 58], shots_per_ring: 18 },
-        ultra: { elevation_angles: [16, 36, 56], shots_per_ring: 24 },
+        fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
+        high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
+        ultra: { elevation_angles: [15, 30, 46, 62], shots_per_ring: 24 },
       };
       const isSimDryRun = Boolean(
         lastRigSnapshot?.is_simulated && (!currentSession.connected_devices || currentSession.connected_devices.length === 0)
@@ -8258,38 +8292,105 @@
       }
     }
 
+    let finishManualArmInFlight = false;
+
     async function startNextManualArmRing() {
       if (!currentSession || autoScanRunning || lastAutoScanStatus !== "waiting_for_arm") return;
       const autoRecon = Boolean(document.getElementById("chkAutoRecon")?.checked);
-      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/next-ring`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ auto_reconstruct: autoRecon }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Could not start next ring", err.detail || res.statusText, "error");
-        return;
+      const nextBtns = [
+        document.getElementById("btnManualNextRingSide"),
+        document.getElementById("btnHeroManualNextRing"),
+      ].filter(Boolean);
+      const finBtns = [
+        document.getElementById("btnManualFinishSide"),
+        document.getElementById("btnHeroManualFinish"),
+      ].filter(Boolean);
+      nextBtns.forEach((b) => { b.disabled = true; b.textContent = "⏳ Starting Ring…"; });
+      finBtns.forEach((b) => { b.disabled = true; });
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/next-ring`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_reconstruct: autoRecon }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not start next ring", err.detail || res.statusText, "error");
+          nextBtns.forEach((b) => { b.disabled = false; });
+          renderRigState(lastRigSnapshot, lastAutoScanState);
+          return;
+        }
+        nextBtns.forEach((b) => { b.disabled = false; });
+        renderRigState(null, await res.json());
+      } catch (err) {
+        showToast("Could not start next ring", err.message || "Network error", "error");
+        nextBtns.forEach((b) => { b.disabled = false; });
+        renderRigState(lastRigSnapshot, lastAutoScanState);
       }
-      renderRigState(null, await res.json());
     }
 
     async function finishManualArmScan(autoReconstructOverride = null) {
-      if (!currentSession || lastAutoScanStatus !== "waiting_for_arm") return;
+      if (!currentSession || lastAutoScanStatus !== "waiting_for_arm" || finishManualArmInFlight) return;
+      finishManualArmInFlight = true;
       const autoRecon = autoReconstructOverride !== null
         ? Boolean(autoReconstructOverride)
         : Boolean(document.getElementById("chkAutoRecon")?.checked);
-      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/finish`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ auto_reconstruct: autoRecon }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Could not finish scan", err.detail || res.statusText, "error");
-        return;
+      const busyLabel = autoRecon ? "⏳ Starting Build…" : "⏳ Finishing…";
+      const finBtns = [
+        document.getElementById("btnManualFinishSide"),
+        document.getElementById("btnHeroManualFinish"),
+      ].filter(Boolean);
+      const nextBtns = [
+        document.getElementById("btnManualNextRingSide"),
+        document.getElementById("btnHeroManualNextRing"),
+      ].filter(Boolean);
+      finBtns.forEach((b) => { b.disabled = true; b.textContent = busyLabel; });
+      nextBtns.forEach((b) => { b.disabled = true; });
+      const hadRunningJob = reconJobState.sessionId === currentSession.id && reconJobState.status === "running";
+      if (autoRecon && !hadRunningJob) {
+        renderJob({
+          status: "running",
+          stage: "staging",
+          stage_detail: "Finishing scan & staging frames…",
+          progress: 0.02,
+          started_at: Date.now() / 1000,
+          log: ["Finishing scan & launching 3D reconstruction…"],
+        });
+        document.getElementById("buildCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
-      renderRigState(null, await res.json());
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/finish`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_reconstruct: autoRecon }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not finish scan", err.detail || res.statusText, "error");
+          if (autoRecon && !hadRunningJob) resetReconMonitor();
+          finBtns.forEach((b) => { b.disabled = false; });
+          nextBtns.forEach((b) => { b.disabled = false; });
+          renderRigState(lastRigSnapshot, lastAutoScanState);
+          return;
+        }
+        const out = await res.json();
+        finBtns.forEach((b) => { b.disabled = false; });
+        nextBtns.forEach((b) => { b.disabled = false; });
+        renderRigState(null, out);
+        if (out.reconstruction) {
+          renderJob(out.reconstruction);
+        } else if (autoRecon && !hadRunningJob && reconJobState.status === "running") {
+          resetReconMonitor();
+        }
+      } catch (err) {
+        showToast("Could not finish scan", err.message || "Network error", "error");
+        if (autoRecon && !hadRunningJob) resetReconMonitor();
+        finBtns.forEach((b) => { b.disabled = false; });
+        nextBtns.forEach((b) => { b.disabled = false; });
+        renderRigState(lastRigSnapshot, lastAutoScanState);
+      } finally {
+        finishManualArmInFlight = false;
+      }
     }
 
     async function stopMotorizedAutoScan() {
@@ -8366,26 +8467,48 @@
       if (detailOverride) {
         document.getElementById("reconDetail").value = detailOverride;
       }
+      const reconBtn = document.getElementById("btnReconstruct");
+      const hadRunningJob = reconJobState.sessionId === currentSession.id && reconJobState.status === "running";
+      if (reconBtn) reconBtn.disabled = true;
       reconJobState.maxProgressPct = 0;
       reconJobState.startedAtMs = Date.now();
       reconJobState.status = "idle";
-      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          engine: document.getElementById("reconEngine").value,
-          detail,
-          cpu_mode: cpuMode,
-          z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
-          use_lens_undistort: document.getElementById("chkLensUndistort").checked,
-        }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Reconstruction failed to start", err.detail || res.statusText, "error");
-        return;
+      if (!hadRunningJob) {
+        renderJob({
+          status: "running",
+          stage: "staging",
+          stage_detail: "Starting 3D build & staging frames…",
+          progress: 0.02,
+          started_at: Date.now() / 1000,
+          log: [`Starting 3D reconstruction (${detail}, CPU: ${cpuMode})…`],
+        });
+        document.getElementById("buildCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
-      renderJob(await res.json());
-      showToast("3D Reconstruction started", `Building calibrated millimeter mesh (${detail}, CPU: ${cpuMode})…`, "info");
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            engine: document.getElementById("reconEngine").value,
+            detail,
+            cpu_mode: cpuMode,
+            z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
+            use_lens_undistort: document.getElementById("chkLensUndistort").checked,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Reconstruction failed to start", err.detail || res.statusText, "error");
+          if (!hadRunningJob) resetReconMonitor();
+          if (reconBtn) reconBtn.disabled = false;
+          return;
+        }
+        renderJob(await res.json());
+        showToast("3D Reconstruction started", `Building calibrated millimeter mesh (${detail}, CPU: ${cpuMode})…`, "info");
+      } catch (err) {
+        showToast("Reconstruction failed to start", err.message || "Network error", "error");
+        if (!hadRunningJob) resetReconMonitor();
+        if (reconBtn) reconBtn.disabled = false;
+      }
     }
 
     document.getElementById("btnReconstruct").addEventListener("click", () => startReconstructionWithDetail());
@@ -12402,9 +12525,15 @@
         stopMotorizedAutoScan();
       } else if (ev.action === "start_scan") {
         playButtonChime(false);
-        if (ev.handled_by_server === true || lastAutoScanStatus === "waiting_for_arm") {
+        if (ev.handled_by_server === true) {
           showToast(`${srcLabel} Pressed!`, "Starting next 360° ring…", "ok", 4500);
           if (activeTab !== "scan") switchTab("scan");
+          return;
+        }
+        if (lastAutoScanStatus === "waiting_for_arm") {
+          showToast(`${srcLabel} Pressed!`, "Starting next 360° ring…", "ok", 4500);
+          if (activeTab !== "scan") switchTab("scan");
+          startNextManualArmRing();
           return;
         }
         showToast(`${srcLabel} Pressed!`, "Launching automated 360° multi-angle scan…", "ok", 5000);

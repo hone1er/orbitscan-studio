@@ -92,7 +92,7 @@ def test_calibration_mat_generation_and_detection(tmp_path: Path):
 
 
 def test_single_phone_three_ring_multi_elevation_coverage(tmp_path: Path):
-    """Verify 1-Phone 3-Ring Multi-Elevation Coverage Radar (low <30°, mid 30–48°, high >=48°)."""
+    """Verify 1-Phone 4-Ring Multi-Elevation Coverage Radar (low <22.5°, mid-low 22.5–38°, mid-high 38–54°, high >=54°)."""
     mat_rgb, layout = render_mat_png("standard", dpi=220)
     border_mm = layout["outer_border_mm"]
     look_at = np.array([0.0, 0.0, 0.0], dtype=np.float64)
@@ -105,9 +105,10 @@ def test_single_phone_three_ring_multi_elevation_coverage(tmp_path: Path):
         return np.array([horiz * math.cos(az), horiz * math.sin(az), r_mm * math.sin(el)], dtype=np.float64)
 
     ring_specs = [
-        ("low", 21.0, [0, 60, 120, 180, 240, 300]),   # 6/12 bins = 50.0%
-        ("mid", 40.0, [0, 90, 180, 270]),             # 4/12 bins = 33.3%
-        ("high", 58.0, [0, 120, 240]),                # 3/12 bins = 25.0%
+        ("low", 15.0, [0, 60, 120, 180, 240, 300]),       # 6/12 bins = 50.0%
+        ("mid_low", 30.0, [0, 90, 180, 270]),             # 4/12 bins = 33.3%
+        ("mid_high", 46.0, [30, 150, 270]),               # 3/12 bins = 25.0%
+        ("high", 62.0, [0, 120, 240]),                    # 3/12 bins = 25.0%
     ]
 
     frames = []
@@ -133,18 +134,25 @@ def test_single_phone_three_ring_multi_elevation_coverage(tmp_path: Path):
 
     cov = compute_coverage_radar(frames, bins=12)
     assert cov == compute_coverage_summary(frames, bins=12)
-    assert set(cov["rings"].keys()) >= {"low_el", "mid_el", "high_el", "all"}
+    assert cov["ring_count"] == 4
+    assert set(cov["rings"].keys()) >= {"low_el", "mid_low_el", "mid_high_el", "high_el", "mid_el", "all"}
     assert cov["coverage_pct_low_el"] == 50.0
-    assert abs(cov["coverage_pct_mid_el"] - (4 / 12 * 100.0)) < 0.2
+    assert abs(cov["coverage_pct_mid_low_el"] - (4 / 12 * 100.0)) < 0.2
+    assert cov["coverage_pct_mid_high_el"] == 25.0
     assert cov["coverage_pct_high_el"] == 25.0
+    assert cov["coverage_pct_mid_el"] == 50.0  # 6 unique bins across mid_low (0,90,180,270) + mid_high (30,150,270)
     assert cov["overall_coverage_pct"] > 30.0
-    assert cov["mean_elevation_low_el"] is not None and cov["mean_elevation_low_el"] < 30.0
-    assert cov["mean_elevation_mid_el"] is not None and 30.0 <= cov["mean_elevation_mid_el"] < 48.0
-    assert cov["mean_elevation_high_el"] is not None and cov["mean_elevation_high_el"] >= 48.0
+    assert cov["mean_elevation_low_el"] is not None and cov["mean_elevation_low_el"] < 22.5
+    assert cov["mean_elevation_mid_low_el"] is not None and 22.5 <= cov["mean_elevation_mid_low_el"] < 38.0
+    assert cov["mean_elevation_mid_high_el"] is not None and 38.0 <= cov["mean_elevation_mid_high_el"] < 54.0
+    assert cov["mean_elevation_high_el"] is not None and cov["mean_elevation_high_el"] >= 54.0
+    assert cov["mean_elevation_mid_el"] is not None and 22.5 <= cov["mean_elevation_mid_el"] < 54.0
     assert len(cov["missing_bins"]["low_el"]) == 6
-    assert len(cov["missing_bins"]["mid_el"]) == 8
+    assert len(cov["missing_bins"]["mid_low_el"]) == 8
+    assert len(cov["missing_bins"]["mid_high_el"]) == 9
     assert len(cov["missing_bins"]["high_el"]) == 9
-    assert cov["next_ring"] in ("low_el", "mid_el", "high_el", "complete")
+    assert len(cov["missing_bins"]["mid_el"]) == 6
+    assert cov["next_ring"] in ("low_el", "mid_low_el", "mid_high_el", "high_el", "complete")
     assert isinstance(cov["guidance"], str) and len(cov["guidance"]) > 5
 
 

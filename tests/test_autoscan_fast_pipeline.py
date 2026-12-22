@@ -26,22 +26,27 @@ def test_wait_until_idle_poll_interval_is_fast() -> None:
 
 
 def test_sensor_driven_coverage_radar_priorities_and_last_sector() -> None:
-    # 1. Handheld CoreMotion camera_azimuth_deg + tilt_elevation_deg (first shot anchors 0°)
+    # 1. Handheld CoreMotion camera_azimuth_deg + tilt_elevation_deg across all 4 rings (14° / 30° / 46° / 62°)
     frames_handheld = [
-        {"motion_meta": {"camera_azimuth_deg": 100.0, "tilt_elevation_deg": 22.0}},
-        {"motion_meta": {"camera_azimuth_deg": 40.0, "tilt_elevation_deg": 39.0}},
-        {"motion_meta": {"yaw_deg": -20.0, "pitch_deg": -56.0}},
+        {"motion_meta": {"camera_azimuth_deg": 100.0, "tilt_elevation_deg": 14.0}},
+        {"motion_meta": {"camera_azimuth_deg": 70.0, "tilt_elevation_deg": 30.0}},
+        {"motion_meta": {"camera_azimuth_deg": 40.0, "tilt_elevation_deg": 46.0}},
+        {"motion_meta": {"yaw_deg": -20.0, "pitch_deg": -62.0}},
     ]
     cov_hh = compute_coverage_radar(frames_handheld, bins=12)
+    assert cov_hh["ring_count"] == 4
     assert cov_hh["pose_source"] == "phone_sensor"
-    assert cov_hh["rings"]["low_el"][0] == 1  # (100 - 100) % 360 = 0°
-    assert cov_hh["rings"]["mid_el"][2] == 1  # (100 - 40) % 360 = 60°
-    assert cov_hh["rings"]["high_el"][4] == 1  # (100 - (-20)) % 360 = 120°
+    assert cov_hh["rings"]["low_el"][0] == 1       # (100 - 100) % 360 = 0°
+    assert cov_hh["rings"]["mid_low_el"][1] == 1   # (100 - 70) % 360 = 30°
+    assert cov_hh["rings"]["mid_high_el"][2] == 1  # (100 - 40) % 360 = 60°
+    assert cov_hh["rings"]["mid_el"][1] == 1       # backwards-compatible union
+    assert cov_hh["rings"]["mid_el"][2] == 1
+    assert cov_hh["rings"]["high_el"][4] == 1      # (100 - (-20)) % 360 = 120°
     assert cov_hh["last_sector"] == {
         "ring": "high_el",
         "bin": 4,
         "azimuth_deg": 120.0,
-        "elevation_deg": 56.0,
+        "elevation_deg": 62.0,
         "source": "phone_sensor",
     }
     assert cov_hh["mean_markers_locked"] is None
@@ -51,8 +56,8 @@ def test_sensor_driven_coverage_radar_priorities_and_last_sector() -> None:
 
     # 2. Idle rig parked at 0° does NOT override handheld walking yaw
     frames_idle_rig = [
-        {"rig_pose": {"turntable_deg": 0.0, "arm_deg": 20.0, "from_autoscan": False}, "motion_meta": {"camera_azimuth_deg": 10.0, "tilt_elevation_deg": 20.0}},
-        {"rig_pose": {"turntable_deg": 0.0, "arm_deg": 20.0, "from_autoscan": False}, "motion_meta": {"camera_azimuth_deg": 280.0, "tilt_elevation_deg": 20.0}},
+        {"rig_pose": {"turntable_deg": 0.0, "arm_deg": 15.0, "from_autoscan": False}, "motion_meta": {"camera_azimuth_deg": 10.0, "tilt_elevation_deg": 14.0}},
+        {"rig_pose": {"turntable_deg": 0.0, "arm_deg": 15.0, "from_autoscan": False}, "motion_meta": {"camera_azimuth_deg": 280.0, "tilt_elevation_deg": 14.0}},
     ]
     cov_idle = compute_coverage_radar(frames_idle_rig, bins=12)
     assert cov_idle["pose_source"] == "phone_sensor"
@@ -62,24 +67,24 @@ def test_sensor_driven_coverage_radar_priorities_and_last_sector() -> None:
     # 3. Motorized rig_pose uses turntable_deg + prefers REAL phone tilt over arm_deg
     frames_rig = [
         {
-            "rig_pose": {"turntable_deg": 180.0, "arm_deg": 20.0, "from_autoscan": True},
-            "motion_meta": {"tilt_elevation_deg": 55.0},
+            "rig_pose": {"turntable_deg": 180.0, "arm_deg": 15.0, "from_autoscan": True},
+            "motion_meta": {"tilt_elevation_deg": 62.0},
         },
         {
-            "rig_pose": {"turntable_deg": 210.0, "arm_deg": 38.0, "from_autoscan": True},
+            "rig_pose": {"turntable_deg": 210.0, "arm_deg": 46.0, "from_autoscan": True},
         },
     ]
     cov_rig = compute_coverage_radar(frames_rig, bins=12)
     assert cov_rig["pose_source"] == "rig_sensor"
-    assert cov_rig["rings"]["high_el"][6] == 1  # real phone tilt 55° beats arm_deg 20°
-    assert cov_rig["rings"]["mid_el"][7] == 1   # falls back to arm_deg 38° when no phone tilt
+    assert cov_rig["rings"]["high_el"][6] == 1      # real phone tilt 62° beats arm_deg 15°
+    assert cov_rig["rings"]["mid_high_el"][7] == 1  # falls back to arm_deg 46° when no phone tilt
 
     # 4. ArUco pose always takes highest priority over rig_pose & motion_meta
     frames_aruco = [
         {
             "analysis": {"pose": {"pose_valid": True, "azimuth_deg": 300.0, "elevation_deg": 18.0, "distance_mm": 320.0, "detected_markers": 12}},
-            "rig_pose": {"turntable_deg": 0.0, "arm_deg": 60.0, "from_autoscan": True},
-            "motion_meta": {"camera_azimuth_deg": 10.0, "tilt_elevation_deg": 60.0},
+            "rig_pose": {"turntable_deg": 0.0, "arm_deg": 62.0, "from_autoscan": True},
+            "motion_meta": {"camera_azimuth_deg": 10.0, "tilt_elevation_deg": 62.0},
         }
     ]
     cov_aruco = compute_coverage_radar(frames_aruco, bins=12)
@@ -424,3 +429,242 @@ def test_rig_rename_endpoint_sanitization_persistence_and_esp32_push(
             hub.rig.ip,
             hub.rig.name,
         ) = prev_rig
+
+
+def test_rig_saved_state_autoreconnect_push_ack_and_saved_ip_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify _rig_state.json persistence, push button ACK, active-verified saved-IP wake, and user disconnect."""
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "master-secret-token-xyz")
+    monkeypatch.delenv("ORBITSCAN_RIG_TOKEN", raising=False)
+
+    state_file = tmp_path / "_rig_state.json"
+    rig = RigController(state_path_getter=lambda: state_file)
+    requests_log: List[tuple[str, str, Any]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> Dict[str, Any]:
+            return self._payload
+
+    class _FakeRigClient:
+        is_closed = False
+
+        def __init__(self, fail_status: bool = False) -> None:
+            self.fail_status = fail_status
+
+        async def get(self, url: str, headers: Any = None, timeout: float = 3.0) -> _FakeResp:
+            requests_log.append(("GET", url, None))
+            if self.fail_status:
+                raise RuntimeError("unreachable")
+            return _FakeResp(
+                200,
+                {
+                    "online": True,
+                    "ip": "192.0.2.44",
+                    "hostname": "orbitscan-rig.local",
+                    "button_trigger_seq": 7,
+                    "pending_action": "start_scan",
+                },
+            )
+
+        async def post(self, url: str, json: Any = None, headers: Any = None, timeout: float = 3.0) -> _FakeResp:
+            requests_log.append(("POST", url, json))
+            return _FakeResp(200, {"ok": True})
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _run_unit() -> None:
+        fake = _FakeRigClient()
+        rig._client = fake  # type: ignore[assignment]
+        st = await rig.connect("http://192.0.2.44", studio_callback_url="https://studio.local:8443/api/rig/button-trigger")
+        assert st["connected"] is True
+        assert state_file.is_file()
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        assert saved == {"hostname": "orbitscan-rig.local", "ip": "192.0.2.44", "url": "http://192.0.2.44"}
+        # Stale pending_action was ACKed on connect so it won't fire a phantom scan
+        assert any(m == "POST" and u.endswith("/button/ack") and b == {"seq": 7} for m, u, b in requests_log)
+
+        # esp32_push triggers fire-and-forget /button/ack
+        requests_log.clear()
+        deduped, ev = await rig.handle_button_trigger("start_scan", seq=8, source="esp32_push")
+        assert not deduped and ev["seq"] == 8
+        await asyncio.sleep(0.05)
+        assert any(m == "POST" and u.endswith("/button/ack") and b == {"seq": 8} for m, u, b in requests_log)
+
+        # Restarted controller loads _rig_state.json and auto-reconnects
+        rig2 = RigController(state_path_getter=lambda: state_file)
+        rig2._client = _FakeRigClient()  # type: ignore[assignment]
+        rig2.load_saved_state()
+        assert rig2.saved_ip == "192.0.2.44"
+        st2 = await rig2.auto_reconnect_saved(studio_callback_url="https://studio.local:8443/api/rig/button-trigger")
+        assert st2 is not None and st2["connected"] is True
+
+        # User-initiated disconnect blocks auto-reconnect
+        await rig2.disconnect(user_initiated=True)
+        assert rig2._user_disconnected is True
+        assert await rig2.auto_reconnect_saved() is None
+
+    asyncio.run(_run_unit())
+
+    # Middleware saved-IP wake check with active verification + strict ORBITSCAN_RIG_TOKEN override
+    prev_hub = (
+        hub.rig.connected,
+        hub.rig.is_simulated,
+        hub.rig.ip,
+        hub.rig.url,
+        hub.rig.saved_ip,
+        hub.rig.saved_url,
+        hub.rig._user_disconnected,
+    )
+    try:
+        state_file.write_text(
+            json.dumps({"url": "http://testclient", "ip": "testclient", "hostname": "orbitscan-rig.local"}),
+            encoding="utf-8",
+        )
+        hub.rig.connected = False
+        hub.rig.is_simulated = False
+        hub.rig.ip = None
+        hub.rig.url = None
+        hub.rig.saved_ip = None
+        hub.rig.saved_url = None
+        hub.rig._user_disconnected = False
+
+        called_connect: List[str] = []
+
+        async def _fake_verify_ok(url: str, *, token: Any = None, studio_callback_url: Any = None, ack_stale_pending: bool = True) -> Dict[str, Any]:
+            called_connect.append(url)
+            assert ack_stale_pending is False
+            hub.rig.connected = True
+            hub.rig.is_simulated = False
+            hub.rig.ip = "testclient"
+            hub.rig.url = url
+            return hub.rig.status_dict()
+
+        async def _fake_verify_fail(url: str, **kwargs: Any) -> Dict[str, Any]:
+            raise RuntimeError("not a rig")
+
+        with TestClient(app) as client:
+            # Failed active verification -> 403
+            monkeypatch.setattr(hub.rig, "connect", _fake_verify_fail)
+            r_fail = client.post("/api/rig/button-trigger", json={"action": "start_scan", "seq": 201})
+            assert r_fail.status_code == 403
+
+            # Successful active verification -> 200 and rig reconnected
+            monkeypatch.setattr(hub.rig, "connect", _fake_verify_ok)
+            r_wake = client.post("/api/rig/button-trigger", json={"action": "start_scan", "seq": 202})
+            assert r_wake.status_code == 200
+            assert called_connect == ["http://testclient"]
+            assert hub.rig.connected is True
+
+            # Explicit user disconnect blocks saved-IP wake -> 401
+            hub.rig.connected = False
+            hub.rig._user_disconnected = True
+            assert client.post("/api/rig/button-trigger", json={"action": "start_scan", "seq": 203}).status_code == 401
+
+            # ORBITSCAN_RIG_TOKEN always overrides IP auth -> 401 without token
+            hub.rig._user_disconnected = False
+            monkeypatch.setenv("ORBITSCAN_RIG_TOKEN", "strict-rig-token")
+            assert client.post("/api/rig/button-trigger", json={"action": "start_scan", "seq": 204}).status_code == 401
+    finally:
+        (
+            hub.rig.connected,
+            hub.rig.is_simulated,
+            hub.rig.ip,
+            hub.rig.url,
+            hub.rig.saved_ip,
+            hub.rig.saved_url,
+            hub.rig._user_disconnected,
+        ) = prev_hub
+
+
+def test_finish_autoscan_returns_and_broadcasts_recon_job_and_jpeg_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Finish & Build immediately returns + broadcasts reconstruction_update, and JPEG draft keeps EXIF upright."""
+    import numpy as np
+    from PIL import Image
+    from backend.vision_pipeline import preprocess_handheld_frame_file
+
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(server, "SWIFT_ENGINE_BIN", tmp_path / "fake-engine")
+    (tmp_path / "fake-engine").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    # 1. Verify JPEG im.draft() preserves EXIF orientation reset safely
+    jpg_in = tmp_path / "dim_rot.jpg"
+    jpg_out = tmp_path / "dim_rot_out.jpg"
+    arr = np.full((600, 400, 3), 40, dtype=np.uint8)
+    arr[:300, :, :] = 70
+    im = Image.fromarray(arr)
+    exif = im.getexif()
+    exif[274] = 6  # Rotate 90 CW -> upright is 600 wide x 400 tall
+    im.save(jpg_in, format="JPEG", quality=92, exif=exif.tobytes())
+    info = preprocess_handheld_frame_file(jpg_in, jpg_out, auto_only=True, max_dim=320)
+    assert info["enhanced"] is True
+    with Image.open(jpg_out) as out_im:
+        assert out_im.size[0] >= out_im.size[1]  # rotated upright landscape
+        assert out_im.getexif().get(274, 1) == 1
+
+    # 2. Verify finish_auto_scan immediately broadcasts reconstruction_update & returns reconstruction job
+    seen_events: List[Dict[str, Any]] = []
+
+    async def _fake_pipeline(**kwargs: Any) -> None:
+        await asyncio.sleep(0.01)
+
+    orig_broadcast = hub.broadcast
+
+    async def _spy_broadcast(session_id: str, payload: Dict[str, Any]) -> None:
+        seen_events.append(payload)
+        await orig_broadcast(session_id, payload)
+
+    monkeypatch.setattr(server, "_run_reconstruction_pipeline", _fake_pipeline)
+    monkeypatch.setattr(hub, "broadcast", _spy_broadcast)
+
+    with TestClient(app) as client:
+        sid = client.post("/api/sessions", json={"name": "Fast Finish"}).json()["id"]
+        data = server._load_session(sid)
+        data["frames"] = [
+            {"id": f"f_{i}", "filename": f"f_{i}.jpg", "analysis": {"verdict": "pass"}}
+            for i in range(6)
+        ]
+        server._save_session(sid, data)
+        hub.auto_scans[sid] = {
+            "status": "waiting_for_arm",
+            "manual_arm": True,
+            "auto_reconstruct": True,
+            "ring_index": 4,
+            "captured_photos": 6,
+            "shots_per_ring": 6,
+            "detail": "medium",
+            "cpu_mode": "balanced",
+        }
+        try:
+            r = client.post(f"/api/sessions/{sid}/auto-scan/finish", json={"auto_reconstruct": True})
+            assert r.status_code == 200
+            body = r.json()
+            assert body["status"] == "completed"
+            assert body["reconstruction"]["status"] == "running"
+            assert body["reconstruction"]["stage"] == "staging"
+            assert body["reconstruction"]["stage_detail"] == "Staging 0 / 6 frames…"
+            ev_types = [e.get("type") for e in seen_events]
+            assert "autoscan_update" in ev_types
+            assert "reconstruction_update" in ev_types
+            recon_ev = next(e for e in seen_events if e.get("type") == "reconstruction_update")
+            assert recon_ev["job"]["stage_detail"] == "Staging 0 / 6 frames…"
+        finally:
+            hub.auto_scans.pop(sid, None)
+            hub.active_jobs.pop(sid, None)
+            task = hub.active_tasks.pop(sid, None)
+            if task is not None and not task.done():
+                task.cancel()
+            shutil.rmtree(tmp_path / sid, ignore_errors=True)
