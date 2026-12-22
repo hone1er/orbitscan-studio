@@ -370,6 +370,7 @@ async def cancel_jobs_for_scan(scan_id: str) -> int:
             continue
         if str(job.get("status") or "").lower() in ("running", "queued", "waiting_input"):
             job["status"] = "cancelled"
+            job["failure_guidance"] = None
             job["stage"] = "cancelled"
             job["error"] = "Session deleted"
             cancelled += 1
@@ -2978,8 +2979,492 @@ def _count_workspace_files(job_dir: Path) -> int:
     return total
 
 
+_FACE_HUMAN_LABELS: Dict[str, str] = {
+    "top": "Top",
+    "bottom": "Bottom",
+    "front": "Front",
+    "back": "Back",
+    "left": "Left",
+    "right": "Right",
+    "+z": "Top",
+    "-z": "Bottom",
+    "-y": "Front",
+    "+y": "Back",
+    "-x": "Left",
+    "+x": "Right",
+}
+
+
+def _extract_worst_faces(deviation: Optional[Dict[str, Any]]) -> list[Dict[str, Any]]:
+    """Extract up to 3 worst faces (> 0.50 mm) from `deviation["per_face_mm"]`, sorted descending."""
+    if not isinstance(deviation, dict):
+        return []
+    per_face = deviation.get("per_face_mm")
+    if not isinstance(per_face, dict):
+        return []
+    ranked: list[Tuple[float, str, str]] = []
+    for raw_face, raw_val in per_face.items():
+        face_key = str(raw_face or "").strip().lower()
+        if not face_key:
+            continue
+        mm_raw: Any = None
+        if isinstance(raw_val, dict):
+            mm_raw = raw_val.get("p95_mm")
+            if mm_raw is None:
+                mm_raw = raw_val.get("mm")
+            if mm_raw is None:
+                mm_raw = raw_val.get("max_mm")
+        elif isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+            mm_raw = raw_val
+        if isinstance(mm_raw, (int, float)) and not isinstance(mm_raw, bool) and math.isfinite(float(mm_raw)):
+            mm_val = float(mm_raw)
+            if mm_val > 0.50:
+                label = _FACE_HUMAN_LABELS.get(face_key, face_key.replace("_", " ").title())
+                ranked.append((mm_val, face_key, label))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {"face": face_key, "label": label, "mm": round(mm_val, 2)}
+        for mm_val, face_key, label in ranked[:3]
+    ]
+
+
+def _build_failure_guidance(
+    job: Dict[str, Any],
+    *,
+    job_dir: Optional[Path] = None,
+    error_text: str = "",
+    deviation: Optional[Dict[str, Any]] = None,
+    cad_qa: Optional[Dict[str, Any]] = None,
+    missing_openscad_src: bool = False,
+    openscad_verified: bool = True,
+    openscad_verify_msg: str = "",
+) -> Dict[str, Any]:
+    """Classify a failed CAD job into plain-English, actionable, secret-redacted recovery guidance."""
+    raw_err = str(error_text or job.get("error") or "")
+    clean_err = _sanitize_usage_limit_message(raw_err, max_len=360)
+    low_err = clean_err.lower()
+
+    ws_count = _count_workspace_files(job_dir) if (job_dir is not None and job_dir.is_dir()) else int(job.get("workspace_file_count") or 0)
+    has_disk_stl = False
+    if job_dir is not None and job_dir.is_dir():
+        stl_p = job_dir / "rebuilt_cad_mm.stl"
+        try:
+            has_disk_stl = stl_p.is_file() and not stl_p.is_symlink() and stl_p.stat().st_size > 0
+        except OSError:
+            has_disk_stl = False
+    has_draft_stl = has_disk_stl or bool(job.get("rebuilt_stl_url"))
+    worst_faces = _extract_worst_faces(deviation)
+
+    def _result(
+        *,
+        category: str,
+        badge: str,
+        headline: str,
+        explanation: str,
+        steps: list[str],
+        can_iterate_cad: bool,
+        can_resume_workspace: bool,
+        needs_setup: bool,
+        has_draft_cad: bool,
+        recommended_action: str,
+        prefill_note: str,
+        faces: Optional[list[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        return {
+            "category": category,
+            "badge": badge,
+            "headline": _sanitize_usage_limit_message(headline, max_len=140),
+            "explanation": _sanitize_usage_limit_message(explanation, max_len=420),
+            "steps": [_sanitize_usage_limit_message(s, max_len=240) for s in steps if str(s).strip()],
+            "can_iterate_cad": bool(can_iterate_cad),
+            "can_resume_workspace": bool(can_resume_workspace),
+            "needs_setup": bool(needs_setup),
+            "has_draft_cad": bool(has_draft_cad),
+            "recommended_action": recommended_action,
+            "prefill_note": _sanitize_usage_limit_message(prefill_note, max_len=320),
+            "worst_faces": list(faces) if faces is not None else [],
+            "workspace_file_count": max(0, int(ws_count)),
+        }
+
+    # 1. OpenSCAD missing source or source-vs-STL mismatch
+    if missing_openscad_src or not openscad_verified:
+        verify_snip = _sanitize_usage_limit_message(openscad_verify_msg, max_len=200)
+        if missing_openscad_src:
+            expl = (
+                "A draft STL was created, but no editable model.scad file was saved alongside it. "
+                "Your workspace is intact — one quick continuation pass can write and compile model.scad cleanly."
+            )
+        else:
+            detail_part = f" ({verify_snip})" if verify_snip else ""
+            expl = (
+                f"The saved model.scad did not compile to the same mesh as rebuilt_cad_mm.stl{detail_part}. "
+                "Your draft workspace is saved — resuming will sync model.scad and re-compile it directly."
+            )
+        return _result(
+            category="openscad_source_mismatch",
+            badge="NEEDS ITERATION",
+            headline="Draft CAD built — OpenSCAD source needs syncing",
+            explanation=expl,
+            steps=[
+                "Click Resume in Same Workspace so the AI writes a clean model.scad that compiles directly to rebuilt_cad_mm.stl.",
+                "If you prefer another engine, switch CAD Adapter (for example SolidCraft) or switch models when resuming.",
+                "Verify the compiled preview once the synced pass finishes.",
+            ],
+            can_iterate_cad=True,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=True,
+            recommended_action="resume_workspace",
+            prefill_note=(
+                "Write clean parametric OpenSCAD code to model.scad and compile it directly to rebuilt_cad_mm.stl "
+                "so the editable .scad source matches the exported STL."
+            ),
+            faces=worst_faces,
+        )
+
+    # 2. QA not watertight
+    if isinstance(cad_qa, dict) and cad_qa.get("watertight") is False:
+        return _result(
+            category="qa_not_watertight",
+            badge="NEEDS ITERATION",
+            headline="Draft CAD needs a watertight cleanup pass",
+            explanation=(
+                "Your draft CAD model is saved, but the mesh still has open or non-manifold edges that would cause "
+                "slicer errors. This usually takes one quick refinement pass to overlap boolean joints cleanly."
+            ),
+            steps=[
+                "Click Refine with Notes using the pre-filled watertight repair instruction.",
+                "Keep boolean overlaps at ~0.2 mm and avoid coplanar tangent faces so the solid closes cleanly.",
+                "If the same model repeats the seam issue, switch to another model in Resume Workspace.",
+            ],
+            can_iterate_cad=True,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=True,
+            recommended_action="refine_with_notes",
+            prefill_note=(
+                "Fix open and non-manifold edges so rebuilt_cad_mm.stl is strictly watertight: overlap boolean "
+                "unions/cuts by 0.2 mm, remove coplanar tangent faces, and verify watertight=true."
+            ),
+            faces=worst_faces,
+        )
+
+    # 3. QA unprintable (while watertight)
+    if isinstance(cad_qa, dict) and cad_qa.get("printable") is False:
+        facts: list[str] = []
+        ov = cad_qa.get("overhang_gt45_pct")
+        if isinstance(ov, (int, float)) and not isinstance(ov, bool) and ov > 0:
+            facts.append(f"{round(float(ov), 1)}% overhangs >45°")
+        if cad_qa.get("fits_build_plate") is False:
+            facts.append("exceeds default build-plate envelope")
+        ext = cad_qa.get("extents_mm")
+        if isinstance(ext, dict) and all(k in ext for k in ("x", "y", "z")):
+            facts.append(f"size {ext['x']}×{ext['y']}×{ext['z']} mm")
+        warns = cad_qa.get("warnings") or cad_qa.get("issues") or []
+        if isinstance(warns, list):
+            for w in warns[:2]:
+                w_txt = _sanitize_usage_limit_message(str(w), max_len=90)
+                if w_txt:
+                    facts.append(w_txt)
+        fact_str = f" ({'; '.join(facts)})" if facts else ""
+        return _result(
+            category="qa_unprintable",
+            badge="NEEDS ITERATION",
+            headline="Draft CAD is watertight — needs a printability tweak",
+            explanation=(
+                f"Your draft CAD mesh is watertight and saved, but flagged FDM printability checks{fact_str}. "
+                "A quick refinement pass can adjust overhangs, wall thickness, or base flatness."
+            ),
+            steps=[
+                "Click Refine with Notes using the suggested printability fix to chamfer overhangs and thicken thin walls.",
+                "Check the recommended print orientation or enable a flat Z=0 base if the bottom face is uneven.",
+                "Re-run QA on the refined draft — once printable, it promotes automatically for slicing.",
+            ],
+            can_iterate_cad=True,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=True,
+            recommended_action="refine_with_notes",
+            prefill_note=(
+                f"Adjust the existing watertight CAD model to pass FDM printability QA{fact_str}: "
+                "add 45° self-supporting chamfers on steep overhangs, keep structural walls >= 2.0 mm, and flatten the Z=0 base."
+            ),
+            faces=worst_faces,
+        )
+
+    # 4. QA deviation FAIL (while watertight & printable)
+    if isinstance(deviation, dict) and str(deviation.get("grade") or "").upper() == "FAIL":
+        p95 = deviation.get("p95_mm")
+        med = deviation.get("cad_to_scan_median_mm", deviation.get("median_mm"))
+        metric_bits: list[str] = []
+        if isinstance(p95, (int, float)) and not isinstance(p95, bool):
+            metric_bits.append(f"P95={round(float(p95), 2)} mm")
+        if isinstance(med, (int, float)) and not isinstance(med, bool):
+            metric_bits.append(f"median={round(float(med), 2)} mm")
+        metric_txt = f" ({', '.join(metric_bits)})" if metric_bits else ""
+        if worst_faces:
+            face_list = ", ".join(f"{f['label']} ({f['mm']:.2f} mm)" for f in worst_faces)
+            expl = (
+                f"A printable draft CAD model was built and saved, but surface accuracy missed the auto-pass threshold{metric_txt} "
+                f"— largest gaps on {face_list}. This just needs targeted iteration between you and the AI."
+            )
+            prefill = (
+                f"Refine the existing draft CAD to tighten scan match on {face_list}, "
+                "preserving overall envelope, watertightness, and printability."
+            )
+        else:
+            expl = (
+                f"A printable draft CAD model was built and saved, but surface deviation missed the auto-pass threshold{metric_txt}. "
+                "This does not mean the part cannot be built — one guided refinement pass usually dials in the fit."
+            )
+            prefill = (
+                "Refine the existing draft CAD against the scan comparison views to reduce P95 surface deviation "
+                "while keeping the part watertight and printable."
+            )
+        return _result(
+            category="qa_deviation",
+            badge="NEEDS ITERATION",
+            headline="Draft CAD built — needs one guided refinement pass",
+            explanation=expl,
+            steps=[
+                "Open Annotate & Refine on the scan-vs-CAD comparison image and circle the features that look off.",
+                "Add a short note (or use the suggested refinement note) pointing out key recesses, bosses, or dimensions.",
+                "Run the refinement pass — you can iterate or switch models right from this saved draft.",
+            ],
+            can_iterate_cad=True,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=True,
+            recommended_action="annotate_and_refine",
+            prefill_note=prefill,
+            faces=worst_faces,
+        )
+
+    # 5. No STL produced
+    if any(
+        phrase in low_err
+        for phrase in (
+            "without producing rebuilt_cad_mm.stl",
+            "without writing a new rebuilt_cad_mm.stl",
+            "without producing a new rebuilt_cad_mm.stl",
+            "without writing rebuilt_cad_mm.stl",
+        )
+    ):
+        ws_note = f"{ws_count} workspace file(s)" if ws_count > 0 else "your scan analysis and prompt"
+        return _result(
+            category="no_stl_produced",
+            badge="STOPPED — CAN CONTINUE",
+            headline="Agent stopped before exporting rebuilt_cad_mm.stl",
+            explanation=(
+                f"The agent exited before writing rebuilt_cad_mm.stl, but {ws_note} are safely saved in this job folder. "
+                "You can continue directly from those files instead of starting over."
+            ),
+            steps=[
+                "Click Resume in Same Workspace so the AI reads its saved notes/scripts and finishes exporting rebuilt_cad_mm.stl.",
+                "Check ai_response.md in Artifacts if the agent paused to ask for a missing measurement or clarification.",
+                "Switch to another model if this agent stopped early without compiling the mesh.",
+            ],
+            can_iterate_cad=has_draft_stl,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=has_draft_stl,
+            recommended_action="resume_workspace",
+            prefill_note=(
+                "Continue from the existing files in this workspace and export the final watertight millimeter mesh "
+                "directly to rebuilt_cad_mm.stl."
+            ),
+        )
+
+    # 6. Auth or config setup error (check before generic/connection)
+    if (
+        "api key is required" in low_err
+        or "invalid x-api-key" in low_err
+        or "invalid api key" in low_err
+        or "unknown ai_provider" in low_err
+        or "not found on path" in low_err
+        or "cli ('claude') not found" in low_err
+        or "cli ('opencode') not found" in low_err
+        or "cli ('t3') not found" in low_err
+        or bool(re.search(r"\b(?:http\s*)?(?:401|403)\b", low_err))
+    ):
+        err_snip = f" ({clean_err[:180]})" if clean_err else ""
+        return _result(
+            category="auth_or_config",
+            badge="NEEDS SETUP",
+            headline="AI provider or CLI setup needed to continue",
+            explanation=(
+                f"OrbitScan could not authenticate or locate the configured AI provider{err_snip}. "
+                "Your scan analysis and workspace are saved — fix credentials or pick another ready provider to continue."
+            ),
+            steps=[
+                "Open Connect AI & CAD Settings and verify your API key or installed CLI path (Claude Code, OpenCode, or T3 Code).",
+                "Click Test Connection to confirm the provider is authenticated and reachable.",
+                "Return here and click Resume in Same Workspace (or switch to a provider that is already configured).",
+            ],
+            can_iterate_cad=has_draft_stl,
+            can_resume_workspace=True,
+            needs_setup=True,
+            has_draft_cad=has_draft_stl,
+            recommended_action="open_settings",
+            prefill_note="Provider setup is now fixed — continue the CAD rebuild from the saved workspace.",
+        )
+
+    # 7. Timeout or idle watchdog
+    if (
+        "timed out after" in low_err
+        or "produced no output for" in low_err
+        or "readtimeout" in low_err
+        or "timeoutexception" in low_err
+        or "connecttimeout" in low_err
+    ):
+        ws_note = f"{ws_count} saved workspace file(s)" if ws_count > 0 else "your scan analysis"
+        return _result(
+            category="timeout_or_idle",
+            badge="STOPPED — CAN CONTINUE",
+            headline="Build timed out — workspace progress is saved",
+            explanation=(
+                f"The model or CAD command hit its timeout/idle limit before finishing, while {ws_note} remain intact. "
+                "Resuming picks up right from the saved checkpoint."
+            ),
+            steps=[
+                "Click Resume in Same Workspace so the AI continues from the existing scripts and specs.",
+                "If this model was slow or hung, pick a faster model in the Resume picker.",
+                "For complex parts, start with the main body first and add fine features in a follow-up refinement pass.",
+            ],
+            can_iterate_cad=has_draft_stl,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=has_draft_stl,
+            recommended_action="resume_workspace",
+            prefill_note=(
+                "Continue from the saved workspace checkpoint, keep CAD operations concise, and export rebuilt_cad_mm.stl."
+            ),
+        )
+
+    # 8. Compiler / script / truncation / oversized script error
+    is_truncation = any(tok in low_err for tok in ("max_tokens", "done_reason=length", "response was truncated"))
+    is_oversized_script = "exceeds 120,000-char" in low_err or "120,000-char" in low_err or "exceeds 120000" in low_err
+    is_compile_err = (
+        is_truncation
+        or is_oversized_script
+        or "did not contain a fenced" in low_err
+        or "failed after retries" in low_err
+        or "failed to compile" in low_err
+        or "cad execution" in low_err
+        or any(
+            eng in low_err and any(w in low_err for w in ("error", "fail", "compile", "syntax", "invalid", "exit"))
+            for eng in ("solidcraft", "openscad", "freecad", "build123d")
+        )
+    )
+    if is_compile_err:
+        if is_truncation:
+            headline = "Model output cut off mid-script — switch or continue"
+            expl = (
+                "The AI hit its output token limit before finishing the CAD script, so OrbitScan safely refused to run "
+                "an incomplete script. Switch to a model with a larger output window or resume to build in simpler stages."
+            )
+            prefill = (
+                "Write a concise, modular parametric CAD script using loops/parameters instead of repetitive steps "
+                "so the entire script fits cleanly in one response."
+            )
+        elif is_oversized_script:
+            headline = "CAD script exceeded 120 KB limit — simplify and continue"
+            expl = (
+                "The existing CAD script grew past OrbitScan's 120,000-character limit for direct editing. "
+                "Resume with a cleaner parameterized script (loops/arrays instead of huge raw point lists)."
+            )
+            prefill = (
+                "Refactor the CAD script into compact parametric primitives and loops (under 120 KB) "
+                "while keeping the same dimensions and features."
+            )
+        else:
+            err_snip = f" ({clean_err[:180]})" if clean_err else ""
+            headline = "CAD script hit a compile error — ready to iterate"
+            expl = (
+                f"The generated CAD script did not compile cleanly{err_snip}. "
+                "Your scan analysis and previous attempts are saved — switching to a stronger coding model or resuming fixes most syntax/boolean errors."
+            )
+            prefill = (
+                "Fix the CAD compilation error from the previous attempt using valid adapter syntax and clean watertight booleans."
+            )
+        return _result(
+            category="compiler_or_script_error",
+            badge="STOPPED — CAN CONTINUE",
+            headline=headline,
+            explanation=expl,
+            steps=[
+                "Switch to a stronger CAD/coding model (such as Claude Opus/Sonnet or Gemini Neon) and click Resume in Same Workspace.",
+                "Check the job log or saved attempt script in Artifacts if a specific CAD command failed.",
+                "Add a short note simplifying complex curves or fillets if the script kept hitting geometry errors.",
+            ],
+            can_iterate_cad=has_draft_stl,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=has_draft_stl,
+            recommended_action="switch_model",
+            prefill_note=prefill,
+        )
+
+    # 9. Connection / network / local server dropped
+    if (
+        "connecterror" in low_err
+        or "connection problem" in low_err
+        or "connectionrefused" in low_err
+        or "remoteprotocolerror" in low_err
+        or "did not finish its answer" in low_err
+        or "lost connection polling" in low_err
+        or "readerror" in low_err
+        or "dns" in low_err
+        or bool(re.search(r"\b(?:http\s*)?(?:502|503|504)\b", low_err))
+    ):
+        err_snip = f" ({clean_err[:180]})" if clean_err else ""
+        return _result(
+            category="connection_error",
+            badge="STOPPED — CAN CONTINUE",
+            headline="Connection dropped — resume right where it left off",
+            explanation=(
+                f"The network or local model server connection dropped mid-build{err_snip}. "
+                "Your workspace files are safely preserved — once connectivity is back, resume without losing progress."
+            ),
+            steps=[
+                "Check your internet connection or make sure your local server (Ollama, LM Studio, or T3 Code) is running.",
+                "Click Resume in Same Workspace to pick up from the saved checkpoint.",
+                "Or switch to another reachable model right from the Resume panel.",
+            ],
+            can_iterate_cad=has_draft_stl,
+            can_resume_workspace=True,
+            needs_setup=False,
+            has_draft_cad=has_draft_stl,
+            recommended_action="resume_workspace",
+            prefill_note="Connection is back — continue the CAD rebuild from the saved workspace checkpoint.",
+        )
+
+    # 10. Generic fallback
+    err_snip = clean_err[:240] if clean_err else "An unexpected error stopped the build."
+    return _result(
+        category="generic_error",
+        badge="STOPPED — CAN CONTINUE",
+        headline="Build stopped — you can continue or try another model",
+        explanation=(
+            f"The CAD run stopped with: {err_snip}. "
+            "Your scan analysis and workspace files are preserved so you can resume or switch models without starting over."
+        ),
+        steps=[
+            "Review the error details and job log to see which step stopped.",
+            "Click Resume in Same Workspace (optionally switching models) to continue from the saved files.",
+            "If the workspace looks broken, start a fresh CAD run from the scan.",
+        ],
+        can_iterate_cad=has_draft_stl,
+        can_resume_workspace=True,
+        needs_setup=False,
+        has_draft_cad=has_draft_stl,
+        recommended_action="resume_workspace",
+        prefill_note="Inspect the saved workspace files and previous error, fix the issue, and export rebuilt_cad_mm.stl.",
+    )
+
+
 def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
-    """Compute live elapsed_seconds and last_activity_age_seconds on active jobs."""
+    """Compute live elapsed_seconds/last_activity_age_seconds on active jobs and backfill failure_guidance non-destructively."""
     status = str(job.get("status") or "").lower()
     if status in ("running", "waiting_input"):
         now_ts = time.time()
@@ -3001,6 +3486,24 @@ def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
             except (TypeError, ValueError):
                 age = None
         job["last_activity_age_seconds"] = age
+        return job
+    if (
+        status == "failed"
+        and not job.get("failure_guidance")
+        and not _detect_usage_limit(str(job.get("error") or ""))
+    ):
+        copy_job = dict(job)
+        copy_job["failure_guidance"] = _build_failure_guidance(
+            copy_job,
+            job_dir=None,
+            error_text=str(copy_job.get("error") or ""),
+            deviation=copy_job.get("deviation") if isinstance(copy_job.get("deviation"), dict) else None,
+            cad_qa=copy_job.get("printability") if isinstance(copy_job.get("printability"), dict) else None,
+            missing_openscad_src=bool(copy_job.get("editable_source_missing", False)),
+            openscad_verified=bool(copy_job.get("openscad_verified", True)),
+            openscad_verify_msg=str(copy_job.get("openscad_verify_message") or ""),
+        )
+        return copy_job
     return job
 
 
@@ -3766,6 +4269,7 @@ def _pause_job_for_usage_limit(
     job["can_resume"] = True
     job["waiting_for_agent"] = False
     job["process_alive"] = False
+    job["failure_guidance"] = None
     job["error"] = msg
     job["workspace_file_count"] = _count_workspace_files(job_dir)
     job["usage_limit"] = {
@@ -4306,6 +4810,7 @@ async def _finalize_rebuilt_cad_job(
         job["progress"] = 1.0
         job["status"] = "completed"
         job["error"] = None
+        job["failure_guidance"] = None
         rev_suffix = "" if review_passed else f" | Indep. Review={review_verdict}"
         job["latest_activity"] = (
             "Completed CAD rebuild & verification"
@@ -4340,6 +4845,16 @@ async def _finalize_rebuilt_cad_job(
         job["progress"] = 1.0
         job["status"] = "failed"
         job["error"] = fail_reason
+        job["failure_guidance"] = _build_failure_guidance(
+            job,
+            job_dir=job_dir,
+            error_text=fail_reason,
+            deviation=deviation,
+            cad_qa=cad_qa,
+            missing_openscad_src=missing_openscad_src,
+            openscad_verified=openscad_verified,
+            openscad_verify_msg=openscad_verify_msg,
+        )
         job["latest_activity"] = f"{fail_reason} — not promoted"
         job["log"].append(
             f"QA GATE FAILED via {label}: {fail_reason} | "
@@ -4409,15 +4924,18 @@ async def _run_cad_revision_job(
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
         job["error"] = None
+        job["failure_guidance"] = None
         job["latest_activity"] = f"Revision #{revision_num} cancelled by user"
         job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc}")
         _save_job_state(job_dir, job)
     except Exception as exc:
         _restore_stashed_stl(job_dir, stashed_stl)
+        err_txt = _error_text(exc)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = _error_text(exc)
-        job["log"].append(f"REVISION #{revision_num} FAILED: {_error_text(exc)}")
+        job["error"] = err_txt
+        job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
+        job["log"].append(f"REVISION #{revision_num} FAILED: {err_txt}")
         _save_job_state(job_dir, job)
 
 
@@ -4891,6 +5409,7 @@ async def _run_direct_model_revision_job(
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
         job["error"] = None
+        job["failure_guidance"] = None
         job["latest_activity"] = f"Revision #{revision_num} cancelled by user"
         job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc}")
         _save_job_state(job_dir, job)
@@ -4901,10 +5420,12 @@ async def _run_direct_model_revision_job(
             except Exception:
                 pass
         _restore_stashed_stl(job_dir, stashed_stl)
+        err_txt = _error_text(exc)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = _error_text(exc)
-        job["log"].append(f"REVISION #{revision_num} FAILED: {_error_text(exc)}")
+        job["error"] = err_txt
+        job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
+        job["log"].append(f"REVISION #{revision_num} FAILED: {err_txt}")
         _save_job_state(job_dir, job)
 
 
@@ -5003,15 +5524,18 @@ async def _run_cli_revision_job(
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
         job["error"] = None
+        job["failure_guidance"] = None
         job["latest_activity"] = f"Revision #{revision_num} cancelled by user"
         job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc}")
         _save_job_state(job_dir, job)
     except Exception as exc:
         _restore_stashed_stl(job_dir, stashed_stl)
+        err_txt = _error_text(exc)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = _error_text(exc)
-        job["log"].append(f"REVISION #{revision_num} FAILED: {_error_text(exc)}")
+        job["error"] = err_txt
+        job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
+        job["log"].append(f"REVISION #{revision_num} FAILED: {err_txt}")
         _save_job_state(job_dir, job)
 
 
@@ -5881,14 +6405,17 @@ async def _run_cad_agent_job(
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
         job["error"] = None
+        job["failure_guidance"] = None
         job["latest_activity"] = "Cancelled by user"
         job["log"].append(f"CANCELLED: {exc}")
         _save_job_state(job_dir, job)
     except Exception as exc:
+        err_txt = _error_text(exc)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = _error_text(exc)
-        job["log"].append(f"FAILED: {_error_text(exc)}")
+        job["error"] = err_txt
+        job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
+        job["log"].append(f"FAILED: {err_txt}")
         _save_job_state(job_dir, job)
 
 
@@ -6584,14 +7111,17 @@ async def _run_resumed_cad_agent_job(
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
         job["error"] = None
+        job["failure_guidance"] = None
         job["latest_activity"] = "Cancelled by user"
         job["log"].append(f"RESUME CANCELLED: {exc}")
         _save_job_state(job_dir, job)
     except Exception as exc:
+        err_txt = _error_text(exc)
         job["status"] = "failed"
         job["stage"] = "error"
-        job["error"] = _error_text(exc)
-        job["log"].append(f"RESUME FAILED: {_error_text(exc)}")
+        job["error"] = err_txt
+        job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
+        job["log"].append(f"RESUME FAILED: {err_txt}")
         _save_job_state(job_dir, job)
 
 
@@ -7646,6 +8176,7 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "can_resume": False,
         "resume_count": 0,
         "model_history": [],
+        "failure_guidance": None,
         "log": [f"Started Mesh-to-CAD job {job_id} for '{part_name}' ({ai_provider} / {cad_adapter})."],
         "analysis": None,
         "deviation": None,
@@ -7989,6 +8520,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         job["stage"] = "executing_cad"
         job["progress"] = 0.52
         job["error"] = None
+        job["failure_guidance"] = None
         job["waiting_for_agent"] = False
         job["cancel_requested"] = False
         job["started_epoch"] = time.time()
@@ -8068,6 +8600,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             job["stage"] = "generating_cad"
             job["progress"] = 0.42
             job["error"] = None
+            job["failure_guidance"] = None
             job["waiting_for_agent"] = False
             job["cancel_requested"] = False
             job["started_epoch"] = time.time()
@@ -8122,6 +8655,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         job["stage"] = "generating_cad"
         job["progress"] = 0.42
         job["error"] = None
+        job["failure_guidance"] = None
         job["waiting_for_agent"] = False
         job["cancel_requested"] = False
         job["started_epoch"] = time.time()
@@ -8353,6 +8887,7 @@ async def api_cad_agent_job_resume(
     job["waiting_for_agent"] = False
     job["cancel_requested"] = False
     job["error"] = None
+    job["failure_guidance"] = None
     job["started_epoch"] = now_ts
     job["elapsed_seconds"] = 0
     job["last_activity_at"] = _now_iso()

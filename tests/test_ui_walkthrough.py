@@ -3127,3 +3127,465 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(els.cadResumeError.hidden, true);
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
+
+
+def test_cad_failure_guidance_card_explains_failure_and_how_to_fix() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # 1. Static DOM & wiring checks
+    assert html.index('id="cadUsageLimitCard"') < html.index('id="cadFailedBox"') < html.index('id="cadAnalysisSummary"')
+    failed_box_start = html.index('id="cadFailedBox"')
+    summary_start = html.index('id="cadAnalysisSummary"')
+    assert 'id="btnCadFailedPrint"' in html[failed_box_start:summary_start]
+    assert 'document.getElementById("btnCadFailedPrint").addEventListener("click", printCurrentModel);' in html
+
+    assert "renderCadFailureCard(null)" in _extract_js_function(html, "resetCadJobPanel")
+    detail_src = _extract_js_function(html, "renderCadJobDetail")
+    assert "renderCadFailureCard(job)" in detail_src
+    assert 'if (job.error && !isCadUsageLimitPaused(job) && stLower !== "failed")' in detail_src
+
+    block = re.search(
+        r"(    const LOCAL_AGENT_PROVIDERS = new Set\(.*?)    function renderCadJobDetail\(job\) \{",
+        html,
+        re.S,
+    )
+    assert block, "missing LOCAL_AGENT_PROVIDERS .. renderCadJobDetail block"
+    assert "innerHTML" not in block.group(1)
+
+    fns = "\n".join(
+        _extract_js_function(html, name)
+        for name in (
+            "extStatusBadgeClass",
+            "cadJobStlUrl",
+            "renderCadStageTrack",
+            "stopCadAgentJobPoll",
+            "pollCadAgentJob",
+        )
+    )
+
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = (tag = "div") => {
+  const classes = new Set();
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: "",
+    type: "",
+    value: "",
+    hidden: false,
+    disabled: false,
+    open: false,
+    className: "",
+    textContent: "",
+    innerHTML: "",
+    dataset: {},
+    attrs: {},
+    style: {},
+    children: [],
+    on: {},
+    scrolled: 0,
+    focused: 0,
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    addEventListener(type, fn) { this.on[type] = fn; },
+    replaceChildren(...kids) { this.children = kids; },
+    scrollIntoView() { this.scrolled++; },
+    focus() { this.focused++; },
+    querySelectorAll() { return []; },
+  };
+  return el;
+};
+
+const els = {};
+const stageNodes = Array.from({ length: 5 }, () => {
+  const classes = new Set();
+  return {
+    get className() { return ["cad-stage-node", ...classes].join(" "); },
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(c => c && c !== "cad-stage-node").forEach(c => classes.add(c));
+    },
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+  };
+});
+
+const document = {
+  getElementById: (id) => (els[id] ??= makeEl()),
+  createElement: (tag) => makeEl(tag),
+  querySelectorAll: (sel) => (sel === "#cadStageTrack .cad-stage-node" ? stageNodes : []),
+};
+
+let now = 1_700_000_000_000;
+Date.now = () => now;
+const intervals = { next: 1, active: [], cleared: [] };
+const setInterval = (fn, ms) => { const id = intervals.next++; intervals.active.push({ id, fn, ms }); return id; };
+const clearInterval = (id) => { intervals.cleared.push(id); };
+const timeouts = { next: 100, set: [], cleared: [] };
+const setTimeout = (fn, ms) => { const id = timeouts.next++; timeouts.set.push({ id, fn, ms }); return id; };
+const clearTimeout = (id) => { timeouts.cleared.push(id); };
+
+const toasts = [];
+const showToast = (title, body, tone, duration) => toasts.push({ title, body, tone, duration });
+
+let cadJobPollTimer = null;
+let lastDisplayedCadJob = null;
+let activeCadJobObj = null;
+let currentSession = { id: "s1" };
+let selectedCadAdapter = "solidcraft";
+let cadContinuationMode = "fresh";
+let cadContinuationUserPicked = false;
+const setCadContinuationMode = (mode, opts) => {
+  cadContinuationMode = mode;
+  cadContinuationUserPicked = Boolean(opts?.userPicked);
+};
+const annotateCalls = [];
+const openCadAnnotateModal = (job, opts) => { annotateCalls.push({ job, opts }); };
+const acceptedCad = () => false;
+
+let cadAgentStatus = {
+  code_exec_enabled: false,
+  code_exec_source: "default",
+  providers: [
+    { id: "claude_code", name: "Claude Code CLI (Direct)" },
+    { id: "opencode", name: "OpenCode CLI (Direct)" },
+    { id: "t3_code", name: "T3 Code Harness" },
+    { id: "ollama", name: "Ollama (Local)" },
+    { id: "openai", name: "OpenAI" },
+    { id: "external_agent", name: "External MCP Agent" },
+  ],
+};
+
+const savedKeys = new Set();
+const providerNeedsKey = (provId) => provId === "openai" && !savedKeys.has("openai");
+const providerMeta = (id) => cadAgentStatus.providers.find(p => p.id === id) || null;
+const formatModelLabel = (id, label) => label || id;
+let mockModelChoices = {
+  t3_code: [
+    "claudeAgent:claude-opus-5-6",
+    "claudeAgent:claude-sonnet-5-5",
+    "codex:gpt-6-luna",
+    "antigravity:gemini-4-neon",
+  ],
+  claude_code: ["claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"],
+  ollama: ["qwen3-coder:30b", "llama4:8b"],
+};
+const modelChoicesFor = (provId) => mockModelChoices[provId] || [];
+const fetchProviderModels = async (provId) => ({ items: mockModelChoices[provId] || [] });
+const withButtonBusy = async (_btn, _label, fn) => fn();
+const handleCadAgentForbidden = () => false;
+const fetchCadAgentStatus = async () => {};
+const grantLocalAgentExecConsent = async () => false;
+const syncCadContinuationBar = () => {};
+
+const fetchCalls = [];
+let mockFetchResponder = async () => ({ ok: true, json: async () => ({}) });
+const projectFetch = async (url, init = {}) => {
+  fetchCalls.push({ url, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
+  return mockFetchResponder(url, init);
+};
+const fetch = projectFetch;
+
+function renderCadJobDetail(job) {
+  lastDisplayedCadJob = job;
+  activeCadJobObj = job;
+  renderCadStageTrack(job.stage, job.status, job);
+  renderCadLiveBanner(job);
+  renderCadHandoffCard(job);
+  renderCadUsageLimitCard(job);
+  renderCadFailureCard(job);
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+""" + fns + "\n" + block.group(1) + r"""
+(async () => {
+  const actionLabels = () => els.cadFailedActions.children.map(b => b.textContent);
+  const findAction = (label) => els.cadFailedActions.children.find(b => b.textContent === label);
+
+  // Hard invariant: completed + promoted:false still reports QA HELD (FAIL)
+  assert.deepStrictEqual(cadJobBadge({ status: "completed", promoted: false }), { cls: "b-reject", text: "QA HELD (FAIL)" });
+
+  // 1. qa_deviation with backend failure_guidance
+  const qaJob = {
+    id: "j_qa",
+    scan_id: "s1",
+    status: "failed",
+    stage: "deviation_audit",
+    ai_provider: "t3_code",
+    model: "claudeAgent:claude-opus-5-6",
+    error: "Deviation P95 4.12 mm exceeded target",
+    deviation: { grade: "FAIL", p95_mm: 3.45, per_face_mm: { back: 4.12, left: 1.8 } },
+    artifacts: [
+      { name: "rebuilt_cad_mm.stl", url: "/api/cad-agent/jobs/j_qa/artifacts/rebuilt_cad_mm.stl" },
+      { name: "cad_vs_scan_views.png", url: "/api/cad-agent/jobs/j_qa/artifacts/cad_vs_scan_views.png" },
+    ],
+    failure_guidance: {
+      category: "qa_deviation",
+      badge: "NEEDS ITERATION",
+      headline: "Draft CAD built — needs one more pass to match the scan",
+      explanation: "The AI built a draft CAD model, but 95% surface deviation is 3.45 mm with largest gaps on Back (4.12 mm).",
+      steps: [
+        "Open Annotate & Fix on Render to mark the missed contours.",
+        "Or choose Refine with Notes to tighten Back (4.12 mm).",
+      ],
+      can_iterate_cad: true,
+      can_resume_workspace: true,
+      needs_setup: false,
+      has_draft_cad: true,
+      prefill_note: "Refine the draft CAD on Back (4.12 mm off).",
+      worst_faces: [{ face: "back", label: "Back", mm: 4.12 }],
+    },
+  };
+
+  assert.deepStrictEqual(cadJobBadge(qaJob), { cls: "b-warn", text: "NEEDS ITERATION" });
+  renderCadJobDetail(qaJob);
+  assert.strictEqual(els.cadFailedBox.hidden, false);
+  assert.strictEqual(els.cadFailedBadge.textContent, "NEEDS ITERATION");
+  assert.ok(els.cadFailedExplanation.textContent.includes("3.45 mm"));
+  assert.ok(els.cadFailedExplanation.textContent.includes("Back (4.12 mm)"));
+  assert.strictEqual(els.cadFailedSteps.children.length, 2);
+  assert.ok(els.cadFailedSteps.children.every(li => li.tagName === "LI"));
+  assert.deepStrictEqual(actionLabels(), [
+    "✏️ Annotate & Fix on Render",
+    "✨ Refine with Notes",
+    "🔁 Switch Model & Continue",
+  ]);
+  assert.strictEqual(els.btnCadFailedPrint.hidden, false);
+
+  // Stage track: stages 0-1 done, stage 2 active + paused, zero error nodes
+  renderCadStageTrack("deviation_audit", "failed", qaJob);
+  assert.ok(stageNodes[0].classList.contains("done"));
+  assert.ok(stageNodes[1].classList.contains("done"));
+  assert.ok(stageNodes[2].classList.contains("active") && stageNodes[2].classList.contains("paused"));
+  assert.ok(stageNodes.every(n => !n.classList.contains("error")));
+
+  // Clicking Annotate & Fix on Render calls openCadAnnotateModal with worst-face prefill
+  const clickAction = (label) => {
+    const btn = findAction(label);
+    return btn.on.click({ currentTarget: btn });
+  };
+  clickAction("✏️ Annotate & Fix on Render");
+  assert.strictEqual(annotateCalls.length, 1);
+  assert.strictEqual(annotateCalls[0].job, qaJob);
+  assert.deepStrictEqual(annotateCalls[0].opts, {
+    preferredImage: "cad_vs_scan_views.png",
+    prefillNotes: "Refine the draft CAD on Back (4.12 mm off).",
+  });
+
+  // Clicking Refine with Notes sets continue mode, opens #cadContextDrawer, prefills #cadNotes
+  document.getElementById("cadNotes").value = "";
+  clickAction("✨ Refine with Notes");
+  assert.strictEqual(cadContinuationMode, "continue");
+  assert.strictEqual(cadContinuationUserPicked, true);
+  assert.strictEqual(els.cadContextDrawer.open, true);
+  assert.strictEqual(els.cadNotes.value, "Refine the draft CAD on Back (4.12 mm off).");
+
+  // Client fallback for qa_deviation (no backend failure_guidance)
+  const qaFallback = { ...qaJob, id: "j_qa_fb", failure_guidance: undefined };
+  assert.deepStrictEqual(cadJobBadge(qaFallback), { cls: "b-warn", text: "NEEDS ITERATION" });
+  renderCadFailureCard(qaFallback);
+  assert.strictEqual(els.cadFailedBadge.textContent, "NEEDS ITERATION");
+  assert.ok(els.cadFailedExplanation.textContent.includes("3.45 mm"));
+  assert.ok(els.cadFailedExplanation.textContent.includes("Back (4.12 mm)"));
+  assert.ok(resolveCadFailureGuidance(qaFallback).prefill_note.includes("Back (4.12 mm off)"));
+
+  // 2. Non-QA client fallbacks: timeout_or_idle, no_stl_produced, auth_or_config
+  const timeoutJob = {
+    id: "j_to",
+    scan_id: "s1",
+    status: "failed",
+    ai_provider: "t3_code",
+    model: "claudeAgent:claude-opus-5-6",
+    error: "Agent timed out after 600s",
+  };
+  renderCadFailureCard(timeoutJob);
+  assert.strictEqual(resolveCadFailureGuidance(timeoutJob).category, "timeout_or_idle");
+  assert.strictEqual(els.cadFailedBadge.textContent, "STOPPED — CAN CONTINUE");
+  assert.deepStrictEqual(actionLabels(), [
+    "▶ Continue from Saved Workspace",
+    "🔁 Switch Model & Continue",
+    "✨ Start Fresh with Notes",
+  ]);
+
+  const noStlJob = {
+    id: "j_nostl",
+    scan_id: "s1",
+    status: "failed",
+    ai_provider: "claude_code",
+    model: "claude-opus-5-6",
+    error: "Agent exited without writing rebuilt_cad_mm.stl (no STL produced)",
+  };
+  renderCadFailureCard(noStlJob);
+  assert.strictEqual(resolveCadFailureGuidance(noStlJob).category, "no_stl_produced");
+  assert.strictEqual(els.cadFailedBadge.textContent, "STOPPED — CAN CONTINUE");
+  assert.deepStrictEqual(actionLabels(), [
+    "▶ Continue from Saved Workspace",
+    "🔁 Switch Model & Continue",
+    "✨ Start Fresh with Notes",
+  ]);
+
+  const authJob = {
+    id: "j_auth",
+    scan_id: "s1",
+    status: "failed",
+    ai_provider: "openai",
+    model: "gpt-5",
+    error: "HTTP 401 unauthorized: invalid API key",
+  };
+  renderCadFailureCard(authJob);
+  assert.strictEqual(resolveCadFailureGuidance(authJob).category, "auth_or_config");
+  assert.strictEqual(els.cadFailedBadge.textContent, "NEEDS SETUP");
+  assert.ok(actionLabels().includes("⚙️ Open Connect AI & CAD"));
+  document.getElementById("cadConnectorsDrawer").open = false;
+  document.getElementById("cadAiProvider").scrolled = 0;
+  els.cadAiProvider.focused = 0;
+  clickAction("⚙️ Open Connect AI & CAD");
+  assert.strictEqual(els.cadConnectorsDrawer.open, true);
+  assert.ok(els.cadAiProvider.scrolled >= 1);
+  assert.ok(els.cadAiProvider.focused >= 1);
+
+  // 3. Switch Model & Continue panel + consent guard + POST flow
+  renderCadFailureCard(qaJob);
+  clickAction("🔁 Switch Model & Continue");
+  await flush();
+  assert.strictEqual(els.cadFailedResumePanel.hidden, false);
+  assert.strictEqual(els.cadFailedResumeModel.value, "codex:gpt-6-luna");
+  assert.notStrictEqual(els.cadFailedResumeModel.value, "claudeAgent:claude-opus-5-6");
+
+  // Consent guard: disabled for CLI providers when code_exec_enabled is false, enabled for ollama
+  cadAgentStatus = { ...cadAgentStatus, code_exec_enabled: false, code_exec_source: "default" };
+  for (const cliProv of ["claude_code", "opencode", "t3_code"]) {
+    els.cadFailedResumeProvider.value = cliProv;
+    els.cadFailedResumeProvider.on.change();
+    await flush();
+    assert.strictEqual(els.btnCadFailedResumeGo.disabled, true, `${cliProv} should be disabled`);
+    assert.strictEqual(els.cadFailedResumeExecNote.hidden, false);
+    assert.ok(els.cadFailedResumeExecNote.textContent.trim().length > 0);
+  }
+  els.cadFailedResumeProvider.value = "ollama";
+  els.cadFailedResumeProvider.on.change();
+  await flush();
+  assert.strictEqual(els.btnCadFailedResumeGo.disabled, false);
+
+  // HTTP 409 / 400 keep card & panel open, show inline error + error toast
+  cadAgentStatus = { ...cadAgentStatus, code_exec_enabled: true, code_exec_source: "consent" };
+  els.cadFailedResumeProvider.value = "t3_code";
+  els.cadFailedResumeProvider.on.change();
+  await flush();
+  els.cadFailedResumeModel.value = "codex:gpt-6-luna";
+  els.cadFailedResumeNote.value = "Tighten back contour";
+
+  for (const errStatus of [409, 400]) {
+    fetchCalls.length = 0;
+    toasts.length = 0;
+    mockFetchResponder = async () => ({
+      ok: false,
+      status: errStatus,
+      statusText: errStatus === 409 ? "Conflict" : "Bad Request",
+      json: async () => ({ detail: `Cannot resume (${errStatus})` }),
+    });
+    await els.btnCadFailedResumeGo.on.click({ currentTarget: els.btnCadFailedResumeGo });
+    assert.strictEqual(fetchCalls.length, 1);
+    assert.strictEqual(fetchCalls[0].method, "POST");
+    assert.strictEqual(fetchCalls[0].url, "/api/cad-agent/jobs/j_qa/resume");
+    assert.deepStrictEqual(Object.keys(fetchCalls[0].body).sort(), ["ai_provider", "model", "notes"]);
+    assert.strictEqual("api_key" in fetchCalls[0].body, false);
+    assert.strictEqual("base_url" in fetchCalls[0].body, false);
+    assert.strictEqual(els.cadFailedBox.hidden, false);
+    assert.strictEqual(els.cadFailedResumePanel.hidden, false);
+    assert.strictEqual(els.cadFailedResumeError.hidden, false);
+    assert.ok(els.cadFailedResumeError.textContent.includes(`Cannot resume (${errStatus})`));
+    assert.ok(toasts.some(t => t.tone === "error"));
+  }
+
+  // HTTP 200 hides card & panel, clears error, schedules poll, emits ok toast
+  toasts.length = 0;
+  timeouts.set.length = 0;
+  mockFetchResponder = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      job_id: "j_qa",
+      ai_provider: "t3_code",
+      model: "codex:gpt-6-luna",
+      resume_count: 1,
+      job: { id: "j_qa", scan_id: "s1", status: "running", stage: "rebuild", resume_count: 1 },
+    }),
+  });
+  await els.btnCadFailedResumeGo.on.click({ currentTarget: els.btnCadFailedResumeGo });
+  assert.strictEqual(els.cadFailedResumeError.hidden, true);
+  assert.strictEqual(els.cadFailedResumePanel.hidden, true);
+  assert.strictEqual(els.cadFailedBox.hidden, true);
+  assert.strictEqual(timeouts.set.length, 1);
+  assert.ok(toasts.some(t => t.title === "Continuing CAD Rebuild" && t.tone === "ok"));
+
+  // 4. Usage-limit isolation (paused usage_limit and 429 fallback)
+  const pausedUsage = {
+    id: "j_ul",
+    scan_id: "s1",
+    status: "paused",
+    pause_reason: "usage_limit",
+    ai_provider: "t3_code",
+    model: "claudeAgent:claude-opus-5-6",
+    usage_limit: { provider: "t3_code", model: "claudeAgent:claude-opus-5-6", message: "Quota hit" },
+  };
+  renderCadJobDetail(pausedUsage);
+  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
+  assert.strictEqual(els.cadFailedBox.hidden, true);
+
+  const fallback429 = {
+    id: "j_429",
+    scan_id: "s1",
+    status: "failed",
+    ai_provider: "openai",
+    error: "HTTP 429 rate limit",
+  };
+  renderCadJobDetail(fallback429);
+  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
+  assert.strictEqual(els.cadFailedBox.hidden, true);
+
+  // 5. XSS safety: raw HTML rendered strictly via textContent
+  const XSS = "<img src=x onerror=alert(1)>";
+  renderCadFailureCard({
+    id: "j_xss",
+    scan_id: "s1",
+    status: "failed",
+    error: `Boom ${XSS}`,
+    failure_guidance: {
+      category: "generic_error",
+      badge: "STOPPED — CAN CONTINUE",
+      headline: `Head ${XSS}`,
+      explanation: `Exp ${XSS}`,
+      steps: [`Step ${XSS}`],
+      can_iterate_cad: false,
+      can_resume_workspace: true,
+    },
+  });
+  assert.strictEqual(els.cadFailedHeadline.textContent, `Head ${XSS}`);
+  assert.strictEqual(els.cadFailedHeadline.innerHTML, "");
+  assert.strictEqual(els.cadFailedExplanation.textContent, `Exp ${XSS}`);
+  assert.strictEqual(els.cadFailedExplanation.innerHTML, "");
+  assert.strictEqual(els.cadFailedSteps.children[0].textContent, `Step ${XSS}`);
+  assert.strictEqual(els.cadFailedSteps.children[0].innerHTML, "");
+  assert.strictEqual(els.cadFailedTechError.textContent, `Boom ${XSS}`);
+  assert.strictEqual(els.cadFailedTechError.innerHTML, "");
+
+  // 6. Reset / hide clears everything
+  renderCadFailureCard(null);
+  assert.strictEqual(els.cadFailedBox.hidden, true);
+  assert.strictEqual(els.cadFailedSteps.children.length, 0);
+  assert.strictEqual(els.cadFailedActions.children.length, 0);
+  assert.strictEqual(els.cadFailedResumeModelChips.children.length, 0);
+  assert.strictEqual(els.cadFailedResumeError.hidden, true);
+  assert.strictEqual(els.cadFailedResumePanel.hidden, true);
+  assert.strictEqual(els.btnCadFailedPrint.hidden, true);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
