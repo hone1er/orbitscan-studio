@@ -1014,6 +1014,7 @@ class HubState:
 
 
 hub = HubState()
+hub.rig._names_path_getter = lambda: SCANS_DIR / "_rig_names.json"
 bonjour = BonjourAdvertiser()
 
 def _compute_scan_coaching(data: Dict, connected_devices: List[Dict]) -> Dict:
@@ -4283,6 +4284,20 @@ def _push_rig_lcd(line1: str, line2: str = "", *, backlight: bool = True, ttl_s:
             pass
 
     loop.create_task(_send())
+
+
+@app.post("/api/rig/rename")
+async def rig_rename(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Assign or clear a friendly display name for the active rig (persisted in Studio + best-effort ESP32 NVS)."""
+    payload = payload or {}
+    if "name" not in payload or isinstance(payload["name"], bool) or (
+        payload["name"] is not None and not isinstance(payload["name"], str)
+    ):
+        raise HTTPException(status_code=400, detail="Provide 'name' as a string (blank to reset).")
+    st = await hub.rig.rename(payload["name"] or "")
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
 
 
 @app.post("/api/rig/display")

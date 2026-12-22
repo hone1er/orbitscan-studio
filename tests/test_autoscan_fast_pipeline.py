@@ -351,3 +351,76 @@ def test_autoscan_default_settle_ms_and_lcd_noop_and_button_trigger_auth(
         hub.rig.elevation_gear_ratio,
         hub.rig.rig_profile,
     ) = prev_rig
+
+
+def test_rig_rename_endpoint_sanitization_persistence_and_esp32_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    prev_rig = (hub.rig.connected, hub.rig.is_simulated, hub.rig.url, hub.rig.hostname, hub.rig.ip, hub.rig.name)
+    try:
+        with TestClient(app) as client:
+            # Invalid non-string/bool payloads rejected with 400
+            assert client.post("/api/rig/rename", json={}).status_code == 400
+            assert client.post("/api/rig/rename", json={"name": True}).status_code == 400
+            assert client.post("/api/rig/rename", json={"name": 123}).status_code == 400
+
+            # Connect simulator, rename with control chars + >40 chars -> sanitized & clamped
+            client.post("/api/rig/connect", json={"url": "mock://simulator"})
+            raw = "  Bench\nXL\t" + ("A" * 50)
+            r = client.post("/api/rig/rename", json={"name": raw})
+            assert r.status_code == 200
+            clean = r.json()["name"]
+            assert "\n" not in clean and "\t" not in clean
+            assert clean.startswith("Bench XL ")
+            assert len(clean) == 40
+
+            # Persists across reconnect via _rig_names.json
+            hub.rig.name = None
+            r2 = client.post("/api/rig/connect", json={"url": "mock://simulator"})
+            assert r2.status_code == 200
+            assert r2.json()["name"] == clean
+
+            # Best-effort push to real ESP32 POST /config without confirm_hardware
+            pushed: List[Dict[str, Any]] = []
+
+            class _FakeResp:
+                status_code = 200
+
+            class _FakeClient:
+                async def post(self, url: str, json: Dict[str, Any], headers: Dict[str, str], timeout: float) -> _FakeResp:
+                    pushed.append({"url": url, "json": json})
+                    return _FakeResp()
+
+            monkeypatch.setattr(hub.rig, "connected", True)
+            monkeypatch.setattr(hub.rig, "is_simulated", False)
+            monkeypatch.setattr(hub.rig, "url", "http://192.0.2.99")
+            monkeypatch.setattr(hub.rig, "hostname", "orbitscan-rig.local")
+            monkeypatch.setattr(hub.rig, "ip", "192.0.2.99")
+            monkeypatch.setattr(hub.rig, "_get_client", lambda: _FakeClient())
+
+            r_real = client.post("/api/rig/rename", json={"name": "Garage XL"})
+            assert r_real.status_code == 200
+            assert r_real.json()["name"] == "Garage XL"
+            assert pushed == [{"url": "http://192.0.2.99/config", "json": {"rig_name": "Garage XL"}}]
+
+            # Blank resets name to None
+            r_clear = client.post("/api/rig/rename", json={"name": "   "})
+            assert r_clear.status_code == 200
+            assert r_clear.json()["name"] is None
+            assert pushed[-1]["json"] == {"rig_name": ""}
+
+        html = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+        for token in ("connRigNameInput", "btnConnSaveRigName", "btnRigRenameInline", "/api/rig/rename"):
+            assert token in html
+    finally:
+        (
+            hub.rig.connected,
+            hub.rig.is_simulated,
+            hub.rig.url,
+            hub.rig.hostname,
+            hub.rig.ip,
+            hub.rig.name,
+        ) = prev_rig

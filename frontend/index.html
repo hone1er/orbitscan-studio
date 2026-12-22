@@ -1699,7 +1699,13 @@
                 <span id="rigSideLcdBadge" class="badge b-a" style="display:none;">LCD 16×2</span>
                 <span id="rigSideHomedBadge" class="badge b-warn" style="display:none;">Home Required</span>
                 <span id="rigSideBtnArmed" class="badge b-pass" style="display:none;">Button Armed ✓</span>
+                <button type="button" id="btnRigRenameInline" class="sm ghost" title="Rename rig">✎ Rename</button>
               </div>
+            </div>
+            <div id="rigRenameInlineRow" class="row" style="display:none;gap:6px;">
+              <input id="rigRenameInlineInput" type="text" maxlength="40" placeholder="Rig name (blank to reset)" aria-label="Rename Rig" />
+              <button type="button" id="btnRigRenameInlineSave" class="sm primary" style="flex:0 0 auto;">Save</button>
+              <button type="button" id="btnRigRenameInlineCancel" class="sm ghost" style="flex:0 0 auto;">Cancel</button>
             </div>
             <div id="rigLcdControlsRow" class="row" style="display:none;gap:6px;">
               <button type="button" id="btnRigLcdBacklight" class="sm ghost" style="flex:1;">LCD Backlight: On</button>
@@ -3188,6 +3194,10 @@
           </div>
           <div id="connRigDetailLine" style="font-size:12px;color:var(--muted);">
             Not connected yet. Auto-discover rigs on your local Wi-Fi or enter an IP / mDNS hostname below.
+          </div>
+          <div class="row" style="gap:6px;margin-top:2px;">
+            <input id="connRigNameInput" type="text" maxlength="40" placeholder="Custom rig name (e.g. Bench XL)" aria-label="Rig Name" />
+            <button type="button" id="btnConnSaveRigName" class="sm" style="flex:0 0 auto;">Rename</button>
           </div>
           <div class="wip-notice">
             <b>Hardware WIP · Not Yet Bench-Tested:</b> Motorized rigs are CAD-verified &amp; simulated, not yet physically bench-tested — always verify voltages and test direction without a phone mounted.
@@ -7223,8 +7233,11 @@
         }
 
         if (connected) {
+          const rigDisplayName = (effRig.name || "").trim();
           badge.className = "status-line online";
-          badge.textContent = effRig.is_simulated ? (isXl ? `● Sim (XL ${ratioStr})` : "● Simulated") : `● ${effRig.motor_type || "ESP32"}${isXl ? " XL" : ""}`;
+          badge.textContent = rigDisplayName
+            ? `● ${rigDisplayName}`
+            : (effRig.is_simulated ? (isXl ? `● Sim (XL ${ratioStr})` : "● Simulated") : `● ${effRig.motor_type || "ESP32"}${isXl ? " XL" : ""}`);
           box.style.display = "flex";
           if (rig) {
             const espDrawer = document.getElementById("esp32Drawer");
@@ -7236,10 +7249,11 @@
           document.getElementById("armSliderVal").textContent = `${Math.round(effRig.arm_deg ?? 25)}°`;
 
           navDot.className = "svc-dot on";
-          navLbl.textContent = effRig.is_simulated ? "Rig (Sim)" : (isXl ? "AutoRig XL" : "Rig Live");
+          navLbl.textContent = rigDisplayName || (effRig.is_simulated ? "Rig (Sim)" : (isXl ? "AutoRig XL" : "Rig Live"));
           physChip.classList.toggle("show", btnReady);
 
           const telParts = [
+            rigDisplayName || null,
             effRig.hostname || effRig.url || (effRig.is_simulated ? "Simulator" : "ESP32"),
             profText,
             effRig.fw_version ? `v${effRig.fw_version}` : null,
@@ -7260,6 +7274,14 @@
           connBtnBadge.className = "badge " + (btnReady ? "b-pass" : "b-muted");
           connBtnBadge.textContent = btnReady ? "GPIO 27 Armed ✓" : "Button Standby";
           connDetailLine.textContent = `Connected: ${telParts.join(" · ")} · Turntable ${Math.round(effRig.turntable_deg ?? 0)}° · Arm ${Math.round(effRig.arm_deg ?? 25)}°`;
+          const connNameInp = document.getElementById("connRigNameInput");
+          if (connNameInp && document.activeElement !== connNameInp) {
+            connNameInp.value = rigDisplayName;
+          }
+          const inlineNameInp = document.getElementById("rigRenameInlineInput");
+          if (inlineNameInp && document.activeElement !== inlineNameInp) {
+            inlineNameInp.value = rigDisplayName;
+          }
         } else {
           badge.className = "status-line";
           badge.textContent = "Offline";
@@ -11439,7 +11461,7 @@
             row.innerHTML = `
               <div style="min-width:0;">
                 <div style="font-weight:700;font-size:12.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                  <span>${escHtml(r.hostname || r.url)}</span>
+                  <span>${escHtml(r.name ? `${r.name} (${r.hostname || r.url})` : (r.hostname || r.url))}</span>
                   ${r.fw_version ? `<span class="badge b-a">v${escHtml(r.fw_version)}</span>` : ""}
                   ${r.button_ready ? `<span class="badge b-pass">Button Ready ✓</span>` : ""}
                 </div>
@@ -11473,6 +11495,70 @@
       const u = document.getElementById("connRigUrlInput").value.trim() || "http://orbitscan-rig.local";
       document.getElementById("rigUrlInput").value = u;
       connectRig(u, e.currentTarget);
+    });
+
+    async function saveRigName(rawName) {
+      try {
+        const res = await fetch("/api/rig/rename", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: String(rawName || "") }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Rename failed", err.detail || res.statusText, "error");
+          return false;
+        }
+        const st = await res.json();
+        renderRigState(st, null);
+        showToast(st.name ? "Rig renamed" : "Rig name reset", st.name || "Using default rig label.", "ok");
+        return true;
+      } catch (err) {
+        showToast("Rename failed", err.message, "error");
+        return false;
+      }
+    }
+
+    document.getElementById("btnConnSaveRigName")?.addEventListener("click", async () => {
+      const inp = document.getElementById("connRigNameInput");
+      if (inp) await saveRigName(inp.value);
+    });
+    document.getElementById("connRigNameInput")?.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        await saveRigName(e.currentTarget.value);
+      }
+    });
+    const rigRenameInlineRow = document.getElementById("rigRenameInlineRow");
+    const rigRenameInlineInput = document.getElementById("rigRenameInlineInput");
+    document.getElementById("btnRigRenameInline")?.addEventListener("click", () => {
+      if (!rigRenameInlineRow || !rigRenameInlineInput) return;
+      const open = rigRenameInlineRow.style.display === "flex";
+      rigRenameInlineRow.style.display = open ? "none" : "flex";
+      if (!open) {
+        rigRenameInlineInput.value = lastRigSnapshot?.name || "";
+        rigRenameInlineInput.focus();
+        rigRenameInlineInput.select();
+      }
+    });
+    document.getElementById("btnRigRenameInlineCancel")?.addEventListener("click", () => {
+      if (rigRenameInlineRow) rigRenameInlineRow.style.display = "none";
+    });
+    document.getElementById("btnRigRenameInlineSave")?.addEventListener("click", async () => {
+      if (!rigRenameInlineInput) return;
+      if (await saveRigName(rigRenameInlineInput.value) && rigRenameInlineRow) {
+        rigRenameInlineRow.style.display = "none";
+      }
+    });
+    rigRenameInlineInput?.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (await saveRigName(e.currentTarget.value) && rigRenameInlineRow) {
+          rigRenameInlineRow.style.display = "none";
+        }
+      } else if (e.key === "Escape") {
+        if (rigRenameInlineRow) rigRenameInlineRow.style.display = "none";
+      }
     });
     document.getElementById("btnConnSimRig").addEventListener("click", (e) => connectRig("mock://simulator", e.currentTarget));
 

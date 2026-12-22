@@ -19,8 +19,11 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import ipaddress
+import json
 import math
 import os
+from pathlib import Path
+import re
 import socket
 import threading
 import time
@@ -102,9 +105,10 @@ class RigNotHomedError(RuntimeError):
 
 
 class RigController:
-    def __init__(self) -> None:
+    def __init__(self, names_path_getter: Optional[Callable[[], Path]] = None) -> None:
         self.url: Optional[str] = None
         self.saved_url: Optional[str] = None
+        self.name: Optional[str] = None
         self.connected: bool = False
         self.is_simulated: bool = False
         self.turntable_deg: float = 0.0
@@ -135,6 +139,8 @@ class RigController:
         self.display_detected: bool = False
         self.display_info: Optional[Dict[str, Any]] = None
 
+        self._names_path_getter: Optional[Callable[[], Path]] = names_path_getter
+        self._names_lock = threading.Lock()
         self._auth_token: Optional[str] = None
         self._auth_token_host: Optional[str] = None
         self._last_handled_seq: int = 0
@@ -146,6 +152,88 @@ class RigController:
         self._monitor_task: Optional[asyncio.Task] = None
         self._button_listeners: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
         self._status_listeners: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
+
+    @staticmethod
+    def _sanitize_rig_name(raw: Any) -> str:
+        if raw is None or isinstance(raw, bool):
+            return ""
+        clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw))
+        clean = re.sub(r"\s+", " ", clean).strip()
+        return clean[:40]
+
+    def _names_path(self) -> Path:
+        if self._names_path_getter is not None:
+            return self._names_path_getter()
+        return Path(__file__).resolve().parent.parent / "scans" / "_rig_names.json"
+
+    def _load_rig_names(self) -> Dict[str, str]:
+        path = self._names_path()
+        try:
+            if not path.is_file():
+                return {}
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return {}
+            out: Dict[str, str] = {}
+            for k, v in data.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    clean_v = self._sanitize_rig_name(v)
+                    if clean_v:
+                        out[k] = clean_v
+            return out
+        except Exception:
+            return {}
+
+    def _save_rig_names(self, names: Dict[str, str]) -> None:
+        path = self._names_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.parent / f".rig_names.{uuid.uuid4().hex[:8]}.tmp"
+            tmp.write_text(json.dumps(names, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    @classmethod
+    def _rig_identity_keys(
+        cls,
+        *,
+        url: Optional[str] = None,
+        hostname: Optional[str] = None,
+        ip: Optional[str] = None,
+        is_simulated: bool = False,
+    ) -> List[str]:
+        if is_simulated or (url and url.startswith("mock://")):
+            return ["simulator"]
+        keys: List[str] = []
+        if hostname:
+            h = _norm_mdns_host(hostname)
+            if h:
+                keys.append(f"hostname:{h}")
+        if url:
+            clean_u = str(url).strip().rstrip("/").lower()
+            if clean_u:
+                keys.append(f"url:{clean_u}")
+        if ip:
+            clean_ip = str(ip).strip().lower()
+            if clean_ip:
+                keys.append(f"ip:{clean_ip}")
+        return keys or ["default"]
+
+    def _lookup_saved_rig_name(
+        self,
+        *,
+        url: Optional[str] = None,
+        hostname: Optional[str] = None,
+        ip: Optional[str] = None,
+        is_simulated: bool = False,
+    ) -> Optional[str]:
+        with self._names_lock:
+            names = self._load_rig_names()
+        for key in self._rig_identity_keys(url=url, hostname=hostname, ip=ip, is_simulated=is_simulated):
+            if key in names:
+                return names[key]
+        return None
 
     def add_button_listener(self, cb: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
         if cb not in self._button_listeners:
@@ -248,6 +336,7 @@ class RigController:
         return {
             "connected": self.connected,
             "url": self.url,
+            "name": self.name,
             "is_simulated": self.is_simulated,
             "turntable_deg": round(self.turntable_deg, 2),
             "arm_deg": round(self.arm_deg, 1),
@@ -342,6 +431,7 @@ class RigController:
             self.pending_action = None
             self.display_detected = False
             self.display_info = None
+            self.name = self._lookup_saved_rig_name(is_simulated=True)
             await self._emit_status_update()
             return self.status_dict()
 
@@ -427,7 +517,16 @@ class RigController:
             self._stop_requested = False
             self.display_detected = False
             self.display_info = None
+            self.name = None
             self._apply_remote_status(data)
+            saved_name = self._lookup_saved_rig_name(
+                url=self.url,
+                hostname=self.hostname,
+                ip=self.ip,
+                is_simulated=False,
+            )
+            if saved_name:
+                self.name = saved_name
             # Initialize sequence baseline to avoid firing stale historical presses on fresh connect
             if self.pending_action is None and self.button_trigger_seq > self._last_handled_seq:
                 self._last_handled_seq = self.button_trigger_seq
@@ -506,6 +605,10 @@ class RigController:
             self.led_mask = int(data["led_mask"])
         if "hostname" in data:
             self.hostname = str(data["hostname"]) if data["hostname"] else None
+        if "rig_name" in data:
+            remote_name = self._sanitize_rig_name(data.get("rig_name"))
+            if remote_name:
+                self.name = remote_name
         if "ip" in data:
             self.ip = str(data["ip"]) if data["ip"] else None
         if "rssi" in data and data["rssi"] is not None:
@@ -571,6 +674,40 @@ class RigController:
             else:
                 self.display_detected = False
                 self.display_info = None
+
+    async def rename(self, name: str) -> Dict[str, Any]:
+        """Set or clear a friendly display name (persisted in Studio and pushed best-effort to ESP32 NVS)."""
+        clean = self._sanitize_rig_name(name)
+        self.name = clean or None
+        keys = self._rig_identity_keys(
+            url=self.url if self.connected else None,
+            hostname=self.hostname if self.connected else None,
+            ip=self.ip if self.connected else None,
+            is_simulated=self.is_simulated if self.connected else False,
+        )
+        with self._names_lock:
+            names = self._load_rig_names()
+            for k in keys:
+                if clean:
+                    names[k] = clean
+                else:
+                    names.pop(k, None)
+            self._save_rig_names(names)
+
+        if self.connected and self.url and not self.is_simulated:
+            try:
+                client = self._get_client()
+                await client.post(
+                    f"{self.url}/config",
+                    json={"rig_name": clean},
+                    headers=self._headers(self.url),
+                    timeout=3.0,
+                )
+            except Exception:
+                pass
+
+        await self._emit_status_update()
+        return self.status_dict()
 
     async def update_config(
         self,
@@ -951,6 +1088,12 @@ class RigController:
                     latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                     discovered.append({
                         "url": probe_url,
+                        "name": self._sanitize_rig_name(data.get("rig_name")) or self._lookup_saved_rig_name(
+                            url=probe_url,
+                            hostname=data.get("hostname"),
+                            ip=data.get("ip"),
+                            is_simulated=False,
+                        ),
                         "hostname": data.get("hostname") or "orbitscan-rig.local",
                         "ip": data.get("ip"),
                         "fw_version": str(data.get("fw_version") or "unknown"),

@@ -1886,14 +1886,17 @@
         const rssiStr = rig.rssi != null ? ` (${rig.rssi} dBm)` : "";
         const xlTag = isXl ? ` · XL ${ratioStr}` : "";
         const manualTag = manualMode ? " · Manual Arm" : "";
-        rigStatusLabel.textContent = rigSimulated
-          ? `Simulated Rig${xlTag}${manualTag}`
-          : `ESP32 Live${xlTag}${rssiStr}${manualTag}`;
+        const customRigName = (rig.name || "").trim();
+        rigStatusLabel.textContent = customRigName
+          ? `${customRigName}${xlTag}${manualTag}`
+          : (rigSimulated
+            ? `Simulated Rig${xlTag}${manualTag}`
+            : `ESP32 Live${xlTag}${rssiStr}${manualTag}`);
         rigBtnArmedPill.classList.toggle("show", btnReady);
         btnRigAutoScan.style.display = "inline-block";
         btnRigTestMobile.style.display = "inline-block";
         btnRigRetry.textContent = "⚡";
-        rigSheetTelemetry.textContent = `Connected: ${rig.hostname || rig.url || "ESP32"} · ${profileLabel}${manualMode ? " · Manual Arm" : (isXl ? (armHomed ? " · Arm Homed ✓" : " · Home Required") : "")}${rig.fw_version ? ` · v${rig.fw_version}` : ""}${rssiStr}${rig.latency_ms != null ? ` · ${Math.round(rig.latency_ms)} ms` : ""}${btnReady ? " · GPIO 27 Armed ✓" : ""}`;
+        rigSheetTelemetry.textContent = `Connected: ${customRigName ? `${customRigName} · ` : ""}${rig.hostname || rig.url || "ESP32"} · ${profileLabel}${manualMode ? " · Manual Arm" : (isXl ? (armHomed ? " · Arm Homed ✓" : " · Home Required") : "")}${rig.fw_version ? ` · v${rig.fw_version}` : ""}${rssiStr}${rig.latency_ms != null ? ` · ${Math.round(rig.latency_ms)} ms` : ""}${btnReady ? " · GPIO 27 Armed ✓" : ""}`;
       } else {
         rigBar.className = "rig-bar offline";
         rigDot.className = "dot warn";

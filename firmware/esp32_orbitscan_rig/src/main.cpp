@@ -204,6 +204,7 @@ static SharedState g_shared = {{0}, {0}, {0}, {0}};
 static String g_wifiSsid;
 static String g_wifiPass;
 static String g_hostname = ORBITSCAN_MDNS_HOST;
+static String g_rigName = "";
 static int    g_motorType = ORBITSCAN_DEFAULT_MOTOR_TYPE;  // 0 = 28BYJ-48, 1 = NEMA17
 static int    g_elevMode = ORBITSCAN_DEFAULT_ELEV_MODE;    // 0 = servo, 1 = stepper (AutoRig XL Planetary NEMA 17)
 static float  g_elevationGearRatio = ORBITSCAN_DEFAULT_ELEVATION_GEAR_RATIO;
@@ -405,6 +406,29 @@ static String htmlEscape(const String& s) {
     else if (c == '\'') out += "&#39;";
     else out += c;
   }
+  return out;
+}
+
+static String sanitizeRigName(String raw) {
+  String out;
+  out.reserve(min((size_t)40, raw.length()));
+  bool prevSpace = true;
+  for (size_t i = 0; i < raw.length() && out.length() < 40; i++) {
+    unsigned char c = (unsigned char)raw[i];
+    if (c < 0x20 || c >= 0x7F) {
+      c = ' ';
+    }
+    if (c == ' ') {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+    } else {
+      out += (char)c;
+      prevSpace = false;
+    }
+  }
+  out.trim();
   return out;
 }
 
@@ -637,7 +661,7 @@ void lcdInit() {
 
   char line2[17];
   snprintf(line2, sizeof(line2), "Booting v%s", FW_VERSION);
-  lcdShowImmediate("OrbitScan Rig", line2);
+  lcdShowImmediate(g_rigName.length() > 0 ? g_rigName.c_str() : "OrbitScan Rig", line2);
 }
 
 static void lcdComposeLocalState(char line1[17], char line2[17]) {
@@ -1322,6 +1346,7 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
     doc["seq"] = seq;
     doc["press_ms"] = pressMs;
     doc["hostname"] = fullHostname();
+  doc["rig_name"] = g_rigName;
     doc["ip"] = currentIpString();
     doc["fw_version"] = FW_VERSION;
 
@@ -1385,6 +1410,7 @@ void loadConfigFromNvs() {
   g_wifiSsid = prefs.getString("wifi_ssid", "");
   g_wifiPass = prefs.getString("wifi_pass", "");
   g_hostname = sanitizeHostname(prefs.getString("hostname", ORBITSCAN_MDNS_HOST));
+  g_rigName = sanitizeRigName(prefs.getString("rig_name", ""));
   String tok = prefs.getString("auth_token", "");
   String cb = normalizeCallbackUrl(prefs.getString("cb_url", ""));
   String origin = prefs.getString("origin", "");
@@ -1442,6 +1468,7 @@ void saveConfigToNvs() {
   prefs.putString("wifi_ssid", g_wifiSsid);
   prefs.putString("wifi_pass", g_wifiPass);
   prefs.putString("hostname", g_hostname);
+  prefs.putString("rig_name", g_rigName);
   prefs.putString("auth_token", tok);
   prefs.putString("cb_url", cb);
   prefs.putString("origin", origin);
@@ -1530,6 +1557,7 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   doc["online"] = true;
   doc["fw_version"] = FW_VERSION;
   doc["hostname"] = fullHostname();
+  doc["rig_name"] = g_rigName;
   doc["motor_type"] = motorTypeName();
   doc["rig_profile"] = rigProfileName();
   doc["elev_mode"] = elevModeName();
@@ -1751,6 +1779,14 @@ void handleConfig() {
     g_armTargetDeg = ARM_PARK_DEG;
     configureElevationPins();
     changed = true;
+  }
+
+  if (doc["rig_name"].is<const char*>()) {
+    String newName = sanitizeRigName(String(doc["rig_name"].as<const char*>()));
+    if (newName != g_rigName) {
+      g_rigName = newName;
+      changed = true;
+    }
   }
 
   if (doc["hostname"].is<const char*>()) {
