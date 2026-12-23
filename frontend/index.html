@@ -1704,7 +1704,7 @@
             </div>
             <div style="font-size:11.5px;color:var(--muted);">Scan with the <b>OrbitScan app</b>, or with iPhone Camera (opens in <b>Safari</b>)</div>
             <img id="qrPhone" alt="iPhone Scanner QR Code" style="max-width:176px;margin:2px auto;" />
-            <div id="qrPairCodeStatus" style="display:none;align-items:center;justify-content:center;gap:6px;font-size:11px;color:var(--muted);margin-top:2px;">
+            <div id="qrPairCodeStatus" data-testid="phone-pair-status" style="display:none;align-items:center;justify-content:center;gap:6px;font-size:11px;color:var(--muted);margin-top:2px;">
               <span id="qrPairCodeNote">1-scan pairing active (2 min)</span>
               <button type="button" id="btnRefreshPairCode" class="ghost sm" style="padding:2px 7px;font-size:10.5px;min-height:24px;">Refresh QR</button>
             </div>
@@ -2005,7 +2005,7 @@
           <div class="next-choices">
             <div class="next-choice">
               <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;">
-                <button type="button" id="btnScanBarPrint" class="sm emerald">🖨 Print this scan</button>
+                <button type="button" id="btnScanBarPrint" class="sm emerald" data-testid="slicer-launch-btn">🖨 Print this scan</button>
                 <select id="scanPrintVersion" aria-label="Model version to print" style="display:none;max-width:165px;"></select>
               </div>
               <span id="scanBarPrintHint">Keeps every detail. Best for figures and sculpted or uneven shapes.</span>
@@ -2234,7 +2234,7 @@
               <span id="meshEditNoticeText"></span>
               <a id="meshEditPreviousLink" style="color:var(--cyan);font-weight:600;" download>Download the earlier edited part</a>
             </div>
-            <div id="viewer3d" class="viewer-box">
+            <div id="viewer3d" class="viewer-box" data-testid="viewport-canvas">
               <svg id="meshEditLoop" class="mesh-edit-loop" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true"><path /></svg>
               <div id="caliperReadout" class="caliper-readout"></div>
               <div class="viewer-hud">
@@ -2807,7 +2807,7 @@
               <code id="cadHandoffCommand" class="ext-code cad-handoff-cmd" hidden></code>
             </div>
 
-            <div id="cadUsageLimitCard" class="cad-usage-limit-card" role="region" aria-label="Usage limit paused — switch model to continue" hidden>
+            <div id="cadUsageLimitCard" class="cad-usage-limit-card" role="region" aria-label="Usage limit paused — switch model to continue" data-testid="cad-action-card" hidden>
               <div class="cad-handoff-head">
                 <span id="cadUsageLimitBadge" class="badge b-warn">USAGE LIMIT REACHED</span>
                 <span id="cadUsageLimitTitle" class="cad-handoff-title"></span>
@@ -2833,7 +2833,7 @@
                 <div id="cadResumeExecNote" class="cad-handoff-note" hidden></div>
                 <div id="cadResumeError" class="cad-inline-error" role="alert" hidden></div>
                 <div class="cad-handoff-actions">
-                  <button type="button" id="btnCadResumeContinue" class="sm emerald">▶ Continue with This Model</button>
+                  <button type="button" id="btnCadResumeContinue" class="sm emerald" data-testid="cad-resume-submit">▶ Continue with This Model</button>
                 </div>
               </div>
             </div>
@@ -3975,7 +3975,7 @@
   </div>
 
   <!-- Projects: the one place to create, open, rename and delete projects -->
-  <div id="projectsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="projectsModalTitle">
+  <div id="projectsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="projectsModalTitle" data-testid="modal-stack">
     <div class="modal-card" style="max-width:960px;width:94vw;max-height:88vh;display:flex;flex-direction:column;">
       <div class="modal-head">
         <div class="row-auto" style="gap:8px;">
