@@ -4,15 +4,19 @@
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <esp_system.h>
 #include <math.h>
+#include <mbedtls/sha256.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "config.h"
 #include "diagnostics.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
+#include "ota_security.h"
 #include "safety_interlocks.h"
 
 WebServer server(80);
@@ -302,6 +306,7 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
 
   doc["online"] = true;
   doc["fw_version"] = FW_VERSION;
+  doc["fw_version_code"] = FW_VERSION_CODE;
   doc["hostname"] = httpApiFullHostname();
   doc["rig_name"] = g_rigName;
   doc["motor_type"] = motorTypeName();
@@ -345,6 +350,14 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   }
   displayObj["sda_pin"] = PIN_LCD_SDA;
   displayObj["scl_pin"] = PIN_LCD_SCL;
+
+  size_t otaPubKeyLen = 0;
+  const uint8_t* otaPubKey = orbitscan::getCompiledOtaPublicKey(&otaPubKeyLen);
+  JsonObject otaObj = doc["ota"].to<JsonObject>();
+  otaObj["enabled"] = (otaPubKey != nullptr && otaPubKeyLen > 0);
+  otaObj["partition"] = diagnosticsRunningPartitionLabel();
+  otaObj["max_image_bytes"] = OTA_MAX_IMAGE_BYTES;
+  otaObj["signing_domain"] = OTA_SIGNING_DOMAIN;
 
   // Never leak studio_callback_url to unauthenticated callers when auth is enabled (or on unauth /status)
   if (includePrivateFields && (!authReq || hasValidAuthHeader())) {
@@ -741,6 +754,261 @@ static void handleDisplay() {
   server.send(200, "application/json", out);
 }
 
+// ===================== SIGNED LAN OTA ENDPOINT (POST /ota) =====================
+struct OtaUploadSession {
+  bool sawUpload = false;
+  bool active = false;
+  bool shaInitialized = false;
+  bool succeeded = false;
+  int errorStatus = 0;
+  char errorMsg[160] = {0};
+  uint32_t bytesWritten = 0;
+  orbitscan::OtaManifest manifest = {};
+  mbedtls_sha256_context shaCtx = {};
+};
+static OtaUploadSession g_ota;
+
+static void otaResetSession() {
+  if (g_ota.shaInitialized) {
+    mbedtls_sha256_free(&g_ota.shaCtx);
+    g_ota.shaInitialized = false;
+  }
+  g_ota.sawUpload = false;
+  g_ota.active = false;
+  g_ota.succeeded = false;
+  g_ota.errorStatus = 0;
+  g_ota.errorMsg[0] = '\0';
+  g_ota.bytesWritten = 0;
+  g_ota.manifest = orbitscan::OtaManifest{};
+}
+
+static void otaFail(int status, const char* msg) {
+  if (g_ota.active) {
+    Update.abort();
+    g_ota.active = false;
+  }
+  if (g_ota.shaInitialized) {
+    mbedtls_sha256_free(&g_ota.shaCtx);
+    g_ota.shaInitialized = false;
+  }
+  if (g_ota.errorStatus == 0) {
+    g_ota.errorStatus = status;
+    strlcpy(g_ota.errorMsg, msg ? msg : "OTA rejected", sizeof(g_ota.errorMsg));
+  }
+  // Never release ELEV_EN during OTA abort/reject so an energized XL arm stays safely held!
+  if (g_interlock.elevMode == 1 && !g_interlock.elevEnHigh) {
+    digitalWrite(PIN_ELEV_EN, LOW);
+  }
+}
+
+static bool parseOtaUint32(const String& raw, uint32_t* outVal) {
+  String s = raw;
+  s.trim();
+  if (s.length() == 0 || s.length() > 10) return false;
+  for (size_t i = 0; i < s.length(); i++) {
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  unsigned long long v = strtoull(s.c_str(), nullptr, 10);
+  if (v > 0xFFFFFFFFULL) return false;
+  *outVal = static_cast<uint32_t>(v);
+  return true;
+}
+
+static orbitscan::InterlockResult evaluateOtaPreflight(orbitscan::OtaManifest* manifestOut) {
+  size_t pubKeyLen = 0;
+  const uint8_t* pubKey = orbitscan::getCompiledOtaPublicKey(&pubKeyLen);
+
+  bool authConfigured = false;
+  bool validAuth = hasValidAuthHeader(&authConfigured);
+  // Require an explicitly configured & verified auth token for OTA (never allow open-LAN OTA!)
+  bool otaAuthed = authConfigured && validAuth;
+
+  String confirmRaw = server.header("X-OrbitScan-Confirm-Hardware");
+  confirmRaw.trim();
+  confirmRaw.toLowerCase();
+  bool confirmed = (confirmRaw == "true" || confirmRaw == "1");
+
+  orbitscan::OtaGateInput gate = {};
+  gate.authenticated = otaAuthed;
+  gate.confirmHardware = confirmed;
+  gate.otaPublicKeyConfigured = (pubKey != nullptr && pubKeyLen > 0);
+  gate.interlock = g_interlock;
+  gate.armParked = orbitscan::isArmParkedForOta(g_interlock, g_armDeg);
+
+  orbitscan::InterlockResult gateRes = orbitscan::canStartOta(gate);
+  if (!gateRes.allowed) return gateRes;
+
+  orbitscan::OtaManifest mf = {};
+  if (!parseOtaUint32(server.header("X-OrbitScan-OTA-Version-Code"), &mf.versionCode)) {
+    return orbitscan::InterlockResult{false, 400, "Missing or invalid X-OrbitScan-OTA-Version-Code header"};
+  }
+  String verStr = server.header("X-OrbitScan-OTA-Version");
+  verStr.trim();
+  strlcpy(mf.versionStr, verStr.c_str(), sizeof(mf.versionStr));
+
+  if (!parseOtaUint32(server.header("X-OrbitScan-OTA-Size"), &mf.imageSize)) {
+    return orbitscan::InterlockResult{false, 400, "Missing or invalid X-OrbitScan-OTA-Size header"};
+  }
+  String shaStr = server.header("X-OrbitScan-OTA-SHA256");
+  shaStr.trim();
+  strlcpy(mf.sha256Hex, shaStr.c_str(), sizeof(mf.sha256Hex));
+
+  String sigStr = server.header("X-OrbitScan-OTA-Signature");
+  sigStr.trim();
+  strlcpy(mf.signatureHex, sigStr.c_str(), sizeof(mf.signatureHex));
+
+  // Verify manifest bounds, anti-rollback, AND ECDSA P-256 signature BEFORE erasing flash!
+  orbitscan::InterlockResult sigRes = orbitscan::verifyOtaManifestSignature(
+      mf,
+      FW_VERSION_CODE,
+      OTA_MAX_IMAGE_BYTES,
+      pubKey,
+      pubKeyLen,
+      orbitscan::verifyEcdsaP256MbedTls);
+  if (!sigRes.allowed) return sigRes;
+
+  if (manifestOut != nullptr) {
+    *manifestOut = mf;
+  }
+  return orbitscan::InterlockResult{true, 200, nullptr};
+}
+
+static void handleOtaUpload() {
+  HTTPUpload& upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    otaResetSession();
+    g_ota.sawUpload = true;
+
+    orbitscan::InterlockResult pre = evaluateOtaPreflight(&g_ota.manifest);
+    if (!pre.allowed) {
+      otaFail(pre.httpStatus, pre.error);
+      return;
+    }
+
+    // Release turntable coils safely before erasing inactive OTA slot (keeps ELEV_EN held!)
+    releaseStepperCoils();
+    lcdShowImmediate("Signed OTA...", g_ota.manifest.versionStr);
+
+    mbedtls_sha256_init(&g_ota.shaCtx);
+    if (mbedtls_sha256_starts_ret(&g_ota.shaCtx, 0) != 0) {
+      mbedtls_sha256_free(&g_ota.shaCtx);
+      otaFail(500, "Failed to initialize SHA-256 context");
+      return;
+    }
+    g_ota.shaInitialized = true;
+
+    if (!Update.begin(g_ota.manifest.imageSize, U_FLASH)) {
+      otaFail(500, "Update.begin failed on inactive OTA partition");
+      return;
+    }
+    g_ota.active = true;
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!g_ota.active) return;
+    diagnosticsFeedWatchdog();
+    if (upload.currentSize > g_ota.manifest.imageSize ||
+        g_ota.bytesWritten > (g_ota.manifest.imageSize - upload.currentSize)) {
+      otaFail(400, "OTA payload exceeded declared X-OrbitScan-OTA-Size");
+      return;
+    }
+    if (mbedtls_sha256_update_ret(&g_ota.shaCtx, upload.buf, upload.currentSize) != 0) {
+      otaFail(500, "SHA-256 update failed during OTA stream");
+      return;
+    }
+    size_t written = Update.write(upload.buf, upload.currentSize);
+    if (written != upload.currentSize) {
+      otaFail(500, "Flash write failed during OTA stream");
+      return;
+    }
+    g_ota.bytesWritten += static_cast<uint32_t>(written);
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (!g_ota.active) return;
+    diagnosticsFeedWatchdog();
+    if (g_ota.bytesWritten != g_ota.manifest.imageSize) {
+      otaFail(400, "OTA byte count mismatch against X-OrbitScan-OTA-Size");
+      return;
+    }
+
+    uint8_t digest[32];
+    if (mbedtls_sha256_finish_ret(&g_ota.shaCtx, digest) != 0) {
+      otaFail(500, "SHA-256 finalization failed");
+      return;
+    }
+    mbedtls_sha256_free(&g_ota.shaCtx);
+    g_ota.shaInitialized = false;
+
+    static const char kHexChars[] = "0123456789abcdef";
+    char actualHex[65];
+    for (int i = 0; i < 32; i++) {
+      actualHex[i * 2] = kHexChars[(digest[i] >> 4) & 0x0F];
+      actualHex[i * 2 + 1] = kHexChars[digest[i] & 0x0F];
+    }
+    actualHex[64] = '\0';
+
+    size_t pubKeyLen = 0;
+    const uint8_t* pubKey = orbitscan::getCompiledOtaPublicKey(&pubKeyLen);
+    orbitscan::InterlockResult finalCheck = orbitscan::verifyOtaImageAndSignature(
+        g_ota.manifest,
+        actualHex,
+        FW_VERSION_CODE,
+        OTA_MAX_IMAGE_BYTES,
+        pubKey,
+        pubKeyLen,
+        orbitscan::verifyEcdsaP256MbedTls);
+    if (!finalCheck.allowed) {
+      otaFail(finalCheck.httpStatus, finalCheck.error);
+      return;
+    }
+
+    if (!Update.end(true)) {
+      otaFail(500, "Update.end failed while activating OTA partition");
+      return;
+    }
+    g_ota.active = false;
+    g_ota.succeeded = true;
+    lcdShowImmediate("OTA Verified!", "Rebooting...");
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    otaFail(400, "OTA upload aborted by client");
+  }
+}
+
+static void handleOtaFinish() {
+  if (!g_ota.sawUpload) {
+    orbitscan::OtaManifest mf = {};
+    orbitscan::InterlockResult pre = evaluateOtaPreflight(&mf);
+    if (!pre.allowed) {
+      sendJsonError(pre.httpStatus, pre.error);
+      return;
+    }
+    sendJsonError(400, "Multipart firmware file upload required on POST /ota");
+    return;
+  }
+
+  if (!g_ota.succeeded) {
+    int code = g_ota.errorStatus != 0 ? g_ota.errorStatus : 400;
+    const char* msg = g_ota.errorMsg[0] != '\0' ? g_ota.errorMsg : "OTA update failed";
+    otaResetSession();
+    sendJsonError(code, msg);
+    return;
+  }
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["rebooting"] = true;
+  resp["version"] = g_ota.manifest.versionStr;
+  resp["version_code"] = g_ota.manifest.versionCode;
+  resp["size"] = g_ota.manifest.imageSize;
+  resp["sha256"] = g_ota.manifest.sha256Hex;
+  otaResetSession();
+
+  sendCorsHeaders(true);
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
+
+  g_pendingReboot = true;
+  g_rebootAtMs = millis() + 1400UL;
+}
+
 // ===================== SOFTAP CAPTIVE PORTAL SETUP UI =====================
 static void handleSetupPage() {
   if (!g_apMode && !requireAuth()) return;
@@ -1067,9 +1335,20 @@ void updateWifiReconnect() {
 }
 
 void httpApiRegisterRoutes() {
-  // Collect auth, CORS, and CSRF headers explicitly for ESP32 WebServer
-  const char* headerKeys[] = {"X-OrbitScan-Token", "Authorization", "Content-Type", "Origin"};
-  server.collectHeaders(headerKeys, 4);
+  // Collect auth, CORS, CSRF, and signed OTA headers explicitly for ESP32 WebServer
+  const char* headerKeys[] = {
+      "X-OrbitScan-Token",
+      "Authorization",
+      "Content-Type",
+      "Origin",
+      "X-OrbitScan-Confirm-Hardware",
+      "X-OrbitScan-OTA-Version-Code",
+      "X-OrbitScan-OTA-Version",
+      "X-OrbitScan-OTA-Size",
+      "X-OrbitScan-OTA-SHA256",
+      "X-OrbitScan-OTA-Signature",
+  };
+  server.collectHeaders(headerKeys, sizeof(headerKeys) / sizeof(headerKeys[0]));
 
   // Core Rig REST API
   server.on("/status", HTTP_GET, handleStatus);
@@ -1082,6 +1361,7 @@ void httpApiRegisterRoutes() {
   server.on("/display", HTTP_POST, handleDisplay);
   server.on("/button/ack", HTTP_POST, handleButtonAck);
   server.on("/config", HTTP_POST, handleConfig);
+  server.on("/ota", HTTP_POST, handleOtaFinish, handleOtaUpload);
 
   // Captive Portal & Web Setup UI
   server.on("/", HTTP_GET, handleSetupPage);

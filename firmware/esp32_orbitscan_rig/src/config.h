@@ -15,10 +15,16 @@
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
+#if __has_include("ota_public_key.h")
+#include "ota_public_key.h"
+#endif
 #endif
 
 #ifndef ORBITSCAN_FW_VERSION
 #define ORBITSCAN_FW_VERSION "0.2.0"
+#endif
+#ifndef ORBITSCAN_FW_VERSION_CODE
+#define ORBITSCAN_FW_VERSION_CODE 200U
 #endif
 #ifndef ORBITSCAN_WIFI_SSID
 #define ORBITSCAN_WIFI_SSID ""
@@ -50,8 +56,14 @@
 
 // ===================== HARDWARE & MECHANICAL CONSTANTS =====================
 static constexpr const char* FW_VERSION = ORBITSCAN_FW_VERSION;
+static constexpr uint32_t FW_VERSION_CODE = ORBITSCAN_FW_VERSION_CODE;
 static constexpr const char* SETUP_AP_SSID = "OrbitScan-Rig-Setup";
 static constexpr uint8_t DNS_PORT = 53;
+
+// Signed LAN OTA constants (min_spiffs.csv dual-slot partition table: 0x1E0000 = 1,966,080 B per slot)
+static constexpr uint32_t OTA_MAX_IMAGE_BYTES = 1966080U;
+static constexpr const char* OTA_SIGNING_DOMAIN = "orbitscan-ota-v1";
+static constexpr float ARM_PARK_TOLERANCE_DEG = 2.0f;
 
 // Task Watchdog timeout (seconds); fed in loop() and long Wi-Fi/portal loops
 static constexpr uint32_t WDT_TIMEOUT_S = 30U;

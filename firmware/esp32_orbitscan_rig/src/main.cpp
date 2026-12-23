@@ -57,10 +57,16 @@ void setup() {
   server.enableDelay(false);
   server.begin();
 
+  // Dual-slot OTA rollback confirmation: only mark the newly booted OTA slot valid
+  // AFTER EN-high boot safety pins, NVS/I2C/Wi-Fi, watchdog, and HTTP server are up!
+  diagnosticsConfirmBootValid();
+
   Serial.printf(
-      "OrbitScan AutoRig v%s ready (motor=%s, elev=%s@%.2f:1, tmc_en=GPIO%d, elev_en=GPIO%d, "
+      "OrbitScan AutoRig v%s (code=%lu, part=%s) ready (motor=%s, elev=%s@%.2f:1, tmc_en=GPIO%d, elev_en=GPIO%d, "
       "home_sw=GPIO%d, btn=GPIO%d, leds=OFF, reset=%s).\n",
       FW_VERSION,
+      static_cast<unsigned long>(FW_VERSION_CODE),
+      diagnosticsRunningPartitionLabel(),
       motorTypeName(),
       elevModeName(),
       g_interlock.elevationGearRatio,

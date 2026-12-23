@@ -1,0 +1,4 @@
+# Local untracked OTA signing keys & compiled public key header
+include/ota_public_key.h
+*.pem
+*.key
