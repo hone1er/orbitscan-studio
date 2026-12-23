@@ -441,7 +441,11 @@ def test_flow_5_phone_pair_status_displays_and_responds_to_api(live_server: Dict
 
         # Sign in via Connections modal to activate live 1-scan pair=1 QR flow
         page.locator("#btnConnectionsModal").click()
-        page.locator("#connApiTokenInput").fill("e2e-demo-token")
+        token_input = page.locator("#connApiTokenInput")
+        if not token_input.is_visible():
+            page.locator("#connAuthDrawer > summary").click()
+        token_input.wait_for(state="visible", timeout=5000)
+        token_input.fill("e2e-demo-token")
         page.locator("#btnSaveApiToken").click()
         page.keyboard.press("Escape")
 
