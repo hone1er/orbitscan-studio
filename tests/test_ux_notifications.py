@@ -303,6 +303,7 @@ def test_reconstruction_worker_emits_recon_complete_and_recon_failed_notificatio
             return self._lines.pop(0) if self._lines else b""
 
     class _FakeProcOk:
+        pid = None
         returncode = 0
         stderr = None
 
@@ -330,7 +331,7 @@ def test_reconstruction_worker_emits_recon_complete_and_recon_failed_notificatio
             "outputs": {},
         }
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec_ok)
+    monkeypatch.setattr(server.process_launcher, "create_async_proc", _fake_exec_ok)
     monkeypatch.setattr(server, "calibrate_and_export_mesh", _fake_calibrate)
 
     server.hub.active_jobs[sid] = dict(session_doc["reconstruction"])
@@ -358,7 +359,7 @@ def test_reconstruction_worker_emits_recon_complete_and_recon_failed_notificatio
     async def _fake_exec_fail(*args, **kwargs):
         raise RuntimeError("RealityKit GPU out of memory")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec_fail)
+    monkeypatch.setattr(server.process_launcher, "create_async_proc", _fake_exec_fail)
     server.hub.active_jobs[sid] = {
         "status": "running",
         "progress": 0.1,

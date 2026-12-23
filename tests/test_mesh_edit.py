@@ -299,9 +299,13 @@ console.log("RIGID_JS_OK");
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
     assert "RIGID_JS_OK" in proc.stdout
 
-    html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert "keepCamera" in html
-    assert "alignedPair" in html
-    assert "preTransform" in html
-    assert "parseRigid4x4" in html
-    assert "shownBox = null;" in html
+    js_src = (
+        (root / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
+        + "\n"
+        + (root / "frontend" / "assets" / "js" / "viewport3d.js").read_text(encoding="utf-8")
+    )
+    assert "keepCamera" in js_src
+    assert "alignedPair" in js_src
+    assert "preTransform" in js_src
+    assert "parseRigid4x4" in js_src
+    assert "shownBox = null;" in js_src
