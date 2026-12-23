@@ -1,0 +1,513 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Safe one-command deploy & drain-aware restart for OrbitScan Studio on macOS / RackMac.
+set -euo pipefail
+
+REPO_DIR="${PWD}"
+PORT="${ORBITSCAN_PORT:-8443}"
+PORT_EXPLICIT=0
+FORCE=0
+SKIP_DRAIN_CHECK=0
+TARGET_SHA=""
+DRY_RUN=0
+LABEL_OVERRIDE=""
+
+usage() {
+  cat <<'EOF'
+Usage: deploy_rackmac.sh [OPTIONS]
+
+Safely deploys and restarts OrbitScan Studio with active-job drain checking,
+clean launchd/process handoff, health verification, and automatic rollback.
+
+Options:
+  --repo-dir <path>      Repository directory (default: $PWD)
+  --port <port>          OrbitScan Studio port (default: 8443 or .env ORBITSCAN_PORT)
+  --target-sha <sha>     Deploy a specific commit/ref instead of fast-forwarding upstream
+  --force                Allow restart even if drain-status reports active jobs
+  --skip-drain-check     Skip drain-status check (requires --force)
+  --label <label>        Override macOS LaunchAgent label
+  --dry-run              Validate repo/environment and print planned steps without changes
+  -h, --help             Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repo-dir)
+      REPO_DIR="${2:?--repo-dir requires a value}"
+      shift 2
+      ;;
+    --port)
+      PORT="${2:?--port requires a value}"
+      PORT_EXPLICIT=1
+      shift 2
+      ;;
+    --target-sha)
+      TARGET_SHA="${2:?--target-sha requires a value}"
+      shift 2
+      ;;
+    --force)
+      FORCE=1
+      shift
+      ;;
+    --skip-drain-check)
+      SKIP_DRAIN_CHECK=1
+      shift
+      ;;
+    --label)
+      LABEL_OVERRIDE="${2:?--label requires a value}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${SKIP_DRAIN_CHECK}" -eq 1 && "${FORCE}" -ne 1 ]]; then
+  echo "ERROR: --skip-drain-check requires --force." >&2
+  exit 2
+fi
+
+if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "ERROR: Invalid port: ${PORT}" >&2
+  exit 2
+fi
+
+if [[ ! -d "${REPO_DIR}" ]]; then
+  echo "ERROR: Repository directory does not exist: ${REPO_DIR}" >&2
+  exit 1
+fi
+
+REPO_DIR="$(cd "${REPO_DIR}" && pwd)"
+
+if ! git -C "${REPO_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "ERROR: Not a git repository: ${REPO_DIR}" >&2
+  exit 1
+fi
+
+ENV_FILE="${REPO_DIR}/.env"
+SCHEME="https"
+if [[ -f "${ENV_FILE}" ]]; then
+  if [[ "${PORT_EXPLICIT}" -eq 0 && -z "${ORBITSCAN_PORT:-}" ]]; then
+    ENV_PORT="$(grep -E '^ORBITSCAN_PORT=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\''' || true)"
+    if [[ -n "${ENV_PORT}" ]]; then
+      PORT="${ENV_PORT}"
+    fi
+  fi
+  ENV_NO_TLS="$(grep -E '^ORBITSCAN_NO_TLS=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\''' | tr '[:upper:]' '[:lower:]' || true)"
+  if [[ "${ENV_NO_TLS}" == "1" || "${ENV_NO_TLS}" == "true" ]]; then
+    SCHEME="http"
+  fi
+fi
+
+BASE_URL="${SCHEME}://127.0.0.1:${PORT}"
+UID_NUM="$(id -u)"
+LA_DIR="${HOME}/Library/LaunchAgents"
+LAUNCH_LABEL=""
+PLIST_PATH=""
+
+if [[ -n "${LABEL_OVERRIDE}" ]]; then
+  LAUNCH_LABEL="${LABEL_OVERRIDE}"
+  if [[ -f "${LA_DIR}/${LAUNCH_LABEL}.plist" ]]; then
+    PLIST_PATH="${LA_DIR}/${LAUNCH_LABEL}.plist"
+  fi
+else
+  for cand in "com.rackmac.orbitscan-studio" "com.orbitscan.studio"; do
+    if [[ -f "${LA_DIR}/${cand}.plist" ]]; then
+      LAUNCH_LABEL="${cand}"
+      PLIST_PATH="${LA_DIR}/${cand}.plist"
+      break
+    fi
+  done
+  if [[ -z "${LAUNCH_LABEL}" ]]; then
+    LAUNCH_LABEL="com.orbitscan.studio"
+  fi
+fi
+
+APP_BUNDLE="/Applications/OrbitScan Studio.app"
+TMP_CURL_CFG=""
+cleanup_tmp() {
+  if [[ -n "${TMP_CURL_CFG}" && -f "${TMP_CURL_CFG}" ]]; then
+    rm -f "${TMP_CURL_CFG}"
+  fi
+}
+trap cleanup_tmp EXIT
+
+# Prepare a 0600 temporary curl config for optional ORBITSCAN_API_TOKEN without exposing it in argv.
+prepare_auth_curl_cfg() {
+  [[ -f "${ENV_FILE}" ]] || return 0
+  TMP_CURL_CFG="$(mktemp /tmp/orbitscan_deploy_curl.XXXXXX)"
+  chmod 600 "${TMP_CURL_CFG}"
+  python3 - "${ENV_FILE}" "${TMP_CURL_CFG}" <<'PY'
+import sys
+from pathlib import Path
+
+env_p, out_p = Path(sys.argv[1]), Path(sys.argv[2])
+tok = ""
+for raw in env_p.read_text(encoding="utf-8", errors="replace").splitlines():
+    s = raw.strip()
+    if s.startswith("ORBITSCAN_API_TOKEN="):
+        tok = raw.split("=", 1)[1].strip().strip('"').strip("'")
+if tok:
+    out_p.write_text(f'header = "X-OrbitScan-Token: {tok}"\n', encoding="utf-8")
+else:
+    out_p.write_text("", encoding="utf-8")
+PY
+}
+
+curl_local() {
+  local url="$1"
+  shift
+  if [[ -n "${TMP_CURL_CFG}" && -s "${TMP_CURL_CFG}" ]]; then
+    curl -ksS --max-time 5 -K "${TMP_CURL_CFG}" "$@" "${url}"
+  else
+    curl -ksS --max-time 5 "$@" "${url}"
+  fi
+}
+
+listener_pid() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -tiTCP:"${PORT}" -sTCP:LISTEN 2>/dev/null | head -n 1 || true
+  fi
+}
+
+parent_app_pid() {
+  local pid="$1"
+  [[ -n "${pid}" ]] || return 0
+  local cur="${pid}"
+  for _ in 1 2 3 4; do
+    local ppid
+    ppid="$(ps -o ppid= -p "${cur}" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "${ppid}" && "${ppid}" != "0" && "${ppid}" != "1" ]] || break
+    local cmd
+    cmd="$(ps -o command= -p "${ppid}" 2>/dev/null || true)"
+    if [[ "${cmd}" == *"OrbitScan Studio.app"* ]]; then
+      echo "${ppid}"
+      return 0
+    fi
+    cur="${ppid}"
+  done
+}
+
+check_drain_status() {
+  local cur_pid
+  cur_pid="$(listener_pid)"
+  if [[ -z "${cur_pid}" ]]; then
+    echo "Drain check: no active listener on port ${PORT} (service stopped)."
+    return 0
+  fi
+
+  local body http_code
+  body="$(mktemp /tmp/orbitscan_drain.XXXXXX)"
+  http_code="$(curl_local "${BASE_URL}/api/ops/drain-status" -o "${body}" -w '%{http_code}' 2>/dev/null || echo "000")"
+  local verdict
+  verdict="$(python3 - "${body}" "${http_code}" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+code = sys.argv[2]
+if code != "200":
+    print(f"ERR:http={code}")
+    sys.exit(0)
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"ERR:json={exc}")
+    sys.exit(0)
+safe = data.get("safe_to_restart") is True
+summary = {
+    "safe_to_restart": safe,
+    "active_reconstructions": data.get("active_reconstructions"),
+    "active_autoscans": data.get("active_autoscans"),
+    "active_cad_jobs": data.get("active_cad_jobs"),
+    "active_pipelines": data.get("active_pipelines"),
+}
+print(("OK:" if safe else "BUSY:") + json.dumps(summary))
+PY
+)"
+  rm -f "${body}"
+
+  case "${verdict}" in
+    OK:*)
+      echo "Drain check PASSED: ${verdict#OK:}"
+      return 0
+      ;;
+    BUSY:*)
+      echo "Drain check BLOCKED (active work in progress): ${verdict#BUSY:}" >&2
+      if [[ "${FORCE}" -eq 1 ]]; then
+        echo "WARNING: --force specified; proceeding despite active jobs." >&2
+        return 0
+      fi
+      return 1
+      ;;
+    *)
+      echo "Drain check FAILED (${verdict#ERR:}) on ${BASE_URL}/api/ops/drain-status." >&2
+      if [[ "${FORCE}" -eq 1 ]]; then
+        echo "WARNING: --force specified; proceeding despite drain check failure." >&2
+        return 0
+      fi
+      return 1
+      ;;
+  esac
+}
+
+sync_dependencies() {
+  local venv_py="${REPO_DIR}/.venv/bin/python"
+  local venv_pip="${REPO_DIR}/.venv/bin/pip"
+  if [[ ! -x "${venv_py}" ]]; then
+    echo "WARNING: ${venv_py} not found; skipping Python dependency sync." >&2
+    return 0
+  fi
+  if command -v uv >/dev/null 2>&1; then
+    echo "Syncing Python dependencies via uv..."
+    uv pip install --python "${venv_py}" -r "${REPO_DIR}/requirements.txt"
+    if [[ -d "${REPO_DIR}/tools/meshkit" ]]; then
+      uv pip install --python "${venv_py}" --no-deps -e "${REPO_DIR}/tools/meshkit"
+    fi
+  elif [[ -x "${venv_pip}" ]]; then
+    echo "Syncing Python dependencies via .venv/bin/pip..."
+    "${venv_pip}" install -r "${REPO_DIR}/requirements.txt"
+    if [[ -d "${REPO_DIR}/tools/meshkit" ]]; then
+      "${venv_pip}" install --no-deps -e "${REPO_DIR}/tools/meshkit"
+    fi
+  else
+    echo "WARNING: Neither uv nor .venv/bin/pip found; skipping dependency sync." >&2
+  fi
+}
+
+stop_running_service() {
+  local pid app_pid
+  pid="$(listener_pid)"
+  app_pid="$(parent_app_pid "${pid}")"
+
+  if [[ -n "${PLIST_PATH}" ]]; then
+    echo "Unloading LaunchAgent ${LAUNCH_LABEL}..."
+    launchctl bootout "gui/${UID_NUM}/${LAUNCH_LABEL}" 2>/dev/null || true
+    for _ in $(seq 1 30); do
+      if ! launchctl print "gui/${UID_NUM}/${LAUNCH_LABEL}" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+
+  pid="$(listener_pid)"
+  if [[ -n "${pid}" ]]; then
+    echo "Sending SIGTERM to listener PID ${pid}..."
+    kill -TERM "${pid}" 2>/dev/null || true
+  fi
+  if [[ -n "${app_pid}" ]] && kill -0 "${app_pid}" 2>/dev/null; then
+    echo "Sending SIGTERM to parent OrbitScan Studio.app PID ${app_pid}..."
+    kill -TERM "${app_pid}" 2>/dev/null || true
+  fi
+
+  local released=0
+  for _ in $(seq 1 30); do
+    if [[ -z "$(listener_pid)" ]]; then
+      released=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [[ "${released}" -ne 1 ]]; then
+    echo "ERROR: Port ${PORT} did not release within 15s (still held by PID $(listener_pid))." >&2
+    return 1
+  fi
+  echo "Port ${PORT} released cleanly."
+}
+
+start_service() {
+  if [[ -n "${PLIST_PATH}" ]]; then
+    echo "Bootstrapping LaunchAgent ${LAUNCH_LABEL} (${PLIST_PATH})..."
+    launchctl bootstrap "gui/${UID_NUM}" "${PLIST_PATH}"
+    launchctl kickstart -k "gui/${UID_NUM}/${LAUNCH_LABEL}"
+  elif [[ -d "${APP_BUNDLE}" ]]; then
+    echo "No LaunchAgent plist found; falling back to ${APP_BUNDLE} via open -W (bounded check)..."
+    open -W "${APP_BUNDLE}" >/dev/null 2>&1 &
+  else
+    echo "ERROR: No LaunchAgent plist (${LA_DIR}/${LAUNCH_LABEL}.plist) and no ${APP_BUNDLE} found." >&2
+    return 1
+  fi
+}
+
+verify_live_service() {
+  local old_pid="$1"
+  local new_pid=""
+  local healthy=0
+  for _ in $(seq 1 50); do
+    new_pid="$(listener_pid)"
+    if [[ -n "${new_pid}" ]]; then
+      if [[ -n "${old_pid}" && "${new_pid}" == "${old_pid}" ]]; then
+        sleep 0.5
+        continue
+      fi
+      local health_body health_code
+      health_body="$(mktemp /tmp/orbitscan_health.XXXXXX)"
+      health_code="$(curl -ksS --max-time 2 -o "${health_body}" -w '%{http_code}' "${BASE_URL}/api/health" 2>/dev/null || echo "000")"
+      local ok_flag
+      ok_flag="$(python3 - "${health_body}" "${health_code}" <<'PY'
+import json, sys
+from pathlib import Path
+if sys.argv[2] != "200":
+    print("no")
+    sys.exit(0)
+try:
+    d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    print("yes" if d.get("ok") is True else "no")
+except Exception:
+    print("no")
+PY
+)"
+      rm -f "${health_body}"
+      if [[ "${ok_flag}" == "yes" ]]; then
+        healthy=1
+        break
+      fi
+    fi
+    sleep 0.5
+  done
+
+  if [[ "${healthy}" -ne 1 ]]; then
+    echo "ERROR: Service failed health verification on ${BASE_URL}/api/health (old_pid=${old_pid:-none}, new_pid=${new_pid:-none})." >&2
+    return 1
+  fi
+
+  local pub_code
+  pub_code="$(curl -ksS --max-time 5 -o /dev/null -w '%{http_code}' "${BASE_URL}/api/config/public" 2>/dev/null || echo "000")"
+  if [[ "${pub_code}" != "200" ]]; then
+    echo "ERROR: ${BASE_URL}/api/config/public returned HTTP ${pub_code}." >&2
+    return 1
+  fi
+
+  echo "Verified live server: PID ${new_pid} (previous: ${old_pid:-none}), /api/health=200 (ok=true), /api/config/public=200."
+
+  if command -v dns-sd >/dev/null 2>&1; then
+    local bonjour_ok
+    bonjour_ok="$(python3 - <<'PY'
+import subprocess
+try:
+    proc = subprocess.Popen(
+        ["dns-sd", "-B", "_orbitscan._tcp", "local."],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            out, _ = proc.communicate(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+    print("yes" if "_orbitscan._tcp" in (out or "") and "Add" in (out or "") else "timeout")
+except Exception:
+    print("err")
+PY
+)"
+    if [[ "${bonjour_ok}" == "yes" ]]; then
+      echo "Bonjour check OK: _orbitscan._tcp advertised on local."
+    else
+      echo "WARNING: Bonjour browse (_orbitscan._tcp local.) timed out or saw no Add record (best-effort)." >&2
+    fi
+  fi
+}
+
+# --- Preflight ---
+DIRTY_STATUS="$(git -C "${REPO_DIR}" status --porcelain)"
+OLD_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
+OLD_BRANCH="$(git -C "${REPO_DIR}" symbolic-ref --short -q HEAD || true)"
+OLD_PID="$(listener_pid)"
+prepare_auth_curl_cfg
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "[DRY-RUN] Repository: ${REPO_DIR}"
+  echo "[DRY-RUN] Current SHA: ${OLD_SHA} (branch: ${OLD_BRANCH:-detached})"
+  if [[ -n "${DIRTY_STATUS}" ]]; then
+    echo "[DRY-RUN] Git working tree: DIRTY (live deploy would refuse)"
+  else
+    echo "[DRY-RUN] Git working tree: clean"
+  fi
+  echo "[DRY-RUN] Target URL: ${BASE_URL} (port ${PORT}, listener PID: ${OLD_PID:-none})"
+  echo "[DRY-RUN] LaunchAgent: ${LAUNCH_LABEL} (plist: ${PLIST_PATH:-not installed})"
+  if [[ "${SKIP_DRAIN_CHECK}" -eq 1 ]]; then
+    echo "[DRY-RUN] Drain check: skipped (--skip-drain-check --force)"
+  else
+    check_drain_status || echo "[DRY-RUN] Drain check would block live restart without --force."
+  fi
+  if [[ -n "${TARGET_SHA}" ]]; then
+    echo "[DRY-RUN] Planned git step: fetch origin + checkout ${TARGET_SHA}"
+  else
+    echo "[DRY-RUN] Planned git step: fetch origin + merge --ff-only"
+  fi
+  echo "[DRY-RUN] Planned steps: sync deps -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, Bonjour -> rollback to ${OLD_SHA} on failure."
+  exit 0
+fi
+
+if [[ -n "${DIRTY_STATUS}" ]]; then
+  echo "ERROR: Working tree in ${REPO_DIR} is dirty. Commit or stash changes before deploying." >&2
+  exit 1
+fi
+
+if [[ "${SKIP_DRAIN_CHECK}" -eq 0 ]]; then
+  check_drain_status
+else
+  echo "WARNING: Skipping drain-status check (--skip-drain-check --force)." >&2
+fi
+
+CODE_UPDATED=0
+rollback() {
+  local rc=$?
+  if [[ "${CODE_UPDATED}" -eq 1 ]]; then
+    echo "ERROR: Deploy failed (exit ${rc}); rolling back to ${OLD_SHA}..." >&2
+    if [[ -n "${OLD_BRANCH}" ]]; then
+      git -C "${REPO_DIR}" checkout "${OLD_BRANCH}" >/dev/null 2>&1 || true
+      git -C "${REPO_DIR}" reset --hard "${OLD_SHA}" >/dev/null 2>&1 || true
+    else
+      git -C "${REPO_DIR}" checkout --detach "${OLD_SHA}" >/dev/null 2>&1 || true
+    fi
+    sync_dependencies || true
+    stop_running_service || true
+    start_service || true
+    verify_live_service "" || echo "ERROR: Rollback health verification also failed; manual inspection required." >&2
+  fi
+  cleanup_tmp
+  exit "${rc}"
+}
+trap rollback ERR
+
+echo "Updating repository from ${OLD_SHA}..."
+git -C "${REPO_DIR}" fetch --prune origin
+if [[ -n "${TARGET_SHA}" ]]; then
+  if [[ -n "${OLD_BRANCH}" ]] && git -C "${REPO_DIR}" merge-base --is-ancestor HEAD "${TARGET_SHA}" 2>/dev/null; then
+    git -C "${REPO_DIR}" merge --ff-only "${TARGET_SHA}"
+  else
+    git -C "${REPO_DIR}" checkout --detach "${TARGET_SHA}"
+  fi
+else
+  UPSTREAM="$(git -C "${REPO_DIR}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo "origin/main")"
+  git -C "${REPO_DIR}" merge --ff-only "${UPSTREAM}"
+fi
+CODE_UPDATED=1
+NEW_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
+echo "Checked out ${NEW_SHA}."
+
+sync_dependencies
+stop_running_service
+start_service
+verify_live_service "${OLD_PID}"
+
+trap cleanup_tmp EXIT
+echo "Deploy succeeded: ${OLD_SHA} -> ${NEW_SHA}."

@@ -23,10 +23,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
@@ -42,17 +42,21 @@ jobs:
       - name: Run Ruff linter
         run: ruff check backend tests cad tools extensions docs/wiring bin
 
+      - name: Verify version parity
+        run: python3 tools/check_version_parity.py
+
       - name: Run Pytest suite
         run: pytest -v
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
 
-      - name: Validate inline frontend JavaScript
+      - name: Validate frontend JavaScript (inline, modules & assets)
         run: |
           python3 - <<'PY'
+          import os
           import re
           import subprocess
           import tempfile
@@ -69,15 +73,33 @@ jobs:
               if not p.exists():
                   continue
               html = p.read_text(encoding="utf-8")
-              scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.S | re.I)
-              for idx, src in enumerate(scripts):
+              scripts = re.findall(
+                  r"<script(?![^>]*\bsrc=)([^>]*)>(.*?)</script>",
+                  html,
+                  flags=re.S | re.I,
+              )
+              for idx, (attrs, src) in enumerate(scripts):
                   if not src.strip():
                       continue
-                  with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tmp:
+                  is_module = bool(re.search(r'\btype\s*=\s*["\']?module\b', attrs, flags=re.I))
+                  suffix = ".mjs" if is_module else ".js"
+                  with tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False, encoding="utf-8") as tmp:
                       tmp.write(src)
                       tmp_path = tmp.name
-                  subprocess.run(["node", "--check", tmp_path], check=True)
-                  print(f"OK: {page} script block #{idx + 1}")
+                  try:
+                      subprocess.run(["node", "--check", tmp_path], check=True)
+                  finally:
+                      os.unlink(tmp_path)
+                  kind = "module" if is_module else "script"
+                  print(f"OK: {page} {kind} block #{idx + 1}")
+
+          assets_dir = Path("frontend/assets")
+          if assets_dir.is_dir():
+              for asset in sorted(list(assets_dir.rglob("*.js")) + list(assets_dir.rglob("*.mjs"))):
+                  if "vendor" in asset.parts:
+                      continue
+                  subprocess.run(["node", "--check", str(asset)], check=True)
+                  print(f"OK: {asset.as_posix()}")
           PY
 
   pii-and-secret-hygiene:
@@ -86,7 +108,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Scan tracked files for leaked personal paths, secrets & private keys
         run: |
