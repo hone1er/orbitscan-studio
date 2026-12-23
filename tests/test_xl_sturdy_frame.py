@@ -131,8 +131,9 @@ def test_cable_route_and_clips_clear_the_platter() -> None:
 
 
 def test_rear_collar_clears_m4_sockets_cradles_mg20_and_has_zero_overhang() -> None:
-    """Collar 14 must clear a Ø12 mm socket at all 4 M4 bolts on 04b, bridge the 51 mm MG17-G20
-    gearbox to cradle the 42.3×42.3 mm NEMA 17 body, and print flat with 0.0 mm² unsupported overhang.
+    """Collar 14 must be a stiff closed 360° box with minimal local M4 nut bays (+ wrench access),
+    a tighter 42.6×42.6 mm NEMA 17 cradle past the 51 mm MG17-G20 gearbox, 4-way rear cable
+    clearance slots, zero collision with 04b/gearmotor, and 0.0 mm² unsupported overhang.
     """
     collar_asm, collar_print = xg.build_xl_nema17_rear_collar()
     assert collar_print.status() == m3d.Error.NoError
@@ -140,27 +141,45 @@ def test_rear_collar_clears_m4_sockets_cradles_mg20_and_has_zero_overhang() -> N
     height_z = float(bb[5] - bb[2])
     assert height_z >= 72.0 and height_z > X["gearbox_len"] + 20.0
 
-    # 1. Ø12 mm (r = 6.0 mm) socket/nut clearance column above the flange at all 4 M4 bolt locations
+    # 1. Local M4 nut + washer clearance (r = 4.60 mm, Z_p = 7.05..17.9 mm) directly over all 4 holes
+    #    plus open outer side access slot for sliding in a nut / 7 mm wrench.
     cb_x = X["collar_bolt_x"]
     cb_dz = X["collar_bolt_dz"]
     for bx in (-cb_x, cb_x):
+        sgn_x = 1.0 if bx > 0.0 else -1.0
         for by in (-cb_dz, cb_dz):
-            socket_col = m3d.Manifold.cylinder(80.0 - 6.6, 6.0, 6.0, quality=36).translate([bx, by, 6.6])
-            assert _vol(socket_col, collar_print) == pytest.approx(0.0, abs=1e-6), f"Socket blocked at ({bx}, {by})"
+            nut_col = m3d.Manifold.cylinder(10.8, 4.60, 4.60, quality=36).translate([bx, by, 7.05])
+            assert _vol(nut_col, collar_print) == pytest.approx(0.0, abs=1e-6), f"Nut bay blocked at ({bx}, {by})"
+            side_slot = m3d.Manifold.cube([9.0, 8.8, 10.6], center=True).translate([bx + sgn_x * 4.5, by, 12.4])
+            assert _vol(side_slot, collar_print) == pytest.approx(0.0, abs=1e-6), f"Wrench access blocked at ({bx}, {by})"
 
-    # 2. Inner motor-cradle pocket at Z_p = 62 mm clears 42.3×42.3 mm and engages within 43.6×43.6 mm
+    # 2. Continuous 360° closed box perimeter at Z_p = 35 mm and Z_p = 54 mm (all 4 corners solid!)
+    for z_ring in (35.0, 54.0):
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                corner_probe = m3d.Manifold.cube([3.0, 3.0, 3.0], center=True).translate([sx * 24.0, sy * 24.0, z_ring])
+                assert _vol(corner_probe, collar_print) > 25.0, f"Closed box corner open at ({sx},{sy}, z={z_ring})"
+
+    # 3. Tighter inner motor-cradle pocket at Z_p = 62 mm clears 42.3×42.3 mm and engages within 42.8×42.8 mm
     motor_423 = m3d.Manifold.cube([42.3, 42.3, 10.0], center=True).translate([0.0, 0.0, 62.0])
-    motor_436 = m3d.Manifold.cube([43.6, 43.6, 10.0], center=True).translate([0.0, 0.0, 62.0])
+    motor_428 = m3d.Manifold.cube([42.8, 42.8, 10.0], center=True).translate([0.0, 0.0, 62.0])
     assert _vol(motor_423, collar_print) == pytest.approx(0.0, abs=1e-6)
-    assert _vol(motor_436, collar_print) > 100.0
+    assert _vol(motor_428, collar_print) > 50.0
 
-    # 3. Zero collision with assembled MG17-G20 tilt gearmotor and already-printed 04b tower
+    # 4. 4-way rear cable clearance slots (14 × 10 × 14 mm probe clears Z_p = 60..74 mm on all 4 faces)
+    cable_pos_x = m3d.Manifold.cube([10.0, 14.0, 14.0], center=True).translate([24.5, 0.0, 67.0])
+    for ang in (0.0, 90.0, 180.0, 270.0):
+        assert _vol(cable_pos_x.rotate([0.0, 0.0, ang]), collar_print) == pytest.approx(0.0, abs=1e-6), (
+            f"Cable slot blocked at angle {ang}°"
+        )
+
+    # 5. Zero collision with assembled MG17-G20 tilt gearmotor and already-printed 04b tower
     tower_asm = xg.build_xl_tower_stepper_pg()[0]
     assert _vol(collar_asm, tower_asm) == pytest.approx(0.0, abs=1e-6)
     for name, part in xg.xl_tilt_gearmotor().items():
         assert _vol(collar_asm, part) == pytest.approx(0.0, abs=1e-6), f"Collar hits gearmotor {name}"
 
-    # 4. Watertight single-body mesh with 0.0 mm² unsupported overhang (z > 0.25 and nz < -0.75)
+    # 6. Watertight single-body mesh with 0.0 mm² unsupported overhang (z > 0.25 and nz < -0.75)
     mm = collar_print.to_mesh()
     tm = trimesh.Trimesh(
         vertices=np.asarray(mm.vert_properties[:, :3], dtype=np.float64),

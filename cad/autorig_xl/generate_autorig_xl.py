@@ -768,51 +768,48 @@ def build_xl_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 14_xl: Heavy-duty Bolted Rear Support Cradle & Trim Collar for the coaxial 42.3×42.3 mm
-    Planetary NEMA 17 (`STEPPERONLINE MG17-G20`: both `17HS19-1684S-MG20` L=48 mm and
-    `17HS15-1584S-MG20` L=39 mm) on `04b_xl_tower_stepper_pg`.
+    """Part 14_xl: Stiffened Closed-Box Rear Support Cradle for the coaxial 42.3×42.3 mm
+    Planetary NEMA 17 (`STEPPERONLINE MG17-G20`: both `17HS15-1584S-MG20` L=39 mm and
+    `17HS19-1684S-MG20` L=48 mm) on `04b_xl_tower_stepper_pg`.
 
-    Bolts to the existing 4× M4 tower holes at (X=±28, Z=135±18) with full open socket/nut
-    clearance (≥8.5 mm radial / Ø17 mm clear column to Z=∞ around every M4 bolt), bridges the
-    full 51.0 mm MG17-G20 planetary gearbox + silver adapter flange with center relief channels,
-    and cradles 23.0 mm of the square 42.3×42.3 mm NEMA 17 body behind a self-supporting 45°
-    lead-in ramp. Prints flat on its flange face (0.0 mm² unsupported overhang!).
+    Double-checked dimensions:
+    - Existing tower `04b`: 4× M4 thru-holes at `(X=±28.0, Z=135.0±18.0)`, mounting face `Y=-310.2`.
+    - `MG17-G20` gearbox: `51.0 mm` long (`Z_p = 0..51.0`), 42 mm square silver adapter flange.
+    - NEMA 17 body (`L=39 mm` / `L=48 mm`): `42.0 mm` nominal (`42.3 mm` max) square.
+    - DIN 934 M4 hex nut (`7.0 mm` AF, `8.08 mm` AC) + M4 flat washer (`Ø9.0 mm`).
+
+    Design improvements over v1:
+    - Continuous 360° closed square outer sleeve (`54.0 × 54.0 mm`) with 4 external stiffening spines
+      (`r_spine = 30.5 mm`, 45° top bevel at `Z_p = 56.0 mm`) for dramatically higher torsional/bending stiffness.
+    - Tighter slip-fit: `42.60 × 42.60 mm` (`±21.30 mm`) motor cradle and `43.00 × 43.00 mm` (`±21.50 mm`)
+      gearbox bore, keeping 4 centerline relief channels (`12 mm` wide, `r_relief = 22.8 mm`) for the side plug/flange.
+    - Minimal local M4 nut bays (`r_nut = 4.65 mm`, `Z_p = 7.0..18.0 mm`) directly over each bolt with
+      open outward side access for a wrench and 50°-steep self-supporting roofs (`0.0000 mm²` overhang).
+    - 4-way open-top rear cable clearance U-slots (`16.0 mm` wide, `Z_p = 58.0..74.0 mm`) centered on
+      all 4 faces so leads/connectors exit cleanly in any 90° motor mounting orientation.
     """
     z_piv = XL_PARAMS["pivot_z"]
-    y_mount = -XL_PARAMS["stepper_tower_outer_y"] - 0.2  # -310.2 (+0.2mm clear of 04b outer face!)
+    y_mount = -XL_PARAMS["stepper_tower_outer_y"] - 0.2  # -310.2 (+0.2 mm clear of 04b outer face!)
     cb_x = XL_PARAMS["collar_bolt_x"]                    # 28.0 (100% compatible with already-printed 04b)
     cb_dz = XL_PARAMS["collar_bolt_dz"]                  # 18.0
 
     gb_len = XL_PARAMS["gearbox_len"]                    # 51.0 mm (MG17-G20 gearbox)
     depth = gb_len + 23.0                                # 74.0 mm (51 mm gearbox + 23 mm NEMA 17 cradle)
-    flange_t = 6.5
+    flange_t = 7.0
 
-    r_gb = 22.4                                          # ±22.4 mm (44.8×44.8 mm gearbox / flange pass-through)
-    r_motor = 21.55                                      # ±21.55 mm (43.1×43.1 mm slip-fit on 42.3 mm NEMA 17)
-    r_out = 27.6                                         # ±27.6 mm outer wall face (5.2 mm gearbox / 6.05 mm motor wall)
-    r_spine = 31.1                                       # ±31.1 mm (+3.5 mm external stiffening spine)
+    r_gb = 21.50                                         # ±21.50 mm (43.00×43.00 mm snug gearbox pass-through)
+    r_motor = 21.30                                      # ±21.30 mm (42.60×42.60 mm tighter slip-fit on 42.0–42.3 mm motor)
+    r_out = 27.0                                         # ±27.0 mm closed 54×54 mm outer box (5.5–5.7 mm wall)
+    r_spine = 30.5                                       # ±30.5 mm (+3.5 mm external stiffening spine)
     z_ramp0 = 50.0                                       # 45° self-supporting lead-in ramp start
-    z_ramp1 = z_ramp0 + (r_gb - r_motor)                 # 50.85 mm
+    z_ramp1 = z_ramp0 + (r_gb - r_motor)                 # 50.20 mm
 
-    # 1. Mounting flange on Z_p = 0..6.5 (72×52, r=8 corners concentric with M4 bolts at (±28, ±18))
+    # 1. Mounting flange (72×52, r=8 corners) unified with continuous 360° closed square sleeve (54×54, r=3 corners)
     flange_blank = compact.rounded_rect_prism(72.0, 52.0, flange_t, r=8.0, z0=0.0, segs=8)
-    flange_opening = m3d.Manifold.cube([2.0 * r_gb, 2.0 * r_gb, flange_t + 4.0], center=True).translate(
-        [0.0, 0.0, flange_t / 2.0]
-    )
-    flange = flange_blank - flange_opening
+    sleeve_outer = compact.rounded_rect_prism(2.0 * r_out, 2.0 * r_out, depth, r=3.0, z0=0.0, segs=6)
 
-    # 2. Four straight bolt-clearing cradle walls + external centerline stiffening spines (0.0 mm² overhang!)
-    wall_prof = m3d.CrossSection([
-        [
-            (r_gb, 0.0),
-            (r_out, 0.0),
-            (r_out, depth),
-            (r_motor, depth),
-            (r_motor, z_ramp1),
-            (r_gb, z_ramp0),
-        ]
-    ])
-    spine_z_top = 70.0
+    # 2. Four external centerline stiffening spines (stop cleanly at Z_p=56.0 below cable slots; 45° top bevel)
+    spine_z_top = 56.0
     spine_bevel = r_spine - r_out  # 3.5 mm -> exact 45° top bevel
     spine_prof = m3d.CrossSection([
         [
@@ -824,34 +821,42 @@ def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
         ]
     ])
 
-    def _make_wall_and_spine(wall_width: float, spine_width: float, angle_z_deg: float) -> m3d.Manifold:
-        wall_m = (
-            m3d.Manifold.extrude(wall_prof, wall_width)
-            .translate([0.0, 0.0, -wall_width / 2.0])
-            .rotate([90.0, 0.0, 0.0])
-        )
-        spine_m = (
+    def _make_spine(spine_width: float, angle_z_deg: float) -> m3d.Manifold:
+        return (
             m3d.Manifold.extrude(spine_prof, spine_width)
             .translate([0.0, 0.0, -spine_width / 2.0])
             .rotate([90.0, 0.0, 0.0])
+            .rotate([0.0, 0.0, angle_z_deg])
         )
-        return (wall_m + spine_m).rotate([0.0, 0.0, angle_z_deg])
 
-    # Left/Right (±X_p): 19.0 mm wall (Y_p in [-9.5, +9.5]) + 9.0 mm spine -> ≥8.5 mm clear of (±28, ±18)
-    # Top/Bottom (±Y_p): 36.0 mm wall (X_p in [-18.0, +18.0]) + 10.0 mm spine -> ≥10.9 mm clear of (±28, ±18)
     body = compact.union_all([
-        flange,
-        _make_wall_and_spine(19.0, 9.0, 0.0),
-        _make_wall_and_spine(19.0, 9.0, 180.0),
-        _make_wall_and_spine(36.0, 10.0, 90.0),
-        _make_wall_and_spine(36.0, 10.0, 270.0),
+        flange_blank,
+        sleeve_outer,
+        _make_spine(10.0, 0.0),
+        _make_spine(10.0, 180.0),
+        _make_spine(12.0, 90.0),
+        _make_spine(12.0, 270.0),
     ])
 
-    # 3. Inner center vertical relief channels (12 mm wide × 1.2 mm extra-deep, Z_p=0..49, 45° taper 49..51.05)
-    #    Clears MG17-G20 cylindrical barrel, silver adapter flange, 4 flange bolts & side rubber plug in any orientation!
-    r_relief = r_gb + 1.2
+    # 3. Stepped inner square bore: 43.0×43.0 (Z_p=0..50.0) -> 45° ramp (50.0..50.2) -> 42.6×42.6 (50.2..74.0)
+    cuts: List[m3d.Manifold] = [
+        m3d.Manifold.cube([2.0 * r_gb, 2.0 * r_gb, z_ramp0 + 1.0], center=True).translate(
+            [0.0, 0.0, (z_ramp0 - 1.0) / 2.0]
+        ),
+        m3d.Manifold.cube([2.0 * r_motor, 2.0 * r_motor, depth - z_ramp0 + 2.0], center=True).translate(
+            [0.0, 0.0, (z_ramp0 + depth + 2.0) / 2.0]
+        ),
+    ]
+    # Exact 45° square ramp transition (hull of bottom & top square slabs)
+    ramp_bot = m3d.Manifold.cube([2.0 * r_gb, 2.0 * r_gb, 0.05], center=True).translate([0.0, 0.0, z_ramp0])
+    ramp_top = m3d.Manifold.cube([2.0 * r_motor, 2.0 * r_motor, 0.05], center=True).translate([0.0, 0.0, z_ramp1])
+    cuts.append((ramp_bot + ramp_top).hull())
+
+    # 4. Inner center vertical relief channels (12 mm wide, r_relief=22.8 mm, Z_p=0..49.0, 45° top taper 49.0..50.5)
+    #    Clears MG17-G20 silver adapter flange bumps & side rubber plug in any 90° orientation.
+    r_relief = 22.8
     z_rel_top = 49.0
-    z_rel_end = z_rel_top + (r_relief - r_motor)  # 51.05 mm (exact 45° self-supporting top taper)
+    z_rel_end = z_rel_top + (r_relief - r_motor)  # 50.50 mm (exact 45° self-supporting top taper)
     relief_prof = m3d.CrossSection([
         [
             (r_motor - 2.0, -1.0),
@@ -867,12 +872,68 @@ def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
         .translate([0.0, 0.0, -relief_w / 2.0])
         .rotate([90.0, 0.0, 0.0])
     )
-    cuts: List[m3d.Manifold] = [relief_base.rotate([0.0, 0.0, ang]) for ang in (0.0, 90.0, 180.0, 270.0)]
+    cuts.extend(relief_base.rotate([0.0, 0.0, ang]) for ang in (0.0, 90.0, 180.0, 270.0))
 
-    # 4. 4× M4 thru-holes (r = 2.20 mm) at (±28.0, ±18.0) matching 04b
+    # 5. Minimal local M4 nut bays (Z_p=7.0..18.0 mm) directly over each bolt + open outer side access
+    #    for a 7 mm wrench + 50°-steep self-supporting roof (Z_p=18.0..23.58 -> nz=-0.640, 0.0 mm² overhang!).
+    r_nut = 4.65  # Ø9.3 mm clears DIN 934 M4 nut (8.08 mm AC) AND Ø9.0 mm M4 flat washer
+    z_nut_bot = flange_t
+    z_nut_top = 18.0
+    nut_h = z_nut_top - z_nut_bot
+    roof_h = 1.2 * r_nut  # 5.58 mm -> 50.2° from horizontal
+    slot_len = 12.0
+    ov = 0.02
+    r_roof_bot = r_nut + ov / 1.2
+    roof_tri_prof = m3d.CrossSection([[(-r_roof_bot, z_nut_top - ov), (r_roof_bot, z_nut_top - ov), (0.0, z_nut_top + roof_h)]])
+    # Extrude in local +Z, rotate so extrusion runs along +X, spanning X in [0, slot_len]
+    slot_roof_pos = (
+        m3d.Manifold.extrude(roof_tri_prof, slot_len)
+        .rotate([90.0, 0.0, 0.0])
+        .rotate([0.0, 0.0, 90.0])
+    )
     for bx in (-cb_x, cb_x):
+        sgn_x = 1.0 if bx > 0.0 else -1.0
         for by in (-cb_dz, cb_dz):
-            cuts.append(m3d.Manifold.cylinder(12.0, 2.20, 2.20, quality=24).translate([bx, by, -1.0]))
+            # Vertical M4 thru-hole
+            cuts.append(m3d.Manifold.cylinder(flange_t + 4.0, 2.20, 2.20, quality=24).translate([bx, by, -1.0]))
+            # Cylindrical nut bay + 50° conical roof (exact radius r_nut at z_nut_top, zero lip!)
+            cuts.append(m3d.Manifold.cylinder(nut_h, r_nut, r_nut, quality=32).translate([bx, by, z_nut_bot]))
+            cuts.append(m3d.Manifold.cylinder(roof_h + ov, r_roof_bot, 0.01, quality=32).translate([bx, by, z_nut_top - ov]))
+            # Outward side-access slot for slipping in nut/wrench + 50° gable roof
+            cx_slot = bx + sgn_x * (slot_len / 2.0)
+            cuts.append(
+                m3d.Manifold.cube([slot_len, 2.0 * r_nut, nut_h], center=True).translate(
+                    [cx_slot, by, (z_nut_bot + z_nut_top) / 2.0]
+                )
+            )
+            if sgn_x > 0.0:
+                cuts.append(slot_roof_pos.translate([bx, by, 0.0]))
+            else:
+                cuts.append(slot_roof_pos.rotate([0.0, 0.0, 180.0]).translate([bx, by, 0.0]))
+
+    # 6. Four open-top rear cable clearance U-slots (16.0 mm wide, Z_p=58.0..74.0 mm, 2 mm 45° bottom corners)
+    #    Keeps unbroken 360° closed ring at Z_p=50.2..58.0 and stiff L-corners at Z_p=58.0..74.0.
+    slot_w = 16.0
+    slot_hw = slot_w / 2.0
+    slot_z0 = 58.0
+    slot_ch = 2.0
+    cable_prof = m3d.CrossSection([
+        [
+            (-slot_hw + slot_ch, slot_z0),
+            (slot_hw - slot_ch, slot_z0),
+            (slot_hw, slot_z0 + slot_ch),
+            (slot_hw, depth + 2.0),
+            (-slot_hw, depth + 2.0),
+            (-slot_hw, slot_z0 + slot_ch),
+        ]
+    ])
+    cable_slot_pos_x = (
+        m3d.Manifold.extrude(cable_prof, 14.0)
+        .rotate([90.0, 0.0, 0.0])
+        .rotate([0.0, 0.0, 90.0])
+        .translate([18.0, 0.0, 0.0])
+    )
+    cuts.extend(cable_slot_pos_x.rotate([0.0, 0.0, ang]) for ang in (0.0, 90.0, 180.0, 270.0))
 
     collar_print = body - compact.union_all(cuts)
     # Assemble extending in -Y from Y = -310.2 to -384.2 centered at (X=0, Z=135.0)
