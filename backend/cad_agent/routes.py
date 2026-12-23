@@ -179,24 +179,31 @@ async def api_cad_agent_save_config(payload: Dict[str, Any] = Body(...)) -> Dict
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            # Security #146.5: if provider or base_url changes, clear stored key unless a fresh key is supplied now!
+            # Security #146.5 + host-bound credentials: if provider or base_url changes, clear stored key
+            # unless a fresh key is supplied now, and pop any saved entry for `ai_provider` bound to a different URL!
             provider_or_host_changed = (ai_provider != old_provider) or (validated_url != old_base_url)
             new_key_input = payload.get("api_key")
             provider_creds = dict(cur.get("provider_credentials") or {})
+            existing_cred_entry = provider_creds.get(ai_provider)
+            existing_bound_url = (
+                str(existing_cred_entry.get("base_url") or "").strip().rstrip("/")
+                if isinstance(existing_cred_entry, dict)
+                else ""
+            )
             if payload.get("clear_api_key") is True:
                 eff_api_key = ""
                 provider_creds.pop(ai_provider, None)
             elif isinstance(new_key_input, str) and new_key_input.strip():
                 eff_api_key = new_key_input.strip()
-                provider_creds[ai_provider] = eff_api_key
+                provider_creds[ai_provider] = {"api_key": eff_api_key, "base_url": validated_url}
             elif provider_or_host_changed:
                 eff_api_key = ""
-                if ai_provider == old_provider:
+                if validated_url != existing_bound_url:
                     provider_creds.pop(ai_provider, None)
             else:
                 eff_api_key = str(cur.get("api_key") or "")
                 if eff_api_key:
-                    provider_creds[ai_provider] = eff_api_key
+                    provider_creds[ai_provider] = {"api_key": eff_api_key, "base_url": validated_url}
 
             raw_cad_adapter = payload.get("cad_adapter")
             if raw_cad_adapter is None or str(raw_cad_adapter).strip() == "":

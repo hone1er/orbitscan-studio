@@ -133,6 +133,13 @@ def _collect_runtime_secret_literals() -> Tuple[str, ...]:
             cfg = _load_raw_config()
             if isinstance(cfg, dict):
                 _add(cfg.get("api_key"))
+                raw_creds = cfg.get("provider_credentials")
+                if isinstance(raw_creds, dict):
+                    for cred_val in raw_creds.values():
+                        if isinstance(cred_val, dict):
+                            _add(cred_val.get("api_key"))
+                        elif isinstance(cred_val, str):
+                            _add(cred_val)
     except Exception:
         pass
 

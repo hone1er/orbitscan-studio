@@ -569,8 +569,8 @@ def test_select_auto_fallback_target_rejects_all_6_cross_boundary_pairs() -> Non
             "auto_fallback_max_usd": 5.0,
             "auto_fallback_allowlist": [{"provider": tgt, "model": ""}],
             "provider_credentials": {
-                "anthropic": "dummy-anth-key-01",
-                "openai": "dummy-oai-key-02",
+                "anthropic": {"api_key": "dummy-anth-key-01", "base_url": "https://api.anthropic.com"},
+                "openai": {"api_key": "dummy-oai-key-02", "base_url": "https://api.openai.com/v1"},
             },
         }
         target, reason = providers.select_auto_fallback_target(
@@ -590,7 +590,10 @@ def test_auto_fallback_key_isolation_cap1_and_spend_cap() -> None:
     cfg_no_oai_key: Dict[str, Any] = {
         "ai_provider": "anthropic",
         "api_key": "dummy-anth-key-01",
-        "provider_credentials": {"anthropic": "dummy-anth-key-01"},
+        "base_url": "https://api.anthropic.com",
+        "provider_credentials": {
+            "anthropic": {"api_key": "dummy-anth-key-01", "base_url": "https://api.anthropic.com"},
+        },
         "allow_auto_fallback": True,
         "auto_fallback_max_usd": 5.0,
         "auto_fallback_allowlist": [{"provider": "openai", "model": "gpt-4o"}],
@@ -605,14 +608,14 @@ def test_auto_fallback_key_isolation_cap1_and_spend_cap() -> None:
     )
     assert target is None
     assert reason == "unconfigured_provider:openai"
-    assert providers._resolve_provider_saved_credential(cfg_no_oai_key, "openai") == ""
+    assert providers._resolve_provider_saved_credential(cfg_no_oai_key, "openai") == ("", "")
 
-    # When openai has its own saved credential, target gets strictly openai's key
+    # When openai has its own host-bound saved credential, target gets strictly openai's key and URL
     cfg_both_keys: Dict[str, Any] = {
         **cfg_no_oai_key,
         "provider_credentials": {
-            "anthropic": "dummy-anth-key-01",
-            "openai": "dummy-oai-key-02",
+            "anthropic": {"api_key": "dummy-anth-key-01", "base_url": "https://api.anthropic.com"},
+            "openai": {"api_key": "dummy-oai-key-02", "base_url": "https://api.openai.com/v1"},
         },
     }
     target, reason = providers.select_auto_fallback_target(
@@ -680,8 +683,8 @@ async def test_handle_usage_limit_or_auto_fallback_end_to_end_consent_and_cap1(
         "base_url": "https://api.anthropic.com",
         "api_key": "dummy-anth-key-01",
         "provider_credentials": {
-            "anthropic": "dummy-anth-key-01",
-            "openai": "dummy-oai-key-02",
+            "anthropic": {"api_key": "dummy-anth-key-01", "base_url": "https://api.anthropic.com"},
+            "openai": {"api_key": "dummy-oai-key-02", "base_url": "https://api.openai.com/v1"},
         },
         "cad_adapter": "openscad",
         "cad_settings": {},
@@ -783,3 +786,301 @@ async def test_handle_usage_limit_or_auto_fallback_end_to_end_consent_and_cap1(
     assert job["pause_reason"] == "usage_limit"
     assert diag.compute_job_ui_state(job) == "usage_limit_paused"
     assert any("auto_fallback_cap_reached" in line for line in job["log"])
+
+
+# ---------------------------------------------------------------------------
+# 6. Soren Security Audit Regressions (Host-Bound Creds, Spend Cap, Redaction)
+# ---------------------------------------------------------------------------
+
+
+def test_cross_host_exfiltration_path_a_custom_openai_bound_url_and_legacy_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Path A: Inactive custom_openai credential stays bound to its proxy URL and NEVER leaks to api.openai.com;
+    legacy bare-string credentials without a bound base_url are refused.
+    """
+    _reset_cad_jobs(monkeypatch, tmp_path)
+    monkeypatch.setattr(providers, "validate_outbound_url", lambda url, allow_loopback=False: url)
+
+    # 1. Bound proxy credential resolves strictly to its own proxy URL (never api.openai.com)
+    cfg_bound = {
+        "ai_provider": "anthropic",
+        "base_url": "https://api.anthropic.com",
+        "api_key": "dummy-anth-key-01",
+        "provider_credentials": {
+            "anthropic": {"api_key": "dummy-anth-key-01", "base_url": "https://api.anthropic.com"},
+            "custom_openai": {
+                "api_key": "dummy-proxy-secret-99",
+                "base_url": "https://proxy-a.example.com/v1",
+            },
+        },
+        "allow_auto_fallback": True,
+        "auto_fallback_max_usd": 5.0,
+        "auto_fallback_allowlist": [{"provider": "custom_openai", "model": "gpt-4o"}],
+    }
+    target, reason = providers.select_auto_fallback_target(
+        {"auto_fallback_attempts": 0},
+        cfg_bound,
+        source_provider="anthropic",
+        source_model="claude-sonnet-5-6",
+        cad_adapter="openscad",
+        cad_settings={},
+    )
+    assert reason == "ok"
+    assert target is not None
+    assert target["api_key"] == "dummy-proxy-secret-99"
+    assert target["base_url"] == "https://proxy-a.example.com/v1"
+    assert "api.openai.com" not in target["base_url"]
+
+    # 2. Legacy unbound bare-string credential MUST NOT be used or sent to default api.openai.com
+    cfg_legacy = {
+        "ai_provider": "anthropic",
+        "base_url": "https://api.anthropic.com",
+        "api_key": "dummy-anth-key-01",
+        "provider_credentials": {
+            "custom_openai": "dummy-legacy-proxy-secret-77",
+        },
+        "allow_auto_fallback": True,
+        "auto_fallback_max_usd": 5.0,
+        "auto_fallback_allowlist": [{"provider": "custom_openai", "model": "gpt-4o"}],
+    }
+    target_leg, reason_leg = providers.select_auto_fallback_target(
+        {"auto_fallback_attempts": 0},
+        cfg_legacy,
+        source_provider="anthropic",
+        source_model="claude-sonnet-5-6",
+        cad_adapter="openscad",
+        cad_settings={},
+    )
+    assert target_leg is None
+    assert reason_leg == "unconfigured_provider:custom_openai"
+    assert providers._resolve_provider_saved_credential(cfg_legacy, "custom_openai") == ("", "")
+
+    # 3. On disk, _load_raw_config drops legacy bare strings in provider_credentials
+    (tmp_path / "scans" / "_cad_agent_config.json").write_text(json.dumps(cfg_legacy), encoding="utf-8")
+    loaded = cad_agent._load_raw_config()
+    assert "custom_openai" not in loaded["provider_credentials"]
+
+
+def test_cross_host_exfiltration_path_b_switching_custom_openai_hosts_pops_old_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Path B: custom_openai hostA -> switch to openai -> switch back to custom_openai hostB omitting api_key
+    MUST pop hostA's saved credential so hostA's secret is never reused against hostB.
+    """
+    _reset_cad_jobs(monkeypatch, tmp_path)
+    monkeypatch.setattr(providers, "validate_outbound_url", lambda url, allow_loopback=False: url)
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "master-secret-wave4b-host-bind")
+    master_hdr = {"X-OrbitScan-Token": "master-secret-wave4b-host-bind"}
+    client = TestClient(server.app, client=("127.0.0.1", 50000))
+
+    # Step 1: Save custom_openai on hostA with keyA
+    r1 = client.post(
+        "/api/cad-agent/config",
+        headers=master_hdr,
+        json={
+            "ai_provider": "custom_openai",
+            "model": "gpt-4o",
+            "base_url": "https://host-a.example.com/v1",
+            "api_key": "dummy-host-a-secret-11",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    raw1 = cad_agent._load_raw_config()
+    assert raw1["provider_credentials"]["custom_openai"] == {
+        "api_key": "dummy-host-a-secret-11",
+        "base_url": "https://host-a.example.com/v1",
+    }
+
+    # Step 2: Switch to openai with keyB
+    r2 = client.post(
+        "/api/cad-agent/config",
+        headers=master_hdr,
+        json={
+            "ai_provider": "openai",
+            "model": "gpt-4o",
+            "api_key": "dummy-openai-secret-22",
+        },
+    )
+    assert r2.status_code == 200, r2.text
+    raw2 = cad_agent._load_raw_config()
+    assert raw2["provider_credentials"]["custom_openai"]["base_url"] == "https://host-a.example.com/v1"
+    assert raw2["provider_credentials"]["openai"]["api_key"] == "dummy-openai-secret-22"
+
+    # Step 3: Switch back to custom_openai on hostB WITHOUT api_key -> MUST pop hostA key!
+    r3 = client.post(
+        "/api/cad-agent/config",
+        headers=master_hdr,
+        json={
+            "ai_provider": "custom_openai",
+            "model": "gpt-4o",
+            "base_url": "https://host-b.example.com/v1",
+        },
+    )
+    assert r3.status_code == 200, r3.text
+    raw3 = cad_agent._load_raw_config()
+    assert raw3["api_key"] == ""
+    assert "custom_openai" not in raw3["provider_credentials"]
+    assert providers._resolve_provider_saved_credential(raw3, "custom_openai") == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_spend_cap_not_bypassed_after_billed_attempt_when_retry_raises_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attempt 1 billed 0.80 USD + Attempt 2 raises HTTP 429 before resp.json():
+    cost_usd MUST remain 0.80 (not overwritten to None/unavailable) and refuse max_usd=0.50 fallback.
+    """
+    job: Dict[str, Any] = {"id": "cad_spend_retry", "auto_fallback_attempts": 0}
+    # Simulate attempt 1 billed at 0.80 USD
+    diag.record_job_usage_telemetry(
+        job,
+        provider_id="anthropic",
+        model="claude-sonnet-5-6",
+        input_tokens=100_000,
+        output_tokens=33_333,
+        elapsed_seconds=2.5,
+        reported_cost_usd=0.80,
+    )
+    assert job["usage_telemetry"]["cost_usd"] == 0.80
+    assert job["usage_telemetry"]["cost_source"] == "estimated_usd"
+    assert job["usage_telemetry"]["calls"] == 1
+
+    # Attempt 2 raises _UsageLimitError before receiving a response
+    async def _fail_429(**_kwargs: Any) -> str:
+        raise diag._UsageLimitError("HTTP 429 rate limit", provider="anthropic", model="claude-sonnet-5-6")
+
+    monkeypatch.setattr(cad_agent, "_call_ai_provider_for_cad_script", _fail_429)
+    with pytest.raises(diag._UsageLimitError):
+        await runners._invoke_ai_with_usage(
+            job,
+            provider_id="anthropic",
+            model="claude-sonnet-5-6",
+            base_url="https://api.anthropic.com",
+            api_key="dummy-anth-key-01",
+            system_prompt="sys",
+            user_prompt="usr",
+        )
+
+    # Prior billed cost MUST stay intact (only elapsed_seconds updated)
+    assert job["usage_telemetry"]["cost_usd"] == 0.80
+    assert job["usage_telemetry"]["cost_source"] == "estimated_usd"
+    assert job["usage_telemetry"]["calls"] == 1
+    assert job["usage_telemetry"]["elapsed_seconds"] >= 2.5
+
+    cfg = {
+        "ai_provider": "anthropic",
+        "base_url": "https://api.anthropic.com",
+        "api_key": "dummy-anth-key-01",
+        "provider_credentials": {
+            "anthropic": {"api_key": "dummy-anth-key-01", "base_url": "https://api.anthropic.com"},
+            "openai": {"api_key": "dummy-oai-key-02", "base_url": "https://api.openai.com/v1"},
+        },
+        "allow_auto_fallback": True,
+        "auto_fallback_allowlist": [{"provider": "openai", "model": "gpt-4o"}],
+        "auto_fallback_max_usd": 0.50,
+    }
+    target, reason = providers.select_auto_fallback_target(
+        job,
+        cfg,
+        source_provider="anthropic",
+        source_model="claude-sonnet-5-6",
+        cad_adapter="openscad",
+        cad_settings={},
+    )
+    assert target is None
+    assert reason == "spend_cap_exceeded"
+
+
+def test_unpriced_cloud_provider_fails_closed_when_billed_calls_nonzero() -> None:
+    """Paid cloud job with billed calls >= 1 and cost_usd=None fails closed with spend_cap_unverifiable;
+    zero prior billed calls (calls == 0) still permits fallback.
+    """
+    cfg = {
+        "ai_provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": "dummy-or-key-01",
+        "provider_credentials": {
+            "openrouter": {"api_key": "dummy-or-key-01", "base_url": "https://openrouter.ai/api/v1"},
+            "openai": {"api_key": "dummy-oai-key-02", "base_url": "https://api.openai.com/v1"},
+        },
+        "allow_auto_fallback": True,
+        "auto_fallback_allowlist": [{"provider": "openai", "model": "gpt-4o"}],
+        "auto_fallback_max_usd": 2.0,
+    }
+
+    # Unpriced cloud spend after >= 1 completed call -> fail closed
+    job_billed_unpriced = {
+        "auto_fallback_attempts": 0,
+        "usage_telemetry": {
+            "input_tokens": 5000,
+            "output_tokens": 1200,
+            "total_tokens": 6200,
+            "elapsed_seconds": 4.0,
+            "cost_usd": None,
+            "cost_source": "unavailable",
+            "calls": 1,
+        },
+    }
+    t_block, r_block = providers.select_auto_fallback_target(
+        job_billed_unpriced,
+        cfg,
+        source_provider="openrouter",
+        source_model="anthropic/claude-sonnet-4.6",
+        cad_adapter="openscad",
+        cad_settings={},
+    )
+    assert t_block is None
+    assert r_block == "spend_cap_unverifiable"
+
+    # Zero prior billed calls (e.g. attempt 1 hit 429 before any billed response) -> allowed
+    job_zero_calls = {
+        "auto_fallback_attempts": 0,
+        "usage_telemetry": {
+            "input_tokens": None,
+            "output_tokens": None,
+            "total_tokens": None,
+            "elapsed_seconds": 0.4,
+            "cost_usd": None,
+            "cost_source": "unavailable",
+            "calls": 0,
+        },
+    }
+    t_ok, r_ok = providers.select_auto_fallback_target(
+        job_zero_calls,
+        cfg,
+        source_provider="openrouter",
+        source_model="anthropic/claude-sonnet-4.6",
+        cad_adapter="openscad",
+        cad_settings={},
+    )
+    assert r_ok == "ok"
+    assert t_ok is not None
+    assert t_ok["provider"] == "openai"
+
+
+def test_saved_fallback_key_in_provider_credentials_redacted_from_failure_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unprefixed saved fallback keys inside provider_credentials MUST be redacted from failure guidance."""
+    _reset_cad_jobs(monkeypatch, tmp_path)
+    unprefixed_fallback_secret = "unprefixedFallbackToken99887766"
+    cfg = {
+        "ai_provider": "anthropic",
+        "model": "claude-sonnet-5-6",
+        "base_url": "https://api.anthropic.com",
+        "api_key": "activePrimarySecret11223344",
+        "provider_credentials": {
+            "anthropic": {"api_key": "activePrimarySecret11223344", "base_url": "https://api.anthropic.com"},
+            "openai": {"api_key": unprefixed_fallback_secret, "base_url": "https://api.openai.com/v1"},
+        },
+    }
+    (tmp_path / "scans" / "_cad_agent_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    guidance = diag._build_failure_guidance(
+        {"id": "cad_redact_fb"},
+        error_text=f"Upstream gateway rejected credential {unprefixed_fallback_secret} during retry",
+    )
+    dumped = json.dumps(guidance)
+    assert unprefixed_fallback_secret not in dumped
+    assert "[redacted]" in dumped

@@ -543,31 +543,63 @@ def _parse_auto_fallback_max_usd(raw: Any) -> float:
     return round(val, 4)
 
 
-def _resolve_provider_saved_credential(cfg: Dict[str, Any], target_provider: str) -> str:
-    """Resolve ONLY the target provider's own saved API key — NEVER forward another provider's key."""
+def _resolve_provider_saved_credential(cfg: Dict[str, Any], target_provider: str) -> Tuple[str, str]:
+    """Resolve ONLY the target provider's own host-bound ``(api_key, bound_base_url)``.
+
+    NEVER forwards another provider's key and NEVER returns a legacy unbound bare-string
+    credential against a default/different host.
+    """
     target_pid = str(target_provider or "").strip().lower()
     spec = PROVIDER_SPECS.get(target_pid)
-    if spec is None or not spec.requires_api_key:
-        return ""
+    if spec is None:
+        return "", ""
+    if not spec.requires_api_key:
+        try:
+            return "", _resolve_provider_saved_base_url(cfg, target_pid)
+        except ValueError:
+            return "", ""
+
     creds = cfg.get("provider_credentials")
     if isinstance(creds, dict):
         saved = creds.get(target_pid)
-        if isinstance(saved, str) and saved.strip():
-            return saved.strip()
+        if isinstance(saved, dict):
+            ckey = str(saved.get("api_key") or "").strip()
+            curl_raw = str(saved.get("base_url") or "").strip()
+            if ckey and curl_raw:
+                try:
+                    bound_url = _validate_provider_url(target_pid, curl_raw)
+                except ValueError:
+                    return "", ""
+                if bound_url:
+                    return ckey, bound_url
+        # Legacy bare strings in provider_credentials have no bound base_url: refuse to use them!
+
     active_pid = str(cfg.get("ai_provider") or "").strip().lower()
     if target_pid == active_pid:
         active_key = str(cfg.get("api_key") or "").strip()
         if active_key:
-            return active_key
-    return ""
+            try:
+                bound_url = _validate_provider_url(target_pid, str(cfg.get("base_url") or ""))
+            except ValueError:
+                return "", ""
+            if bound_url:
+                return active_key, bound_url
+    return "", ""
 
 
 def _resolve_provider_saved_base_url(cfg: Dict[str, Any], target_provider: str) -> str:
-    """Resolve ONLY the target provider's own saved or default base URL — NEVER forward another provider's host."""
+    """Resolve ONLY the target provider's own host-bound or default base URL — NEVER forward another provider's host."""
     target_pid = str(target_provider or "").strip().lower()
     spec = PROVIDER_SPECS.get(target_pid)
     if spec is None:
         return ""
+    creds = cfg.get("provider_credentials")
+    if isinstance(creds, dict):
+        saved = creds.get(target_pid)
+        if isinstance(saved, dict):
+            curl_raw = str(saved.get("base_url") or "").strip()
+            if curl_raw:
+                return _validate_provider_url(target_pid, curl_raw)
     active_pid = str(cfg.get("ai_provider") or "").strip().lower()
     if target_pid == active_pid:
         return _validate_provider_url(target_pid, str(cfg.get("base_url") or ""))
@@ -588,9 +620,10 @@ def select_auto_fallback_target(
     Enforces ALL hard security & cost invariants:
     1. Opt-in only (``allow_auto_fallback is True``; OFF by default).
     2. Cap at 1 automatic fallback per job (``auto_fallback_attempts < 1``).
-    3. Spend cap guard (accumulated ``usage_telemetry.cost_usd`` < ``auto_fallback_max_usd``).
+    3. Spend cap guard (accumulated ``usage_telemetry.cost_usd`` < ``auto_fallback_max_usd``;
+       fails closed with ``spend_cap_unverifiable`` when paid cloud calls > 0 have ``cost_usd=None``).
     4. Strict trust-boundary preservation (``local``, ``cloud``, ``host_cli`` NEVER crossed).
-    5. Configured-only targets with strict per-provider credential & host isolation + adapter compatibility.
+    5. Configured-only targets with strict per-provider host-bound credential isolation + adapter compatibility.
     6. Fresh fail-closed per-target scan-photo consent via ``_resolve_resume_scan_photo_consent``.
     """
     if cfg.get("allow_auto_fallback") is not True:
@@ -613,9 +646,14 @@ def select_auto_fallback_target(
 
     telemetry = job.get("usage_telemetry") if isinstance(job.get("usage_telemetry"), dict) else {}
     raw_cost = telemetry.get("cost_usd")
+    raw_calls = telemetry.get("calls")
+    billed_calls = int(raw_calls) if isinstance(raw_calls, int) and not isinstance(raw_calls, bool) and raw_calls > 0 else 0
+    cost_source = str(telemetry.get("cost_source") or "").strip().lower()
     if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) and math.isfinite(float(raw_cost)):
         if float(raw_cost) >= max_usd and src_boundary != "local":
             return None, "spend_cap_exceeded"
+    elif src_boundary == "cloud" and billed_calls > 0 and (raw_cost is None or cost_source == "unavailable"):
+        return None, "spend_cap_unverifiable"
     if src_boundary == "cloud" and max_usd <= 0.0:
         return None, "spend_cap_exceeded"
 
@@ -656,9 +694,9 @@ def select_auto_fallback_target(
                 last_rejection = f"cli_not_installed:{tgt_pid}"
                 continue
 
-        # Cloud guard: strictly target provider's OWN saved credential (never forward source key!)
-        tgt_api_key = _resolve_provider_saved_credential(cfg, tgt_pid)
-        if spec.requires_api_key and not tgt_api_key:
+        # Cloud guard: strictly target provider's OWN host-bound saved credential
+        tgt_api_key, bound_base_url = _resolve_provider_saved_credential(cfg, tgt_pid)
+        if spec.requires_api_key and (not tgt_api_key or not bound_base_url):
             last_rejection = f"unconfigured_provider:{tgt_pid}"
             continue
 
@@ -671,6 +709,11 @@ def select_auto_fallback_target(
             tgt_base_url = _resolve_provider_saved_base_url(cfg, tgt_pid)
         except ValueError:
             last_rejection = f"invalid_base_url:{tgt_pid}"
+            continue
+
+        # Hard host-binding check: never send a credential to any URL other than its bound URL
+        if spec.requires_api_key and tgt_base_url != bound_base_url:
+            last_rejection = f"credential_host_mismatch:{tgt_pid}"
             continue
 
         allow_photos, consented_providers = _resolve_resume_scan_photo_consent(

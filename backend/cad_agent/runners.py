@@ -1214,8 +1214,9 @@ async def _invoke_ai_with_usage(
     sink: Dict[str, Any] = {"recorded": False}
     token = _ACTIVE_USAGE_SINK.set(sink)
     t0 = time.monotonic()
+    call_succeeded = False
     try:
-        return await _call_ai_provider_for_cad_script(
+        res = await _call_ai_provider_for_cad_script(
             provider_id=provider_id,
             model=model,
             base_url=base_url,
@@ -1225,6 +1226,8 @@ async def _invoke_ai_with_usage(
             image_paths=image_paths,
             brief_thinking=brief_thinking,
         )
+        call_succeeded = True
+        return res
     finally:
         _ACTIVE_USAGE_SINK.reset(token)
         elapsed_s = max(0.0, time.monotonic() - t0)
@@ -1237,6 +1240,12 @@ async def _invoke_ai_with_usage(
                 output_tokens=sink.get("output_tokens"),
                 elapsed_seconds=float(sink.get("elapsed_seconds") or elapsed_s),
             )
+        elif not call_succeeded:
+            # Exception occurred before a response was received (e.g. HTTP 429/timeout):
+            # add elapsed_seconds ONLY without clobbering prior billed cost_usd/cost_source!
+            prev = job.get("usage_telemetry")
+            if isinstance(prev, dict):
+                prev["elapsed_seconds"] = round(float(prev.get("elapsed_seconds") or 0.0) + elapsed_s, 3)
         else:
             record_job_usage_telemetry(
                 job,

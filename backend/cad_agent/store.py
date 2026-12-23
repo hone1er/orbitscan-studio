@@ -488,6 +488,7 @@ def _load_raw_config() -> Dict[str, Any]:
         _parse_auto_fallback_max_usd,
         _sanitize_auto_fallback_allowlist,
         _sanitize_recent_models,
+        _validate_provider_url,
     )
 
     cfg_path = _config_path()
@@ -534,17 +535,34 @@ def _load_raw_config() -> Dict[str, Any]:
             except ValueError:
                 merged["auto_fallback_max_usd"] = 1.0
             raw_creds = merged.get("provider_credentials")
-            clean_creds: Dict[str, str] = {}
+            clean_creds: Dict[str, Dict[str, str]] = {}
             if isinstance(raw_creds, dict):
                 for k, v in raw_creds.items():
                     pid = str(k or "").strip().lower()
-                    if pid in PROVIDER_SPECS and isinstance(v, str) and v.strip():
-                        clean_creds[pid] = v.strip()
-            # Seed current active provider's saved key into its own slot if missing
+                    if pid not in PROVIDER_SPECS:
+                        continue
+                    # Only accept host-bound {"api_key": ..., "base_url": ...} dicts;
+                    # ignore legacy bare strings so an unbound key can never leak to another host.
+                    if isinstance(v, dict):
+                        ckey = str(v.get("api_key") or "").strip()
+                        curl_raw = str(v.get("base_url") or "").strip()
+                        if ckey and curl_raw:
+                            try:
+                                c_valid_url = _validate_provider_url(pid, curl_raw)
+                            except ValueError:
+                                continue
+                            if c_valid_url:
+                                clean_creds[pid] = {"api_key": ckey, "base_url": c_valid_url}
+            # Seed current active provider's saved key bound to its validated active base_url if missing
             cur_pid = str(merged.get("ai_provider") or "").strip().lower()
             cur_key = str(merged.get("api_key") or "").strip()
             if cur_pid in PROVIDER_SPECS and cur_key and cur_pid not in clean_creds:
-                clean_creds[cur_pid] = cur_key
+                try:
+                    cur_valid_url = _validate_provider_url(cur_pid, str(merged.get("base_url") or ""))
+                except ValueError:
+                    cur_valid_url = ""
+                if cur_valid_url:
+                    clean_creds[cur_pid] = {"api_key": cur_key, "base_url": cur_valid_url}
             merged["provider_credentials"] = clean_creds
             return merged
     except Exception:
