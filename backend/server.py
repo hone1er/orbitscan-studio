@@ -1719,6 +1719,23 @@ def _allowed_hosts_set() -> Set[str]:
     return allowed
 
 
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def _is_cgnat_peer(client_host: str) -> bool:
+    """Return True if `client_host` is an RFC 6598 CGNAT / Tailscale overlay IP (100.64.0.0/10)."""
+    raw = str(client_host or "").strip()
+    if not raw:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NET
+
+
 def _is_trusted_host(host_hdr: str, client_host: str = "") -> bool:
     """Enforce Host-header allowlist to mitigate DNS rebinding (especially in ORBITSCAN_NO_TLS=1 mode)."""
     hostname = _extract_host_without_port(host_hdr)
@@ -1850,6 +1867,24 @@ async def security_and_auth_middleware(request: Request, call_next):
     path = request.url.path
     # Optional API token authentication (open on local LAN when ORBITSCAN_API_TOKEN is unset)
     api_token = get_api_token()
+    if (
+        not api_token
+        and request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in ("/api/health", "/api/config/public")
+        and _is_cgnat_peer(client_host)
+    ):
+        resp = JSONResponse(
+            status_code=403,
+            content={
+                "detail": "CGNAT / Tailscale (100.64.0.0/10) peers require ORBITSCAN_API_TOKEN to be set."
+            },
+        )
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+        resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+        return resp
     if api_token and request.method != "OPTIONS" and path.startswith("/api/"):
         public_paths = {
             "/api/health",
@@ -5007,8 +5042,14 @@ async def _clean_up_model(session_id: str, input_name: str = "calibrated_part_mm
         if report is not None:
             # Kept in the edit history, not as `cad_cleanup`: undoing it must leave nothing behind.
             return {**report, "download_url": f"{artifacts}/edited_part_mm.stl"}
-    out_stl = out_dir / "print_ready_cad_mm.stl"
-    report = await asyncio.to_thread(clean, out_dir / input_name, out_stl)
+    out_stl_raw = out_dir / "print_ready_cad_mm.stl"
+    in_stl_raw = out_dir / input_name
+    if out_dir.is_symlink() or in_stl_raw.is_symlink() or out_stl_raw.is_symlink():
+        raise ValueError("Invalid model file")
+    safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+    safe_in_stl = ensure_within_dir(safe_out_dir, in_stl_raw)
+    out_stl = ensure_within_dir(safe_out_dir, out_stl_raw)
+    report = await asyncio.to_thread(clean, safe_in_stl, out_stl)
     report["download_url"] = f"{artifacts}/{out_stl.name}"
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
@@ -5029,8 +5070,12 @@ async def run_session_cad_cleanup(session_id: str, payload: Optional[Dict] = Bod
     if not input_name.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="input_filename must be a .stl file")
     out_dir = sdir / "output"
+    in_stl_raw = out_dir / input_name
+    if out_dir.is_symlink() or in_stl_raw.is_symlink() or (out_dir / "print_ready_cad_mm.stl").is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid model file")
     try:
-        in_stl = ensure_within_dir(out_dir, out_dir / input_name)
+        safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+        in_stl = ensure_within_dir(safe_out_dir, in_stl_raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid input_filename") from exc
     if not in_stl.is_file():
@@ -5132,11 +5177,13 @@ async def _stitch_flip(session_id: str, payload: Dict) -> Dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # M8: Invalidate any older print_ready_cad_mm.stl derived from Pass A alone so handoff serves the 360° stitch!
-    stale_clean = _session_dir(session_id) / "output" / "print_ready_cad_mm.stl"
-    if stale_clean.is_file() or stale_clean.is_symlink():
+    stitch_out_dir = _session_dir(session_id) / "output"
+    stale_clean = stitch_out_dir / "print_ready_cad_mm.stl"
+    if not stitch_out_dir.is_symlink() and not stale_clean.is_symlink() and stale_clean.is_file():
         try:
-            stale_clean.unlink()
-        except OSError:
+            safe_stitch_dir = ensure_within_dir(SCANS_DIR, stitch_out_dir)
+            ensure_within_dir(safe_stitch_dir, stale_clean).unlink(missing_ok=True)
+        except (OSError, ValueError):
             pass
 
     report["flip_session_id"] = flip_sid
@@ -7312,6 +7359,9 @@ async def websocket_endpoint(
 
     api_token = get_api_token()
     auth_device_id: Optional[str] = None
+    if not api_token and _is_cgnat_peer(ws_client):
+        await ws.close(code=1008)
+        return
     if api_token:
         hdr_tok = ws.headers.get("x-orbitscan-token")
         auth = ws.headers.get("authorization", "")
@@ -7355,12 +7405,14 @@ async def websocket_endpoint(
         return
     await ws.accept()
     client_id = uuid.uuid4().hex[:8]
-    # Single-phone architecture: only "studio" and "single" roles exist (normalize legacy roles cleanly)
-    norm_role = "studio" if role == "studio" else "single"
+    # Single-phone architecture: only "studio" and "single" roles exist (normalize legacy roles cleanly).
+    # Paired-device tokens (non-master) are strictly confined to the "single" camera role.
+    norm_role = "studio" if (role == "studio" and auth_device_id is None) else "single"
+    safe_device_name = _sanitize_paired_device_name(device_name) if device_name else "Mac Studio"
     meta: Dict[str, Any] = {
         "client_id": client_id,
         "role": norm_role,
-        "device_name": device_name,
+        "device_name": safe_device_name,
         "client_ip": ws_client or "unknown",
         "instance_id": clean_instance_id,
         "auth_device_id": auth_device_id,
@@ -7508,7 +7560,9 @@ async def websocket_endpoint(
                     if shutter_ev is not None:
                         shutter_ev.set()
             elif mtype == "device_status":
-                meta["device_name"] = str(msg.get("device_name") or meta["device_name"])
+                raw_dev_name = msg.get("device_name")
+                if isinstance(raw_dev_name, str) and raw_dev_name.strip():
+                    meta["device_name"] = _sanitize_paired_device_name(raw_dev_name)
                 meta["rtt_ms"] = msg.get("rtt_ms")
                 meta["clock_offset_ms"] = msg.get("clock_offset_ms")
                 meta["resolution"] = msg.get("resolution")
