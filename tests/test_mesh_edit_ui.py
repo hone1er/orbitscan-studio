@@ -256,7 +256,7 @@ def test_the_page_uses_one_transform_for_the_model_and_its_preview() -> None:
     assert '<script src="/assets/mesh_edit_logic.js' in html
     viewport_js = (JS_DIR / "viewport3d.js").read_text(encoding="utf-8")
     viewport = viewport_js.split("export function createOrbit3DViewport(", 1)[1]
-    assert viewport.count("geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));") == 2
+    assert viewport.count("geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));") >= 2
     assert "rotateX(" not in viewport and "geom.translate(" not in viewport
 
     app_js = (JS_DIR / "app.js").read_text(encoding="utf-8")

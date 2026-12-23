@@ -2,13 +2,22 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
+import * as cadCardsNs from "../../frontend/assets/js/cad_cards.js";
 import {
+  CAD_UI_STATES,
   isCadUsageLimitPaused,
   cadHandoffReason,
   isUnstartedCadJob,
   cadJobBadge,
+  resolveJobUiState,
   rankResumeAlternateModels,
   resolveCadFailureGuidance,
+  formatUsageTelemetryPill,
+  buildNextActionCardSpec,
+  renderCadNextActionCard,
+  normalizeAutoFallbackConfig,
+  filterConfiguredFallbackCandidates,
+  reorderFallbackAllowlist,
   createResumeSwitcher,
 } from "../../frontend/assets/js/cad_cards.js";
 
@@ -41,15 +50,26 @@ function createMinimalDom(ids = []) {
     constructor(tag, id = "") {
       this.tagName = String(tag).toUpperCase();
       this.id = id;
+      this.className = "";
+      this.type = "";
       this.value = "";
-      this.textContent = "";
       this.hidden = false;
       this.disabled = false;
       this.dataset = {};
+      this.style = {};
       this.attributes = Object.create(null);
       this.children = [];
+      this._textContent = "";
       this.classList = new FakeClassList();
       this._listeners = new Map();
+    }
+    get textContent() {
+      if (this.children.length) return this.children.map((c) => c.textContent).join("");
+      return this._textContent;
+    }
+    set textContent(v) {
+      this.children = [];
+      this._textContent = String(v ?? "");
     }
     set innerHTML(_v) {
       throw new Error("innerHTML assignment forbidden");
@@ -60,12 +80,30 @@ function createMinimalDom(ids = []) {
     getAttribute(k) {
       return this.attributes[k] ?? null;
     }
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    }
     replaceChildren(...nodes) {
       this.children = [...nodes];
+      this._textContent = "";
     }
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
       this._listeners.get(type).push(fn);
+    }
+    click() {
+      const list = this._listeners.get("click") || [];
+      for (const fn of list) fn({ type: "click", currentTarget: this, target: this });
+    }
+    querySelectorAll(pred) {
+      const out = [];
+      const walk = (node) => {
+        if (pred(node)) out.push(node);
+        for (const c of node.children || []) walk(c);
+      };
+      walk(this);
+      return out;
     }
   }
 
@@ -83,15 +121,26 @@ function createMinimalDom(ids = []) {
 }
 
 describe("cad_cards.js", () => {
-  it("isCadUsageLimitPaused detects paused+usage_limit, failed+429/5-hour limit, and ignores non-limits", () => {
+  it("Slice 3 cleanup: legacy CAD_USAGE_LIMIT_RE is removed and detection is strictly structured", () => {
+    assert.equal("CAD_USAGE_LIMIT_RE" in cadCardsNs, false);
+
+    // Non-structured error text must NOT be guessed by client regex heuristics
     assert.equal(isCadUsageLimitPaused(null), false);
-    assert.equal(isCadUsageLimitPaused({ status: "paused", pause_reason: "usage_limit" }), true);
     assert.equal(isCadUsageLimitPaused({ status: "paused", pause_reason: "user" }), false);
-    assert.equal(isCadUsageLimitPaused({ status: "failed", usage_limit: { window: "5h" } }), true);
-    assert.equal(isCadUsageLimitPaused({ status: "failed", error: "HTTP 429 rate limit exceeded" }), true);
-    assert.equal(isCadUsageLimitPaused({ status: "failed", error: "You hit your 5-hour limit; resets 4:30 pm" }), true);
+    assert.equal(isCadUsageLimitPaused({ status: "failed", error: "HTTP 429" }), false);
+    assert.equal(isCadUsageLimitPaused({ status: "failed", error: "HTTP 429 rate limit exceeded" }), false);
+    assert.equal(
+      isCadUsageLimitPaused({ status: "failed", error: "You hit your 5-hour limit; resets 4:30 pm" }),
+      false
+    );
     assert.equal(isCadUsageLimitPaused({ status: "failed", error: "syntax error in OpenSCAD script" }), false);
     assert.equal(isCadUsageLimitPaused({ status: "running", error: "429" }), false);
+
+    // Structured fields ARE detected cleanly
+    assert.equal(isCadUsageLimitPaused({ ui_state: "usage_limit_paused" }), true);
+    assert.equal(isCadUsageLimitPaused({ status: "paused", pause_reason: "usage_limit" }), true);
+    assert.equal(isCadUsageLimitPaused({ status: "failed", usage_limit: { window: "5h" } }), true);
+    assert.equal(isCadUsageLimitPaused({ status: "paused", usage_limit: { provider: "openai" } }), true);
   });
 
   it("cadHandoffReason distinguishes consent-needed, external MCP, explicit reason, and usage limit", () => {
@@ -147,8 +196,22 @@ describe("cad_cards.js", () => {
       { cls: "b-warn", text: "NEEDS ITERATION" }
     );
     assert.deepEqual(
-      cadJobBadge({ status: "failed", error: "401 Unauthorized: invalid API key" }),
+      cadJobBadge({
+        status: "failed",
+        failure_guidance: {
+          category: "auth_or_config",
+          badge: "NEEDS SETUP",
+          headline: "API key missing",
+          explanation: "Add your API key in settings.",
+          needs_setup: true,
+        },
+      }),
       { cls: "b-warn", text: "NEEDS SETUP" }
+    );
+    // Unstructured auth text is NOT regex-guessed in Slice 3
+    assert.deepEqual(
+      cadJobBadge({ status: "failed", error: "401 Unauthorized: invalid API key" }),
+      { cls: "b-warn", text: "STOPPED — CAN CONTINUE" }
     );
     assert.deepEqual(cadJobBadge({ status: "running" }), {
       cls: "b-pass",
@@ -221,22 +284,353 @@ describe("cad_cards.js", () => {
       qaDev.worst_faces.map((f) => f.face),
       ["front", "left"]
     );
-    assert.match(qaDev.explanation, /2\.15 mm/);
-    assert.match(qaDev.explanation, /Front \(2\.40 mm\)/);
+    assert.match(qaDev.explanation, /drifted from the scan/i);
 
     const openMesh = resolveCadFailureGuidance({ printability: { watertight: false }, error: "open edges" });
     assert.equal(openMesh.category, "qa_not_watertight");
 
-    const authCfg = resolveCadFailureGuidance({ error: "403 Forbidden: API key not configured" });
+    const authCfg = resolveCadFailureGuidance({ ui_state: "failed_setup" });
     assert.equal(authCfg.category, "auth_or_config");
     assert.equal(authCfg.badge, "NEEDS SETUP");
     assert.equal(authCfg.needs_setup, true);
 
-    const timeout = resolveCadFailureGuidance({ error: "Agent timed out after 300s idle" });
-    assert.equal(timeout.category, "timeout_or_idle");
+    // Unstructured error text does NOT trigger regex categories in Slice 3
+    const unstructured403 = resolveCadFailureGuidance({ error: "403 Forbidden: API key not configured" });
+    assert.equal(unstructured403.category, "generic_error");
+    assert.equal(unstructured403.needs_setup, false);
 
-    const noStl = resolveCadFailureGuidance({ error: "Process exited cleanly without producing an STL file" });
-    assert.equal(noStl.category, "no_stl_produced");
+    const unstructuredTimeout = resolveCadFailureGuidance({ error: "Agent timed out after 300s idle" });
+    assert.equal(unstructuredTimeout.category, "generic_error");
+
+    const unstructuredNoStl = resolveCadFailureGuidance({ error: "Process exited cleanly without producing an STL file" });
+    assert.equal(unstructuredNoStl.category, "generic_error");
+  });
+
+  it("buildNextActionCardSpec and renderCadNextActionCard cover all 8 canonical ui_states plus unknown fallback", () => {
+    const dom = createMinimalDom(["card", "resumeSlot"]);
+    const cardEl = dom.byId.get("card");
+    const resumeSlotEl = dom.byId.get("resumeSlot");
+    const clickedActions = [];
+
+    const expectedStates = [
+      "queued",
+      "running",
+      "handoff_exec_consent",
+      "usage_limit_paused",
+      "failed_iteratable",
+      "failed_stopped",
+      "failed_setup",
+      "completed",
+    ];
+    assert.deepEqual(CAD_UI_STATES, expectedStates);
+
+    const cases = [
+      {
+        job: { id: "j-q", ui_state: "queued", queue_position: 2 },
+        badge: "Queued",
+        titleMatch: /queue/i,
+        primaryAction: "cancel",
+        secondaryAction: null,
+        showProgress: false,
+        showResume: false,
+      },
+      {
+        job: {
+          id: "j-r",
+          ui_state: "running",
+          stage: "rebuild",
+          elapsed_seconds: 95,
+          progress: 62,
+          latest_activity: "Extruding mounting boss",
+        },
+        badge: "Running",
+        titleMatch: /CAD Rebuild \(1m 35s\)/,
+        primaryAction: "stop",
+        secondaryAction: null,
+        showProgress: true,
+        showResume: false,
+        hasTelemetryPill: true,
+        telemetryMatch: /^1m 35s$/,
+      },
+      {
+        job: {
+          id: "j-c",
+          ui_state: "handoff_exec_consent",
+          capabilities: { exec_consent_env_disabled: true },
+        },
+        badge: "Approval Needed",
+        titleMatch: /Allow local CAD script execution/i,
+        primaryAction: "allow_exec",
+        secondaryAction: "run_mcp",
+        showProgress: false,
+        showResume: false,
+        primaryDisabled: true,
+      },
+      {
+        job: {
+          id: "j-u",
+          ui_state: "usage_limit_paused",
+          ai_provider: "openai",
+          usage_limit: { provider: "openai" },
+        },
+        badge: "Paused · Limit",
+        titleMatch: /OpenAI hit its usage limit/,
+        primaryAction: null,
+        secondaryAction: "retry_later",
+        showProgress: false,
+        showResume: true,
+      },
+      {
+        job: {
+          id: "j-fi",
+          ui_state: "failed_iteratable",
+          deviation: { p95_mm: 1.84 },
+          failure_guidance: { summary: "Front flange drifted outward." },
+          capabilities: { has_raw_scan: true },
+        },
+        badge: "Needs Refinement",
+        titleMatch: /1\.84 mm p95/,
+        primaryAction: "refine_missed",
+        secondaryAction: "print_raw_scan",
+        showProgress: false,
+        showResume: false,
+      },
+      {
+        job: { id: "j-fs", ui_state: "failed_stopped" },
+        badge: "Stopped",
+        titleMatch: /stopped/i,
+        primaryAction: "start_new",
+        secondaryAction: null,
+        showProgress: false,
+        showResume: false,
+      },
+      {
+        job: {
+          id: "j-fe",
+          ui_state: "failed_setup",
+          failure_guidance: { title: "Missing API key", summary: "Configure OpenAI key in Settings." },
+        },
+        badge: "Setup Issue",
+        titleMatch: /Missing API key/,
+        primaryAction: "open_setup",
+        secondaryAction: "retry",
+        showProgress: false,
+        showResume: false,
+      },
+      {
+        job: {
+          id: "j-ok",
+          ui_state: "completed",
+          deviation: { p95_mm: 0.31 },
+          capabilities: { can_open_slicer: true, can_annotate: true },
+          usage_telemetry: { total_tokens: 1500, elapsed_seconds: 40, cost_source: "estimated_usd", cost_usd: 0.09 },
+        },
+        badge: "Ready",
+        titleMatch: /0\.31 mm p95/,
+        primaryAction: "open_slicer",
+        secondaryAction: "request_changes",
+        showProgress: false,
+        showResume: false,
+        hasTelemetryPill: true,
+        telemetryMatch: /1\.5k tok.*40 s.*~\$0\.09/,
+      },
+      {
+        job: { id: "j-x", ui_state: "future_state_xyz", error: "<script>alert(1)</script>" },
+        badge: "future_state_xyz",
+        titleMatch: /future_state_xyz/,
+        primaryAction: "refresh",
+        secondaryAction: null,
+        showProgress: false,
+        showResume: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      const spec = buildNextActionCardSpec(tc.job, { extentsText: "80 × 40 × 20 mm" });
+      assert.equal(spec.uiState, tc.job.ui_state);
+      assert.equal(spec.badgeText, tc.badge);
+      assert.match(spec.title, tc.titleMatch);
+      assert.equal(spec.primaryCta?.id ?? null, tc.primaryAction);
+      assert.equal(spec.secondaryCta?.id ?? null, tc.secondaryAction);
+      assert.equal(spec.showProgress, tc.showProgress);
+      assert.equal(spec.showResumeSwitcher, tc.showResume);
+
+      const rendered = renderCadNextActionCard(cardEl, tc.job, {
+        resumeSlotEl,
+        doc: dom.document,
+        onAction: (id) => clickedActions.push(`${tc.job.id}:${id}`),
+      });
+      assert.equal(rendered.uiState, tc.job.ui_state);
+      assert.equal(cardEl.hidden, false);
+      assert.equal(cardEl.dataset.uiState, tc.job.ui_state);
+      assert.equal(resumeSlotEl.hidden, !tc.showResume);
+
+      const pills = cardEl.querySelectorAll((n) => n.id === "cadCostSummaryPill");
+      assert.equal(pills.length, tc.hasTelemetryPill ? 1 : 0);
+      if (tc.hasTelemetryPill && tc.telemetryMatch) {
+        assert.match(pills[0].textContent, tc.telemetryMatch);
+      }
+
+      const detailsEls = cardEl.querySelectorAll((n) => n.tagName === "DETAILS");
+      assert.equal(detailsEls.length, 1);
+
+      const buttons = cardEl.querySelectorAll((n) => n.tagName === "BUTTON");
+      if (tc.primaryAction) {
+        const primaryBtn = buttons.find((b) => b.dataset.action === tc.primaryAction);
+        assert.ok(primaryBtn, `missing primary button ${tc.primaryAction} for ${tc.job.ui_state}`);
+        if (tc.primaryDisabled) {
+          assert.equal(primaryBtn.disabled, true);
+        } else {
+          primaryBtn.click();
+          assert.equal(clickedActions.includes(`${tc.job.id}:${tc.primaryAction}`), true);
+        }
+      }
+      if (tc.secondaryAction) {
+        const secBtn = buttons.find((b) => b.dataset.action === tc.secondaryAction);
+        assert.ok(secBtn, `missing secondary button ${tc.secondaryAction} for ${tc.job.ui_state}`);
+        secBtn.click();
+        assert.equal(clickedActions.includes(`${tc.job.id}:${tc.secondaryAction}`), true);
+      }
+
+      if (tc.job.ui_state === "future_state_xyz") {
+        const errPres = cardEl.querySelectorAll((n) => n.className === "cad-tech-error");
+        assert.equal(errPres.length, 1);
+        assert.equal(errPres[0].textContent, "<script>alert(1)</script>");
+      }
+    }
+
+    // Completed without slicer capability switches primary CTA to Download STEP/3MF
+    const dlSpec = buildNextActionCardSpec({
+      id: "j-dl",
+      ui_state: "completed",
+      capabilities: { can_open_slicer: false },
+    });
+    assert.equal(dlSpec.primaryCta?.id, "download_step");
+    assert.equal(dlSpec.primaryCta?.label, "Download STEP/3MF");
+  });
+
+  it("formatUsageTelemetryPill formats cloud estimated_usd, local_free, and never fabricates $", () => {
+    assert.equal(formatUsageTelemetryPill(null), "");
+
+    const cloud = formatUsageTelemetryPill({
+      usage_telemetry: {
+        total_tokens: 2400,
+        elapsed_seconds: 12,
+        cost_source: "estimated_usd",
+        cost_usd: 0.09,
+      },
+    });
+    assert.match(cloud, /2\.4k tok/);
+    assert.match(cloud, /12 s/);
+    assert.match(cloud, /~\$0\.09/);
+
+    const local = formatUsageTelemetryPill({
+      usage_telemetry: {
+        total_tokens: 500,
+        elapsed_seconds: 65,
+        cost_source: "local_free",
+        cost_usd: 0,
+      },
+    });
+    assert.match(local, /500 tok/);
+    assert.match(local, /1m 05s/);
+    assert.match(local, /Local \(\$0\)/);
+
+    const unavailable = formatUsageTelemetryPill({
+      usage_telemetry: {
+        total_tokens: 1800,
+        elapsed_seconds: 30,
+        cost_source: "unavailable",
+        cost_usd: 9.99,
+      },
+    });
+    assert.match(unavailable, /1\.8k tok/);
+    assert.equal(unavailable.includes("$"), false);
+
+    const missingSource = formatUsageTelemetryPill({
+      usage_telemetry: {
+        total_tokens: 900,
+        elapsed_seconds: 10,
+      },
+    });
+    assert.equal(missingSource.includes("$"), false);
+
+    const missingAmount = formatUsageTelemetryPill({
+      usage_telemetry: {
+        cost_source: "estimated_usd",
+        cost_usd: null,
+      },
+    });
+    assert.equal(missingAmount.includes("$"), false);
+
+    const noTelemetry = formatUsageTelemetryPill({ elapsed_seconds: 25 });
+    assert.equal(noTelemetry, "25 s");
+    assert.equal(noTelemetry.includes("$"), false);
+
+    assert.equal(resolveJobUiState({ status: "queued" }), "queued");
+  });
+
+  it("opt-in auto-fallback helpers default OFF, filter configured candidates, and reorder safely", () => {
+    assert.deepEqual(normalizeAutoFallbackConfig(undefined), {
+      allow_auto_fallback: false,
+      auto_fallback_allowlist: [],
+      auto_fallback_max_usd: 1.0,
+    });
+    assert.deepEqual(
+      normalizeAutoFallbackConfig({
+        allow_auto_fallback: "yes",
+        auto_fallback_allowlist: [
+          { provider: "openai", model: "gpt-4o" },
+          { provider: "", model: "invalid" },
+          null,
+        ],
+        auto_fallback_max_usd: -5,
+      }),
+      {
+        allow_auto_fallback: false,
+        auto_fallback_allowlist: [{ provider: "openai", model: "gpt-4o" }],
+        auto_fallback_max_usd: 1.0,
+      }
+    );
+    assert.equal(normalizeAutoFallbackConfig({ allow_auto_fallback: true }).allow_auto_fallback, true);
+
+    const candidates = filterConfiguredFallbackCandidates(
+      [
+        { id: "external_agent", name: "External" },
+        { id: "openai", name: "OpenAI", requires_api_key: true, api_key_configured: true, default_model: "gpt-4o" },
+        { id: "anthropic", name: "Anthropic", requires_api_key: true, api_key_configured: false, models: ["claude"] },
+        { id: "google_gemini", name: "Gemini", requires_api_key: true, api_key_configured: false },
+        { id: "claude_code", name: "Claude Code", available: true, default_model: "sonnet" },
+        { id: "ollama", name: "Ollama", available: true, default_model: "qwen" },
+        { id: "lmstudio", name: "LM Studio", available: false },
+      ],
+      { ai_provider: "google_gemini", api_key_configured: true, code_exec_enabled: false }
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.provider),
+      ["openai", "google_gemini", "ollama"]
+    );
+
+    const list = [{ provider: "a" }, { provider: "b" }, { provider: "c" }];
+    assert.deepEqual(
+      reorderFallbackAllowlist(list, 1, -1).map((x) => x.provider),
+      ["b", "a", "c"]
+    );
+    assert.deepEqual(
+      reorderFallbackAllowlist(list, 0, 1).map((x) => x.provider),
+      ["b", "a", "c"]
+    );
+    // Out-of-bounds is a safe no-op returning a shallow copy
+    assert.deepEqual(
+      reorderFallbackAllowlist(list, 0, -1).map((x) => x.provider),
+      ["a", "b", "c"]
+    );
+    assert.deepEqual(
+      reorderFallbackAllowlist(list, 2, 1).map((x) => x.provider),
+      ["a", "b", "c"]
+    );
+    // Original array is untouched
+    assert.deepEqual(list.map((x) => x.provider), ["a", "b", "c"]);
   });
 
   describe("createResumeSwitcher", () => {

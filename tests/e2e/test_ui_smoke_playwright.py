@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""6-flow headless Chromium Playwright smoke suite for OrbitScan Studio.
+"""10-flow headless Chromium Playwright smoke suite for OrbitScan Studio.
 
 Runs against a single ephemeral local `uvicorn` instance backed by an isolated
 `tmp_path` `SCANS_DIR`, blocking all non-localhost network requests to prove
-100% offline local Three.js and asset delivery before the frontend ES-module split.
+100% offline local Three.js and asset delivery across core and Wave 5 Calm UX flows.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def _wait_for_server(base_url: str, proc: subprocess.Popen[str], timeout_s: floa
 
 @pytest.fixture(scope="module")
 def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Dict[str, Any]]:
-    """Start one isolated ephemeral uvicorn server on 127.0.0.1 for all 6 E2E flows."""
+    """Start one isolated ephemeral uvicorn server on 127.0.0.1 for all 10 E2E flows."""
     scans_dir = tmp_path_factory.mktemp("e2e_scans")
     port = _free_local_port()
     base_url = f"http://127.0.0.1:{port}"
@@ -131,7 +131,7 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Dict[str, 
 
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Any]:
-    """Launch one headless Chromium browser instance shared across all 6 smoke flows."""
+    """Launch one headless Chromium browser instance shared across all 10 smoke flows."""
     with playwright_sync.sync_playwright() as pw:
         launch_args = [
             "--use-gl=angle",
@@ -152,11 +152,12 @@ def _open_offline_context(
     browser: Any,
     *,
     skip_onboarding: bool = True,
+    viewport: Dict[str, int] | None = None,
 ) -> tuple[Any, Any, List[str], List[str], List[str]]:
     """Create an isolated browser context blocking every non-localhost host."""
-    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    ctx = browser.new_context(viewport=viewport or {"width": 1440, "height": 900})
     if skip_onboarding:
-        ctx.add_init_script("localStorage.setItem('orbitscan_onboarded_v1', '1');")
+        ctx.add_init_script("try { localStorage.setItem('orbitscan_onboarded_v1', '1'); } catch (_) {}")
     page = ctx.new_page()
 
     console_errors: List[str] = []
@@ -262,6 +263,7 @@ def test_flow_2_project_switch_and_tabs_keep_viewport_healthy(live_server: Dict[
         assert page_errors == []
         assert console_errors == []
     finally:
+        page.unroute_all(behavior="ignoreErrors")
         ctx.close()
 
 
@@ -287,6 +289,7 @@ def test_flow_3_modal_open_and_escape_dismissal(live_server: Dict[str, Any], bro
         assert page_errors == []
         assert console_errors == []
     finally:
+        page.unroute_all(behavior="ignoreErrors")
         ctx.close()
 
 
@@ -389,11 +392,15 @@ def test_flow_4_usage_limit_paused_card_and_resume_submit_xss_safe(
         # Verify XSS payload was rendered strictly as text, never parsed as HTML/img
         assert page.evaluate("() => window.__e2eXss") is None
         assert card.locator("img").count() == 0
-        assert "USAGE LIMIT REACHED" in (card.inner_text() or "")
+        card_text = card.inner_text() or ""
+        assert "Paused · Limit" in card_text
+        assert "hit its usage limit" in card_text
 
         # Submit resume and verify clean narrow wire payload (no api_key/base_url)
         submit.click()
-        card.wait_for(state="hidden", timeout=5000)
+        submit.wait_for(state="hidden", timeout=5000)
+        card_after = card.inner_text() or ""
+        assert "Running" in card_after
         assert len(resume_payloads) == 1
         assert "ai_provider" in resume_payloads[0]
         assert "model" in resume_payloads[0]
@@ -404,6 +411,7 @@ def test_flow_4_usage_limit_paused_card_and_resume_submit_xss_safe(
         assert page_errors == []
         assert console_errors == []
     finally:
+        page.unroute_all(behavior="ignoreErrors")
         ctx.close()
 
 
@@ -544,4 +552,268 @@ def test_flow_6_slicer_launch_btn_handles_403_and_200_cleanly(live_server: Dict[
         assert page_errors == []
         assert all("TypeError" not in e and "ReferenceError" not in e for e in console_errors)
     finally:
+        ctx.close()
+
+
+def test_flow_7_guides_hub_modal_safe_markdown_and_sandboxed_iframe(
+    live_server: Dict[str, Any],
+    browser: Any,
+) -> None:
+    """Flow 7: Guides Hub loads real GET /api/guides, searches, previews interactive viewer in sandbox="allow-scripts" iframe, closes on Escape."""
+    ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
+    try:
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        page.get_by_test_id("open-guides-btn").wait_for(state="visible", timeout=10000)
+
+        page.get_by_test_id("open-guides-btn").click()
+        modal = page.locator("#guidesModal")
+        modal.wait_for(state="visible", timeout=5000)
+        assert "show" in (modal.get_attribute("class") or "")
+
+        # Wait for real GET /api/guides categories and catalog entries
+        modal.locator('[role="tab"]').first.wait_for(state="visible", timeout=10000)
+        assert modal.locator('[role="tab"]').count() >= 5
+        modal.locator(".guides-list-item").first.wait_for(state="visible", timeout=10000)
+
+        # Search query filters across categories
+        search = page.locator("#guidesSearchInput")
+        search.fill("wiring")
+        modal.locator(".guides-search-meta").wait_for(state="visible", timeout=5000)
+        assert "matching guide" in (modal.locator(".guides-search-meta").inner_text() or "")
+
+        # Switch to Interactive Viewers tab, pick a viewer, and mount inline preview iframe
+        modal.get_by_role("tab", name="Interactive Viewers").click()
+        viewer_item = modal.locator('[data-guide-id="viewer-wiring"]')
+        viewer_item.wait_for(state="visible", timeout=5000)
+        viewer_item.click()
+
+        preview_btn = modal.get_by_role("button", name="Preview Inline")
+        preview_btn.wait_for(state="visible", timeout=5000)
+        preview_btn.click()
+
+        iframe = modal.locator("iframe")
+        iframe.wait_for(state="visible", timeout=5000)
+        sandbox_attr = iframe.get_attribute("sandbox") or ""
+        assert sandbox_attr == "allow-scripts", f"Unexpected iframe sandbox: {sandbox_attr!r}"
+        assert "allow-same-origin" not in sandbox_attr
+
+        page.keyboard.press("Escape")
+        modal.wait_for(state="hidden", timeout=5000)
+        assert "show" not in (modal.get_attribute("class") or "")
+
+        assert blocked_external == []
+        assert page_errors == []
+        assert console_errors == []
+    finally:
+        page.unroute_all(behavior="ignoreErrors")
+        ctx.close()
+
+
+def test_flow_8_bench_wizard_mandatory_step0_safety_gate_and_buck_check(
+    live_server: Dict[str, Any],
+    browser: Any,
+) -> None:
+    """Flow 8: Bench Wizard enforces Step 0 dual safety checkboxes and Step 1 4.90-5.10 V buck voltage gate."""
+    ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
+    try:
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        page.locator("#esp32Drawer > summary").wait_for(state="visible", timeout=10000)
+        page.locator("#esp32Drawer > summary").click()
+
+        open_btn = page.locator('#esp32Drawer [data-testid="open-bench-wizard-btn"]')
+        open_btn.wait_for(state="visible", timeout=5000)
+        open_btn.click()
+
+        modal = page.locator("#benchWizardModal")
+        modal.wait_for(state="visible", timeout=5000)
+        assert "show" in (modal.get_attribute("class") or "")
+
+        honesty = page.get_by_test_id("bench-honesty-pill")
+        honesty.wait_for(state="visible", timeout=5000)
+        assert "Not Yet Physically Bench-Tested" in (honesty.inner_text() or "")
+
+        begin_btn = page.get_by_test_id("bench-begin-btn")
+        chk_usb = page.get_by_test_id("bench-chk-usb")
+        chk_phone = page.get_by_test_id("bench-chk-phone")
+
+        # 0 checked -> disabled; 1 checked -> still disabled; 2 checked -> enabled
+        assert begin_btn.is_disabled()
+        chk_usb.check()
+        assert begin_btn.is_disabled()
+        chk_phone.check()
+        assert not begin_btn.is_disabled()
+
+        # Enter Step 1 and validate buck voltage window
+        begin_btn.click()
+        buck_input = page.get_by_test_id("bench-buck-input")
+        buck_badge = page.get_by_test_id("bench-buck-badge")
+        next_btn = page.get_by_test_id("bench-next-btn")
+        buck_input.wait_for(state="visible", timeout=5000)
+
+        buck_input.fill("5.40")
+        assert next_btn.is_disabled()
+        assert "b-fail" in (buck_badge.get_attribute("class") or "")
+
+        buck_input.fill("5.00")
+        assert "b-pass" in (buck_badge.get_attribute("class") or "")
+        assert not next_btn.is_disabled()
+
+        page.keyboard.press("Escape")
+        modal.wait_for(state="hidden", timeout=5000)
+        assert "show" not in (modal.get_attribute("class") or "")
+
+        assert blocked_external == []
+        assert page_errors == []
+        assert console_errors == []
+    finally:
+        page.unroute_all(behavior="ignoreErrors")
+        ctx.close()
+
+
+def test_flow_9_calm_next_action_card_ui_state_and_telemetry_honesty(
+    live_server: Dict[str, Any],
+    browser: Any,
+) -> None:
+    """Flow 9: Calm Next-Action Card renders completed ui_state, honest telemetry (no fabricated $), collapsed details, and OFF auto-fallback."""
+    sid = _create_project_api(live_server["base_url"], "Calm Card Flow")
+    job_id = "job_e2e_calm_01"
+    completed_job: Dict[str, Any] = {
+        "id": job_id,
+        "job_id": job_id,
+        "scan_id": sid,
+        "part_name": "Calm Card Flow",
+        "ai_provider": "claude_code",
+        "model": "sonnet",
+        "cad_adapter": "solidcraft",
+        "status": "completed",
+        "ui_state": "completed",
+        "promoted": True,
+        "stage": "export",
+        "usage_telemetry": {
+            "total_tokens": 14200,
+            "elapsed_seconds": 38,
+            "cost_source": "unavailable",
+        },
+        "capabilities": {
+            "can_open_slicer": True,
+            "can_annotate": True,
+        },
+        "artifacts": [],
+        "log": ["Export verified"],
+    }
+
+    ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
+    try:
+        def _mock_status(route: Any) -> None:
+            upstream = route.fetch()
+            body = upstream.json()
+            body["recent_jobs"] = [completed_job]
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+        def _mock_job_detail(route: Any) -> None:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(completed_job))
+
+        page.route("**/api/cad-agent/status*", _mock_status)
+        page.route(f"**/api/cad-agent/jobs/{job_id}", _mock_job_detail)
+
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        page.locator("#tabBtnCadAgent").click()
+
+        card = page.get_by_test_id("cad-next-action-card")
+        card.wait_for(state="visible", timeout=10000)
+        card_text = card.inner_text() or ""
+        assert "Ready" in card_text
+        assert "Rebuilt CAD ready" in card_text
+        assert "14.2k tok · 38 s" in card_text
+
+        cost_pill = page.locator("#cadCostSummaryPill")
+        cost_pill.wait_for(state="visible", timeout=5000)
+        assert "$" not in (cost_pill.inner_text() or "")
+
+        tech_details = card.locator("details.cad-next-tech")
+        assert tech_details.count() == 1
+        assert "Technical Details & Logs" in (tech_details.locator("summary").inner_text() or "")
+        assert not tech_details.evaluate("el => el.open")
+
+        assert not page.locator("#chkAllowAutoFallback").is_checked()
+
+        assert blocked_external == []
+        assert page_errors == []
+        assert console_errors == []
+    finally:
+        page.unroute_all(behavior="ignoreErrors")
+        ctx.close()
+
+
+def test_flow_10_mobile_375px_one_handed_zero_horizontal_overflow(
+    live_server: Dict[str, Any],
+    browser: Any,
+) -> None:
+    """Flow 10: At 375x812 viewport, Scan and Mesh -> CAD tabs have zero horizontal overflow and >=44px primary CTA."""
+    sid = _create_project_api(live_server["base_url"], "Mobile 375 Flow")
+    job_id = "job_e2e_mob_01"
+    failed_job: Dict[str, Any] = {
+        "id": job_id,
+        "job_id": job_id,
+        "scan_id": sid,
+        "part_name": "Mobile 375 Flow",
+        "ai_provider": "claude_code",
+        "model": "sonnet",
+        "cad_adapter": "solidcraft",
+        "status": "failed",
+        "ui_state": "failed_iteratable",
+        "stage": "audit",
+        "deviation": {"grade": "FAIL", "p95_mm": 2.85},
+        "failure_guidance": {
+            "category": "qa_deviation",
+            "summary": "Back contour drifted from scan.",
+        },
+        "capabilities": {
+            "can_annotate": True,
+            "has_raw_scan": True,
+        },
+        "artifacts": [],
+        "log": ["Deviation FAIL"],
+    }
+
+    ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(
+        browser,
+        viewport={"width": 375, "height": 812},
+    )
+    try:
+        def _mock_status(route: Any) -> None:
+            upstream = route.fetch()
+            body = upstream.json()
+            body["recent_jobs"] = [failed_job]
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+        def _mock_job_detail(route: Any) -> None:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(failed_job))
+
+        page.route("**/api/cad-agent/status*", _mock_status)
+        page.route(f"**/api/cad-agent/jobs/{job_id}", _mock_job_detail)
+
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        page.get_by_test_id("viewport-canvas").wait_for(state="visible", timeout=10000)
+
+        scan_scroll_w = page.evaluate("() => document.documentElement.scrollWidth")
+        assert scan_scroll_w <= 375, f"Scan tab horizontal overflow at 375px: scrollWidth={scan_scroll_w}"
+
+        page.locator("#tabBtnCadAgent").click()
+        card = page.get_by_test_id("cad-next-action-card")
+        card.wait_for(state="visible", timeout=10000)
+
+        cad_scroll_w = page.evaluate("() => document.documentElement.scrollWidth")
+        assert cad_scroll_w <= 375, f"CAD tab horizontal overflow at 375px: scrollWidth={cad_scroll_w}"
+
+        primary_cta = card.locator(".cad-next-actions button").first
+        primary_cta.wait_for(state="visible", timeout=5000)
+        box = primary_cta.bounding_box()
+        assert box is not None and box["height"] >= 44, f"Expected primary CTA height >= 44px, got {box}"
+
+        assert blocked_external == []
+        assert page_errors == []
+        assert console_errors == []
+    finally:
+        page.unroute_all(behavior="ignoreErrors")
         ctx.close()

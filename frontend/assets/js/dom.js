@@ -112,7 +112,7 @@ export function formatBytes(n) {
 
 export const TOAST_TONES = { success: "ok", pass: "ok", bad: "error", failed: "error" };
 
-export function showToast(title, body = "", tone = "info", durationMs = 4500) {
+export function showToast(title, body = "", tone = "info", durationMs = 4500, action = null) {
   const stack = typeof document !== "undefined" ? document.getElementById("toastStack") : null;
   if (!stack) return;
   // Deduplicate by title & cap stack to 3 visible toasts so forms stay unobstructed
@@ -149,6 +149,21 @@ export function showToast(title, body = "", tone = "info", durationMs = 4500) {
     bodyEl.className = "t-body";
     bodyEl.textContent = String(body);
     item.appendChild(bodyEl);
+  }
+  if (action && typeof action === "object" && typeof action.label === "string" && typeof action.onClick === "function") {
+    const actRow = document.createElement("div");
+    actRow.className = "toast-actions";
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "sm ghost toast-action-btn";
+    actBtn.textContent = action.label;
+    actBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      item.remove();
+      action.onClick();
+    });
+    actRow.appendChild(actBtn);
+    item.appendChild(actRow);
   }
   item.addEventListener("click", () => item.remove());
   stack.appendChild(item);

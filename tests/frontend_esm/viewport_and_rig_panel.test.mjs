@@ -5,6 +5,12 @@ import assert from "node:assert/strict";
 import {
   reframeCameraSameAngle,
   computeCadModelAlignment,
+  parseDeviationBinary,
+  signedDeviationToRgb,
+  classifyFaceFromNormal,
+  formatDeviationHover,
+  buildHeatmapFixPrompt,
+  snapPointOnTriangle,
 } from "../../frontend/assets/js/viewport3d.js";
 
 import {
@@ -187,6 +193,156 @@ describe("viewport3d.js", () => {
     assert.equal(legacyPass.keepCamera, true);
     assert.equal(legacyPass.keepAngle, false);
     assert.deepEqual(legacyPass.scanToCadColMajor, { colMajor: { inverted: id4 } });
+  });
+
+  function buildDeviationBuffers(verticesArr, indicesArr, valuesArr) {
+    const vCount = verticesArr.length / 3;
+    const fCount = indicesArr.length / 3;
+    const geomBuf = new ArrayBuffer(8 + vCount * 12 + fCount * 12);
+    const gView = new DataView(geomBuf);
+    gView.setUint32(0, vCount, true);
+    gView.setUint32(4, fCount, true);
+    let off = 8;
+    for (let i = 0; i < verticesArr.length; i += 1) {
+      gView.setFloat32(off, verticesArr[i], true);
+      off += 4;
+    }
+    for (let i = 0; i < indicesArr.length; i += 1) {
+      gView.setUint32(off, indicesArr[i], true);
+      off += 4;
+    }
+    const valuesBuf = new ArrayBuffer(vCount * 4);
+    const vView = new DataView(valuesBuf);
+    for (let i = 0; i < vCount; i += 1) {
+      vView.setFloat32(i * 4, valuesArr[i], true);
+    }
+    return { geomBuf, valuesBuf };
+  }
+
+  it("parseDeviationBinary parses valid little-endian buffers and enforces hash & length guards", () => {
+    const verts = [0, 0, 0, 10, 0, 0, 0, 10, 0];
+    const idxs = [0, 1, 2];
+    const vals = [-1.25, 0.25, 1.5];
+    const { geomBuf, valuesBuf } = buildDeviationBuffers(verts, idxs, vals);
+
+    const parsed = parseDeviationBinary(geomBuf, valuesBuf, {
+      geomHash: "abc123",
+      valuesHash: "abc123",
+      expectedHash: "abc123",
+    });
+    assert.equal(parsed.vertexCount, 3);
+    assert.equal(parsed.faceCount, 1);
+    assert.equal(parsed.meshHash, "abc123");
+    assert.deepEqual(Array.from(parsed.vertices), verts);
+    assert.deepEqual(Array.from(parsed.indices), idxs);
+    assert.deepEqual(Array.from(parsed.values), vals);
+
+    // Hash mismatch guards
+    assert.throws(
+      () => parseDeviationBinary(geomBuf, valuesBuf, { geomHash: "hash-a", valuesHash: "hash-b" }),
+      /mesh hash mismatch/i
+    );
+    assert.throws(
+      () => parseDeviationBinary(geomBuf, valuesBuf, { geomHash: "hash-a", valuesHash: "hash-a", expectedHash: "hash-c" }),
+      /geometry hash mismatch/i
+    );
+    assert.throws(
+      () => parseDeviationBinary(geomBuf, valuesBuf, { geomHash: "", valuesHash: "hash-v", expectedHash: "hash-c" }),
+      /values hash mismatch/i
+    );
+
+    // Truncated / malformed buffer guards
+    assert.throws(() => parseDeviationBinary(new ArrayBuffer(4), valuesBuf), /invalid deviation geometry buffer/i);
+    assert.throws(() => parseDeviationBinary(geomBuf.slice(0, geomBuf.byteLength - 4), valuesBuf), /byte length mismatch/i);
+    assert.throws(() => parseDeviationBinary(geomBuf, valuesBuf.slice(0, valuesBuf.byteLength - 4)), /byte length mismatch/i);
+  });
+
+  it("signedDeviationToRgb maps recessed blue, within-band green, and proud red accurately", () => {
+    const green = [0x10 / 255, 0xb9 / 255, 0x81 / 255];
+    const red = [0xef / 255, 0x44 / 255, 0x44 / 255];
+    const blue = [0x3b / 255, 0x82 / 255, 0xf6 / 255];
+
+    const assertRgbClose = (actual, expected) => {
+      for (let i = 0; i < 3; i += 1) {
+        assert.ok(Math.abs(actual[i] - expected[i]) < 1e-6, `channel ${i}: ${actual[i]} vs ${expected[i]}`);
+      }
+    };
+
+    assertRgbClose(signedDeviationToRgb(0, 0.5), green);
+    assertRgbClose(signedDeviationToRgb(0.5, 0.5), green);
+    assertRgbClose(signedDeviationToRgb(-0.5, 0.5), green);
+    assertRgbClose(signedDeviationToRgb(Number.NaN, 0.5), green);
+    assertRgbClose(signedDeviationToRgb(1.0, 0.5), red);
+    assertRgbClose(signedDeviationToRgb(2.5, 0.5), red);
+    assertRgbClose(signedDeviationToRgb(-1.0, 0.5), blue);
+    assertRgbClose(signedDeviationToRgb(-2.5, 0.5), blue);
+
+    // Midpoint blend between green and red at +1.5T
+    const midRed = signedDeviationToRgb(0.75, 0.5);
+    assert.ok(midRed[0] > green[0] && midRed[0] < red[0]);
+    assert.ok(midRed[1] < green[1] && midRed[1] > red[1]);
+  });
+
+  it("classifyFaceFromNormal maps all 6 canonical STL axes", () => {
+    assert.deepEqual(classifyFaceFromNormal([0, 0, 1]), { face: "top", label: "Top" });
+    assert.deepEqual(classifyFaceFromNormal([0, 0, -1]), { face: "bottom", label: "Bottom" });
+    assert.deepEqual(classifyFaceFromNormal([1, 0.2, 0]), { face: "right", label: "Right" });
+    assert.deepEqual(classifyFaceFromNormal([-1, 0, 0.1]), { face: "left", label: "Left" });
+    assert.deepEqual(classifyFaceFromNormal({ x: 0.1, y: 1, z: 0 }), { face: "back", label: "Back" });
+    assert.deepEqual(classifyFaceFromNormal({ x: 0, y: -1, z: -0.2 }), { face: "front", label: "Front" });
+  });
+
+  it("formatDeviationHover and buildHeatmapFixPrompt emit accurate signed copy", () => {
+    const within = formatDeviationHover(0.12, 0.5, "Top");
+    assert.equal(within.signedText, "+0.12 mm");
+    assert.equal(within.outOfBand, false);
+    assert.equal(within.borderColor, "var(--green)");
+    assert.match(within.fullText, /Within ±0\.50 mm/);
+
+    const proud = formatDeviationHover(1.42, 0.5, "Front");
+    assert.equal(proud.signedText, "+1.42 mm");
+    assert.equal(proud.directionWord, "proud");
+    assert.equal(proud.outOfBand, true);
+    assert.equal(proud.borderColor, "var(--red)");
+    assert.match(proud.fullText, /CAD proud · Front face/);
+
+    const recessed = formatDeviationHover(-0.95, 0.5, "Left");
+    assert.equal(recessed.signedText, "-0.95 mm");
+    assert.equal(recessed.directionWord, "recessed");
+    assert.equal(recessed.outOfBand, true);
+    assert.equal(recessed.borderColor, "var(--blue)");
+    assert.match(recessed.fullText, /CAD recessed · Left face/);
+
+    assert.equal(
+      buildHeatmapFixPrompt({ faceLabel: "Front", signedMm: 1.42, stlPoint: [12.34, -5.67, 8.9] }),
+      "Fix Front face (+1.42 mm proud of scan near [12.3, -5.7, 8.9] mm) to match the scan surface."
+    );
+    assert.equal(
+      buildHeatmapFixPrompt({ faceLabel: "Back", signedMm: -0.8, stlPoint: [1, 2, 3] }),
+      "Fix Back face (-0.80 mm recessed of scan near [1.0, 2.0, 3.0] mm) to match the scan surface."
+    );
+  });
+
+  it("snapPointOnTriangle supports vertex snap, edge snap, and Shift free surface", () => {
+    const vA = [0, 0, 0];
+    const vB = [10, 0, 0];
+    const vC = [0, 10, 0];
+
+    const vSnap = snapPointOnTriangle([0.5, 0.4, 0], vA, vB, vC, 2.0, 1.5, false);
+    assert.equal(vSnap.mode, "vertex");
+    assert.deepEqual(vSnap.point, [0, 0, 0]);
+
+    const eSnap = snapPointOnTriangle([5.0, 0.8, 0], vA, vB, vC, 2.0, 1.5, false);
+    assert.equal(eSnap.mode, "edge");
+    assert.deepEqual(eSnap.point, [5, 0, 0]);
+
+    const freeShift = snapPointOnTriangle([0.5, 0.4, 0], vA, vB, vC, 2.0, 1.5, true);
+    assert.equal(freeShift.mode, "free");
+    assert.deepEqual(freeShift.point, [0.5, 0.4, 0]);
+
+    const freeCenter = snapPointOnTriangle([3.5, 3.5, 0], vA, vB, vC, 1.0, 1.0, false);
+    assert.equal(freeCenter.mode, "free");
+    assert.deepEqual(freeCenter.point, [3.5, 3.5, 0]);
   });
 });
 

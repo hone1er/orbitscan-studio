@@ -762,8 +762,8 @@
       .nav-tab .tab-pill { display: none; }
       .project-btn { max-width: 210px; }
     }
-    @media (max-width: 1240px) {
-      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
+    @media (max-width: 1320px) {
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl, #btnOpenGuides span.guide-lbl { display: none; }
     }
     @media (max-width: 1080px) {
       .nav-title { display: none; }
@@ -1590,8 +1590,8 @@
       .nav-tabs { grid-template-columns: repeat(3, 1fr); }
       .nav-tab { padding: 8px 6px; font-size: 12px; gap: 5px; min-height: 44px; }
       .nav-tab .tab-pill { display: none; }
-      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl { display: none; }
-      #btnOpenOnboarding, #btnOpenPrintScanner { min-width: 44px; min-height: 44px; justify-content: center; }
+      #btnOpenOnboarding span.guide-lbl, #btnOpenPrintScanner span.guide-lbl, #btnOpenGuides span.guide-lbl { display: none; }
+      #btnOpenOnboarding, #btnOpenPrintScanner, #btnOpenGuides { min-width: 44px; min-height: 44px; justify-content: center; }
       .onboard-hw-grid, .onboard-split { grid-template-columns: 1fr; }
       .onboard-steps { grid-template-columns: 1fr; padding: 10px 12px; gap: 6px; }
       .onboard-step-pill { padding: 7px 10px; text-align: left; }
@@ -1612,6 +1612,225 @@
     .paired-device-sub { font-size: 10.5px; color: var(--muted); }
     .paired-device-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .paired-cad-exec-toggle { padding: 4px 8px; font-size: 11px; }
+
+    /* Toast inline action button (e.g. Undo Scale) */
+    .toast-actions { display: flex; gap: 6px; margin-top: 6px; }
+    .toast-action-btn { padding: 4px 9px; font-size: 11.5px; }
+
+    /* §1 Caliper snap hint & Set True Distance popover */
+    .caliper-snap-hint {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6;
+      pointer-events: none; padding: 5px 10px; border-radius: 999px;
+      background: rgba(8, 12, 19, 0.84); border: 1px solid var(--border);
+      font-size: 11.5px; color: var(--text); white-space: nowrap; max-width: calc(100% - 24px);
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .caliper-readout {
+      align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .caliper-deltas { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .caliper-scale-popover {
+      position: absolute; bottom: 52px; left: 12px; z-index: 12; width: min(360px, calc(100% - 24px));
+      padding: 12px 14px; border-radius: 12px; background: var(--card);
+      border: 1px solid var(--border-hi); box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 9px;
+    }
+    .caliper-scale-popover[hidden] { display: none; }
+    .caliper-scale-popover input { font-size: 16px; }
+    .caliper-scale-preview { font-size: 11.5px; color: var(--cyan); font-variant-numeric: tabular-nums; line-height: 1.4; }
+    .caliper-scale-preview.warn { color: var(--amber); font-weight: 600; }
+    .caliper-scale-note { font-size: 11px; color: var(--muted); line-height: 1.35; }
+    @media (max-width: 640px) {
+      .caliper-scale-popover {
+        position: fixed; left: 8px; right: 8px; bottom: max(10px, env(safe-area-inset-bottom));
+        width: auto; z-index: 95;
+      }
+    }
+
+    /* §2 3D Signed Deviation Heatmap Controls & Overlays */
+    .cad-heatmap-controls {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+      padding: 9px 11px; margin-bottom: 10px; border-radius: 10px;
+      background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border); font-size: 11.5px;
+    }
+    .cad-heatmap-controls[hidden] { display: none; }
+    .cad-hm-group { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .cad-hm-label { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    .cad-hm-legend {
+      display: flex; flex-direction: column; gap: 3px; min-width: 190px; flex: 1 1 200px;
+    }
+    .cad-hm-bar {
+      height: 8px; border-radius: 999px;
+      background: linear-gradient(90deg, var(--blue) 0%, var(--green) 50%, var(--red) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .cad-hm-ticks {
+      display: flex; justify-content: space-between; font-size: 10px; color: var(--muted);
+      font-variant-numeric: tabular-nums; gap: 6px;
+    }
+    .cad-hm-hover-pill {
+      position: absolute; top: 10px; left: 10px; z-index: 7; pointer-events: none;
+      padding: 6px 10px; border-radius: 9px; background: rgba(8, 12, 19, 0.88);
+      border: 1px solid var(--border); border-left: 3px solid var(--green);
+      font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums;
+    }
+    .cad-hm-hover-pill[hidden] { display: none; }
+    .cad-hm-fix-chip {
+      position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); z-index: 9;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: calc(100% - 20px);
+      padding: 7px 11px; border-radius: 11px; background: rgba(15, 23, 42, 0.94);
+      border: 1px solid var(--border-hi); box-shadow: var(--shadow); font-size: 12px;
+    }
+    .cad-hm-fix-chip[hidden] { display: none; }
+
+    /* §3 Unified Calm Next-Action Card & Opt-In Fallback */
+    .cad-next-action-card {
+      display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+      border-radius: var(--radius); background: var(--card2);
+      border: 1px solid var(--border-hi); border-left: 4px solid var(--cyan);
+    }
+    .cad-next-action-card[hidden] { display: none; }
+    .cad-next-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .cad-next-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .cad-next-title { font-size: 13.5px; font-weight: 800; color: var(--text); line-height: 1.3; }
+    .cad-cost-pill { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .cad-next-body { font-size: 12.5px; color: #cbd5e1; line-height: 1.48; }
+    .cad-next-progress {
+      height: 5px; border-radius: 999px; background: rgba(148, 163, 184, 0.18); overflow: hidden;
+    }
+    .cad-next-progress-fill {
+      height: 100%; background: linear-gradient(90deg, var(--cyan), var(--blue)); transition: width 0.25s ease;
+    }
+    .cad-next-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .cad-next-tech { margin-top: 2px; }
+    .cad-next-tech-body { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
+    .cad-next-tech-meta { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; word-break: break-all; }
+    .cad-tech-error, .cad-tech-log {
+      margin: 0; padding: 8px 10px; border-radius: 8px; background: rgba(7, 11, 18, 0.78);
+      border: 1px solid var(--border); font-size: 11px; color: #cbd5e1;
+      max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    .cad-tech-error { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+    .fallback-allowlist-box { display: flex; flex-direction: column; gap: 6px; }
+    .fallback-allowlist-box.disabled { opacity: 0.48; pointer-events: none; }
+    .fallback-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 9px; border-radius: 8px; background: rgba(10, 16, 27, 0.65); border: 1px solid var(--border);
+    }
+
+    /* §4 Guided 4-Step Dual-Pass Flip-Stitch Stepper */
+    .flip-stepper { display: flex; flex-direction: column; gap: 10px; }
+    .flip-step {
+      display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border-radius: 9px;
+      background: rgba(10, 16, 27, 0.52); border: 1px solid var(--border);
+    }
+    .flip-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 700; }
+    .flip-radio-card {
+      display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border-radius: 8px;
+      border: 1px solid var(--border); background: rgba(15, 23, 42, 0.6); cursor: pointer;
+    }
+    .flip-radio-card.disabled { opacity: 0.55; cursor: not-allowed; }
+    .stitch-verify-panel {
+      display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border-hi);
+    }
+    .stitch-verify-panel[hidden] { display: none; }
+
+    /* Rig Build & Wiring Help quick chips */
+    .rig-help-strip { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .rig-help-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    /* §5 Bench Commissioning Wizard Modal */
+    .bench-card { max-width: 820px; width: 94vw; max-height: 90vh; display: flex; flex-direction: column; }
+    .bench-body { overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+    .bench-gate-card {
+      padding: 14px 16px; border-radius: 12px; background: rgba(239, 68, 68, 0.1);
+      border: 1.5px solid rgba(245, 158, 11, 0.65); display: flex; flex-direction: column; gap: 10px;
+    }
+    .bench-safety-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 11px 16px; border-top: 1px solid var(--border); background: rgba(8, 12, 19, 0.92);
+    }
+    .bench-estop-btn { min-height: 44px; font-weight: 800; letter-spacing: 0.02em; }
+    .bench-step-pills { display: flex; gap: 5px; flex-wrap: wrap; }
+    .bench-check-row {
+      display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 9px;
+      background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border); cursor: pointer; font-size: 12.5px;
+    }
+
+    /* §6 In-App Build & Wiring Guides Hub Modal */
+    .guides-card { max-width: 1140px; width: 94vw; height: 86vh; display: flex; flex-direction: column; overflow: hidden; }
+    .guides-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+    }
+    .guides-search { flex: 1 1 260px; max-width: 440px; font-size: 16px; }
+    .guides-tabs { display: flex; gap: 6px; padding: 9px 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+    .guides-body { display: grid; grid-template-columns: 260px minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
+    .guides-sidebar {
+      border-right: 1px solid var(--border); overflow-y: auto; padding: 10px;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .guides-mobile-select-wrap { display: none; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    .guides-mobile-select-wrap select { width: 100%; font-size: 16px; }
+    .guides-nav-item {
+      text-align: left; padding: 8px 10px; border-radius: 9px; background: transparent;
+      border: 1px solid transparent; color: var(--text); font-size: 12.5px; cursor: pointer;
+    }
+    .guides-nav-item:hover { background: rgba(148, 163, 184, 0.1); }
+    .guides-nav-item.active { background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.4); }
+    .guides-content { overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .guide-md { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.6; color: #e2e8f0; }
+    .guide-md h1, .guide-md h2, .guide-md h3, .guide-md h4 { margin: 8px 0 2px; color: var(--text); }
+    .guide-md code { padding: 1px 5px; border-radius: 5px; background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border); font-size: 12px; }
+    .guide-code-wrap { position: relative; border-radius: 10px; background: #070b12; border: 1px solid var(--border); overflow: hidden; }
+    .guide-code-wrap pre { margin: 0; padding: 11px 12px; overflow-x: auto; font-size: 12px; }
+    .guide-copy-btn { position: absolute; top: 6px; right: 6px; }
+    .guide-table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; }
+    .guide-table-scroll table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .guide-table-scroll th, .guide-table-scroll td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    .guide-table-scroll th { background: rgba(15, 23, 42, 0.85); color: var(--text); }
+    .guide-alert {
+      padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border);
+      border-left: 4px solid var(--cyan); background: rgba(15, 23, 42, 0.72);
+    }
+    .guide-alert-warning, .guide-alert-important { border-left-color: var(--amber); }
+    .guide-alert-caution { border-left-color: var(--red); }
+    .guide-diagram-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .guide-diagram-stage {
+      overflow: auto; padding: 12px; border-radius: 12px; border: 1px solid var(--border);
+      background: #0b1220; min-height: 260px; max-height: 60vh; display: flex; justify-content: center; align-items: flex-start;
+    }
+    .guide-diagram-stage.matte-light { background: #f8fafc; }
+    .guide-diagram-stage img { max-width: 100%; height: auto; display: block; }
+    .guide-md img { max-width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); cursor: zoom-in; }
+    @media (max-width: 820px) {
+      .guides-body { grid-template-columns: 1fr; }
+      .guides-sidebar { display: none; }
+      .guides-mobile-select-wrap { display: block; }
+    }
+
+    /* §3 375 px One-Handed Mobile Web Layout Rules */
+    @media (max-width: 540px) {
+      html, body { overflow-x: clip; }
+      .cad-work-grid { grid-template-columns: minmax(0, 1fr); }
+      .cad-next-action-card { padding: 14px; }
+      .cad-next-head { flex-direction: column; align-items: flex-start; }
+      .cad-next-actions { flex-direction: column; align-items: stretch; gap: 8px; }
+      .cad-next-actions button,
+      #cadNextActionResumeSlot button[data-testid="cad-resume-submit"] {
+        width: 100%; min-height: 44px; font-size: 14px;
+      }
+      .cad-next-action-card select,
+      .cad-next-action-card input,
+      .cad-next-action-card textarea,
+      #cadNextActionResumeSlot select,
+      #cadNextActionResumeSlot input,
+      #cadNextActionResumeSlot textarea { font-size: 16px; }
+      .cad-per-face-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
   </style>
 </head>
 <body>
@@ -1653,6 +1872,9 @@
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
+      </button>
+      <button type="button" id="btnOpenGuides" class="alerts-nav-btn" data-testid="open-guides-btn" aria-label="Build and Wiring Guides" title="In-App Build, Wiring &amp; Print Guides">
+        <span>📘</span><span class="guide-lbl">Build &amp; Wiring</span>
       </button>
       <button id="btnOpenOnboarding" class="alerts-nav-btn" aria-label="Open Guided Setup Wizard" title="Guided 3-Step Setup Wizard">
         <span>🧭</span><span class="guide-lbl">Setup Guide</span>
@@ -1782,7 +2004,17 @@
           </summary>
           <div class="drawer-body">
             <div class="wip-notice">
-              <b>Hardware WIP:</b> Motorized rigs are CAD-verified &amp; simulated, not yet physically bench-tested — verify voltages &amp; test direction without a phone mounted.
+              <b>Hardware WIP:</b> Compact &amp; AutoRig XL are CAD &amp; Simulation Verified · Not Yet Physically Bench-Tested — verify voltages &amp; test direction without a phone mounted.
+            </div>
+            <div class="rig-help-strip" aria-label="Build and Wiring Help">
+              <span style="font-size:11px;font-weight:700;color:var(--muted);">Build &amp; Wiring Help</span>
+              <div class="rig-help-chips">
+                <button type="button" class="sm ghost" data-guide-open="wiring">Wiring Diagrams</button>
+                <button type="button" class="sm ghost" data-guide-open="viewers" data-guide-id="viewer-wiring">Interactive Wiring Viewer</button>
+                <button type="button" class="sm ghost" data-guide-open="bom" data-guide-profile="active">BOM &amp; Pinout</button>
+                <button type="button" class="sm ghost" data-guide-open="viewers" data-guide-animation="active">Assembly Animation</button>
+                <button type="button" class="sm amber" data-testid="open-bench-wizard-btn" data-open-bench-wizard="1">Bench Wizard</button>
+              </div>
             </div>
             <input id="rigUrlInput" value="http://orbitscan-rig.local" placeholder="http://orbitscan-rig.local" aria-label="ESP32 Rig URL" />
             <div class="row">
@@ -2248,7 +2480,24 @@
             </div>
             <div id="viewer3d" class="viewer-box" data-testid="viewport-canvas">
               <svg id="meshEditLoop" class="mesh-edit-loop" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true"><path /></svg>
-              <div id="caliperReadout" class="caliper-readout"></div>
+              <div id="caliperSnapHint" class="caliper-snap-hint" hidden></div>
+              <div id="caliperReadout" class="caliper-readout" role="status" aria-live="polite"></div>
+              <div id="caliperScalePopover" class="caliper-scale-popover" role="dialog" aria-label="Set true distance" hidden>
+                <div class="row-auto" style="justify-content:space-between;">
+                  <strong style="font-size:12.5px;">Set True Distance (mm)</strong>
+                  <span style="font-size:11.5px;color:var(--muted);">Measured span: <b id="caliperMeasuredSpanVal" style="color:var(--text);font-variant-numeric:tabular-nums;">--</b></span>
+                </div>
+                <div class="field" style="gap:4px;">
+                  <label for="caliperTrueMmInput">True distance (mm)</label>
+                  <input id="caliperTrueMmInput" type="number" step="0.01" min="0.1" placeholder="e.g. 44.0" />
+                </div>
+                <div id="caliperScalePreview" class="caliper-scale-preview"></div>
+                <div id="caliperScaleDerivedNote" class="caliper-scale-note" hidden>Rescaling will mark older cleaned/CAD outputs outdated.</div>
+                <div class="row-auto" style="justify-content:flex-end;gap:8px;">
+                  <button type="button" id="btnCancelCaliperScale" class="sm ghost">Cancel</button>
+                  <button type="button" id="btnApplyCaliperScale" class="sm primary" data-testid="caliper-apply-scale-btn" disabled>Apply Scale</button>
+                </div>
+              </div>
               <div class="viewer-hud">
                 <span>Drag: Orbit · Scroll: Zoom · Right-Drag: Pan</span>
                 <span id="viewerDimsHud">Millimeter Scale (1:1)</span>
@@ -2389,33 +2638,79 @@
                 </div>
               </div>
 
-              <!-- 2-Pass Flip & Full 360° ICP Stitch -->
-              <div class="panel-sub">
+              <!-- Guided 4-Step Dual-Pass Flip-Stitch Flow (§4) -->
+              <div class="panel-sub" id="flipStitchStepper">
                 <div class="panel-title">
-                  <span>2-Pass Flip &amp; Full 360° ICP Stitch</span>
+                  <span>Dual-Pass Flip &amp; Full 360° Reconstruction</span>
                   <span id="stitchBadge" class="badge b-b">Top + Bottom</span>
                 </div>
-                <div class="row">
-                  <button type="button" id="btnChooseFlip" class="ghost">Choose the flipped scan…</button>
-                  <button class="primary" id="btnStitchFlip" style="max-width:120px;">Stitch 360°</button>
-                </div>
-                <label class="stitch-merge">
-                  <span>Join the halves as</span>
-                  <select id="stitchMergeMode">
-                    <option value="auto" selected>Auto (Seamless Blend)</option>
-                    <option value="poisson">Seamless Blend (Poisson)</option>
-                    <option value="union">Exact Union (CAD)</option>
-                  </select>
-                </label>
-                <div id="stitchSummary" style="font-size:11.5px;color:var(--muted);">
-                  Scan the part upside-down in a second project, then join both halves into one 360° model.
-                </div>
-                <div id="stitchLinks" style="display:none;flex-direction:column;gap:7px;">
-                  <div class="row">
-                    <a id="dlStitchedStl" class="link-btn" download>Download 360° STL</a>
-                    <button type="button" id="btnPreviewStitched" style="max-width:120px;">View in 3D</button>
+                <div class="flip-stepper">
+                  <div class="flip-step">
+                    <div class="flip-step-head">
+                      <span>1. Pass 1 (Top Side)</span>
+                      <span id="flipPass1Badge" class="badge b-pass">✓ Pass 1 Ready</span>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--text);font-weight:600;" id="flipPass1Name">Current project</div>
+                    <div style="font-size:11px;color:var(--muted);" id="flipPass1Meta">Open a scanned project to start</div>
                   </div>
-                  <button type="button" class="ghost sm" id="btnUndoStitch">↩ Undo Stitch (Revert to Single Scan)</button>
+                  <div class="flip-step">
+                    <div class="flip-step-head"><span>2. Flip Part &amp; Choose Pass 2 (Underside)</span></div>
+                    <div style="font-size:11px;color:var(--muted);line-height:1.4;">
+                      Flip the part upside down so the bottom faces up, capture overlapping side views as a new project, then select it below.
+                    </div>
+                    <div class="row" style="gap:6px;flex-wrap:wrap;">
+                      <button type="button" id="btnChooseFlip" class="ghost sm" style="flex:1;">Choose Pass 2 Scan…</button>
+                      <button type="button" id="btnNewFlipProject" class="ghost sm" style="flex:0 0 auto;">+ New Flip Project</button>
+                    </div>
+                  </div>
+                  <div class="flip-step">
+                    <div class="flip-step-head"><span>3. Merge Method</span></div>
+                    <label class="flip-radio-card" id="flipMethodJointCard">
+                      <input type="radio" name="flipMergeMethod" id="flipMethodJoint" value="joint_recon" checked />
+                      <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+                        <div class="row-auto" style="gap:6px;">
+                          <strong style="font-size:12px;">Joint 2-Pass Masked Reconstruction</strong>
+                          <span class="badge b-pass">Recommended</span>
+                        </div>
+                        <span style="font-size:11px;color:var(--muted);line-height:1.35;">Reconstructs Pass 1 and Pass 2 photos together with automatic background masking for cleaner underside seams.</span>
+                        <span id="flipMethodJointReason" style="font-size:11px;color:var(--amber);" hidden></span>
+                      </div>
+                    </label>
+                    <details class="drawer subtle">
+                      <summary><span>Legacy Mesh Stitch (Advanced)</span><span class="chev">▶</span></summary>
+                      <div class="drawer-body" style="padding:8px 10px;gap:8px;">
+                        <label class="flip-radio-card">
+                          <input type="radio" name="flipMergeMethod" id="flipMethodLegacy" value="mesh_stitch" />
+                          <span style="font-size:11.5px;font-weight:600;">Use Legacy Mesh Stitch</span>
+                        </label>
+                        <label class="stitch-merge">
+                          <span>Join the halves as</span>
+                          <select id="stitchMergeMode">
+                            <option value="auto" selected>Auto (Seamless Blend)</option>
+                            <option value="poisson">Seamless Blend (Poisson)</option>
+                            <option value="union">Exact Union (CAD)</option>
+                          </select>
+                        </label>
+                      </div>
+                    </details>
+                    <button type="button" class="primary" id="btnStitchFlip">Run Joint 2-Pass Recon</button>
+                  </div>
+                  <div id="stitchSummary" style="font-size:11.5px;color:var(--muted);">
+                    Scan the part upside-down in a second project, then join both halves into one 360° model.
+                  </div>
+                  <div id="stitchVerifyPanel" class="stitch-verify-panel" hidden>
+                    <div class="row-auto" style="justify-content:space-between;gap:8px;">
+                      <strong style="font-size:12px;">4. Verify &amp; Undo</strong>
+                      <span id="stitchVerifyBadge" class="badge b-pass">Clean Alignment</span>
+                    </div>
+                    <div id="stitchVerifyText" style="font-size:11.5px;color:#cbd5e1;line-height:1.45;"></div>
+                    <div id="stitchLinks" style="display:flex;flex-wrap:wrap;gap:6px;">
+                      <button type="button" id="btnKeepStitched" class="sm emerald">✓ Keep Merged Mesh</button>
+                      <button type="button" id="btnUndoStitch" class="sm ghost">↩ Undo Stitch</button>
+                      <button type="button" id="btnPreviewStitched" class="sm ghost">View in 3D</button>
+                      <a id="dlStitchedStl" class="link-btn sm ghost" download>Download 360° STL</a>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2566,6 +2861,31 @@
             </span>
             <button type="button" id="btnCopyMcpInline" class="sm primary">📋 Universal mcp.json</button>
           </div>
+
+          <!-- Opt-In Automatic Fallback Allowlist (§3) -->
+          <details id="cadFallbackAllowlistDrawer" class="drawer subtle" style="margin-top:8px;">
+            <summary>
+              <span>Automatic Fallback on Rate / Usage Limit (Optional · Off by Default)</span>
+              <span class="chev">▶</span>
+            </summary>
+            <div class="drawer-body" style="gap:9px;">
+              <label class="check-pill" style="padding:8px 10px;font-size:12px;">
+                <input type="checkbox" id="chkAllowAutoFallback" />
+                <span>Allow automatic fallback on rate / usage limit</span>
+              </label>
+              <div class="wip-notice">
+                <b>Privacy &amp; Cost Notice:</b> Automatic fallback is <b>OFF by default</b>. If enabled, a rate-limited job may automatically send your scan renders (and scan photos, if enabled) to the next configured provider on your allowlist without asking first, and may incur API charges on that provider.
+              </div>
+              <div class="field" style="gap:4px;">
+                <label for="cadFallbackMaxUsd">Maximum auto-fallback spend cap (USD)</label>
+                <input id="cadFallbackMaxUsd" type="number" min="0.1" max="50" step="0.1" value="1.0" style="max-width:140px;" />
+              </div>
+              <div id="cadFallbackAllowlistBox" class="fallback-allowlist-box disabled" aria-label="Configured fallback provider order"></div>
+              <div class="row-auto" style="justify-content:flex-end;">
+                <button type="button" id="btnSaveAutoFallback" class="sm primary">Save Fallback Settings</button>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
         </div>
@@ -2756,13 +3076,57 @@
                   <button type="button" id="btnViewCadModel" class="sm active" title="Show latest AI-rebuilt / revised CAD solid">Rebuilt CAD</button>
                   <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
                 </div>
+                <button type="button" id="btnCadHeatmapToggle" class="sm ghost" data-testid="cad-heatmap-toggle" aria-pressed="false" title="Available after CAD comparison finishes" disabled>Heatmap</button>
                 <button type="button" id="btnCadToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
                 <button type="button" id="btnCadMeasureTool" title="Click two points on the CAD model to measure distance in mm">Measure (mm)</button>
                 <button type="button" id="btnCadClearMeasure" style="display:none;">Clear</button>
                 <span id="cadViewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No CAD model yet</span>
               </div>
             </div>
+            <!-- §2 Compact Signed Deviation Heatmap Controls Strip -->
+            <div id="cadHeatmapControls" class="cad-heatmap-controls" hidden>
+              <div class="cad-hm-group" role="group" aria-label="Deviation tolerance band">
+                <span class="cad-hm-label">Tolerance band</span>
+                <div class="seg-group" id="cadTolPresetGroup">
+                  <button type="button" class="sm" data-tol="0.25" aria-pressed="false">±0.25 mm</button>
+                  <button type="button" class="sm active" data-tol="0.50" aria-pressed="true">±0.50 mm</button>
+                  <button type="button" class="sm" data-tol="1.00" aria-pressed="false">±1.00 mm</button>
+                </div>
+                <input id="cadTolSlider" type="range" min="0.10" max="2.00" step="0.05" value="0.50" aria-label="Tolerance band in millimeters" style="width:92px;" />
+                <span id="cadTolBandReadout" style="font-variant-numeric:tabular-nums;color:var(--cyan);font-weight:700;">±0.50 mm band</span>
+              </div>
+              <div class="cad-hm-legend" role="img" aria-label="Color scale: blue recessed, green within tolerance, red proud">
+                <div class="cad-hm-bar"></div>
+                <div class="cad-hm-ticks">
+                  <span id="cadHmTickMin">-1.00 mm (CAD inside)</span>
+                  <span id="cadHmTickMid">±0.50 mm (Within band)</span>
+                  <span id="cadHmTickMax">+1.00 mm (CAD proud)</span>
+                </div>
+              </div>
+              <div class="cad-hm-group">
+                <label class="cad-hm-label" for="cadScanOpacitySlider">Scan overlay</label>
+                <input id="cadScanOpacitySlider" type="range" min="0" max="100" step="5" value="35" aria-label="Scan overlay opacity percent" style="width:82px;" />
+                <span id="cadScanOpacityVal" style="font-variant-numeric:tabular-nums;width:34px;">35%</span>
+              </div>
+              <div class="cad-hm-group" id="cadSectionGroup" role="group" aria-label="Section plane axis">
+                <span class="cad-hm-label">Section</span>
+                <div class="seg-group">
+                  <button type="button" class="sm active" data-axis="off" aria-pressed="true">Off</button>
+                  <button type="button" class="sm" data-axis="x" aria-pressed="false">X</button>
+                  <button type="button" class="sm" data-axis="y" aria-pressed="false">Y</button>
+                  <button type="button" class="sm" data-axis="z" aria-pressed="false">Z</button>
+                </div>
+                <input id="cadSectionPosSlider" type="range" min="0" max="100" step="1" value="50" aria-label="Section plane position" style="width:82px;" hidden />
+                <button type="button" id="btnCadSectionFlip" class="sm ghost" aria-label="Flip section plane side" hidden>Flip</button>
+              </div>
+            </div>
             <div id="cadViewer3d" class="viewer-box cad-viewer-box">
+              <div id="cadHeatmapHoverPill" class="cad-hm-hover-pill" hidden></div>
+              <div id="cadHeatmapFixChip" class="cad-hm-fix-chip" role="region" aria-label="Selected deviation area" hidden>
+                <span id="cadHeatmapFixText" style="font-weight:700;font-variant-numeric:tabular-nums;"></span>
+                <button type="button" id="btnCadHeatmapFixArea" class="sm amber" data-testid="heatmap-fix-area-btn">✏️ Fix this area</button>
+                <button type="button" id="btnCadHeatmapFixDismiss" class="sm ghost" aria-label="Dismiss selected deviation area">×</button>
+              </div>
               <div id="cadCaliperReadout" class="caliper-readout"></div>
               <div id="cadViewerEmpty" class="viewer-empty-overlay"><span>No parametric CAD model yet — run <b>✨ AI Mesh → CAD</b> to build and inspect it here.</span></div>
               <div class="viewer-hud">
@@ -2788,112 +3152,33 @@
               <div class="cad-stage-node" data-stage="export"><span>5</span><span>Verified Export</span></div>
             </div>
 
-            <div id="cadLiveBanner" class="cad-live-banner" role="status" aria-live="polite">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  <span class="cad-pulse-dot" aria-hidden="true"></span>
-                  <span id="cadLiveTitle" style="font-weight:800;font-size:13px;color:var(--text);">AI CAD Agent Actively Working…</span>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span id="cadLiveElapsed" class="badge b-a" style="font-family:ui-monospace,monospace;">Elapsed 00:00</span>
-                  <span id="cadLiveHeartbeat" class="badge b-muted" style="font-family:ui-monospace,monospace;">Heartbeat live</span>
-                  <button type="button" id="btnCancelCadJob" class="sm ghost" style="padding:3px 9px;font-size:11px;color:#fca5a5;">Cancel</button>
-                </div>
-              </div>
-              <div id="cadLiveActivity" style="font-size:12px;color:var(--cyan);font-weight:600;line-height:1.4;">Analyzing scan &amp; running CAD tools…</div>
-              <div id="cadLiveTelemetry" class="cad-live-telemetry" hidden></div>
-              <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
-                ⏳ <b>Heads up:</b> Complex curved parts, multi-pass deviation refinement, Blender renders, and independent QA review can take <b>5–25+ minutes</b> depending on part complexity and scan quality. It is safe to switch tabs — this job continues running in the background.
-              </div>
+            <!-- §3 Unified Calm Next-Action Card (replaces stacked legacy banners/cards) -->
+            <div id="cadActionCardWrap" data-testid="cad-action-card" hidden>
+              <div id="cadNextActionCard" class="cad-next-action-card" data-testid="cad-next-action-card" role="region" aria-live="polite"></div>
             </div>
-
-            <div id="cadHandoffCard" class="cad-handoff-card" role="status" aria-live="polite" hidden>
-              <div class="cad-handoff-head">
-                <span id="cadHandoffBadge" class="badge b-warn"></span>
-                <span id="cadHandoffTitle" class="cad-handoff-title"></span>
-              </div>
-              <div id="cadHandoffText" class="cad-handoff-text"></div>
-              <div id="cadHandoffDetail" class="cad-handoff-detail" hidden></div>
-              <div id="cadHandoffActions" class="cad-handoff-actions"></div>
-              <div id="cadHandoffNote" class="cad-handoff-note" hidden></div>
-              <code id="cadHandoffCommand" class="ext-code cad-handoff-cmd" hidden></code>
-            </div>
-
-            <div id="cadUsageLimitCard" class="cad-usage-limit-card" role="region" aria-label="Usage limit paused — switch model to continue" data-testid="cad-action-card" hidden>
-              <div class="cad-handoff-head">
-                <span id="cadUsageLimitBadge" class="badge b-warn">USAGE LIMIT REACHED</span>
-                <span id="cadUsageLimitTitle" class="cad-handoff-title"></span>
-              </div>
-              <div id="cadUsageLimitText" class="cad-handoff-text"></div>
-              <div id="cadUsageLimitMeta" class="cad-handoff-detail" hidden></div>
-              <div id="cadUsageLimitReason" class="cad-handoff-note" hidden></div>
-              <div class="cad-resume-form">
-                <div class="field-grid-2">
-                  <div class="field" style="gap:4px;">
-                    <label for="cadResumeProvider">Switch Provider</label>
-                    <select id="cadResumeProvider" aria-label="Provider to continue CAD rebuild"></select>
-                  </div>
-                  <div class="field" style="gap:4px;">
-                    <label for="cadResumeModel">Alternate Model</label>
-                    <input id="cadResumeModel" type="text" autocomplete="off" spellcheck="false" placeholder="Choose a chip below or type any model ID" aria-label="Alternate model to continue CAD rebuild" />
-                  </div>
-                </div>
-                <div id="cadResumeModelChips" class="cad-resume-chips" role="group" aria-label="Suggested alternate models"></div>
+            <!-- Persistent inline resume switcher slot mounted into #cadNextActionCard when ui_state === "usage_limit_paused" -->
+            <div id="cadNextActionResumeSlot" class="cad-resume-form" hidden>
+              <div class="field-grid-2">
                 <div class="field" style="gap:4px;">
-                  <input id="cadResumeNote" type="text" maxlength="500" placeholder="Optional note for the new model (leave blank to continue automatically)" aria-label="Optional note for the new model" />
+                  <label for="cadResumeProvider">Switch Provider</label>
+                  <select id="cadResumeProvider" aria-label="Provider to continue CAD rebuild"></select>
                 </div>
-                <div id="cadResumeExecNote" class="cad-handoff-note" hidden></div>
-                <div id="cadResumeError" class="cad-inline-error" role="alert" hidden></div>
-                <div class="cad-handoff-actions">
-                  <button type="button" id="btnCadResumeContinue" class="sm emerald" data-testid="cad-resume-submit">▶ Continue with This Model</button>
-                </div>
-              </div>
-            </div>
-
-            <div id="cadFailedBox" class="cad-failed-card" role="region" aria-label="CAD build guidance — what happened and how to continue" hidden>
-              <div class="cad-handoff-head">
-                <span id="cadFailedBadge" class="badge b-warn">NEEDS ITERATION</span>
-                <span id="cadFailedHeadline" class="cad-handoff-title"></span>
-              </div>
-              <div class="cad-failed-section">
-                <div class="cad-failed-kicker">What happened</div>
-                <div id="cadFailedExplanation" class="cad-handoff-text"></div>
-                <details id="cadFailedTechDetails" class="cad-failed-tech" hidden>
-                  <summary>Technical details</summary>
-                  <code id="cadFailedTechError" class="ext-code cad-handoff-cmd"></code>
-                </details>
-              </div>
-              <div class="cad-failed-section">
-                <div class="cad-failed-kicker">How to fix &amp; continue</div>
-                <ol id="cadFailedSteps" class="cad-failed-steps"></ol>
-              </div>
-              <div class="cad-failed-actions-bar">
-                <div id="cadFailedActions" class="cad-handoff-actions"></div>
-                <button type="button" id="btnCadFailedPrint" class="sm ghost" hidden>🖨 Print this scan</button>
-              </div>
-              <div id="cadFailedResumePanel" class="cad-resume-form cad-failed-resume-panel" hidden>
-                <div class="field-grid-2">
-                  <div class="field" style="gap:4px;">
-                    <label for="cadFailedResumeProvider">Switch Provider</label>
-                    <select id="cadFailedResumeProvider" aria-label="Provider to continue CAD rebuild"></select>
-                  </div>
-                  <div class="field" style="gap:4px;">
-                    <label for="cadFailedResumeModel">Model</label>
-                    <input id="cadFailedResumeModel" type="text" autocomplete="off" spellcheck="false" placeholder="Choose a chip below or type any model ID" aria-label="Model to continue CAD rebuild" />
-                  </div>
-                </div>
-                <div id="cadFailedResumeModelChips" class="cad-resume-chips" role="group" aria-label="Suggested models to continue"></div>
                 <div class="field" style="gap:4px;">
-                  <input id="cadFailedResumeNote" type="text" maxlength="500" placeholder="Optional note for the AI (e.g. fix back face contour, thicken ribs)" aria-label="Optional note for resuming CAD rebuild" />
-                </div>
-                <div id="cadFailedResumeExecNote" class="cad-handoff-note" hidden></div>
-                <div id="cadFailedResumeError" class="cad-inline-error" role="alert" hidden></div>
-                <div class="cad-handoff-actions">
-                  <button type="button" id="btnCadFailedResumeGo" class="sm emerald">▶ Continue Rebuild</button>
-                  <button type="button" id="btnCadFailedResumeCancel" class="sm ghost">Hide Switcher</button>
+                  <label for="cadResumeModel">Alternate Model</label>
+                  <input id="cadResumeModel" type="text" autocomplete="off" spellcheck="false" placeholder="Choose a chip below or type any model ID" aria-label="Alternate model to continue CAD rebuild" />
                 </div>
               </div>
+              <div id="cadResumeModelChips" class="cad-resume-chips" role="group" aria-label="Suggested alternate models"></div>
+              <div class="field" style="gap:4px;">
+                <input id="cadResumeNote" type="text" maxlength="500" placeholder="Optional note for the new model (leave blank to continue automatically)" aria-label="Optional note for the new model" />
+              </div>
+              <div id="cadResumeExecNote" class="cad-handoff-note" hidden></div>
+              <div id="cadResumeError" class="cad-inline-error" role="alert" hidden></div>
+              <div class="cad-handoff-actions">
+                <button type="button" id="btnCadResumeContinue" class="sm primary" data-testid="cad-resume-submit">Resume with Selected Model</button>
+              </div>
             </div>
+            <button type="button" id="btnCadFailedPrint" class="sm ghost" hidden>🖨 Print this scan</button>
 
             <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
               Your results appear here. <b>✨ AI Mesh → CAD</b> checks the scan and rebuilds it as an editable CAD model. To see only the size, holes, printability and a 4-view preview first, choose <b>🔍 Inspect Scan Only</b>. It uses no AI credits.
@@ -3401,7 +3686,17 @@
             <button type="button" id="btnConnSaveRigName" class="sm" style="flex:0 0 auto;">Rename</button>
           </div>
           <div class="wip-notice">
-            <b>Hardware WIP · Not Yet Bench-Tested:</b> Motorized rigs are CAD-verified &amp; simulated, not yet physically bench-tested — always verify voltages and test direction without a phone mounted.
+            <b>Hardware WIP · Not Yet Bench-Tested:</b> Compact &amp; AutoRig XL are CAD &amp; Simulation Verified · Not Yet Physically Bench-Tested — always verify voltages and test direction without a phone mounted.
+          </div>
+          <div class="rig-help-strip" aria-label="Build and Wiring Help">
+            <span style="font-size:11px;font-weight:700;color:var(--muted);">Build &amp; Wiring Help</span>
+            <div class="rig-help-chips">
+              <button type="button" class="sm ghost" data-guide-open="wiring">Wiring Diagrams</button>
+              <button type="button" class="sm ghost" data-guide-open="viewers" data-guide-id="viewer-wiring">Interactive Wiring Viewer</button>
+              <button type="button" class="sm ghost" data-guide-open="bom" data-guide-profile="active">BOM &amp; Pinout</button>
+              <button type="button" class="sm ghost" data-guide-open="viewers" data-guide-animation="active">Assembly Animation</button>
+              <button type="button" class="sm amber" data-testid="open-bench-wizard-btn" data-open-bench-wizard="1">Bench Wizard</button>
+            </div>
           </div>
           <div class="rig-profile-row">
             <div style="flex:1;min-width:200px;">
@@ -4089,6 +4384,12 @@
       </div>
     </div>
   </div>
+
+  <!-- §5 Motorized Rig Bench Commissioning Wizard Modal -->
+  <div id="benchWizardModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Motorized Rig Bench Commissioning"></div>
+
+  <!-- §6 In-App Build & Wiring Guides Hub Modal -->
+  <div id="guidesModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Build and Wiring Guides"></div>
 
   <!-- Clean OSS Footer (AGPLv3 §13 Source Link Always Visible) -->
   <footer class="oss-footer" role="contentinfo">
