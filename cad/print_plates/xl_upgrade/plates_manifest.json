@@ -10,7 +10,7 @@
   ],
   "plate_count": 3,
   "total_pieces": 11,
-  "total_est_pla_grams": 390.3,
+  "total_est_pla_grams": 411.9,
   "slicer_notes": "0.20 mm layers \u00b7 4 walls \u00b7 20-25% gyroid \u00b7 no supports \u00b7 PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.",
   "plates": [
     {
@@ -39,10 +39,10 @@
       "plate": 2,
       "file": "cad/print_plates/xl_upgrade/plate_02.3mf",
       "filename": "plate_02.3mf",
-      "size_kb": 115.3,
+      "size_kb": 115.2,
       "piece_count": 4,
-      "est_pla_grams": 233.8,
-      "max_z_mm": 38.6,
+      "est_pla_grams": 255.4,
+      "max_z_mm": 74.0,
       "parts": [
         {
           "filename": "09_nema17_riser_feet.stl",
@@ -80,11 +80,11 @@
         {
           "filename": "14_xl_nema17_rear_collar.stl",
           "qty_on_plate": 1,
-          "grams_each": 22.1,
+          "grams_each": 43.8,
           "dims_mm": [
             72.0,
-            52.4,
-            38.0
+            62.2,
+            74.0
           ],
           "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)"
         }

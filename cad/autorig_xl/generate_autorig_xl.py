@@ -769,34 +769,113 @@ def build_xl_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
     """Part 14_xl: Heavy-duty Bolted Rear Support Cradle & Trim Collar for the coaxial 42.3×42.3 mm
-    Planetary NEMA 17 (MG series) on `04b_xl_tower_stepper_pg`. Bolts to 4× M4 tower holes at
-    (X=±28, Z=135±18) and cradles the planetary gearbox with open top/bottom thermal vents!
-    Prints flat on its flange face (0.0 mm² overhang!).
+    Planetary NEMA 17 (`STEPPERONLINE MG17-G20`: both `17HS19-1684S-MG20` L=48 mm and
+    `17HS15-1584S-MG20` L=39 mm) on `04b_xl_tower_stepper_pg`.
+
+    Bolts to the existing 4× M4 tower holes at (X=±28, Z=135±18) with full open socket/nut
+    clearance (≥8.5 mm radial / Ø17 mm clear column to Z=∞ around every M4 bolt), bridges the
+    full 51.0 mm MG17-G20 planetary gearbox + silver adapter flange with center relief channels,
+    and cradles 23.0 mm of the square 42.3×42.3 mm NEMA 17 body behind a self-supporting 45°
+    lead-in ramp. Prints flat on its flange face (0.0 mm² unsupported overhang!).
     """
     z_piv = XL_PARAMS["pivot_z"]
-    y_mount = -XL_PARAMS["stepper_tower_outer_y"] - 0.2  # -310.2 (+0.2mm clear of tower outer face!)
-    cb_x = XL_PARAMS["collar_bolt_x"]
-    cb_dz = XL_PARAMS["collar_bolt_dz"]
-    depth = 38.0  # Cradles the 30mm planetary gearbox + front motor shoulder
+    y_mount = -XL_PARAMS["stepper_tower_outer_y"] - 0.2  # -310.2 (+0.2mm clear of 04b outer face!)
+    cb_x = XL_PARAMS["collar_bolt_x"]                    # 28.0 (100% compatible with already-printed 04b)
+    cb_dz = XL_PARAMS["collar_bolt_dz"]                  # 18.0
 
-    # Print-local: flange on Z_p = 0..6.5, side cradle walls rising straight UP to Z_p = 38.0!
-    flange = compact.rounded_rect_prism(72.0, 52.0, 6.5, r=8.0, z0=0.0, segs=8)
-    sleeve = compact.rounded_rect_prism(52.4, 52.4, depth, r=6.0, z0=0.0, segs=8)
+    gb_len = XL_PARAMS["gearbox_len"]                    # 51.0 mm (MG17-G20 gearbox)
+    depth = gb_len + 23.0                                # 74.0 mm (51 mm gearbox + 23 mm NEMA 17 cradle)
+    flange_t = 6.5
 
-    cuts = [
-        # Precision 43.2 × 43.2 mm internal pocket (+0.45mm clear around 42.3×42.3mm planetary NEMA 17!)
-        m3d.Manifold.cube([43.2, 43.2, depth + 4.0], center=True).translate([0.0, 0.0, depth / 2.0]),
-        # Open top/bottom cooling vent slots in sleeve walls (Z_p = 10..depth+2 -> 0.0mm² overhang!)
-        m3d.Manifold.cube([26.0, 60.0, depth - 6.0], center=True).translate([0.0, 0.0, 10.0 + (depth - 6.0) / 2.0]),
-        # Side airflow notches (open to rear Z_p = depth -> 0.0mm² overhang!)
-        m3d.Manifold.cube([60.0, 22.0, depth - 12.0], center=True).translate([0.0, 0.0, 14.0 + (depth - 12.0) / 2.0]),
-    ]
+    r_gb = 22.4                                          # ±22.4 mm (44.8×44.8 mm gearbox / flange pass-through)
+    r_motor = 21.55                                      # ±21.55 mm (43.1×43.1 mm slip-fit on 42.3 mm NEMA 17)
+    r_out = 27.6                                         # ±27.6 mm outer wall face (5.2 mm gearbox / 6.05 mm motor wall)
+    r_spine = 31.1                                       # ±31.1 mm (+3.5 mm external stiffening spine)
+    z_ramp0 = 50.0                                       # 45° self-supporting lead-in ramp start
+    z_ramp1 = z_ramp0 + (r_gb - r_motor)                 # 50.85 mm
+
+    # 1. Mounting flange on Z_p = 0..6.5 (72×52, r=8 corners concentric with M4 bolts at (±28, ±18))
+    flange_blank = compact.rounded_rect_prism(72.0, 52.0, flange_t, r=8.0, z0=0.0, segs=8)
+    flange_opening = m3d.Manifold.cube([2.0 * r_gb, 2.0 * r_gb, flange_t + 4.0], center=True).translate(
+        [0.0, 0.0, flange_t / 2.0]
+    )
+    flange = flange_blank - flange_opening
+
+    # 2. Four straight bolt-clearing cradle walls + external centerline stiffening spines (0.0 mm² overhang!)
+    wall_prof = m3d.CrossSection([
+        [
+            (r_gb, 0.0),
+            (r_out, 0.0),
+            (r_out, depth),
+            (r_motor, depth),
+            (r_motor, z_ramp1),
+            (r_gb, z_ramp0),
+        ]
+    ])
+    spine_z_top = 70.0
+    spine_bevel = r_spine - r_out  # 3.5 mm -> exact 45° top bevel
+    spine_prof = m3d.CrossSection([
+        [
+            (r_out - 2.0, 0.0),
+            (r_spine, 0.0),
+            (r_spine, spine_z_top - spine_bevel),
+            (r_out, spine_z_top),
+            (r_out - 2.0, spine_z_top),
+        ]
+    ])
+
+    def _make_wall_and_spine(wall_width: float, spine_width: float, angle_z_deg: float) -> m3d.Manifold:
+        wall_m = (
+            m3d.Manifold.extrude(wall_prof, wall_width)
+            .translate([0.0, 0.0, -wall_width / 2.0])
+            .rotate([90.0, 0.0, 0.0])
+        )
+        spine_m = (
+            m3d.Manifold.extrude(spine_prof, spine_width)
+            .translate([0.0, 0.0, -spine_width / 2.0])
+            .rotate([90.0, 0.0, 0.0])
+        )
+        return (wall_m + spine_m).rotate([0.0, 0.0, angle_z_deg])
+
+    # Left/Right (±X_p): 19.0 mm wall (Y_p in [-9.5, +9.5]) + 9.0 mm spine -> ≥8.5 mm clear of (±28, ±18)
+    # Top/Bottom (±Y_p): 36.0 mm wall (X_p in [-18.0, +18.0]) + 10.0 mm spine -> ≥10.9 mm clear of (±28, ±18)
+    body = compact.union_all([
+        flange,
+        _make_wall_and_spine(19.0, 9.0, 0.0),
+        _make_wall_and_spine(19.0, 9.0, 180.0),
+        _make_wall_and_spine(36.0, 10.0, 90.0),
+        _make_wall_and_spine(36.0, 10.0, 270.0),
+    ])
+
+    # 3. Inner center vertical relief channels (12 mm wide × 1.2 mm extra-deep, Z_p=0..49, 45° taper 49..51.05)
+    #    Clears MG17-G20 cylindrical barrel, silver adapter flange, 4 flange bolts & side rubber plug in any orientation!
+    r_relief = r_gb + 1.2
+    z_rel_top = 49.0
+    z_rel_end = z_rel_top + (r_relief - r_motor)  # 51.05 mm (exact 45° self-supporting top taper)
+    relief_prof = m3d.CrossSection([
+        [
+            (r_motor - 2.0, -1.0),
+            (r_relief, -1.0),
+            (r_relief, z_rel_top),
+            (r_motor, z_rel_end),
+            (r_motor - 2.0, z_rel_end),
+        ]
+    ])
+    relief_w = 12.0
+    relief_base = (
+        m3d.Manifold.extrude(relief_prof, relief_w)
+        .translate([0.0, 0.0, -relief_w / 2.0])
+        .rotate([90.0, 0.0, 0.0])
+    )
+    cuts: List[m3d.Manifold] = [relief_base.rotate([0.0, 0.0, ang]) for ang in (0.0, 90.0, 180.0, 270.0)]
+
+    # 4. 4× M4 thru-holes (r = 2.20 mm) at (±28.0, ±18.0) matching 04b
     for bx in (-cb_x, cb_x):
         for by in (-cb_dz, cb_dz):
-            cuts.append(m3d.Manifold.cylinder(12.0, 2.15, 2.15, quality=24).translate([bx, by, -1.0]))
+            cuts.append(m3d.Manifold.cylinder(12.0, 2.20, 2.20, quality=24).translate([bx, by, -1.0]))
 
-    collar_print = (flange + sleeve) - compact.union_all(cuts)
-    # Assemble extending in -Y from Y = -310.2 to -348.2 centered at (X=0, Z=135.0)
+    collar_print = body - compact.union_all(cuts)
+    # Assemble extending in -Y from Y = -310.2 to -384.2 centered at (X=0, Z=135.0)
     collar_asm = collar_print.rotate([90.0, 0.0, 0.0]).translate([0.0, y_mount, z_piv])
     return collar_asm, collar_print
 
