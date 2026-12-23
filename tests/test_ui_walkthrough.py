@@ -156,7 +156,18 @@ const accepted = { id: "s", cad_rebuild: { stl_url: "/accepted.stl", promoted: t
 const job = { id: "j1", scan_id: "s", status: "completed", promoted: true, revision_count: 2, rebuilt_stl_url: "/job.stl", printability: { extents_mm: dims } };
 
 assert.strictEqual(pick({ id: "s" }, null), null);
-assert.deepStrictEqual(pick(accepted, null), { url: "/accepted.stl", key: "cad:j1:2", rev: 2, label: "CAD Rev #2: 1 × 2 × 3 mm", scanToCadColMajor: null });
+assert.deepStrictEqual(pick(accepted, null), {
+  url: "/accepted.stl",
+  key: "cad:j1:2",
+  jobId: "j1",
+  rev: 2,
+  label: "CAD Rev #2: 1 × 2 × 3 mm",
+  scanToCadColMajor: null,
+  alignedPair: false,
+  keepCamera: false,
+  keepAngle: true,
+  needsViewAlignmentFetch: true,
+});
 // The job that produced the accepted CAD is the same model, so showing it loads nothing new
 assert.strictEqual(pick(accepted, job).key, "cad:j1:2");
 // Its STL is moved away during a revision: keep the accepted one, or nothing if there is none
@@ -177,6 +188,244 @@ assert.strictEqual(pickedUnp.scanToCadColMajor.length, 16);
 assert.deepStrictEqual(pickedUnp.scanToCadColMajor.slice(12, 16), [2, 5, 0, 1]);
 // Another project's job is ignored
 assert.strictEqual(pick({ id: "other" }, job), null);
+"""
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_taillight_cad_vs_scan_angle_sync_and_camera_reframe() -> None:
+    """Verifies scale-invariant camera reframing, view_alignment precedence, caching, and viewport hooks."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    # Static check on createOrbit3DViewport
+    vp_src = _extract_js_function(html, "createOrbit3DViewport")
+    assert "shownSize" in vp_src
+    assert "keepAngle" in vp_src
+    assert "reframeCameraSameAngle(" in vp_src
+    assert "stlToView = stlToViewMatrix(" in vp_src
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    consts = [re.search(rf"^    const {name} = .*;$", html, re.M) for name in ("acceptedCad", "dimsText")]
+    assert all(consts)
+    fn_names = (
+        "cadJobStlUrl",
+        "isCadJobBusy",
+        "cadViewAlignmentCacheKey",
+        "cachedViewAlignmentFor",
+        "ensureCadViewAlignment",
+        "currentCadModel",
+    )
+    functions = [_extract_js_function(html, name) for name in fn_names]
+    mesh_edit_js = str(INDEX_HTML.parent / "assets" / "mesh_edit_logic.js")
+    js = "\n".join([
+        f"const {{ parseRigid4x4, invertRigid4x4, rowMajorToColMajor, reframeCameraSameAngle }} = require({mesh_edit_js!r});",
+        "let lastDisplayedCadJob = null;",
+        "let currentSession = null;",
+        "const cadViewAlignmentCache = new Map();",
+        "const cadViewAlignmentInflight = new Map();",
+        "const syncCalls = [];",
+        "const syncCadViewportFromSession = (s) => syncCalls.push(s?.id || null);",
+        "const fetchCalls = [];",
+        "let fetchImpl = async () => ({ ok: false, status: 404 });",
+        "const projectFetch = (url) => { fetchCalls.push(url); return fetchImpl(url); };",
+        *(c.group(0) for c in consts),
+        *functions,
+    ])
+    js += r"""
+const assert = require("assert");
+
+const near = (a, b, eps = 1e-9, msg = "") => {
+  assert.ok(Math.abs(a - b) < eps, `${msg} expected ${a} ≈ ${b} (diff=${Math.abs(a - b)})`);
+};
+const vecNear = (a, b, eps = 1e-9, msg = "") => {
+  assert.strictEqual(a.length, b.length, msg);
+  for (let i = 0; i < a.length; i++) near(a[i], b[i], eps, `${msg}[${i}]`);
+};
+const unitDir = (pos, tgt) => {
+  const vx = pos[0] - tgt[0], vy = pos[1] - tgt[1], vz = pos[2] - tgt[2];
+  const d = Math.hypot(vx, vy, vz);
+  return { dir: [vx / d, vy / d, vz / d], dist: d };
+};
+
+// 1. reframeCameraSameAngle across 2x scale jump
+const cadSize = [260, 153, 195.5];
+const scanSize = [522, 401, 311];
+const initTarget = [0, cadSize[2] * 0.45, 0];
+const initPos = [310, 240, 280];
+const initView = unitDir(initPos, initTarget);
+
+const toScan = reframeCameraSameAngle(initPos, initTarget, cadSize, scanSize);
+const scanView = unitDir(toScan.position, toScan.target);
+vecNear(scanView.dir, initView.dir, 1e-9, "unit viewing vector preserved");
+vecNear(toScan.target, [0, 311 * 0.45, 0], 1e-9, "scan target");
+near(scanView.dist / initView.dist, 522 / 260, 1e-9, "distance ratio");
+
+// Round-trip back to CAD recovers original position and target
+const backToCad = reframeCameraSameAngle(toScan.position, toScan.target, scanSize, cadSize);
+vecNear(backToCad.target, initTarget, 1e-9, "round-trip target");
+vecNear(backToCad.position, initPos, 1e-9, "round-trip position");
+
+// Degenerate zero-distance input returns finite isometric fallback
+const degen = reframeCameraSameAngle([10, 20, 30], [10, 20, 30], cadSize, scanSize);
+assert.ok(degen.position.every(Number.isFinite), "fallback position finite");
+assert.ok(degen.target.every(Number.isFinite), "fallback target finite");
+vecNear(degen.position, [522 * 1.45, 522 * 1.15, 522 * 1.45], 1e-9, "fallback isometric position");
+vecNear(degen.target, [0, 311 * 0.45, 0], 1e-9, "fallback target");
+
+// 2. currentCadModel view_alignment & legacy fallback semantics
+const dims = { x: 260, y: 153, z: 195.5 };
+const rot90Z = [[0, -1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+const rigidTf = [[0, -1, 0, 5], [1, 0, 0, -2], [0, 0, 1, 3], [0, 0, 0, 1]];
+const crookedLegacy = [[0, 1, 0, 12], [-1, 0, 0, -7], [0, 0, 1, 4], [0, 0, 0, 1]];
+
+// 2a. view_alignment with same_scale: false and 90° Z rotation
+const vaRotSession = {
+  id: "s-va-rot",
+  cad_rebuild: {
+    stl_url: "/cad.stl",
+    promoted: true,
+    job_id: "j-rot",
+    revision_count: 1,
+    dimensions_mm: dims,
+    deviation: {
+      view_alignment: { same_scale: false, scan_to_cad_rotation: rot90Z },
+    },
+  },
+};
+const mRot = currentCadModel(vaRotSession);
+assert.deepStrictEqual(mRot.scanToCadColMajor, rowMajorToColMajor(rot90Z));
+assert.strictEqual(mRot.alignedPair, false);
+assert.strictEqual(mRot.keepCamera, false);
+assert.strictEqual(mRot.keepAngle, true);
+assert.strictEqual(mRot.needsViewAlignmentFetch, false);
+
+// 2b. view_alignment with same_scale: true and rigid scan_to_cad_rigid
+const vaRigidSession = {
+  id: "s-va-rigid",
+  cad_rebuild: {
+    stl_url: "/cad.stl",
+    promoted: true,
+    job_id: "j-rigid",
+    revision_count: 2,
+    dimensions_mm: dims,
+    deviation: {
+      view_alignment: { same_scale: true, scan_to_cad_rigid: rigidTf },
+    },
+  },
+};
+const mRigid = currentCadModel(vaRigidSession);
+assert.deepStrictEqual(mRigid.scanToCadColMajor, rowMajorToColMajor(rigidTf));
+assert.strictEqual(mRigid.alignedPair, true);
+assert.strictEqual(mRigid.keepCamera, true);
+assert.strictEqual(mRigid.keepAngle, false);
+assert.strictEqual(mRigid.needsViewAlignmentFetch, false);
+
+// 2c. Legacy deviation.grade === "FAIL" with crooked cad_to_scan_transform (no view_alignment)
+const legacyFail = {
+  id: "s-fail",
+  cad_rebuild: {
+    stl_url: "/cad.stl",
+    promoted: true,
+    job_id: "j-fail",
+    revision_count: 1,
+    dimensions_mm: dims,
+    deviation: { grade: "FAIL", cad_to_scan_transform: crookedLegacy },
+  },
+};
+const mFail = currentCadModel(legacyFail);
+assert.strictEqual(mFail.scanToCadColMajor, null);
+assert.strictEqual(mFail.alignedPair, false);
+assert.strictEqual(mFail.keepCamera, false);
+assert.strictEqual(mFail.keepAngle, true);
+assert.strictEqual(mFail.needsViewAlignmentFetch, true);
+
+// 2d. Legacy deviation.grade === "PASS" with cad_to_scan_transform (no view_alignment)
+const legacyPass = {
+  id: "s-pass",
+  cad_rebuild: {
+    stl_url: "/cad.stl",
+    promoted: true,
+    job_id: "j-pass",
+    revision_count: 1,
+    dimensions_mm: dims,
+    deviation: { grade: "PASS", cad_to_scan_transform: rigidTf },
+  },
+};
+const mPass = currentCadModel(legacyPass);
+assert.deepStrictEqual(mPass.scanToCadColMajor, rowMajorToColMajor(invertRigid4x4(rigidTf)));
+assert.strictEqual(mPass.alignedPair, true);
+assert.strictEqual(mPass.keepCamera, true);
+assert.strictEqual(mPass.keepAngle, false);
+
+// 3. ensureCadViewAlignment fetch, dedupe, cache, sync trigger, and 404 silence
+(async () => {
+  const sCache = {
+    id: "s-cache",
+    cad_rebuild: {
+      stl_url: "/cad.stl",
+      promoted: true,
+      job_id: "j-cache",
+      revision_count: 3,
+      dimensions_mm: dims,
+    },
+  };
+  currentSession = sCache;
+  const cadObj = currentCadModel(sCache);
+  assert.strictEqual(cadObj.needsViewAlignmentFetch, true);
+
+  let resolveFetch;
+  fetchImpl = () => new Promise((resolve) => { resolveFetch = resolve; });
+  ensureCadViewAlignment(sCache, cadObj, "scan:raw");
+  ensureCadViewAlignment(sCache, cadObj, "scan:raw");
+  assert.strictEqual(fetchCalls.length, 1, "concurrent calls deduped");
+  assert.strictEqual(
+    fetchCalls[0],
+    "/api/sessions/s-cache/cad-view-alignment?cad_job_id=j-cache"
+  );
+
+  resolveFetch({
+    ok: true,
+    json: async () => ({
+      available: true,
+      view_alignment: { same_scale: false, scan_to_cad_rotation: rot90Z },
+    }),
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.deepStrictEqual(syncCalls, ["s-cache"], "syncCadViewportFromSession called on cache fill");
+  const afterCache = currentCadModel(sCache);
+  assert.deepStrictEqual(afterCache.scanToCadColMajor, rowMajorToColMajor(rot90Z));
+  assert.strictEqual(afterCache.alignedPair, false);
+  assert.strictEqual(afterCache.keepCamera, false);
+  assert.strictEqual(afterCache.keepAngle, true);
+  assert.strictEqual(afterCache.needsViewAlignmentFetch, false);
+
+  // 404 fails silently without throwing
+  const s404 = {
+    id: "s-404",
+    cad_rebuild: {
+      stl_url: "/cad.stl",
+      promoted: true,
+      job_id: "j-404",
+      revision_count: 1,
+      dimensions_mm: dims,
+    },
+  };
+  currentSession = s404;
+  fetchImpl = async () => ({ ok: false, status: 404 });
+  ensureCadViewAlignment(s404, currentCadModel(s404), "scan:404");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(cachedViewAlignmentFor("s-404", "cad:j-404:1", "scan:404"), null);
+  assert.deepStrictEqual(syncCalls, ["s-cache"], "no sync on 404");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """
     res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
     assert res.returncode == 0, res.stderr

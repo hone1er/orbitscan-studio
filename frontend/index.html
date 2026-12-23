@@ -5294,6 +5294,7 @@
       let measureGroup = null, raycaster = null, resizeObserver = null, activeMesh = null;
       let measureMode = false, measurePts = [];
       let shownBox = null;    // the model's bounds in the STL file
+      let shownSize = null;   // the model's [dx, dy, dz] extents in STL coordinates
       let stlToView = null;   // column-major matrix from the STL file to the scene
       let changes = null;     // the preview of an edit, drawn instead of the model
       let changesSeq = 0;
@@ -5507,14 +5508,15 @@
        * Show an STL. A model that is already shown or loading is left alone unless `force` is set.
        * `keepView` leaves the camera and the model's place alone, for an edited version of the same part.
        * `keepCamera` preserves orbit/zoom when switching between versions (and keeps origin too when `alignedPair`).
+       * `keepAngle` preserves the exact normalized viewing direction while reframing distance for scale-mismatched meshes.
        * `preTransform` (column-major 16-element matrix) maps the loaded STL into the comparison frame before framing.
        */
-      function load(rawUrl, { force = false, key = null, keepView = false, keepCamera = false, alignedPair = false, preTransform = null } = {}) {
+      function load(rawUrl, { force = false, key = null, keepView = false, keepCamera = false, keepAngle = false, alignedPair = false, preTransform = null } = {}) {
         const path = new URL(rawUrl, location.origin).pathname;
         const modelKey = key || path;
         setEmpty(false);
         if (!scene) {
-          pendingLoad = { url: rawUrl, key, keepView, keepCamera, alignedPair, preTransform };
+          pendingLoad = { url: rawUrl, key, keepView, keepCamera, keepAngle, alignedPair, preTransform };
           return;
         }
         if (!force && loadedKey === modelKey) return;
@@ -5532,13 +5534,16 @@
             const { min, max } = geom.boundingBox;
             // A cleaned-up or stitched file can have another origin: then the old place means nothing
             const hadMesh = Boolean(activeMesh && shownBox);
+            const prevSize = shownSize;
             const boxesOverlap = Boolean(shownBox?.intersectsBox(geom.boundingBox));
             const keepOrigin = (keepView || (keepCamera && alignedPair)) && hadMesh && boxesOverlap;
-            const preserveCamera = (keepView && hadMesh && boxesOverlap) || (keepCamera && hadMesh);
+            const preserveCamera = (keepView && hadMesh && boxesOverlap) || (keepCamera && keepOrigin);
+            const reframeAngle = !preserveCamera && (keepAngle || keepCamera) && hadMesh && Array.isArray(prevSize);
             shownBox = geom.boundingBox.clone();
             removeMesh();
             clearMeasurements();
             const size = [max.x - min.x, max.y - min.y, max.z - min.z];
+            shownSize = size;
             if (!keepOrigin) stlToView = stlToViewMatrix(min.toArray(), max.toArray());
             geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
             geom.computeVertexNormals();
@@ -5548,7 +5553,17 @@
             );
             scene.add(activeMesh);
 
-            if (!preserveCamera) {
+            if (reframeAngle) {
+              const nextView = reframeCameraSameAngle(
+                camera.position.toArray(),
+                controls.target.toArray(),
+                prevSize,
+                size
+              );
+              camera.position.set(...nextView.position);
+              controls.target.set(...nextView.target);
+              controls.update();
+            } else if (!preserveCamera) {
               const maxDim = Math.max(...size, 30);
               camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
               controls.target.set(0, size[2] * 0.45, 0);
@@ -5572,6 +5587,7 @@
         loadedKey = null;
         pendingLoad = null;
         shownBox = null;
+        shownSize = null;
         stlToView = null;
         removeMesh();
         clearMeasurements();
@@ -5690,7 +5706,7 @@
     // -----------------------------------------------------------------------
     const {
       stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState,
-      parseRigid4x4, invertRigid4x4, rowMajorToColMajor,
+      parseRigid4x4, invertRigid4x4, rowMajorToColMajor, reframeCameraSameAngle,
     } = window.OrbitScanMeshEdit;
     const TAP_SLOP_PX = 6;
     const HINTS = {
@@ -6278,6 +6294,56 @@
         || ["queued", "running", "waiting_input", "handoff_ready", "waiting_for_agent"].includes(String(job.status || "").toLowerCase());
     }
 
+    const cadViewAlignmentCache = new Map();
+    const cadViewAlignmentInflight = new Map();
+
+    function cadViewAlignmentCacheKey(sessionId, cadKey, scanKey) {
+      return `${sessionId || ""}|${cadKey || ""}|${scanKey || ""}`;
+    }
+
+    function cachedViewAlignmentFor(sessionId, cadKey, scanKey) {
+      if (!sessionId || !cadKey) return null;
+      if (scanKey) {
+        const exact = cadViewAlignmentCache.get(cadViewAlignmentCacheKey(sessionId, cadKey, scanKey));
+        if (exact !== undefined) return exact;
+      }
+      const fallback = cadViewAlignmentCache.get(cadViewAlignmentCacheKey(sessionId, cadKey, ""));
+      return fallback !== undefined ? fallback : null;
+    }
+
+    function ensureCadViewAlignment(s, cad, scanKey) {
+      if (!s?.id || !cad?.key) return;
+      const exactKey = cadViewAlignmentCacheKey(s.id, cad.key, scanKey || "");
+      if (cadViewAlignmentCache.has(exactKey) || cadViewAlignmentInflight.has(exactKey)) return;
+      const sid = s.id;
+      const jobId = cad.jobId || "";
+      const url = `/api/sessions/${encodeURIComponent(sid)}/cad-view-alignment${jobId ? `?cad_job_id=${encodeURIComponent(jobId)}` : ""}`;
+      const req = (async () => {
+        try {
+          const fetcher = typeof projectFetch === "function" ? projectFetch : fetch;
+          const res = await fetcher(url);
+          if (!res || !res.ok) {
+            cadViewAlignmentCache.set(exactKey, null);
+            return;
+          }
+          const data = await res.json();
+          const va = (data && data.available && data.view_alignment && typeof data.view_alignment === "object")
+            ? data.view_alignment
+            : null;
+          cadViewAlignmentCache.set(exactKey, va);
+          if (scanKey) cadViewAlignmentCache.set(cadViewAlignmentCacheKey(sid, cad.key, ""), va);
+          if (va && currentSession?.id === sid) {
+            syncCadViewportFromSession(currentSession);
+          }
+        } catch (_) {
+          // Silent on 404/network/ProjectChanged; never disrupt the 3D viewer
+        } finally {
+          cadViewAlignmentInflight.delete(exactKey);
+        }
+      })();
+      cadViewAlignmentInflight.set(exactKey, req);
+    }
+
     /**
      * The one CAD model the CAD tab shows: the job on screen, or else the project's accepted CAD.
      * Both have their own URL for the same file, so a model is identified by its job and revision.
@@ -6288,35 +6354,82 @@
       const isAcceptedJob = Boolean(cad && job && cad.job_id === job.id && job.promoted !== false);
       // While a revision runs, Studio moves the job's STL away, so keep showing the accepted one
       const jobUrl = job && !isAcceptedJob && !isCadJobBusy(job) ? cadJobStlUrl(job) : null;
-      const toModel = (url, jobId, rev, dims, note, rawTf) => {
-        const parsed = parseRigid4x4(rawTf);
-        const scanToCadColMajor = parsed ? rowMajorToColMajor(invertRigid4x4(parsed)) : null;
+      const scan = typeof scanModel === "function" ? scanModel(s) : null;
+      const scanKey = scan?.key || scan?.url || "";
+      const toModel = (url, jobId, rev, dims, note, deviationObj) => {
+        const key = `cad:${jobId}:${rev}`;
+        const dev = deviationObj && typeof deviationObj === "object" ? deviationObj : null;
+        const cachedVa = typeof cachedViewAlignmentFor === "function"
+          ? cachedViewAlignmentFor(s.id, key, scanKey)
+          : null;
+        const viewAlignment = (dev?.view_alignment && typeof dev.view_alignment === "object")
+          ? dev.view_alignment
+          : cachedVa;
+        let scanToCadColMajor = null;
+        let alignedPair = false;
+        let keepCamera = false;
+        let keepAngle = true;
+        let needsViewAlignmentFetch = false;
+
+        const rigidFromVa = viewAlignment?.same_scale ? parseRigid4x4(viewAlignment.scan_to_cad_rigid) : null;
+        const rotFromVa = viewAlignment ? parseRigid4x4(viewAlignment.scan_to_cad_rotation) : null;
+        if (rigidFromVa) {
+          scanToCadColMajor = rowMajorToColMajor(rigidFromVa);
+          alignedPair = true;
+          keepCamera = true;
+          keepAngle = false;
+        } else if (rotFromVa) {
+          scanToCadColMajor = rowMajorToColMajor(rotFromVa);
+          alignedPair = false;
+          keepCamera = false;
+          keepAngle = true;
+        } else {
+          const gradeUpper = String(dev?.grade || "").trim().toUpperCase();
+          const parsedLegacy = gradeUpper !== "FAIL" ? parseRigid4x4(dev?.cad_to_scan_transform) : null;
+          if (parsedLegacy) {
+            scanToCadColMajor = rowMajorToColMajor(invertRigid4x4(parsedLegacy));
+            alignedPair = true;
+            keepCamera = true;
+            keepAngle = false;
+          } else {
+            scanToCadColMajor = null;
+            alignedPair = false;
+            keepCamera = false;
+            keepAngle = true;
+          }
+          needsViewAlignmentFetch = !viewAlignment;
+        }
+
         return {
-          url, key: `cad:${jobId}:${rev}`, rev,
+          url, key, jobId, rev,
           label: dims ? `CAD${rev > 0 ? ` Rev #${rev}` : ""}: ${dimsText(dims)} mm${note}` : "Parametric CAD (1:1 mm)",
           scanToCadColMajor,
+          alignedPair,
+          keepCamera,
+          keepAngle,
+          needsViewAlignmentFetch,
         };
       };
       if (jobUrl) {
-        const fallbackTf = s?.cad_rebuild?.job_id === job.id ? s.cad_rebuild?.deviation?.cad_to_scan_transform : null;
+        const dev = job.deviation || (s?.cad_rebuild?.job_id === job.id ? s.cad_rebuild?.deviation : null);
         return toModel(
           jobUrl, job.id, Number(job.revision_count || 0), job.printability?.extents_mm, " · not the accepted CAD",
-          job.deviation?.cad_to_scan_transform || fallbackTf
+          dev
         );
       }
       if (cad) {
-        const jobTf = isAcceptedJob ? job?.deviation?.cad_to_scan_transform : null;
+        const dev = cad.deviation || (isAcceptedJob ? job?.deviation : null);
         return toModel(
           cad.stl_url, cad.job_id, Number(cad.revision_count || 0), cad.dimensions_mm, "",
-          cad.deviation?.cad_to_scan_transform || jobTf
+          dev
         );
       }
       const unpromoted = s?.cad_rebuild?.stl_url ? s.cad_rebuild : null;
       if (unpromoted && (!job || !isCadJobBusy(job))) {
-        const jobTf = job && job.id === unpromoted.job_id ? job.deviation?.cad_to_scan_transform : null;
+        const dev = unpromoted.deviation || (job && job.id === unpromoted.job_id ? job.deviation : null);
         return toModel(
           unpromoted.stl_url, unpromoted.job_id, Number(unpromoted.revision_count || 0), unpromoted.dimensions_mm, " · not the accepted CAD",
-          unpromoted.deviation?.cad_to_scan_transform || jobTf
+          dev
         );
       }
       return null;
@@ -6331,16 +6444,25 @@
         return;
       }
       syncViewerModelToggleUI(true, cad.rev);
-      const keepCamera = cadViewport.hasMesh();
+      const scan = scanModel(s);
+      const scanKeyBase = scan?.key || scan?.url || "";
+      if (cad.needsViewAlignmentFetch && scan) {
+        ensureCadViewAlignment(s, cad, scanKeyBase);
+      }
+      const hasMesh = cadViewport.hasMesh();
       const scanToCad = cad.scanToCadColMajor || null;
-      const alignedPair = Boolean(scanToCad);
-      const scan = viewerModelMode === "scan" ? scanModel(s) : null;
-      document.getElementById("cadViewerDimsHud").textContent = (scan || cad).label;
-      if (scan) {
-        const scanKey = scanToCad ? `${scan.key}|aligned:${cad.key}` : scan.key;
-        loadSTLIntoCadViewer(scan.url, force, scanKey, { keepCamera, alignedPair, preTransform: scanToCad });
+      const alignedPair = Boolean(cad.alignedPair && scanToCad);
+      const keepCamera = Boolean(hasMesh && cad.keepCamera);
+      const keepAngle = Boolean(hasMesh && cad.keepAngle);
+      const activeScan = viewerModelMode === "scan" ? scan : null;
+      document.getElementById("cadViewerDimsHud").textContent = (activeScan || cad).label;
+      if (activeScan) {
+        const scanKey = scanToCad
+          ? `${scanKeyBase}|${alignedPair ? "aligned" : "rot"}:${cad.key}`
+          : scanKeyBase;
+        loadSTLIntoCadViewer(activeScan.url, force, scanKey, { keepCamera, keepAngle, alignedPair, preTransform: scanToCad });
       } else {
-        loadSTLIntoCadViewer(cad.url, force, cad.key, { keepCamera, alignedPair, preTransform: null });
+        loadSTLIntoCadViewer(cad.url, force, cad.key, { keepCamera, keepAngle, alignedPair, preTransform: null });
       }
     }
 
