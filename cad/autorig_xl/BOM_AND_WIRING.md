@@ -85,7 +85,7 @@ Filament: 2920 g for the manual kit, 3332 g for the motorized kit. To rebuild th
 | [`11_xl_optical_led_ring_mount.stl`](stl/11_xl_optical_led_ring_mount.stl) | 1× | 210 × 194 × 54 | 57 g | Light ring (motor only; optional light ring) |
 | [`12_electronics_pod_lid.stl`](stl/12_electronics_pod_lid.stl) | 1× | 70 × 114 × 5 | 28 g | Electronics box lid (motor only) |
 | [`13_pinion_gear_shroud.stl`](stl/13_pinion_gear_shroud.stl) | 1× | 54 × 60 × 12 | 16 g | Gear cover (motor only) |
-| [`14_xl_nema17_rear_collar.stl`](stl/14_xl_nema17_rear_collar.stl) | 1× | 72 × 61 × 74 | 63 g | Closed box that supports the tail of the `MG17-G20` tilt motor (`L=48 mm` `17HS19` & `L=39 mm` `17HS15`), with wire channels and side slots for the nuts. Print in PETG: the motor gets warm (motor only) |
+| [`14_xl_nema17_rear_collar.stl`](stl/14_xl_nema17_rear_collar.stl) | 1× | 72 × 61 × 74 | 62 g | Vented box that supports the tail of the `MG17-G20` tilt motor (`L=48 mm` `17HS19` & `L=39 mm` `17HS15`), with wire channels and side slots for the nuts. Print in PETG: the motor gets warm (motor only) |
 | [`15_zero_hw_glide_ring_r64.stl`](stl/15_zero_hw_glide_ring_r64.stl) | 1× | 134 × 134 × 6 | 12 g | Printed ring the platter turns on (both kits) |
 | [`16_zero_hw_608_bushing_x2.stl`](stl/16_zero_hw_608_bushing_x2.stl) | 2× | 52 × 22 × 6 | 7 g | 2 printed bushings (both kits) |
 | [`18_xl_fastener_kit.stl`](stl/18_xl_fastener_kit.stl) | 1× | 206 × 200 × 7 | 74 g | All printed pins, with spares (both kits) |

@@ -22,7 +22,7 @@ support-free on popular 220 x 220 mm+ 3D printers (Bambu Lab, Prusa, Creality, V
         X=0, Z=135 mm). `-Y` tower mounts a 42×42 mm MG-series Planetary NEMA 17 (`17HS19-1684S-MG20`)
         directly coaxial on the pivot axis (31×31 mm M3 pattern + Ø22.4 mm pilot bore + coaxial 608ZZ radial
         bearing seat) plus an integral `KW11-3Z` 15.0° home microswitch pocket!
-      * `14_xl_nema17_rear_collar.stl`: Closed box that supports the tail of the planetary NEMA 17.
+      * `14_xl_nema17_rear_collar.stl`: Vented box that supports the tail of the planetary NEMA 17.
       * `05a_xl_yoke_arm_inner.stl` (keyed Ø8.0 mm D-shaft clamping hub w/ M4 pinch-bolt + M4 set-screw +
         8mm flange coupler option & 15° home trigger cam) + `05a2_xl_arm_hub_idler.stl` + 415 mm 3-piece
         U-yoke arms (`05b/05c`) + 544 mm 3-piece crossbar (`05g/05h`) + aimable landscape iPhone 17 Pro
@@ -818,7 +818,7 @@ def build_xl_tower_idler() -> Tuple[m3d.Manifold, m3d.Manifold]:
 
 
 def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
-    """Part 14_xl: closed box that supports the tail of the coaxial `MG17-G20` tilt gearmotor
+    """Part 14_xl: vented box that supports the tail of the coaxial `MG17-G20` tilt gearmotor
     (`17HS15-1584S-MG20`, L=39 mm, or `17HS19-1684S-MG20`, L=48 mm) on `04b_xl_tower_stepper_pg`.
 
     Sized from STEPPERONLINE's own drawing (see `XL_TILT_MOTOR_SHAPE`), Z_p = distance from the gearbox face:
@@ -828,6 +828,9 @@ def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
     - The wire grommet stands 1.4 mm proud and is 8.1 mm wide: an 11 mm wide wire channel. Reliefs and channels run the
       full length on all four faces, so the collar slides on from either end, with the motor turned any way.
     - The wires leave the motor 79 mm or more from the gearbox face, behind the end of the collar (74 mm).
+
+    Diamond vents down the middle of every face let air reach the gearbox and the motor: in at the bottom, round the barrel
+    and out at the top. They stay between the seat's contact strips, and the wide spines frame them.
 
     The four M4 nuts slide in from the sides, each over a washer, and cannot turn. The bolt pattern is unchanged, so it
     fits towers that are already printed. Prints flat on its flange with no supports.
@@ -845,10 +848,10 @@ def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
     plug_hw, r_plug = 9.3, 22.6
     wire_hw, r_wire = 5.5, 25.0
 
-    # 1. Flange, closed box and a full-height spine behind each wire channel
+    # 1. Flange, closed box and a full-height spine behind each wire channel, wide enough to frame the vents
     flange = compact.rounded_rect_prism(72.0, 52.0, flange_t, r=8.0, z0=0.0, segs=8)
     solids = [flange, compact.rounded_rect_prism(2.0 * r_out, 2.0 * r_out, depth, r=3.0, z0=0.0, segs=6)]
-    spine = compact.rounded_rect_prism(2.0 * r_spine, 17.0, depth, r=2.0, z0=0.0, segs=6)
+    spine = compact.rounded_rect_prism(2.0 * r_spine, 22.0, depth, r=2.0, z0=0.0, segs=6)
     solids += [spine, spine.rotate([0.0, 0.0, 90.0])]
 
     # 2. Gusset over each bolt, from the flange edge back to the box wall at 45° or steeper. It also holds the nut.
@@ -894,6 +897,18 @@ def build_xl_nema17_rear_collar() -> Tuple[m3d.Manifold, m3d.Manifold]:
         for by in (-cb_dz, cb_dz):
             pocket = (slot + end).scale([sx, 1.0, 1.0]).translate([sx * cb_x, by, 0.0])
             cuts += [pocket, m3d.Manifold.cylinder(flange_t + 4.0, 2.20, 2.20, quality=24).translate([sx * cb_x, by, -1.0])]
+
+    # 6. Vents (width, bottom, top), pointed at 50° so they print without supports. The low ones are only on the faces
+    #    that end up at the top and bottom; the nut slots are in the way on the other two.
+    for width, z0, z1, turns in (
+        (17.0, 49.2, 69.6, (0.0, 90.0, 180.0, 270.0)),
+        (17.0, 27.0, 47.4, (0.0, 90.0, 180.0, 270.0)),
+        (13.0, 9.5, 25.1, (90.0, 270.0)),
+    ):
+        zc, hw = (z0 + z1) / 2.0, width / 2.0
+        diamond = m3d.CrossSection([[(0.0, z0), (hw, zc), (0.0, z1), (-hw, zc)]])
+        vent = m3d.Manifold.extrude(diamond, 20.0).rotate([90.0, 0.0, 0.0]).rotate([0.0, 0.0, 90.0]).translate([15.0, 0.0, 0.0])
+        cuts += [vent.rotate([0.0, 0.0, t]) for t in turns]
 
     collar_print = body - compact.union_all(cuts)
     # Assemble extending in -Y from Y = -310.2 to -384.2 centered at (X=0, Z=135.0)
@@ -1912,7 +1927,7 @@ def generate_all(printer_id: str = "creality_ender3_v3") -> Dict:
         ("11_xl_optical_led_ring_mount.stl", optical_ring_print, 1, False, "Wide-stance coaxial 4-LED Photometric Stereo & Ring-Light halo (bosses ±98 mm, clears a phone aimed 4°)"),
         ("12_electronics_pod_lid.stl", pod_lid_print, 1, False, "Flush chamfered louvered pod lid w/ Ø12.2mm Start Scan push-button bezel & status-LED viewport"),
         ("13_pinion_gear_shroud.stl", shroud_print, 1, False, "Curved turntable pinion & motor-bay safety cowling (fasten w/ 4× M3×25mm screws)"),
-        ("14_xl_nema17_rear_collar.stl", rear_collar_print, 1, False, "Closed box that supports the tail of the coaxial planetary NEMA 17 (4× M4 bolts, nuts slide in from the sides)"),
+        ("14_xl_nema17_rear_collar.stl", rear_collar_print, 1, False, "Vented box that supports the tail of the coaxial planetary NEMA 17 (4× M4 bolts, nuts slide in from the sides)"),
         ("15_zero_hw_glide_ring_r64.stl", glide_mf, 1, False, "Manual kit: R=64 mm 45° V-glide ring, rides at the same height as 6 mm balls"),
         ("16_zero_hw_608_bushing_x2.stl", bushings_pair_mf, 2, False, "Pair of printed 608 bushings (turntable spindle, both tilt towers, one spare)"),
         ("18_xl_fastener_kit.stl", fastener_kit_mf, 1, False, "Printed snap pins for every XL joint, pivot pins and tilt-lock pins, with spares"),

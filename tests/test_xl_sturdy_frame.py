@@ -186,9 +186,20 @@ def test_rear_collar_nuts_slide_in_and_cannot_turn(collar) -> None:
             assert _vol(seat, collar[1]) > 0.75 * seat.volume()
 
 
+def test_rear_collar_vents_open_onto_the_gearbox_and_the_motor(collar) -> None:
+    """Air can reach the metal through every face, and the vents leave the strips that hold the motor alone."""
+    for turn in (0.0, 90.0, 180.0, 270.0):
+        for z in (37.2, 59.4) + ((17.3,) if turn in (90.0, 270.0) else ()):
+            air = m3d.Manifold.cylinder(15.0, 4.0, 4.0, quality=24).rotate([0.0, 90.0, 0.0]).translate([20.0, 0.0, z])
+            assert _vol(air.rotate([0.0, 0.0, turn]), collar[1]) < 1e-6, f"Vent blocked at {turn}°, Z = {z}"
+        for side in (-1.0, 1.0):
+            strip = m3d.Manifold.cube([3.0, 6.0, 20.0], center=True).translate([23.0, side * 12.8, 62.0]).rotate([0.0, 0.0, turn])
+            assert _vol(strip, collar[1]) == pytest.approx(strip.volume(), rel=1e-3)
+
+
 def test_rear_collar_is_a_closed_box_on_the_unchanged_tower(collar) -> None:
     asm, printed = collar
-    for z in (30.0, 54.0, 73.0):  # one unbroken ring all the way up: an outer outline and one hole
+    for z in (26.0, 48.3, 72.0):  # an unbroken ring below, between and above the vents: an outer outline and one hole
         assert len(printed.slice(z).to_polygons()) == 2
     # People have tower 04b in plastic: same holes, no contact with it
     assert (X["collar_bolt_x"], X["collar_bolt_dz"]) == (28.0, 18.0)

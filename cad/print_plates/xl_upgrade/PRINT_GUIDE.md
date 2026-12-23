@@ -1,7 +1,7 @@
 # Print and assembly guide: Motor Upgrade for the Manual Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 3 · **Pieces:** 11 · **Filament:** about 431 g ($7.76 at $18/kg)
+- **Plates:** 3 · **Pieces:** 11 · **Filament:** about 430 g ($7.74 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.
 
 > **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.
@@ -15,7 +15,7 @@
 | Plate | Pieces | Filament | Height | Parts |
 | :--- | :---: | :---: | :---: | :--- |
 | `plate_01.3mf` | 1 | 57 g | 54 mm | `11_xl_optical_led_ring_mount.stl` (optional light ring) |
-| `plate_02.3mf` | 4 | 275 g | 74 mm | `09_nema17_riser_feet.stl` (NEMA 17 motor only), `07_electronics_pod.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl` |
+| `plate_02.3mf` | 4 | 273 g | 74 mm | `09_nema17_riser_feet.stl` (NEMA 17 motor only), `07_electronics_pod.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl` |
 | `plate_03.3mf` | 6 | 100 g | 22 mm | `07b_xl_pod_extension_arm.stl`, `01b_stepper_bridge_plate.stl`, `13_pinion_gear_shroud.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only), `03a_pinion_16t_28byj48.stl` (28BYJ-48 motor only), `03b_pinion_16t_nema17.stl` (NEMA 17 motor only) |
 
 ## What this kit is
