@@ -67,6 +67,17 @@ from backend.cad_agent import (
     has_active_job_for_scan,
     router as cad_agent_router,
 )
+from backend.auth_matrix import (
+    MASTER_ONLY_DENIED_DETAIL,
+    PAIRED_DEVICE_CAD_EXEC_DENIED_DETAIL,
+    RefreshCooldownGuard,
+    TIER_LOOPBACK_OR_MASTER,
+    TIER_MASTER,
+    TIER_PAIRED_DEVICE_CAD_EXEC,
+    TIER_PUBLIC,
+    is_truthy_refresh_param,
+    policy_tier_for_request,
+)
 from backend.cad_cleanup import cleanup_scan_for_cad_print
 from backend import calibration_mat
 from backend.calibration_mat import (
@@ -1185,6 +1196,7 @@ _PAIR_EXCHANGE_FAILS_LOCK = threading.Lock()
 _PAIR_EXCHANGE_FAILS: Dict[str, List[float]] = {}
 _PAIRED_DEVICES_LOCK = threading.Lock()
 _PAIRED_DEVICES_CACHE: Optional[tuple[Path, tuple[int, int, int], List[Dict[str, Any]]]] = None
+_MODEL_REFRESH_COOLDOWN = RefreshCooldownGuard(cooldown_s=8.0, max_keys=256)
 
 
 def _hash_secret_sha256(raw: str) -> str:
@@ -1331,6 +1343,7 @@ def _save_paired_devices_locked(devices: List[Dict[str, Any]]) -> None:
         raise
     with fh:
         fh.write(encoded)
+    _PAIRED_DEVICES_CACHE = None
     tmp_path.replace(path)
     try:
         st = path.stat()
@@ -1537,29 +1550,21 @@ def _is_device_paired(device_id: str) -> bool:
     return any(str(d.get("device_id") or "") == clean_id for d in devices)
 
 
-def _is_master_only_api_request(path: str, method: str) -> bool:
-    """Routes reserved for the Mac master API token (denied with 403 to paired-device principals)."""
-    norm = path.rstrip("/") or "/"
-    if norm in ("/api/auth/pair-code", "/api/auth/devices") or norm.startswith("/api/auth/devices/"):
-        return True
-    if norm == "/api/cad-agent/models" and method.upper() == "POST":
-        return True
-    if norm in (
-        "/api/cad-agent/execution-consent",
-        "/api/cad-agent/config",
-        "/api/cad-agent/test-connection",
-        "/api/cad-agent/mcp-config",
-    ):
-        return True
-    if norm == "/api/notifications" or norm.startswith("/api/notifications/"):
-        return True
-    if norm == "/api/extensions/store" or norm.startswith("/api/extensions/store/"):
-        return True
-    if norm.endswith("/open-in-slicer"):
-        return True
-    if norm == _DRAIN_STATUS_PATH:
-        return True
+def _device_allows_cad_exec(device_id: Optional[str]) -> bool:
+    clean_id = str(device_id or "").strip()
+    if not clean_id:
+        return False
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+    for dev in devices:
+        if str(dev.get("device_id") or "") == clean_id:
+            return dev.get("allow_cad_exec") is True
     return False
+
+
+def _is_master_only_api_request(path: str, method: str) -> bool:
+    """Routes reserved for the Mac master API token (backed by declarative `backend.auth_matrix`)."""
+    return policy_tier_for_request(path, method) in (TIER_MASTER, TIER_LOOPBACK_OR_MASTER)
 
 
 _DRAIN_STATUS_PATH = "/api/ops/drain-status"
@@ -1887,22 +1892,16 @@ async def security_and_auth_middleware(request: Request, call_next):
         resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
         return resp
     if api_token and request.method != "OPTIONS" and path.startswith("/api/"):
-        public_paths = {
-            "/api/health",
-            "/api/config/public",
-            "/api/auth/session",
-            "/api/auth/logout",
-            "/api/auth/pair-exchange",
-        }
+        policy_tier = policy_tier_for_request(path, request.method)
         # A login that is offered is always checked, so a paired phone is refused on every route to this Mac.
         local_drain_check = (
-            path == _DRAIN_STATUS_PATH
+            policy_tier == TIER_LOOPBACK_OR_MASTER
             and request.method == "GET"
             and _is_direct_local_request(request)
             and not _offers_login(request)
         )
-        if path not in public_paths and not local_drain_check:
-            allowed, is_master, _ = _resolve_request_auth(request, api_token)
+        if policy_tier != TIER_PUBLIC and not local_drain_check:
+            allowed, is_master, auth_device_id = _resolve_request_auth(request, api_token)
             if not allowed and path == "/api/rig/button-trigger":
                 rig_tok = get_rig_token()
                 provided = _extract_request_token(request)
@@ -1956,16 +1955,50 @@ async def security_and_auth_middleware(request: Request, call_next):
                 resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
                 resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
                 return resp
-            if not is_master and _is_master_only_api_request(path, request.method):
+            if not is_master and policy_tier in (TIER_MASTER, TIER_LOOPBACK_OR_MASTER):
                 resp = JSONResponse(
                     status_code=403,
-                    content={"detail": "Master Studio API token required for host administration and execution controls."},
+                    content={"detail": MASTER_ONLY_DENIED_DETAIL},
                 )
                 resp.headers["X-Content-Type-Options"] = "nosniff"
                 resp.headers["X-Frame-Options"] = "SAMEORIGIN"
                 resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
                 resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
                 return resp
+            if not is_master and policy_tier == TIER_PAIRED_DEVICE_CAD_EXEC and not _device_allows_cad_exec(auth_device_id):
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": PAIRED_DEVICE_CAD_EXEC_DENIED_DETAIL},
+                )
+                resp.headers["X-Content-Type-Options"] = "nosniff"
+                resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+                resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+                return resp
+
+    if (
+        request.method == "GET"
+        and path.rstrip("/") == "/api/cad-agent/models"
+        and is_truthy_refresh_param(request.query_params.get("refresh"))
+    ):
+        prov_key = str(request.query_params.get("provider") or "default").strip().lower()[:64]
+        cooldown_key = f"{client_host or 'unknown'}:{prov_key}"
+        refresh_ok, retry_after = _MODEL_REFRESH_COOLDOWN.check_and_record(cooldown_key)
+        if not refresh_ok:
+            resp = JSONResponse(
+                status_code=429,
+                content={
+                    "detail": (
+                        f"Model refresh cooldown active. Wait {retry_after:.1f}s before forcing another live refresh."
+                    )
+                },
+            )
+            resp.headers["Retry-After"] = str(max(1, int(math.ceil(retry_after))))
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+            resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+            return resp
 
     response = await call_next(request)
     if "dl_sig" in request.query_params:
@@ -2075,6 +2108,7 @@ async def exchange_ephemeral_pair_code(
                 "token_sha256": token_sha256,
                 "device_name": clean_name,
                 "created_at": created_at,
+                "allow_cad_exec": False,
             }
         )
         _save_paired_devices_locked(devices)
@@ -2117,6 +2151,7 @@ async def list_paired_devices(request: Request) -> Dict[str, Any]:
                 "device_id": str(d.get("device_id") or ""),
                 "device_name": str(d.get("device_name") or "Paired iPhone"),
                 "created_at": str(d.get("created_at") or ""),
+                "allow_cad_exec": d.get("allow_cad_exec") is True,
             }
             for d in devices
             if d.get("device_id")
@@ -2139,6 +2174,39 @@ async def revoke_paired_device(device_id: str, request: Request) -> Dict[str, An
         _save_paired_devices_locked(remaining)
     await hub.evict_revoked_device(target)
     return {"ok": True, "revoked": target}
+
+
+@app.patch("/api/pairing/devices/{device_id}/capabilities")
+async def update_paired_device_capabilities(
+    device_id: str,
+    request: Request,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Update per-device capability flags (e.g. `allow_cad_exec`) for a paired device (master-only)."""
+    _require_master_auth(request)
+    target = str(device_id or "").strip()
+    if not target or not _DEVICE_ID_RE.fullmatch(target):
+        raise HTTPException(status_code=400, detail="Invalid device_id")
+    if not isinstance(payload, dict) or "allow_cad_exec" not in payload:
+        raise HTTPException(status_code=400, detail="Request body must include boolean 'allow_cad_exec'.")
+    extra_keys = sorted(str(k) for k in payload if k != "allow_cad_exec")
+    if extra_keys:
+        raise HTTPException(status_code=400, detail=f"Unsupported capability field(s): {', '.join(extra_keys)}")
+    raw_allow = payload.get("allow_cad_exec")
+    if not isinstance(raw_allow, bool):
+        raise HTTPException(status_code=400, detail="allow_cad_exec must be a JSON boolean (true or false).")
+    with _PAIRED_DEVICES_LOCK:
+        devices = _load_paired_devices_locked()
+        updated = False
+        for dev in devices:
+            if str(dev.get("device_id") or "") == target:
+                dev["allow_cad_exec"] = raw_allow
+                updated = True
+                break
+        if not updated:
+            raise HTTPException(status_code=404, detail="Paired device not found")
+        _save_paired_devices_locked(devices)
+    return {"ok": True, "device_id": target, "capabilities": {"allow_cad_exec": raw_allow}}
 
 
 @app.get("/api/config/public")

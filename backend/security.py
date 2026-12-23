@@ -111,17 +111,24 @@ BLOCKED_METADATA_HOSTS = frozenset(
 )
 
 
+_CGNAT_IPV4_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
 def _is_blocked_ip(
     ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
     *,
     allow_loopback: bool = False,
 ) -> bool:
-    """Reject cloud metadata, link-local (169.254.0.0/16, fe80::/10), unspecified, multicast, and optionally loopback IPs."""
+    """Reject cloud metadata, link-local (169.254.0.0/16, fe80::/10), RFC 6598 CGNAT/Tailscale (100.64.0.0/10),
+    unspecified, multicast, and optionally loopback IPs.
+    """
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
     if str(ip_obj) in ("169.254.169.254", "fd00:ec2::254"):
         return True
     if not allow_loopback and ip_obj.is_loopback:
+        return True
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_IPV4_NET:
         return True
     if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
         return True

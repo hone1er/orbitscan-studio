@@ -316,8 +316,9 @@ def test_ephemeral_pair_code_exchange_auth_revocation_ttl_and_rate_limit(
             assert dev_list_res.status_code == 200
             devs = dev_list_res.json()["devices"]
             assert len(devs) == 1
-            assert set(devs[0].keys()) == {"device_id", "device_name", "created_at"}
+            assert set(devs[0].keys()) == {"device_id", "device_name", "created_at", "allow_cad_exec"}
             assert devs[0]["device_id"] == device_id
+            assert devs[0]["allow_cad_exec"] is False
             assert "token_sha256" not in dev_list_res.text
             assert device_token not in dev_list_res.text
 
