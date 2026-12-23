@@ -1,0 +1,616 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""OrbitScan CAD Agent — Persistent job state, config storage, paths, locks, and workspace artifact helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+from fastapi import HTTPException, Request
+
+from backend.cad_adapters import ADAPTER_SPECS
+from backend.part_models import pick_part_model
+from backend.security import ensure_within_dir, get_api_token
+
+def _sync_pkg_attr(name: str, value: Any) -> None:
+    """Keep backend.cad_agent facade & submodules synchronized on scalar rebinds."""
+    pkg = sys.modules.get("backend.cad_agent")
+    if pkg is not None:
+        setattr(pkg, name, value)
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+
+SCANS_DIR = ROOT_DIR / "scans"
+
+SKILL_MD_PATH = ROOT_DIR / "skills" / "mesh-to-cad" / "SKILL.md"
+
+SCAN_VIEWS_PNG = "scan_reference_views.png"
+
+SCAN_SECTIONS_PNG = "scan_sections.png"
+
+SCAN_PHOTOS_PNG = "scan_photos_sheet.png"
+
+FACE_RELIEF_PNG = "face_relief_sheet.png"
+
+DEFAULT_CAD_MAX_ATTEMPTS = 8
+
+MIN_CAD_MAX_ATTEMPTS = 1
+
+MAX_CAD_MAX_ATTEMPTS = 12
+
+DEFAULT_CAD_REVISION_MAX_ATTEMPTS = 4
+
+MIN_CAD_REVISION_MAX_ATTEMPTS = 1
+
+MAX_CAD_REVISION_MAX_ATTEMPTS = MAX_CAD_MAX_ATTEMPTS
+
+_MAX_IMAGE_FILE_BYTES = 50 * 1024 * 1024
+
+_MAX_TOTAL_IMAGE_ATTACHMENT_BYTES = 12 * 1024 * 1024
+
+_MAX_RECENT_MODELS_PER_PROVIDER = 8
+
+_CONFIG_LOCK = threading.Lock()
+
+_ASCII_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+MAX_MARKUP_PNG_BYTES = 15 * 1024 * 1024
+
+logger = logging.getLogger("backend.cad_agent")
+
+_JOBS: Dict[str, Dict[str, Any]] = {}
+
+_JOB_TASKS: Dict[str, asyncio.Task] = {}
+
+_ACTIVE_JOB_TASK: Optional[asyncio.Task] = None
+
+_PERSISTED_JOBS_LOADED: bool = False
+
+
+async def cancel_jobs_for_scan(scan_id: str) -> int:
+    """Cancel any active CAD agent jobs belonging to `scan_id` (used before deleting a session, M3)."""
+    cancelled = 0
+    for jid, job in list(_JOBS.items()):
+        if str(job.get("scan_id") or "") != str(scan_id):
+            continue
+        if str(job.get("status") or "").lower() in ("running", "queued", "waiting_input"):
+            job["status"] = "cancelled"
+            job["failure_guidance"] = None
+            job["stage"] = "cancelled"
+            job["error"] = "Session deleted"
+            cancelled += 1
+        task = _JOB_TASKS.pop(jid, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+        _JOBS.pop(jid, None)
+    return cancelled
+
+
+def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
+    """Persist job state atomically to `job_dir/job_state.json` if the parent scan session still exists.
+
+    Never raises: a job must be able to finish or clean up on a full disk. A failure is logged and kept on the job
+    as `state_save_error` until a later save works.
+    """
+    tmp_path: Optional[Path] = None
+    previous_error = job.pop("state_save_error", None)
+    try:
+        # Guard against resurrecting a deleted scan session directory (M3)
+        session_dir = job_dir.parent.parent
+        if not (session_dir / "session.json").is_file():
+            return
+        job_dir.mkdir(parents=True, exist_ok=True)
+        state_path = ensure_within_dir(job_dir, job_dir / "job_state.json")
+        tmp_path = state_path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(job, indent=2, default=str), encoding="utf-8")
+        tmp_path.replace(state_path)
+    except Exception as exc:
+        logger.exception("Could not save the state of CAD job %s", job.get("id"))
+        # No path in the message: the page shows it, and paths can contain the user's name.
+        reason = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+        job["state_save_error"] = f"Could not save this job's progress: {reason}. It may be lost if Studio restarts."
+        if previous_error is None and isinstance(job.get("log"), list):
+            job["log"].append(job["state_save_error"])
+        try:
+            # The file on disk is now older than this job, so it must not be loaded over it.
+            job["_disk_mtime"] = (job_dir / "job_state.json").stat().st_mtime
+        except OSError:
+            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def active_job_ids() -> list[str]:
+    """CAD jobs that a restart would interrupt, including ones an outside agent is working on."""
+    _load_persisted_jobs()
+    active = []
+    for jid, job in list(_JOBS.items()):
+        task = _JOB_TASKS.get(jid)
+        if task is not None and not task.done():
+            active.append(jid)
+            continue
+        if str(job.get("status") or "").lower() == "handoff_ready":
+            # An outside agent claims a job by writing to its file
+            job = _get_or_load_job(jid) or job
+        if str(job.get("status") or "").lower() in ("queued", "running", "waiting_input"):
+            active.append(jid)
+    return sorted(active)
+
+
+def _load_persisted_jobs() -> None:
+    """Populate `_JOBS` from persisted `scans/*/cad_job/*/job_state.json` files (once per process)."""
+    global _PERSISTED_JOBS_LOADED
+    if _PERSISTED_JOBS_LOADED:
+        return
+    _PERSISTED_JOBS_LOADED = True
+    _sync_pkg_attr("_PERSISTED_JOBS_LOADED", True)
+    if not SCANS_DIR.is_dir():
+        return
+    try:
+        for state_file in sorted(SCANS_DIR.glob("*/cad_job/*/job_state.json")):
+            if state_file.is_symlink() or not state_file.is_file():
+                continue
+            try:
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+                jid = str(data.get("id") or state_file.parent.name)
+                if jid and jid not in _JOBS and isinstance(data, dict):
+                    # If the server restarted mid-run, mark stale running jobs clearly
+                    if str(data.get("status") or "").lower() in ("running", "waiting_input"):
+                        data["status"] = "interrupted"
+                    # Without this, the next look at the job would load "running" from the same file again
+                    data["_disk_mtime"] = state_file.stat().st_mtime
+                    _JOBS[jid] = data
+            except Exception:
+                logger.warning("Skipped an unreadable CAD job file: %s", state_file, exc_info=True)
+    except Exception:
+        logger.exception("Could not load saved CAD jobs")
+
+
+def _get_or_load_job(job_id: str) -> Optional[Dict[str, Any]]:
+    _load_persisted_jobs()
+    clean_id = _safe_scan_id(job_id)
+    in_mem = _JOBS.get(clean_id)
+    # Check disk state so external MCP agents updating job_state.json stream live into the UI (R3 Item 3)
+    if SCANS_DIR.is_dir():
+        for state_file in SCANS_DIR.glob(f"*/cad_job/{clean_id}/job_state.json"):
+            if state_file.is_file() and not state_file.is_symlink():
+                try:
+                    disk_mtime = state_file.stat().st_mtime
+                    mem_mtime = float(in_mem.get("_disk_mtime", 0.0)) if isinstance(in_mem, dict) else -1.0
+                    # Reload from disk if not in memory, OR if external process updated it while no local task owns it
+                    local_task = _JOB_TASKS.get(clean_id)
+                    local_running = local_task is not None and not local_task.done()
+                    if in_mem is None or (not local_running and disk_mtime > mem_mtime + 1e-4):
+                        data = json.loads(state_file.read_text(encoding="utf-8"))
+                        if isinstance(data, dict):
+                            data["_disk_mtime"] = disk_mtime
+                            _JOBS[clean_id] = data
+                            return data
+                except Exception:
+                    pass
+    return in_mem
+
+
+def _select_eval_scan_mesh(job_dir: Path, raw_mesh_path: Path) -> Path:
+    """Prefer the cleaned/leveled scan produced in `job_dir/work/` over raw table-contaminated scans."""
+    for rel in (
+        "work/scan_canonical.stl",
+        "work/scan_clean_aligned.stl",
+        "work/scan_clean.stl",
+        "work/scan_leveled.stl",
+    ):
+        cand = job_dir / rel
+        if cand.is_file() and not cand.is_symlink() and cand.stat().st_size > 0:
+            try:
+                return ensure_within_dir(job_dir, cand)
+            except ValueError:
+                continue
+    return raw_mesh_path
+
+
+def _refresh_job_artifacts(job: Dict[str, Any], job_dir: Path, job_id: str) -> None:
+    """Discover all user-facing deliverables in `job_dir` (excluding internal `.camera.json` / `job_state.json`)."""
+    known_names = {a["name"] for a in job.get("artifacts", [])}
+    deliverable_exts = {".stl", ".step", ".stp", ".3mf", ".sc", ".py", ".scad", ".png", ".json", ".md"}
+    for fpath in sorted(job_dir.iterdir()):
+        if fpath.is_symlink() or not fpath.is_file() or fpath.name.startswith("."):
+            continue
+        lname = fpath.name.lower()
+        if lname.endswith(".camera.json") or lname == "job_state.json":
+            continue
+        if fpath.suffix.lower() not in deliverable_exts:
+            continue
+        if fpath.name not in known_names:
+            job["artifacts"].append({
+                "name": fpath.name,
+                "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{fpath.name}",
+            })
+            known_names.add(fpath.name)
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _config_path() -> Path:
+    return SCANS_DIR / "_cad_agent_config.json"
+
+
+def _load_raw_config() -> Dict[str, Any]:
+    from backend.cad_agent.providers import PROVIDER_SPECS, _sanitize_recent_models
+
+    cfg_path = _config_path()
+    default_cfg: Dict[str, Any] = {
+        "ai_provider": "external_agent",
+        "model": PROVIDER_SPECS["external_agent"].default_model,
+        "base_url": "",
+        "api_key": "",
+        "cad_adapter": "solidcraft",
+        "cad_settings": {},
+        "recent_models": {},
+    }
+    if not cfg_path.is_file():
+        return default_cfg
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            merged = dict(default_cfg)
+            merged.update(loaded)
+            if merged.get("ai_provider") not in PROVIDER_SPECS:
+                merged["ai_provider"] = "external_agent"
+            if merged.get("cad_adapter") not in ADAPTER_SPECS:
+                merged["cad_adapter"] = "solidcraft"
+            if not isinstance(merged.get("cad_settings"), dict):
+                merged["cad_settings"] = {}
+            merged["recent_models"] = _sanitize_recent_models(merged.get("recent_models"))
+            return merged
+    except Exception:
+        pass
+    return default_cfg
+
+
+def _write_config_atomic_0600(data: Dict[str, Any]) -> None:
+    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    cfg_path = _config_path()
+    tmp_path = cfg_path.with_name(f"_cad_agent_config.{uuid.uuid4().hex[:8]}.tmp")
+    raw_bytes = json.dumps(data, indent=2).encode("utf-8")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            pass
+        fh = os.fdopen(fd, "wb")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(raw_bytes)
+    tmp_path.replace(cfg_path)
+    try:
+        os.chmod(cfg_path, 0o600)
+    except OSError:
+        pass
+
+_SCAN_PHOTO_FILENAMES = frozenset({SCAN_PHOTOS_PNG, "detail_photos_sheet.jpg", "detail_photos_sheet.png"})
+
+
+def _safe_scan_id(raw: str) -> str:
+    clean = "".join(ch for ch in str(raw or "").strip() if ch.isalnum() or ch in ("-", "_"))
+    if not clean or clean != str(raw or "").strip():
+        raise HTTPException(status_code=400, detail="Invalid scan_id")
+    return clean
+
+
+def _resolve_scan_mesh(scan_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
+    safe_sid = _safe_scan_id(scan_id)
+    try:
+        sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / safe_sid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid scan_id") from exc
+    meta_path = sdir / "session.json"
+    if not meta_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Scan session '{safe_sid}' not found")
+    session_data = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    out_dir = sdir / "output"
+    model = pick_part_model(out_dir, include_cad=False)
+    if model is not None:
+        return sdir, ensure_within_dir(SCANS_DIR, model.path), session_data
+
+    for sub in (out_dir, sdir / "recon_raw", sdir / "recon_raw" / "obj"):
+        if sub.is_dir():
+            for ext in ("*.stl", "*.obj", "*.ply"):
+                matches = sorted(sub.glob(ext))
+                if matches:
+                    return sdir, ensure_within_dir(SCANS_DIR, matches[0]), session_data
+
+    raise HTTPException(
+        status_code=404,
+        detail=f"No 3D mesh (.stl/.obj/.ply) found in scan '{safe_sid}'. Reconstruct a 3D model first.",
+    )
+
+
+def _require_cad_agent_mutation_gate(request: Request) -> None:
+    """Enforce strict JSON Content-Type (415) + loopback-or-API-token gate (403) on mutating CAD Agent POST routes."""
+    ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if ct != "application/json":
+        raise HTTPException(
+            status_code=415,
+            detail="Content-Type must be application/json on CAD Agent mutating endpoints.",
+        )
+
+    api_token = get_api_token()
+    if not api_token:
+        # Take client IP strictly from request.client.host — NEVER trust X-Forwarded-For / X-Real-IP!
+        client_host = (request.client.host if request.client else "") or ""
+        if client_host not in ("127.0.0.1", "::1"):
+            raise HTTPException(
+                status_code=403,
+                detail="CAD Agent mutating endpoints require ORBITSCAN_API_TOKEN or a local loopback connection (127.0.0.1 / ::1).",
+            )
+
+
+def has_active_job_for_scan(scan_id: str) -> bool:
+    return any(
+        job.get("scan_id") == scan_id and str(job.get("status") or "").lower() in ("running", "waiting_input")
+        for job in _JOBS.values()
+    )
+
+
+def _persist_session_cad_context(sdir: Path, cad_context: Optional[Dict[str, Any]]) -> None:
+    """Persist normalized `cad_context` onto `session.json["last_cad_context"]` atomically."""
+    if cad_context is None:
+        return
+    try:
+        meta_path = ensure_within_dir(SCANS_DIR, sdir / "session.json")
+        if meta_path.is_file() and not meta_path.is_symlink():
+            sdata = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(sdata, dict):
+                sdata["last_cad_context"] = cad_context
+                tmp_meta = meta_path.with_suffix(".tmp")
+                if tmp_meta.is_symlink():
+                    return
+                tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
+                tmp_meta.replace(meta_path)
+    except Exception:
+        pass
+
+
+class _JobCancelledError(RuntimeError):
+    """Raised when a running CAD Agent job or revision is cancelled by the user."""
+
+
+def _count_workspace_files(job_dir: Path) -> int:
+    """Count non-hidden regular files across job_dir, job_dir/work, and job_dir/run."""
+    total = 0
+    try:
+        for sub in (job_dir, job_dir / "work", job_dir / "run"):
+            if sub.is_dir():
+                total += sum(
+                    1
+                    for p in sub.iterdir()
+                    if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
+                )
+    except OSError:
+        pass
+    return total
+
+
+def _stash_pre_revision_stl(job_dir: Path, revision_num: int) -> Optional[Path]:
+    """Move any existing `rebuilt_cad_mm.stl` aside into `work/` before a revision starts so a no-op
+    agent can NEVER falsely succeed by reusing the stale pre-revision STL."""
+    preferred = job_dir / "rebuilt_cad_mm.stl"
+    if not preferred.exists() or preferred.is_symlink() or not preferred.is_file():
+        return None
+    work_dir = ensure_within_dir(job_dir, job_dir / "work")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    backup = ensure_within_dir(work_dir, work_dir / f"backup_before_rev{revision_num}_rebuilt_cad_mm.stl")
+    shutil.move(str(preferred), str(backup))
+    return backup
+
+
+def _restore_stashed_stl(job_dir: Path, backup_path: Optional[Path]) -> None:
+    """Restore stashed pre-revision STL if a revision failed or was cancelled without writing a new one."""
+    if backup_path is None or not backup_path.is_file() or backup_path.is_symlink():
+        return
+    preferred = job_dir / "rebuilt_cad_mm.stl"
+    if not preferred.exists():
+        shutil.copy2(str(backup_path), str(preferred))
+
+
+def _decode_png_base64(raw: str) -> bytes:
+    """Decode a PNG sent as base64 or as a data URL. Raises HTTPException when it isn't one."""
+    if raw.startswith("data:"):
+        _, comma, raw = raw.partition(",")
+        if not comma:
+            raise HTTPException(status_code=400, detail="Malformed data URL for the annotated image.")
+    if len(raw) > 4 * (MAX_MARKUP_PNG_BYTES // 3 + 1):
+        raise HTTPException(status_code=413, detail="Annotated PNG exceeds 15 MB limit.")
+    try:
+        png = base64.b64decode(raw, validate=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 image data: {exc}") from exc
+    if len(png) > MAX_MARKUP_PNG_BYTES:
+        raise HTTPException(status_code=413, detail="Annotated PNG exceeds 15 MB limit.")
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(status_code=400, detail="Annotated image must be a valid PNG.")
+    return png
+
+
+def _error_text(exc: BaseException) -> str:
+    """Network errors often have no message of their own; a failed job must still say what went wrong."""
+    return str(exc) or f"Connection problem ({type(exc).__name__})"
+
+_CAD_OUTPUT_NAMES = (
+    "rebuilt_cad_mm.stl", "rebuilt_cad_mm.step", "rebuilt_cad_mm.sc",
+    "model_solidcraft.json", "model.scad", "model_freecad.py", "model_build123d.py", "model_custom.txt",
+)
+
+
+def _copy_cad_outputs(src: Path, dst: Path) -> None:
+    """Copy one attempt's CAD files into dst without destroying the source attempt directory."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in _CAD_OUTPUT_NAMES:
+        src_f = src / name
+        if src_f.is_symlink():
+            raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
+        if src_f.is_file():
+            shutil.copy2(str(src_f), str(dst / name))
+
+
+def _find_latest_numbered_file(job_dir: Path, prefix: str, suffix: str) -> Optional[Path]:
+    """Return the highest-numbered regular non-symlink file matching `<prefix><n><suffix>` in `job_dir`."""
+    best_num = -1
+    best_path: Optional[Path] = None
+    pat = re.compile(rf"^{re.escape(prefix)}(\d+){re.escape(suffix)}$")
+    if not job_dir.is_dir():
+        return None
+    try:
+        for p in job_dir.iterdir():
+            if not p.is_file() or p.is_symlink():
+                continue
+            m = pat.match(p.name)
+            if m:
+                n = int(m.group(1))
+                if n > best_num:
+                    best_num = n
+                    best_path = p
+    except OSError:
+        pass
+    return best_path
+
+
+def _read_latest_cad_script_for_resume(job_dir: Path, cad_adapter: str) -> Tuple[Optional[str], Optional[str], bool, int]:
+    """Read the newest CAD script from `job_dir` or the newest non-unused subdirectory under `job_dir/attempts/`."""
+    fname, body, trunc, total = _read_existing_cad_script(job_dir, cad_adapter)
+    if body:
+        return fname, body, trunc, total
+    attempts_dir = job_dir / "attempts"
+    if attempts_dir.is_dir() and not attempts_dir.is_symlink():
+        try:
+            subs = sorted(
+                (p for p in attempts_dir.iterdir() if p.is_dir() and not p.is_symlink() and "unused" not in p.name),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for sub in subs:
+                fname, body, trunc, total = _read_existing_cad_script(sub, cad_adapter)
+                if body:
+                    return f"attempts/{sub.name}/{fname}", body, trunc, total
+        except OSError:
+            pass
+    return None, None, False, 0
+
+
+def _summarize_workspace_checkpoint(
+    job_dir: Path, cad_adapter: str, *, include_scan_photos: bool = True
+) -> Dict[str, Any]:
+    """Summarize safe non-symlink workspace files and key progress artifacts inside `job_dir`."""
+    rel_files: list[str] = []
+    scan_dirs: list[Path] = [job_dir, job_dir / "work", job_dir / "run"]
+    attempts_dir = job_dir / "attempts"
+    if attempts_dir.is_dir() and not attempts_dir.is_symlink():
+        scan_dirs.append(attempts_dir)
+        try:
+            for sub in sorted(attempts_dir.iterdir()):
+                if sub.is_dir() and not sub.is_symlink():
+                    scan_dirs.append(sub)
+        except OSError:
+            pass
+    seen: set[str] = set()
+    for d in scan_dirs:
+        if not d.is_dir() or d.is_symlink():
+            continue
+        try:
+            for p in sorted(d.iterdir()):
+                if not p.is_file() or p.is_symlink() or p.name.startswith(".") or p.name == "job_state.json":
+                    continue
+                if not include_scan_photos and p.name.lower() in _SCAN_PHOTO_FILENAMES:
+                    continue
+                rel = p.relative_to(job_dir).as_posix()
+                if rel not in seen:
+                    seen.add(rel)
+                    rel_files.append(rel)
+                    if len(rel_files) >= 60:
+                        break
+        except OSError:
+            continue
+        if len(rel_files) >= 60:
+            break
+
+    script_name, _, _, _ = _read_latest_cad_script_for_resume(job_dir, cad_adapter)
+    latest_cr = _find_latest_numbered_file(job_dir, "change_request_", ".md")
+    stl_p = job_dir / "rebuilt_cad_mm.stl"
+    has_stl = stl_p.is_file() and not stl_p.is_symlink() and stl_p.stat().st_size > 0
+    return {
+        "files": rel_files,
+        "has_spec_json": (job_dir / "spec.json").is_file() and not (job_dir / "spec.json").is_symlink(),
+        "has_ledger": (job_dir / "run" / "ledger.jsonl").is_file() and not (job_dir / "run" / "ledger.jsonl").is_symlink(),
+        "existing_script": script_name,
+        "has_rebuilt_stl": has_stl,
+        "has_comparison_png": (job_dir / "cad_vs_scan_views.png").is_file() and not (job_dir / "cad_vs_scan_views.png").is_symlink(),
+        "latest_change_request": latest_cr.name if latest_cr is not None else None,
+    }
+
+
+def _move_cad_outputs(src: Path, dst: Path) -> None:
+    """Move one attempt's CAD files together, so the STL, STEP and source always belong to the same attempt."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in _CAD_OUTPUT_NAMES:
+        if (src / name).is_symlink():
+            raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
+        if (src / name).is_file():
+            (src / name).replace(dst / name)
+
+
+def _read_existing_cad_script(job_dir: Path, cad_adapter: str) -> Tuple[Optional[str], Optional[str], bool, int]:
+    """Read the most recent parametric CAD script from job_dir (no symlinks, up to 120 KB).
+
+    Returns (filename, script_text, was_truncated, total_chars) so callers never silently truncate
+    a large CAD script without warning the user and model.
+    """
+    max_chars = 120_000
+    preferred = {
+        "solidcraft": ["model_solidcraft.json"],
+        "openscad": ["model.scad"],
+        "freecad": ["model_freecad.py"],
+        "build123d": ["model_build123d.py"],
+        "custom_cli": ["model_custom.py", "model.py"],
+    }.get(cad_adapter, [])
+    candidates: list[Path] = [job_dir / name for name in preferred]
+    for pat in ("model*.json", "model*.scad", "model*.py"):
+        candidates.extend(sorted(job_dir.glob(pat)))
+    seen: set[Path] = set()
+    for p in candidates:
+        if p in seen or p.is_symlink() or not p.is_file():
+            continue
+        seen.add(p)
+        try:
+            txt = p.read_text(encoding="utf-8", errors="replace").strip()
+            if txt:
+                total = len(txt)
+                truncated = total > max_chars
+                return p.name, (txt[:max_chars] if truncated else txt), truncated, total
+        except Exception:
+            continue
+    return None, None, False, 0
