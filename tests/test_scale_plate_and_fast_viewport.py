@@ -8,6 +8,8 @@ import gzip
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -24,7 +26,9 @@ from backend.mcp_mesh_tools import (
     qa_printability,
     render_comparison_views,
 )
-from backend.mesh_preview import OSMB_HEADER_STRUCT, OSMB_MAGIC, build_or_load_viewport_mesh
+from backend.mesh_preview import OSMB_HEADER_STRUCT, OSMB_MAGIC, _decimate_indexed_mesh, build_or_load_viewport_mesh
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _make_box_stl(path: Path, extents: tuple[float, float, float]) -> Path:
@@ -361,3 +365,29 @@ def test_viewport_mesh_osmb_gzip_etag_decimation_and_security(tmp_path: Path, mo
     assert missing == [], f"Missing auth policies: {missing}"
     assert orphans == [], f"Orphan auth policies: {orphans}"
     assert (job_dir / "rebuilt_cad_mm.stl").is_file()
+
+
+def test_viewport_decimation_keeps_the_shape_and_open_edges() -> None:
+    ball = trimesh.creation.icosphere(subdivisions=5, radius=40.0)  # 20,480 faces
+    ball.vertices += ball.vertex_normals * np.sin(ball.vertices[:, :1] / 3.0)
+    verts, faces, decimated = _decimate_indexed_mesh(ball.vertices, ball.faces, 5000)
+    small = trimesh.Trimesh(verts, faces, process=False)
+    assert decimated and len(faces) <= 5000
+    assert small.volume == pytest.approx(ball.volume, rel=0.005)  # also negative if the triangles were turned inside out
+    assert np.allclose(small.bounds, ball.bounds, atol=0.25)
+
+    bowl = ball.slice_plane([0, 0, 0], [0, 0, -1])
+    verts, faces, decimated = _decimate_indexed_mesh(bowl.vertices, bowl.faces, 3000)
+    assert decimated and len(faces) <= 3000
+    assert trimesh.Trimesh(verts, faces, process=False).bounds[1][2] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_viewport_decimation_does_not_load_pymeshlab_into_the_server() -> None:
+    code = (
+        "import sys, trimesh; from backend.mesh_preview import _decimate_indexed_mesh as d; "
+        "s = trimesh.creation.icosphere(subdivisions=4); r = d(s.vertices, s.faces, 1000); "
+        "print(r[2], len(r[1]) <= 1000, 'pymeshlab' in sys.modules)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["True", "True", "False"]

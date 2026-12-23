@@ -44,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Removed the redundant second row of tabs inside the Scan page (Setup & Rig / Capture 360° Scan / AI Mesh → CAD); top-bar tabs and the next-step bar handle navigation cleanly.
 
 ### Fixed
+- **Large previews on Linux:** Studio now shrinks big meshes for the 3D view on Linux too. It used to send every triangle, because the library it used needs a system OpenGL library that servers usually lack. Shrinking is also about ten times faster. Run `pip install -r requirements.txt` when you update.
 - **The XL tilt motor now fits and is strong enough.** Checked in software and against drawings, not yet on a real motor.
   - Tower `04b` had a square hole pattern that the recommended gearbox does not have. It now has the gearbox's own four M4 holes and 25 mm recess. Reprint `04b` before you fit a motor.
   - The recommended motor is now the 20:1 `17HS19-1684S-MG20`. At the old driver setting the 10:1 one gives about 2.4–2.8 N·m and the arm needs 2.5, which leaves almost no reserve. The load check compared the arm with the gearbox's limit instead of the motor.
