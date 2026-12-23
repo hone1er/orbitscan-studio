@@ -34,7 +34,7 @@ The frame, platter and rollers stay as they are.
 4. With a NEMA 17 turntable motor, peel off any rubber feet and press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
 5. Lower the platter back on while turning it a little, so the teeth mesh with the pinion. Turn it by hand: it should move freely, and the motor turns with it. Push a `center_pin` down through the cap.
 6. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
-7. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
+7. Lay the motor wires back along the motor and slide collar `14` over them, with the wires in one of its four channels. Fix it with the 4 M4 × 20 screws from the platter side. Slide a washer and a nut into each side slot of the collar; the slot stops the nut turning.
 8. Screw in the microswitch with the 2 M2 × 16 screws.
 9. Fit the light ring `11` to the arm if you want it. It needs the phone cradle `06` with the aiming plate `22`; if your manual kit came without that plate, print `06`, `22` and `23` too. With the ring on, check the live picture after you aim the phone: turned towards its camera end, the ring can show in the corners. Press an M4 nut into the pocket in arm `05a`.
 

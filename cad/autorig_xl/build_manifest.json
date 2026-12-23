@@ -43,10 +43,10 @@
   },
   "stl_count": 40,
   "total_printed_pieces_standard": 59,
-  "total_estimated_pla_grams": 2777.0,
-  "total_estimated_pla_grams_silent_pro": 2906.0,
-  "estimated_filament_cost_usd": 49.99,
-  "estimated_filament_cost_usd_silent_pro": 52.31,
+  "total_estimated_pla_grams": 2778.9,
+  "total_estimated_pla_grams_silent_pro": 2907.9,
+  "estimated_filament_cost_usd": 50.02,
+  "estimated_filament_cost_usd_silent_pro": 52.34,
   "fasteners": {
     "deck_flush": {
       "needed": 52,
@@ -625,16 +625,16 @@
       "filename": "14_xl_nema17_rear_collar.stl",
       "qty": 1,
       "optional_nema17": false,
-      "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)",
+      "description": "Vented box that supports the tail of the coaxial planetary NEMA 17 (4\u00d7 M4 bolts, nuts slide in from the sides)",
       "watertight_on_reload": true,
       "flat_overhang_mm2": 0.0,
-      "triangles": 1452,
+      "triangles": 2552,
       "dimensions_mm": [
         72.0,
         61.0,
         74.0
       ],
-      "est_pla_grams": 43.1
+      "est_pla_grams": 45.0
     },
     {
       "file": "cad/autorig_xl/stl/15_zero_hw_glide_ring_r64.stl",

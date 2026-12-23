@@ -284,13 +284,15 @@ def cots_nema17(shaft_x: float, mount_z: float, body_len: float = 40.0) -> Dict[
 
 
 def cots_planetary_nema17_mg20(mount_y: float, pivot_z: float) -> Dict[str, m3d.Manifold]:
-    """Real STEPPERONLINE 17HS19-1684S-MG20 (20:1, 10 N·m gearbox limit, 42.3x42.3x99 mm total,
+    """Real STEPPERONLINE 17HS19-1684S-MG20 (20:1, 10 N·m gearbox limit, 99 mm long: Ø42 barrel, 42 mm flange, 42.3 mm motor,
     Ø25x2 mm pilot, Ø10 shoulder to 3.5 mm, Ø8.0 x 21.5 mm output shaft extending in +Y from mount_y,
-    4x M4, 8 mm deep, at 0/90/180/270 degrees on a Ø35 circle). The face is from the drawing and the
-    STEP file of the same gearbox sold as TQMG17-G20; STEPPERONLINE's own drawing was not checked.
+    4x M4, 8 mm deep, at 0/90/180/270 degrees on a Ø35 circle). From STEPPERONLINE's MG17-G20 and
+    17HS15-1584S-MG20 drawings, with the plugs and the wire grommet that stand proud of the sides.
     """
-    gearbox = _box(42.3, 51.0, 42.3, 0.0, mount_y - 25.5, pivot_z)
-    motor = _box(42.3, 48.0, 42.3, 0.0, mount_y - 51.0 - 24.0, pivot_z)
+    import generate_autorig_xl as xg
+
+    shape = {k: m.rotate([90.0, 0.0, 0.0]).translate([0.0, mount_y, pivot_z]) for k, m in xg.xl_tilt_motor_shape(48.0).items()}
+    gearbox, motor = shape["gearbox"] + shape["plugs"], shape["motor"] + shape["grommet"]
 
     def along_y(length: float, r: float, x: float = 0.0, z: float = 0.0) -> m3d.Manifold:
         return m3d.Manifold.cylinder(length, r, r, quality=36).rotate([-90.0, 0.0, 0.0]).translate([x, mount_y, pivot_z + z])
