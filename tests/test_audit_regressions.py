@@ -32,6 +32,13 @@ from extensions.cost_estimator import server as cost_server
 from extensions.dfm_inspector import server as dfm_server
 
 
+def _read_cad_agent_source() -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(Path("backend/cad_agent").glob("*.py"))
+    )
+
+
 def _isolated_scans(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     scans_dir = tmp_path / "scans"
     scans_dir.mkdir(parents=True, exist_ok=True)
@@ -1547,7 +1554,7 @@ def test_round4_item1_claude_allowed_tools_narrow_and_no_bypass(tmp_path: Path) 
     assert "Read" in allowed and "Write" in allowed
     assert all("bypass" not in tok.lower() and "dangerously" not in tok.lower() for tok in allowed)
 
-    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    src = _read_cad_agent_source()
     assert '"bypassPermissions"' not in src
     assert "'bypassPermissions'" not in src
     assert "--dangerously-skip-permissions" not in src
@@ -1634,7 +1641,7 @@ def test_round4_item2_item10_low4_cli_stream_oversized_line_stderr_and_pgroup_ca
 
 
 def test_round4_item3_opencode_standalone_flag() -> None:
-    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    src = _read_cad_agent_source()
     # Every opencode run invocation must pass --standalone so OPENCODE_CONFIG is honored
     assert src.count('"--standalone"') >= 3
 
@@ -1856,7 +1863,7 @@ def test_round5_blocker1_requirements_dontask_and_post_stl_idle_finalize(
     assert "libigl" in req_txt
 
     # 2. All Claude Code CLI calls use --permission-mode dontAsk and `--` before prompt (never acceptEdits)
-    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    src = _read_cad_agent_source()
     assert '"acceptEdits"' not in src
     assert src.count('"dontAsk"') >= 3
 
@@ -1945,7 +1952,7 @@ def test_round5_medium2_low3_low4_rough_hole_rim_tool_proof_and_uncalibrated_pro
     assert "(use calibrated ArUco scale)" in handoff_cal
 
     # Low #3: Both Claude Code and OpenCode /test-connection require real MCP heartbeat proof (tool_ok=True)
-    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    src = _read_cad_agent_source()
     assert 'agent_name="claude-code-ping"' in src
     assert 'agent_name="opencode-ping"' in src
     assert src.count("OrbitScan MCP heartbeat tool") >= 2
@@ -1966,7 +1973,7 @@ def test_round6_blockers_strict_mcp_stream_json_cad_tools_and_honest_qa_review(
     allowed_fc = cad_agent._build_claude_allowed_tools(cad_adapter="freecad")
     assert "Bash(freecadcmd:*)" in allowed_fc
 
-    src = Path("backend/cad_agent.py").read_text(encoding="utf-8")
+    src = _read_cad_agent_source()
     assert src.count('"--strict-mcp-config"') >= 3
     assert src.count('"stream-json"') >= 2
 
