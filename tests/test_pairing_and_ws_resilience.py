@@ -899,13 +899,22 @@ def test_frontend_phone_keepalive_and_bench_qr_never_attaches_pair_code() -> Non
     node = shutil.which("node")
     if node:
         for fname in ("frontend/phone.html", "frontend/index.html"):
+            import json
             import re
             import tempfile
 
             text = (repo / fname).read_text(encoding="utf-8")
-            scripts = [s for s in re.findall(r"<script(?:\s+[^>]*)?>(.*?)</script>", text, re.S | re.I) if s.strip()]
-            for src in scripts:
-                with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+            scripts = re.findall(r"<script(?![^>]*\bsrc=)([^>]*)>(.*?)</script>", text, re.S | re.I)
+            for attrs, src in scripts:
+                if not src.strip():
+                    continue
+                if re.search(r'\btype\s*=\s*["\']?importmap\b', attrs, flags=re.I):
+                    parsed_map = json.loads(src)
+                    assert isinstance(parsed_map.get("imports"), dict)
+                    continue
+                is_module = bool(re.search(r'\btype\s*=\s*["\']?module\b', attrs, flags=re.I))
+                suffix = ".mjs" if is_module else ".js"
+                with tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False) as tf:
                     tf.write(src)
                     tpath = tf.name
                 try:

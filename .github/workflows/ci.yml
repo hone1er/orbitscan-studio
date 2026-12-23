@@ -56,6 +56,7 @@ jobs:
       - name: Validate frontend JavaScript (inline, modules & assets)
         run: |
           python3 - <<'PY'
+          import json
           import os
           import re
           import subprocess
@@ -80,6 +81,11 @@ jobs:
               )
               for idx, (attrs, src) in enumerate(scripts):
                   if not src.strip():
+                      continue
+                  if re.search(r'\btype\s*=\s*["\']?importmap\b', attrs, flags=re.I):
+                      parsed = json.loads(src)
+                      assert isinstance(parsed.get("imports"), dict), f"{page} invalid importmap"
+                      print(f"OK: {page} importmap block #{idx + 1}")
                       continue
                   is_module = bool(re.search(r'\btype\s*=\s*["\']?module\b', attrs, flags=re.I))
                   suffix = ".mjs" if is_module else ".js"
