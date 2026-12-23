@@ -6,9 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [Unreleased]
+## [Unreleased] — `v0.3.0-rc` (Phase 2)
 
-### Added
+> **Hardware Status:** **AutoRig Compact (202 mm)** and **AutoRig XL (450 mm)** motorized rigs remain **CAD & simulation-verified, not yet physically bench-tested**. See [`docs/BENCH_COMMISSIONING.md`](docs/BENCH_COMMISSIONING.md) and [`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](firmware/esp32_orbitscan_rig/OTA_FLASHING.md) before applying motor power or flashing OTA.
+
+### Added (Phase 2 — `v0.3.0-rc`)
+- **Offline Vendored `three.js` & Strict CSP:** Bundled `three.js` locally under `frontend/assets/vendor/` with an importmap and enforced a strict zero-`'unsafe-inline'` `script-src` Content-Security-Policy on Studio pages.
+- **Zero-Build Frontend ES Modules & Node ESM Tests:** Split `frontend/index.html` from 17,921 lines down to 4,122 lines across native ES modules under `frontend/assets/`, backed by zero-dependency `node --test tests/frontend_esm/*.test.mjs` suites in CI.
+- **Modular `backend/cad_agent/` Package & Structured Schemas:** Refactored `backend/cad_agent.py` into an 8-module package (`backend/cad_agent/`) with typed `schemas.py` models, SolidCraft-first B-Rep reconstruction with DFAM gate checks, structured `job.ui_state` + 10-category `failure_guidance`, cost/token telemetry, usage-limit pause with cross-model `/resume`, and opt-in guarded auto-fallback.
+- **Unified Process Launcher, Durable Heavy-Job Queue & Live WS Push:** Replaced 33 bare subprocess spawns with `backend/process_launcher.py`, added a durable heavy-job queue, and pushed live `cad_job_updated` WebSocket events.
+- **Declarative Auth Matrix & Hardened Sandboxing:** Added `backend/auth_matrix.py` (122+ explicitly classified `/api/*` routes failing closed to `master`), default-OFF per-device `allow_cad_exec` capability (`PATCH /api/pairing/devices/{device_id}/capabilities`), hardened outbound `backend/http_client.py` (SSRF/CGNAT blocking, no redirects, Gemini pinning), and isolated `backend/cad_sandbox.py`.
+- **ESP32 Modular Firmware & Signed ECDSA P-256 LAN OTA:** Split `firmware/esp32_orbitscan_rig/src/main.cpp` from 2,492 lines down to 108 lines, switched to `min_spiffs.csv` dual `1.96 MB` OTA slots, added offline ECDSA P-256 signing (`tools/sign_firmware.py`) with monotonic anti-rollback, pre-erase signature verification, hardware-park/auth gates, and dual-slot automatic rollback on boot failure.
+- **Joint 2-Pass Reconstruction, Bounded Non-Rigid Stitch & Metrology APIs:** Added joint 2-pass top/bottom reconstruction, bounded non-rigid flip stitching with `seam_confidence` scoring, `Sim(3)` taillight angle sync, binary `Float32` signed deviation map API, and 2-point 3D caliper API.
+- **Strictly Allowlisted Build & Wiring Guides Hub API (`backend/guides.py`):** Added `GET /api/guides`, `GET /api/guides/{guide_id}`, `GET /guides/interactive/{slug}`, and `GET /guides/media/{filename}` with static allowlists, rewritten markdown media links, SVG sandbox CSP, and `paired_device` auth classification.
+- **Safe RackMac Deploy & Ops Tooling:** Added loopback/master-only `GET /api/ops/drain-status`, `tools/service/deploy_rackmac.sh` (drain check, `swift-engine` staleness rebuild, `launchctl` wait loop, health/Bonjour verification, automatic rollback), and `tools/check_version_parity.py` in CI.
+- **CAD Mechanical Fix (`MG17-G20`):** Widened M4 socket clearance and extended XL rear collar `14` to `74 mm` for the `MG17-G20` planetary gearbox cradle.
+- **Native iOS Companion (`orbitscan-ios` `8c7da7f`):** Added durable upload retry queue, manual AE/WB lock, `depth_meta.orientation` metadata for LiDAR frames, WebSocket close-reason logging, `PrivacyInfo.xcprivacy`, and `TESTFLIGHT_CHECKLIST.md`.
+- **Earlier `[Unreleased]` Additions:**
 - **The AI sees your scan.** CAD rebuilds send the AI model pictures of all six sides and measured cuts through the part, not just its size and name. Only drawings of the 3D model are sent, unless you turn on **Include Scan Photos**: then 4 to 16 of your photos, from different sides and heights, go along in one contact sheet to help with fine details.
 - **The AI gets to correct its shape.** When the CAD doesn't match the scan, Studio sends back a side-by-side picture and the largest errors, up to 3 attempts in total. It stops early when a correction doesn't help, and keeps the closest attempt with its own STEP and source files. Each attempt is one request to your AI provider.
 - **Print this scan.** After a build, Studio offers printing the scan and rebuilding it as CAD side by side and says what each is good for. Printing opens the model in Bambu Studio, OrcaSlicer or PrusaSlicer, or downloads it if none is installed. A scan without a real size asks for one dimension first.

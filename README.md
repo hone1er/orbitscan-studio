@@ -100,9 +100,9 @@ Each part you scan is its own **project**. Click **+ New** in the header for the
 | **Motorized, standard (202 mm)**: 28BYJ-48 or NEMA 17, plus servo | **WIP · Untested HW** | `~$41` / `~$57` *(excl. PLA)* | 28 pcs (1202 g) | `9` / `5` | [Guide](cad/print_plates/compact_motorized/PRINT_GUIDE.md) · [BOM & Wiring](cad/motorized_rig/BOM_AND_WIRING.md) · [WebGL Sim](cad/motorized_rig/autorig_animation.html) |
 | **Motorized, XL (520 mm)**: planetary NEMA 17 tilt, one 12 V 5 A supply | **WIP · Untested HW** | `~$74` / `~$85` *(excl. PLA)* | 61 pcs (3310 g) | `24` / `11` | [Guide](cad/print_plates/xl_motorized/PRINT_GUIDE.md) · [BOM & Wiring](cad/autorig_xl/BOM_AND_WIRING.md) · [WebGL Sim](cad/autorig_xl/autorig_xl_animation.html) |
 
-- **Master Shopping List & Optics Kit:** [`HIGH_PRECISION_BUILD_PARTS.md`](HIGH_PRECISION_BUILD_PARTS.md) · **Bench 1-Page Card:** [`BENCH_QUICKSTART.md`](BENCH_QUICKSTART.md)
-- **Illustrated Assembly & 6-Diagram Wiring Guide:** [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) *(interactive 6-tab viewer: [`docs/wiring/wiring_viewer.html`](docs/wiring/wiring_viewer.html))*
-- **Safety-First ESP32-WROOM-32 Firmware (`firmware/esp32_orbitscan_rig/`):** Drives turntable `EN` (`GPIO 23`) and XL elevation `EN` (`GPIO 13`) `HIGH` at boot, defaults LEDs `OFF`, enforces `HTTP 409` unhomed stepper lock, `confirm_hardware: true` drive-config guard, pre-home `Test -2° Probe` (`arm_probe_deg`) + `elev_dir_invert`, physical Start-Scan button (`GPIO 27` short=start, long=abort, boot-hold=WPA2 SoftAP), and unauthenticated `/stop` e-stop (holding `ELEV_EN` in XL mode).
+- **Master Shopping List & Optics Kit:** [`HIGH_PRECISION_BUILD_PARTS.md`](HIGH_PRECISION_BUILD_PARTS.md) · **Bench 1-Page Card:** [`BENCH_QUICKSTART.md`](BENCH_QUICKSTART.md) · **Bench Commissioning Checklist:** [`docs/BENCH_COMMISSIONING.md`](docs/BENCH_COMMISSIONING.md)
+- **Illustrated Assembly & 10-Diagram Wiring Guide:** [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) *(interactive viewer: [`docs/wiring/wiring_viewer.html`](docs/wiring/wiring_viewer.html); also browsable in-app via `/api/guides`)*
+- **Safety-First Modular ESP32-WROOM-32 Firmware (`firmware/esp32_orbitscan_rig/`):** Drives turntable `EN` (`GPIO 23`) and XL elevation `EN` (`GPIO 13`) `HIGH` at boot, defaults LEDs `OFF`, enforces `HTTP 409` unhomed stepper lock, `confirm_hardware: true` drive-config guard, pre-home `Test -2° Probe` (`arm_probe_deg`) + `elev_dir_invert`, optional `1602A` I²C LCD (via `BSS138`), physical Start-Scan button (`GPIO 27`), unauthenticated `/stop` e-stop (holding `ELEV_EN` in XL mode), and signed ECDSA P-256 LAN OTA with dual-slot rollback ([`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](firmware/esp32_orbitscan_rig/OTA_FLASHING.md)).
 
 ---
 
@@ -115,9 +115,14 @@ orbitscan-studio/
 │   ├── vision_pipeline.py       # RealityKit / COLMAP orchestration & quality gating
 │   ├── mesh_metrology.py        # ArUco Umeyama SVD true-mm scaling & 3D metrics
 │   ├── cad_cleanup.py           # Taubin smoothing, plane snap & optional M2–M8 hole re-bore (API only)
-│   ├── cad_agent.py             # Multi-provider AI (Claude Code, OpenCode, T3 Code, Gemini, Claude, OpenAI, Ollama)
+│   ├── cad_agent/               # Modular 8-file AI Mesh-to-CAD package, schemas, DFAM & cost telemetry
 │   ├── cad_vision.py            # Scan pictures, measured cuts & error views for the AI
 │   ├── cad_adapters.py          # SolidCraft, Fusion 360, FreeCAD, OpenSCAD, Build123d, Custom
+│   ├── cad_sandbox.py           # Isolated subprocess sandbox for CAD scripts & adapters
+│   ├── guides.py                # Strictly allowlisted Build, Wiring, Print-Kit & Setup Guides Hub API
+│   ├── auth_matrix.py           # Declarative 122+ route auth tiers & per-device allow_cad_exec guard
+│   ├── process_launcher.py      # Unified subprocess launcher & durable heavy-job queue
+│   ├── http_client.py           # Hardened outbound HTTP client (SSRF/CGNAT block, no redirects)
 │   ├── mcp_mesh_tools.py        # 6 mesh inspection, slicing & QA tools + 5 CAD job tools
 │   ├── calibration_mat.py       # ArUco mat PDFs & two-color platter / drop-in `.3mf` plates
 │   ├── lens_calibration.py      # Lens calibration from mat photos
@@ -132,8 +137,8 @@ orbitscan-studio/
 │   ├── tls_certs.py             # Leaf TLS cert manager, LAN/USB-C interface & usbmuxd detection
 │   ├── rig_controller.py        # ESP32 AutoRig Compact/XL discovery, telemetry & safety guards
 │   └── security.py              # Cookie/token auth, host allowlist, SSRF & path-confinement guards
-├── frontend/                    # Zero-build single-file web apps
-│   ├── index.html               # Desktop Studio UI (Onboarding, Scan, Mesh → CAD, Pipelines, Print Rig)
+├── frontend/                    # Zero-build native ES-module web apps (vendored offline three.js + strict CSP)
+│   ├── index.html               # Desktop Studio UI shell + ES modules under `frontend/assets/`
 │   └── phone.html               # Zero-install Mobile Safari bench capture UI (`/phone`)
 ├── swift-engine/                # Native Apple Silicon RealityKit Photogrammetry CLI (SwiftPM)
 ├── bin/                         # `orbitscan-mcp` (MCP server & CLI), `meshkit` / `meshkit-mcp`, `solidcraft`
@@ -150,8 +155,8 @@ orbitscan-studio/
 │   └── print_plates/            # Pre-packed universal `220×220` `.3mf` bundles
 ├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v0.2.0 firmware
 ├── assets/calibration_mats/     # `macro`, `standard` & 3×3 tiled `xl_450` ArUco PDFs, two-color `.3mf` plates
-├── docs/                        # `SETUP_GUIDE.md`, `EXTENSIONS.md`, `IOS_COMPANION.md`, `wiring/`
-├── tools/                       # `meshkit` geometry & print-QA toolkit, motorized scan simulator & LaunchAgent scripts
+├── docs/                        # `SETUP_GUIDE.md`, `BENCH_COMMISSIONING.md`, `EXTENSIONS.md`, `IOS_COMPANION.md`, `IOS_TELEMETRY_CONTRACT.md`, `wiring/`
+├── tools/                       # `meshkit` toolkit, `sign_firmware.py`, `check_version_parity.py` & `service/deploy_rackmac.sh`
 └── tests/                       # Full pytest suite (E2E, metrology, AI/MCP, pipelines, USB-C, OSS hygiene)
 ```
 
@@ -190,7 +195,8 @@ All environment variables are optional and documented in [`.env.example`](.env.e
 
 | Area | Key Endpoints | Purpose |
 |---|---|---|
-| **Health, Network & Auth** | `GET /api/health`, `GET /api/network/diagnostics`, `GET /api/config/public`, `POST /api/auth/session` | Health, Apple USB-C / LAN interface discovery, safe public config & `HttpOnly; SameSite=Strict` cookie auth |
+| **Health, Ops & Auth** | `GET /api/health`, `GET /api/ops/drain-status`, `GET /api/network/diagnostics`, `GET /api/config/public`, `POST /api/auth/session`, `PATCH /api/pairing/devices/{id}/capabilities` | Health, loopback/master drain check for safe deploys (`tools/service/deploy_rackmac.sh`), Apple USB-C / LAN discovery, cookie auth & per-device `allow_cad_exec` toggle |
+| **Guides Hub** | `GET /api/guides`, `GET /api/guides/{id}`, `GET /guides/interactive/{slug}`, `GET /guides/media/{filename}` | Strictly allowlisted in-app build, wiring, print-kit, and setup guides with sandboxed SVG/HTML viewers |
 | **Projects** | `GET /api/projects/current`, `POST /api/projects/new`, `POST /api/projects/{id}/open` | The one open project that Studio and every phone follow |
 | **Sessions & Metrology** | `POST /api/sessions`, `POST /api/sessions/{id}/upload`, `POST /api/sessions/{id}/import-batch`, `POST /api/sessions/{id}/reconstruct`, `POST /api/sessions/{id}/cad-cleanup`, `POST /api/sessions/{id}/open-in-slicer`, `WS /ws/{id}` | Handheld & calibrated capture, RealityKit/COLMAP rebuild (with cancel & stall watchdog), flip ICP stitch, CAD cleanup & printing the scan |
 | **Printers & `.3mf` Kits** | `GET /api/printers`, `POST /api/printers/check-fit`, `GET /api/printers/kits`, `POST /api/printers/kits/{variant}/open-in-slicer`, `GET /api/printers/kits/{variant}/download` | 14 printer profiles, bed-fit solver, direct slicer launch & custom-bed `.zip` kit download (add `multicolor_platter=true` for the built-in ArUco platter) |
@@ -199,7 +205,7 @@ All environment variables are optional and documented in [`.env.example`](.env.e
 | **Extensions & Pipelines** | `GET /api/extensions`, `GET /api/extensions/store`, `POST /api/extensions/{id}/run`, `GET/POST /api/pipelines`, `POST /api/pipelines/{id}/run`, `POST /api/pipelines/runs/{run_id}/resume` | Generic HTTP extension host & multi-step chained pipeline choreography |
 | **Motorized Rig & Button** | `GET/POST /api/rig/discover`, `GET /api/rig/status`, `POST /api/rig/config\|jog\|leds`, `GET /api/rig/events` *(SSE)* | AutoRig Compact/XL control, `arm_probe_deg` direction test, homing interlocks & GPIO 27 button events |
 
-**Security by Design ([`SECURITY.md`](SECURITY.md)):** Leaf-only local TLS (`ca=False`, `0600` key) with `TrustedHostMiddleware`, optional `ORBITSCAN_API_TOKEN` cookie/header auth (raw tokens never in query strings; remote slicer handoffs use 120 s single-`.3mf` HMAC links), loopback/token `403` gate on mutating `/api/cad-agent/*` POSTs, official Google Gemini API host pinning, zero executable paths over HTTP, local code and agent runs that stay off until you allow them (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=0` blocks CAD jobs from running local code or agents) and run in stripped-env subprocesses, `usbmuxd` zero-UDID privacy, scoped `ORBITSCAN_RIG_TOKEN`, and strict path-traversal / SSRF / sandbox defenses.
+**Security by Design ([`SECURITY.md`](SECURITY.md)):** Leaf-only local TLS (`ca=False`, `0600` key) with `TrustedHostMiddleware`, vendored offline `three.js` with zero-`'unsafe-inline'` `script-src` CSP, declarative `backend/auth_matrix.py` tiers (default-OFF per-device `allow_cad_exec` on paired phones), optional `ORBITSCAN_API_TOKEN` cookie/header auth (raw tokens never in query strings; remote slicer handoffs use 120 s single-`.3mf` HMAC links), loopback/master gate on `/api/ops/drain-status` and host-admin routes, official Google Gemini API host pinning, zero executable paths over HTTP, local code and agent runs that stay off until you allow them (`ORBITSCAN_ALLOW_CAD_CODE_EXEC=0` blocks CAD jobs from running local code or agents) and run in stripped-env subprocesses, `usbmuxd` zero-UDID privacy, scoped `ORBITSCAN_RIG_TOKEN`, and strict path-traversal / SSRF / sandbox defenses.
 
 ---
 
