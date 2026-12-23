@@ -18,6 +18,7 @@ Exposes:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import os
@@ -634,6 +635,366 @@ def _surface_to_mesh_distances(
     return min_d
 
 
+def _octahedral_rotations() -> List[np.ndarray]:
+    """Return all 24 proper cube/octahedral rotation matrices in SO(3) (det = +1)."""
+    mats: List[np.ndarray] = []
+    for perm in itertools.permutations((0, 1, 2)):
+        for signs in itertools.product((-1.0, 1.0), repeat=3):
+            p = np.zeros((3, 3), dtype=np.float64)
+            for col, (row, sgn) in enumerate(zip(perm, signs, strict=True)):
+                p[row, col] = sgn
+            if float(np.linalg.det(p)) > 0.5:
+                mats.append(p)
+    return mats
+
+
+def _project_to_so3(mat: np.ndarray) -> np.ndarray:
+    """Project a 3x3 matrix onto the nearest proper rotation in SO(3) (det = +1)."""
+    u, _, vt = np.linalg.svd(mat.astype(np.float64))
+    r = u @ vt
+    if float(np.linalg.det(r)) < 0.0:
+        u[:, -1] *= -1.0
+        r = u @ vt
+    return r
+
+
+def _rotation_geodesic_deg(r1: np.ndarray, r2: np.ndarray) -> float:
+    cos_v = float(np.clip((np.trace(r1.T @ r2) - 1.0) * 0.5, -1.0, 1.0))
+    return float(np.rad2deg(np.arccos(cos_v)))
+
+
+def _outward_sampled_normals(mesh: trimesh.Trimesh, face_idx: np.ndarray) -> np.ndarray:
+    """Return unit outward face normals for sampled face indices."""
+    nrms = np.asarray(mesh.face_normals[face_idx], dtype=np.float64).copy()
+    if mesh.is_watertight and float(mesh.volume) < 0.0:
+        nrms *= -1.0
+    lens = np.linalg.norm(nrms, axis=1, keepdims=True)
+    return nrms / np.maximum(lens, 1e-12)
+
+
+def _trimmed_umeyama_sim3_icp(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    dst_tree: cKDTree,
+    init_r: np.ndarray,
+    init_s: float,
+    init_t: np.ndarray,
+    *,
+    max_iters: int = 30,
+    trim_fraction: float = 0.80,
+) -> Tuple[np.ndarray, float, np.ndarray]:
+    """Trimmed Umeyama Sim(3) ICP refining (R, s, t) with det(R) = +1 strictly enforced."""
+    r = _project_to_so3(init_r)
+    s = float(np.clip(init_s, 0.01, 100.0))
+    t = init_t.astype(np.float64).copy()
+    n_keep = max(24, int(len(src_pts) * trim_fraction))
+    prev_err = float("inf")
+
+    for _ in range(max_iters):
+        moved = s * (src_pts @ r.T) + t
+        dists, idxs = dst_tree.query(moved, workers=1)
+        k_idx = min(n_keep - 1, len(dists) - 1)
+        med_idx = len(dists) // 2
+        part = np.partition(dists, [k_idx, med_idx])
+        cutoff = float(part[k_idx])
+        med = float(part[med_idx])
+        thresh = max(min(cutoff, max(2.5 * med, 0.15)), 1e-6)
+        mask = dists <= thresh
+        if int(np.sum(mask)) < 24:
+            order = np.argpartition(dists, min(23, len(dists) - 1))[:24]
+            mask = np.zeros(len(dists), dtype=bool)
+            mask[order] = True
+
+        p = moved[mask]
+        q = dst_pts[idxs[mask]]
+        mean_err = float(np.mean(dists[mask]))
+
+        pc = p.mean(axis=0)
+        qc = q.mean(axis=0)
+        x = p - pc
+        y = q - qc
+        h = x.T @ y
+        u, singular_vals, vt = np.linalg.svd(h)
+        dr = vt.T @ u.T
+        s_sign = np.ones(3, dtype=np.float64)
+        if float(np.linalg.det(dr)) < 0.0:
+            vt[-1, :] *= -1.0
+            s_sign[-1] = -1.0
+            dr = vt.T @ u.T
+
+        var_x = float(np.sum(x * x))
+        ds = float(np.sum(singular_vals * s_sign) / var_x) if var_x > 1e-12 else 1.0
+        new_s = float(np.clip(s * ds, 0.01, 100.0))
+        eff_ds = new_s / max(s, 1e-12)
+        dt = qc - eff_ds * (dr @ pc)
+
+        r = _project_to_so3(dr @ r)
+        t = eff_ds * (dr @ t) + dt
+        s = new_s
+
+        if abs(prev_err - mean_err) < 1e-4 and abs(eff_ds - 1.0) < 1e-4:
+            break
+        prev_err = mean_err
+
+    return r, s, t
+
+
+def _trimmed_rigid_icp_from_init(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+    dst_tree: cKDTree,
+    init_r: np.ndarray,
+    init_t: np.ndarray,
+    *,
+    max_iters: int = 30,
+    trim_fraction: float = 0.85,
+) -> np.ndarray:
+    """Rigid SE(3) SVD ICP initialized from a known rotation R and translation t (det(R) = +1)."""
+    r = _project_to_so3(init_r)
+    t = init_t.astype(np.float64).copy()
+    n_keep = max(24, int(len(src_pts) * trim_fraction))
+    prev_err = float("inf")
+
+    for _ in range(max_iters):
+        moved = (src_pts @ r.T) + t
+        dists, idxs = dst_tree.query(moved, workers=1)
+        k_idx = min(n_keep - 1, len(dists) - 1)
+        order = np.argpartition(dists, k_idx)[:n_keep]
+        p = moved[order]
+        q = dst_pts[idxs[order]]
+        mean_err = float(np.mean(dists[order]))
+
+        pc = p.mean(axis=0)
+        qc = q.mean(axis=0)
+        h = (p - pc).T @ (q - qc)
+        u, _, vt = np.linalg.svd(h)
+        dr = vt.T @ u.T
+        if float(np.linalg.det(dr)) < 0.0:
+            vt[-1, :] *= -1.0
+            dr = vt.T @ u.T
+        dt = qc - dr @ pc
+
+        r = _project_to_so3(dr @ r)
+        t = dr @ t + dt
+
+        if abs(prev_err - mean_err) < 1e-4:
+            break
+        prev_err = mean_err
+
+    tf = np.eye(4, dtype=np.float64)
+    tf[:3, :3] = r
+    tf[:3, 3] = t
+    return tf
+
+
+def compute_cad_view_alignment(
+    scan_path: str,
+    cad_path: str,
+    sample_count: int = 3000,
+) -> Dict[str, Any]:
+    """Estimate scale-invariant Sim(3) alignment mapping `scan -> cad` for honest 3D viewer angle sync.
+
+    When the raw scan and CAD share approximately the same scale (`0.85 <= s <= 1.18`),
+    returns both pure SO(3) `scan_to_cad_rotation` and full rigid SE(3) `scan_to_cad_rigid`.
+    When scales diverge (e.g. uncalibrated 2x-5x scan vs caliper-scaled CAD), returns
+    `scan_to_cad_rigid = None` and pure SO(3) `scan_to_cad_rotation` so the viewer aligns
+    angles without distorting the raw scan's millimeters.
+    """
+    scan = _load_trimesh(scan_path)
+    cad = _load_trimesh(cad_path)
+    n = max(400, min(12000, int(sample_count)))
+    rng = np.random.default_rng(42)
+
+    scan_pts, scan_fidx = _fast_sample_surface(scan, n, rng)
+    cad_pts, cad_fidx = _fast_sample_surface(cad, n, rng)
+    scan_nrm = _outward_sampled_normals(scan, scan_fidx)
+    cad_nrm = _outward_sampled_normals(cad, cad_fidx)
+
+    scan_c = scan_pts.mean(axis=0)
+    cad_c = cad_pts.mean(axis=0)
+    scan_centered = scan_pts - scan_c
+    cad_centered = cad_pts - cad_c
+
+    rad_scan = float(np.median(np.linalg.norm(scan_centered, axis=1)))
+    rad_cad = float(np.median(np.linalg.norm(cad_centered, axis=1)))
+    if rad_scan > 1e-6 and rad_cad > 1e-6:
+        s0 = rad_cad / rad_scan
+    else:
+        s0 = float(np.linalg.norm(cad.extents)) / max(float(np.linalg.norm(scan.extents)), 1e-6)
+    s0 = float(np.clip(s0, 0.01, 100.0))
+
+    # Build SO(3) candidate pool: 24 proper cube rotations + 24 proper PCA alignments + 8 Z yaws (upright & Rx180)
+    oct_rots = _octahedral_rotations()
+    b_scan = _principal_frame(scan_pts)
+    b_cad = _principal_frame(cad_pts)
+    rx180 = np.diag([1.0, -1.0, -1.0])
+
+    raw_rots: List[np.ndarray] = list(oct_rots)
+    for p in oct_rots:
+        raw_rots.append(_project_to_so3(b_cad @ p @ b_scan.T))
+    for yaw_deg in np.linspace(0.0, 315.0, 8):
+        rad = math.radians(float(yaw_deg))
+        c_y, s_y = math.cos(rad), math.sin(rad)
+        rz = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        raw_rots.append(rz)
+        raw_rots.append(rz @ rx180)
+
+    # Deduplicate near-identical rotations within 4 degrees
+    cand_rots: List[np.ndarray] = []
+    for r_cand in raw_rots:
+        if all(_rotation_geodesic_deg(r_cand, existing) >= 4.0 for existing in cand_rots):
+            cand_rots.append(r_cand)
+
+    # Fast vectorized bidirectional coarse scoring on scale-normalized centered clouds
+    n_sub = min(500, n)
+    scan_sub = s0 * scan_centered[:n_sub]
+    cad_sub = cad_centered[:n_sub]
+    scan_n_sub = scan_nrm[:n_sub]
+    cad_n_sub = cad_nrm[:n_sub]
+    tree_cad_sub = cKDTree(cad_sub)
+    tree_scan_sub = cKDTree(scan_sub)
+
+    stacked_s2c = np.vstack([scan_sub @ r0.T for r0 in cand_rots])
+    all_d_s2c, all_i_s2c = tree_cad_sub.query(stacked_s2c, workers=-1)
+    d_s2c_grid = all_d_s2c.reshape(len(cand_rots), n_sub)
+    i_s2c_grid = all_i_s2c.reshape(len(cand_rots), n_sub)
+
+    stacked_c2s = np.vstack([cad_sub @ r0 for r0 in cand_rots])
+    all_d_c2s, all_i_c2s = tree_scan_sub.query(stacked_c2s, workers=-1)
+    d_c2s_grid = all_d_c2s.reshape(len(cand_rots), n_sub)
+    i_c2s_grid = all_i_c2s.reshape(len(cand_rots), n_sub)
+
+    k_sub = max(24, int(n_sub * 0.80))
+    k_sub_idx = min(k_sub, n_sub - 1)
+    nrm_penalty = max(1.0, 0.15 * max(rad_cad, 1.0))
+
+    scored_coarse: List[Tuple[float, np.ndarray]] = []
+    for idx_r, r0 in enumerate(cand_rots):
+        dot_s2c = np.sum((scan_n_sub @ r0.T) * cad_n_sub[i_s2c_grid[idx_r]], axis=1)
+        eff_s2c = np.where(dot_s2c > 0.15, d_s2c_grid[idx_r], d_s2c_grid[idx_r] + nrm_penalty)
+        rms_s2c = float(np.sqrt(np.mean(np.partition(eff_s2c, k_sub_idx)[:k_sub] ** 2)))
+
+        dot_c2s = np.sum((cad_n_sub @ r0) * scan_n_sub[i_c2s_grid[idx_r]], axis=1)
+        eff_c2s = np.where(dot_c2s > 0.15, d_c2s_grid[idx_r], d_c2s_grid[idx_r] + nrm_penalty)
+        rms_c2s = float(np.sqrt(np.mean(np.partition(eff_c2s, k_sub_idx)[:k_sub] ** 2)))
+
+        scored_coarse.append((0.5 * (rms_s2c + rms_c2s), r0))
+
+    scored_coarse.sort(key=lambda item: item[0])
+    top_rots: List[np.ndarray] = []
+    for _, r0 in scored_coarse:
+        if all(_rotation_geodesic_deg(r0, sel) >= 15.0 for sel in top_rots):
+            top_rots.append(r0)
+            if len(top_rots) >= 6:
+                break
+    if len(top_rots) < 6:
+        for _, r0 in scored_coarse:
+            if len(top_rots) >= 6:
+                break
+            if all(_rotation_geodesic_deg(r0, sel) >= 1.0 for sel in top_rots):
+                top_rots.append(r0)
+
+    # Refine top diverse candidates with Trimmed Umeyama Sim(3) ICP
+    n_icp = min(2000, n)
+    src_icp = scan_pts[:n_icp]
+    src_n_icp = scan_nrm[:n_icp]
+    tree_cad_full = cKDTree(cad_pts)
+    tree_scan_icp = cKDTree(src_icp)
+    k_eval = max(24, int(n_icp * 0.80))
+    k_eval_idx = min(k_eval, n_icp - 1)
+
+    best_score = float("inf")
+    best_r = np.eye(3, dtype=np.float64)
+    best_s = s0
+    best_t = cad_c - s0 * scan_c
+
+    for r0 in top_rots:
+        t0 = cad_c - s0 * (r0 @ scan_c)
+        r_ref, s_ref, t_ref = _trimmed_umeyama_sim3_icp(
+            src_icp,
+            cad_pts,
+            tree_cad_full,
+            r0,
+            s0,
+            t0,
+            max_iters=30,
+            trim_fraction=0.80,
+        )
+        moved = s_ref * (src_icp @ r_ref.T) + t_ref
+        d_s2c, idx_s2c = tree_cad_full.query(moved, workers=1)
+        dot_s2c = np.sum((src_n_icp @ r_ref.T) * cad_nrm[idx_s2c], axis=1)
+        eff_s2c = np.where(dot_s2c > 0.15, d_s2c, d_s2c + nrm_penalty)
+        rms_s2c = float(np.sqrt(np.mean(np.partition(eff_s2c, k_eval_idx)[:k_eval] ** 2)))
+
+        cad_in_scan = ((cad_pts[:n_icp] - t_ref) / max(s_ref, 1e-12)) @ r_ref
+        d_c2s_raw, idx_c2s = tree_scan_icp.query(cad_in_scan, workers=1)
+        d_c2s = d_c2s_raw * s_ref
+        dot_c2s = np.sum((cad_nrm[:n_icp] @ r_ref) * src_n_icp[idx_c2s], axis=1)
+        eff_c2s = np.where(dot_c2s > 0.15, d_c2s, d_c2s + nrm_penalty)
+        rms_c2s = float(np.sqrt(np.mean(np.partition(eff_c2s, k_eval_idx)[:k_eval] ** 2)))
+
+        score = 0.5 * (rms_s2c + rms_c2s)
+        if score < best_score:
+            best_score = score
+            best_r = r_ref
+            best_s = s_ref
+            best_t = t_ref
+
+    same_scale = bool(0.85 <= best_s <= 1.18)
+    rigid_4x4: Optional[np.ndarray] = None
+    rot_r = best_r
+
+    if same_scale:
+        rigid_4x4 = _trimmed_rigid_icp_from_init(
+            src_icp,
+            cad_pts,
+            tree_cad_full,
+            best_r,
+            cad_c - best_r @ scan_c,
+            max_iters=30,
+            trim_fraction=0.85,
+        )
+        rot_r = _project_to_so3(rigid_4x4[:3, :3])
+        rigid_4x4[:3, :3] = rot_r
+
+    rot_4x4 = np.eye(4, dtype=np.float64)
+    rot_4x4[:3, :3] = _project_to_so3(rot_r)
+
+    # Exact point-to-triangle bidirectional error in CAD millimeters after Sim(3) alignment
+    n_dist = min(2500, n)
+    scan_aligned_pts = best_s * (scan_pts[:n_dist] @ best_r.T) + best_t
+    d_s2c_exact = _surface_to_mesh_distances(
+        scan_aligned_pts, cad_pts, cad_fidx, cad.triangles, k_candidates=4, tree=tree_cad_full
+    )
+    sim_tf = np.eye(4, dtype=np.float64)
+    sim_tf[:3, :3] = best_s * best_r
+    sim_tf[:3, 3] = best_t
+    scan_sim_mesh = scan.copy()
+    scan_sim_mesh.apply_transform(sim_tf)
+    scan_sim_pts = best_s * (scan_pts @ best_r.T) + best_t
+    d_c2s_exact = _surface_to_mesh_distances(
+        cad_pts[:n_dist], scan_sim_pts, scan_fidx, scan_sim_mesh.triangles, k_candidates=4
+    )
+    all_aligned_d = np.concatenate([d_s2c_exact, d_c2s_exact])
+    med_in_cad_mm = float(np.median(all_aligned_d))
+    p95_in_cad_mm = float(np.percentile(all_aligned_d, 95))
+
+    return {
+        "scan_to_cad_rotation": [[round(float(v), 6) for v in row] for row in rot_4x4.tolist()],
+        "scan_to_cad_rigid": (
+            [[round(float(v), 6) for v in row] for row in rigid_4x4.tolist()]
+            if rigid_4x4 is not None
+            else None
+        ),
+        "scale_ratio": round(float(best_s), 6),
+        "same_scale": same_scale,
+        "aligned_median_mm": round(med_in_cad_mm, 3),
+        "aligned_p95_mm": round(p95_in_cad_mm, 3),
+        "scan_file": Path(scan_path).name,
+        "cad_file": Path(cad_path).name,
+    }
+
+
 def compare_cad_to_scan(
     scan_path: str,
     cad_path: str,
@@ -722,6 +1083,12 @@ def compare_cad_to_scan(
     else:
         grade = "FAIL"
 
+    view_alignment: Optional[Dict[str, Any]] = None
+    try:
+        view_alignment = compute_cad_view_alignment(scan_path, cad_path)
+    except Exception:
+        view_alignment = None
+
     return {
         "scan_path": str(Path(scan_path).expanduser().resolve()),
         "cad_path": str(Path(cad_path).expanduser().resolve()),
@@ -745,6 +1112,7 @@ def compare_cad_to_scan(
         "within_050mm_pct": round(within_050, 1),
         "within_100mm_pct": round(within_100, 1),
         "cad_to_scan_transform": [[round(float(v), 6) for v in row] for row in tf_used.tolist()],
+        "view_alignment": view_alignment,
     }
 
 

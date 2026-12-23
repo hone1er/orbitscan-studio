@@ -86,6 +86,7 @@ from backend.extensions import (
 )
 from backend.focus_stack import focus_stack_files
 from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
+from backend.mcp_mesh_tools import compute_cad_view_alignment
 from backend import mesh_edit_sessions
 from backend.mesh_metrology import calibrate_and_export_mesh, rescale_session_mesh
 from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
@@ -3512,6 +3513,150 @@ async def get_session_pipeline_handoff(session_id: str) -> Dict:
     """Expose best exportable millimeter STL + sharpest reference photo thumbnails for extension handoff."""
     data = _load_session(session_id)
     return _compute_pipeline_handoff(session_id, data)
+
+
+_SAFE_CAD_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_CAD_STL_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.stl$", re.IGNORECASE)
+_CAD_VIEW_ALIGNMENT_CACHE_FILE = "_cad_view_alignment_cache.json"
+
+
+def _resolve_cad_view_alignment_paths(
+    sdir: Path,
+    data: Dict[str, Any],
+    *,
+    cad_job_id: Optional[str] = None,
+    cad_file: Optional[str] = None,
+) -> tuple[Optional[Path], Optional[Path]]:
+    """Resolve active displayed scan STL and CAD STL inside `sdir` with strict containment checks."""
+    clean_job_id: Optional[str] = None
+    if cad_job_id is not None and str(cad_job_id).strip():
+        raw_jid = str(cad_job_id).strip()
+        if (
+            ".." in raw_jid
+            or "/" in raw_jid
+            or "\\" in raw_jid
+            or "\x00" in raw_jid
+            or not _SAFE_CAD_JOB_ID_RE.fullmatch(raw_jid)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid cad_job_id")
+        clean_job_id = raw_jid
+
+    clean_cad_file: Optional[str] = None
+    if cad_file is not None and str(cad_file).strip():
+        raw_cf = str(cad_file).strip()
+        if (
+            ".." in raw_cf
+            or "/" in raw_cf
+            or "\\" in raw_cf
+            or "\x00" in raw_cf
+            or not _SAFE_CAD_STL_FILE_RE.fullmatch(raw_cf)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid cad_file")
+        clean_cad_file = raw_cf
+
+    out_dir = ensure_within_dir(SCANS_DIR, sdir / "output")
+    picked_scan = pick_part_model(out_dir, include_cad=False, include_edit=True)
+    scan_path: Optional[Path] = None
+    if picked_scan is not None and picked_scan.path.is_file():
+        scan_path = ensure_within_dir(out_dir, picked_scan.path)
+
+    cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+    rb_job_raw = str(cad_rb.get("job_id") or "").strip()
+    rb_job_id = rb_job_raw if _SAFE_CAD_JOB_ID_RE.fullmatch(rb_job_raw) else None
+
+    cad_path: Optional[Path] = None
+    if clean_job_id is not None:
+        job_dir = ensure_within_dir(sdir, sdir / "cad_job" / clean_job_id)
+        target_name = clean_cad_file or "rebuilt_cad_mm.stl"
+        cand = ensure_within_dir(job_dir, job_dir / target_name)
+        if cand.is_file():
+            cad_path = cand
+        elif clean_cad_file is None:
+            if job_dir.is_dir():
+                for stl_cand in sorted(job_dir.glob("*.stl")):
+                    if stl_cand.is_file():
+                        cad_path = ensure_within_dir(job_dir, stl_cand)
+                        break
+            if cad_path is None and rb_job_id == clean_job_id:
+                out_cad = ensure_within_dir(out_dir, out_dir / "rebuilt_cad_mm.stl")
+                if out_cad.is_file():
+                    cad_path = out_cad
+    elif clean_cad_file is not None:
+        out_cand = ensure_within_dir(out_dir, out_dir / clean_cad_file)
+        if out_cand.is_file():
+            cad_path = out_cand
+        elif rb_job_id is not None:
+            job_dir = ensure_within_dir(sdir, sdir / "cad_job" / rb_job_id)
+            job_cand = ensure_within_dir(job_dir, job_dir / clean_cad_file)
+            if job_cand.is_file():
+                cad_path = job_cand
+    else:
+        out_cad = ensure_within_dir(out_dir, out_dir / "rebuilt_cad_mm.stl")
+        if out_cad.is_file():
+            cad_path = out_cad
+        elif rb_job_id is not None:
+            job_dir = ensure_within_dir(sdir, sdir / "cad_job" / rb_job_id)
+            job_cand = ensure_within_dir(job_dir, job_dir / "rebuilt_cad_mm.stl")
+            if job_cand.is_file():
+                cad_path = job_cand
+
+    return scan_path, cad_path
+
+
+@app.get("/api/sessions/{session_id}/cad-view-alignment")
+async def get_session_cad_view_alignment(
+    session_id: str,
+    cad_job_id: Optional[str] = None,
+    cad_file: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return scale-invariant scan-to-CAD viewer alignment (cached by file mtime+size)."""
+    data = _load_session(session_id)
+    sdir = _session_dir(session_id)
+    scan_path, cad_path = _resolve_cad_view_alignment_paths(
+        sdir, data, cad_job_id=cad_job_id, cad_file=cad_file
+    )
+    if scan_path is None or cad_path is None or not scan_path.is_file() or not cad_path.is_file():
+        return {"ok": True, "available": False}
+
+    out_dir = ensure_within_dir(SCANS_DIR, sdir / "output")
+    cache_path = ensure_within_dir(out_dir, out_dir / _CAD_VIEW_ALIGNMENT_CACHE_FILE)
+    scan_st = scan_path.stat()
+    cad_st = cad_path.stat()
+    scan_rel = scan_path.relative_to(sdir).as_posix()
+    cad_rel = cad_path.relative_to(sdir).as_posix()
+    cache_key = (
+        f"{scan_rel}|{scan_st.st_mtime_ns}|{scan_st.st_size}|"
+        f"{cad_rel}|{cad_st.st_mtime_ns}|{cad_st.st_size}"
+    )
+
+    entries: Dict[str, Any] = {}
+    if cache_path.is_file():
+        try:
+            raw_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw_cache, dict) and isinstance(raw_cache.get("entries"), dict):
+                entries = raw_cache["entries"]
+        except (OSError, ValueError):
+            entries = {}
+
+    cached = entries.get(cache_key)
+    if isinstance(cached, dict) and "scan_to_cad_rotation" in cached:
+        return {"ok": True, "available": True, "view_alignment": cached}
+
+    view_alignment = await asyncio.to_thread(compute_cad_view_alignment, str(scan_path), str(cad_path))
+
+    entries[cache_key] = view_alignment
+    if len(entries) > 16:
+        for old_key in list(entries.keys())[:-16]:
+            entries.pop(old_key, None)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp_cache = ensure_within_dir(out_dir, out_dir / f"{_CAD_VIEW_ALIGNMENT_CACHE_FILE}.tmp")
+        tmp_cache.write_text(json.dumps({"entries": entries}, indent=2), encoding="utf-8")
+        os.replace(tmp_cache, cache_path)
+    except OSError:
+        pass
+
+    return {"ok": True, "available": True, "view_alignment": view_alignment}
 
 
 @app.post("/api/sessions/{session_id}/settings")
