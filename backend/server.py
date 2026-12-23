@@ -100,6 +100,7 @@ from backend.extensions import (
     safe_inline_artifact_response,
 )
 from backend.focus_stack import focus_stack_files
+from backend.guides import router as guides_router
 from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
 from backend.mcp_mesh_tools import compute_cad_view_alignment
 from backend import mesh_edit_sessions
@@ -2017,6 +2018,7 @@ async def security_and_auth_middleware(request: Request, call_next):
 
 
 app.include_router(extensions_router)
+app.include_router(guides_router)
 app.include_router(pipelines_router)
 app.include_router(notifier_router)
 app.include_router(cad_agent_router)

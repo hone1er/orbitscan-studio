@@ -212,6 +212,10 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("DELETE", "/api/pipelines/{pipeline_id}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/pipelines/{pipeline_id}/run", TIER_PAIRED_DEVICE),
 
+    # --- Guides Hub ---
+    RoutePolicy("GET", "/api/guides", TIER_PAIRED_DEVICE),
+    RoutePolicy("GET", "/api/guides/{guide_id}", TIER_PAIRED_DEVICE),
+
     # --- Mesh Edit ---
     RoutePolicy("GET", "/api/sessions/{session_id}/mesh-edit", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/mesh-edit/preview", TIER_PAIRED_DEVICE),
