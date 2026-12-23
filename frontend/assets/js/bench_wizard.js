@@ -87,14 +87,19 @@ function createInitialState(profile = "compact") {
   };
 }
 
-function readLocalSignoff(rigProfile) {
+export function readLocalSignoff(rigProfile) {
   try {
     if (typeof localStorage === "undefined" || !localStorage?.getItem) return "";
     const raw = localStorage.getItem(SIGNOFF_STORAGE_KEY);
     if (!raw) return "";
     const parsed = JSON.parse(raw);
     const entry = parsed && typeof parsed === "object" ? parsed[rigProfile] : null;
-    if (entry && typeof entry.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.date)) {
+    if (
+      entry &&
+      entry.overall_pass === true &&
+      typeof entry.date === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
+    ) {
       return entry.date;
     }
   } catch (_) {
@@ -349,8 +354,8 @@ function cloneState(s) {
   };
 }
 
-function statusPillInfo(state) {
-  if (state.localSignoffDate) {
+export function statusPillInfo(state) {
+  if (state?.localSignoffDate && state?.localSignoffOverallPass !== false) {
     return {
       cls: "b-pass",
       text: `Local Bench Sign-Off Complete (${state.localSignoffDate})`,
@@ -562,11 +567,16 @@ export function createBenchWizardController({
     if (res.ok) {
       state.elevDirInvert = Boolean(res.data?.elev_dir_invert ?? nextVal);
       state.telemetry.elev_dir_invert = state.elevDirInvert;
+      // Safety interlock: flipping elev_dir_invert ALWAYS invalidates prior probe pass until re-verified
+      state.probe.status = "needs_reprobe";
+      state.probe.passed = false;
+      state.probe.needsInvertHint = false;
+      state.probe.guidance = "";
       setActionMessage(
         `elev_dir_invert set to ${state.elevDirInvert ? "true" : "false"}. Re-run the -2° probe to confirm DOWN motion.`,
         "pass"
       );
-      notify("Direction Updated", `elev_dir_invert = ${state.elevDirInvert}`, "ok");
+      notify("Direction Updated", `elev_dir_invert = ${state.elevDirInvert} — re-run -2° probe before homing.`, "ok");
     } else {
       setActionMessage(`Could not update elev_dir_invert: ${res.error}`, "fail");
       notify("Config Update Failed", res.error, "error");
@@ -649,12 +659,22 @@ export function createBenchWizardController({
 
   function completeLocalSignoff() {
     const artifact = buildBenchSignoffPayload(state);
+    if (artifact.payload.overall_pass !== true) {
+      setActionMessage(
+        "Cannot record passing sign-off while one or more checks failed. You can still export the JSON report to archive this run.",
+        "warn"
+      );
+      notify("Sign-Off Blocked", "All required checks must pass before recording local sign-off.", "warn");
+      render();
+      return artifact;
+    }
     const dateStr = artifact.payload.date;
     state.localSignoffDate = dateStr;
-    writeLocalSignoff(state.rigProfile, dateStr, artifact.payload.overall_pass);
+    state.localSignoffOverallPass = true;
+    writeLocalSignoff(state.rigProfile, dateStr, true);
     setActionMessage(
       `Local bench sign-off saved (${dateStr}). Repo-wide hardware status claim remains unchanged.`,
-      artifact.payload.overall_pass ? "pass" : "warn"
+      "pass"
     );
     notify("Local Sign-Off Saved", `Recorded locally for ${dateStr}. Export JSON to archive.`, "ok");
     render();
@@ -1270,7 +1290,7 @@ export function createBenchWizardController({
           type: "button",
           className: "primary",
           text: "Record Local Sign-Off",
-          disabled: !canAdvanceFromStep(state, 6),
+          disabled: !buildBenchSignoffPayload(state).payload.overall_pass,
           attrs: { "data-testid": "bench-signoff-btn" },
           css: "min-height:40px;",
           on: { click: () => completeLocalSignoff() },

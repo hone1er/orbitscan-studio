@@ -6,6 +6,7 @@ import {
   reframeCameraSameAngle,
   computeCadModelAlignment,
   parseDeviationBinary,
+  resolveHeatmapGhostOverlay,
   signedDeviationToRgb,
   classifyFaceFromNormal,
   formatDeviationHover,
@@ -247,7 +248,11 @@ describe("viewport3d.js", () => {
       /geometry hash mismatch/i
     );
     assert.throws(
-      () => parseDeviationBinary(geomBuf, valuesBuf, { geomHash: "", valuesHash: "hash-v", expectedHash: "hash-c" }),
+      () => parseDeviationBinary(geomBuf, valuesBuf, { geomHash: "", valuesHash: "hash-c", expectedHash: "hash-c" }),
+      /geometry hash mismatch/i
+    );
+    assert.throws(
+      () => parseDeviationBinary(geomBuf, valuesBuf, { geomHash: "hash-c", valuesHash: "", expectedHash: "hash-c" }),
       /values hash mismatch/i
     );
 
@@ -255,6 +260,32 @@ describe("viewport3d.js", () => {
     assert.throws(() => parseDeviationBinary(new ArrayBuffer(4), valuesBuf), /invalid deviation geometry buffer/i);
     assert.throws(() => parseDeviationBinary(geomBuf.slice(0, geomBuf.byteLength - 4), valuesBuf), /byte length mismatch/i);
     assert.throws(() => parseDeviationBinary(geomBuf, valuesBuf.slice(0, valuesBuf.byteLength - 4)), /byte length mismatch/i);
+  });
+
+  it("resolveHeatmapGhostOverlay passes rigid preTransform for alignedPair and disables ghost on scale mismatch", () => {
+    const mat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, -2, 1, 1];
+    const aligned = resolveHeatmapGhostOverlay(
+      { alignedPair: true, scanToCadColMajor: mat },
+      "/api/sessions/s1/artifacts/scan.stl",
+      0.4
+    );
+    assert.equal(aligned.enabled, true);
+    assert.deepEqual(aligned.preTransform, mat);
+    assert.equal(aligned.opacity, 0.4);
+    assert.equal(aligned.reason, "");
+
+    const mismatched = resolveHeatmapGhostOverlay(
+      { alignedPair: false, scanToCadColMajor: mat },
+      "/api/sessions/s1/artifacts/scan.stl",
+      0.35
+    );
+    assert.equal(mismatched.enabled, false);
+    assert.equal(mismatched.preTransform, null);
+    assert.match(mismatched.reason, /scale mismatch/i);
+
+    const noScan = resolveHeatmapGhostOverlay({ alignedPair: true, scanToCadColMajor: mat }, "", 0.35);
+    assert.equal(noScan.enabled, false);
+    assert.equal(noScan.preTransform, null);
   });
 
   it("signedDeviationToRgb maps recessed blue, within-band green, and proud red accurately", () => {

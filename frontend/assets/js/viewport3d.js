@@ -101,11 +101,11 @@ export function parseDeviationBinary(geomBuf, valuesBuf, { geomHash = "", values
   if (gHash && vHash && gHash !== vHash) {
     throw new Error(`Deviation mesh hash mismatch (${gHash} vs ${vHash})`);
   }
-  if (eHash && gHash && gHash !== eHash) {
-    throw new Error(`Deviation geometry hash mismatch (${gHash} vs ${eHash})`);
+  if (eHash && (!gHash || gHash !== eHash)) {
+    throw new Error(`Deviation geometry hash mismatch (${gHash || "missing"} vs ${eHash})`);
   }
-  if (eHash && vHash && vHash !== eHash) {
-    throw new Error(`Deviation values hash mismatch (${vHash} vs ${eHash})`);
+  if (eHash && (!vHash || vHash !== eHash)) {
+    throw new Error(`Deviation values hash mismatch (${vHash || "missing"} vs ${eHash})`);
   }
   if (!(geomBuf instanceof ArrayBuffer) || geomBuf.byteLength < 8) {
     throw new Error("Invalid deviation geometry buffer");
@@ -303,6 +303,32 @@ export function snapPointOnTriangle(hitPt, vA, vB, vC, vertexThresh = 2.0, edgeT
     return { point: bestE, mode: "edge" };
   }
   return { point: pt, mode: "free" };
+}
+
+/**
+ * Decide whether the raw scan ghost overlay may be safely aligned over the CAD heatmap.
+ * Skips/disables the ghost when scales do not match (`alignedPair === false`, e.g., uncalibrated 2x scan).
+ */
+export function resolveHeatmapGhostOverlay(cadModel, scanUrl, opacity = 0.35) {
+  if (!scanUrl) {
+    return { enabled: false, url: "", opacity: 0, preTransform: null, reason: "No raw scan available" };
+  }
+  if (cadModel?.alignedPair && Array.isArray(cadModel.scanToCadColMajor) && cadModel.scanToCadColMajor.length === 16) {
+    return {
+      enabled: true,
+      url: scanUrl,
+      opacity: Math.max(0, Math.min(1, Number(opacity) || 0)),
+      preTransform: cadModel.scanToCadColMajor,
+      reason: "",
+    };
+  }
+  return {
+    enabled: false,
+    url: "",
+    opacity: 0,
+    preTransform: null,
+    reason: "Scan overlay disabled (scale mismatch)",
+  };
 }
 
 /** Per-(sessionId, cadKey, scanKey) cache & in-flight dedupe for GET /api/sessions/{sid}/cad-view-alignment. */
@@ -684,7 +710,7 @@ export function createOrbit3DViewport({
     render();
   }
 
-  function setHeatmapData({ vertices, indices, values, meshHash = "", tolMm = 0.5 }) {
+  function setHeatmapData({ vertices, indices, values, meshHash = "", tolMm = 0.5, resetOrigin = false }) {
     if (!scene || !THREE) return false;
     if (heatmapMesh) {
       removeFromScene(heatmapMesh);
@@ -698,7 +724,8 @@ export function createOrbit3DViewport({
     geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     geom.computeBoundingBox();
 
-    if (!stlToView) {
+    const shouldResetOrigin = !stlToView || Boolean(resetOrigin);
+    if (shouldResetOrigin) {
       const { min, max } = geom.boundingBox;
       shownBox = geom.boundingBox.clone();
       shownSize = [max.x - min.x, max.y - min.y, max.z - min.z];
@@ -715,9 +742,16 @@ export function createOrbit3DViewport({
     });
     heatmapMesh = new THREE.Mesh(geom, mat);
     scene.add(heatmapMesh);
+    const hadActive = Boolean(activeMesh);
     if (activeMesh) activeMesh.visible = false;
     setEmpty(false);
     heatmapData = { values, meshHash };
+    if ((Boolean(resetOrigin) || !hadActive) && Array.isArray(shownSize) && camera && controls) {
+      const maxDim = Math.max(...shownSize, 30);
+      camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+      controls.target.set(0, shownSize[2] * 0.45, 0);
+      controls.update();
+    }
     applySectionClipping();
     render();
     return true;

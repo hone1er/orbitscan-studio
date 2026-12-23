@@ -17,6 +17,9 @@ import {
   evaluateBuckVoltage,
   applyProbeOutcome,
   buildBenchSignoffPayload,
+  readLocalSignoff,
+  statusPillInfo,
+  createBenchWizardController,
 } from "../../frontend/assets/js/bench_wizard.js";
 
 import {
@@ -320,6 +323,128 @@ describe("bench_wizard.js", () => {
     assert.equal(failed.payload.overall_pass, false);
     assert.equal(failed.payload.steps.step1_buck_voltage.passed, false);
     assert.equal(failed.payload.steps.step3_lcd_1602a.passed, true);
+  });
+
+  it("Kai honesty: readLocalSignoff and statusPillInfo require overall_pass === true, and failed Step 6 blocks sign-off while keeping JSON export enabled", async () => {
+    const prevStorage = globalThis.localStorage;
+    const prevDoc = globalThis.document;
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+    };
+    const doc = createStrictFakeDom();
+    globalThis.document = doc;
+    try {
+      store.set(
+        "orbitscan.benchSignoff.v1",
+        JSON.stringify({
+          compact: { date: "2026-12-23", overall_pass: false },
+          autorig_xl: { date: "2026-12-23", overall_pass: true },
+        })
+      );
+      assert.equal(readLocalSignoff("compact"), "");
+      assert.equal(readLocalSignoff("autorig_xl"), "2026-12-23");
+
+      assert.equal(statusPillInfo({ localSignoffDate: "2026-12-23", localSignoffOverallPass: false }).cls, "b-warn");
+      assert.equal(statusPillInfo({ localSignoffDate: "2026-12-23", localSignoffOverallPass: false }).text, BENCH_HONESTY_DEFAULT);
+      assert.equal(statusPillInfo({ localSignoffDate: "2026-12-23", localSignoffOverallPass: true }).cls, "b-pass");
+
+      // Walk wizard through Steps 0..6, flip elev_dir_invert AFTER passing probe (Kai Safety!),
+      // then fail Step 6 and verify sign-off button is disabled while export remains enabled.
+      const modalEl = doc.createElement("div");
+      const rigPosts = [];
+      let wizard = null;
+      try {
+        wizard = createBenchWizardController({
+          modalEl,
+          openModalFn: () => {},
+          closeModalFn: () => {},
+          fetcher: async (url, opts) => {
+            if (opts?.method === "POST") rigPosts.push({ url, body: JSON.parse(opts.body) });
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                connected: true,
+                arm_homed: true,
+                home_switch_triggered: true,
+                button_pressed: true,
+                button_trigger_seq: 2,
+                display_detected: false,
+                elev_dir_invert: true,
+              }),
+            };
+          },
+          toastFn: () => {},
+        });
+
+        wizard.open("autorig_xl");
+        // Step 0 -> Step 1
+        const chkUsb = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-chk-usb")[0];
+        const chkPhone = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-chk-phone")[0];
+        chkUsb.checked = true;
+        chkUsb._listeners.get("change")?.forEach((fn) => fn({ target: chkUsb }));
+        chkPhone.checked = true;
+        chkPhone._listeners.get("change")?.forEach((fn) => fn({ target: chkPhone }));
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-begin-btn")[0].click();
+
+        // Step 1 -> Step 2 (5.00 V)
+        const buck = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-buck-input")[0];
+        buck.value = "5.00";
+        buck._listeners.get("input")?.forEach((fn) => fn({ target: buck }));
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-next-btn")[0].click();
+
+        // Wait for Step 2 initial poll to verify GPIO14 & GPIO27, then advance to Step 3
+        await new Promise((r) => setTimeout(r, 10));
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-next-btn")[0].click();
+
+        // Step 3 -> Step 4 (skip LCD)
+        const skipLcdBtn = modalEl.findAll((n) => n.tagName === "BUTTON" && n.textContent.includes("Skip"))[0];
+        assert.ok(skipLcdBtn, "Expected Skip LCD button on Step 3");
+        skipLcdBtn.click();
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-next-btn")[0].click();
+
+        // Step 4: pass probe, THEN flip elev_dir_invert -> must reset probe to needs_reprobe & passed=false!
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-probe-down-btn")[0].click();
+        assert.equal(wizard.getState().probe.status, "pass");
+        assert.equal(wizard.getState().probe.passed, true);
+
+        const invertBtn = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-invert-elev-btn")[0];
+        assert.ok(invertBtn, "Expected elev_dir_invert toggle button on Step 4");
+        invertBtn.click();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(wizard.getState().probe.status, "needs_reprobe");
+        assert.equal(wizard.getState().probe.passed, false);
+        assert.equal(modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-next-btn")[0].disabled, true);
+
+        // Re-pass probe -> Step 5 -> confirm home -> Step 6
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-probe-down-btn")[0].click();
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-next-btn")[0].click();
+        const homeChk = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-home-confirm-chk")[0];
+        homeChk.checked = true;
+        homeChk._listeners.get("change")?.forEach((fn) => fn({ target: homeChk }));
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-next-btn")[0].click();
+
+        // Step 6: mark Fail -> Record Local Sign-Off MUST be disabled, Export JSON MUST remain enabled!
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-spin-fail-btn")[0].click();
+        const signoffBtn = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-signoff-btn")[0];
+        const exportBtn = modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-export-btn")[0];
+        assert.equal(Boolean(signoffBtn.disabled), true);
+        assert.equal(Boolean(exportBtn.disabled), false);
+
+        // Switching Step 6 to Pass enables Record Local Sign-Off!
+        modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-spin-pass-btn")[0].click();
+        assert.equal(Boolean(modalEl.findAll((n) => n.getAttribute("data-testid") === "bench-signoff-btn")[0].disabled), false);
+      } finally {
+        wizard?.close();
+      }
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
   });
 });
 

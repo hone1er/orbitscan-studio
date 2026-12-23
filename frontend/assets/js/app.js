@@ -31,6 +31,7 @@ import {
   MESH_SURFACE,
   createOrbit3DViewport,
   parseDeviationBinary,
+  resolveHeatmapGhostOverlay,
   formatDeviationHover,
   buildHeatmapFixPrompt,
   cadViewAlignmentCache,
@@ -12388,12 +12389,38 @@ import { createGuidesHubController } from "./guides_hub.js";
             expectedHash: cadHeatmapMeta.mesh_hash || "",
           });
         }
-        cadViewMode = "cad";
-        cadViewport.setHeatmapData({ ...cadHeatmapDataCache, tolMm: cadHeatmapTolMm });
+        const prevMode = viewerModelMode;
+        viewerModelMode = "cad";
+        document.getElementById("btnViewCadModel")?.classList.add("active");
+        document.getElementById("btnViewScanModel")?.classList.remove("active");
+        cadViewport.setHeatmapData({
+          ...cadHeatmapDataCache,
+          tolMm: cadHeatmapTolMm,
+          resetOrigin: prevMode !== "cad",
+        });
+        const cadModel = currentCadModel(currentSession);
         const scanUrl = scanModel(currentSession)?.url;
-        const opacityPct = Number(document.getElementById("cadScanOpacitySlider")?.value ?? 35);
-        if (scanUrl) {
-          cadViewport.setScanGhost(scanUrl, { opacity: opacityPct / 100 });
+        const opacitySlider = document.getElementById("cadScanOpacitySlider");
+        const opacityValEl = document.getElementById("cadScanOpacityVal");
+        const opacityPct = Number(opacitySlider?.value ?? 35);
+        const ghostPlan = resolveHeatmapGhostOverlay(cadModel, scanUrl, opacityPct / 100);
+        if (ghostPlan.enabled) {
+          if (opacitySlider) {
+            opacitySlider.disabled = false;
+            opacitySlider.title = "Scan overlay opacity percent";
+          }
+          if (opacityValEl) opacityValEl.textContent = `${opacityPct}%`;
+          cadViewport.setScanGhost(ghostPlan.url, {
+            opacity: ghostPlan.opacity,
+            preTransform: ghostPlan.preTransform,
+          });
+        } else {
+          cadViewport.setScanGhost("", { opacity: 0 });
+          if (opacitySlider) {
+            opacitySlider.disabled = true;
+            opacitySlider.title = ghostPlan.reason || "Scan overlay unavailable";
+          }
+          if (opacityValEl) opacityValEl.textContent = ghostPlan.reason || "Off";
         }
         btn.classList.add("active");
         btn.setAttribute("aria-pressed", "true");
