@@ -13,17 +13,21 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
+import math
 import os
+import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, HTTPException, Response
+from fastapi import APIRouter, Body, HTTPException, Request, Response
 
 from backend import joint_recon
 from backend.mcp_mesh_tools import compute_cad_deviation_mesh
 from backend.mesh_metrology import rescale_session_mesh_caliper, undo_caliper_rescale
+from backend.mesh_preview import etag_matches_request
 from backend.printer_profiles import check_part_fit
 from backend.security import ensure_within_dir
 
@@ -86,6 +90,34 @@ def _write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
     _write_bytes_atomic(path, json.dumps(payload, indent=2).encode("utf-8"))
 
 
+def _resolve_expected_scale(
+    sdir: Path,
+    session_data: Dict[str, Any],
+    cad_job_id: Optional[str] = None,
+) -> float:
+    """Resolve the requested CAD output scale factor (default 1.0) for scale-aware deviation overlays."""
+    raw_jid = str(cad_job_id or "").strip()
+    if raw_jid and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw_jid):
+        jstate = sdir / "cad_job" / raw_jid / "job_state.json"
+        if jstate.is_file() and not jstate.is_symlink():
+            try:
+                jd = json.loads(jstate.read_text(encoding="utf-8"))
+                val = float(jd.get("output_scale") or 1.0)
+                if math.isfinite(val) and 0.05 <= val <= 20.0:
+                    return round(val, 6)
+            except (OSError, ValueError, TypeError):
+                pass
+    rb = session_data.get("cad_rebuild")
+    if isinstance(rb, dict):
+        try:
+            val = float(rb.get("output_scale") or 1.0)
+            if math.isfinite(val) and 0.05 <= val <= 20.0:
+                return round(val, 6)
+        except (ValueError, TypeError):
+            pass
+    return 1.0
+
+
 async def _get_or_build_deviation_bundle(
     session_id: str,
     cad_job_id: Optional[str] = None,
@@ -106,13 +138,14 @@ async def _get_or_build_deviation_bundle(
     out_dir.mkdir(parents=True, exist_ok=True)
     index_path = ensure_within_dir(out_dir, out_dir / _DEVIATION_CACHE_INDEX)
 
+    expected_scale = _resolve_expected_scale(sdir, data, cad_job_id=cad_job_id)
     scan_st = scan_path.stat()
     cad_st = cad_path.stat()
     scan_rel = scan_path.relative_to(sdir).as_posix()
     cad_rel = cad_path.relative_to(sdir).as_posix()
     cache_key = (
         f"{scan_rel}|{scan_st.st_mtime_ns}|{scan_st.st_size}|"
-        f"{cad_rel}|{cad_st.st_mtime_ns}|{cad_st.st_size}"
+        f"{cad_rel}|{cad_st.st_mtime_ns}|{cad_st.st_size}|{expected_scale:.6f}"
     )
 
     entries: Dict[str, Any] = {}
@@ -132,9 +165,14 @@ async def _get_or_build_deviation_bundle(
         if geom_p.is_file() and not geom_p.is_symlink() and vals_p.is_file() and not vals_p.is_symlink():
             return cached_meta, geom_p.read_bytes(), vals_p.read_bytes()
 
-    meta, geom_bytes, vals_bytes = await asyncio.to_thread(
-        compute_cad_deviation_mesh, str(scan_path), str(cad_path)
-    )
+    if abs(expected_scale - 1.0) > 1e-4:
+        meta, geom_bytes, vals_bytes = await asyncio.to_thread(
+            compute_cad_deviation_mesh, str(scan_path), str(cad_path), expected_scale=expected_scale
+        )
+    else:
+        meta, geom_bytes, vals_bytes = await asyncio.to_thread(
+            compute_cad_deviation_mesh, str(scan_path), str(cad_path)
+        )
     mhash = str(meta["mesh_hash"])
     geom_p = ensure_within_dir(out_dir, out_dir / f"_cad_deviation_mesh_cache.{mhash}.geom.bin")
     vals_p = ensure_within_dir(out_dir, out_dir / f"_cad_deviation_mesh_cache.{mhash}.vals.bin")
@@ -233,6 +271,7 @@ async def get_cad_deviation_mesh_meta(
 @router.get("/api/sessions/{session_id}/cad-deviation-mesh/geometry")
 async def get_cad_deviation_mesh_geometry(
     session_id: str,
+    request: Request,
     cad_job_id: Optional[str] = None,
 ) -> Response:
     """Return packed little-endian indexed mesh binary (`uint32 V, uint32 F, float32[3V], uint32[3F]`)."""
@@ -240,19 +279,29 @@ async def get_cad_deviation_mesh_geometry(
     if bundle is None:
         raise HTTPException(status_code=404, detail="Scan or CAD STL not available for deviation mesh")
     meta, geom_bytes, _ = bundle
-    return Response(
-        content=geom_bytes,
-        media_type="application/octet-stream",
-        headers={
-            "X-OrbitScan-Mesh-Hash": str(meta["mesh_hash"]),
-            "Cache-Control": "private, max-age=60",
-        },
-    )
+    mhash = str(meta["mesh_hash"])
+    etag = f'"{mhash}-geom"'
+    base_headers = {
+        "X-OrbitScan-Mesh-Hash": mhash,
+        "ETag": etag,
+        "Cache-Control": "private, no-cache",
+        "Vary": "Accept-Encoding",
+    }
+    if etag_matches_request(request, etag):
+        return Response(status_code=304, headers=base_headers)
+    if "gzip" in str(request.headers.get("accept-encoding") or "").lower():
+        return Response(
+            content=gzip.compress(geom_bytes, compresslevel=1),
+            media_type="application/octet-stream",
+            headers={**base_headers, "Content-Encoding": "gzip"},
+        )
+    return Response(content=geom_bytes, media_type="application/octet-stream", headers=base_headers)
 
 
 @router.get("/api/sessions/{session_id}/cad-deviation-mesh/values")
 async def get_cad_deviation_mesh_values(
     session_id: str,
+    request: Request,
     cad_job_id: Optional[str] = None,
 ) -> Response:
     """Return packed little-endian `float32[V]` signed deviation values in mm (`+` proud, `-` recessed)."""
@@ -260,14 +309,23 @@ async def get_cad_deviation_mesh_values(
     if bundle is None:
         raise HTTPException(status_code=404, detail="Scan or CAD STL not available for deviation values")
     meta, _, vals_bytes = bundle
-    return Response(
-        content=vals_bytes,
-        media_type="application/octet-stream",
-        headers={
-            "X-OrbitScan-Mesh-Hash": str(meta["mesh_hash"]),
-            "Cache-Control": "private, max-age=60",
-        },
-    )
+    mhash = str(meta["mesh_hash"])
+    etag = f'"{mhash}-vals"'
+    base_headers = {
+        "X-OrbitScan-Mesh-Hash": mhash,
+        "ETag": etag,
+        "Cache-Control": "private, no-cache",
+        "Vary": "Accept-Encoding",
+    }
+    if etag_matches_request(request, etag):
+        return Response(status_code=304, headers=base_headers)
+    if "gzip" in str(request.headers.get("accept-encoding") or "").lower():
+        return Response(
+            content=gzip.compress(vals_bytes, compresslevel=1),
+            media_type="application/octet-stream",
+            headers={**base_headers, "Content-Encoding": "gzip"},
+        )
+    return Response(content=vals_bytes, media_type="application/octet-stream", headers=base_headers)
 
 
 # ---------------------------------------------------------------------------

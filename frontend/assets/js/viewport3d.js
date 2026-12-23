@@ -11,15 +11,178 @@ let THREE = null;
 let OrbitControls = null;
 let STLLoader = null;
 
-/** Load offline vendored three.js modules via the page's <script type="importmap">. */
+/** Load offline vendored three.js modules in parallel via the page's <script type="importmap">. */
 export async function loadThreeModules() {
   if (THREE && OrbitControls && STLLoader) {
     return { THREE, OrbitControls, STLLoader };
   }
-  THREE = await import("three");
-  ({ OrbitControls } = await import("three/addons/controls/OrbitControls.js"));
-  ({ STLLoader } = await import("three/addons/loaders/STLLoader.js"));
+  const [threeMod, controlsMod, loaderMod] = await Promise.all([
+    import("three"),
+    import("three/addons/controls/OrbitControls.js"),
+    import("three/addons/loaders/STLLoader.js"),
+  ]);
+  THREE = threeMod;
+  OrbitControls = controlsMod.OrbitControls;
+  STLLoader = loaderMod.STLLoader;
   return { THREE, OrbitControls, STLLoader };
+}
+
+const MAX_VIEWPORT_MESH_CACHE = 8;
+const _IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const viewportMeshCache = new Map();
+
+function _lruGet(map, key) {
+  if (!map.has(key)) return null;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function _lruSet(map, key, val) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > MAX_VIEWPORT_MESH_CACHE) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+
+export function invalidateViewportMeshCache(pathPrefix = "") {
+  if (!pathPrefix) {
+    viewportMeshCache.clear();
+    return;
+  }
+  for (const key of Array.from(viewportMeshCache.keys())) {
+    if (key.startsWith(pathPrefix)) viewportMeshCache.delete(key);
+  }
+}
+
+/**
+ * Map a session or CAD-job STL artifact URL to its fast gzipped indexed `OSMB` endpoint.
+ * Returns `null` for non-STL or non-standard URLs (which fall back to `STLLoader`).
+ */
+export function artifactUrlToViewportMeshUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  let pathname = rawUrl;
+  try {
+    const origin = typeof location !== "undefined" && location?.origin ? location.origin : "http://127.0.0.1";
+    pathname = new URL(rawUrl, origin).pathname;
+  } catch {
+    return null;
+  }
+  if (!pathname.toLowerCase().endsWith(".stl")) return null;
+  const sessionMatch = pathname.match(/^(\/api\/sessions\/[^/]+)\/artifacts\/([^/]+\.stl)$/i);
+  if (sessionMatch) return `${sessionMatch[1]}/viewport-mesh/${sessionMatch[2]}`;
+  const jobMatch = pathname.match(/^(\/api\/cad-agent\/jobs\/[^/]+)\/artifacts\/([^/]+\.stl)$/i);
+  if (jobMatch) return `${jobMatch[1]}/viewport-mesh/${jobMatch[2]}`;
+  return null;
+}
+
+/**
+ * Parse a binary little-endian `OSMB` indexed viewport mesh (36-byte header + vertices + indices).
+ */
+export function parseViewportMeshBinary(arrayBuffer) {
+  if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 36) {
+    throw new Error("Invalid OSMB viewport mesh buffer");
+  }
+  const bytes = new Uint8Array(arrayBuffer, 0, 4);
+  if (bytes[0] !== 0x4f || bytes[1] !== 0x53 || bytes[2] !== 0x4d || bytes[3] !== 0x42) {
+    throw new Error("Invalid OSMB magic header");
+  }
+  const dv = new DataView(arrayBuffer);
+  const vertexCount = dv.getUint32(4, true);
+  const faceCount = dv.getUint32(8, true);
+  const vertsOffset = 36;
+  const idxOffset = vertsOffset + vertexCount * 12;
+  const expectedBytes = idxOffset + faceCount * 12;
+  if (arrayBuffer.byteLength !== expectedBytes) {
+    throw new Error(`OSMB byte length mismatch (got ${arrayBuffer.byteLength}, expected ${expectedBytes})`);
+  }
+  const origBounds = [
+    dv.getFloat32(12, true),
+    dv.getFloat32(16, true),
+    dv.getFloat32(20, true),
+    dv.getFloat32(24, true),
+    dv.getFloat32(28, true),
+    dv.getFloat32(32, true),
+  ];
+  let vertices;
+  let indices;
+  if (_IS_LITTLE_ENDIAN) {
+    vertices = new Float32Array(arrayBuffer, vertsOffset, vertexCount * 3);
+    indices = new Uint32Array(arrayBuffer, idxOffset, faceCount * 3);
+  } else {
+    vertices = new Float32Array(vertexCount * 3);
+    for (let i = 0; i < vertexCount * 3; i += 1) vertices[i] = dv.getFloat32(vertsOffset + i * 4, true);
+    indices = new Uint32Array(faceCount * 3);
+    for (let i = 0; i < faceCount * 3; i += 1) indices[i] = dv.getUint32(idxOffset + i * 4, true);
+  }
+  return { vertexCount, faceCount, origBounds, vertices, indices };
+}
+
+function buildGeometryFromCacheEntry(entry, threeMod, stlLoaderCtor) {
+  if (entry.kind === "osmb") {
+    const { vertices, indices, origBounds } = entry.parsed;
+    const geom = new threeMod.BufferGeometry();
+    // Copy slices into fresh TypedArrays so preTransform/stlToView never mutate cached buffers
+    geom.setAttribute("position", new threeMod.BufferAttribute(new Float32Array(vertices), 3));
+    geom.setIndex(new threeMod.BufferAttribute(new Uint32Array(indices), 1));
+    return { geom, origBounds };
+  }
+  const geom = new stlLoaderCtor().parse(entry.buffer);
+  return { geom, origBounds: null };
+}
+
+async function fetchViewportMeshEntry(path, { force = false } = {}) {
+  const cached = _lruGet(viewportMeshCache, path);
+  if (!force && cached) {
+    return { entry: cached, source: "cache" };
+  }
+  const fastUrl = artifactUrlToViewportMeshUrl(path);
+  if (fastUrl) {
+    const headers = {};
+    if (cached?.kind === "osmb" && cached.etag) headers["If-None-Match"] = cached.etag;
+    try {
+      const res = await fetch(fastUrl, { credentials: "same-origin", headers });
+      if (res.status === 304 && cached) {
+        return { entry: cached, source: "304" };
+      }
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        const parsed = parseViewportMeshBinary(buf);
+        const entry = {
+          kind: "osmb",
+          etag: res.headers.get("ETag") || "",
+          origFaces: Number(res.headers.get("X-OrbitScan-Orig-Faces") || parsed.faceCount),
+          previewFaces: Number(res.headers.get("X-OrbitScan-Preview-Faces") || parsed.faceCount),
+          decimated: res.headers.get("X-OrbitScan-Decimated") === "1",
+          parsed,
+        };
+        _lruSet(viewportMeshCache, path, entry);
+        return { entry, source: "osmb" };
+      }
+    } catch {
+      // Fall back transparently to raw STL endpoint
+    }
+  }
+  const stlHeaders = {};
+  if (cached?.kind === "stl" && cached.etag) stlHeaders["If-None-Match"] = cached.etag;
+  const stlRes = await fetch(path, { credentials: "same-origin", headers: stlHeaders });
+  if (stlRes.status === 304 && cached) {
+    return { entry: cached, source: "304" };
+  }
+  if (!stlRes.ok) {
+    throw new Error(`HTTP ${stlRes.status}`);
+  }
+  const buffer = await stlRes.arrayBuffer();
+  const entry = {
+    kind: "stl",
+    etag: stlRes.headers.get("ETag") || "",
+    buffer,
+  };
+  _lruSet(viewportMeshCache, path, entry);
+  return { entry, source: "stl" };
 }
 
 export function getThreeRuntime() {
@@ -773,11 +936,11 @@ export function createOrbit3DViewport({
     const seq = ++scanGhostSeq;
     const path = new URL(rawUrl, location.origin).pathname;
     try {
-      const geom = await new STLLoader().loadAsync(cacheBustUrl(path));
+      const { entry } = await fetchViewportMeshEntry(path, { force: false });
       if (seq !== scanGhostSeq || !heatmapMesh) {
-        geom.dispose();
         return false;
       }
+      const { geom } = buildGeometryFromCacheEntry(entry, THREE, STLLoader);
       if (Array.isArray(preTransform) && preTransform.length === 16) {
         geom.applyMatrix4(new THREE.Matrix4().fromArray(preTransform));
       }
@@ -1079,26 +1242,31 @@ export function createOrbit3DViewport({
     if (!force && loadedKey === modelKey) return;
     loadedKey = modelKey;
     const seq = ++loadSeq;
-    setStatus("Loading STL…");
-    new STLLoader().load(
-      cacheBustUrl(path),
-      (geom) => {
-        if (seq !== loadSeq) {
-          geom.dispose();
-          return;
-        }
-        if (Array.isArray(preTransform) && preTransform.length === 16) {
+    const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    setStatus("Loading 3D mesh…");
+    fetchViewportMeshEntry(path, { force })
+      .then(({ entry, source }) => {
+        if (seq !== loadSeq) return;
+        const { geom, origBounds } = buildGeometryFromCacheEntry(entry, THREE, STLLoader);
+        const hasPreTf = Array.isArray(preTransform) && preTransform.length === 16;
+        if (hasPreTf) {
           geom.applyMatrix4(new THREE.Matrix4().fromArray(preTransform));
         }
         geom.computeBoundingBox();
-        const { min, max } = geom.boundingBox;
+        const box = (!hasPreTf && Array.isArray(origBounds) && origBounds.length === 6)
+          ? new THREE.Box3(
+              new THREE.Vector3(origBounds[0], origBounds[1], origBounds[2]),
+              new THREE.Vector3(origBounds[3], origBounds[4], origBounds[5])
+            )
+          : geom.boundingBox;
+        const { min, max } = box;
         const hadMesh = Boolean(activeMesh && shownBox);
         const prevSize = shownSize;
-        const boxesOverlap = Boolean(shownBox?.intersectsBox(geom.boundingBox));
+        const boxesOverlap = Boolean(shownBox?.intersectsBox(box));
         const keepOrigin = (keepView || (keepCamera && alignedPair)) && hadMesh && boxesOverlap;
         const preserveCamera = (keepView && hadMesh && boxesOverlap) || (keepCamera && keepOrigin);
         const reframeAngle = !preserveCamera && (keepAngle || keepCamera) && hadMesh && Array.isArray(prevSize);
-        shownBox = geom.boundingBox.clone();
+        shownBox = box.clone();
         removeMesh();
         clearMeasurements();
         const size = [max.x - min.x, max.y - min.y, max.z - min.z];
@@ -1131,16 +1299,16 @@ export function createOrbit3DViewport({
           controls.update();
         }
         shownKey = modelKey;
-        setStatus(`Loaded ${path.split("/").pop()}`);
+        const elapsedMs = Math.max(0, Math.round((typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0));
+        const tag = source === "cache" ? "cached" : source === "304" ? `${elapsedMs} ms · 304` : `${elapsedMs} ms`;
+        setStatus(`Loaded ${path.split("/").pop()} (${tag})`);
         onMeshLoaded?.(modelKey, size);
-      },
-      undefined,
-      () => {
+      })
+      .catch(() => {
         if (seq !== loadSeq) return;
         loadedKey = null;
         setStatus("Failed to load STL");
-      }
-    );
+      });
   }
 
   function clear() {

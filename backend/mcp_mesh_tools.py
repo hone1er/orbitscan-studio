@@ -634,6 +634,37 @@ def _surface_to_mesh_distances(
             cp = trimesh.triangles.closest_point(ref_triangles[f_j[idx_new]], q_sub)
             d_sub = np.linalg.norm(q_sub - cp, axis=1)
             min_d[idx_new] = np.minimum(min_d[idx_new], d_sub)
+
+    # Guard against sparse large-triangle corners (e.g. big flat box faces) where the k nearest
+    # sampled points can miss the closest triangle edge: re-check only isolated outliers > 0.5 mm.
+    outliers = np.flatnonzero(min_d > 0.5)
+    if 0 < len(outliers) <= max(200, int(0.03 * len(query_pts))):
+        if len(ref_triangles) <= 500:
+            q_out = query_pts[outliers]
+            for f_idx in range(len(ref_triangles)):
+                tri_rep = np.broadcast_to(ref_triangles[f_idx], (len(q_out), 3, 3))
+                cp = trimesh.triangles.closest_point(tri_rep, q_out)
+                d_sub = np.linalg.norm(q_out - cp, axis=1)
+                min_d[outliers] = np.minimum(min_d[outliers], d_sub)
+        elif len(ref_pts) > k:
+            k2 = min(48, len(ref_pts))
+            _, nn2 = tree.query(query_pts[outliers], k=k2, workers=1)
+            if k2 == 1:
+                nn2 = nn2[:, None]
+            cand2 = ref_face_idx[nn2]
+            prev = cand_fidx[outliers]
+            for j in range(k2):
+                f_j = cand2[:, j]
+                seen_prev = np.any(prev == f_j[:, None], axis=1)
+                if j > 0:
+                    seen_prev = seen_prev | np.any(cand2[:, :j] == f_j[:, None], axis=1)
+                sub_pos = np.flatnonzero(~seen_prev)
+                if len(sub_pos) == 0:
+                    continue
+                q_idx = outliers[sub_pos]
+                cp = trimesh.triangles.closest_point(ref_triangles[f_j[sub_pos]], query_pts[q_idx])
+                d_sub = np.linalg.norm(query_pts[q_idx] - cp, axis=1)
+                min_d[q_idx] = np.minimum(min_d[q_idx], d_sub)
     return min_d
 
 
@@ -1078,11 +1109,30 @@ def _closest_surface_points_and_faces(
     return best_cp, best_d, best_fi
 
 
+def _uniform_scale_mesh_copy(mesh: trimesh.Trimesh, scale: float) -> trimesh.Trimesh:
+    """Return a copy of `mesh` scaled uniformly around its XY centroid and Z_min base."""
+    s = float(scale)
+    if not math.isfinite(s) or s < 0.05 or s > 20.0:
+        raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {scale})")
+    out = mesh.copy()
+    if abs(s - 1.0) <= 1e-6 or len(out.vertices) == 0:
+        return out
+    verts = np.asarray(out.vertices, dtype=np.float64).copy()
+    bounds = out.bounds
+    xy_center = (bounds[0, :2] + bounds[1, :2]) * 0.5
+    z_min = float(bounds[0, 2])
+    verts[:, :2] = (verts[:, :2] - xy_center) * s + xy_center
+    verts[:, 2] = (verts[:, 2] - z_min) * s
+    out.vertices = verts
+    return out
+
+
 def compute_cad_deviation_mesh(
     scan_path: str,
     cad_path: str,
     *,
     align_icp: bool = True,
+    expected_scale: float = 1.0,
 ) -> Tuple[Dict[str, Any], bytes, bytes]:
     """Build an indexed CAD mesh + per-vertex little-endian Float32 signed deviation array (mm).
 
@@ -1099,7 +1149,12 @@ def compute_cad_deviation_mesh(
     Packed binary deviation values (`values_bytes`, little-endian):
       - `float32[V]` signed mm per vertex (`len == 4 * V`).
     """
+    eff_scale = float(expected_scale)
+    if not math.isfinite(eff_scale) or eff_scale < 0.05 or eff_scale > 20.0:
+        raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {expected_scale})")
     scan = _load_trimesh(scan_path).copy()
+    if abs(eff_scale - 1.0) > 1e-4:
+        scan = _uniform_scale_mesh_copy(scan, eff_scale)
     cad = _load_trimesh(cad_path).copy()
     if scan.is_watertight and float(scan.volume) < 0.0:
         scan.invert()
@@ -1173,6 +1228,7 @@ def compute_cad_deviation_mesh(
         "vertex_count": v_count,
         "face_count": f_count,
         "units": "mm",
+        "expected_scale": round(eff_scale, 6),
         "p95_mm": round(float(np.percentile(abs_d, 95)), 4),
         "median_mm": round(float(np.median(abs_d)), 4),
         "signed_min_mm": round(float(np.min(signed_f64)), 4),
@@ -1204,9 +1260,15 @@ def compare_cad_to_scan(
     cad_path: str,
     align_icp: bool = True,
     sample_count: int = 15000,
+    expected_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """Align CAD to scan (optional trimmed SVD ICP) and compute exact point-to-surface deviation statistics."""
+    eff_scale = float(expected_scale)
+    if not math.isfinite(eff_scale) or eff_scale < 0.05 or eff_scale > 20.0:
+        raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {expected_scale})")
     scan = _load_trimesh(scan_path)
+    if abs(eff_scale - 1.0) > 1e-4:
+        scan = _uniform_scale_mesh_copy(scan, eff_scale)
     cad = _load_trimesh(cad_path)
     n = max(500, min(50000, int(sample_count)))
 
@@ -1247,15 +1309,16 @@ def compare_cad_to_scan(
     # H6: Detect open-bottom mat scans (non-watertight scan with no downward-facing bottom surface
     # near scan_z_min) so a perfect watertight CAD model isn't falsely graded FAIL on its unscanned base!
     scan_z_min = float(np.min(scan_pts[:, 2]))
+    bottom_band_mm = 1.5 * eff_scale
     scan_fn = np.asarray(scan.face_normals, dtype=np.float64)
-    scan_bottom_down = (scan_pts[:, 2] <= scan_z_min + 1.5) & (scan_fn[scan_fidx, 2] < -0.75)
+    scan_bottom_down = (scan_pts[:, 2] <= scan_z_min + bottom_band_mm) & (scan_fn[scan_fidx, 2] < -0.75)
     scan_has_open_bottom = (not bool(scan.is_watertight)) and (float(np.mean(scan_bottom_down)) < 0.015)
 
     cad_eval_pts = cad_pts
     open_bottom_excluded = 0
     if scan_has_open_bottom:
         cad_fn = np.asarray(cad_aligned.face_normals, dtype=np.float64)
-        cad_bottom_cap = (cad_pts[:, 2] <= scan_z_min + 1.5) & (cad_fn[cad_fidx, 2] < -0.75)
+        cad_bottom_cap = (cad_pts[:, 2] <= scan_z_min + bottom_band_mm) & (cad_fn[cad_fidx, 2] < -0.75)
         keep_cad = ~cad_bottom_cap
         if int(np.sum(keep_cad)) >= max(200, int(0.2 * len(cad_pts))):
             open_bottom_excluded = int(np.sum(cad_bottom_cap))
@@ -1280,9 +1343,20 @@ def compare_cad_to_scan(
     c2s_p95 = float(np.percentile(d_c2s, 95))
     missing_or_extra_feature = bool(max_mm > 3.5 or p99_mm > 2.0)
 
-    if p95_mm <= 0.50 and p99_mm <= 1.25 and max_mm <= 2.50 and max(s2c_p95, c2s_p95) <= 0.75:
+    tol_scale = max(1.0, eff_scale)
+    if (
+        p95_mm <= 0.50 * tol_scale
+        and p99_mm <= 1.25 * tol_scale
+        and max_mm <= 2.50 * tol_scale
+        and max(s2c_p95, c2s_p95) <= 0.75 * tol_scale
+    ):
         grade = "PASS"
-    elif p95_mm <= 1.25 and p99_mm <= 2.50 and max_mm <= 5.00 and max(s2c_p95, c2s_p95) <= 1.75:
+    elif (
+        p95_mm <= 1.25 * tol_scale
+        and p99_mm <= 2.50 * tol_scale
+        and max_mm <= 5.00 * tol_scale
+        and max(s2c_p95, c2s_p95) <= 1.75 * tol_scale
+    ):
         grade = "WARN"
     else:
         grade = "FAIL"
@@ -1313,6 +1387,7 @@ def compare_cad_to_scan(
         "scan_path": str(Path(scan_path).expanduser().resolve()),
         "cad_path": str(Path(cad_path).expanduser().resolve()),
         "icp_aligned": icp_applied,
+        "expected_scale": round(eff_scale, 6),
         "sample_count": n,
         "open_bottom_scan_detected": scan_has_open_bottom,
         "open_bottom_excluded_points": open_bottom_excluded,
@@ -1442,7 +1517,7 @@ def qa_printability(
     if non_manifold_edges > 0:
         warnings.append(f"Found {non_manifold_edges} boundary/non-manifold edges.")
     if not printer_fit["fits"]:
-        warnings.append(printer_fit["recommendation"])
+        warnings.append(f"Multi-part print: {printer_fit['recommendation']}")
     if overhang_upright > 15.0:
         warnings.append(
             f"Upright orientation has {overhang_upright:.1f}% overhangs >45° (consider '{best_orient}' with {best_overhang:.1f}% or tree supports)."
@@ -1452,10 +1527,14 @@ def qa_printability(
             f"Thin walls detected (P10 {wall['p10_mm']} mm < target {min_wall_mm:.1f} mm) — reinforce for FDM strength."
         )
 
-    printable = watertight and non_manifold_edges == 0 and bool(printer_fit["fits"])
+    # Exceeding one build plate is informational (parts can be split in a slicer or scaled down), never a QA failure.
+    fits_build_plate = bool(printer_fit["fits"])
+    printable = watertight and non_manifold_edges == 0
     return {
         "mesh_path": str(Path(mesh_path).expanduser().resolve()),
         "printable": printable,
+        "fits_build_plate": fits_build_plate,
+        "requires_multi_part_split": not fits_build_plate,
         "watertight": watertight,
         "winding_consistent": winding,
         "non_manifold_edges": non_manifold_edges,
@@ -1592,10 +1671,16 @@ def render_comparison_views(
     scan_path: str,
     cad_path: Optional[str] = None,
     out_png: Optional[str] = None,
+    expected_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """Render a crisp 4-view (Top, Front, Right, Isometric) shaded PNG for visual QA & AI self-review."""
+    eff_scale = float(expected_scale)
+    if not math.isfinite(eff_scale) or eff_scale < 0.05 or eff_scale > 20.0:
+        raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {expected_scale})")
     scan = _load_trimesh(scan_path)
     cad = _load_trimesh(cad_path) if cad_path else None
+    if cad is not None and abs(eff_scale - 1.0) > 1e-4:
+        scan = _uniform_scale_mesh_copy(scan, eff_scale)
 
     # Visually align CAD to Scan if provided and offset/rotated so overlays match in all 4 views
     if cad is not None:
@@ -1638,7 +1723,8 @@ def render_comparison_views(
     )
     if cad is not None:
         cext = cad.extents
-        title += f"  vs  CAD: {Path(cad_path or '').name} ({cext[0]:.1f} x {cext[1]:.1f} x {cext[2]:.1f} mm)  [Cyan=Scan, Amber=CAD]"
+        scale_note = f" (at {eff_scale * 100:.0f}% scale)" if abs(eff_scale - 1.0) > 1e-4 else ""
+        title += f"  vs  CAD: {Path(cad_path or '').name} ({cext[0]:.1f} x {cext[1]:.1f} x {cext[2]:.1f} mm){scale_note}  [Cyan=Scan, Amber=CAD]"
     draw.text((16, 14), title, fill=(226, 232, 240))
 
     # Shared bounding sphere across scan (+ optional CAD)
@@ -1940,10 +2026,17 @@ def submit_cad_result(
     if eval_scan is None:
         raise FileNotFoundError(f"Could not locate reference scan mesh for session '{sdir.name}'")
 
-    deviation = compare_cad_to_scan(str(eval_scan), str(dst_stl))
-    cad_qa = qa_printability(str(dst_stl))
-    cmp_png = job_dir / "cad_vs_scan_views.png"
-    render_comparison_views(str(eval_scan), str(dst_stl), str(cmp_png))
+    output_scale = float(job.get("output_scale") or 1.0)
+    if abs(output_scale - 1.0) > 1e-4:
+        deviation = compare_cad_to_scan(str(eval_scan), str(dst_stl), expected_scale=output_scale)
+        cad_qa = qa_printability(str(dst_stl))
+        cmp_png = job_dir / "cad_vs_scan_views.png"
+        render_comparison_views(str(eval_scan), str(dst_stl), str(cmp_png), expected_scale=output_scale)
+    else:
+        deviation = compare_cad_to_scan(str(eval_scan), str(dst_stl))
+        cad_qa = qa_printability(str(dst_stl))
+        cmp_png = job_dir / "cad_vs_scan_views.png"
+        render_comparison_views(str(eval_scan), str(dst_stl), str(cmp_png))
     cad_only_png = job_dir / "rebuilt_cad_mm_views.png"
     render_comparison_views(str(dst_stl), None, str(cad_only_png))
 
@@ -2125,6 +2218,13 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "cad_path": {"type": "string", "description": "Path to rebuilt CAD mesh (.stl/.obj)."},
                 "align_icp": {"type": "boolean", "default": True},
                 "sample_count": {"type": "integer", "minimum": 500, "maximum": 50000, "default": 15000},
+                "expected_scale": {
+                    "type": "number",
+                    "minimum": 0.05,
+                    "maximum": 20.0,
+                    "default": 1.0,
+                    "description": "Uniform output scale factor requested for the CAD part (e.g. 0.5 for 50% size).",
+                },
             },
             "required": ["scan_path", "cad_path"],
         },

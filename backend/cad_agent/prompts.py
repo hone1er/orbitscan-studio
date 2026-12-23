@@ -312,6 +312,130 @@ def _build_fine_detail_refinement_prompt(
     )
 
 
+def parse_output_scale(
+    raw_scale: Any = None,
+    raw_percent: Any = None,
+) -> float:
+    """Parse and validate a uniform CAD output scale factor (`0.05`..`20.0`)."""
+    if raw_scale is not None and raw_percent is not None:
+        raise ValueError("Provide either output_scale or output_scale_percent, not both.")
+    if raw_scale is None and raw_percent is None:
+        return 1.0
+    if raw_percent is not None:
+        if isinstance(raw_percent, bool):
+            raise ValueError("output_scale_percent must be a number between 5 and 2000.")
+        try:
+            pct = float(raw_percent)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("output_scale_percent must be a number between 5 and 2000.") from exc
+        if not math.isfinite(pct) or pct < 5.0 or pct > 2000.0:
+            raise ValueError("output_scale_percent must be between 5 and 2000.")
+        return round(pct / 100.0, 6)
+    if isinstance(raw_scale, bool):
+        raise ValueError("output_scale must be a number between 0.05 and 20.0.")
+    try:
+        factor = float(raw_scale)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("output_scale must be a number between 0.05 and 20.0.") from exc
+    if not math.isfinite(factor) or factor < 0.05 or factor > 20.0:
+        raise ValueError("output_scale must be between 0.05 and 20.0 (5% to 2000%).")
+    return round(factor, 6)
+
+
+_SCALE_DOWN_BY_PCT_RE = re.compile(
+    r"\b(?:scale\s+down|reduce|shrink)(?:\s+[a-z0-9_-]+){0,4}?\s+by\s+(\d+(?:\.\d+)?)\s*%",
+    re.IGNORECASE,
+)
+_SCALE_UP_BY_PCT_RE = re.compile(
+    r"\b(?:scale\s+up|enlarge|increase)(?:\s+[a-z0-9_-]+){0,4}?\s+by\s+(\d+(?:\.\d+)?)\s*%",
+    re.IGNORECASE,
+)
+_SCALE_TO_PCT_RE = re.compile(
+    r"\b(?:scale\s+(?:to|at)|at\s+a?\s*scale\s+of|at)\s+(\d+(?:\.\d+)?)\s*%(?:\s*(?:scale|size)\b)?",
+    re.IGNORECASE,
+)
+_PCT_SCALE_SUFFIX_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*%\s*(?:scale|size)\b", re.IGNORECASE)
+_SCALE_X_RE = re.compile(
+    r"\b(?:scale\s+(?:to|by|factor\s*=?\s*))\s*(\d+(?:\.\d+)?)\s*x\b|\b(\d+(?:\.\d+)?)\s*x\s*(?:scale|size)\b",
+    re.IGNORECASE,
+)
+_SCALE_FACTOR_RE = re.compile(
+    r"\bscale\s+factor\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+
+
+def infer_requested_output_scale(text: str) -> Optional[float]:
+    """Infer an unambiguous uniform output scale request from user notes/instructions, if present."""
+    src = str(text or "").strip()
+    if not src:
+        return None
+    val: Optional[float] = None
+    m = _SCALE_DOWN_BY_PCT_RE.search(src)
+    if m:
+        pct = float(m.group(1))
+        cand = 1.0 - (pct / 100.0)
+        if 0.05 <= cand <= 0.99:
+            val = cand
+    if val is None:
+        m = _SCALE_UP_BY_PCT_RE.search(src)
+        if m:
+            pct = float(m.group(1))
+            cand = 1.0 + (pct / 100.0)
+            if 1.01 <= cand <= 20.0:
+                val = cand
+    if val is None:
+        m = _SCALE_TO_PCT_RE.search(src) or _PCT_SCALE_SUFFIX_RE.search(src)
+        if m:
+            val = float(m.group(1)) / 100.0
+    if val is None:
+        m = _SCALE_X_RE.search(src)
+        if m:
+            val = float(m.group(1) or m.group(2))
+    if val is None:
+        m = _SCALE_FACTOR_RE.search(src)
+        if m:
+            val = float(m.group(1))
+    if val is None:
+        if re.search(r"\bhalf[\s-]*(?:size|scale)\b", src, re.IGNORECASE):
+            val = 0.5
+        elif re.search(r"\bquarter[\s-]*(?:size|scale)\b", src, re.IGNORECASE):
+            val = 0.25
+        elif re.search(r"\bdouble[\s-]*(?:size|scale)\b", src, re.IGNORECASE):
+            val = 2.0
+    if val is None or not math.isfinite(val) or val < 0.05 or val > 20.0 or abs(val - 1.0) <= 1e-4:
+        return None
+    return round(val, 6)
+
+
+def _format_output_scale_section(
+    output_scale: float,
+    extents_mm: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Format an explicit prompt block telling AI agents the exact target scale and QA flag."""
+    s = float(output_scale or 1.0)
+    if not math.isfinite(s) or abs(s - 1.0) <= 1e-4:
+        return ""
+    pct = s * 100.0
+    pct_txt = f"{pct:.0f}%" if abs(pct - round(pct)) < 0.05 else f"{pct:.1f}%"
+    dim_line = ""
+    if isinstance(extents_mm, dict) and all(isinstance(extents_mm.get(k), (int, float)) for k in ("x", "y", "z")):
+        tx = float(extents_mm["x"]) * s
+        ty = float(extents_mm["y"]) * s
+        tz = float(extents_mm["z"]) * s
+        dim_line = (
+            f"- **Target Scaled Bounding Box:** `{tx:.1f} × {ty:.1f} × {tz:.1f} mm` "
+            f"(from raw scan `{float(extents_mm['x']):.1f} × {float(extents_mm['y']):.1f} × {float(extents_mm['z']):.1f} mm`)\n"
+        )
+    return (
+        "## Target Output Scale (Scale-Aware QA Enabled)\n"
+        f"- **Requested Scale Factor:** `{s:g}×` (`{pct_txt}` of the calibrated scan)\n"
+        f"{dim_line}"
+        "- Keep minimum structural FDM walls `>= 1.2 mm` at the final scaled size.\n"
+        f"- Pass `expected_scale={s:g}` when calling `compare_cad_to_scan` (OrbitScan's host QA already compares against `{s:g}×` automatically).\n"
+    )
+
+
 def _render_handoff_markdown(
     scan_id: str,
     part_name: str,
@@ -326,6 +450,7 @@ def _render_handoff_markdown(
     scale_confirmed: bool = False,
     scale_from_mat: bool = True,
     cad_context: Optional[Dict[str, Any]] = None,
+    output_scale: float = 1.0,
 ) -> str:
     insp = analysis.get("inspection") or {}
     ext = insp.get("extents_mm") or {}
@@ -379,6 +504,9 @@ def _render_handoff_markdown(
         "```",
         "",
     ]
+    scale_block = _format_output_scale_section(output_scale, ext)
+    if scale_block:
+        lines.extend(["", scale_block])
     return "\n".join(lines)
 
 
@@ -541,6 +669,7 @@ def _build_resume_handoff_prompt(
     cad_context: Optional[Dict[str, Any]] = None,
     resume_notes: str = "",
     include_scan_photos: bool = False,
+    output_scale: float = 1.0,
 ) -> str:
     """Build a seamless continuation prompt so a switched CLI/T3 agent resumes in the same `job_dir`."""
     safe_part = _sanitize_untrusted_prompt_text(part_name, 160)
@@ -609,11 +738,14 @@ def _build_resume_handoff_prompt(
     else:
         photo_line = ""
 
+    scale_block = _format_output_scale_section(output_scale)
+    scale_section = f"\n{scale_block}\n" if scale_block else ""
     return (
         f"RESUMING IN-PROGRESS ORBITSCAN MESH-TO-CAD JOB IN EXISTING WORKSPACE '{job_dir}'.\n"
         f"The previous model (`{prev_provider}` / `{prev_model}`) hit a usage/rate limit mid-job. "
         f"DO NOT start over from scratch — inspect the existing checkpoint artifacts in '{job_dir}' and continue seamlessly "
         f"on scan '{mesh_rel}' (session '{scan_id}', target material: {material or 'PETG'}, CAD adapter: '{cad_adapter}').\n\n"
+        f"{scale_section}"
         f"Existing Checkpoint Highlights:\n"
         + ("\n".join(existing_items) if existing_items else "- No intermediate CAD files saved yet; start from existing analysis outputs.")
         + f"\n- Workspace files present in `{job_dir}`: {files_summary}\n"

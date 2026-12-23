@@ -92,6 +92,13 @@ from backend.calibration_mat import (
     generate_calibration_mat_files,
     generate_multicolor_mat_3mf_file,
 )
+from backend.mesh_preview import (
+    build_or_load_viewport_mesh,
+    build_viewport_mesh_response,
+    compute_stl_etag,
+    etag_matches_request,
+    prewarm_viewport_mesh_safe,
+)
 from backend.dual_pass_stitch import stitch_dual_pass_meshes
 from backend import extensions
 from backend.extensions import (
@@ -4593,6 +4600,7 @@ async def serve_frame(session_id: str, filename: str) -> FileResponse:
 async def serve_artifact(
     session_id: str,
     filename: str,
+    request: Request,
     inline: Optional[str] = None,
 ) -> Response:
     safe_name = _validate_safe_filename(filename)
@@ -4610,7 +4618,46 @@ async def serve_artifact(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid artifact filename") from exc
         if cand.is_file():
+            if not want_inline and cand.suffix.lower() == ".stl":
+                etag = f'"{compute_stl_etag(cand, max_faces=0)}"'
+                if etag_matches_request(request, etag):
+                    return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
+                resp = _safe_inline_artifact_response(cand, safe_name, inline=False)
+                resp.headers["ETag"] = etag
+                resp.headers["Cache-Control"] = "private, no-cache"
+                return resp
             return _safe_inline_artifact_response(cand, safe_name, inline=want_inline)
+    raise HTTPException(status_code=404, detail="Artifact not found")
+
+
+@app.get("/api/sessions/{session_id}/viewport-mesh/{filename}")
+async def serve_session_viewport_mesh(
+    session_id: str,
+    filename: str,
+    request: Request,
+) -> Response:
+    """Serve a cached gzipped indexed binary `OSMB` preview mesh for fast 3D viewport loading."""
+    safe_name = _validate_safe_filename(filename)
+    if not safe_name.lower().endswith(".stl"):
+        raise HTTPException(status_code=400, detail="Only .stl files support fast viewport mesh loading")
+    sdir = _session_dir(session_id)
+    for sub in ("output", "recon_raw"):
+        sub_dir = sdir / sub
+        if sub_dir.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid artifact directory")
+        raw_cand = sub_dir / safe_name
+        if raw_cand.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid artifact filename")
+        try:
+            cand = ensure_within_dir(sub_dir, raw_cand)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid artifact filename") from exc
+        if cand.is_file():
+            try:
+                mesh_res = await asyncio.to_thread(build_or_load_viewport_mesh, cand, sub_dir)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return build_viewport_mesh_response(mesh_res, request)
     raise HTTPException(status_code=404, detail="Artifact not found")
 
 
@@ -5235,6 +5282,7 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
             data.pop(stale_key, None)
         _save_session(session_id, data)
     await mesh_edit_sessions.scan_changed(session_id)
+    asyncio.create_task(asyncio.to_thread(prewarm_viewport_mesh_safe, out_dir / "calibrated_part_mm.stl", out_dir))
     await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return result
@@ -5465,6 +5513,7 @@ async def _stitch_flip(session_id: str, payload: Dict) -> Dict:
         data["dual_pass_stitch"] = report
         _save_session(session_id, data)
     await mesh_edit_sessions.scan_changed(session_id)
+    asyncio.create_task(asyncio.to_thread(prewarm_viewport_mesh_safe, out_stl, stitch_out_dir))
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return report
 

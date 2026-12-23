@@ -1016,7 +1016,12 @@ def compute_preprint_dfam_summary(
             overhang_pct = round(float(np.sum(areas[oh_mask])) / total_area * 100.0, 2)
 
         best_orientation = str((cad_qa or {}).get("best_orientation") or "upright_+Z")
-        fits_build_plate = bool((cad_qa or {}).get("fits_build_plate", True))
+        if isinstance(cad_qa, dict) and "fits_build_plate" in cad_qa:
+            fits_build_plate = bool(cad_qa.get("fits_build_plate"))
+        elif isinstance(cad_qa, dict) and isinstance(cad_qa.get("printer_fit"), dict) and "fits" in cad_qa["printer_fit"]:
+            fits_build_plate = bool(cad_qa["printer_fit"]["fits"])
+        else:
+            fits_build_plate = True
         printable = bool((cad_qa or {}).get("printable", watertight and non_manifold_edges == 0))
 
         # Lightweight min-wall estimate: prefer explicit qa_printability value; else fast extent/volume heuristic
@@ -1052,7 +1057,9 @@ def compute_preprint_dfam_summary(
         if min_wall_mm_est is not None and min_wall_mm_est < 1.2:
             warnings.append(f"Thin feature estimate ({min_wall_mm_est:.2f} mm < 1.2 mm) — verify nozzle wall count.")
         if not fits_build_plate:
-            warnings.append("Part exceeds active printer build-plate dimensions.")
+            warnings.append(
+                "Exceeds single build plate — can be split into pieces in your slicer or scaled down to print in one piece."
+            )
 
         return {
             "watertight": watertight,

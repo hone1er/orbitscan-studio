@@ -30,6 +30,7 @@ import {
   disposeObject3D,
   MESH_SURFACE,
   createOrbit3DViewport,
+  invalidateViewportMeshCache,
   parseDeviationBinary,
   resolveHeatmapGhostOverlay,
   formatDeviationHover,
@@ -945,7 +946,10 @@ import { createGuidesHubController } from "./guides_hub.js";
       document.getElementById("tabBtnExtensions").setAttribute("aria-selected", String(isExt));
 
       if (isCad) {
+        if (currentSession) syncCadViewportFromSession(currentSession);
         fetchCadAgentStatus().then(() => refreshModelSurface("cad"));
+      } else if (isScan) {
+        if (currentSession) showCurrentScan();
       } else if (isExt) {
         fetchExtensions().then(() => fetchPipelines());
         renderProjectSummaries();
@@ -975,6 +979,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       renderCadActionCard(null);
       if (typeof closeCaliperScalePopover === "function") closeCaliperScalePopover();
       if (typeof resetCadHeatmapUi === "function") resetCadHeatmapUi();
+      if (typeof syncCadScaleControls === "function") syncCadScaleControls(null);
       document.getElementById("viewportRevisingBadge").style.display = "none";
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
@@ -1883,7 +1888,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       const jobUrl = job && !isAcceptedJob && !isCadJobBusy(job) ? cadJobStlUrl(job) : null;
       const scan = typeof scanModel === "function" ? scanModel(s) : null;
       const scanKey = scan?.key || scan?.url || "";
-      const toModel = (url, jobId, rev, dims, note, deviationObj) => {
+      const toModel = (url, jobId, rev, dims, note, deviationObj, outputScale = 1.0) => {
         const key = `cad:${jobId}:${rev}`;
         const dev = deviationObj && typeof deviationObj === "object" ? deviationObj : null;
         const cachedVa = typeof cachedViewAlignmentFor === "function"
@@ -1895,10 +1900,13 @@ import { createGuidesHubController } from "./guides_hub.js";
         const {
           scanToCadColMajor, alignedPair, keepCamera, keepAngle, needsViewAlignmentFetch,
         } = alignment;
+        const scaleNum = Number(outputScale) || 1.0;
+        const scaleTag = Math.abs(scaleNum - 1.0) > 1e-4 ? ` · Scale ${Math.round(scaleNum * 100)}%` : "";
 
         return {
           url, key, jobId, rev,
-          label: dims ? `CAD${rev > 0 ? ` Rev #${rev}` : ""}: ${dimsText(dims)} mm${note}` : "Parametric CAD (1:1 mm)",
+          outputScale: scaleNum,
+          label: dims ? `CAD${rev > 0 ? ` Rev #${rev}` : ""}: ${dimsText(dims)} mm${scaleTag}${note}` : `Parametric CAD (1:1 mm)${scaleTag}`,
           scanToCadColMajor,
           alignedPair,
           keepCamera,
@@ -1910,14 +1918,14 @@ import { createGuidesHubController } from "./guides_hub.js";
         const dev = job.deviation || (s?.cad_rebuild?.job_id === job.id ? s.cad_rebuild?.deviation : null);
         return toModel(
           jobUrl, job.id, Number(job.revision_count || 0), job.printability?.extents_mm, " · not the accepted CAD",
-          dev
+          dev, job.output_scale
         );
       }
       if (cad) {
         const dev = cad.deviation || (isAcceptedJob ? job?.deviation : null);
         return toModel(
           cad.stl_url, cad.job_id, Number(cad.revision_count || 0), cad.dimensions_mm, "",
-          dev
+          dev, cad.output_scale ?? (isAcceptedJob ? job?.output_scale : 1.0)
         );
       }
       const unpromoted = s?.cad_rebuild?.stl_url ? s.cad_rebuild : null;
@@ -1925,7 +1933,7 @@ import { createGuidesHubController } from "./guides_hub.js";
         const dev = unpromoted.deviation || (job && job.id === unpromoted.job_id ? job.deviation : null);
         return toModel(
           unpromoted.stl_url, unpromoted.job_id, Number(unpromoted.revision_count || 0), unpromoted.dimensions_mm, " · not the accepted CAD",
-          dev
+          dev, unpromoted.output_scale ?? (job && job.id === unpromoted.job_id ? job.output_scale : 1.0)
         );
       }
       return null;
@@ -1940,6 +1948,7 @@ import { createGuidesHubController } from "./guides_hub.js";
         return;
       }
       syncViewerModelToggleUI(true, cad.rev);
+      if (!force && activeTab !== "cad-agent" && !cadViewport.hasMesh()) return;
       const scan = scanModel(s);
       const scanKeyBase = scan?.key || scan?.url || "";
       if (cad.needsViewAlignmentFetch && scan) {
@@ -8258,11 +8267,11 @@ import { createGuidesHubController } from "./guides_hub.js";
         detail.textContent = fit.recommendation || `Rotate ${fit.recommended_rotation_deg || 45}° on XY bed (${bv} mm).`;
         lastFitHud = { color: "#22d3ee", text: `✓ Fits ${fit.recommended_rotation_deg || 45}° diag` };
       } else {
-        box.className = "fit-banner fit-warn";
+        box.className = "fit-banner fit-diag";
         const maxAxis = Array.isArray(fit.dimensions_mm) ? Math.round(Math.max(...fit.dimensions_mm)) : "";
-        badge.textContent = `⚠ ${maxAxis ? `${maxAxis} mm ` : ""}exceeds ${pname} bed — split for printing`;
-        detail.textContent = fit.recommendation || `Exceeds ${bv} mm build volume by ${fit.overflow_mm ?? 0} mm.`;
-        lastFitHud = { color: "#fbbf24", text: `⚠ Split for ${pname}` };
+        badge.textContent = `✂ Multi-part print (${maxAxis ? `${maxAxis} mm ` : ""}exceeds ${pname} bed — split in slicer or scale down)`;
+        detail.textContent = fit.recommendation || `Exceeds ${bv} mm build volume by ${fit.overflow_mm ?? 0} mm — can be split into pieces or scaled down.`;
+        lastFitHud = { color: "#22d3ee", text: `✂ Split to print (${pname})` };
       }
       paintFitHuds();
     }
@@ -9665,7 +9674,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       const pname = fit.printer_name || fit.printer_id || "bed";
       if (fit.fits_flat) return `Fits ${pname} ✓`;
       if (fit.fits_diagonal || fit.fits) return `Fits ${pname} (${fit.recommended_rotation_deg || 45}°) ✓`;
-      return `Exceeds ${pname} bed`;
+      return `Multi-part print (split in slicer)`;
     }
 
     function renderCadStageTrack(stage, status, job = null) {
@@ -10112,6 +10121,7 @@ import { createGuidesHubController } from "./guides_hub.js";
 
       renderCadActionCard(job);
       if (typeof refreshCadHeatmapAvailability === "function") refreshCadHeatmapAvailability(job);
+      if (typeof syncCadScaleControls === "function") syncCadScaleControls(job);
       const formattedElapsed = cadLiveClock?.jobId === job.id ? formatCadElapsed(cadLiveClock.elapsed) : "Elapsed 00:00";
       const handoffCommand = "";
 
@@ -11404,12 +11414,17 @@ import { createGuidesHubController } from "./guides_hub.js";
           if (notesEl && typeof notesEl.focus === "function") notesEl.focus();
           return;
         }
+        const outScalePct = Number(document.getElementById("cadOutputScalePct")?.value || 100);
+        const outScaleFactor = Number.isFinite(outScalePct) && outScalePct >= 5 && outScalePct <= 2000
+          ? Number((outScalePct / 100).toFixed(6))
+          : undefined;
         const continuePayload = {
           instructions,
           cad_context: ctxResult.cadContext,
           include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
           scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
           max_attempts: maxAttempts,
+          ...(outScaleFactor && Math.abs(outScaleFactor - 1.0) > 1e-4 ? { output_scale: outScaleFactor } : {}),
         };
         const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(continueTarget.jobId)}/request-changes`, {
           method: "POST",
@@ -11437,6 +11452,10 @@ import { createGuidesHubController } from "./guides_hub.js";
       }
       const measRaw = document.getElementById("cadMeasurementMm").value.trim();
       const confirmScale = Boolean(document.getElementById("cadConfirmScale1to1")?.checked);
+      const runScalePct = Number(document.getElementById("cadOutputScalePct")?.value || 100);
+      const runScaleFactor = Number.isFinite(runScalePct) && runScalePct >= 5 && runScalePct <= 2000
+        ? Number((runScalePct / 100).toFixed(6))
+        : 1.0;
       const payload = {
         scan_id: sid,
         part_name: document.getElementById("cadPartName").value.trim() || undefined,
@@ -11444,6 +11463,7 @@ import { createGuidesHubController } from "./guides_hub.js";
         notes: document.getElementById("cadNotes").value.trim() || undefined,
         real_measurement_mm: measRaw ? Number(measRaw) : undefined,
         scale_confirmed: confirmScale || Boolean(measRaw),
+        output_scale: runScaleFactor,
         cad_adapter: selectedCadAdapter,
         ai_provider: document.getElementById("cadAiProvider").value,
         model: document.getElementById("cadAiModel").value.trim() || undefined,
@@ -12481,6 +12501,185 @@ import { createGuidesHubController } from "./guides_hub.js";
           prefillNotes: prompt,
         });
       }
+    });
+
+    // Output Scale (Pre-Run Selector + Instant Post-Build CAD Scale Bar)
+    function _updatePreRunScalePreview() {
+      const inp = document.getElementById("cadOutputScalePct");
+      const out = document.getElementById("cadOutputScalePreview");
+      if (!inp || !out) return;
+      const pct = Math.max(5, Math.min(2000, Number(inp.value) || 100));
+      document.querySelectorAll("#cadOutputScalePresetGroup button[data-scale-pct]").forEach((b) => {
+        const act = Number(b.dataset.scalePct) === Math.round(pct);
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-pressed", act ? "true" : "false");
+      });
+      const baseDims = currentSession?.metrology?.dimensions_mm || scanModel(currentSession)?.dims;
+      if (baseDims && typeof baseDims.x === "number") {
+        const s = pct / 100;
+        out.textContent = `${Math.round(pct)}% → ${(baseDims.x * s).toFixed(1)} × ${(baseDims.y * s).toFixed(1)} × ${(baseDims.z * s).toFixed(1)} mm`;
+      } else {
+        out.textContent = Math.abs(pct - 100) < 0.1 ? "100% (1:1 scan size)" : `${Math.round(pct)}% of scan size`;
+      }
+    }
+    document.querySelectorAll("#cadOutputScalePresetGroup button[data-scale-pct]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const inp = document.getElementById("cadOutputScalePct");
+        if (inp) inp.value = String(b.dataset.scalePct || "100");
+        _updatePreRunScalePreview();
+      });
+    });
+    document.getElementById("cadOutputScalePct")?.addEventListener("input", _updatePreRunScalePreview);
+
+    function _cadBaseExtents(job) {
+      if (job?.original_dimensions_mm && typeof job.original_dimensions_mm.x === "number") {
+        return job.original_dimensions_mm;
+      }
+      const ext = job?.printability?.extents_mm;
+      const s = Number(job?.output_scale || 1.0) || 1.0;
+      if (ext && typeof ext.x === "number" && s > 0) {
+        return { x: ext.x / s, y: ext.y / s, z: ext.z / s };
+      }
+      return null;
+    }
+
+    function _updateInstantScalePreview(job = activeCadJobObj) {
+      const prev = document.getElementById("cadInstantScalePreview");
+      const pctInp = document.getElementById("cadInstantScalePct");
+      const mmInp = document.getElementById("cadInstantScaleTargetMm");
+      if (!prev || !pctInp) return;
+      const base = _cadBaseExtents(job);
+      const tMm = Number(mmInp?.value || "");
+      const pct = Number(pctInp.value) || 100;
+      document.querySelectorAll("#cadInstantScalePresets button[data-scale-pct]").forEach((b) => {
+        b.classList.toggle("active", !tMm && Number(b.dataset.scalePct) === Math.round(pct));
+      });
+      if (!base) {
+        prev.textContent = "";
+        return;
+      }
+      const maxBase = Math.max(base.x, base.y, base.z, 1e-6);
+      const factor = Number.isFinite(tMm) && tMm > 0 ? tMm / maxBase : pct / 100;
+      prev.textContent = `→ ${(base.x * factor).toFixed(1)} × ${(base.y * factor).toFixed(1)} × ${(base.z * factor).toFixed(1)} mm`;
+    }
+
+    function syncCadScaleControls(job) {
+      const btn = document.getElementById("btnCadScaleToggle");
+      const bar = document.getElementById("cadScaleBar");
+      const pctInp = document.getElementById("cadInstantScalePct");
+      const mmInp = document.getElementById("cadInstantScaleTargetMm");
+      const undoBtn = document.getElementById("btnCadUndoScale");
+      const noteEl = document.getElementById("cadScaleNote");
+      const hasBuiltStl = Boolean(job && cadJobStlUrl(job) && !isCadJobBusy(job));
+      if (btn) {
+        btn.disabled = !hasBuiltStl;
+        btn.title = hasBuiltStl
+          ? "Scale the built CAD model instantly (without re-running AI)"
+          : "Available after a CAD STL is built";
+      }
+      if (!hasBuiltStl && bar) {
+        bar.hidden = true;
+        btn?.classList.remove("active");
+        btn?.setAttribute("aria-pressed", "false");
+      }
+      if (pctInp && job) {
+        const s = Number(job.output_scale || 1.0) || 1.0;
+        pctInp.value = String(Math.round(s * 100));
+      }
+      if (mmInp) mmInp.value = "";
+      if (undoBtn) undoBtn.hidden = !(job && job.can_undo_scale);
+      if (noteEl) {
+        const note = job?.step_scale_note ? String(job.step_scale_note) : "";
+        noteEl.textContent = note;
+        noteEl.hidden = !note;
+      }
+      _updateInstantScalePreview(job);
+      _updatePreRunScalePreview();
+    }
+
+    document.getElementById("btnCadScaleToggle")?.addEventListener("click", () => {
+      const bar = document.getElementById("cadScaleBar");
+      const btn = document.getElementById("btnCadScaleToggle");
+      if (!bar || !btn || btn.disabled) return;
+      const nextOpen = bar.hidden;
+      bar.hidden = !nextOpen;
+      btn.classList.toggle("active", nextOpen);
+      btn.setAttribute("aria-pressed", nextOpen ? "true" : "false");
+      if (nextOpen) _updateInstantScalePreview(activeCadJobObj);
+    });
+    document.querySelectorAll("#cadInstantScalePresets button[data-scale-pct]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const pctInp = document.getElementById("cadInstantScalePct");
+        const mmInp = document.getElementById("cadInstantScaleTargetMm");
+        if (mmInp) mmInp.value = "";
+        if (pctInp) pctInp.value = String(b.dataset.scalePct || "100");
+        _updateInstantScalePreview(activeCadJobObj);
+      });
+    });
+    document.getElementById("cadInstantScalePct")?.addEventListener("input", () => {
+      const mmInp = document.getElementById("cadInstantScaleTargetMm");
+      if (mmInp && mmInp.value) mmInp.value = "";
+      _updateInstantScalePreview(activeCadJobObj);
+    });
+    document.getElementById("cadInstantScaleTargetMm")?.addEventListener("input", () => _updateInstantScalePreview(activeCadJobObj));
+
+    async function _applyCadScaleRequest(url, body, btn, busyLabel) {
+      if (!activeCadJobObj?.id) return;
+      await withButtonBusy(btn, busyLabel, async () => {
+        const res = await projectFetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+        if (handleCadAgentForbidden(res)) return;
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Could not scale CAD", out.detail || res.statusText, "error");
+          return;
+        }
+        invalidateViewportMeshCache(`/api/sessions/${encodeURIComponent(currentSession?.id || "")}/`);
+        invalidateViewportMeshCache(`/api/cad-agent/jobs/${encodeURIComponent(activeCadJobObj.id)}/`);
+        cadHeatmapDataCache = null;
+        if (out.job) {
+          renderCadJobDetail(out.job);
+          syncCadScaleControls(out.job);
+        }
+        if (currentSession) {
+          await refreshProject();
+          syncCadViewportFromSession(currentSession, true);
+        }
+        const pct = Math.round((Number(out.output_scale) || 1) * 100);
+        const d = out.dimensions_mm;
+        showToast(
+          `CAD Scaled to ${pct}%`,
+          d ? `New size: ${d.x} × ${d.y} × ${d.z} mm · QA & comparison updated.` : "QA & comparison updated.",
+          "ok"
+        );
+      });
+    }
+
+    document.getElementById("btnCadApplyScale")?.addEventListener("click", (e) => {
+      if (!activeCadJobObj?.id) return;
+      const tMm = Number(document.getElementById("cadInstantScaleTargetMm")?.value || "");
+      const pct = Number(document.getElementById("cadInstantScalePct")?.value || 100);
+      const body = Number.isFinite(tMm) && tMm > 0
+        ? { target_axis: "longest", target_mm: tMm }
+        : { scale_percent: pct };
+      _applyCadScaleRequest(
+        `/api/cad-agent/jobs/${encodeURIComponent(activeCadJobObj.id)}/scale`,
+        body,
+        e.currentTarget,
+        "Scaling…"
+      );
+    });
+    document.getElementById("btnCadUndoScale")?.addEventListener("click", (e) => {
+      if (!activeCadJobObj?.id) return;
+      _applyCadScaleRequest(
+        `/api/cad-agent/jobs/${encodeURIComponent(activeCadJobObj.id)}/scale/undo`,
+        {},
+        e.currentTarget,
+        "Resetting…"
+      );
     });
 
     // §3 Opt-In Automatic Fallback Allowlist UI

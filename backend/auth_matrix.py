@@ -155,6 +155,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("DELETE", "/api/sessions/{session_id}", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/artifacts/{filename}", TIER_PAIRED_DEVICE),
+    RoutePolicy("GET", "/api/sessions/{session_id}/viewport-mesh/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/auto-scan/finish", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/auto-scan/next-ring", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/auto-scan/start", TIER_PAIRED_DEVICE),
@@ -200,6 +201,9 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("GET", "/api/cad-agent/jobs/{job_id}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/cancel", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/cad-agent/jobs/{job_id}/artifacts/{filename}", TIER_PAIRED_DEVICE),
+    RoutePolicy("GET", "/api/cad-agent/jobs/{job_id}/viewport-mesh/{filename}", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/scale", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/scale/undo", TIER_PAIRED_DEVICE),
 
     # --- Extensions (non-store) ---
     RoutePolicy("GET", "/api/extensions", TIER_PAIRED_DEVICE),

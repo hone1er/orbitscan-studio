@@ -12,6 +12,8 @@ import {
   formatDeviationHover,
   buildHeatmapFixPrompt,
   snapPointOnTriangle,
+  artifactUrlToViewportMeshUrl,
+  parseViewportMeshBinary,
 } from "../../frontend/assets/js/viewport3d.js";
 
 import {
@@ -522,5 +524,45 @@ describe("rig_panel.js", () => {
     const none = getUsbStatusMeta({});
     assert.equal(none.badgeCls, "badge b-muted");
     assert.equal(none.waiting, true);
+  });
+});
+
+describe("fast viewport OSMB helpers", () => {
+  it("artifactUrlToViewportMeshUrl maps session & job STLs and ignores other URLs", () => {
+    assert.equal(
+      artifactUrlToViewportMeshUrl("/api/sessions/scan_123/artifacts/calibrated_part_mm.stl"),
+      "/api/sessions/scan_123/viewport-mesh/calibrated_part_mm.stl"
+    );
+    assert.equal(
+      artifactUrlToViewportMeshUrl("/api/cad-agent/jobs/cad_456/artifacts/rebuilt_cad_mm.stl?foo=1"),
+      "/api/cad-agent/jobs/cad_456/viewport-mesh/rebuilt_cad_mm.stl"
+    );
+    assert.equal(artifactUrlToViewportMeshUrl("/api/sessions/scan_123/artifacts/mesh_analysis.json"), null);
+    assert.equal(artifactUrlToViewportMeshUrl("/api/sessions/scan_123/mesh-edit/preview/e1.stl"), null);
+  });
+
+  it("parseViewportMeshBinary parses valid OSMB buffers and rejects bad magic or truncation", () => {
+    const buf = new ArrayBuffer(36 + 3 * 12 + 1 * 12);
+    const u8 = new Uint8Array(buf);
+    u8[0] = 0x4f; u8[1] = 0x53; u8[2] = 0x4d; u8[3] = 0x42; // OSMB
+    const dv = new DataView(buf);
+    dv.setUint32(4, 3, true); // V
+    dv.setUint32(8, 1, true); // F
+    [0, 1, 2, 10, 21, 32].forEach((val, idx) => dv.setFloat32(12 + idx * 4, val, true));
+    [0, 1, 2, 10, 1, 2, 0, 21, 32].forEach((val, idx) => dv.setFloat32(36 + idx * 4, val, true));
+    [0, 1, 2].forEach((val, idx) => dv.setUint32(36 + 36 + idx * 4, val, true));
+
+    const parsed = parseViewportMeshBinary(buf);
+    assert.equal(parsed.vertexCount, 3);
+    assert.equal(parsed.faceCount, 1);
+    assert.deepEqual(parsed.origBounds, [0, 1, 2, 10, 21, 32]);
+    assert.deepEqual(Array.from(parsed.indices), [0, 1, 2]);
+    assert.equal(parsed.vertices.length, 9);
+
+    const badMagic = buf.slice(0);
+    new Uint8Array(badMagic)[0] = 0x58;
+    assert.throws(() => parseViewportMeshBinary(badMagic), /magic/i);
+    assert.throws(() => parseViewportMeshBinary(buf.slice(0, 40)), /mismatch/i);
+    assert.throws(() => parseViewportMeshBinary(buf.slice(0, 12)), /Invalid OSMB/i);
   });
 });

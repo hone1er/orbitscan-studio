@@ -2958,6 +2958,24 @@
             <div id="cadContinuationSummary" class="cad-continue-summary"></div>
           </div>
 
+          <div class="field" style="gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label for="cadOutputScalePct" style="margin:0;">Output Scale (Optional · Default 100%)</label>
+              <span id="cadOutputScalePreview" style="font-size:11.5px;color:var(--cyan);font-variant-numeric:tabular-nums;">100% (1:1 scan size)</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div id="cadOutputScalePresetGroup" class="seg-group" role="group" aria-label="Target output scale presets">
+                <button type="button" class="sm active" data-scale-pct="100" aria-pressed="true">100%</button>
+                <button type="button" class="sm" data-scale-pct="75" aria-pressed="false">75%</button>
+                <button type="button" class="sm" data-scale-pct="50" aria-pressed="false">50%</button>
+                <button type="button" class="sm" data-scale-pct="25" aria-pressed="false">25%</button>
+              </div>
+              <input id="cadOutputScalePct" type="number" min="5" max="500" step="1" value="100" aria-label="Target output scale percent" style="width:76px;font-variant-numeric:tabular-nums;" />
+              <span style="font-size:11.5px;color:var(--muted);">%</span>
+            </div>
+            <div style="font-size:11px;color:var(--muted);">Scale-aware QA automatically compares your scaled CAD against the matching scaled scan so 50% (or any) prints still pass cleanly.</div>
+          </div>
+
           <div class="field">
             <label id="cadNotesLabel" for="cadNotes">Brief Notes (Optional)</label>
             <textarea id="cadNotes" rows="3" placeholder="Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…"></textarea>
@@ -3077,6 +3095,7 @@
                   <button type="button" id="btnViewScanModel" class="sm" title="Show original calibrated 3D scan mesh">Raw Scan</button>
                 </div>
                 <button type="button" id="btnCadHeatmapToggle" class="sm ghost" data-testid="cad-heatmap-toggle" aria-pressed="false" title="Available after CAD comparison finishes" disabled>Heatmap</button>
+                <button type="button" id="btnCadScaleToggle" class="sm ghost" data-testid="cad-scale-toggle" aria-pressed="false" title="Scale the built CAD model instantly (without re-running AI)" disabled>Scale</button>
                 <button type="button" id="btnCadToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
                 <button type="button" id="btnCadMeasureTool" title="Click two points on the CAD model to measure distance in mm">Measure (mm)</button>
                 <button type="button" id="btnCadClearMeasure" style="display:none;">Clear</button>
@@ -3119,6 +3138,31 @@
                 <input id="cadSectionPosSlider" type="range" min="0" max="100" step="1" value="50" aria-label="Section plane position" style="width:82px;" hidden />
                 <button type="button" id="btnCadSectionFlip" class="sm ghost" aria-label="Flip section plane side" hidden>Flip</button>
               </div>
+            </div>
+            <div id="cadScaleBar" class="cad-heatmap-controls" data-testid="cad-scale-bar" hidden>
+              <div class="cad-hm-group" role="group" aria-label="Instant CAD scale presets">
+                <span class="cad-hm-label">Output Scale</span>
+                <div class="seg-group" id="cadInstantScalePresets">
+                  <button type="button" class="sm" data-scale-pct="25">25%</button>
+                  <button type="button" class="sm" data-scale-pct="50">50%</button>
+                  <button type="button" class="sm" data-scale-pct="75">75%</button>
+                  <button type="button" class="sm active" data-scale-pct="100">100%</button>
+                  <button type="button" class="sm" data-scale-pct="150">150%</button>
+                  <button type="button" class="sm" data-scale-pct="200">200%</button>
+                </div>
+                <input id="cadInstantScalePct" type="number" min="5" max="2000" step="1" value="100" aria-label="Instant CAD scale percent" style="width:70px;font-variant-numeric:tabular-nums;" />
+                <span style="font-size:11px;color:var(--muted);">%</span>
+              </div>
+              <div class="cad-hm-group">
+                <label class="cad-hm-label" for="cadInstantScaleTargetMm">or Longest side</label>
+                <input id="cadInstantScaleTargetMm" type="number" min="1" max="5000" step="0.5" placeholder="mm" aria-label="Target longest side in millimeters" style="width:78px;font-variant-numeric:tabular-nums;" />
+                <span id="cadInstantScalePreview" style="font-size:11.5px;color:var(--cyan);font-variant-numeric:tabular-nums;"></span>
+              </div>
+              <div class="cad-hm-group" style="margin-left:auto;">
+                <button type="button" id="btnCadApplyScale" class="sm primary" data-testid="cad-apply-scale-btn">Apply Scale</button>
+                <button type="button" id="btnCadUndoScale" class="sm ghost" data-testid="cad-undo-scale-btn" hidden>Reset 100%</button>
+              </div>
+              <div id="cadScaleNote" style="width:100%;font-size:11px;color:var(--muted);" hidden></div>
             </div>
             <div id="cadViewer3d" class="viewer-box cad-viewer-box">
               <div id="cadHeatmapHoverPill" class="cad-hm-hover-pill" hidden></div>

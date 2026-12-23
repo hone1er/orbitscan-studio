@@ -200,6 +200,7 @@ assert.deepStrictEqual(pick(accepted, null), {
   key: "cad:j1:2",
   jobId: "j1",
   rev: 2,
+  outputScale: 1,
   label: "CAD Rev #2: 1 × 2 × 3 mm",
   scanToCadColMajor: null,
   alignedPair: false,

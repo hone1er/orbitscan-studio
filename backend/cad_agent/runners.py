@@ -112,6 +112,7 @@ from backend.cad_agent.prompts import (
     _cad_max_attempts,
     _extract_code_block,
     _format_cad_context_note_lines,
+    _format_output_scale_section,
     _render_handoff_markdown,
     _sanitize_untrusted_prompt_text,
     _strip_scan_photos_handoff_section,
@@ -136,6 +137,59 @@ def _maybe_render_face_relief_sheet(mesh_path: Path, out_png: Path) -> Tuple[Opt
         return None, f"face relief sheet unavailable ({type(exc).__name__}: {exc})"
     except Exception as exc:
         return None, f"face relief sheet failed ({type(exc).__name__}: {str(exc)[:180]})"
+
+
+def _prepare_scaled_eval_scan(eval_scan: Path, job_dir: Path, output_scale: float) -> Path:
+    """Return a cached uniformly scaled copy of `eval_scan` when `output_scale != 1.0`."""
+    s = float(output_scale or 1.0)
+    if not math.isfinite(s) or abs(s - 1.0) <= 1e-4:
+        return eval_scan
+    st = eval_scan.stat()
+    meta_path = ensure_within_dir(job_dir, job_dir / "_scaled_eval_scan.json")
+    scaled_path = ensure_within_dir(job_dir, job_dir / "_scaled_eval_scan.stl")
+    key = f"{eval_scan.name}|{st.st_mtime_ns}|{st.st_size}|{s:.6f}"
+    if scaled_path.is_file() and not scaled_path.is_symlink() and meta_path.is_file() and not meta_path.is_symlink():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and meta.get("key") == key:
+                return scaled_path
+        except (OSError, ValueError):
+            pass
+    from backend.mcp_mesh_tools import _load_trimesh, _uniform_scale_mesh_copy
+
+    scaled_mesh = _uniform_scale_mesh_copy(_load_trimesh(str(eval_scan)), s)
+    tmp_stl = ensure_within_dir(job_dir, job_dir / f"._scaled_eval_scan.{os.getpid()}.stl")
+    if tmp_stl.is_symlink():
+        tmp_stl.unlink()
+    scaled_mesh.export(str(tmp_stl), file_type="stl")
+    os.replace(tmp_stl, scaled_path)
+    meta_path.write_text(json.dumps({"key": key, "output_scale": round(s, 6)}), encoding="utf-8")
+    return scaled_path
+
+
+def _compare_cad_to_scan_with_scale(
+    eval_scan: Path,
+    candidate: Path,
+    output_scale: float = 1.0,
+) -> Dict[str, Any]:
+    """Call `compare_cad_to_scan`, passing `expected_scale` only when != 1.0 for monkeypatch compat."""
+    s = float(output_scale or 1.0)
+    if abs(s - 1.0) > 1e-4:
+        return compare_cad_to_scan(str(eval_scan), str(candidate), expected_scale=s)
+    return compare_cad_to_scan(str(eval_scan), str(candidate))
+
+
+def _render_comparison_views_with_scale(
+    eval_scan: Path,
+    cad_path: Optional[Path],
+    out_png: Path,
+    output_scale: float = 1.0,
+) -> Dict[str, Any]:
+    """Call `render_comparison_views`, passing `expected_scale` only when != 1.0."""
+    s = float(output_scale or 1.0)
+    if cad_path is not None and abs(s - 1.0) > 1e-4:
+        return render_comparison_views(str(eval_scan), str(cad_path), str(out_png), expected_scale=s)
+    return render_comparison_views(str(eval_scan), str(cad_path) if cad_path is not None else None, str(out_png))
 
 
 def _maybe_compute_per_face_deviation(eval_scan: Path, rebuilt_stl: Path) -> Optional[Dict[str, Optional[float]]]:
@@ -190,6 +244,7 @@ def _run_deterministic_analysis_sync(
     cad_settings: Optional[Dict[str, Any]] = None,
     scale_confirmed: bool = False,
     cad_context: Optional[Dict[str, Any]] = None,
+    output_scale: float = 1.0,
 ) -> Dict[str, Any]:
     out_dir = ensure_within_dir(SCANS_DIR, sdir / "output")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -247,6 +302,7 @@ def _run_deterministic_analysis_sync(
         scale_confirmed=scale_confirmed,
         scale_from_mat=scale_from_mat,
         cad_context=cad_context,
+        output_scale=output_scale,
     )
     handoff_path.write_text(handoff_md, encoding="utf-8")
 
@@ -978,8 +1034,14 @@ async def _finalize_rebuilt_cad_job(
             except Exception:
                 pass
 
-    deviation = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(rebuilt_stl))
-    per_face_mm = await asyncio.to_thread(_maybe_compute_per_face_deviation, eval_scan, rebuilt_stl)
+    output_scale = float(job.get("output_scale") or 1.0)
+    scaled_eval_scan = (
+        await asyncio.to_thread(_prepare_scaled_eval_scan, eval_scan, job_dir, output_scale)
+        if abs(output_scale - 1.0) > 1e-4
+        else eval_scan
+    )
+    deviation = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, rebuilt_stl, output_scale)
+    per_face_mm = await asyncio.to_thread(_maybe_compute_per_face_deviation, scaled_eval_scan, rebuilt_stl)
     if per_face_mm is not None and isinstance(deviation, dict):
         deviation["per_face_mm"] = per_face_mm
         job["per_face_mm"] = per_face_mm
@@ -989,7 +1051,7 @@ async def _finalize_rebuilt_cad_job(
     dfam_summary = await asyncio.to_thread(compute_preprint_dfam_summary, rebuilt_stl, cad_qa)
     job["dfam_summary"] = dfam_summary
     cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
-    await asyncio.to_thread(render_comparison_views, str(eval_scan), str(rebuilt_stl), str(cmp_png))
+    await asyncio.to_thread(_render_comparison_views_with_scale, eval_scan, rebuilt_stl, cmp_png, output_scale)
     cad_only_png = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
     # Preserve any existing agent/meshkit-reviewed `rebuilt_cad_mm_views.png` (never clobber its reviewed SHA256!)
     if not (cad_only_png.is_file() and not cad_only_png.is_symlink() and cad_only_png.stat().st_size > 0):
@@ -1120,6 +1182,7 @@ async def _finalize_rebuilt_cad_job(
                 "printable": cad_qa.get("printable"),
                 "deviation": deviation,
                 "revision_count": int(job.get("revision_count") or 0),
+                "output_scale": round(output_scale, 6),
                 "promoted_files": list(promoted_extra.keys()),
                 "completed_at": _now_iso(),
             }
@@ -1141,6 +1204,10 @@ async def _finalize_rebuilt_cad_job(
         pass
 
     if passed_qa:
+        from backend.mesh_preview import prewarm_viewport_mesh_safe
+
+        asyncio.create_task(asyncio.to_thread(prewarm_viewport_mesh_safe, out_stl_copy, out_dir))
+        asyncio.create_task(asyncio.to_thread(prewarm_viewport_mesh_safe, rebuilt_stl, job_dir))
         job["stage"] = "done"
         job["progress"] = 1.0
         job["status"] = "completed"
@@ -1487,6 +1554,12 @@ async def _run_direct_model_revision_job(
     orig_backed_up = False
     try:
         eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
+        output_scale = float(job.get("output_scale") or 1.0)
+        scaled_eval_scan = (
+            await asyncio.to_thread(_prepare_scaled_eval_scan, eval_scan, job_dir, output_scale)
+            if abs(output_scale - 1.0) > 1e-4
+            else eval_scan
+        )
         code_lang_desc, sys_prompt, lang_hints = await _build_direct_cad_system_prompt(cad_adapter)
         prev_name, prev_script, script_truncated, script_total = _read_existing_cad_script(job_dir, cad_adapter)
         if script_truncated:
@@ -1527,7 +1600,7 @@ async def _run_direct_model_revision_job(
         if stashed_stl is not None and stashed_stl.is_file() and not stashed_stl.is_symlink():
             try:
                 rev_prev_cmp = ensure_within_dir(job_dir, job_dir / f"rev{revision_num}_prev_vs_scan.png")
-                await asyncio.to_thread(render_scan_vs_cad, eval_scan, stashed_stl, rev_prev_cmp)
+                await asyncio.to_thread(render_scan_vs_cad, scaled_eval_scan, stashed_stl, rev_prev_cmp)
                 if rev_prev_cmp.is_file() and not rev_prev_cmp.is_symlink() and rev_prev_cmp.stat().st_size > 0:
                     prev_cmp_png = rev_prev_cmp
                     if not existing_cmp.is_file():
@@ -1535,8 +1608,8 @@ async def _run_direct_model_revision_job(
             except Exception:
                 prev_cmp_png = None
             try:
-                base_dev = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(stashed_stl))
-                baseline_mismatch = await asyncio.to_thread(describe_mismatch, eval_scan, stashed_stl, base_dev)
+                base_dev = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, stashed_stl, output_scale)
+                baseline_mismatch = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, stashed_stl, base_dev)
             except Exception:
                 baseline_mismatch = ""
         if prev_cmp_png is None and existing_cmp.is_file() and not existing_cmp.is_symlink():
@@ -1798,7 +1871,7 @@ async def _run_direct_model_revision_job(
                 job["latest_activity"] = (
                     f"Comparing Revision #{revision_num} attempt {attempt}/{rev_max_attempts} with scan…"
                 )
-                check = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(candidate))
+                check = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, candidate, output_scale)
             except Exception as exec_exc:
                 last_err = exec_exc
                 retry_reason = "compiler"
@@ -1836,12 +1909,12 @@ async def _run_direct_model_revision_job(
             if not passed and (worth_another_try or needs_guaranteed_fine_detail) and attempt < rev_max_attempts:
                 attempt_cmp = ensure_within_dir(job_dir, job_dir / f"rev{revision_num}_attempt{attempt}_vs_scan.png")
                 try:
-                    await asyncio.to_thread(render_scan_vs_cad, eval_scan, candidate, attempt_cmp)
+                    await asyncio.to_thread(render_scan_vs_cad, scaled_eval_scan, candidate, attempt_cmp)
                     if attempt_cmp.is_file() and not attempt_cmp.is_symlink() and attempt_cmp.stat().st_size > 0:
                         shutil.copy2(str(attempt_cmp), str(ensure_within_dir(job_dir, job_dir / "cad_vs_scan_views.png")))
                 except Exception:
                     pass
-                feedback = await asyncio.to_thread(describe_mismatch, eval_scan, candidate, check)
+                feedback = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, candidate, check)
                 if best_p95 <= 2.0:
                     ref_script = best_script if (best is not None and p95 > best[0] and best_script) else script
                     user_prompt = _build_fine_detail_refinement_prompt(
@@ -2117,6 +2190,7 @@ async def _run_cad_agent_job(
             cad_settings=cad_settings,
             scale_confirmed=scale_confirmed,
             cad_context=cad_context,
+            output_scale=float(job.get("output_scale") or 1.0),
         )
         job["analysis"] = {
             "inspection": analysis["inspection"],
@@ -2282,10 +2356,16 @@ async def _run_cad_agent_job(
             )
             ctx_lines = _format_cad_context_note_lines(cad_context)
             ctx_block = ("\n" + "\n".join(ctx_lines)) if ctx_lines else ""
+            scale_block = _format_output_scale_section(
+                float(job.get("output_scale") or 1.0),
+                (analysis.get("inspection") or {}).get("extents_mm"),
+            )
+            scale_section = f"{scale_block}\n" if scale_block else ""
             return (
                 f"Execute OrbitScan Studio's generic Scan-to-CAD-to-Print pipeline on scan '{analysis['mesh_path']}' "
                 f"(session '{scan_id}', target material: {material or 'PETG'}, chosen CAD adapter: '{cad_adapter}')."
                 f"{ref_photos_line}\n\n"
+                f"{scale_section}"
                 f"IMPORTANT — Allowed Bash Commands (Security Sandbox):\n"
                 f"- Permitted Bash prefixes are ONLY: {adapter_cli_list}.\n"
                 f"- Run ONE direct command per Bash call with full paths. NEVER use `cd`, `ls`, pipes (`|`), command chaining (`&&`, `||`, `;`), or redirects — they are denied by the sandbox.\n"
@@ -2703,6 +2783,12 @@ async def _run_cad_agent_job(
         scan_views = ensure_within_dir(SCANS_DIR, out_dir / SCAN_VIEWS_PNG)
         scan_sections = ensure_within_dir(SCANS_DIR, out_dir / SCAN_SECTIONS_PNG)
         eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
+        output_scale = float(job.get("output_scale") or 1.0)
+        scaled_eval_scan = (
+            await asyncio.to_thread(_prepare_scaled_eval_scan, eval_scan, job_dir, output_scale)
+            if abs(output_scale - 1.0) > 1e-4
+            else eval_scan
+        )
 
         relief_out = ensure_within_dir(job_dir, job_dir / FACE_RELIEF_PNG)
         relief_sheet, relief_err = await asyncio.to_thread(_maybe_render_face_relief_sheet, eval_scan, relief_out)
@@ -2825,7 +2911,7 @@ async def _run_cad_agent_job(
                 candidate = ensure_within_dir(job_dir, raw_rebuilt)
                 job["stage"] = "deviation_audit"
                 job["latest_activity"] = f"Comparing attempt {attempt}/{eff_max_attempts} with the scan…"
-                check = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(candidate))
+                check = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, candidate, output_scale)
             except Exception as exec_exc:
                 last_err = exec_exc
                 retry_reason = "compiler"
@@ -2859,13 +2945,13 @@ async def _run_cad_agent_job(
             )
             if not passed and (worth_another_try or needs_guaranteed_fine_detail) and attempt < eff_max_attempts:
                 comparison = ensure_within_dir(job_dir, job_dir / f"attempt{attempt}_vs_scan.png")
-                await asyncio.to_thread(render_scan_vs_cad, eval_scan, candidate, comparison)
+                await asyncio.to_thread(render_scan_vs_cad, scaled_eval_scan, candidate, comparison)
                 try:
                     if comparison.is_file() and not comparison.is_symlink() and comparison.stat().st_size > 0:
                         shutil.copy2(str(comparison), str(ensure_within_dir(job_dir, job_dir / "cad_vs_scan_views.png")))
                 except Exception:
                     pass
-                feedback = await asyncio.to_thread(describe_mismatch, eval_scan, candidate, check)
+                feedback = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, candidate, check)
                 if best_p95 <= 2.0:
                     ref_script = best_script if (best is not None and p95 > best[0] and best_script) else script
                     user_prompt = _build_fine_detail_refinement_prompt(
@@ -3015,6 +3101,7 @@ async def _run_resumed_cad_agent_job(
             cad_context=cad_context,
             resume_notes=resume_notes,
             include_scan_photos=include_scan_photos,
+            output_scale=float(job.get("output_scale") or 1.0),
         )
         resume_num = int(job.get("resume_count") or 1)
         (job_dir / f"resume_prompt_{resume_num}.md").write_text(resume_prompt, encoding="utf-8")
@@ -3262,6 +3349,12 @@ async def _run_resumed_cad_agent_job(
         job["progress"] = 0.45
         code_lang_desc, sys_prompt, lang_hints = await _build_direct_cad_system_prompt(cad_adapter)
         eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
+        output_scale = float(job.get("output_scale") or 1.0)
+        scaled_eval_scan = (
+            await asyncio.to_thread(_prepare_scaled_eval_scan, eval_scan, job_dir, output_scale)
+            if abs(output_scale - 1.0) > 1e-4
+            else eval_scan
+        )
 
         handoff_file = out_dir / "agent_handoff.md"
         raw_handoff_text = (
@@ -3294,8 +3387,8 @@ async def _run_resumed_cad_agent_job(
         existing_stl = job_dir / "rebuilt_cad_mm.stl"
         if existing_stl.is_file() and not existing_stl.is_symlink() and existing_stl.stat().st_size > 0:
             try:
-                base_check = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(existing_stl))
-                baseline_feedback = await asyncio.to_thread(describe_mismatch, eval_scan, existing_stl, base_check)
+                base_check = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, existing_stl, output_scale)
+                baseline_feedback = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, existing_stl, base_check)
                 seed_dir = job_dir / "attempts" / f"resume{resume_num}_baseline"
                 await asyncio.to_thread(_copy_cad_outputs, job_dir, seed_dir)
                 best = (float(base_check["p95_mm"]), 0, seed_dir)
@@ -3438,7 +3531,7 @@ async def _run_resumed_cad_agent_job(
                     raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
                 candidate = ensure_within_dir(job_dir, raw_rebuilt)
                 job["stage"] = "deviation_audit"
-                check = await asyncio.to_thread(compare_cad_to_scan, str(eval_scan), str(candidate))
+                check = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, candidate, output_scale)
             except Exception as exec_exc:
                 last_err = exec_exc
                 retry_reason = "compiler"
@@ -3476,12 +3569,12 @@ async def _run_resumed_cad_agent_job(
             if not passed and (worth_another_try or needs_guaranteed_fine_detail) and attempt < eff_max_attempts:
                 attempt_cmp = ensure_within_dir(job_dir, job_dir / f"resume{resume_num}_attempt{attempt}_vs_scan.png")
                 try:
-                    await asyncio.to_thread(render_scan_vs_cad, eval_scan, candidate, attempt_cmp)
+                    await asyncio.to_thread(render_scan_vs_cad, scaled_eval_scan, candidate, attempt_cmp)
                     if attempt_cmp.is_file() and not attempt_cmp.is_symlink() and attempt_cmp.stat().st_size > 0:
                         shutil.copy2(str(attempt_cmp), str(ensure_within_dir(job_dir, job_dir / "cad_vs_scan_views.png")))
                 except Exception:
                     pass
-                feedback = await asyncio.to_thread(describe_mismatch, eval_scan, candidate, check)
+                feedback = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, candidate, check)
                 if best_p95 <= 2.0:
                     ref_script = best_script if (best is not None and p95 > best[0] and best_script) else script
                     user_prompt = _build_fine_detail_refinement_prompt(
