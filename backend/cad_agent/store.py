@@ -21,7 +21,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
-from backend.cad_adapters import ADAPTER_SPECS
+from backend.cad_adapters import ADAPTER_SPECS, resolve_default_cad_adapter
 from backend.job_runner import heavy_job_runner, is_process_alive
 from backend.part_models import pick_part_model
 from backend.security import ensure_within_dir, get_api_token
@@ -116,11 +116,14 @@ def build_cad_job_ws_payload(job: Dict[str, Any]) -> Dict[str, Any]:
             except (TypeError, ValueError):
                 last_act_age = None
 
+    from backend.cad_agent.diagnostics import compute_job_ui_state
+
     return {
         "type": "cad_job_updated",
         "scan_id": scan_id,
         "job_id": job_id,
         "status": status,
+        "ui_state": compute_job_ui_state(job),
         "stage": stage,
         "queue_position": queue_pos,
         "process_alive": bool(job.get("process_alive", False)),
@@ -480,17 +483,28 @@ def _config_path() -> Path:
 
 
 def _load_raw_config() -> Dict[str, Any]:
-    from backend.cad_agent.providers import PROVIDER_SPECS, _sanitize_recent_models
+    from backend.cad_agent.providers import (
+        PROVIDER_SPECS,
+        _parse_auto_fallback_max_usd,
+        _sanitize_auto_fallback_allowlist,
+        _sanitize_recent_models,
+        _validate_provider_url,
+    )
 
     cfg_path = _config_path()
+    default_adapter = resolve_default_cad_adapter()
     default_cfg: Dict[str, Any] = {
         "ai_provider": "external_agent",
         "model": PROVIDER_SPECS["external_agent"].default_model,
         "base_url": "",
         "api_key": "",
-        "cad_adapter": "solidcraft",
+        "provider_credentials": {},
+        "cad_adapter": default_adapter,
         "cad_settings": {},
         "recent_models": {},
+        "allow_auto_fallback": False,
+        "auto_fallback_allowlist": [],
+        "auto_fallback_max_usd": 1.0,
     }
     if not cfg_path.is_file():
         return default_cfg
@@ -501,11 +515,55 @@ def _load_raw_config() -> Dict[str, Any]:
             merged.update(loaded)
             if merged.get("ai_provider") not in PROVIDER_SPECS:
                 merged["ai_provider"] = "external_agent"
-            if merged.get("cad_adapter") not in ADAPTER_SPECS:
-                merged["cad_adapter"] = "solidcraft"
+            raw_adapter = str(merged.get("cad_adapter") or "").strip().lower()
+            if not raw_adapter or raw_adapter == "auto" or raw_adapter not in ADAPTER_SPECS:
+                merged["cad_adapter"] = resolve_default_cad_adapter(cad_settings=merged.get("cad_settings") if isinstance(merged.get("cad_settings"), dict) else None)
+            else:
+                merged["cad_adapter"] = raw_adapter
             if not isinstance(merged.get("cad_settings"), dict):
                 merged["cad_settings"] = {}
             merged["recent_models"] = _sanitize_recent_models(merged.get("recent_models"))
+            merged["allow_auto_fallback"] = merged.get("allow_auto_fallback") is True
+            merged["auto_fallback_allowlist"] = _sanitize_auto_fallback_allowlist(
+                merged.get("auto_fallback_allowlist"),
+                strict=False,
+            )
+            try:
+                merged["auto_fallback_max_usd"] = _parse_auto_fallback_max_usd(
+                    merged.get("auto_fallback_max_usd", 1.0)
+                )
+            except ValueError:
+                merged["auto_fallback_max_usd"] = 1.0
+            raw_creds = merged.get("provider_credentials")
+            clean_creds: Dict[str, Dict[str, str]] = {}
+            if isinstance(raw_creds, dict):
+                for k, v in raw_creds.items():
+                    pid = str(k or "").strip().lower()
+                    if pid not in PROVIDER_SPECS:
+                        continue
+                    # Only accept host-bound {"api_key": ..., "base_url": ...} dicts;
+                    # ignore legacy bare strings so an unbound key can never leak to another host.
+                    if isinstance(v, dict):
+                        ckey = str(v.get("api_key") or "").strip()
+                        curl_raw = str(v.get("base_url") or "").strip()
+                        if ckey and curl_raw:
+                            try:
+                                c_valid_url = _validate_provider_url(pid, curl_raw)
+                            except ValueError:
+                                continue
+                            if c_valid_url:
+                                clean_creds[pid] = {"api_key": ckey, "base_url": c_valid_url}
+            # Seed current active provider's saved key bound to its validated active base_url if missing
+            cur_pid = str(merged.get("ai_provider") or "").strip().lower()
+            cur_key = str(merged.get("api_key") or "").strip()
+            if cur_pid in PROVIDER_SPECS and cur_key and cur_pid not in clean_creds:
+                try:
+                    cur_valid_url = _validate_provider_url(cur_pid, str(merged.get("base_url") or ""))
+                except ValueError:
+                    cur_valid_url = ""
+                if cur_valid_url:
+                    clean_creds[cur_pid] = {"api_key": cur_key, "base_url": cur_valid_url}
+            merged["provider_credentials"] = clean_creds
             return merged
     except Exception:
         pass

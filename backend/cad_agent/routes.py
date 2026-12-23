@@ -26,6 +26,7 @@ from backend.cad_adapters import (
     build_universal_mcp_config,
     detect_adapter_status,
     is_cad_code_exec_enabled,
+    resolve_default_cad_adapter,
     validate_cad_settings_http,
 )
 from backend.cad_vision import MAX_SCAN_PHOTOS, MIN_SCAN_PHOTOS
@@ -75,11 +76,14 @@ from backend.cad_agent.providers import (
     _find_ollama_bin,
     _find_opencode_bin,
     _find_t3_bin,
+    _parse_auto_fallback_max_usd,
     _parse_t3_model,
     _provider_adapter_compatibility,
+    _public_config_view,
     _record_recent_model,
     _resolve_resume_scan_photo_consent,
     _safe_cli_model_arg,
+    _sanitize_auto_fallback_allowlist,
     _sanitize_model_id,
     _sanitize_recent_models,
     _t3_subprocess_env,
@@ -132,6 +136,12 @@ async def api_cad_agent_status(scan_id: Optional[str] = None) -> Dict[str, Any]:
     return _build_status_payload(scan_id)
 
 
+@router.get("/config")
+async def api_cad_agent_get_config() -> Dict[str, Any]:
+    """Return the sanitized public CAD Agent configuration (zero raw API keys/secrets)."""
+    return _public_config_view(_load_raw_config())
+
+
 @router.post("/config", dependencies=[Depends(_require_cad_agent_mutation_gate)])
 async def api_cad_agent_save_config(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     # Strict allowlist for top-level config keys so no executable/path/command field can bypass HTTP validation
@@ -169,21 +179,71 @@ async def api_cad_agent_save_config(payload: Dict[str, Any] = Body(...)) -> Dict
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            # Security #146.5: if provider or base_url changes, clear stored key unless a fresh key is supplied now!
+            # Security #146.5 + host-bound credentials: if provider or base_url changes, clear stored key
+            # unless a fresh key is supplied now, and pop any saved entry for `ai_provider` bound to a different URL!
             provider_or_host_changed = (ai_provider != old_provider) or (validated_url != old_base_url)
             new_key_input = payload.get("api_key")
+            provider_creds = dict(cur.get("provider_credentials") or {})
+            existing_cred_entry = provider_creds.get(ai_provider)
+            existing_bound_url = (
+                str(existing_cred_entry.get("base_url") or "").strip().rstrip("/")
+                if isinstance(existing_cred_entry, dict)
+                else ""
+            )
             if payload.get("clear_api_key") is True:
                 eff_api_key = ""
+                provider_creds.pop(ai_provider, None)
             elif isinstance(new_key_input, str) and new_key_input.strip():
                 eff_api_key = new_key_input.strip()
+                provider_creds[ai_provider] = {"api_key": eff_api_key, "base_url": validated_url}
             elif provider_or_host_changed:
                 eff_api_key = ""
+                if validated_url != existing_bound_url:
+                    provider_creds.pop(ai_provider, None)
             else:
                 eff_api_key = str(cur.get("api_key") or "")
+                if eff_api_key:
+                    provider_creds[ai_provider] = {"api_key": eff_api_key, "base_url": validated_url}
 
-            cad_adapter = str(payload.get("cad_adapter") or cur["cad_adapter"]).strip().lower()
-            if cad_adapter not in ADAPTER_SPECS:
-                raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
+            raw_cad_adapter = payload.get("cad_adapter")
+            if raw_cad_adapter is None or str(raw_cad_adapter).strip() == "":
+                cad_adapter = str(cur["cad_adapter"]).strip().lower()
+            elif str(raw_cad_adapter).strip().lower() == "auto":
+                cad_adapter = resolve_default_cad_adapter(cad_settings=dict(cur.get("cad_settings") or {}))
+            else:
+                cad_adapter = str(raw_cad_adapter).strip().lower()
+                if cad_adapter not in ADAPTER_SPECS:
+                    raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
+
+            if "allow_auto_fallback" in payload:
+                raw_af = payload.get("allow_auto_fallback")
+                if not isinstance(raw_af, bool):
+                    raise HTTPException(status_code=400, detail="allow_auto_fallback must be a boolean")
+                allow_auto_fallback = raw_af
+            else:
+                allow_auto_fallback = cur.get("allow_auto_fallback") is True
+
+            if "auto_fallback_allowlist" in payload:
+                try:
+                    auto_fallback_allowlist = _sanitize_auto_fallback_allowlist(
+                        payload.get("auto_fallback_allowlist"),
+                        strict=True,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                auto_fallback_allowlist = _sanitize_auto_fallback_allowlist(
+                    cur.get("auto_fallback_allowlist"),
+                    strict=False,
+                )
+
+            if "auto_fallback_max_usd" in payload:
+                try:
+                    auto_fallback_max_usd = _parse_auto_fallback_max_usd(payload.get("auto_fallback_max_usd"))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                auto_fallback_max_usd = float(cur.get("auto_fallback_max_usd", 1.0))
 
             if "cad_settings" in payload:
                 try:
@@ -206,10 +266,14 @@ async def api_cad_agent_save_config(payload: Dict[str, Any] = Body(...)) -> Dict
                 "model": model,
                 "base_url": validated_url,
                 "api_key": eff_api_key,
+                "provider_credentials": provider_creds,
                 "cad_adapter": cad_adapter,
                 "cad_settings": merged_cad_settings,
                 "allow_local_agent_exec": bool(cur.get("allow_local_agent_exec", False)),
                 "recent_models": recent_models,
+                "allow_auto_fallback": allow_auto_fallback,
+                "auto_fallback_allowlist": auto_fallback_allowlist,
+                "auto_fallback_max_usd": auto_fallback_max_usd,
             }
             _write_config_atomic_0600(new_cfg)
 
@@ -487,9 +551,17 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
     supplied_key = str(payload.get("api_key") or "").strip()
     eff_key = supplied_key or (str(cur.get("api_key") or "") if same_target else "")
 
-    cad_adapter = str(payload.get("cad_adapter") or cur["cad_adapter"]).strip().lower()
-    if cad_adapter not in ADAPTER_SPECS:
-        raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
+    raw_req_adapter = str(payload.get("cad_adapter") or "").strip().lower()
+    if raw_req_adapter == "auto":
+        cad_adapter = resolve_default_cad_adapter(cad_settings=dict(cur.get("cad_settings") or {}))
+    elif raw_req_adapter:
+        if raw_req_adapter not in ADAPTER_SPECS:
+            raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{raw_req_adapter}'")
+        cad_adapter = raw_req_adapter
+    else:
+        cad_adapter = str(cur["cad_adapter"]).strip().lower()
+        if cad_adapter not in ADAPTER_SPECS:
+            cad_adapter = resolve_default_cad_adapter(cad_settings=dict(cur.get("cad_settings") or {}))
 
     if "cad_settings" in payload:
         try:
@@ -1087,9 +1159,17 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
     base_url = cur.get("base_url") if ai_provider == cur["ai_provider"] else p_spec.default_base_url
     api_key = str(cur.get("api_key") or "") if ai_provider == cur["ai_provider"] else ""
 
-    cad_adapter = str(payload.get("cad_adapter") or cur["cad_adapter"]).strip().lower()
-    if cad_adapter not in ADAPTER_SPECS:
-        raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{cad_adapter}'")
+    raw_req_adapter = str(payload.get("cad_adapter") or "").strip().lower()
+    if raw_req_adapter == "auto":
+        cad_adapter = resolve_default_cad_adapter(cad_settings=dict(cur.get("cad_settings") or {}))
+    elif raw_req_adapter:
+        if raw_req_adapter not in ADAPTER_SPECS:
+            raise HTTPException(status_code=400, detail=f"Unknown cad_adapter '{raw_req_adapter}'")
+        cad_adapter = raw_req_adapter
+    else:
+        cad_adapter = str(cur["cad_adapter"]).strip().lower()
+        if cad_adapter not in ADAPTER_SPECS:
+            cad_adapter = resolve_default_cad_adapter(cad_settings=dict(cur.get("cad_settings") or {}))
 
     compat_ok, compat_msg = _provider_adapter_compatibility(ai_provider, cad_adapter, dict(cur.get("cad_settings") or {}))
     if not compat_ok:
@@ -1177,6 +1257,10 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "can_resume": False,
         "resume_count": 0,
         "model_history": [],
+        "auto_fallback_attempts": 0,
+        "auto_fallback_history": [],
+        "usage_telemetry": None,
+        "dfam_summary": None,
         "failure_guidance": None,
         "log": [f"Started Mesh-to-CAD job {job_id} for '{part_name}' ({ai_provider} / {cad_adapter})."],
         "analysis": None,
@@ -1221,7 +1305,7 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         ),
         task_name=f"orbitscan-cad-agent-{job_id}",
     )
-    return {"ok": True, "job_id": job_id, "job": job}
+    return {"ok": True, "job_id": job_id, "job": _enrich_job_live_timings(job)}
 
 
 @router.get("/jobs", response_model=JobListResponse, response_model_exclude_unset=True)
@@ -1273,7 +1357,7 @@ async def api_cad_agent_job_reply(job_id: str, payload: Dict[str, Any] = Body(..
     job["status"] = "running"
     job["pending_question"] = None
     job["log"].append(f"[User Reply] {message[:200]}")
-    return {"ok": True, "job": job}
+    return {"ok": True, "job": _enrich_job_live_timings(job)}
 
 
 @router.post(
@@ -1577,7 +1661,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             "revision": revision_num,
             "markup_report": markup_report,
             "change_prompt": change_prompt,
-            "job": job,
+            "job": _enrich_job_live_timings(job),
         }
 
     # 2. Direct CLI agents (Claude Code / OpenCode)
@@ -1664,7 +1748,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 "revision": revision_num,
                 "markup_report": markup_report,
                 "change_prompt": change_prompt,
-                "job": job,
+                "job": _enrich_job_live_timings(job),
             }
 
     # 3. Direct Cloud / Local AI model APIs (Google Gemini, Anthropic, OpenAI, OpenRouter, Ollama, LM Studio, etc.)
@@ -1726,7 +1810,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             "revision": revision_num,
             "markup_report": markup_report,
             "change_prompt": change_prompt,
-            "job": job,
+            "job": _enrich_job_live_timings(job),
         }
 
     # 4. External MCP Agent / manual handoff fallback (queues revision for MCP pickup)
@@ -1783,7 +1867,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         "revision": revision_num,
         "markup_report": markup_report,
         "change_prompt": change_prompt,
-        "job": job,
+        "job": _enrich_job_live_timings(job),
     }
 
 
@@ -1992,7 +2076,7 @@ async def api_cad_agent_job_resume(
         "ai_provider": new_provider,
         "model": new_model,
         "resume_count": resume_count,
-        "job": job,
+        "job": _enrich_job_live_timings(job),
     }
 
 
@@ -2025,7 +2109,7 @@ async def api_cad_agent_job_cancel(job_id: str) -> Dict[str, Any]:
         pgid_or_pid = int(job.get("pgid") or job.get("pid"))
         await asyncio.to_thread(process_launcher.terminate_process_group, pgid_or_pid, 2.0)
     emit_cad_job_updated(job, force=True)
-    return {"ok": True, "job": job}
+    return {"ok": True, "job": _enrich_job_live_timings(job)}
 
 
 @router.get("/jobs/{job_id}/artifacts/{filename}")

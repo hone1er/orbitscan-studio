@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import shutil
 import time
@@ -37,6 +38,7 @@ from backend.cad_agent.diagnostics import (
     _detect_usage_limit,
     _extract_http_error_snippet,
     _raise_for_ai_response_status,
+    _record_provider_call_usage,
 )
 
 OLLAMA_FIXED_URL = "http://127.0.0.1:11434"
@@ -458,9 +460,282 @@ ALLOWED_CONFIG_POST_KEYS = frozenset({
     "clear_api_key",
     "cad_adapter",
     "cad_settings",
+    "allow_auto_fallback",
+    "auto_fallback_allowlist",
+    "auto_fallback_max_usd",
 })
 
 ALLOWED_RESUME_POST_KEYS = frozenset({"ai_provider", "model", "notes", "include_scan_photos"})
+
+PROVIDER_TRUST_BOUNDARIES = ("local", "cloud", "host_cli")
+_LOCAL_BOUNDARY_PROVIDERS = frozenset({"ollama", "lmstudio", "llamacpp_vllm"})
+_HOST_CLI_BOUNDARY_PROVIDERS = frozenset({"claude_code", "opencode", "t3_code"})
+_AUTO_FALLBACK_MAX_ALLOWLIST_ENTRIES = 8
+_AUTO_FALLBACK_MAX_USD_CAP = 100.0
+_AUTO_FALLBACK_MAX_ATTEMPTS = 1
+
+
+def provider_trust_boundary(provider_id: str) -> str:
+    """Classify a provider strictly into ``'local'``, ``'cloud'``, ``'host_cli'``, or ``'external'``."""
+    pid = str(provider_id or "").strip().lower()
+    if pid in _LOCAL_BOUNDARY_PROVIDERS:
+        return "local"
+    if pid in _HOST_CLI_BOUNDARY_PROVIDERS:
+        return "host_cli"
+    spec = PROVIDER_SPECS.get(pid)
+    if spec is not None and spec.kind == "cloud":
+        return "cloud"
+    return "external"
+
+
+def _sanitize_auto_fallback_allowlist(raw: Any, *, strict: bool = True) -> list[Dict[str, str]]:
+    """Validate and normalize an ordered ``auto_fallback_allowlist`` of ``{provider, model}`` dicts."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        if strict:
+            raise ValueError("auto_fallback_allowlist must be a list of {provider, model} objects")
+        return []
+    if strict and len(raw) > _AUTO_FALLBACK_MAX_ALLOWLIST_ENTRIES:
+        raise ValueError(
+            f"auto_fallback_allowlist supports at most {_AUTO_FALLBACK_MAX_ALLOWLIST_ENTRIES} entries"
+        )
+    out: list[Dict[str, str]] = []
+    seen: set[Tuple[str, str]] = set()
+    for item in raw[:_AUTO_FALLBACK_MAX_ALLOWLIST_ENTRIES]:
+        if not isinstance(item, dict):
+            if strict:
+                raise ValueError("Each auto_fallback_allowlist entry must be a {provider, model} object")
+            continue
+        extra_keys = set(item.keys()) - {"provider", "model"}
+        if extra_keys:
+            if strict:
+                raise ValueError(
+                    f"Unsupported field(s) in auto_fallback_allowlist entry: {', '.join(sorted(str(k) for k in extra_keys))}"
+                )
+            continue
+        pid = str(item.get("provider") or "").strip().lower()
+        if pid not in PROVIDER_SPECS or pid == "external_agent":
+            if strict:
+                raise ValueError(f"Unsupported provider '{pid}' in auto_fallback_allowlist")
+            continue
+        raw_model = str(item.get("model") or "").strip()
+        model_id = _sanitize_model_id(raw_model) if raw_model else PROVIDER_SPECS[pid].default_model
+        if not model_id or model_id.startswith("-"):
+            if strict:
+                raise ValueError(f"Invalid model '{raw_model}' for provider '{pid}' in auto_fallback_allowlist")
+            continue
+        pair = (pid, model_id)
+        if pair in seen:
+            continue
+        seen.add(pair)
+        out.append({"provider": pid, "model": model_id})
+    return out
+
+
+def _parse_auto_fallback_max_usd(raw: Any) -> float:
+    """Validate ``auto_fallback_max_usd`` as a finite float in ``[0.0, 100.0]``."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("auto_fallback_max_usd must be a finite number between 0.0 and 100.0")
+    val = float(raw)
+    if not math.isfinite(val) or val < 0.0 or val > _AUTO_FALLBACK_MAX_USD_CAP:
+        raise ValueError(f"auto_fallback_max_usd must be between 0.0 and {_AUTO_FALLBACK_MAX_USD_CAP}")
+    return round(val, 4)
+
+
+def _resolve_provider_saved_credential(cfg: Dict[str, Any], target_provider: str) -> Tuple[str, str]:
+    """Resolve ONLY the target provider's own host-bound ``(api_key, bound_base_url)``.
+
+    NEVER forwards another provider's key and NEVER returns a legacy unbound bare-string
+    credential against a default/different host.
+    """
+    target_pid = str(target_provider or "").strip().lower()
+    spec = PROVIDER_SPECS.get(target_pid)
+    if spec is None:
+        return "", ""
+    if not spec.requires_api_key:
+        try:
+            return "", _resolve_provider_saved_base_url(cfg, target_pid)
+        except ValueError:
+            return "", ""
+
+    creds = cfg.get("provider_credentials")
+    if isinstance(creds, dict):
+        saved = creds.get(target_pid)
+        if isinstance(saved, dict):
+            ckey = str(saved.get("api_key") or "").strip()
+            curl_raw = str(saved.get("base_url") or "").strip()
+            if ckey and curl_raw:
+                try:
+                    bound_url = _validate_provider_url(target_pid, curl_raw)
+                except ValueError:
+                    return "", ""
+                if bound_url:
+                    return ckey, bound_url
+        # Legacy bare strings in provider_credentials have no bound base_url: refuse to use them!
+
+    active_pid = str(cfg.get("ai_provider") or "").strip().lower()
+    if target_pid == active_pid:
+        active_key = str(cfg.get("api_key") or "").strip()
+        if active_key:
+            try:
+                bound_url = _validate_provider_url(target_pid, str(cfg.get("base_url") or ""))
+            except ValueError:
+                return "", ""
+            if bound_url:
+                return active_key, bound_url
+    return "", ""
+
+
+def _resolve_provider_saved_base_url(cfg: Dict[str, Any], target_provider: str) -> str:
+    """Resolve ONLY the target provider's own host-bound or default base URL — NEVER forward another provider's host."""
+    target_pid = str(target_provider or "").strip().lower()
+    spec = PROVIDER_SPECS.get(target_pid)
+    if spec is None:
+        return ""
+    creds = cfg.get("provider_credentials")
+    if isinstance(creds, dict):
+        saved = creds.get(target_pid)
+        if isinstance(saved, dict):
+            curl_raw = str(saved.get("base_url") or "").strip()
+            if curl_raw:
+                return _validate_provider_url(target_pid, curl_raw)
+    active_pid = str(cfg.get("ai_provider") or "").strip().lower()
+    if target_pid == active_pid:
+        return _validate_provider_url(target_pid, str(cfg.get("base_url") or ""))
+    return _validate_provider_url(target_pid, spec.default_base_url)
+
+
+def select_auto_fallback_target(
+    job: Dict[str, Any],
+    cfg: Dict[str, Any],
+    *,
+    source_provider: str,
+    source_model: str,
+    cad_adapter: str,
+    cad_settings: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Select the first eligible guarded auto-fallback target, or ``(None, rejection_reason)``.
+
+    Enforces ALL hard security & cost invariants:
+    1. Opt-in only (``allow_auto_fallback is True``; OFF by default).
+    2. Cap at 1 automatic fallback per job (``auto_fallback_attempts < 1``).
+    3. Spend cap guard (accumulated ``usage_telemetry.cost_usd`` < ``auto_fallback_max_usd``;
+       fails closed with ``spend_cap_unverifiable`` when paid cloud calls > 0 have ``cost_usd=None``).
+    4. Strict trust-boundary preservation (``local``, ``cloud``, ``host_cli`` NEVER crossed).
+    5. Configured-only targets with strict per-provider host-bound credential isolation + adapter compatibility.
+    6. Fresh fail-closed per-target scan-photo consent via ``_resolve_resume_scan_photo_consent``.
+    """
+    if cfg.get("allow_auto_fallback") is not True:
+        return None, "auto_fallback_disabled"
+
+    attempts = int(job.get("auto_fallback_attempts") or 0)
+    if attempts >= _AUTO_FALLBACK_MAX_ATTEMPTS:
+        return None, "auto_fallback_cap_reached"
+
+    src_pid = str(source_provider or "").strip().lower()
+    src_model = str(source_model or "").strip()
+    src_boundary = provider_trust_boundary(src_pid)
+    if src_boundary not in PROVIDER_TRUST_BOUNDARIES:
+        return None, "source_boundary_not_eligible"
+
+    try:
+        max_usd = _parse_auto_fallback_max_usd(cfg.get("auto_fallback_max_usd", 1.0))
+    except ValueError:
+        max_usd = 1.0
+
+    telemetry = job.get("usage_telemetry") if isinstance(job.get("usage_telemetry"), dict) else {}
+    raw_cost = telemetry.get("cost_usd")
+    raw_calls = telemetry.get("calls")
+    billed_calls = int(raw_calls) if isinstance(raw_calls, int) and not isinstance(raw_calls, bool) and raw_calls > 0 else 0
+    cost_source = str(telemetry.get("cost_source") or "").strip().lower()
+    if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) and math.isfinite(float(raw_cost)):
+        if float(raw_cost) >= max_usd and src_boundary != "local":
+            return None, "spend_cap_exceeded"
+    elif src_boundary == "cloud" and billed_calls > 0 and (raw_cost is None or cost_source == "unavailable"):
+        return None, "spend_cap_unverifiable"
+    if src_boundary == "cloud" and max_usd <= 0.0:
+        return None, "spend_cap_exceeded"
+
+    allowlist = _sanitize_auto_fallback_allowlist(cfg.get("auto_fallback_allowlist"), strict=False)
+    if not allowlist:
+        return None, "empty_allowlist"
+
+    last_rejection = "no_eligible_target"
+    exec_enabled = is_cad_code_exec_enabled()
+    for entry in allowlist:
+        tgt_pid = entry["provider"]
+        tgt_model = entry["model"]
+        if tgt_pid == src_pid and tgt_model == src_model:
+            last_rejection = "same_provider_and_model"
+            continue
+        tgt_boundary = provider_trust_boundary(tgt_pid)
+        if tgt_boundary != src_boundary:
+            last_rejection = f"cross_boundary_rejected:{src_boundary}->{tgt_boundary}"
+            continue
+
+        spec = PROVIDER_SPECS.get(tgt_pid)
+        if spec is None:
+            continue
+
+        # Host CLI guard: requires local execution consent AND binary installed
+        if tgt_boundary == "host_cli":
+            if not exec_enabled:
+                last_rejection = "exec_consent_required"
+                continue
+            cli_bin = (
+                _find_claude_bin()
+                if tgt_pid == "claude_code"
+                else _find_opencode_bin()
+                if tgt_pid == "opencode"
+                else _find_t3_bin()
+            )
+            if not cli_bin:
+                last_rejection = f"cli_not_installed:{tgt_pid}"
+                continue
+
+        # Cloud guard: strictly target provider's OWN host-bound saved credential
+        tgt_api_key, bound_base_url = _resolve_provider_saved_credential(cfg, tgt_pid)
+        if spec.requires_api_key and (not tgt_api_key or not bound_base_url):
+            last_rejection = f"unconfigured_provider:{tgt_pid}"
+            continue
+
+        compat_ok, _compat_msg = _provider_adapter_compatibility(tgt_pid, cad_adapter, cad_settings)
+        if not compat_ok:
+            last_rejection = f"adapter_incompatible:{tgt_pid}"
+            continue
+
+        try:
+            tgt_base_url = _resolve_provider_saved_base_url(cfg, tgt_pid)
+        except ValueError:
+            last_rejection = f"invalid_base_url:{tgt_pid}"
+            continue
+
+        # Hard host-binding check: never send a credential to any URL other than its bound URL
+        if spec.requires_api_key and tgt_base_url != bound_base_url:
+            last_rejection = f"credential_host_mismatch:{tgt_pid}"
+            continue
+
+        allow_photos, consented_providers = _resolve_resume_scan_photo_consent(
+            job,
+            prev_provider=src_pid,
+            new_provider=tgt_pid,
+            raw_payload={},
+        )
+        return (
+            {
+                "provider": tgt_pid,
+                "model": tgt_model,
+                "base_url": tgt_base_url,
+                "api_key": tgt_api_key,
+                "trust_boundary": tgt_boundary,
+                "include_scan_photos": allow_photos,
+                "scan_photos_consented_providers": consented_providers,
+            },
+            "ok",
+        )
+
+    return None, last_rejection
 
 
 def _provider_is_local_only(provider_id: str) -> bool:
@@ -537,6 +812,12 @@ def _public_config_view(raw: Dict[str, Any]) -> Dict[str, Any]:
         "code_exec_enabled": is_cad_code_exec_enabled(),
         "code_exec_source": cad_code_exec_source(),
         "recent_models": _sanitize_recent_models(raw.get("recent_models")),
+        "allow_auto_fallback": raw.get("allow_auto_fallback") is True,
+        "auto_fallback_allowlist": _sanitize_auto_fallback_allowlist(
+            raw.get("auto_fallback_allowlist"),
+            strict=False,
+        ),
+        "auto_fallback_max_usd": float(raw.get("auto_fallback_max_usd", 1.0)),
     }
 
 
@@ -648,6 +929,7 @@ async def _call_ai_provider_for_cad_script(
         raise RuntimeError(f"API key is required for provider '{provider_id}'")
 
     img_attachments = _encode_image_attachments(image_paths)
+    t_call_start = time.monotonic()
 
     # The answer arrives in one piece, and thinking models can take over 5 minutes to correct a shape from pictures.
     timeout = httpx.Timeout(connect=15.0, read=600.0, write=30.0, pool=15.0)
@@ -679,6 +961,14 @@ async def _call_ai_provider_for_cad_script(
             )
             _raise_for_ai_response_status(resp, provider_id, model)
             data = resp.json()
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            _record_provider_call_usage(
+                provider_id=provider_id,
+                model=model,
+                input_tokens=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
+                output_tokens=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
+                elapsed_seconds=time.monotonic() - t_call_start,
+            )
             if data.get("stop_reason") == "max_tokens":
                 raise RuntimeError(
                     "Anthropic response was truncated (stop_reason=max_tokens); refusing to run incomplete CAD script."
@@ -694,6 +984,7 @@ async def _call_ai_provider_for_cad_script(
             # last until the connection drops. Then ask once more with little thinking. Models without this setting answer 400: ask them plainly.
             levels: list[Optional[str]] = ["low", None] if brief_thinking else [None, "low"]
             cands: list[Dict[str, Any]] = []
+            last_gemini_data: Dict[str, Any] = {}
             truncated = False
             for level in levels:
                 body: Dict[str, Any] = {
@@ -722,10 +1013,23 @@ async def _call_ai_provider_for_cad_script(
                     if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
                         continue
                 _raise_for_ai_response_status(resp, provider_id, model)
-                cands = resp.json().get("candidates") or []
+                last_gemini_data = resp.json() if isinstance(resp.json(), dict) else {}
+                cands = last_gemini_data.get("candidates") or []
                 truncated = bool(cands) and str(cands[0].get("finishReason") or "").upper() == "MAX_TOKENS"
                 if not truncated or level:
                     break
+            umeta = last_gemini_data.get("usageMetadata") if isinstance(last_gemini_data.get("usageMetadata"), dict) else {}
+            gem_in = umeta.get("promptTokenCount") if isinstance(umeta.get("promptTokenCount"), int) else None
+            gem_cand = umeta.get("candidatesTokenCount") if isinstance(umeta.get("candidatesTokenCount"), int) else None
+            gem_thoughts = umeta.get("thoughtsTokenCount") if isinstance(umeta.get("thoughtsTokenCount"), int) else 0
+            gem_out = (gem_cand + gem_thoughts) if gem_cand is not None else None
+            _record_provider_call_usage(
+                provider_id=provider_id,
+                model=model,
+                input_tokens=gem_in,
+                output_tokens=gem_out,
+                elapsed_seconds=time.monotonic() - t_call_start,
+            )
             if truncated:
                 raise RuntimeError(
                     "Google Gemini response was truncated (finishReason=MAX_TOKENS); refusing to run incomplete CAD script."
@@ -769,6 +1073,13 @@ async def _call_ai_provider_for_cad_script(
                     )
             _raise_for_ai_response_status(resp, provider_id, model)
             data = resp.json()
+            _record_provider_call_usage(
+                provider_id=provider_id,
+                model=model,
+                input_tokens=data.get("prompt_eval_count") if isinstance(data.get("prompt_eval_count"), int) else None,
+                output_tokens=data.get("eval_count") if isinstance(data.get("eval_count"), int) else None,
+                elapsed_seconds=time.monotonic() - t_call_start,
+            )
             if str(data.get("done_reason") or "").lower() == "length":
                 raise RuntimeError(
                     "Ollama response was truncated (done_reason=length); refusing to run incomplete CAD script."
@@ -815,6 +1126,14 @@ async def _call_ai_provider_for_cad_script(
                 )
         _raise_for_ai_response_status(resp, provider_id, model)
         data = resp.json()
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        _record_provider_call_usage(
+            provider_id=provider_id,
+            model=model,
+            input_tokens=usage.get("prompt_tokens") if isinstance(usage.get("prompt_tokens"), int) else None,
+            output_tokens=usage.get("completion_tokens") if isinstance(usage.get("completion_tokens"), int) else None,
+            elapsed_seconds=time.monotonic() - t_call_start,
+        )
         choices = data.get("choices") or []
         if choices and str(choices[0].get("finish_reason") or "").lower() == "length":
             raise RuntimeError(

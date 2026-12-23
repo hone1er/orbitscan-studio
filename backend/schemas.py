@@ -30,12 +30,17 @@ class JobResponse(BaseModel):
     status: str
     stage: Optional[str] = None
     ui_state: Optional[Union[str, Dict[str, Any]]] = None
+    capabilities: Optional[Dict[str, bool]] = None
     revision_count: int = 0
     handoff_reason: Optional[str] = None
     handoff_detail: Optional[str] = None
     failure_guidance: Optional[Dict[str, Any]] = None
     artifacts: List[Union[Dict[str, Any], str]] = Field(default_factory=list)
     deviation: Optional[Dict[str, Any]] = None
+    dfam_summary: Optional[Dict[str, Any]] = None
+    usage_telemetry: Optional[Dict[str, Any]] = None
+    auto_fallback_attempts: Optional[int] = None
+    auto_fallback_history: Optional[List[Dict[str, Any]]] = None
     process_alive: Optional[bool] = None
     elapsed_seconds: Optional[float] = None
     last_activity_age_seconds: Optional[float] = None

@@ -96,6 +96,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("GET", "/api/auth/devices", TIER_MASTER),
     RoutePolicy("DELETE", "/api/auth/devices/{device_id}", TIER_MASTER),
     RoutePolicy("PATCH", "/api/pairing/devices/{device_id}/capabilities", TIER_MASTER),
+    RoutePolicy("GET", "/api/cad-agent/config", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/config", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/models", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/execution-consent", TIER_MASTER),

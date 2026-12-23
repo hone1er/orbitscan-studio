@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import math
 import os
 import re
@@ -12,8 +13,10 @@ from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
+from backend.cad_adapters import cad_code_exec_source, is_cad_code_exec_enabled
 from backend.job_runner import heavy_job_runner
 from backend.cad_agent.store import (
+    SCANS_DIR,
     _ASCII_CTRL_RE,
     _config_path,
     _count_workspace_files,
@@ -130,6 +133,13 @@ def _collect_runtime_secret_literals() -> Tuple[str, ...]:
             cfg = _load_raw_config()
             if isinstance(cfg, dict):
                 _add(cfg.get("api_key"))
+                raw_creds = cfg.get("provider_credentials")
+                if isinstance(raw_creds, dict):
+                    for cred_val in raw_creds.values():
+                        if isinstance(cred_val, dict):
+                            _add(cred_val.get("api_key"))
+                        elif isinstance(cred_val, str):
+                            _add(cred_val)
     except Exception:
         pass
 
@@ -760,8 +770,460 @@ def _build_failure_guidance(
     )
 
 
+CANONICAL_UI_STATES = frozenset({
+    "queued",
+    "running",
+    "handoff_exec_consent",
+    "usage_limit_paused",
+    "failed_iteratable",
+    "failed_stopped",
+    "failed_setup",
+    "completed",
+})
+
+_LOCAL_FREE_PROVIDERS = frozenset({"ollama", "lmstudio", "llamacpp_vllm"})
+
+# Maintained static USD pricing table: model_prefix -> (input_usd_per_1m_tokens, output_usd_per_1m_tokens).
+# Unknown models or missing token counts MUST return (None, "unavailable") — never fabricate estimates.
+_MODEL_PRICING_USD_PER_MTOK: Tuple[Tuple[str, float, float], ...] = (
+    # Anthropic Claude
+    ("claude-opus-5", 15.0, 75.0),
+    ("claude-opus-4", 15.0, 75.0),
+    ("claude-sonnet-5", 3.0, 15.0),
+    ("claude-sonnet-4", 3.0, 15.0),
+    ("claude-3-7-sonnet", 3.0, 15.0),
+    ("claude-3-5-sonnet", 3.0, 15.0),
+    ("claude-haiku-5", 0.80, 4.0),
+    ("claude-haiku-4", 0.80, 4.0),
+    ("claude-3-5-haiku", 0.80, 4.0),
+    # OpenAI
+    ("gpt-4.1-mini", 0.40, 1.60),
+    ("gpt-4.1-nano", 0.10, 0.40),
+    ("gpt-4.1", 2.0, 8.0),
+    ("gpt-4o-mini", 0.15, 0.60),
+    ("gpt-4o", 2.50, 10.0),
+    ("o4-mini", 1.10, 4.40),
+    ("o3-mini", 1.10, 4.40),
+    ("o3", 2.0, 8.0),
+    # Google Gemini
+    ("gemini-2.5-pro", 1.25, 10.0),
+    ("gemini-2.5-flash", 0.15, 0.60),
+    ("gemini-2.0-flash", 0.10, 0.40),
+)
+
+_ACTIVE_USAGE_SINK: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
+    "orbitscan_cad_usage_sink",
+    default=None,
+)
+
+
+def _record_provider_call_usage(
+    *,
+    provider_id: str,
+    model: str,
+    input_tokens: Optional[int],
+    output_tokens: Optional[int],
+    elapsed_seconds: float,
+) -> None:
+    """Push real token/latency measurements from a provider HTTP call into the active job sink."""
+    sink = _ACTIVE_USAGE_SINK.get()
+    if sink is None:
+        return
+    sink["provider_id"] = provider_id
+    sink["model"] = model
+    sink["input_tokens"] = input_tokens
+    sink["output_tokens"] = output_tokens
+    sink["elapsed_seconds"] = max(0.0, float(elapsed_seconds))
+    sink["recorded"] = True
+
+
+def estimate_usage_cost(
+    provider_id: str,
+    model: str,
+    input_tokens: Optional[int],
+    output_tokens: Optional[int],
+) -> Tuple[Optional[float], str]:
+    """Return ``(cost_usd, cost_source)`` without ever fabricating estimates.
+
+    - Local providers (``ollama``, ``lmstudio``, ``llamacpp_vllm``) -> ``(0.0, "local_free")``
+    - Known cloud provider model with real token counts -> ``(round(usd, 6), "estimated_usd")``
+    - Missing token counts OR unknown/custom model rate -> ``(None, "unavailable")``
+    """
+    pid = str(provider_id or "").strip().lower()
+    if pid in _LOCAL_FREE_PROVIDERS:
+        return 0.0, "local_free"
+
+    if (
+        input_tokens is None
+        or output_tokens is None
+        or isinstance(input_tokens, bool)
+        or isinstance(output_tokens, bool)
+        or input_tokens < 0
+        or output_tokens < 0
+    ):
+        return None, "unavailable"
+
+    # Only compute static rates for first-party cloud providers where pricing is well-defined
+    if pid not in ("anthropic", "openai", "google_gemini"):
+        return None, "unavailable"
+
+    norm_model = str(model or "").strip().lower()
+    if norm_model.startswith("models/"):
+        norm_model = norm_model[len("models/"):]
+    for prefix, in_rate, out_rate in _MODEL_PRICING_USD_PER_MTOK:
+        if norm_model == prefix or norm_model.startswith(prefix + "-") or norm_model.startswith(prefix + "."):
+            usd = (float(input_tokens) * in_rate + float(output_tokens) * out_rate) / 1_000_000.0
+            return round(usd, 6), "estimated_usd"
+    return None, "unavailable"
+
+
+def record_job_usage_telemetry(
+    job: Dict[str, Any],
+    *,
+    provider_id: str,
+    model: str,
+    input_tokens: Optional[int] = None,
+    output_tokens: Optional[int] = None,
+    elapsed_seconds: Optional[float] = None,
+    reported_cost_usd: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Accumulate real token counts, latency, and honest USD cost telemetry onto ``job['usage_telemetry']``."""
+    prev = job.get("usage_telemetry") if isinstance(job.get("usage_telemetry"), dict) else {}
+    in_tok = int(input_tokens) if isinstance(input_tokens, int) and not isinstance(input_tokens, bool) and input_tokens >= 0 else None
+    out_tok = int(output_tokens) if isinstance(output_tokens, int) and not isinstance(output_tokens, bool) and output_tokens >= 0 else None
+
+    if reported_cost_usd is not None and not isinstance(reported_cost_usd, bool):
+        try:
+            rep_f = float(reported_cost_usd)
+            if math.isfinite(rep_f) and rep_f >= 0.0:
+                call_cost: Optional[float] = round(rep_f, 6)
+                call_source = "estimated_usd"
+            else:
+                call_cost, call_source = estimate_usage_cost(provider_id, model, in_tok, out_tok)
+        except (TypeError, ValueError):
+            call_cost, call_source = estimate_usage_cost(provider_id, model, in_tok, out_tok)
+    else:
+        call_cost, call_source = estimate_usage_cost(provider_id, model, in_tok, out_tok)
+
+    prev_calls = int(prev.get("calls") or 0)
+    prev_in = prev.get("input_tokens")
+    prev_out = prev.get("output_tokens")
+    prev_elapsed = float(prev.get("elapsed_seconds") or 0.0)
+    prev_cost = prev.get("cost_usd")
+    prev_source = str(prev.get("cost_source") or "")
+
+    # Accumulate tokens cleanly (stay None if never observed)
+    if in_tok is not None:
+        acc_in: Optional[int] = (int(prev_in) if isinstance(prev_in, int) else 0) + in_tok
+    else:
+        acc_in = int(prev_in) if isinstance(prev_in, int) else None
+
+    if out_tok is not None:
+        acc_out: Optional[int] = (int(prev_out) if isinstance(prev_out, int) else 0) + out_tok
+    else:
+        acc_out = int(prev_out) if isinstance(prev_out, int) else None
+
+    acc_total: Optional[int] = (acc_in + acc_out) if (acc_in is not None and acc_out is not None) else None
+
+    add_elapsed = 0.0
+    if elapsed_seconds is not None and not isinstance(elapsed_seconds, bool):
+        try:
+            ef = float(elapsed_seconds)
+            if math.isfinite(ef) and ef > 0.0:
+                add_elapsed = ef
+        except (TypeError, ValueError):
+            pass
+    acc_elapsed = round(prev_elapsed + add_elapsed, 3)
+
+    # Accumulate cost honestly: never fabricate a sum if any paid call has unavailable cost
+    if prev_calls == 0:
+        acc_cost = call_cost
+        acc_source = call_source
+    elif prev_source == "unavailable" or call_source == "unavailable":
+        acc_cost = None
+        acc_source = "unavailable"
+    elif prev_source == "local_free" and call_source == "local_free":
+        acc_cost = 0.0
+        acc_source = "local_free"
+    else:
+        acc_cost = round(float(prev_cost or 0.0) + float(call_cost or 0.0), 6)
+        acc_source = "estimated_usd"
+
+    telemetry: Dict[str, Any] = {
+        "input_tokens": acc_in,
+        "output_tokens": acc_out,
+        "total_tokens": acc_total,
+        "elapsed_seconds": acc_elapsed,
+        "cost_usd": acc_cost,
+        "cost_source": acc_source,
+        "calls": prev_calls + 1,
+    }
+    job["usage_telemetry"] = telemetry
+    return telemetry
+
+
+def compute_preprint_dfam_summary(
+    stl_path: Optional[Path],
+    cad_qa: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Run a lightweight, fail-safe pre-print DFAM summary on a completed CAD STL mesh."""
+    if stl_path is None:
+        return None
+    p = Path(stl_path)
+    try:
+        if p.is_symlink() or not p.is_file() or p.stat().st_size <= 0:
+            return None
+    except OSError:
+        return None
+
+    try:
+        import numpy as np
+        import trimesh
+
+        loaded = trimesh.load(str(p), force="mesh")
+        if isinstance(loaded, trimesh.Scene):
+            loaded = loaded.dump(concatenate=True)
+        if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
+            return None
+
+        watertight = bool(loaded.is_watertight)
+        try:
+            components = len(loaded.split(only_watertight=False))
+        except Exception:
+            components = 1
+
+        if isinstance(cad_qa, dict) and cad_qa.get("non_manifold_edges") is not None:
+            non_manifold_edges = int(cad_qa.get("non_manifold_edges") or 0)
+        else:
+            edges_sorted = np.sort(loaded.edges, axis=1)
+            _, counts = np.unique(edges_sorted, axis=0, return_counts=True)
+            non_manifold_edges = int(np.sum(counts != 2))
+
+        total_area = max(float(loaded.area), 1e-6)
+        normals = np.asarray(loaded.face_normals, dtype=np.float64)
+        areas = np.asarray(loaded.area_faces, dtype=np.float64)
+        centers = np.asarray(loaded.triangles_center, dtype=np.float64)
+        z_min = float(loaded.bounds[0][2])
+
+        # Bottom bed contact area (faces near Z_min pointing downward)
+        bed_mask = (centers[:, 2] <= z_min + 0.35) & (normals[:, 2] < -0.7)
+        bed_contact_area_mm2 = round(float(np.sum(areas[bed_mask])), 2)
+
+        if isinstance(cad_qa, dict) and cad_qa.get("overhang_gt45_pct") is not None:
+            overhang_pct = round(float(cad_qa.get("overhang_gt45_pct") or 0.0), 2)
+        else:
+            oh_mask = (normals[:, 2] < -0.7071) & (centers[:, 2] > z_min + 0.5)
+            overhang_pct = round(float(np.sum(areas[oh_mask])) / total_area * 100.0, 2)
+
+        best_orientation = str((cad_qa or {}).get("best_orientation") or "upright_+Z")
+        fits_build_plate = bool((cad_qa or {}).get("fits_build_plate", True))
+        printable = bool((cad_qa or {}).get("printable", watertight and non_manifold_edges == 0))
+
+        # Lightweight min-wall estimate: prefer explicit qa_printability value; else fast extent/volume heuristic
+        min_wall_mm_est: Optional[float] = None
+        if isinstance(cad_qa, dict) and cad_qa.get("min_wall_mm") is not None:
+            try:
+                min_wall_mm_est = round(float(cad_qa["min_wall_mm"]), 2)
+            except (TypeError, ValueError):
+                min_wall_mm_est = None
+        if min_wall_mm_est is None:
+            try:
+                extents = [float(v) for v in loaded.extents]
+                min_ext = min(extents) if extents else 0.0
+                if watertight and loaded.volume > 0 and total_area > 0:
+                    # 2 * V / A gives exact thickness for a thin slab/shell; cap at min bounding extent
+                    slab_est = min(min_ext, (2.0 * float(loaded.volume)) / total_area)
+                    if math.isfinite(slab_est) and slab_est > 0:
+                        min_wall_mm_est = round(slab_est, 2)
+                elif min_ext > 0:
+                    min_wall_mm_est = round(min_ext, 2)
+            except Exception:
+                min_wall_mm_est = None
+
+        warnings: list[str] = []
+        if not watertight:
+            warnings.append(f"Mesh is not watertight ({non_manifold_edges} open/non-manifold edges).")
+        if components > 1:
+            warnings.append(f"Mesh has {components} disconnected shell components.")
+        if overhang_pct > 20.0:
+            warnings.append(f"Significant overhangs ({overhang_pct:.1f}% > 45°) — supports or reorientation recommended.")
+        if bed_contact_area_mm2 < 25.0:
+            warnings.append(f"Small build-plate contact area ({bed_contact_area_mm2:.1f} mm²) — consider a brim.")
+        if min_wall_mm_est is not None and min_wall_mm_est < 1.2:
+            warnings.append(f"Thin feature estimate ({min_wall_mm_est:.2f} mm < 1.2 mm) — verify nozzle wall count.")
+        if not fits_build_plate:
+            warnings.append("Part exceeds active printer build-plate dimensions.")
+
+        return {
+            "watertight": watertight,
+            "connected_components": int(components),
+            "non_manifold_edges": int(non_manifold_edges),
+            "overhang_pct": overhang_pct,
+            "best_orientation": best_orientation,
+            "bed_contact_area_mm2": bed_contact_area_mm2,
+            "min_wall_mm_est": min_wall_mm_est,
+            "fits_build_plate": fits_build_plate,
+            "printable": printable,
+            "warnings": warnings,
+        }
+    except Exception:
+        return None
+
+
+def compute_job_ui_state(job: Dict[str, Any]) -> str:
+    """Compute the canonical backend-owned UI state enum for a CAD job (8 fixed values)."""
+    status = str(job.get("status") or "").strip().lower()
+    stage = str(job.get("stage") or "").strip().lower()
+    handoff_reason = str(job.get("handoff_reason") or "").strip().lower()
+    pause_reason = str(job.get("pause_reason") or "").strip().lower()
+    provider = str(job.get("ai_provider") or "").strip().lower()
+    err_txt = str(job.get("error") or "")
+
+    if status == "queued":
+        return "queued"
+    if status == "completed":
+        return "completed"
+    if status in ("cancelled", "interrupted"):
+        return "failed_stopped"
+    if status == "paused":
+        if (
+            pause_reason == "usage_limit"
+            or stage == "usage_limit"
+            or bool(job.get("usage_limit"))
+            or _detect_usage_limit(err_txt) is not None
+        ):
+            return "usage_limit_paused"
+        return "failed_stopped"
+    if status == "handoff_ready":
+        if handoff_reason == "exec_consent_required":
+            return "handoff_exec_consent"
+        if handoff_reason in ("missing_api_key", "adapter_requires_mcp"):
+            return "failed_setup"
+        if handoff_reason == "no_stl_output":
+            return "failed_iteratable"
+        if provider in ("claude_code", "opencode", "t3_code") and not is_cad_code_exec_enabled() and handoff_reason != "external_mcp":
+            return "handoff_exec_consent"
+        return "running"
+    if status in ("running", "waiting_input"):
+        return "running"
+    if status == "failed":
+        if (
+            pause_reason == "usage_limit"
+            or bool(job.get("usage_limit"))
+            or _detect_usage_limit(err_txt) is not None
+        ):
+            return "usage_limit_paused"
+        low_err = err_txt.lower()
+        if job.get("cancel_requested") is True or "cancelled by user" in low_err or "canceled by user" in low_err:
+            return "failed_stopped"
+        fg = job.get("failure_guidance") if isinstance(job.get("failure_guidance"), dict) else None
+        if fg is None:
+            fg = _build_failure_guidance(
+                job,
+                job_dir=None,
+                error_text=err_txt,
+                deviation=job.get("deviation") if isinstance(job.get("deviation"), dict) else None,
+                cad_qa=job.get("printability") if isinstance(job.get("printability"), dict) else None,
+                missing_openscad_src=bool(job.get("editable_source_missing", False)),
+                openscad_verified=bool(job.get("openscad_verified", True)),
+                openscad_verify_msg=str(job.get("openscad_verify_message") or ""),
+            )
+        cat = str(fg.get("category") or "").strip().lower()
+        if cat in ("auth_or_config", "connection_error") or fg.get("needs_setup") is True:
+            return "failed_setup"
+        return "failed_iteratable"
+
+    return "running" if job.get("process_alive") else "failed_iteratable"
+
+
+def compute_job_capabilities(
+    job: Dict[str, Any],
+    *,
+    ui_state: Optional[str] = None,
+    scans_dir: Optional[Path] = None,
+) -> Dict[str, bool]:
+    """Compute canonical UI action capabilities for a CAD job."""
+    state = ui_state or compute_job_ui_state(job)
+    base_scans = Path(scans_dir) if scans_dir is not None else SCANS_DIR
+    exec_src = cad_code_exec_source(base_scans)
+    exec_env_disabled = exec_src == "env_disabled"
+    can_allow_exec = exec_src == "default_off"
+
+    artifact_names: list[str] = []
+    for item in job.get("artifacts") or []:
+        if isinstance(item, dict) and item.get("name"):
+            artifact_names.append(str(item["name"]).lower())
+        elif isinstance(item, str) and item.strip():
+            artifact_names.append(item.strip().lower())
+
+    scan_id = str(job.get("scan_id") or "").strip()
+    job_id = str(job.get("id") or job.get("job_id") or "").strip()
+
+    has_step = any(n.endswith((".step", ".stp")) for n in artifact_names)
+    has_cad_stl = bool(job.get("rebuilt_stl_url")) or any(
+        n == "rebuilt_cad_mm.stl" for n in artifact_names
+    )
+    has_raw_scan = False
+
+    if scan_id and "/" not in scan_id and "\\" not in scan_id and ".." not in scan_id:
+        sdir = base_scans / scan_id
+        out_dir = sdir / "output"
+        if out_dir.is_dir() and not out_dir.is_symlink():
+            for raw_name in (
+                "print_ready_cad_mm.stl",
+                "stitched_full_360_mm.stl",
+                "calibrated_part_mm.stl",
+                "reconstructed_mesh.obj",
+            ):
+                cand = out_dir / raw_name
+                try:
+                    if cand.is_file() and not cand.is_symlink() and cand.stat().st_size > 0:
+                        has_raw_scan = True
+                        break
+                except OSError:
+                    continue
+        if job_id and "/" not in job_id and "\\" not in job_id and ".." not in job_id:
+            jdir = sdir / "cad_job" / job_id
+            if jdir.is_dir() and not jdir.is_symlink():
+                if not has_step:
+                    for sn in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.stp"):
+                        sp = jdir / sn
+                        try:
+                            if sp.is_file() and not sp.is_symlink() and sp.stat().st_size > 0:
+                                has_step = True
+                                break
+                        except OSError:
+                            continue
+                if not has_cad_stl:
+                    stlp = jdir / "rebuilt_cad_mm.stl"
+                    try:
+                        if stlp.is_file() and not stlp.is_symlink() and stlp.stat().st_size > 0:
+                            has_cad_stl = True
+                    except OSError:
+                        pass
+
+    can_resume = (
+        state in ("usage_limit_paused", "failed_iteratable", "failed_stopped", "failed_setup", "handoff_exec_consent")
+        or bool(job.get("can_resume"))
+    ) and state not in ("queued", "running", "completed")
+    can_annotate = state in ("completed", "failed_iteratable", "usage_limit_paused") and has_cad_stl
+    can_open_slicer = bool(has_cad_stl or has_raw_scan) and state not in ("queued", "running")
+    can_download_step = bool(has_step)
+
+    return {
+        "can_resume": bool(can_resume),
+        "can_annotate": bool(can_annotate),
+        "can_open_slicer": bool(can_open_slicer),
+        "can_download_step": bool(can_download_step),
+        "can_allow_exec": bool(can_allow_exec),
+        "exec_consent_env_disabled": bool(exec_env_disabled),
+        "has_raw_scan": bool(has_raw_scan),
+    }
+
+
 def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
-    """Compute live elapsed_seconds/last_activity_age_seconds/queue_position on active jobs and backfill failure_guidance non-destructively."""
+    """Compute live elapsed_seconds/last_activity_age_seconds/queue_position, canonical ui_state/capabilities,
+    and backfill failure_guidance non-destructively."""
     status = str(job.get("status") or "").lower()
     if status == "queued":
         jid = str(job.get("id") or "")
@@ -769,6 +1231,9 @@ def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
         if qpos is not None:
             job["queue_position"] = qpos
         job["process_alive"] = False
+        ui_st = compute_job_ui_state(job)
+        job["ui_state"] = ui_st
+        job["capabilities"] = compute_job_capabilities(job, ui_state=ui_st)
         return job
     if status in ("running", "waiting_input"):
         job["queue_position"] = None
@@ -791,13 +1256,17 @@ def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
             except (TypeError, ValueError):
                 age = None
         job["last_activity_age_seconds"] = age
+        ui_st = compute_job_ui_state(job)
+        job["ui_state"] = ui_st
+        job["capabilities"] = compute_job_capabilities(job, ui_state=ui_st)
         return job
+
+    copy_job = dict(job)
     if (
         status == "failed"
-        and not job.get("failure_guidance")
-        and not _detect_usage_limit(str(job.get("error") or ""))
+        and not copy_job.get("failure_guidance")
+        and not _detect_usage_limit(str(copy_job.get("error") or ""))
     ):
-        copy_job = dict(job)
         copy_job["failure_guidance"] = _build_failure_guidance(
             copy_job,
             job_dir=None,
@@ -808,8 +1277,10 @@ def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
             openscad_verified=bool(copy_job.get("openscad_verified", True)),
             openscad_verify_msg=str(copy_job.get("openscad_verify_message") or ""),
         )
-        return copy_job
-    return job
+    ui_st = compute_job_ui_state(copy_job)
+    copy_job["ui_state"] = ui_st
+    copy_job["capabilities"] = compute_job_capabilities(copy_job, ui_state=ui_st)
+    return copy_job
 
 
 def _pause_job_for_usage_limit(
