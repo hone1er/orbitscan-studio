@@ -176,6 +176,37 @@ def test_keygen_refuses_writing_private_key_inside_git_repo() -> None:
         generate_keypair(REPO_ROOT / "firmware" / "esp32_orbitscan_rig" / "tmp_forbidden_keys")
 
 
+def test_keygen_refuses_existing_key_overwrite_and_symlink(tmp_path: Path) -> None:
+    keys_dir = tmp_path / "keys_existing"
+    first = generate_keypair(keys_dir)
+    assert (first["private_key"].stat().st_mode & 0o777) == 0o600
+    original_pem = first["private_key"].read_bytes()
+
+    # Refuses silent overwrite of existing private key
+    with pytest.raises(FileExistsError):
+        generate_keypair(keys_dir)
+    assert first["private_key"].read_bytes() == original_pem
+
+    # Refuses symlink target for private key
+    sym_dir = tmp_path / "keys_symlink"
+    sym_dir.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do-not-overwrite", encoding="utf-8")
+    (sym_dir / "ota_private_key.pem").symlink_to(victim)
+    with pytest.raises((FileExistsError, OSError)):
+        generate_keypair(sym_dir)
+    assert victim.read_text(encoding="utf-8") == "do-not-overwrite"
+
+
+def test_underscore_version_rejected_matching_cpp_allowlist(tmp_path: Path) -> None:
+    keys = generate_keypair(tmp_path / "keys_ver")
+    fw_bin = tmp_path / "firmware.bin"
+    fw_bin.write_bytes(b"ORBITSCAN_FW_VERSION_TEST" * 16)
+
+    with pytest.raises(ValueError, match="Invalid version string"):
+        sign_firmware_image(fw_bin, keys["private_key"], version="0.2.1_rc1", version_code=201)
+
+
 def test_no_private_keys_or_ota_pubkey_committed_in_firmware() -> None:
     fw_dir = REPO_ROOT / "firmware" / "esp32_orbitscan_rig"
     res = subprocess.run(

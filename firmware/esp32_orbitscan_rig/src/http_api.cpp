@@ -270,7 +270,8 @@ static bool hasValidAuthHeader(bool* authConfiguredOut = nullptr) {
       provided.trim();
     }
   }
-  return provided == expected;
+  return orbitscan::constantTimeStringEqual(
+      provided.c_str(), provided.length(), expected, strlen(expected));
 }
 
 static bool requireAuth() {
@@ -824,9 +825,7 @@ static orbitscan::InterlockResult evaluateOtaPreflight(orbitscan::OtaManifest* m
   bool otaAuthed = authConfigured && validAuth;
 
   String confirmRaw = server.header("X-OrbitScan-Confirm-Hardware");
-  confirmRaw.trim();
-  confirmRaw.toLowerCase();
-  bool confirmed = (confirmRaw == "true" || confirmRaw == "1");
+  bool confirmed = orbitscan::isExactConfirmHardwareTrue(confirmRaw.c_str());
 
   orbitscan::OtaGateInput gate = {};
   gate.authenticated = otaAuthed;
@@ -844,6 +843,9 @@ static orbitscan::InterlockResult evaluateOtaPreflight(orbitscan::OtaManifest* m
   }
   String verStr = server.header("X-OrbitScan-OTA-Version");
   verStr.trim();
+  if (verStr.length() == 0 || verStr.length() >= sizeof(mf.versionStr)) {
+    return orbitscan::InterlockResult{false, 400, "Missing or oversized X-OrbitScan-OTA-Version header"};
+  }
   strlcpy(mf.versionStr, verStr.c_str(), sizeof(mf.versionStr));
 
   if (!parseOtaUint32(server.header("X-OrbitScan-OTA-Size"), &mf.imageSize)) {
@@ -851,10 +853,16 @@ static orbitscan::InterlockResult evaluateOtaPreflight(orbitscan::OtaManifest* m
   }
   String shaStr = server.header("X-OrbitScan-OTA-SHA256");
   shaStr.trim();
+  if (shaStr.length() != 64) {
+    return orbitscan::InterlockResult{false, 400, "X-OrbitScan-OTA-SHA256 must be exactly 64 hex characters"};
+  }
   strlcpy(mf.sha256Hex, shaStr.c_str(), sizeof(mf.sha256Hex));
 
   String sigStr = server.header("X-OrbitScan-OTA-Signature");
   sigStr.trim();
+  if (sigStr.length() == 0 || sigStr.length() >= sizeof(mf.signatureHex)) {
+    return orbitscan::InterlockResult{false, 400, "Missing or oversized X-OrbitScan-OTA-Signature header"};
+  }
   strlcpy(mf.signatureHex, sigStr.c_str(), sizeof(mf.signatureHex));
 
   // Verify manifest bounds, anti-rollback, AND ECDSA P-256 signature BEFORE erasing flash!
@@ -876,6 +884,11 @@ static orbitscan::InterlockResult evaluateOtaPreflight(orbitscan::OtaManifest* m
 static void handleOtaUpload() {
   HTTPUpload& upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
+    if (g_ota.sawUpload) {
+      // Reject multi-file multipart uploads so a second part can never clobber in-progress OTA state!
+      otaFail(400, "Only one firmware file part is allowed on POST /ota");
+      return;
+    }
     otaResetSession();
     g_ota.sawUpload = true;
 
@@ -959,7 +972,8 @@ static void handleOtaUpload() {
       return;
     }
 
-    if (!Update.end(true)) {
+    // Use strict size enforcement (`evenIfRemaining = false`) inside Arduino Update
+    if (!Update.end(false)) {
       otaFail(500, "Update.end failed while activating OTA partition");
       return;
     }
@@ -968,6 +982,7 @@ static void handleOtaUpload() {
     lcdShowImmediate("OTA Verified!", "Rebooting...");
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
     otaFail(400, "OTA upload aborted by client");
+    otaResetSession();
   }
 }
 

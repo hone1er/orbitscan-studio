@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any, Dict, Optional
 
 from cryptography.exceptions import InvalidSignature
@@ -28,7 +29,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 OTA_SIGNING_DOMAIN = "orbitscan-ota-v1"
 OTA_MANIFEST_SCHEMA = "orbitscan-ota-manifest-v1"
 OTA_DEFAULT_MAX_IMAGE_BYTES = 1_966_080  # min_spiffs.csv 0x1E0000 single OTA app slot
-_VERSION_RE = re.compile(r"^[0-9A-Za-z._+-]{1,31}$")
+_VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,31}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -95,6 +96,42 @@ def _is_inside_git_repo(target: Path) -> bool:
     return False
 
 
+def _write_atomic_bytes(path: Path, data: bytes, *, mode: int = 0o644) -> None:
+    """Atomically write bytes via sibling temp file + os.replace; never follows symlinks."""
+    if path.is_symlink():
+        raise FileExistsError(f"Refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_private_key_exclusive(path: Path, data: bytes) -> None:
+    """Create private key atomically with 0600 mode, O_EXCL, and O_NOFOLLOW (zero TOCTOU/overwrite/symlink)."""
+    if path.is_symlink():
+        raise FileExistsError(f"Refusing to follow symlink for private key: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def generate_keypair(out_dir: Path, *, allow_in_repo: bool = False) -> Dict[str, Path]:
     """Generate an ECDSA P-256 keypair (PEM private/public + ESP32 C public-key header)."""
     if not allow_in_repo and _is_inside_git_repo(out_dir):
@@ -125,10 +162,9 @@ def generate_keypair(out_dir: Path, *, allow_in_repo: bool = False) -> Dict[str,
     pub_path = out_dir / "ota_public_key.pem"
     header_path = out_dir / "ota_public_key.h"
 
-    priv_path.write_bytes(priv_pem)
-    os.chmod(priv_path, 0o600)
-    pub_path.write_bytes(pub_pem)
-    header_path.write_text(format_public_key_c_header(spki_der), encoding="utf-8")
+    _write_private_key_exclusive(priv_path, priv_pem)
+    _write_atomic_bytes(pub_path, pub_pem, mode=0o644)
+    _write_atomic_bytes(header_path, format_public_key_c_header(spki_der).encode("utf-8"), mode=0o644)
 
     return {
         "private_key": priv_path,
@@ -273,7 +309,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                 max_size=args.max_size,
             )
             args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
-            args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            _write_atomic_bytes(
+                args.out_manifest,
+                (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
+                mode=0o644,
+            )
             print(f"Signed {args.firmware} (v{args.version}, code={args.version_code}) -> {args.out_manifest}")
             return 0
         if args.command == "verify":

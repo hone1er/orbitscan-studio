@@ -170,6 +170,26 @@ void test_canonical_signing_payload_format() {
       "orbitscan-ota-v1|201|0.2.1|1085440|"
       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   TEST_ASSERT_EQUAL_STRING(expected, buf);
+
+  // Version allowlist rejects underscore (aligned with tools/sign_firmware.py)
+  OtaManifest badVer = makeValidManifest();
+  strncpy(badVer.versionStr, "0.2.1_rc1", sizeof(badVer.versionStr) - 1);
+  TEST_ASSERT_FALSE(validateOtaManifest(badVer, FW_VERSION_CODE, OTA_MAX_IMAGE_BYTES).allowed);
+}
+
+void test_constant_time_token_and_exact_confirm_hardware() {
+  TEST_ASSERT_TRUE(constantTimeStringEqual("secret-token-123", 16, "secret-token-123", 16));
+  TEST_ASSERT_FALSE(constantTimeStringEqual("secret-token-123", 16, "secret-token-124", 16));
+  TEST_ASSERT_FALSE(constantTimeStringEqual("secret-token-123", 16, "secret-token-12", 15));
+  TEST_ASSERT_FALSE(constantTimeStringEqual(nullptr, 0, "abc", 3));
+
+  TEST_ASSERT_TRUE(isExactConfirmHardwareTrue("true"));
+  TEST_ASSERT_TRUE(isExactConfirmHardwareTrue(" TRUE "));
+  TEST_ASSERT_FALSE(isExactConfirmHardwareTrue("1"));
+  TEST_ASSERT_FALSE(isExactConfirmHardwareTrue("yes"));
+  TEST_ASSERT_FALSE(isExactConfirmHardwareTrue("true1"));
+  TEST_ASSERT_FALSE(isExactConfirmHardwareTrue(""));
+  TEST_ASSERT_FALSE(isExactConfirmHardwareTrue(nullptr));
 }
 
 int main(int argc, char** argv) {
@@ -181,5 +201,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_ota_anti_rollback_and_size_bounds);
   RUN_TEST(test_ota_rejects_bad_signature_and_tampered_payload_digest);
   RUN_TEST(test_canonical_signing_payload_format);
+  RUN_TEST(test_constant_time_token_and_exact_confirm_hardware);
   return UNITY_END();
 }

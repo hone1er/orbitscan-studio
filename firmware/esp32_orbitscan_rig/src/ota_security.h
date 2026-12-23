@@ -54,6 +54,8 @@ InterlockResult validateOtaManifest(const OtaManifest& manifest,
 bool isValidSha256Hex(const char* hex);
 bool decodeHexBytes(const char* hex, uint8_t* outBuf, size_t maxOut, size_t* outLen);
 bool constantTimeSha256Equal(const char expectedHex[65], const char actualHex[65]);
+bool constantTimeStringEqual(const char* a, size_t aLen, const char* b, size_t bLen);
+bool isExactConfirmHardwareTrue(const char* raw);
 
 /// Formats canonical signing payload: "orbitscan-ota-v1|<version_code>|<version_str>|<size>|<sha256_lower>"
 size_t formatOtaSigningPayload(const OtaManifest& manifest, char* outBuf, size_t outBufLen);

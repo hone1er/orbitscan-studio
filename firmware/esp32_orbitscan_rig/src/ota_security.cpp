@@ -107,6 +107,33 @@ bool constantTimeSha256Equal(const char expectedHex[65], const char actualHex[65
   return diff == 0;
 }
 
+bool constantTimeStringEqual(const char* a, size_t aLen, const char* b, size_t bLen) {
+  if (a == nullptr || b == nullptr) return false;
+  size_t maxLen = (aLen > bLen) ? aLen : bLen;
+  uint8_t diff = static_cast<uint8_t>((aLen ^ bLen) != 0 ? 1U : 0U);
+  for (size_t i = 0; i < maxLen; i++) {
+    uint8_t ba = (i < aLen) ? static_cast<uint8_t>(a[i]) : 0U;
+    uint8_t bb = (i < bLen) ? static_cast<uint8_t>(b[i]) : 0U;
+    diff |= static_cast<uint8_t>(ba ^ bb);
+  }
+  return diff == 0U;
+}
+
+bool isExactConfirmHardwareTrue(const char* raw) {
+  if (raw == nullptr) return false;
+  while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
+  size_t len = strlen(raw);
+  while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' ||
+                     raw[len - 1] == '\r' || raw[len - 1] == '\n')) {
+    len--;
+  }
+  if (len != 4U) return false;
+  return toLowerAscii(raw[0]) == 't' &&
+         toLowerAscii(raw[1]) == 'r' &&
+         toLowerAscii(raw[2]) == 'u' &&
+         toLowerAscii(raw[3]) == 'e';
+}
+
 static bool isValidVersionString(const char* s) {
   if (s == nullptr || s[0] == '\0') return false;
   size_t len = strlen(s);
