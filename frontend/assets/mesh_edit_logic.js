@@ -294,6 +294,53 @@
     return out;
   }
 
+  /**
+   * Reframe an orbit camera when switching between two centered meshes of different scales
+   * (e.g. a 260 mm CAD solid vs a 522 mm uncalibrated raw scan), preserving the exact unit
+   * viewing direction while scaling orbit distance proportionally to max dimension.
+   */
+  function reframeCameraSameAngle(prevCamPos, prevTarget, prevSize, nextSize) {
+    const toVec3 = (v, fallback) => {
+      if (Array.isArray(v) && v.length >= 3) {
+        return [Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0];
+      }
+      if (v && typeof v === "object") {
+        return [Number(v.x) || 0, Number(v.y) || 0, Number(v.z) || 0];
+      }
+      return fallback;
+    };
+    const cam = toVec3(prevCamPos, [0, 0, 0]);
+    const tgt = toVec3(prevTarget, [0, 0, 0]);
+    const pSize = toVec3(prevSize, [30, 30, 30]);
+    const nSize = toVec3(nextSize, [30, 30, 30]);
+    const prevMaxDim = Math.max(pSize[0], pSize[1], pSize[2], 30);
+    const nextMaxDim = Math.max(nSize[0], nSize[1], nSize[2], 30);
+    const nextTarget = [0, nSize[2] * 0.45, 0];
+
+    const vx = cam[0] - tgt[0];
+    const vy = cam[1] - tgt[1];
+    const vz = cam[2] - tgt[2];
+    const prevDist = Math.hypot(vx, vy, vz);
+    if (!Number.isFinite(prevDist) || prevDist < 1e-6) {
+      return {
+        position: [nextMaxDim * 1.45, nextMaxDim * 1.15, nextMaxDim * 1.45],
+        target: nextTarget,
+      };
+    }
+    const dirX = vx / prevDist;
+    const dirY = vy / prevDist;
+    const dirZ = vz / prevDist;
+    const nextDist = prevDist * (nextMaxDim / prevMaxDim);
+    return {
+      position: [
+        nextTarget[0] + dirX * nextDist,
+        nextTarget[1] + dirY * nextDist,
+        nextTarget[2] + dirZ * nextDist,
+      ],
+      target: nextTarget,
+    };
+  }
+
   // ---------------------------------------------------------------------
   // State from Studio
   // ---------------------------------------------------------------------
@@ -305,6 +352,6 @@
 
   return {
     stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState,
-    parseRigid4x4, invertRigid4x4, rowMajorToColMajor,
+    parseRigid4x4, invertRigid4x4, rowMajorToColMajor, reframeCameraSameAngle,
   };
 });
