@@ -23,6 +23,7 @@
 
 // Shared Captive Portal hardware confirmation attribute rendered by http_api.cpp
 const char* const SETUP_CONFIRM_HARDWARE_ATTR = "name='confirm_hardware'";
+static bool g_otaBootConfirmed = false;
 
 void setup() {
   // P0 HARDWARE SAFETY: Drive BOTH TMC2209 EN pins (GPIO 23 & GPIO 13) HIGH (disabled)
@@ -57,10 +58,20 @@ void setup() {
   server.enableDelay(false);
   server.begin();
 
+  // Dual-slot OTA rollback confirmation: only mark the newly booted OTA slot valid
+  // AFTER EN-high boot safety pins, NVS/I2C, watchdog, HTTP server, AND network
+  // (SoftAP portal or STA Wi-Fi connected) are up! If STA Wi-Fi fails, defer until
+  // first WL_CONNECTED in loop() so a Wi-Fi-broken OTA rolls back automatically.
+  if (httpApiIsApMode() || WiFi.status() == WL_CONNECTED) {
+    g_otaBootConfirmed = diagnosticsConfirmBootValid();
+  }
+
   Serial.printf(
-      "OrbitScan AutoRig v%s ready (motor=%s, elev=%s@%.2f:1, tmc_en=GPIO%d, elev_en=GPIO%d, "
+      "OrbitScan AutoRig v%s (code=%lu, part=%s) ready (motor=%s, elev=%s@%.2f:1, tmc_en=GPIO%d, elev_en=GPIO%d, "
       "home_sw=GPIO%d, btn=GPIO%d, leds=OFF, reset=%s).\n",
       FW_VERSION,
+      static_cast<unsigned long>(FW_VERSION_CODE),
+      diagnosticsRunningPartitionLabel(),
       motorTypeName(),
       elevModeName(),
       g_interlock.elevationGearRatio,
@@ -97,6 +108,9 @@ void loop() {
       dnsServer.processNextRequest();
     } else {
       updateWifiReconnect();
+      if (!g_otaBootConfirmed && WiFi.status() == WL_CONNECTED) {
+        g_otaBootConfirmed = diagnosticsConfirmBootValid();
+      }
     }
     server.handleClient();
     diagnosticsFeedWatchdog();

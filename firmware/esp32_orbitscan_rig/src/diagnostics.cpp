@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <esp_idf_version.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
@@ -56,4 +57,28 @@ const char* diagnosticsResetReasonString() {
     case ESP_RST_SDIO:      return "sdio";
     default:                return "unknown";
   }
+}
+
+bool diagnosticsConfirmBootValid() {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  if (running == nullptr) {
+    return false;
+  }
+  esp_ota_img_states_t otaState = ESP_OTA_IMG_UNDEFINED;
+  if (esp_ota_get_state_partition(running, &otaState) == ESP_OK &&
+      otaState == ESP_OTA_IMG_PENDING_VERIFY) {
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err == ESP_OK) {
+      Serial.printf("[OTA] Boot self-check passed on %s -> rollback cancelled.\n", running->label);
+      return true;
+    }
+    Serial.printf("[OTA] WARNING: Failed to confirm OTA slot %s (err=%d).\n", running->label, static_cast<int>(err));
+    return false;
+  }
+  return true;
+}
+
+const char* diagnosticsRunningPartitionLabel() {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  return (running != nullptr && running->label[0] != '\0') ? running->label : "unknown";
 }
