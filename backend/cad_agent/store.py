@@ -7,19 +7,22 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
 from backend.cad_adapters import ADAPTER_SPECS
+from backend.job_runner import heavy_job_runner, is_process_alive
 from backend.part_models import pick_part_model
 from backend.security import ensure_within_dir, get_api_token
 
@@ -33,6 +36,202 @@ def _sync_pkg_attr(name: str, value: Any) -> None:
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
 SCANS_DIR = ROOT_DIR / "scans"
+
+heavy_job_runner.set_scans_dir_getter(lambda: SCANS_DIR)
+
+_WS_BROADCASTER: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None
+_WS_LAST_SENT: Dict[str, Tuple[float, Tuple[Any, ...]]] = {}
+_WS_THROTTLE_S: float = 0.5
+_WS_IMMEDIATE_STATUSES = frozenset({
+    "queued",
+    "paused",
+    "handoff_ready",
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+})
+
+
+def set_ws_broadcaster(
+    broadcaster: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]],
+) -> None:
+    """Register the async WebSocket broadcast callback ``(scan_id, payload) -> None``."""
+    global _WS_BROADCASTER
+    _WS_BROADCASTER = broadcaster
+    _sync_pkg_attr("_WS_BROADCASTER", broadcaster)
+
+
+def build_cad_job_ws_payload(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a strictly allowlisted, secret-free & path-free ``cad_job_updated`` WS payload."""
+    job_id = str(job.get("id") or "")
+    scan_id = str(job.get("scan_id") or "")
+    status = str(job.get("status") or "")
+    stage = str(job.get("stage") or "")
+    status_low = status.lower()
+
+    queue_pos: Optional[int] = None
+    if status_low == "queued":
+        raw_q = job.get("queue_position")
+        if isinstance(raw_q, int) and not isinstance(raw_q, bool) and raw_q > 0:
+            queue_pos = raw_q
+        else:
+            queue_pos = heavy_job_runner.get_queue_position(job_id)
+
+    elapsed_val: Optional[int] = None
+    last_act_age: Optional[float] = None
+    now_ts = time.time()
+    if status_low in ("running", "waiting_input"):
+        raw_started = job.get("started_epoch")
+        if raw_started is not None and not isinstance(raw_started, bool):
+            try:
+                started_f = float(raw_started)
+                if math.isfinite(started_f):
+                    elapsed_val = int(max(0.0, now_ts - started_f))
+            except (TypeError, ValueError):
+                elapsed_val = None
+        raw_act = job.get("last_activity_epoch")
+        if raw_act is not None and not isinstance(raw_act, bool):
+            try:
+                act_f = float(raw_act)
+                if math.isfinite(act_f):
+                    last_act_age = round(max(0.0, now_ts - act_f), 1)
+            except (TypeError, ValueError):
+                last_act_age = None
+    else:
+        raw_el = job.get("elapsed_seconds")
+        if raw_el is not None and not isinstance(raw_el, bool):
+            try:
+                el_f = float(raw_el)
+                if math.isfinite(el_f):
+                    elapsed_val = int(max(0.0, el_f))
+            except (TypeError, ValueError):
+                elapsed_val = None
+        raw_age = job.get("last_activity_age_seconds")
+        if raw_age is not None and not isinstance(raw_age, bool):
+            try:
+                age_f = float(raw_age)
+                if math.isfinite(age_f):
+                    last_act_age = round(max(0.0, age_f), 1)
+            except (TypeError, ValueError):
+                last_act_age = None
+
+    return {
+        "type": "cad_job_updated",
+        "scan_id": scan_id,
+        "job_id": job_id,
+        "status": status,
+        "stage": stage,
+        "queue_position": queue_pos,
+        "process_alive": bool(job.get("process_alive", False)),
+        "elapsed_seconds": elapsed_val,
+        "last_activity_age_seconds": last_act_age,
+        "updated_at": _now_iso(),
+    }
+
+
+def emit_cad_job_updated(job: Dict[str, Any], *, force: bool = False) -> None:
+    """Broadcast a lightweight ``cad_job_updated`` event (throttled >=0.5s for repeated stage ticks)."""
+    broadcaster = _WS_BROADCASTER
+    if broadcaster is None or not isinstance(job, dict):
+        return
+    scan_id = str(job.get("scan_id") or "").strip()
+    job_id = str(job.get("id") or "").strip()
+    if not scan_id or not job_id:
+        return
+
+    payload = build_cad_job_ws_payload(job)
+    sig = (
+        payload["status"],
+        payload["stage"],
+        payload["queue_position"],
+        payload["process_alive"],
+    )
+    now_m = time.monotonic()
+    prev = _WS_LAST_SENT.get(job_id)
+    is_immediate = force or payload["status"].lower() in _WS_IMMEDIATE_STATUSES or (prev is None) or (prev[1] != sig)
+    if not is_immediate and prev is not None and (now_m - prev[0]) < _WS_THROTTLE_S:
+        return
+
+    _WS_LAST_SENT[job_id] = (now_m, sig)
+    if len(_WS_LAST_SENT) > 128:
+        _WS_LAST_SENT.pop(next(iter(_WS_LAST_SENT)))
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _send() -> None:
+        try:
+            await broadcaster(scan_id, payload)
+        except Exception:
+            logger.debug("WS cad_job_updated broadcast failed for %s", job_id, exc_info=True)
+
+    loop.create_task(_send(), name=f"orbitscan-ws-cad-job-{job_id}")
+
+
+def _submit_cad_heavy_job(
+    *,
+    job_id: str,
+    scan_id: str,
+    job: Dict[str, Any],
+    job_dir: Path,
+    coro_factory: Callable[[], Awaitable[Any]],
+    task_name: str,
+) -> asyncio.Task[Any]:
+    """Submit a CAD job through the shared heavy-job queue and sync backward-compatible task mirrors."""
+    global _ACTIVE_JOB_TASK
+
+    def _on_queued(pos: int) -> None:
+        job["status"] = "queued"
+        job["stage"] = "queued"
+        job["queue_position"] = pos
+        job["latest_activity"] = f"Queued behind active heavy job (position #{pos})…"
+        job["last_activity_at"] = _now_iso()
+        job["last_activity_epoch"] = time.time()
+        _save_job_state(job_dir, job)
+        emit_cad_job_updated(job, force=True)
+
+    def _on_queue_pos_change(pos: Optional[int]) -> None:
+        job["queue_position"] = pos
+        if pos is not None and str(job.get("status") or "").lower() == "queued":
+            job["latest_activity"] = f"Queued behind active heavy job (position #{pos})…"
+        emit_cad_job_updated(job, force=True)
+
+    def _on_start() -> None:
+        if str(job.get("status") or "").lower() == "queued":
+            job["status"] = "running"
+            job["started_epoch"] = time.time()
+        job["queue_position"] = None
+        job["last_activity_at"] = _now_iso()
+        job["last_activity_epoch"] = time.time()
+        emit_cad_job_updated(job, force=True)
+
+    task = heavy_job_runner.submit(
+        job_id=job_id,
+        kind="cad_agent",
+        scan_id=scan_id,
+        coro_factory=coro_factory,
+        on_queued=_on_queued,
+        on_start=_on_start,
+        on_queue_position_change=_on_queue_pos_change,
+        task_name=task_name,
+    )
+    _JOB_TASKS[job_id] = task
+    _ACTIVE_JOB_TASK = task
+    _sync_pkg_attr("_ACTIVE_JOB_TASK", task)
+
+    def _on_done(_t: asyncio.Task[Any], jid: str = job_id) -> None:
+        global _ACTIVE_JOB_TASK
+        _JOB_TASKS.pop(jid, None)
+        if _ACTIVE_JOB_TASK is _t:
+            next_live = next((t for t in _JOB_TASKS.values() if not t.done()), None)
+            _ACTIVE_JOB_TASK = next_live
+            _sync_pkg_attr("_ACTIVE_JOB_TASK", next_live)
+
+    task.add_done_callback(_on_done)
+    return task
 
 SKILL_MD_PATH = ROOT_DIR / "skills" / "mesh-to-cad" / "SKILL.md"
 
@@ -89,8 +288,12 @@ async def cancel_jobs_for_scan(scan_id: str) -> int:
             job["status"] = "cancelled"
             job["failure_guidance"] = None
             job["stage"] = "cancelled"
+            job["queue_position"] = None
+            job["process_alive"] = False
             job["error"] = "Session deleted"
+            emit_cad_job_updated(job, force=True)
             cancelled += 1
+        await heavy_job_runner.cancel_job(jid)
         task = _JOB_TASKS.pop(jid, None)
         if task is not None and not task.done():
             task.cancel()
@@ -137,22 +340,23 @@ def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+    emit_cad_job_updated(job)
 
 
 def active_job_ids() -> list[str]:
     """CAD jobs that a restart would interrupt, including ones an outside agent is working on."""
     _load_persisted_jobs()
-    active = []
+    active = set(heavy_job_runner.active_ids_by_kind("cad_agent"))
     for jid, job in list(_JOBS.items()):
         task = _JOB_TASKS.get(jid)
         if task is not None and not task.done():
-            active.append(jid)
+            active.add(jid)
             continue
         if str(job.get("status") or "").lower() == "handoff_ready":
             # An outside agent claims a job by writing to its file
             job = _get_or_load_job(jid) or job
         if str(job.get("status") or "").lower() in ("queued", "running", "waiting_input"):
-            active.append(jid)
+            active.add(jid)
     return sorted(active)
 
 
@@ -173,9 +377,29 @@ def _load_persisted_jobs() -> None:
                 data = json.loads(state_file.read_text(encoding="utf-8"))
                 jid = str(data.get("id") or state_file.parent.name)
                 if jid and jid not in _JOBS and isinstance(data, dict):
-                    # If the server restarted mid-run, mark stale running jobs clearly
-                    if str(data.get("status") or "").lower() in ("running", "waiting_input"):
-                        data["status"] = "interrupted"
+                    # If the server restarted mid-run, check saved PID/PGID before marking interrupted
+                    st_low = str(data.get("status") or "").lower()
+                    if st_low in ("running", "waiting_input", "queued"):
+                        saved_pid = data.get("pid")
+                        saved_pgid = data.get("pgid")
+                        cmd_hint = data.get("process_cmd_hint")
+                        if (
+                            st_low in ("running", "waiting_input")
+                            and isinstance(saved_pid, int)
+                            and is_process_alive(
+                                saved_pid,
+                                pgid=saved_pgid if isinstance(saved_pgid, int) else None,
+                                cmd_hint=cmd_hint,
+                            )
+                        ):
+                            data["process_alive"] = True
+                            data["queue_position"] = None
+                        else:
+                            data["status"] = "interrupted"
+                            data["process_alive"] = False
+                            data["queue_position"] = None
+                            data["pid"] = None
+                            data["pgid"] = None
                     # Without this, the next look at the job would load "running" from the same file again
                     data["_disk_mtime"] = state_file.stat().st_mtime
                     _JOBS[jid] = data

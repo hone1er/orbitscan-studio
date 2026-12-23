@@ -12,6 +12,8 @@ import subprocess
 import threading
 from typing import List, Optional
 
+from backend import process_launcher
+
 _SERVICE_TYPE = "_orbitscan._tcp"
 _DOMAIN = "local"
 _PK_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -141,12 +143,11 @@ class BonjourAdvertiser:
                     return True
                 self._terminate_locked()
             try:
-                self._proc = subprocess.Popen(
+                self._proc = process_launcher.popen_cmd(
                     argv,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    shell=False,
                 )
                 self._argv = argv
             except OSError:

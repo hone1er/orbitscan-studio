@@ -14,12 +14,14 @@ import shutil
 import socket
 import ssl
 import struct
-import subprocess
+import subprocess  # noqa: F401 - exposed for unit-test monkeypatching
 import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import uuid
+
+from backend import process_launcher
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -316,24 +318,22 @@ def detect_network_interfaces() -> Dict[str, Any]:
     if sys.platform == "darwin":
         port_map: Dict[str, str] = {}
         try:
-            ns_res = subprocess.run(
+            ns_res = process_launcher.run_cmd(
                 ["networksetup", "-listallhardwareports"],
                 capture_output=True,
                 text=True,
                 timeout=2.0,
-                shell=False,
             )
             if ns_res.returncode == 0:
                 port_map = _parse_darwin_hardware_ports(ns_res.stdout)
         except Exception:
             pass
         try:
-            if_res = subprocess.run(
+            if_res = process_launcher.run_cmd(
                 ["ifconfig"],
                 capture_output=True,
                 text=True,
                 timeout=2.0,
-                shell=False,
             )
             if if_res.returncode == 0:
                 interfaces = _parse_darwin_ifconfig(
@@ -347,12 +347,11 @@ def detect_network_interfaces() -> Dict[str, Any]:
         ip_bin = shutil.which("ip")
         if ip_bin:
             try:
-                ip_res = subprocess.run(
+                ip_res = process_launcher.run_cmd(
                     [ip_bin, "-4", "-o", "addr", "show"],
                     capture_output=True,
                     text=True,
                     timeout=2.0,
-                    shell=False,
                 )
                 if ip_res.returncode == 0:
                     interfaces = _parse_linux_ip_addr(

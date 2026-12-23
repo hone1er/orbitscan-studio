@@ -28,7 +28,7 @@ import re
 import secrets
 import shutil
 import socket
-import subprocess
+import subprocess  # noqa: F401 - exposed for unit-test monkeypatching
 import sys
 import threading
 import time
@@ -60,6 +60,8 @@ from backend.security import (
     verify_token_match,
 )
 from backend.bonjour import BonjourAdvertiser
+from backend import process_launcher
+from backend.job_runner import heavy_job_runner, reconcile_on_startup
 from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
@@ -67,6 +69,7 @@ from backend.cad_agent import (
     cancel_jobs_for_scan,
     has_active_job_for_scan,
     router as cad_agent_router,
+    set_ws_broadcaster,
 )
 from backend.auth_matrix import (
     MASTER_ONLY_DENIED_DETAIL,
@@ -770,9 +773,8 @@ class HubState:
 
         ready = False
         try:
-            proc = await asyncio.create_subprocess_exec(
-                str(SWIFT_ENGINE_BIN),
-                "--check",
+            proc = await process_launcher.create_async_proc(
+                [str(SWIFT_ENGINE_BIN), "--check"],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -1033,6 +1035,8 @@ class HubState:
 
 
 hub = HubState()
+set_ws_broadcaster(hub.broadcast)
+heavy_job_runner.set_scans_dir_getter(lambda: SCANS_DIR)
 hub.rig._names_path_getter = lambda: SCANS_DIR / "_rig_names.json"
 hub.rig._state_path_getter = lambda: SCANS_DIR / "_rig_state.json"
 bonjour = BonjourAdvertiser()
@@ -1445,6 +1449,7 @@ async def _lifespan(_app: FastAPI):
     )
     startup_reconnect_task: Optional[asyncio.Task[Any]] = None
     if bg_enabled:
+        await asyncio.to_thread(reconcile_on_startup, SCANS_DIR)
         hub.rig.load_saved_state()
         notifier.start_status_watcher(_fetch_jobs_for_status_watcher, poll_interval_s=30.0)
         hub.rig.start_monitor(
@@ -2412,12 +2417,11 @@ def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool], Optional[bo
     if not Path(fw_bin).exists():
         return None, None, None
     try:
-        res = subprocess.run(
+        res = process_launcher.run_cmd(
             [fw_bin, "--getglobalstate", "--getstealthmode"],
             capture_output=True,
             text=True,
             timeout=2.0,
-            shell=False,
         )
         out = (res.stdout or "") + "\n" + (res.stderr or "")
         fw_enabled: Optional[bool] = None
@@ -2440,12 +2444,11 @@ def _probe_macos_firewall() -> tuple[Optional[bool], Optional[bool], Optional[bo
         python_allowed: Optional[bool] = None
         if fw_enabled is True:
             try:
-                apps_res = subprocess.run(
+                apps_res = process_launcher.run_cmd(
                     [fw_bin, "--listapps"],
                     capture_output=True,
                     text=True,
                     timeout=2.0,
-                    shell=False,
                 )
                 apps_out = (apps_res.stdout or "") + "\n" + (apps_res.stderr or "")
                 exe_cands = [
@@ -2574,11 +2577,17 @@ async def drain_status(request: Request) -> Dict[str, Any]:
     }
     reconstructions = running(hub.active_tasks) | {
         sid for sid, job in hub.active_jobs.items() if job.get("status") in ("queued", "running")
-    } | {sid for sid, proc in hub.active_procs.items() if proc is not None and proc.returncode is None}
+    } | {sid for sid, proc in hub.active_procs.items() if proc is not None and proc.returncode is None} | {
+        jid.removeprefix("recon_") for jid in heavy_job_runner.active_ids_by_kind("reconstruction")
+    }
+    stitches = list(
+        set(hub.active_stitches)
+        | {jid.removeprefix("stitch_") for jid in heavy_job_runner.active_ids_by_kind("stitch")}
+    )
     active = {
         "captures": _busy(list(captures)),
         "reconstructions": _busy(list(reconstructions)),
-        "stitches": _busy(hub.active_stitches),
+        "stitches": _busy(stitches),
         "cad_jobs": _busy(active_job_ids()),
     }
     return {
@@ -3600,6 +3609,7 @@ async def delete_session(session_id: str) -> Dict:
     task = hub.active_tasks.pop(session_id, None)
     if task is not None and not task.done():
         task.cancel()
+    await heavy_job_runner.cancel_job(f"recon_{session_id}")
 
     async with hub.session_lock(session_id):
         await asyncio.to_thread(shutil.rmtree, sdir)
@@ -5369,9 +5379,15 @@ _STITCH_MERGE_MODES = ("auto", "poisson", "union")
 async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
     hub.active_stitches.append(session_id)
     try:
-        return await _stitch_flip(session_id, payload)
+        async with heavy_job_runner.slot(
+            job_id=f"stitch_{session_id}",
+            kind="stitch",
+            scan_id=session_id,
+        ):
+            return await _stitch_flip(session_id, payload)
     finally:
-        hub.active_stitches.remove(session_id)
+        if session_id in hub.active_stitches:
+            hub.active_stitches.remove(session_id)
 
 
 async def _stitch_flip(session_id: str, payload: Dict) -> Dict:
@@ -6645,8 +6661,22 @@ async def _launch_reconstruction_job(
     }
     hub.active_jobs[session_id] = job
     await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
-    task = asyncio.create_task(
-        _run_reconstruction_pipeline(
+
+    def _on_recon_queued(pos: int) -> None:
+        job["status"] = "queued"
+        job["stage"] = "queued"
+        job["queue_position"] = pos
+        job.setdefault("log", []).append(f"Queued behind active heavy job (position #{pos})…")
+
+    def _on_recon_start() -> None:
+        job["status"] = "running"
+        job["queue_position"] = None
+
+    task = heavy_job_runner.submit(
+        job_id=f"recon_{session_id}",
+        kind="reconstruction",
+        scan_id=session_id,
+        coro_factory=lambda: _run_reconstruction_pipeline(
             session_id=session_id,
             selected_frames=selected_frames,
             engine=engine,
@@ -6663,7 +6693,10 @@ async def _launch_reconstruction_job(
             detect_aruco_mat=has_mat,
             ordering=ordering,
             preloaded_lens_profile=data.get("lens_profile"),
-        )
+        ),
+        on_queued=_on_recon_queued,
+        on_start=_on_recon_start,
+        task_name=f"orbitscan-recon-{session_id}",
     )
     hub.active_tasks[session_id] = task
     task.add_done_callback(lambda _t, sid=session_id: hub.active_tasks.pop(sid, None))
@@ -6687,7 +6720,7 @@ async def cancel_reconstruction(session_id: str) -> Dict:
     task = hub.active_tasks.get(session_id)
 
     is_running = bool(
-        (job and job.get("status") == "running")
+        (job and job.get("status") in ("running", "queued"))
         or (proc is not None and proc.returncode is None)
         or (task is not None and not task.done())
     )
@@ -6738,6 +6771,7 @@ async def cancel_reconstruction(session_id: str) -> Dict:
 
     if task is not None and not task.done():
         task.cancel()
+    await heavy_job_runner.cancel_job(f"recon_{session_id}")
 
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
@@ -7098,12 +7132,19 @@ async def _run_reconstruction_pipeline(
                     cmd.append("--export-usdz")
                 launch_cmd = _wrap_recon_subprocess_cmd(cmd, cpu_mode=cpu_mode)
 
-                proc = await asyncio.create_subprocess_exec(
-                    *launch_cmd,
+                proc = await process_launcher.create_async_proc(
+                    launch_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=(os.name == "posix"),
                 )
                 hub.active_procs[session_id] = proc
+                if proc.pid is not None:
+                    heavy_job_runner.register_process(
+                        f"recon_{session_id}",
+                        int(proc.pid),
+                        cmd_hint=Path(launch_cmd[0]).name if launch_cmd else None,
+                    )
                 stall_timeout_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
                 last_event_at = time.monotonic()
                 engine_completed = False

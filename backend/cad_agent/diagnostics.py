@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
+from backend.job_runner import heavy_job_runner
 from backend.cad_agent.store import (
     _ASCII_CTRL_RE,
     _config_path,
@@ -760,9 +761,17 @@ def _build_failure_guidance(
 
 
 def _enrich_job_live_timings(job: Dict[str, Any]) -> Dict[str, Any]:
-    """Compute live elapsed_seconds/last_activity_age_seconds on active jobs and backfill failure_guidance non-destructively."""
+    """Compute live elapsed_seconds/last_activity_age_seconds/queue_position on active jobs and backfill failure_guidance non-destructively."""
     status = str(job.get("status") or "").lower()
+    if status == "queued":
+        jid = str(job.get("id") or "")
+        qpos = heavy_job_runner.get_queue_position(jid)
+        if qpos is not None:
+            job["queue_position"] = qpos
+        job["process_alive"] = False
+        return job
     if status in ("running", "waiting_input"):
+        job["queue_position"] = None
         now_ts = time.time()
         raw_started = job.get("started_epoch")
         if raw_started is not None and not isinstance(raw_started, bool):

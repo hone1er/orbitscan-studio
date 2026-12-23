@@ -27,6 +27,7 @@ from backend.calibration_mat import (
     XL_PLATTER_WEDGE_COUNT,
     build_multicolor_calibration_mat_3mf,
 )
+from backend import process_launcher
 from backend.printer_profiles import get_printer_by_id, load_printer_config
 from backend.security import ensure_within_dir
 from cad.build_print_plates import (
@@ -490,18 +491,16 @@ def launch_3mf_in_slicer(
 
     slicer_path = str(chosen["path"])
     if sys.platform == "darwin" and slicer_path.endswith(".app"):
-        subprocess.Popen(
+        process_launcher.popen_cmd(
             ["/usr/bin/open", "-a", slicer_path, str(file_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            shell=False,
         )
     else:
-        subprocess.Popen(
+        process_launcher.popen_cmd(
             [slicer_path, str(file_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            shell=False,
         )
     return {
         "ok": True,

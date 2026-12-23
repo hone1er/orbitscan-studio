@@ -8,13 +8,14 @@ import hashlib
 import json
 import math
 import re
-import subprocess
+import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypatching
 import time
 from datetime import datetime
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 import httpx
 
+from backend import process_launcher
 from backend.cad_adapters import cad_code_exec_source, is_cad_code_exec_enabled, list_cad_adapters
 from backend.http_client import (
     ResponseTooLargeError,
@@ -100,13 +101,12 @@ _PUBLIC_CATALOG_CACHE: Dict[str, Any] = {}
 
 def _list_opencode_models_sync(oc_bin: str) -> list[str]:
     try:
-        p = subprocess.run(
+        p = process_launcher.run_cmd(
             [oc_bin, "models"],
             env=_t3_subprocess_env(),
             capture_output=True,
             text=True,
             timeout=5.0,
-            shell=False,
         )
         if p.returncode != 0:
             return []
@@ -602,13 +602,12 @@ def _probe_t3_threads_sync(
         [t3_bin, "thread", "list", "--json"],
     ):
         try:
-            proc = subprocess.run(
+            proc = process_launcher.run_cmd(
                 args,
                 env=t3_env,
                 capture_output=True,
                 text=True,
                 timeout=4.0,
-                shell=False,
             )
             if proc.returncode == 0:
                 cnt: Optional[int] = None
@@ -623,13 +622,12 @@ def _probe_t3_threads_sync(
             pass
     if include_status_fallback:
         try:
-            p_stat = subprocess.run(
+            p_stat = process_launcher.run_cmd(
                 [t3_bin, "status"],
                 env=t3_env,
                 capture_output=True,
                 text=True,
                 timeout=4.0,
-                shell=False,
             )
             if p_stat.returncode == 0:
                 return True, None, []

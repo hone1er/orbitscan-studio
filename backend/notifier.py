@@ -31,6 +31,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Body, HTTPException
 import httpx
 
+from backend import process_launcher
 from backend.security import validate_outbound_url
 from backend.tls_certs import detect_lan_ip
 
@@ -232,14 +233,16 @@ async def _send_macos_notification(
         "end run"
     )
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "/usr/bin/osascript",
-            "-e",
-            script,
-            "--",
-            str(body)[:400],
-            str(title)[:120],
-            str(subtitle)[:120],
+        proc = await process_launcher.create_async_proc(
+            [
+                "/usr/bin/osascript",
+                "-e",
+                script,
+                "--",
+                str(body)[:400],
+                str(title)[:120],
+                str(subtitle)[:120],
+            ],
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -596,10 +599,12 @@ async def get_service_status() -> Dict[str, Any]:
     if sys.platform == "darwin":
         try:
             domain_target = f"gui/{os.getuid()}/{SERVICE_LABEL}"
-            proc = await asyncio.create_subprocess_exec(
-                "/bin/launchctl",
-                "print",
-                domain_target,
+            proc = await process_launcher.create_async_proc(
+                [
+                    "/bin/launchctl",
+                    "print",
+                    domain_target,
+                ],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
