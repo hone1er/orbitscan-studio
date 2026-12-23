@@ -143,6 +143,10 @@ def test_paired_device_cad_exec_default_off_and_toggleable_via_master_patch(isol
     )
 
     # Master enables allow_cad_exec -> paired phone passes middleware (hits 404 on missing job/scan, not 403!)
+    r_list_before = client.get("/api/auth/devices", headers=master_hdr)
+    assert r_list_before.status_code == 200
+    assert r_list_before.json()["devices"][0]["allow_cad_exec"] is False
+
     r_enable = client.patch(
         f"/api/pairing/devices/{dev_id}/capabilities",
         headers=master_hdr,
@@ -150,6 +154,10 @@ def test_paired_device_cad_exec_default_off_and_toggleable_via_master_patch(isol
     )
     assert r_enable.status_code == 200, r_enable.text
     assert r_enable.json() == {"ok": True, "device_id": dev_id, "capabilities": {"allow_cad_exec": True}}
+
+    r_list_after = client.get("/api/auth/devices", headers=master_hdr)
+    assert r_list_after.status_code == 200
+    assert r_list_after.json()["devices"][0]["allow_cad_exec"] is True
 
     for path, body in (
         ("/api/cad-agent/run", {"scan_id": "missing_scan"}),
@@ -268,12 +276,15 @@ def test_validate_outbound_url_preserves_loopback_when_allowed() -> None:
         security.validate_outbound_url("http://127.0.0.1:11434/api/tags", allow_loopback=False)
 
 
-def test_http_client_factory_enforces_no_redirects_tls_verify_gemini_pin_and_bounded_json() -> None:
-    # Cannot enable redirects or disable TLS verification
+def test_http_client_factory_enforces_no_redirects_tls_verify_gemini_pin_and_bounded_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Cannot enable redirects or pass any verify value other than True
     with pytest.raises(ValueError, match="follow_redirects"):
         http_client.build_hardened_async_client(follow_redirects=True)
-    with pytest.raises(ValueError, match="verify=False"):
-        http_client.build_hardened_async_client(verify=False)
+    for bad_verify in (False, None, "custom.pem", 0):
+        with pytest.raises(ValueError, match="verify must remain True"):
+            http_client.build_hardened_async_client(verify=bad_verify)
 
     # Strict Gemini pinning
     assert (
@@ -329,5 +340,20 @@ def test_http_client_factory_enforces_no_redirects_tls_verify_gemini_pin_and_bou
                 await http_client.fetch_bounded_json(
                     client, "https://api.example.com/huge", max_bytes=512, require_https=True
                 )
+
+            # resolve_dns=True is forwarded to validate_outbound_url
+            seen_resolve_dns: list[bool] = []
+            orig_validate = http_client.validate_outbound_url
+
+            def _spy_validate(raw_url: str, **kwargs: Any) -> str:
+                seen_resolve_dns.append(bool(kwargs.get("resolve_dns", False)))
+                return orig_validate(raw_url, **kwargs)
+
+            monkeypatch.setattr(http_client, "validate_outbound_url", _spy_validate)
+            st_dns, _ = await http_client.fetch_bounded_json(
+                client, "https://api.example.com/ok", resolve_dns=True, require_https=True
+            )
+            assert st_dns == 200
+            assert seen_resolve_dns == [True]
 
     asyncio.run(_run())

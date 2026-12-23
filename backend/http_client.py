@@ -101,10 +101,10 @@ def build_hardened_async_client(
     """Construct an `httpx.AsyncClient` with redirects disabled, TLS verification on, and explicit timeouts."""
     if kwargs.get("follow_redirects") is True:
         raise ValueError("follow_redirects=True is forbidden on hardened HTTP clients")
-    if kwargs.get("verify") is False:
-        raise ValueError("verify=False is forbidden on hardened HTTP clients")
+    if "verify" in kwargs and kwargs["verify"] is not True:
+        raise ValueError("verify must remain True on hardened HTTP clients")
     kwargs["follow_redirects"] = False
-    kwargs.setdefault("verify", True)
+    kwargs["verify"] = True
     eff_timeout = (
         timeout
         if timeout is not None
@@ -168,12 +168,14 @@ async def fetch_bounded_json(
     headers: Optional[Dict[str, str]] = None,
     max_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     allow_loopback: bool = False,
+    resolve_dns: bool = False,
     require_https: bool = False,
 ) -> Tuple[int, Any]:
     """Validate `url` against SSRF, stream a GET request, and return `(status_code, json_or_none)`."""
     safe_url = validate_outbound_url(
         url,
         allow_loopback=allow_loopback,
+        resolve_dns=resolve_dns,
         require_https=require_https,
     )
     stream_fn = getattr(client, "stream", None)

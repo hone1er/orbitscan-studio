@@ -2151,6 +2151,7 @@ async def list_paired_devices(request: Request) -> Dict[str, Any]:
                 "device_id": str(d.get("device_id") or ""),
                 "device_name": str(d.get("device_name") or "Paired iPhone"),
                 "created_at": str(d.get("created_at") or ""),
+                "allow_cad_exec": d.get("allow_cad_exec") is True,
             }
             for d in devices
             if d.get("device_id")

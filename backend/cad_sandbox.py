@@ -89,14 +89,48 @@ def _dedupe_paths(paths: Sequence[Path]) -> list[Path]:
     return out
 
 
+def _validate_sandbox_write_paths(config: SandboxConfig) -> Tuple[Path, Path, list[Path]]:
+    """Reject symlinks on all writable sandbox directories BEFORE calling `.resolve()`.
+
+    Returns `(resolved_job_dir, resolved_job_tmp_dir, resolved_extra_write_paths)`.
+    """
+    raw_job = Path(config.job_dir)
+    if raw_job.is_symlink():
+        raise SandboxError(f"Refusing symlinked job_dir: {raw_job}")
+    resolved_job = raw_job.resolve()
+
+    if config.job_tmp_dir is not None:
+        raw_tmp = Path(config.job_tmp_dir)
+        if raw_tmp.is_symlink():
+            raise SandboxError(f"Refusing symlinked job_tmp_dir: {raw_tmp}")
+        resolved_tmp = raw_tmp.resolve()
+    else:
+        raw_default_tmp = raw_job / ".sandbox_tmp"
+        resolved_default_tmp_cand = resolved_job / ".sandbox_tmp"
+        if raw_default_tmp.is_symlink() or resolved_default_tmp_cand.is_symlink():
+            raise SandboxError(f"Refusing symlinked default job_tmp_dir: {raw_default_tmp}")
+        resolved_tmp = resolved_default_tmp_cand.resolve()
+        if not resolved_tmp.is_relative_to(resolved_job):
+            raise SandboxError("Default job_tmp_dir escapes job_dir")
+
+    resolved_extras: list[Path] = []
+    for raw_extra in config.extra_write_allow_paths:
+        p = Path(raw_extra)
+        if p.is_symlink():
+            raise SandboxError(f"Refusing symlinked extra_write_allow_path: {p}")
+        resolved_extras.append(p.resolve())
+
+    return resolved_job, resolved_tmp, resolved_extras
+
+
 def build_sbpl_profile(config: SandboxConfig) -> str:
     """Generate a strict macOS Seatbelt SBPL profile for `config`.
 
     Uses canonical resolved paths (`Path.resolve()`) because macOS Seatbelt matches kernel
-    canonical paths (e.g., `/private/tmp/...` rather than `/tmp/...`).
+    canonical paths (e.g., `/private/tmp/...` rather than `/tmp/...`), after rejecting
+    symlinks on all writable directories.
     """
-    job_dir = Path(config.job_dir).resolve()
-    job_tmp_dir = Path(config.job_tmp_dir).resolve() if config.job_tmp_dir is not None else (job_dir / ".sandbox_tmp").resolve()
+    job_dir, job_tmp_dir, extra_writes = _validate_sandbox_write_paths(config)
 
     lines: list[str] = [
         "(version 1)",
@@ -129,6 +163,8 @@ def build_sbpl_profile(config: SandboxConfig) -> str:
         deny_literals.append(repo / ".env")
         deny_subpaths.append(repo / ".certs")
         deny_literals.append(repo / "scans" / "_cad_agent_config.json")
+        deny_literals.append(repo / "scans" / "_paired_devices.json")
+        deny_literals.append(repo / "scans" / "_notifier_config.json")
 
     home = Path.home().resolve()
     deny_subpaths.extend([home / ".ssh", home / ".aws", home / ".config" / "gcloud"])
@@ -146,7 +182,7 @@ def build_sbpl_profile(config: SandboxConfig) -> str:
         lines.append(f"(deny file-read* (subpath {_sbpl_quote(sub)}))")
 
     # Strict write allowlist: job_dir + job_tmp_dir + minimal character devices
-    write_subpaths = _dedupe_paths([job_dir, job_tmp_dir, *config.extra_write_allow_paths])
+    write_subpaths = _dedupe_paths([job_dir, job_tmp_dir, *extra_writes])
     lines.append("(allow file-write*")
     for wp in write_subpaths:
         lines.append(f"  (subpath {_sbpl_quote(wp)})")
@@ -201,12 +237,7 @@ def run_in_sandbox(
     if not argv or not argv[0].strip() or argv[0].startswith("-"):
         raise SandboxError("Invalid sandbox command argv")
 
-    job_dir = Path(config.job_dir).resolve()
-    job_tmp_dir = (
-        Path(config.job_tmp_dir).resolve()
-        if config.job_tmp_dir is not None
-        else (job_dir / ".sandbox_tmp").resolve()
-    )
+    job_dir, job_tmp_dir, _ = _validate_sandbox_write_paths(config)
     job_dir.mkdir(parents=True, exist_ok=True)
     job_tmp_dir.mkdir(parents=True, exist_ok=True)
 
@@ -216,23 +247,12 @@ def run_in_sandbox(
             raise SandboxUnavailableError(
                 "macOS sandbox-exec is unavailable on this host and require_sandbox=True (failing closed)."
             )
-        profile_path: Optional[Path] = None
         launch_argv = argv
         sandboxed = False
     else:
         profile_text = build_sbpl_profile(config)
-        profile_path = job_tmp_dir / ".orbitscan_sandbox.sb"
-        fd = os.open(str(profile_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(profile_text)
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
-        launch_argv = [sandbox_bin, "-f", str(profile_path), *argv]
+        # Pass SBPL profile inline via `-p` — never write a profile file inside writable job_tmp_dir
+        launch_argv = [sandbox_bin, "-p", profile_text, *argv]
         sandboxed = True
 
     child_env: Dict[str, str] = dict(env if env is not None else os.environ)
@@ -268,12 +288,6 @@ def run_in_sandbox(
         raise SandboxTimeoutError(
             f"Sandboxed process timed out after {config.timeout_s:.1f}s and its process group was killed."
         ) from exc
-    finally:
-        if profile_path is not None:
-            try:
-                profile_path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
     return SandboxResult(
         returncode=int(proc.returncode or 0),

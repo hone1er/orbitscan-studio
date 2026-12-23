@@ -35,6 +35,8 @@ def test_sbpl_profile_generation_contains_strict_denies_and_write_bounds(tmp_pat
     assert str((repo / ".env").resolve()) in sbpl
     assert str((repo / ".certs").resolve()) in sbpl
     assert str((scans / "_cad_agent_config.json").resolve()) in sbpl
+    assert str((repo / "scans" / "_paired_devices.json").resolve()) in sbpl
+    assert str((repo / "scans" / "_notifier_config.json").resolve()) in sbpl
     assert str((Path.home() / ".ssh").resolve()) in sbpl
     assert str((Path.home() / ".aws").resolve()) in sbpl
     assert str((Path.home() / ".config" / "gcloud").resolve()) in sbpl
@@ -51,6 +53,78 @@ def test_sandbox_fails_closed_when_required_and_unavailable(
     cfg = cad_sandbox.SandboxConfig(job_dir=tmp_path / "job", require_sandbox=True)
     with pytest.raises(cad_sandbox.SandboxUnavailableError):
         cad_sandbox.run_in_sandbox([sys.executable, "-c", "print('hi')"], cfg)
+
+
+def test_sandbox_rejects_symlinked_writable_dirs_and_never_clobbers_sb_symlink(tmp_path: Path) -> None:
+    """Rejects symlinks on job_dir, job_tmp_dir, default .sandbox_tmp, and extra_write_allow_paths,
+    and never touches/clobbers a pre-existing symlink at job_tmp_dir/.orbitscan_sandbox.sb.
+    """
+    outside = tmp_path / "outside_target"
+    outside.mkdir()
+    real_job = tmp_path / "real_job"
+    real_job.mkdir()
+
+    # 1. Symlinked job_dir
+    sym_job = tmp_path / "sym_job"
+    sym_job.symlink_to(outside)
+    with pytest.raises(cad_sandbox.SandboxError, match="symlinked job_dir"):
+        cad_sandbox.build_sbpl_profile(cad_sandbox.SandboxConfig(job_dir=sym_job))
+    with pytest.raises(cad_sandbox.SandboxError, match="symlinked job_dir"):
+        cad_sandbox.run_in_sandbox(
+            [sys.executable, "-c", "print('no')"],
+            cad_sandbox.SandboxConfig(job_dir=sym_job, require_sandbox=False),
+        )
+
+    # 2. Symlinked explicit job_tmp_dir
+    sym_tmp = tmp_path / "sym_tmp"
+    sym_tmp.symlink_to(outside)
+    with pytest.raises(cad_sandbox.SandboxError, match="symlinked job_tmp_dir"):
+        cad_sandbox.build_sbpl_profile(cad_sandbox.SandboxConfig(job_dir=real_job, job_tmp_dir=sym_tmp))
+    with pytest.raises(cad_sandbox.SandboxError, match="symlinked job_tmp_dir"):
+        cad_sandbox.run_in_sandbox(
+            [sys.executable, "-c", "print('no')"],
+            cad_sandbox.SandboxConfig(job_dir=real_job, job_tmp_dir=sym_tmp, require_sandbox=False),
+        )
+
+    # 3. Symlinked default job_dir/.sandbox_tmp
+    job_with_sym_default = tmp_path / "job_sym_default_tmp"
+    job_with_sym_default.mkdir()
+    (job_with_sym_default / ".sandbox_tmp").symlink_to(outside)
+    with pytest.raises(cad_sandbox.SandboxError, match="symlinked default job_tmp_dir"):
+        cad_sandbox.build_sbpl_profile(cad_sandbox.SandboxConfig(job_dir=job_with_sym_default))
+
+    # 4. Symlinked extra_write_allow_paths
+    sym_extra = tmp_path / "sym_extra"
+    sym_extra.symlink_to(outside)
+    with pytest.raises(cad_sandbox.SandboxError, match="symlinked extra_write_allow_path"):
+        cad_sandbox.build_sbpl_profile(
+            cad_sandbox.SandboxConfig(job_dir=real_job, extra_write_allow_paths=(sym_extra,))
+        )
+
+    # 5. Pre-existing symlink at job_tmp_dir/.orbitscan_sandbox.sb is NOT clobbered (profile passed inline via -p)
+    clean_job = tmp_path / "clean_job"
+    clean_tmp = tmp_path / "clean_tmp"
+    clean_job.mkdir()
+    clean_tmp.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("UNTOUCHED_SECRET", encoding="utf-8")
+    planted_link = clean_tmp / ".orbitscan_sandbox.sb"
+    planted_link.symlink_to(victim)
+
+    res = cad_sandbox.run_in_sandbox(
+        [sys.executable, "-c", "print('ok')"],
+        cad_sandbox.SandboxConfig(
+            job_dir=clean_job,
+            job_tmp_dir=clean_tmp,
+            allow_network=False,
+            require_sandbox=(sys.platform == "darwin"),
+            timeout_s=10.0,
+        ),
+    )
+    assert res.returncode == 0
+    assert "ok" in res.stdout
+    assert victim.read_text(encoding="utf-8") == "UNTOUCHED_SECRET"
+    assert planted_link.is_symlink()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt (sandbox-exec) kernel enforcement test")
