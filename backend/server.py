@@ -60,6 +60,7 @@ from backend.security import (
     verify_token_match,
 )
 from backend.bonjour import BonjourAdvertiser
+from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
     active_job_ids,
@@ -3352,7 +3353,7 @@ def _list_sessions_sync() -> List[Dict]:
     return items
 
 
-@app.get("/api/sessions")
+@app.get("/api/sessions", response_model=List[SessionResponse], response_model_exclude_unset=True)
 async def list_sessions() -> List[Dict]:
     return await asyncio.to_thread(_list_sessions_sync)
 
@@ -3454,7 +3455,7 @@ async def current_project() -> Dict:
     return {"id": project_id, "name": _load_session(project_id)["name"] if project_id else None}
 
 
-@app.post("/api/projects/new")
+@app.post("/api/projects/new", response_model=SessionResponse, response_model_exclude_unset=True)
 async def new_project(payload: Dict) -> Dict:
     """Start a project and open it everywhere. Reuses the open project only if it is completely empty."""
     _require_rig_idle_for_switch(None)
@@ -3472,12 +3473,12 @@ async def new_project(payload: Dict) -> Dict:
     return await _open_project((await create_session(payload))["id"])
 
 
-@app.post("/api/projects/{session_id}/open")
+@app.post("/api/projects/{session_id}/open", response_model=SessionResponse, response_model_exclude_unset=True)
 async def open_project(session_id: str) -> Dict:
     return await _open_project(session_id)
 
 
-@app.post("/api/sessions")
+@app.post("/api/sessions", response_model=SessionResponse, response_model_exclude_unset=True)
 async def create_session(payload: Dict) -> Dict:
     session_id = f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     data = _blank_session(session_id, payload)
@@ -3518,7 +3519,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
     }
 
 
-@app.get("/api/sessions/{session_id}")
+@app.get("/api/sessions/{session_id}", response_model=SessionResponse, response_model_exclude_unset=True)
 async def get_session(session_id: str) -> Dict:
     data = _load_session(session_id)
     data["capture_mode"] = "single"
@@ -3611,7 +3612,7 @@ async def delete_session(session_id: str) -> Dict:
     return {"ok": True, "deleted": session_id}
 
 
-@app.get("/api/sessions/{session_id}/handoff")
+@app.get("/api/sessions/{session_id}/handoff", response_model=HandoffResponse, response_model_exclude_unset=True)
 async def get_session_pipeline_handoff(session_id: str) -> Dict:
     """Expose best exportable millimeter STL + sharpest reference photo thumbnails for extension handoff."""
     data = _load_session(session_id)
@@ -3762,7 +3763,7 @@ async def get_session_cad_view_alignment(
     return {"ok": True, "available": True, "view_alignment": view_alignment}
 
 
-@app.post("/api/sessions/{session_id}/settings")
+@app.post("/api/sessions/{session_id}/settings", response_model=SessionResponse, response_model_exclude_unset=True)
 async def update_session_settings(session_id: str, payload: Dict) -> Dict:
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
@@ -3810,6 +3811,8 @@ _MOTION_META_STR_KEYS = frozenset(
 _MOTION_META_BOOL_KEYS = frozenset(
     {"valid", "calibrated", "heading_valid", "is_stable", "stationary"}
 )
+_MOTION_META_VEC3_KEYS = frozenset({"gravity"})
+_MOTION_META_GRAVITY_ABS_MAX = 10.0
 _CAMERA_META_STR_KEYS = frozenset(
     {
         "lens",
@@ -3853,6 +3856,28 @@ def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, An
         if len(clean) >= _FRAME_META_MAX_KEYS:
             break
         if not isinstance(k, str) or not _FRAME_META_KEY_RE.fullmatch(k):
+            continue
+        if kind == "motion" and k in _MOTION_META_VEC3_KEYS:
+            if not isinstance(v, list) or len(v) != 3:
+                continue
+            vec3: List[float] = []
+            valid_vec = True
+            for elem in v:
+                if isinstance(elem, bool) or not isinstance(elem, (int, float)):
+                    valid_vec = False
+                    break
+                try:
+                    fv = float(elem)
+                except OverflowError:
+                    valid_vec = False
+                    break
+                if not math.isfinite(fv):
+                    valid_vec = False
+                    break
+                clamped = max(-_MOTION_META_GRAVITY_ABS_MAX, min(_MOTION_META_GRAVITY_ABS_MAX, fv))
+                vec3.append(round(clamped, 4))
+            if valid_vec:
+                clean[k] = vec3
             continue
         if isinstance(v, bool):
             if k in bool_keys:

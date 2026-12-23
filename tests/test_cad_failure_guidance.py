@@ -616,3 +616,95 @@ def test_resume_endpoint_clears_failure_guidance(
     assert persisted["status"] == "running"
     assert persisted["failure_guidance"] is None
     assert len(launched_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# 7. Comprehensive secret redaction across all 12 providers
+# ---------------------------------------------------------------------------
+def test_failure_guidance_redacts_secrets_across_all_twelve_providers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    all_providers = tuple(cad_agent.PROVIDER_SPECS.keys())
+    assert len(all_providers) == 12
+
+    env_secret = "unprefixed_env_secret_value_887766"
+    saved_secret = "saved_custom_provider_secret_445566"
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", env_secret)
+    monkeypatch.setattr(
+        cad_agent.diagnostics,
+        "_load_raw_config",
+        lambda: {"api_key": saved_secret},
+    )
+    # Ensure _config_path().is_file() returns True so saved-config literal redaction path is exercised
+    cfg_path = cad_agent._config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps({"api_key": saved_secret}), encoding="utf-8")
+
+    leaked_secrets = [
+        ("openai_sk", "sk-1234567890abcdef1234567890"),
+        ("openai_proj", "sk-proj-abcdef1234567890xyz"),
+        ("anthropic_sk", "sk-ant-api03-998877665544332211"),
+        ("openrouter_sk", "sk-or-v1-aabbccddeeff0011223344"),
+        ("gemini_aiza", "AIzaSyDummyGoogleKey1234567890"),
+        ("bearer_tok", "Bearer my_secret_bearer_token_9911"),
+        ("query_key", "https://api.example.test/v1?key=querySecretVal9876&foo=1"),
+        ("query_token", "https://api.example.test/v1?token=urlTokSecret6543"),
+        ("header_x_api_key", "x-api-key: rawHeaderSecretKey1234"),
+        ("header_x_goog", "x-goog-api-key: rawGoogSecretKey5678"),
+        ("json_api_key", '{"api_key": "jsonSecretKey901234"}'),
+        ("device_osd", "osd_deviceTokenSecret987654321"),
+        ("env_literal", env_secret),
+        ("saved_literal", saved_secret),
+    ]
+    raw_fragments_that_must_vanish = [
+        "sk-1234567890abcdef1234567890",
+        "sk-proj-abcdef1234567890xyz",
+        "sk-ant-api03-998877665544332211",
+        "sk-or-v1-aabbccddeeff0011223344",
+        "AIzaSyDummyGoogleKey1234567890",
+        "my_secret_bearer_token_9911",
+        "querySecretVal9876",
+        "urlTokSecret6543",
+        "rawHeaderSecretKey1234",
+        "rawGoogSecretKey5678",
+        "jsonSecretKey901234",
+        "osd_deviceTokenSecret987654321",
+        env_secret,
+        saved_secret,
+    ]
+
+    for provider_id in all_providers:
+        for label, sample in leaked_secrets:
+            guidance = cad_agent._build_failure_guidance(
+                {"id": f"job_{provider_id}_{label}", "ai_provider": provider_id},
+                error_text=f"HTTP 401 unauthorized for {provider_id}: {sample}",
+            )
+            _assert_guidance_schema(guidance, expected_category="auth_or_config")
+            rendered = " ".join(
+                [
+                    guidance["headline"],
+                    guidance["explanation"],
+                    guidance["prefill_note"],
+                    *guidance["steps"],
+                ]
+            )
+            for secret_frag in raw_fragments_that_must_vanish:
+                assert secret_frag not in rendered, (
+                    f"Secret {secret_frag!r} leaked for provider={provider_id} case={label}"
+                )
+            assert "[redacted]" in guidance["explanation"]
+
+
+def test_secret_redaction_preserves_non_secret_words_and_auth_classification() -> None:
+    clean = cad_agent._redact_secrets("disk_space_exceeded during task_execution_failed: invalid x-api-key")
+    assert "disk_space_exceeded" in clean
+    assert "task_execution_failed" in clean
+    assert "invalid x-api-key" in clean
+
+    g = cad_agent._build_failure_guidance(
+        {"id": "j_auth_header_phrase"},
+        error_text="invalid x-api-key: rawSecretHeaderVal1234",
+    )
+    _assert_guidance_schema(g, expected_category="auth_or_config")
+    assert "rawSecretHeaderVal1234" not in g["explanation"]
+    assert "[redacted]" in g["explanation"]

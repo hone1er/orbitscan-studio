@@ -22,7 +22,13 @@ from backend.cad_agent import (
     runners,
     store,
 )
-from backend.schemas import HandoffResponse, JobResponse, SessionResponse
+from backend.schemas import (
+    HandoffResponse,
+    JobEnvelopeResponse,
+    JobListResponse,
+    JobResponse,
+    SessionResponse,
+)
 
 _SUBMODULE_NAMES = (
     "store",
@@ -352,3 +358,72 @@ def test_session_response_validates_full_payload_and_requires_id() -> None:
 
     with pytest.raises(ValidationError):
         SessionResponse.model_validate({"name": "Missing ID", "status": "idle"})
+
+
+def test_core_routes_attach_response_models_and_preserve_extra_keys() -> None:
+    """Verify server.py and cad_agent/routes.py attach typed response_model annotations without stripping keys."""
+    from typing import List as TypingList
+
+    from fastapi.routing import APIRoute
+
+    import backend.server as server_mod
+
+    route_models: dict[tuple[str, str], object] = {}
+
+    def _walk(routes_seq: object) -> None:
+        for r in routes_seq:  # type: ignore[union-attr]
+            if isinstance(r, APIRoute):
+                for method in r.methods or ():
+                    route_models[(method.upper(), r.path)] = r.response_model
+            elif getattr(r, "original_router", None) is not None:
+                _walk(r.original_router.routes)
+
+    _walk(server_mod.app.routes)
+
+    expected_models: dict[tuple[str, str], object] = {
+        ("GET", "/api/cad-agent/jobs"): JobListResponse,
+        ("GET", "/api/cad-agent/jobs/{job_id}"): JobResponse,
+        ("POST", "/api/cad-agent/run"): JobEnvelopeResponse,
+        ("POST", "/api/cad-agent/jobs/{job_id}/reply"): JobEnvelopeResponse,
+        ("POST", "/api/cad-agent/jobs/{job_id}/request-changes"): JobEnvelopeResponse,
+        ("POST", "/api/cad-agent/jobs/{job_id}/resume"): JobEnvelopeResponse,
+        ("POST", "/api/cad-agent/jobs/{job_id}/cancel"): JobEnvelopeResponse,
+        ("GET", "/api/sessions"): TypingList[SessionResponse],
+        ("POST", "/api/sessions"): SessionResponse,
+        ("GET", "/api/sessions/{session_id}"): SessionResponse,
+        ("POST", "/api/sessions/{session_id}/settings"): SessionResponse,
+        ("POST", "/api/projects/new"): SessionResponse,
+        ("POST", "/api/projects/{session_id}/open"): SessionResponse,
+        ("GET", "/api/sessions/{session_id}/handoff"): HandoffResponse,
+    }
+    for key, expected in expected_models.items():
+        assert route_models.get(key) == expected, f"Route {key} expected response_model={expected!r}, got {route_models.get(key)!r}"
+
+    # Verify JobEnvelopeResponse & JobListResponse allow extra keys and accept legacy job_id
+    env = JobEnvelopeResponse.model_validate(
+        {"ok": True, "job_id": "j-1", "extra_top": 42, "job": {"job_id": "j-1", "scan_id": "s-1", "status": "queued", "extra_nested": True}}
+    )
+    assert env.job.id == "j-1"
+    assert env.model_extra["extra_top"] == 42
+    assert env.job.model_extra["extra_nested"] is True
+
+
+def test_http_client_wired_into_cad_agent_submodules() -> None:
+    """Confirm hardened HTTP client helpers are wired into models_catalog, providers, and routes."""
+    import backend.http_client as http_client
+
+    assert models_catalog.build_hardened_async_client is http_client.build_hardened_async_client
+    assert models_catalog.read_bounded_json is http_client.read_bounded_json
+    assert providers.build_hardened_async_client is http_client.build_hardened_async_client
+    assert providers.validate_google_gemini_url is http_client.validate_google_gemini_url
+    assert routes.build_hardened_async_client is http_client.build_hardened_async_client
+
+    # Verify strict Gemini pinning accepts /v1 and /v1beta and rejects lookalike hosts
+    assert providers._validate_provider_url("google_gemini", "https://generativelanguage.googleapis.com/v1beta") == (
+        "https://generativelanguage.googleapis.com/v1beta"
+    )
+    assert providers._validate_provider_url("google_gemini", "https://generativelanguage.googleapis.com/v1") == (
+        "https://generativelanguage.googleapis.com/v1"
+    )
+    with pytest.raises(ValueError):
+        providers._validate_provider_url("google_gemini", "https://evil.example.com/v1beta")
