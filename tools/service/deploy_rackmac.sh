@@ -286,6 +286,16 @@ sync_dependencies() {
   fi
 }
 
+rebuild_swift_engine_if_stale() {
+  if command -v swift >/dev/null 2>&1 \
+    && [ -f "${REPO_DIR}/swift-engine/Sources/OrbitScanEngine/main.swift" ] \
+    && { [ ! -x "${REPO_DIR}/swift-engine/.build/release/orbitscan-engine" ] \
+         || [ "${REPO_DIR}/swift-engine/Sources/OrbitScanEngine/main.swift" -nt "${REPO_DIR}/swift-engine/.build/release/orbitscan-engine" ]; }; then
+    echo "Rebuilding stale swift-engine release binary..."
+    (cd "${REPO_DIR}/swift-engine" && swift build -c release)
+  fi
+}
+
 stop_running_service() {
   local pid app_pid
   pid="$(listener_pid)"
@@ -452,7 +462,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   else
     echo "[DRY-RUN] Planned git step: fetch origin + merge --ff-only"
   fi
-  echo "[DRY-RUN] Planned steps: sync deps -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, Bonjour -> rollback to ${OLD_SHA} on failure."
+  echo "[DRY-RUN] Planned steps: sync deps -> rebuild swift-engine if stale -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, Bonjour -> rollback to ${OLD_SHA} on failure."
   exit 0
 fi
 
@@ -479,6 +489,7 @@ rollback() {
       git -C "${REPO_DIR}" checkout --detach "${OLD_SHA}" >/dev/null 2>&1 || true
     fi
     sync_dependencies || true
+    rebuild_swift_engine_if_stale || true
     stop_running_service || true
     start_service || true
     verify_live_service "" || echo "ERROR: Rollback health verification also failed; manual inspection required." >&2
@@ -505,6 +516,7 @@ NEW_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
 echo "Checked out ${NEW_SHA}."
 
 sync_dependencies
+rebuild_swift_engine_if_stale
 stop_running_service
 start_service
 verify_live_service "${OLD_PID}"

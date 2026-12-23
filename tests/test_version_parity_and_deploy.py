@@ -118,6 +118,8 @@ def test_deploy_rackmac_script_syntax_permissions_and_hygiene() -> None:
     text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
     assert "SPDX-License-Identifier: AGPL-3.0-or-later" in text
     assert "set -euo pipefail" in text
+    assert "swift-engine/.build/release/orbitscan-engine" in text
+    assert "swift build -c release" in text
     # Zero hardcoded personal home directories or private LAN IPs
     pat_home = re.compile(r"/" + r"Users/[A-Za-z0-9._-]+/")
     assert pat_home.search(text) is None
