@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 OSMB_MAGIC = b"OSMB"
 OSMB_HEADER_STRUCT = struct.Struct("<4sII6f")
-OSMB_FORMAT_VERSION = "v1"
+OSMB_FORMAT_VERSION = "v2"  # raise it to rebuild cached previews
 DEFAULT_PREVIEW_MAX_FACES = 80_000
 MAX_CACHE_ENTRIES_PER_DIR = 16
 
@@ -115,31 +115,28 @@ def _decimate_indexed_mesh(
     faces: np.ndarray,
     target_faces: int,
 ) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Decimate large indexed meshes with pymeshlab QEM, preserving normals and boundaries."""
+    """Reduce a large mesh to about `target_faces` for display, keeping its open edges.
+
+    Uses `fast_simplification`, not `pymeshlab`: on Linux, pymeshlab's decimation needs a system OpenGL library that
+    servers usually lack, and its C++ code can take the whole server down (see `dual_pass_stitch`).
+    """
     if len(faces) <= target_faces or target_faces < 4:
         return vertices, faces, False
     try:
-        import pymeshlab  # type: ignore[import-untyped]
+        import fast_simplification
 
-        ms = pymeshlab.MeshSet()
-        ms.add_mesh(
-            pymeshlab.Mesh(
-                np.asarray(vertices, dtype=np.float64),
-                np.asarray(faces, dtype=np.int32),
-            )
+        # agg=5 stops early and keeps more triangles when going further would distort the part; the default of 7 does not
+        dv, df = fast_simplification.simplify(
+            np.asarray(vertices, dtype=np.float64),
+            np.asarray(faces, dtype=np.int32),
+            target_count=int(target_faces),
+            agg=5.0,
+            preserve_border=True,
         )
-        ms.meshing_decimation_quadric_edge_collapse(
-            targetfacenum=int(target_faces),
-            preservenormal=True,
-            preserveboundary=True,
-        )
-        dm = ms.current_mesh()
-        dv = np.asarray(dm.vertex_matrix(), dtype=np.float64)
-        df = np.asarray(dm.face_matrix(), dtype=np.int64)
-        if len(dv) >= 3 and len(df) >= 1:
-            return dv, df, True
+        if len(dv) >= 3 and 1 <= len(df) < len(faces):
+            return np.asarray(dv, dtype=np.float64), np.asarray(df, dtype=np.int64), True
     except Exception as exc:
-        logger.debug("pymeshlab decimation skipped (%s); serving lossless indexed mesh", exc)
+        logger.warning("Could not reduce a %d-triangle mesh for display, sending all of it: %s", len(faces), exc)
     return vertices, faces, False
 
 

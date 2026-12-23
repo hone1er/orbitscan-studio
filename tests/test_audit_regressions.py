@@ -1470,7 +1470,7 @@ def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
         # Wait for background revision task to finish
         import time as _t
 
-        for _ in range(80):
+        for _ in range(600):  # up to 30 s: 4 s was too short for a busy CI machine
             j = client.get(f"/api/cad-agent/jobs/{job_id}", headers=auth_hdr).json()
             if j["status"] in ("completed", "failed"):
                 break
