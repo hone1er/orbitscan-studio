@@ -100,6 +100,7 @@ from backend.extensions import (
     safe_inline_artifact_response,
 )
 from backend.focus_stack import focus_stack_files
+from backend import geometry_routes
 from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
 from backend.mcp_mesh_tools import compute_cad_view_alignment
 from backend import mesh_edit_sessions
@@ -2022,6 +2023,18 @@ app.include_router(notifier_router)
 app.include_router(cad_agent_router)
 mesh_edit_sessions.bind(session_dir=_session_dir, broadcast=hub.broadcast)
 app.include_router(mesh_edit_sessions.router)
+geometry_routes.bind(
+    get_scans_dir=lambda: SCANS_DIR,
+    get_swift_engine_bin=lambda: SWIFT_ENGINE_BIN,
+    session_dir=_session_dir,
+    load_session=_load_session,
+    save_session=_save_session,
+    session_lock=hub.session_lock,
+    broadcast=hub.broadcast,
+    resolve_cad_paths=lambda *a, **kw: _resolve_cad_view_alignment_paths(*a, **kw),
+    on_scan_changed=mesh_edit_sessions.scan_changed,
+)
+app.include_router(geometry_routes.router)
 
 
 @app.get("/api/health")

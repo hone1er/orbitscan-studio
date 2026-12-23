@@ -33,21 +33,24 @@ region. This module:
 from __future__ import annotations
 
 import itertools
+import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from backend import process_launcher
 
 import manifold3d as m3d
 import numpy as np
 import trimesh
+from scipy.interpolate import RBFInterpolator
 from scipy.spatial import cKDTree
 
 VALID_MERGE_MODES = ("auto", "poisson", "union")
 SCALE_BOUNDS = (0.85, 1.18)
 NORMAL_COMPAT_COS = 0.25
+SEAM_CONFIDENCE_FILENAME = "stitch_seam_confidence.bin"
 
 _POISSON_SUBPROCESS_SCRIPT = r"""
 import sys
@@ -708,6 +711,227 @@ def _manifold_to_trimesh(mf: m3d.Manifold) -> trimesh.Trimesh:
     return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
 
 
+def _apply_bounded_tps_refinement(
+    mesh_a: trimesh.Trimesh,
+    mesh_b_aligned: trimesh.Trimesh,
+    pts_a_vis: np.ndarray,
+    nrm_a_vis: np.ndarray,
+    pts_b_vis_aligned: np.ndarray,
+    nrm_b_vis_aligned: np.ndarray,
+    *,
+    bbox_diag_a: float,
+    max_disp_mm: float | None = None,
+    max_knots: int = 80,
+) -> tuple[trimesh.Trimesh, Callable[[np.ndarray], np.ndarray] | None, dict[str, Any]]:
+    """
+    Fit a strictly bounded low-frequency Thin-Plate-Spline (RBF) residual warp
+    mapping `mesh_b_aligned` onto `mesh_a` across normal-consistent visible overlap
+    correspondences to remove slow photogrammetric bend/drift before blending.
+
+    Strictly bounds per-vertex displacement by `cap_mm` and enforces an anti-fold
+    face-normal preservation check so the warp can never invert or fold triangles.
+    """
+    cap_mm = float(max_disp_mm) if max_disp_mm is not None else min(6.0, max(1.5, 0.025 * bbox_diag_a))
+    cap_mm = max(0.25, cap_mm)
+    info: dict[str, Any] = {
+        "applied": False,
+        "cap_mm": round(cap_mm, 3),
+        "before_rms_mm": None,
+        "after_rms_mm": None,
+        "max_disp_mm": 0.0,
+        "knots_used": 0,
+    }
+    if len(pts_a_vis) < 40 or len(pts_b_vis_aligned) < 40:
+        return mesh_b_aligned, None, info
+
+    tree_a = cKDTree(pts_a_vis)
+    dists, idxs = tree_a.query(pts_b_vis_aligned, workers=1)
+    q_a = pts_a_vis[idxs]
+    n_a = nrm_a_vis[idxs]
+    dots = np.sum(nrm_b_vis_aligned * n_a, axis=1)
+
+    max_corr = max(cap_mm * 1.5, 0.06 * bbox_diag_a)
+    valid = (dots > 0.40) & (dists <= max_corr)
+    n_valid = int(np.sum(valid))
+    if n_valid < 24:
+        return mesh_b_aligned, None, info
+
+    src_ok = pts_b_vis_aligned[valid]
+    dst_ok = q_a[valid]
+    d_ok = dists[valid]
+    before_rms = float(np.sqrt(np.mean(d_ok * d_ok)))
+    info["before_rms_mm"] = round(before_rms, 4)
+
+    # Select spatially diverse knot centers (farthest-point sampling) for low-frequency smoothness
+    n_k = min(max_knots, n_valid)
+    chosen = [0]
+    min_d2 = np.sum((src_ok - src_ok[0]) ** 2, axis=1)
+    for _ in range(1, n_k):
+        nxt = int(np.argmax(min_d2))
+        if min_d2[nxt] <= 1e-6:
+            break
+        chosen.append(nxt)
+        d2_new = np.sum((src_ok - src_ok[nxt]) ** 2, axis=1)
+        min_d2 = np.minimum(min_d2, d2_new)
+
+    if len(chosen) < 12:
+        return mesh_b_aligned, None, info
+
+    knots = src_ok[chosen]
+    deltas = dst_ok[chosen] - knots
+    # Clamp knot target displacements before fitting so extreme outliers never destabilize RBF
+    knot_mag = np.linalg.norm(deltas, axis=1, keepdims=True)
+    deltas = deltas * np.minimum(1.0, cap_mm / np.maximum(knot_mag, 1e-12))
+
+    # Mildly regularized 3D thin-plate-spline RBF (low-frequency smooth bend only)
+    smoothing = max(2.0, float(len(knots)) * 0.08)
+    try:
+        rbf = RBFInterpolator(knots, deltas, kernel="thin_plate_spline", smoothing=smoothing)
+    except Exception:
+        return mesh_b_aligned, None, info
+
+    def _eval_clamped(points: np.ndarray, damp: float = 1.0) -> np.ndarray:
+        raw_disp = np.asarray(rbf(points), dtype=np.float64) * damp
+        mags = np.linalg.norm(raw_disp, axis=1, keepdims=True)
+        scale = np.minimum(1.0, cap_mm / np.maximum(mags, 1e-12))
+        return raw_disp * scale
+
+    orig_verts = np.asarray(mesh_b_aligned.vertices, dtype=np.float64)
+    orig_normals = np.asarray(mesh_b_aligned.face_normals, dtype=np.float64)
+    faces = np.asarray(mesh_b_aligned.faces, dtype=np.int64)
+
+    accepted_damp: float | None = None
+    accepted_verts: np.ndarray | None = None
+    accepted_disp: np.ndarray | None = None
+
+    for damp in (1.0, 0.5, 0.25):
+        disp_v = _eval_clamped(orig_verts, damp=damp)
+        cand_verts = orig_verts + disp_v
+        cand_mesh = trimesh.Trimesh(vertices=cand_verts, faces=faces, process=False)
+        cand_normals = np.asarray(cand_mesh.face_normals, dtype=np.float64)
+        flip_frac = float(np.mean(np.sum(cand_normals * orig_normals, axis=1) < 0.15))
+        if flip_frac <= 0.005:
+            accepted_damp = damp
+            accepted_verts = cand_verts
+            accepted_disp = disp_v
+            break
+
+    if accepted_damp is None or accepted_verts is None or accepted_disp is None:
+        return mesh_b_aligned, None, info
+
+    # Verify measurable improvement on visible overlap correspondences
+    warped_src_ok = src_ok + _eval_clamped(src_ok, damp=accepted_damp)
+    d_after, _ = tree_a.query(warped_src_ok, workers=1)
+    after_rms = float(np.sqrt(np.mean(d_after * d_after)))
+    info["after_rms_mm"] = round(after_rms, 4)
+
+    if after_rms >= before_rms * 0.96:
+        return mesh_b_aligned, None, info
+
+    warped_mesh = trimesh.Trimesh(vertices=accepted_verts, faces=faces.copy(), process=False)
+    damp_final = float(accepted_damp)
+
+    def _warp_fn(points: np.ndarray) -> np.ndarray:
+        return points + _eval_clamped(points, damp=damp_final)
+
+    info.update({
+        "applied": True,
+        "max_disp_mm": round(float(np.max(np.linalg.norm(accepted_disp, axis=1))), 4),
+        "knots_used": int(len(knots)),
+    })
+    return warped_mesh, _warp_fn, info
+
+
+def _compute_and_write_seam_confidence(
+    reloaded_mesh: trimesh.Trimesh,
+    mesh_a_shifted: trimesh.Trimesh,
+    mesh_b_aligned_shifted: trimesh.Trimesh,
+    *,
+    output_dir: Path,
+    bbox_diag_a: float,
+    merge_method: str,
+    T_align: np.ndarray,
+    z_shift: float,
+    z_min_b_native: float,
+    h_b_native: float,
+) -> dict[str, Any]:
+    """
+    Compute a per-vertex float32 `seam_confidence` mask in [0.0, 1.0] for the exported
+    stitched mesh, flagging high-disagreement overlap bands and culled resting-base
+    fill zones, and write atomically to `output_dir / stitch_seam_confidence.bin`.
+    """
+    verts = np.asarray(reloaded_mesh.vertices, dtype=np.float64)
+    n_verts = len(verts)
+    if n_verts == 0:
+        return {
+            "file": SEAM_CONFIDENCE_FILENAME,
+            "dtype": "float32_le",
+            "vertex_count": 0,
+            "mean_confidence": 1.0,
+            "min_confidence": 1.0,
+            "low_confidence_fraction": 0.0,
+        }
+
+    pts_a, _ = _deterministic_sample_surface_with_normals(mesh_a_shifted, min(20_000, max(4000, len(mesh_a_shifted.faces))), seed=911)
+    pts_b, _ = _deterministic_sample_surface_with_normals(mesh_b_aligned_shifted, min(20_000, max(4000, len(mesh_b_aligned_shifted.faces))), seed=922)
+    d_a, _ = cKDTree(pts_a).query(verts, workers=-1)
+    d_b, _ = cKDTree(pts_b).query(verts, workers=-1)
+
+    scale_ref = max(1.5, 0.015 * bbox_diag_a)
+    min_d = np.minimum(d_a, d_b)
+    max_d = np.maximum(d_a, d_b)
+
+    # Vertices far from BOTH passes (e.g. Poisson-bridged voids) drop sharply in confidence
+    conf_gap = np.exp(-((min_d / scale_ref) ** 2))
+    # Vertices where Pass A and Pass B strongly disagree (overlap seam / occluded base blob) drop moderately
+    conf_disagree = np.where(
+        max_d > scale_ref,
+        np.clip(1.0 - 0.65 * np.tanh((max_d - scale_ref) / (2.0 * scale_ref)), 0.20, 1.0),
+        1.0,
+    )
+    conf = conf_gap * conf_disagree
+
+    if merge_method == "screened_poisson_blend":
+        # Flag culled resting-base zones near Pass A's floor or Pass B's native floor
+        z_min_a = float(mesh_a_shifted.bounds[0][2])
+        h_a = max(float(mesh_a_shifted.bounds[1][2]) - z_min_a, 1e-6)
+        z_rel_a = (verts[:, 2] - z_min_a) / h_a
+        near_base_a = z_rel_a < 0.10
+
+        # Map vertices back to Pass B's native frame to identify Pass B's resting floor
+        verts_unshifted = verts.copy()
+        verts_unshifted[:, 2] += z_shift
+        try:
+            T_inv = np.linalg.inv(T_align)
+            verts_in_b = (verts_unshifted @ T_inv[:3, :3].T) + T_inv[:3, 3]
+            z_rel_b = (verts_in_b[:, 2] - z_min_b_native) / max(h_b_native, 1e-6)
+            near_base_b = z_rel_b < 0.10
+        except np.linalg.LinAlgError:
+            near_base_b = np.zeros(n_verts, dtype=bool)
+
+        conf = np.where(near_base_a | near_base_b, conf * 0.65, conf)
+
+    seam_conf = np.clip(conf, 0.0, 1.0).astype("<f4")
+
+    conf_path = output_dir / SEAM_CONFIDENCE_FILENAME
+    if conf_path.is_symlink() or output_dir.is_symlink():
+        raise ValueError("Refusing to write stitch_seam_confidence.bin through a symlink.")
+    tmp_path = output_dir / f".{SEAM_CONFIDENCE_FILENAME}.{os.getpid()}.tmp"
+    if tmp_path.is_symlink():
+        tmp_path.unlink()
+    tmp_path.write_bytes(seam_conf.tobytes())
+    os.replace(tmp_path, conf_path)
+
+    return {
+        "file": SEAM_CONFIDENCE_FILENAME,
+        "dtype": "float32_le",
+        "vertex_count": int(n_verts),
+        "mean_confidence": round(float(np.mean(seam_conf)), 4),
+        "min_confidence": round(float(np.min(seam_conf)), 4),
+        "low_confidence_fraction": round(float(np.mean(seam_conf < 0.5)), 4),
+    }
+
+
 def _sample_visibility_trimmed_oriented_cloud(
     mesh_a: trimesh.Trimesh,
     mesh_b: trimesh.Trimesh,
@@ -718,6 +942,7 @@ def _sample_visibility_trimmed_oriented_cloud(
     vis_median_mm: float,
     samples_per_pass: int = 85_000,
     max_total_points: int = 160_000,
+    b_warp_fn: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Sample a dense oriented point cloud (~120k–160k points) from Pass A and
@@ -740,6 +965,8 @@ def _sample_visibility_trimmed_oriented_cloud(
 
     # Transform Pass B points & outward unit normals into Pass A's frame
     pts_b = s * (pts_b_raw @ R.T) + t
+    if b_warp_fn is not None:
+        pts_b = b_warp_fn(pts_b)
     nrm_b = nrm_b_raw @ R.T
 
     up_b_in_a = R @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -988,6 +1215,8 @@ def stitch_dual_pass_meshes(
     prefer_manifold_union: bool = True,
     allow_scale: bool = False,
     merge_mode: str = "auto",  # "auto" | "poisson" | "union"
+    enable_nonrigid_refinement: bool = False,
+    max_nonrigid_disp_mm: float | None = None,
 ) -> dict[str, Any]:
     """
     Align Pass B (typically scanned upside-down or side-flipped) onto Pass A
@@ -1184,6 +1413,30 @@ def stitch_dual_pass_meshes(
     mesh_b_aligned = mesh_b.copy()
     mesh_b_aligned.apply_transform(T_align)
 
+    # Optional bounded TPS/RBF residual refinement for low-frequency photogrammetric bend/drift
+    b_warp_fn: Callable[[np.ndarray], np.ndarray] | None = None
+    nonrigid_info: dict[str, Any] = {
+        "applied": False,
+        "cap_mm": None,
+        "before_rms_mm": None,
+        "after_rms_mm": None,
+        "max_disp_mm": 0.0,
+        "knots_used": 0,
+    }
+    if enable_nonrigid_refinement:
+        pts_b_vis_al = s_best * (pts_b @ R_best.T) + t_best
+        nrm_b_vis_al = nrm_b @ R_best.T
+        mesh_b_aligned, b_warp_fn, nonrigid_info = _apply_bounded_tps_refinement(
+            mesh_a,
+            mesh_b_aligned,
+            pts_a,
+            nrm_a,
+            pts_b_vis_al,
+            nrm_b_vis_al,
+            bbox_diag_a=bbox_diag_a,
+            max_disp_mm=max_nonrigid_disp_mm,
+        )
+
     # Full-mesh bidirectional surface deviation (sees opposite resting-bottom blobs)
     median_error_mm, p90_error_mm = _compute_full_mesh_bidirectional_errors(mesh_a, mesh_b_aligned)
 
@@ -1232,6 +1485,7 @@ def stitch_dual_pass_meshes(
             t_best,
             s_best,
             vis_median_mm=sidewall_err_mm,
+            b_warp_fn=b_warp_fn,
         )
         try:
             merged_mesh = _screened_poisson_merge_isolated(
@@ -1283,6 +1537,26 @@ def stitch_dual_pass_meshes(
     reloaded = trimesh.load(str(output_stl_path), force="mesh")
     extents = reloaded.extents.tolist()
 
+    # 6. Emit lightweight per-vertex seam_confidence mask (`stitch_seam_confidence.bin`)
+    mesh_a_shifted = mesh_a.copy()
+    mesh_a_shifted.apply_translation([0.0, 0.0, -z_min])
+    mesh_b_shifted = mesh_b_aligned.copy()
+    mesh_b_shifted.apply_translation([0.0, 0.0, -z_min])
+    z_min_b_nat = float(mesh_b.bounds[0][2])
+    h_b_nat = max(float(mesh_b.bounds[1][2]) - z_min_b_nat, 1e-6)
+    seam_confidence_meta = _compute_and_write_seam_confidence(
+        reloaded,
+        mesh_a_shifted,
+        mesh_b_shifted,
+        output_dir=output_stl_path.parent,
+        bbox_diag_a=bbox_diag_a,
+        merge_method=merge_method,
+        T_align=T_align,
+        z_shift=z_min,
+        z_min_b_native=z_min_b_nat,
+        h_b_native=h_b_nat,
+    )
+
     warnings: list[str] = list(extra_warnings)
     if rms_val > 2.0 or inlier_val < 0.40 or median_err_val > 3.5:
         fit_quality = "poor"
@@ -1321,6 +1595,8 @@ def stitch_dual_pass_meshes(
         "vertex_count": int(len(reloaded.vertices)),
         "stray_components_removed": int(stray_removed),
         "connected_components": int(conn_components),
+        "nonrigid_refinement": nonrigid_info,
+        "seam_confidence_meta": seam_confidence_meta,
         "dimensions_mm": {
             "x": round(float(extents[0]), 2),
             "y": round(float(extents[1]), 2),
