@@ -1,7 +1,7 @@
 # Print and assembly guide: Full Motorized Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 24 · **Pieces:** 61 · **Filament:** about 3346 g ($60.22 at $18/kg)
+- **Plates:** 24 · **Pieces:** 61 · **Filament:** about 3351 g ($60.32 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Print plate 1 (fit test) first.
 
 > **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.
@@ -31,7 +31,7 @@
 | `plate_15.3mf` | 7 | 164 g | 37 mm | `04a1_xl_rail_inner_x2.stl`, `05a_xl_yoke_arm_inner.stl`, `02d_xl_platter_seam_key_x8.stl` ×5 |
 | `plate_16.3mf` | 5 | 164 g | 37 mm | `06_xl_iphone_cradle_landscape.stl`, `05a2_xl_arm_hub_idler.stl`, `05h_xl_crossbar_end_x2.stl`, `02d_xl_platter_seam_key_x8.stl`, `16_zero_hw_608_bushing_x2.stl` |
 | `plate_17.3mf` | 4 | 211 g | 44 mm | `04b_xl_tower_stepper_pg.stl`, `07_electronics_pod.stl`, `23_xl_aim_screw_set.stl`, `05c_xl_arm_tip_x2.stl` |
-| `plate_18.3mf` | 4 | 227 g | 74 mm | `04c_xl_tower_idler.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl`, `05c_xl_arm_tip_x2.stl` |
+| `plate_18.3mf` | 4 | 232 g | 74 mm | `04c_xl_tower_idler.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl`, `05c_xl_arm_tip_x2.stl` |
 | `plate_19.3mf` | 4 | 106 g | 22 mm | `15_zero_hw_glide_ring_r64.stl`, `05h_xl_crossbar_end_x2.stl`, `07b_xl_pod_extension_arm.stl`, `16_zero_hw_608_bushing_x2.stl` |
 | `plate_20.3mf` | 5 | 138 g | 37 mm | `20_xl_cable_clip_set.stl`, `04d_xl_perimeter_roller_pod_left_x2.stl`, `05b_xl_arm_mid_x2.stl`, `21_xl_pivot_washers.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only) |
 | `plate_21.3mf` | 3 | 234 g | 37 mm | `04a2_xl_rail_outer_x2.stl` ×2, `04d_xl_perimeter_roller_pod_left_x2.stl` |
@@ -52,7 +52,7 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M3 × 16 flat head | 4 | NEMA 17 through `01b` and `01c` |
 | M3 × 10 flat head + nut | 2 | only for a 28BYJ-48 |
 | M4 × 12 socket head | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
-| M4 × 20 + nut | 4 | motor collar `14` to tower `04b` |
+| M4 × 20 + washer + nut | 4 | motor collar `14` to tower `04b` |
 | M2 × 16 | 2 | microswitch. They cut their own thread, so no nuts. |
 | M4 × 30 + nut | 1 | clamp in arm `05a` |
 | M4 × 12 set screw + nut | 1 | shaft lock in arm `05a` |
@@ -141,7 +141,7 @@ Turn the hub a little as you lower it, so its teeth mesh with the pinion.
 
 1. Push a bushing `16` into the round seat of tower `04c`, from the **platter side**. Tower `04b` gets no bushing, because the gearbox carries its own shaft.
 2. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
-3. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
+3. Lay the motor wires back along the motor and slide collar `14` over them, with the wires in one of its four channels. Fix it with the 4 M4 × 20 screws from the platter side. Slide a washer and a nut into each side slot of the collar; the slot stops the nut turning.
 4. Screw in the microswitch with the 2 M2 × 16 screws.
 
 ## 7. Build the arm on the table

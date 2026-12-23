@@ -130,57 +130,73 @@ def test_cable_route_and_clips_clear_the_platter() -> None:
     assert set(on_frame) == {"clip 04b window", "clip 04b arch"} and len(on_arm) == 5
 
 
-def test_rear_collar_clears_m4_sockets_cradles_mg20_and_has_zero_overhang() -> None:
-    """Collar 14 must be a stiff closed 360° box with minimal local M4 nut bays (+ wrench access),
-    a tighter 42.6×42.6 mm NEMA 17 cradle past the 51 mm MG17-G20 gearbox, 4-way rear cable
-    clearance slots, zero collision with 04b/gearmotor, and 0.0 mm² unsupported overhang.
-    """
-    collar_asm, collar_print = xg.build_xl_nema17_rear_collar()
-    assert collar_print.status() == m3d.Error.NoError
-    bb = collar_print.bounding_box()
-    height_z = float(bb[5] - bb[2])
-    assert height_z >= 72.0 and height_z > X["gearbox_len"] + 20.0
+def _hex_nut(height: float, af: float = 7.0) -> m3d.Manifold:
+    return m3d.Manifold.cylinder(height, af / 3**0.5, af / 3**0.5, 6)
 
-    # 1. Local M4 nut + washer clearance (r = 4.60 mm, Z_p = 7.05..17.9 mm) directly over all 4 holes
-    #    plus open outer side access slot for sliding in a nut / 7 mm wrench.
-    cb_x = X["collar_bolt_x"]
-    cb_dz = X["collar_bolt_dz"]
-    for bx in (-cb_x, cb_x):
-        sgn_x = 1.0 if bx > 0.0 else -1.0
-        for by in (-cb_dz, cb_dz):
-            nut_col = m3d.Manifold.cylinder(10.8, 4.60, 4.60, quality=36).translate([bx, by, 7.05])
-            assert _vol(nut_col, collar_print) == pytest.approx(0.0, abs=1e-6), f"Nut bay blocked at ({bx}, {by})"
-            side_slot = m3d.Manifold.cube([9.0, 8.8, 10.6], center=True).translate([bx + sgn_x * 4.5, by, 12.4])
-            assert _vol(side_slot, collar_print) == pytest.approx(0.0, abs=1e-6), f"Wrench access blocked at ({bx}, {by})"
 
-    # 2. Continuous 360° closed box perimeter at Z_p = 35 mm and Z_p = 54 mm (all 4 corners solid!)
-    for z_ring in (35.0, 54.0):
-        for sx in (-1.0, 1.0):
-            for sy in (-1.0, 1.0):
-                corner_probe = m3d.Manifold.cube([3.0, 3.0, 3.0], center=True).translate([sx * 24.0, sy * 24.0, z_ring])
-                assert _vol(corner_probe, collar_print) > 25.0, f"Closed box corner open at ({sx},{sy}, z={z_ring})"
+@pytest.fixture(scope="module")
+def collar():
+    return xg.build_xl_nema17_rear_collar()
 
-    # 3. Tighter inner motor-cradle pocket at Z_p = 62 mm clears 42.3×42.3 mm and engages within 42.8×42.8 mm
-    motor_423 = m3d.Manifold.cube([42.3, 42.3, 10.0], center=True).translate([0.0, 0.0, 62.0])
-    motor_428 = m3d.Manifold.cube([42.8, 42.8, 10.0], center=True).translate([0.0, 0.0, 62.0])
-    assert _vol(motor_423, collar_print) == pytest.approx(0.0, abs=1e-6)
-    assert _vol(motor_428, collar_print) > 50.0
 
-    # 4. 4-way rear cable clearance slots (14 × 10 × 14 mm probe clears Z_p = 60..74 mm on all 4 faces)
-    cable_pos_x = m3d.Manifold.cube([10.0, 14.0, 14.0], center=True).translate([24.5, 0.0, 67.0])
-    for ang in (0.0, 90.0, 180.0, 270.0):
-        assert _vol(cable_pos_x.rotate([0.0, 0.0, ang]), collar_print) == pytest.approx(0.0, abs=1e-6), (
-            f"Cable slot blocked at angle {ang}°"
-        )
+@pytest.mark.parametrize("motor_len, gearbox_len", [(38.0, 50.0), (39.0, 51.0), (40.0, 52.0), (47.0, 50.0), (49.0, 52.0)])
+def test_rear_collar_fits_the_measured_gearmotor(collar, motor_len: float, gearbox_len: float) -> None:
+    """Both motors at both ends of their length tolerance, turned any of four ways, with plugs, grommet and wires."""
+    for turn in (0.0, 90.0, 180.0, 270.0):
+        for name, part in xg.xl_tilt_motor_shape(motor_len, gearbox_len).items():
+            assert _vol(collar[1], part.rotate([0.0, 0.0, turn])) == pytest.approx(0.0, abs=1e-6), f"{name} at {turn}°"
+    # The wires come out behind the collar
+    wires_z = xg.xl_tilt_motor_shape(motor_len, gearbox_len)["grommet"].bounding_box()[2]
+    assert wires_z - collar[1].bounding_box()[5] >= 4.5
 
-    # 5. Zero collision with assembled MG17-G20 tilt gearmotor and already-printed 04b tower
-    tower_asm = xg.build_xl_tower_stepper_pg()[0]
-    assert _vol(collar_asm, tower_asm) == pytest.approx(0.0, abs=1e-6)
+
+def test_rear_collar_slides_on_from_either_end(collar) -> None:
+    """From the shaft end before the motor is on the tower, or over the motor and its wires afterwards."""
+    for turn in (0.0, 90.0):
+        for name, part in xg.xl_tilt_motor_shape().items():
+            part = part.rotate([0.0, 0.0, turn])
+            for d in range(0, 100, 3):
+                assert _vol(collar[1].translate([0.0, 0.0, float(d)]), part) < 1e-6, f"{name} blocks it from the wire end"
+                if name not in ("grommet", "wires"):
+                    assert _vol(collar[1].translate([0.0, 0.0, -float(d)]), part) < 1e-6, f"{name} blocks it from the shaft end"
+
+
+def test_rear_collar_holds_the_motor_snugly(collar) -> None:
+    for side, fits in ((42.3, True), (42.8, False)):
+        seat = m3d.Manifold.cube([side, side, 22.0], center=True).translate([0.0, 0.0, 62.0])
+        seat = seat ^ m3d.Manifold.cylinder(80.0, 27.0, 27.0, quality=72)
+        assert (_vol(seat, collar[1]) < 1e-6) is fits
+
+
+def test_rear_collar_nuts_slide_in_and_cannot_turn(collar) -> None:
+    """Washer and nut (plain or locking) go in from the side; the bolt comes through 04b from the platter side."""
+    cx, cz = X["collar_bolt_x"], X["collar_bolt_dz"]
+    for sx in (-1.0, 1.0):
+        for y in (-cz, cz):
+            for d in np.arange(0.0, 14.1, 0.5):
+                at = [sx * (cx + float(d)), y, 7.02]
+                assert _vol(m3d.Manifold.cylinder(0.8, 4.5, 4.5, quality=36).translate(at), collar[1]) < 1e-6
+                for h in (3.2, 5.0):
+                    for z in (7.02, 7.82):  # without and with a washer
+                        assert _vol(_hex_nut(h).translate([at[0], y, z]), collar[1]) < 1e-6
+            bolt = m3d.Manifold.cylinder(25.0, 2.0, 2.0, quality=24).translate([sx * cx, y, -6.0])
+            assert _vol(bolt, collar[1]) < 1e-6
+            assert _vol(_hex_nut(3.2, 6.8).rotate([0.0, 0.0, 30.0]).translate([sx * cx, y, 7.82]), collar[1]) > 0.5
+            seat = m3d.Manifold.cylinder(0.2, 4.5, 4.5, quality=36).translate([sx * cx, y, 6.7])
+            assert _vol(seat, collar[1]) > 0.75 * seat.volume()
+
+
+def test_rear_collar_is_a_closed_box_on_the_unchanged_tower(collar) -> None:
+    asm, printed = collar
+    for z in (30.0, 54.0, 73.0):  # one unbroken ring all the way up: an outer outline and one hole
+        assert len(printed.slice(z).to_polygons()) == 2
+    # People have tower 04b in plastic: same holes, no contact with it
+    assert (X["collar_bolt_x"], X["collar_bolt_dz"]) == (28.0, 18.0)
+    assert _vol(asm, xg.build_xl_tower_stepper_pg()[0]) == pytest.approx(0.0, abs=1e-6)
     for name, part in xg.xl_tilt_gearmotor().items():
-        assert _vol(collar_asm, part) == pytest.approx(0.0, abs=1e-6), f"Collar hits gearmotor {name}"
+        assert _vol(asm, part) == pytest.approx(0.0, abs=1e-6), f"Collar hits gearmotor {name}"
 
-    # 6. Watertight single-body mesh with 0.0 mm² unsupported overhang (z > 0.25 and nz < -0.75)
-    mm = collar_print.to_mesh()
+    mm = printed.to_mesh()
     tm = trimesh.Trimesh(
         vertices=np.asarray(mm.vert_properties[:, :3], dtype=np.float64),
         faces=np.asarray(mm.tri_verts, dtype=np.int64),

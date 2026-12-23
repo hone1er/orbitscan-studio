@@ -1,7 +1,7 @@
 # Print and assembly guide: Motor Upgrade for the Manual Lazy Susan, XL (520 mm)
 
 - **Printer bed:** 220×220 mm Bed (220 × 220 mm)
-- **Plates:** 3 · **Pieces:** 11 · **Filament:** about 426 g ($7.66 at $18/kg)
+- **Plates:** 3 · **Pieces:** 11 · **Filament:** about 431 g ($7.76 at $18/kg)
 - **Slicer settings:** 0.20 mm layers · 4 walls · 20-25% gyroid · no supports · PETG for parts next to motors, PLA+ or PETG elsewhere. Use the slicer corrections you found with the manual kit's fit test.
 
 > **Not yet tested on real hardware.** The motorized builds are checked in simulation only. Check voltages with a meter and test the tilt direction without a phone first.
@@ -15,7 +15,7 @@
 | Plate | Pieces | Filament | Height | Parts |
 | :--- | :---: | :---: | :---: | :--- |
 | `plate_01.3mf` | 1 | 57 g | 54 mm | `11_xl_optical_led_ring_mount.stl` (optional light ring) |
-| `plate_02.3mf` | 4 | 269 g | 74 mm | `09_nema17_riser_feet.stl` (NEMA 17 motor only), `07_electronics_pod.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl` |
+| `plate_02.3mf` | 4 | 275 g | 74 mm | `09_nema17_riser_feet.stl` (NEMA 17 motor only), `07_electronics_pod.stl`, `12_electronics_pod_lid.stl`, `14_xl_nema17_rear_collar.stl` |
 | `plate_03.3mf` | 6 | 100 g | 22 mm | `07b_xl_pod_extension_arm.stl`, `01b_stepper_bridge_plate.stl`, `13_pinion_gear_shroud.stl`, `01c_nema17_drop_spacer.stl` (NEMA 17 motor only), `03a_pinion_16t_28byj48.stl` (28BYJ-48 motor only), `03b_pinion_16t_nema17.stl` (NEMA 17 motor only) |
 
 ## What this kit is
@@ -37,7 +37,7 @@ Every part you need to print is in the kit. You buy the motors, their screws and
 | M3 × 16 flat head | 4 | NEMA 17 through `01b` and `01c` |
 | M3 × 10 flat head + nut | 2 | only for a 28BYJ-48 |
 | M4 × 12 socket head | 4 | gearbox face to tower `04b`. Longer screws hit the bottom of the holes. |
-| M4 × 20 + nut | 4 | motor collar `14` to tower `04b` |
+| M4 × 20 + washer + nut | 4 | motor collar `14` to tower `04b` |
 | M2 × 16 | 2 | microswitch. They cut their own thread, so no nuts. |
 | M4 × 30 + nut | 1 | clamp in arm `05a` |
 | M4 × 12 set screw + nut | 1 | shaft lock in arm `05a` |
@@ -71,7 +71,7 @@ The frame, platter and rollers stay as they are.
 4. With a NEMA 17 turntable motor, peel off any rubber feet and press a riser `09` into every foot ring (19 in all, 2 of them under the electronics pod). That motor is taller than the frame.
 5. Lower the platter back on while turning it a little, so the teeth mesh with the pinion. Turn it by hand: it should move freely, and the motor turns with it. Push a `center_pin` down through the cap.
 6. Take the small steel key out of the gearbox shaft. Put the shaft through tower `04b` from the outside and fix the gearbox with the 4 M4 × 12 screws, from the platter side.
-7. Fit collar `14` round the gearbox with the 4 M4 × 20 screws.
+7. Lay the motor wires back along the motor and slide collar `14` over them, with the wires in one of its four channels. Fix it with the 4 M4 × 20 screws from the platter side. Slide a washer and a nut into each side slot of the collar; the slot stops the nut turning.
 8. Screw in the microswitch with the 2 M2 × 16 screws.
 9. Fit the light ring `11` to the arm if you want it. It needs the phone cradle `06` with the aiming plate `22`; if your manual kit came without that plate, print `06`, `22` and `23` too. With the ring on, check the live picture after you aim the phone: turned towards its camera end, the ring can show in the corners. Press an M4 nut into the pocket in arm `05a`.
 
