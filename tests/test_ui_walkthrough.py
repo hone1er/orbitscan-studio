@@ -16,6 +16,19 @@ from backend.server import app
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "frontend" / "index.html"
 PHONE_HTML = ROOT / "frontend" / "phone.html"
+JS_DIR = ROOT / "frontend" / "assets" / "js"
+APP_JS = JS_DIR / "app.js"
+DOM_JS = JS_DIR / "dom.js"
+VIEWPORT3D_JS = JS_DIR / "viewport3d.js"
+MODEL_PICKER_JS = JS_DIR / "model_picker.js"
+CAD_CARDS_JS = JS_DIR / "cad_cards.js"
+CAD_CONTEXT_JS = JS_DIR / "cad_context.js"
+RIG_PANEL_JS = JS_DIR / "rig_panel.js"
+JS_MODULES = (DOM_JS, VIEWPORT3D_JS, MODEL_PICKER_JS, CAD_CARDS_JS, CAD_CONTEXT_JS, RIG_PANEL_JS, APP_JS)
+
+
+def _all_js_text() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in JS_MODULES)
 
 
 def _extract_select_block(html: str, select_id: str) -> str:
@@ -24,19 +37,38 @@ def _extract_select_block(html: str, select_id: str) -> str:
     return m.group(1)
 
 
-def _extract_js_function(html: str, fn_name: str) -> str:
-    m = re.search(rf"(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", html)
+def _extract_js_function(source: str, fn_name: str, *, strip_export: bool = True) -> str:
+    m = re.search(rf"(?:export\s+)?(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", source)
     assert m is not None, f"Missing JS function {fn_name}()"
     depth = 0
-    for idx in range(m.end() - 1, len(html)):
-        ch = html[idx]
+    for idx in range(m.end() - 1, len(source)):
+        ch = source[idx]
         if ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return html[m.start() : idx + 1]
+                snippet = source[m.start() : idx + 1]
+                if strip_export and snippet.startswith("export "):
+                    snippet = snippet[len("export ") :]
+                return snippet
     raise AssertionError(f"Unclosed JS function {fn_name}()")
+
+
+def _extract_js_function_from_modules(fn_name: str, *, strip_export: bool = True) -> str:
+    for mod in JS_MODULES:
+        src = mod.read_text(encoding="utf-8")
+        if re.search(rf"(?:export\s+)?(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", src):
+            return _extract_js_function(src, fn_name, strip_export=strip_export)
+    raise AssertionError(f"Missing JS function {fn_name}() across frontend/assets/js/*.js")
+
+
+def _run_node_esm(js: str) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    res = subprocess.run([node, "--input-type=module", "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    assert res.returncode == 0, res.stderr
 
 
 def _find_undefined_css_vars(html: str) -> set[str]:
@@ -47,6 +79,7 @@ def _find_undefined_css_vars(html: str) -> set[str]:
 
 def test_desktop_index_html_integrity_and_controls() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
 
     # 1. Zero undefined CSS custom properties (catches regressions like var(--accent))
     assert "var(--accent)" not in html
@@ -60,13 +93,13 @@ def test_desktop_index_html_integrity_and_controls() -> None:
 
     # 3. Conditional MCP URL input wired cleanly
     assert 'id="cadMcpUrl"' in html
-    assert "cadMcpUrl" in html
-    assert "mcp_url" in html
-    assert "cad_settings" in html
+    assert "cadMcpUrl" in app_js
+    assert "mcp_url" in app_js
+    assert "cad_settings" in app_js
 
     # 4. Version-specific Print Rig filter pills & kit metadata
     assert 'id="printKitFilterBar"' in html
-    assert "slicer_notes" in html
+    assert "slicer_notes" in app_js
 
     # 5. Multi-step Extension Pipeline Builder & interactive resume controls
     for eid in ("extPipelinesPanel", "pipeSelect", "pipeRunCard", "pipeResumeBox"):
@@ -78,15 +111,15 @@ def test_desktop_index_html_integrity_and_controls() -> None:
     assert 'id="btnOnboardDiagnostics"' in html
     assert 'id="btnConnDiagnostics"' in html
     assert 'id="btnSidebarConnHelp"' in html
-    assert "userPickedTransport" in html
-    assert "/api/network/diagnostics" in html
+    assert "userPickedTransport" in app_js
+    assert "/api/network/diagnostics" in app_js
 
     # 7. Reconstruction cancel & balanced retry recovery controls
     for eid in ("btnCancelRecon", "reconRecoveryBox", "btnRetryBalancedRecon"):
         assert f'id="{eid}"' in html, f"Missing reconstruction control #{eid}"
 
     # 8. renderJob(job) parses job.elapsed_s and numeric job.started_at
-    render_job_src = _extract_js_function(html, "renderJob")
+    render_job_src = _extract_js_function(app_js, "renderJob")
     assert "elapsed_s" in render_job_src
     assert "started_at" in render_job_src
     assert any(tok in render_job_src for tok in ("typeof", "Number(", "isFinite", "* 1000"))
@@ -100,6 +133,8 @@ def _section(html: str, section_id: str) -> str:
 
 def test_scan_and_cad_tabs_have_separate_3d_viewports() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    vp_js = VIEWPORT3D_JS.read_text(encoding="utf-8")
     scan_tab, cad_tab = _section(html, "viewScan"), _section(html, "viewCadAgent")
 
     scan_ids = ("viewportPanel", "viewer3d", "btnToggleGrid", "btnMeasureTool", "uncalibratedRescaleCard", "viewerFitHud")
@@ -116,18 +151,18 @@ def test_scan_and_cad_tabs_have_separate_3d_viewports() -> None:
     assert "Calibrated 3D CAD Viewport (1 Grid = 10 mm)" in cad_tab
 
     # One factory, two instances; CAD measurements never reach the scan's rescale card
-    assert html.count("= createOrbit3DViewport({") == 2
-    cad_config = html.split("const cadViewport = createOrbit3DViewport({", 1)[1].split("});", 1)[0]
+    assert app_js.count("= createOrbit3DViewport({") == 2
+    cad_config = app_js.split("const cadViewport = createOrbit3DViewport({", 1)[1].split("});", 1)[0]
     assert "onCaliperMeasured: null" in cad_config
-    assert "new ResizeObserver(" in _extract_js_function(html, "createOrbit3DViewport")
+    assert "new ResizeObserver(" in _extract_js_function(vp_js, "createOrbit3DViewport")
 
     # The scan viewport never loads CAD; switching projects empties both viewports
-    assert "cad_rebuild" not in _extract_js_function(html, "scanModel")
-    assert "loadSTLIntoCadViewer(" in _extract_js_function(html, "syncCadViewportFromSession")
-    switched = html.split("if (switchedSession) {", 1)[1].split("resetReconMonitor();", 1)[0]
+    assert "cad_rebuild" not in _extract_js_function(app_js, "scanModel")
+    assert "loadSTLIntoCadViewer(" in _extract_js_function(app_js, "syncCadViewportFromSession")
+    switched = app_js.split("if (switchedSession) {", 1)[1].split("resetReconMonitor();", 1)[0]
     assert "clearStudioMesh();" in switched and "clearCadMesh();" in switched
 
-    preview = html.split("👁 Preview Rebuilt CAD in 3D Viewport", 1)[1].split("quickBox.appendChild(viewBtn)", 1)[0]
+    preview = app_js.split("👁 Preview Rebuilt CAD in 3D Viewport", 1)[1].split("quickBox.appendChild(viewBtn)", 1)[0]
     assert 'switchTab("scan")' not in preview
     assert 'switchTab("cad-agent")' in preview and "syncCadViewportFromSession(" in preview
 
@@ -137,12 +172,16 @@ def test_cad_viewport_model_choice() -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    consts = [re.search(rf"^    const {name} = .*;$", html, re.M) for name in ("acceptedCad", "dimsText")]
+    app_js = APP_JS.read_text(encoding="utf-8")
+    consts = [re.search(rf"^    const {name} = .*;$", app_js, re.M) for name in ("acceptedCad", "dimsText")]
     assert all(consts)
-    functions = [_extract_js_function(html, name) for name in ("cadJobStlUrl", "isCadJobBusy", "currentCadModel")]
+    functions = [_extract_js_function(app_js, name) for name in ("cadJobStlUrl", "isCadJobBusy", "currentCadModel")]
     mesh_edit_js = str(INDEX_HTML.parent / "assets" / "mesh_edit_logic.js")
+    vp_uri = VIEWPORT3D_JS.as_uri()
     js = "\n".join([
+        'import { createRequire } from "module";',
+        f'import {{ computeCadModelAlignment }} from {vp_uri!r};',
+        'const require = createRequire(import.meta.url);',
         f"const {{ parseRigid4x4, invertRigid4x4, rowMajorToColMajor }} = require({mesh_edit_js!r});",
         "let lastDisplayedCadJob = null;",
         *(c.group(0) for c in consts),
@@ -189,43 +228,44 @@ assert.deepStrictEqual(pickedUnp.scanToCadColMajor.slice(12, 16), [2, 5, 0, 1]);
 // Another project's job is ignored
 assert.strictEqual(pick({ id: "other" }, job), null);
 """
-    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
-    assert res.returncode == 0, res.stderr
+    _run_node_esm(js)
 
 
 def test_taillight_cad_vs_scan_angle_sync_and_camera_reframe() -> None:
     """Verifies scale-invariant camera reframing, view_alignment precedence, caching, and viewport hooks."""
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    vp_js = VIEWPORT3D_JS.read_text(encoding="utf-8")
 
     # Static check on createOrbit3DViewport
-    vp_src = _extract_js_function(html, "createOrbit3DViewport")
+    vp_src = _extract_js_function(vp_js, "createOrbit3DViewport")
     assert "shownSize" in vp_src
     assert "keepAngle" in vp_src
-    assert "reframeCameraSameAngle(" in vp_src
-    assert "stlToView = stlToViewMatrix(" in vp_src
+    assert "reframeCameraSameAngle(" in vp_src or "getReframe(" in vp_src
+    assert "reframeCameraSameAngle(" in vp_js
+    assert "stlToView = getStlToViewMatrix(" in vp_src or "stlToView = stlToViewMatrix(" in vp_src
 
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
 
-    consts = [re.search(rf"^    const {name} = .*;$", html, re.M) for name in ("acceptedCad", "dimsText")]
+    consts = [re.search(rf"^    const {name} = .*;$", app_js, re.M) for name in ("acceptedCad", "dimsText")]
     assert all(consts)
     fn_names = (
         "cadJobStlUrl",
         "isCadJobBusy",
-        "cadViewAlignmentCacheKey",
-        "cachedViewAlignmentFor",
         "ensureCadViewAlignment",
         "currentCadModel",
     )
-    functions = [_extract_js_function(html, name) for name in fn_names]
+    functions = [_extract_js_function(app_js, name) for name in fn_names]
     mesh_edit_js = str(INDEX_HTML.parent / "assets" / "mesh_edit_logic.js")
+    vp_uri = VIEWPORT3D_JS.as_uri()
     js = "\n".join([
+        'import { createRequire } from "module";',
+        f'import {{ cadViewAlignmentCache, cadViewAlignmentInflight, cadViewAlignmentCacheKey, cachedViewAlignmentFor, computeCadModelAlignment }} from {vp_uri!r};',
+        'const require = createRequire(import.meta.url);',
         f"const {{ parseRigid4x4, invertRigid4x4, rowMajorToColMajor, reframeCameraSameAngle }} = require({mesh_edit_js!r});",
         "let lastDisplayedCadJob = null;",
         "let currentSession = null;",
-        "const cadViewAlignmentCache = new Map();",
-        "const cadViewAlignmentInflight = new Map();",
         "const syncCalls = [];",
         "const syncCadViewportFromSession = (s) => syncCalls.push(s?.id || null);",
         "const fetchCalls = [];",
@@ -427,26 +467,26 @@ assert.strictEqual(mPass.keepAngle, false);
   process.exit(1);
 });
 """
-    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
-    assert res.returncode == 0, res.stderr
+    _run_node_esm(js)
 
 
 def test_open_in_bambu_studio_from_a_remote_browser() -> None:
     """Static checks, then the link builder and the launch fallbacks in node."""
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     modal = html.split('id="printScannerModal"', 1)[1].split('id="cadAnnotateModal"', 1)[0]
     assert 'id="printModalRemoteHint"' in modal and 'id="printModalRemoteFallback"' in modal
-    assert "bambustudioopen://" in html and "bambustudio://open?file=" in html
-    render = _extract_js_function(html, "renderPrintKits")
+    assert "bambustudioopen://" in app_js and "bambustudio://open?file=" in app_js
+    render = _extract_js_function(app_js, "renderPrintKits")
     assert '"Open in Bambu Studio"' in render
     assert "if (installedSlicer)" not in render, "every plate row needs the button, also without a slicer on the server"
-    assert 'launch_mode: slicerClientIsLocal ? "auto" : "deep_link"' in _extract_js_function(html, "openInSlicer")
+    assert 'launch_mode: slicerClientIsLocal ? "auto" : "deep_link"' in _extract_js_function(app_js, "openInSlicer")
 
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
     names = ("slicerChoices", "buildBambuStudioDeepLink", "launchSlicerResponse")
-    js = "\n".join(_extract_js_function(html, name) for name in names)
+    js = "\n".join(_extract_js_function(app_js, name) for name in names)
     js += r"""
 const assert = require("assert");
 const ORIGIN = "https://studio.local:8443";
@@ -610,12 +650,12 @@ def test_ui_ux_audit_fixes_regression() -> None:
     assert "btnCopyRunAllExt" in idx_html
 
     # 4. CAD stage track does not mark all 5 stages done on Analyze Mesh ("features", "done")
-    stage_fn = _extract_js_function(idx_html, "renderCadStageTrack")
+    stage_fn = _extract_js_function_from_modules("renderCadStageTrack")
     assert "isPartialDone" in stage_fn
 
     # 5. Toast stack capped to avoid covering right-side forms
-    toast_fn = _extract_js_function(idx_html, "showToast")
-    assert "stack.children.length >= 3" in toast_fn
+    toast_fn = _extract_js_function_from_modules("showToast")
+    assert "stack.children.length >= 3" in toast_fn or "(stack.children || []).length >= 3" in toast_fn
 
 
 def _run_node(js: str) -> None:
@@ -637,6 +677,8 @@ def test_scan_page_has_one_set_of_tabs() -> None:
 def test_dialogs_stack_and_escape_closes_only_the_top_one() -> None:
     """Runs the shared dialog helpers in node with a small fake DOM."""
     html = INDEX_HTML.read_text(encoding="utf-8")
+    dom_js = DOM_JS.read_text(encoding="utf-8")
+    all_js = _all_js_text()
     names = ("anyModalOpen", "openModal", "closeModal", "focusableIn", "handleModalKeydown")
     js = r"""
 const assert = require("assert");
@@ -660,7 +702,7 @@ const document = {
   querySelector: (sel) => { assert.strictEqual(sel, ".modal-backdrop.show"); return els.find((e) => e.shown()) || null; },
 };
 const modalStack = [];
-""" + "\n".join(_extract_js_function(html, name) for name in names) + r"""
+""" + "\n".join(_extract_js_function(dom_js, name) for name in names) + r"""
 const key = (name, shiftKey = false) => {
   const e = { key: name, shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
   handleModalKeydown(e);
@@ -691,17 +733,18 @@ assert.deepStrictEqual([anyModalOpen(), document.activeElement.name], [false, "S
     _run_node(js)
 
     # Every dialog goes through the helpers, so none can be left out of the stack
-    assert not re.search(r"""[mM]odal\w*\.classList\.(?:add|remove|toggle)\("show\"""", html.replace(
-        _extract_js_function(html, "openModal"), "").replace(_extract_js_function(html, "closeModal"), ""))
+    assert not re.search(r"""[mM]odal\w*\.classList\.(?:add|remove|toggle)\("show\"""", all_js.replace(
+        _extract_js_function(dom_js, "openModal", strip_export=False), "").replace(
+        _extract_js_function(dom_js, "closeModal", strip_export=False), ""))
     for modal_id in ("cadAnnotateModal", "extStoreModal"):
         tag = re.search(rf'<div\b[^>]*\bid="{modal_id}"[^>]*>', html)
         assert tag and "modal-backdrop" in tag.group(0), modal_id
-    assert "openModal(modal, requestCloseCadAnnotate)" in html
-    assert "openModal(extStoreModal, closeExtStoreModal)" in html
+    assert "openModal(modal, requestCloseCadAnnotate)" in all_js
+    assert "openModal(extStoreModal, closeExtStoreModal)" in all_js
 
 
 def test_extension_reply_draft_survives_a_refresh() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     js = r"""
 const assert = require("assert");
 let input = null;
@@ -715,7 +758,7 @@ const makeInput = () => ({
 const document = { activeElement: null, getElementById: (id) => (id === "extJobDetail" ? detail : input) };
 const extReplyDrafts = new Map();
 let extDetailShown = { jobId: null, html: "" };
-""" + "\n".join(_extract_js_function(html, name) for name in ("setExtJobDetail", "clearExtReplyDraft")) + r"""
+""" + "\n".join(_extract_js_function(app_js, name) for name in ("setExtJobDetail", "clearExtReplyDraft")) + r"""
 const page = (n) => `progress ${n} <textarea id="extReplyInput"></textarea>`;
 setExtJobDetail(page(1), "a");
 const first = input;
@@ -739,15 +782,16 @@ assert.strictEqual(input.value, "");
 
 def test_cad_annotation_dialog_keeps_send_visible_and_reads_taps_as_pins() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     assert re.search(r"\.cad-annotate-body \{[^}]*overflow-y: auto", html)
     assert '<label for="cadAnnotateNotes"' in html
-    pin_ink = re.search(r"^    const CAD_PIN_INK = .*;$", html, re.M)
-    scale_fn = re.search(r"^    const cadAnnotateScale = .*;$", html, re.M)
+    pin_ink = re.search(r"^    const CAD_PIN_INK = .*;$", app_js, re.M)
+    scale_fn = re.search(r"^    const cadAnnotateScale = .*;$", app_js, re.M)
     assert pin_ink and scale_fn
     extracted = "\n".join([
         pin_ink.group(0),
         scale_fn.group(0),
-        *(_extract_js_function(html, name) for name in ("isCadAnnotatePin", "drawCadAnnotatePin", "redrawCadAnnotateCanvas")),
+        *(_extract_js_function(app_js, name) for name in ("isCadAnnotatePin", "drawCadAnnotatePin", "redrawCadAnnotateCanvas")),
     ])
     _run_node(r"""
 const assert = require("assert");
@@ -791,14 +835,14 @@ assert.ok(!ops.some((o) => o[0] === "arc"));
 
 def test_open_in_slicer_handles_403_with_download_and_token_toast() -> None:
     """Verifies remote unauthenticated mat slicer launch (HTTP 403) falls back cleanly to download."""
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    default_slicer = re.search(r"^    const defaultSlicerId = .*;$", html, re.M)
+    app_js = APP_JS.read_text(encoding="utf-8")
+    default_slicer = re.search(r"^    const defaultSlicerId = .*;$", app_js, re.M)
     assert default_slicer
     extracted = "\n".join([
-        _extract_js_function(html, "slicerChoices"),
+        _extract_js_function(app_js, "slicerChoices"),
         default_slicer.group(0),
-        _extract_js_function(html, "openInSlicer"),
-        _extract_js_function(html, "openMultiColorMatInSlicer"),
+        _extract_js_function(app_js, "openInSlicer"),
+        _extract_js_function(app_js, "openMultiColorMatInSlicer"),
     ])
     _run_node(r"""
 const assert = require("assert");
@@ -929,6 +973,7 @@ def test_phone_text_fields_do_not_make_safari_zoom_in() -> None:
 
 def test_scan_photos_are_opt_in_and_sent_with_the_cad_job() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     box = re.search(r'<input[^>]*id="cadIncludeScanPhotos"[^>]*>', html)
     assert box and "checked" not in box.group(0)
     assert "Include Scan Photos (4–16 angles)" in html
@@ -937,11 +982,15 @@ def test_scan_photos_are_opt_in_and_sent_with_the_cad_job() -> None:
     assert options == [('value="4"', "4"), ('value="8" selected', "8"), ('value="12"', "12"), ('value="16"', "16")]
     assert html.index('id="cadIncludeScanPhotos"') < html.index('id="cadRequireReview"')
     # Agreed to for one project only
-    assert 'getElementById("cadIncludeScanPhotos").checked = false' in _extract_js_function(html, "clearProjectScreen")
+    assert 'getElementById("cadIncludeScanPhotos").checked = false' in _extract_js_function(app_js, "clearProjectScreen")
 
-    block = re.search(r'    function syncScanPhotoCount\(\) \{.*?btnRunCadAgent"\)\.addEventListener\(.*?\n    \}\)\);\n', html, re.S)
+    block = re.search(r'    function syncScanPhotoCount\(\) \{.*?btnRunCadAgent"\)\.addEventListener\(.*?\n    \}\)\);\n', app_js, re.S)
     assert block
-    _run_node(r"""
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{ getCadContinuationTarget as getCadContinuationTargetCore }} from {CAD_CONTEXT_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
 const assert = require("assert");
 const els = {}, sent = [];
 const document = { getElementById: (id) => (els[id] ??= {
@@ -954,6 +1003,7 @@ const projectFetch = async (url, init) => {
 };
 const handleCadAgentForbidden = () => false, fetchCadAgentStatus = async () => {}, showToast = () => {};
 const currentSession = { id: "scan_a" }, selectedCadAdapter = "freecad";
+const cadAgentStatus = { code_exec_enabled: false }, cadJobStlUrl = () => null;
 """ + block.group(0) + r"""
 (async () => {
   const box = els.cadIncludeScanPhotos, count = els.cadScanPhotoCount;
@@ -979,14 +1029,15 @@ const currentSession = { id: "scan_a" }, selectedCadAdapter = "freecad";
 def test_studio_shows_and_controls_the_iphone_light_and_zoom() -> None:
     """Runs the Studio side in node: devices_updated in, set_torch and set_zoom out."""
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert "syncRemoteCamera(phone);" in _extract_js_function(html, "renderDevices")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    assert "syncRemoteCamera(phone);" in _extract_js_function(app_js, "renderDevices")
     for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"'):
         tag = re.search(rf"<[^>]*{element}[^>]*>", html)
         assert tag and tag.group(0).endswith(" hidden>")
     assert ".seg-group[hidden] { display: none; }" in html
-    assert "innerHTML" not in _extract_js_function(html, "renderRemoteCamera")
+    assert "innerHTML" not in _extract_js_function(app_js, "renderRemoteCamera")
 
-    block = re.search(r'    function sendStudioCommand\(.*?btnRemoteTorch"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
+    block = re.search(r'    function sendStudioCommand\(.*?btnRemoteTorch"\)\.addEventListener\(.*?\n    \}\);\n', app_js, re.S)
     assert block
     _run_node(r"""
 const assert = require("assert");
@@ -1130,9 +1181,10 @@ const report = () => {
 
 def test_cleaned_model_can_be_reverted_to_the_scan() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     links = html.split('id="cadCleanLinks"', 1)[1].split("<!-- 2-Pass Flip", 1)[0]
     assert 'id="btnRevertCadClean"' in links, "the button must hide together with the cleaned model"
-    handler = re.search(r'    document\.getElementById\("btnRevertCadClean"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
+    handler = re.search(r'    document\.getElementById\("btnRevertCadClean"\)\.addEventListener\(.*?\n    \}\);\n', app_js, re.S)
     assert handler
     _run_node(r"""
 const assert = require("assert");
@@ -1176,14 +1228,15 @@ const click = () => els.btnRevertCadClean.on.click({});
 
 def test_print_version_picker() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     assert re.search(r'<select id="scanPrintVersion" aria-label="Model version to print" style="display:none;', html)
-    assert "renderPrintChoice(s);" in _extract_js_function(html, "renderSession")
+    assert "renderPrintChoice(s);" in _extract_js_function(app_js, "renderSession")
     # Keep and Undo change which model is the best one without sending the project again
-    assert "if (before) refreshPrintChoice();" in _extract_js_function(html, "applyMeshEdit")
-    accepted = re.search(r"^    const acceptedCad = .*;$", html, re.M)
-    block = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", html, re.S)
+    assert "if (before) refreshPrintChoice();" in _extract_js_function(app_js, "applyMeshEdit")
+    accepted = re.search(r"^    const acceptedCad = .*;$", app_js, re.M)
+    block = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", app_js, re.S)
     assert accepted and block and "innerHTML" not in block.group(0)
-    extracted = "\n".join([accepted.group(0), block.group(0), _extract_js_function(html, "printCurrentModel")])
+    extracted = "\n".join([accepted.group(0), block.group(0), _extract_js_function(app_js, "printCurrentModel")])
     _run_node(r"""
 const assert = require("assert");
 const makeEl = (id) => ({
@@ -1275,10 +1328,10 @@ def test_modal_scroll_lock_css() -> None:
 
 
 def test_cad_annotation_pin_only_submission() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     handler = re.search(
         r'    document\.getElementById\("btnSubmitCadAnnotation"\)\?\.addEventListener\(.*?\n    \}\)\);\n',
-        html,
+        app_js,
         re.S,
     )
     assert handler, "missing btnSubmitCadAnnotation click handler"
@@ -1333,8 +1386,8 @@ const showToast = (title, body, tone) => toasts.push({ title, body, tone });
 
 
 def test_fetch_print_kits_error_and_stale_response_handling() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    fn = _extract_js_function(html, "fetchPrintKits")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    fn = _extract_js_function(app_js, "fetchPrintKits")
     _run_node(r"""
 const assert = require("assert");
 const els = {
@@ -1484,22 +1537,27 @@ def test_cad_context_ui_markup_and_xss_safety() -> None:
         "triggerRefineMissedFaces",
     )
     for fn_name in new_fns:
-        src = _extract_js_function(html, fn_name)
+        src = _extract_js_function_from_modules(fn_name)
         assert ".innerHTML" not in src, f"Unexpected .innerHTML in {fn_name}()"
 
 
 def test_cad_context_behavior_validation_hydration_and_submit() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    assert "resetCadContextForm(" in _extract_js_function(html, "clearProjectScreen")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    assert "resetCadContextForm(" in _extract_js_function(app_js, "clearProjectScreen")
 
     block = re.search(
-        r"    const CAD_GOAL_HINTS = \{.*?document\.getElementById\(\"btnRunCadAgent\"\)\.addEventListener\(.*?\n    \}\)\);\n",
-        html,
+        r"    let cadContextGoal = .*?document\.getElementById\(\"btnRunCadAgent\"\)\.addEventListener\(.*?\n    \}\)\);\n",
+        app_js,
         re.S,
     )
     assert block, "Could not locate CAD context block through btnRunCadAgent listener"
 
-    _run_node(r"""
+    ctx_uri = CAD_CONTEXT_JS.as_uri()
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{ CAD_GOAL_HINTS, CAD_FEATURE_FLAG_LABELS, CAD_MAX_MEASUREMENTS, CAD_FACE_SPECS, isCadJobRevisable, buildMissedFacePrompt, getCadContinuationTarget as getCadContinuationTargetCore }} from {ctx_uri!r};
+const require = createRequire(import.meta.url);
+""" + r"""
 const assert = require("assert");
 
 function makeClassList() {
@@ -1650,6 +1708,8 @@ const document = {
 const sent = [];
 const currentSession = { id: "scan_1" };
 const selectedCadAdapter = "solidcraft";
+const cadAgentStatus = { code_exec_enabled: false };
+const cadJobStlUrl = () => null;
 const withButtonBusy = (_btn, _label, fn) => fn();
 const projectFetch = async (url, init) => {
   sent.push([url, JSON.parse(init.body)]);
@@ -1801,11 +1861,11 @@ const showToast = () => {};
 
 
 def test_post_job_per_face_accuracy_and_refine_actions() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    face_specs = re.search(r"    const CAD_FACE_SPECS = \[.*?\];", html, re.S)
+    ctx_js = CAD_CONTEXT_JS.read_text(encoding="utf-8")
+    face_specs = re.search(r"export const CAD_FACE_SPECS = \[.*?\];", ctx_js, re.S)
     assert face_specs, "Missing CAD_FACE_SPECS"
     fns = [
-        _extract_js_function(html, name)
+        _extract_js_function_from_modules(name)
         for name in (
             "isCadJobRevisable",
             "buildMissedFacePrompt",
@@ -1890,7 +1950,7 @@ const openModal = (m) => { openModalCalls.push(m.id); };
 const requestCloseCadAnnotate = () => {};
 const loadCadAnnotateRender = (url, name) => { loadedRender = { url, name }; };
 const showToast = () => {};
-""" + face_specs.group(0) + "\n" + "\n".join(fns) + r"""
+""" + face_specs.group(0).removeprefix("export ") + "\n" + "\n".join(fns) + r"""
 // (a) Hidden when job is running or when deviation.per_face_mm is absent/empty
 renderCadPerFaceAccuracy({ id: "j1", status: "running", deviation: { per_face_mm: { top: 0.2 } } });
 assert.strictEqual(els.cadPerFaceBox.style.display, "none");
@@ -2024,15 +2084,16 @@ def test_cad_run_button_is_the_wide_main_action_and_the_local_check_says_what_it
 
 def test_clear_all_frames_asks_first_and_waits_for_running_work() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     title = html.split('id="filmstripPanel"', 1)[1].split('id="filmstrip"', 1)[0]
     assert title.index('id="btnCleanBlurry"') < title.index('id="btnClearAllFrames"')
     assert re.search(r'<button type="button" id="btnClearAllFrames" class="sm ghost-danger"[^>]* hidden>Clear All</button>', title)
     assert ".clear-frames-confirm[hidden] { display: none; }" in html
-    assert "clearFramesAsking = false;" in _extract_js_function(html, "clearProjectScreen")
+    assert "clearFramesAsking = false;" in _extract_js_function(app_js, "clearProjectScreen")
     for caller in ("renderSession", "renderJob", "renderRigState"):
-        assert "syncClearAllFrames();" in _extract_js_function(html, caller), caller
+        assert "syncClearAllFrames();" in _extract_js_function(app_js, caller), caller
 
-    block = re.search(r"    /\*\* Photos can't be cleared.*?(?=    document\.getElementById\(\"btnCleanBlurry\"\))", html, re.S)
+    block = re.search(r"    /\*\* Photos can't be cleared.*?(?=    document\.getElementById\(\"btnCleanBlurry\"\))", app_js, re.S)
     assert block and "innerHTML" not in block.group(0)
     _run_node(r"""
 const assert = require("assert");
@@ -2109,6 +2170,8 @@ const answer = (status, body) => ({ ok: status < 300, status, json: async () => 
 
 def test_stitch_merge_mode_undo_and_summary() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    rig_js = RIG_PANEL_JS.read_text(encoding="utf-8")
     options = re.findall(r"<option ([^>]*)>([^<]*)</option>", _extract_select_block(html, "stitchMergeMode"))
     assert options == [
         ('value="auto" selected', "Auto (Seamless Blend)"),
@@ -2119,14 +2182,19 @@ def test_stitch_merge_mode_undo_and_summary() -> None:
     assert links.index('id="dlStitchedStl"') < links.index('id="btnPreviewStitched"') < links.index('id="btnUndoStitch"')
     assert '<button type="button" class="ghost sm" id="btnUndoStitch">↩ Undo Stitch (Revert to Single Scan)</button>' in links
 
-    stitch = re.search(r'    document\.getElementById\("btnStitchFlip"\)\.addEventListener\(.*?\n    \}\)\);\n', html, re.S)
-    undo = re.search(r'    document\.getElementById\("btnUndoStitch"\)\.addEventListener\(.*?\n    \}\);\n', html, re.S)
-    summary = re.search(r"    const STITCH_METHOD_LABELS = \{.*?(?=    function renderProTools\()", html, re.S)
-    accepted = re.search(r"^    const acceptedCad = .*;$", html, re.M)
-    picker = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", html, re.S)
+    stitch = re.search(r'    document\.getElementById\("btnStitchFlip"\)\.addEventListener\(.*?\n    \}\)\);\n', app_js, re.S)
+    undo = re.search(r'    document\.getElementById\("btnUndoStitch"\)\.addEventListener\(.*?\n    \}\);\n', app_js, re.S)
+    summary = re.search(r"export const STITCH_METHOD_LABELS = \{.*?(?=export function getUsbStatusMeta\()", rig_js, re.S)
+    accepted = re.search(r"^    const acceptedCad = .*;$", app_js, re.M)
+    picker = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", app_js, re.S)
     assert stitch and undo and summary and accepted and picker
-    assert "innerHTML" not in summary.group(0) + undo.group(0)
-    _run_node(r"""
+    assert ".innerHTML" not in summary.group(0) + undo.group(0)
+    summary_uri = RIG_PANEL_JS.as_uri()
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{ STITCH_METHOD_LABELS, stitchSummary }} from {summary_uri!r};
+const require = createRequire(import.meta.url);
+""" + r"""
 const assert = require("assert");
 const makeEl = (id) => ({
   id, value: "", style: {}, dataset: {}, children: [], textContent: "", on: {},
@@ -2157,7 +2225,7 @@ const refreshProject = async () => {
   currentSession = { id: "s1", metrology: {}, pipeline_handoff: { best_stl: { source: "metrology", url: art("calibrated_part_mm.stl") } } };
   renderPrintChoice(currentSession);
 };
-""" + "\n".join([accepted.group(0), picker.group(0), summary.group(0), stitch.group(0), undo.group(0)]) + r"""
+""" + "\n".join([accepted.group(0), picker.group(0), stitch.group(0), undo.group(0)]) + r"""
 const options = () => els.scanPrintVersion.children.map((o) => o.textContent);
 (async () => {
   // The chosen merge mode goes with the stitch request
@@ -2210,7 +2278,19 @@ const options = () => els.scanPrintVersion.children.map((o) => o.textContent);
 """)
 
 
-_MODEL_PICKER_PRELUDE = r"""
+_MODEL_PICKER_IMPORTS = f"""
+import {{ createRequire }} from "module";
+import {{
+  CLOUD_PROVIDERS, LOCAL_PROVIDERS, HARNESS_PROVIDERS,
+  MODEL_ALIAS_LABELS, MODEL_HARNESS_NAMES, MODEL_VENDOR_NAMES, MODEL_WORD_NAMES,
+  MODEL_SOURCE_TAGS, MODEL_KEY_HINT, PROVIDER_MODEL_SOURCES,
+  providerModelsCache, providerModelsSeq, providerModelsInflight,
+  formatModelLabel, normalizeModelItems, modelChipPicks, urlOrigin,
+}} from {MODEL_PICKER_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+"""
+
+_MODEL_PICKER_PRELUDE = _MODEL_PICKER_IMPORTS + r"""
 const assert = require("assert");
 const makeEl = (id) => {
   const el = {
@@ -2234,8 +2314,6 @@ const makeEl = (id) => {
 };
 const els = new Proxy({}, { get: (store, id) => (store[id] ??= makeEl(id)) });
 const document = { getElementById: (id) => els[id], createElement: () => makeEl() };
-const CLOUD_PROVIDERS = new Set(["openai", "anthropic", "google_gemini", "openrouter", "custom_openai"]);
-const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp_vllm"]);
 let cadConnectorFormDirty = false, cachedLocalModels = null, onboardingStep = 2;
 const onboardingModal = { classList: { contains: () => true } };
 const escHtml = (s) => String(s);
@@ -2270,7 +2348,9 @@ const answer = (body, status = 200) => ({ ok: status < 400, status, json: async 
 
 def test_model_picker_labels_any_model_and_loads_live_lists() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
-    assert "MODEL_FRIENDLY_LABELS" not in html
+    app_js = APP_JS.read_text(encoding="utf-8")
+    mp_js = MODEL_PICKER_JS.read_text(encoding="utf-8")
+    assert "MODEL_FRIENDLY_LABELS" not in app_js and "MODEL_FRIENDLY_LABELS" not in mp_js
 
     # Both pickers are free-text comboboxes with a refresh button, quick picks and a status line
     assert '<select id="onboardAiModel"' not in html
@@ -2287,17 +2367,17 @@ def test_model_picker_labels_any_model_and_loads_live_lists() -> None:
     assert "Detect Local" not in html
 
     # Refresh buttons force a live fetch; both connection tests fold their model lists into the cache
-    assert 'refreshModelSurface("onboard", { force: true })' in html
-    assert 'refreshModelSurface("cad", { force: true })' in html
-    assert "mergeTestConnectionModels(provider, out.ai, testSlot)" in html
-    assert "mergeTestConnectionModels(payload.ai_provider, out.ai, testSlot)" in html
-    assert 'friendlyM = formatModelLabel(cfg.model)' in html
+    assert 'refreshModelSurface("onboard", { force: true })' in app_js
+    assert 'refreshModelSurface("cad", { force: true })' in app_js
+    assert "mergeTestConnectionModels(provider, out.ai, testSlot)" in app_js
+    assert "mergeTestConnectionModels(payload.ai_provider, out.ai, testSlot)" in app_js
+    assert 'friendlyM = formatModelLabel(cfg.model)' in app_js
 
-    block = re.search(r"    const MODEL_ALIAS_LABELS = \{.*?(?=    let cachedLocalModels = null;)", html, re.S)
-    sync = _extract_js_function(html, "syncOnboardingStep2UI")
+    block = re.search(r"    const MODEL_SURFACES = \{.*?(?=    let cachedLocalModels = null;)", app_js, re.S)
+    sync = _extract_js_function(app_js, "syncOnboardingStep2UI")
     assert block
-    assert "innerHTML" not in block.group(0)
-    _run_node(_MODEL_PICKER_PRELUDE + block.group(0) + "\n" + sync + r"""
+    assert "innerHTML" not in block.group(0) and "innerHTML" not in mp_js
+    _run_node_esm(_MODEL_PICKER_PRELUDE + block.group(0) + "\n" + sync + r"""
 const texts = (id) => els[id].children.map((c) => c.textContent);
 const values = (id) => els[id].children.map((c) => c.value);
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -2466,26 +2546,26 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 
 def test_model_picker_never_sends_a_key_to_another_provider_or_host() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    block = re.search(r"    const MODEL_ALIAS_LABELS = \{.*?(?=    let cachedLocalModels = null;)", html, re.S)
-    sync = _extract_js_function(html, "syncOnboardingStep2UI")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    block = re.search(r"    const MODEL_SURFACES = \{.*?(?=    let cachedLocalModels = null;)", app_js, re.S)
+    sync = _extract_js_function(app_js, "syncOnboardingStep2UI")
     cad_change = re.search(
-        r'    document\.getElementById\("cadAiProvider"\)\.addEventListener\("change", \(\) => \{.*?\n    \}\);\n', html, re.S
+        r'    document\.getElementById\("cadAiProvider"\)\.addEventListener\("change", \(\) => \{.*?\n    \}\);\n', app_js, re.S
     )
     ob_change = re.search(
         r'    document\.getElementById\("onboardAiProvider"\)\?\.addEventListener\("change", \(\) => \{.*?\n    \}\);\n',
-        html,
+        app_js,
         re.S,
     )
     guards = re.search(
-        r'    \["input", "change"\]\.forEach\(type => \{\n      document\.getElementById\("cadAiModel"\).*?\n    \}\);\n', html, re.S
+        r'    \["input", "change"\]\.forEach\(type => \{\n      document\.getElementById\("cadAiModel"\).*?\n    \}\);\n', app_js, re.S
     )
     assert block and cad_change and ob_change and guards
     assert "clearTypedKey(\"cad\")" in cad_change.group(0) and "clearTypedKey(\"onboard\")" in ob_change.group(0)
     # Save and connection tests only ever send a key for a cloud provider too
-    assert html.count('const apiKey = typedCloudKey("cad", payload.ai_provider);') == 2
-    assert html.count('const apiKey = typedCloudKey("onboard", provider);') == 2
-    _run_node(_MODEL_PICKER_PRELUDE + block.group(0) + "\n" + sync + r"""
+    assert app_js.count('const apiKey = typedCloudKey("cad", payload.ai_provider);') == 2
+    assert app_js.count('const apiKey = typedCloudKey("onboard", provider);') == 2
+    _run_node_esm(_MODEL_PICKER_PRELUDE + block.group(0) + "\n" + sync + r"""
 const renderCadAdapters = () => {};
 function syncCadProviderFields(fromStatus = false) {
   if (!fromStatus) els.cadAiBaseUrl.value = providerMeta(els.cadAiProvider.value)?.default_base_url || "";
@@ -2621,8 +2701,8 @@ const live = (ids) => answer({ ok: true, live: true, models: ids.map((id) => ({ 
 
 
 def test_onboarding_next_clears_typed_api_key_after_save() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    m = re.search(r'    document\.getElementById\("btnOnboardNext"\)\.addEventListener\(.*?\n    \}\)\);\n', html, re.S)
+    app_js = APP_JS.read_text(encoding="utf-8")
+    m = re.search(r'    document\.getElementById\("btnOnboardNext"\)\.addEventListener\(.*?\n    \}\)\);\n', app_js, re.S)
     assert m, "btnOnboardNext handler not found"
     body = m.group(0)
     assert "clearTypedKey(\"onboard\")" in body
@@ -2631,6 +2711,7 @@ def test_onboarding_next_clears_typed_api_key_after_save() -> None:
 
 def test_model_combobox_lists_every_model_and_filters_as_you_type() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     for inp, toggle, menu in (
         ("cadAiModel", "btnCadModelMenu", "cadAiModelMenu"),
         ("onboardAiModel", "btnOnboardModelMenu", "onboardAiModelMenu"),
@@ -2641,11 +2722,11 @@ def test_model_combobox_lists_every_model_and_filters_as_you_type() -> None:
         assert re.search(rf'<button type="button" id="{toggle}" class="model-combo-toggle"[^>]*>▾</button>', html)
         assert f'<div id="{menu}" class="model-menu" role="listbox"' in html
     assert re.search(r"\.model-menu \{\s*position: fixed; z-index: 200;", html)  # above the setup dialog (100)
-    assert 'initModelCombobox("cad");' in html and 'initModelCombobox("onboard");' in html
+    assert 'initModelCombobox("cad");' in app_js and 'initModelCombobox("onboard");' in app_js
 
-    block = re.search(r"    const MODEL_ALIAS_LABELS = \{.*?(?=    let cachedLocalModels = null;)", html, re.S)
+    block = re.search(r"    const MODEL_SURFACES = \{.*?(?=    let cachedLocalModels = null;)", app_js, re.S)
     assert block and "innerHTML" not in block.group(0)
-    _run_node(_MODEL_PICKER_PRELUDE + block.group(0) + r"""
+    _run_node_esm(_MODEL_PICKER_PRELUDE + block.group(0) + r"""
 const docListeners = {};
 document.body = makeEl("body");
 document.body.appendChild = function (kid) { this.children.push(kid); kid.parentElement = this; };
@@ -2766,8 +2847,8 @@ assert.strictEqual(els.onboardAiModel.value, "claude-opus-5-6");
 
 
 def test_3d_viewport_uses_shadow_free_camera_lighting() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
-    viewport = html.split("function createOrbit3DViewport(", 1)[1].split("const scanViewport =", 1)[0]
+    vp_js = VIEWPORT3D_JS.read_text(encoding="utf-8")
+    viewport = _extract_js_function(vp_js, "createOrbit3DViewport")
     assert "renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;" in viewport
     assert "renderer.toneMappingExposure = 1.05;" in viewport
     assert "new THREE.HemisphereLight(0xf8fafc, 0xdbeafe, 0.95)" in viewport
@@ -2778,7 +2859,7 @@ def test_3d_viewport_uses_shadow_free_camera_lighting() -> None:
     assert "dir1" not in viewport and "dir2" not in viewport
     assert "castShadow" not in viewport and "shadowMap.enabled = true" not in viewport
     # One matte-satin surface for the model and the edit preview
-    assert "const MESH_SURFACE = { metalness: 0.04, roughness: 0.58 };" in html
+    assert "const MESH_SURFACE = { metalness: 0.04, roughness: 0.58 };" in vp_js
     assert "metalness: 0.14" not in viewport
     assert "const surface = MESH_SURFACE;" in viewport
     assert "new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor })" in viewport
@@ -2786,28 +2867,44 @@ def test_3d_viewport_uses_shadow_free_camera_lighting() -> None:
 
 def test_cad_handoff_card_says_why_nothing_is_running_and_what_to_do() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    cards_js = CAD_CARDS_JS.read_text(encoding="utf-8")
     # Layout: run notice right above the Run button; handoff card right below the live banner
     assert html.index('id="cadRunExecNotice"') < html.index('id="btnRunCadAgent"')
     assert html.index('id="cadLiveBanner"') < html.index('id="cadHandoffCard"') < html.index('id="cadAnalysisSummary"')
     assert '<div id="cadLiveTelemetry" class="cad-live-telemetry" hidden></div>' in html
-    assert "WAITING FOR AGENT" not in html  # replaced by a reason the user can act on
+    assert "WAITING FOR AGENT" not in html and "WAITING FOR AGENT" not in app_js and "WAITING FOR AGENT" not in cards_js
 
-    detail = _extract_js_function(html, "renderCadJobDetail")
+    detail = _extract_js_function(app_js, "renderCadJobDetail")
     for call in ("cadJobBadge(job)", "renderCadLiveBanner(job);", "const handoffCommand = renderCadHandoffCard(job);"):
         assert call in detail
     # The T3 box doesn't repeat a command the handoff card already shows
     assert 'const t3Command = job.t3_command && job.t3_command.trim() !== handoffCommand ? job.t3_command : "";' in detail
     assert "if (t3Command || job.thread_link || job.thread_id)" in detail and "codeEl.textContent = t3Command;" in detail
-    reset = _extract_js_function(html, "resetCadJobPanel")
+    reset = _extract_js_function(app_js, "resetCadJobPanel")
     assert "stopCadLiveTicker();" in reset and "renderCadHandoffCard(null);" in reset
 
-    block = re.search(r"    const LOCAL_AGENT_PROVIDERS = new Set\(.*?(?=    function renderCadJobDetail\(job\) \{)", html, re.S)
-    assert block and "innerHTML" not in block.group(0)
+    block = re.search(r"    function cadAgentName\(provId\) \{.*?(?=    function renderCadJobDetail\(job\) \{)", app_js, re.S)
+    assert block and ".innerHTML" not in block.group(0) and ".innerHTML" not in cards_js
     fns = "\n".join(
-        _extract_js_function(html, name)
-        for name in ("extStatusBadgeClass", "cadJobStlUrl", "getCadContinuationTarget", "grantLocalAgentExecConsent")
+        _extract_js_function(app_js, name)
+        for name in ("cadJobStlUrl", "getCadContinuationTarget", "grantLocalAgentExecConsent")
     )
-    _run_node(r"""
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{
+  LOCAL_AGENT_PROVIDERS, CAD_AGENT_NAMES, CAD_HANDOFF_REASONS, CAD_ACTIVE_STATUSES,
+  CAD_STILL_RUNNING_AFTER_S, CAD_USAGE_LIMIT_RE, CAD_RESUME_FALLBACK_PROVIDERS,
+  extStatusBadgeClass, isCadUsageLimitPaused,
+  cadHandoffReason as cadHandoffReasonCore,
+  isUnstartedCadJob as isUnstartedCadJobCore,
+  isCadJobLive,
+  cadJobBadge as cadJobBadgeCore,
+  rankResumeAlternateModels, resolveCadFailureGuidance, createResumeSwitcher,
+}} from {CAD_CARDS_JS.as_uri()!r};
+import {{ getCadContinuationTarget as getCadContinuationTargetCore }} from {CAD_CONTEXT_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
 const assert = require("assert");
 const makeEl = (id = "") => {
   const el = {
@@ -2825,6 +2922,7 @@ const makeEl = (id = "") => {
 };
 const els = new Proxy({}, { get: (store, id) => (store[id] ??= makeEl(id)) });
 const document = { getElementById: (id) => els[id], createElement: () => makeEl() };
+globalThis.document = document;
 let now = 1_000_000;
 Date.now = () => now;
 const timers = { set: [], cleared: [] };
@@ -2832,15 +2930,29 @@ const setInterval = (fn, ms) => { timers.set.push({ fn, ms }); return timers.set
 const clearInterval = (id) => { timers.cleared.push(id); };
 const toasts = [], clipboard = [], calls = [];
 const showToast = (title, body, tone) => toasts.push([title, tone]);
+async function copyTextToClipboard(text, okTitle, okBody = "") {
+  await navigator.clipboard.writeText(String(text));
+  showToast(okTitle, okBody, "ok");
+  return true;
+}
 Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (t) => { clipboard.push(t); } } }, configurable: true });
 let answer = true, consentReply = { ok: true }, serverTurnsOn = true, runs = 0;
 const window = { confirm: () => { calls.push(["confirm"]); return answer; } };
+globalThis.window = window;
 const fetch = async (url, opts = {}) => {
   calls.push([opts.method || "GET", url]);
   if (url === "/api/cad-agent/execution-consent") return { ...consentReply, status: consentReply.ok ? 200 : 500, statusText: "x", json: async () => ({ detail: "nope" }) };
   if (url.includes("/artifacts/mcp.json")) return { ok: true, text: async () => '{"mcpServers":{"orbitscan":{}}}' };
   return { ok: true, json: async () => ({ mcp_json_text: '{"from":"config"}' }) };
 };
+globalThis.fetch = fetch;
+const projectFetch = fetch;
+const modelChoicesFor = () => [];
+const fetchProviderModels = async () => ({ items: [] });
+const providerNeedsKey = () => false;
+const handleCadAgentForbidden = () => false;
+const pollCadAgentJob = () => {};
+const acceptedCad = () => false;
 let cadAgentStatus = { code_exec_enabled: false, code_exec_source: "default" };
 let cadConnectorFormDirty = false, cadContinuationMode = "continue", cadContinuationUserPicked = false;
 let selectedCadAdapter = "solidcraft", currentSession = null, activeCadJobObj = null;
@@ -3017,26 +3129,28 @@ const press = (id) => action(id).on.click({ currentTarget: action(id) });
 
 def test_cad_usage_limit_paused_card_model_switcher_and_resume() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    cards_js = CAD_CARDS_JS.read_text(encoding="utf-8")
 
     # 1. Static DOM / wiring checks
     assert html.index('id="cadHandoffCard"') < html.index('id="cadUsageLimitCard"') < html.index('id="cadAnalysisSummary"')
-    assert "renderCadUsageLimitCard(null)" in _extract_js_function(html, "resetCadJobPanel")
-    detail_src = _extract_js_function(html, "renderCadJobDetail")
+    assert "renderCadUsageLimitCard(null)" in _extract_js_function(app_js, "resetCadJobPanel")
+    detail_src = _extract_js_function(app_js, "renderCadJobDetail")
     assert "renderCadUsageLimitCard(job)" in detail_src
     assert "Resumed (" in detail_src and "escHtml(String(resumeCount))" in detail_src
+    assert "Resumed (" in cards_js and "escHtml(String(resumeCount))" in cards_js
 
     block = re.search(
-        r"(    const LOCAL_AGENT_PROVIDERS = new Set\(.*?)    function renderCadJobDetail\(job\) \{",
-        html,
+        r"(    function cadAgentName\(provId\) \{.*?)    function renderCadJobDetail\(job\) \{",
+        app_js,
         re.S,
     )
-    assert block, "missing LOCAL_AGENT_PROVIDERS .. renderCadJobDetail block"
-    assert "innerHTML" not in block.group(1)
+    assert block, "missing cadAgentName .. renderCadJobDetail block"
+    assert ".innerHTML" not in block.group(1) and ".innerHTML" not in cards_js
 
     fns = "\n".join(
-        _extract_js_function(html, name)
+        _extract_js_function(app_js, name)
         for name in (
-            "extStatusBadgeClass",
             "cadJobStlUrl",
             "getCadContinuationTarget",
             "renderCadStageTrack",
@@ -3046,7 +3160,21 @@ def test_cad_usage_limit_paused_card_model_switcher_and_resume() -> None:
         )
     )
 
-    _run_node(r"""
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{
+  LOCAL_AGENT_PROVIDERS, CAD_AGENT_NAMES, CAD_HANDOFF_REASONS, CAD_ACTIVE_STATUSES,
+  CAD_STILL_RUNNING_AFTER_S, CAD_USAGE_LIMIT_RE, CAD_RESUME_FALLBACK_PROVIDERS,
+  extStatusBadgeClass, isCadUsageLimitPaused,
+  cadHandoffReason as cadHandoffReasonCore,
+  isUnstartedCadJob as isUnstartedCadJobCore,
+  isCadJobLive,
+  cadJobBadge as cadJobBadgeCore,
+  rankResumeAlternateModels, resolveCadFailureGuidance, createResumeSwitcher,
+}} from {CAD_CARDS_JS.as_uri()!r};
+import {{ getCadContinuationTarget as getCadContinuationTargetCore }} from {CAD_CONTEXT_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
 const assert = require("assert");
 const makeEl = (tag = "div") => {
   const classes = new Set();
@@ -3100,6 +3228,7 @@ const document = {
   createElement: (tag) => makeEl(tag),
   querySelectorAll: (sel) => (sel === "#cadStageTrack .cad-stage-node" ? stageNodes : []),
 };
+globalThis.document = document;
 
 let now = 1_700_000_000_000;
 Date.now = () => now;
@@ -3380,31 +3509,32 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 def test_cad_failure_guidance_card_explains_failure_and_how_to_fix() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    cards_js = CAD_CARDS_JS.read_text(encoding="utf-8")
 
     # 1. Static DOM & wiring checks
     assert html.index('id="cadUsageLimitCard"') < html.index('id="cadFailedBox"') < html.index('id="cadAnalysisSummary"')
     failed_box_start = html.index('id="cadFailedBox"')
     summary_start = html.index('id="cadAnalysisSummary"')
     assert 'id="btnCadFailedPrint"' in html[failed_box_start:summary_start]
-    assert 'document.getElementById("btnCadFailedPrint").addEventListener("click", printCurrentModel);' in html
+    assert 'document.getElementById("btnCadFailedPrint").addEventListener("click", printCurrentModel);' in app_js
 
-    assert "renderCadFailureCard(null)" in _extract_js_function(html, "resetCadJobPanel")
-    detail_src = _extract_js_function(html, "renderCadJobDetail")
+    assert "renderCadFailureCard(null)" in _extract_js_function(app_js, "resetCadJobPanel")
+    detail_src = _extract_js_function(app_js, "renderCadJobDetail")
     assert "renderCadFailureCard(job)" in detail_src
-    assert 'if (job.error && !isCadUsageLimitPaused(job) && stLower !== "failed")' in detail_src
+    assert 'if (job?.error && !isCadUsageLimitPaused(job) && stLower !== "failed")' in cards_js
 
     block = re.search(
-        r"(    const LOCAL_AGENT_PROVIDERS = new Set\(.*?)    function renderCadJobDetail\(job\) \{",
-        html,
+        r"(    function cadAgentName\(provId\) \{.*?)    function renderCadJobDetail\(job\) \{",
+        app_js,
         re.S,
     )
-    assert block, "missing LOCAL_AGENT_PROVIDERS .. renderCadJobDetail block"
-    assert "innerHTML" not in block.group(1)
+    assert block, "missing cadAgentName .. renderCadJobDetail block"
+    assert ".innerHTML" not in block.group(1) and ".innerHTML" not in cards_js
 
     fns = "\n".join(
-        _extract_js_function(html, name)
+        _extract_js_function(app_js, name)
         for name in (
-            "extStatusBadgeClass",
             "cadJobStlUrl",
             "renderCadStageTrack",
             "stopCadAgentJobPoll",
@@ -3412,7 +3542,20 @@ def test_cad_failure_guidance_card_explains_failure_and_how_to_fix() -> None:
         )
     )
 
-    _run_node(r"""
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{
+  LOCAL_AGENT_PROVIDERS, CAD_AGENT_NAMES, CAD_HANDOFF_REASONS, CAD_ACTIVE_STATUSES,
+  CAD_STILL_RUNNING_AFTER_S, CAD_USAGE_LIMIT_RE, CAD_RESUME_FALLBACK_PROVIDERS,
+  extStatusBadgeClass, isCadUsageLimitPaused,
+  cadHandoffReason as cadHandoffReasonCore,
+  isUnstartedCadJob as isUnstartedCadJobCore,
+  isCadJobLive,
+  cadJobBadge as cadJobBadgeCore,
+  rankResumeAlternateModels, resolveCadFailureGuidance, createResumeSwitcher,
+}} from {CAD_CARDS_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
 const assert = require("assert");
 const makeEl = (tag = "div") => {
   const classes = new Set();
@@ -3471,6 +3614,7 @@ const document = {
   createElement: (tag) => makeEl(tag),
   querySelectorAll: (sel) => (sel === "#cadStageTrack .cad-stage-node" ? stageNodes : []),
 };
+globalThis.document = document;
 
 let now = 1_700_000_000_000;
 Date.now = () => now;

@@ -39,6 +39,15 @@ def _read_cad_agent_source() -> str:
     )
 
 
+def _read_studio_frontend_source() -> str:
+    return "\n".join(
+        [
+            Path("frontend/index.html").read_text(encoding="utf-8"),
+            *(path.read_text(encoding="utf-8") for path in sorted(Path("frontend/assets/js").glob("*.js"))),
+        ]
+    )
+
+
 def _isolated_scans(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     scans_dir = tmp_path / "scans"
     scans_dir.mkdir(parents=True, exist_ok=True)
@@ -1482,7 +1491,7 @@ def test_annotated_revision_dispatches_multimodal_directly_and_detects_callouts(
         assert "model_solidcraft.json" in text_part
 
     # 3. Verify frontend filters annotated_markup_*, handles live_direct, and updates 3D viewport + comparison views
-    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    idx_txt = _read_studio_frontend_source()
     assert '!n.startsWith("annotated_markup_")' in idx_txt
     assert 'out.mode === "live_direct"' in idx_txt
     assert 'id="viewerModelToggle"' in idx_txt
@@ -1831,8 +1840,8 @@ def test_round4_items_7_8_9_11_and_lows(tmp_path: Path) -> None:
     assert len(encoded) == 1, ">4 MB annotated PNG should be recompressed and attached, not silently dropped"
     assert encoded[0][0] in ("image/jpeg", "image/png")
 
-    # Items 7, 8, Low #1 in frontend/index.html
-    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    # Items 7, 8, Low #1 in frontend/index.html + frontend/assets/js/*.js
+    idx_txt = _read_studio_frontend_source()
     assert "start_studio.sh" not in idx_txt
     assert "start_orbitscan.sh" in idx_txt
     assert "revokeLocalAgentExecConsent" in idx_txt
@@ -2075,7 +2084,7 @@ def test_round6_blockers_strict_mcp_stream_json_cad_tools_and_honest_qa_review(
     assert job_norev["verified_export"] is False
 
     # Blocker #3 frontend check: renderCadStageTrack checks real review_passed & verified_export
-    idx_txt = Path("frontend/index.html").read_text(encoding="utf-8")
+    idx_txt = _read_studio_frontend_source()
     assert "job.review_passed" in idx_txt
     assert "job.verified_export" in idx_txt
 
@@ -2289,7 +2298,7 @@ def test_round7_openscad_isolation_verify_stale_review_and_camera_json(
     assert j_ok["verified_export"] is False
 
     # 3. UI check: 1:1 mm scale confirmation checkbox + Export blocked reason display + honest offline store badge
-    html = Path("frontend/index.html").read_text(encoding="utf-8")
+    html = _read_studio_frontend_source()
     assert 'id="cadConfirmScale1to1"' in html
     assert "Export blocked:" in html
     assert "Added · Offline" in html

@@ -457,7 +457,12 @@ def test_manual_arm_zero_photos_non_dry_run_fails(
 
 def test_manual_arm_frontend_contract_parity() -> None:
     root = Path(__file__).resolve().parent.parent
-    index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+    index_html = "\n".join(
+        [
+            (root / "frontend" / "index.html").read_text(encoding="utf-8"),
+            *(p.read_text(encoding="utf-8") for p in sorted((root / "frontend" / "assets" / "js").glob("*.js"))),
+        ]
+    )
     phone_html = (root / "frontend" / "phone.html").read_text(encoding="utf-8")
 
     # Studio Web checks

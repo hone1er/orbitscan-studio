@@ -209,11 +209,13 @@ def test_extension_jobs_are_listed_per_project(client: TestClient, monkeypatch: 
 
 def test_ui_has_one_project_switcher() -> None:
     html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "frontend" / "assets" / "js").glob("*.js")))
+    combined = f"{html}\n{js}"
     for old in ("sessionSelect", "cadScanSelect", "extSessionSelect", "pipeSessionSelect", "flipSessionSelect", "btnOpenPartHistory"):
-        assert f'"{old}"' not in html, old
+        assert f'"{old}"' not in combined, old
     assert html.count('id="btnProjects"') == 1 and html.count('id="projectsModal"') == 1
     # Anything tied to the open project goes through projectFetch, which drops answers for a project that was left
-    unguarded = re.findall(r"(?<!project)(?:\bfetch)\(`/api/sessions/\$\{encodeURIComponent\(currentSession\.id\)\}/([\w-]+)", html)
+    unguarded = re.findall(r"(?<!project)(?:\bfetch)\(`/api/sessions/\$\{encodeURIComponent\(currentSession\.id\)\}/([\w-]+)", js)
     assert unguarded == ["auto-scan/stop".split("/")[0]]
 
 

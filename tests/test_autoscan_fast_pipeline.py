@@ -417,7 +417,13 @@ def test_rig_rename_endpoint_sanitization_persistence_and_esp32_push(
             assert r_clear.json()["name"] is None
             assert pushed[-1]["json"] == {"rig_name": ""}
 
-        html = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+        frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+        html = "\n".join(
+            [
+                (frontend_dir / "index.html").read_text(encoding="utf-8"),
+                *(p.read_text(encoding="utf-8") for p in sorted((frontend_dir / "assets" / "js").glob("*.js"))),
+            ]
+        )
         for token in ("connRigNameInput", "btnConnSaveRigName", "btnRigRenameInline", "/api/rig/rename"):
             assert token in html
     finally:

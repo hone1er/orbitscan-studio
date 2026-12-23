@@ -966,7 +966,10 @@ console.log("ALL_PHONE_CONNECT_JS_TESTS_PASSED");
 def test_frontend_cert_guide_assets_and_qr_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify safe /assets/ serving, traversal rejection, and Safari cert picture guides beside all 3 QRs."""
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
-    html = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+    html = (frontend_dir / "index.html").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((frontend_dir / "assets" / "js").glob("*.js")))
+    combined = f"{html}\n{js}"
 
     # All 3 phone QR panels (sidebar, Connections, Onboarding) include the Safari certificate picture guide
     assert html.count('aria-label="First-time Safari certificate guide"') == 3
@@ -974,9 +977,9 @@ def test_frontend_cert_guide_assets_and_qr_coverage(monkeypatch: pytest.MonkeyPa
     assert html.count('src="/assets/safari-cert-step1.svg"') == 3
     assert html.count('src="/assets/safari-cert-step2.svg"') == 3
     assert html.count('src="/assets/safari-cert-step3.svg"') == 3
-    assert "Brave" in html and "Show Details" in html and "visit this website" in html
-    assert "Other things to check" in html
-    assert "Back to Wi-Fi" in html
+    assert "Brave" in combined and "Show Details" in combined and "visit this website" in combined
+    assert "Other things to check" in combined
+    assert "Back to Wi-Fi" in combined
 
     with TestClient(app) as client:
         for fname, expected_ct in (

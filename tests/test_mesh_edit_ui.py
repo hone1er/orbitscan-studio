@@ -19,6 +19,7 @@ from backend.mesh_edit import apply_operations
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "frontend" / "index.html"
+JS_DIR = ROOT / "frontend" / "assets" / "js"
 LOGIC_JS = ROOT / "frontend" / "assets" / "mesh_edit_logic.js"
 
 
@@ -253,11 +254,13 @@ def test_a_drawn_circle_and_a_tap_cut_the_part_where_the_user_pointed(tmp_path: 
 def test_the_page_uses_one_transform_for_the_model_and_its_preview() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert '<script src="/assets/mesh_edit_logic.js' in html
-    viewport = html.split("function createOrbit3DViewport(", 1)[1].split("const scanViewport =", 1)[0]
+    viewport_js = (JS_DIR / "viewport3d.js").read_text(encoding="utf-8")
+    viewport = viewport_js.split("export function createOrbit3DViewport(", 1)[1]
     assert viewport.count("geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));") == 2
     assert "rotateX(" not in viewport and "geom.translate(" not in viewport
 
-    editor = html.split("// Editing the scan (docs/MESH_EDIT.md)", 1)[1].split("let viewerModelMode", 1)[0]
+    app_js = (JS_DIR / "app.js").read_text(encoding="utf-8")
+    editor = app_js.split("// Editing the scan (docs/MESH_EDIT.md)", 1)[1].split("let viewerModelMode", 1)[0]
     assert "stlToClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, stlToView)" in editor
     assert "direction: normal.map(v => -v)" in editor  # into the part
     assert editor.count('"/accept"') == 2  # the Keep button's action, and clearing the text box after it

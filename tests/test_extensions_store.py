@@ -193,7 +193,12 @@ def test_store_install_rejects_reserved_store_id(isolated_store: TestClient) -> 
 
 
 def test_frontend_extension_store_ui_wiring() -> None:
-    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    html = "\n".join(
+        [
+            (ROOT / "frontend" / "index.html").read_text(encoding="utf-8"),
+            *(p.read_text(encoding="utf-8") for p in sorted((ROOT / "frontend" / "assets" / "js").glob("*.js"))),
+        ]
+    )
     for token in (
         'id="extStoreModal"',
         'id="btnOpenExtStore"',
