@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
  * Three.js 3D STL viewport, shadow-free 360° camera-mounted lighting, stlToView framing,
- * Sim(3) taillight CAD-vs-raw-scan angle sync, and 2-click caliper Measure (mm).
+ * Sim(3) taillight CAD-vs-raw-scan angle sync, 2-point caliper Measure & Snap Scale,
+ * and binary Float32 3D signed deviation heatmap overlay with section clipping.
  */
 
 import { cacheBustUrl, showToast } from "./dom.js";
@@ -89,6 +90,247 @@ export function reframeCameraSameAngle(prevCamPos, prevTarget, prevSize, nextSiz
   };
 }
 
+/**
+ * Parse binary little-endian geometry and Float32 signed deviation buffers.
+ * Strictly verifies matching X-OrbitScan-Mesh-Hash headers before returning arrays.
+ */
+export function parseDeviationBinary(geomBuf, valuesBuf, { geomHash = "", valuesHash = "", expectedHash = "" } = {}) {
+  const gHash = String(geomHash || "").trim();
+  const vHash = String(valuesHash || "").trim();
+  const eHash = String(expectedHash || "").trim();
+  if (gHash && vHash && gHash !== vHash) {
+    throw new Error(`Deviation mesh hash mismatch (${gHash} vs ${vHash})`);
+  }
+  if (eHash && (!gHash || gHash !== eHash)) {
+    throw new Error(`Deviation geometry hash mismatch (${gHash || "missing"} vs ${eHash})`);
+  }
+  if (eHash && (!vHash || vHash !== eHash)) {
+    throw new Error(`Deviation values hash mismatch (${vHash || "missing"} vs ${eHash})`);
+  }
+  if (!(geomBuf instanceof ArrayBuffer) || geomBuf.byteLength < 8) {
+    throw new Error("Invalid deviation geometry buffer");
+  }
+  if (!(valuesBuf instanceof ArrayBuffer)) {
+    throw new Error("Invalid deviation values buffer");
+  }
+  const gView = new DataView(geomBuf);
+  const vertexCount = gView.getUint32(0, true);
+  const faceCount = gView.getUint32(4, true);
+  const expectedGeomBytes = 8 + vertexCount * 12 + faceCount * 12;
+  if (geomBuf.byteLength !== expectedGeomBytes) {
+    throw new Error(
+      `Deviation geometry byte length mismatch (got ${geomBuf.byteLength}, expected ${expectedGeomBytes})`
+    );
+  }
+  const expectedValuesBytes = vertexCount * 4;
+  if (valuesBuf.byteLength !== expectedValuesBytes) {
+    throw new Error(
+      `Deviation values byte length mismatch (got ${valuesBuf.byteLength}, expected ${expectedValuesBytes})`
+    );
+  }
+
+  const vertices = new Float32Array(vertexCount * 3);
+  let off = 8;
+  for (let i = 0; i < vertexCount * 3; i += 1) {
+    vertices[i] = gView.getFloat32(off, true);
+    off += 4;
+  }
+  const indices = new Uint32Array(faceCount * 3);
+  for (let i = 0; i < faceCount * 3; i += 1) {
+    indices[i] = gView.getUint32(off, true);
+    off += 4;
+  }
+  const vView = new DataView(valuesBuf);
+  const values = new Float32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i += 1) {
+    values[i] = vView.getFloat32(i * 4, true);
+  }
+  return {
+    vertexCount,
+    faceCount,
+    vertices,
+    indices,
+    values,
+    meshHash: gHash || vHash || eHash || "",
+  };
+}
+
+/**
+ * Diverging color map:
+ * - Blue (--blue #3b82f6) for CAD recessed (-2T)
+ * - Green (--green #10b981) within tolerance band (±T)
+ * - Red (--red #ef4444) for CAD proud (+2T)
+ */
+export function signedDeviationToRgb(signedMm, tolMm = 0.5) {
+  const t = Math.max(0.05, Number(tolMm) || 0.5);
+  const d = Number(signedMm);
+  const green = [0x10 / 255, 0xb9 / 255, 0x81 / 255];
+  const red = [0xef / 255, 0x44 / 255, 0x44 / 255];
+  const blue = [0x3b / 255, 0x82 / 255, 0xf6 / 255];
+  if (!Number.isFinite(d) || Math.abs(d) <= t) {
+    return green;
+  }
+  const frac = Math.min(1, (Math.abs(d) - t) / t);
+  const target = d > 0 ? red : blue;
+  return [
+    green[0] + (target[0] - green[0]) * frac,
+    green[1] + (target[1] - green[1]) * frac,
+    green[2] + (target[2] - green[2]) * frac,
+  ];
+}
+
+export function computeDeviationVertexColors(values, tolMm = 0.5) {
+  const n = values?.length || 0;
+  const colors = new Float32Array(n * 3);
+  for (let i = 0; i < n; i += 1) {
+    const [r, g, b] = signedDeviationToRgb(values[i], tolMm);
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
+  }
+  return colors;
+}
+
+/** Map a unit normal vector in STL space (+Z up) to canonical OrbitScan face names. */
+export function classifyFaceFromNormal(normalVec) {
+  const nx = Number(normalVec?.[0] ?? normalVec?.x ?? 0);
+  const ny = Number(normalVec?.[1] ?? normalVec?.y ?? 0);
+  const nz = Number(normalVec?.[2] ?? normalVec?.z ?? 0);
+  const ax = Math.abs(nx);
+  const ay = Math.abs(ny);
+  const az = Math.abs(nz);
+  if (az >= ax && az >= ay) {
+    return nz >= 0 ? { face: "top", label: "Top" } : { face: "bottom", label: "Bottom" };
+  }
+  if (ax >= ay && ax >= az) {
+    return nx >= 0 ? { face: "right", label: "Right" } : { face: "left", label: "Left" };
+  }
+  return ny >= 0 ? { face: "back", label: "Back" } : { face: "front", label: "Front" };
+}
+
+/** Format exact signed deviation hover pill text & accent color. */
+export function formatDeviationHover(signedMm, tolMm = 0.5, faceLabel = "Top") {
+  const d = Number(signedMm) || 0;
+  const t = Math.max(0.05, Number(tolMm) || 0.5);
+  const sign = d >= 0 ? "+" : "";
+  const signedText = `${sign}${d.toFixed(2)} mm`;
+  if (Math.abs(d) <= t) {
+    return {
+      signedText,
+      statusText: `Within ±${t.toFixed(2)} mm`,
+      directionWord: "within tolerance",
+      borderColor: "var(--green)",
+      outOfBand: false,
+      fullText: `${signedText} · Within ±${t.toFixed(2)} mm · ${faceLabel} face`,
+    };
+  }
+  if (d > 0) {
+    return {
+      signedText,
+      statusText: "CAD proud",
+      directionWord: "proud",
+      borderColor: "var(--red)",
+      outOfBand: true,
+      fullText: `${signedText} · CAD proud · ${faceLabel} face`,
+    };
+  }
+  return {
+    signedText,
+    statusText: "CAD recessed",
+    directionWord: "recessed",
+    borderColor: "var(--blue)",
+    outOfBand: true,
+    fullText: `${signedText} · CAD recessed · ${faceLabel} face`,
+  };
+}
+
+/** Build the pre-filled annotation prompt for click-a-face "Fix this area". */
+export function buildHeatmapFixPrompt({ faceLabel = "Top", signedMm = 0, stlPoint = [0, 0, 0] } = {}) {
+  const d = Number(signedMm) || 0;
+  const sign = d >= 0 ? "+" : "";
+  const dir = d > 0 ? "proud" : d < 0 ? "recessed" : "aligned";
+  const px = Number(stlPoint?.[0] || 0).toFixed(1);
+  const py = Number(stlPoint?.[1] || 0).toFixed(1);
+  const pz = Number(stlPoint?.[2] || 0).toFixed(1);
+  return `Fix ${faceLabel} face (${sign}${d.toFixed(2)} mm ${dir} of scan near [${px}, ${py}, ${pz}] mm) to match the scan surface.`;
+}
+
+/** Pure triangle vertex/edge snapping helper for 2-point caliper measurement. */
+export function snapPointOnTriangle(hitPt, vA, vB, vC, vertexThresh = 2.0, edgeThresh = 1.5, freeSurface = false) {
+  const toArr = (p) => (Array.isArray(p) ? p : [p.x, p.y, p.z]);
+  const pt = toArr(hitPt);
+  if (freeSurface || !vA || !vB || !vC) {
+    return { point: pt, mode: "free" };
+  }
+  const verts = [toArr(vA), toArr(vB), toArr(vC)];
+  let bestV = null;
+  let bestVDist = Infinity;
+  for (const v of verts) {
+    const d = Math.hypot(pt[0] - v[0], pt[1] - v[1], pt[2] - v[2]);
+    if (d < bestVDist) {
+      bestVDist = d;
+      bestV = v;
+    }
+  }
+  if (bestV && bestVDist <= vertexThresh) {
+    return { point: bestV, mode: "vertex" };
+  }
+  const closestOnSeg = (p, a, b) => {
+    const abx = b[0] - a[0];
+    const aby = b[1] - a[1];
+    const abz = b[2] - a[2];
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    if (lenSq < 1e-12) return a;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq));
+    return [a[0] + abx * t, a[1] + aby * t, a[2] + abz * t];
+  };
+  const edges = [
+    [verts[0], verts[1]],
+    [verts[1], verts[2]],
+    [verts[2], verts[0]],
+  ];
+  let bestE = null;
+  let bestEDist = Infinity;
+  for (const [a, b] of edges) {
+    const q = closestOnSeg(pt, a, b);
+    const d = Math.hypot(pt[0] - q[0], pt[1] - q[1], pt[2] - q[2]);
+    if (d < bestEDist) {
+      bestEDist = d;
+      bestE = q;
+    }
+  }
+  if (bestE && bestEDist <= edgeThresh) {
+    return { point: bestE, mode: "edge" };
+  }
+  return { point: pt, mode: "free" };
+}
+
+/**
+ * Decide whether the raw scan ghost overlay may be safely aligned over the CAD heatmap.
+ * Skips/disables the ghost when scales do not match (`alignedPair === false`, e.g., uncalibrated 2x scan).
+ */
+export function resolveHeatmapGhostOverlay(cadModel, scanUrl, opacity = 0.35) {
+  if (!scanUrl) {
+    return { enabled: false, url: "", opacity: 0, preTransform: null, reason: "No raw scan available" };
+  }
+  if (cadModel?.alignedPair && Array.isArray(cadModel.scanToCadColMajor) && cadModel.scanToCadColMajor.length === 16) {
+    return {
+      enabled: true,
+      url: scanUrl,
+      opacity: Math.max(0, Math.min(1, Number(opacity) || 0)),
+      preTransform: cadModel.scanToCadColMajor,
+      reason: "",
+    };
+  }
+  return {
+    enabled: false,
+    url: "",
+    opacity: 0,
+    preTransform: null,
+    reason: "Scan overlay disabled (scale mismatch)",
+  };
+}
+
 /** Per-(sessionId, cadKey, scanKey) cache & in-flight dedupe for GET /api/sessions/{sid}/cad-view-alignment. */
 export const cadViewAlignmentCache = new Map();
 export const cadViewAlignmentInflight = new Map();
@@ -159,7 +401,7 @@ export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps) {
   };
 }
 
-/** One orbitable STL viewport. Each instance owns its scene, mesh, caliper points and GPU resources. */
+/** One orbitable STL viewport. Each instance owns its scene, mesh, caliper points, heatmap and GPU resources. */
 export function createOrbit3DViewport({
   containerId,
   statusId,
@@ -167,12 +409,16 @@ export function createOrbit3DViewport({
   measureBtnId,
   clearBtnId,
   emptyOverlayId = null,
+  snapHintId = null,
   meshColor,
   emptyStatus,
   measureHint,
   onCaliperMeasured = null,
+  onRequestScalePopover = null,
   onMeasureStart = null,
   onMeshLoaded = null,
+  onHeatmapHover = null,
+  onHeatmapPick = null,
   onFrame = null,
   stlToViewMatrixFn = null,
   reframeFn = null,
@@ -184,6 +430,7 @@ export function createOrbit3DViewport({
   const measureBtn = document.getElementById(measureBtnId);
   const clearBtn = document.getElementById(clearBtnId);
   const emptyOverlay = emptyOverlayId ? document.getElementById(emptyOverlayId) : null;
+  const snapHintEl = snapHintId ? document.getElementById(snapHintId) : null;
 
   const getStlToViewMatrix = (minArr, maxArr) => {
     const fn = stlToViewMatrixFn || globalThis.OrbitScanMeshEdit?.stlToViewMatrix;
@@ -200,11 +447,23 @@ export function createOrbit3DViewport({
   let controls = null;
   let grid = null;
   let measureGroup = null;
+  let snapReticle = null;
   let raycaster = null;
   let resizeObserver = null;
   let activeMesh = null;
+  let heatmapMesh = null;
+  let heatmapData = null;
+  let heatmapTolMm = 0.5;
+  let scanGhostMesh = null;
+  let scanGhostSeq = 0;
+  let scanGhostOpacity = 0.35;
+  let sectionAxis = "off";
+  let sectionFraction = 0.5;
+  let sectionFlip = false;
+  let activeClipPlanes = [];
   let measureMode = false;
   let measurePts = [];
+  let measureStlPts = [];
   let shownBox = null; // the model's bounds in the STL file
   let shownSize = null; // the model's [dx, dy, dz] extents in STL coordinates
   let stlToView = null; // column-major matrix from the STL file to the scene
@@ -215,6 +474,7 @@ export function createOrbit3DViewport({
   let pendingLoad = null; // asked for before Three.js was ready
   let loadSeq = 0; // only the newest request may change the scene
   let unavailable = "";
+  let pointerDownPos = null;
 
   const setStatus = (text) => {
     statusEl.textContent = unavailable || text;
@@ -222,6 +482,24 @@ export function createOrbit3DViewport({
   const setEmpty = (empty) => {
     if (emptyOverlay) emptyOverlay.style.display = empty ? "flex" : "none";
   };
+
+  function updateSnapHint(text, badgeCls = "") {
+    if (!snapHintEl) return;
+    if (!text) {
+      snapHintEl.hidden = true;
+      snapHintEl.replaceChildren();
+      return;
+    }
+    snapHintEl.hidden = false;
+    if (badgeCls) {
+      const badge = document.createElement("span");
+      badge.className = `badge ${badgeCls}`;
+      badge.textContent = text;
+      snapHintEl.replaceChildren(badge);
+    } else {
+      snapHintEl.textContent = text;
+    }
+  }
 
   function setUnavailable(reason) {
     unavailable = reason;
@@ -256,9 +534,17 @@ export function createOrbit3DViewport({
     shownKey = null;
   }
 
+  function viewToStlPoint(viewPt) {
+    if (!THREE || !stlToView) return [viewPt.x, viewPt.y, viewPt.z];
+    const inv = new THREE.Matrix4().fromArray(stlToView).invert();
+    const p = viewPt.clone().applyMatrix4(inv);
+    return [Number(p.x.toFixed(4)), Number(p.y.toFixed(4)), Number(p.z.toFixed(4))];
+  }
+
   /** Where a pointer touches the model on screen: the Three.js hit, or null. */
   function pickAt(ev) {
-    if (!activeMesh) return null;
+    const targetObj = heatmapMesh || changes?.result || activeMesh;
+    if (!targetObj || !renderer || !raycaster) return null;
     const rect = renderer.domElement.getBoundingClientRect();
     raycaster.setFromCamera(
       new THREE.Vector2(
@@ -267,7 +553,58 @@ export function createOrbit3DViewport({
       ),
       camera
     );
-    return raycaster.intersectObject(changes?.result || activeMesh, false)[0] || null;
+    return raycaster.intersectObject(targetObj, false)[0] || null;
+  }
+
+  function computeSnappedHit(ev) {
+    const hit = pickAt(ev);
+    if (!hit) return null;
+    const geom = hit.object?.geometry;
+    const posAttr = geom?.getAttribute?.("position");
+    if (!posAttr || !hit.face) {
+      return { point: hit.point.clone(), mode: "free", hit };
+    }
+    const vA = new THREE.Vector3().fromBufferAttribute(posAttr, hit.face.a);
+    const vB = new THREE.Vector3().fromBufferAttribute(posAttr, hit.face.b);
+    const vC = new THREE.Vector3().fromBufferAttribute(posAttr, hit.face.c);
+    hit.object.localToWorld(vA);
+    hit.object.localToWorld(vB);
+    hit.object.localToWorld(vC);
+    const camDist = camera ? camera.position.distanceTo(hit.point) : 100;
+    const vertexThresh = Math.max(0.8, camDist * 0.015);
+    const edgeThresh = Math.max(0.5, camDist * 0.01);
+    const snapped = snapPointOnTriangle(
+      [hit.point.x, hit.point.y, hit.point.z],
+      [vA.x, vA.y, vA.z],
+      [vB.x, vB.y, vB.z],
+      [vC.x, vC.y, vC.z],
+      vertexThresh,
+      edgeThresh,
+      Boolean(ev.shiftKey)
+    );
+    return {
+      point: new THREE.Vector3(snapped.point[0], snapped.point[1], snapped.point[2]),
+      mode: snapped.mode,
+      hit,
+    };
+  }
+
+  function updateSnapReticle(snapped) {
+    if (!snapReticle || !camera) return;
+    if (!measureMode || !snapped) {
+      snapReticle.visible = false;
+      return;
+    }
+    snapReticle.visible = true;
+    snapReticle.position.copy(snapped.point);
+    const scale = Math.max(0.7, camera.position.distanceTo(snapped.point) * 0.012);
+    snapReticle.scale.setScalar(scale);
+    snapReticle.quaternion.copy(camera.quaternion);
+    const colorHex = snapped.mode === "vertex" ? 0x22d3ee : snapped.mode === "edge" ? 0xf59e0b : 0xe2e8f0;
+    snapReticle.material.color.setHex(colorHex);
+    if (snapped.mode === "vertex") updateSnapHint("Snap: Vertex", "b-a");
+    else if (snapped.mode === "edge") updateSnapHint("Snap: Edge", "b-warn");
+    else updateSnapHint("Free surface", "b-muted");
   }
 
   function clearChanges() {
@@ -277,7 +614,7 @@ export function createOrbit3DViewport({
     changes.group.children.forEach((mesh) => mesh.material.dispose());
     changes.result.geometry.dispose();
     changes = null;
-    activeMesh.visible = true;
+    if (activeMesh && !heatmapMesh) activeMesh.visible = true;
   }
 
   /**
@@ -318,21 +655,229 @@ export function createOrbit3DViewport({
     return true;
   }
 
+  function applySectionClipping() {
+    if (!renderer || !THREE) return;
+    if (sectionAxis === "off" || !heatmapMesh) {
+      activeClipPlanes = [];
+      renderer.localClippingEnabled = false;
+    } else {
+      const box = new THREE.Box3().setFromObject(heatmapMesh);
+      const axisKey = sectionAxis === "x" ? "x" : sectionAxis === "y" ? "z" : "y"; // Three Y is STL Z
+      const minV = box.min[axisKey];
+      const maxV = box.max[axisKey];
+      const cut = minV + (maxV - minV) * Math.max(0, Math.min(1, sectionFraction));
+      const sign = sectionFlip ? 1 : -1;
+      const normal = new THREE.Vector3(
+        axisKey === "x" ? sign : 0,
+        axisKey === "y" ? sign : 0,
+        axisKey === "z" ? sign : 0
+      );
+      const plane = new THREE.Plane(normal, -sign * cut);
+      activeClipPlanes = [plane];
+      renderer.localClippingEnabled = true;
+    }
+    if (heatmapMesh?.material) {
+      heatmapMesh.material.clippingPlanes = activeClipPlanes;
+      heatmapMesh.material.needsUpdate = true;
+    }
+    if (scanGhostMesh?.material) {
+      scanGhostMesh.material.clippingPlanes = activeClipPlanes;
+      scanGhostMesh.material.needsUpdate = true;
+    }
+    render();
+  }
+
+  function clearScanGhost() {
+    scanGhostSeq += 1;
+    if (scanGhostMesh) {
+      removeFromScene(scanGhostMesh);
+      scanGhostMesh = null;
+    }
+  }
+
+  function clearHeatmap() {
+    clearScanGhost();
+    if (heatmapMesh) {
+      removeFromScene(heatmapMesh);
+      heatmapMesh = null;
+    }
+    heatmapData = null;
+    sectionAxis = "off";
+    activeClipPlanes = [];
+    if (renderer) renderer.localClippingEnabled = false;
+    if (activeMesh && !changes) activeMesh.visible = true;
+    onHeatmapHover?.(null);
+    render();
+  }
+
+  function setHeatmapData({ vertices, indices, values, meshHash = "", tolMm = 0.5, resetOrigin = false }) {
+    if (!scene || !THREE) return false;
+    if (heatmapMesh) {
+      removeFromScene(heatmapMesh);
+      heatmapMesh = null;
+    }
+    heatmapTolMm = Math.max(0.05, Number(tolMm) || 0.5);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(vertices), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+    const colors = computeDeviationVertexColors(values, heatmapTolMm);
+    geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    geom.computeBoundingBox();
+
+    const shouldResetOrigin = !stlToView || Boolean(resetOrigin);
+    if (shouldResetOrigin) {
+      const { min, max } = geom.boundingBox;
+      shownBox = geom.boundingBox.clone();
+      shownSize = [max.x - min.x, max.y - min.y, max.z - min.z];
+      stlToView = getStlToViewMatrix(min.toArray(), max.toArray());
+    }
+    geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
+    geom.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      ...MESH_SURFACE,
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      clippingPlanes: activeClipPlanes,
+    });
+    heatmapMesh = new THREE.Mesh(geom, mat);
+    scene.add(heatmapMesh);
+    const hadActive = Boolean(activeMesh);
+    if (activeMesh) activeMesh.visible = false;
+    setEmpty(false);
+    heatmapData = { values, meshHash };
+    if ((Boolean(resetOrigin) || !hadActive) && Array.isArray(shownSize) && camera && controls) {
+      const maxDim = Math.max(...shownSize, 30);
+      camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+      controls.target.set(0, shownSize[2] * 0.45, 0);
+      controls.update();
+    }
+    applySectionClipping();
+    render();
+    return true;
+  }
+
+  function setHeatmapTolerance(tolMm) {
+    heatmapTolMm = Math.max(0.05, Number(tolMm) || 0.5);
+    if (!heatmapMesh || !heatmapData) return;
+    const colors = computeDeviationVertexColors(heatmapData.values, heatmapTolMm);
+    heatmapMesh.geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    heatmapMesh.geometry.attributes.color.needsUpdate = true;
+    render();
+  }
+
+  async function setScanGhost(rawUrl, { opacity = 0.35, preTransform = null } = {}) {
+    scanGhostOpacity = Math.max(0, Math.min(1, Number(opacity) || 0));
+    clearScanGhost();
+    if (!rawUrl || !scene || !THREE || !STLLoader) return false;
+    const seq = ++scanGhostSeq;
+    const path = new URL(rawUrl, location.origin).pathname;
+    try {
+      const geom = await new STLLoader().loadAsync(cacheBustUrl(path));
+      if (seq !== scanGhostSeq || !heatmapMesh) {
+        geom.dispose();
+        return false;
+      }
+      if (Array.isArray(preTransform) && preTransform.length === 16) {
+        geom.applyMatrix4(new THREE.Matrix4().fromArray(preTransform));
+      }
+      if (stlToView) {
+        geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
+      }
+      geom.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xe2e8f0,
+        metalness: 0.0,
+        roughness: 0.75,
+        transparent: true,
+        opacity: scanGhostOpacity,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        clippingPlanes: activeClipPlanes,
+      });
+      scanGhostMesh = new THREE.Mesh(geom, mat);
+      scanGhostMesh.visible = scanGhostOpacity > 0.005;
+      scanGhostMesh.renderOrder = 4;
+      scene.add(scanGhostMesh);
+      render();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function setScanGhostOpacity(opacity) {
+    scanGhostOpacity = Math.max(0, Math.min(1, Number(opacity) || 0));
+    if (scanGhostMesh?.material) {
+      scanGhostMesh.material.opacity = scanGhostOpacity;
+      scanGhostMesh.visible = scanGhostOpacity > 0.005;
+      scanGhostMesh.material.needsUpdate = true;
+      render();
+    }
+  }
+
+  function setSectionPlane(axis = "off", fraction = 0.5, flip = false) {
+    sectionAxis = ["x", "y", "z"].includes(String(axis).toLowerCase()) ? String(axis).toLowerCase() : "off";
+    sectionFraction = Math.max(0, Math.min(1, Number(fraction)));
+    sectionFlip = Boolean(flip);
+    applySectionClipping();
+  }
+
+  function sampleHeatmapAtHit(hit) {
+    if (!hit || !heatmapData || !hit.face || !heatmapMesh) return null;
+    const vals = heatmapData.values;
+    const a = hit.face.a;
+    const b = hit.face.b;
+    const c = hit.face.c;
+    const va = vals[a];
+    const vb = vals[b];
+    const vc = vals[c];
+    if (!Number.isFinite(va) || !Number.isFinite(vb) || !Number.isFinite(vc)) return null;
+    const signedMm = (va + vb + vc) / 3;
+    // Transform normal back to STL space (+Z up)
+    const nView = hit.face.normal.clone();
+    let stlNormal = [nView.x, -nView.z, nView.y];
+    if (stlToView) {
+      const m = new THREE.Matrix4().fromArray(stlToView).invert();
+      const nm = new THREE.Matrix3().setFromMatrix4(m);
+      const nStl = nView.clone().applyMatrix3(nm).normalize();
+      stlNormal = [nStl.x, nStl.y, nStl.z];
+    }
+    const { face, label } = classifyFaceFromNormal(stlNormal);
+    const stlPoint = viewToStlPoint(hit.point);
+    return {
+      signedMm,
+      tolMm: heatmapTolMm,
+      face,
+      faceLabel: label,
+      stlPoint,
+    };
+  }
+
   function clearMeasurements() {
     measurePts = [];
+    measureStlPts = [];
     while (measureGroup?.children.length) removeFromScene(measureGroup.children[0]);
     readout.style.display = "none";
+    readout.replaceChildren();
     clearBtn.style.display = "none";
+    if (measureMode) {
+      updateSnapHint("Click Point A · Snaps to vertices/edges (hold Shift for free surface)");
+    } else {
+      updateSnapHint("");
+    }
     onCaliperMeasured?.(null);
   }
 
   function addMeasurePoint(ev) {
     if (!measureMode) return;
-    const hit = pickAt(ev);
-    if (!hit) return;
-    const pt = hit.point.clone();
+    const snapped = computeSnappedHit(ev);
+    if (!snapped) return;
+    const pt = snapped.point.clone();
+    const stlPt = viewToStlPoint(pt);
     if (measurePts.length >= 2) clearMeasurements();
     measurePts.push(pt);
+    measureStlPts.push(stlPt);
     const dot = new THREE.Mesh(
       new THREE.SphereGeometry(Math.max(0.8, camera.position.length() * 0.006), 16, 16),
       new THREE.MeshBasicMaterial({ color: 0x22d3ee })
@@ -340,13 +885,15 @@ export function createOrbit3DViewport({
     dot.position.copy(pt);
     measureGroup.add(dot);
 
-    readout.style.display = "block";
+    readout.style.display = "flex";
     clearBtn.style.display = "inline-block";
     if (measurePts.length === 1) {
-      readout.textContent = "Point 1 locked — click Point 2 on the part to measure (mm)";
+      readout.textContent = "Point A locked — click Point B to measure (mm)";
+      updateSnapHint("Click Point B to measure · Esc to cancel");
       return;
     }
     const [p1, p2] = measurePts;
+    const [stlA, stlB] = measureStlPts;
     measureGroup.add(
       new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([p1, p2]),
@@ -357,18 +904,86 @@ export function createOrbit3DViewport({
     const dx = Math.abs(p2.x - p1.x);
     const dy = Math.abs(p2.z - p1.z);
     const dz = Math.abs(p2.y - p1.y);
+    const payload = { dist, pointA: stlA, pointB: stlB, dx, dy, dz };
+
     const strong = document.createElement("b");
-    strong.textContent = `Distance: ${dist.toFixed(2)} mm`;
-    readout.replaceChildren(
-      strong,
-      document.createTextNode(`  (ΔX ${dx.toFixed(1)} · ΔY ${dy.toFixed(1)} · ΔZ ${dz.toFixed(1)} mm)`)
-    );
-    onCaliperMeasured?.(dist);
+    strong.style.fontVariantNumeric = "tabular-nums";
+    strong.textContent = `A → B: ${dist.toFixed(1)} mm`;
+    const deltaSpan = document.createElement("span");
+    deltaSpan.className = "caliper-deltas";
+    deltaSpan.textContent = `(ΔX ${dx.toFixed(1)} · ΔY ${dy.toFixed(1)} · ΔZ ${dz.toFixed(1)})`;
+
+    const children = [strong, deltaSpan];
+    if (typeof onRequestScalePopover === "function") {
+      const setDistBtn = document.createElement("button");
+      setDistBtn.type = "button";
+      setDistBtn.id = "btnOpenCaliperScalePopover";
+      setDistBtn.className = "sm primary";
+      setDistBtn.setAttribute("data-testid", "caliper-set-distance-btn");
+      setDistBtn.textContent = "Set True Distance (mm)";
+      setDistBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onRequestScalePopover(payload);
+      });
+      children.push(setDistBtn);
+    }
+    const inlineClear = document.createElement("button");
+    inlineClear.type = "button";
+    inlineClear.className = "sm ghost";
+    inlineClear.setAttribute("aria-label", "Clear caliper measurement");
+    inlineClear.textContent = "Clear";
+    inlineClear.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearMeasurements();
+    });
+    children.push(inlineClear);
+    readout.replaceChildren(...children);
+    updateSnapHint("");
+    onCaliperMeasured?.(dist, payload);
   }
 
   function setMeasureMode(on) {
     measureMode = on;
     measureBtn.classList.toggle("active", on);
+    if (!on) {
+      if (snapReticle) snapReticle.visible = false;
+      updateSnapHint("");
+    } else {
+      updateSnapHint("Click Point A · Snaps to vertices/edges (hold Shift for free surface)");
+    }
+  }
+
+  function handlePointerMove(ev) {
+    if (measureMode) {
+      const snapped = computeSnappedHit(ev);
+      updateSnapReticle(snapped);
+      return;
+    }
+    if (heatmapMesh && typeof onHeatmapHover === "function") {
+      const hit = pickAt(ev);
+      onHeatmapHover(hit ? sampleHeatmapAtHit(hit) : null);
+    }
+  }
+
+  function handlePointerDown(ev) {
+    pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    if (measureMode) {
+      addMeasurePoint(ev);
+    }
+  }
+
+  function handlePointerUp(ev) {
+    if (!pointerDownPos) return;
+    const moved = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
+    pointerDownPos = null;
+    if (moved > 5 || measureMode) return;
+    if (heatmapMesh && typeof onHeatmapPick === "function") {
+      const hit = pickAt(ev);
+      if (hit) {
+        const sample = sampleHeatmapAtHit(hit);
+        if (sample) onHeatmapPick(sample);
+      }
+    }
   }
 
   function init() {
@@ -396,6 +1011,13 @@ export function createOrbit3DViewport({
     grid.renderOrder = 10; // after showChanges() has drawn its layers
     measureGroup = new THREE.Group();
     measureGroup.renderOrder = 10;
+    snapReticle = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, 1.0, 24),
+      new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide, depthTest: false })
+    );
+    snapReticle.visible = false;
+    snapReticle.renderOrder = 12;
+
     // Lights ride with the camera, so whichever side you orbit to is lit like the front
     const hemi = new THREE.HemisphereLight(0xf8fafc, 0xdbeafe, 0.95); // bright ground: no black undersides
     const ambient = new THREE.AmbientLight(0xffffff, 0.35);
@@ -414,9 +1036,16 @@ export function createOrbit3DViewport({
 
     camera.add(camKey, camKey.target, camFill, camFill.target, camRim, camRim.target);
     scene.add(camera, grid, measureGroup, hemi, ambient);
+    scene.add(snapReticle);
 
     raycaster = new THREE.Raycaster();
-    renderer.domElement.addEventListener("pointerdown", addMeasurePoint);
+    renderer.domElement.addEventListener("pointerdown", handlePointerDown);
+    renderer.domElement.addEventListener("pointermove", handlePointerMove);
+    renderer.domElement.addEventListener("pointerup", handlePointerUp);
+    renderer.domElement.addEventListener("pointerleave", () => {
+      if (snapReticle) snapReticle.visible = false;
+      if (heatmapMesh) onHeatmapHover?.(null);
+    });
 
     // Also fires when a hidden tab (0×0) becomes visible
     resizeObserver = new ResizeObserver(resize);
@@ -482,6 +1111,7 @@ export function createOrbit3DViewport({
           geom,
           new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor })
         );
+        if (heatmapMesh) activeMesh.visible = false;
         scene.add(activeMesh);
 
         if (reframeAngle) {
@@ -520,6 +1150,7 @@ export function createOrbit3DViewport({
     shownBox = null;
     shownSize = null;
     stlToView = null;
+    clearHeatmap();
     removeMesh();
     clearMeasurements();
     setMeasureMode(false);
@@ -527,18 +1158,28 @@ export function createOrbit3DViewport({
     setEmpty(true);
   }
 
+  function startMeasuring() {
+    if (!activeMesh && !heatmapMesh) {
+      toastFn("No 3D model loaded", measureHint, "warn");
+      return false;
+    }
+    setMeasureMode(true);
+    onMeasureStart?.();
+    readout.style.display = "flex";
+    readout.textContent = "Caliper active — click Point A on your 3D part";
+    return true;
+  }
+
   measureBtn.addEventListener("click", () => {
-    if (!activeMesh) {
+    if (!activeMesh && !heatmapMesh) {
       toastFn("No 3D model loaded", measureHint, "warn");
       return;
     }
-    setMeasureMode(!measureMode);
     if (measureMode) {
-      onMeasureStart?.();
-      readout.style.display = "block";
-      readout.textContent = "Caliper active — click Point 1 on your 3D part";
-    } else {
+      setMeasureMode(false);
       clearMeasurements();
+    } else {
+      startMeasuring();
     }
   });
   clearBtn.addEventListener("click", clearMeasurements);
@@ -553,9 +1194,18 @@ export function createOrbit3DViewport({
     pickAt,
     showChanges,
     clearChanges,
-    hasMesh: () => Boolean(activeMesh),
+    setHeatmapData,
+    setHeatmapTolerance,
+    setScanGhost,
+    setScanGhostOpacity,
+    setSectionPlane,
+    clearHeatmap,
+    isHeatmapActive: () => Boolean(heatmapMesh),
+    hasMesh: () => Boolean(activeMesh || heatmapMesh),
     canEdit: () => Boolean(renderer),
     shownKey: () => shownKey,
+    isMeasuring: () => measureMode,
+    startMeasuring,
     stage: () => ({ scene, camera, controls, canvas: renderer.domElement, mesh: activeMesh, stlToView }),
     stopMeasuring: () => {
       setMeasureMode(false);

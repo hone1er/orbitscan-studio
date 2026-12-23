@@ -30,6 +30,10 @@ import {
   disposeObject3D,
   MESH_SURFACE,
   createOrbit3DViewport,
+  parseDeviationBinary,
+  resolveHeatmapGhostOverlay,
+  formatDeviationHover,
+  buildHeatmapFixPrompt,
   cadViewAlignmentCache,
   cadViewAlignmentInflight,
   cadViewAlignmentCacheKey,
@@ -62,13 +66,20 @@ import {
   CAD_HANDOFF_REASONS,
   CAD_ACTIVE_STATUSES,
   CAD_STILL_RUNNING_AFTER_S,
-  CAD_USAGE_LIMIT_RE,
   CAD_RESUME_FALLBACK_PROVIDERS,
   extStatusBadgeClass,
   isCadUsageLimitPaused,
   cadHandoffReason as cadHandoffReasonCore,
   isUnstartedCadJob as isUnstartedCadJobCore,
   isCadJobLive,
+  resolveJobUiState,
+  resolveJobCapabilities,
+  formatUsageTelemetryPill,
+  buildNextActionCardSpec,
+  renderCadNextActionCard,
+  normalizeAutoFallbackConfig,
+  filterConfiguredFallbackCandidates,
+  reorderFallbackAllowlist,
   cadJobBadge as cadJobBadgeCore,
   rankResumeAlternateModels,
   resolveCadFailureGuidance,
@@ -96,6 +107,10 @@ import {
   getUsbStatusMeta,
   fetchPairedDevices,
 } from "./rig_panel.js";
+
+import { createDualPassFlowController } from "./dual_pass_flow.js";
+import { createBenchWizardController } from "./bench_wizard.js";
+import { createGuidesHubController } from "./guides_hub.js";
 
     let THREE = null, OrbitControls = null, STLLoader = null;
 
@@ -956,10 +971,10 @@ import {
       const badge = document.getElementById("cadJobStatusBadge");
       if (badge) { badge.className = "badge b-muted"; badge.textContent = "Ready"; }
       renderCadStageTrack("", "");
-      document.getElementById("cadLiveBanner")?.classList.remove("show");
       stopCadLiveTicker();
-      renderCadHandoffCard(null);
-      if (typeof renderCadUsageLimitCard === "function") renderCadUsageLimitCard(null);
+      renderCadActionCard(null);
+      if (typeof closeCaliperScalePopover === "function") closeCaliperScalePopover();
+      if (typeof resetCadHeatmapUi === "function") resetCadHeatmapUi();
       document.getElementById("viewportRevisingBadge").style.display = "none";
       const sumEl = document.getElementById("cadAnalysisSummary");
       if (sumEl) {
@@ -991,11 +1006,7 @@ import {
       if (artBox) { artBox.style.display = "none"; artBox.innerHTML = ""; }
       const logEl = document.getElementById("cadJobLog");
       if (logEl) logEl.textContent = "Ready.";
-      if (typeof renderCadFailureCard === "function") renderCadFailureCard(null);
-      else {
-        const fb = document.getElementById("cadFailedBox");
-        if (fb) fb.hidden = true;
-      }
+      renderCadActionCard(null);
       if (typeof syncCadContinuationBar === "function") syncCadContinuationBar();
     }
 
@@ -1146,20 +1157,28 @@ import {
     document.getElementById("btnPipeRunTop")?.addEventListener("click", () => {
       document.getElementById("btnPipeRun")?.click();
     });
-    /** Offer the span measured on the scan as the reference for "Set 1 Known Dimension". */
-    function setRescaleCaliperSpan(mm) {
+    let lastMeasuredCaliperPayload = null;
+    /** Offer the span measured on the scan as the reference for "Set 1 Known Dimension" & 2-Pt Caliper Popover. */
+    function setRescaleCaliperSpan(mm, payload = null) {
       lastMeasuredCaliperMm = mm;
+      lastMeasuredCaliperPayload = payload || null;
       document.getElementById("rescaleCaliperRow").style.display = mm == null ? "none" : "flex";
-      if (mm == null) document.getElementById("chkUseCaliperSpan").checked = false;
-      else document.getElementById("rescaleCaliperLabel").textContent = `3D Caliper span: ${mm.toFixed(2)} mm`;
+      if (mm == null) {
+        document.getElementById("chkUseCaliperSpan").checked = false;
+        if (typeof closeCaliperScalePopover === "function") closeCaliperScalePopover();
+      } else {
+        document.getElementById("rescaleCaliperLabel").textContent = `3D Caliper span: ${mm.toFixed(2)} mm`;
+      }
     }
 
     const scanViewport = createOrbit3DViewport({
       containerId: "viewer3d", statusId: "viewerStatus", readoutId: "caliperReadout",
       measureBtnId: "btnMeasureTool", clearBtnId: "btnClearMeasure",
+      snapHintId: "caliperSnapHint",
       meshColor: 0xdbeafe, emptyStatus: "No model yet",
       measureHint: "Build a calibrated STL first, then click Measure (mm).",
       onCaliperMeasured: setRescaleCaliperSpan,
+      onRequestScalePopover: (payload) => openCaliperScalePopover(payload),
       onMeasureStart: () => setMeshEditTool(null),
       onMeshLoaded: onScanModelShown,
       onFrame: checkMeshEditView,
@@ -1170,6 +1189,8 @@ import {
       meshColor: 0xe0f2fe, emptyStatus: "No CAD model yet",
       measureHint: "Run ✨ AI Mesh → CAD first, then click Measure (mm).",
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
+      onHeatmapHover: (sample) => handleCadHeatmapHover(sample),
+      onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
       onMeshLoaded: () => paintFitHuds(),
     });
     const VIEWPORT_BY_TAB = { "scan": scanViewport, "cad-agent": cadViewport };
@@ -2681,6 +2702,9 @@ import {
         stSum.textContent = "Scan the part upside-down in a second project, then join both halves into one 360° model.";
         document.getElementById("stitchLinks").style.display = "none";
       }
+      if (typeof dualPassFlow !== "undefined" && dualPassFlow) {
+        dualPassFlow.syncFromSession(s, flipProjectObj);
+      }
     }
 
     function formatDurationSec(sec) {
@@ -3922,9 +3946,15 @@ import {
 
     // The second scan for a top + bottom merge. Chosen per merge, never part of the open project.
     let flipProjectId = null;
+    let flipProjectObj = null;
     function chooseFlipProject(p) {
       flipProjectId = p?.id || null;
-      document.getElementById("btnChooseFlip").textContent = p ? `Flipped scan: ${p.name}` : "Choose the flipped scan…";
+      flipProjectObj = p || null;
+      if (typeof dualPassFlow !== "undefined" && dualPassFlow) {
+        dualPassFlow.syncFromSession(currentSession, flipProjectObj);
+      } else {
+        document.getElementById("btnChooseFlip").textContent = p ? `Pass 2: ${p.name}` : "Choose Pass 2 Scan…";
+      }
     }
     document.getElementById("btnChooseFlip").addEventListener("click", () => openProjects({ onPick: chooseFlipProject }));
 
@@ -4561,64 +4591,41 @@ import {
       });
     });
 
-    document.getElementById("btnStitchFlip").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Stitching…", async () => {
-      if (!currentSession) return;
-      const flipId = flipProjectId;
-      if (!flipId) {
-        showToast("Choose the flipped scan first", "Pick the project that holds the scan of the part upside-down.", "warn");
-        return;
-      }
-      document.getElementById("proStatusBadge").textContent = "Running 2-pass ICP stitch…";
-      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/stitch-flip`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          flip_session_id: flipId,
-          flip_pass_b: true,
-          merge_mode: document.getElementById("stitchMergeMode")?.value || "auto",
-        }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Dual-pass stitch failed", err.detail || res.statusText, "error");
-        return;
-      }
-      const out = await res.json();
-      document.getElementById("proStatusBadge").textContent = out.fit_warning
-        ? `Stitched ⚠ (±${out.icp_rms_mm} mm)`
-        : `Stitched (±${out.icp_rms_mm} mm)`;
-      showToast(
-        out.fit_warning ? "360° Stitch Warning" : "360° Stitch complete",
-        out.fit_warning && Array.isArray(out.warnings) && out.warnings.length
-          ? `${out.warnings.join(" ")} (ICP RMS ±${out.icp_rms_mm} mm)`
-          : `ICP RMS ±${out.icp_rms_mm} mm. Previous Pass-A cleanup cleared.`,
-        out.fit_warning ? "warn" : "ok",
-        7000,
-      );
-      await refreshProject();
-      if (out.download_url) loadSTLIntoViewer(out.download_url);
-    }));
-
-    document.getElementById("btnUndoStitch").addEventListener("click", (e) => {
-      if (!currentSession || !window.confirm("Remove the stitched 360° model and revert to your original single scan? Both source scans are kept.")) return;
-      return withButtonBusy(e.currentTarget, "Undoing…", async () => {
-        try {
-          const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/stitch-flip`, { method: "DELETE" });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            showToast("Couldn't undo the stitch", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
-            return;
-          }
-          document.getElementById("proStatusBadge").textContent = proStatusDefault;
-          showToast("Reverted to single scan", "", "ok");
-          await refreshProject();
-          const scan = scanModel(currentSession);
-          if (scan) loadSTLIntoViewer(scan.url);
-        } catch (err) {
-          if (err instanceof ProjectChanged) throw err;
-          showToast("Couldn't undo the stitch", String(err?.message || err), "error");
+    // §4 Guided 4-Step Dual-Pass Flip-Stitch Flow controller
+    const dualPassFlow = createDualPassFlowController({
+      getSession: () => currentSession,
+      getFlipSession: () => flipProjectObj || (flipProjectId ? { id: flipProjectId, name: flipProjectId } : null),
+      onSelectNewFlipProject: () => {
+        openProjects();
+        const nameInp = document.getElementById("newProjectName");
+        if (nameInp && currentSession?.name) {
+          nameInp.value = `${currentSession.name} (Underside)`;
+          nameInp.focus();
         }
-      });
+      },
+      onRunComplete: async (out, method) => {
+        document.getElementById("proStatusBadge").textContent =
+          method === "joint_recon"
+            ? "Joint 2-Pass Recon Ready"
+            : (out.fit_warning ? `Stitched ⚠ (±${out.icp_rms_mm} mm)` : `Stitched (±${out.icp_rms_mm} mm)`);
+        await refreshProject();
+        const url = out.download_url || (currentSession ? `/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/stitched_full_360_mm.stl` : "");
+        if (url) loadSTLIntoViewer(url);
+      },
+      onUndoComplete: async () => {
+        document.getElementById("proStatusBadge").textContent = proStatusDefault;
+        await refreshProject();
+        const scan = scanModel(currentSession);
+        if (scan) loadSTLIntoViewer(scan.url);
+      },
+      onKeep: () => {
+        showToast("Merged 360° mesh kept", "Ready for inspection, CAD rebuild, or slicing.", "ok");
+      },
+      fetcher: (...args) => projectFetch(...args),
+      toastFn: showToast,
+      withButtonBusyFn: withButtonBusy,
     });
+    dualPassFlow.bindEvents();
 
     document.getElementById("btnPreviewStitched").addEventListener("click", () => {
       if (!currentSession) return;
@@ -8086,19 +8093,31 @@ import {
         titleWrap.appendChild(metaLine);
         topRow.appendChild(titleWrap);
 
-        if (kit.fits_printer) {
-          const actionsWrap = document.createElement("div");
-          actionsWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+        const actionsWrap = document.createElement("div");
+        actionsWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
 
+        const guideBtn = document.createElement("button");
+        guideBtn.type = "button";
+        guideBtn.className = "sm ghost";
+        guideBtn.setAttribute("data-testid", "kit-open-guide-btn");
+        guideBtn.setAttribute("aria-label", `Open print guide for ${kit.short_name || kit.name}`);
+        guideBtn.textContent = "📖 Open Guide";
+        guideBtn.addEventListener("click", () => {
+          if (typeof guidesHub !== "undefined" && guidesHub) {
+            guidesHub.open({ category: "print_kits", kitId: kit.id });
+          }
+        });
+        actionsWrap.appendChild(guideBtn);
+
+        if (kit.fits_printer) {
           const dlLink = document.createElement("a");
           dlLink.className = "link-btn primary";
           dlLink.href = `/api/printers/kits/${encodeURIComponent(kit.id)}/download?${queryStr}`;
           dlLink.style.cssText = "text-decoration:none;white-space:nowrap;flex:0 0 auto;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;background:linear-gradient(135deg,#0369a1,#1d4ed8);border:none;color:#fff;";
           dlLink.textContent = `⬇ Download whole kit (${plateCountText(kit.plate_count)}, .zip)`;
           actionsWrap.appendChild(dlLink);
-
-          topRow.appendChild(actionsWrap);
         }
+        topRow.appendChild(actionsWrap);
         card.appendChild(topRow);
 
         if (kit.summary) {
@@ -9829,77 +9848,10 @@ import {
       }
     }
 
-    /** The "agent is working" banner: who is running, for how long, and whether it is still doing something. */
+    /** Unified Calm Next-Action Card renderer (§3) — single mutually exclusive card driven by `job.ui_state` + `capabilities`. */
     function renderCadLiveBanner(job) {
-      const banner = document.getElementById("cadLiveBanner");
-      if (!banner) return;
-      const st = String(job.status || "running").toLowerCase();
-      const live = isCadJobLive(job);
-      if (!live && st !== "waiting_input") {
-        banner.classList.remove("show");
-        stopCadLiveTicker();
-        return;
-      }
-      banner.classList.add("show");
-      const revNum = Number(job.revision_count || 0);
-      const isRevision = revNum > 0;
-      const name = cadAgentName(job.ai_provider);
-      const agentLabel = job.model ? `${name} (${job.model})` : name;
-      const startedMs = job.started_epoch
-        ? Number(job.started_epoch) * 1000
-        : (job.created_at ? Date.parse(job.created_at) : Date.now());
-      let elapsed = job.elapsed_seconds != null
-        ? Math.max(0, Number(job.elapsed_seconds))
-        : Math.max(0, Math.floor((Date.now() - (Number.isFinite(startedMs) ? startedMs : Date.now())) / 1000));
-      // The server rounds down to whole seconds: don't let a poll tick the clock back by one
-      const shown = cadLiveClock?.jobId === job.id ? cadLiveClock.elapsed + (Date.now() - cadLiveClock.at) / 1000 : null;
-      if (shown != null && elapsed < shown && shown - elapsed < 2) elapsed = shown;
-      const age = Number(job.last_activity_age_seconds);
-      cadLiveClock = {
-        jobId: job.id,
-        at: Date.now(),
-        elapsed,
-        age: Number.isFinite(age) ? Math.max(0, age) : null,
-        live,
-        telemetry: {
-          processAlive: typeof job.process_alive === "boolean" ? job.process_alive : undefined,
-          steps: Number(job.agent_step_count || 0),
-          files: Number(job.workspace_file_count || 0),
-          tool: typeof job.latest_tool === "string" ? job.latest_tool.trim() : "",
-        },
-      };
-
-      const hbEl = document.getElementById("cadLiveHeartbeat");
-      if (hbEl) {
-        hbEl.className = "badge " + (live ? "b-pass" : "b-warn");
-        hbEl.textContent = st === "waiting_input" ? "Waiting for your reply" : (isRevision ? `RUNNING LIVE · Rev #${revNum}` : "RUNNING LIVE");
-      }
-      const titleEl = document.getElementById("cadLiveTitle");
-      if (titleEl) {
-        const stageNames = {
-          queued: "Starting Pipeline…",
-          analyzing_mesh: "Stage 1: Triaging & Slicing Scan…",
-          generating_cad: "Stage 2: AI Agent Rebuilding Parametric CAD…",
-          executing_cad: "Stage 2: Generating & Refining CAD Geometry…",
-          deviation_audit: "Stage 3: Running QA & Scan Deviation Audit…",
-          independent_review: "Stage 4: Independent Fresh-Agent Review…",
-        };
-        if (st === "waiting_input") titleEl.textContent = `${name} Paused — Waiting for Your Answer`;
-        else if (isRevision) titleEl.textContent = `Waiting for Revision #${revNum} from ${agentLabel}…`;
-        else titleEl.textContent = `${name} · ${stageNames[String(job.stage || "").toLowerCase()] || "Actively Working…"}`;
-      }
-      const actEl = document.getElementById("cadLiveActivity");
-      if (actEl) {
-        const lastLog = (Array.isArray(job.log) && job.log.length) ? job.log[job.log.length - 1] : "";
-        const reqNote = isRevision && job.last_change_request?.instructions
-          ? ` · Request: "${String(job.last_change_request.instructions).slice(0, 120)}"`
-          : "";
-        actEl.textContent = (job.latest_activity || lastLog || "Running CAD reverse-engineering tools…") + reqNote;
-      }
-      tickCadLive();
-      if (!cadLiveTicker) cadLiveTicker = setInterval(tickCadLive, 1000);
+      renderCadActionCard(job);
     }
-
 
     /** The job's own mcp.json (same-origin only), or the current config if the job has none. */
     async function copyJobMcpJson(job) {
@@ -9936,88 +9888,6 @@ import {
       return true;
     }
 
-    function makeCadButton(id, label, cls, onClick) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.id = id;
-      btn.className = cls;
-      btn.textContent = label;
-      btn.addEventListener("click", (e) => onClick(e.currentTarget));
-      return btn;
-    }
-
-    /** Explain a waiting job in plain words, with the one button that moves it forward. Returns the command it shows, if any. */
-    function renderCadHandoffCard(job) {
-      const card = document.getElementById("cadHandoffCard");
-      if (!card) return "";
-      const reason = job ? cadHandoffReason(job) : "";
-      if (!reason) {
-        card.hidden = true;
-        document.getElementById("cadHandoffActions")?.replaceChildren();
-        return "";
-      }
-      const name = cadAgentName(job.ai_provider);
-      const detail = typeof job.handoff_detail === "string" ? job.handoff_detail.trim() : "";
-      const execOn = Boolean(cadAgentStatus?.code_exec_enabled);
-      const command = String(job.cli_command || job.t3_command || "").trim();
-      const meta = CAD_HANDOFF_REASONS[reason];
-      let title = "";
-      let text = "";
-      let note = "";
-      let showCommand = false;
-      const actions = [];
-      if (reason === "exec_consent_required") {
-        title = `${name} was not started`;
-        text = `OrbitScan prepared the workspace for ${name} (mcp.json, your scan photos and the instructions) but did not launch it, `
-          + "because running local AI agents on this Mac is off by default. Nothing is running right now."
-          + (execOn ? " Local runs are allowed now, so you can start it here." : "");
-        const runBtn = makeCadButton("btnHandoffRunNow", execOn ? "▶ Run Now" : "✓ Allow Local Execution & Run Now", "sm emerald", allowExecAndRunNow);
-        if (!execOn && cadExecLockedOff()) {
-          runBtn.disabled = true;
-          note = "Local runs are locked off on this Mac (ORBITSCAN_ALLOW_CAD_CODE_EXEC=0). Copy the command and run it yourself, or ask whoever runs this Studio to change that setting.";
-        }
-        actions.push(runBtn);
-        if (command) {
-          actions.push(makeCadButton("btnHandoffCopyCmd", "Copy CLI Command", "sm ghost",
-            () => copyTextToClipboard(command, "Copied CLI command", "Run it in Terminal from the OrbitScan Studio folder.")));
-          showCommand = true;
-        }
-      } else if (reason === "external_mcp") {
-        title = "Waiting for an MCP agent";
-        text = "OrbitScan prepared the workspace and is waiting for an AI agent you run yourself (Claude Code, Cursor, Codex…) "
-          + "to connect over MCP and build the CAD. Add mcp.json to that agent and ask it to pick up this job. Nothing runs until it does.";
-        actions.push(makeCadButton("btnHandoffCopyMcp", "Copy mcp.json", "sm primary", () => copyJobMcpJson(job)));
-      } else if (reason === "no_stl_output") {
-        title = "The agent finished without a CAD model";
-        text = detail || "The agent stopped without writing an STL, so there is nothing to show or print. Check the log below, then try again with notes or another model.";
-      } else if (reason === "missing_api_key") {
-        title = "API key needed";
-        text = detail || "No API key is saved for this AI provider. Add one under Connect AI & CAD, then run again.";
-      } else {
-        title = "This CAD program needs an MCP agent";
-        text = detail || "This CAD program can only be driven by an MCP-capable agent (T3 Code, Claude Code, OpenCode or an external MCP agent). Pick one of those and run again.";
-      }
-
-      const badge = document.getElementById("cadHandoffBadge");
-      badge.className = `badge ${meta.cls}`;
-      badge.textContent = meta.badge;
-      document.getElementById("cadHandoffTitle").textContent = title;
-      document.getElementById("cadHandoffText").textContent = text;
-      const detailEl = document.getElementById("cadHandoffDetail");
-      const showDetail = Boolean(detail) && detail !== text;
-      detailEl.textContent = showDetail ? detail : "";
-      detailEl.hidden = !showDetail;
-      document.getElementById("cadHandoffActions").replaceChildren(...actions);
-      const noteEl = document.getElementById("cadHandoffNote");
-      noteEl.textContent = note;
-      noteEl.hidden = !note;
-      const cmdEl = document.getElementById("cadHandoffCommand");
-      cmdEl.textContent = showCommand ? command : "";
-      cmdEl.hidden = !showCommand;
-      card.hidden = false;
-      return showCommand ? command : "";
-    }
-
     /** Before running: say that a local CLI agent won't start until local runs are allowed. */
     function syncCadRunExecNotice() {
       const box = document.getElementById("cadRunExecNotice");
@@ -10025,7 +9895,6 @@ import {
       const provId = document.getElementById("cadAiProvider")?.value || "";
       const show = LOCAL_AGENT_PROVIDERS.has(provId) && !cadAgentStatus?.code_exec_enabled;
       box.hidden = !show;
-      // The "execution is off" hint under the Run button would repeat this, with a second consent button
       const offHint = document.getElementById("cadExecModeHint");
       if (offHint && cadAgentStatus && !cadAgentStatus.code_exec_enabled) offHint.style.display = show ? "none" : "block";
       if (!show) return;
@@ -10086,123 +9955,11 @@ import {
     });
     usageLimitResumeSwitcher.bindEvents();
 
-    /** Render or hide the calm inline usage-limit recovery card with unified resume switcher. */
-    function renderCadUsageLimitCard(job) {
-      const card = document.getElementById("cadUsageLimitCard");
-      if (!card) return;
-      if (!job || !isCadUsageLimitPaused(job)) {
-        card.hidden = true;
-        usageLimitResumeSwitcher.reset();
-        return;
-      }
-
-      const ul = job.usage_limit && typeof job.usage_limit === "object" ? job.usage_limit : {};
-      const exhaustedProvider = String(ul.provider || job.ai_provider || "").trim();
-      const exhaustedModel = String(ul.model || job.model || "").trim();
-      const agentName = cadAgentName(exhaustedProvider);
-
-      const badge = document.getElementById("cadUsageLimitBadge");
-      if (badge) {
-        badge.className = "badge b-warn";
-        badge.textContent = "USAGE LIMIT REACHED";
-      }
-      const titleEl = document.getElementById("cadUsageLimitTitle");
-      if (titleEl) {
-        titleEl.textContent = exhaustedModel
-          ? `${agentName} (${exhaustedModel}) hit its usage limit`
-          : `${agentName} hit its usage limit`;
-      }
-      const wsFiles = Array.isArray(ul.workspace_files) ? ul.workspace_files.filter(Boolean) : [];
-      const filesPhrase = wsFiles.length > 0
-        ? `${wsFiles.length} ${wsFiles.length === 1 ? "file" : "files"} preserved in your job workspace — nothing was lost.`
-        : "Your job workspace is saved — nothing was lost.";
-      const textEl = document.getElementById("cadUsageLimitText");
-      if (textEl) {
-        textEl.textContent = `Your CAD rebuild paused safely before finishing. ${filesPhrase} Select another model or provider below to continue seamlessly from where it left off.`;
-      }
-
-      const metaParts = [];
-      const resetHint = typeof ul.reset_hint === "string" ? ul.reset_hint.trim() : "";
-      if (resetHint) metaParts.push(resetHint);
-      const retrySec = Number(ul.retry_after_seconds);
-      if (Number.isFinite(retrySec) && retrySec > 0) {
-        metaParts.push(retrySec >= 60 ? `Retry after ~${Math.ceil(retrySec / 60)} min` : `Retry after ~${Math.round(retrySec)}s`);
-      }
-      const metaEl = document.getElementById("cadUsageLimitMeta");
-      if (metaEl) {
-        metaEl.textContent = metaParts.join(" · ");
-        metaEl.hidden = metaParts.length === 0;
-      }
-
-      const rawReason = String(ul.message || job.error || "").replace(/\s+/g, " ").trim().slice(0, 260);
-      const reasonEl = document.getElementById("cadUsageLimitReason");
-      if (reasonEl) {
-        reasonEl.textContent = rawReason;
-        reasonEl.hidden = !rawReason;
-      }
-
-      card.hidden = false;
-      usageLimitResumeSwitcher.configure(job, {
-        exhaustedProvider,
-        exhaustedModel,
-        switchModel: true,
-      });
-    }
-
-    const failedResumeSwitcher = createResumeSwitcher({
-      providerId: "cadFailedResumeProvider",
-      modelId: "cadFailedResumeModel",
-      chipsId: "cadFailedResumeModelChips",
-      noteId: "cadFailedResumeNote",
-      execNoteId: "cadFailedResumeExecNote",
-      errorId: "cadFailedResumeError",
-      submitBtnId: "btnCadFailedResumeGo",
-      getProviders: runnableResumeProviders,
-      getAgentStatus: () => cadAgentStatus,
-      getAgentName: cadAgentName,
-      providerNeedsKeyFn: providerNeedsKey,
-      modelChoicesForFn: modelChoicesFor,
-      fetchProviderModelsFn: fetchProviderModels,
-      fetcher: (...args) => projectFetch(...args),
-      onForbidden: handleCadAgentForbidden,
-      onResumed: (out, { job }) => {
-        const panel = document.getElementById("cadFailedResumePanel");
-        if (panel) panel.hidden = true;
-        const nextJobId = out.job_id || out.job?.id || job.id;
-        if (out.job) renderCadJobDetail(out.job);
-        else renderCadFailureCard(null);
-        fetchCadAgentStatus(false);
-        pollCadAgentJob(nextJobId);
-      },
-      toastFn: showToast,
-      withButtonBusyFn: withButtonBusy,
-    });
-    failedResumeSwitcher.bindEvents();
-    document.getElementById("btnCadFailedResumeCancel")?.addEventListener("click", () => {
-      const panel = document.getElementById("cadFailedResumePanel");
-      if (panel) panel.hidden = true;
-      failedResumeSwitcher.clearError();
-    });
-
     function _cadJobHasPngRender(job) {
       if (!job || typeof job !== "object") return false;
       const arts = Array.isArray(job.artifacts) ? job.artifacts : [];
       return arts.some(a => String(a?.name || "").toLowerCase().endsWith(".png"))
         || Boolean(job.analysis?.comparison_png_url);
-    }
-
-    function openCadFailedResumePanel(job, guidance, opts) {
-      const panel = document.getElementById("cadFailedResumePanel");
-      if (!panel || !job) return;
-      const switchModel = Boolean(opts && opts.switchModel);
-      panel.hidden = false;
-      failedResumeSwitcher.configure(job, {
-        exhaustedProvider: String(job.ai_provider || "").trim(),
-        exhaustedModel: String(job.model || "").trim(),
-        switchModel,
-        prefillNote: guidance?.prefill_note || "",
-      });
-      if (typeof panel.scrollIntoView === "function") panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
     function openCadFailureRefineNotes(guidance, mode) {
@@ -10243,94 +10000,84 @@ import {
       }
     }
 
-    /** Render or hide the actionable failure guidance card (#cadFailedBox) strictly with textContent/createElement. */
-    function renderCadFailureCard(job) {
-      const box = document.getElementById("cadFailedBox");
-      if (!box) return;
-      const stLower = String(job?.status || "").toLowerCase();
-      if (!job || stLower !== "failed" || isCadUsageLimitPaused(job)) {
-        box.hidden = true;
-        failedResumeSwitcher.reset();
-        document.getElementById("cadFailedSteps")?.replaceChildren();
-        document.getElementById("cadFailedActions")?.replaceChildren();
-        const panel = document.getElementById("cadFailedResumePanel");
-        if (panel) panel.hidden = true;
-        const printBtn = document.getElementById("btnCadFailedPrint");
-        if (printBtn) printBtn.hidden = true;
+    async function handleCadNextAction(actionId, job) {
+      if (!job) return;
+      const guidance = resolveCadFailureGuidance(job, { hasDraftStl: Boolean(cadJobStlUrl(job)) });
+      if (actionId === "cancel" || actionId === "stop") {
+        try {
+          const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST" });
+          if (res.ok) {
+            showToast("CAD rebuild stopped", "Your scan and workspace are preserved.", "info");
+            selectCadAgentJob(job.id);
+          }
+        } catch (_) {}
+      } else if (actionId === "allow_exec") {
+        await allowExecAndRunNow(null);
+      } else if (actionId === "run_mcp") {
+        await copyJobMcpJson(job);
+      } else if (actionId === "retry_later") {
+        showToast("Paused safely", "Your job workspace is saved — resume whenever you're ready.", "info");
+      } else if (actionId === "refine_missed" || actionId === "request_changes") {
+        openCadFailureAnnotate(job, guidance);
+      } else if (actionId === "print_raw_scan") {
+        printCurrentModel();
+      } else if (actionId === "start_new" || actionId === "retry") {
+        openCadFailureRefineNotes(guidance, "fresh");
+      } else if (actionId === "open_setup") {
+        openCadConnectSettings();
+      } else if (actionId === "open_slicer") {
+        printCurrentModel();
+      } else if (actionId === "download_step") {
+        const arts = Array.isArray(job.artifacts) ? job.artifacts : [];
+        const step = arts.find(a => /\.(step|3mf|stl)$/i.test(String(a?.name || "")));
+        if (step?.url) clickHiddenLink(step.url, step.name);
+        else printCurrentModel();
+      } else if (actionId === "refresh") {
+        selectCadAgentJob(job.id);
+      }
+    }
+
+    /** Single mutually exclusive Calm Next-Action Card (§3). */
+    function renderCadActionCard(job) {
+      const wrap = document.getElementById("cadActionCardWrap");
+      const card = document.getElementById("cadNextActionCard");
+      const resumeSlot = document.getElementById("cadNextActionResumeSlot");
+      if (!wrap || !card) return;
+      if (!job) {
+        wrap.hidden = true;
+        card.hidden = true;
+        if (resumeSlot) resumeSlot.hidden = true;
+        usageLimitResumeSwitcher.reset();
         return;
       }
-
-      const guidance = resolveCadFailureGuidance(job, { hasDraftStl: Boolean(cadJobStlUrl(job)) });
-      const sameJob = failedResumeSwitcher.state.jobId === job.id;
-      if (!sameJob) {
-        const panel = document.getElementById("cadFailedResumePanel");
-        if (panel) panel.hidden = true;
-        failedResumeSwitcher.clearError();
-      }
-
-      const badge = document.getElementById("cadFailedBadge");
-      if (badge) {
-        badge.className = "badge b-warn";
-        badge.textContent = guidance.badge;
-      }
-      const headEl = document.getElementById("cadFailedHeadline");
-      if (headEl) headEl.textContent = guidance.headline;
-      const expEl = document.getElementById("cadFailedExplanation");
-      if (expEl) expEl.textContent = guidance.explanation;
-
-      const rawErr = String(job.error || "").replace(/\s+/g, " ").trim();
-      const showTech = Boolean(rawErr) && !guidance.explanation.toLowerCase().includes(rawErr.slice(0, 80).toLowerCase());
-      const techDetails = document.getElementById("cadFailedTechDetails");
-      const techCode = document.getElementById("cadFailedTechError");
-      if (techDetails && techCode) {
-        techCode.textContent = showTech ? rawErr.slice(0, 420) : "";
-        techDetails.hidden = !showTech;
-      }
-
-      const stepsEl = document.getElementById("cadFailedSteps");
-      if (stepsEl) {
-        const liNodes = guidance.steps.map(stepText => {
-          const li = document.createElement("li");
-          li.textContent = stepText;
-          return li;
+      const cadDimsText = formatExtentsMm(job.printability?.extents_mm);
+      const spec = renderCadNextActionCard(card, job, {
+        resumeSlotEl: resumeSlot,
+        codeExecEnabled: Boolean(cadAgentStatus?.code_exec_enabled),
+        codeExecSource: String(cadAgentStatus?.code_exec_source || ""),
+        hasRawScan: Boolean(currentSession && currentSession.id === job.scan_id),
+        extentsText: cadDimsText ? `${cadDimsText} mm` : "",
+        onAction: handleCadNextAction,
+      });
+      wrap.hidden = false;
+      if (spec?.showResumeSwitcher) {
+        const ul = job.usage_limit && typeof job.usage_limit === "object" ? job.usage_limit : {};
+        usageLimitResumeSwitcher.configure(job, {
+          exhaustedProvider: String(ul.provider || job.ai_provider || "").trim(),
+          exhaustedModel: String(ul.model || job.model || "").trim(),
+          switchModel: true,
         });
-        stepsEl.replaceChildren(...liNodes);
+      } else {
+        usageLimitResumeSwitcher.reset();
       }
-
-      const actionsEl = document.getElementById("cadFailedActions");
-      if (actionsEl) {
-        const btns = [];
-        if (guidance.can_iterate_cad) {
-          btns.push(makeCadButton("btnCadFailAnnotate", "✏️ Annotate & Fix on Render", "sm emerald", () => openCadFailureAnnotate(job, guidance)));
-          btns.push(makeCadButton("btnCadFailRefineNotes", "✨ Refine with Notes", "sm primary", () => openCadFailureRefineNotes(guidance, "continue")));
-          btns.push(makeCadButton("btnCadFailSwitchModel", "🔁 Switch Model & Continue", "sm ghost", () => openCadFailedResumePanel(job, guidance, { switchModel: true })));
-        } else {
-          if (guidance.needs_setup) {
-            btns.push(makeCadButton("btnCadFailOpenSettings", "⚙️ Open Connect AI & CAD", "sm primary", () => openCadConnectSettings()));
-          }
-          if (guidance.can_resume_workspace) {
-            btns.push(makeCadButton("btnCadFailContinueWs", "▶ Continue from Saved Workspace", guidance.needs_setup ? "sm ghost" : "sm emerald", () => openCadFailedResumePanel(job, guidance, { switchModel: false })));
-            btns.push(makeCadButton("btnCadFailSwitchModel", "🔁 Switch Model & Continue", "sm ghost", () => openCadFailedResumePanel(job, guidance, { switchModel: true })));
-          }
-          btns.push(makeCadButton("btnCadFailStartFresh", "✨ Start Fresh with Notes", "sm ghost", () => openCadFailureRefineNotes(guidance, "fresh")));
-        }
-        actionsEl.replaceChildren(...btns);
-      }
-
-      const printBtn = document.getElementById("btnCadFailedPrint");
-      if (printBtn) {
-        const hasSession = Boolean(currentSession && currentSession.id && currentSession.id === job.scan_id);
-        printBtn.hidden = !hasSession;
-        const hasAccepted = typeof acceptedCad === "function" && acceptedCad(currentSession);
-        printBtn.textContent = hasAccepted ? "🖨 Print the earlier CAD model" : "🖨 Print this scan";
-      }
-
-      const panel = document.getElementById("cadFailedResumePanel");
-      if (panel && !panel.hidden) {
-        failedResumeSwitcher.syncButtonState();
-      }
-      box.hidden = false;
     }
+
+    function renderCadHandoffCard(job) {
+      renderCadActionCard(job);
+      return "";
+    }
+    function renderCadUsageLimitCard() {}
+    function renderCadFailureCard() {}
 
     function renderCadJobDetail(job) {
       if (!job) return;
@@ -10363,11 +10110,10 @@ import {
       }
       if (currentSession?.id === job.scan_id) syncCadViewportFromSession(currentSession);
 
-      renderCadLiveBanner(job);
+      renderCadActionCard(job);
+      if (typeof refreshCadHeatmapAvailability === "function") refreshCadHeatmapAvailability(job);
       const formattedElapsed = cadLiveClock?.jobId === job.id ? formatCadElapsed(cadLiveClock.elapsed) : "Elapsed 00:00";
-      const handoffCommand = renderCadHandoffCard(job);
-      renderCadUsageLimitCard(job);
-      renderCadFailureCard(job);
+      const handoffCommand = "";
 
       activeCadJobObj = job;
       const sumEl = document.getElementById("cadAnalysisSummary");
@@ -10831,9 +10577,8 @@ import {
 
         syncCadProviderFields(true);
         renderCadAdapters();
-        if (lastDisplayedCadJob) renderCadHandoffCard(lastDisplayedCadJob); // consent may have changed
-        if (lastDisplayedCadJob && typeof renderCadUsageLimitCard === "function") renderCadUsageLimitCard(lastDisplayedCadJob);
-        if (lastDisplayedCadJob && typeof renderCadFailureCard === "function") renderCadFailureCard(lastDisplayedCadJob);
+        if (typeof renderAutoFallbackAllowlist === "function") renderAutoFallbackAllowlist(data);
+        if (lastDisplayedCadJob) renderCadActionCard(lastDisplayedCadJob); // consent may have changed
         if (shouldHydrateForm) {
           syncCadAdapterMcpUrlField(getSelectedCadAdapterObj(), true);
         }
@@ -12396,5 +12141,524 @@ import {
         }
       }, 4000);
     }
+
+    // =========================================================================
+    // WAVE 5 CALM UX CONTROLLERS (§1 Caliper, §2 Heatmap, §3 Auto-Fallback, §5 Bench Wizard, §6 Guides Hub)
+    // =========================================================================
+
+    // §1 2-Point Caliper Scale Refinement Popover & Undo Scale
+    let activeCaliperScalePayload = null;
+    function closeCaliperScalePopover() {
+      const pop = document.getElementById("caliperScalePopover");
+      if (pop) pop.hidden = true;
+      activeCaliperScalePayload = null;
+    }
+
+    function updateCaliperScalePreview() {
+      const inp = document.getElementById("caliperTrueMmInput");
+      const preview = document.getElementById("caliperScalePreview");
+      const applyBtn = document.getElementById("btnApplyCaliperScale");
+      if (!inp || !preview || !applyBtn || !activeCaliperScalePayload) return;
+      const trueVal = Number(inp.value);
+      const measured = Number(activeCaliperScalePayload.dist);
+      if (!Number.isFinite(trueVal) || trueVal <= 0 || !Number.isFinite(measured) || measured < 0.1) {
+        preview.textContent = "Enter the real caliper distance in millimeters.";
+        preview.classList.remove("warn");
+        applyBtn.disabled = true;
+        return;
+      }
+      const factor = trueVal / measured;
+      const pct = (factor - 1) * 100;
+      const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+      const dims = currentSession?.metrology?.dimensions_mm;
+      const sizeTxt = dims
+        ? ` · New size: ${(dims.x * factor).toFixed(1)} × ${(dims.y * factor).toFixed(1)} × ${(dims.z * factor).toFixed(1)} mm`
+        : "";
+      if (factor < 0.2 || factor > 5.0) {
+        preview.textContent = `Large scale jump (×${factor.toFixed(2)}) — double-check mm vs cm before applying.`;
+        preview.classList.add("warn");
+      } else {
+        preview.textContent = `Scale factor: ×${factor.toFixed(3)} (${pctStr})${sizeTxt}`;
+        preview.classList.remove("warn");
+      }
+      applyBtn.disabled = false;
+    }
+
+    function openCaliperScalePopover(payload) {
+      if (!payload || !Number.isFinite(payload.dist)) return;
+      activeCaliperScalePayload = payload;
+      const pop = document.getElementById("caliperScalePopover");
+      const spanEl = document.getElementById("caliperMeasuredSpanVal");
+      const inp = document.getElementById("caliperTrueMmInput");
+      const derivedNote = document.getElementById("caliperScaleDerivedNote");
+      if (!pop || !inp) return;
+      if (spanEl) spanEl.textContent = `${payload.dist.toFixed(1)} mm`;
+      const hasDerived = Boolean(currentSession?.cad_cleanup || currentSession?.dual_pass_stitch || currentSession?.cad_rebuild);
+      if (derivedNote) derivedNote.hidden = !hasDerived;
+      inp.value = "";
+      pop.hidden = false;
+      updateCaliperScalePreview();
+      inp.focus();
+    }
+
+    document.getElementById("caliperTrueMmInput")?.addEventListener("input", updateCaliperScalePreview);
+    document.getElementById("btnCancelCaliperScale")?.addEventListener("click", closeCaliperScalePopover);
+    document.getElementById("btnApplyCaliperScale")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Scaling…", async () => {
+        if (!currentSession || !activeCaliperScalePayload) return;
+        const trueVal = Number(document.getElementById("caliperTrueMmInput")?.value);
+        if (!Number.isFinite(trueVal) || trueVal <= 0) return;
+        const sid = currentSession.id;
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/rescale-caliper`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            point_a: activeCaliperScalePayload.pointA,
+            point_b: activeCaliperScalePayload.pointB,
+            true_distance_mm: trueVal,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Caliper scale failed", err.detail || `HTTP ${res.status}`, "error");
+          return;
+        }
+        const out = await res.json();
+        closeCaliperScalePopover();
+        const badge = document.getElementById("rescaleCardBadge");
+        if (badge) {
+          badge.className = "badge b-pass";
+          badge.textContent = "Calibrated (2-Pt Caliper)";
+        }
+        if (out.metrology?.dimensions_mm) showNewMetrology(out.metrology);
+        else await refreshProject();
+        const b = out.before_extents_mm;
+        const a = out.after_extents_mm;
+        const bodyTxt = b && a
+          ? `${Number(b.x).toFixed(1)} × ${Number(b.y).toFixed(1)} × ${Number(b.z).toFixed(1)} mm → ${Number(a.x).toFixed(1)} × ${Number(a.y).toFixed(1)} × ${Number(a.z).toFixed(1)} mm`
+          : "Mesh updated to 1:1 millimeter scale.";
+        showToast(
+          `Scale updated (×${Number(out.scale_factor || 1).toFixed(3)})`,
+          bodyTxt,
+          "ok",
+          6000,
+          out.can_undo
+            ? {
+                label: "Undo Scale",
+                onClick: async () => {
+                  const uRes = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/rescale-caliper/undo`, {
+                    method: "POST",
+                  });
+                  if (uRes.ok) {
+                    showToast("Scale restored", "Reverted to pre-caliper scale.", "info");
+                    await refreshProject();
+                  }
+                },
+              }
+            : null
+        );
+      })
+    );
+
+    // §2 3D Signed Deviation Heatmap Controller
+    let cadHeatmapMeta = null;
+    let cadHeatmapDataCache = null;
+    let cadHeatmapTolMm = 0.5;
+    let cadHeatmapSectionAxis = "off";
+    let cadHeatmapSectionFrac = 0.5;
+    let cadHeatmapSectionFlip = false;
+    let cadHeatmapSelectedSample = null;
+
+    function resetCadHeatmapUi() {
+      cadHeatmapMeta = null;
+      cadHeatmapDataCache = null;
+      cadHeatmapSelectedSample = null;
+      cadViewport.clearHeatmap();
+      const btn = document.getElementById("btnCadHeatmapToggle");
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.remove("active");
+        btn.setAttribute("aria-pressed", "false");
+        btn.title = "Available after CAD comparison finishes";
+      }
+      const strip = document.getElementById("cadHeatmapControls");
+      if (strip) strip.hidden = true;
+      const hoverPill = document.getElementById("cadHeatmapHoverPill");
+      if (hoverPill) hoverPill.hidden = true;
+      const fixChip = document.getElementById("cadHeatmapFixChip");
+      if (fixChip) fixChip.hidden = true;
+    }
+
+    function syncHeatmapTolLabels(tolMm) {
+      cadHeatmapTolMm = Math.max(0.1, Math.min(2.0, Number(tolMm) || 0.5));
+      const t2 = (cadHeatmapTolMm * 2).toFixed(2);
+      const t1 = cadHeatmapTolMm.toFixed(2);
+      const readout = document.getElementById("cadTolBandReadout");
+      if (readout) readout.textContent = `±${t1} mm band`;
+      const tMin = document.getElementById("cadHmTickMin");
+      if (tMin) tMin.textContent = `-${t2} mm (CAD inside)`;
+      const tMid = document.getElementById("cadHmTickMid");
+      if (tMid) tMid.textContent = `±${t1} mm (Within band)`;
+      const tMax = document.getElementById("cadHmTickMax");
+      if (tMax) tMax.textContent = `+${t2} mm (CAD proud)`;
+      const slider = document.getElementById("cadTolSlider");
+      if (slider) slider.value = t1;
+      document.querySelectorAll("#cadTolPresetGroup button[data-tol]").forEach((b) => {
+        const match = Math.abs(Number(b.dataset.tol) - cadHeatmapTolMm) < 0.01;
+        b.classList.toggle("active", match);
+        b.setAttribute("aria-pressed", match ? "true" : "false");
+      });
+      cadViewport.setHeatmapTolerance(cadHeatmapTolMm);
+    }
+
+    function handleCadHeatmapHover(sample) {
+      const pill = document.getElementById("cadHeatmapHoverPill");
+      if (!pill) return;
+      if (!sample || !cadViewport.isHeatmapActive()) {
+        pill.hidden = true;
+        return;
+      }
+      const info = formatDeviationHover(sample.signedMm, cadHeatmapTolMm, sample.faceLabel);
+      pill.style.borderLeftColor = info.borderColor;
+      pill.textContent = info.fullText;
+      pill.hidden = false;
+    }
+
+    function handleCadHeatmapPick(sample) {
+      const chip = document.getElementById("cadHeatmapFixChip");
+      const textEl = document.getElementById("cadHeatmapFixText");
+      const fixBtn = document.getElementById("btnCadHeatmapFixArea");
+      if (!chip || !textEl || !fixBtn || !sample) return;
+      cadHeatmapSelectedSample = sample;
+      const info = formatDeviationHover(sample.signedMm, cadHeatmapTolMm, sample.faceLabel);
+      textEl.textContent = `${sample.faceLabel} face · ${info.signedText} (${info.statusText})`;
+      fixBtn.className = info.outOfBand ? "sm amber" : "sm primary";
+      chip.hidden = false;
+    }
+
+    async function refreshCadHeatmapAvailability(job) {
+      const btn = document.getElementById("btnCadHeatmapToggle");
+      if (!btn || !currentSession?.id) return;
+      const jobId = job?.id || activeCadJobId || "";
+      const q = jobId ? `?cad_job_id=${encodeURIComponent(jobId)}` : "";
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/cad-deviation-mesh${q}`);
+        if (!res.ok) return;
+        const meta = await res.json();
+        if (meta && meta.available) {
+          cadHeatmapMeta = meta;
+          btn.disabled = false;
+          btn.title = "Toggle 3D signed deviation heatmap overlay (H)";
+        } else {
+          resetCadHeatmapUi();
+        }
+      } catch (_) {}
+    }
+
+    async function toggleCadHeatmap(forceOn = null) {
+      const btn = document.getElementById("btnCadHeatmapToggle");
+      const strip = document.getElementById("cadHeatmapControls");
+      if (!btn || !strip) return;
+      const nextOn = forceOn === null ? !cadViewport.isHeatmapActive() : Boolean(forceOn);
+      if (!nextOn) {
+        cadViewport.clearHeatmap();
+        btn.classList.remove("active");
+        btn.setAttribute("aria-pressed", "false");
+        strip.hidden = true;
+        const fixChip = document.getElementById("cadHeatmapFixChip");
+        if (fixChip) fixChip.hidden = true;
+        return;
+      }
+      if (!cadHeatmapMeta?.available || !currentSession?.id) {
+        showToast("Heatmap unavailable", "Available after CAD comparison finishes.", "info");
+        return;
+      }
+      try {
+        if (!cadHeatmapDataCache || cadHeatmapDataCache.meshHash !== cadHeatmapMeta.mesh_hash) {
+          const [gRes, vRes] = await Promise.all([
+            fetch(cadHeatmapMeta.mesh_url),
+            fetch(cadHeatmapMeta.deviations_url),
+          ]);
+          if (!gRes.ok || !vRes.ok) throw new Error("Failed to load binary deviation mesh");
+          const geomHash = gRes.headers.get("X-OrbitScan-Mesh-Hash") || "";
+          const valuesHash = vRes.headers.get("X-OrbitScan-Mesh-Hash") || "";
+          const [gBuf, vBuf] = await Promise.all([gRes.arrayBuffer(), vRes.arrayBuffer()]);
+          cadHeatmapDataCache = parseDeviationBinary(gBuf, vBuf, {
+            geomHash,
+            valuesHash,
+            expectedHash: cadHeatmapMeta.mesh_hash || "",
+          });
+        }
+        const prevMode = viewerModelMode;
+        viewerModelMode = "cad";
+        document.getElementById("btnViewCadModel")?.classList.add("active");
+        document.getElementById("btnViewScanModel")?.classList.remove("active");
+        cadViewport.setHeatmapData({
+          ...cadHeatmapDataCache,
+          tolMm: cadHeatmapTolMm,
+          resetOrigin: prevMode !== "cad",
+        });
+        const cadModel = currentCadModel(currentSession);
+        const scanUrl = scanModel(currentSession)?.url;
+        const opacitySlider = document.getElementById("cadScanOpacitySlider");
+        const opacityValEl = document.getElementById("cadScanOpacityVal");
+        const opacityPct = Number(opacitySlider?.value ?? 35);
+        const ghostPlan = resolveHeatmapGhostOverlay(cadModel, scanUrl, opacityPct / 100);
+        if (ghostPlan.enabled) {
+          if (opacitySlider) {
+            opacitySlider.disabled = false;
+            opacitySlider.title = "Scan overlay opacity percent";
+          }
+          if (opacityValEl) opacityValEl.textContent = `${opacityPct}%`;
+          cadViewport.setScanGhost(ghostPlan.url, {
+            opacity: ghostPlan.opacity,
+            preTransform: ghostPlan.preTransform,
+          });
+        } else {
+          cadViewport.setScanGhost("", { opacity: 0 });
+          if (opacitySlider) {
+            opacitySlider.disabled = true;
+            opacitySlider.title = ghostPlan.reason || "Scan overlay unavailable";
+          }
+          if (opacityValEl) opacityValEl.textContent = ghostPlan.reason || "Off";
+        }
+        btn.classList.add("active");
+        btn.setAttribute("aria-pressed", "true");
+        strip.hidden = false;
+        syncHeatmapTolLabels(cadHeatmapTolMm);
+      } catch (err) {
+        showToast("Could not load deviation heatmap", String(err?.message || err), "error");
+        toggleCadHeatmap(false);
+      }
+    }
+
+    document.getElementById("btnCadHeatmapToggle")?.addEventListener("click", () => toggleCadHeatmap());
+    document.querySelectorAll("#cadTolPresetGroup button[data-tol]").forEach((b) => {
+      b.addEventListener("click", () => syncHeatmapTolLabels(Number(b.dataset.tol)));
+    });
+    document.getElementById("cadTolSlider")?.addEventListener("input", (e) => syncHeatmapTolLabels(Number(e.target.value)));
+    document.getElementById("cadScanOpacitySlider")?.addEventListener("input", (e) => {
+      const pct = Number(e.target.value);
+      const valEl = document.getElementById("cadScanOpacityVal");
+      if (valEl) valEl.textContent = `${pct}%`;
+      cadViewport.setScanGhostOpacity(pct / 100);
+    });
+    document.querySelectorAll("#cadSectionGroup button[data-axis]").forEach((b) => {
+      b.addEventListener("click", () => {
+        cadHeatmapSectionAxis = b.dataset.axis || "off";
+        document.querySelectorAll("#cadSectionGroup button[data-axis]").forEach((o) => {
+          const act = o === b;
+          o.classList.toggle("active", act);
+          o.setAttribute("aria-pressed", act ? "true" : "false");
+        });
+        const posSlider = document.getElementById("cadSectionPosSlider");
+        const flipBtn = document.getElementById("btnCadSectionFlip");
+        const active = cadHeatmapSectionAxis !== "off";
+        if (posSlider) posSlider.hidden = !active;
+        if (flipBtn) flipBtn.hidden = !active;
+        cadViewport.setSectionPlane(cadHeatmapSectionAxis, cadHeatmapSectionFrac, cadHeatmapSectionFlip);
+      });
+    });
+    document.getElementById("cadSectionPosSlider")?.addEventListener("input", (e) => {
+      cadHeatmapSectionFrac = Number(e.target.value) / 100;
+      cadViewport.setSectionPlane(cadHeatmapSectionAxis, cadHeatmapSectionFrac, cadHeatmapSectionFlip);
+    });
+    document.getElementById("btnCadSectionFlip")?.addEventListener("click", () => {
+      cadHeatmapSectionFlip = !cadHeatmapSectionFlip;
+      cadViewport.setSectionPlane(cadHeatmapSectionAxis, cadHeatmapSectionFrac, cadHeatmapSectionFlip);
+    });
+    document.getElementById("btnCadHeatmapFixDismiss")?.addEventListener("click", () => {
+      cadHeatmapSelectedSample = null;
+      const chip = document.getElementById("cadHeatmapFixChip");
+      if (chip) chip.hidden = true;
+    });
+    document.getElementById("btnCadHeatmapFixArea")?.addEventListener("click", () => {
+      if (!cadHeatmapSelectedSample || !activeCadJobObj) return;
+      const prompt = buildHeatmapFixPrompt(cadHeatmapSelectedSample);
+      if (typeof openCadAnnotateModal === "function") {
+        openCadAnnotateModal(activeCadJobObj, {
+          preferredImage: "cad_vs_scan_views.png",
+          prefillNotes: prompt,
+        });
+      }
+    });
+
+    // §3 Opt-In Automatic Fallback Allowlist UI
+    let fallbackAllowlistDraft = [];
+    function renderAutoFallbackAllowlist(statusData) {
+      const box = document.getElementById("cadFallbackAllowlistBox");
+      const chk = document.getElementById("chkAllowAutoFallback");
+      const maxInp = document.getElementById("cadFallbackMaxUsd");
+      if (!box || !chk) return;
+      const norm = normalizeAutoFallbackConfig(statusData?.config);
+      chk.checked = norm.allow_auto_fallback;
+      if (maxInp) maxInp.value = String(norm.auto_fallback_max_usd);
+      box.classList.toggle("disabled", !chk.checked);
+
+      const candidates = filterConfiguredFallbackCandidates(statusData?.providers || [], statusData?.config || {});
+      const enabledKeys = new Set(norm.auto_fallback_allowlist.map((x) => `${x.provider}::${x.model}`));
+      fallbackAllowlistDraft = candidates.map((c) => ({
+        ...c,
+        enabled: enabledKeys.has(`${c.provider}::${c.model}`),
+      }));
+
+      const paintRows = () => {
+        if (!fallbackAllowlistDraft.length) {
+          const empty = document.createElement("div");
+          empty.style.cssText = "font-size:11.5px;color:var(--muted);";
+          empty.textContent = "No additional configured providers available for fallback.";
+          box.replaceChildren(empty);
+          return;
+        }
+        const rows = fallbackAllowlistDraft.map((item, idx) => {
+          const row = document.createElement("div");
+          row.className = "fallback-row";
+          const lbl = document.createElement("label");
+          lbl.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = Boolean(item.enabled);
+          cb.addEventListener("change", () => {
+            fallbackAllowlistDraft[idx].enabled = cb.checked;
+          });
+          const span = document.createElement("span");
+          span.textContent = item.model ? `${item.name} (${item.model})` : item.name;
+          lbl.append(cb, span);
+
+          const btns = document.createElement("div");
+          btns.className = "row-auto";
+          btns.style.gap = "4px";
+          const upBtn = document.createElement("button");
+          upBtn.type = "button";
+          upBtn.className = "sm ghost";
+          upBtn.setAttribute("aria-label", "Move up");
+          upBtn.textContent = "↑";
+          upBtn.disabled = idx === 0;
+          upBtn.addEventListener("click", () => {
+            fallbackAllowlistDraft = reorderFallbackAllowlist(fallbackAllowlistDraft, idx, -1);
+            paintRows();
+          });
+          const downBtn = document.createElement("button");
+          downBtn.type = "button";
+          downBtn.className = "sm ghost";
+          downBtn.setAttribute("aria-label", "Move down");
+          downBtn.textContent = "↓";
+          downBtn.disabled = idx === fallbackAllowlistDraft.length - 1;
+          downBtn.addEventListener("click", () => {
+            fallbackAllowlistDraft = reorderFallbackAllowlist(fallbackAllowlistDraft, idx, 1);
+            paintRows();
+          });
+          btns.append(upBtn, downBtn);
+          row.append(lbl, btns);
+          return row;
+        });
+        box.replaceChildren(...rows);
+      };
+      paintRows();
+    }
+
+    document.getElementById("chkAllowAutoFallback")?.addEventListener("change", (e) => {
+      document.getElementById("cadFallbackAllowlistBox")?.classList.toggle("disabled", !e.target.checked);
+    });
+    document.getElementById("btnSaveAutoFallback")?.addEventListener("click", async () => {
+      const enabled = Boolean(document.getElementById("chkAllowAutoFallback")?.checked);
+      const maxUsd = Number(document.getElementById("cadFallbackMaxUsd")?.value) || 1.0;
+      const allowlist = fallbackAllowlistDraft
+        .filter((x) => x.enabled)
+        .map((x) => ({ provider: x.provider, model: x.model }));
+      try {
+        const res = await fetch("/api/cad-agent/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            allow_auto_fallback: enabled,
+            auto_fallback_allowlist: allowlist,
+            auto_fallback_max_usd: maxUsd,
+          }),
+        });
+        if (res.ok) {
+          showToast("Auto-fallback saved", enabled ? "Opt-in fallback enabled for selected providers." : "Automatic fallback is OFF.", "ok");
+          fetchCadAgentStatus(false);
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showToast("Auto-fallback not saved", err.detail || `HTTP ${res.status}`, "warn");
+        }
+      } catch (err) {
+        showToast("Auto-fallback error", String(err?.message || err), "error");
+      }
+    });
+
+    // §5 Bench Commissioning Wizard Modal
+    const benchWizard = createBenchWizardController({
+      modalEl: document.getElementById("benchWizardModal"),
+      openModalFn: openModal,
+      closeModalFn: closeModal,
+      fetcher: (...args) => fetch(...args),
+      toastFn: showToast,
+      onRigSnapshot: (snap) => {
+        if (typeof renderRigState === "function" && snap) renderRigState(snap, null);
+      },
+    });
+    document.querySelectorAll("[data-open-bench-wizard]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const activeProfile = lastRigSnapshot?.rig_profile || "motorized_rig";
+        benchWizard.open(activeProfile);
+      });
+    });
+
+    // §6 In-App Build & Wiring Guides Hub Modal
+    const guidesHub = createGuidesHubController({
+      modalEl: document.getElementById("guidesModal"),
+      openModalFn: openModal,
+      closeModalFn: closeModal,
+      openLightboxFn: (url, title) => openLightbox(url, title),
+      openBenchWizardFn: () => benchWizard.open(lastRigSnapshot?.rig_profile || "motorized_rig"),
+      fetcher: (...args) => fetch(...args),
+      toastFn: showToast,
+      copyFn: copyTextToClipboard,
+    });
+    document.getElementById("btnOpenGuides")?.addEventListener("click", () => guidesHub.open());
+    document.querySelectorAll("[data-guide-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const category = btn.dataset.guideOpen || "wiring";
+        const isXl = String(lastRigSnapshot?.rig_profile || "").includes("xl");
+        let guideId = btn.dataset.guideId || "";
+        if (btn.dataset.guideProfile === "active") {
+          guideId = isXl ? "bom-xl-motorized" : "bom-compact-motorized";
+        } else if (btn.dataset.guideAnimation === "active") {
+          guideId = isXl ? "viewer-autorig-xl" : "viewer-autorig-compact";
+        }
+        guidesHub.open({ category, guideId: guideId || undefined });
+      });
+    });
+
+    // Keyboard shortcuts: M / S (Measure & Scale on Scan tab), H (Heatmap on CAD tab), Escape (close caliper popover / clear measure)
+    document.addEventListener("keydown", (e) => {
+      if (anyModalOpen() || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+      if (e.key === "Escape") {
+        const pop = document.getElementById("caliperScalePopover");
+        if (pop && !pop.hidden) {
+          closeCaliperScalePopover();
+          return;
+        }
+        if (scanViewport.isMeasuring()) {
+          scanViewport.stopMeasuring();
+        }
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if ((k === "m" || k === "s") && activeTab === "scan") {
+        e.preventDefault();
+        if (!scanViewport.isMeasuring()) scanViewport.startMeasuring();
+      } else if (k === "h" && activeTab === "cad-agent") {
+        const btn = document.getElementById("btnCadHeatmapToggle");
+        if (btn && !btn.disabled) {
+          e.preventDefault();
+          toggleCadHeatmap();
+        }
+      }
+    });
 
     boot();

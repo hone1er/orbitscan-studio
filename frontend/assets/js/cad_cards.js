@@ -1,20 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * CAD job action cards: unified createResumeSwitcher() (reusable across usage-limit and failure cards),
- * usage-limit detection, handoff reasons, 10-category failure guidance, and safe DOM builders.
- * Strictly zero innerHTML for untrusted/dynamic job fields.
+ * Unified Calm Next-Action Card driven purely by canonical `job.ui_state`, `job.capabilities`,
+ * and `job.usage_telemetry`, plus reusable `createResumeSwitcher()` and Opt-In Auto-Fallback helpers.
+ * Slice 3 cleanup: zero legacy client error-string regex heuristics; strictly zero innerHTML.
  */
 
 import { escHtml, showToast } from "./dom.js";
 import { formatModelLabel } from "./model_picker.js";
 
 export const LOCAL_AGENT_PROVIDERS = new Set(["claude_code", "opencode", "t3_code"]);
+export const LOCAL_HTTP_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp_vllm"]);
 export const CAD_AGENT_NAMES = {
   claude_code: "Claude Code",
   t3_code: "T3 Code",
   opencode: "OpenCode",
   external_agent: "External MCP Agent",
+  openai: "OpenAI",
+  anthropic: "Anthropic Claude",
+  google_gemini: "Google Gemini",
+  openrouter: "OpenRouter",
+  ollama: "Ollama",
+  lmstudio: "LM Studio",
+  llamacpp_vllm: "Local Server",
+  custom_openai: "Custom Endpoint",
 };
+
+export const CAD_STAGE_LABELS = {
+  queued: "Queued",
+  inspect: "Triage & Spec",
+  triage: "Triage & Spec",
+  rebuild: "CAD Rebuild",
+  audit: "QA & Deviation",
+  review: "Independent Review",
+  export: "Verified Export",
+};
+
+export const CAD_UI_STATES = [
+  "queued",
+  "running",
+  "handoff_exec_consent",
+  "usage_limit_paused",
+  "failed_iteratable",
+  "failed_stopped",
+  "failed_setup",
+  "completed",
+];
+
 export const CAD_HANDOFF_REASONS = {
   exec_consent_required: { badge: "NOT STARTED (CONSENT NEEDED)", cls: "b-warn" },
   external_mcp: { badge: "WAITING FOR MCP AGENT", cls: "b-a" },
@@ -22,10 +53,9 @@ export const CAD_HANDOFF_REASONS = {
   missing_api_key: { badge: "API KEY REQUIRED", cls: "b-warn" },
   adapter_requires_mcp: { badge: "MCP ADAPTER REQUIRED", cls: "b-warn" },
 };
+
 export const CAD_ACTIVE_STATUSES = new Set(["queued", "running", "waiting_input"]);
 export const CAD_STILL_RUNNING_AFTER_S = 20;
-export const CAD_USAGE_LIMIT_RE =
-  /rate[\s_-]*limit|usage[\s_-]*limit|hit your limit|quota exceeded|insufficient_quota|429|(?:5[- ]?hour|weekly|daily|monthly|session)\s+limit|out of (?:extra )?usage|resets\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?/i;
 
 export const CAD_RESUME_FALLBACK_PROVIDERS = [
   { id: "claude_code", name: "Claude Code CLI (Direct)" },
@@ -50,30 +80,41 @@ export const CAD_FAIL_FACE_LABELS = [
   ["right", "Right"],
 ];
 
+export const AUTO_FALLBACK_PRIVACY_NOTICE =
+  "Automatic fallback is OFF by default. If enabled, a rate-limited job may automatically send your scan renders (and scan photos, if enabled) to the next configured provider on your allowlist without asking first, and may incur API charges on that provider.";
+
 export function extStatusBadgeClass(status) {
   const s = String(status || "").toLowerCase();
   if (["done", "complete", "completed", "success", "ready"].includes(s)) return "b-pass";
-  if (["need_help", "needs_input", "waiting", "waiting_input", "waiting_for_agent", "handoff_ready", "handoff", "paused"].includes(s)) {
+  if (
+    ["need_help", "needs_input", "waiting", "waiting_input", "waiting_for_agent", "handoff_ready", "handoff", "paused"].includes(
+      s
+    )
+  ) {
     return "b-warn";
   }
   if (["error", "failed", "aborted", "cancelled"].includes(s)) return "b-reject";
   return "b-a";
 }
 
+/** Structured-only usage-limit pause detection (zero client error-string regexes). */
 export function isCadUsageLimitPaused(job) {
   if (!job || typeof job !== "object") return false;
+  const uiState = String(job.ui_state || "").trim().toLowerCase();
+  if (uiState === "usage_limit_paused") return true;
   const st = String(job.status || "").toLowerCase();
   const reason = String(job.pause_reason || "").toLowerCase();
   if (st === "paused" && reason === "usage_limit") return true;
-  if (st === "failed") {
-    if (job.usage_limit && typeof job.usage_limit === "object") return true;
-    if (CAD_USAGE_LIMIT_RE.test(String(job.error || ""))) return true;
+  if ((st === "paused" || st === "failed") && job.usage_limit && typeof job.usage_limit === "object") {
+    return true;
   }
   return false;
 }
 
 export function cadHandoffReason(job, { codeExecEnabled = false } = {}) {
   if (isCadUsageLimitPaused(job)) return "";
+  const uiState = String(job?.ui_state || "").trim().toLowerCase();
+  if (uiState === "handoff_exec_consent") return "exec_consent_required";
   const st = String(job?.status || "").toLowerCase();
   if (st !== "handoff_ready" && st !== "waiting_for_agent") return "";
   const told = String(job.handoff_reason || "");
@@ -97,8 +138,124 @@ export function isUnstartedCadJob(job, { codeExecEnabled = false, stlUrl = null 
 
 export function isCadJobLive(job) {
   if (isCadUsageLimitPaused(job)) return false;
+  const uiState = String(job?.ui_state || "").trim().toLowerCase();
+  if (uiState === "running" || uiState === "queued") return true;
   const st = String(job?.status || "").toLowerCase();
   return st === "running" || (job?.process_alive === true && CAD_ACTIVE_STATUSES.has(st));
+}
+
+/** Resolve canonical `job.ui_state` directly from backend or structured fields (never error regexes). */
+export function resolveJobUiState(job, { codeExecEnabled = false } = {}) {
+  if (!job || typeof job !== "object") return "unknown";
+  if (typeof job.ui_state === "string" && job.ui_state.trim()) {
+    return job.ui_state.trim();
+  }
+  if (isCadUsageLimitPaused(job)) return "usage_limit_paused";
+  const st = String(job.status || "").toLowerCase();
+  if (st === "queued") return "queued";
+  if (st === "running" || st === "waiting_input") return "running";
+  if (st === "handoff_ready" || st === "waiting_for_agent") {
+    return cadHandoffReason(job, { codeExecEnabled }) === "exec_consent_required"
+      ? "handoff_exec_consent"
+      : "handoff_exec_consent";
+  }
+  if (st === "completed") {
+    if (job.promoted === false) return "failed_iteratable";
+    return "completed";
+  }
+  if (st === "cancelled" || st === "aborted" || st === "stopped") return "failed_stopped";
+  if (st === "failed") {
+    const fg = job.failure_guidance && typeof job.failure_guidance === "object" ? job.failure_guidance : null;
+    if (fg?.needs_setup || fg?.category === "auth_or_config") return "failed_setup";
+    if (
+      fg?.can_iterate_cad ||
+      fg?.category === "qa_deviation" ||
+      fg?.category === "qa_not_watertight" ||
+      fg?.category === "qa_unprintable" ||
+      job.deviation
+    ) {
+      return "failed_iteratable";
+    }
+    return "failed_stopped";
+  }
+  return st || "unknown";
+}
+
+/** Merge backend `job.capabilities` with safe structured defaults. */
+export function resolveJobCapabilities(
+  job,
+  { codeExecEnabled = false, codeExecSource = "", hasRawScan = false, hasStep = false } = {}
+) {
+  const cap = job?.capabilities && typeof job.capabilities === "object" ? job.capabilities : {};
+  const uiState = resolveJobUiState(job, { codeExecEnabled });
+  const envDisabled =
+    cap.exec_consent_env_disabled != null
+      ? Boolean(cap.exec_consent_env_disabled)
+      : codeExecSource === "env_disabled";
+  return {
+    can_resume:
+      cap.can_resume != null
+        ? Boolean(cap.can_resume)
+        : uiState === "usage_limit_paused" || Boolean(job?.can_resume),
+    can_annotate:
+      cap.can_annotate != null
+        ? Boolean(cap.can_annotate)
+        : uiState === "failed_iteratable" || uiState === "completed",
+    can_open_slicer: cap.can_open_slicer != null ? Boolean(cap.can_open_slicer) : uiState === "completed",
+    can_download_step:
+      cap.can_download_step != null
+        ? Boolean(cap.can_download_step)
+        : Boolean(hasStep || (Array.isArray(job?.artifacts) && job.artifacts.some((a) => /\.step$/i.test(String(a?.name || ""))))),
+    can_allow_exec: cap.can_allow_exec != null ? Boolean(cap.can_allow_exec) : !envDisabled,
+    exec_consent_env_disabled: envDisabled,
+    has_raw_scan: cap.has_raw_scan != null ? Boolean(cap.has_raw_scan) : Boolean(hasRawScan),
+  };
+}
+
+export function formatElapsedCompact(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s < 0) return "";
+  const total = Math.round(s);
+  if (total < 60) return `${total} s`;
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
+}
+
+export function formatTokensCompact(tokens) {
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k tok`;
+  return `${Math.round(n)} tok`;
+}
+
+/**
+ * Format compact token / latency / cost pill text from `job.usage_telemetry`.
+ * STRICT RULE: Never fabricates `$` estimates when `cost_source` is unavailable or `cost_usd` is missing.
+ */
+export function formatUsageTelemetryPill(job) {
+  if (!job || typeof job !== "object") return "";
+  const tel = job.usage_telemetry && typeof job.usage_telemetry === "object" ? job.usage_telemetry : null;
+  const parts = [];
+
+  const totalTokens = tel
+    ? Number(tel.total_tokens ?? (Number(tel.input_tokens || 0) + Number(tel.output_tokens || 0)))
+    : 0;
+  const tokStr = formatTokensCompact(totalTokens);
+  if (tokStr) parts.push(tokStr);
+
+  const elapsed = tel && tel.elapsed_seconds != null ? tel.elapsed_seconds : job.elapsed_seconds;
+  const elapsedStr = formatElapsedCompact(elapsed);
+  if (elapsedStr) parts.push(elapsedStr);
+
+  const costSource = String(tel?.cost_source || "").toLowerCase();
+  if (costSource === "estimated_usd" && tel && tel.cost_usd != null && Number.isFinite(Number(tel.cost_usd))) {
+    parts.push(`~$${Number(tel.cost_usd).toFixed(2)}`);
+  } else if (costSource === "local_free") {
+    parts.push("Local ($0)");
+  }
+  // When cost_source is "unavailable" or absent: NEVER fabricate a "$" amount!
+  return parts.join(" · ");
 }
 
 /** Rank alternate models for resuming after a usage limit or failure, never pre-picking the exhausted model. */
@@ -109,7 +266,7 @@ export function rankResumeAlternateModels(provId, rawChoices, exhaustedProvider,
   const seen = new Set();
   const items = [];
   (Array.isArray(rawChoices) ? rawChoices : []).forEach((raw) => {
-    const obj = typeof raw === "string" ? { id: raw, label: "" } : (raw && typeof raw === "object" ? raw : null);
+    const obj = typeof raw === "string" ? { id: raw, label: "" } : raw && typeof raw === "object" ? raw : null;
     const id = String(obj?.id || "").trim();
     if (!id) return;
     const lower = id.toLowerCase();
@@ -168,7 +325,10 @@ export function extractWorstFacesFromJob(job) {
   return found.slice(0, 3);
 }
 
-/** Resolve backend failure_guidance or synthesize deterministic 10-category guidance for a failed job. */
+/**
+ * Resolve backend `failure_guidance` verbatim, or derive structured fallback solely from
+ * canonical fields (`job.ui_state`, `job.deviation`, `job.printability`) — zero error-string regexes.
+ */
 export function resolveCadFailureGuidance(job, { hasDraftStl = false } = {}) {
   const raw = job?.failure_guidance;
   if (
@@ -177,41 +337,39 @@ export function resolveCadFailureGuidance(job, { hasDraftStl = false } = {}) {
     typeof raw.headline === "string" &&
     raw.headline.trim() &&
     typeof raw.explanation === "string" &&
-    raw.explanation.trim() &&
-    Array.isArray(raw.steps) &&
-    raw.steps.length
+    raw.explanation.trim()
   ) {
-    const steps = raw.steps.map((s) => String(s || "").trim()).filter(Boolean);
+    const steps = Array.isArray(raw.steps) ? raw.steps.map((s) => String(s || "").trim()).filter(Boolean) : [];
     const worstFaces = Array.isArray(raw.worst_faces)
       ? raw.worst_faces
           .filter((f) => f && typeof f === "object" && Number.isFinite(Number(f.mm)))
           .map((f) => ({ face: String(f.face || ""), label: String(f.label || f.face || ""), mm: Number(f.mm) }))
       : extractWorstFacesFromJob(job);
-    if (steps.length) {
-      return {
-        category: String(raw.category || "generic_error"),
-        badge: String(
-          raw.badge ||
-            (raw.can_iterate_cad ? "NEEDS ITERATION" : raw.needs_setup ? "NEEDS SETUP" : "STOPPED — CAN CONTINUE")
-        ),
-        headline: raw.headline.trim(),
-        explanation: raw.explanation.trim().slice(0, 420),
-        steps,
-        can_iterate_cad: Boolean(raw.can_iterate_cad),
-        can_resume_workspace: raw.can_resume_workspace !== false,
-        needs_setup: Boolean(raw.needs_setup),
-        has_draft_cad: Boolean(raw.has_draft_cad ?? raw.can_iterate_cad),
-        recommended_action: String(
-          raw.recommended_action || (raw.can_iterate_cad ? "annotate_and_refine" : "resume_workspace")
-        ),
-        prefill_note: typeof raw.prefill_note === "string" ? raw.prefill_note.trim() : "",
-        worst_faces: worstFaces,
-        workspace_file_count: Number.isFinite(Number(raw.workspace_file_count)) ? Number(raw.workspace_file_count) : 0,
-      };
-    }
+    return {
+      category: String(raw.category || "generic_error"),
+      badge: String(
+        raw.badge ||
+          (raw.can_iterate_cad ? "NEEDS ITERATION" : raw.needs_setup ? "NEEDS SETUP" : "STOPPED — CAN CONTINUE")
+      ),
+      headline: raw.headline.trim(),
+      summary: String(raw.summary || raw.explanation).trim().slice(0, 420),
+      explanation: raw.explanation.trim().slice(0, 420),
+      steps: steps.length
+        ? steps
+        : ["Review the details below and choose an action to continue from your saved workspace."],
+      can_iterate_cad: Boolean(raw.can_iterate_cad),
+      can_resume_workspace: raw.can_resume_workspace !== false,
+      needs_setup: Boolean(raw.needs_setup),
+      has_draft_cad: Boolean(raw.has_draft_cad ?? raw.can_iterate_cad),
+      recommended_action: String(
+        raw.recommended_action || (raw.can_iterate_cad ? "annotate_and_refine" : "resume_workspace")
+      ),
+      prefill_note: typeof raw.prefill_note === "string" ? raw.prefill_note.trim() : "",
+      worst_faces: worstFaces,
+      workspace_file_count: Number.isFinite(Number(raw.workspace_file_count)) ? Number(raw.workspace_file_count) : 0,
+    };
   }
 
-  const err = String(job?.error || "").replace(/\s+/g, " ").trim();
   const dev = job?.deviation && typeof job.deviation === "object" ? job.deviation : null;
   const qa = job?.printability && typeof job.printability === "object" ? job.printability : null;
   const worstFaces = extractWorstFacesFromJob(job);
@@ -221,31 +379,58 @@ export function resolveCadFailureGuidance(job, { hasDraftStl = false } = {}) {
     Boolean(job?.rebuilt_stl_url) ||
     arts.some((a) => /rebuilt_cad_mm\.stl$/i.test(String(a?.name || ""))) ||
     Boolean(dev);
-  const p95 = dev && Number.isFinite(Number(dev.p95_mm)) ? Number(dev.p95_mm) : null;
-  const faceListTxt = worstFaces.map((f) => `${f.label} (${f.mm.toFixed(2)} mm)`).join(", ");
   const facePrefill = worstFaces.length
-    ? `Refine the draft CAD to tighten fit on ${worstFaces.map((f) => `${f.label} (${f.mm.toFixed(2)} mm off)`).join(", ")} while keeping the other faces aligned to the scan.`
+    ? `Refine the draft CAD to tighten fit on ${worstFaces
+        .map((f) => `${f.label} (${f.mm.toFixed(2)} mm off)`)
+        .join(", ")} while keeping the other faces aligned to the scan.`
     : "Tighten the draft CAD contour and feature alignment so it closely matches the scan comparison views.";
 
-  if (
-    (dev && String(dev.grade || "").toUpperCase() === "FAIL") ||
-    (dev && /deviation|p95|didn't match|mismatch.*scan|tolerance/i.test(err))
-  ) {
-    const detailBits = [];
-    if (p95 !== null) detailBits.push(`95% surface deviation is ${p95.toFixed(2)} mm`);
-    if (faceListTxt) detailBits.push(`largest gaps on ${faceListTxt}`);
+  const uiState = resolveJobUiState(job);
+  if (uiState === "failed_setup") {
+    return {
+      category: "auth_or_config",
+      badge: "NEEDS SETUP",
+      headline: "AI or CAD tool could not start",
+      summary: "Check your AI provider key, local execution consent, or CAD adapter in Connect AI & CAD.",
+      explanation: "Check your AI provider key, local execution consent, or CAD adapter in Connect AI & CAD.",
+      steps: ["Open AI & CAD Setup to verify your provider configuration.", "Retry once configured."],
+      can_iterate_cad: false,
+      can_resume_workspace: true,
+      needs_setup: true,
+      has_draft_cad: hasDraft,
+      recommended_action: "open_settings",
+      prefill_note: "",
+      worst_faces: worstFaces,
+      workspace_file_count: 0,
+    };
+  }
+  if (qa && qa.watertight === false) {
+    return {
+      category: "qa_not_watertight",
+      badge: "NEEDS ITERATION",
+      headline: "Draft CAD has open edges — needs a watertight solid pass",
+      summary: "The draft mesh is not watertight yet. Request a refinement pass to close open edges.",
+      explanation: "The draft mesh is not watertight yet. Request a refinement pass to close open edges.",
+      steps: ["Refine missed areas or add notes to enforce watertight solid unions."],
+      can_iterate_cad: hasDraft,
+      can_resume_workspace: true,
+      needs_setup: false,
+      has_draft_cad: hasDraft,
+      recommended_action: "refine_with_notes",
+      prefill_note: "Repair open/non-manifold edges so the exported CAD solid is strictly watertight.",
+      worst_faces: worstFaces,
+      workspace_file_count: 0,
+    };
+  }
+  if (dev && String(dev.grade || "").toUpperCase() === "FAIL") {
     return {
       category: "qa_deviation",
       badge: "NEEDS ITERATION",
       headline: "Draft CAD built — needs one more pass to match the scan",
-      explanation: detailBits.length
-        ? `The AI built a draft CAD model, but Studio held it back because ${detailBits.join(" with ")}. Your draft and workspace are saved so you can guide the next pass.`
-        : "The AI built a draft CAD model, but parts of it are still too far from the scan to auto-promote. Your draft and workspace are saved for a quick refinement pass.",
-      steps: [
-        "Open Annotate & Fix on Render to mark the missed contours directly on the scan-vs-CAD views.",
-        "Or choose Refine with Notes to give specific dimensions or feature priorities and continue from this draft.",
-        "If this model struggles with the shape, switch to another model and continue without starting over.",
-      ],
+      summary: "Your draft CAD drifted from the scan on one or more faces. Mark the missed areas for a targeted pass.",
+      explanation:
+        "Your draft CAD drifted from the scan on one or more faces. Mark the missed areas for a targeted pass.",
+      steps: ["Open Refine Missed Areas to mark drifted contours and continue from this draft."],
       can_iterate_cad: true,
       can_resume_workspace: true,
       needs_setup: false,
@@ -257,217 +442,20 @@ export function resolveCadFailureGuidance(job, { hasDraftStl = false } = {}) {
     };
   }
 
-  if ((qa && qa.watertight === false) || /not watertight|non-manifold|open mesh|open edges/i.test(err)) {
-    return {
-      category: "qa_not_watertight",
-      badge: "NEEDS ITERATION",
-      headline: "Draft CAD has open edges — needs a watertight solid pass",
-      explanation:
-        "The generated CAD mesh is not watertight (open or non-manifold edges), so slicers may drop walls or fail to slice cleanly. A quick refinement pass usually fixes this.",
-      steps: [
-        "Click Refine with Notes to instruct the AI to use overlapping solid unions and verify watertightness.",
-        "Or switch models and continue from the saved CAD script in your workspace.",
-      ],
-      can_iterate_cad: hasDraft,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: hasDraft,
-      recommended_action: hasDraft ? "refine_with_notes" : "resume_workspace",
-      prefill_note: "Repair open/non-manifold edges so the exported CAD solid is strictly watertight and manifold.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (
-    (qa && (qa.fits_bed === false || qa.printable === false)) ||
-    /unprintable|thin wall|overhang|exceeds build|bed fit/i.test(err)
-  ) {
-    return {
-      category: "qa_unprintable",
-      badge: "NEEDS ITERATION",
-      headline: "Draft CAD failed FDM printability checks",
-      explanation:
-        "The draft CAD model was built, but printability QA flagged geometry that won't print reliably (such as walls too thin, unsupported overhangs, or build-volume limits).",
-      steps: [
-        "Click Refine with Notes to thicken thin walls, add chamfers/fillets, or adjust print orientation.",
-        "Confirm your target filament and build dimensions, then continue from the saved draft.",
-      ],
-      can_iterate_cad: hasDraft,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: hasDraft,
-      recommended_action: hasDraft ? "refine_with_notes" : "resume_workspace",
-      prefill_note: "Adjust thin walls, overhangs, and orientation so the CAD passes FDM printability checks cleanly.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (/openscad.*mismatch|source.*mismatch|did not match.*stl|re-render.*mismatch/i.test(err)) {
-    return {
-      category: "openscad_source_mismatch",
-      badge: "NEEDS ITERATION",
-      headline: "Editable CAD source didn't match the exported STL",
-      explanation:
-        "The exported STL did not match a fresh re-render of the editable CAD script, so Studio paused promotion to keep your CAD file and STL in sync.",
-      steps: [
-        "Continue from the saved workspace so the AI re-exports the STL directly from the editable CAD source.",
-        "Or switch to another model to clean up and re-verify the CAD script.",
-      ],
-      can_iterate_cad: hasDraft,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: hasDraft,
-      recommended_action: "resume_workspace",
-      prefill_note: "Re-export rebuilt_cad_mm.stl cleanly from the editable CAD source so both match 1:1.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (
-    /api key|unauthorized|401|403|forbidden|not configured|invalid key|missing.*key|consent|orbitscan_allow_cad_code_exec|not installed|executable not found/i.test(
-      err
-    )
-  ) {
-    return {
-      category: "auth_or_config",
-      badge: "NEEDS SETUP",
-      headline: "AI provider needs setup before continuing",
-      explanation:
-        "The CAD rebuild could not authenticate or launch the selected AI/CAD tool. Your scan and workspace are intact — once configured (or switched to another provider), you can continue right away.",
-      steps: [
-        "Click Open Connect AI & CAD to verify your API key, local execution consent, or provider selection.",
-        "Or click Switch Model & Continue to finish this job with another already-configured provider.",
-      ],
-      can_iterate_cad: false,
-      can_resume_workspace: true,
-      needs_setup: true,
-      has_draft_cad: hasDraft,
-      recommended_action: "open_settings",
-      prefill_note: "Continue building the CAD model from the prepared workspace.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (
-    /connection refused|econnrefused|network error|dns|unreachable|socket|connect.*failed|502|503|504|ollama.*not running/i.test(
-      err
-    )
-  ) {
-    return {
-      category: "connection_error",
-      badge: "STOPPED — CAN CONTINUE",
-      headline: "Lost connection to the AI provider — workspace saved",
-      explanation:
-        "Studio couldn't reach the selected AI service (network drop or local server not running). Nothing was lost — resume once it's reachable or switch providers.",
-      steps: [
-        "Check that your internet connection or local model server (Ollama / LM Studio) is running.",
-        "Click Continue from Saved Workspace to retry, or Switch Model & Continue to pick another provider.",
-      ],
-      can_iterate_cad: false,
-      can_resume_workspace: true,
-      needs_setup: true,
-      has_draft_cad: hasDraft,
-      recommended_action: "switch_model",
-      prefill_note: "Continue building the CAD model from the saved workspace.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (/timed? ?out|timeout|idle|stalled|deadline|exceeded.*time/i.test(err)) {
-    return {
-      category: "timeout_or_idle",
-      badge: "STOPPED — CAN CONTINUE",
-      headline: "The AI timed out before finishing — progress is saved",
-      explanation:
-        "The rebuild took longer than the step timeout and stopped mid-way. Intermediate files in your job workspace are preserved so you can pick up where it left off.",
-      steps: [
-        "Click Continue from Saved Workspace to let the AI finish from the existing files.",
-        "Or switch to a faster model (or add brief focus notes) to finish the remaining details.",
-      ],
-      can_iterate_cad: hasDraft,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: hasDraft,
-      recommended_action: "resume_workspace",
-      prefill_note:
-        "Continue from the partial CAD files in the workspace and finish exporting and verifying the STL.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (/no stl|did not produce|missing.*stl|without.*stl|empty.*stl/i.test(err)) {
-    return {
-      category: "no_stl_produced",
-      badge: "STOPPED — CAN CONTINUE",
-      headline: "The AI stopped before exporting an STL file",
-      explanation:
-        "The agent finished or exited without writing rebuilt_cad_mm.stl to the job workspace. You can resume from the prepared workspace or switch to a stronger CAD model.",
-      steps: [
-        "Click Continue from Saved Workspace to tell the AI to complete and export rebuilt_cad_mm.stl.",
-        "Or click Switch Model & Continue to hand the prepared workspace to another model.",
-      ],
-      can_iterate_cad: false,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: false,
-      recommended_action: "resume_workspace",
-      prefill_note:
-        "Complete the parametric CAD script and export a watertight rebuilt_cad_mm.stl to the job workspace.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
-  if (
-    /syntax ?error|openscad.*error|compile|traceback|exception|truncated|max_tokens|cut off|script.*failed|freecad.*error|solidcraft.*error/i.test(
-      err
-    )
-  ) {
-    return {
-      category: "compiler_or_script_error",
-      badge: "STOPPED — CAN CONTINUE",
-      headline: "The generated CAD script hit a build error",
-      explanation:
-        "The AI's CAD script had a syntax, geometry, or truncation error while compiling. Your workspace and logs are saved so the AI can fix the script on the next pass.",
-      steps: [
-        "Click Continue from Saved Workspace so the AI can inspect the error and repair the script.",
-        "Or switch to another model to rewrite the failing feature cleanly.",
-      ],
-      can_iterate_cad: hasDraft,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: hasDraft,
-      recommended_action: "resume_workspace",
-      prefill_note: "Fix the script/compiler error in the workspace and export a valid watertight STL.",
-      worst_faces: worstFaces,
-      workspace_file_count: 0,
-    };
-  }
-
   return {
     category: "generic_error",
     badge: hasDraft ? "NEEDS ITERATION" : "STOPPED — CAN CONTINUE",
     headline: hasDraft
       ? "Draft CAD needs another pass before export"
       : "CAD rebuild stopped — your workspace is saved",
-    explanation: err
-      ? `The rebuild stopped before finishing (${err.slice(0, 220)}). Your scan and job workspace are intact so you can adjust notes, switch models, and continue.`
-      : "The rebuild stopped before finishing. Your scan and job workspace are intact so you can add guidance, switch models, and continue.",
-    steps: [
-      "Review the details above and choose Continue from Saved Workspace or Switch Model & Continue.",
-      "Add brief notes or caliper dimensions in CAD Context if specific features need extra clarity.",
-    ],
+    summary: "Your scan and job workspace are intact. Review technical details or start a fresh pass.",
+    explanation: "Your scan and job workspace are intact. Review technical details or start a fresh pass.",
+    steps: ["Review Technical Details & Logs below or start a new rebuild."],
     can_iterate_cad: hasDraft,
     can_resume_workspace: true,
     needs_setup: false,
     has_draft_cad: hasDraft,
-    recommended_action: hasDraft ? "refine_with_notes" : "resume_workspace",
+    recommended_action: hasDraft ? "refine_with_notes" : "retry_fresh",
     prefill_note: facePrefill,
     worst_faces: worstFaces,
     workspace_file_count: 0,
@@ -487,6 +475,384 @@ export function cadJobBadge(job, ctx = {}) {
   }
   if (isCadJobLive(job)) return { cls: "b-pass", text: "RUNNING LIVE" };
   return { cls: extStatusBadgeClass(job?.status), text: String(job?.status || "running").toUpperCase() };
+}
+
+/**
+ * Pure Calm Next-Action Card view-model matching wave5_ux_spec.md §3 verbatim for all 8
+ * canonical `job.ui_state` values plus safe unknown-state fallback.
+ */
+export function buildNextActionCardSpec(job, ctx = {}) {
+  const uiState = resolveJobUiState(job, ctx);
+  const capabilities = resolveJobCapabilities(job, ctx);
+  const telemetryText = formatUsageTelemetryPill(job);
+  const fg = resolveCadFailureGuidance(job, ctx);
+  const dev = job?.deviation && typeof job.deviation === "object" ? job.deviation : null;
+  const p95Num = dev && dev.p95_mm != null && Number.isFinite(Number(dev.p95_mm)) ? Number(dev.p95_mm) : null;
+  const p95Text = p95Num !== null ? p95Num.toFixed(2) : "";
+  const extentsText = ctx.extentsText || "";
+  const providerName =
+    CAD_AGENT_NAMES[job?.usage_limit?.provider || job?.ai_provider] ||
+    job?.usage_limit?.provider ||
+    job?.ai_provider ||
+    "AI provider";
+  const stageRaw = String(job?.stage || "rebuild").toLowerCase();
+  const stageLabel = CAD_STAGE_LABELS[stageRaw] || job?.stage || "CAD Rebuild";
+  const elapsedLabel = formatElapsedCompact(job?.elapsed_seconds ?? job?.usage_telemetry?.elapsed_seconds) || "0 s";
+  const pos = Number.isFinite(Number(job?.queue_position)) && Number(job.queue_position) > 0 ? Number(job.queue_position) : 1;
+
+  const techDetails = {
+    jobId: String(job?.id || ""),
+    stage: String(job?.stage || ""),
+    uiState,
+    category: String(job?.failure_guidance?.category || fg.category || ""),
+    revisionCount: Number(job?.revision_count ?? job?.resume_count ?? 0),
+    error: String(job?.error || ""),
+    log: Array.isArray(job?.log) ? job.log.join("\n") : String(job?.log || ""),
+  };
+
+  switch (uiState) {
+    case "queued":
+      return {
+        uiState,
+        borderVar: "var(--cyan)",
+        badgeCls: "b-a",
+        badgeText: "Queued",
+        title: "Waiting for heavy-job queue",
+        body: `Position #${pos} behind another active build on your Mac.`,
+        primaryCta: { id: "cancel", label: "Cancel", cls: "sm ghost" },
+        secondaryCta: null,
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    case "running":
+      return {
+        uiState,
+        borderVar: "var(--cyan)",
+        badgeCls: "b-a",
+        badgeText: "Running",
+        title: `${stageLabel} (${elapsedLabel})`,
+        body: String(job?.latest_activity || "Rebuilding parametric geometry…"),
+        primaryCta: { id: "stop", label: "Stop Rebuild", cls: "sm ghost" },
+        secondaryCta: null,
+        showProgress: true,
+        progressPct: Number.isFinite(Number(job?.progress)) ? Math.max(4, Math.min(100, Number(job.progress))) : 35,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    case "handoff_exec_consent":
+      return {
+        uiState,
+        borderVar: "var(--amber)",
+        badgeCls: "b-warn",
+        badgeText: "Approval Needed",
+        title: "Allow local CAD script execution?",
+        body: "This step runs generated CAD code locally on your Mac (sandboxed, no network).",
+        primaryCta: {
+          id: "allow_exec",
+          label: "Allow & Continue",
+          cls: "sm primary",
+          disabled: Boolean(capabilities.exec_consent_env_disabled),
+        },
+        secondaryCta: { id: "run_mcp", label: "Run Manually (MCP)", cls: "sm ghost" },
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    case "usage_limit_paused":
+      return {
+        uiState,
+        borderVar: "var(--amber)",
+        badgeCls: "b-warn",
+        badgeText: "Paused · Limit",
+        title: `${providerName} hit its usage limit`,
+        body: "Your progress is saved. Switch to another model below to continue from the last checkpoint.",
+        primaryCta: null, // Rendered via inline createResumeSwitcher() submit button (data-testid="cad-resume-submit")
+        secondaryCta: { id: "retry_later", label: "Retry Later", cls: "sm ghost" },
+        showProgress: false,
+        showResumeSwitcher: true,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    case "failed_iteratable": {
+      const summary = String(job?.failure_guidance?.summary || job?.failure_guidance?.explanation || fg.summary || "");
+      return {
+        uiState,
+        borderVar: "var(--amber)",
+        badgeCls: "b-warn",
+        badgeText: "Needs Refinement",
+        title: p95Text ? `Shape drifted from scan (${p95Text} mm p95)` : "Shape drifted from scan",
+        body: `${summary} Your raw scan is untouched and still printable.`.trim(),
+        primaryCta: { id: "refine_missed", label: "✏️ Refine Missed Areas", cls: "sm amber" },
+        secondaryCta: capabilities.has_raw_scan !== false
+          ? { id: "print_raw_scan", label: "Print Raw Scan", cls: "sm emerald" }
+          : null,
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    }
+    case "failed_stopped":
+      return {
+        uiState,
+        borderVar: "var(--muted)",
+        badgeCls: "b-muted",
+        badgeText: "Stopped",
+        title: "CAD rebuild stopped",
+        body: "Stopped before finishing. Your scan and previous accepted CAD (if any) are unchanged.",
+        primaryCta: { id: "start_new", label: "Start New Rebuild", cls: "sm primary" },
+        secondaryCta: null,
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    case "failed_setup": {
+      const title = String(job?.failure_guidance?.title || job?.failure_guidance?.headline || "AI or CAD tool could not start");
+      const summary = String(job?.failure_guidance?.summary || job?.failure_guidance?.explanation || fg.summary || "");
+      return {
+        uiState,
+        borderVar: "var(--red)",
+        badgeCls: "b-fail",
+        badgeText: "Setup Issue",
+        title,
+        body: summary,
+        primaryCta: { id: "open_setup", label: "Open AI & CAD Setup", cls: "sm primary" },
+        secondaryCta: { id: "retry", label: "Retry", cls: "sm ghost" },
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    }
+    case "completed": {
+      const primary = capabilities.can_open_slicer
+        ? { id: "open_slicer", label: "Open in Slicer", cls: "sm emerald" }
+        : { id: "download_step", label: "Download STEP/3MF", cls: "sm emerald" };
+      return {
+        uiState,
+        borderVar: "var(--green)",
+        badgeCls: "b-pass",
+        badgeText: "Ready",
+        title: p95Text ? `Rebuilt CAD ready (${p95Text} mm p95)` : "Rebuilt CAD ready",
+        body: `Watertight solid verified${extentsText ? ` · ${extentsText}` : ""}. Review in 3D or send straight to your slicer.`,
+        primaryCta: primary,
+        secondaryCta: capabilities.can_annotate !== false
+          ? { id: "request_changes", label: "✏️ Request Changes", cls: "sm ghost" }
+          : null,
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    }
+    default: {
+      const rawStatus = String(job?.ui_state || job?.status || "unknown");
+      return {
+        uiState: rawStatus,
+        borderVar: "var(--border-hi)",
+        badgeCls: "b-muted",
+        badgeText: rawStatus,
+        title: `CAD job status: ${rawStatus}`,
+        body: "Unrecognized state from Studio. Refresh or check technical details below.",
+        primaryCta: { id: "refresh", label: "Refresh Status", cls: "sm ghost" },
+        secondaryCta: null,
+        showProgress: false,
+        showResumeSwitcher: false,
+        telemetryText,
+        capabilities,
+        techDetails,
+      };
+    }
+  }
+}
+
+/**
+ * Render the single mutually exclusive Calm Next-Action Card strictly with createElement + textContent.
+ * Zero innerHTML. Preserves `resumeSlotEl` in-place when `showResumeSwitcher` is true.
+ */
+export function renderCadNextActionCard(cardEl, job, { resumeSlotEl = null, onAction = null, doc = document, ...ctx } = {}) {
+  if (!cardEl) return null;
+  if (!job) {
+    cardEl.hidden = true;
+    return null;
+  }
+  const spec = buildNextActionCardSpec(job, ctx);
+  cardEl.hidden = false;
+  cardEl.style.borderLeftColor = spec.borderVar;
+  cardEl.dataset.uiState = spec.uiState;
+
+  const head = doc.createElement("div");
+  head.className = "cad-next-head";
+
+  const headLeft = doc.createElement("div");
+  headLeft.className = "cad-next-head-left";
+  const badge = doc.createElement("span");
+  badge.className = `badge ${spec.badgeCls}`;
+  badge.textContent = spec.badgeText;
+  const titleEl = doc.createElement("div");
+  titleEl.className = "cad-next-title";
+  titleEl.textContent = spec.title;
+  headLeft.appendChild(badge);
+  headLeft.appendChild(titleEl);
+  head.appendChild(headLeft);
+
+  if (spec.telemetryText) {
+    const costPill = doc.createElement("span");
+    costPill.id = "cadCostSummaryPill";
+    costPill.className = "badge b-muted cad-cost-pill";
+    costPill.textContent = spec.telemetryText;
+    head.appendChild(costPill);
+  }
+
+  const bodyEl = doc.createElement("div");
+  bodyEl.className = "cad-next-body";
+  bodyEl.textContent = spec.body;
+
+  const children = [head, bodyEl];
+
+  if (spec.showProgress) {
+    const barWrap = doc.createElement("div");
+    barWrap.className = "cad-next-progress";
+    const fill = doc.createElement("div");
+    fill.className = "cad-next-progress-fill";
+    fill.style.width = `${spec.progressPct || 35}%`;
+    barWrap.appendChild(fill);
+    children.push(barWrap);
+  }
+
+  if (spec.showResumeSwitcher && resumeSlotEl) {
+    resumeSlotEl.hidden = false;
+    children.push(resumeSlotEl);
+  } else if (resumeSlotEl) {
+    resumeSlotEl.hidden = true;
+  }
+
+  if (spec.primaryCta || spec.secondaryCta) {
+    const actionsRow = doc.createElement("div");
+    actionsRow.className = "cad-next-actions";
+    if (spec.primaryCta) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = spec.primaryCta.cls;
+      btn.textContent = spec.primaryCta.label;
+      if (spec.primaryCta.disabled) btn.disabled = true;
+      btn.dataset.action = spec.primaryCta.id;
+      btn.addEventListener("click", () => onAction?.(spec.primaryCta.id, job, spec));
+      actionsRow.appendChild(btn);
+    }
+    if (spec.secondaryCta) {
+      const btn2 = doc.createElement("button");
+      btn2.type = "button";
+      btn2.className = spec.secondaryCta.cls;
+      btn2.textContent = spec.secondaryCta.label;
+      btn2.dataset.action = spec.secondaryCta.id;
+      btn2.addEventListener("click", () => onAction?.(spec.secondaryCta.id, job, spec));
+      actionsRow.appendChild(btn2);
+    }
+    children.push(actionsRow);
+  }
+
+  // Collapsible Technical Details & Logs (collapsed by default)
+  const details = doc.createElement("details");
+  details.className = "drawer subtle cad-next-tech";
+  const summary = doc.createElement("summary");
+  summary.textContent = "Technical Details & Logs";
+  details.appendChild(summary);
+
+  const techBody = doc.createElement("div");
+  techBody.className = "cad-next-tech-body";
+  const metaRows = [
+    ["job_id", spec.techDetails.jobId],
+    ["stage", spec.techDetails.stage],
+    ["ui_state", spec.techDetails.uiState],
+    ["category", spec.techDetails.category],
+    ["revision_count", String(spec.techDetails.revisionCount)],
+  ].filter(([, v]) => v);
+  const metaLine = doc.createElement("div");
+  metaLine.className = "cad-next-tech-meta";
+  metaLine.textContent = metaRows.map(([k, v]) => `${k}=${v}`).join(" · ");
+  techBody.appendChild(metaLine);
+
+  if (spec.techDetails.error) {
+    const errPre = doc.createElement("pre");
+    errPre.className = "cad-tech-error";
+    errPre.textContent = spec.techDetails.error;
+    techBody.appendChild(errPre);
+  }
+  const logPre = doc.createElement("pre");
+  logPre.className = "cad-tech-log";
+  logPre.textContent = spec.techDetails.log || "No log lines yet.";
+  techBody.appendChild(logPre);
+
+  details.appendChild(techBody);
+  children.push(details);
+
+  cardEl.replaceChildren(...children);
+  return spec;
+}
+
+/** Opt-In Automatic Fallback Allowlist helpers (strictly OFF by default). */
+export function normalizeAutoFallbackConfig(cfg) {
+  const c = cfg && typeof cfg === "object" ? cfg : {};
+  const list = Array.isArray(c.auto_fallback_allowlist)
+    ? c.auto_fallback_allowlist
+        .filter((x) => x && typeof x === "object" && String(x.provider || "").trim())
+        .map((x) => ({
+          provider: String(x.provider).trim(),
+          model: String(x.model || "").trim(),
+        }))
+    : [];
+  const maxUsd = Number(c.auto_fallback_max_usd);
+  return {
+    allow_auto_fallback: c.allow_auto_fallback === true,
+    auto_fallback_allowlist: list,
+    auto_fallback_max_usd: Number.isFinite(maxUsd) && maxUsd > 0 ? maxUsd : 1.0,
+  };
+}
+
+/** Return ONLY configured providers eligible for opt-in fallback allowlist (never unconfigured providers). */
+export function filterConfiguredFallbackCandidates(providers, config) {
+  const list = Array.isArray(providers) ? providers : [];
+  const cfg = config && typeof config === "object" ? config : {};
+  return list
+    .filter((p) => {
+      if (!p || !p.id || p.id === "external_agent") return false;
+      if (p.requires_api_key) {
+        return Boolean(p.api_key_configured || (cfg.ai_provider === p.id && cfg.api_key_configured));
+      }
+      if (LOCAL_AGENT_PROVIDERS.has(p.id)) {
+        return Boolean(p.available !== false && cfg.code_exec_enabled);
+      }
+      return p.available !== false;
+    })
+    .map((p) => ({
+      provider: p.id,
+      name: p.name || CAD_AGENT_NAMES[p.id] || p.id,
+      model: p.default_model || (Array.isArray(p.models) && p.models[0]) || "",
+    }));
+}
+
+export function reorderFallbackAllowlist(list, index, delta) {
+  const arr = Array.isArray(list) ? list.slice() : [];
+  const target = index + delta;
+  if (index < 0 || index >= arr.length || target < 0 || target >= arr.length) return arr;
+  const tmp = arr[index];
+  arr[index] = arr[target];
+  arr[target] = tmp;
+  return arr;
 }
 
 /** Build safe escaped summary fragments for #cadAnalysisSummary. */
@@ -532,7 +898,8 @@ export function buildAnalysisSummaryParts(job, { cadDimsText = "", scanDimsText 
 }
 
 /**
- * Reusable resume/model switcher controller shared by #cadUsageLimitCard and #cadFailedBox.
+ * Reusable resume/model switcher controller shared by #cadNextActionCard (usage_limit_paused),
+ * #cadUsageLimitCard, and #cadFailedBox.
  * Strictly posts { ai_provider, model, notes? } (never api_key/base_url), enforces local exec consent,
  * and renders chips/options/errors strictly with createElement + textContent / replaceChildren.
  */
@@ -655,7 +1022,7 @@ export function createResumeSwitcher({
     const merged = [];
     const seen = new Set();
     const add = (raw) => {
-      const obj = typeof raw === "string" ? { id: raw, label: "" } : (raw && typeof raw === "object" ? raw : null);
+      const obj = typeof raw === "string" ? { id: raw, label: "" } : raw && typeof raw === "object" ? raw : null;
       const id = String(obj?.id || "").trim();
       if (!id || seen.has(id.toLowerCase())) return;
       seen.add(id.toLowerCase());

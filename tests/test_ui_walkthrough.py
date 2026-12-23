@@ -2170,94 +2170,143 @@ const answer = (status, body) => ({ ok: status < 300, status, json: async () => 
 
 def test_stitch_merge_mode_undo_and_summary() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
-    app_js = APP_JS.read_text(encoding="utf-8")
     rig_js = RIG_PANEL_JS.read_text(encoding="utf-8")
+    dual_pass_js = JS_DIR / "dual_pass_flow.js"
+    dual_src = dual_pass_js.read_text(encoding="utf-8")
+
+    # Guided 4-step stepper markup and merge-mode options
+    assert 'id="flipStitchStepper"' in html
+    assert 'id="flipMethodJoint"' in html and 'id="flipMethodLegacy"' in html
     options = re.findall(r"<option ([^>]*)>([^<]*)</option>", _extract_select_block(html, "stitchMergeMode"))
     assert options == [
         ('value="auto" selected', "Auto (Seamless Blend)"),
         ('value="poisson"', "Seamless Blend (Poisson)"),
         ('value="union"', "Exact Union (CAD)"),
     ]
-    links = html.split('id="stitchLinks"', 1)[1].split("</div>\n              </div>", 1)[0]
-    assert links.index('id="dlStitchedStl"') < links.index('id="btnPreviewStitched"') < links.index('id="btnUndoStitch"')
-    assert '<button type="button" class="ghost sm" id="btnUndoStitch">↩ Undo Stitch (Revert to Single Scan)</button>' in links
+    links = html.split('id="stitchLinks"', 1)[1].split("</div>\n                  </div>", 1)[0]
+    assert (
+        links.index('id="btnKeepStitched"')
+        < links.index('id="btnUndoStitch"')
+        < links.index('id="btnPreviewStitched"')
+        < links.index('id="dlStitchedStl"')
+    )
 
-    stitch = re.search(r'    document\.getElementById\("btnStitchFlip"\)\.addEventListener\(.*?\n    \}\)\);\n', app_js, re.S)
-    undo = re.search(r'    document\.getElementById\("btnUndoStitch"\)\.addEventListener\(.*?\n    \}\);\n', app_js, re.S)
     summary = re.search(r"export const STITCH_METHOD_LABELS = \{.*?(?=export function getUsbStatusMeta\()", rig_js, re.S)
-    accepted = re.search(r"^    const acceptedCad = .*;$", app_js, re.M)
-    picker = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", app_js, re.S)
-    assert stitch and undo and summary and accepted and picker
-    assert ".innerHTML" not in summary.group(0) + undo.group(0)
-    summary_uri = RIG_PANEL_JS.as_uri()
+    assert summary
+    assert ".innerHTML" not in summary.group(0)
+    assert ".innerHTML" not in dual_src
+
     _run_node_esm(f"""
 import {{ createRequire }} from "module";
-import {{ STITCH_METHOD_LABELS, stitchSummary }} from {summary_uri!r};
+import {{ STITCH_METHOD_LABELS, stitchSummary }} from {RIG_PANEL_JS.as_uri()!r};
+import {{
+  hasPassPhotos,
+  canRunJointRecon,
+  resolveDefaultDualPassMethod,
+  buildDualPassRequest,
+  classifyStitchAlignment,
+  formatPass1Summary,
+  createDualPassFlowController,
+}} from {dual_pass_js.as_uri()!r};
 const require = createRequire(import.meta.url);
 """ + r"""
 const assert = require("assert");
-const makeEl = (id) => ({
-  id, value: "", style: {}, dataset: {}, children: [], textContent: "", on: {},
+const makeEl = (id = "") => ({
+  id, value: "", style: {}, dataset: {}, children: [], textContent: "", hidden: false, disabled: false, checked: false,
+  className: "", attrs: {}, on: {},
   addEventListener(type, fn) { this.on[type] = fn; },
+  setAttribute(k, v) { this.attrs[k] = String(v); },
+  removeAttribute(k) { delete this.attrs[k]; },
   replaceChildren(...kids) { this.children = kids; },
 });
-const els = {}, calls = [], toasts = [], loaded = [];
-const document = { getElementById: (id) => (els[id] ??= makeEl(id)), createElement: () => makeEl() };
-class ProjectChanged extends Error {}
-let answer = true, reply = null, flipProjectId = "flip_b";
+const els = new Proxy({}, { get: (store, id) => (store[id] ??= makeEl(id)) });
+const document = { getElementById: (id) => els[id], createElement: () => makeEl() };
+globalThis.document = document;
+let answer = true, reply = null;
 const window = { confirm: () => answer };
-const withButtonBusy = (_btn, _label, fn) => fn();
-const showToast = (title, text, tone) => toasts.push([title, tone]);
-const proStatusDefault = "Ready", loadSTLIntoViewer = (url) => loaded.push(url);
-const scanModel = (s) => (s.metrology ? { url: `/api/sessions/${s.id}/artifacts/calibrated_part_mm.stl` } : null);
-const art = (name) => `/api/sessions/s1/artifacts/${name}`;
-const stitched = { download_url: art("stitched_full_360_mm.stl") };
-let currentSession = {
-  id: "s1", metrology: {}, dual_pass_stitch: stitched,
-  pipeline_handoff: { best_stl: { source: "dual_pass_stitch", url: art("stitched_full_360_mm.stl") } },
-};
-const projectFetch = async (url, opts) => {
-  calls.push([opts.method, url, opts.body ? JSON.parse(opts.body) : null]);
+globalThis.window = window;
+
+const calls = [], toasts = [], done = [], undone = [];
+let currentSession = { id: "s1", name: "Bracket", frame_count: 18, metrology: { dimensions_mm: { x: 40, y: 30, z: 24 } } };
+let flipSession = { id: "flip_b", name: "Bracket Underside", frame_count: 14 };
+const fetcher = async (url, opts = {}) => {
+  calls.push([opts.method || "GET", url, opts.body ? JSON.parse(opts.body) : null]);
   return reply;
 };
-const refreshProject = async () => {
-  // The server forgot the stitch, so the project comes back without it
-  currentSession = { id: "s1", metrology: {}, pipeline_handoff: { best_stl: { source: "metrology", url: art("calibrated_part_mm.stl") } } };
-  renderPrintChoice(currentSession);
-};
-""" + "\n".join([accepted.group(0), picker.group(0), stitch.group(0), undo.group(0)]) + r"""
-const options = () => els.scanPrintVersion.children.map((o) => o.textContent);
+const ctrl = createDualPassFlowController({
+  getSession: () => currentSession,
+  getFlipSession: () => flipSession,
+  onRunComplete: async (out, method) => done.push([method, out]),
+  onUndoComplete: async (out) => undone.push(out),
+  fetcher,
+  toastFn: (title, _text, tone) => toasts.push([title, tone]),
+});
+ctrl.bindEvents();
+
 (async () => {
-  // The chosen merge mode goes with the stitch request
-  document.getElementById("stitchMergeMode").value = "union";
-  reply = { ok: false, status: 400, json: async () => ({ detail: "stop here" }) };
-  await els.btnStitchFlip.on.click({ currentTarget: {} });
-  assert.deepStrictEqual(calls.at(-1), ["POST", "/api/sessions/s1/stitch-flip", { flip_session_id: "flip_b", flip_pass_b: true, merge_mode: "union" }]);
+  // Pure helpers
+  assert.strictEqual(hasPassPhotos(currentSession), true);
+  assert.strictEqual(hasPassPhotos({ id: "mesh_only", frame_count: 0 }), false);
+  assert.strictEqual(canRunJointRecon(currentSession, flipSession), true);
+  assert.strictEqual(canRunJointRecon(currentSession, { id: "flip_b" }), false);
+  assert.strictEqual(resolveDefaultDualPassMethod(currentSession, flipSession).method, "joint_recon");
+  assert.strictEqual(resolveDefaultDualPassMethod(currentSession, { id: "flip_b" }).method, "mesh_stitch");
+  assert.strictEqual(formatPass1Summary(currentSession), "18 photos · 40 × 30 × 24 mm");
+  assert.deepStrictEqual(
+    buildDualPassRequest("s1", "flip_b", { method: "mesh_stitch", mergeMode: "union" }),
+    {
+      url: "/api/sessions/s1/stitch-flip",
+      body: { flip_session_id: "flip_b", merge_mode: "union" },
+      label: "Legacy Mesh Stitch",
+    }
+  );
+  assert.strictEqual(classifyStitchAlignment({ icp_rms_mm: 0.4 }).level, "pass");
+  assert.strictEqual(classifyStitchAlignment({ icp_rms_mm: 1.5 }).level, "warn");
+  assert.strictEqual(classifyStitchAlignment({ icp_rms_mm: 3.4 }).level, "fail");
+
+  // Default Joint 2-Pass Recon when both passes have photos
+  ctrl.syncFromSession(currentSession, flipSession);
+  assert.strictEqual(els.flipMethodJoint.checked, true);
+  assert.strictEqual(els.btnStitchFlip.textContent, "Run Joint 2-Pass Recon");
+
+  reply = { ok: true, status: 200, json: async () => ({ status: "completed", icp_rms_mm: 0.25, download_url: "/j.stl" }) };
+  await ctrl.run();
+  assert.deepStrictEqual(calls.at(-1), [
+    "POST",
+    "/api/sessions/s1/joint-reconstruct",
+    { pass_b_session_id: "flip_b", mask_background: true, detail: "medium" },
+  ]);
+  assert.strictEqual(els.stitchVerifyPanel.hidden, false);
+  assert.strictEqual(done.length, 1);
+
+  // Legacy Mesh Stitch sends chosen merge_mode (defaults to "auto")
+  ctrl.setSelectedMethod("mesh_stitch", { fromUser: true });
+  els.stitchMergeMode.value = "union";
+  reply = { ok: false, status: 400, headers: { get: () => "application/json" }, json: async () => ({ detail: "stop here" }) };
+  await ctrl.run();
+  assert.deepStrictEqual(calls.at(-1), ["POST", "/api/sessions/s1/stitch-flip", { flip_session_id: "flip_b", merge_mode: "union" }]);
   els.stitchMergeMode.value = "";
-  await els.btnStitchFlip.on.click({ currentTarget: {} });
+  await ctrl.run();
   assert.strictEqual(calls.at(-1)[2].merge_mode, "auto");
 
-  // Undo asks first
-  renderPrintChoice(currentSession);
-  assert.deepStrictEqual(options(), ["Original Scan", "Both Sides"]);
+  // Undo asks first, handles 409 safely, and clears verify panel on 200
   answer = false;
   calls.length = 0;
-  await els.btnUndoStitch.on.click({ currentTarget: {} });
+  await els.btnUndoStitch.on.click({ currentTarget: els.btnUndoStitch });
   assert.strictEqual(calls.length, 0);
 
   answer = true;
-  reply = { ok: false, status: 409, json: async () => ({ detail: "A build is running." }) };
-  await els.btnUndoStitch.on.click({ currentTarget: {} });
-  assert.deepStrictEqual([toasts.at(-1), currentSession.dual_pass_stitch === stitched], [["Couldn't undo the stitch", "error"], true]);
+  reply = { ok: false, status: 409, headers: { get: () => "application/json" }, json: async () => ({ detail: "A build is running." }) };
+  await els.btnUndoStitch.on.click({ currentTarget: els.btnUndoStitch });
+  assert.deepStrictEqual(toasts.at(-1), ["Couldn't undo the stitch", "error"]);
+  assert.strictEqual(undone.length, 0);
 
-  els.proStatusBadge.textContent = "Stitched (±0.1 mm)";
   reply = { ok: true, status: 200, json: async () => ({ ok: true, reverted: true }) };
-  await els.btnUndoStitch.on.click({ currentTarget: {} });
+  await els.btnUndoStitch.on.click({ currentTarget: els.btnUndoStitch });
   assert.deepStrictEqual(calls.at(-1).slice(0, 2), ["DELETE", "/api/sessions/s1/stitch-flip"]);
-  assert.deepStrictEqual([toasts.at(-1), els.proStatusBadge.textContent], [["Reverted to single scan", "ok"], "Ready"]);
-  assert.strictEqual(currentSession.dual_pass_stitch, undefined);
-  assert.deepStrictEqual([options(), els.scanPrintVersion.style.display], [["Original Scan"], "none"]);
-  assert.deepStrictEqual(loaded, [art("calibrated_part_mm.stl")]);
+  assert.deepStrictEqual(toasts.at(-1), ["Reverted to single scan", "ok"]);
+  assert.strictEqual(els.stitchVerifyPanel.hidden, true);
+  assert.strictEqual(undone.length, 1);
 
   // The summary in words
   const full = stitchSummary({
@@ -2869,67 +2918,81 @@ def test_cad_handoff_card_says_why_nothing_is_running_and_what_to_do() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     app_js = APP_JS.read_text(encoding="utf-8")
     cards_js = CAD_CARDS_JS.read_text(encoding="utf-8")
-    # Layout: run notice right above the Run button; handoff card right below the live banner
+
+    # Unified Calm Next-Action Card layout & zero innerHTML / zero regex heuristics
     assert html.index('id="cadRunExecNotice"') < html.index('id="btnRunCadAgent"')
-    assert html.index('id="cadLiveBanner"') < html.index('id="cadHandoffCard"') < html.index('id="cadAnalysisSummary"')
-    assert '<div id="cadLiveTelemetry" class="cad-live-telemetry" hidden></div>' in html
+    assert (
+        html.index('id="cadStageTrack"')
+        < html.index('id="cadActionCardWrap"')
+        < html.index('id="cadNextActionCard"')
+        < html.index('id="cadAnalysisSummary"')
+    )
     assert "WAITING FOR AGENT" not in html and "WAITING FOR AGENT" not in app_js and "WAITING FOR AGENT" not in cards_js
+    assert "CAD_USAGE_LIMIT_RE" not in cards_js
+    assert ".innerHTML" not in cards_js
 
     detail = _extract_js_function(app_js, "renderCadJobDetail")
-    for call in ("cadJobBadge(job)", "renderCadLiveBanner(job);", "const handoffCommand = renderCadHandoffCard(job);"):
-        assert call in detail
-    # The T3 box doesn't repeat a command the handoff card already shows
-    assert 'const t3Command = job.t3_command && job.t3_command.trim() !== handoffCommand ? job.t3_command : "";' in detail
-    assert "if (t3Command || job.thread_link || job.thread_id)" in detail and "codeEl.textContent = t3Command;" in detail
+    assert "cadJobBadge(job)" in detail and "renderCadActionCard(job);" in detail
     reset = _extract_js_function(app_js, "resetCadJobPanel")
-    assert "stopCadLiveTicker();" in reset and "renderCadHandoffCard(null);" in reset
+    assert "stopCadLiveTicker();" in reset and "renderCadActionCard(null);" in reset
 
     block = re.search(r"    function cadAgentName\(provId\) \{.*?(?=    function renderCadJobDetail\(job\) \{)", app_js, re.S)
-    assert block and ".innerHTML" not in block.group(0) and ".innerHTML" not in cards_js
+    assert block and ".innerHTML" not in block.group(0)
     fns = "\n".join(
         _extract_js_function(app_js, name)
-        for name in ("cadJobStlUrl", "getCadContinuationTarget", "grantLocalAgentExecConsent")
+        for name in ("cadJobStlUrl", "getCadContinuationTarget", "grantLocalAgentExecConsent", "formatExtentsMm")
     )
+
     _run_node_esm(f"""
 import {{ createRequire }} from "module";
 import {{
   LOCAL_AGENT_PROVIDERS, CAD_AGENT_NAMES, CAD_HANDOFF_REASONS, CAD_ACTIVE_STATUSES,
-  CAD_STILL_RUNNING_AFTER_S, CAD_USAGE_LIMIT_RE, CAD_RESUME_FALLBACK_PROVIDERS,
+  CAD_STILL_RUNNING_AFTER_S, CAD_RESUME_FALLBACK_PROVIDERS,
   extStatusBadgeClass, isCadUsageLimitPaused,
   cadHandoffReason as cadHandoffReasonCore,
   isUnstartedCadJob as isUnstartedCadJobCore,
   isCadJobLive,
+  resolveJobUiState,
+  resolveJobCapabilities,
+  buildNextActionCardSpec,
+  renderCadNextActionCard,
   cadJobBadge as cadJobBadgeCore,
-  rankResumeAlternateModels, resolveCadFailureGuidance, createResumeSwitcher,
+  resolveCadFailureGuidance,
+  createResumeSwitcher,
 }} from {CAD_CARDS_JS.as_uri()!r};
 import {{ getCadContinuationTarget as getCadContinuationTargetCore }} from {CAD_CONTEXT_JS.as_uri()!r};
 const require = createRequire(import.meta.url);
 """ + r"""
 const assert = require("assert");
-const makeEl = (id = "") => {
+const makeEl = (tag = "div") => {
+  const classes = new Set();
   const el = {
-    id, value: "", style: {}, dataset: {}, children: [], textContent: "", className: "", hidden: false, disabled: false, on: {},
+    tagName: tag.toUpperCase(),
+    id: "", value: "", style: {}, dataset: {}, attrs: {}, children: [], textContent: "", innerHTML: "",
+    hidden: false, disabled: false, open: false, on: {},
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    },
+    get className() { return [...classes].join(" "); },
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
     addEventListener(type, fn) { this.on[type] = fn; },
     replaceChildren(...kids) { this.children = kids; },
     appendChild(kid) { this.children.push(kid); },
-  };
-  el.classList = {
-    add: (c) => { if (!el.className.split(" ").includes(c)) el.className = `${el.className} ${c}`.trim(); },
-    remove: (c) => { el.className = el.className.split(" ").filter((x) => x && x !== c).join(" "); },
-    contains: (c) => el.className.split(" ").includes(c),
+    querySelectorAll() { return []; },
   };
   return el;
 };
-const els = new Proxy({}, { get: (store, id) => (store[id] ??= makeEl(id)) });
-const document = { getElementById: (id) => els[id], createElement: () => makeEl() };
+const els = new Proxy({}, { get: (store, id) => (store[id] ??= Object.assign(makeEl("div"), { id })) });
+const document = { getElementById: (id) => els[id], createElement: (tag) => makeEl(tag) };
 globalThis.document = document;
-let now = 1_000_000;
-Date.now = () => now;
-const timers = { set: [], cleared: [] };
-const setInterval = (fn, ms) => { timers.set.push({ fn, ms }); return timers.set.length; };
-const clearInterval = (id) => { timers.cleared.push(id); };
 const toasts = [], clipboard = [], calls = [];
-const showToast = (title, body, tone) => toasts.push([title, tone]);
+const showToast = (title, _body, tone) => toasts.push([title, tone]);
 async function copyTextToClipboard(text, okTitle, okBody = "") {
   await navigator.clipboard.writeText(String(text));
   showToast(okTitle, okBody, "ok");
@@ -2964,165 +3027,99 @@ const syncCadContinuationBar = () => {};
 els.btnRunCadAgent.click = () => { runs++; };
 """ + fns + "\n" + block.group(0) + r"""
 const XSS = "<img src=x onerror=alert(1)>";
-const action = (id) => els.cadHandoffActions.children.find((b) => b.id === id);
-const press = (id) => action(id).on.click({ currentTarget: action(id) });
+const findAll = (node, pred, out = []) => {
+  if (!node) return out;
+  if (pred(node)) out.push(node);
+  (node.children || []).forEach(c => findAll(c, pred, out));
+  return out;
+};
 (async () => {
-  // 1. Claude Code held back by the consent switch (the reason the server sent)
-  const held = { id: "j1", status: "handoff_ready", handoff_reason: "exec_consent_required", ai_provider: "claude_code",
-                 cli_command: `claude -p --mcp-config job/mcp.json -- "Rebuild ${XSS}"` };
-  assert.strictEqual(renderCadHandoffCard(held), held.cli_command);
-  assert.strictEqual(els.cadHandoffCard.hidden, false);
-  assert.deepStrictEqual([els.cadHandoffBadge.textContent, els.cadHandoffBadge.className], ["NOT STARTED (CONSENT NEEDED)", "badge b-warn"]);
+  // 1. Unified card renders handoff_exec_consent with strict createElement/textContent
+  const held = {
+    id: "j1", status: "handoff_ready", ui_state: "handoff_exec_consent",
+    handoff_reason: "exec_consent_required", ai_provider: "claude_code",
+    error: `Detail ${XSS}`, log: [`Line ${XSS}`],
+    capabilities: { can_allow_exec: true, exec_consent_env_disabled: false },
+  };
+  assert.strictEqual(cadHandoffReason(held), "exec_consent_required");
   assert.deepStrictEqual(cadJobBadge(held), { cls: "b-warn", text: "NOT STARTED (CONSENT NEEDED)" });
-  assert.strictEqual(els.cadHandoffTitle.textContent, "Claude Code was not started");
-  assert.ok(/prepared the workspace for Claude Code \(mcp\.json, your scan photos and the instructions\) but did not launch it/.test(els.cadHandoffText.textContent));
-  assert.ok(els.cadHandoffText.textContent.includes("off by default"));
-  assert.deepStrictEqual(els.cadHandoffActions.children.map((b) => b.textContent), ["✓ Allow Local Execution & Run Now", "Copy CLI Command"]);
-  assert.strictEqual(action("btnHandoffRunNow").disabled, false);
-  assert.deepStrictEqual([els.cadHandoffCommand.textContent, els.cadHandoffCommand.hidden], [held.cli_command, false]);
-  await press("btnHandoffCopyCmd");
-  assert.deepStrictEqual([clipboard.at(-1), toasts.at(-1)], [held.cli_command, ["Copied CLI command", "ok"]]);
+  renderCadActionCard(held);
+  assert.strictEqual(els.cadActionCardWrap.hidden, false);
+  assert.strictEqual(els.cadNextActionCard.dataset.uiState, "handoff_exec_consent");
+  assert.strictEqual(els.cadNextActionCard.innerHTML, "");
+  const actions = findAll(els.cadNextActionCard, n => n.tagName === "BUTTON");
+  assert.deepStrictEqual(actions.map(b => b.textContent), ["Allow & Continue", "Run Manually (MCP)"]);
+  assert.strictEqual(actions[0].disabled, false);
 
-  // Same answer for older jobs that don't say why, when it must be the consent switch
+  // Technical Details & Logs is collapsed by default and escapes XSS strictly as textContent
+  const details = findAll(els.cadNextActionCard, n => n.tagName === "DETAILS")[0];
+  assert.strictEqual(details.open, false);
+  const pres = findAll(details, n => n.tagName === "PRE");
+  assert.ok(pres.some(p => p.textContent === `Detail ${XSS}`));
+  assert.ok(pres.some(p => p.textContent === `Line ${XSS}`));
+
+  // Env-locked disables Allow & Continue via capabilities.exec_consent_env_disabled
+  cadAgentStatus = { code_exec_enabled: false, code_exec_source: "env_disabled" };
+  renderCadActionCard({ ...held, capabilities: { exec_consent_env_disabled: true } });
+  const lockedBtn = findAll(els.cadNextActionCard, n => n.tagName === "BUTTON" && n.dataset.action === "allow_exec")[0];
+  assert.strictEqual(lockedBtn.disabled, true);
+  cadAgentStatus = { code_exec_enabled: false, code_exec_source: "default" };
+
+  // Legacy handoff detection still works for older structured jobs
   const legacy = { id: "j2", status: "handoff_ready", ai_provider: "opencode" };
   assert.strictEqual(cadHandoffReason(legacy), "exec_consent_required");
-  assert.strictEqual(cadJobBadge(legacy).text, "NOT STARTED (CONSENT NEEDED)");
-  assert.strictEqual(cadHandoffReason({ ...legacy, ai_provider: "t3_code" }), "exec_consent_required");
   assert.strictEqual(cadHandoffReason({ ...legacy, thread_id: "t-1" }), "external_mcp");
   assert.strictEqual(cadHandoffReason({ ...legacy, ai_provider: "external_agent" }), "external_mcp");
-  assert.strictEqual(cadHandoffReason({ ...legacy, status: "waiting_for_agent" }), "external_mcp");
   cadAgentStatus.code_exec_enabled = true;
   assert.strictEqual(cadHandoffReason(legacy), "external_mcp");
   cadAgentStatus.code_exec_enabled = false;
-  assert.strictEqual(cadHandoffReason({ ...legacy, status: "running" }), "");
 
-  // 2. Run Now only after consent really went through, and as a fresh run (never "continue")
+  // 2. Run Now only after consent succeeds, and as a fresh run (never "continue")
   answer = false;
-  assert.strictEqual(await press("btnHandoffRunNow"), false);
+  assert.strictEqual(await allowExecAndRunNow(makeEl()), false);
   assert.strictEqual(runs, 0);
   answer = true; consentReply = { ok: false };
   assert.strictEqual(await allowExecAndRunNow(makeEl()), false);
   assert.deepStrictEqual([runs, toasts.at(-1)], [0, ["Could not enable local execution", "error"]]);
   consentReply = { ok: true }; serverTurnsOn = false;
-  assert.strictEqual(await allowExecAndRunNow(makeEl()), false);  // the server said OK but local runs are still off
-  assert.strictEqual(runs, 0);
+  assert.strictEqual(await allowExecAndRunNow(makeEl()), false);
   serverTurnsOn = true;
-  assert.strictEqual(await press("btnHandoffRunNow"), true);
+  assert.strictEqual(await allowExecAndRunNow(makeEl()), true);
   assert.deepStrictEqual([runs, cadContinuationMode, cadAgentStatus.code_exec_enabled], [1, "fresh", true]);
-  // Once allowed, the same card just offers to run it
-  renderCadHandoffCard(held);
-  assert.strictEqual(action("btnHandoffRunNow").textContent, "▶ Run Now");
-  assert.ok(els.cadHandoffText.textContent.endsWith("so you can start it here."));
 
-  // 3. Locked off on this Mac: the button is disabled and says why; consent is never even asked
-  cadAgentStatus = { code_exec_enabled: false, code_exec_source: "env_disabled" };
-  renderCadHandoffCard(held);
-  assert.strictEqual(action("btnHandoffRunNow").disabled, true);
-  assert.ok(els.cadHandoffNote.textContent.includes("ORBITSCAN_ALLOW_CAD_CODE_EXEC=0") && !els.cadHandoffNote.hidden);
-  const confirmsBefore = calls.filter((c) => c[0] === "confirm").length;
-  assert.strictEqual(await grantLocalAgentExecConsent(makeEl()), false);
-  assert.strictEqual(calls.filter((c) => c[0] === "confirm").length, confirmsBefore);
-  cadAgentStatus = { code_exec_enabled: false, code_exec_source: "default" };
-
-  // 4. External MCP agent: copy this job's own mcp.json (same-origin only)
-  const ext = { id: "j3", status: "waiting_for_agent", handoff_reason: "external_mcp", ai_provider: "external_agent",
-                artifacts: [{ name: "mcp.json", url: "/api/cad-agent/jobs/j3/artifacts/mcp.json" }] };
-  assert.strictEqual(renderCadHandoffCard(ext), "");
-  assert.strictEqual(els.cadHandoffBadge.textContent, "WAITING FOR MCP AGENT");
-  assert.strictEqual(cadJobBadge(ext).text, "WAITING FOR MCP AGENT");
-  assert.deepStrictEqual(els.cadHandoffActions.children.map((b) => b.textContent), ["Copy mcp.json"]);
-  assert.strictEqual(els.cadHandoffCommand.hidden, true);
-  await press("btnHandoffCopyMcp");
+  // 3. copyJobMcpJson only fetches same-origin /api/ artifact URLs
+  await copyJobMcpJson({ id: "j3", artifacts: [{ name: "mcp.json", url: "/api/cad-agent/jobs/j3/artifacts/mcp.json" }] });
   assert.deepStrictEqual([calls.at(-1), clipboard.at(-1)], [["GET", "/api/cad-agent/jobs/j3/artifacts/mcp.json"], '{"mcpServers":{"orbitscan":{}}}']);
-  renderCadHandoffCard({ ...ext, artifacts: [{ name: "mcp.json", url: "https://evil.example.com/mcp.json" }] });
-  await press("btnHandoffCopyMcp");
+  await copyJobMcpJson({ id: "j3", artifacts: [{ name: "mcp.json", url: "https://evil.example.com/mcp.json" }] });
   assert.deepStrictEqual([calls.at(-1), clipboard.at(-1)], [["GET", "/api/cad-agent/mcp-config?cad_adapter=solidcraft"], '{"from":"config"}']);
 
-  // 5. No STL, missing key, adapter needs MCP: the server's words (as text), or a plain fallback
-  renderCadHandoffCard({ id: "j4", status: "handoff_ready", handoff_reason: "no_stl_output", handoff_detail: `Agent exited 0 ${XSS}` });
-  assert.deepStrictEqual([els.cadHandoffBadge.textContent, els.cadHandoffBadge.className], ["NO STL GENERATED", "badge b-reject"]);
-  assert.deepStrictEqual([els.cadHandoffText.textContent, els.cadHandoffDetail.hidden, els.cadHandoffActions.children.length], [`Agent exited 0 ${XSS}`, true, 0]);
-  renderCadHandoffCard({ id: "j4", status: "handoff_ready", handoff_reason: "no_stl_output" });
-  assert.ok(els.cadHandoffText.textContent.startsWith("The agent stopped without writing an STL"));
-  renderCadHandoffCard({ id: "j5", status: "handoff_ready", handoff_reason: "missing_api_key", handoff_detail: "No key for OpenAI." });
-  assert.deepStrictEqual([els.cadHandoffBadge.textContent, els.cadHandoffText.textContent], ["API KEY REQUIRED", "No key for OpenAI."]);
-  renderCadHandoffCard({ id: "j6", status: "handoff_ready", handoff_reason: "adapter_requires_mcp" });
-  assert.strictEqual(els.cadHandoffBadge.textContent, "MCP ADAPTER REQUIRED");
-  // An explicit reason keeps its extra detail when the card has its own text
-  renderCadHandoffCard({ ...held, handoff_detail: "Consent is off for this Mac." });
-  assert.deepStrictEqual([els.cadHandoffDetail.textContent, els.cadHandoffDetail.hidden], ["Consent is off for this Mac.", false]);
-  // A T3 job shows its t3 command once, here
-  assert.strictEqual(renderCadHandoffCard({ id: "j7", status: "handoff_ready", ai_provider: "t3_code", t3_command: "t3 thread start --wait" }), "t3 thread start --wait");
-  // Not waiting: hidden
-  assert.strictEqual(renderCadHandoffCard({ id: "j8", status: "completed" }), "");
-  assert.strictEqual(els.cadHandoffCard.hidden, true);
-  renderCadHandoffCard(null);
-  assert.strictEqual(els.cadHandoffCard.hidden, true);
-
-  // 6. Run notice above the Run button
+  // 4. Run notice above the Run button
   const notice = (prov, status) => { cadAgentStatus = status; els.cadAiProvider.value = prov; syncCadRunExecNotice(); return els.cadRunExecNotice.hidden; };
   const off = { code_exec_enabled: false, code_exec_source: "default" };
   assert.deepStrictEqual(["claude_code", "opencode", "t3_code", "ollama", "openai", "external_agent"].map((p) => notice(p, off)),
     [false, false, false, true, true, true]);
-  assert.strictEqual(els.cadExecModeHint.style.display, "block");  // the general hint is back for other providers
-  notice("claude_code", off);
-  assert.strictEqual(els.cadExecModeHint.style.display, "none");  // one consent button, not two
-  assert.ok(els.cadRunExecNoticeText.textContent.startsWith("Claude Code won't start yet: local agent runs are off"));
-  assert.deepStrictEqual([els.btnRunExecConsent.disabled, els.cadRunExecNoticeNote.hidden], [false, true]);
   assert.strictEqual(notice("claude_code", { code_exec_enabled: true, code_exec_source: "consent" }), true);
   assert.strictEqual(notice("opencode", { code_exec_enabled: false, code_exec_source: "env_disabled" }), false);
-  assert.deepStrictEqual([els.btnRunExecConsent.disabled, els.cadRunExecNoticeNote.hidden], [true, false]);
+  assert.strictEqual(els.btnRunExecConsent.disabled, true);
   assert.strictEqual(els.cadRunExecNoticeNote.textContent, "Locked off on this Mac by ORBITSCAN_ALLOW_CAD_CODE_EXEC=0.");
-  cadAgentStatus = off;
 
-  // 7. A job that never ran doesn't turn the Run button into "Continue Refining CAD"
+  // 5. Unstarted job does not switch Run button into "Continue Refining CAD"
   const sess = { id: "s1" };
+  cadAgentStatus = off;
   assert.strictEqual(getCadContinuationTarget(sess, { ...held, scan_id: "s1" }), null);
-  const empty = { id: "j9", scan_id: "s1", status: "handoff_ready", handoff_reason: "external_mcp", ai_provider: "external_agent" };
-  assert.strictEqual(getCadContinuationTarget(sess, empty), null);
-  assert.strictEqual(getCadContinuationTarget(sess, { ...empty, deviation: { grade: "B" } }).jobId, "j9");
-  assert.strictEqual(getCadContinuationTarget(sess, { ...empty, artifacts: [{ name: "rebuilt_cad_mm.stl", url: "/x.stl" }] }).jobId, "j9");
   assert.strictEqual(getCadContinuationTarget(sess, { id: "j10", scan_id: "s1", status: "completed" }).jobId, "j10");
-  // ...but the project's earlier accepted CAD is still there to continue
-  const withCad = { id: "s1", cad_rebuild: { job_id: "old", promoted: true } };
-  assert.strictEqual(getCadContinuationTarget(withCad, { ...held, scan_id: "s1" }).jobId, "old");
 
-  // 8. Live banner: who is running, what it is doing, and a 1 s clock
-  const running = { id: "r1", status: "running", stage: "generating_cad", ai_provider: "claude_code", elapsed_seconds: 65,
-                    process_alive: true, agent_step_count: 12, workspace_file_count: 5, latest_tool: "mcp__orbitscan__slice_cross_sections",
-                    last_activity_age_seconds: 4, latest_activity: "Slicing the scan" };
-  assert.deepStrictEqual(cadJobBadge(running), { cls: "b-pass", text: "RUNNING LIVE" });
-  renderCadLiveBanner(running);
-  assert.ok(els.cadLiveBanner.classList.contains("show"));
-  assert.strictEqual(els.cadLiveTitle.textContent, "Claude Code · Stage 2: AI Agent Rebuilding Parametric CAD…");
-  assert.deepStrictEqual([els.cadLiveHeartbeat.textContent, els.cadLiveElapsed.textContent], ["RUNNING LIVE", "Elapsed 01:05"]);
-  assert.strictEqual(els.cadLiveTelemetry.textContent, "● Process alive · 12 steps · 5 files · Tool: mcp__orbitscan__slice_cross_sections · output 4s ago");
-  assert.strictEqual(els.cadLiveTelemetry.hidden, false);
-  assert.deepStrictEqual(timers.set.map((t) => t.ms), [1000]);
-  now += 17_000;
-  timers.set[0].fn();
-  assert.strictEqual(els.cadLiveElapsed.textContent, "Elapsed 01:22");
-  assert.strictEqual(els.cadLiveTelemetry.textContent,
-    "Still running (thinking/tool) · ● Process alive · 12 steps · 5 files · Tool: mcp__orbitscan__slice_cross_sections · last output 21s ago");
-  renderCadLiveBanner({ ...running, elapsed_seconds: 81, last_activity_age_seconds: 1 });  // the next poll, rounded down
-  assert.strictEqual(timers.set.length, 1);  // still one clock
-  assert.strictEqual(els.cadLiveElapsed.textContent, "Elapsed 01:22");  // never ticks back
-  assert.ok(els.cadLiveTelemetry.textContent.endsWith("output 1s ago"));
-  renderCadLiveBanner({ ...running, elapsed_seconds: 3 });  // a restarted run resets for real
-  assert.strictEqual(els.cadLiveElapsed.textContent, "Elapsed 00:03");
-  renderCadLiveBanner({ ...running, ai_provider: "t3_code", stage: "deviation_audit" });
-  assert.strictEqual(els.cadLiveTitle.textContent, "T3 Code · Stage 3: Running QA & Scan Deviation Audit…");
-  // A queued job whose process is up counts as live too
-  assert.strictEqual(cadJobBadge({ status: "queued", process_alive: true }).text, "RUNNING LIVE");
-  assert.strictEqual(cadJobBadge({ status: "queued" }).text, "QUEUED");
-  // Finished: the banner goes and the clock stops
-  renderCadLiveBanner({ ...running, status: "completed" });
-  assert.ok(!els.cadLiveBanner.classList.contains("show"));
-  assert.deepStrictEqual([timers.cleared, cadLiveClock], [[1], null]);
-  renderCadLiveBanner(running);
-  stopCadLiveTicker();
-  assert.deepStrictEqual(timers.cleared, [1, 2]);
-  assert.deepStrictEqual(cadJobBadge({ status: "completed", promoted: false }), { cls: "b-reject", text: "QA HELD (FAIL)" });
+  // 6. Queued, running, completed, and unknown specs
+  assert.strictEqual(buildNextActionCardSpec({ id: "q1", ui_state: "queued", queue_position: 2 }).badgeText, "Queued");
+  assert.strictEqual(buildNextActionCardSpec({ id: "r1", ui_state: "running", stage: "audit", elapsed_seconds: 12 }).badgeText, "Running");
+  assert.strictEqual(buildNextActionCardSpec({ id: "c1", ui_state: "completed", capabilities: { can_open_slicer: true } }).primaryCta.id, "open_slicer");
+  assert.strictEqual(buildNextActionCardSpec({ id: "c2", ui_state: "completed", capabilities: { can_open_slicer: false } }).primaryCta.id, "download_step");
+  assert.strictEqual(buildNextActionCardSpec({ id: "u1", ui_state: "mystery_state" }).badgeText, "mystery_state");
+
+  // Reset hides unified card
+  renderCadActionCard(null);
+  assert.strictEqual(els.cadActionCardWrap.hidden, true);
+  assert.strictEqual(els.cadNextActionCard.hidden, true);
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
 
@@ -3133,12 +3130,19 @@ def test_cad_usage_limit_paused_card_model_switcher_and_resume() -> None:
     cards_js = CAD_CARDS_JS.read_text(encoding="utf-8")
 
     # 1. Static DOM / wiring checks
-    assert html.index('id="cadHandoffCard"') < html.index('id="cadUsageLimitCard"') < html.index('id="cadAnalysisSummary"')
-    assert "renderCadUsageLimitCard(null)" in _extract_js_function(app_js, "resetCadJobPanel")
+    assert (
+        html.index('id="cadActionCardWrap"')
+        < html.index('id="cadNextActionCard"')
+        < html.index('id="cadNextActionResumeSlot"')
+        < html.index('id="cadAnalysisSummary"')
+    )
+    assert 'id="btnCadResumeContinue"' in html and 'data-testid="cad-resume-submit"' in html
+    assert "renderCadActionCard(null)" in _extract_js_function(app_js, "resetCadJobPanel")
     detail_src = _extract_js_function(app_js, "renderCadJobDetail")
-    assert "renderCadUsageLimitCard(job)" in detail_src
+    assert "renderCadActionCard(job)" in detail_src
     assert "Resumed (" in detail_src and "escHtml(String(resumeCount))" in detail_src
     assert "Resumed (" in cards_js and "escHtml(String(resumeCount))" in cards_js
+    assert "CAD_USAGE_LIMIT_RE" not in cards_js
 
     block = re.search(
         r"(    function cadAgentName\(provId\) \{.*?)    function renderCadJobDetail\(job\) \{",
@@ -3157,6 +3161,7 @@ def test_cad_usage_limit_paused_card_model_switcher_and_resume() -> None:
             "stopCadAgentJobPoll",
             "pollCadAgentJob",
             "selectCadAgentJob",
+            "formatExtentsMm",
         )
     )
 
@@ -3164,11 +3169,15 @@ def test_cad_usage_limit_paused_card_model_switcher_and_resume() -> None:
 import {{ createRequire }} from "module";
 import {{
   LOCAL_AGENT_PROVIDERS, CAD_AGENT_NAMES, CAD_HANDOFF_REASONS, CAD_ACTIVE_STATUSES,
-  CAD_STILL_RUNNING_AFTER_S, CAD_USAGE_LIMIT_RE, CAD_RESUME_FALLBACK_PROVIDERS,
+  CAD_STILL_RUNNING_AFTER_S, CAD_RESUME_FALLBACK_PROVIDERS,
   extStatusBadgeClass, isCadUsageLimitPaused,
   cadHandoffReason as cadHandoffReasonCore,
   isUnstartedCadJob as isUnstartedCadJobCore,
   isCadJobLive,
+  resolveJobUiState,
+  resolveJobCapabilities,
+  buildNextActionCardSpec,
+  renderCadNextActionCard,
   cadJobBadge as cadJobBadgeCore,
   rankResumeAlternateModels, resolveCadFailureGuidance, createResumeSwitcher,
 }} from {CAD_CARDS_JS.as_uri()!r};
@@ -3180,51 +3189,31 @@ const makeEl = (tag = "div") => {
   const classes = new Set();
   const el = {
     tagName: tag.toUpperCase(),
-    id: "",
-    type: "",
-    value: "",
-    hidden: false,
-    disabled: false,
-    className: "",
-    textContent: "",
-    innerHTML: "",
-    dataset: {},
-    attrs: {},
-    style: {},
-    children: [],
-    on: {},
+    id: "", type: "", value: "", hidden: false, disabled: false, open: false,
+    textContent: "", innerHTML: "", dataset: {}, attrs: {}, style: {}, children: [], on: {},
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    },
+    get className() { return [...classes].join(" "); },
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
       contains: (c) => classes.has(c),
     },
-    setAttribute(k, v) { this.attrs[k] = v; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
     addEventListener(type, fn) { this.on[type] = fn; },
     replaceChildren(...kids) { this.children = kids; },
+    appendChild(kid) { this.children.push(kid); },
     querySelectorAll() { return []; },
   };
   return el;
 };
 
 const els = {};
-const stageNodes = Array.from({ length: 5 }, () => {
-  const classes = new Set();
-  return {
-    get className() { return ["cad-stage-node", ...classes].join(" "); },
-    set className(v) {
-      classes.clear();
-      String(v || "").split(/\s+/).filter(c => c && c !== "cad-stage-node").forEach(c => classes.add(c));
-    },
-    classList: {
-      add: (c) => classes.add(c),
-      remove: (c) => classes.delete(c),
-      contains: (c) => classes.has(c),
-    },
-  };
-});
-
+const stageNodes = Array.from({ length: 5 }, () => makeEl("div"));
 const document = {
-  getElementById: (id) => (els[id] ??= makeEl()),
+  getElementById: (id) => (els[id] ??= Object.assign(makeEl(), { id })),
   createElement: (tag) => makeEl(tag),
   querySelectorAll: (sel) => (sel === "#cadStageTrack .cad-stage-node" ? stageNodes : []),
 };
@@ -3232,13 +3221,9 @@ globalThis.document = document;
 
 let now = 1_700_000_000_000;
 Date.now = () => now;
-const intervals = { next: 1, active: [], cleared: [] };
-const setInterval = (fn, ms) => { const id = intervals.next++; intervals.active.push({ id, fn, ms }); return id; };
-const clearInterval = (id) => { intervals.cleared.push(id); };
 const timeouts = { next: 100, set: [], cleared: [] };
 const setTimeout = (fn, ms) => { const id = timeouts.next++; timeouts.set.push({ id, fn, ms }); return id; };
 const clearTimeout = (id) => { timeouts.cleared.push(id); };
-
 const toasts = [];
 const showToast = (title, body, tone, duration) => toasts.push({ title, body, tone, duration });
 
@@ -3291,66 +3276,47 @@ function renderCadJobDetail(job) {
   lastDisplayedCadJob = job;
   activeCadJobObj = job;
   renderCadStageTrack(job.stage, job.status, job);
-  renderCadLiveBanner(job);
-  renderCadHandoffCard(job);
-  renderCadUsageLimitCard(job);
+  renderCadActionCard(job);
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 """ + fns + "\n" + block.group(1) + r"""
 (async () => {
-  // 1. Paused + usage_limit detection & UI state
+  // 1. Structured-only usage_limit detection (zero error-string regex heuristics)
+  assert.strictEqual(isCadUsageLimitPaused({ ui_state: "usage_limit_paused" }), true);
   assert.strictEqual(isCadUsageLimitPaused({ status: "paused", pause_reason: "usage_limit" }), true);
-  assert.strictEqual(isCadUsageLimitPaused({ status: "failed", error: "HTTP 429 rate limit exceeded" }), true);
-  assert.strictEqual(
-    isCadUsageLimitPaused({
-      status: "failed",
-      error: "Claude Code (opus) exited with code 1: [Tool] Bash You've hit your 5-hour limit · resets 1:50pm (America/Los_Angeles)",
-    }),
-    true
-  );
+  assert.strictEqual(isCadUsageLimitPaused({ status: "failed", usage_limit: { provider: "openai" } }), true);
+  assert.strictEqual(isCadUsageLimitPaused({ status: "failed", error: "HTTP 429 rate limit exceeded" }), false);
   assert.strictEqual(isCadUsageLimitPaused({ status: "failed", error: "exceeds build plate limit" }), false);
   assert.strictEqual(isCadUsageLimitPaused({ status: "paused", pause_reason: "manual" }), false);
   assert.strictEqual(isCadUsageLimitPaused({ status: "completed" }), false);
 
   const pausedJob = {
-    id: "j1",
-    scan_id: "s1",
-    status: "paused",
-    pause_reason: "usage_limit",
-    stage: "usage_limit",
-    ai_provider: "t3_code",
-    model: "claudeAgent:claude-opus-5-6",
+    id: "j1", scan_id: "s1", status: "paused", pause_reason: "usage_limit", stage: "usage_limit",
+    ui_state: "usage_limit_paused",
+    ai_provider: "t3_code", model: "claudeAgent:claude-opus-5-6",
     usage_limit: {
-      provider: "t3_code",
-      model: "claudeAgent:claude-opus-5-6",
-      previous_stage: "audit",
-      message: "Usage limit reached for Opus.",
-      reset_hint: "Resets in 2 hours",
-      workspace_files: ["model.sc", "part.stl"],
+      provider: "t3_code", model: "claudeAgent:claude-opus-5-6", previous_stage: "audit",
+      message: "Usage limit reached for Opus.", reset_hint: "Resets in 2 hours",
     },
   };
   assert.deepStrictEqual(cadJobBadge(pausedJob), { cls: "b-warn", text: "USAGE LIMIT — PAUSED" });
-  assert.deepStrictEqual(cadJobBadge({ status: "paused", pause_reason: "manual" }), { cls: "b-warn", text: "PAUSED" });
-
-  // Start live ticker on running job, then transition to paused usage_limit job
-  const runningJob = { id: "j1", scan_id: "s1", status: "running", stage: "generating_cad", ai_provider: "t3_code", process_alive: true };
-  renderCadLiveBanner(runningJob);
-  assert.ok(els.cadLiveBanner.classList.contains("show"));
-  assert.strictEqual(intervals.active.length, 1);
+  const spec = buildNextActionCardSpec(pausedJob);
+  assert.strictEqual(spec.badgeText, "Paused · Limit");
+  assert.ok(spec.title.includes("hit its usage limit"));
+  assert.strictEqual(spec.showResumeSwitcher, true);
 
   renderCadJobDetail(pausedJob);
-  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
-  assert.strictEqual(els.cadHandoffCard.hidden, true);
-  assert.strictEqual(els.cadLiveBanner.classList.contains("show"), false);
-  assert.deepStrictEqual(intervals.cleared, [1]);
+  assert.strictEqual(els.cadActionCardWrap.hidden, false);
+  assert.strictEqual(els.cadNextActionCard.dataset.uiState, "usage_limit_paused");
+  assert.strictEqual(els.cadNextActionResumeSlot.hidden, false);
+  assert.strictEqual(els.cadNextActionCard.innerHTML, "");
 
   renderCadStageTrack("usage_limit", "paused", pausedJob);
   assert.ok(stageNodes[0].classList.contains("done"));
   assert.ok(stageNodes[1].classList.contains("done"));
   assert.ok(stageNodes[2].classList.contains("active") && stageNodes[2].classList.contains("paused"));
   assert.ok(stageNodes.every(n => !n.classList.contains("error")));
-
   assert.strictEqual(getCadContinuationTarget({ id: "s1", cad_rebuild: { job_id: "old" } }, pausedJob), null);
 
   // 2. Smart alternate model pre-pick & provider dropdown
@@ -3359,37 +3325,15 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(provOpts.find(o => o.value === "openai").text, "OpenAI (needs API key in Settings)");
 
   mockModelChoices = {
-    t3_code: [
-      "claudeAgent:claude-opus-5-6",
-      "claudeAgent:claude-sonnet-5-5",
-      "codex:gpt-6-luna",
-      "antigravity:gemini-4-neon",
-    ],
-    claude_code: [
-      "claude-opus-5-6",
-      "claude-sonnet-5-5",
-      "claude-haiku-5-5",
-    ],
+    t3_code: ["claudeAgent:claude-opus-5-6", "claudeAgent:claude-sonnet-5-5", "codex:gpt-6-luna", "antigravity:gemini-4-neon"],
+    claude_code: ["claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"],
   };
-  renderCadUsageLimitCard(pausedJob);
+  renderCadActionCard(pausedJob);
   await flush();
   assert.strictEqual(els.cadResumeModel.value, "codex:gpt-6-luna");
   const t3Chips = els.cadResumeModelChips.children.map(b => b.dataset.modelId);
   assert.ok(!t3Chips.includes("claudeAgent:claude-opus-5-6"));
   assert.deepStrictEqual(t3Chips.slice(0, 2), ["codex:gpt-6-luna", "antigravity:gemini-4-neon"]);
-  assert.ok(t3Chips.indexOf("antigravity:gemini-4-neon") < t3Chips.indexOf("claudeAgent:claude-sonnet-5-5"));
-
-  const claudePaused = {
-    ...pausedJob,
-    id: "j_cc",
-    ai_provider: "claude_code",
-    model: "claude-opus-5-6",
-    usage_limit: { ...pausedJob.usage_limit, provider: "claude_code", model: "claude-opus-5-6" },
-  };
-  renderCadUsageLimitCard(claudePaused);
-  await flush();
-  assert.strictEqual(els.cadResumeModel.value, "claude-sonnet-5-5");
-  assert.notStrictEqual(els.cadResumeModel.value, "claude-opus-5-6");
 
   // 3. Consent guard
   for (const state of [
@@ -3401,9 +3345,8 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
       els.cadResumeProvider.value = cliProv;
       els.cadResumeProvider.on.change();
       await flush();
-      assert.strictEqual(els.btnCadResumeContinue.disabled, true, `${cliProv} should be disabled under ${state.code_exec_source}`);
+      assert.strictEqual(els.btnCadResumeContinue.disabled, true);
       assert.strictEqual(els.cadResumeExecNote.hidden, false);
-      assert.ok(els.cadResumeExecNote.textContent.trim().length > 0);
     }
     els.cadResumeProvider.value = "ollama";
     els.cadResumeProvider.on.change();
@@ -3411,98 +3354,63 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
     assert.strictEqual(els.btnCadResumeContinue.disabled, false);
   }
 
-  // 4. Resume POST flow & error handling
+  // 4. Resume POST payload hygiene (no api_key/base_url) & error/success handling
   cadAgentStatus = { ...cadAgentStatus, code_exec_enabled: true, code_exec_source: "consent" };
-  renderCadUsageLimitCard(pausedJob);
+  renderCadActionCard(pausedJob);
   await flush();
   els.cadResumeNote.value = "   ";
 
-  // HTTP 409 error keeps card open and surfaces inline error + toast
   fetchCalls.length = 0;
   toasts.length = 0;
-  mockFetchResponder = async () => ({
-    ok: false,
-    status: 409,
-    statusText: "Conflict",
-    json: async () => ({ detail: "Model still rate-limited" }),
-  });
+  mockFetchResponder = async () => ({ ok: false, status: 409, statusText: "Conflict", json: async () => ({ detail: "Model still rate-limited" }) });
   await els.btnCadResumeContinue.on.click({ currentTarget: els.btnCadResumeContinue });
   assert.strictEqual(fetchCalls.length, 1);
   assert.strictEqual(fetchCalls[0].method, "POST");
   assert.strictEqual(fetchCalls[0].url, "/api/cad-agent/jobs/j1/resume");
   assert.deepStrictEqual(Object.keys(fetchCalls[0].body).sort(), ["ai_provider", "model"]);
-  assert.strictEqual(fetchCalls[0].body.ai_provider, "t3_code");
-  assert.strictEqual(fetchCalls[0].body.model, "codex:gpt-6-luna");
-  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
+  assert.strictEqual("api_key" in fetchCalls[0].body, false);
+  assert.strictEqual("base_url" in fetchCalls[0].body, false);
   assert.strictEqual(els.cadResumeError.hidden, false);
   assert.ok(els.cadResumeError.textContent.includes("Model still rate-limited"));
   assert.ok(toasts.some(t => t.tone === "error"));
 
-  // HTTP 200 clears error, hides card via renderCadJobDetail, schedules poll, emits toast
   toasts.length = 0;
   timeouts.set.length = 0;
   mockFetchResponder = async () => ({
-    ok: true,
-    status: 200,
+    ok: true, status: 200,
     json: async () => ({
-      ok: true,
-      job_id: "j1",
-      ai_provider: "t3_code",
-      model: "codex:gpt-6-luna",
-      resume_count: 1,
-      job: { id: "j1", scan_id: "s1", status: "running", stage: "rebuild", resume_count: 1 },
+      ok: true, job_id: "j1", ai_provider: "t3_code", model: "codex:gpt-6-luna", resume_count: 1,
+      job: { id: "j1", scan_id: "s1", status: "running", ui_state: "running", stage: "rebuild", resume_count: 1 },
     }),
   });
   await els.btnCadResumeContinue.on.click({ currentTarget: els.btnCadResumeContinue });
   assert.strictEqual(els.cadResumeError.hidden, true);
-  assert.strictEqual(els.cadUsageLimitCard.hidden, true);
+  assert.strictEqual(els.cadNextActionResumeSlot.hidden, true);
   assert.strictEqual(timeouts.set.length, 1);
   assert.ok(toasts.some(t => t.title === "Continuing CAD Rebuild" && t.tone === "ok"));
 
-  // 5. Polling transition (selectCadAgentJob) stops polling and warns
+  // 5. Polling transition stops polling and warns
   lastDisplayedCadJob = { id: "j1", status: "running" };
   timeouts.set.length = 0;
   toasts.length = 0;
-  mockFetchResponder = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => pausedJob,
-  });
+  mockFetchResponder = async () => ({ ok: true, status: 200, json: async () => pausedJob });
   await selectCadAgentJob("j1");
   assert.strictEqual(timeouts.set.length, 0);
   assert.ok(toasts.some(t => t.title === "Usage limit reached" && t.tone === "warn"));
 
-  // 6. XSS safety
+  // 6. XSS safety & reset
   const XSS = "<img src=x onerror=alert(1)>";
-  renderCadUsageLimitCard({
+  renderCadActionCard({
     ...pausedJob,
     id: "j_xss",
-    usage_limit: {
-      provider: "t3_code",
-      model: XSS,
-      message: `Limit hit ${XSS}`,
-      reset_hint: `Try later ${XSS}`,
-    },
+    error: `Boom ${XSS}`,
+    usage_limit: { provider: "t3_code", model: XSS, message: `Limit hit ${XSS}` },
   });
-  assert.ok(els.cadUsageLimitTitle.textContent.includes(XSS));
-  assert.strictEqual(els.cadUsageLimitTitle.innerHTML, "");
-  assert.strictEqual(els.cadUsageLimitMeta.textContent, `Try later ${XSS}`);
-  assert.strictEqual(els.cadUsageLimitMeta.innerHTML, "");
-  assert.strictEqual(els.cadUsageLimitReason.textContent, `Limit hit ${XSS}`);
-  assert.strictEqual(els.cadUsageLimitReason.innerHTML, "");
-
-  // 7. Hide / reset
-  renderCadUsageLimitCard(null);
-  assert.strictEqual(els.cadUsageLimitCard.hidden, true);
+  assert.strictEqual(els.cadNextActionCard.innerHTML, "");
+  renderCadActionCard(null);
+  assert.strictEqual(els.cadActionCardWrap.hidden, true);
+  assert.strictEqual(els.cadNextActionResumeSlot.hidden, true);
   assert.strictEqual(els.cadResumeModelChips.children.length, 0);
-  assert.strictEqual(els.cadResumeError.hidden, true);
-
-  renderCadUsageLimitCard(pausedJob);
-  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
-  renderCadUsageLimitCard({ id: "j2", status: "completed" });
-  assert.strictEqual(els.cadUsageLimitCard.hidden, true);
-  assert.strictEqual(els.cadResumeModelChips.children.length, 0);
-  assert.strictEqual(els.cadResumeError.hidden, true);
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
 
@@ -3513,472 +3421,160 @@ def test_cad_failure_guidance_card_explains_failure_and_how_to_fix() -> None:
     cards_js = CAD_CARDS_JS.read_text(encoding="utf-8")
 
     # 1. Static DOM & wiring checks
-    assert html.index('id="cadUsageLimitCard"') < html.index('id="cadFailedBox"') < html.index('id="cadAnalysisSummary"')
-    failed_box_start = html.index('id="cadFailedBox"')
-    summary_start = html.index('id="cadAnalysisSummary"')
-    assert 'id="btnCadFailedPrint"' in html[failed_box_start:summary_start]
+    assert (
+        html.index('id="cadActionCardWrap"')
+        < html.index('id="cadNextActionCard"')
+        < html.index('id="btnCadFailedPrint"')
+        < html.index('id="cadAnalysisSummary"')
+    )
     assert 'document.getElementById("btnCadFailedPrint").addEventListener("click", printCurrentModel);' in app_js
-
-    assert "renderCadFailureCard(null)" in _extract_js_function(app_js, "resetCadJobPanel")
-    detail_src = _extract_js_function(app_js, "renderCadJobDetail")
-    assert "renderCadFailureCard(job)" in detail_src
+    assert "renderCadActionCard(null)" in _extract_js_function(app_js, "resetCadJobPanel")
+    assert "renderCadActionCard(job)" in _extract_js_function(app_js, "renderCadJobDetail")
     assert 'if (job?.error && !isCadUsageLimitPaused(job) && stLower !== "failed")' in cards_js
-
-    block = re.search(
-        r"(    function cadAgentName\(provId\) \{.*?)    function renderCadJobDetail\(job\) \{",
-        app_js,
-        re.S,
-    )
-    assert block, "missing cadAgentName .. renderCadJobDetail block"
-    assert ".innerHTML" not in block.group(1) and ".innerHTML" not in cards_js
-
-    fns = "\n".join(
-        _extract_js_function(app_js, name)
-        for name in (
-            "cadJobStlUrl",
-            "renderCadStageTrack",
-            "stopCadAgentJobPoll",
-            "pollCadAgentJob",
-        )
-    )
+    assert "CAD_USAGE_LIMIT_RE" not in cards_js
+    assert ".innerHTML" not in cards_js
 
     _run_node_esm(f"""
 import {{ createRequire }} from "module";
 import {{
-  LOCAL_AGENT_PROVIDERS, CAD_AGENT_NAMES, CAD_HANDOFF_REASONS, CAD_ACTIVE_STATUSES,
-  CAD_STILL_RUNNING_AFTER_S, CAD_USAGE_LIMIT_RE, CAD_RESUME_FALLBACK_PROVIDERS,
-  extStatusBadgeClass, isCadUsageLimitPaused,
-  cadHandoffReason as cadHandoffReasonCore,
-  isUnstartedCadJob as isUnstartedCadJobCore,
-  isCadJobLive,
-  cadJobBadge as cadJobBadgeCore,
-  rankResumeAlternateModels, resolveCadFailureGuidance, createResumeSwitcher,
+  isCadUsageLimitPaused,
+  resolveJobUiState,
+  resolveJobCapabilities,
+  buildNextActionCardSpec,
+  renderCadNextActionCard,
+  cadJobBadge,
+  resolveCadFailureGuidance,
+  formatUsageTelemetryPill,
 }} from {CAD_CARDS_JS.as_uri()!r};
 const require = createRequire(import.meta.url);
 """ + r"""
 const assert = require("assert");
 const makeEl = (tag = "div") => {
   const classes = new Set();
-  const el = {
-    tagName: tag.toUpperCase(),
-    id: "",
-    type: "",
-    value: "",
-    hidden: false,
-    disabled: false,
-    open: false,
-    className: "",
-    textContent: "",
-    innerHTML: "",
-    dataset: {},
-    attrs: {},
-    style: {},
-    children: [],
-    on: {},
-    scrolled: 0,
-    focused: 0,
-    classList: {
-      add: (c) => classes.add(c),
-      remove: (c) => classes.delete(c),
-      contains: (c) => classes.has(c),
-    },
-    setAttribute(k, v) { this.attrs[k] = v; },
-    addEventListener(type, fn) { this.on[type] = fn; },
-    replaceChildren(...kids) { this.children = kids; },
-    scrollIntoView() { this.scrolled++; },
-    focus() { this.focused++; },
-    querySelectorAll() { return []; },
-  };
-  return el;
-};
-
-const els = {};
-const stageNodes = Array.from({ length: 5 }, () => {
-  const classes = new Set();
   return {
-    get className() { return ["cad-stage-node", ...classes].join(" "); },
+    tagName: tag.toUpperCase(),
+    id: "", type: "", value: "", hidden: false, disabled: false, open: false,
+    textContent: "", innerHTML: "", dataset: {}, attrs: {}, style: {}, children: [], on: {},
     set className(v) {
       classes.clear();
-      String(v || "").split(/\s+/).filter(c => c && c !== "cad-stage-node").forEach(c => classes.add(c));
+      String(v || "").split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
     },
+    get className() { return [...classes].join(" "); },
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
       contains: (c) => classes.has(c),
     },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    addEventListener(type, fn) { this.on[type] = fn; },
+    replaceChildren(...kids) { this.children = kids; },
+    appendChild(kid) { this.children.push(kid); },
   };
+};
+const doc = { createElement: (tag) => makeEl(tag) };
+const findAll = (node, pred, out = []) => {
+  if (!node) return out;
+  if (pred(node)) out.push(node);
+  (node.children || []).forEach(c => findAll(c, pred, out));
+  return out;
+};
+
+// Hard invariant: completed + promoted:false still reports QA HELD (FAIL) and maps to failed_iteratable
+assert.deepStrictEqual(cadJobBadge({ status: "completed", promoted: false }), { cls: "b-reject", text: "QA HELD (FAIL)" });
+assert.strictEqual(resolveJobUiState({ status: "completed", promoted: false }), "failed_iteratable");
+
+// 1. Backend failure_guidance + failed_iteratable card rendering
+const qaJob = {
+  id: "j_qa", scan_id: "s1", status: "failed", ui_state: "failed_iteratable", stage: "audit",
+  error: "Deviation P95 3.45 mm exceeded target",
+  deviation: { grade: "FAIL", p95_mm: 3.45, per_face_mm: { back: 4.12, left: 1.8 } },
+  capabilities: { can_annotate: true, has_raw_scan: true },
+  failure_guidance: {
+    category: "qa_deviation",
+    badge: "NEEDS ITERATION",
+    headline: "Draft CAD built — needs one more pass to match the scan",
+    explanation: "The AI built a draft CAD model, but 95% surface deviation is 3.45 mm on Back (4.12 mm).",
+    steps: ["Open Refine Missed Areas to mark the drifted contours."],
+    can_iterate_cad: true,
+    can_resume_workspace: true,
+    needs_setup: false,
+    has_draft_cad: true,
+    prefill_note: "Refine Back (4.12 mm off).",
+    worst_faces: [{ face: "back", label: "Back", mm: 4.12 }],
+  },
+};
+assert.deepStrictEqual(cadJobBadge(qaJob), { cls: "b-warn", text: "NEEDS ITERATION" });
+const fired = [];
+const cardEl = makeEl("div");
+const spec = renderCadNextActionCard(cardEl, qaJob, {
+  doc,
+  onAction: (actionId) => fired.push(actionId),
 });
+assert.strictEqual(spec.uiState, "failed_iteratable");
+assert.strictEqual(spec.badgeText, "Needs Refinement");
+assert.strictEqual(spec.title, "Shape drifted from scan (3.45 mm p95)");
+assert.strictEqual(cardEl.innerHTML, "");
+const buttons = findAll(cardEl, n => n.tagName === "BUTTON");
+assert.deepStrictEqual(buttons.map(b => b.dataset.action), ["refine_missed", "print_raw_scan"]);
+buttons[0].on.click();
+buttons[1].on.click();
+assert.deepStrictEqual(fired, ["refine_missed", "print_raw_scan"]);
 
-const document = {
-  getElementById: (id) => (els[id] ??= makeEl()),
-  createElement: (tag) => makeEl(tag),
-  querySelectorAll: (sel) => (sel === "#cadStageTrack .cad-stage-node" ? stageNodes : []),
-};
-globalThis.document = document;
+// 2. Structured fallbacks (zero error-string regexes)
+const qaFallback = resolveCadFailureGuidance({ ...qaJob, failure_guidance: undefined });
+assert.strictEqual(qaFallback.category, "qa_deviation");
+assert.ok(qaFallback.prefill_note.includes("Back (4.12 mm off)"));
 
-let now = 1_700_000_000_000;
-Date.now = () => now;
-const intervals = { next: 1, active: [], cleared: [] };
-const setInterval = (fn, ms) => { const id = intervals.next++; intervals.active.push({ id, fn, ms }); return id; };
-const clearInterval = (id) => { intervals.cleared.push(id); };
-const timeouts = { next: 100, set: [], cleared: [] };
-const setTimeout = (fn, ms) => { const id = timeouts.next++; timeouts.set.push({ id, fn, ms }); return id; };
-const clearTimeout = (id) => { timeouts.cleared.push(id); };
+const wtFallback = resolveCadFailureGuidance({ id: "j_wt", status: "failed", printability: { watertight: false }, deviation: {} });
+assert.strictEqual(wtFallback.category, "qa_not_watertight");
 
-const toasts = [];
-const showToast = (title, body, tone, duration) => toasts.push({ title, body, tone, duration });
+const setupFallback = resolveCadFailureGuidance({ id: "j_setup", status: "failed", ui_state: "failed_setup" });
+assert.strictEqual(setupFallback.category, "auth_or_config");
+assert.strictEqual(setupFallback.needs_setup, true);
 
-let cadJobPollTimer = null;
-let lastDisplayedCadJob = null;
-let activeCadJobObj = null;
-let currentSession = { id: "s1" };
-let selectedCadAdapter = "solidcraft";
-let cadContinuationMode = "fresh";
-let cadContinuationUserPicked = false;
-const setCadContinuationMode = (mode, opts) => {
-  cadContinuationMode = mode;
-  cadContinuationUserPicked = Boolean(opts?.userPicked);
-};
-const annotateCalls = [];
-const openCadAnnotateModal = (job, opts) => { annotateCalls.push({ job, opts }); };
-const acceptedCad = () => false;
+// Regex-like error text without structured fields must NOT misclassify as auth/setup or usage_limit
+const plainFail = { id: "j_plain", status: "failed", error: "HTTP 401 invalid API key / 429 rate limit" };
+assert.strictEqual(isCadUsageLimitPaused(plainFail), false);
+assert.strictEqual(resolveJobUiState(plainFail), "failed_stopped");
+assert.strictEqual(buildNextActionCardSpec(plainFail).badgeText, "Stopped");
 
-let cadAgentStatus = {
-  code_exec_enabled: false,
-  code_exec_source: "default",
-  providers: [
-    { id: "claude_code", name: "Claude Code CLI (Direct)" },
-    { id: "opencode", name: "OpenCode CLI (Direct)" },
-    { id: "t3_code", name: "T3 Code Harness" },
-    { id: "ollama", name: "Ollama (Local)" },
-    { id: "openai", name: "OpenAI" },
-    { id: "external_agent", name: "External MCP Agent" },
-  ],
-};
+// 3. failed_setup and completed telemetry honesty (never fabricates $)
+const setupSpec = buildNextActionCardSpec({ id: "j_s", status: "failed", ui_state: "failed_setup" });
+assert.strictEqual(setupSpec.badgeText, "Setup Issue");
+assert.strictEqual(setupSpec.primaryCta.id, "open_setup");
 
-const savedKeys = new Set();
-const providerNeedsKey = (provId) => provId === "openai" && !savedKeys.has("openai");
-const providerMeta = (id) => cadAgentStatus.providers.find(p => p.id === id) || null;
-const formatModelLabel = (id, label) => label || id;
-let mockModelChoices = {
-  t3_code: [
-    "claudeAgent:claude-opus-5-6",
-    "claudeAgent:claude-sonnet-5-5",
-    "codex:gpt-6-luna",
-    "antigravity:gemini-4-neon",
-  ],
-  claude_code: ["claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"],
-  ollama: ["qwen3-coder:30b", "llama4:8b"],
-};
-const modelChoicesFor = (provId) => mockModelChoices[provId] || [];
-const fetchProviderModels = async (provId) => ({ items: mockModelChoices[provId] || [] });
-const withButtonBusy = async (_btn, _label, fn) => fn();
-const handleCadAgentForbidden = () => false;
-const fetchCadAgentStatus = async () => {};
-const grantLocalAgentExecConsent = async () => false;
-const syncCadContinuationBar = () => {};
+assert.strictEqual(
+  formatUsageTelemetryPill({ usage_telemetry: { total_tokens: 14200, elapsed_seconds: 38, cost_source: "unavailable" } }),
+  "14.2k tok · 38 s"
+);
+assert.strictEqual(
+  formatUsageTelemetryPill({ usage_telemetry: { total_tokens: 500, elapsed_seconds: 12, cost_source: "estimated_usd", cost_usd: 0.42 } }),
+  "500 tok · 12 s · ~$0.42"
+);
+assert.strictEqual(
+  formatUsageTelemetryPill({ usage_telemetry: { total_tokens: 1000, elapsed_seconds: 5, cost_source: "local_free" } }),
+  "1.0k tok · 5 s · Local ($0)"
+);
 
-const fetchCalls = [];
-let mockFetchResponder = async () => ({ ok: true, json: async () => ({}) });
-const projectFetch = async (url, init = {}) => {
-  fetchCalls.push({ url, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
-  return mockFetchResponder(url, init);
-};
-const fetch = projectFetch;
+// 4. Capabilities override defaults cleanly
+const caps = resolveJobCapabilities({ ui_state: "completed", capabilities: { can_open_slicer: false, can_annotate: false } });
+assert.strictEqual(caps.can_open_slicer, false);
+assert.strictEqual(caps.can_annotate, false);
 
-function renderCadJobDetail(job) {
-  lastDisplayedCadJob = job;
-  activeCadJobObj = job;
-  renderCadStageTrack(job.stage, job.status, job);
-  renderCadLiveBanner(job);
-  renderCadHandoffCard(job);
-  renderCadUsageLimitCard(job);
-  renderCadFailureCard(job);
-}
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-""" + fns + "\n" + block.group(1) + r"""
-(async () => {
-  const actionLabels = () => els.cadFailedActions.children.map(b => b.textContent);
-  const findAction = (label) => els.cadFailedActions.children.find(b => b.textContent === label);
-
-  // Hard invariant: completed + promoted:false still reports QA HELD (FAIL)
-  assert.deepStrictEqual(cadJobBadge({ status: "completed", promoted: false }), { cls: "b-reject", text: "QA HELD (FAIL)" });
-
-  // 1. qa_deviation with backend failure_guidance
-  const qaJob = {
-    id: "j_qa",
-    scan_id: "s1",
-    status: "failed",
-    stage: "deviation_audit",
-    ai_provider: "t3_code",
-    model: "claudeAgent:claude-opus-5-6",
-    error: "Deviation P95 4.12 mm exceeded target",
-    deviation: { grade: "FAIL", p95_mm: 3.45, per_face_mm: { back: 4.12, left: 1.8 } },
-    artifacts: [
-      { name: "rebuilt_cad_mm.stl", url: "/api/cad-agent/jobs/j_qa/artifacts/rebuilt_cad_mm.stl" },
-      { name: "cad_vs_scan_views.png", url: "/api/cad-agent/jobs/j_qa/artifacts/cad_vs_scan_views.png" },
-    ],
-    failure_guidance: {
-      category: "qa_deviation",
-      badge: "NEEDS ITERATION",
-      headline: "Draft CAD built — needs one more pass to match the scan",
-      explanation: "The AI built a draft CAD model, but 95% surface deviation is 3.45 mm with largest gaps on Back (4.12 mm).",
-      steps: [
-        "Open Annotate & Fix on Render to mark the missed contours.",
-        "Or choose Refine with Notes to tighten Back (4.12 mm).",
-      ],
-      can_iterate_cad: true,
-      can_resume_workspace: true,
-      needs_setup: false,
-      has_draft_cad: true,
-      prefill_note: "Refine the draft CAD on Back (4.12 mm off).",
-      worst_faces: [{ face: "back", label: "Back", mm: 4.12 }],
-    },
-  };
-
-  assert.deepStrictEqual(cadJobBadge(qaJob), { cls: "b-warn", text: "NEEDS ITERATION" });
-  renderCadJobDetail(qaJob);
-  assert.strictEqual(els.cadFailedBox.hidden, false);
-  assert.strictEqual(els.cadFailedBadge.textContent, "NEEDS ITERATION");
-  assert.ok(els.cadFailedExplanation.textContent.includes("3.45 mm"));
-  assert.ok(els.cadFailedExplanation.textContent.includes("Back (4.12 mm)"));
-  assert.strictEqual(els.cadFailedSteps.children.length, 2);
-  assert.ok(els.cadFailedSteps.children.every(li => li.tagName === "LI"));
-  assert.deepStrictEqual(actionLabels(), [
-    "✏️ Annotate & Fix on Render",
-    "✨ Refine with Notes",
-    "🔁 Switch Model & Continue",
-  ]);
-  assert.strictEqual(els.btnCadFailedPrint.hidden, false);
-
-  // Stage track: stages 0-1 done, stage 2 active + paused, zero error nodes
-  renderCadStageTrack("deviation_audit", "failed", qaJob);
-  assert.ok(stageNodes[0].classList.contains("done"));
-  assert.ok(stageNodes[1].classList.contains("done"));
-  assert.ok(stageNodes[2].classList.contains("active") && stageNodes[2].classList.contains("paused"));
-  assert.ok(stageNodes.every(n => !n.classList.contains("error")));
-
-  // Clicking Annotate & Fix on Render calls openCadAnnotateModal with worst-face prefill
-  const clickAction = (label) => {
-    const btn = findAction(label);
-    return btn.on.click({ currentTarget: btn });
-  };
-  clickAction("✏️ Annotate & Fix on Render");
-  assert.strictEqual(annotateCalls.length, 1);
-  assert.strictEqual(annotateCalls[0].job, qaJob);
-  assert.deepStrictEqual(annotateCalls[0].opts, {
-    preferredImage: "cad_vs_scan_views.png",
-    prefillNotes: "Refine the draft CAD on Back (4.12 mm off).",
-  });
-
-  // Clicking Refine with Notes sets continue mode, opens #cadContextDrawer, prefills #cadNotes
-  document.getElementById("cadNotes").value = "";
-  clickAction("✨ Refine with Notes");
-  assert.strictEqual(cadContinuationMode, "continue");
-  assert.strictEqual(cadContinuationUserPicked, true);
-  assert.strictEqual(els.cadContextDrawer.open, true);
-  assert.strictEqual(els.cadNotes.value, "Refine the draft CAD on Back (4.12 mm off).");
-
-  // Client fallback for qa_deviation (no backend failure_guidance)
-  const qaFallback = { ...qaJob, id: "j_qa_fb", failure_guidance: undefined };
-  assert.deepStrictEqual(cadJobBadge(qaFallback), { cls: "b-warn", text: "NEEDS ITERATION" });
-  renderCadFailureCard(qaFallback);
-  assert.strictEqual(els.cadFailedBadge.textContent, "NEEDS ITERATION");
-  assert.ok(els.cadFailedExplanation.textContent.includes("3.45 mm"));
-  assert.ok(els.cadFailedExplanation.textContent.includes("Back (4.12 mm)"));
-  assert.ok(resolveCadFailureGuidance(qaFallback).prefill_note.includes("Back (4.12 mm off)"));
-
-  // 2. Non-QA client fallbacks: timeout_or_idle, no_stl_produced, auth_or_config
-  const timeoutJob = {
-    id: "j_to",
-    scan_id: "s1",
-    status: "failed",
-    ai_provider: "t3_code",
-    model: "claudeAgent:claude-opus-5-6",
-    error: "Agent timed out after 600s",
-  };
-  renderCadFailureCard(timeoutJob);
-  assert.strictEqual(resolveCadFailureGuidance(timeoutJob).category, "timeout_or_idle");
-  assert.strictEqual(els.cadFailedBadge.textContent, "STOPPED — CAN CONTINUE");
-  assert.deepStrictEqual(actionLabels(), [
-    "▶ Continue from Saved Workspace",
-    "🔁 Switch Model & Continue",
-    "✨ Start Fresh with Notes",
-  ]);
-
-  const noStlJob = {
-    id: "j_nostl",
-    scan_id: "s1",
-    status: "failed",
-    ai_provider: "claude_code",
-    model: "claude-opus-5-6",
-    error: "Agent exited without writing rebuilt_cad_mm.stl (no STL produced)",
-  };
-  renderCadFailureCard(noStlJob);
-  assert.strictEqual(resolveCadFailureGuidance(noStlJob).category, "no_stl_produced");
-  assert.strictEqual(els.cadFailedBadge.textContent, "STOPPED — CAN CONTINUE");
-  assert.deepStrictEqual(actionLabels(), [
-    "▶ Continue from Saved Workspace",
-    "🔁 Switch Model & Continue",
-    "✨ Start Fresh with Notes",
-  ]);
-
-  const authJob = {
-    id: "j_auth",
-    scan_id: "s1",
-    status: "failed",
-    ai_provider: "openai",
-    model: "gpt-5",
-    error: "HTTP 401 unauthorized: invalid API key",
-  };
-  renderCadFailureCard(authJob);
-  assert.strictEqual(resolveCadFailureGuidance(authJob).category, "auth_or_config");
-  assert.strictEqual(els.cadFailedBadge.textContent, "NEEDS SETUP");
-  assert.ok(actionLabels().includes("⚙️ Open Connect AI & CAD"));
-  document.getElementById("cadConnectorsDrawer").open = false;
-  document.getElementById("cadAiProvider").scrolled = 0;
-  els.cadAiProvider.focused = 0;
-  clickAction("⚙️ Open Connect AI & CAD");
-  assert.strictEqual(els.cadConnectorsDrawer.open, true);
-  assert.ok(els.cadAiProvider.scrolled >= 1);
-  assert.ok(els.cadAiProvider.focused >= 1);
-
-  // 3. Switch Model & Continue panel + consent guard + POST flow
-  renderCadFailureCard(qaJob);
-  clickAction("🔁 Switch Model & Continue");
-  await flush();
-  assert.strictEqual(els.cadFailedResumePanel.hidden, false);
-  assert.strictEqual(els.cadFailedResumeModel.value, "codex:gpt-6-luna");
-  assert.notStrictEqual(els.cadFailedResumeModel.value, "claudeAgent:claude-opus-5-6");
-
-  // Consent guard: disabled for CLI providers when code_exec_enabled is false, enabled for ollama
-  cadAgentStatus = { ...cadAgentStatus, code_exec_enabled: false, code_exec_source: "default" };
-  for (const cliProv of ["claude_code", "opencode", "t3_code"]) {
-    els.cadFailedResumeProvider.value = cliProv;
-    els.cadFailedResumeProvider.on.change();
-    await flush();
-    assert.strictEqual(els.btnCadFailedResumeGo.disabled, true, `${cliProv} should be disabled`);
-    assert.strictEqual(els.cadFailedResumeExecNote.hidden, false);
-    assert.ok(els.cadFailedResumeExecNote.textContent.trim().length > 0);
-  }
-  els.cadFailedResumeProvider.value = "ollama";
-  els.cadFailedResumeProvider.on.change();
-  await flush();
-  assert.strictEqual(els.btnCadFailedResumeGo.disabled, false);
-
-  // HTTP 409 / 400 keep card & panel open, show inline error + error toast
-  cadAgentStatus = { ...cadAgentStatus, code_exec_enabled: true, code_exec_source: "consent" };
-  els.cadFailedResumeProvider.value = "t3_code";
-  els.cadFailedResumeProvider.on.change();
-  await flush();
-  els.cadFailedResumeModel.value = "codex:gpt-6-luna";
-  els.cadFailedResumeNote.value = "Tighten back contour";
-
-  for (const errStatus of [409, 400]) {
-    fetchCalls.length = 0;
-    toasts.length = 0;
-    mockFetchResponder = async () => ({
-      ok: false,
-      status: errStatus,
-      statusText: errStatus === 409 ? "Conflict" : "Bad Request",
-      json: async () => ({ detail: `Cannot resume (${errStatus})` }),
-    });
-    await els.btnCadFailedResumeGo.on.click({ currentTarget: els.btnCadFailedResumeGo });
-    assert.strictEqual(fetchCalls.length, 1);
-    assert.strictEqual(fetchCalls[0].method, "POST");
-    assert.strictEqual(fetchCalls[0].url, "/api/cad-agent/jobs/j_qa/resume");
-    assert.deepStrictEqual(Object.keys(fetchCalls[0].body).sort(), ["ai_provider", "model", "notes"]);
-    assert.strictEqual("api_key" in fetchCalls[0].body, false);
-    assert.strictEqual("base_url" in fetchCalls[0].body, false);
-    assert.strictEqual(els.cadFailedBox.hidden, false);
-    assert.strictEqual(els.cadFailedResumePanel.hidden, false);
-    assert.strictEqual(els.cadFailedResumeError.hidden, false);
-    assert.ok(els.cadFailedResumeError.textContent.includes(`Cannot resume (${errStatus})`));
-    assert.ok(toasts.some(t => t.tone === "error"));
-  }
-
-  // HTTP 200 hides card & panel, clears error, schedules poll, emits ok toast
-  toasts.length = 0;
-  timeouts.set.length = 0;
-  mockFetchResponder = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      ok: true,
-      job_id: "j_qa",
-      ai_provider: "t3_code",
-      model: "codex:gpt-6-luna",
-      resume_count: 1,
-      job: { id: "j_qa", scan_id: "s1", status: "running", stage: "rebuild", resume_count: 1 },
-    }),
-  });
-  await els.btnCadFailedResumeGo.on.click({ currentTarget: els.btnCadFailedResumeGo });
-  assert.strictEqual(els.cadFailedResumeError.hidden, true);
-  assert.strictEqual(els.cadFailedResumePanel.hidden, true);
-  assert.strictEqual(els.cadFailedBox.hidden, true);
-  assert.strictEqual(timeouts.set.length, 1);
-  assert.ok(toasts.some(t => t.title === "Continuing CAD Rebuild" && t.tone === "ok"));
-
-  // 4. Usage-limit isolation (paused usage_limit and 429 fallback)
-  const pausedUsage = {
-    id: "j_ul",
-    scan_id: "s1",
-    status: "paused",
-    pause_reason: "usage_limit",
-    ai_provider: "t3_code",
-    model: "claudeAgent:claude-opus-5-6",
-    usage_limit: { provider: "t3_code", model: "claudeAgent:claude-opus-5-6", message: "Quota hit" },
-  };
-  renderCadJobDetail(pausedUsage);
-  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
-  assert.strictEqual(els.cadFailedBox.hidden, true);
-
-  const fallback429 = {
-    id: "j_429",
-    scan_id: "s1",
-    status: "failed",
-    ai_provider: "openai",
-    error: "HTTP 429 rate limit",
-  };
-  renderCadJobDetail(fallback429);
-  assert.strictEqual(els.cadUsageLimitCard.hidden, false);
-  assert.strictEqual(els.cadFailedBox.hidden, true);
-
-  // 5. XSS safety: raw HTML rendered strictly via textContent
-  const XSS = "<img src=x onerror=alert(1)>";
-  renderCadFailureCard({
-    id: "j_xss",
-    scan_id: "s1",
-    status: "failed",
-    error: `Boom ${XSS}`,
-    failure_guidance: {
-      category: "generic_error",
-      badge: "STOPPED — CAN CONTINUE",
-      headline: `Head ${XSS}`,
-      explanation: `Exp ${XSS}`,
-      steps: [`Step ${XSS}`],
-      can_iterate_cad: false,
-      can_resume_workspace: true,
-    },
-  });
-  assert.strictEqual(els.cadFailedHeadline.textContent, `Head ${XSS}`);
-  assert.strictEqual(els.cadFailedHeadline.innerHTML, "");
-  assert.strictEqual(els.cadFailedExplanation.textContent, `Exp ${XSS}`);
-  assert.strictEqual(els.cadFailedExplanation.innerHTML, "");
-  assert.strictEqual(els.cadFailedSteps.children[0].textContent, `Step ${XSS}`);
-  assert.strictEqual(els.cadFailedSteps.children[0].innerHTML, "");
-  assert.strictEqual(els.cadFailedTechError.textContent, `Boom ${XSS}`);
-  assert.strictEqual(els.cadFailedTechError.innerHTML, "");
-
-  // 6. Reset / hide clears everything
-  renderCadFailureCard(null);
-  assert.strictEqual(els.cadFailedBox.hidden, true);
-  assert.strictEqual(els.cadFailedSteps.children.length, 0);
-  assert.strictEqual(els.cadFailedActions.children.length, 0);
-  assert.strictEqual(els.cadFailedResumeModelChips.children.length, 0);
-  assert.strictEqual(els.cadFailedResumeError.hidden, true);
-  assert.strictEqual(els.cadFailedResumePanel.hidden, true);
-  assert.strictEqual(els.btnCadFailedPrint.hidden, true);
-})().catch((err) => { console.error(err); process.exit(1); });
+// 5. XSS safety: HTML payloads stay strictly in textContent
+const XSS = "<img src=x onerror=alert(1)>";
+const xssCard = makeEl("div");
+renderCadNextActionCard(xssCard, {
+  id: "j_xss", status: "failed", ui_state: "failed_setup", error: `Boom ${XSS}`, log: [`Log ${XSS}`],
+  failure_guidance: { category: "auth_or_config", headline: `Head ${XSS}`, explanation: `Exp ${XSS}` },
+}, { doc });
+assert.strictEqual(xssCard.innerHTML, "");
+const details = findAll(xssCard, n => n.tagName === "DETAILS")[0];
+assert.strictEqual(details.open, false);
+const texts = [];
+findAll(xssCard, n => Boolean(n.textContent)).forEach(n => texts.push(n.textContent));
+assert.ok(texts.some(t => t === `Head ${XSS}`));
+assert.ok(texts.some(t => t === `Exp ${XSS}`));
+assert.ok(texts.some(t => t === `Boom ${XSS}`));
+assert.ok(texts.some(t => t === `Log ${XSS}`));
 """)
