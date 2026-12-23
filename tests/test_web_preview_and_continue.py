@@ -7,7 +7,6 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import httpx
@@ -21,28 +20,36 @@ from backend.server import SCANS_DIR, app
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "frontend" / "index.html"
+JS_DIR = ROOT / "frontend" / "assets" / "js"
+APP_JS = JS_DIR / "app.js"
+CAD_CONTEXT_JS = JS_DIR / "cad_context.js"
 
 
-def _extract_js_function(html: str, fn_name: str) -> str:
-    m = re.search(rf"(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", html)
+def _read_frontend_js() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(JS_DIR.glob("*.js")))
+
+
+def _extract_js_function(source: str, fn_name: str) -> str:
+    m = re.search(rf"(?:export\s+)?(?:async\s+)?function\s+{re.escape(fn_name)}\s*\([^)]*\)\s*\{{", source)
     assert m is not None, f"Missing JS function {fn_name}()"
     depth = 0
-    for idx in range(m.end() - 1, len(html)):
-        ch = html[idx]
+    for idx in range(m.end() - 1, len(source)):
+        ch = source[idx]
         if ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return html[m.start() : idx + 1]
+                return source[m.start() : idx + 1]
     raise AssertionError(f"Unclosed JS function {fn_name}()")
 
 
-def _run_node(js: str) -> None:
+def _run_node(js: str, *, esm: bool = False) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    res = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=False)
+    cmd = [node, "--input-type=module", "-e", js] if esm else [node, "-e", js]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
 
 
@@ -282,6 +289,7 @@ def test_extension_and_pipeline_artifact_routes_inline_safety(monkeypatch: pytes
 
 def test_frontend_preview_modal_and_continuation_markup_and_node_syntax() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
+    js_src = _read_frontend_js()
 
     # 1. #filePreviewModal exists with accessible modal markup
     for eid in (
@@ -338,29 +346,25 @@ def test_frontend_preview_modal_and_continuation_markup_and_node_syntax() -> Non
         "handleCadClearAndStartFresh",
     )
     for fn_name in new_fns:
-        src = _extract_js_function(html, fn_name)
+        src = _extract_js_function(js_src, fn_name)
         assert ".innerHTML" not in src, f"Forbidden .innerHTML found in {fn_name}()"
 
-    # 4. Inline <script type="module"> parses cleanly via `node --check`
+    # 4. External ES modules under frontend/assets/js/ parse cleanly via `node --check`
+    assert '<script type="module" src="/assets/js/app.js' in html
     node = shutil.which("node")
     if node:
-        m = re.search(r'<script type="module">(.*?)</script>', html, re.DOTALL)
-        assert m is not None, "Missing inline module script"
-        with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False, encoding="utf-8") as tmp:
-            tmp.write(m.group(1))
-            tmp_path = Path(tmp.name)
-        try:
-            res = subprocess.run([node, "--check", str(tmp_path)], capture_output=True, text=True, timeout=30, check=False)
-            assert res.returncode == 0, res.stderr
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        js_files = sorted(JS_DIR.glob("*.js"))
+        assert js_files, "No ES module files found under frontend/assets/js/"
+        for js_path in js_files:
+            res = subprocess.run([node, "--check", str(js_path)], capture_output=True, text=True, timeout=30, check=False)
+            assert res.returncode == 0, f"{js_path.name}: {res.stderr}"
 
 
 def test_frontend_preview_modal_and_continuation_behavior_in_node() -> None:
-    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
 
     preview_fns = [
-        _extract_js_function(html, name)
+        _extract_js_function(app_js, name)
         for name in (
             "getArtifactExtension",
             "getArtifactDisplayName",
@@ -379,15 +383,28 @@ def test_frontend_preview_modal_and_continuation_behavior_in_node() -> None:
     ]
 
     cad_block_match = re.search(
-        r"    const CAD_GOAL_HINTS = \{.*?document\.getElementById\(\"btnRunCadAgent\"\)\.addEventListener\(.*?\n    \}\)\);\n",
-        html,
+        r'    let cadContextGoal = "exact_replica";.*?document\.getElementById\("btnRunCadAgent"\)\.addEventListener\(.*?\n    \}\)\);\n',
+        app_js,
         re.S,
     )
     assert cad_block_match is not None
 
+    cad_context_uri = CAD_CONTEXT_JS.resolve().as_uri()
+
     _run_node(
-        r"""
-const assert = require("assert");
+        f"""
+import assert from "node:assert";
+import {{
+  CAD_GOAL_HINTS,
+  CAD_FEATURE_FLAG_LABELS,
+  CAD_MAX_MEASUREMENTS,
+  CAD_FACE_SPECS,
+  getCadContinuationTarget as getCadContinuationTargetCore,
+  isCadJobRevisable,
+  buildMissedFacePrompt,
+}} from {json.dumps(cad_context_uri)};
+"""
+        + r"""
 
 function makeClassList() {
   const set = new Set();
@@ -509,6 +526,8 @@ const filePreviewState = { reqId: 0, objectUrls: [], rawUrl: "", filename: "" };
 let activeTab = "extensions";
 let currentSession = { id: "scan_1" };
 let activeCadJobObj = null;
+const cadAgentStatus = null;
+const cadJobStlUrl = () => null;
 const selectedCadAdapter = "solidcraft";
 const openedModals = [];
 const closedModals = [];
@@ -682,5 +701,6 @@ const projectFetch = async (url, init) => {
   assert.strictEqual(els.cadMaxAttempts.value, "8");
   assert.strictEqual(els.cadContinuationBar.hidden, true);
 })().catch((err) => { console.error(err); process.exit(1); });
-"""
+""",
+        esm=True,
     )

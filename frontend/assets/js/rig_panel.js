@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * Rig panel helpers, stitch summaries, USB transport status metadata, and
+ * Paired Devices management including the per-device `allow_cad_exec` capability toggle.
+ * Strictly zero innerHTML for untrusted/API strings.
+ */
+
+import { escHtml, showToast } from "./dom.js";
+
+export const STITCH_METHOD_LABELS = {
+  screened_poisson_blend: "Seamless 360° Blend",
+  manifold3d_boolean_union: "Exact Union",
+  concat_repaired: "Merged and repaired",
+};
+
+const isNum = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+
+export function stitchSummary(st) {
+  const parts = [`Stitched · ${STITCH_METHOD_LABELS[st.merge_method] || "Merged"}`];
+  if (isNum(st.icp_rms_mm)) parts.push(`ICP RMS ±${st.icp_rms_mm} mm`);
+  if (isNum(st.p90_error_mm)) parts.push(`p90 ${st.p90_error_mm} mm`);
+  if (st.fit_quality) parts.push(`fit ${st.fit_quality}`);
+  if (isNum(st.scale_factor) && Math.abs(Number(st.scale_factor) - 1) >= 0.002) {
+    parts.push(`Scale ${Number(st.scale_factor).toFixed(3)}×`);
+  }
+  const strays = Number(st.stray_components_removed) || 0;
+  if (strays > 0) parts.push(`${strays} stray piece${strays === 1 ? "" : "s"} removed`);
+  const d = st.dimensions_mm;
+  if (d && isNum(d.x) && isNum(d.y) && isNum(d.z)) parts.push(`${d.x}×${d.y}×${d.z} mm`);
+  parts.push(st.is_watertight ? "Watertight" : "Open");
+  const warnings = st.fit_warning && Array.isArray(st.warnings) ? st.warnings.filter(Boolean) : [];
+  const warning = st.fit_warning
+    ? `⚠ ${warnings.length ? warnings.join(" ") : "The halves may not line up well. Check the model before printing."}`
+    : "";
+  return { text: parts.join(" · "), warning };
+}
+
+export function getUsbStatusMeta(info) {
+  if (info?.usb_ip) {
+    return {
+      badgeCls: "badge b-pass",
+      badgeText: "USB-C Detected ✓",
+      waiting: false,
+      tipHtml: `<b>USB-C Direct Active (${escHtml(info.usb_ip)}):</b> Zero-router tethered link ready. Scan QR or open this URL in iOS Safari.`,
+    };
+  }
+  if (info?.usb_device_connected) {
+    return {
+      badgeCls: "badge b-warn",
+      badgeText: "Plugged in — tap Trust (or Hotspot)",
+      waiting: true,
+      tipHtml: `<b>iPhone detected over USB-C — waiting for link-local address:</b><br>Just plug in USB-C + tap <b>Trust</b> on your iPhone (Personal Hotspot optional), then tap <b>↻</b>.`,
+    };
+  }
+  return {
+    badgeCls: "badge b-muted",
+    badgeText: "No USB-C",
+    waiting: true,
+    tipHtml: `<b>USB-C Direct Setup (Zero Wi-Fi):</b><br>Just plug in USB-C + tap <b>Trust</b> on your iPhone (Personal Hotspot optional).`,
+  };
+}
+
+/** Build the exact PATCH payload for `/api/pairing/devices/{device_id}/capabilities`. */
+export function buildCapabilitiesPatch(allowCadExec) {
+  return { allow_cad_exec: Boolean(allowCadExec) };
+}
+
+/**
+ * Send `PATCH /api/pairing/devices/{device_id}/capabilities` with `{"allow_cad_exec": true|false}`.
+ * Handles 401/403/network errors calmly without throwing.
+ */
+export async function togglePairedDeviceCapability({
+  deviceId,
+  allowCadExec,
+  fetcher = (...args) => fetch(...args),
+}) {
+  const id = String(deviceId || "").trim();
+  if (!id) return { ok: false, status: 400, error: "Missing device_id" };
+  try {
+    const res = await fetcher(`/api/pairing/devices/${encodeURIComponent(id)}/capabilities`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildCapabilitiesPatch(allowCadExec)),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText || `HTTP ${res.status}` }));
+      const msg =
+        res.status === 401 || res.status === 403
+          ? "Master sign-in required to change paired-device capabilities."
+          : String(err?.detail || res.statusText || `HTTP ${res.status}`);
+      return { ok: false, status: res.status, error: msg };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      status: res.status,
+      allow_cad_exec: Boolean(data?.capabilities?.allow_cad_exec ?? allowCadExec),
+      data,
+    };
+  } catch (err) {
+    return { ok: false, status: 0, error: String(err?.message || "Network error updating device capability.") };
+  }
+}
+
+/**
+ * Render Paired Devices list strictly with createElement + textContent.
+ * Each device gets an accessible `Allow CAD runs` checkbox wired to
+ * `PATCH /api/pairing/devices/{device_id}/capabilities`, reverting on 401/403/error.
+ */
+export function renderPairedDevicesList(
+  container,
+  devices,
+  {
+    fetcher = (...args) => fetch(...args),
+    toastFn = showToast,
+    onRevoked = null,
+    onCapabilityChanged = null,
+  } = {}
+) {
+  if (!container) return;
+  const list = Array.isArray(devices) ? devices : [];
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "paired-devices-empty";
+    empty.style.cssText = "font-size:11.5px;color:var(--muted);";
+    empty.textContent = "No paired devices yet. Scan the 1-scan QR code from your iPhone to pair.";
+    container.replaceChildren(empty);
+    return;
+  }
+
+  const rows = list.map((dev) => {
+    const deviceId = String(dev?.device_id || "");
+    const deviceName = String(dev?.device_name || "Paired iPhone");
+    const createdAt = typeof dev?.created_at === "string" ? dev.created_at : "";
+    const allowCad = dev?.allow_cad_exec !== false;
+
+    const row = document.createElement("div");
+    row.className = "paired-device-row";
+    row.dataset.deviceId = deviceId;
+
+    const meta = document.createElement("div");
+    meta.className = "paired-device-meta";
+    const nameEl = document.createElement("div");
+    nameEl.className = "paired-device-name";
+    nameEl.textContent = deviceName;
+    meta.appendChild(nameEl);
+
+    if (createdAt) {
+      const subEl = document.createElement("div");
+      subEl.className = "paired-device-sub";
+      subEl.textContent = `Paired ${createdAt}`;
+      meta.appendChild(subEl);
+    }
+
+    const controls = document.createElement("div");
+    controls.className = "paired-device-controls";
+
+    const label = document.createElement("label");
+    label.className = "check-pill paired-cad-exec-toggle";
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.className = "paired-cad-exec-checkbox";
+    chk.checked = allowCad;
+    chk.setAttribute("role", "switch");
+    chk.setAttribute("aria-checked", allowCad ? "true" : "false");
+    chk.setAttribute("aria-label", `Allow CAD runs for ${deviceName}`);
+    const lblText = document.createElement("span");
+    lblText.textContent = "Allow CAD runs";
+    label.appendChild(chk);
+    label.appendChild(lblText);
+
+    chk.addEventListener("change", async () => {
+      const nextVal = Boolean(chk.checked);
+      const prevVal = !nextVal;
+      chk.disabled = true;
+      const result = await togglePairedDeviceCapability({ deviceId, allowCadExec: nextVal, fetcher });
+      chk.disabled = false;
+      if (!result.ok) {
+        chk.checked = prevVal;
+        chk.setAttribute("aria-checked", prevVal ? "true" : "false");
+        toastFn("Could not update device", result.error || "Permission denied.", "warn");
+        return;
+      }
+      chk.checked = result.allow_cad_exec;
+      chk.setAttribute("aria-checked", result.allow_cad_exec ? "true" : "false");
+      toastFn(
+        "Device updated",
+        `${deviceName}: Allow CAD runs ${result.allow_cad_exec ? "enabled" : "disabled"}.`,
+        "ok"
+      );
+      if (typeof onCapabilityChanged === "function") onCapabilityChanged(deviceId, result.allow_cad_exec);
+    });
+
+    const revokeBtn = document.createElement("button");
+    revokeBtn.type = "button";
+    revokeBtn.className = "sm ghost paired-device-revoke";
+    revokeBtn.textContent = "Revoke";
+    revokeBtn.setAttribute("aria-label", `Revoke ${deviceName}`);
+    revokeBtn.addEventListener("click", async () => {
+      revokeBtn.disabled = true;
+      try {
+        const res = await fetcher(`/api/auth/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+        if (!res.ok) {
+          const msg =
+            res.status === 401 || res.status === 403
+              ? "Master sign-in required to revoke a paired device."
+              : `HTTP ${res.status}`;
+          toastFn("Could not revoke device", msg, "warn");
+          revokeBtn.disabled = false;
+          return;
+        }
+        toastFn("Device revoked", `${deviceName} was signed out.`, "ok");
+        if (typeof onRevoked === "function") onRevoked(deviceId);
+        else row.remove();
+      } catch (err) {
+        toastFn("Could not revoke device", String(err?.message || "Network error"), "error");
+        revokeBtn.disabled = false;
+      }
+    });
+
+    controls.appendChild(label);
+    controls.appendChild(revokeBtn);
+    row.appendChild(meta);
+    row.appendChild(controls);
+    return row;
+  });
+
+  container.replaceChildren(...rows);
+}
+
+/** Fetch paired devices from `GET /api/auth/devices` and render them into `container`. */
+export async function fetchPairedDevices(container, opts = {}) {
+  if (!container) return { ok: false, devices: [] };
+  const fetcher = opts.fetcher || ((...args) => fetch(...args));
+  try {
+    const res = await fetcher("/api/auth/devices");
+    if (res.status === 401 || res.status === 403) {
+      const note = document.createElement("div");
+      note.style.cssText = "font-size:11.5px;color:var(--muted);";
+      note.textContent = "Sign in with the Studio API token above to manage paired devices and CAD permissions.";
+      container.replaceChildren(note);
+      return { ok: false, status: res.status, devices: [] };
+    }
+    if (!res.ok) return { ok: false, status: res.status, devices: [] };
+    const data = await res.json();
+    const devices = Array.isArray(data?.devices) ? data.devices : [];
+    renderPairedDevicesList(container, devices, opts);
+    return { ok: true, status: 200, devices };
+  } catch (_) {
+    return { ok: false, status: 0, devices: [] };
+  }
+}

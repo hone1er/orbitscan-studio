@@ -41,7 +41,12 @@ def _import_map(html: str) -> dict[str, str]:
 
 def _page_imports(html: str) -> set[str]:
     scripts = re.findall(r"<script(?![^>]*importmap)[^>]*>(.*?)</script>", html, re.S)
-    return {spec for body in scripts for spec in _IMPORT.findall(body)}
+    inline_specs = {spec for body in scripts for spec in _IMPORT.findall(body)}
+    module_srcs = {
+        src.split("?", 1)[0]
+        for src in re.findall(r'<script\b[^>]*type=["\']module["\'][^>]*\bsrc=["\']([^"\']+)["\']', html, re.I)
+    }
+    return inline_specs | module_srcs
 
 
 def _resolve(spec: str, imports: dict[str, str], base_url: str = "/") -> str:
@@ -95,13 +100,16 @@ def test_three_modules_and_their_own_imports_are_all_bundled() -> None:
     html = _page("index.html")
     assert html.index('type="importmap"') < html.index('type="module"'), "the import map must come first"
     urls = _loaded_urls(html)
-    assert urls == {
+    vendor_urls = {u for u in urls if u.startswith(VENDOR_URL)}
+    assert vendor_urls == {
         VENDOR_URL + "three.module.min.js",
         VENDOR_URL + "addons/controls/OrbitControls.js",
         VENDOR_URL + "addons/loaders/STLLoader.js",
     }
     on_disk = {VENDOR_URL + p.relative_to(VENDOR).as_posix() for p in VENDOR.rglob("*.js")}
-    assert on_disk == urls, "do not ship three.js files the page never loads"
+    assert on_disk == vendor_urls, "do not ship three.js files the page never loads"
+    js_urls = {u for u in urls if u.startswith("/assets/js/")}
+    assert "/assets/js/app.js" in js_urls and "/assets/js/viewport3d.js" in js_urls
 
 
 def test_server_serves_every_bundled_module_as_javascript(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,7 +141,10 @@ def test_bundled_three_runs_with_no_network(tmp_path: Path) -> None:
     (package / "package.json").write_text(
         json.dumps({"type": "module", "exports": {".": "./three.module.min.js", "./addons/*": "./addons/*"}})
     )
-    used = sorted(set(re.findall(r"\bTHREE\.([A-Z]\w+)", _page("index.html"))))
+    js_sources = [_page("index.html")] + [
+        p.read_text(encoding="utf-8") for p in sorted((FRONTEND / "assets" / "js").glob("*.js"))
+    ]
+    used = sorted(set(re.findall(r"\bTHREE\.([A-Z]\w+)", "\n".join(js_sources))))
     assert "WebGLRenderer" in used
     script = tmp_path / "check.mjs"
     script.write_text(

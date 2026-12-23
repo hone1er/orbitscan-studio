@@ -21,7 +21,17 @@ from backend import notifier, server
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "frontend" / "index.html"
+JS_DIR = ROOT / "frontend" / "assets" / "js"
 PHONE_HTML = ROOT / "frontend" / "phone.html"
+
+
+def _read_studio_frontend() -> str:
+    return "\n".join(
+        [
+            INDEX_HTML.read_text(encoding="utf-8"),
+            *(p.read_text(encoding="utf-8") for p in sorted(JS_DIR.glob("*.js"))),
+        ]
+    )
 
 
 def test_onboarding_order_connect_iphone_last_and_modes() -> None:
@@ -99,7 +109,7 @@ def test_select_chevron_padding_and_visual_polish_css() -> None:
 
 
 def test_mac_vs_iphone_role_badges_bg_reassurance_and_rescale_ui() -> None:
-    idx = INDEX_HTML.read_text(encoding="utf-8")
+    idx = _read_studio_frontend()
     phone = PHONE_HTML.read_text(encoding="utf-8")
 
     # Crisp visual role badges across desktop and mobile

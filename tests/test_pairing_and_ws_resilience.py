@@ -876,6 +876,8 @@ def test_frontend_phone_keepalive_and_bench_qr_never_attaches_pair_code() -> Non
     repo = Path(__file__).resolve().parent.parent
     phone_html = (repo / "frontend" / "phone.html").read_text(encoding="utf-8")
     index_html = (repo / "frontend" / "index.html").read_text(encoding="utf-8")
+    js_files = sorted((repo / "frontend" / "assets" / "js").glob("*.js"))
+    studio_src = index_html + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in js_files)
 
     # phone.html has stable per-tab instance_id, 8s heartbeat, 24s silence watchdog, and visibility/pageshow/online probe
     assert "orbitscan_phone_instance_id" in phone_html
@@ -890,15 +892,18 @@ def test_frontend_phone_keepalive_and_bench_qr_never_attaches_pair_code() -> Non
     assert "history.replaceState" in phone_html
     assert "/api/auth/pair-exchange" in phone_html
 
-    # index.html uses server-side /api/qr?pair=1 (never leaking pair_code in query string!) and never touches /api/bench-qr
-    assert "pair=1&nonce=" in index_html
-    assert "pair_code=" not in index_html
-    assert "1-scan pairing active (2 min)" in index_html
-    assert "/api/bench-qr?transport=" in index_html
-    assert "bench-qr?" in index_html and "bench-qr?transport=${encodeURIComponent(activeTransport)}`" in index_html
+    # Studio uses server-side /api/qr?pair=1 (never leaking pair_code in query string!) and never touches /api/bench-qr
+    assert "pair=1&nonce=" in studio_src
+    assert "pair_code=" not in studio_src
+    assert "1-scan pairing active (2 min)" in studio_src
+    assert "/api/bench-qr?transport=" in studio_src
+    assert "bench-qr?" in studio_src and "bench-qr?transport=${encodeURIComponent(activeTransport)}`" in studio_src
 
     node = shutil.which("node")
     if node:
+        for mod_path in js_files:
+            res = subprocess.run([node, "--check", str(mod_path)], capture_output=True, text=True, check=False)
+            assert res.returncode == 0, f"{mod_path.name} JS syntax error: {res.stderr}"
         for fname in ("frontend/phone.html", "frontend/index.html"):
             import json
             import re
