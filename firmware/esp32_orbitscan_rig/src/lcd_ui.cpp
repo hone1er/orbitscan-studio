@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "lcd_ui.h"
+
+#include <Wire.h>
+#include <math.h>
+#include <string.h>
+
+#include "config.h"
+#include "motion_controller.h"
+#include "safety_interlocks.h"
+
+// Standard HD44780 4-bit backpack pinout: P0=RS, P1=RW, P2=E, P3=BL, P4..P7=D4..D7
+static constexpr uint8_t LCD_BIT_RS = 0x01;
+static constexpr uint8_t LCD_BIT_EN = 0x04;
+static constexpr uint8_t LCD_BIT_BL = 0x08;
+
+static bool          g_lcdDetected = false;
+static uint8_t       g_lcdAddr = 0x00;
+static bool          g_lcdBacklight = true;
+static bool          g_lcdDisplayedBacklight = true;
+static char          g_lcdDesired[2][17] = {"                ", "                "};
+static char          g_lcdDisplayed[2][17] = {"", ""};
+static bool          g_lcdDirty = false;
+static unsigned long g_lcdLastWriteMs = 0UL;
+
+static bool          g_lcdOverrideActive = false;
+static bool          g_lcdOverrideHasExpiry = false;
+static unsigned long g_lcdOverrideUntilMs = 0UL;
+static bool          g_lcdOverrideBacklight = true;
+static char          g_lcdOverrideLines[2][17] = {"                ", "                "};
+
+static bool          g_lcdBannerActive = false;
+static unsigned long g_lcdBannerUntilMs = 0UL;
+static char          g_lcdBannerLines[2][17] = {"                ", "                "};
+
+static bool probeI2cAddress(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return (Wire.endTransmission() == 0);
+}
+
+static void lcdExpanderWrite(uint8_t data) {
+  if (!g_lcdDetected) return;
+  uint8_t bl = g_lcdBacklight ? LCD_BIT_BL : 0x00;
+  Wire.beginTransmission(g_lcdAddr);
+  Wire.write(data | bl);
+  Wire.endTransmission();
+}
+
+static void lcdPulseEnable(uint8_t data) {
+  lcdExpanderWrite(data | LCD_BIT_EN);
+  delayMicroseconds(1);
+  lcdExpanderWrite(data & static_cast<uint8_t>(~LCD_BIT_EN));
+  delayMicroseconds(50);
+}
+
+static void lcdWrite4Bits(uint8_t nibbleWithCtrl) {
+  lcdExpanderWrite(nibbleWithCtrl);
+  lcdPulseEnable(nibbleWithCtrl);
+}
+
+static void lcdSend(uint8_t value, uint8_t mode) {
+  uint8_t highNibble = static_cast<uint8_t>(value & 0xF0) | mode;
+  uint8_t lowNibble = static_cast<uint8_t>((value << 4) & 0xF0) | mode;
+  lcdWrite4Bits(highNibble);
+  lcdWrite4Bits(lowNibble);
+}
+
+static void lcdCommand(uint8_t cmd) {
+  lcdSend(cmd, 0x00);
+}
+
+static void lcdWriteChar(char ch) {
+  lcdSend(static_cast<uint8_t>(ch), LCD_BIT_RS);
+}
+
+static void lcdSetDesired(const char* line1, const char* line2, bool backlight) {
+  char clean1[17];
+  char clean2[17];
+  orbitscan::sanitizeLcdLinePure(line1, clean1);
+  orbitscan::sanitizeLcdLinePure(line2, clean2);
+  if (strcmp(clean1, g_lcdDesired[0]) != 0 ||
+      strcmp(clean2, g_lcdDesired[1]) != 0 ||
+      backlight != g_lcdBacklight) {
+    memcpy(g_lcdDesired[0], clean1, 17);
+    memcpy(g_lcdDesired[1], clean2, 17);
+    g_lcdBacklight = backlight;
+    g_lcdDirty = true;
+  }
+}
+
+static void lcdFlushNow() {
+  if (!g_lcdDetected) return;
+  bool row0Changed = (strcmp(g_lcdDesired[0], g_lcdDisplayed[0]) != 0);
+  bool row1Changed = (strcmp(g_lcdDesired[1], g_lcdDisplayed[1]) != 0);
+  bool blChanged = (g_lcdBacklight != g_lcdDisplayedBacklight);
+
+  if (row0Changed) {
+    lcdCommand(0x80);
+    for (int i = 0; i < 16; i++) {
+      lcdWriteChar(g_lcdDesired[0][i]);
+    }
+    memcpy(g_lcdDisplayed[0], g_lcdDesired[0], 17);
+  }
+  if (row1Changed) {
+    lcdCommand(0xC0);
+    for (int i = 0; i < 16; i++) {
+      lcdWriteChar(g_lcdDesired[1][i]);
+    }
+    memcpy(g_lcdDisplayed[1], g_lcdDesired[1], 17);
+  }
+  if (blChanged && !row0Changed && !row1Changed) {
+    lcdExpanderWrite(0x00);
+  }
+  g_lcdDisplayedBacklight = g_lcdBacklight;
+  g_lcdDirty = false;
+  g_lcdLastWriteMs = millis();
+}
+
+void lcdShowImmediate(const char* line1, const char* line2) {
+  // Only flush immediately when no stepper/homing motion is active!
+  if (!g_lcdDetected || isMotionActive()) return;
+  lcdSetDesired(line1, line2, true);
+  if (g_lcdDirty) {
+    lcdFlushNow();
+  }
+}
+
+void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durationMs, bool clearOverride) {
+  if (clearOverride) {
+    g_lcdOverrideActive = false;
+    g_lcdOverrideHasExpiry = false;
+  }
+  orbitscan::sanitizeLcdLinePure(line1, g_lcdBannerLines[0]);
+  orbitscan::sanitizeLcdLinePure(line2, g_lcdBannerLines[1]);
+  g_lcdBannerActive = true;
+  g_lcdBannerUntilMs = millis() + durationMs;
+  g_lcdDirty = true;
+}
+
+void lcdSetOverride(const char* rawLine1,
+                    const char* rawLine2,
+                    bool backlight,
+                    float ttlSec,
+                    char clean1Out[17],
+                    char clean2Out[17]) {
+  float clampedTtl = 0.0f;
+  if (isfinite(ttlSec) && ttlSec > 0.0f) {
+    clampedTtl = constrain(ttlSec, 0.0f, LCD_OVERRIDE_TTL_MAX_S);
+  }
+  orbitscan::sanitizeLcdLinePure(rawLine1, clean1Out);
+  orbitscan::sanitizeLcdLinePure(rawLine2, clean2Out);
+
+  memcpy(g_lcdOverrideLines[0], clean1Out, 17);
+  memcpy(g_lcdOverrideLines[1], clean2Out, 17);
+  g_lcdOverrideBacklight = backlight;
+  g_lcdOverrideActive = true;
+  g_lcdOverrideHasExpiry = (clampedTtl > 0.0f);
+  g_lcdOverrideUntilMs = millis() + static_cast<unsigned long>(clampedTtl * 1000.0f);
+  g_lcdBannerActive = false;
+  g_lcdDirty = true;
+}
+
+void lcdInit(const char* bootTitle) {
+  g_lcdDetected = false;
+  g_lcdAddr = 0x00;
+
+  Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL);
+  Wire.setClock(100000);
+  Wire.setTimeOut(20);  // Short timeout so a loose SDA/SCL wire never stalls setup() or loop()
+
+  if (probeI2cAddress(LCD_I2C_ADDR_PCF8574A)) {
+    g_lcdAddr = LCD_I2C_ADDR_PCF8574A;
+    g_lcdDetected = true;
+  } else if (probeI2cAddress(LCD_I2C_ADDR_PCF8574)) {
+    g_lcdAddr = LCD_I2C_ADDR_PCF8574;
+    g_lcdDetected = true;
+  }
+
+  if (!g_lcdDetected) {
+    Serial.printf("[LCD] No 1602 I2C display detected on SDA=GPIO%d, SCL=GPIO%d (probed 0x3F, 0x27).\n",
+                  PIN_LCD_SDA, PIN_LCD_SCL);
+    return;
+  }
+
+  g_lcdBacklight = true;
+  g_lcdDisplayedBacklight = true;
+  g_lcdDisplayed[0][0] = '\0';
+  g_lcdDisplayed[1][0] = '\0';
+
+  // Standard HD44780 4-bit initialization sequence
+  delay(40);
+  lcdExpanderWrite(0x00);
+  delay(10);
+  lcdWrite4Bits(0x30);
+  delayMicroseconds(4500);
+  lcdWrite4Bits(0x30);
+  delayMicroseconds(4500);
+  lcdWrite4Bits(0x30);
+  delayMicroseconds(150);
+  lcdWrite4Bits(0x20);  // Switch to 4-bit bus mode
+
+  lcdCommand(0x28);  // 4-bit, 2 lines, 5x8 font
+  lcdCommand(0x0C);  // Display ON, cursor OFF, blink OFF
+  lcdCommand(0x01);  // Clear display
+  delay(2);
+  lcdCommand(0x06);  // Entry mode: increment, no display shift
+
+  Serial.printf("[LCD] Detected 1602 I2C display at 0x%02X (SDA=GPIO%d, SCL=GPIO%d).\n",
+                (unsigned int)g_lcdAddr, PIN_LCD_SDA, PIN_LCD_SCL);
+
+  char line2[17];
+  snprintf(line2, sizeof(line2), "Booting v%s", FW_VERSION);
+  const char* title = (bootTitle != nullptr && bootTitle[0] != '\0') ? bootTitle : "OrbitScan Rig";
+  lcdShowImmediate(title, line2);
+}
+
+static void lcdComposeLocalState(bool apMode,
+                                 bool wifiConnected,
+                                 const char* ipStr,
+                                 const char* wifiSsid,
+                                 char line1[17],
+                                 char line2[17]) {
+  if (apMode) {
+    orbitscan::sanitizeLcdLinePure("OrbitScan-Rig", line1);
+    orbitscan::sanitizeLcdLinePure(ipStr, line2);
+    return;
+  }
+  if (!wifiConnected) {
+    orbitscan::sanitizeLcdLinePure("Wi-Fi Retrying..", line1);
+    const char* ssidLabel = (wifiSsid != nullptr && wifiSsid[0] != '\0') ? wifiSsid : "Check Router";
+    orbitscan::sanitizeLcdLinePure(ssidLabel, line2);
+    return;
+  }
+  orbitscan::sanitizeLcdLinePure(ipStr, line1);
+  orbitscan::sanitizeLcdLinePure("Tap Btn: Start", line2);
+}
+
+void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
+  // Zero I2C writes when no display is attached, AND never write I2C while any stepper/homing is active!
+  if (!g_lcdDetected || isMotionActive()) return;
+
+  unsigned long now = millis();
+  if (g_lcdBannerActive && (long)(now - g_lcdBannerUntilMs) >= 0) {
+    g_lcdBannerActive = false;
+    g_lcdDirty = true;
+  }
+  if (g_lcdOverrideActive && g_lcdOverrideHasExpiry && (long)(now - g_lcdOverrideUntilMs) >= 0) {
+    g_lcdOverrideActive = false;
+    g_lcdOverrideHasExpiry = false;
+    g_lcdDirty = true;
+  }
+
+  if (g_lcdBannerActive) {
+    lcdSetDesired(g_lcdBannerLines[0], g_lcdBannerLines[1], true);
+  } else if (g_lcdOverrideActive) {
+    lcdSetDesired(g_lcdOverrideLines[0], g_lcdOverrideLines[1], g_lcdOverrideBacklight);
+  } else {
+    char l1[17];
+    char l2[17];
+    lcdComposeLocalState(apMode, wifiConnected, ipStr, wifiSsid, l1, l2);
+    lcdSetDesired(l1, l2, true);
+  }
+
+  if (!g_lcdDirty) return;
+  if ((unsigned long)(now - g_lcdLastWriteMs) < LCD_MIN_UPDATE_MS) return;
+  lcdFlushNow();
+}
+
+bool lcdIsDetected() { return g_lcdDetected; }
+uint8_t lcdAddress() { return g_lcdAddr; }
+bool lcdIsOverrideActive() { return g_lcdOverrideActive; }
+bool lcdOverrideHasExpiry() { return g_lcdOverrideHasExpiry; }
+unsigned long lcdLastWriteMs() { return g_lcdLastWriteMs; }
