@@ -205,16 +205,56 @@ def test_camera_azimuth_ccw_to_cw_radar_mapping_and_wraparound() -> None:
     assert sum(radar["rings"]["all"]) == 3
 
 
-def test_parse_frame_meta_current_contract_and_known_gravity_drop() -> None:
-    """Verify scalar telemetry fields survive `_parse_frame_meta` and track known list-drop behavior."""
-    sample_motion = CANONICAL_IOS_FIXTURES[0]["depth_meta"]
+@pytest.mark.parametrize("case", CANONICAL_IOS_FIXTURES, ids=lambda c: c["name"])
+def test_parse_frame_meta_preserves_valid_gravity_vector(case: Dict[str, Any]) -> None:
+    """Verify scalar telemetry fields and finite 3-float motion_meta.gravity survive `_parse_frame_meta`."""
+    sample_motion = case["depth_meta"]
     parsed = _parse_frame_meta(json.dumps(sample_motion), kind="motion")
     assert parsed is not None
-    assert parsed["camera_azimuth_deg"] == pytest.approx(120.0)
-    assert parsed["tilt_elevation_deg"] == 30
-    assert parsed["pitch_deg"] == pytest.approx(60.0)
-    assert parsed["roll_deg"] == pytest.approx(0.0)
-    assert parsed["yaw_deg"] == pytest.approx(120.0)
-    # Known cross-repo mismatch documented in docs/IOS_TELEMETRY_CONTRACT.md Section 7:
-    # `_parse_frame_meta` drops list values like `gravity` (it currently survives only in `_depth.json`).
-    assert "gravity" not in parsed
+    assert parsed["camera_azimuth_deg"] == pytest.approx(sample_motion["camera_azimuth_deg"])
+    assert parsed["tilt_elevation_deg"] == sample_motion["tilt_elevation_deg"]
+    assert parsed["pitch_deg"] == pytest.approx(sample_motion["pitch_deg"])
+    assert parsed["roll_deg"] == pytest.approx(sample_motion["roll_deg"])
+    assert parsed["yaw_deg"] == pytest.approx(sample_motion["yaw_deg"])
+    assert parsed["gravity"] == [round(float(v), 4) for v in sample_motion["gravity"]]
+
+
+def test_parse_frame_meta_clamps_and_drops_invalid_gravity_values() -> None:
+    """Reject malformed gravity values (non-list, len != 3, NaN/Inf, strings, bools) and camera_meta lists."""
+    # Out-of-range finite floats are clamped to [-10.0, 10.0] and rounded to 4 decimals
+    clamped = _parse_frame_meta(json.dumps({"gravity": [-25.123456, 0, 99.987654]}), kind="motion")
+    assert clamped == {"gravity": [-10.0, 0.0, 10.0]}
+
+    # Invalid values must be dropped while leaving valid sibling scalar fields intact
+    invalid_payloads = [
+        {"pitch_deg": 10.0, "gravity": "0,-1,0"},
+        {"pitch_deg": 10.0, "gravity": 1.0},
+        {"pitch_deg": 10.0, "gravity": None},
+        {"pitch_deg": 10.0, "gravity": []},
+        {"pitch_deg": 10.0, "gravity": [0.0, -1.0]},
+        {"pitch_deg": 10.0, "gravity": [0.0, -1.0, 0.0, 0.0]},
+        {"pitch_deg": 10.0, "gravity": [0.0, "bad", -1.0]},
+        {"pitch_deg": 10.0, "gravity": [True, 0.0, -1.0]},
+        {"pitch_deg": 10.0, "gravity": [0.0, False, -1.0]},
+        {"pitch_deg": 10.0, "gravity": [0.0, None, -1.0]},
+    ]
+    for payload in invalid_payloads:
+        parsed = _parse_frame_meta(json.dumps(payload), kind="motion")
+        assert parsed == {"pitch_deg": 10.0}, f"Unexpected gravity acceptance for {payload!r}: {parsed!r}"
+
+    # JSON NaN / Infinity tokens (Python json.loads parses them unless rejected by math.isfinite)
+    for raw_nonfinite in (
+        '{"pitch_deg": 10.0, "gravity": [0.0, NaN, -1.0]}',
+        '{"pitch_deg": 10.0, "gravity": [Infinity, 0.0, -1.0]}',
+        '{"pitch_deg": 10.0, "gravity": [0.0, -Infinity, -1.0]}',
+    ):
+        parsed = _parse_frame_meta(raw_nonfinite, kind="motion")
+        assert parsed == {"pitch_deg": 10.0}, f"Non-finite gravity leaked for {raw_nonfinite!r}"
+
+    # Arbitrary non-gravity list keys on motion_meta remain dropped
+    other_list = _parse_frame_meta(json.dumps({"pitch_deg": 5.0, "matrix": [1.0, 2.0, 3.0]}), kind="motion")
+    assert other_list == {"pitch_deg": 5.0}
+
+    # camera_meta never accepts gravity list
+    cam_gravity = _parse_frame_meta(json.dumps({"lens": "wide", "gravity": [0.0, -1.0, 0.0]}), kind="camera")
+    assert cam_gravity == {"lens": "wide"}

@@ -152,6 +152,7 @@ from backend.cad_agent.diagnostics import (
     _parse_retry_after_seconds,
     _pause_job_for_usage_limit,
     _raise_for_ai_response_status,
+    _redact_secrets,
     _sanitize_usage_limit_message,
 )
 from backend.cad_agent.providers import (
@@ -427,6 +428,7 @@ __all__ = [
     "_parse_retry_after_seconds",
     "_pause_job_for_usage_limit",
     "_raise_for_ai_response_status",
+    "_redact_secrets",
     "_sanitize_usage_limit_message",
     "ALLOWED_CONFIG_POST_KEYS",
     "ALLOWED_RESUME_POST_KEYS",

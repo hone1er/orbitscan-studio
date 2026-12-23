@@ -28,6 +28,8 @@ from backend.cad_adapters import (
     validate_cad_settings_http,
 )
 from backend.cad_vision import MAX_SCAN_PHOTOS, MIN_SCAN_PHOTOS
+from backend.http_client import build_hardened_async_client
+from backend.schemas import JobEnvelopeResponse, JobListResponse, JobResponse
 from backend.security import ensure_within_dir, validate_outbound_url
 
 from backend.cad_agent.store import (
@@ -57,7 +59,7 @@ from backend.cad_agent.store import (
     _sync_pkg_attr,
     _write_config_atomic_0600,
 )
-from backend.cad_agent.diagnostics import _enrich_job_live_timings
+from backend.cad_agent.diagnostics import _enrich_job_live_timings, _sanitize_usage_limit_message
 from backend.cad_agent.providers import (
     ALLOWED_CONFIG_POST_KEYS,
     ALLOWED_RESUME_POST_KEYS,
@@ -323,7 +325,7 @@ async def api_cad_agent_local_models() -> Dict[str, Any]:
     t3_reachable = False
     t3_thread_items: list[Dict[str, Any]] = []
 
-    async with httpx.AsyncClient(timeout=1.5, follow_redirects=False) as client:
+    async with build_hardened_async_client(timeout=httpx.Timeout(1.5)) as client:
         async def _probe_ollama() -> None:
             try:
                 status, data = await _fetch_bounded_json(client, f"{OLLAMA_FIXED_URL}/api/tags")
@@ -798,16 +800,15 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                         _attach_discovered_models(t3_live_items, f"Discovered {len(t3_live_items)} live model(s) for T3 Code.")
             except Exception as exc:
                 ai_ok = False
-                ai_msg = f"T3 Code CLI probe failed: {str(exc)[:180]}"
+                ai_msg = f"T3 Code CLI probe failed: {_sanitize_usage_limit_message(str(exc), max_len=180)}"
                 ai_extra = {"t3_version": None, "server_reachable": False, "thread_count": None}
     elif p_spec.requires_api_key and not eff_key:
         ai_ok = False
         ai_msg = f"No API key configured for {p_spec.name}."
     else:
         try:
-            async with httpx.AsyncClient(
+            async with build_hardened_async_client(
                 timeout=httpx.Timeout(connect=3.0, read=15.0, write=5.0, pool=3.0),
-                follow_redirects=False,
             ) as client:
                 if ai_provider == "ollama":
                     status_code, ollama_payload = await _fetch_bounded_json(client, f"{base_url}/api/tags")
@@ -949,7 +950,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                     "load a model, then click Test Connection."
                 )
             else:
-                ai_msg = f"Connection failed: {str(exc)[:180]}"
+                ai_msg = f"Connection failed: {_sanitize_usage_limit_message(str(exc), max_len=180)}"
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
@@ -978,7 +979,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                 },
             }
             try:
-                async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
+                async with build_hardened_async_client(timeout=httpx.Timeout(3.0)) as client:
                     r = await client.post(
                         validated_mcp_url,
                         json=init_payload,
@@ -998,7 +999,7 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                         cad_msg = f"{cad_info['name']} MCP endpoint returned HTTP {r.status_code} at {validated_mcp_url}"
             except Exception as exc:
                 cad_ok = False
-                cad_msg = f"{cad_info['name']} MCP endpoint not reachable at {validated_mcp_url}: {str(exc)[:140]}"
+                cad_msg = f"{cad_info['name']} MCP endpoint not reachable at {validated_mcp_url}: {_sanitize_usage_limit_message(str(exc), max_len=140)}"
 
     ai_result: Dict[str, Any] = {
         "ok": ai_ok,
@@ -1064,7 +1065,12 @@ async def api_cad_agent_analyze(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/run", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+@router.post(
+    "/run",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+    response_model=JobEnvelopeResponse,
+    response_model_exclude_unset=True,
+)
 async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     global _ACTIVE_JOB_TASK
     if _ACTIVE_JOB_TASK is not None and not _ACTIVE_JOB_TASK.done():
@@ -1215,14 +1221,14 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
     return {"ok": True, "job_id": job_id, "job": job}
 
 
-@router.get("/jobs")
+@router.get("/jobs", response_model=JobListResponse, response_model_exclude_unset=True)
 async def api_cad_agent_list_jobs() -> Dict[str, Any]:
     _load_persisted_jobs()
     jobs = [_enrich_job_live_timings(j) for j in sorted(_JOBS.values(), key=lambda j: j.get("created_at", ""), reverse=True)[:50]]
     return {"jobs": jobs}
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", response_model=JobResponse, response_model_exclude_unset=True)
 async def api_cad_agent_job_detail(job_id: str) -> Dict[str, Any]:
     job = _get_or_load_job(job_id)
     if job is None:
@@ -1230,7 +1236,12 @@ async def api_cad_agent_job_detail(job_id: str) -> Dict[str, Any]:
     return _enrich_job_live_timings(job)
 
 
-@router.post("/jobs/{job_id}/reply", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+@router.post(
+    "/jobs/{job_id}/reply",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+    response_model=JobEnvelopeResponse,
+    response_model_exclude_unset=True,
+)
 async def api_cad_agent_job_reply(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     """Send an interactive reply to a waiting T3 Code CAD thread directly from OrbitScan Studio."""
     job = _get_or_load_job(job_id)
@@ -1263,7 +1274,12 @@ async def api_cad_agent_job_reply(job_id: str, payload: Dict[str, Any] = Body(..
     return {"ok": True, "job": job}
 
 
-@router.post("/jobs/{job_id}/request-changes", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+@router.post(
+    "/jobs/{job_id}/request-changes",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+    response_model=JobEnvelopeResponse,
+    response_model_exclude_unset=True,
+)
 async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     """Save an annotated render PNG + change instructions, extract 3D markup coordinates, and request CAD revision."""
     global _ACTIVE_JOB_TASK
@@ -1768,7 +1784,12 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     }
 
 
-@router.post("/jobs/{job_id}/resume", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+@router.post(
+    "/jobs/{job_id}/resume",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+    response_model=JobEnvelopeResponse,
+    response_model_exclude_unset=True,
+)
 async def api_cad_agent_job_resume(
     job_id: str,
     payload: Optional[Dict[str, Any]] = Body(default=None),
@@ -1971,7 +1992,12 @@ async def api_cad_agent_job_resume(
     }
 
 
-@router.post("/jobs/{job_id}/cancel", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+@router.post(
+    "/jobs/{job_id}/cancel",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+    response_model=JobEnvelopeResponse,
+    response_model_exclude_unset=True,
+)
 async def api_cad_agent_job_cancel(job_id: str) -> Dict[str, Any]:
     job = _get_or_load_job(job_id)
     if job is None:

@@ -16,6 +16,11 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import httpx
 
 from backend.cad_adapters import cad_code_exec_source, is_cad_code_exec_enabled, list_cad_adapters
+from backend.http_client import (
+    ResponseTooLargeError,
+    build_hardened_async_client,
+    read_bounded_json,
+)
 
 from backend.cad_agent.store import (
     ROOT_DIR,
@@ -696,20 +701,7 @@ async def _fetch_bounded_json(
             status = int(resp.status_code)
             if status != 200:
                 return status, None
-            raw_cl = resp.headers.get("content-length") if getattr(resp, "headers", None) else None
-            if raw_cl is not None:
-                try:
-                    cl_int = int(raw_cl)
-                except ValueError:
-                    cl_int = -1
-                if cl_int > max_bytes:
-                    raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
-            buf = bytearray()
-            async for chunk in resp.aiter_bytes():
-                if len(buf) + len(chunk) > max_bytes:
-                    raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
-                buf.extend(chunk)
-            return status, json.loads(buf.decode("utf-8"))
+            return status, await read_bounded_json(resp, max_bytes=max_bytes)
 
     req_kwargs: Dict[str, Any] = {}
     if params is not None:
@@ -720,10 +712,9 @@ async def _fetch_bounded_json(
     status = int(resp.status_code)
     if status != 200:
         return status, None
-    raw_content = getattr(resp, "content", None)
-    if raw_content is not None and len(raw_content) > max_bytes:
-        raise ValueError(f"Model catalog response exceeded {max_bytes} byte limit.")
-    return status, resp.json()
+    if getattr(resp, "content", None) is None and callable(getattr(resp, "json", None)):
+        return status, resp.json()
+    return status, await read_bounded_json(resp, max_bytes=max_bytes)
 
 
 async def _fetch_public_release_catalog(*, refresh: bool = False) -> list[Dict[str, Any]]:
@@ -740,7 +731,7 @@ async def _fetch_public_release_catalog(*, refresh: bool = False) -> list[Dict[s
 
     timeout = httpx.Timeout(connect=3.0, read=8.0, write=5.0, pool=3.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with build_hardened_async_client(timeout=timeout) as client:
             status, payload_json = await _fetch_bounded_json(
                 client,
                 _PUBLIC_OPENROUTER_MODELS_URL,
@@ -1072,7 +1063,7 @@ async def _discover_provider_models(
     timeout = httpx.Timeout(connect=3.0, read=10.0, write=5.0, pool=3.0)
     fetched_at = _now_iso()
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with build_hardened_async_client(timeout=timeout) as client:
             if ai_provider == "anthropic":
                 status, payload_json = await _fetch_bounded_json(
                     client,
@@ -1190,7 +1181,7 @@ async def _discover_provider_models(
                 live_items = _parse_openai_compat_models_payload(payload_json)
                 note = f"Fetched {len(live_items)} live model(s) from {p_spec.name}."
     except Exception as exc:
-        err_kind = type(exc).__name__
+        err_kind = "ValueError" if isinstance(exc, ResponseTooLargeError) else type(exc).__name__
         return _response(
             live=False,
             cached=False,

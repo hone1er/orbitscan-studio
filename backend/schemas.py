@@ -10,13 +10,20 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class JobResponse(BaseModel):
     """Frozen core contract for a CAD Agent job payload."""
 
     model_config = ConfigDict(extra="allow")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_legacy_job_id(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "id" not in data and isinstance(data.get("job_id"), str) and data["job_id"].strip():
+            return {**data, "id": data["job_id"]}
+        return data
 
     id: str
     scan_id: str
@@ -62,8 +69,27 @@ class SessionResponse(BaseModel):
     metrology: Optional[Dict[str, Any]] = None
 
 
+class JobEnvelopeResponse(BaseModel):
+    """Envelope contract for CAD Agent mutation routes returning `{"ok": True, "job": ...}`."""
+
+    model_config = ConfigDict(extra="allow")
+
+    ok: bool = True
+    job: JobResponse
+
+
+class JobListResponse(BaseModel):
+    """Envelope contract for `GET /api/cad-agent/jobs`."""
+
+    model_config = ConfigDict(extra="allow")
+
+    jobs: List[JobResponse] = Field(default_factory=list)
+
+
 __all__ = [
     "HandoffResponse",
+    "JobEnvelopeResponse",
+    "JobListResponse",
     "JobResponse",
     "SessionResponse",
 ]

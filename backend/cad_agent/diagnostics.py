@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import time
 from pathlib import Path
@@ -13,7 +14,9 @@ import httpx
 
 from backend.cad_agent.store import (
     _ASCII_CTRL_RE,
+    _config_path,
     _count_workspace_files,
+    _load_raw_config,
     _now_iso,
     _refresh_job_artifacts,
     _restore_stashed_stl,
@@ -47,14 +50,109 @@ _RESET_HINT_RE = re.compile(
 )
 
 _SECRET_REDACT_RE = re.compile(
-    r"(?:Bearer\s+[A-Za-z0-9._\-]{8,}|(?:sk|pk|rk|key|AIza)[A-Za-z0-9._\-]{10,})",
+    r"(?:"
+    r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|(?<![A-Za-z0-9])(?:"
+    r"sk-ant-[A-Za-z0-9._\-]{8,}"
+    r"|sk-proj-[A-Za-z0-9._\-]{8,}"
+    r"|sk-or-v1-[A-Za-z0-9._\-]{8,}"
+    r"|(?:sk|pk|rk|key|AIza|osd_|ghp_|gho_|ghu_|ghs_|github_pat_|hf_|r8_|xai-|pplx-|gsk_)[A-Za-z0-9._\-]{10,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"
+    r")"
+    r")",
     re.IGNORECASE,
 )
+
+_SECRET_KV_REDACT_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    # Authorization header with explicit scheme + credential
+    re.compile(
+        r"(\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s\"',;}{)(\[\]]{4,})",
+        re.IGNORECASE,
+    ),
+    # API key / auth headers (preserve header name so auth-error classification still works)
+    re.compile(
+        r"(\b(?:x-api-key|x-goog-api-key|x-orbitscan-token|x-auth-token|api-key)\s*[:=]\s*['\"]?)([^\s\"',;}{)(\[\]]{4,})",
+        re.IGNORECASE,
+    ),
+    # URL query string secrets (?key=..., &api_key=..., &token=..., etc.)
+    re.compile(
+        r"([?&](?:api[_-]?key|apikey|key|token|access[_-]?token|auth[_-]?token|secret|password|passwd|client[_-]?secret)=)([^&\s\"'#<>]{4,})",
+        re.IGNORECASE,
+    ),
+    # JSON / quoted key-value secret fields
+    re.compile(
+        r"([\"'](?:api[_-]?key|apikey|token|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret|password|authorization|x-api-key|x-goog-api-key)[\"']\s*:\s*[\"'])([^\"']{4,})",
+        re.IGNORECASE,
+    ),
+    # Explicit key=value / key: value forms for API keys & tokens
+    re.compile(
+        r"(\b(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|orbitscan_api_token)\s*[:=]\s*['\"]?)([^\s\"',;}{)(\[\]&]{4,})",
+        re.IGNORECASE,
+    ),
+    # Bare key=..., token=..., secret=... pairs (requires '=' so prose like 'key is required' stays intact)
+    re.compile(
+        r"(\b(?:key|token|secret)=['\"]?)([^\s\"',;}{)(\[\]&]{4,})",
+        re.IGNORECASE,
+    ),
+)
+
+_SENSITIVE_ENV_KEY_RE = re.compile(
+    r"(?:^ORBITSCAN_API_TOKEN$|_API_KEY$|_ACCESS_TOKEN$|_AUTH_TOKEN$|_SECRET$|_TOKEN$)",
+    re.IGNORECASE,
+)
+_NON_SECRET_ENV_KEY_RE = re.compile(r"(?:_MAX_.*TOKENS?$|_TOKEN_LIMIT$|_TOKENS_PER_)", re.IGNORECASE)
+
+
+def _collect_runtime_secret_literals() -> Tuple[str, ...]:
+    """Gather active env & saved-config secret literals (len >= 8) for exact-match redaction."""
+    secrets: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_val: Any) -> None:
+        val = str(raw_val or "").strip()
+        if len(val) < 8 or val in seen:
+            return
+        if val.isdigit() or val.lower() in ("true", "false", "none", "null", "localhost"):
+            return
+        seen.add(val)
+        secrets.append(val)
+
+    for env_k, env_v in os.environ.items():
+        if _NON_SECRET_ENV_KEY_RE.search(env_k):
+            continue
+        if _SENSITIVE_ENV_KEY_RE.search(env_k):
+            _add(env_v)
+
+    try:
+        if _config_path().is_file():
+            cfg = _load_raw_config()
+            if isinstance(cfg, dict):
+                _add(cfg.get("api_key"))
+    except Exception:
+        pass
+
+    secrets.sort(key=len, reverse=True)
+    return tuple(secrets)
+
+
+def _redact_secrets(raw: str) -> str:
+    """Redact API keys, auth headers, query/JSON tokens, JWTs, and live runtime secrets."""
+    text = str(raw or "")
+    if not text:
+        return ""
+    for pat in _SECRET_KV_REDACT_PATTERNS:
+        text = pat.sub(r"\1[redacted]", text)
+    text = _SECRET_REDACT_RE.sub("[redacted]", text)
+    for literal in _collect_runtime_secret_literals():
+        if literal in text:
+            text = text.replace(literal, "[redacted]")
+    return text
 
 
 def _sanitize_usage_limit_message(raw: str, max_len: int = 320) -> str:
     clean = _ASCII_CTRL_RE.sub(" ", str(raw or ""))
-    clean = _SECRET_REDACT_RE.sub("[redacted]", clean)
+    clean = _redact_secrets(clean)
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean[:max_len]
 
@@ -102,7 +200,7 @@ def _detect_usage_limit(
     retry_after: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Classify whether an HTTP status and/or provider text indicates a usage/rate/quota/credit/overload limit."""
-    raw_multiline = _SECRET_REDACT_RE.sub("[redacted]", str(text or ""))[:1600]
+    raw_multiline = _redact_secrets(str(text or ""))[:1600]
     clean_text = _sanitize_usage_limit_message(text, max_len=1200)
     low = clean_text.lower()
     matched = False

@@ -23,6 +23,7 @@ from backend.cad_adapters import (
     cad_code_exec_source,
     is_cad_code_exec_enabled,
 )
+from backend.http_client import build_hardened_async_client, validate_google_gemini_url
 from backend.security import validate_outbound_url
 
 from backend.cad_agent.store import (
@@ -223,29 +224,12 @@ def _validate_provider_url(provider_id: str, raw_url: str) -> str:
     if not url:
         return spec.default_base_url
     if spec.kind == "cloud":
+        if provider_id == "google_gemini":
+            return validate_google_gemini_url(url, allow_v1=True)
         valid = validate_outbound_url(url, allow_loopback=False).rstrip("/")
         parsed = urllib.parse.urlparse(valid)
         if parsed.scheme.lower() != "https":
             raise ValueError("Cloud AI provider base_url must use https://")
-        if provider_id == "google_gemini":
-            host = (parsed.hostname or "").strip().lower()
-            if host != "generativelanguage.googleapis.com":
-                raise ValueError(
-                    "Google Gemini must strictly use the official Gemini Developer API host "
-                    "'generativelanguage.googleapis.com' (unofficial OAuth/Cloud Code/proxy/Vertex URLs are rejected for TOS safety)."
-                )
-            if parsed.port not in (None, 443):
-                raise ValueError("Google Gemini base_url must not use a non-standard port")
-            if parsed.username is not None or parsed.password is not None:
-                raise ValueError("Google Gemini base_url must not contain userinfo credentials")
-            if parsed.query or parsed.fragment or "?" in valid or "#" in valid:
-                raise ValueError("Google Gemini base_url must not contain query parameters or fragments")
-            clean_path = parsed.path.rstrip("/")
-            if clean_path not in ("/v1", "/v1beta"):
-                raise ValueError(
-                    "Google Gemini base_url path must be '/v1' or '/v1beta' "
-                    "(e.g. https://generativelanguage.googleapis.com/v1beta)"
-                )
         return valid
     return validate_outbound_url(url, allow_loopback=True).rstrip("/")
 
@@ -667,7 +651,7 @@ async def _call_ai_provider_for_cad_script(
 
     # The answer arrives in one piece, and thinking models can take over 5 minutes to correct a shape from pictures.
     timeout = httpx.Timeout(connect=15.0, read=600.0, write=30.0, pool=15.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with build_hardened_async_client(timeout=timeout) as client:
         if provider_id == "anthropic":
             if img_attachments:
                 user_content: Any = [
