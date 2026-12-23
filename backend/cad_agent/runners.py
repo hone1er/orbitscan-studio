@@ -11,13 +11,14 @@ import math
 import os
 import shlex
 import shutil
-import signal
-import subprocess
+import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypatching
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from backend import process_launcher
+from backend.job_runner import heavy_job_runner
 from backend.cad_adapters import (
     ADAPTER_SPECS,
     _find_openscad,
@@ -357,45 +358,7 @@ def _verify_openscad_source_matches_stl(
 
 async def _kill_process_group(proc: asyncio.subprocess.Process, grace_s: float = 2.5) -> None:
     """Terminate an entire POSIX process group cleanly, escalating to SIGKILL if ignored."""
-    if proc.returncode is not None:
-        return
-    pid = proc.pid
-    if pid is not None and os.name == "posix":
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            try:
-                proc.terminate()
-            except ProcessLookupError:
-                return
-    else:
-        try:
-            proc.terminate()
-        except ProcessLookupError:
-            return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=grace_s)
-        return
-    except asyncio.TimeoutError:
-        pass
-    if proc.returncode is None:
-        if pid is not None and os.name == "posix":
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-        else:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
-        except asyncio.TimeoutError:
-            pass
+    await process_launcher.aterminate_process_group(proc, grace_s=grace_s)
 
 
 async def _stream_cli_subprocess(
@@ -413,20 +376,48 @@ async def _stream_cli_subprocess(
     and process-group cancellation."""
     job["agent_step_count"] = int(job.get("agent_step_count") or 0)
     job.setdefault("latest_tool", None)
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
+    sandbox_opts: Optional[process_launcher.SandboxConfig] = None
+    if process_launcher.should_sandbox_cad_exec():
+        sandbox_opts = process_launcher.SandboxConfig(
+            job_dir=job_dir,
+            repo_root=ROOT_DIR,
+            scans_dir=SCANS_DIR,
+            active_scan_dir=job_dir.parent.parent,
+            allow_network=True,
+            require_sandbox=(sys.platform == "darwin"),
+        )
+    proc = await process_launcher.create_async_proc(
+        cmd,
         cwd=str(ROOT_DIR),
         env=run_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=(os.name == "posix"),
         limit=4 * 1024 * 1024,
+        sandbox_opts=sandbox_opts,
     )
     assert proc.stdout is not None
     assert proc.stderr is not None
 
+    job_id_str = str(job.get("id") or "")
+    child_pid = int(proc.pid) if proc.pid is not None else None
+    child_pgid: Optional[int] = None
+    if child_pid is not None and os.name == "posix":
+        try:
+            child_pgid = os.getpgid(child_pid)
+        except OSError:
+            child_pgid = child_pid
+    elif child_pid is not None:
+        child_pgid = child_pid
+    cmd_hint = Path(cmd[0]).name if cmd else None
+
+    job["pid"] = child_pid
+    job["pgid"] = child_pgid
+    job["process_cmd_hint"] = cmd_hint
     job["process_alive"] = True
     job["workspace_file_count"] = _count_workspace_files(job_dir)
+    if job_id_str and child_pid is not None:
+        heavy_job_runner.register_process(job_id_str, child_pid, pgid=child_pgid, cmd_hint=cmd_hint)
     _save_job_state(job_dir, job)
 
     # Concurrently drain stderr into a bounded 16 KB tail buffer so verbose stderr NEVER deadlocks!
@@ -703,6 +694,10 @@ async def _stream_cli_subprocess(
         return out_lines
     finally:
         job["process_alive"] = False
+        job["pid"] = None
+        job["pgid"] = None
+        if job_id_str:
+            heavy_job_runner.clear_process(job_id_str)
         job["workspace_file_count"] = _count_workspace_files(job_dir)
         if proc.returncode is None:
             await _kill_process_group(proc)
@@ -792,14 +787,13 @@ async def _poll_t3_thread_live(
             pass
 
         show_proc = await asyncio.to_thread(
-            subprocess.run,
+            process_launcher.run_cmd,
             [t3_bin, "thread", "show", str(thread_id), "--messages", "8", "--json"],
             cwd=str(ROOT_DIR),
             env=t3_env,
             capture_output=True,
             text=True,
             timeout=20,
-            shell=False,
         )
         if show_proc.returncode != 0:
             poll_errors += 1
@@ -2354,14 +2348,13 @@ async def _run_cad_agent_job(
             start_cmd = _build_t3_start_cmd(with_wait=False)
             t3_env = _t3_subprocess_env()
             proc = await asyncio.to_thread(
-                subprocess.run,
+                process_launcher.run_cmd,
                 start_cmd,
                 cwd=str(ROOT_DIR),
                 env=t3_env,
                 capture_output=True,
                 text=True,
                 timeout=60,
-                shell=False,
             )
             if proc.returncode != 0:
                 err_txt = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
@@ -2369,24 +2362,22 @@ async def _run_cad_agent_job(
                 if "project" in err_txt.lower():
                     job["log"].append(f"Registering workspace '{ROOT_DIR.name}' with T3 Code and retrying...")
                     await asyncio.to_thread(
-                        subprocess.run,
+                        process_launcher.run_cmd,
                         [t3_bin, "project", "add", "--title", "OrbitScan Studio", str(ROOT_DIR)],
                         cwd=str(ROOT_DIR),
                         env=t3_env,
                         capture_output=True,
                         text=True,
                         timeout=20,
-                        shell=False,
                     )
                     proc = await asyncio.to_thread(
-                        subprocess.run,
+                        process_launcher.run_cmd,
                         start_cmd,
                         cwd=str(ROOT_DIR),
                         env=t3_env,
                         capture_output=True,
                         text=True,
                         timeout=60,
-                        shell=False,
                     )
             if proc.returncode != 0:
                 err_detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:500]
@@ -2969,14 +2960,13 @@ async def _run_resumed_cad_agent_job(
 
             t3_env = _t3_subprocess_env()
             proc = await asyncio.to_thread(
-                subprocess.run,
+                process_launcher.run_cmd,
                 start_cmd,
                 cwd=str(ROOT_DIR),
                 env=t3_env,
                 capture_output=True,
                 text=True,
                 timeout=60,
-                shell=False,
             )
             if proc.returncode != 0:
                 err_detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:500]

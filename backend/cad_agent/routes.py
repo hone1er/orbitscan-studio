@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import subprocess
+import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypatching
 import tempfile
 import time
 import uuid
@@ -18,6 +18,7 @@ import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
 
+from backend import process_launcher
 from backend.cad_adapters import (
     ADAPTER_SPECS,
     ALLOWED_HTTP_CAD_SETTINGS_KEYS,
@@ -43,7 +44,6 @@ from backend.cad_agent.store import (
     _ACTIVE_JOB_TASK,
     _CONFIG_LOCK,
     _JOBS,
-    _JOB_TASKS,
     _decode_png_base64,
     _get_or_load_job,
     _load_persisted_jobs,
@@ -56,8 +56,10 @@ from backend.cad_agent.store import (
     _safe_scan_id,
     _save_job_state,
     _stash_pre_revision_stl,
-    _sync_pkg_attr,
+    _submit_cad_heavy_job,
     _write_config_atomic_0600,
+    emit_cad_job_updated,
+    heavy_job_runner,
 )
 from backend.cad_agent.diagnostics import _enrich_job_live_timings, _sanitize_usage_limit_message
 from backend.cad_agent.providers import (
@@ -542,13 +544,12 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
             cli_env = _t3_subprocess_env()
             try:
                 ver_proc = await asyncio.to_thread(
-                    subprocess.run,
+                    process_launcher.run_cmd,
                     [claude_bin, "--version"],
                     env=cli_env,
                     capture_output=True,
                     text=True,
                     timeout=5.0,
-                    shell=False,
                 )
                 if ver_proc.returncode != 0:
                     ai_ok = False
@@ -603,14 +604,13 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                 ])
                                 ping_env = dict(cli_env)
                                 ping_env["ORBITSCAN_SCANS_DIR"] = str(SCANS_DIR)
-                                p = subprocess.run(
+                                p = process_launcher.run_cmd(
                                     ping_cmd,
                                     cwd=str(ROOT_DIR),
                                     env=ping_env,
                                     capture_output=True,
                                     text=True,
                                     timeout=45.0,
-                                    shell=False,
                                 )
                                 bridge = SCANS_DIR / "_mcp_agent_bridge.json"
                                 tool_verified = False
@@ -665,13 +665,12 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
             cli_env = _t3_subprocess_env()
             try:
                 ver_proc = await asyncio.to_thread(
-                    subprocess.run,
+                    process_launcher.run_cmd,
                     [oc_bin, "--version"],
                     env=cli_env,
                     capture_output=True,
                     text=True,
                     timeout=5.0,
-                    shell=False,
                 )
                 if ver_proc.returncode != 0:
                     ai_ok = False
@@ -711,14 +710,13 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
                                     "--",
                                     'Call the orbitscan-mesh MCP tool heartbeat_mcp_agent with agent_name="opencode-ping" and then reply with only: OK',
                                 ])
-                                p = subprocess.run(
+                                p = process_launcher.run_cmd(
                                     ping_cmd,
                                     cwd=str(ROOT_DIR),
                                     env=p_env,
                                     capture_output=True,
                                     text=True,
                                     timeout=45.0,
-                                    shell=False,
                                 )
                                 bridge = SCANS_DIR / "_mcp_agent_bridge.json"
                                 tool_verified = False
@@ -765,13 +763,12 @@ async def api_cad_agent_test_connection(payload: Optional[Dict[str, Any]] = Body
             t3_env = _t3_subprocess_env()
             try:
                 ver_proc = await asyncio.to_thread(
-                    subprocess.run,
+                    process_launcher.run_cmd,
                     [t3_bin, "--version"],
                     env=t3_env,
                     capture_output=True,
                     text=True,
                     timeout=4.0,
-                    shell=False,
                 )
                 if ver_proc.returncode != 0:
                     err_txt = (ver_proc.stderr or ver_proc.stdout or f"exit {ver_proc.returncode}").strip()[:180]
@@ -1168,6 +1165,9 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "latest_activity": "Queued Mesh-to-CAD pipeline...",
         "workspace_file_count": 0,
         "process_alive": False,
+        "pid": None,
+        "pgid": None,
+        "queue_position": None,
         "agent_step_count": 0,
         "latest_tool": None,
         "handoff_reason": None,
@@ -1190,8 +1190,14 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "error": None,
     }
     _JOBS[job_id] = job
-    _ACTIVE_JOB_TASK = asyncio.create_task(
-        _run_cad_agent_job(
+    job_dir_init = sdir / "cad_job" / job_id
+    emit_cad_job_updated(job, force=True)
+    _ACTIVE_JOB_TASK = _submit_cad_heavy_job(
+        job_id=job_id,
+        scan_id=scan_id,
+        job=job,
+        job_dir=job_dir_init,
+        coro_factory=lambda: _run_cad_agent_job(
             job_id=job_id,
             scan_id=scan_id,
             sdir=sdir,
@@ -1213,11 +1219,8 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
             cad_context=cad_context,
             max_attempts=max_attempts,
         ),
-        name=f"orbitscan-cad-agent-{job_id}",
+        task_name=f"orbitscan-cad-agent-{job_id}",
     )
-    _sync_pkg_attr("_ACTIVE_JOB_TASK", _ACTIVE_JOB_TASK)
-    _JOB_TASKS[job_id] = _ACTIVE_JOB_TASK
-    _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=job_id: _JOB_TASKS.pop(jid, None))
     return {"ok": True, "job_id": job_id, "job": job}
 
 
@@ -1257,14 +1260,13 @@ async def api_cad_agent_job_reply(job_id: str, payload: Dict[str, Any] = Body(..
     if not t3_bin:
         raise HTTPException(status_code=400, detail="T3 Code CLI ('t3') not found.")
     proc = await asyncio.to_thread(
-        subprocess.run,
+        process_launcher.run_cmd,
         [t3_bin, "thread", "send", "--", thread_id, message],
         cwd=str(ROOT_DIR),
         env=_t3_subprocess_env(),
         capture_output=True,
         text=True,
         timeout=30,
-        shell=False,
     )
     if proc.returncode != 0:
         raise HTTPException(status_code=500, detail=f"Failed to send reply to T3 thread: {(proc.stderr or proc.stdout)[:240]}")
@@ -1491,14 +1493,13 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     if (thread_id and t3_bin) or (target_provider == "t3_code" and t3_bin):
         if thread_id:
             proc = await asyncio.to_thread(
-                subprocess.run,
+                process_launcher.run_cmd,
                 [t3_bin, "thread", "send", "--", thread_id, change_prompt],
                 cwd=str(ROOT_DIR),
                 env=_t3_subprocess_env(),
                 capture_output=True,
                 text=True,
                 timeout=30,
-                shell=False,
             )
             if proc.returncode != 0:
                 raise HTTPException(
@@ -1514,14 +1515,13 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 start_cmd.extend(["--model", model_slug])
             start_cmd.extend(["--title", f"OrbitScan Revision #{revision_num}: {job.get('part_name', scan_id)}", "--json", "--", str(ROOT_DIR), change_prompt])
             proc = await asyncio.to_thread(
-                subprocess.run,
+                process_launcher.run_cmd,
                 start_cmd,
                 cwd=str(ROOT_DIR),
                 env=_t3_subprocess_env(),
                 capture_output=True,
                 text=True,
                 timeout=60,
-                shell=False,
             )
             if proc.returncode != 0:
                 raise HTTPException(
@@ -1553,8 +1553,12 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             f"[User Revision #{revision_num}] Sent {markup_report.get('callout_count', 0)} visual callout(s) + instructions to T3 thread {thread_id}."
         )
         _save_job_state(job_dir, job)
-        _ACTIVE_JOB_TASK = asyncio.create_task(
-            _run_cad_revision_job(
+        _ACTIVE_JOB_TASK = _submit_cad_heavy_job(
+            job_id=clean_id,
+            scan_id=scan_id,
+            job=job,
+            job_dir=job_dir,
+            coro_factory=lambda: _run_cad_revision_job(
                 job_id=clean_id,
                 scan_id=scan_id,
                 sdir=sdir,
@@ -1564,11 +1568,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 revision_num=revision_num,
                 stashed_stl=stashed_stl,
             ),
-            name=f"orbitscan-cad-rev-{clean_id}-{revision_num}",
+            task_name=f"orbitscan-cad-rev-{clean_id}-{revision_num}",
         )
-        _sync_pkg_attr("_ACTIVE_JOB_TASK", _ACTIVE_JOB_TASK)
-        _JOB_TASKS[clean_id] = _ACTIVE_JOB_TASK
-        _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=clean_id: _JOB_TASKS.pop(jid, None))
         return {
             "ok": True,
             "mode": "live_t3",
@@ -1634,8 +1635,12 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 f"[User Revision #{revision_num}] Sent {markup_report.get('callout_count', 0)} visual callout(s) + instructions directly to {cli_label}."
             )
             _save_job_state(job_dir, job)
-            _ACTIVE_JOB_TASK = asyncio.create_task(
-                _run_cli_revision_job(
+            _ACTIVE_JOB_TASK = _submit_cad_heavy_job(
+                job_id=clean_id,
+                scan_id=scan_id,
+                job=job,
+                job_dir=job_dir,
+                coro_factory=lambda: _run_cli_revision_job(
                     job_id=clean_id,
                     scan_id=scan_id,
                     sdir=sdir,
@@ -1650,11 +1655,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                     is_claude_stream_json=is_claude_json,
                     stashed_stl=stashed_stl,
                 ),
-                name=f"orbitscan-cad-clirev-{clean_id}-{revision_num}",
+                task_name=f"orbitscan-cad-clirev-{clean_id}-{revision_num}",
             )
-            _sync_pkg_attr("_ACTIVE_JOB_TASK", _ACTIVE_JOB_TASK)
-            _JOB_TASKS[clean_id] = _ACTIVE_JOB_TASK
-            _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=clean_id: _JOB_TASKS.pop(jid, None))
             return {
                 "ok": True,
                 "mode": "live_cli",
@@ -1690,8 +1692,12 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
             f"[User Revision #{revision_num}] Dispatched {markup_report.get('callout_count', 0)} visual callout(s) + annotated render + instructions directly to {prov_label} → {target_adapter}."
         )
         _save_job_state(job_dir, job)
-        _ACTIVE_JOB_TASK = asyncio.create_task(
-            _run_direct_model_revision_job(
+        _ACTIVE_JOB_TASK = _submit_cad_heavy_job(
+            job_id=clean_id,
+            scan_id=scan_id,
+            job=job,
+            job_dir=job_dir,
+            coro_factory=lambda: _run_direct_model_revision_job(
                 job_id=clean_id,
                 scan_id=scan_id,
                 sdir=sdir,
@@ -1711,11 +1717,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 scan_photo_count=scan_photo_count,
                 max_attempts=rev_max_attempts,
             ),
-            name=f"orbitscan-cad-apirev-{clean_id}-{revision_num}",
+            task_name=f"orbitscan-cad-apirev-{clean_id}-{revision_num}",
         )
-        _sync_pkg_attr("_ACTIVE_JOB_TASK", _ACTIVE_JOB_TASK)
-        _JOB_TASKS[clean_id] = _ACTIVE_JOB_TASK
-        _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=clean_id: _JOB_TASKS.pop(jid, None))
         return {
             "ok": True,
             "mode": "live_direct",
@@ -1959,8 +1962,12 @@ async def api_cad_agent_job_resume(
     except Exception:
         pass
 
-    _ACTIVE_JOB_TASK = asyncio.create_task(
-        _run_resumed_cad_agent_job(
+    _ACTIVE_JOB_TASK = _submit_cad_heavy_job(
+        job_id=clean_id,
+        scan_id=scan_id,
+        job=job,
+        job_dir=job_dir,
+        coro_factory=lambda: _run_resumed_cad_agent_job(
             job_id=clean_id,
             scan_id=scan_id,
             sdir=sdir,
@@ -1976,11 +1983,8 @@ async def api_cad_agent_job_resume(
             resume_notes=resume_notes,
             include_scan_photos=allow_resume_photos,
         ),
-        name=f"orbitscan-cad-resume-{clean_id}-{resume_count}",
+        task_name=f"orbitscan-cad-resume-{clean_id}-{resume_count}",
     )
-    _sync_pkg_attr("_ACTIVE_JOB_TASK", _ACTIVE_JOB_TASK)
-    _JOB_TASKS[clean_id] = _ACTIVE_JOB_TASK
-    _ACTIVE_JOB_TASK.add_done_callback(lambda _t, jid=clean_id: _JOB_TASKS.pop(jid, None))
     return {
         "ok": True,
         "job_id": clean_id,
@@ -1999,11 +2003,28 @@ async def api_cad_agent_job_resume(
     response_model_exclude_unset=True,
 )
 async def api_cad_agent_job_cancel(job_id: str) -> Dict[str, Any]:
-    job = _get_or_load_job(job_id)
+    clean_id = _safe_scan_id(job_id)
+    job = _get_or_load_job(clean_id)
     if job is None:
         raise HTTPException(status_code=404, detail="CAD Agent job not found")
     job["cancel_requested"] = True
     job["log"].append("Cancel requested by user...")
+    if str(job.get("status") or "").lower() == "queued":
+        await heavy_job_runner.cancel_job(clean_id)
+        job["status"] = "cancelled"
+        job["stage"] = "cancelled"
+        job["queue_position"] = None
+        job["process_alive"] = False
+        job["error"] = "Cancelled by user"
+        try:
+            sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_scan_id(job["scan_id"]))
+            _save_job_state(sdir / "cad_job" / clean_id, job)
+        except Exception:
+            pass
+    elif isinstance(job.get("pgid") or job.get("pid"), int):
+        pgid_or_pid = int(job.get("pgid") or job.get("pid"))
+        await asyncio.to_thread(process_launcher.terminate_process_group, pgid_or_pid, 2.0)
+    emit_cad_job_updated(job, force=True)
     return {"ok": True, "job": job}
 
 

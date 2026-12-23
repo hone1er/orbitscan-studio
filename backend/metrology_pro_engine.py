@@ -27,6 +27,8 @@ from typing import Any, Callable
 
 import numpy as np
 
+from backend import process_launcher
+
 
 # COLMAP camera model IDs (from COLMAP src/colmap/sensor/models.h)
 COLMAP_MODEL_PINHOLE = 1
@@ -345,7 +347,7 @@ def run_colmap_metrology_pipeline(
         # output (> 64 KB) can NEVER fill the OS pipe buffer and deadlock (H5).
         log_path = workspace_dir / f"colmap_{step_name}.log"
         with open(log_path, "w", encoding="utf-8", errors="replace") as log_fh:
-            proc = subprocess.Popen(
+            proc = process_launcher.popen_cmd(
                 [colmap_bin, *args],
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,

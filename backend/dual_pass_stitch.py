@@ -33,11 +33,12 @@ region. This module:
 from __future__ import annotations
 
 import itertools
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from backend import process_launcher
 
 import manifold3d as m3d
 import numpy as np
@@ -840,7 +841,7 @@ def _screened_poisson_merge_isolated(
         done_flag = td_path / "done.ok"
         np.savez(str(in_npz), pts=pts_jittered, nrms=nrms)
 
-        proc = subprocess.run(
+        proc = process_launcher.run_cmd(
             [
                 sys.executable,
                 "-c",
@@ -856,6 +857,7 @@ def _screened_poisson_merge_isolated(
             text=True,
             timeout=timeout_s,
             check=False,
+            start_new_session=True,
         )
         if proc.returncode != 0 or not done_flag.is_file() or not out_npz.is_file():
             detail = (proc.stderr or proc.stdout or "").strip()[-240:]

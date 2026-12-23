@@ -29,12 +29,13 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
+import subprocess  # noqa: F401 - exposed for unit-test monkeypatching
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from backend import process_launcher
 from backend.security import ensure_within_dir, validate_outbound_url
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -202,12 +203,11 @@ def get_solidcraft_cli_reference(max_chars: int = 12000) -> str:
     if not sc_bin:
         return ""
     try:
-        p = subprocess.run(
+        p = process_launcher.run_cmd(
             [sc_bin, "--cli", "skill", "solidcraft-modeling", "reference.md"],
             capture_output=True,
             text=True,
             timeout=5.0,
-            shell=False,
         )
         if p.returncode == 0 and (p.stdout or "").strip():
             _SOLIDCRAFT_REF_CACHE = p.stdout.strip()
@@ -848,15 +848,38 @@ def execute_cad_script(
         )
 
     eff_timeout = max(5, min(120, int(timeout_s)))
-    proc = subprocess.run(
+    sandbox_opts: Optional[process_launcher.SandboxConfig] = None
+    if process_launcher.should_sandbox_cad_exec():
+        scans_root = _active_scans_dir()
+        active_scan_dir = None
+        try:
+            resolved_work = work_dir.resolve()
+            resolved_scans = scans_root.resolve()
+            if resolved_work.is_relative_to(resolved_scans):
+                rel_parts = resolved_work.relative_to(resolved_scans).parts
+                if rel_parts:
+                    active_scan_dir = resolved_scans / rel_parts[0]
+        except Exception:
+            active_scan_dir = None
+        sandbox_opts = process_launcher.SandboxConfig(
+            job_dir=work_dir,
+            repo_root=ROOT_DIR,
+            scans_dir=scans_root,
+            active_scan_dir=active_scan_dir,
+            allow_network=False,
+            require_sandbox=(sys.platform == "darwin"),
+            timeout_s=float(eff_timeout),
+        )
+    proc = process_launcher.run_cmd(
         cmd,
         cwd=str(work_dir),
         env=_stripped_subprocess_env(work_dir),
         capture_output=True,
         text=True,
         timeout=eff_timeout,
-        shell=False,
+        start_new_session=(os.name == "posix"),
         preexec_fn=_make_rlimit_preexec(eff_timeout) if os.name == "posix" else None,
+        sandbox_opts=sandbox_opts,
     )
     if proc.returncode != 0 or not out_stl.is_file() or out_stl.stat().st_size == 0:
         err_msg = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:500]
