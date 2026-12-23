@@ -105,11 +105,13 @@ def test_orbitscan_mcp_stdio_jsonrpc_and_cli_roundtrip(tmp_path: Path) -> None:
 
     mcp_bin = ROOT / "bin" / "orbitscan-mcp"
     assert mcp_bin.is_file()
+    sub_env = {**os.environ, "ORBITSCAN_SCANS_DIR": str(tmp_path / "scans")}
 
     # 1. Direct CLI mode
     cli_proc = subprocess.run(
         [str(mcp_bin), "--cli", "inspect_scan_mesh", "--args", json.dumps({"mesh_path": str(scan_stl)})],
         cwd=str(ROOT),
+        env=sub_env,
         capture_output=True,
         text=True,
         timeout=20,
@@ -135,6 +137,7 @@ def test_orbitscan_mcp_stdio_jsonrpc_and_cli_roundtrip(tmp_path: Path) -> None:
     mcp_proc = subprocess.run(
         [str(mcp_bin)],
         cwd=str(ROOT),
+        env=sub_env,
         input=stdin_payload,
         capture_output=True,
         text=True,

@@ -28,7 +28,6 @@ import csv
 import importlib.util
 import io
 import json
-import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -43,7 +42,8 @@ from fastapi.testclient import TestClient
 
 from backend import extensions as ext_mod
 from backend import pipelines as pipe_mod
-from backend.server import SCANS_DIR, app
+from backend import server as server_mod
+from backend.server import app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,7 +77,14 @@ def _make_overhang_t_stl_b64() -> str:
     return base64.b64encode(bytes(raw)).decode("ascii")
 
 
-def test_all_six_manufacturing_extensions_discovered_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_all_six_manufacturing_extensions_discovered_locally(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ext_mod, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(server_mod, "SCANS_DIR", scans_dir)
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
     monkeypatch.delenv("ORBITSCAN_EXTENSION_URLS", raising=False)
     with TestClient(app) as client:
@@ -93,6 +100,8 @@ def test_all_six_manufacturing_extensions_discovered_locally(monkeypatch: pytest
             "webhook-example",
         }
         assert expected.issubset(ids)
+        # Registry lookup must remain strictly inside the isolated temp directory, never live scans/.
+        assert ext_mod._registry_path().parent == scans_dir
 
 
 def test_dfm_inspector_pass_warn_interactive_signoff_and_security(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,6 +368,7 @@ def test_full_four_step_manufacturing_pipeline_choreography(tmp_path: Path, monk
             return await self._dispatch("POST", url, json)
 
     monkeypatch.setattr(ext_mod.httpx, "AsyncClient", _RoutedAsgiClient)
+    monkeypatch.setattr(server_mod, "SCANS_DIR", tmp_path / "scans")
     monkeypatch.setattr(pipe_mod, "SCANS_DIR", tmp_path / "scans")
     monkeypatch.setattr(ext_mod, "SCANS_DIR", tmp_path / "scans")
     (tmp_path / "scans").mkdir(parents=True, exist_ok=True)
@@ -374,75 +384,72 @@ def test_full_four_step_manufacturing_pipeline_choreography(tmp_path: Path, monk
         encoding="utf-8",
     )
 
-    try:
-        with TestClient(app) as client:
-            # Create 4-step manufacturing pipeline
-            r_save = client.post(
-                "/api/pipelines",
-                json={
-                    "name": "Full Factory: DFM -> Quote -> Batch 3MF -> Bambu Slicer",
-                    "trigger": {"type": "manual"},
-                    "steps": [
-                        {
-                            "step_id": "dfm",
-                            "extension_id": "dfm-inspector",
-                            "trigger_on": "pipeline_start",
-                            "include_session_stl": True,
-                            "fields": {"process": "FDM 3D Printing"},
-                        },
-                        {
-                            "step_id": "quote",
-                            "extension_id": "cost-estimator",
-                            "trigger_on": "prev_artifact_ready",
-                            "include_session_stl": False,
-                            "forward_upstream_artifacts": True,
-                            "promote_upstream_mesh": True,
-                            "fields": {"material": "PETG", "batch_qty": 8},
-                            "input_mappings": [{"source": "prev.outputs.summary_text", "target_field": "notes", "mode": "field"}],
-                        },
-                        {
-                            "step_id": "batch",
-                            "extension_id": "production-batch",
-                            "trigger_on": "prev_artifact_ready",
-                            "include_session_stl": False,
-                            "forward_upstream_artifacts": True,
-                            "promote_upstream_mesh": True,
-                            "fields": {"batch_qty": 8, "printer_bed": "Bambu Lab H2D / H2C (325x320x320)"},
-                            "input_mappings": [{"source": "prev.outputs.quote_summary", "target_field": "notes", "mode": "field"}],
-                        },
-                        {
-                            "step_id": "slice",
-                            "extension_id": "bambu-studio",
-                            "trigger_on": "prev_artifact_ready",
-                            "include_session_stl": False,
-                            "forward_upstream_artifacts": True,
-                            "promote_upstream_mesh": True,
-                            "fields": {"slicer": "auto", "action": "stage_only", "material": "PETG"},
-                            "input_mappings": [{"source": "prev.outputs.batch_summary", "target_field": "notes", "mode": "field"}],
-                        },
-                    ],
-                },
-            )
-            assert r_save.status_code == 200
-            pid = r_save.json()["pipeline"]["id"]
+    with TestClient(app) as client:
+        # Create 4-step manufacturing pipeline
+        r_save = client.post(
+            "/api/pipelines",
+            json={
+                "name": "Full Factory: DFM -> Quote -> Batch 3MF -> Bambu Slicer",
+                "trigger": {"type": "manual"},
+                "steps": [
+                    {
+                        "step_id": "dfm",
+                        "extension_id": "dfm-inspector",
+                        "trigger_on": "pipeline_start",
+                        "include_session_stl": True,
+                        "fields": {"process": "FDM 3D Printing"},
+                    },
+                    {
+                        "step_id": "quote",
+                        "extension_id": "cost-estimator",
+                        "trigger_on": "prev_artifact_ready",
+                        "include_session_stl": False,
+                        "forward_upstream_artifacts": True,
+                        "promote_upstream_mesh": True,
+                        "fields": {"material": "PETG", "batch_qty": 8},
+                        "input_mappings": [{"source": "prev.outputs.summary_text", "target_field": "notes", "mode": "field"}],
+                    },
+                    {
+                        "step_id": "batch",
+                        "extension_id": "production-batch",
+                        "trigger_on": "prev_artifact_ready",
+                        "include_session_stl": False,
+                        "forward_upstream_artifacts": True,
+                        "promote_upstream_mesh": True,
+                        "fields": {"batch_qty": 8, "printer_bed": "Bambu Lab H2D / H2C (325x320x320)"},
+                        "input_mappings": [{"source": "prev.outputs.quote_summary", "target_field": "notes", "mode": "field"}],
+                    },
+                    {
+                        "step_id": "slice",
+                        "extension_id": "bambu-studio",
+                        "trigger_on": "prev_artifact_ready",
+                        "include_session_stl": False,
+                        "forward_upstream_artifacts": True,
+                        "promote_upstream_mesh": True,
+                        "fields": {"slicer": "auto", "action": "stage_only", "material": "PETG"},
+                        "input_mappings": [{"source": "prev.outputs.batch_summary", "target_field": "notes", "mode": "field"}],
+                    },
+                ],
+            },
+        )
+        assert r_save.status_code == 200
+        pid = r_save.json()["pipeline"]["id"]
 
-            r_run = client.post(f"/api/pipelines/{pid}/run", json={"session_id": sid, "wait": True})
-            assert r_run.status_code == 200
-            run_body = r_run.json()
-            run = run_body["run"] if "run" in run_body else run_body
-            assert run["status"] == "completed", run
-            step_results = run["step_results"]
-            assert len(step_results) == 4
-            assert all(s["status"] == "completed" for s in step_results)
+        r_run = client.post(f"/api/pipelines/{pid}/run", json={"session_id": sid, "wait": True})
+        assert r_run.status_code == 200
+        run_body = r_run.json()
+        run = run_body["run"] if "run" in run_body else run_body
+        assert run["status"] == "completed", run
+        step_results = run["step_results"]
+        assert len(step_results) == 4
+        assert all(s["status"] == "completed" for s in step_results)
 
-            # Verify step 4 (bambu-studio) promoted the nested multi-copy .3mf from step 3!
-            step4_out = step_results[3]["outputs"]
-            assert step4_out["staged_model"] == "batch_plate_01.3mf"
-            assert step_results[2]["outputs"]["parts_per_plate"] >= 8
-            assert step_results[1]["outputs"]["suggested_price_usd"] > 0
-            assert step_results[0]["outputs"]["dfm_verdict"] == "PASS"
-    finally:
-        shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
+        # Verify step 4 (bambu-studio) promoted the nested multi-copy .3mf from step 3!
+        step4_out = step_results[3]["outputs"]
+        assert step4_out["staged_model"] == "batch_plate_01.3mf"
+        assert step_results[2]["outputs"]["parts_per_plate"] >= 8
+        assert step_results[1]["outputs"]["suggested_price_usd"] > 0
+        assert step_results[0]["outputs"]["dfm_verdict"] == "PASS"
 
 
 def test_run_all_launcher_print_env_and_frontend_templates() -> None:
