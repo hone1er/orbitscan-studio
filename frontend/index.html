@@ -4087,6 +4087,15 @@
     </div>
   </footer>
 
+  <!-- three.js is served from this Mac so the 3D views work with no internet. The import map must come before any module script. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/assets/vendor/three/three.module.min.js",
+        "three/addons/": "/assets/vendor/three/addons/"
+      }
+    }
+  </script>
   <script src="/assets/phone_connect_logic.js?v=3"></script>
   <script src="/assets/mesh_edit_logic.js?v=1"></script>
   <script type="module">
@@ -4094,9 +4103,9 @@
 
     async function loadThreeAsync() {
       try {
-        THREE = await import("https://esm.sh/three@0.170.0");
-        ({ OrbitControls } = await import("https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js"));
-        ({ STLLoader } = await import("https://esm.sh/three@0.170.0/examples/jsm/loaders/STLLoader.js"));
+        THREE = await import("three");
+        ({ OrbitControls } = await import("three/addons/controls/OrbitControls.js"));
+        ({ STLLoader } = await import("three/addons/loaders/STLLoader.js"));
         const viewports = Object.values(VIEWPORT_BY_TAB);
         viewports.forEach(vp => vp.init());
         initMeshEditTools();
@@ -4106,8 +4115,8 @@
           VIEWPORT_BY_TAB[activeTab]?.render(); // hidden tabs are never drawn
         })();
       } catch (e) {
-        console.warn("Three.js CDN offline; 3D preview disabled:", e);
-        Object.values(VIEWPORT_BY_TAB).forEach(vp => vp.setUnavailable("3D preview offline"));
+        console.warn("three.js could not load; 3D preview disabled:", e);
+        Object.values(VIEWPORT_BY_TAB).forEach(vp => vp.setUnavailable("3D preview unavailable"));
       }
     }
 
