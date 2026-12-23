@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import shutil
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -920,6 +922,263 @@ def rescale_session_mesh(
             "old_origin": [float(xy_c[0]), float(xy_c[1]), z_min],
             "new_origin": [float(xy_c[0]), float(xy_c[1]), 0.0],
         },
+    }
+
+
+_CALIPER_BACKUP_META = "_caliper_rescale_backup.json"
+_CALIPER_BACKUP_STL = "_caliper_backup_calibrated_part_mm.stl"
+_CALIPER_DERIVED_FILES = (
+    "print_ready_cad_mm.stl",
+    "rebuilt_cad_mm.stl",
+    "stitched_full_360_mm.stl",
+    "edited_part_mm.stl",
+)
+
+
+def _parse_caliper_point(raw: Any, label: str) -> np.ndarray:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        raise ValueError(f"{label} must be a 3-element [x, y, z] list")
+    vals: List[float] = []
+    for coord in raw:
+        if isinstance(coord, bool) or not isinstance(coord, (int, float)):
+            raise ValueError(f"{label} coordinates must be finite numbers")
+        f = float(coord)
+        if not math.isfinite(f):
+            raise ValueError(f"{label} coordinates must be finite numbers")
+        vals.append(f)
+    return np.asarray(vals, dtype=np.float64)
+
+
+def _reject_path_symlink(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink for {label}")
+
+
+def rescale_session_mesh_caliper(
+    output_dir: Path,
+    *,
+    point_a: Sequence[float],
+    point_b: Sequence[float],
+    true_distance_mm: float,
+    previous_session_metrology: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Uniformly rescale `calibrated_part_mm.stl` from a 2-point 3D caliper measurement.
+
+    Saves an atomic pre-scale backup inside `output_dir` (refusing symlinks), marks
+    existing derived outputs outdated, sets `calibration_source = "caliper_2pt"`,
+    and supports one-click restore via :func:`undo_caliper_rescale`.
+    """
+    pa = _parse_caliper_point(point_a, "point_a")
+    pb = _parse_caliper_point(point_b, "point_b")
+
+    if isinstance(true_distance_mm, bool) or not isinstance(true_distance_mm, (int, float)):
+        raise ValueError("true_distance_mm must be a finite positive number")
+    true_mm = float(true_distance_mm)
+    if not math.isfinite(true_mm) or true_mm <= 0.0 or true_mm > 50_000.0:
+        raise ValueError("true_distance_mm must be > 0 and <= 50000 mm")
+
+    measured_mm = float(np.linalg.norm(pb - pa))
+    if not math.isfinite(measured_mm) or measured_mm < 0.1:
+        raise ValueError("Caliper points must be at least 0.1 mm apart")
+
+    scale_factor = true_mm / measured_mm
+    if not math.isfinite(scale_factor) or scale_factor < 0.05 or scale_factor > 20.0:
+        raise ValueError("Computed scale factor is outside safe caliper bounds (0.05 .. 20.0)")
+
+    _reject_path_symlink(output_dir, "output directory")
+    stl_path = output_dir / "calibrated_part_mm.stl"
+    _reject_path_symlink(stl_path, "calibrated_part_mm.stl")
+    if not stl_path.is_file():
+        raise FileNotFoundError("No reconstructed STL found in session output directory")
+
+    mesh = trimesh.load(str(stl_path), force="mesh")
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise ValueError("Reconstructed STL mesh is empty or invalid")
+
+    before_ext = np.asarray(mesh.extents, dtype=np.float64)
+    before_dims = {
+        "x": round(float(before_ext[0]), 2),
+        "y": round(float(before_ext[1]), 2),
+        "z": round(float(before_ext[2]), 2),
+    }
+
+    report_path = output_dir / "metrology_report.json"
+    _reject_path_symlink(report_path, "metrology_report.json")
+    prior_report: Optional[Dict[str, Any]] = None
+    if report_path.is_file():
+        try:
+            loaded_rep = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_rep, dict):
+                prior_report = loaded_rep
+        except Exception:
+            prior_report = None
+
+    # Save pre-scale backup safely inside output_dir (refusing symlinks)
+    backup_stl = output_dir / _CALIPER_BACKUP_STL
+    backup_meta = output_dir / _CALIPER_BACKUP_META
+    _reject_path_symlink(backup_stl, "caliper backup STL")
+    _reject_path_symlink(backup_meta, "caliper backup metadata")
+
+    tmp_bak_stl = output_dir / f".{_CALIPER_BACKUP_STL}.{os.getpid()}.tmp"
+    _reject_path_symlink(tmp_bak_stl, "caliper backup STL temp")
+    shutil.copy2(stl_path, tmp_bak_stl)
+    os.replace(tmp_bak_stl, backup_stl)
+
+    backup_payload = {
+        "version": 1,
+        "before_extents_mm": before_dims,
+        "prior_metrology_report": prior_report,
+        "prior_session_metrology": previous_session_metrology,
+    }
+    tmp_bak_meta = output_dir / f".{_CALIPER_BACKUP_META}.{os.getpid()}.tmp"
+    _reject_path_symlink(tmp_bak_meta, "caliper backup metadata temp")
+    tmp_bak_meta.write_text(json.dumps(backup_payload, indent=2), encoding="utf-8")
+    os.replace(tmp_bak_meta, backup_meta)
+
+    # Rescale around XY centroid while keeping resting base cleanly seated at Z = 0
+    v = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    xy_c = v[:, :2].mean(axis=0)
+    z_min = float(v[:, 2].min())
+    v[:, :2] = (v[:, :2] - xy_c) * scale_factor + xy_c
+    v[:, 2] = (v[:, 2] - z_min) * scale_factor
+    mesh.vertices = v
+
+    obj_path = output_dir / "calibrated_part_mm.obj"
+    ply_path = output_dir / "calibrated_part_mm.ply"
+    for target_p, label in ((obj_path, "calibrated_part_mm.obj"), (ply_path, "calibrated_part_mm.ply")):
+        _reject_path_symlink(target_p, label)
+
+    tmp_stl = output_dir / f".calibrated_part_mm.{os.getpid()}.stl"
+    _reject_path_symlink(tmp_stl, "temp STL")
+    mesh.export(tmp_stl)
+    os.replace(tmp_stl, stl_path)
+    mesh.export(obj_path)
+    mesh.export(ply_path)
+
+    after_ext = np.asarray(mesh.extents, dtype=np.float64)
+    after_dims = {
+        "x": round(float(after_ext[0]), 2),
+        "y": round(float(after_ext[1]), 2),
+        "z": round(float(after_ext[2]), 2),
+    }
+    vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 3) if mesh.is_watertight else None
+    area_cm2 = round(float(mesh.area) / 100.0, 2)
+
+    derived_outdated = [
+        name
+        for name in _CALIPER_DERIVED_FILES
+        if (output_dir / name).is_file() and not (output_dir / name).is_symlink()
+    ]
+
+    report: Dict[str, Any] = dict(prior_report or {})
+    prev_scale = float(report.get("scale_factor_applied") or 1000.0)
+    report.update({
+        "calibrated": True,
+        "calibration_method": "caliper_2pt",
+        "calibration_source": "caliper_2pt",
+        "scale_factor_applied": round(prev_scale * scale_factor, 6),
+        "rescale_multiplier": round(scale_factor, 6),
+        "caliper_2pt_calibration": {
+            "point_a": [round(float(x), 4) for x in pa.tolist()],
+            "point_b": [round(float(x), 4) for x in pb.tolist()],
+            "measured_mm": round(measured_mm, 4),
+            "true_distance_mm": round(true_mm, 4),
+            "scale_factor": round(scale_factor, 6),
+        },
+        "derived_outputs_outdated": bool(derived_outdated),
+        "derived_outdated": derived_outdated,
+        "dimensions_mm": after_dims,
+        "triangle_count": int(len(mesh.faces)),
+        "vertex_count": int(len(mesh.vertices)),
+        "is_watertight": bool(mesh.is_watertight),
+        "volume_cm3": vol_cm3,
+        "surface_area_cm2": area_cm2,
+        "outputs": {
+            **(report.get("outputs") or {}),
+            "stl": str(stl_path),
+            "obj": str(obj_path),
+            "ply": str(ply_path),
+        },
+    })
+    tmp_rep = output_dir / f".metrology_report.{os.getpid()}.tmp"
+    _reject_path_symlink(tmp_rep, "temp metrology report")
+    tmp_rep.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    os.replace(tmp_rep, report_path)
+
+    return {
+        "ok": True,
+        "measured_mm": round(measured_mm, 4),
+        "true_distance_mm": round(true_mm, 4),
+        "scale_factor": round(scale_factor, 6),
+        "before_extents_mm": before_dims,
+        "after_extents_mm": after_dims,
+        "calibration_source": "caliper_2pt",
+        "derived_outdated": derived_outdated,
+        "can_undo": True,
+        "metrology": report,
+    }
+
+
+def undo_caliper_rescale(output_dir: Path) -> Dict[str, Any]:
+    """Restore the pre-caliper-rescale STL and metrology metadata atomically."""
+    _reject_path_symlink(output_dir, "output directory")
+    backup_stl = output_dir / _CALIPER_BACKUP_STL
+    backup_meta = output_dir / _CALIPER_BACKUP_META
+    _reject_path_symlink(backup_stl, "caliper backup STL")
+    _reject_path_symlink(backup_meta, "caliper backup metadata")
+
+    if not backup_stl.is_file() or not backup_meta.is_file():
+        raise FileNotFoundError("No 2-point caliper rescale backup available to undo")
+
+    meta = json.loads(backup_meta.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError("Corrupt caliper rescale backup metadata")
+
+    stl_path = output_dir / "calibrated_part_mm.stl"
+    obj_path = output_dir / "calibrated_part_mm.obj"
+    ply_path = output_dir / "calibrated_part_mm.ply"
+    report_path = output_dir / "metrology_report.json"
+    for target_p, label in (
+        (stl_path, "calibrated_part_mm.stl"),
+        (obj_path, "calibrated_part_mm.obj"),
+        (ply_path, "calibrated_part_mm.ply"),
+        (report_path, "metrology_report.json"),
+    ):
+        _reject_path_symlink(target_p, label)
+
+    tmp_restore = output_dir / f".restore_calibrated_part_mm.{os.getpid()}.stl"
+    _reject_path_symlink(tmp_restore, "temp restore STL")
+    shutil.copy2(backup_stl, tmp_restore)
+    os.replace(tmp_restore, stl_path)
+
+    restored_mesh = trimesh.load(str(stl_path), force="mesh")
+    restored_mesh.export(obj_path)
+    restored_mesh.export(ply_path)
+    ext = np.asarray(restored_mesh.extents, dtype=np.float64)
+    restored_dims = {
+        "x": round(float(ext[0]), 2),
+        "y": round(float(ext[1]), 2),
+        "z": round(float(ext[2]), 2),
+    }
+
+    prior_report = meta.get("prior_metrology_report")
+    if isinstance(prior_report, dict):
+        tmp_rep = output_dir / f".metrology_report.{os.getpid()}.tmp"
+        _reject_path_symlink(tmp_rep, "temp metrology report")
+        tmp_rep.write_text(json.dumps(prior_report, indent=2), encoding="utf-8")
+        os.replace(tmp_rep, report_path)
+    elif report_path.is_file():
+        report_path.unlink()
+
+    backup_stl.unlink(missing_ok=True)
+    backup_meta.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "restored": True,
+        "can_undo": False,
+        "dimensions_mm": restored_dims,
+        "metrology": meta.get("prior_session_metrology") or prior_report,
     }
 
 

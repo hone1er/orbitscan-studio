@@ -18,10 +18,12 @@ Exposes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import math
 import os
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -995,6 +997,208 @@ def compute_cad_view_alignment(
     }
 
 
+def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
+    """Compute a weighted quantile `q in [0, 1]` on 1D non-negative weights."""
+    v = np.asarray(values, dtype=np.float64)
+    w = np.maximum(np.asarray(weights, dtype=np.float64), 0.0)
+    if len(v) == 0 or float(np.sum(w)) <= 1e-12:
+        return float(np.quantile(v, q)) if len(v) else 0.0
+    order = np.argsort(v)
+    v_s = v[order]
+    cdf = np.cumsum(w[order])
+    cdf /= cdf[-1]
+    idx = int(np.searchsorted(cdf, q, side="left"))
+    idx = min(max(idx, 0), len(v_s) - 1)
+    return float(v_s[idx])
+
+
+def _load_seam_confidence(scan_path: str | Path, vertex_count: int) -> Optional[np.ndarray]:
+    """Load `stitch_seam_confidence.bin` next to `scan_path` if present, safe, and matching `vertex_count`."""
+    try:
+        sp = Path(scan_path).expanduser().resolve()
+        conf_path = sp.parent / "stitch_seam_confidence.bin"
+        if not conf_path.is_file() or conf_path.is_symlink():
+            return None
+        raw = np.fromfile(str(conf_path), dtype="<f4")
+        if len(raw) != vertex_count:
+            return None
+        if not np.all(np.isfinite(raw)):
+            return None
+        return np.clip(raw.astype(np.float64), 0.0, 1.0)
+    except Exception:
+        return None
+
+
+def _closest_surface_points_and_faces(
+    query_pts: np.ndarray,
+    ref_pts: np.ndarray,
+    ref_face_idx: np.ndarray,
+    ref_triangles: np.ndarray,
+    k_candidates: int = 6,
+    *,
+    tree: Optional[cKDTree] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return `(closest_points, distances, best_face_indices)` against `k_candidates` nearest triangles."""
+    if tree is None:
+        tree = cKDTree(ref_pts)
+    k = min(k_candidates, len(ref_pts))
+    workers = -1 if len(query_pts) >= 2000 else 1
+    _, nn = tree.query(query_pts, k=k, workers=workers)
+    if k == 1:
+        nn = nn[:, None]
+    cand_fidx = ref_face_idx[nn]
+
+    best_d = np.full(len(query_pts), np.inf, dtype=np.float64)
+    best_cp = np.zeros_like(query_pts, dtype=np.float64)
+    best_fi = np.zeros(len(query_pts), dtype=np.int64)
+
+    for j in range(k):
+        f_j = cand_fidx[:, j]
+        if j == 0:
+            cp = trimesh.triangles.closest_point(ref_triangles[f_j], query_pts)
+            d = np.linalg.norm(query_pts - cp, axis=1)
+            best_d = d
+            best_cp = cp
+            best_fi = f_j
+        else:
+            is_new = np.all(cand_fidx[:, :j] != f_j[:, None], axis=1)
+            idx_new = np.flatnonzero(is_new)
+            if len(idx_new) == 0:
+                continue
+            q_sub = query_pts[idx_new]
+            cp = trimesh.triangles.closest_point(ref_triangles[f_j[idx_new]], q_sub)
+            d_sub = np.linalg.norm(q_sub - cp, axis=1)
+            better = d_sub < best_d[idx_new]
+            if np.any(better):
+                upd = idx_new[better]
+                best_d[upd] = d_sub[better]
+                best_cp[upd] = cp[better]
+                best_fi[upd] = f_j[upd]
+
+    return best_cp, best_d, best_fi
+
+
+def compute_cad_deviation_mesh(
+    scan_path: str,
+    cad_path: str,
+    *,
+    align_icp: bool = True,
+) -> Tuple[Dict[str, Any], bytes, bytes]:
+    """Build an indexed CAD mesh + per-vertex little-endian Float32 signed deviation array (mm).
+
+    Sign convention:
+      - `+` (positive): CAD vertex is proud of (outside) the scan surface.
+      - `-` (negative): CAD vertex is recessed inside the scan surface.
+
+    Packed binary geometry layout (`geometry_bytes`, little-endian):
+      - bytes `[0..4)`: `uint32` `vertex_count` (`V`)
+      - bytes `[4..8)`: `uint32` `face_count` (`F`)
+      - bytes `[8 .. 8 + 12*V)`: `float32[3 * V]` vertices in mm `[x0, y0, z0, ...]`
+      - bytes `[8 + 12*V .. 8 + 12*V + 12*F)`: `uint32[3 * F]` triangle indices `[i0, i1, i2, ...]`
+
+    Packed binary deviation values (`values_bytes`, little-endian):
+      - `float32[V]` signed mm per vertex (`len == 4 * V`).
+    """
+    scan = _load_trimesh(scan_path).copy()
+    cad = _load_trimesh(cad_path).copy()
+    if scan.is_watertight and float(scan.volume) < 0.0:
+        scan.invert()
+    if cad.is_watertight and float(cad.volume) < 0.0:
+        cad.invert()
+
+    rng = np.random.default_rng(42)
+    n_ref = max(12_000, min(40_000, len(scan.faces) * 2))
+    scan_pts, scan_fidx = _fast_sample_surface(scan, n_ref, rng)
+    cad_pts_sample, cad_fidx_sample = _fast_sample_surface(cad, min(10_000, max(2000, len(cad.faces) * 2)), rng)
+
+    scan_aligned = scan
+    if align_icp:
+        sub_n = min(2500, len(scan_pts), len(cad_pts_sample))
+        sub_s = scan_pts[rng.choice(len(scan_pts), size=sub_n, replace=False)]
+        sub_c = cad_pts_sample[rng.choice(len(cad_pts_sample), size=sub_n, replace=False)]
+        cad_tree_tmp = cKDTree(cad_pts_sample)
+        tf_s2c, _ = _trimmed_svd_icp(sub_s, sub_c)
+        pre_d = _surface_to_mesh_distances(sub_s[:500], cad_pts_sample, cad_fidx_sample, cad.triangles, k_candidates=4, tree=cad_tree_tmp)
+        post_s = (sub_s[:500] @ tf_s2c[:3, :3].T) + tf_s2c[:3, 3]
+        post_d = _surface_to_mesh_distances(post_s, cad_pts_sample, cad_fidx_sample, cad.triangles, k_candidates=4, tree=cad_tree_tmp)
+        pre_rms = float(np.sqrt(np.mean(pre_d * pre_d)))
+        post_rms = float(np.sqrt(np.mean(post_d * post_d)))
+        if post_rms < pre_rms - 1e-3 and float(np.median(post_d)) <= float(np.median(pre_d)) + 1e-3:
+            scan_aligned = scan.copy()
+            scan_aligned.apply_transform(tf_s2c)
+            scan_pts = (scan_pts @ tf_s2c[:3, :3].T) + tf_s2c[:3, 3]
+
+    cad_verts = np.asarray(cad.vertices, dtype=np.float64)
+    cad_faces = np.asarray(cad.faces, dtype=np.uint32)
+    v_count = int(len(cad_verts))
+    f_count = int(len(cad_faces))
+
+    scan_tree = cKDTree(scan_pts)
+    closest_pts, unsigned_d, best_fi = _closest_surface_points_and_faces(
+        cad_verts, scan_pts, scan_fidx, scan_aligned.triangles, k_candidates=6, tree=scan_tree
+    )
+
+    scan_fn = np.asarray(scan_aligned.face_normals, dtype=np.float64)
+    n_at_cp = scan_fn[best_fi]
+    diff = cad_verts - closest_pts
+    proj = np.sum(diff * n_at_cp, axis=1)
+
+    # Disambiguate sharp edges/corners where closest-triangle normal is nearly orthogonal to `diff`
+    ambiguous = np.abs(proj) < (1e-3 * np.maximum(unsigned_d, 1e-6))
+    if np.any(ambiguous):
+        cad_vn = np.asarray(cad.vertex_normals, dtype=np.float64)
+        proj = np.where(ambiguous, np.sum(diff * cad_vn, axis=1), proj)
+
+    # Watertight fallback for interior/exterior sign consistency when vertices lie far inside scan
+    if scan_aligned.is_watertight:
+        # Use signed normal projection everywhere; clamp tiny numerical noise (<1e-6 mm) to 0
+        pass
+
+    sign = np.where(proj >= 0.0, 1.0, -1.0)
+    signed_f64 = np.where(unsigned_d < 1e-6, 0.0, sign * unsigned_d)
+    signed_f32 = np.ascontiguousarray(signed_f64, dtype="<f4")
+
+    verts_f32 = np.ascontiguousarray(cad_verts, dtype="<f4")
+    faces_u32 = np.ascontiguousarray(cad_faces, dtype="<u4")
+    header = struct.pack("<II", v_count, f_count)
+    geometry_bytes = header + verts_f32.tobytes() + faces_u32.tobytes()
+    values_bytes = signed_f32.tobytes()
+
+    mesh_hash = hashlib.sha256(geometry_bytes).hexdigest()[:16]
+    abs_d = np.abs(signed_f64)
+    seam_conf_avail = _load_seam_confidence(scan_path, len(scan.vertices)) is not None
+
+    meta: Dict[str, Any] = {
+        "mesh_hash": mesh_hash,
+        "vertex_count": v_count,
+        "face_count": f_count,
+        "units": "mm",
+        "p95_mm": round(float(np.percentile(abs_d, 95)), 4),
+        "median_mm": round(float(np.median(abs_d)), 4),
+        "signed_min_mm": round(float(np.min(signed_f64)), 4),
+        "signed_max_mm": round(float(np.max(signed_f64)), 4),
+        "sign_convention": "+ = CAD proud of scan, - = CAD recessed inside scan",
+        "seam_confidence_available": bool(seam_conf_avail),
+        "scan_file": Path(scan_path).name,
+        "cad_file": Path(cad_path).name,
+        "geometry_format": {
+            "endianness": "little",
+            "header_bytes": 8,
+            "header_fields": ["uint32 vertex_count", "uint32 face_count"],
+            "vertices_offset_bytes": 8,
+            "vertices_dtype": "float32",
+            "vertices_stride": 3,
+            "indices_offset_bytes": 8 + (12 * v_count),
+            "indices_dtype": "uint32",
+            "indices_stride": 3,
+            "total_bytes": len(geometry_bytes),
+            "values_dtype": "float32",
+            "values_total_bytes": len(values_bytes),
+        },
+    }
+    return meta, geometry_bytes, values_bytes
+
+
 def compare_cad_to_scan(
     scan_path: str,
     cad_path: str,
@@ -1089,6 +1293,22 @@ def compare_cad_to_scan(
     except Exception:
         view_alignment = None
 
+    seam_weighted: Optional[Dict[str, Any]] = None
+    seam_vconf = _load_seam_confidence(scan_path, len(scan.vertices))
+    if seam_vconf is not None:
+        face_conf = seam_vconf[np.asarray(scan.faces, dtype=np.int64)].mean(axis=1)
+        w_s2c = np.clip(face_conf[scan_fidx], 0.05, 1.0)
+        # Keep d_c2s unweighted (weight=1.0) so genuine missing CAD features are NEVER hidden
+        w_all = np.concatenate([np.ones(len(d_c2s), dtype=np.float64), w_s2c])
+        seam_weighted = {
+            "confidence_file": "stitch_seam_confidence.bin",
+            "low_confidence_fraction": round(float(np.mean(seam_vconf < 0.5)), 4),
+            "scan_to_cad_median_mm": round(_weighted_quantile(d_s2c, w_s2c, 0.50), 3),
+            "scan_to_cad_p95_mm": round(_weighted_quantile(d_s2c, w_s2c, 0.95), 3),
+            "median_mm": round(_weighted_quantile(dists, w_all, 0.50), 3),
+            "p95_mm": round(_weighted_quantile(dists, w_all, 0.95), 3),
+        }
+
     return {
         "scan_path": str(Path(scan_path).expanduser().resolve()),
         "cad_path": str(Path(cad_path).expanduser().resolve()),
@@ -1113,6 +1333,7 @@ def compare_cad_to_scan(
         "within_100mm_pct": round(within_100, 1),
         "cad_to_scan_transform": [[round(float(v), 6) for v in row] for row in tf_used.tolist()],
         "view_alignment": view_alignment,
+        "seam_weighted": seam_weighted,
     }
 
 
