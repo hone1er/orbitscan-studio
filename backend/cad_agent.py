@@ -1440,7 +1440,79 @@ ALLOWED_CONFIG_POST_KEYS = frozenset({
     "cad_adapter",
     "cad_settings",
 })
-ALLOWED_RESUME_POST_KEYS = frozenset({"ai_provider", "model", "notes"})
+ALLOWED_RESUME_POST_KEYS = frozenset({"ai_provider", "model", "notes", "include_scan_photos"})
+_SCAN_PHOTO_FILENAMES = frozenset({SCAN_PHOTOS_PNG, "detail_photos_sheet.jpg", "detail_photos_sheet.png"})
+_HANDOFF_SCAN_PHOTOS_SECTION_RE = re.compile(
+    r"\n*## Representative Scan Photos \(Opt-In\)[\s\S]*?(?=\n## |\Z)"
+)
+
+
+def _provider_is_local_only(provider_id: str) -> bool:
+    spec = PROVIDER_SPECS.get(str(provider_id or "").strip().lower())
+    return bool(spec and spec.kind == "local")
+
+
+def _strip_scan_photos_handoff_section(text: str) -> str:
+    """Remove any appended opt-in scan-photo block or contact-sheet references from handoff text."""
+    if not text:
+        return ""
+    cleaned = _HANDOFF_SCAN_PHOTOS_SECTION_RE.sub("", text)
+    lines = [
+        line
+        for line in cleaned.splitlines()
+        if not any(fname in line.lower() for fname in _SCAN_PHOTO_FILENAMES)
+    ]
+    return "\n".join(lines).strip()
+
+
+def _resolve_resume_scan_photo_consent(
+    job: Dict[str, Any],
+    *,
+    prev_provider: str,
+    new_provider: str,
+    raw_payload: Dict[str, Any],
+) -> Tuple[bool, list[str]]:
+    """Fail-closed scan-photo consent resolution for `/resume`.
+
+    - Explicit `include_scan_photos: false` (or any non-True value when supplied) opts out unconditionally.
+    - Explicit `include_scan_photos: true` grants consent for `new_provider`.
+    - When omitted on `/resume`, photos stay enabled ONLY if `job["include_scan_photos"] is True` AND either:
+      (a) `new_provider` is a local-only model (`ollama` / `lmstudio` / `llamacpp_vllm`), OR
+      (b) `new_provider` already has explicit consent in `job["scan_photos_consented_providers"]`
+          (or for legacy persisted jobs lacking that field, `new_provider == prev_provider` and `prev_provider`
+          was already non-local).
+    """
+    prev_pid = str(prev_provider or "").strip().lower()
+    new_pid = str(new_provider or "").strip().lower()
+    raw_consented = job.get("scan_photos_consented_providers")
+    has_consented_field = "scan_photos_consented_providers" in job and isinstance(raw_consented, list)
+    consented: list[str] = []
+    if isinstance(raw_consented, list):
+        for p in raw_consented:
+            pid = str(p or "").strip().lower()
+            if pid and pid not in consented:
+                consented.append(pid)
+
+    if "include_scan_photos" in raw_payload:
+        if raw_payload.get("include_scan_photos") is True:
+            if new_pid and new_pid not in consented:
+                consented.append(new_pid)
+            return True, consented
+        return False, []
+
+    if job.get("include_scan_photos") is not True:
+        return False, []
+
+    if _provider_is_local_only(new_pid):
+        return True, consented
+
+    if has_consented_field:
+        return (new_pid in consented), consented
+
+    # Legacy job_state.json without `scan_photos_consented_providers`: never cross local->cloud or cloudA->cloudB
+    if not _provider_is_local_only(prev_pid) and new_pid == prev_pid:
+        return True, [new_pid]
+    return False, consented
 
 _USAGE_LIMIT_TEXT_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"rate[\s_-]*limit", re.IGNORECASE),
@@ -4236,7 +4308,9 @@ def _read_latest_cad_script_for_resume(job_dir: Path, cad_adapter: str) -> Tuple
     return None, None, False, 0
 
 
-def _summarize_workspace_checkpoint(job_dir: Path, cad_adapter: str) -> Dict[str, Any]:
+def _summarize_workspace_checkpoint(
+    job_dir: Path, cad_adapter: str, *, include_scan_photos: bool = True
+) -> Dict[str, Any]:
     """Summarize safe non-symlink workspace files and key progress artifacts inside `job_dir`."""
     rel_files: list[str] = []
     scan_dirs: list[Path] = [job_dir, job_dir / "work", job_dir / "run"]
@@ -4256,6 +4330,8 @@ def _summarize_workspace_checkpoint(job_dir: Path, cad_adapter: str) -> Dict[str
         try:
             for p in sorted(d.iterdir()):
                 if not p.is_file() or p.is_symlink() or p.name.startswith(".") or p.name == "job_state.json":
+                    continue
+                if not include_scan_photos and p.name.lower() in _SCAN_PHOTO_FILENAMES:
                     continue
                 rel = p.relative_to(job_dir).as_posix()
                 if rel not in seen:
@@ -5043,7 +5119,10 @@ async def _run_direct_model_revision_job(
         handoff_excerpt = ""
         handoff_file = out_dir / "agent_handoff.md"
         if handoff_file.is_file() and not handoff_file.is_symlink():
-            handoff_excerpt = handoff_file.read_text(encoding="utf-8", errors="replace")[:4000]
+            raw_handoff = handoff_file.read_text(encoding="utf-8", errors="replace")
+            if not include_scan_photos:
+                raw_handoff = _strip_scan_photos_handoff_section(raw_handoff)
+            handoff_excerpt = raw_handoff[:4000]
 
         geom_brief = ""
         try:
@@ -5584,11 +5663,21 @@ async def _run_cli_revision_job(
 
 def _build_scan_photo_sheet_sync(sdir: Path, job_dir: Path, count: int) -> Tuple[Optional[Path], list[Dict[str, Any]]]:
     """Choose the scan's photos and pack them into one contact sheet in the job folder."""
-    session_data = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    if sdir.is_symlink() or job_dir.is_symlink():
+        return None, []
+    session_json_raw = sdir / "session.json"
+    if session_json_raw.is_symlink():
+        return None, []
+    session_json = ensure_within_dir(sdir, session_json_raw)
+    session_data = json.loads(session_json.read_text(encoding="utf-8"))
     if not isinstance(session_data, dict):
         return None, []
+    out_cand = job_dir / SCAN_PHOTOS_PNG
+    if out_cand.is_symlink():
+        raise ValueError("Refusing to write scan photo sheet through a symlink")
+    safe_out = ensure_within_dir(job_dir, out_cand)
     selected = select_representative_scan_photos(sdir, session_data, count)
-    sheet = render_scan_photo_sheet(selected, ensure_within_dir(job_dir, job_dir / SCAN_PHOTOS_PNG))
+    sheet = render_scan_photo_sheet(selected, safe_out)
     return sheet, selected if sheet is not None else []
 
 
@@ -6480,6 +6569,7 @@ def _build_resume_handoff_prompt(
     scale_confirmed: bool = False,
     cad_context: Optional[Dict[str, Any]] = None,
     resume_notes: str = "",
+    include_scan_photos: bool = False,
 ) -> str:
     """Build a seamless continuation prompt so a switched CLI/T3 agent resumes in the same `job_dir`."""
     safe_part = _sanitize_untrusted_prompt_text(part_name, 160)
@@ -6537,11 +6627,16 @@ def _build_resume_handoff_prompt(
     ctx_lines = _format_cad_context_note_lines(cad_context)
     ctx_block = ("\n" + "\n".join(ctx_lines)) if ctx_lines else ""
     resume_note_line = f"\nresume_notes: {safe_resume_notes}" if safe_resume_notes else ""
-    photo_line = (
-        f"- Scan photos sheet: `{job_dir / SCAN_PHOTOS_PNG}`\n"
-        if (job_dir / SCAN_PHOTOS_PNG).is_file()
-        else ""
-    )
+    photo_sheet_path = job_dir / SCAN_PHOTOS_PNG
+    if include_scan_photos and photo_sheet_path.is_file() and not photo_sheet_path.is_symlink():
+        photo_line = f"- Scan photos sheet: `{photo_sheet_path}`\n"
+    elif not include_scan_photos and photo_sheet_path.is_file():
+        photo_line = (
+            "- Privacy rule: Do NOT open or inspect scan_photos_sheet.png or raw scan frames; "
+            "use only the 3D mesh, renders, and measurements.\n"
+        )
+    else:
+        photo_line = ""
 
     return (
         f"RESUMING IN-PROGRESS ORBITSCAN MESH-TO-CAD JOB IN EXISTING WORKSPACE '{job_dir}'.\n"
@@ -6587,6 +6682,7 @@ async def _run_resumed_cad_agent_job(
     prev_provider: str,
     prev_model: str,
     resume_notes: str = "",
+    include_scan_photos: bool = False,
 ) -> None:
     """Seamlessly continue a paused/interrupted CAD job in the same `job_dir` using a newly selected model."""
     job = _JOBS[job_id]
@@ -6614,7 +6710,9 @@ async def _run_resumed_cad_agent_job(
             if not oc_cfg_path.is_file():
                 oc_cfg_path.write_text(mcp_cfg["opencode_mcp_json_text"], encoding="utf-8")
 
-        checkpoint = _summarize_workspace_checkpoint(job_dir, cad_adapter)
+        checkpoint = _summarize_workspace_checkpoint(
+            job_dir, cad_adapter, include_scan_photos=include_scan_photos
+        )
         resume_prompt = _build_resume_handoff_prompt(
             scan_id=scan_id,
             mesh_rel=rel_mesh,
@@ -6632,6 +6730,7 @@ async def _run_resumed_cad_agent_job(
             scale_confirmed=scale_confirmed,
             cad_context=cad_context,
             resume_notes=resume_notes,
+            include_scan_photos=include_scan_photos,
         )
         resume_num = int(job.get("resume_count") or 1)
         (job_dir / f"resume_prompt_{resume_num}.md").write_text(resume_prompt, encoding="utf-8")
@@ -6882,11 +6981,14 @@ async def _run_resumed_cad_agent_job(
         eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
 
         handoff_file = out_dir / "agent_handoff.md"
-        handoff_text = (
-            handoff_file.read_text(encoding="utf-8", errors="replace")[:4500]
+        raw_handoff_text = (
+            handoff_file.read_text(encoding="utf-8", errors="replace")
             if handoff_file.is_file() and not handoff_file.is_symlink()
             else ""
         )
+        if not include_scan_photos and raw_handoff_text:
+            raw_handoff_text = _strip_scan_photos_handoff_section(raw_handoff_text)
+        handoff_text = raw_handoff_text[:4500]
         circ_feats = ((job.get("analysis") or {}).get("features") or {}).get("circular_features")
         brief = await asyncio.to_thread(describe_geometry, eval_scan, circ_feats)
 
@@ -6951,7 +7053,10 @@ async def _run_resumed_cad_agent_job(
 
         cmp_png = job_dir / "cad_vs_scan_views.png"
         relief_png = job_dir / FACE_RELIEF_PNG
-        photo_png = job_dir / SCAN_PHOTOS_PNG
+        photo_cand = job_dir / SCAN_PHOTOS_PNG
+        photo_png: Optional[Path] = (
+            photo_cand if (include_scan_photos and photo_cand.is_file() and not photo_cand.is_symlink()) else None
+        )
         scan_sections = out_dir / SCAN_SECTIONS_PNG
         scan_views = out_dir / SCAN_VIEWS_PNG
         latest_markup = _find_latest_numbered_file(job_dir, "annotated_markup_", ".png")
@@ -8198,6 +8303,7 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "require_review": require_review,
         "scale_confirmed": scale_confirmed,
         "include_scan_photos": include_scan_photos,
+        "scan_photos_consented_providers": [ai_provider] if include_scan_photos else [],
         "scan_photo_count": scan_photo_count,
         "selected_scan_photos_count": 0,
         "max_attempts": max_attempts,
@@ -8359,6 +8465,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     job["max_attempts"] = rev_max_attempts
     if "include_scan_photos" in payload:
         job["include_scan_photos"] = include_scan_photos
+        if not include_scan_photos:
+            job["scan_photos_consented_providers"] = []
     if "scan_photo_count" in payload:
         job["scan_photo_count"] = scan_photo_count
 
@@ -8491,6 +8599,15 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     if target_provider not in PROVIDER_SPECS:
         target_provider = cfg_provider if cfg_provider in PROVIDER_SPECS else "external_agent"
     target_spec = PROVIDER_SPECS[target_provider]
+    if include_scan_photos:
+        rev_consented = [
+            str(p).strip().lower()
+            for p in (job.get("scan_photos_consented_providers") or [])
+            if isinstance(p, str) and p.strip()
+        ]
+        if target_provider not in rev_consented:
+            rev_consented.append(target_provider)
+        job["scan_photos_consented_providers"] = rev_consented
     target_model = (
         str(job.get("model") or "").strip()
         if target_provider == job_provider
@@ -8816,7 +8933,10 @@ async def api_cad_agent_job_resume(
     if disallowed_keys:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported field(s) on /resume: {', '.join(disallowed_keys)}. Only ai_provider, model, and notes are accepted.",
+            detail=(
+                f"Unsupported field(s) on /resume: {', '.join(disallowed_keys)}. "
+                "Only ai_provider, model, notes, and include_scan_photos are accepted."
+            ),
         )
 
     clean_id = "".join(ch for ch in str(job_id or "").strip() if ch.isalnum() or ch in ("-", "_"))
@@ -8905,6 +9025,14 @@ async def api_cad_agent_job_resume(
     sdir, mesh_path, _ = _resolve_scan_mesh(scan_id)
     job_dir = ensure_within_dir(SCANS_DIR, sdir / "cad_job" / clean_id)
 
+    prev_photos_enabled = job.get("include_scan_photos") is True
+    allow_resume_photos, consented_providers = _resolve_resume_scan_photo_consent(
+        job,
+        prev_provider=prev_provider,
+        new_provider=new_provider,
+        raw_payload=raw_payload,
+    )
+
     # All validation passed — now safely transition job state and record history
     ended_reason = str(job.get("pause_reason") or job.get("handoff_reason") or job.get("status") or "resumed")
     history = list(job.get("model_history") or [])
@@ -8920,6 +9048,8 @@ async def api_cad_agent_job_resume(
     job["resume_count"] = resume_count
     job["ai_provider"] = new_provider
     job["model"] = new_model
+    job["include_scan_photos"] = allow_resume_photos
+    job["scan_photos_consented_providers"] = consented_providers
     job["status"] = "running"
     job["stage"] = "generating_cad"
     job["pause_reason"] = None
@@ -8939,6 +9069,10 @@ async def api_cad_agent_job_resume(
     job["log"].append(
         f"[Resume #{resume_count}] Switched from {prev_provider} ({prev_model}) to {new_provider} ({new_model}) — continuing in same workspace."
     )
+    if prev_photos_enabled and not allow_resume_photos:
+        job["log"].append(
+            f"[Resume #{resume_count}] Withholding scan photos for {new_provider} (explicit opt-in required for target provider)."
+        )
     _save_job_state(job_dir, job)
 
     def _persist_recent_resume_model_locked() -> None:
@@ -8969,6 +9103,7 @@ async def api_cad_agent_job_resume(
             prev_provider=prev_provider,
             prev_model=prev_model,
             resume_notes=resume_notes,
+            include_scan_photos=allow_resume_photos,
         ),
         name=f"orbitscan-cad-resume-{clean_id}-{resume_count}",
     )

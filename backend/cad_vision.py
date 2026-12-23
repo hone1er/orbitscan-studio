@@ -156,8 +156,17 @@ def _draw_view(
     return Image.fromarray(canvas)
 
 
+def _ensure_safe_output_png(out_png: Path) -> Path:
+    """Refuse to write rendered sheets through a symlinked output file or parent directory."""
+    p = Path(out_png)
+    if p.is_symlink() or p.parent.is_symlink():
+        raise ValueError("Refusing to write render output through a symlink")
+    return p
+
+
 def render_reference_views(mesh_path: str | Path, out_png: Path) -> Path:
     """All six sides of the scan on a millimetre grid."""
+    safe_out = _ensure_safe_output_png(out_png)
     mesh = load_in_build_frame(mesh_path)
     centre = np.asarray(mesh.bounds, dtype=np.float64).mean(axis=0)
     size = float(np.max(mesh.extents)) * 1.05
@@ -167,8 +176,8 @@ def render_reference_views(mesh_path: str | Path, out_png: Path) -> Path:
         x, y = (i % 3) * cell, (i // 3) * cell
         img = _draw_view(img, mesh, _SCAN_RGB, view, _VIEW_TITLES[view],
                          (x + 3, y + 3, x + cell - 3, y + cell - 3), centre, size)
-    img.save(out_png, format="PNG")
-    return out_png
+    img.save(safe_out, format="PNG")
+    return safe_out
 
 
 def render_scan_vs_cad(scan_path: str | Path, cad_path: str | Path, out_png: Path) -> Path:
@@ -204,6 +213,7 @@ def _section_positions(mesh: trimesh.Trimesh, axis: int, count: int) -> List[flo
 
 def render_sections(mesh_path: str | Path, out_png: Path) -> Path:
     """Outlines cut through the scan along X, Y and Z: the only view that shows holes, pockets and wall thickness."""
+    safe_out = _ensure_safe_output_png(out_png)
     mesh = load_in_build_frame(mesh_path)
     centre = np.asarray(mesh.bounds, dtype=np.float64).mean(axis=0)
     size = float(np.max(mesh.extents)) * 1.05
@@ -226,8 +236,8 @@ def render_sections(mesh_path: str | Path, out_png: Path) -> Path:
             for loop in _section_loops(mesh, axis, pos):
                 pts = [(mx + (u - centre[uv[0]]) * scale, my - (v - centre[uv[1]]) * scale) for u, v in loop]
                 draw.line(pts + pts[:1], fill=_SCAN_RGB, width=2)
-    img.save(out_png, format="PNG")
-    return out_png
+    img.save(safe_out, format="PNG")
+    return safe_out
 
 
 def describe_geometry(mesh_path: str | Path, circular_features: Optional[List[Dict[str, Any]]] = None) -> str:
@@ -366,21 +376,36 @@ def _as_dict(raw: Any) -> Dict[str, Any]:
 
 def _photo_candidates(sdir: Path, session_data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Every frame that is a real image file directly inside the session's frames folder, in capture order."""
+    if sdir.is_symlink() or not sdir.is_dir():
+        return []
     frames_dir = sdir / "frames"
     frames = session_data.get("frames")
     if not isinstance(frames, list) or frames_dir.is_symlink() or not frames_dir.is_dir():
+        return []
+    try:
+        safe_frames_dir = ensure_within_dir(sdir, frames_dir)
+    except ValueError:
         return []
     found: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for frame in frames:
         name = _as_dict(frame).get("filename")
-        if not isinstance(name, str) or not name or name in seen or "\x00" in name or Path(name).name != name:
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in seen
+            or name.startswith(".")
+            or "\x00" in name
+            or "/" in name
+            or "\\" in name
+            or Path(name).name != name
+        ):
             continue
-        raw_path = frames_dir / name
+        raw_path = safe_frames_dir / name
         if raw_path.suffix.lower() not in _PHOTO_EXTS or raw_path.is_symlink() or not raw_path.is_file():
             continue
         try:
-            path = ensure_within_dir(frames_dir, raw_path)
+            path = ensure_within_dir(safe_frames_dir, raw_path)
         except ValueError:
             continue
         seen.add(name)
@@ -576,6 +601,7 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
     """Pack the chosen photos into one labelled picture. Re-drawing them also leaves their location data behind."""
     if not selected:
         return None
+    safe_out = _ensure_safe_output_png(out_png)
     cols = 2 if len(selected) <= 4 else 3 if len(selected) <= 9 else 4
     tile_w, tile_h = (640, 480) if len(selected) <= 8 else (520, 390) if len(selected) <= 9 else (480, 360)
     header = 28
@@ -588,7 +614,10 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
         draw.rectangle((x + 2, y + 2, x + tile_w - 3, y + tile_h - 3), fill=_PANEL, outline=_LINE)
         draw.text((x + 10, y + 5), str(photo["label"]), fill=_TEXT, font=font)
         try:
-            rgb, _ = load_image_rgb_and_exif(photo["path"], max_decode_dim=1200)
+            photo_path = Path(photo["path"])
+            if photo_path.is_symlink() or not photo_path.is_file():
+                raise ValueError("Refusing to read symlinked scan photo")
+            rgb, _ = load_image_rgb_and_exif(photo_path, max_decode_dim=1200)
         except Exception:
             draw.text((x + 10, y + header + 10), "This photo could not be read", fill=_TEXT, font=font)
             continue
@@ -598,5 +627,5 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
         readable += 1
     if not readable:
         return None
-    sheet.save(out_png, format="PNG")
-    return out_png
+    sheet.save(safe_out, format="PNG")
+    return safe_out
