@@ -30,6 +30,7 @@ _EXPECTED_WS_KEYS = frozenset({
     "scan_id",
     "job_id",
     "status",
+    "ui_state",
     "stage",
     "queue_position",
     "process_alive",

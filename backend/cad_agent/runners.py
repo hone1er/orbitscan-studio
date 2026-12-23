@@ -67,6 +67,7 @@ from backend.cad_agent.store import (
     _count_workspace_files,
     _error_text,
     _find_latest_numbered_file,
+    _load_raw_config,
     _move_cad_outputs,
     _now_iso,
     _read_existing_cad_script,
@@ -78,10 +79,14 @@ from backend.cad_agent.store import (
     _summarize_workspace_checkpoint,
 )
 from backend.cad_agent.diagnostics import (
+    _ACTIVE_USAGE_SINK,
     _UsageLimitError,
     _build_failure_guidance,
     _detect_usage_limit,
     _pause_job_for_usage_limit,
+    _sanitize_usage_limit_message,
+    compute_preprint_dfam_summary,
+    record_job_usage_telemetry,
 )
 from backend.cad_agent.providers import (
     _call_ai_provider_for_cad_script,
@@ -96,6 +101,7 @@ from backend.cad_agent.providers import (
     _sanitize_model_id,
     _select_attachment_images,
     _t3_subprocess_env,
+    select_auto_fallback_target,
 )
 from backend.cad_agent.prompts import (
     _MAX_RETRY_SCRIPT_CHARS,
@@ -551,6 +557,22 @@ async def _stream_cli_subprocess(
                         job["cli_result_subtype"] = _ASCII_CTRL_RE.sub("", str(ev.get("subtype"))).strip()[:40]
                     if isinstance(ev.get("num_turns"), int) and not isinstance(ev.get("num_turns"), bool):
                         job["cli_num_turns"] = ev["num_turns"]
+                    ev_usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+                    ev_in = ev_usage.get("input_tokens") if isinstance(ev_usage.get("input_tokens"), int) else None
+                    ev_out = ev_usage.get("output_tokens") if isinstance(ev_usage.get("output_tokens"), int) else None
+                    ev_cost = ev.get("total_cost_usd")
+                    ev_dur = ev.get("duration_ms")
+                    ev_elapsed = (float(ev_dur) / 1000.0) if isinstance(ev_dur, (int, float)) and not isinstance(ev_dur, bool) and ev_dur >= 0 else None
+                    if ev_in is not None or ev_out is not None or ev_cost is not None:
+                        record_job_usage_telemetry(
+                            job,
+                            provider_id=str(job.get("ai_provider") or ""),
+                            model=str(job.get("model") or ""),
+                            input_tokens=ev_in,
+                            output_tokens=ev_out,
+                            elapsed_seconds=ev_elapsed,
+                            reported_cost_usd=ev_cost if isinstance(ev_cost, (int, float)) else None,
+                        )
                     res_txt = str(ev.get("result") or "").strip()
                     if ev.get("is_error") is True:
                         nonlocal cli_result_is_error
@@ -964,6 +986,8 @@ async def _finalize_rebuilt_cad_job(
     else:
         job.pop("per_face_mm", None)
     cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
+    dfam_summary = await asyncio.to_thread(compute_preprint_dfam_summary, rebuilt_stl, cad_qa)
+    job["dfam_summary"] = dfam_summary
     cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
     await asyncio.to_thread(render_comparison_views, str(eval_scan), str(rebuilt_stl), str(cmp_png))
     cad_only_png = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
@@ -1172,6 +1196,170 @@ async def _finalize_rebuilt_cad_job(
             f"P95={deviation['p95_mm']} mm, Max={deviation['max_mm']} mm. Rebuilt CAD kept in job artifacts for inspection and NOT promoted."
         )
     _save_job_state(job_dir, job)
+
+
+async def _invoke_ai_with_usage(
+    job: Dict[str, Any],
+    *,
+    provider_id: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: Optional[list[Path]] = None,
+    brief_thinking: bool = False,
+) -> str:
+    """Invoke `_call_ai_provider_for_cad_script` while recording token/latency/cost telemetry on `job`."""
+    sink: Dict[str, Any] = {"recorded": False}
+    token = _ACTIVE_USAGE_SINK.set(sink)
+    t0 = time.monotonic()
+    try:
+        return await _call_ai_provider_for_cad_script(
+            provider_id=provider_id,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            image_paths=image_paths,
+            brief_thinking=brief_thinking,
+        )
+    finally:
+        _ACTIVE_USAGE_SINK.reset(token)
+        elapsed_s = max(0.0, time.monotonic() - t0)
+        if sink.get("recorded"):
+            record_job_usage_telemetry(
+                job,
+                provider_id=str(sink.get("provider_id") or provider_id),
+                model=str(sink.get("model") or model),
+                input_tokens=sink.get("input_tokens"),
+                output_tokens=sink.get("output_tokens"),
+                elapsed_seconds=float(sink.get("elapsed_seconds") or elapsed_s),
+            )
+        else:
+            record_job_usage_telemetry(
+                job,
+                provider_id=provider_id,
+                model=model,
+                input_tokens=None,
+                output_tokens=None,
+                elapsed_seconds=elapsed_s,
+            )
+
+
+async def _handle_usage_limit_or_auto_fallback(
+    *,
+    job: Dict[str, Any],
+    job_id: str,
+    scan_id: str,
+    sdir: Path,
+    job_dir: Path,
+    mesh_path: Path,
+    exc: _UsageLimitError,
+    source_provider: str,
+    source_model: str,
+    cad_adapter: str,
+    cad_settings: Dict[str, Any],
+    stashed_stl: Optional[Path] = None,
+) -> None:
+    """Attempt guarded opt-in auto-fallback on usage limit; otherwise pause cleanly in `usage_limit_paused`."""
+    cfg = _load_raw_config()
+    target, reject_reason = select_auto_fallback_target(
+        job,
+        cfg,
+        source_provider=source_provider,
+        source_model=source_model,
+        cad_adapter=cad_adapter,
+        cad_settings=cad_settings,
+    )
+    if target is None:
+        if cfg.get("allow_auto_fallback") is True and reject_reason:
+            job.setdefault("log", []).append(
+                f"Auto-fallback not used ({reject_reason}); pausing cleanly for manual model switch."
+            )
+        _pause_job_for_usage_limit(job, job_dir, job_id, exc, stashed_stl=stashed_stl)
+        return
+
+    new_provider = str(target["provider"])
+    new_model = str(target["model"])
+    new_base_url = str(target["base_url"])
+    new_api_key = str(target["api_key"])
+    allow_photos = bool(target["include_scan_photos"])
+    consented_providers = list(target["scan_photos_consented_providers"])
+
+    # If target provider is NOT consented for scan photos, strip opt-in photo sections from handoff
+    if not allow_photos:
+        handoff_path = job_dir / "agent_handoff.md"
+        if handoff_path.is_file() and not handoff_path.is_symlink():
+            try:
+                cur_md = handoff_path.read_text(encoding="utf-8")
+                stripped_md = _strip_scan_photos_handoff_section(cur_md)
+                if stripped_md != cur_md:
+                    handoff_path.write_text(stripped_md, encoding="utf-8")
+            except Exception:
+                pass
+
+    safe_reason = _sanitize_usage_limit_message(exc.message, max_len=200) or "usage_limit"
+    now_iso = _now_iso()
+    job["auto_fallback_attempts"] = int(job.get("auto_fallback_attempts") or 0) + 1
+    history = list(job.get("auto_fallback_history") or [])
+    history.append({
+        "from_provider": source_provider,
+        "from_model": source_model,
+        "to_provider": new_provider,
+        "to_model": new_model,
+        "reason": safe_reason,
+        "timestamp": now_iso,
+    })
+    job["auto_fallback_history"] = history
+
+    model_history = list(job.get("model_history") or [])
+    model_history.append({
+        "provider": source_provider,
+        "model": source_model,
+        "ended_reason": "auto_fallback_usage_limit",
+        "switched_at": now_iso,
+    })
+    job["model_history"] = model_history
+    job["resume_count"] = int(job.get("resume_count") or 0) + 1
+    job["ai_provider"] = new_provider
+    job["model"] = new_model
+    job["include_scan_photos"] = allow_photos
+    job["scan_photos_consented_providers"] = consented_providers
+    job["status"] = "running"
+    job["stage"] = "generating_cad"
+    job["pause_reason"] = None
+    job["usage_limit"] = None
+    job["can_resume"] = False
+    job["error"] = None
+    job["failure_guidance"] = None
+    job["latest_activity"] = (
+        f"Auto-fallback ({target['trust_boundary']}): switching from {source_provider} ({source_model}) "
+        f"to {new_provider} ({new_model})…"
+    )[:220]
+    job.setdefault("log", []).append(
+        f"[Auto-Fallback #{job['auto_fallback_attempts']}] Hit usage limit on {source_provider} ({source_model}); "
+        f"continuing seamlessly in same workspace with {new_provider} ({new_model}) [{target['trust_boundary']}]."
+    )
+    _save_job_state(job_dir, job)
+
+    await _run_resumed_cad_agent_job(
+        job_id=job_id,
+        scan_id=scan_id,
+        sdir=sdir,
+        mesh_path=mesh_path,
+        ai_provider=new_provider,
+        model=new_model,
+        base_url=new_base_url,
+        api_key=new_api_key,
+        cad_adapter=cad_adapter,
+        cad_settings=cad_settings,
+        prev_provider=source_provider,
+        prev_model=source_model,
+        resume_notes="Automatic same-boundary fallback after usage limit on previous model; continue in existing workspace.",
+        include_scan_photos=allow_photos,
+    )
 
 
 async def _run_cad_revision_job(
@@ -1528,7 +1716,8 @@ async def _run_direct_model_revision_job(
                 )
 
             try:
-                ai_text = await _call_ai_provider_for_cad_script(
+                ai_text = await _invoke_ai_with_usage(
+                    job,
                     provider_id=ai_provider,
                     model=model,
                     base_url=base_url,
@@ -2561,7 +2750,8 @@ async def _run_cad_agent_job(
                     job["latest_activity"] = f"Retrying CAD script generation (attempt {attempt}/{eff_max_attempts}) after compiler feedback…"
                     job["log"].append(f"Attempt {attempt}/{eff_max_attempts}: sending compiler error back to {ai_provider} ({model}) for self-correction…")
             try:
-                ai_text = await _call_ai_provider_for_cad_script(
+                ai_text = await _invoke_ai_with_usage(
+                    job,
                     provider_id=ai_provider,
                     model=model,
                     base_url=base_url,
@@ -2721,7 +2911,19 @@ async def _run_cad_agent_job(
             label=f"{ai_provider} ({model})",
         )
     except _UsageLimitError as exc:
-        _pause_job_for_usage_limit(job, job_dir, job_id, exc)
+        await _handle_usage_limit_or_auto_fallback(
+            job=job,
+            job_id=job_id,
+            scan_id=scan_id,
+            sdir=sdir,
+            job_dir=job_dir,
+            mesh_path=mesh_path,
+            exc=exc,
+            source_provider=ai_provider,
+            source_model=model,
+            cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
+        )
     except _JobCancelledError as exc:
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
@@ -3163,7 +3365,8 @@ async def _run_resumed_cad_agent_job(
                 f"[Resume #{resume_num}] Attempt {attempt}/{eff_max_attempts}: requesting {code_lang_desc} from {ai_provider} ({model})…"
             )
             try:
-                ai_text = await _call_ai_provider_for_cad_script(
+                ai_text = await _invoke_ai_with_usage(
+                    job,
                     provider_id=ai_provider,
                     model=model,
                     base_url=base_url,
@@ -3326,7 +3529,19 @@ async def _run_resumed_cad_agent_job(
             label=f"{ai_provider} ({model} Resumed)",
         )
     except _UsageLimitError as exc:
-        _pause_job_for_usage_limit(job, job_dir, job_id, exc)
+        await _handle_usage_limit_or_auto_fallback(
+            job=job,
+            job_id=job_id,
+            scan_id=scan_id,
+            sdir=sdir,
+            job_dir=job_dir,
+            mesh_path=mesh_path,
+            exc=exc,
+            source_provider=ai_provider,
+            source_model=model,
+            cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
+        )
     except _JobCancelledError as exc:
         job["status"] = "cancelled"
         job["stage"] = "cancelled"

@@ -383,6 +383,46 @@ def list_cad_adapters(
     return out
 
 
+def resolve_default_cad_adapter(
+    explicit_adapter: Optional[str] = None,
+    cad_settings: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Resolve the CAD adapter with SolidCraft native B-Rep (.sc -> .step + .stl) preferred first.
+
+    If ``explicit_adapter`` is specified (and not ``"auto"``), returns it verbatim so explicit user
+    choices (``openscad``, ``freecad``, ``fusion360``, ``build123d``, ``custom_mcp``, ``custom_cli``,
+    ``solidcraft``) are always honored. When unset or ``"auto"``, prefers ``solidcraft`` if either
+    the local ``solidcraft`` CLI or MCP server is available; otherwise falls back cleanly to the
+    first available parametric/B-Rep adapter.
+    """
+    clean = str(explicit_adapter or "").strip().lower()
+    if clean and clean != "auto":
+        if clean in ADAPTER_SPECS:
+            return clean
+        raise ValueError(f"Unknown cad_adapter '{clean}'")
+
+    try:
+        sc_status = detect_adapter_status("solidcraft", cad_settings)
+        if sc_status.get("installed") or sc_status.get("mcp_ready"):
+            return "solidcraft"
+    except Exception:
+        pass
+
+    exec_ok = is_cad_code_exec_enabled()
+    for fallback_id in ("build123d", "freecad", "openscad", "fusion360"):
+        spec = ADAPTER_SPECS[fallback_id]
+        if spec.requires_code_exec_opt_in and not exec_ok:
+            continue
+        try:
+            st = detect_adapter_status(fallback_id, cad_settings)
+            if st.get("installed") or st.get("mcp_ready"):
+                return fallback_id
+        except Exception:
+            continue
+
+    return "solidcraft"
+
+
 def validate_cad_settings_http(adapter_id: str, settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Validate CAD adapter settings submitted over HTTP using a strict allowlist.
 
