@@ -9,7 +9,7 @@
   "max_stl_footprint_mm": [
     211.9,
     208.0,
-    54.0
+    74.0
   ],
   "turntable_gear_ratio": 5.125,
   "elevation_drive": "coaxial_planetary_nema17_stepper",
@@ -43,10 +43,10 @@
   },
   "stl_count": 40,
   "total_printed_pieces_standard": 59,
-  "total_estimated_pla_grams": 2747.9,
-  "total_estimated_pla_grams_silent_pro": 2876.8,
-  "estimated_filament_cost_usd": 49.46,
-  "estimated_filament_cost_usd_silent_pro": 51.78,
+  "total_estimated_pla_grams": 2764.1,
+  "total_estimated_pla_grams_silent_pro": 2893.0,
+  "estimated_filament_cost_usd": 49.75,
+  "estimated_filament_cost_usd_silent_pro": 52.07,
   "fasteners": {
     "deck_flush": {
       "needed": 52,
@@ -627,14 +627,14 @@
       "optional_nema17": false,
       "description": "Bolted rear support cradle & ventilated trim collar for coaxial Planetary NEMA 17 (4\u00d7 M4 bolts)",
       "watertight_on_reload": true,
-      "flat_overhang_mm2": 2.1,
-      "triangles": 822,
+      "flat_overhang_mm2": 0.0,
+      "triangles": 848,
       "dimensions_mm": [
         72.0,
-        52.4,
-        38.0
+        62.2,
+        74.0
       ],
-      "est_pla_grams": 13.9
+      "est_pla_grams": 30.2
     },
     {
       "file": "cad/autorig_xl/stl/15_zero_hw_glide_ring_r64.stl",

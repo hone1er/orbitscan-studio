@@ -24,7 +24,7 @@
 | **Elevation Drive & Homing** | 1:1 direct-drive DS3225/DS3235 hobby servo (`GPIO 18`) | **Coaxial All-Metal Planetary NEMA 17 (STEPPERONLINE `17HS19-1684S-MG20`, 20:1)** + **2nd TMC2209** (`GPIO 18/22/13`) + **`Ø8.0 mm` shaft clamping hub w/ captive M4 steel nut** + **`KW11-3Z` 15.0° home microswitch** (`GPIO 14`) — ZERO hobby servo, ZERO printed elevation gears! |
 | **Power Architecture** | 6 V servo rail (`XL4015` + `2200 µF` cap) + 5 V ESP32 buck | **ONE `12 V 5 A (60 W)` PSU** → two TMC2209s (`C2`/`C3` `100 µF 25 V` VMOT caps) + **ONE `5 V MP1584EN` buck** → ESP32! Eliminates the 6 V buck & 2200 µF surge cap! |
 | **Electronics Pod & Start Button** | Mounted directly behind motor bay | Mounted outboard at `X = 268 mm` via `07b_xl_pod_extension_arm.stl` so the **Ø12 mm physical Start Scan button** stays 100% open outside the `Ø520 mm` platter! |
-| **Kit size** | 28 pieces, 1202 g | 61 pieces, 3310 g |
+| **Kit size** | 28 pieces, 1202 g | 61 pieces, 3332 g |
 
 ---
 
@@ -32,7 +32,7 @@
 
 | Component | Standard Turntable (`28BYJ-48`) + Planetary XL Elevation | **Dual-TMC2209 Silent Pro (`1.8° NEMA 17` + Planetary `MG20` — Recommended!)** | Est. Cost (Std / Pro) |
 |---|---|---|---|
-| **3D Printed Parts** | 61 pieces, about **3310 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
+| **3D Printed Parts** | 61 pieces, about **3332 g** with the parts for both turntable motors. Leave out `01c`, `03b` and `09` for this build. | Same kit. Leave out `03a` for this build. | about $58 |
 | **Microcontroller** | **ESP32-WROOM-32 DevKitC** (USB-C; do **not** use WROVER — reserves GPIO 16/17!) | Same | $5.00 |
 | **Physical Start Scan Button** | **1× Ø12 mm Panel-Mount Momentary Push Button** (NO SPST, e.g. PBS-33B w/ M12 locknut, mounts in `12_electronics_pod_lid.stl`) | Same | $1.50 |
 | **Turntable Stepper + Driver** | `28BYJ-48 (5V)` + `ULN2003` (`03a` pinion) | **`1.8°` NEMA 17** (200 steps/rev, 5 mm D-shaft; repurposed **Ender 3 / Creality `42-34`** also works — verify crossed 6-pin JST-PH coils with multimeter!) + **BIGTREETECH `TMC2209` V1.3 / v1.2** (1/16 StealthChop2) + **`R1` `10 kΩ`** pull-up (`EN GPIO 23 → 3V3`) + **`C2` `100 µF 25 V`** across `VMOT`/`GND_M` | $3.00 / $14.50 |
@@ -47,7 +47,7 @@
 
 ## Printed parts (`cad/autorig_xl/stl/`)
 
-Filament: 2920 g for the manual kit, 3310 g for the motorized kit. To rebuild the files and check them against your printer:
+Filament: 2920 g for the manual kit, 3332 g for the motorized kit. To rebuild the files and check them against your printer:
 
 ```bash
 .venv/bin/python cad/autorig_xl/generate_autorig_xl.py --printer bambu_h2d_h2c
@@ -85,7 +85,7 @@ Filament: 2920 g for the manual kit, 3310 g for the motorized kit. To rebuild th
 | [`11_xl_optical_led_ring_mount.stl`](stl/11_xl_optical_led_ring_mount.stl) | 1× | 210 × 194 × 54 | 57 g | Light ring (motor only; optional light ring) |
 | [`12_electronics_pod_lid.stl`](stl/12_electronics_pod_lid.stl) | 1× | 70 × 114 × 5 | 28 g | Electronics box lid (motor only) |
 | [`13_pinion_gear_shroud.stl`](stl/13_pinion_gear_shroud.stl) | 1× | 54 × 60 × 12 | 16 g | Gear cover (motor only) |
-| [`14_xl_nema17_rear_collar.stl`](stl/14_xl_nema17_rear_collar.stl) | 1× | 72 × 52 × 38 | 22 g | Tilt motor support (motor only) |
+| [`14_xl_nema17_rear_collar.stl`](stl/14_xl_nema17_rear_collar.stl) | 1× | 72 × 62 × 74 | 44 g | Tilt motor support cradle for `MG17-G20` (`L=48 mm` `17HS19` & `L=39 mm` `17HS15`; motor only) |
 | [`15_zero_hw_glide_ring_r64.stl`](stl/15_zero_hw_glide_ring_r64.stl) | 1× | 134 × 134 × 6 | 12 g | Printed ring the platter turns on (both kits) |
 | [`16_zero_hw_608_bushing_x2.stl`](stl/16_zero_hw_608_bushing_x2.stl) | 2× | 52 × 22 × 6 | 7 g | 2 printed bushings (both kits) |
 | [`18_xl_fastener_kit.stl`](stl/18_xl_fastener_kit.stl) | 1× | 206 × 200 × 7 | 74 g | All printed pins, with spares (both kits) |
@@ -131,7 +131,7 @@ Filament: 2920 g for the manual kit, 3310 g for the motorized kit. To rebuild th
 5. **Power OFF completely** (wait 5 s) before plugging in either 4-pin stepper motor cable (never hot-plug a stepper under 12 V!).
 
 ### Mechanical Indexing & First Power-On Safety Sequence
-1. Fix the gearbox to the outside of `04b_xl_tower_stepper_pg.stl` with `4× M4×12 mm`, from the platter side. No bushing `16` goes in this tower: the gearbox carries its own shaft. Then fit `14_xl_nema17_rear_collar.stl` with `4× M4×20 mm` + nuts, and screw in the `KW11-3Z` switch with `2× M2×16 mm` (they cut their own thread; `COM → GND`, `NO → GPIO 14`).
+1. Fix the gearbox to the outside of `04b_xl_tower_stepper_pg.stl` with `4× M4×12 mm`, from the platter side. No bushing `16` goes in this tower: the gearbox carries its own shaft. Then fit `14_xl_nema17_rear_collar.stl` with `4× M4×20 mm` + washers & nuts (open corner pockets give full 7 mm socket/wrench clearance; cradles both `L=48 mm` `17HS19-1684S-MG20` and `L=39 mm` `17HS15-1584S-MG20` cleanly), and screw in the `KW11-3Z` switch with `2× M2×16 mm` (they cut their own thread; `COM → GND`, `NO → GPIO 14`).
 2. **Take out both printed tilt lock pins; they stay out whenever the motors have power.** Drop the **captive M4 hex nut** into `05a_xl_yoke_arm_inner.stl`, take the small steel **key out of the gearbox shaft** and slide `05a` onto the shaft so the **empty keyway faces the M4 set-screw bore**, and tighten the **M4 pinch-bolt clamp** and **M4×12 mm set-screw** firmly.
 3. In the **`OrbitScan-Rig-Setup`** WPA2 SoftAP portal (`http://192.168.4.1`) or OrbitScan Studio's Connections modal, select **AutoRig XL** with **`MG20` 20:1**. The ratio must match your gearbox: with the wrong one the arm moves too far or not far enough, confirming hardware compatibility (`POST /config {"rig_profile": "xl_450", "elev_mode": "stepper", "elevation_gear_ratio": 20.0, "confirm_hardware": true}`).
 4. **MANDATORY First-Home Direction Check (No Phone Mounted!):** Stepper coil-pair polarity is a 50/50 coin flip on first assembly, and a 5 N·m planetary motor driving upward instead of downward can snap printed yoke parts. **Before pressing Home:**

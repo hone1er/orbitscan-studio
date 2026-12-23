@@ -5,7 +5,7 @@
 //   - Satin Titanium Gray (#5A6577) 3-piece 415mm U-yoke arms, shrouds, pod lid & planetary motor collar
 //   - Matte Ceramic Off-White (#E6EAF0) Ø520mm modular interlocking platter (hub + 8 wedges)
 //   - Anodized Studio Teal (#0EA5B7) light ring, Start Scan button & rollers
-//   - Brushed Alloy & Matte Black Coaxial All-Metal Planetary NEMA 17 (PG10 10:1) + KW11-3Z 15° home switch
+//   - Brushed Alloy & Matte Black Coaxial All-Metal Planetary NEMA 17 (MG17-G20 20:1, 51 mm gearbox) + KW11-3Z 15° home switch
 $fn = 64;
 
 elev = 30;
@@ -60,14 +60,15 @@ color(c_slate) {
 }
 color(c_titanium) translate([0, -310.2, pivot_z]) rotate([90, 0, 0]) import("stl/14_xl_nema17_rear_collar.stl");
 
-// Realistic Coaxial All-Metal Planetary-Geared NEMA 17 (17HS19-1684S-PG10: 42.3×42.3×78 mm + Ø8 mm D-shaft!)
+// Realistic Coaxial All-Metal Planetary-Geared NEMA 17 (STEPPERONLINE MG17-G20: 51 mm planetary gearbox + 42.3×42.3 mm NEMA 17 body + Ø8 mm shaft!)
 translate([0, -310.0, pivot_z]) {
-    // Machined aluminum planetary gearbox stage (30 mm)
-    color(c_silver) translate([0, -15.0, 0]) cube([42.0, 30.0, 42.0], center=true);
-    // Matte black NEMA 17 stator body (36 mm) + brushed rear endbell (12 mm)
-    color(c_phone) translate([0, -48.0, 0]) cube([42.0, 36.0, 42.0], center=true);
-    color(c_silver) translate([0, -72.0, 0]) cube([41.6, 12.0, 41.6], center=true);
-    // Hardened Ø8 mm steel planetary output shaft passing through the bushing into clamping hub
+    // Cylindrical Ø36 mm MG17-G20 planetary barrel (0..38 mm) + silver adapter flange (38..51 mm)
+    color(c_silver) rotate([90, 0, 0]) cylinder(h=38.0, r=18.0, $fn=48);
+    color(c_silver) translate([0, -44.5, 0]) cube([42.0, 13.0, 42.0], center=true);
+    // Matte black NEMA 17 stator body (51..87 mm) + brushed rear endbell (87..99 mm) for L=48 mm 17HS19-1684S-MG20 (L=39 mm 17HS15-1584S-MG20 also fits)
+    color(c_phone) translate([0, -69.0, 0]) cube([42.3, 36.0, 42.3], center=true);
+    color(c_silver) translate([0, -93.0, 0]) cube([41.8, 12.0, 41.8], center=true);
+    // Hardened Ø8 mm steel planetary output shaft passing into clamping hub
     color(c_silver) rotate([-90, 0, 0]) cylinder(h=22.0, r=4.0, $fn=32);
 }
 
