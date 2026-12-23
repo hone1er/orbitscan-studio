@@ -35,7 +35,9 @@ Open **`https://localhost:8443`** in your desktop browser. The built-in **3-Step
 
 > **Background Rebuilds & Completion Alerts:** Photogrammetry runs locally on your Mac even if you switch browser tabs or lock your iPhone. Enable optional browser push notifications, macOS Notification Center alerts, mutable completion chimes, or `ntfy.sh` alerts in the **Alerts** modal so you know the moment your mesh finishes.
 
-> **Always-on macOS LaunchAgent (optional):** Run `bash tools/service/install_service.sh` so OrbitScan Studio stays available in the background on port `8443` (remove anytime via `bash tools/service/uninstall_service.sh`).
+> **Always-on macOS LaunchAgent & Safe Deploy (optional):** Run `bash tools/service/install_service.sh` so OrbitScan Studio stays available in the background on port `8443` (remove anytime via `bash tools/service/uninstall_service.sh`). For repeatable updates on a dedicated host (e.g. a closet Mac / RackMac), run `tools/service/deploy_rackmac.sh` — it checks loopback/master-only `GET /api/ops/drain-status` so restarts never interrupt active scans or CAD jobs, syncs Python deps, rebuilds `swift-engine` if stale, verifies `/api/health`, and rolls back automatically on failure.
+
+> **Offline 3D Viewer & Strict CSP:** Studio vendors `three.js` locally under `frontend/assets/vendor/` with a zero-`'unsafe-inline'` `script-src` Content-Security-Policy, so the 3D viewport works completely offline on isolated studio LANs.
 
 ---
 
@@ -69,7 +71,7 @@ Shoot 36–80 sharp photos around your part using the native iPhone Camera app (
 |---|---|---|
 | **Handheld (No-Mat)** | **Just your iPhone** (`$0`) | Quick scans of larger objects, field capture, or trying OrbitScan Studio in 2 minutes (lock true-mm scale afterward with 1-Click **Set 1 Known Dimension (mm)** in the 3D Viewport) |
 | **Calibrated ArUco Mat + Manual Turntable** | Printed paper mat (`macro` 60 mm / `standard` 110 mm / `xl_450` 450 mm) + optional `$0` 3D-printed Lazy Susan or `$0` Upgradeable Manual Test Unit | Repeatable true-millimeter plastic-part scans (`target ±0.1–0.3 mm` in synthetic benchmarks) with 3-ring coverage radar & 2-pass top/bottom flip stitching |
-| **Motorized AutoRig Compact / XL *(WIP · Untested HW)*** | 3D-printed rig + ESP32-WROOM-32 + motors ([`HIGH_PRECISION_BUILD_PARTS.md`](../HIGH_PRECISION_BUILD_PARTS.md)) | Hands-free 1-button multi-elevation sweeps *(see Hardware WIP warnings & [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](wiring/ASSEMBLY_AND_WIRING_GUIDE.md) before wiring)* |
+| **Motorized AutoRig Compact / XL *(WIP · Untested HW)*** | 3D-printed rig + ESP32-WROOM-32 + motors ([`HIGH_PRECISION_BUILD_PARTS.md`](../HIGH_PRECISION_BUILD_PARTS.md)) | Hands-free 1-button multi-elevation sweeps *(see [`docs/BENCH_COMMISSIONING.md`](BENCH_COMMISSIONING.md), [`docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md`](wiring/ASSEMBLY_AND_WIRING_GUIDE.md), and [`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](../firmware/esp32_orbitscan_rig/OTA_FLASHING.md) before wiring or flashing)* |
 
 **Two-color printer? Print the markers into the platter.** Instead of a paper mat, Studio can make `.3mf` files with the white and black parts already assigned to two filament slots:
 
@@ -91,6 +93,7 @@ Open the **Mesh → CAD** tab in OrbitScan Studio to reverse-engineer any scan i
   - **Local Private AI:** **Ollama** (`127.0.0.1:11434`), **LM Studio** (`127.0.0.1:1234/v1`), or **llama.cpp / vLLM** with live local model discovery.
   - **External AI Coding Agents:** Click **Copy Universal `mcp.json`** (`GET /api/cad-agent/mcp-config`) to connect `./bin/orbitscan-mcp` directly into **Codex, Gemini CLI, Cursor, Antigravity, or any other MCP agent**.
 - **CAD Adapters:** SolidCraft MCP, Autodesk Fusion 360, FreeCAD, OpenSCAD, Build123d / CadQuery, or local-only Custom MCP/CLI (see [`skills/mesh-to-cad/CAD_ADAPTERS.md`](../skills/mesh-to-cad/CAD_ADAPTERS.md)).
+- **Paired Phone CAD Execution Toggle (`allow_cad_exec`):** When `ORBITSCAN_API_TOKEN` is enabled, paired iPhones/iPads can capture, reconstruct, and inspect CAD jobs, but triggering or resuming CAD execution from a paired device is **OFF by default** (`403`). Enable it per device from Studio on your Mac (**Paired Devices**, `PATCH /api/pairing/devices/{device_id}/capabilities`).
 
 ---
 

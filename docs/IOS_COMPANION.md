@@ -22,17 +22,17 @@ Apple's App Store Terms of Service are incompatible with strong copyleft license
 
 ## Key Features of `orbitscan-ios`
 
-1. **48 MP HEIF (and ProRAW-Paired HEIC) Precision Capture:** Uses `AVCapturePhotoOutput` with manual hardware lock & sliders over **ISO, shutter speed, lens focus position, and white balance**, plus **3× macro focus bracketing** and remote torch control so exposure never flickers across a 360° turntable rotation. *(When ProRAW is toggled on, the app uploads the Studio-compatible paired 48 MP HEIC cleanly.)*
-2. **Photos Are Never Lost:** Every photo is saved on the iPhone first and deleted only after Studio confirms it. If the connection drops you can keep shooting; the app reconnects by itself and sends what is waiting, without duplicates.
+1. **48 MP HEIF (and ProRAW-Paired HEIC) Precision Capture:** Uses `AVCapturePhotoOutput` with manual hardware lock & sliders over **ISO, shutter speed, lens focus position, and AE/WB white-balance lock**, plus **3× macro focus bracketing** and remote torch control so exposure never flickers across a 360° turntable rotation. *(When ProRAW is toggled on, the app uploads the Studio-compatible paired 48 MP HEIC cleanly.)*
+2. **Durable Upload Retry Queue (Photos Are Never Lost):** Every photo is saved on the iPhone first and deleted only after Studio confirms receipt. If the connection drops you can keep shooting; the retry queue reconnects automatically and uploads pending frames without duplicates, with structured WebSocket close-reason logging for diagnostics.
 3. **Follows the Open Project:** Photos go to the project that is open in Studio. Photos already taken stay with the project they were taken for.
 4. **Live View (Optional):** Turn it on in Studio or on the iPhone to see a small preview on your Mac while framing. Photos are still taken at full quality.
-5. **Optional LiDAR Depth Maps:** Sends `AVDepthData` with each photo on iPhones that support it. Off by default, because iOS limits photos to 12 MP while depth is attached. It helps judge size when scanning without the calibration mat.
-6. **Bubble Level & Orientation Data (`CMMotionManager`):** Shows tilt while you shoot and sends gravity, pitch and roll with each photo. Studio does not use that data for reconstruction yet.
+5. **Optional LiDAR Depth Maps (`depth_meta.orientation`):** Sends `AVDepthData` alongside `depth_meta.orientation` metadata on iPhones that support it so Studio rotates depth maps to match photo orientation. Off by default, because iOS limits photos to 12 MP while depth is attached.
+6. **Bubble Level & Orientation Telemetry (`CMMotionManager`):** Shows tilt while you shoot and sends gravity, pitch, and roll metadata with each photo — see [`docs/IOS_TELEMETRY_CONTRACT.md`](IOS_TELEMETRY_CONTRACT.md) for the exact payload schema.
 7. **Zero-Friction LAN Pairing & Discovery:**
-   - **QR Code Pairing & `.local` / LAN IP Entry (Ready Immediately):** Scan the OrbitScan Studio QR code directly inside the app (or enter `https://<your-mac>.local:8443` / your LAN IP) to pair immediately over HTTPS on your local network.
-   - **Bonjour / mDNS Browser (`NWBrowser`):** Includes a built-in Bonjour browser listening for `_orbitscan._tcp` and `_https._tcp` services. Studio does not advertise itself this way yet, so pair with the QR code or the address for now.
+   - **QR Code Pairing & `.local` / LAN IP Entry (Ready Immediately):** Scan the OrbitScan Studio QR code directly inside the app (or enter `https://<your-mac>.local:8443` / your LAN IP) to pair immediately over HTTPS on your local network. Paired devices use revocable device tokens with CAD execution (`allow_cad_exec`) **OFF by default** until enabled from Studio on your Mac.
+   - **Bonjour / mDNS Discovery (`_orbitscan._tcp`):** OrbitScan Studio advertises `_orbitscan._tcp` on the local network and `orbitscan-ios` includes a built-in `NWBrowser` listener for one-tap LAN discovery alongside QR and direct IP entry.
    - **Safe Local TLS Trust:** Uses `NSAllowsLocalNetworking` (never `NSAllowsArbitraryLoads`), enforces `https://` on verified local LAN/mDNS hosts only, and requires explicit **SHA-256 leaf certificate pinning** or **interactive user-confirmed Trust-On-First-Use (TOFU)** (with fingerprint-change warnings) — never blind trust.
-8. **Full AutoRig & Auth Compatibility:** Speaks OrbitScan Studio's `/api/auth/session` cookie/token auth, session frame upload endpoints, and WebSocket remote shutter triggers seamlessly across Manual Lazy Susan, AutoRig Compact, and AutoRig XL.
+8. **TestFlight & App Store Readiness (`8c7da7f`):** Includes `PrivacyInfo.xcprivacy` and `TESTFLIGHT_CHECKLIST.md` in `orbitscan-ios` for clean TestFlight submission alongside full AutoRig Compact/XL and auth compatibility.
 
 ---
 

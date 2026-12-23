@@ -108,6 +108,9 @@ jobs:
                   print(f"OK: {asset.as_posix()}")
           PY
 
+      - name: Run frontend ES module tests
+        run: node --test tests/frontend_esm/*.test.mjs
+
   pii-and-secret-hygiene:
     name: PII & Secret Hygiene Gate
     runs-on: ubuntu-latest
