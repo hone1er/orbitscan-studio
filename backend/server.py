@@ -62,6 +62,7 @@ from backend.security import (
 from backend.bonjour import BonjourAdvertiser
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
+    active_job_ids,
     cancel_jobs_for_scan,
     has_active_job_for_scan,
     router as cad_agent_router,
@@ -135,6 +136,7 @@ CERTS_DIR = ROOT_DIR / ".certs"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 FRONTEND_ASSETS_DIR = FRONTEND_DIR / "assets"
 SWIFT_ENGINE_BIN = ROOT_DIR / "swift-engine" / ".build" / "release" / "orbitscan-engine"
+SWIFT_ENGINE_SRC = ROOT_DIR / "swift-engine" / "Sources" / "OrbitScanEngine" / "main.swift"
 
 SCANS_DIR.mkdir(parents=True, exist_ok=True)
 CALIBRATIONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -459,6 +461,8 @@ class HubState:
         self.active_jobs: Dict[str, Dict] = {}
         self.active_procs: Dict[str, asyncio.subprocess.Process] = {}
         self.active_tasks: Dict[str, asyncio.Task] = {}
+        # One entry per running flip stitch, so two on the same scan both count
+        self.active_stitches: List[str] = []
         self.rig = RigController()
         self.auto_scans: Dict[str, Dict] = {}
         self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
@@ -1552,7 +1556,25 @@ def _is_master_only_api_request(path: str, method: str) -> bool:
         return True
     if norm.endswith("/open-in-slicer"):
         return True
+    if norm == _DRAIN_STATUS_PATH:
+        return True
     return False
+
+
+_DRAIN_STATUS_PATH = "/api/ops/drain-status"
+_PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
+
+
+def _is_direct_local_request(request: Request) -> bool:
+    """True for a program on this Mac. A proxy also connects from this Mac, so forwarded requests don't count."""
+    return _is_loopback_client(request) and not any(h in request.headers for h in _PROXY_HEADERS)
+
+
+def _offers_login(request: Request) -> bool:
+    return (
+        any(h in request.headers for h in ("authorization", "x-orbitscan-token"))
+        or SESSION_COOKIE_NAME in request.cookies
+    )
 
 
 def _require_master_auth(request: Request) -> None:
@@ -1836,7 +1858,14 @@ async def security_and_auth_middleware(request: Request, call_next):
             "/api/auth/logout",
             "/api/auth/pair-exchange",
         }
-        if path not in public_paths:
+        # A login that is offered is always checked, so a paired phone is refused on every route to this Mac.
+        local_drain_check = (
+            path == _DRAIN_STATUS_PATH
+            and request.method == "GET"
+            and _is_direct_local_request(request)
+            and not _offers_login(request)
+        )
+        if path not in public_paths and not local_drain_check:
             allowed, is_master, _ = _resolve_request_auth(request, api_token)
             if not allowed and path == "/api/rig/button-trigger":
                 rig_tok = get_rig_token()
@@ -2111,22 +2140,52 @@ async def phone_capture_page() -> HTMLResponse:
 _SAFE_FRONTEND_ASSET_TYPES: Dict[str, str] = {
     ".svg": "image/svg+xml",
     ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
     ".png": "image/png",
 }
 
 
-@app.get("/assets/{asset_name}")
-async def serve_frontend_asset(asset_name: str) -> FileResponse:
-    if not asset_name or "/" in asset_name or "\\" in asset_name or asset_name.startswith("."):
-        raise HTTPException(status_code=404, detail="Asset not found")
-    suffix = Path(asset_name).suffix.lower()
+def _find_frontend_asset(asset_path: str) -> Optional[Path]:
+    """The file for a path under `/assets/`, or None for anything hidden, linked or outside that folder."""
+    # Split by hand: PurePosixPath quietly drops "." and empty segments, which must be refused.
+    segments = asset_path.split("/")
+    if "\\" in asset_path or any(not s or s.startswith(".") for s in segments):
+        return None
+    path = FRONTEND_ASSETS_DIR
+    try:
+        for segment in segments:
+            path = path / segment
+            # Checked before resolving, because a resolved path is never a link itself
+            if path.is_symlink():
+                return None
+        safe = ensure_within_dir(FRONTEND_ASSETS_DIR, path)
+        return safe if safe.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+@app.get("/assets/{asset_path:path}")
+async def serve_frontend_asset(asset_path: str) -> FileResponse:
+    suffix = Path(asset_path).suffix.lower()
     media_type = _SAFE_FRONTEND_ASSET_TYPES.get(suffix)
-    if not media_type:
+    asset = _find_frontend_asset(asset_path) if media_type else None
+    if asset is None:
         raise HTTPException(status_code=404, detail="Asset not found")
-    candidate = ensure_within_dir(FRONTEND_ASSETS_DIR, FRONTEND_ASSETS_DIR / asset_name)
-    if not candidate.is_file():
-        raise HTTPException(status_code=404, detail="Asset not found")
-    return FileResponse(candidate, media_type=media_type, headers={"Cache-Control": "public, max-age=300"})
+    if asset_path.startswith("vendor/"):
+        cache = "public, max-age=86400"
+    elif suffix in (".js", ".mjs"):
+        cache = "no-cache"  # our own modules must match the page after an update
+    else:
+        cache = "public, max-age=300"
+    return FileResponse(asset, media_type=media_type, headers={"Cache-Control": cache})
+
+
+def _swift_engine_stale() -> bool:
+    """True when the engine's source is newer than its built program, so it should be built again."""
+    try:
+        return SWIFT_ENGINE_SRC.stat().st_mtime > SWIFT_ENGINE_BIN.stat().st_mtime
+    except OSError:
+        return False
 
 
 def _mdns_hostname() -> str:
@@ -2158,6 +2217,7 @@ async def system_info() -> Dict:
     wifi_hotspot_active = bool(hub.lan_ip and hub.lan_ip.startswith("172.20.10."))
     return {
         "server_epoch": time.time(),
+        "swift_engine_stale": _swift_engine_stale(),
         "lan_ip": hub.lan_ip,
         "usb_ip": hub.usb_ip,
         "usb_phone_url": usb_phone_url,
@@ -2383,6 +2443,43 @@ def select_likely_wifi_cause(
             "Connect both devices to your main (non-guest) Wi-Fi network or your iPhone's Personal Hotspot, "
             "or switch to USB-C."
         ),
+    }
+
+
+def _busy(ids: List[str]) -> Dict[str, Any]:
+    return {"count": len(ids), "ids": sorted(ids)}
+
+
+@app.get(_DRAIN_STATUS_PATH)
+async def drain_status(request: Request) -> Dict[str, Any]:
+    """Say whether Studio can be restarted without losing work. Only for this Mac or the master token."""
+    api_token = get_api_token()
+    # With a token set, the middleware has already turned away everyone else.
+    if not api_token and not _is_direct_local_request(request):
+        raise HTTPException(status_code=403, detail="Only available on the Studio computer.")
+
+    def running(tasks: Dict[str, asyncio.Task]) -> Set[str]:
+        return {sid for sid, task in tasks.items() if task and not task.done()}
+
+    captures = running(hub.auto_scan_tasks) | {
+        sid for sid, state in hub.auto_scans.items()
+        if isinstance(state, dict) and state.get("status") in ("running", "waiting_for_arm")
+    } | {
+        sid for sid in hub.clients if any(d["pending_uploads"] > 0 for d in hub.connected_devices(sid))
+    }
+    reconstructions = running(hub.active_tasks) | {
+        sid for sid, job in hub.active_jobs.items() if job.get("status") in ("queued", "running")
+    } | {sid for sid, proc in hub.active_procs.items() if proc is not None and proc.returncode is None}
+    active = {
+        "captures": _busy(list(captures)),
+        "reconstructions": _busy(list(reconstructions)),
+        "stitches": _busy(hub.active_stitches),
+        "cad_jobs": _busy(active_job_ids()),
+    }
+    return {
+        "safe_to_restart": all(group["count"] == 0 for group in active.values()),
+        "active": active,
+        "server_pid": os.getpid(),
     }
 
 
@@ -4987,6 +5084,14 @@ _STITCH_MERGE_MODES = ("auto", "poisson", "union")
 
 @app.post("/api/sessions/{session_id}/stitch-flip")
 async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
+    hub.active_stitches.append(session_id)
+    try:
+        return await _stitch_flip(session_id, payload)
+    finally:
+        hub.active_stitches.remove(session_id)
+
+
+async def _stitch_flip(session_id: str, payload: Dict) -> Dict:
     """Align & merge a flipped bottom-pass scan onto this session's top-pass scan via Trimmed SVD ICP + CSG union."""
     flip_sid = str(payload.get("flip_session_id") or "").strip()
     if not flip_sid:

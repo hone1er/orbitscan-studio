@@ -26,6 +26,7 @@ import hashlib
 import importlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -356,6 +357,8 @@ PROVIDER_SPECS: Dict[str, ProviderSpec] = {
 
 MAX_MARKUP_PNG_BYTES = 15 * 1024 * 1024
 
+logger = logging.getLogger(__name__)
+
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOB_TASKS: Dict[str, asyncio.Task] = {}
 _ACTIVE_JOB_TASK: Optional[asyncio.Task] = None
@@ -386,7 +389,13 @@ async def cancel_jobs_for_scan(scan_id: str) -> int:
 
 
 def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
-    """Persist job state atomically to `job_dir/job_state.json` if the parent scan session still exists."""
+    """Persist job state atomically to `job_dir/job_state.json` if the parent scan session still exists.
+
+    Never raises: a job must be able to finish or clean up on a full disk. A failure is logged and kept on the job
+    as `state_save_error` until a later save works.
+    """
+    tmp_path: Optional[Path] = None
+    previous_error = job.pop("state_save_error", None)
     try:
         # Guard against resurrecting a deleted scan session directory (M3)
         session_dir = job_dir.parent.parent
@@ -397,8 +406,40 @@ def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
         tmp_path = state_path.with_suffix(".tmp")
         tmp_path.write_text(json.dumps(job, indent=2, default=str), encoding="utf-8")
         tmp_path.replace(state_path)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.exception("Could not save the state of CAD job %s", job.get("id"))
+        # No path in the message: the page shows it, and paths can contain the user's name.
+        reason = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+        job["state_save_error"] = f"Could not save this job's progress: {reason}. It may be lost if Studio restarts."
+        if previous_error is None and isinstance(job.get("log"), list):
+            job["log"].append(job["state_save_error"])
+        try:
+            # The file on disk is now older than this job, so it must not be loaded over it.
+            job["_disk_mtime"] = (job_dir / "job_state.json").stat().st_mtime
+        except OSError:
+            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def active_job_ids() -> list[str]:
+    """CAD jobs that a restart would interrupt, including ones an outside agent is working on."""
+    _load_persisted_jobs()
+    active = []
+    for jid, job in list(_JOBS.items()):
+        task = _JOB_TASKS.get(jid)
+        if task is not None and not task.done():
+            active.append(jid)
+            continue
+        if str(job.get("status") or "").lower() == "handoff_ready":
+            # An outside agent claims a job by writing to its file
+            job = _get_or_load_job(jid) or job
+        if str(job.get("status") or "").lower() in ("queued", "running", "waiting_input"):
+            active.append(jid)
+    return sorted(active)
 
 
 def _load_persisted_jobs() -> None:
@@ -420,11 +461,13 @@ def _load_persisted_jobs() -> None:
                     # If the server restarted mid-run, mark stale running jobs clearly
                     if str(data.get("status") or "").lower() in ("running", "waiting_input"):
                         data["status"] = "interrupted"
+                    # Without this, the next look at the job would load "running" from the same file again
+                    data["_disk_mtime"] = state_file.stat().st_mtime
                     _JOBS[jid] = data
             except Exception:
-                continue
+                logger.warning("Skipped an unreadable CAD job file: %s", state_file, exc_info=True)
     except Exception:
-        pass
+        logger.exception("Could not load saved CAD jobs")
 
 
 def _get_or_load_job(job_id: str) -> Optional[Dict[str, Any]]:
