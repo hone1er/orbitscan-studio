@@ -522,6 +522,11 @@ def test_engine_accepts_sideways_lidar_depth(tmp_path: Path) -> None:
     engine = server_mod.SWIFT_ENGINE_BIN
     if sys.platform != "darwin" or not engine.exists():
         pytest.skip("needs the RealityKit engine")
+    engine_src = Path(__file__).resolve().parents[1] / "swift-engine" / "Sources" / "OrbitScanEngine" / "main.swift"
+    if engine_src.exists():
+        assert engine_src.stat().st_mtime <= engine.stat().st_mtime, (
+            "Stale swift-engine binary — rebuild with: (cd swift-engine && swift build -c release)"
+        )
     if subprocess.run([str(engine), "--check"], capture_output=True, timeout=60).returncode != 0:
         pytest.skip("RealityKit photogrammetry is not supported here")
     frames = tmp_path / "in"
