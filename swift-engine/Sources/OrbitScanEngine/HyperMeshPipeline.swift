@@ -72,7 +72,7 @@ private struct GPUPMView {
     var depthWidth: UInt32
     var depthHeight: UInt32
     var hasDepth: UInt32
-    var pad0: UInt32 = 0
+    var mvsOffset: UInt32 = 0
     var pad1: UInt32 = 0
     var pad2: UInt32 = 0
 }
@@ -193,6 +193,7 @@ private final class HyperMeshMetalPipelines {
     let patchMatchMVS: MTLComputePipelineState
     let mvsPropagateDepth: MTLComputePipelineState
     let mvsMedianFilter: MTLComputePipelineState
+    let mvsGeometricConsistency: MTLComputePipelineState
     let integrateSparseTSDF: MTLComputePipelineState
     let smoothSparseTSDF: MTLComputePipelineState
     let solvePhotometricStereo: MTLComputePipelineState
@@ -250,6 +251,7 @@ private final class HyperMeshMetalPipelines {
         let (pPM, dPM) = try buildPipeline(name: "mvs_narrow_band_patchmatch")
         let (pPMP, dPMP) = try buildPipeline(name: "mvs_propagate_depth")
         let (pPMF, dPMF) = try buildPipeline(name: "mvs_median_filter_depth")
+        let (pPMG, dPMG) = try buildPipeline(name: "mvs_geometric_consistency")
         let (pTSDF, dTSDF) = try buildPipeline(name: "integrate_sparse_tsdf")
         let (pTSDFS, dTSDFS) = try buildPipeline(name: "smooth_sparse_tsdf")
         let (pPS, dPS) = try buildPipeline(name: "solve_photometric_stereo")
@@ -258,6 +260,7 @@ private final class HyperMeshMetalPipelines {
         self.patchMatchMVS = pPM
         self.mvsPropagateDepth = pPMP
         self.mvsMedianFilter = pPMF
+        self.mvsGeometricConsistency = pPMG
         self.integrateSparseTSDF = pTSDF
         self.smoothSparseTSDF = pTSDFS
         self.solvePhotometricStereo = pPS
@@ -270,6 +273,7 @@ private final class HyperMeshMetalPipelines {
                 try? newArchive.addComputePipelineFunctions(descriptor: dPM)
                 try? newArchive.addComputePipelineFunctions(descriptor: dPMP)
                 try? newArchive.addComputePipelineFunctions(descriptor: dPMF)
+                try? newArchive.addComputePipelineFunctions(descriptor: dPMG)
                 try? newArchive.addComputePipelineFunctions(descriptor: dTSDF)
                 try? newArchive.addComputePipelineFunctions(descriptor: dTSDFS)
                 try? newArchive.addComputePipelineFunctions(descriptor: dPS)
@@ -615,7 +619,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         guard manifest.bounds_mm.min.count == 3, manifest.bounds_mm.max.count == 3 else {
             throw HyperMeshError.invalidManifest("bounds_mm.min and bounds_mm.max must be 3-element arrays")
         }
-        let bMin = SIMD3<Float>(
+        var bMin = SIMD3<Float>(
             Float(manifest.bounds_mm.min[0]),
             Float(manifest.bounds_mm.min[1]),
             Float(manifest.bounds_mm.min[2])
@@ -930,6 +934,20 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             throw loadErr
         }
 
+        // Turntable Z >= 0 base-plane safety: when world_frame == "z_up", bMin.z < 0, and ALL cameras sit above
+        // the platter (camCenter.z > 0), clamp effective bMin.z = 0.0 so no solid underground slab forms below Z = 0.
+        // Preserves negative Z for dual-pass / below-platter scans where any camera has camCenter.z <= 0.
+        if manifest.world_frame.lowercased() == "z_up",
+           bMin.z < 0.0,
+           bMax.z > 0.0,
+           loadedViews.allSatisfy({ $0.camCenter.z > 0.0 }) {
+            emitJSON([
+                "event": "notice",
+                "message": "Single-pass turntable scan (all cameras z > 0); clamping bounds_mm.min.z from \(bMin.z) to 0.0 mm"
+            ])
+            bMin.z = 0.0
+        }
+
         let pipelines = try HyperMeshMetalPipelines(device: device)
         let tLoad1 = DispatchTime.now().uptimeNanoseconds
 
@@ -1067,8 +1085,17 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         // MARK: Stage 3 — Metal Narrow-Band PatchMatch MVS + Optional 4-LED Photometric Stereo
         let tMvs0 = DispatchTime.now().uptimeNanoseconds
 
-        // Build flat PMView descriptor table
-        let pmViews: [GPUPMView] = loadedViews.map { v in
+        // Precompute output offsets for per-view MVS depth & confidence buffers
+        var viewPixelOffsets: [Int] = []
+        viewPixelOffsets.reserveCapacity(loadedViews.count)
+        var totalViewPixels = 0
+        for v in loadedViews {
+            viewPixelOffsets.append(totalViewPixels)
+            totalViewPixels += v.width * v.height
+        }
+
+        // Build flat PMView descriptor table (including mvsOffset for cross-view geometric consistency)
+        let pmViews: [GPUPMView] = loadedViews.enumerated().map { (vi, v) in
             GPUPMView(
                 k: v.k, r0: v.r0, r1: v.r1, r2: v.r2,
                 camCenter: SIMD4<Float>(v.camCenter.x, v.camCenter.y, v.camCenter.z, 0),
@@ -1079,7 +1106,8 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 depthOffset: UInt32(v.depthOffset),
                 depthWidth: UInt32(v.depthWidth),
                 depthHeight: UInt32(v.depthHeight),
-                hasDepth: v.hasDepth ? 1 : 0
+                hasDepth: v.hasDepth ? 1 : 0,
+                mvsOffset: UInt32(viewPixelOffsets[vi])
             )
         }
         guard let pmViewsBuf = device.makeBuffer(
@@ -1088,15 +1116,6 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             options: .storageModeShared
         ) else {
             throw HyperMeshError.metalBuildFailed("Failed to allocate PMView buffer")
-        }
-
-        // Precompute output offsets for per-view MVS depth & confidence buffers
-        var viewPixelOffsets: [Int] = []
-        viewPixelOffsets.reserveCapacity(loadedViews.count)
-        var totalViewPixels = 0
-        for v in loadedViews {
-            viewPixelOffsets.append(totalViewPixels)
-            totalViewPixels += v.width * v.height
         }
 
         guard let rawMvsDepthBuf = device.makeBuffer(
@@ -1137,6 +1156,22 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
 
         // Widen search band to >= 4.5 mm so 1.5 mm noisy LiDAR priors always keep true surface in MVS band
         let lidarBandMm: Float = max(4.5, voxelSizeMm * 8.0)
+        let consistencyTolMm: Float = max(1.5, voxelSizeMm * 5.0)
+        var allViewParams: [GPUPMParams] = []
+        allViewParams.reserveCapacity(loadedViews.count)
+        for vi in 0..<loadedViews.count {
+            let nbrs = pickNeighbors(for: vi)
+            var nVec = SIMD4<UInt32>(0, 0, 0, 0)
+            for k in 0..<nbrs.count { nVec[k] = nbrs[k] }
+            allViewParams.append(GPUPMParams(
+                hullOriginAndVoxel: SIMD4<Float>(hullOrigin.x, hullOrigin.y, hullOrigin.z, hullVoxelSize),
+                hullDimsAndRef: SIMD4<UInt32>(UInt32(hullNx), UInt32(hullNy), UInt32(hullNz), UInt32(vi)),
+                neighborIndices: nVec,
+                configU: SIMD4<UInt32>(UInt32(nbrs.count), 64, anyMask ? 1 : 0, 0),
+                configF: SIMD4<Float>(lidarBandMm, 0.65, consistencyTolMm, 0)
+            ))
+        }
+
         var vBatch = 0
         while vBatch < loadedViews.count {
             if isThermalThrottled(ProcessInfo.processInfo.thermalState) && viewsPerBatch > 1 {
@@ -1164,16 +1199,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
 
                 for vi in vBatch..<vEnd {
                     let v = loadedViews[vi]
-                    let nbrs = pickNeighbors(for: vi)
-                    var nVec = SIMD4<UInt32>(0, 0, 0, 0)
-                    for k in 0..<nbrs.count { nVec[k] = nbrs[k] }
-                    var params = GPUPMParams(
-                        hullOriginAndVoxel: SIMD4<Float>(hullOrigin.x, hullOrigin.y, hullOrigin.z, hullVoxelSize),
-                        hullDimsAndRef: SIMD4<UInt32>(UInt32(hullNx), UInt32(hullNy), UInt32(hullNz), UInt32(vi)),
-                        neighborIndices: nVec,
-                        configU: SIMD4<UInt32>(UInt32(nbrs.count), 64, anyMask ? 1 : 0, 0),
-                        configF: SIMD4<Float>(lidarBandMm, 0.65, 0, 0)
-                    )
+                    var params = allViewParams[vi]
                     batchParams.append((vi, params))
                     let byteOff = viewPixelOffsets[vi] * MemoryLayout<Float>.size
                     enc.setBuffer(rawMvsDepthBuf, offset: byteOff, index: 5)
@@ -1246,6 +1272,65 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 }
             }
             vBatch = vEnd
+        }
+
+        // 1-pass multi-view 3D geometric consistency filter for pure-MVS views (!hasDepth)
+        // Runs after all views finish MVS + propagation + median filter so neighbor depths are populated.
+        let pureMvsIndices = (0..<loadedViews.count).filter { !loadedViews[$0].hasDepth }
+        var finalMvsDepthBuf = mvsDepthBuf
+        var finalMvsConfBuf = mvsConfBuf
+        if !pureMvsIndices.isEmpty {
+            // Preserve any depth-prior views in mixed datasets before writing filtered pure-MVS views into rawMvs*Buf
+            for vi in 0..<loadedViews.count where loadedViews[vi].hasDepth {
+                let v = loadedViews[vi]
+                let byteOff = viewPixelOffsets[vi] * MemoryLayout<Float>.size
+                let byteLen = v.width * v.height * MemoryLayout<Float>.size
+                memcpy(rawMvsDepthBuf.contents().advanced(by: byteOff), mvsDepthBuf.contents().advanced(by: byteOff), byteLen)
+                memcpy(rawMvsConfBuf.contents().advanced(by: byteOff), mvsConfBuf.contents().advanced(by: byteOff), byteLen)
+            }
+            var gBatch = 0
+            while gBatch < pureMvsIndices.count {
+                if isThermalThrottled(ProcessInfo.processInfo.thermalState) && viewsPerBatch > 1 {
+                    viewsPerBatch = 1
+                    emitJSON([
+                        "event": "notice",
+                        "message": "Thermal state elevated during MVS geometric consistency; throttling batch size to 1"
+                    ])
+                }
+                let gEnd = min(gBatch + viewsPerBatch, pureMvsIndices.count)
+                try autoreleasepool {
+                    guard let cmdBuf = pipelines.commandQueue.makeCommandBuffer(),
+                          let gEnc = cmdBuf.makeComputeCommandEncoder() else {
+                        throw HyperMeshError.metalBuildFailed("Failed to create MVS geometric consistency encoder")
+                    }
+                    gEnc.setComputePipelineState(pipelines.mvsGeometricConsistency)
+                    gEnc.setBuffer(pmViewsBuf, offset: 0, index: 0)
+                    gEnc.setBuffer(mvsDepthBuf, offset: 0, index: 1)
+                    gEnc.setBuffer(mvsConfBuf, offset: 0, index: 2)
+                    for idx in gBatch..<gEnd {
+                        let vi = pureMvsIndices[idx]
+                        let v = loadedViews[vi]
+                        let byteOff = viewPixelOffsets[vi] * MemoryLayout<Float>.size
+                        var params = allViewParams[vi]
+                        gEnc.setBuffer(rawMvsDepthBuf, offset: byteOff, index: 3)
+                        gEnc.setBuffer(rawMvsConfBuf, offset: byteOff, index: 4)
+                        gEnc.setBytes(&params, length: MemoryLayout<GPUPMParams>.stride, index: 5)
+                        gEnc.dispatchThreads(
+                            MTLSize(width: v.width, height: v.height, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
+                        )
+                    }
+                    gEnc.endEncoding()
+                    cmdBuf.commit()
+                    cmdBuf.waitUntilCompleted()
+                    if let err = cmdBuf.error {
+                        throw HyperMeshError.metalBuildFailed("MVS geometric consistency GPU error: \(err)")
+                    }
+                }
+                gBatch = gEnd
+            }
+            finalMvsDepthBuf = rawMvsDepthBuf
+            finalMvsConfBuf = rawMvsConfBuf
         }
 
         // Optional 4-LED Photometric Stereo normal pass (groups views sharing camera pose with >=3 LED directions)
@@ -1530,6 +1615,9 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         let nx = bxCount * 8
         let ny = byCount * 8
         let nz = bzCount * 8
+        guard nx < (1 << 20) && ny < (1 << 20) && nz < (1 << 20) else {
+            throw HyperMeshError.emptyReconstruction("TSDF voxel grid dimensions (\(nx)x\(ny)x\(nz)) exceed 20-bit edge key limit")
+        }
 
         guard !activeBlockCoords.isEmpty else {
             throw HyperMeshError.emptyReconstruction("No active TSDF blocks overlapped the carved Visual Hull")
@@ -1656,8 +1744,8 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 enc.setBuffer(tsdfNormBuf, offset: 0, index: 2)
                 enc.setBuffer(blockCoordsBuf, offset: 0, index: 3)
                 enc.setBuffer(viewBuf, offset: 0, index: 4)
-                enc.setBuffer(mvsDepthBuf, offset: 0, index: 5)
-                enc.setBuffer(mvsConfBuf, offset: 0, index: 6)
+                enc.setBuffer(finalMvsDepthBuf, offset: 0, index: 5)
+                enc.setBuffer(finalMvsConfBuf, offset: 0, index: 6)
                 enc.setBuffer(masksBuf, offset: 0, index: 7)
                 enc.setBuffer(psNormalsBuf, offset: 0, index: 8)
                 enc.setBytes(&params, length: MemoryLayout<GPUTSDFParams>.stride, index: 9)
@@ -1719,8 +1807,20 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
 
         // MARK: Surface Extraction (Watertight Face-Consistent Marching Cubes) + Binary STL Export
         let tMesh0 = DispatchTime.now().uptimeNanoseconds
-        // After 2 ping-pong smooth passes (val -> smooth -> val), final smoothed TSDF lives in tsdfValBuf
+        // After 2 ping-pong smooth passes (val -> smooth -> val), final smoothed TSDF lives in tsdfValBuf.
+        // Run 6-neighbor topological singleton/pinhole despiking + 6-connected exterior air flood-fill
+        // to eliminate enclosed micro-cavities and 1-voxel handles/pinholes before Marching Cubes.
         let smoothValPtr = tsdfValBuf.contents().bindMemory(to: Float.self, capacity: activeVoxelCount)
+        let scratchValPtr = tsdfSmoothValBuf.contents().bindMemory(to: Float.self, capacity: activeVoxelCount)
+        cleanSparseTSDFTopology(
+            tsdfValues: UnsafeMutableBufferPointer(start: smoothValPtr, count: activeVoxelCount),
+            scratchValues: UnsafeMutableBufferPointer(start: scratchValPtr, count: activeVoxelCount),
+            blockTable: blockTable,
+            activeBlocks: activeBlockCoords,
+            bxCount: bxCount,
+            byCount: byCount,
+            bzCount: bzCount
+        )
         let normCount = hasAnyPSNormals ? activeVoxelCount : 0
         let normPtr = tsdfNormBuf.contents().bindMemory(to: SIMD4<Float>.self, capacity: max(1, normCount))
         let volume = SparseTSDFVolume(
