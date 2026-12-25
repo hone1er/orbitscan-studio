@@ -512,8 +512,9 @@ def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
             return subprocess.CompletedProcess(argv, 0, stdout="0\n", stderr="")
         captured_timeouts.append(float(kwargs["timeout"]))
         out_dir = Path(argv[argv.index("--output-dir") + 1])
-        out_dir.mkdir(parents=True, exist_ok=True)
-        stl_out = out_dir / "hypermesh_part_mm.stl"
+        obj_dir = out_dir / "obj"
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        stl_out = obj_dir / "hypermesh_mm.stl"
         trimesh.creation.box((20.0, 20.0, 20.0)).export(str(stl_out))
         return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
 
@@ -522,3 +523,26 @@ def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
     assert captured_timeouts == [42.5]
     assert res.engine == "hypermesh_metal"
     assert res.stl_path.is_file()
+    assert res.stl_path.parent.name == "obj" and res.stl_path.name == "hypermesh_mm.stl"
+
+    # Symlinked obj/hypermesh_mm.stl must be skipped in favor of real fallback STL
+    outside_stl = tmp_path / "outside.stl"
+    trimesh.creation.box((10.0, 10.0, 10.0)).export(str(outside_stl))
+
+    def _fake_subproc_symlink(argv, **kwargs):
+        if "--output-dir" not in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="0\n", stderr="")
+        out_dir = Path(argv[argv.index("--output-dir") + 1])
+        obj_dir = out_dir / "obj"
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        (obj_dir / "hypermesh_mm.stl").symlink_to(outside_stl)
+        (out_dir / "aaa_symlink.stl").symlink_to(outside_stl)
+        real_fallback = out_dir / "nested" / "real_part.stl"
+        real_fallback.parent.mkdir(parents=True, exist_ok=True)
+        trimesh.creation.box((15.0, 15.0, 15.0)).export(str(real_fallback))
+        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(adapters_mod.subprocess, "run", _fake_subproc_symlink)
+    res_sym = hm.run(session_dir, tmp_path / "hm_run_sym", fixture_name="fixture_metrology_bracket")
+    assert res_sym.stl_path.name == "real_part.stl"
+    assert not res_sym.stl_path.is_symlink()

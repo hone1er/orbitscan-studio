@@ -544,14 +544,27 @@ class HyperMeshMetalAdapter(BenchmarkEngineAdapter):
         if proc.returncode != 0:
             raise RuntimeError(f"HyperMesh Metal engine failed ({proc.returncode}): {proc.stderr[-600:]}")
 
+        def _is_safe_stl(path: Path) -> bool:
+            if path.is_symlink() or not path.is_file():
+                return False
+            try:
+                rel = path.relative_to(raw_out)
+            except ValueError:
+                return False
+            cur = raw_out
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    return False
+            return True
+
         stl_candidates = [
-            raw_out / "hypermesh_part_mm.stl",
-            raw_out / "calibrated_part_mm.stl",
-            raw_out / "model.stl",
+            raw_out / "obj" / "hypermesh_mm.stl",
+            raw_out / "hypermesh_mm.stl",
         ]
-        stl_path = next((p for p in stl_candidates if p.is_file()), None)
+        stl_path = next((p for p in stl_candidates if _is_safe_stl(p)), None)
         if stl_path is None:
-            found = sorted(raw_out.glob("*.stl"))
+            found = sorted(p for p in raw_out.rglob("*.stl") if _is_safe_stl(p))
             stl_path = found[0] if found else stl_candidates[0]
 
         return EngineRunResult(
