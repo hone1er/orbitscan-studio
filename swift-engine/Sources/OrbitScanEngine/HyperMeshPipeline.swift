@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import Accelerate
 import CoreGraphics
 import CoreImage
+import CoreImage.CIFilterBuiltins
+import CoreVideo
 import Darwin
 import Foundation
 import ImageIO
 import Metal
 import simd
+import Vision
 
 // MARK: - rig_poses.json v1 Schema
 
@@ -351,6 +355,8 @@ private struct UncheckedRawPtr: @unchecked Sendable {
 private struct ViewLoadJob: Sendable {
     let imgURL: URL
     let maskURL: URL?
+    let generateVisionMask: Bool
+    let maskDilateFrac: Double
     let depthURL: URL?
     let srcW: Int
     let srcH: Int
@@ -359,9 +365,71 @@ private struct ViewLoadJob: Sendable {
     let imageOffset: Int
     let maskOffset: Int
     let depthOffset: Int
-    let depthW: Int
-    let depthH: Int
+    let rawDepthW: Int
+    let rawDepthH: Int
+    let effectiveDepthW: Int
+    let effectiveDepthH: Int
+    let depthExifRotate: Int
     let camDistToBoundsCenterMm: Float
+}
+
+private struct HyperMeshDepthSidecarMeta: Codable {
+    let orientation: Int?
+}
+
+private let kMaxDepthSidecarJsonBytes: Int64 = 2 * 1024 * 1024
+
+/// Decode a CGImage once, using ImageIO direct downscaled thumbnail decoding when the source image
+/// exceeds the target working resolution.
+private func decodeWorkingCGImage(
+    url: URL,
+    srcW: Int,
+    srcH: Int,
+    targetW: Int,
+    targetH: Int
+) throws -> CGImage {
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+        throw HyperMeshError.invalidManifest("Failed to open image source: \(url.lastPathComponent)")
+    }
+    let maxTarget = max(targetW, targetH)
+    if max(srcW, srcH) > maxTarget {
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxTarget,
+            kCGImageSourceCreateThumbnailWithTransform: false,
+            kCGImageSourceShouldCacheImmediately: false
+        ]
+        if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+            return thumb
+        }
+    }
+    if let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+        return full
+    }
+    throw HyperMeshError.invalidManifest("Failed to decode image: \(url.lastPathComponent)")
+}
+
+private func rasterizeGrayscaleUInt8Into(
+    cgImage: CGImage,
+    urlName: String,
+    targetW: Int,
+    targetH: Int,
+    destPtr: UnsafeMutableRawPointer
+) throws {
+    let colorSpace = CGColorSpaceCreateDeviceGray()
+    guard let ctx = CGContext(
+        data: destPtr,
+        width: targetW,
+        height: targetH,
+        bitsPerComponent: 8,
+        bytesPerRow: targetW,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.none.rawValue
+    ) else {
+        throw HyperMeshError.invalidManifest("Failed to rasterize grayscale buffer for \(urlName)")
+    }
+    ctx.interpolationQuality = .low
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
 }
 
 /// Fast grayscale decode directly into a target raw buffer, using ImageIO direct downscaled thumbnail
@@ -374,45 +442,350 @@ private func decodeGrayscaleUInt8Into(
     targetH: Int,
     destPtr: UnsafeMutableRawPointer
 ) throws {
-    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-        throw HyperMeshError.invalidManifest("Failed to open image source: \(url.lastPathComponent)")
+    let cgImage = try decodeWorkingCGImage(url: url, srcW: srcW, srcH: srcH, targetW: targetW, targetH: targetH)
+    try rasterizeGrayscaleUInt8Into(
+        cgImage: cgImage,
+        urlName: url.lastPathComponent,
+        targetW: targetW,
+        targetH: targetH,
+        destPtr: destPtr
+    )
+}
+
+private let kVisionBinaryLUT: [Pixel_8] = (0..<256).map { $0 >= 96 ? 255 : 0 }
+private let kVisionUpscaleLUT: [Pixel_8] = (0..<256).map { $0 >= 128 ? 255 : 0 }
+
+@available(macOS 14.0, *)
+private func selectHyperMeshCentralInstances(observation: VNInstanceMaskObservation) -> IndexSet {
+    let all = observation.allInstances
+    if all.count <= 1 {
+        return all
     }
-    let cgImage: CGImage
-    let maxTarget = max(targetW, targetH)
-    if max(srcW, srcH) > maxTarget {
-        let thumbOpts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxTarget,
-            kCGImageSourceCreateThumbnailWithTransform: false,
-            kCGImageSourceShouldCacheImmediately: false
-        ]
-        if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
-            cgImage = thumb
-        } else if let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-            cgImage = full
-        } else {
-            throw HyperMeshError.invalidManifest("Failed to decode image: \(url.lastPathComponent)")
-        }
-    } else if let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-        cgImage = full
-    } else {
-        throw HyperMeshError.invalidManifest("Failed to decode image: \(url.lastPathComponent)")
+    let instPB = observation.instanceMask
+    CVPixelBufferLockBaseAddress(instPB, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(instPB, .readOnly) }
+
+    let w = CVPixelBufferGetWidth(instPB)
+    let h = CVPixelBufferGetHeight(instPB)
+    let bpr = CVPixelBufferGetBytesPerRow(instPB)
+    guard let base = CVPixelBufferGetBaseAddress(instPB)?.assumingMemoryBound(to: UInt8.self),
+          w > 0, h > 0 else {
+        return all
     }
 
-    let colorSpace = CGColorSpaceCreateDeviceGray()
-    guard let ctx = CGContext(
-        data: destPtr,
-        width: targetW,
-        height: targetH,
-        bitsPerComponent: 8,
-        bytesPerRow: targetW,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.none.rawValue
-    ) else {
-        throw HyperMeshError.invalidManifest("Failed to rasterize grayscale buffer for \(url.lastPathComponent)")
+    let step = max(1, max(w, h) / 256)
+    var countById: [Int: Int] = [:]
+    var sumXById: [Int: Double] = [:]
+    var sumYById: [Int: Double] = [:]
+    var borderById: [Int: Int] = [:]
+
+    let borderMarginX = max(2, Int(Double(w) * 0.03))
+    let borderMarginY = max(2, Int(Double(h) * 0.03))
+    var sampledTotal = 0
+
+    for y in stride(from: 0, to: h, by: step) {
+        let rowPtr = base.advanced(by: y * bpr)
+        let isBorderY = (y < borderMarginY || y >= h - borderMarginY)
+        for x in stride(from: 0, to: w, by: step) {
+            sampledTotal += 1
+            let id = Int(rowPtr[x])
+            if id == 0 { continue }
+            countById[id, default: 0] += 1
+            sumXById[id, default: 0.0] += Double(x) / Double(w)
+            sumYById[id, default: 0.0] += Double(y) / Double(h)
+            if isBorderY || x < borderMarginX || x >= w - borderMarginX {
+                borderById[id, default: 0] += 1
+            }
+        }
     }
-    ctx.interpolationQuality = .low
-    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+
+    let totalPx = Double(max(1, sampledTotal))
+    var scores: [(id: Int, score: Double, cx: Double, cy: Double)] = []
+    for id in all {
+        let cnt = countById[id] ?? 0
+        if cnt < 4 { continue }
+        let cx = (sumXById[id] ?? 0.5) / Double(cnt)
+        let cy = (sumYById[id] ?? 0.5) / Double(cnt)
+        let distSq = (cx - 0.5) * (cx - 0.5) + (cy - 0.5) * (cy - 0.5)
+        let areaFrac = Double(cnt) / totalPx
+        let borderFrac = Double(borderById[id] ?? 0) / Double(cnt)
+        let score = exp(-5.0 * distSq) * sqrt(max(areaFrac, 1e-6)) * max(0.15, 1.0 - 0.75 * borderFrac)
+        scores.append((id: id, score: score, cx: cx, cy: cy))
+    }
+
+    guard let best = scores.max(by: { $0.score < $1.score }) else {
+        return all
+    }
+
+    var selected = IndexSet()
+    selected.insert(best.id)
+    for item in scores where item.id != best.id {
+        let dToBest = hypot(item.cx - best.cx, item.cy - best.cy)
+        let dToCenter = hypot(item.cx - 0.5, item.cy - 0.5)
+        if dToCenter < 0.25 && dToBest < 0.25 && item.score >= best.score * 0.35 {
+            selected.insert(item.id)
+        }
+    }
+    return selected
+}
+
+/// Lightweight 512px Apple Vision ANE foreground masking writing binary 0/255 directly into `destPtr`.
+/// On Vision error, macOS < 14, or degenerate coverage (< 0.4% or > 92%), fills `destPtr` with 255
+/// (neutral — never wrongly carves the part) and returns false.
+private func generateVisionMaskInto(
+    cgImage: CGImage,
+    targetW: Int,
+    targetH: Int,
+    dilateFrac: Double,
+    destPtr: UnsafeMutableRawPointer,
+    ciContext: CIContext
+) -> Bool {
+    let pixelCount = targetW * targetH
+    @inline(__always)
+    func fillNeutral() -> Bool {
+        memset(destPtr, 255, pixelCount)
+        return false
+    }
+
+    guard #available(macOS 14.0, *), targetW > 0, targetH > 0 else {
+        return fillNeutral()
+    }
+
+    let maxSide = max(targetW, targetH)
+    let visionScale: CGFloat = maxSide > 512 ? (512.0 / CGFloat(maxSide)) : 1.0
+    let workW = max(16, Int((CGFloat(targetW) * visionScale).rounded()))
+    let workH = max(16, Int((CGFloat(targetH) * visionScale).rounded()))
+
+    var workCI = CIImage(cgImage: cgImage)
+    let origExtent = workCI.extent
+    if Int(origExtent.width.rounded()) != workW || Int(origExtent.height.rounded()) != workH {
+        workCI = workCI
+            .transformed(by: CGAffineTransform(
+                scaleX: CGFloat(workW) / max(origExtent.width, 1.0),
+                y: CGFloat(workH) / max(origExtent.height, 1.0)
+            ))
+            .cropped(to: CGRect(x: 0, y: 0, width: workW, height: workH))
+    }
+
+    let handler = VNImageRequestHandler(ciImage: workCI, options: [:])
+    let request = VNGenerateForegroundInstanceMaskRequest()
+    do {
+        try handler.perform([request])
+    } catch {
+        return fillNeutral()
+    }
+    guard let obs = request.results?.first, !obs.allInstances.isEmpty else {
+        return fillNeutral()
+    }
+
+    let chosen = selectHyperMeshCentralInstances(observation: obs)
+    guard !chosen.isEmpty,
+          let floatMaskPB = try? obs.generateScaledMaskForImage(forInstances: chosen, from: handler) else {
+        return fillNeutral()
+    }
+
+    var maskCI = CIImage(cvPixelBuffer: floatMaskPB)
+    let mx = maskCI.extent
+    if Int(mx.width.rounded()) != workW || Int(mx.height.rounded()) != workH {
+        maskCI = maskCI.transformed(by: CGAffineTransform(
+            scaleX: CGFloat(workW) / max(mx.width, 1.0),
+            y: CGFloat(workH) / max(mx.height, 1.0)
+        ))
+    }
+    maskCI = maskCI.cropped(to: CGRect(x: 0, y: 0, width: workW, height: workH))
+
+    let dilateRadius = Float(Double(min(workW, workH)) * max(0.0, min(0.10, dilateFrac)))
+    if dilateRadius >= 0.75 {
+        let dilate = CIFilter.morphologyMaximum()
+        dilate.inputImage = maskCI
+        dilate.radius = min(dilateRadius, 32.0)
+        if let dilated = dilate.outputImage {
+            maskCI = dilated.cropped(to: CGRect(x: 0, y: 0, width: workW, height: workH))
+        }
+    }
+
+    var smallPBOpt: CVPixelBuffer?
+    let pbAttrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+    let pbStatus = CVPixelBufferCreate(
+        kCFAllocatorDefault,
+        workW,
+        workH,
+        kCVPixelFormatType_OneComponent8,
+        pbAttrs as CFDictionary,
+        &smallPBOpt
+    )
+    guard pbStatus == kCVReturnSuccess, let smallPB = smallPBOpt else {
+        return fillNeutral()
+    }
+    // Render via CVPixelBuffer (matching TurboIngestion.swift) so row 0 is strictly top-down
+    ciContext.render(
+        maskCI,
+        to: smallPB,
+        bounds: CGRect(x: 0, y: 0, width: workW, height: workH),
+        colorSpace: CGColorSpaceCreateDeviceGray()
+    )
+
+    CVPixelBufferLockBaseAddress(smallPB, [])
+    defer { CVPixelBufferUnlockBaseAddress(smallPB, []) }
+    guard let smallBase = CVPixelBufferGetBaseAddress(smallPB) else {
+        return fillNeutral()
+    }
+    let smallBpr = CVPixelBufferGetBytesPerRow(smallPB)
+
+    // Binarize at 512px working resolution and check coverage via Accelerate vImage
+    var smallBuf = vImage_Buffer(
+        data: smallBase,
+        height: vImagePixelCount(workH),
+        width: vImagePixelCount(workW),
+        rowBytes: smallBpr
+    )
+    let lutErr = kVisionBinaryLUT.withUnsafeBufferPointer { lutPtr in
+        vImageTableLookUp_Planar8(&smallBuf, &smallBuf, lutPtr.baseAddress!, vImage_Flags(kvImageNoFlags))
+    }
+    guard lutErr == kvImageNoError else { return fillNeutral() }
+
+    var hist = [vImagePixelCount](repeating: 0, count: 256)
+    guard vImageHistogramCalculation_Planar8(&smallBuf, &hist, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
+        return fillNeutral()
+    }
+    let fgFrac = Double(hist[255]) / Double(max(1, workW * workH))
+    guard fgFrac >= 0.004 && fgFrac <= 0.92 else {
+        return fillNeutral()
+    }
+
+    if workW == targetW && workH == targetH {
+        if smallBpr == targetW {
+            memcpy(destPtr, smallBase, pixelCount)
+        } else {
+            for y in 0..<targetH {
+                memcpy(destPtr.advanced(by: y * targetW), smallBase.advanced(by: y * smallBpr), targetW)
+            }
+        }
+        return true
+    }
+
+    // Resize cleanly into destPtr + crisp binary LUT
+    var dstBuf = vImage_Buffer(
+        data: destPtr,
+        height: vImagePixelCount(targetH),
+        width: vImagePixelCount(targetW),
+        rowBytes: targetW
+    )
+    guard vImageScale_Planar8(&smallBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
+        return fillNeutral()
+    }
+    let upErr = kVisionUpscaleLUT.withUnsafeBufferPointer { lutPtr in
+        vImageTableLookUp_Planar8(&dstBuf, &dstBuf, lutPtr.baseAddress!, vImage_Flags(kvImageNoFlags))
+    }
+    return (upErr == kvImageNoError) ? true : fillNeutral()
+}
+
+/// Inspect sibling non-symlink `<stem>_depth.json` (<= 2 MiB, strictly contained in `inputDir`)
+/// for EXIF `"orientation"` in 1...8.
+private func readDepthSidecarOrientation(
+    depthURL: URL,
+    imgURL: URL,
+    inputDir: URL
+) -> Int? {
+    let depthStem = depthURL.deletingPathExtension().lastPathComponent
+    let imgStem = imgURL.deletingPathExtension().lastPathComponent
+    let depthDir = depthURL.deletingLastPathComponent()
+    let candidates: [URL] = [
+        depthURL.deletingPathExtension().appendingPathExtension("json"),
+        depthDir.appendingPathComponent("\(depthStem)_depth.json"),
+        inputDir.appendingPathComponent("\(imgStem)_depth.json")
+    ]
+    for metaURL in candidates {
+        if isSymlink(metaURL) || !isPathContained(metaURL, inside: inputDir) {
+            continue
+        }
+        var st = stat()
+        guard lstat(metaURL.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              Int64(st.st_size) > 0,
+              Int64(st.st_size) <= kMaxDepthSidecarJsonBytes else {
+            continue
+        }
+        if let data = try? Data(contentsOf: metaURL),
+           let meta = try? JSONDecoder().decode(HyperMeshDepthSidecarMeta.self, from: data),
+           let ori = meta.orientation,
+           (1...8).contains(ori) {
+            return ori
+        }
+    }
+    return nil
+}
+
+/// Rotate a float32 depth array for EXIF orientations 5...8 (matching `TurboIngestion.swift` exactly).
+private func rotateFloat32DepthExif(
+    _ srcVals: [Float],
+    width: Int,
+    height: Int,
+    orientation: Int
+) -> [Float] {
+    guard (5...8).contains(orientation), width > 0, height > 0, srcVals.count == width * height else {
+        return srcVals
+    }
+    let outW = height
+    let outH = width
+    var dstVals = [Float](repeating: 0.0, count: outW * outH)
+    let srcBytesPerRow = width * MemoryLayout<Float>.size
+    let dstBytesPerRow = outW * MemoryLayout<Float>.size
+
+    let ok: Bool = srcVals.withUnsafeBytes { srcRaw in
+        dstVals.withUnsafeMutableBytes { dstRaw in
+            guard let srcPtr = srcRaw.baseAddress, let dstPtr = dstRaw.baseAddress else { return false }
+            var srcBuf = vImage_Buffer(
+                data: UnsafeMutableRawPointer(mutating: srcPtr),
+                height: vImagePixelCount(height),
+                width: vImagePixelCount(width),
+                rowBytes: srcBytesPerRow
+            )
+            var dstBuf = vImage_Buffer(
+                data: dstPtr,
+                height: vImagePixelCount(outH),
+                width: vImagePixelCount(outW),
+                rowBytes: dstBytesPerRow
+            )
+            var err: vImage_Error = kvImageNoError
+            switch orientation {
+            case 5:
+                var tmp = [Float](repeating: 0.0, count: outW * outH)
+                err = tmp.withUnsafeMutableBytes { tmpRaw in
+                    var tmpBuf = vImage_Buffer(
+                        data: tmpRaw.baseAddress!,
+                        height: vImagePixelCount(outH),
+                        width: vImagePixelCount(outW),
+                        rowBytes: dstBytesPerRow
+                    )
+                    let rErr = vImageRotate90_PlanarF(&srcBuf, &tmpBuf, UInt8(kRotate90DegreesClockwise), 0.0, vImage_Flags(kvImageNoFlags))
+                    guard rErr == kvImageNoError else { return rErr }
+                    return vImageHorizontalReflect_PlanarF(&tmpBuf, &dstBuf, vImage_Flags(kvImageNoFlags))
+                }
+            case 6:
+                err = vImageRotate90_PlanarF(&srcBuf, &dstBuf, UInt8(kRotate90DegreesClockwise), 0.0, vImage_Flags(kvImageNoFlags))
+            case 7:
+                var tmp = [Float](repeating: 0.0, count: outW * outH)
+                err = tmp.withUnsafeMutableBytes { tmpRaw in
+                    var tmpBuf = vImage_Buffer(
+                        data: tmpRaw.baseAddress!,
+                        height: vImagePixelCount(outH),
+                        width: vImagePixelCount(outW),
+                        rowBytes: dstBytesPerRow
+                    )
+                    let rErr = vImageRotate90_PlanarF(&srcBuf, &tmpBuf, UInt8(kRotate90DegreesClockwise), 0.0, vImage_Flags(kvImageNoFlags))
+                    guard rErr == kvImageNoError else { return rErr }
+                    return vImageVerticalReflect_PlanarF(&tmpBuf, &dstBuf, vImage_Flags(kvImageNoFlags))
+                }
+            case 8:
+                err = vImageRotate90_PlanarF(&srcBuf, &dstBuf, UInt8(kRotate90DegreesCounterClockwise), 0.0, vImage_Flags(kvImageNoFlags))
+            default:
+                return false
+            }
+            return err == kvImageNoError
+        }
+    }
+    return ok ? dstVals : srcVals
 }
 
 /// Edge-preserving 3x3 bilateral-median pre-filter (sigma_d = 3.0 mm) on native-resolution depth maps.
@@ -511,19 +884,20 @@ private let kMaxPackedMediaBytes: Int = 512 * 1024 * 1024
 
 private func loadFloat32Depth(
     url: URL,
-    width: Int,
-    height: Int,
+    rawWidth: Int,
+    rawHeight: Int,
+    exifRotate: Int,
     camDistToBoundsCenterMm: Float
 ) throws -> [Float] {
-    guard width >= 1 && width <= kMaxDepthDim && height >= 1 && height <= kMaxDepthDim else {
+    guard rawWidth >= 1 && rawWidth <= kMaxDepthDim && rawHeight >= 1 && rawHeight <= kMaxDepthDim else {
         throw HyperMeshError.invalidManifest(
-            "Depth dimensions out of allowed range 1...\(kMaxDepthDim): \(width)x\(height)"
+            "Depth dimensions out of allowed range 1...\(kMaxDepthDim): \(rawWidth)x\(rawHeight)"
         )
     }
-    let (pixelCount, ovPixels) = width.multipliedReportingOverflow(by: height)
+    let (pixelCount, ovPixels) = rawWidth.multipliedReportingOverflow(by: rawHeight)
     let (expectedBytes, ovBytes) = pixelCount.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
     guard !ovPixels && !ovBytes && expectedBytes > 0 && expectedBytes <= kMaxPackedMediaBytes else {
-        throw HyperMeshError.invalidManifest("Depth buffer byte size overflow for \(width)x\(height)")
+        throw HyperMeshError.invalidManifest("Depth buffer byte size overflow for \(rawWidth)x\(rawHeight)")
     }
     var st = stat()
     guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
@@ -565,7 +939,17 @@ private func loadFloat32Depth(
             }
         }
     }
-    return bilateralMedianFilterDepth(values, width: width, height: height, sigmaD: 3.0)
+    let effW: Int
+    let effH: Int
+    if (5...8).contains(exifRotate) {
+        values = rotateFloat32DepthExif(values, width: rawWidth, height: rawHeight, orientation: exifRotate)
+        effW = rawHeight
+        effH = rawWidth
+    } else {
+        effW = rawWidth
+        effH = rawHeight
+    }
+    return bilateralMedianFilterDepth(values, width: effW, height: effH, sigmaD: 3.0)
 }
 
 // MARK: - HyperMesh Metal Pipeline Runner
@@ -576,6 +960,53 @@ struct HyperMeshOptions {
     let posesJsonURL: URL
     let cliVoxelSizeMm: Double?
     let liveMeshOutURL: URL?
+    let visionMask: Bool
+    let maskDilateFrac: Double
+
+    init(
+        inputDir: URL,
+        outputDir: URL,
+        posesJsonURL: URL,
+        cliVoxelSizeMm: Double?,
+        liveMeshOutURL: URL?,
+        visionMask: Bool? = nil,
+        maskDilateFrac: Double? = nil
+    ) {
+        self.inputDir = inputDir
+        self.outputDir = outputDir
+        self.posesJsonURL = posesJsonURL
+        self.cliVoxelSizeMm = cliVoxelSizeMm
+        self.liveMeshOutURL = liveMeshOutURL
+
+        if let vm = visionMask, let df = maskDilateFrac {
+            self.visionMask = vm
+            self.maskDilateFrac = max(0.0, min(0.10, df))
+            return
+        }
+        // Fallback: read --vision-mask / --mask-dilate from CommandLine.arguments so main.swift stays unchanged
+        let args = Array(CommandLine.arguments.dropFirst())
+        var parsedVisionMask = false
+        var parsedDilate = 0.015
+        var idx = 0
+        while idx < args.count {
+            if args[idx] == "--vision-mask", idx + 1 < args.count {
+                let val = args[idx + 1].lowercased()
+                parsedVisionMask = (val == "true" || val == "1")
+                idx += 2
+                continue
+            }
+            if args[idx] == "--mask-dilate", idx + 1 < args.count {
+                if let d = Double(args[idx + 1]), d.isFinite {
+                    parsedDilate = max(0.0, min(0.10, d))
+                }
+                idx += 2
+                continue
+            }
+            idx += 1
+        }
+        self.visionMask = visionMask ?? parsedVisionMask
+        self.maskDilateFrac = max(0.0, min(0.10, maskDilateFrac ?? parsedDilate))
+    }
 }
 
 func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
@@ -746,9 +1177,10 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             let imgOffset = totalImageBytes
             totalImageBytes = nextImgCount
 
+            let generateVisionMask = (maskURL == nil && opts.visionMask)
             var maskOffset = 0
             var hasMask = false
-            if maskURL != nil {
+            if maskURL != nil || generateVisionMask {
                 let (nextMaskCount, ovMaskSum) = totalMaskBytes.addingReportingOverflow(viewPx)
                 guard !ovMaskSum && nextMaskCount < Int(UInt32.max) && nextMaskCount <= kMaxPackedMediaBytes else {
                     throw HyperMeshError.invalidManifest("Packed mask buffer exceeds RAM / UInt32 offset budget")
@@ -760,10 +1192,13 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             }
 
             var depthOffset = 0
-            var depthW = 0
-            var depthH = 0
+            var rawDepthW = 0
+            var rawDepthH = 0
+            var effectiveDepthW = 0
+            var effectiveDepthH = 0
+            var depthExifRotate = 1
             var hasDepth = false
-            if depthURL != nil {
+            if let dURL = depthURL {
                 guard let dw = view.depth_width, let dh = view.depth_height,
                       dw >= 1 && dw <= kMaxDepthDim && dh >= 1 && dh <= kMaxDepthDim else {
                     throw HyperMeshError.invalidManifest("depth_bin_path requires valid depth_width/depth_height in 1...\(kMaxDepthDim) on view id \(view.id)")
@@ -776,8 +1211,19 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 }
                 depthOffset = totalPriorDepthFloats
                 totalPriorDepthFloats = nextDepthCount
-                depthW = dw
-                depthH = dh
+                rawDepthW = dw
+                rawDepthH = dh
+                if let ori = readDepthSidecarOrientation(depthURL: dURL, imgURL: imgURL, inputDir: opts.inputDir),
+                   (5...8).contains(ori),
+                   (dw > dh) != (w > h) {
+                    effectiveDepthW = dh
+                    effectiveDepthH = dw
+                    depthExifRotate = ori
+                } else {
+                    effectiveDepthW = dw
+                    effectiveDepthH = dh
+                    depthExifRotate = 1
+                }
                 hasDepth = true
                 anyPriorDepth = true
             }
@@ -805,14 +1251,16 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 maskOffset: maskOffset,
                 hasMask: hasMask,
                 depthOffset: depthOffset,
-                depthWidth: depthW,
-                depthHeight: depthH,
+                depthWidth: effectiveDepthW,
+                depthHeight: effectiveDepthH,
                 hasDepth: hasDepth,
                 ledDirCam: ledDir
             ))
             loadJobs.append(ViewLoadJob(
                 imgURL: imgURL,
                 maskURL: maskURL,
+                generateVisionMask: generateVisionMask,
+                maskDilateFrac: opts.maskDilateFrac,
                 depthURL: depthURL,
                 srcW: view.width,
                 srcH: view.height,
@@ -821,8 +1269,11 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 imageOffset: imgOffset,
                 maskOffset: maskOffset,
                 depthOffset: depthOffset,
-                depthW: depthW,
-                depthH: depthH,
+                rawDepthW: rawDepthW,
+                rawDepthH: rawDepthH,
+                effectiveDepthW: effectiveDepthW,
+                effectiveDepthH: effectiveDepthH,
+                depthExifRotate: depthExifRotate,
                 camDistToBoundsCenterMm: simd_length(camCenter - boundsCenter)
             ))
         }
@@ -855,83 +1306,157 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         let maskPtrWrap = UncheckedRawPtr(base: masksBuf.contents())
         let depthPtrWrap = UncheckedRawPtr(base: priorDepthBuf.contents())
 
-        final class LoadErrorBox: @unchecked Sendable {
+        final class LoadWorkCoordinator: @unchecked Sendable {
             private let lock = NSLock()
+            private var nextIndex: Int = 0
             private var firstErr: Error?
-            func record(_ err: Error) {
+            private var visionApplied: Int = 0
+            private var visionFallback: Int = 0
+            private var depthRotated: Int = 0
+            let totalCount: Int
+
+            init(totalCount: Int) {
+                self.totalCount = totalCount
+            }
+
+            func nextJobIndex() -> Int? {
+                lock.lock()
+                defer { lock.unlock() }
+                if firstErr != nil || nextIndex >= totalCount {
+                    return nil
+                }
+                let idx = nextIndex
+                nextIndex += 1
+                return idx
+            }
+
+            func recordError(_ err: Error) {
                 lock.lock()
                 if firstErr == nil { firstErr = err }
                 lock.unlock()
             }
-            func get() -> Error? {
+
+            func recordStats(visionOk: Bool?, depthWasRotated: Bool) {
+                lock.lock()
+                if let ok = visionOk {
+                    if ok { visionApplied += 1 } else { visionFallback += 1 }
+                }
+                if depthWasRotated { depthRotated += 1 }
+                lock.unlock()
+            }
+
+            func snapshot() -> (error: Error?, visionApplied: Int, visionFallback: Int, depthRotated: Int) {
                 lock.lock()
                 defer { lock.unlock() }
-                return firstErr
+                return (firstErr, visionApplied, visionFallback, depthRotated)
             }
         }
 
-        let errBox = LoadErrorBox()
-        let sem = DispatchSemaphore(value: max(1, loadWorkers))
+        let coordinator = LoadWorkCoordinator(totalCount: loadJobs.count)
         let grp = DispatchGroup()
         let queue = DispatchQueue.global(qos: .userInitiated)
+        let workerPoolCount = max(1, min(loadWorkers, loadJobs.count))
+        let jobsImmutable = loadJobs
 
-        for job in loadJobs {
-            if errBox.get() != nil { break }
-            sem.wait()
+        for _ in 0..<workerPoolCount {
             grp.enter()
             queue.async {
-                defer {
-                    sem.signal()
-                    grp.leave()
-                }
-                if errBox.get() != nil { return }
-                autoreleasepool {
-                    do {
-                        try decodeGrayscaleUInt8Into(
-                            url: job.imgURL,
-                            srcW: job.srcW,
-                            srcH: job.srcH,
-                            targetW: job.targetW,
-                            targetH: job.targetH,
-                            destPtr: imgPtrWrap.base.advanced(by: job.imageOffset)
-                        )
-                        if let mURL = job.maskURL {
-                            try decodeGrayscaleUInt8Into(
-                                url: mURL,
+                defer { grp.leave() }
+                let workerCIContext = CIContext(options: [
+                    .useSoftwareRenderer: false,
+                    .cacheIntermediates: false
+                ])
+                var processed = 0
+                while let idx = coordinator.nextJobIndex() {
+                    let job = jobsImmutable[idx]
+                    autoreleasepool {
+                        do {
+                            let cgImg = try decodeWorkingCGImage(
+                                url: job.imgURL,
                                 srcW: job.srcW,
                                 srcH: job.srcH,
                                 targetW: job.targetW,
+                                targetH: job.targetH
+                            )
+                            try rasterizeGrayscaleUInt8Into(
+                                cgImage: cgImg,
+                                urlName: job.imgURL.lastPathComponent,
+                                targetW: job.targetW,
                                 targetH: job.targetH,
-                                destPtr: maskPtrWrap.base.advanced(by: job.maskOffset)
+                                destPtr: imgPtrWrap.base.advanced(by: job.imageOffset)
                             )
-                        }
-                        if let dURL = job.depthURL {
-                            let dVals = try loadFloat32Depth(
-                                url: dURL,
-                                width: job.depthW,
-                                height: job.depthH,
-                                camDistToBoundsCenterMm: job.camDistToBoundsCenterMm
-                            )
-                            let byteCount = dVals.count * MemoryLayout<Float>.size
-                            dVals.withUnsafeBytes { raw in
-                                if let src = raw.baseAddress, byteCount > 0 {
-                                    memcpy(
-                                        depthPtrWrap.base.advanced(by: job.depthOffset * MemoryLayout<Float>.size),
-                                        src,
-                                        byteCount
-                                    )
+
+                            var visionResult: Bool? = nil
+                            if let mURL = job.maskURL {
+                                try decodeGrayscaleUInt8Into(
+                                    url: mURL,
+                                    srcW: job.srcW,
+                                    srcH: job.srcH,
+                                    targetW: job.targetW,
+                                    targetH: job.targetH,
+                                    destPtr: maskPtrWrap.base.advanced(by: job.maskOffset)
+                                )
+                            } else if job.generateVisionMask {
+                                visionResult = generateVisionMaskInto(
+                                    cgImage: cgImg,
+                                    targetW: job.targetW,
+                                    targetH: job.targetH,
+                                    dilateFrac: job.maskDilateFrac,
+                                    destPtr: maskPtrWrap.base.advanced(by: job.maskOffset),
+                                    ciContext: workerCIContext
+                                )
+                            }
+
+                            var depthWasRotated = false
+                            if let dURL = job.depthURL {
+                                let dVals = try loadFloat32Depth(
+                                    url: dURL,
+                                    rawWidth: job.rawDepthW,
+                                    rawHeight: job.rawDepthH,
+                                    exifRotate: job.depthExifRotate,
+                                    camDistToBoundsCenterMm: job.camDistToBoundsCenterMm
+                                )
+                                depthWasRotated = (5...8).contains(job.depthExifRotate)
+                                let byteCount = dVals.count * MemoryLayout<Float>.size
+                                dVals.withUnsafeBytes { raw in
+                                    if let src = raw.baseAddress, byteCount > 0 {
+                                        memcpy(
+                                            depthPtrWrap.base.advanced(by: job.depthOffset * MemoryLayout<Float>.size),
+                                            src,
+                                            byteCount
+                                        )
+                                    }
                                 }
                             }
+                            coordinator.recordStats(visionOk: visionResult, depthWasRotated: depthWasRotated)
+                        } catch {
+                            coordinator.recordError(error)
                         }
-                    } catch {
-                        errBox.record(error)
+                    }
+                    processed += 1
+                    if processed % 16 == 0 {
+                        workerCIContext.clearCaches()
                     }
                 }
+                workerCIContext.clearCaches()
             }
         }
         grp.wait()
-        if let loadErr = errBox.get() {
+        let loadSnap = coordinator.snapshot()
+        if let loadErr = loadSnap.error {
             throw loadErr
+        }
+        if loadSnap.visionApplied > 0 || loadSnap.visionFallback > 0 {
+            emitJSON([
+                "event": "notice",
+                "message": "HyperMesh ANE Vision masking generated \(loadSnap.visionApplied)/\(loadSnap.visionApplied + loadSnap.visionFallback) masks (neutral fallback: \(loadSnap.visionFallback))"
+            ])
+        }
+        if loadSnap.depthRotated > 0 {
+            emitJSON([
+                "event": "notice",
+                "message": "Rotated \(loadSnap.depthRotated) LiDAR depth maps to match upright portrait EXIF orientation"
+            ])
         }
 
         // Turntable Z >= 0 base-plane safety: when world_frame == "z_up", bMin.z < 0, and ALL cameras sit above
@@ -1885,6 +2410,9 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             "active_tsdf_blocks": activeBlockCoords.count,
             "ps_groups": psGroups.count,
             "used_prior_depth": anyPriorDepth,
+            "vision_masks_applied": loadSnap.visionApplied,
+            "vision_masks_fallback": loadSnap.visionFallback,
+            "depth_maps_rotated": loadSnap.depthRotated,
             "voxel_size_mm": voxelSizeMm,
             "stage_timings_ms": timings,
             "peak_rss_mb": peakRssMB(),
