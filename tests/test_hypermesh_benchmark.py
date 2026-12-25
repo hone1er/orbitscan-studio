@@ -1,0 +1,334 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Fast (<5s) CPU unit tests for the Project HyperMesh Golden Benchmark Harness & Release Gates."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import manifold3d as m3d
+import numpy as np
+import pytest
+import trimesh
+
+from tools.hypermesh_benchmark.adapters import (
+    ADAPTER_REGISTRY,
+    StageTimings,
+    StaticMeshAdapter,
+    get_adapter,
+    register_adapter,
+)
+from tools.hypermesh_benchmark.blender_render import generate_rig_trajectory
+from tools.hypermesh_benchmark.evaluator import compute_euler_genus, evaluate_candidate_mesh
+from tools.hypermesh_benchmark.fixtures import (
+    FIXTURE_BUILDERS,
+    _box,
+    _cyl_z,
+    _manifold_to_trimesh,
+    build_fixture,
+    export_fixture,
+)
+from tools.hypermesh_benchmark.gates import (
+    RACKMAC_REFERENCE_BASELINE,
+    evaluate_release_gate,
+    ram_budget_for_host_mb,
+)
+from tools.hypermesh_benchmark.run import main as cli_main
+
+
+def test_all_three_ground_truth_fixtures_topology_extents_and_genus() -> None:
+    expected = {
+        "fixture_metrology_bracket": (2, [80.0, 50.0, 28.0]),
+        "fixture_thin_wall_shell": (1, [90.0, 60.0, 32.0]),
+        "fixture_hard_specular": (1, None),
+    }
+    assert set(FIXTURE_BUILDERS.keys()) == set(expected.keys())
+
+    for name, (exp_genus, exp_extents) in expected.items():
+        mesh, manifest = build_fixture(name)
+        topo = compute_euler_genus(mesh)
+        assert topo["watertight"] is True, name
+        assert topo["winding_consistent"] is True, name
+        assert topo["non_manifold_edges"] == 0, name
+        assert topo["component_count"] == 1, name
+        assert topo["euler_genus"] == exp_genus, (name, topo)
+        assert manifest["expected_genus"] == exp_genus
+        if exp_extents is not None:
+            np.testing.assert_allclose(mesh.extents, exp_extents, atol=1e-3)
+        else:
+            assert mesh.extents[0] > 100.0 and mesh.extents[1] > 45.0 and mesh.extents[2] > 30.0
+
+
+def test_exact_copy_scores_zero_error_and_passes_wave2_gate() -> None:
+    ref_mesh, manifest = build_fixture("fixture_metrology_bracket")
+    report = evaluate_candidate_mesh(ref_mesh.copy(), ref_mesh, manifest=manifest, samples=6000, seed=42)
+
+    surf = report["surface"]
+    assert surf["median_mm"] == 0.0
+    assert surf["p95_mm"] == 0.0
+    assert surf["p99_mm"] == 0.0
+    assert surf["hausdorff_max_mm"] == 0.0
+    assert surf["signed_mean_bias_mm"] == 0.0
+    assert surf["fscore_015mm_pct"] == 100.0
+    assert surf["scale_drift_pct"] == 0.0
+    assert report["bbox"]["bbox_max_axis_err_mm"] == 0.0
+    assert report["sharp_edges"]["sharp_edge_p95_mm"] == 0.0
+    assert report["holes"]["holes_expected"] == 2
+    assert report["holes"]["holes_detected"] == 2
+    assert report["holes"]["max_hole_diameter_err_mm"] < 0.05
+    assert report["topology"]["euler_genus"] == 2
+
+    verdict = evaluate_release_gate(
+        report,
+        wave="wave2",
+        post_capture_to_stl_s=3.8,
+        offline_batch_s=18.5,
+        streaming_mode=True,
+        peak_rss_mb=3200.0,
+        host_ram_gb=16.0,
+    )
+    assert verdict.passed is True, verdict.to_dict()
+    assert verdict.hard_failures == []
+    assert verdict.gate_failures == []
+
+
+def test_inflated_mesh_plus_020mm_caught_by_signed_bias() -> None:
+    ref = _manifold_to_trimesh(_box(-40.0, 40.0, -25.0, 25.0, 0.0, 28.0))
+    # Exact +0.20 mm outward offset on all 6 faces
+    inflated = _manifold_to_trimesh(_box(-40.2, 40.2, -25.2, 25.2, -0.2, 28.2))
+    manifest = {"name": "offset_box", "expected_genus": 0, "sharp_edge_angle_deg": 60.0}
+
+    report = evaluate_candidate_mesh(inflated, ref, manifest=manifest, samples=4000, seed=42, allow_icp=False)
+    bias = report["surface"]["signed_mean_bias_mm"]
+    assert 0.18 <= bias <= 0.22, f"Expected ~+0.20 mm signed bias, got {bias}"
+    assert report["surface"]["signed_p95_mm"] >= 0.19
+
+    w1 = evaluate_release_gate(report, wave="wave1", post_capture_to_stl_s=50.0)
+    w2 = evaluate_release_gate(report, wave="wave2", post_capture_to_stl_s=3.5, streaming_mode=True)
+    assert w1.passed is False and any("signed_mean_bias_mm" in m for m in w1.gate_failures)
+    assert w2.passed is False and any("signed_mean_bias_mm" in m for m in w2.gate_failures)
+
+
+def test_plugged_through_hole_caught_by_euler_genus_hard_blocker() -> None:
+    ref_mesh, manifest = build_fixture("fixture_metrology_bracket")
+    # Reconstruct bracket with the Ø8 mm hole plugged -> genus drops from 2 to 1
+    base = _box(-40.0, 40.0, -25.0, 25.0, 0.0, 12.0)
+    step = _box(-40.0, -10.0, -25.0, 25.0, 0.0, 28.0)
+    boss = _cyl_z(18.0, 0.0, 11.5, 24.0, radius=8.0, segments=96)
+    hole_12 = _cyl_z(-25.0, 8.0, -1.0, 30.0, radius=6.0, segments=96)
+    pocket = _box(-32.0, -18.0, -20.0, -10.0, 22.0, 30.0)
+    plugged = _manifold_to_trimesh(base + step + boss - hole_12 - pocket)
+
+    report = evaluate_candidate_mesh(plugged, ref_mesh, manifest=manifest, samples=4000, seed=42, allow_icp=False)
+    assert report["topology"]["euler_genus"] == 1
+    assert report["holes"]["holes_detected"] == 1
+
+    verdict = evaluate_release_gate(report, wave="wave1", post_capture_to_stl_s=40.0)
+    assert verdict.passed is False
+    assert any("Euler genus mismatch" in f for f in verdict.hard_failures)
+
+
+def test_smoothed_edges_caught_by_sharp_edge_p95_metric() -> None:
+    ref = _manifold_to_trimesh(_box(-40.0, 40.0, -25.0, 25.0, 0.0, 28.0))
+    # Subdivide and apply heavy Taubin/Laplacian smoothing to round off the crisp 90-deg edges
+    smoothed = ref.subdivide().subdivide()
+    trimesh.smoothing.filter_laplacian(smoothed, lamb=0.5, iterations=12)
+    manifest = {"name": "smooth_box", "expected_genus": 0, "sharp_edge_angle_deg": 60.0}
+
+    report = evaluate_candidate_mesh(smoothed, ref, manifest=manifest, samples=4000, seed=42, allow_icp=False)
+    sharp_p95 = report["sharp_edges"]["sharp_edge_p95_mm"]
+    assert sharp_p95 is not None and sharp_p95 > 0.80, f"Expected rounded edges to spike sharp_edge_p95_mm, got {sharp_p95}"
+
+    verdict = evaluate_release_gate(report, wave="wave1", post_capture_to_stl_s=40.0)
+    assert verdict.passed is False
+    assert any("Sharp-edge P95" in f for f in verdict.gate_failures)
+
+
+def test_scale_drift_caught_as_hard_failure() -> None:
+    ref_mesh, manifest = build_fixture("fixture_thin_wall_shell")
+    scaled = ref_mesh.copy()
+    scaled.apply_scale(1.025)  # +2.5% scale drift (> 1.0% hard ceiling)
+
+    report = evaluate_candidate_mesh(scaled, ref_mesh, manifest=manifest, samples=4000, seed=42, allow_icp=True)
+    assert report["surface"]["scale_drift_pct"] > 1.5, report["surface"]
+
+    verdict = evaluate_release_gate(report, wave="wave1", post_capture_to_stl_s=40.0)
+    assert verdict.passed is False
+    assert any("Scale drift" in f for f in verdict.hard_failures)
+
+
+def test_wave1_wave2_speed_ram_and_regression_gates() -> None:
+    assert RACKMAC_REFERENCE_BASELINE["post_capture_to_stl_s"] == pytest.approx(206.3)
+    assert ram_budget_for_host_mb(16.0) == (4608.0, 5632.0)
+    assert ram_budget_for_host_mb(24.0) == (6656.0, 8192.0)
+
+    clean_eval = {
+        "expected_genus": 2,
+        "surface": {
+            "median_mm": 0.08,
+            "p95_mm": 0.22,
+            "signed_mean_bias_mm": 0.01,
+            "scale_drift_pct": 0.05,
+        },
+        "bbox": {"bbox_max_axis_err_mm": 0.10},
+        "holes": {"holes_expected": 2, "holes_detected": 2, "max_hole_diameter_err_mm": 0.08},
+        "sharp_edges": {"sharp_edge_p95_mm": 0.15},
+        "topology": {
+            "watertight": True,
+            "winding_consistent": True,
+            "non_manifold_edges": 0,
+            "component_count": 1,
+            "euler_genus": 2,
+        },
+    }
+
+    # Wave 1 speedup gate (>= 3x vs 206.3 s -> <= 68.7 s)
+    assert evaluate_release_gate(clean_eval, wave="wave1", post_capture_to_stl_s=60.0).passed is True
+    v_w1_slow = evaluate_release_gate(clean_eval, wave="wave1", post_capture_to_stl_s=80.0)
+    assert v_w1_slow.passed is False and any("Post-capture speedup" in m for m in v_w1_slow.gate_failures)
+
+    # Wave 2 speedup gates: >= 20x post-capture (<= 10.3 s) OR <= 4.5 s streaming, AND >= 10x offline (<= 20.6 s)
+    assert (
+        evaluate_release_gate(
+            clean_eval, wave="wave2", post_capture_to_stl_s=10.0, offline_batch_s=19.0
+        ).passed
+        is True
+    )
+    assert (
+        evaluate_release_gate(
+            clean_eval, wave="wave2", post_capture_to_stl_s=4.2, offline_batch_s=20.0, streaming_mode=True
+        ).passed
+        is True
+    )
+    v_w2_offline_slow = evaluate_release_gate(
+        clean_eval, wave="wave2", post_capture_to_stl_s=4.0, offline_batch_s=25.0, streaming_mode=True
+    )
+    assert v_w2_offline_slow.passed is False and any("Offline batch speedup" in m for m in v_w2_offline_slow.gate_failures)
+
+    # Dual host RAM budgets:
+    #   <= 16 GB host: target 4608 MiB (4.5 GB), hard ceiling 5632 MiB (5.5 GB)
+    #   >= 24 GB host: target 6656 MiB (6.5 GB), hard ceiling 8192 MiB (8.0 GB)
+    v_ram_16_warn = evaluate_release_gate(
+        clean_eval,
+        wave="wave2",
+        post_capture_to_stl_s=4.0,
+        streaming_mode=True,
+        peak_rss_mb=5000.0,
+        host_ram_gb=16.0,
+        thermal_state="nominal",
+    )
+    assert v_ram_16_warn.passed is True and len(v_ram_16_warn.warnings) == 1
+    assert v_ram_16_warn.metrics_summary["thermal_state"] == "nominal"
+    assert "cpu_load_headroom_pct" in v_ram_16_warn.metrics_summary
+    v_ram_16_fail = evaluate_release_gate(
+        clean_eval,
+        wave="wave2",
+        post_capture_to_stl_s=4.0,
+        streaming_mode=True,
+        peak_rss_mb=5800.0,
+        host_ram_gb=16.0,
+        thermal_state="nominal",
+    )
+    assert v_ram_16_fail.passed is False and any("hard host RAM ceiling" in m for m in v_ram_16_fail.hard_failures)
+    v_ram_24_warn = evaluate_release_gate(
+        clean_eval,
+        wave="wave2",
+        post_capture_to_stl_s=4.0,
+        streaming_mode=True,
+        peak_rss_mb=7000.0,
+        host_ram_gb=24.0,
+        thermal_state="serious",
+    )
+    assert v_ram_24_warn.passed is True and len(v_ram_24_warn.warnings) == 2
+    assert any("thermal state" in w.lower() for w in v_ram_24_warn.warnings)
+    v_ram_24_fail = evaluate_release_gate(
+        clean_eval,
+        wave="wave2",
+        post_capture_to_stl_s=4.0,
+        streaming_mode=True,
+        peak_rss_mb=8500.0,
+        host_ram_gb=24.0,
+        thermal_state="nominal",
+    )
+    assert v_ram_24_fail.passed is False and any("hard host RAM ceiling" in m for m in v_ram_24_fail.hard_failures)
+
+    # >10% regression vs prior tagged baseline fails hard
+    v_reg_speed = evaluate_release_gate(
+        clean_eval,
+        wave="wave2",
+        post_capture_to_stl_s=4.4,
+        streaming_mode=True,
+        prior_report={"post_capture_to_stl_s": 3.5, "surface": {"median_mm": 0.08}},
+    )
+    assert v_reg_speed.passed is False and any("Speed regression" in m for m in v_reg_speed.hard_failures)
+
+    v_reg_acc = evaluate_release_gate(
+        clean_eval,
+        wave="wave2",
+        post_capture_to_stl_s=4.0,
+        streaming_mode=True,
+        prior_report={"post_capture_to_stl_s": 4.0, "surface": {"median_mm": 0.05}},
+    )
+    assert v_reg_acc.passed is False and any("Median accuracy regression" in m for m in v_reg_acc.hard_failures)
+
+    # Non-watertight mesh always hard-fails
+    bad_topo = {**clean_eval, "topology": {**clean_eval["topology"], "watertight": False}}
+    v_wt = evaluate_release_gate(bad_topo, wave="wave1", post_capture_to_stl_s=30.0)
+    assert v_wt.passed is False and any("not watertight" in m for m in v_wt.hard_failures)
+
+
+def test_trajectory_adapter_registry_and_cli_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    traj = generate_rig_trajectory(rings=4, views_per_ring=24, pose_noise_deg=0.2, seed=42)
+    assert len(traj["frames"]) == 96
+    assert len(traj["intrinsics"]["K"]) == 3
+    r0 = np.asarray(traj["frames"][0]["R_cw"], dtype=np.float64)
+    np.testing.assert_allclose(r0.T @ r0, np.eye(3), atol=1e-5)
+    assert np.linalg.det(r0) == pytest.approx(1.0, abs=1e-5)
+
+    stl_p, man_p, _ = export_fixture("fixture_metrology_bracket", tmp_path / "gt")
+    adapter = StaticMeshAdapter(
+        stl_p,
+        timings=StageTimings(capture_s=24.0, stage_s=0.3, recon_s=3.0, post_s=0.5, offline_batch_s=15.0),
+        peak_rss_mb=2200.0,
+        streaming_mode=True,
+        engine_label="mock_hypermesh",
+    )
+    monkeypatch.setitem(ADAPTER_REGISTRY, "mock_hypermesh", adapter)
+    register_adapter("mock_hypermesh", adapter)
+    res = get_adapter("mock_hypermesh").run(tmp_path, tmp_path / "out", fixture_name="fixture_metrology_bracket")
+    assert res.stage_timings_s.post_capture_to_stl_s == pytest.approx(3.8)
+    assert res.stage_timings_s.total_scan_to_stl_s == pytest.approx(27.8)
+
+    out_json = tmp_path / "eval_report.json"
+    rc = cli_main(
+        [
+            "evaluate",
+            "--candidate",
+            str(stl_p),
+            "--reference",
+            str(stl_p),
+            "--manifest",
+            str(man_p),
+            "--samples",
+            "3000",
+            "--wave",
+            "wave2",
+            "--post-capture-s",
+            "3.8",
+            "--offline-batch-s",
+            "15.0",
+            "--peak-rss-mb",
+            "2200",
+            "--host-ram-gb",
+            "16",
+            "--streaming",
+            "--gate",
+            "--out-json",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    saved = json.loads(out_json.read_text(encoding="utf-8"))
+    assert saved["gate"]["passed"] is True
+    assert saved["evaluation"]["topology"]["euler_genus"] == 2
+    assert isinstance(m3d.Manifold.cube([1.0, 1.0, 1.0]), m3d.Manifold)
