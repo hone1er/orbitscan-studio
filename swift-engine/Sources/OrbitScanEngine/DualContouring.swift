@@ -628,9 +628,9 @@ func cleanSparseTSDFTopology(
     }
 
     /// Thin-wall-safe 1-voxel 3D bridge-sever & micro-tunnel-seal pass:
-    /// - Severs any solid voxel (`c < 0`) with `solidNbrs <= 3` that lacks ANY co-planar 2x2 solid support square
+    /// - Severs any solid voxel (`c < 0`) with `solidNbrs <= 2` that lacks ANY co-planar 2x2 solid support square
     ///   in XY/XZ/YZ (cuts 1-voxel surface arches, handles, and whiskers while preserving 100% of 1.6 mm walls,
-    ///   90-deg edges, and 90-deg corners, which all possess >= 3 solid 2x2 squares).
+    ///   90-deg edges, and 90-deg corners, which all possess >= 3 face-neighbors and >= 3 solid 2x2 squares).
     /// - Seals any air voxel (`c >= 0`) with `solidNbrs >= 4` (`airNbrs <= 2`) that lacks ANY co-planar 2x2 air
     ///   support square (closes 1-voxel pinhole tunnels while preserving real Ø8/Ø12 holes).
     func runBridgeSeverPass(
@@ -691,7 +691,7 @@ func cleanSparseTSDFTopology(
                                         (ym ? 1 : 0) + (yp ? 1 : 0) +
                                         (zm ? 1 : 0) + (zp ? 1 : 0)
 
-                        if c < 0.0 && solidNbrs <= 3 {
+                        if c < 0.0 && solidNbrs <= 2 {
                             var supported = false
                             if xm && ym && sampleVal(src, gx - 1, gy - 1, gz) < 0.0 { supported = true }
                             else if xm && yp && sampleVal(src, gx - 1, gy + 1, gz) < 0.0 { supported = true }
@@ -734,9 +734,12 @@ func cleanSparseTSDFTopology(
     runDespikePass(src: tsdfValues, dst: scratchValues)
     runDespikePass(src: scratchValues, dst: tsdfValues)
 
-    // Step 1b: 2 passes of thin-wall-safe 2x2-support 1-voxel surface bridge-sever & micro-tunnel seal
+    // Step 1b: 1 pass of thin-wall-safe 2x2-support 1-voxel surface bridge-sever & micro-tunnel seal
+    // (single pass avoids recursively peeling thin-wall rims)
     runBridgeSeverPass(src: tsdfValues, dst: scratchValues)
-    runBridgeSeverPass(src: scratchValues, dst: tsdfValues)
+    if let srcBase = scratchValues.baseAddress, let dstBase = tsdfValues.baseAddress {
+        dstBase.update(from: srcBase, count: activeVoxelCount)
+    }
 
     // Step 2: 6-connected exterior air flood-fill over all active voxels (tsdf >= 0.0)
     var airVisited = [UInt8](repeating: 0, count: activeVoxelCount)

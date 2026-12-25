@@ -1407,3 +1407,292 @@ runTest()
     print(f"\n[Bridge-Sever Thin-Wall Check] genus={genus} z_thick_mm={z_thick:.3f} tris={len(mesh.faces)}")
     assert genus == 1, f"Expected exact genus=1 after severing 1-voxel surface bridge, got genus={genus}"
     assert abs(z_thick - 1.6) < 0.35, f"1.6 mm thin wall thickness distorted: {z_thick:.3f} mm"
+
+
+def test_hypermesh_vision_hull_trimmed_voting_survives_bad_masks(tmp_path: Path) -> None:
+    """Verify trimmed Vision-mask visual hull survives 2 bad/empty masks out of 30 while carving exterior background."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "trimmed_vh_scene"
+    out_dir = tmp_path / "out_vision"
+    in_dir.mkdir()
+
+    box_min = np.array([-18.0, -14.0, 0.0], dtype=np.float64)
+    box_max = np.array([18.0, 14.0, 22.0], dtype=np.float64)
+    poses_path = _render_box_dataset(in_dir, box_min, box_max, width=320, height=240, n_views=30, include_depth=True)
+
+    # Widen bounds_mm well beyond the object so exterior carving is unambiguously measurable
+    manifest = json.loads(poses_path.read_text(encoding="utf-8"))
+    manifest["bounds_mm"] = {"min": [-34.0, -30.0, 0.0], "max": [34.0, 30.0, 34.0]}
+
+    # Create 2 completely empty (all-zero) bad masks
+    bad_mask_rel = "masks/bad_empty_mask.png"
+    Image.fromarray(np.zeros((240, 320), dtype=np.uint8), mode="L").save(in_dir / bad_mask_rel)
+
+    # Vision-mask mode: 28 views have mask_path=None (ANE Vision masks -> anyVisionMask=true) + 2 bad empty masks
+    vision_manifest = json.loads(json.dumps(manifest))
+    for i, v in enumerate(vision_manifest["views"]):
+        v["mask_path"] = bad_mask_rel if i in (3, 17) else None
+    vision_poses = in_dir / "rig_poses_vision_trimmed.json"
+    vision_poses.write_text(json.dumps(vision_manifest, indent=2), encoding="utf-8")
+
+    live_osmb = out_dir / "vh_preview.osmb"
+    proc = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--poses-json", str(vision_poses),
+            "--voxel-size-mm", "0.45",
+            "--vision-mask", "true",
+            "--live-mesh-out", str(live_osmb),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert proc.returncode == 0, f"Trimmed Vision-mask HyperMesh failed:\n{proc.stdout}\n{proc.stderr}"
+    events = _parse_json_lines(proc.stdout)
+    done = [e for e in events if e.get("event") == "completed"][-1]
+
+    mesh = trimesh.load(done["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight and mesh.is_winding_consistent
+    assert len(mesh.split()) == 1
+    assert (2 - int(mesh.euler_number)) // 2 == 0
+
+    target_ext = box_max - box_min
+    got_ext = mesh.bounds[1] - mesh.bounds[0]
+    ext_err = np.abs(got_ext - target_ext)
+    surf_err = _point_to_box_surface_distance(np.asarray(mesh.vertices, dtype=np.float64), box_min, box_max)
+    med_err = float(np.median(surf_err))
+    assert np.all(ext_err < 1.25), f"2 bad masks clipped object extents: got={got_ext} target={target_ext}"
+    assert med_err < 0.25, f"Median surface error too high under 2 bad masks: {med_err:.4f} mm"
+
+    # Confirm the raw Visual Hull OSMB preview carved exterior background (tighter than widened 68x60 mm bounds)
+    assert live_osmb.exists() and live_osmb.stat().st_size > 36
+    magic, vc, tc, bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = struct.unpack(
+        "<4sII6f", live_osmb.read_bytes()[:36]
+    )
+    assert magic == b"OSMB" and vc > 0 and tc > 0
+    vh_span_x = bmax_x - bmin_x
+    vh_span_y = bmax_y - bmin_y
+    print(
+        f"\n[Trimmed Vision VH] 2/30 bad masks -> med_err={med_err:.4f} mm "
+        f"ext={np.round(got_ext, 2).tolist()} vh_xy=({vh_span_x:.1f}, {vh_span_y:.1f}) mm"
+    )
+    assert vh_span_x < 56.0 and vh_span_y < 48.0, (
+        f"Exterior background was NOT carved in Visual Hull: vh_xy=({vh_span_x:.1f}, {vh_span_y:.1f}) mm vs bounds 68x60"
+    )
+
+    # Contrast: strict exact-mask mode (all 30 views have mask_path, 2 empty -> anyVisionMask=false)
+    # should carve everything to empty hull (preserving strict 1-vote exact-mask parity).
+    strict_manifest = json.loads(json.dumps(manifest))
+    for i, v in enumerate(strict_manifest["views"]):
+        if i in (3, 17):
+            v["mask_path"] = bad_mask_rel
+    strict_poses = in_dir / "rig_poses_strict.json"
+    strict_poses.write_text(json.dumps(strict_manifest, indent=2), encoding="utf-8")
+    out_strict = tmp_path / "out_strict"
+    proc_strict = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_strict),
+            "--poses-json", str(strict_poses),
+            "--voxel-size-mm", "0.45",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    # Strict 1-vote mode carves all voxels when 2 precomputed masks are completely empty
+    assert proc_strict.returncode == 1 or "empty" in proc_strict.stdout.lower()
+
+
+def test_hypermesh_bridge_sever_genus1_to_0_and_thin_wall_shell_corner(tmp_path: Path) -> None:
+    """Verify single-pass solidNbrs<=2 bridge-sever turns a 1-voxel bridge from genus 1 -> 0 and preserves a 1.6 mm thin-wall shell corner/rim with 0 wall perforation."""
+    swiftc = subprocess.run(["which", "swiftc"], capture_output=True, text=True)
+    if sys.platform != "darwin" or swiftc.returncode != 0:
+        pytest.skip("requires macOS swiftc")
+
+    harness_swift = r"""
+import Foundation
+import simd
+
+func isSymlink(_ url: URL) -> Bool { false }
+
+func makeGrid(_ bxCount: Int, _ byCount: Int, _ bzCount: Int) -> ([UInt32], [SIMD3<Int>], [Float], [Float]) {
+    let totalBlocks = bxCount * byCount * bzCount
+    var blockTable = [UInt32](repeating: SparseTSDFVolume.emptyExterior, count: totalBlocks)
+    var activeBlocks: [SIMD3<Int>] = []
+    for bz in 0..<bzCount {
+        for by in 0..<byCount {
+            for bx in 0..<bxCount {
+                let flat = (bz * byCount + by) * bxCount + bx
+                blockTable[flat] = UInt32(activeBlocks.count)
+                activeBlocks.append(SIMD3<Int>(bx, by, bz))
+            }
+        }
+    }
+    let activeVoxels = activeBlocks.count * 512
+    return (blockTable, activeBlocks, [Float](repeating: 1.0, count: activeVoxels), [Float](repeating: 1.0, count: activeVoxels))
+}
+
+func emitSTL(tsdf: [Float], blockTable: [UInt32], activeBlocks: [SIMD3<Int>], bx: Int, by: Int, bz: Int, voxel: Float, path: String) {
+    let weights = [Float](repeating: 10.0, count: tsdf.count)
+    let normals = [SIMD4<Float>](repeating: SIMD4<Float>(0, 0, 0, 0), count: 1)
+    tsdf.withUnsafeBufferPointer { tBuf in
+        weights.withUnsafeBufferPointer { wBuf in
+            normals.withUnsafeBufferPointer { nBuf in
+                let vol = SparseTSDFVolume(
+                    originMm: SIMD3<Float>(0, 0, 0),
+                    voxelSizeMm: voxel,
+                    nx: bx * 8, ny: by * 8, nz: bz * 8,
+                    bxCount: bx, byCount: by, bzCount: bz,
+                    blockTable: blockTable,
+                    activeBlocks: activeBlocks,
+                    tsdfValues: tBuf,
+                    tsdfWeights: wBuf,
+                    tsdfNormals: nBuf,
+                    hasPSNormals: false
+                )
+                let mesh = extractDualContouringMesh(volume: vol)
+                try! writeBinarySTL(mesh: mesh, to: URL(fileURLWithPath: path))
+            }
+        }
+    }
+}
+
+func runTests() {
+    let voxel: Float = 0.40  // 1.6 mm thin wall = 4 voxels
+    let bx = 6, by = 6, bz = 6
+
+    // Case A: Solid block with a 1-voxel exterior bridge arch -> genus 1 before clean, genus 0 after clean
+    do {
+        let grid = makeGrid(bx, by, bz)
+        let blockTable = grid.0, activeBlocks = grid.1
+        var tsdf = grid.2, scratch = grid.3
+        func idxOf(_ x: Int, _ y: Int, _ z: Int) -> Int {
+            let bId = Int(blockTable[((z >> 3) * by + (y >> 3)) * bx + (x >> 3)])
+            return (bId << 9) | ((z & 7) << 6) | ((y & 7) << 3) | (x & 7)
+        }
+        for z in 12...27 {
+            for y in 12...35 {
+                for x in 12...35 {
+                    tsdf[idxOf(x, y, z)] = -0.8
+                }
+            }
+        }
+        // Add 1-voxel arch above top face (z=28..29, spanning x=16..26 at y=24) -> creates genus=1 handle
+        tsdf[idxOf(16, 24, 28)] = -0.6
+        tsdf[idxOf(26, 24, 28)] = -0.6
+        for x in 16...26 {
+            tsdf[idxOf(x, 24, 29)] = -0.6
+        }
+        emitSTL(tsdf: tsdf, blockTable: blockTable, activeBlocks: activeBlocks, bx: bx, by: by, bz: bz, voxel: voxel, path: CommandLine.arguments[1])
+
+        tsdf.withUnsafeMutableBufferPointer { tPtr in
+            scratch.withUnsafeMutableBufferPointer { sPtr in
+                cleanSparseTSDFTopology(
+                    tsdfValues: tPtr,
+                    scratchValues: sPtr,
+                    blockTable: blockTable,
+                    activeBlocks: activeBlocks,
+                    bxCount: bx, byCount: by, bzCount: bz
+                )
+            }
+        }
+        assert(tsdf[idxOf(21, 24, 29)] > 0.0, "1-voxel solid bridge arch was NOT severed!")
+        emitSTL(tsdf: tsdf, blockTable: blockTable, activeBlocks: activeBlocks, bx: bx, by: by, bz: bz, voxel: voxel, path: CommandLine.arguments[2])
+    }
+
+    // Case B: Open-top hollow thin-walled box shell (1.6 mm = 4 voxels thick walls, sharp 90-deg corners & top rim)
+    do {
+        let grid = makeGrid(bx, by, bz)
+        let blockTable = grid.0, activeBlocks = grid.1
+        var tsdf = grid.2, scratch = grid.3
+        func idxOf(_ x: Int, _ y: Int, _ z: Int) -> Int {
+            let bId = Int(blockTable[((z >> 3) * by + (y >> 3)) * bx + (x >> 3)])
+            return (bId << 9) | ((z & 7) << 6) | ((y & 7) << 3) | (x & 7)
+        }
+        // Outer box x in 8..39, y in 8..39, z in 8..31; hollow interior x in 12..35, y in 12..35, z in 12..31
+        for z in 8...31 {
+            for y in 8...39 {
+                for x in 8...39 {
+                    let inCavity = (x >= 12 && x <= 35 && y >= 12 && y <= 35 && z >= 12)
+                    if !inCavity {
+                        tsdf[idxOf(x, y, z)] = -0.8
+                    }
+                }
+            }
+        }
+
+        tsdf.withUnsafeMutableBufferPointer { tPtr in
+            scratch.withUnsafeMutableBufferPointer { sPtr in
+                cleanSparseTSDFTopology(
+                    tsdfValues: tPtr,
+                    scratchValues: sPtr,
+                    blockTable: blockTable,
+                    activeBlocks: activeBlocks,
+                    bxCount: bx, byCount: by, bzCount: bz
+                )
+            }
+        }
+
+        // Verify 0 wall perforation across EVERY single voxel of the 1.6 mm shell walls, 90-deg corners, and top rims!
+        for z in 8...31 {
+            for y in 8...39 {
+                for x in 8...39 {
+                    let inCavity = (x >= 12 && x <= 35 && y >= 12 && y <= 35 && z >= 12)
+                    if !inCavity {
+                        assert(tsdf[idxOf(x, y, z)] < 0.0, "1.6 mm thin-wall shell voxel eroded at (\(x),\(y),\(z))!")
+                    }
+                }
+            }
+        }
+        emitSTL(tsdf: tsdf, blockTable: blockTable, activeBlocks: activeBlocks, bx: bx, by: by, bz: bz, voxel: voxel, path: CommandLine.arguments[3])
+    }
+    print("OK")
+}
+
+runTests()
+"""
+    harness_path = tmp_path / "main.swift"
+    bin_path = tmp_path / "bridge_shell_bin"
+    stl_before = tmp_path / "bridge_before.stl"
+    stl_after = tmp_path / "bridge_after.stl"
+    stl_shell = tmp_path / "thin_shell.stl"
+    harness_path.write_text(harness_swift, encoding="utf-8")
+
+    comp = subprocess.run(
+        ["swiftc", "-O", str(SWIFT_SRC_DIR / "DualContouring.swift"), str(harness_path), "-o", str(bin_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert comp.returncode == 0, f"swiftc harness failed:\n{comp.stderr}"
+
+    run = subprocess.run(
+        [str(bin_path), str(stl_before), str(stl_after), str(stl_shell)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert run.returncode == 0 and "OK" in run.stdout, f"Bridge/shell harness failed:\n{run.stdout}\n{run.stderr}"
+
+    m_before = trimesh.load(str(stl_before), force="mesh", process=True)
+    m_after = trimesh.load(str(stl_after), force="mesh", process=True)
+    m_shell = trimesh.load(str(stl_shell), force="mesh", process=True)
+    assert isinstance(m_before, trimesh.Trimesh) and isinstance(m_after, trimesh.Trimesh) and isinstance(m_shell, trimesh.Trimesh)
+
+    g_before = (2 - int(m_before.euler_number)) // 2
+    g_after = (2 - int(m_after.euler_number)) // 2
+    g_shell = (2 - int(m_shell.euler_number)) // 2
+    print(f"\n[Bridge-Sever 1->0 & 1.6mm Shell] bridge genus: {g_before} -> {g_after}, shell genus={g_shell} watertight={m_shell.is_watertight}")
+    assert g_before == 1, f"Expected pre-clean bridge mesh to have genus=1, got {g_before}"
+    assert m_after.is_watertight and m_after.is_winding_consistent and len(m_after.split()) == 1
+    assert g_after == 0, f"Expected post-clean bridge mesh to have genus=0, got {g_after}"
+    assert m_shell.is_watertight and m_shell.is_winding_consistent and len(m_shell.split()) == 1
+    assert g_shell == 0, f"1.6 mm thin-wall shell perforated (expected genus=0, got {g_shell})"
