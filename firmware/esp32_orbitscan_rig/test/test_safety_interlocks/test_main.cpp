@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "safety_interlocks.h"
+#include "sweep_controller.h"
 
 using namespace orbitscan;
 
@@ -181,6 +182,208 @@ void test_lcd_line_sanitizer_ascii_and_length() {
   TEST_ASSERT_EQUAL_STRING("0123456789ABCDEF", buf);
 }
 
+void test_sweep_unhomed_stepper_and_busy_return_409() {
+  RigInterlockState state{};
+  resetToBootSafeState(state);
+  state.elevMode = 1;  // AutoRig XL planetary stepper
+  state.elevationGearRatio = 20.0f;
+  state.armHomed = false;
+
+  SweepRequest req{};
+  req.sweepId = "ring1_360";
+  req.hasDeltaTt = true;
+  req.deltaTtDeg = 360.0f;
+  req.hasSpeed = true;
+  req.speedDegS = 30.0f;
+  req.hasAccel = true;
+  req.accelDegS2 = 120.0f;
+  req.hasUdpPort = true;
+  req.udpPort = 9876;
+
+  SweepPlan plan{};
+  // Unhomed XL stepper -> HTTP 409
+  InterlockResult unhomed = validateAndPlanSweep(state, false, req, 0.0f, 1, &plan);
+  TEST_ASSERT_FALSE(unhomed.allowed);
+  TEST_ASSERT_EQUAL_INT(409, unhomed.httpStatus);
+
+  // Homed but already busy -> HTTP 409
+  state.armHomed = true;
+  state.stepperMoving = true;
+  InterlockResult busy = validateAndPlanSweep(state, false, req, 0.0f, 1, &plan);
+  TEST_ASSERT_FALSE(busy.allowed);
+  TEST_ASSERT_EQUAL_INT(409, busy.httpStatus);
+
+  // Sweep already active -> HTTP 409
+  state.stepperMoving = false;
+  InterlockResult activeDup = validateAndPlanSweep(state, true, req, 0.0f, 1, &plan);
+  TEST_ASSERT_FALSE(activeDup.allowed);
+  TEST_ASSERT_EQUAL_INT(409, activeDup.httpStatus);
+
+  // Homed & idle -> HTTP 200 with exact plan
+  InterlockResult ok = validateAndPlanSweep(state, false, req, 10.0f, 1, &plan);
+  TEST_ASSERT_TRUE(ok.allowed);
+  TEST_ASSERT_EQUAL_INT(200, ok.httpStatus);
+  TEST_ASSERT_EQUAL_STRING("ring1_360", plan.sweepId);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 370.0f, plan.targetTtDeg);
+  TEST_ASSERT_EQUAL_UINT16(9876, plan.udpPort);
+}
+
+void test_sweep_validation_bounds_and_ramp_profile() {
+  RigInterlockState state{};
+  resetToBootSafeState(state);
+  state.elevMode = 1;
+  state.armHomed = true;
+
+  SweepRequest base{};
+  base.sweepId = "sweep-01_ok";
+  base.hasDeltaTt = true;
+  base.deltaTtDeg = 360.0f;
+  base.hasSpeed = true;
+  base.speedDegS = 45.0f;
+  base.hasAccel = true;
+  base.accelDegS2 = 180.0f;
+  base.hasUdpPort = true;
+  base.udpPort = 12345;
+
+  // Invalid sweep_id characters (quotes/spaces/slashes rejected)
+  SweepRequest badId = base;
+  badId.sweepId = "bad\"id";
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badId, 0.0f, 1, nullptr).httpStatus);
+  badId.sweepId = "";
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badId, 0.0f, 1, nullptr).httpStatus);
+
+  // Out-of-range delta (>720 deg), NaN, speed (<5 or >90), accel (<20 or >360), udp_port (<1024 or >65535)
+  SweepRequest badDelta = base;
+  badDelta.deltaTtDeg = 721.0f;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badDelta, 0.0f, 1, nullptr).httpStatus);
+  badDelta.deltaTtDeg = NAN;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badDelta, 0.0f, 1, nullptr).httpStatus);
+
+  SweepRequest badSpeed = base;
+  badSpeed.speedDegS = 4.5f;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badSpeed, 0.0f, 1, nullptr).httpStatus);
+  badSpeed.speedDegS = 95.0f;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badSpeed, 0.0f, 1, nullptr).httpStatus);
+
+  SweepRequest badAccel = base;
+  badAccel.accelDegS2 = 15.0f;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badAccel, 0.0f, 1, nullptr).httpStatus);
+  badAccel.accelDegS2 = 400.0f;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badAccel, 0.0f, 1, nullptr).httpStatus);
+
+  SweepRequest badPort = base;
+  badPort.udpPort = 80;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badPort, 0.0f, 1, nullptr).httpStatus);
+  badPort.udpPort = 70000;
+  TEST_ASSERT_EQUAL_INT(400, validateAndPlanSweep(state, false, badPort, 0.0f, 1, nullptr).httpStatus);
+
+  // arm_deg clamped safely to [ARM_MIN_DEG, ARM_MAX_DEG]
+  SweepRequest withArm = base;
+  withArm.hasArmDeg = true;
+  withArm.armDeg = 85.0f;
+  SweepPlan plan{};
+  TEST_ASSERT_TRUE(validateAndPlanSweep(state, false, withArm, 0.0f, 1, &plan).allowed);
+  TEST_ASSERT_TRUE(plan.moveArm);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, ARM_MAX_DEG, plan.targetArmDeg);
+
+  // Smooth cosine/trapezoidal constant-velocity ramp check (NEMA17 45.556 steps/deg, 360 deg = 16400 steps)
+  float spd = STEPS_PER_REV_NEMA17 / 360.0f;
+  long total = 16400L;
+  SweepStepProfile pStart = computeSweepStepProfile(0L, total, total, 45.0f, 180.0f, spd, 1, 1);
+  SweepStepProfile pMid = computeSweepStepProfile(total / 2L, total / 2L, total, 45.0f, 180.0f, spd, 1, 1);
+  SweepStepProfile pEnd = computeSweepStepProfile(total - 1L, 1L, total, 45.0f, 180.0f, spd, 1, 1);
+  TEST_ASSERT_TRUE(pStart.velDegS < pMid.velDegS);
+  TEST_ASSERT_FLOAT_WITHIN(0.25f, 45.0f, pMid.velDegS);
+  TEST_ASSERT_TRUE(pEnd.velDegS < pMid.velDegS);
+  TEST_ASSERT_TRUE(pMid.stepIntervalUs < pStart.stepIntervalUs);
+
+  // 100 Hz UDP beacon formatting (<= 512 bytes)
+  TEST_ASSERT_FALSE(shouldEmitSweepBeacon(1000U, 1009U));
+  TEST_ASSERT_TRUE(shouldEmitSweepBeacon(1000U, 1010U));
+
+  char beacon[SWEEP_BEACON_MAX_BYTES + 1];
+  size_t len = formatSweepBeaconJson(beacon, sizeof(beacon), "sweep-01_ok", 42U, 12345U, 180.25f, 40.0f, 45.0f, true);
+  TEST_ASSERT_TRUE(len > 20U && len <= SWEEP_BEACON_MAX_BYTES);
+  TEST_ASSERT_NOT_NULL(strstr(beacon, "\"v\":1"));
+  TEST_ASSERT_NOT_NULL(strstr(beacon, "\"sweep_id\":\"sweep-01_ok\""));
+  TEST_ASSERT_NOT_NULL(strstr(beacon, "\"active\":true"));
+
+  size_t lenEnd = formatSweepBeaconJson(beacon, sizeof(beacon), "sweep-01_ok", 43U, 12355U, 360.0f, 40.0f, 45.0f, false);
+  TEST_ASSERT_TRUE(lenEnd > 20U && lenEnd <= SWEEP_BEACON_MAX_BYTES);
+  TEST_ASSERT_NOT_NULL(strstr(beacon, "\"vel_deg_s\":0.00"));
+  TEST_ASSERT_NOT_NULL(strstr(beacon, "\"active\":false"));
+}
+
+void test_led_sequence_validation_and_failsafe_off() {
+  LedSequenceRequest req{};
+  req.masks[0] = 1;
+  req.masks[1] = 2;
+  req.masks[2] = 4;
+  req.masks[3] = 8;
+  req.maskCount = 4;
+  req.dwellMs = 100;
+  req.settleMs = 25;
+  req.repeat = 2;
+
+  // Reject invalid bounds: empty masks, mask > 15, dwell < 15 / > 2000, settle > 500, repeat > 4, total > 10000 ms
+  LedSequenceRequest bad = req;
+  bad.maskCount = 0;
+  TEST_ASSERT_EQUAL_INT(400, validateAndStartLedSequence(bad, 0U, nullptr, nullptr).httpStatus);
+  bad = req;
+  bad.masks[1] = 16;
+  TEST_ASSERT_EQUAL_INT(400, validateAndStartLedSequence(bad, 0U, nullptr, nullptr).httpStatus);
+  bad = req;
+  bad.dwellMs = 10;
+  TEST_ASSERT_EQUAL_INT(400, validateAndStartLedSequence(bad, 0U, nullptr, nullptr).httpStatus);
+  bad = req;
+  bad.settleMs = 501;
+  TEST_ASSERT_EQUAL_INT(400, validateAndStartLedSequence(bad, 0U, nullptr, nullptr).httpStatus);
+  bad = req;
+  bad.repeat = 5;
+  TEST_ASSERT_EQUAL_INT(400, validateAndStartLedSequence(bad, 0U, nullptr, nullptr).httpStatus);
+  // Total duration > 10_000 ms (4 masks * 2 repeats * (1200 + 100) = 10400 ms) -> rejected
+  bad = req;
+  bad.dwellMs = 1200;
+  bad.settleMs = 100;
+  bad.repeat = 2;
+  TEST_ASSERT_EQUAL_INT(400, validateAndStartLedSequence(bad, 0U, nullptr, nullptr).httpStatus);
+
+  // Valid sequence progression + fail-safe 0x00 on finish
+  LedSequenceState st{};
+  uint8_t mask = 0xFF;
+  TEST_ASSERT_TRUE(validateAndStartLedSequence(req, 1000U, &st, &mask).allowed);
+  TEST_ASSERT_EQUAL_UINT8(1, mask);
+  TEST_ASSERT_EQUAL_UINT8(LED_SEQ_DWELL, st.phase);
+
+  bool changed = false;
+  // Mid-dwell: still mask 1
+  TEST_ASSERT_TRUE(stepLedSequence(st, 1050U, &mask, &changed));
+  TEST_ASSERT_FALSE(changed);
+  TEST_ASSERT_EQUAL_UINT8(1, mask);
+
+  // Dwell ends at 1100 -> enters settle (0x00)
+  TEST_ASSERT_TRUE(stepLedSequence(st, 1100U, &mask, &changed));
+  TEST_ASSERT_TRUE(changed);
+  TEST_ASSERT_EQUAL_UINT8(0x00, mask);
+  TEST_ASSERT_EQUAL_UINT8(LED_SEQ_SETTLE, st.phase);
+
+  // Settle ends at 1125 -> step 1 mask 2
+  TEST_ASSERT_TRUE(stepLedSequence(st, 1125U, &mask, &changed));
+  TEST_ASSERT_TRUE(changed);
+  TEST_ASSERT_EQUAL_UINT8(2, mask);
+
+  // Hard timeout at startMs + maxTotalMs (1000 + 1000 = 2000) -> immediately IDLE and 0x00!
+  TEST_ASSERT_FALSE(stepLedSequence(st, 2000U, &mask, &changed));
+  TEST_ASSERT_TRUE(changed);
+  TEST_ASSERT_EQUAL_UINT8(0x00, mask);
+  TEST_ASSERT_EQUAL_UINT8(LED_SEQ_IDLE, st.phase);
+
+  // Abort on /stop forces 0x00
+  TEST_ASSERT_TRUE(validateAndStartLedSequence(req, 5000U, &st, &mask).allowed);
+  TEST_ASSERT_EQUAL_UINT8(0x00, abortLedSequence(st));
+  TEST_ASSERT_EQUAL_UINT8(LED_SEQ_IDLE, st.phase);
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -192,5 +395,8 @@ int main(int argc, char** argv) {
   RUN_TEST(test_stop_holds_elev_en_active);
   RUN_TEST(test_firmware_version_matches_0_2_0);
   RUN_TEST(test_lcd_line_sanitizer_ascii_and_length);
+  RUN_TEST(test_sweep_unhomed_stepper_and_busy_return_409);
+  RUN_TEST(test_sweep_validation_bounds_and_ramp_profile);
+  RUN_TEST(test_led_sequence_validation_and_failsafe_off);
   return UNITY_END();
 }

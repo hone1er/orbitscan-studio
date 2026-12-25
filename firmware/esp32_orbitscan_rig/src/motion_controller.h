@@ -6,11 +6,13 @@
 #pragma once
 
 #include <Arduino.h>
+#include <IPAddress.h>
 #include <atomic>
 #include <stdint.h>
 
 #include "config.h"
 #include "safety_interlocks.h"
+#include "sweep_controller.h"
 
 // Shared state protected by FreeRTOS mutex (fixed char buffers -> zero heap churn under lock)
 struct SharedState {
@@ -66,6 +68,14 @@ void startElevationHoming();
 bool startArmProbe(float deltaDeg);
 bool startArmMove(float targetDeg, float degPerSec = 24.0f);
 void startTurntableMove(float targetDeg);
+bool isSweepActive();
+const char* currentSweepId();
+bool isLedSequenceActive();
+orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& req,
+                                                IPAddress callerIp,
+                                                orbitscan::SweepPlan* planOut = nullptr);
+orbitscan::InterlockResult startLedSequence(const orbitscan::LedSequenceRequest& req);
+void stopLedSequenceAndLedsOff();
 void emergencyStopAndHomeServo();
 void emergencyStopImmediate();
 void zeroTurntablePosition();

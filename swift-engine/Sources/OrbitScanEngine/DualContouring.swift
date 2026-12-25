@@ -627,9 +627,116 @@ func cleanSparseTSDFTopology(
         }
     }
 
+    /// Thin-wall-safe 1-voxel 3D bridge-sever & micro-tunnel-seal pass:
+    /// - Severs any solid voxel (`c < 0`) with `solidNbrs <= 3` that lacks ANY co-planar 2x2 solid support square
+    ///   in XY/XZ/YZ (cuts 1-voxel surface arches, handles, and whiskers while preserving 100% of 1.6 mm walls,
+    ///   90-deg edges, and 90-deg corners, which all possess >= 3 solid 2x2 squares).
+    /// - Seals any air voxel (`c >= 0`) with `solidNbrs >= 4` (`airNbrs <= 2`) that lacks ANY co-planar 2x2 air
+    ///   support square (closes 1-voxel pinhole tunnels while preserving real Ø8/Ø12 holes).
+    func runBridgeSeverPass(
+        src: UnsafeMutableBufferPointer<Float>,
+        dst: UnsafeMutableBufferPointer<Float>
+    ) {
+        for bIdx in 0..<activeBlockCount {
+            let bc = activeBlocks[bIdx]
+            let bx = bc.x, by = bc.y, bz = bc.z
+            let base = bIdx << 9
+            let gx0 = bx * 8, gy0 = by * 8, gz0 = bz * 8
+
+            let firstNeg = src[base] < 0.0
+            var uniform = true
+            for k in 1..<512 {
+                if (src[base + k] < 0.0) != firstNeg {
+                    uniform = false
+                    break
+                }
+            }
+            if uniform {
+                let targetBlockVal: UInt32 = firstNeg ? solidInt : emptyExt
+                var borderUniform = bx > 0 && by > 0 && bz > 0 && bx < bxCount - 1 && by < byCount - 1 && bz < bzCount - 1
+                if borderUniform {
+                    let nXm = blockTable[(bz * byCount + by) * bxCount + (bx - 1)]
+                    let nXp = blockTable[(bz * byCount + by) * bxCount + (bx + 1)]
+                    let nYm = blockTable[(bz * byCount + (by - 1)) * bxCount + bx]
+                    let nYp = blockTable[(bz * byCount + (by + 1)) * bxCount + bx]
+                    let nZm = blockTable[((bz - 1) * byCount + by) * bxCount + bx]
+                    let nZp = blockTable[((bz + 1) * byCount + by) * bxCount + bx]
+                    borderUniform = (nXm == targetBlockVal && nXp == targetBlockVal &&
+                                     nYm == targetBlockVal && nYp == targetBlockVal &&
+                                     nZm == targetBlockVal && nZp == targetBlockVal)
+                }
+                if borderUniform {
+                    for k in 0..<512 { dst[base + k] = src[base + k] }
+                    continue
+                }
+            }
+
+            for lz in 0..<8 {
+                let gz = gz0 + lz
+                let zOff = base | (lz << 6)
+                for ly in 0..<8 {
+                    let gy = gy0 + ly
+                    let yzOff = zOff | (ly << 3)
+                    for lx in 0..<8 {
+                        let idx = yzOff | lx
+                        let c = src[idx]
+                        let gx = gx0 + lx
+                        let xm = sampleVal(src, gx - 1, gy, gz) < 0.0
+                        let xp = sampleVal(src, gx + 1, gy, gz) < 0.0
+                        let ym = sampleVal(src, gx, gy - 1, gz) < 0.0
+                        let yp = sampleVal(src, gx, gy + 1, gz) < 0.0
+                        let zm = sampleVal(src, gx, gy, gz - 1) < 0.0
+                        let zp = sampleVal(src, gx, gy, gz + 1) < 0.0
+                        let solidNbrs = (xm ? 1 : 0) + (xp ? 1 : 0) +
+                                        (ym ? 1 : 0) + (yp ? 1 : 0) +
+                                        (zm ? 1 : 0) + (zp ? 1 : 0)
+
+                        if c < 0.0 && solidNbrs <= 3 {
+                            var supported = false
+                            if xm && ym && sampleVal(src, gx - 1, gy - 1, gz) < 0.0 { supported = true }
+                            else if xm && yp && sampleVal(src, gx - 1, gy + 1, gz) < 0.0 { supported = true }
+                            else if xp && ym && sampleVal(src, gx + 1, gy - 1, gz) < 0.0 { supported = true }
+                            else if xp && yp && sampleVal(src, gx + 1, gy + 1, gz) < 0.0 { supported = true }
+                            else if xm && zm && sampleVal(src, gx - 1, gy, gz - 1) < 0.0 { supported = true }
+                            else if xm && zp && sampleVal(src, gx - 1, gy, gz + 1) < 0.0 { supported = true }
+                            else if xp && zm && sampleVal(src, gx + 1, gy, gz - 1) < 0.0 { supported = true }
+                            else if xp && zp && sampleVal(src, gx + 1, gy, gz + 1) < 0.0 { supported = true }
+                            else if ym && zm && sampleVal(src, gx, gy - 1, gz - 1) < 0.0 { supported = true }
+                            else if ym && zp && sampleVal(src, gx, gy - 1, gz + 1) < 0.0 { supported = true }
+                            else if yp && zm && sampleVal(src, gx, gy + 1, gz - 1) < 0.0 { supported = true }
+                            else if yp && zp && sampleVal(src, gx, gy + 1, gz + 1) < 0.0 { supported = true }
+                            dst[idx] = supported ? c : 0.15
+                        } else if c >= 0.0 && solidNbrs >= 4 {
+                            var airSupported = false
+                            if !xm && !ym && sampleVal(src, gx - 1, gy - 1, gz) >= 0.0 { airSupported = true }
+                            else if !xm && !yp && sampleVal(src, gx - 1, gy + 1, gz) >= 0.0 { airSupported = true }
+                            else if !xp && !ym && sampleVal(src, gx + 1, gy - 1, gz) >= 0.0 { airSupported = true }
+                            else if !xp && !yp && sampleVal(src, gx + 1, gy + 1, gz) >= 0.0 { airSupported = true }
+                            else if !xm && !zm && sampleVal(src, gx - 1, gy, gz - 1) >= 0.0 { airSupported = true }
+                            else if !xm && !zp && sampleVal(src, gx - 1, gy, gz + 1) >= 0.0 { airSupported = true }
+                            else if !xp && !zm && sampleVal(src, gx + 1, gy, gz - 1) >= 0.0 { airSupported = true }
+                            else if !xp && !zp && sampleVal(src, gx + 1, gy, gz + 1) >= 0.0 { airSupported = true }
+                            else if !ym && !zm && sampleVal(src, gx, gy - 1, gz - 1) >= 0.0 { airSupported = true }
+                            else if !ym && !zp && sampleVal(src, gx, gy - 1, gz + 1) >= 0.0 { airSupported = true }
+                            else if !yp && !zm && sampleVal(src, gx, gy + 1, gz - 1) >= 0.0 { airSupported = true }
+                            else if !yp && !zp && sampleVal(src, gx, gy + 1, gz + 1) >= 0.0 { airSupported = true }
+                            dst[idx] = airSupported ? c : -0.15
+                        } else {
+                            dst[idx] = c
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Step 1: 2 passes of 6-neighbor topological singleton/pinhole despiking (tsdf -> scratch -> tsdf)
     runDespikePass(src: tsdfValues, dst: scratchValues)
     runDespikePass(src: scratchValues, dst: tsdfValues)
+
+    // Step 1b: 2 passes of thin-wall-safe 2x2-support 1-voxel surface bridge-sever & micro-tunnel seal
+    runBridgeSeverPass(src: tsdfValues, dst: scratchValues)
+    runBridgeSeverPass(src: scratchValues, dst: tsdfValues)
 
     // Step 2: 6-connected exterior air flood-fill over all active voxels (tsdf >= 0.0)
     var airVisited = [UInt8](repeating: 0, count: activeVoxelCount)

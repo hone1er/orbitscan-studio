@@ -18,6 +18,7 @@
 #include "motion_controller.h"
 #include "ota_security.h"
 #include "safety_interlocks.h"
+#include "sweep_controller.h"
 
 WebServer server(80);
 DNSServer dnsServer;
@@ -323,6 +324,16 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   doc["arm_deg"] = roundf(g_armDeg * 10.0f) / 10.0f;
   doc["led_mask"] = g_ledMask;
   doc["busy"] = isMotionActive();
+  doc["sweep_active"] = isSweepActive();
+  const char* swId = currentSweepId();
+  if (swId != nullptr) {
+    doc["sweep_id"] = swId;
+  } else {
+    doc["sweep_id"] = nullptr;
+  }
+  doc["sweep_supported"] = true;
+  doc["led_sequence_supported"] = true;
+  doc["led_sequence_active"] = isLedSequenceActive();
   doc["ip"] = httpApiCurrentIpString();
   doc["ap_mode"] = g_apMode;
   doc["rssi"] = g_apMode ? 0 : WiFi.RSSI();
@@ -588,16 +599,158 @@ static void handleLeds() {
     return;
   }
   if (doc["mask"].is<int>()) {
+    stopLedSequenceAndLedsOff();
     applyLedMask(static_cast<uint8_t>(doc["mask"].as<int>()));
   } else if (doc["index"].is<int>()) {
+    stopLedSequenceAndLedsOff();
     int idx = doc["index"].as<int>();
     applyLedMask((idx >= 0 && idx < 4) ? (1 << idx) : 0);
   } else if (doc["all"].is<bool>()) {
+    stopLedSequenceAndLedsOff();
     applyLedMask(doc["all"].as<bool>() ? 0x0F : 0x00);
   }
   sendCorsHeaders(true);
   JsonDocument resp;
   populateStatusJson(resp, true);
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
+static void handleLedsSequence() {
+  if (!requireAuth()) return;
+  if (!requireJsonContentType()) return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+    sendJsonError(400, "Invalid JSON");
+    return;
+  }
+  if (!doc["masks"].is<JsonArray>()) {
+    sendJsonError(400, "masks array is required");
+    return;
+  }
+  JsonArray masksArr = doc["masks"].as<JsonArray>();
+  if (masksArr.size() == 0 || masksArr.size() > orbitscan::LED_SEQ_MAX_MASKS) {
+    sendJsonError(400, "masks must contain 1..16 entries");
+    return;
+  }
+
+  orbitscan::LedSequenceRequest req = {};
+  req.maskCount = masksArr.size();
+  size_t idx = 0;
+  for (JsonVariant v : masksArr) {
+    if (!v.is<int>()) {
+      sendJsonError(400, "Each LED mask must be an integer in 0..15");
+      return;
+    }
+    int m = v.as<int>();
+    if (m < 0 || m > 15) {
+      sendJsonError(400, "Each LED mask must be within 0..15");
+      return;
+    }
+    req.masks[idx++] = static_cast<uint8_t>(m);
+  }
+
+  if (!doc["dwell_ms"].isNull() && !doc["dwell_ms"].is<int>()) {
+    sendJsonError(400, "dwell_ms must be an integer");
+    return;
+  }
+  if (!doc["settle_ms"].isNull() && !doc["settle_ms"].is<int>()) {
+    sendJsonError(400, "settle_ms must be an integer");
+    return;
+  }
+  if (!doc["repeat"].isNull() && !doc["repeat"].is<int>()) {
+    sendJsonError(400, "repeat must be an integer");
+    return;
+  }
+  req.dwellMs = doc["dwell_ms"].is<int>() ? doc["dwell_ms"].as<int>() : 100;
+  req.settleMs = doc["settle_ms"].is<int>() ? doc["settle_ms"].as<int>() : 0;
+  req.repeat = doc["repeat"].is<int>() ? doc["repeat"].as<int>() : 1;
+
+  orbitscan::InterlockResult res = startLedSequence(req);
+  if (!res.allowed) {
+    stopLedSequenceAndLedsOff();
+    sendJsonError(res.httpStatus, res.error);
+    return;
+  }
+
+  sendCorsHeaders(true);
+  JsonDocument resp;
+  populateStatusJson(resp, true);
+  resp["mask_count"] = req.maskCount;
+  resp["dwell_ms"] = req.dwellMs;
+  resp["settle_ms"] = req.settleMs;
+  resp["repeat"] = req.repeat;
+  resp["total_duration_ms"] = static_cast<uint32_t>(req.maskCount) *
+                              static_cast<uint32_t>(req.repeat) *
+                              static_cast<uint32_t>(req.dwellMs + req.settleMs);
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
+static void handleSweep() {
+  if (!requireAuth()) return;
+  if (!requireJsonContentType()) return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+    sendJsonError(400, "Invalid JSON");
+    return;
+  }
+
+  orbitscan::SweepRequest req = {};
+  if (doc["sweep_id"].is<const char*>()) {
+    req.sweepId = doc["sweep_id"].as<const char*>();
+  }
+  if (doc["target_tt_deg"].is<float>() || doc["target_tt_deg"].is<int>()) {
+    req.hasTargetTt = true;
+    req.targetTtDeg = doc["target_tt_deg"].as<float>();
+  }
+  if (doc["delta_tt_deg"].is<float>() || doc["delta_tt_deg"].is<int>()) {
+    req.hasDeltaTt = true;
+    req.deltaTtDeg = doc["delta_tt_deg"].as<float>();
+  }
+  if (doc["arm_deg"].is<float>() || doc["arm_deg"].is<int>()) {
+    req.hasArmDeg = true;
+    req.armDeg = doc["arm_deg"].as<float>();
+  }
+  if (doc["speed_deg_s"].is<float>() || doc["speed_deg_s"].is<int>()) {
+    req.hasSpeed = true;
+    req.speedDegS = doc["speed_deg_s"].as<float>();
+  }
+  if (doc["accel_deg_s2"].is<float>() || doc["accel_deg_s2"].is<int>()) {
+    req.hasAccel = true;
+    req.accelDegS2 = doc["accel_deg_s2"].as<float>();
+  }
+  if (!doc["udp_port"].isNull()) {
+    if (!doc["udp_port"].is<int>()) {
+      sendJsonError(400, "udp_port must be an integer in [1024, 65535]");
+      return;
+    }
+    req.hasUdpPort = true;
+    req.udpPort = doc["udp_port"].as<int>();
+  }
+
+  // SECURITY: Always target authenticated HTTP caller IP only — never accept an arbitrary udp_host!
+  IPAddress callerIp = server.client().remoteIP();
+  orbitscan::SweepPlan plan = {};
+  orbitscan::InterlockResult res = startContinuousSweep(req, callerIp, &plan);
+  if (!res.allowed) {
+    sendJsonError(res.httpStatus, res.error);
+    return;
+  }
+
+  sendCorsHeaders(true);
+  JsonDocument resp;
+  populateStatusJson(resp, true);
+  resp["sweep_id"] = plan.sweepId;
+  resp["target_tt_deg"] = roundf(plan.targetTtDeg * 100.0f) / 100.0f;
+  resp["delta_tt_deg"] = roundf(plan.deltaTtDeg * 100.0f) / 100.0f;
+  resp["speed_deg_s"] = plan.speedDegS;
+  resp["accel_deg_s2"] = plan.accelDegS2;
+  resp["udp_port"] = plan.udpPort;
   String out;
   serializeJson(resp, out);
   server.send(200, "application/json", out);
@@ -1369,10 +1522,12 @@ void httpApiRegisterRoutes() {
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/move", HTTP_POST, handleMove);
   server.on("/step", HTTP_POST, handleStep);
+  server.on("/sweep", HTTP_POST, handleSweep);
   server.on("/home", HTTP_POST, handleHome);
   server.on("/zero", HTTP_POST, handleZero);
   server.on("/stop", HTTP_POST, handleStop);
   server.on("/leds", HTTP_POST, handleLeds);
+  server.on("/leds/sequence", HTTP_POST, handleLedsSequence);
   server.on("/display", HTTP_POST, handleDisplay);
   server.on("/button/ack", HTTP_POST, handleButtonAck);
   server.on("/config", HTTP_POST, handleConfig);
