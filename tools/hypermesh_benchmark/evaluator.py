@@ -180,6 +180,48 @@ def _align_rigid_and_sim3(
 
 
 _EXACT_PROXIMITY_MAX_FACES = 50_000
+_EXACT_PROXIMITY_BATCH_SIZE = 5_000
+
+
+def _closest_point_batch(
+    target_mesh: trimesh.Trimesh,
+    pts: np.ndarray,
+    batch_size: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Run `trimesh.proximity.closest_point` in bounded chunks, halving batch size on MemoryError."""
+    n_pts = len(pts)
+    if n_pts == 0:
+        return (
+            np.empty((0, 3), dtype=np.float64),
+            np.empty((0,), dtype=np.float64),
+            np.empty((0,), dtype=np.int64),
+        )
+    step = max(1, int(batch_size))
+    cp_chunks: List[np.ndarray] = []
+    d_chunks: List[np.ndarray] = []
+    fi_chunks: List[np.ndarray] = []
+    start = 0
+    while start < n_pts:
+        end = min(n_pts, start + step)
+        chunk = pts[start:end]
+        try:
+            cp_b, d_b, fi_b = trimesh.proximity.closest_point(target_mesh, chunk)
+        except MemoryError:
+            if len(chunk) <= 128:
+                raise
+            step = max(128, len(chunk) // 2)
+            continue
+        cp_chunks.append(np.asarray(cp_b, dtype=np.float64))
+        d_chunks.append(np.asarray(d_b, dtype=np.float64))
+        fi_chunks.append(np.asarray(fi_b, dtype=np.int64))
+        start = end
+    if len(cp_chunks) == 1:
+        return cp_chunks[0], d_chunks[0], fi_chunks[0]
+    return (
+        np.concatenate(cp_chunks, axis=0),
+        np.concatenate(d_chunks, axis=0),
+        np.concatenate(fi_chunks, axis=0),
+    )
 
 
 def _exact_closest_to_mesh(
@@ -188,20 +230,18 @@ def _exact_closest_to_mesh(
     sample_pts: np.ndarray,
     sample_fidx: np.ndarray,
     sample_tree: cKDTree,
+    *,
+    batch_size: int = _EXACT_PROXIMITY_BATCH_SIZE,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return exact `(closest_points, distances_mm, face_indices)` with zero sampling-noise floor.
 
-    Uses exact triangle-BVH/R-tree proximity (`trimesh.proximity.closest_point`) on CAD/moderate meshes
-    (<= 50k faces) where mixed tiny/large triangles defeat kNN heuristics, and fast k=12 surface-KDTree
-    point-to-triangle projection on dense >50k-face scan meshes.
+    Uses chunked exact triangle-BVH/R-tree proximity (`trimesh.proximity.closest_point`, default 5,000
+    points/batch) on CAD/moderate meshes (<= 50k faces) where mixed tiny/large triangles defeat kNN
+    heuristics, and fast k=12 surface-KDTree point-to-triangle projection on dense >50k-face meshes.
     """
     if len(target_mesh.faces) <= _EXACT_PROXIMITY_MAX_FACES:
-        cp, dists, fi = trimesh.proximity.closest_point(target_mesh, query_pts)
-        return (
-            np.asarray(cp, dtype=np.float64),
-            np.asarray(dists, dtype=np.float64),
-            np.asarray(fi, dtype=np.int64),
-        )
+        pts = np.asarray(query_pts, dtype=np.float64)
+        return _closest_point_batch(target_mesh, pts, batch_size=batch_size)
     tris = np.asarray(target_mesh.triangles, dtype=np.float64)
     return _closest_surface_points_and_faces(
         query_pts, sample_pts, sample_fidx, tris, k_candidates=12, tree=sample_tree
