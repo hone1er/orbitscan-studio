@@ -516,6 +516,7 @@ def evaluate_meshkit_promotion_gate(
             }
         else:
             plate_out = stl_path.with_name(f"{stl_path.stem}_h2c_plate.3mf")
+            _reject_symlink(plate_out, "plate_out")
             slice_kwargs: Dict[str, Any] = {}
             if spec_path is not None and spec and spec.get("material") and spec.get("support"):
                 slice_kwargs["spec_path"] = str(spec_path)

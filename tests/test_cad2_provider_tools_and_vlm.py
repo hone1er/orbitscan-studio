@@ -1432,3 +1432,142 @@ def test_vlm_review_records_ledger_verdict_fail_and_pass(
     assert review_events[0]["verdict"] == "changes"
     assert review_events[1]["reviewer"] == expected_reviewer
     assert review_events[1]["verdict"] == "pass"
+
+
+# ---------------------------------------------------------------------------
+# 6. Soren Audit Regression Tests (4B <-> 4C seam, draft path hardening, plate_out symlink)
+# ---------------------------------------------------------------------------
+
+
+def test_solidcraft_eval_draft_delegates_to_cad_adapters_eval_solidcraft_draft(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When `cad_adapters.eval_solidcraft_draft` is available (4C seam), delegate directly and skip raw bridge."""
+    from backend import cad_adapters
+    from meshkit import solidcraft_bridge
+
+    mesh_path = tmp_path / "scan.stl"
+    _make_box_stl(mesh_path)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    captured: dict[str, Any] = {}
+
+    def fake_eval_solidcraft_draft(script_json: str, wd: Path) -> dict[str, Any]:
+        captured["script_json"] = script_json
+        captured["work_dir"] = wd
+        return {"passed": True, "all_closed": True, "body_count": 1, "source": "cad_adapters_sandboxed"}
+
+    def forbidden_raw_bridge(_path: str) -> dict[str, Any]:
+        raise AssertionError("Raw meshkit.solidcraft_bridge.solidcraft_eval must not run when 4C seam exists")
+
+    monkeypatch.setattr(cad_adapters, "eval_solidcraft_draft", fake_eval_solidcraft_draft, raising=False)
+    monkeypatch.setattr(solidcraft_bridge, "solidcraft_eval", forbidden_raw_bridge)
+
+    _, executor = providers.build_direct_cad_tool_bundle(mesh_path, cad_adapter="solidcraft", work_dir=work_dir)
+    draft_payload = [{"op": "box", "size": [40, 30, 20]}]
+    out = executor("solidcraft_eval_draft", {"script": draft_payload})
+
+    assert out["passed"] is True
+    assert out["source"] == "cad_adapters_sandboxed"
+    assert json.loads(captured["script_json"]) == draft_payload
+    assert captured["work_dir"] == work_dir.resolve()
+    assert not (work_dir / "_tool_drafts").exists()
+
+
+@pytest.mark.parametrize(
+    "bad_draft",
+    [
+        [{"op": "import", "in": "evil_link.stl"}],
+        [{"op": "export", "out": "sub\\file.stl"}],
+        [{"op": "import", "filename": "C:secret.stl"}],
+        [{"op": "import", "file": "clean.stl\x00.txt"}],
+        [{"op": "import", "file": "bad\npath.stl"}],
+        [{"op": "import", "in": "link_dir/inside.stl"}],
+    ],
+)
+def test_solidcraft_eval_draft_fallback_rejects_symlinks_backslashes_drives_controls_and_extra_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_draft: list[dict[str, Any]],
+) -> None:
+    """Fallback draft validator rejects symlinks inside work_dir, backslashes, drive prefixes, control chars, and in/out/filename."""
+    from backend import cad_adapters
+    from meshkit import solidcraft_bridge
+
+    mesh_path = tmp_path / "scan.stl"
+    _make_box_stl(mesh_path)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    outside_file = tmp_path / "outside_secret.stl"
+    outside_file.write_text("secret", encoding="utf-8")
+    (work_dir / "evil_link.stl").symlink_to(outside_file)
+
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "inside.stl").write_text("secret", encoding="utf-8")
+    (work_dir / "link_dir").symlink_to(outside_dir)
+
+    # Ensure fallback path is exercised even if 4C is present later
+    monkeypatch.delattr(cad_adapters, "eval_solidcraft_draft", raising=False)
+
+    def forbidden_eval(_path: str) -> dict[str, Any]:
+        raise AssertionError("solidcraft_eval must never run for rejected draft paths")
+
+    monkeypatch.setattr(solidcraft_bridge, "solidcraft_eval", forbidden_eval)
+
+    _, executor = providers.build_direct_cad_tool_bundle(mesh_path, cad_adapter="solidcraft", work_dir=work_dir)
+    out = executor("solidcraft_eval_draft", {"script": bad_draft})
+    assert out["ok"] is False
+    assert "error" in out
+
+
+def test_promotion_gate_rejects_symlinked_plate_out_before_bambu_slice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`evaluate_meshkit_promotion_gate` must refuse a symlinked `plate_out` before invoking `bambu_slice`/`gcode_audit`."""
+    from meshkit import tools as meshkit_tools
+
+    stl_path = tmp_path / "rebuilt_cad_mm.stl"
+    _make_box_stl(stl_path)
+
+    target_file = tmp_path / "victim.3mf"
+    target_file.write_text("do-not-overwrite", encoding="utf-8")
+    plate_symlink = tmp_path / "rebuilt_cad_mm_h2c_plate.3mf"
+    plate_symlink.symlink_to(target_file)
+
+    fake_bambu = tmp_path / "FakeBambuStudio"
+    fake_bambu.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(spec_builder, "_find_bambu_studio_bin", lambda: fake_bambu)
+
+    monkeypatch.setattr(
+        meshkit_tools,
+        "qa_preflight",
+        lambda _p, **_kw: {
+            "passed": True,
+            "blocking": [],
+            "warnings": [],
+            "extents_mm": [40.0, 30.0, 20.0],
+            "wall_thickness": {"measured_min_mm": 4.0, "thin_regions": []},
+            "dfam": {"overhang_fraction": 0.0},
+        },
+    )
+
+    def forbidden_bambu_slice(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("bambu_slice must not run when plate_out is a symlink")
+
+    def forbidden_gcode_audit(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("gcode_audit must not run when plate_out is a symlink")
+
+    monkeypatch.setattr(meshkit_tools, "bambu_slice", forbidden_bambu_slice)
+    monkeypatch.setattr(meshkit_tools, "gcode_audit", forbidden_gcode_audit)
+
+    with pytest.raises(ValueError, match="symlinked plate_out"):
+        spec_builder.evaluate_meshkit_promotion_gate(
+            stl_path,
+            enable_bambu_slice=True,
+        )
+    assert target_file.read_text(encoding="utf-8") == "do-not-overwrite"

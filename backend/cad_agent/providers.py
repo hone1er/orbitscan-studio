@@ -1084,22 +1084,65 @@ def _normalize_tool_schemas(tool_schemas: Optional[Sequence[Dict[str, Any]]]) ->
     return out
 
 
+_DRAFT_PATH_KEYS = frozenset({
+    "file",
+    "filename",
+    "path",
+    "in",
+    "out",
+    "input",
+    "output",
+    "out_path",
+    "in_design",
+    "save",
+    "mesh_path",
+    "stl",
+    "step",
+})
+
+
 def _validate_no_external_paths_in_draft(obj: Any, work_dir_resolved: Path) -> None:
-    """Reject path traversal or external filesystem references inside an LLM SolidCraft draft script."""
+    """Reject path traversal, symlinks, control chars, backslashes, or external paths in a SolidCraft draft."""
     if isinstance(obj, dict):
         for k, v in obj.items():
             kl = str(k).strip().lower()
-            if kl in ("file", "path", "input", "output", "out_path", "in_design", "save", "mesh_path", "stl", "step"):
+            if kl in _DRAFT_PATH_KEYS:
                 if isinstance(v, str) and v.strip():
+                    if any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+                        raise ValueError("Draft script path must not contain control characters.")
                     raw_s = v.strip()
-                    if ".." in Path(raw_s).parts or raw_s.startswith("~"):
+                    if "\\" in raw_s:
+                        raise ValueError("Draft script path must not contain backslashes.")
+                    if len(raw_s) >= 2 and raw_s[0].isalpha() and raw_s[1] == ":":
+                        raise ValueError("Draft script path must not use drive prefixes.")
+                    raw_p = Path(raw_s)
+                    if ".." in raw_p.parts or raw_s.startswith("~"):
                         raise ValueError("Draft script path traversal is not allowed.")
-                    cand = Path(raw_s)
-                    if cand.is_absolute():
+
+                    cand = raw_p if raw_p.is_absolute() else (work_dir_resolved / raw_p)
+                    if cand.is_symlink():
+                        raise ValueError("Draft script must not reference symlinked paths.")
+                    if not raw_p.is_absolute():
+                        cur = work_dir_resolved
+                        for part in raw_p.parts:
+                            cur = cur / part
+                            if cur.is_symlink():
+                                raise ValueError("Draft script must not traverse symlinked paths.")
+                    else:
                         try:
-                            cand.resolve().relative_to(work_dir_resolved)
+                            rel_parts = cand.relative_to(work_dir_resolved).parts
                         except ValueError as exc:
                             raise ValueError("Draft script references path outside work_dir.") from exc
+                        cur = work_dir_resolved
+                        for part in rel_parts:
+                            cur = cur / part
+                            if cur.is_symlink():
+                                raise ValueError("Draft script must not traverse symlinked paths.")
+
+                    try:
+                        cand.resolve().relative_to(work_dir_resolved)
+                    except ValueError as exc:
+                        raise ValueError("Draft script references path outside work_dir.") from exc
             _validate_no_external_paths_in_draft(v, work_dir_resolved)
     elif isinstance(obj, list):
         for item in obj:
@@ -1295,8 +1338,7 @@ def build_direct_cad_tool_bundle(
                 return capped
 
             if name == "solidcraft_eval_draft":
-                _ensure_meshkit_src_on_path()
-                from meshkit import solidcraft_bridge
+                from backend import cad_adapters
 
                 raw_script = args.get("script")
                 if raw_script is None:
@@ -1314,24 +1356,30 @@ def build_direct_cad_tool_bundle(
                     capped, _ = _cap_tool_result({"ok": False, "error": "SolidCraft draft script must be JSON."})
                     return capped
 
-                _validate_no_external_paths_in_draft(parsed_script, work_dir_resolved)
+                eval_draft_fn = getattr(cad_adapters, "eval_solidcraft_draft", None)
+                if callable(eval_draft_fn):
+                    res = eval_draft_fn(json.dumps(parsed_script), work_dir_resolved)
+                else:
+                    _validate_no_external_paths_in_draft(parsed_script, work_dir_resolved)
+                    _ensure_meshkit_src_on_path()
+                    from meshkit import solidcraft_bridge
 
-                drafts_dir = work_dir_resolved / "_tool_drafts"
-                if drafts_dir.is_symlink():
-                    raise ValueError("Refusing symlinked _tool_drafts directory.")
-                drafts_dir.mkdir(parents=True, exist_ok=True)
-                fd, tmp_name = tempfile.mkstemp(prefix="draft_", suffix=".json", dir=str(drafts_dir))
-                draft_path = Path(tmp_name)
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        json.dump(parsed_script, fh)
-                    res = solidcraft_bridge.solidcraft_eval(str(draft_path))
-                finally:
+                    drafts_dir = work_dir_resolved / "_tool_drafts"
+                    if drafts_dir.is_symlink():
+                        raise ValueError("Refusing symlinked _tool_drafts directory.")
+                    drafts_dir.mkdir(parents=True, exist_ok=True)
+                    fd, tmp_name = tempfile.mkstemp(prefix="draft_", suffix=".json", dir=str(drafts_dir))
+                    draft_path = Path(tmp_name)
                     try:
-                        if draft_path.exists():
-                            draft_path.unlink()
-                    except OSError:
-                        pass
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            json.dump(parsed_script, fh)
+                        res = solidcraft_bridge.solidcraft_eval(str(draft_path))
+                    finally:
+                        try:
+                            if draft_path.exists():
+                                draft_path.unlink()
+                        except OSError:
+                            pass
                 capped, _ = _cap_tool_result(res)
                 return capped
 
