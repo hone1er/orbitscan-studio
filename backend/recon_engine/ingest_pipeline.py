@@ -147,14 +147,42 @@ def stage_frame_for_recon(
 _MIN_PRESTAGE_AVAILABLE_RAM_GB = 3.0
 
 
+_DARWIN_LIBC: Any = None
+
+
+def _get_darwin_libc() -> Any:
+    """Load macOS libc once with explicit Mach ctypes signatures to prevent port send-right leaks."""
+    global _DARWIN_LIBC
+    if _DARWIN_LIBC is not None:
+        return _DARWIN_LIBC
+    libc_name = ctypes.util.find_library("c")
+    if not libc_name:
+        return None
+    libc = ctypes.CDLL(libc_name)
+    libc.mach_host_self.argtypes = []
+    libc.mach_host_self.restype = ctypes.c_uint32
+    libc.mach_task_self.argtypes = []
+    libc.mach_task_self.restype = ctypes.c_uint32
+    libc.mach_port_deallocate.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    libc.mach_port_deallocate.restype = ctypes.c_int
+    libc.host_statistics64.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    libc.host_statistics64.restype = ctypes.c_int
+    _DARWIN_LIBC = libc
+    return _DARWIN_LIBC
+
+
 def _read_darwin_memory_bytes() -> tuple[int, int]:
     """Read (total_bytes, available_bytes) on macOS via mach host_statistics64 with ZERO subprocesses."""
     page_size = int(os.sysconf("SC_PAGE_SIZE"))
     total_bytes = page_size * int(os.sysconf("SC_PHYS_PAGES"))
-    libc_name = ctypes.util.find_library("c")
-    if not libc_name:
+    libc = _get_darwin_libc()
+    if libc is None:
         return total_bytes, 0
-    libc = ctypes.CDLL(libc_name)
 
     class _VMStat64(ctypes.Structure):
         _fields_ = [
@@ -184,17 +212,20 @@ def _read_darwin_memory_bytes() -> tuple[int, int]:
             ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
         ]
 
-    libc.mach_host_self.restype = ctypes.c_uint32
-    host_port = libc.mach_host_self()
-    vm = _VMStat64()
-    count = ctypes.c_uint32(ctypes.sizeof(_VMStat64) // 4)
-    # HOST_VM_INFO64 = 4
-    rc = libc.host_statistics64(host_port, 4, ctypes.byref(vm), ctypes.byref(count))
-    if rc != 0:
-        return total_bytes, 0
-    avail_pages = int(vm.free_count) + int(vm.inactive_count) + int(vm.speculative_count) + int(vm.purgeable_count)
-    avail_bytes = min(total_bytes, max(0, avail_pages * page_size))
-    return total_bytes, avail_bytes
+    host_port = int(libc.mach_host_self())
+    try:
+        vm = _VMStat64()
+        count = ctypes.c_uint32(ctypes.sizeof(_VMStat64) // 4)
+        # HOST_VM_INFO64 = 4
+        rc = libc.host_statistics64(host_port, 4, ctypes.byref(vm), ctypes.byref(count))
+        if rc != 0:
+            return total_bytes, 0
+        avail_pages = int(vm.free_count) + int(vm.inactive_count) + int(vm.speculative_count) + int(vm.purgeable_count)
+        avail_bytes = min(total_bytes, max(0, avail_pages * page_size))
+        return total_bytes, avail_bytes
+    finally:
+        if host_port:
+            libc.mach_port_deallocate(libc.mach_task_self(), host_port)
 
 
 def _read_linux_memory_bytes() -> tuple[int, int]:

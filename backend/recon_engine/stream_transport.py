@@ -7,10 +7,12 @@ import asyncio
 from datetime import datetime
 import gzip
 import hashlib
+import io
 import json
 import logging
 import os
 from pathlib import Path
+import struct
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
@@ -25,6 +27,36 @@ logger = logging.getLogger(__name__)
 
 LIVE_MESH_GZ_NAME = ".live_mesh.osmb.gz"
 LIVE_MESH_META_NAME = ".live_mesh.json"
+LIVE_MESH_MAX_GZ_BYTES = 32 * 1024 * 1024  # 32 MiB compressed cap
+LIVE_MESH_MAX_RAW_BYTES = 64 * 1024 * 1024  # 64 MiB decompressed cap
+LIVE_MESH_MAX_META_BYTES = 1 * 1024 * 1024  # 1 MiB JSON metadata cap
+OSMB_MAGIC = b"OSMB"
+OSMB_HEADER_BYTES = 36
+
+
+def _decompress_and_validate_osmb(
+    gz_bytes: bytes,
+    *,
+    max_gz_bytes: int = LIVE_MESH_MAX_GZ_BYTES,
+    max_raw_bytes: int = LIVE_MESH_MAX_RAW_BYTES,
+) -> bytes:
+    """Bounded gzip decompression and strict `OSMB` 36-byte header + length validation."""
+    if len(gz_bytes) > max_gz_bytes:
+        raise ValueError(f"Live mesh compressed payload exceeds limit ({len(gz_bytes)} > {max_gz_bytes} bytes)")
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(gz_bytes), mode="rb") as gzf:
+            raw = gzf.read(max_raw_bytes + 1)
+    except (OSError, EOFError, ValueError) as exc:
+        raise ValueError(f"Invalid gzip live mesh payload: {exc}") from exc
+    if len(raw) > max_raw_bytes:
+        raise ValueError(f"Live mesh decompressed payload exceeds limit (> {max_raw_bytes} bytes)")
+    if len(raw) < OSMB_HEADER_BYTES or raw[:4] != OSMB_MAGIC:
+        raise ValueError("Invalid OSMB live mesh magic or truncated 36-byte header")
+    vertex_count, face_count = struct.unpack_from("<II", raw, 4)
+    expected_len = OSMB_HEADER_BYTES + (vertex_count * 12) + (face_count * 12)
+    if len(raw) != expected_len:
+        raise ValueError(f"OSMB live mesh length mismatch (got {len(raw)}, expected {expected_len})")
+    return raw
 
 
 def _reject_symlink(path: Path, label: str) -> None:
@@ -97,19 +129,26 @@ def write_live_mesh_osmb(
 
 
 def load_live_mesh_osmb(session_dir: Path) -> Optional[Tuple[LiveMeshMeta, bytes]]:
-    """Safely load the persisted live `OSMB` preview mesh and metadata, rejecting symlinks."""
+    """Safely load the persisted live `OSMB` preview mesh and metadata, rejecting symlinks and oversized/malformed payloads."""
     gz_path, meta_path = _live_mesh_paths(session_dir)
     _reject_symlink(gz_path, "live mesh binary")
     _reject_symlink(meta_path, "live mesh metadata")
     if not gz_path.is_file() or not meta_path.is_file():
         return None
+    gz_size = gz_path.stat().st_size
+    if gz_size > LIVE_MESH_MAX_GZ_BYTES:
+        raise ValueError(f"Live mesh compressed file exceeds limit ({gz_size} > {LIVE_MESH_MAX_GZ_BYTES} bytes)")
+    meta_size = meta_path.stat().st_size
+    if meta_size > LIVE_MESH_MAX_META_BYTES:
+        raise ValueError(f"Live mesh metadata exceeds limit ({meta_size} > {LIVE_MESH_MAX_META_BYTES} bytes)")
+    gz_bytes = gz_path.read_bytes()
+    raw_bytes = _decompress_and_validate_osmb(gz_bytes)
     try:
         raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        gz_bytes = gz_path.read_bytes()
         if not isinstance(raw_meta, dict) or not raw_meta.get("etag"):
             return None
         meta = LiveMeshMeta(
-            session_id=str(raw_meta.get("session_id") or session_dir.name),
+            session_id=session_dir.name,
             seq=int(raw_meta.get("seq") or 1),
             etag=str(raw_meta["etag"]),
             vertex_count=int(raw_meta.get("vertex_count") or 0),
@@ -117,7 +156,7 @@ def load_live_mesh_osmb(session_dir: Path) -> Optional[Tuple[LiveMeshMeta, bytes
             stage=str(raw_meta.get("stage") or "carving"),
             coverage_pct=float(raw_meta.get("coverage_pct") or 0.0),
             frames_integrated=int(raw_meta.get("frames_integrated") or 0),
-            raw_size=int(raw_meta.get("raw_size") or 0),
+            raw_size=len(raw_bytes),
             gz_size=len(gz_bytes),
             updated_at=str(raw_meta.get("updated_at") or ""),
         )
@@ -150,8 +189,9 @@ def build_live_mesh_response(meta: LiveMeshMeta, gz_bytes: bytes, request: Reque
             media_type="application/octet-stream",
             headers={**headers, "Content-Encoding": "gzip"},
         )
+    raw_bytes = _decompress_and_validate_osmb(gz_bytes)
     return Response(
-        content=gzip.decompress(gz_bytes),
+        content=raw_bytes,
         media_type="application/octet-stream",
         headers=headers,
     )

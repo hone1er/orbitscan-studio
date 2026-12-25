@@ -897,7 +897,13 @@ class HubState:
 
     async def probe_swift_engine_capabilities(self) -> EngineCapabilities:
         """Probe `orbitscan-engine --check` JSON capabilities, cached per binary (mtime_ns, size)."""
-        if not SWIFT_ENGINE_BIN.exists() or SWIFT_ENGINE_BIN.is_symlink():
+        try:
+            verify_swift_engine_binary(
+                SWIFT_ENGINE_BIN,
+                ROOT_DIR,
+                allow_test_scans_dir=SCANS_DIR,
+            )
+        except HTTPException:
             return EngineCapabilities(ready=False)
         try:
             st = SWIFT_ENGINE_BIN.stat()
@@ -5041,6 +5047,77 @@ async def get_recon_presets() -> Dict[str, Any]:
     }
 
 
+def adapt_frames_to_rig_observations(frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Map session `frames` (nested `rig_pose` + `analysis.pose`) or pre-flattened dicts
+    into the flat observation schema expected by `backend.rig_kinematics.solve_rig_kinematics`.
+    """
+    observations: List[Dict[str, Any]] = []
+    for item in frames:
+        if not isinstance(item, dict):
+            continue
+        # 1. Pass through already-flattened observation dicts cleanly.
+        has_flat_angle = item.get("turntable_deg") is not None or item.get("theta_deg") is not None
+        has_flat_pose = (
+            item.get("T_mat_to_cam") is not None
+            or (item.get("rvec") is not None and (item.get("tvec_mm") is not None or item.get("tvec") is not None))
+            or (item.get("R_mat_to_cam") is not None and item.get("t_mat_to_cam_mm") is not None)
+            or any(item.get(k) is not None for k in ("camera_center_mm", "camera_pos_mm", "position_mm"))
+        )
+        if has_flat_angle and has_flat_pose:
+            if item.get("pose_valid") is False:
+                continue
+            observations.append(dict(item))
+            continue
+
+        # 2. Adapt nested OrbitScan session frame record.
+        rig_pose = item.get("rig_pose")
+        if not isinstance(rig_pose, dict):
+            continue
+        tt_deg = rig_pose.get("turntable_deg")
+        if tt_deg is None:
+            tt_deg = rig_pose.get("theta_deg")
+        if tt_deg is None:
+            continue
+
+        analysis = item.get("analysis") if isinstance(item.get("analysis"), dict) else {}
+        pose = analysis.get("pose") if isinstance(analysis.get("pose"), dict) else {}
+        if not pose or pose.get("pose_valid") is False:
+            continue
+
+        arm_deg = rig_pose.get("arm_deg")
+        if arm_deg is None:
+            arm_deg = rig_pose.get("elevation_deg", 0.0)
+
+        obs: Dict[str, Any] = {
+            "turntable_deg": float(tt_deg),
+            "arm_deg": float(arm_deg),
+        }
+        if item.get("id") is not None:
+            obs["frame_id"] = str(item["id"])
+        if pose.get("detected_markers") is not None:
+            obs["detected_markers"] = int(pose["detected_markers"])
+
+        has_pose = False
+        if pose.get("T_mat_to_cam") is not None:
+            obs["T_mat_to_cam"] = pose["T_mat_to_cam"]
+            has_pose = True
+        if pose.get("rvec") is not None and (pose.get("tvec_mm") is not None or pose.get("tvec") is not None):
+            obs["rvec"] = pose["rvec"]
+            obs["tvec_mm"] = pose["tvec_mm"] if pose.get("tvec_mm") is not None else pose["tvec"]
+            has_pose = True
+        if pose.get("R_mat_to_cam") is not None and pose.get("t_mat_to_cam_mm") is not None:
+            obs["R_mat_to_cam"] = pose["R_mat_to_cam"]
+            obs["t_mat_to_cam_mm"] = pose["t_mat_to_cam_mm"]
+            has_pose = True
+        for key in ("camera_center_mm", "camera_pos_mm", "position_mm"):
+            if pose.get(key) is not None:
+                obs[key] = pose[key]
+                has_pose = True
+        if has_pose:
+            observations.append(obs)
+    return observations
+
+
 @app.post("/api/rig/calibrate")
 async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
     """Solve & persist rig turntable/arm kinematic calibration from ArUco + rig_pose frames."""
@@ -5061,9 +5138,25 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         raise HTTPException(status_code=400, detail="session_id is required to run rig kinematic calibration")
 
     data = await asyncio.to_thread(_load_session, session_id)
-    frames = data.get("frames") or []
+    raw_inputs = body.get("observations") if isinstance(body.get("observations"), list) and body.get("observations") else (data.get("frames") or [])
+    observations = adapt_frames_to_rig_observations(raw_inputs)
+
+    solver_kwargs: Dict[str, Any] = {}
     try:
-        cal_result = await asyncio.to_thread(solver, frames)
+        sig = inspect.signature(solver)
+        if "device_fingerprint" in sig.parameters:
+            fp = {
+                k: body[k]
+                for k in ("phone_model", "lens", "zoom_factor", "lens_zoom", "rig_profile", "mat_preset", "focus_position")
+                if body.get(k) not in (None, "")
+            }
+            if fp:
+                solver_kwargs["device_fingerprint"] = fp
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        cal_result = await asyncio.to_thread(solver, observations, **solver_kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

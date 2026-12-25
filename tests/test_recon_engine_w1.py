@@ -526,3 +526,226 @@ def test_rig_calibrate_endpoint_501_and_success_persistence(
         assert body["rig_calibration"]["calibrated"] is True
         assert body["rig_calibration"]["rms_deg"] == 0.12
         assert server._load_session(sid)["rig_calibration"]["rms_deg"] == 0.12
+
+
+def test_probe_swift_engine_capabilities_refuses_tampered_binary_without_executing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren audit [MEDIUM] #1: probe_swift_engine_capabilities must verify binary before running --check."""
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    marker = tmp_path / "executed.marker"
+    fake_bin = tmp_path / "orbitscan-engine"
+    fake_bin.write_text(
+        f"#!/bin/sh\necho executed > {marker}\necho '{{\"abi\": 2}}'\n",
+        encoding="utf-8",
+    )
+    fake_bin.chmod(0o755)
+    # Tampered sidecar SHA-256 mismatch
+    (tmp_path / "orbitscan-engine.build.json").write_text(
+        json.dumps({"binary_sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(server, "SWIFT_ENGINE_BIN", fake_bin)
+    server.hub._swift_caps_cache = None
+
+    caps = asyncio.run(server.hub.probe_swift_engine_capabilities())
+    assert caps.ready is False
+    assert not marker.exists(), "Tampered binary must NEVER be executed by --check probe"
+
+
+def test_live_mesh_transport_caps_gzip_bomb_validates_osmb_and_pins_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren audit [MEDIUM] #2: cap compressed/decompressed sizes, validate OSMB magic+36B header, pin session_id."""
+    import gzip
+
+    from backend.recon_engine.stream_transport import (
+        LIVE_MESH_GZ_NAME,
+        LIVE_MESH_META_NAME,
+        _decompress_and_validate_osmb,
+        load_live_mesh_osmb,
+        write_live_mesh_osmb,
+    )
+
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Hardened Live Mesh"}).json()["id"]
+        sdir = tmp_path / sid
+
+        # 1. Valid write + spoofed session_id in .live_mesh.json must be pinned to session_dir.name
+        verts = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0]], dtype=np.float32)
+        faces = np.array([[0, 1, 2]], dtype=np.uint32)
+        write_live_mesh_osmb(sdir, verts, faces, session_id=sid, seq=1, stage="hull")
+
+        meta_path = sdir / "output" / LIVE_MESH_META_NAME
+        meta_doc = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta_doc["session_id"] = "spoofed-other-session"
+        meta_path.write_text(json.dumps(meta_doc), encoding="utf-8")
+
+        loaded = load_live_mesh_osmb(sdir)
+        assert loaded is not None
+        meta, _gz = loaded
+        assert meta.session_id == sid
+
+        # 2. Bad magic / non-OSMB payload rejected with ValueError -> HTTP 400
+        gz_path = sdir / "output" / LIVE_MESH_GZ_NAME
+        gz_path.write_bytes(gzip.compress(b"NOT_OSMB_AT_ALL_" + b"\x00" * 40))
+        with pytest.raises(ValueError, match="OSMB"):
+            load_live_mesh_osmb(sdir)
+        r400 = client.get(f"/api/sessions/{sid}/live-mesh")
+        assert r400.status_code == 400
+
+        # 3. Gzip bomb / decompressed size cap enforced via bounded GzipFile.read(max + 1)
+        bomb_gz = gzip.compress(b"\x00" * 4096)
+        with pytest.raises(ValueError, match="decompressed payload exceeds limit"):
+            _decompress_and_validate_osmb(bomb_gz, max_gz_bytes=4096, max_raw_bytes=1024)
+
+        # 4. Compressed size cap enforced before decompression
+        with pytest.raises(ValueError, match="compressed payload exceeds limit"):
+            _decompress_and_validate_osmb(b"x" * 200, max_gz_bytes=100, max_raw_bytes=1024)
+
+
+def test_read_darwin_memory_bytes_deallocates_mach_port_and_sets_ctypes_signatures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Soren audit [MEDIUM] #3: explicit ctypes signatures and Mach port deallocation in finally."""
+    from backend.recon_engine import ingest_pipeline
+
+    if sys.platform == "darwin":
+        libc = ingest_pipeline._get_darwin_libc()
+        assert libc is not None
+        assert libc.mach_host_self.argtypes == []
+        assert libc.mach_task_self.argtypes == []
+        assert len(libc.mach_port_deallocate.argtypes) == 2
+        assert len(libc.host_statistics64.argtypes) == 4
+
+    calls: list[tuple[str, Any]] = []
+
+    class _FakeLibc:
+        def __init__(self, fail_stats: bool = False) -> None:
+            self.fail_stats = fail_stats
+
+        def mach_host_self(self) -> int:
+            calls.append(("mach_host_self", 777))
+            return 777
+
+        def mach_task_self(self) -> int:
+            calls.append(("mach_task_self", 555))
+            return 555
+
+        def host_statistics64(self, host_port: int, flavor: int, _vm: Any, _cnt: Any) -> int:
+            calls.append(("host_statistics64", (host_port, flavor)))
+            return 5 if self.fail_stats else 0
+
+        def mach_port_deallocate(self, task_port: int, port: int) -> int:
+            calls.append(("mach_port_deallocate", (task_port, port)))
+            return 0
+
+    # Success path deallocates host_port
+    monkeypatch.setattr(ingest_pipeline, "_get_darwin_libc", lambda: _FakeLibc(fail_stats=False))
+    total_b, _avail_b = ingest_pipeline._read_darwin_memory_bytes()
+    assert total_b > 0
+    assert ("mach_port_deallocate", (555, 777)) in calls
+
+    # Error path also deallocates host_port in finally
+    calls.clear()
+    monkeypatch.setattr(ingest_pipeline, "_get_darwin_libc", lambda: _FakeLibc(fail_stats=True))
+    total_b2, avail_b2 = ingest_pipeline._read_darwin_memory_bytes()
+    assert total_b2 > 0
+    assert avail_b2 == 0
+    assert ("mach_port_deallocate", (555, 777)) in calls
+
+
+def test_rig_calibrate_frame_to_observation_adapter_and_passthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren audit [Integration] #4: adapt nested session frames into flat observations and pass through flat dicts."""
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    nested_frames = [
+        {
+            "id": "f1",
+            "rig_pose": {"turntable_deg": 0.0, "arm_deg": 20.0},
+            "analysis": {
+                "pose": {
+                    "pose_valid": True,
+                    "detected_markers": 8,
+                    "rvec": [0.1, 0.2, 0.3],
+                    "tvec_mm": [10.0, 20.0, 220.0],
+                }
+            },
+        },
+        {
+            "id": "f2_tvec_alias",
+            "rig_pose": {"turntable_deg": 90.0, "arm_deg": 35.0},
+            "analysis": {
+                "pose": {
+                    "pose_valid": True,
+                    "detected_markers": 6,
+                    "rvec": [0.0, 0.1, 0.2],
+                    "tvec": [-12.0, 15.0, 215.0],
+                }
+            },
+        },
+        {
+            "id": "f3_invalid_pose",
+            "rig_pose": {"turntable_deg": 180.0, "arm_deg": 20.0},
+            "analysis": {"pose": {"pose_valid": False, "rvec": [0, 0, 0], "tvec_mm": [0, 0, 0]}},
+        },
+        {
+            "id": "f4_no_rig_pose",
+            "analysis": {"pose": {"pose_valid": True, "rvec": [0, 0, 0], "tvec_mm": [0, 0, 200]}},
+        },
+    ]
+
+    adapted = server.adapt_frames_to_rig_observations(nested_frames)
+    assert len(adapted) == 2
+    assert adapted[0]["turntable_deg"] == 0.0
+    assert adapted[0]["arm_deg"] == 20.0
+    assert adapted[0]["rvec"] == [0.1, 0.2, 0.3]
+    assert adapted[0]["tvec_mm"] == [10.0, 20.0, 220.0]
+    assert adapted[0]["detected_markers"] == 8
+    assert adapted[0]["frame_id"] == "f1"
+    assert adapted[1]["tvec_mm"] == [-12.0, 15.0, 215.0]
+
+    # Pre-flattened observation pass-through
+    flat_in = [{"turntable_deg": 45.0, "arm_deg": 25.0, "camera_center_mm": [100.0, 0.0, 150.0]}]
+    assert server.adapt_frames_to_rig_observations(flat_in) == flat_in
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Adapted Cal"}).json()["id"]
+        sess = server._load_session(sid)
+        sess["frames"] = nested_frames
+        server._save_session(sid, sess)
+
+        captured: Dict[str, Any] = {}
+
+        def _fake_solve(observations: Any, *, device_fingerprint: Any = None) -> Dict[str, Any]:
+            captured["observations"] = observations
+            captured["device_fingerprint"] = device_fingerprint
+            return {"status": "green", "reprojection_rms_mm": 0.14, "pose_count": len(observations)}
+
+        fake_mod = types.ModuleType("backend.rig_kinematics")
+        fake_mod.solve_rig_kinematics = _fake_solve  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "backend.rig_kinematics", fake_mod)
+
+        # Nested session frames adapted automatically + device_fingerprint forwarded
+        r = client.post(
+            "/api/rig/calibrate",
+            json={"session_id": sid, "phone_model": "iPhone 16 Pro", "rig_profile": "compact"},
+        )
+        assert r.status_code == 200
+        assert len(captured["observations"]) == 2
+        assert captured["observations"][0]["turntable_deg"] == 0.0
+        assert captured["device_fingerprint"]["phone_model"] == "iPhone 16 Pro"
+
+        # Pre-flattened payload observations passed through directly
+        r2 = client.post(
+            "/api/rig/calibrate",
+            json={"session_id": sid, "observations": flat_in},
+        )
+        assert r2.status_code == 200
+        assert captured["observations"] == flat_in
