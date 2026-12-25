@@ -34,6 +34,7 @@ from backend.recon_engine.stream_transport import (
     build_live_mesh_response,
     load_live_mesh_osmb,
     write_live_mesh_osmb,
+    write_live_mesh_osmb_bytes,
 )
 
 __all__ = [
@@ -61,4 +62,5 @@ __all__ = [
     "resolve_recon_preset",
     "stage_frame_for_recon",
     "write_live_mesh_osmb",
+    "write_live_mesh_osmb_bytes",
 ]

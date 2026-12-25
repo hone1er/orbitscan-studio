@@ -128,6 +128,55 @@ def write_live_mesh_osmb(
     return meta
 
 
+def write_live_mesh_osmb_bytes(
+    session_dir: Path,
+    raw_osmb_bytes: bytes,
+    *,
+    session_id: str,
+    seq: int,
+    stage: str = "hull",
+    coverage_pct: float = 0.0,
+    frames_integrated: int = 0,
+) -> LiveMeshMeta:
+    """Validate raw `OSMB` bytes (36-byte header + payload), gzip-compress, and persist atomically."""
+    raw = bytes(raw_osmb_bytes)
+    if len(raw) > LIVE_MESH_MAX_RAW_BYTES:
+        raise ValueError(f"Live mesh raw payload exceeds limit ({len(raw)} > {LIVE_MESH_MAX_RAW_BYTES} bytes)")
+    if len(raw) < OSMB_HEADER_BYTES or raw[:4] != OSMB_MAGIC:
+        raise ValueError("Invalid OSMB live mesh magic or truncated 36-byte header")
+    vertex_count, face_count = struct.unpack_from("<II", raw, 4)
+    expected_len = OSMB_HEADER_BYTES + (vertex_count * 12) + (face_count * 12)
+    if len(raw) != expected_len:
+        raise ValueError(f"OSMB live mesh length mismatch (got {len(raw)}, expected {expected_len})")
+    if vertex_count < 3 or face_count < 1:
+        raise ValueError("Live mesh requires at least 3 vertices and 1 triangle face")
+
+    gz_bytes = gzip.compress(raw, compresslevel=1)
+    if len(gz_bytes) > LIVE_MESH_MAX_GZ_BYTES:
+        raise ValueError(f"Live mesh compressed payload exceeds limit ({len(gz_bytes)} > {LIVE_MESH_MAX_GZ_BYTES} bytes)")
+    etag = hashlib.sha256(f"{seq}|{len(raw)}|".encode("utf-8") + raw[:64] + gz_bytes[-64:]).hexdigest()[:16]
+
+    gz_path, meta_path = _live_mesh_paths(session_dir)
+    gz_path.parent.mkdir(parents=True, exist_ok=True)
+
+    meta = LiveMeshMeta(
+        session_id=session_dir.name if session_dir.name else session_id,
+        seq=max(1, int(seq)),
+        etag=etag,
+        vertex_count=int(vertex_count),
+        face_count=int(face_count),
+        stage=str(stage or "hull"),
+        coverage_pct=round(max(0.0, min(100.0, float(coverage_pct))), 1),
+        frames_integrated=max(0, int(frames_integrated)),
+        raw_size=len(raw),
+        gz_size=len(gz_bytes),
+        updated_at=datetime.now().isoformat(timespec="seconds"),
+    )
+    _write_bytes_atomic(gz_path, gz_bytes)
+    _write_bytes_atomic(meta_path, json.dumps(meta.to_dict(), indent=2).encode("utf-8"))
+    return meta
+
+
 def load_live_mesh_osmb(session_dir: Path) -> Optional[Tuple[LiveMeshMeta, bytes]]:
     """Safely load the persisted live `OSMB` preview mesh and metadata, rejecting symlinks and oversized/malformed payloads."""
     gz_path, meta_path = _live_mesh_paths(session_dir)

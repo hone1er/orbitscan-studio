@@ -8162,6 +8162,8 @@ def _build_and_write_hypermesh_poses_manifest(
     session_data: Dict[str, Any],
     selected_frames: List[Dict[str, Any]],
     staged_names: Dict[str, str],
+    voxel_size_mm: float = 0.4,
+    lens_profile: Optional[Dict[str, Any]] = None,
 ) -> Path:
     """Lazy-import `backend.hypermesh_poses.build_hypermesh_poses_manifest` and write `rig_poses.json` inside `stage_dir`."""
     from backend import hypermesh_poses  # type: ignore[import-not-found]
@@ -8170,6 +8172,25 @@ def _build_and_write_hypermesh_poses_manifest(
     if builder is None:
         raise ImportError("build_hypermesh_poses_manifest unavailable")
 
+    if stage_dir.is_symlink():
+        raise ValueError("Refusing symlink for stage_dir")
+    raw_poses_path = stage_dir / "rig_poses.json"
+    if raw_poses_path.is_symlink():
+        raise ValueError("Refusing symlink for rig_poses.json")
+    poses_path = ensure_within_dir(stage_dir, raw_poses_path)
+
+    # Map staged filenames onto shallow-copied frame dicts so `image_path` matches `stage_dir`
+    adapted_frames: List[Dict[str, Any]] = []
+    for f in selected_frames:
+        f_copy = dict(f)
+        staged = staged_names.get(str(f.get("id") or ""))
+        if staged:
+            f_copy["image_path"] = staged
+            f_copy["filename"] = staged
+        elif f_copy.get("filename") and not f_copy.get("image_path"):
+            f_copy["image_path"] = f_copy["filename"]
+        adapted_frames.append(f_copy)
+
     sig_params = inspect.signature(builder).parameters
     kwargs: Dict[str, Any] = {}
     if "session_data" in sig_params:
@@ -8177,19 +8198,30 @@ def _build_and_write_hypermesh_poses_manifest(
     elif "session" in sig_params:
         kwargs["session"] = session_data
     if "frames" in sig_params:
-        kwargs["frames"] = selected_frames
+        kwargs["frames"] = adapted_frames
     elif "selected_frames" in sig_params:
-        kwargs["selected_frames"] = selected_frames
+        kwargs["selected_frames"] = adapted_frames
+    if "input_dir" in sig_params:
+        kwargs["input_dir"] = stage_dir
+    if "output_path" in sig_params:
+        kwargs["output_path"] = poses_path
     if "staged_names" in sig_params:
         kwargs["staged_names"] = staged_names
     if "stage_dir" in sig_params:
         kwargs["stage_dir"] = stage_dir
     if "rig_calibration" in sig_params:
         kwargs["rig_calibration"] = session_data.get("rig_calibration")
+    if "lens_profile" in sig_params:
+        kwargs["lens_profile"] = lens_profile if lens_profile is not None else session_data.get("lens_profile")
+    if "voxel_size_mm" in sig_params:
+        kwargs["voxel_size_mm"] = float(voxel_size_mm)
 
-    manifest = builder(**kwargs) if kwargs else builder(selected_frames)
-    poses_path = ensure_within_dir(stage_dir, stage_dir / "rig_poses.json")
-    if poses_path.is_symlink():
+    manifest = builder(**kwargs) if kwargs else builder(adapted_frames)
+
+    # Track 2B's builder writes `output_path` atomically itself; only write when caller did not already write it
+    if "output_path" in kwargs and not raw_poses_path.is_symlink() and poses_path.is_file():
+        return poses_path
+    if raw_poses_path.is_symlink():
         raise ValueError("Refusing symlink for rig_poses.json")
     if isinstance(manifest, (dict, list)):
         poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -8381,15 +8413,20 @@ async def _run_reconstruction_pipeline(
             t_hm_start = time.monotonic()
             try:
                 verify_swift_engine_binary(SWIFT_ENGINE_BIN, ROOT_DIR, allow_test_scans_dir=SCANS_DIR)
+                voxel_mm = _default_hypermesh_voxel_size_mm(detail, voxel_size_mm)
                 poses_json_path = await asyncio.to_thread(
                     _build_and_write_hypermesh_poses_manifest,
                     stage_dir=stage_dir,
                     session_data=session_snapshot,
                     selected_frames=selected_frames,
                     staged_names=staged_names,
+                    voxel_size_mm=voxel_mm,
+                    lens_profile=lens_profile,
                 )
-                voxel_mm = _default_hypermesh_voxel_size_mm(detail, voxel_size_mm)
-                live_mesh_out_path = ensure_within_dir(raw_out, raw_out / "hypermesh_live.osmb")
+                raw_live_mesh_out = raw_out / "hypermesh_live.osmb"
+                if raw_out.is_symlink() or raw_live_mesh_out.is_symlink():
+                    raise ValueError("Refusing symlink for hypermesh_live.osmb")
+                live_mesh_out_path = ensure_within_dir(raw_out, raw_live_mesh_out)
                 hm_cmd = [
                     str(SWIFT_ENGINE_BIN),
                     "--engine", "hypermesh",

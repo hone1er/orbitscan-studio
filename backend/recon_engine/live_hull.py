@@ -27,9 +27,19 @@ from backend.recon_engine.ingest_pipeline import (
     recommended_live_hull_grid_res,
     recommended_prestage_workers,
 )
-from backend.recon_engine.stream_transport import LiveMeshBroadcaster, write_live_mesh_osmb
+from backend.recon_engine.stream_transport import (
+    LiveMeshBroadcaster,
+    write_live_mesh_osmb,
+    write_live_mesh_osmb_bytes,
+)
+from backend.security import ensure_within_dir
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_LIVE_HULL_BOUNDS_MM: Tuple[Tuple[float, float, float], Tuple[float, float, float]] = (
+    (-160.0, -160.0, 0.0),
+    (160.0, 160.0, 260.0),
+)
 
 
 def _load_incremental_hull_cls() -> Optional[Any]:
@@ -102,12 +112,27 @@ def extract_calibrated_pose_for_hull(
     return k_mat, r_mat, t_vec
 
 
+def _safe_contained_mask_path(session_dir: Path, candidate: Path) -> Optional[Path]:
+    """Reject symlinks BEFORE resolving and enforce strict containment inside `session_dir`."""
+    if session_dir.is_symlink() or candidate.is_symlink():
+        return None
+    try:
+        resolved = ensure_within_dir(session_dir, candidate)
+    except ValueError:
+        return None
+    if resolved.is_symlink() or not resolved.is_file():
+        return None
+    return resolved
+
+
 def _load_foreground_mask(
     frame_record: Dict[str, Any],
+    *,
+    session_dir: Path,
     frame_path: Optional[Path] = None,
     explicit_mask: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
-    """Load a binary foreground mask from an explicit array, frame metadata, or sidecar `*_mask.png`."""
+    """Load a binary foreground mask from an explicit array, contained frame metadata, or sidecar `*_mask.png`."""
     if explicit_mask is not None:
         arr = np.asarray(explicit_mask)
         if arr.ndim == 2 and arr.size > 0:
@@ -119,13 +144,12 @@ def _load_foreground_mask(
         (frame_record.get("analysis") or {}).get("foreground_mask_path")
     )
     if isinstance(raw_mp, str) and raw_mp.strip():
-        cand = Path(raw_mp)
-        if cand.is_file() and not cand.is_symlink():
-            mask_path = cand
+        raw_path = Path(raw_mp)
+        cand = raw_path if raw_path.is_absolute() else (session_dir / raw_path)
+        mask_path = _safe_contained_mask_path(session_dir, cand)
     if mask_path is None and frame_path is not None:
         sidecar = frame_path.with_name(f"{frame_path.stem}_mask.png")
-        if sidecar.is_file() and not sidecar.is_symlink():
-            mask_path = sidecar
+        mask_path = _safe_contained_mask_path(session_dir, sidecar)
     if mask_path is None:
         return None
     img = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
@@ -180,6 +204,7 @@ class LiveVisualHullManager:
         min_available_ram_gb: float = _MIN_PRESTAGE_AVAILABLE_RAM_GB,
         ram_probe_fn: Optional[Callable[[], Dict[str, Any]]] = None,
         hull_cls_loader: Optional[Callable[[], Optional[Any]]] = None,
+        default_bounds_mm: Tuple[Tuple[float, float, float], Tuple[float, float, float]] = DEFAULT_LIVE_HULL_BOUNDS_MM,
     ) -> None:
         self.publish_every_n = max(1, int(publish_every_n))
         self.host_ram_gb = host_ram_gb
@@ -188,6 +213,7 @@ class LiveVisualHullManager:
         self.max_sessions = max(1, int(max_sessions))
         self.idle_ttl_s = max(10.0, float(idle_ttl_s))
         self.min_available_ram_gb = max(0.0, float(min_available_ram_gb))
+        self.default_bounds_mm = default_bounds_mm
         self._ram_probe_fn = ram_probe_fn or get_host_resources
         self._hull_cls_loader = hull_cls_loader or _load_incremental_hull_cls
         self._sem = asyncio.Semaphore(self.max_workers)
@@ -266,12 +292,14 @@ class LiveVisualHullManager:
         grid_res = self.grid_res_for_host()
         try:
             sig = inspect.signature(hull_cls)
+            init_kw: Dict[str, Any] = {}
+            if "bounds_mm" in sig.parameters:
+                init_kw["bounds_mm"] = self.default_bounds_mm
             if "grid_res" in sig.parameters:
-                hull = hull_cls(grid_res=grid_res)
-            else:
-                hull = hull_cls()
+                init_kw["grid_res"] = grid_res
+            hull = hull_cls(**init_kw)
         except (TypeError, ValueError):
-            hull = hull_cls(grid_res=grid_res)
+            hull = hull_cls(self.default_bounds_mm, grid_res=grid_res)
 
         entry = {
             "hull": hull,
@@ -305,7 +333,12 @@ class LiveVisualHullManager:
             )
             return None
 
-        mask = _load_foreground_mask(frame_record, frame_path=frame_path, explicit_mask=explicit_mask)
+        mask = _load_foreground_mask(
+            frame_record,
+            session_dir=session_dir,
+            frame_path=frame_path,
+            explicit_mask=explicit_mask,
+        )
         if mask is None:
             return None
         pose = extract_calibrated_pose_for_hull(frame_record, mask_shape=mask.shape[:2])
@@ -313,6 +346,7 @@ class LiveVisualHullManager:
             return None
         k_mat, r_mat, t_vec = pose
         view_id = str(frame_record.get("id") or "")
+        rig_pose = frame_record.get("rig_pose") if isinstance(frame_record.get("rig_pose"), dict) else {}
 
         entry = self._get_or_create_session(session_id, hull_cls)
         hull = entry["hull"]
@@ -323,13 +357,17 @@ class LiveVisualHullManager:
         try:
             sig = inspect.signature(add_fn)
             params = sig.parameters
+            opt_kw: Dict[str, Any] = {}
+            if "view_id" in params:
+                opt_kw["view_id"] = view_id
+            if "arm_deg" in params and rig_pose.get("arm_deg") is not None:
+                opt_kw["arm_deg"] = float(rig_pose["arm_deg"])
+            if "turntable_deg" in params and rig_pose.get("turntable_deg") is not None:
+                opt_kw["turntable_deg"] = float(rig_pose["turntable_deg"])
             if {"mask", "K", "R", "t"}.issubset(params.keys()):
-                kw: Dict[str, Any] = {"mask": mask, "K": k_mat, "R": r_mat, "t": t_vec}
-                if "view_id" in params:
-                    kw["view_id"] = view_id
-                add_fn(**kw)
+                add_fn(mask=mask, K=k_mat, R=r_mat, t=t_vec, **opt_kw)
             else:
-                add_fn(mask, k_mat, r_mat, t_vec)
+                add_fn(mask, k_mat, r_mat, t_vec, **opt_kw)
         except Exception as exc:
             logger.debug("Live hull add_view skipped for %s/%s: %s", session_id, view_id, exc)
             return None
@@ -342,7 +380,26 @@ class LiveVisualHullManager:
         extract_fn = getattr(hull, "extract_mesh", None) or getattr(hull, "extract_osmb", None) or getattr(hull, "carve", None)
         if extract_fn is None:
             return None
-        mesh_tuple = _extract_mesh_tuple(extract_fn())
+        raw_res = extract_fn()
+        if isinstance(raw_res, (bytes, bytearray)):
+            try:
+                next_seq = int(entry["seq"]) + 1
+                meta = write_live_mesh_osmb_bytes(
+                    session_dir,
+                    bytes(raw_res),
+                    session_id=session_id,
+                    seq=next_seq,
+                    stage="hull",
+                    coverage_pct=coverage_pct,
+                    frames_integrated=entry["count"],
+                )
+                entry["seq"] = next_seq
+                return meta
+            except ValueError as exc:
+                logger.debug("Live hull OSMB bytes rejected for %s: %s", session_id, exc)
+                return None
+
+        mesh_tuple = _extract_mesh_tuple(raw_res)
         if mesh_tuple is None:
             return None
         verts, faces, bounds = mesh_tuple

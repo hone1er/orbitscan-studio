@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import types
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -554,3 +554,237 @@ console.log("OK");
     )
     assert proc.returncode == 0, f"Node ESM check failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "OK" in proc.stdout
+
+
+def test_load_foreground_mask_rejects_symlinks_and_outside_session_dir(tmp_path: Path) -> None:
+    """Soren audit [MEDIUM] #1: _load_foreground_mask enforces pre-resolve symlink check + ensure_within_dir."""
+    import cv2
+
+    from backend.recon_engine.live_hull import _load_foreground_mask
+
+    session_dir = tmp_path / "sess_mask_safe"
+    frames_dir = session_dir / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+
+    mask_img = np.full((32, 32), 255, dtype=np.uint8)
+    outside_mask = tmp_path / "outside_mask.png"
+    cv2.imwrite(str(outside_mask), mask_img)
+
+    valid_mask = frames_dir / "f1_mask.png"
+    cv2.imwrite(str(valid_mask), mask_img)
+
+    # 1. Outside-session absolute path rejected
+    res_outside = _load_foreground_mask(
+        {"foreground_mask_path": str(outside_mask)},
+        session_dir=session_dir,
+    )
+    assert res_outside is None
+
+    # 2. Pre-resolve symlink inside session_dir pointing to another in-session file rejected
+    in_session_link = frames_dir / "symlink_mask.png"
+    in_session_link.symlink_to(valid_mask)
+    res_symlink = _load_foreground_mask(
+        {"foreground_mask_path": str(in_session_link)},
+        session_dir=session_dir,
+    )
+    assert res_symlink is None
+
+    # 3. Symlink sidecar *_mask.png rejected
+    dummy_frame = frames_dir / "f2.jpg"
+    dummy_frame.write_bytes(b"jpg")
+    sidecar_link = frames_dir / "f2_mask.png"
+    sidecar_link.symlink_to(valid_mask)
+    res_sidecar_link = _load_foreground_mask({}, session_dir=session_dir, frame_path=dummy_frame)
+    assert res_sidecar_link is None
+
+    # 4. Contained non-symlink mask inside session_dir succeeds
+    res_ok = _load_foreground_mask(
+        {"foreground_mask_path": "frames/f1_mask.png"},
+        session_dir=session_dir,
+    )
+    assert res_ok is not None
+    assert res_ok.shape == (32, 32)
+    assert int(res_ok.max()) == 1
+
+
+def test_hypermesh_poses_manifest_and_live_mesh_out_reject_pre_resolve_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren audit [MEDIUM] #2: pre-resolve .is_symlink() check BEFORE ensure_within_dir on rig_poses.json & hypermesh_live.osmb."""
+    stage_dir = tmp_path / "recon_input"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    target = stage_dir / "real_target.json"
+    target.write_text("{}", encoding="utf-8")
+    # Symlink points INSIDE stage_dir so ensure_within_dir().is_symlink() would have missed it!
+    (stage_dir / "rig_poses.json").symlink_to(target)
+
+    fake_mod = types.ModuleType("backend.hypermesh_poses")
+    fake_mod.build_hypermesh_poses_manifest = lambda frames: {"version": 1, "views": []}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.hypermesh_poses", fake_mod)
+
+    with pytest.raises(ValueError, match="Refusing symlink for rig_poses.json"):
+        server._build_and_write_hypermesh_poses_manifest(
+            stage_dir=stage_dir,
+            session_data={},
+            selected_frames=[],
+            staged_names={},
+        )
+
+    # Verify raw_out / "hypermesh_live.osmb" pre-resolve check exists before ensure_within_dir in server.py
+    srv_src = (Path(__file__).resolve().parents[1] / "backend" / "server.py").read_text(encoding="utf-8")
+    raw_chk_idx = srv_src.find("raw_live_mesh_out.is_symlink()")
+    ensure_idx = srv_src.find("ensure_within_dir(raw_out, raw_live_mesh_out)")
+    assert raw_chk_idx > 0 and ensure_idx > raw_chk_idx
+
+
+def test_live_hull_2c_contract_required_bounds_mm_and_raw_osmb_bytes(tmp_path: Path) -> None:
+    """Soren audit [Integration 2C <-> 2D]: required bounds_mm ctor arg, 2C add_view signature, and raw OSMB bytes from extract_osmb()."""
+    from backend.mesh_preview import _pack_osmb
+    from backend.recon_engine import LiveMeshBroadcaster, LiveVisualHullManager, load_live_mesh_osmb
+
+    session_dir = tmp_path / "sess_2c_contract"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    created: Dict[str, Any] = {}
+    views_seen: List[Dict[str, Any]] = []
+
+    class _Track2CHullSession:
+        def __init__(self, bounds_mm: Any, grid_res: int = 96, min_views: int = 1) -> None:
+            created["bounds_mm"] = bounds_mm
+            created["grid_res"] = grid_res
+            created["min_views"] = min_views
+
+        def add_view(
+            self,
+            mask: np.ndarray,
+            K: np.ndarray,
+            R_world_to_cam: np.ndarray,
+            t_world_to_cam_mm: np.ndarray,
+            *,
+            arm_deg: Optional[float] = None,
+            turntable_deg: Optional[float] = None,
+            view_id: str = "",
+        ) -> Dict[str, Any]:
+            views_seen.append(
+                {
+                    "shape": mask.shape,
+                    "arm_deg": arm_deg,
+                    "turntable_deg": turntable_deg,
+                    "view_id": view_id,
+                }
+            )
+            return {"accepted": True}
+
+        def extract_osmb(self) -> bytes:
+            verts = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 10.0]], dtype=np.float32)
+            faces = np.array([[0, 1, 2]], dtype=np.uint32)
+            bounds = np.vstack([verts.min(axis=0), verts.max(axis=0)])
+            return _pack_osmb(verts, faces, bounds)
+
+    events: List[Dict[str, Any]] = []
+
+    async def _bc(_sid: str, ev: Dict[str, Any]) -> None:
+        events.append(ev)
+
+    async def _run() -> None:
+        broadcaster = LiveMeshBroadcaster(_bc, min_interval_s=0.0)
+        mgr = LiveVisualHullManager(
+            publish_every_n=3,
+            host_ram_gb=16.0,
+            ram_probe_fn=lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 9000.0},
+            hull_cls_loader=lambda: _Track2CHullSession,
+        )
+        mask = np.ones((24, 24), dtype=np.uint8)
+        for i in range(3):
+            frame = {
+                "id": f"v{i}",
+                "rig_pose": {"turntable_deg": float(i * 60), "arm_deg": 25.0},
+                "analysis": {
+                    "pose": {
+                        "pose_valid": True,
+                        "rvec": [0.1, 0.2, 0.3],
+                        "tvec_mm": [0.0, 0.0, 220.0],
+                    }
+                },
+            }
+            await mgr.ingest_frame_now(
+                session_dir.name,
+                session_dir,
+                frame,
+                explicit_mask=mask,
+                coverage_pct=42.5,
+                broadcaster=broadcaster,
+            )
+        await broadcaster.flush(session_dir.name)
+
+    asyncio.run(_run())
+    assert created["grid_res"] == 96
+    assert created["bounds_mm"] == ((-160.0, -160.0, 0.0), (160.0, 160.0, 260.0))
+    assert len(views_seen) == 3
+    assert views_seen[1]["turntable_deg"] == 60.0
+    assert views_seen[1]["arm_deg"] == 25.0
+    assert views_seen[1]["view_id"] == "v1"
+    assert len(events) == 1
+    assert events[0]["stage"] == "hull"
+    assert events[0]["frames_integrated"] == 3
+    loaded = load_live_mesh_osmb(session_dir)
+    assert loaded is not None
+    meta, _gz = loaded
+    assert meta.vertex_count == 3
+    assert meta.face_count == 1
+    assert meta.session_id == session_dir.name
+
+
+def test_hypermesh_poses_manifest_2b_contract_input_dir_output_path_and_staged_filenames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren audit [Integration 2B <-> 2D]: pass input_dir, output_path, voxel_size_mm, lens_profile, and mapped staged image_path."""
+    stage_dir = tmp_path / "recon_input"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    (stage_dir / "shot_01_undist.jpg").write_bytes(b"img")
+
+    captured: Dict[str, Any] = {}
+
+    def _track2b_builder(
+        frames: Any,
+        input_dir: Path,
+        output_path: Path,
+        *,
+        rig_calibration: Optional[Dict[str, Any]] = None,
+        lens_profile: Optional[Dict[str, Any]] = None,
+        voxel_size_mm: float = 0.25,
+    ) -> Dict[str, Any]:
+        captured["frames"] = frames
+        captured["input_dir"] = input_dir
+        captured["output_path"] = output_path
+        captured["rig_calibration"] = rig_calibration
+        captured["lens_profile"] = lens_profile
+        captured["voxel_size_mm"] = voxel_size_mm
+        doc = {"schema_version": 1, "written_by_2b": True, "views": len(frames)}
+        output_path.write_text(json.dumps(doc), encoding="utf-8")
+        return doc
+
+    fake_mod = types.ModuleType("backend.hypermesh_poses")
+    fake_mod.build_hypermesh_poses_manifest = _track2b_builder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.hypermesh_poses", fake_mod)
+
+    orig_frames = [{"id": "f1", "filename": "shot_01.heic"}]
+    out = server._build_and_write_hypermesh_poses_manifest(
+        stage_dir=stage_dir,
+        session_data={"rig_calibration": {"rms_mm": 0.14}},
+        selected_frames=orig_frames,
+        staged_names={"f1": "shot_01_undist.jpg"},
+        voxel_size_mm=0.35,
+        lens_profile={"profile_name": "iphone_24mm"},
+    )
+    assert out == (stage_dir / "rig_poses.json").resolve()
+    assert captured["input_dir"] == stage_dir
+    assert captured["output_path"] == out
+    assert captured["voxel_size_mm"] == 0.35
+    assert captured["rig_calibration"] == {"rms_mm": 0.14}
+    assert captured["lens_profile"] == {"profile_name": "iphone_24mm"}
+    assert captured["frames"][0]["image_path"] == "shot_01_undist.jpg"
+    assert captured["frames"][0]["filename"] == "shot_01_undist.jpg"
+    # Caller's original frame dict must not be mutated
+    assert orig_frames[0]["filename"] == "shot_01.heic"
+    assert "image_path" not in orig_frames[0]
+    assert json.loads(out.read_text(encoding="utf-8"))["written_by_2b"] is True
