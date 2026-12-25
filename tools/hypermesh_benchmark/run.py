@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from tools.hypermesh_benchmark import gates as gates_mod
 from tools.hypermesh_benchmark.adapters import (
@@ -118,6 +119,162 @@ def _load_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+_MODE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _parse_mode_entries(raw_modes: Sequence[str]) -> List[Tuple[str, Path]]:
+    """Parse repeatable `--mode name=mesh.stl` specs with strict mode-name validation."""
+    parsed: List[Tuple[str, Path]] = []
+    seen: set[str] = set()
+    for item in raw_modes:
+        if "=" not in item:
+            raise ValueError(f"Invalid --mode {item!r}: expected 'name=path/to/mesh.stl'")
+        name, raw_path = item.split("=", 1)
+        clean_name = name.strip()
+        clean_path = raw_path.strip()
+        if not _MODE_NAME_RE.match(clean_name) or ".." in clean_name:
+            raise ValueError(f"Unsafe or invalid mode name: {clean_name!r}")
+        if clean_name in seen:
+            raise ValueError(f"Duplicate --mode name: {clean_name!r}")
+        if not clean_path:
+            raise ValueError(f"Missing mesh path for --mode {clean_name!r}")
+        seen.add(clean_name)
+        parsed.append((clean_name, Path(clean_path)))
+    if not parsed:
+        raise ValueError("At least one --mode name=mesh.stl entry is required")
+    return parsed
+
+
+def _parse_rss_entries(raw_rss: Sequence[str]) -> Dict[str, float]:
+    """Parse repeatable `--rss-mb name=val` entries."""
+    out: Dict[str, float] = {}
+    for item in raw_rss:
+        if "=" not in item:
+            raise ValueError(f"Invalid --rss-mb {item!r}: expected 'name=float_mb'")
+        name, raw_val = item.split("=", 1)
+        clean_name = name.strip()
+        val = float(raw_val.strip())
+        if not (val >= 0.0) or val > 1_000_000.0:
+            raise ValueError(f"Invalid RSS value for {clean_name!r}: {raw_val!r}")
+        out[clean_name] = val
+    return out
+
+
+def compare_wave3_modes(
+    gt_cad_path: Path,
+    modes: Sequence[Tuple[str, Path]],
+    *,
+    rss_mb_by_mode: Optional[Dict[str, float]] = None,
+    gt_body_index: Optional[int] = None,
+    calibrated: bool = False,
+    sample_count: int = 25_000,
+    seed: int = 42,
+    profile_name: str = "rackmac_m1_pro_16gb",
+    render_out_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Score multiple Wave 3 capture modes apples-to-apples against a real CAD `.3mf`/`.stl`."""
+    profile_info = resolve_benchmark_profile(profile_name)
+    assert profile_info is not None
+    ram_target_mb = float(profile_info["ram_target_mb"])
+    ram_hard_mb = float(profile_info["ram_hard_ceiling_mb"])
+    rss_map = dict(rss_mb_by_mode or {})
+
+    entries: List[Dict[str, Any]] = []
+    for mode_name, mesh_path in modes:
+        mode_render_dir = (Path(render_out_dir) / mode_name) if render_out_dir is not None else None
+        cad_res = evaluate_mesh_against_cad_ground_truth(
+            mesh_path,
+            gt_cad_path,
+            gt_body_index=gt_body_index,
+            calibrated=calibrated,
+            sample_count=sample_count,
+            render_out_dir=mode_render_dir,
+            seed=seed,
+        )
+        peak_rss = rss_map.get(mode_name)
+        mode_failures = list(cad_res.get("failures") or [])
+        mode_warnings: List[str] = []
+        rss_passed = True
+        if peak_rss is not None:
+            if float(peak_rss) > ram_hard_mb:
+                rss_passed = False
+                mode_failures.append(
+                    f"peak_rss_mb {float(peak_rss):.1f} > {profile_info['profile']} hard ceiling {ram_hard_mb:.1f} MiB"
+                )
+            elif float(peak_rss) > ram_target_mb:
+                mode_warnings.append(
+                    f"peak_rss_mb {float(peak_rss):.1f} > target {ram_target_mb:.1f} MiB (within {ram_hard_mb:.1f} MiB hard ceiling)"
+                )
+
+        med_mm = float(cad_res.get("median_mm", cad_res.get("normalized_median_mm", 999.0)))
+        p95_mm = float(cad_res.get("p95_mm", cad_res.get("normalized_p95_mm", 999.0)))
+        dimple_rms = float(cad_res.get("local_dimple_rms_mm", 0.0))
+        norm_p95 = float(cad_res.get("normal_angle_p95_deg", 0.0))
+        micro_ret = float(cad_res.get("micro_feature_retention_pct", 100.0))
+        strict_scale = float(cad_res.get("strict_scale_err_pct", 0.0))
+
+        composite_error = round(
+            med_mm
+            + 0.25 * p95_mm
+            + 4.0 * dimple_rms
+            + 0.02 * norm_p95
+            + 0.02 * max(0.0, 100.0 - micro_ret)
+            + (0.25 * strict_scale if calibrated else 0.0),
+            4,
+        )
+        mode_passed = len(mode_failures) == 0 and rss_passed
+        entries.append(
+            {
+                "mode": mode_name,
+                "mesh_path": str(Path(mesh_path)),
+                "passed": mode_passed,
+                "rss_passed": rss_passed,
+                "peak_rss_mb": round(float(peak_rss), 2) if peak_rss is not None else None,
+                "composite_error": composite_error,
+                "median_mm": round(med_mm, 4),
+                "p95_mm": round(p95_mm, 4),
+                "normal_angle_p95_deg": round(norm_p95, 3),
+                "local_dimple_rms_mm": round(dimple_rms, 4),
+                "micro_feature_retention_pct": round(micro_ret, 2),
+                "strict_scale_err_pct": round(strict_scale, 4),
+                "failures": mode_failures,
+                "warnings": mode_warnings,
+                "evaluation": cad_res,
+            }
+        )
+
+    entries.sort(
+        key=lambda e: (
+            0 if e["rss_passed"] else 1,
+            0 if e["passed"] else 1,
+            float(e["composite_error"]),
+            str(e["mode"]),
+        )
+    )
+    for idx, entry in enumerate(entries, start=1):
+        entry["rank"] = idx
+
+    all_passed = all(e["passed"] for e in entries)
+    any_rss_breach = any(not e["rss_passed"] for e in entries)
+    winner = entries[0]["mode"] if entries else None
+    summary = (
+        f"[compare-wave3-modes profile={profile_info['profile']} "
+        f"(<= {ram_hard_mb / 1024.0:.1f} GB hard)] winner={winner} "
+        f"({sum(1 for e in entries if e['passed'])}/{len(entries)} passed, "
+        f"rss_breach={'YES' if any_rss_breach else 'NO'})"
+    )
+    return {
+        "gt_cad": str(Path(gt_cad_path)),
+        "calibrated": bool(calibrated),
+        "profile": profile_info,
+        "winner": winner,
+        "all_passed": all_passed,
+        "any_rss_breach": any_rss_breach,
+        "summary": summary,
+        "modes": entries,
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="hypermesh-benchmark",
@@ -193,6 +350,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_real.add_argument("--samples", type=int, default=25_000)
     p_real.add_argument("--render-out-dir", type=Path, default=None)
     p_real.add_argument("--gate", action="store_true", help="Exit non-zero if any real-scan QA gate fails.")
+
+    # 6. compare-wave3-modes
+    p_w3 = sub.add_parser(
+        "compare-wave3-modes",
+        help="Score multiple Wave 3 capture modes apples-to-apples against a real CAD .3mf/.stl.",
+    )
+    p_w3.add_argument("--gt-cad", required=True, type=Path)
+    p_w3.add_argument("--gt-body-index", type=int, default=None)
+    p_w3.add_argument(
+        "--mode",
+        action="append",
+        required=True,
+        help="Capture mode entry as 'name=path/to/mesh.stl' (repeatable).",
+    )
+    p_w3.add_argument(
+        "--rss-mb",
+        action="append",
+        default=[],
+        help="Optional peak RSS MiB per mode as 'name=float_mb' (repeatable).",
+    )
+    p_w3.add_argument("--calibrated", action="store_true")
+    p_w3.add_argument("--samples", type=int, default=25_000)
+    p_w3.add_argument("--seed", type=int, default=42)
+    p_w3.add_argument("--profile", choices=VALID_PROFILES, default="rackmac_m1_pro_16gb")
+    p_w3.add_argument("--render-out-dir", type=Path, default=None)
+    p_w3.add_argument("--out-json", type=Path, default=None)
+    p_w3.add_argument("--gate", action="store_true", help="Exit non-zero if any mode fails QA or RSS ceiling.")
 
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -340,6 +524,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         real_out["passed"] = all_passed
         print(json.dumps(real_out, indent=2))
         return 0 if (not args.gate or all_passed) else 1
+
+    if args.cmd == "compare-wave3-modes":
+        mode_specs = _parse_mode_entries(args.mode)
+        rss_map = _parse_rss_entries(args.rss_mb)
+        report = compare_wave3_modes(
+            args.gt_cad,
+            mode_specs,
+            rss_mb_by_mode=rss_map,
+            gt_body_index=args.gt_body_index,
+            calibrated=args.calibrated,
+            sample_count=args.samples,
+            seed=args.seed,
+            profile_name=args.profile,
+            render_out_dir=args.render_out_dir,
+        )
+        print(report["summary"], file=sys.stderr)
+        if args.out_json is not None:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(json.dumps(report, indent=2))
+        return 0 if (not args.gate or report["all_passed"]) else 1
 
     return 2
 

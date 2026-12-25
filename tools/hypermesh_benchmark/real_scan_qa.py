@@ -23,7 +23,10 @@ from scipy.spatial import cKDTree
 
 from backend.server import _is_smooth_part_false_reject
 from backend.vision_pipeline import filter_handheld_frame_outliers
-from tools.hypermesh_benchmark.evaluator import _exact_closest_to_mesh
+from tools.hypermesh_benchmark.evaluator import (
+    _exact_closest_to_mesh,
+    compute_surface_fidelity_metrics,
+)
 
 _MAX_SESSION_JSON_BYTES = 32 * 1024 * 1024
 _MAX_MESH_FILE_BYTES = 256 * 1024 * 1024
@@ -282,6 +285,22 @@ def _multi_start_align(
     return T_final, eff_scale, best_score
 
 
+def _exact_surface_rms_radius(mesh: trimesh.Trimesh) -> float:
+    """Exact area-weighted surface RMS radius about the surface centroid (zero sampling noise)."""
+    tris = np.asarray(mesh.triangles, dtype=np.float64)
+    areas = np.asarray(mesh.area_faces, dtype=np.float64)
+    total_area = float(np.sum(areas))
+    if len(tris) == 0 or total_area <= 1e-12:
+        return 0.0
+    centroids = tris.mean(axis=1)
+    mu = np.sum(centroids * areas[:, None], axis=0) / total_area
+    d_cent = np.sum((centroids - mu) ** 2, axis=1)
+    # Exact second-moment variance within each linear triangle: (1/12) * sum_j ||v_j - c||^2
+    d_tri = np.sum((tris - centroids[:, None, :]) ** 2, axis=(1, 2)) / 12.0
+    mean_sq = float(np.sum(areas * (d_cent + d_tri)) / total_area)
+    return float(math.sqrt(max(0.0, mean_sq)))
+
+
 def _component_count(mesh: trimesh.Trimesh) -> int:
     try:
         return len(mesh.split(only_watertight=False))
@@ -289,19 +308,35 @@ def _component_count(mesh: trimesh.Trimesh) -> int:
         return 1
 
 
+def _validate_non_flag_path(path: Path, *, label: str) -> Path:
+    """Resolve `path` and reject leading '-' filenames/paths to prevent CLI flag injection."""
+    raw = str(path).strip()
+    p = Path(path)
+    if not raw or raw.startswith("-") or p.name.startswith("-"):
+        raise ValueError(f"Refusing leading '-' path for {label}: {path}")
+    if p.is_symlink():
+        raise ValueError(f"Refusing symlink for {label}: {path}")
+    resolved = p.resolve()
+    if str(resolved).startswith("-") or resolved.name.startswith("-"):
+        raise ValueError(f"Refusing leading '-' resolved path for {label}: {resolved}")
+    return resolved
+
+
 def _render_contact_sheet(mesh_path: Path, out_png: Path) -> Optional[str]:
     """Render a 4-view raycast inspection sheet via `bin/meshkit` if available."""
-    out_png.parent.mkdir(parents=True, exist_ok=True)
+    safe_mesh = _validate_non_flag_path(mesh_path, label="mesh_path")
+    safe_out = _validate_non_flag_path(out_png, label="out_png")
+    safe_out.parent.mkdir(parents=True, exist_ok=True)
     meshkit_bin = _REPO_ROOT / "bin" / "meshkit"
     cmd: List[str]
     if meshkit_bin.is_file():
-        cmd = [str(meshkit_bin), "render_sheet", str(mesh_path), "--out-png", str(out_png), "--views", "standard4", "--backend", "raycast"]
+        cmd = [str(meshkit_bin), "render_sheet", str(safe_mesh), "--out-png", str(safe_out), "--views", "standard4", "--backend", "raycast"]
     else:
-        cmd = [sys.executable, "-m", "meshkit", "render_sheet", str(mesh_path), "--out-png", str(out_png), "--views", "standard4", "--backend", "raycast"]
+        cmd = [sys.executable, "-m", "meshkit", "render_sheet", str(safe_mesh), "--out-png", str(safe_out), "--views", "standard4", "--backend", "raycast"]
     try:
-        res = subprocess.run(cmd, cwd=str(_REPO_ROOT), capture_output=True, text=True, timeout=120, check=False)
-        if res.returncode == 0 and out_png.is_file():
-            return str(out_png)
+        res = subprocess.run(cmd, cwd=str(_REPO_ROOT), capture_output=True, text=True, timeout=120, shell=False, check=False)
+        if res.returncode == 0 and safe_out.is_file():
+            return str(safe_out)
     except Exception:
         pass
     return None
@@ -350,7 +385,7 @@ def evaluate_mesh_against_cad_ground_truth(
     aligned_mesh.apply_transform(T_final)
 
     gt_tree = cKDTree(gt_pts)
-    _, r_to_g, _ = _exact_closest_to_mesh(aligned_pts, gt_mesh, gt_pts, gt_fidx, gt_tree)
+    _, r_to_g, r_to_g_fi = _exact_closest_to_mesh(aligned_pts, gt_mesh, gt_pts, gt_fidx, gt_tree)
     r_tree = cKDTree(aligned_pts)
     _, g_to_r, _ = _exact_closest_to_mesh(gt_pts, aligned_mesh, aligned_pts, recon_fidx, r_tree)
     sym_dists = np.concatenate([r_to_g, g_to_r])
@@ -358,10 +393,28 @@ def evaluate_mesh_against_cad_ground_truth(
     med_err = float(np.median(sym_dists))
     p95_err = float(np.percentile(sym_dists, 95))
 
-    # Scale drift estimate even in calibrated mode (compare RMS radii)
-    r_rms = float(np.sqrt(np.mean(np.sum((recon_pts - recon_pts.mean(axis=0)) ** 2, axis=1))))
-    g_rms = float(np.sqrt(np.mean(np.sum((gt_pts - gt_pts.mean(axis=0)) ** 2, axis=1))))
+    # Exact analytical area-weighted surface RMS radius ratio (zero Monte Carlo sampling noise)
+    r_rms = _exact_surface_rms_radius(recon_mesh)
+    g_rms = _exact_surface_rms_radius(gt_mesh)
     scale_drift_pct = ((r_rms / g_rms) - 1.0) * 100.0 if g_rms > 1e-9 else 0.0
+    strict_scale_err_pct = abs(scale_drift_pct)
+
+    # Wave 3 anti-dimple & CAD-fidelity metrics
+    feat_tol = 0.35 if calibrated else max(0.50, 0.006 * float(np.max(gt_mesh.extents)))
+    fidelity = compute_surface_fidelity_metrics(
+        aligned_mesh,
+        gt_mesh,
+        aligned_pts,
+        recon_fidx,
+        gt_pts,
+        gt_fidx,
+        r_tree,
+        c2r_ref_fidx=r_to_g_fi,
+        ref_tree=gt_tree,
+        strict_scale_err_pct=strict_scale_err_pct,
+        feature_tol_mm=feat_tol,
+        seed=seed,
+    )
 
     # Volume ratio (for uncalibrated scans, scale recon volume by eff_scale^3)
     volume_ratio: Optional[float] = None
@@ -387,6 +440,16 @@ def evaluate_mesh_against_cad_ground_truth(
         failures.append(f"component_count {comp_count} > 3")
     if volume_ratio is not None and not (0.55 <= volume_ratio <= 1.50):
         failures.append(f"volume_ratio {volume_ratio:.3f} outside [0.55, 1.50]")
+    if calibrated and fidelity["strict_scale_err_pct"] > 0.5:
+        failures.append(f"strict_scale_err_pct {fidelity['strict_scale_err_pct']:.3f}% > 0.500%")
+    dimple_limit = 0.08 if calibrated else 0.12
+    if fidelity["local_dimple_rms_mm"] > dimple_limit:
+        failures.append(f"local_dimple_rms_mm {fidelity['local_dimple_rms_mm']:.4f} > {dimple_limit:.2f}")
+    normal_limit = 18.0 if calibrated else 30.0
+    if fidelity["normal_angle_p95_deg"] > normal_limit:
+        failures.append(f"normal_angle_p95_deg {fidelity['normal_angle_p95_deg']:.2f} > {normal_limit:.1f}")
+    if calibrated and fidelity["micro_feature_retention_pct"] < 80.0:
+        failures.append(f"micro_feature_retention_pct {fidelity['micro_feature_retention_pct']:.2f}% < 80.0%")
 
     sheets: Dict[str, Optional[str]] = {}
     if render_out_dir is not None:
@@ -415,6 +478,10 @@ def evaluate_mesh_against_cad_ground_truth(
         "aspect_ratio_l1_err": round(aspect_l1, 4),
         "applied_scale": round(eff_scale, 6),
         "volume_ratio": round(volume_ratio, 4) if volume_ratio is not None else None,
+        "normal_angle_p95_deg": fidelity["normal_angle_p95_deg"],
+        "local_dimple_rms_mm": fidelity["local_dimple_rms_mm"],
+        "micro_feature_retention_pct": fidelity["micro_feature_retention_pct"],
+        "strict_scale_err_pct": fidelity["strict_scale_err_pct"],
         "failures": failures,
     }
     if calibrated:
