@@ -596,16 +596,20 @@ def _build_claude_allowed_tools(
 
 _SOLIDCRAFT_GEOMETRY_ROUTING_RULE = (
     "SOLIDCRAFT v0.59.0 GEOMETRY ROUTING RULE & VERIFIED RECIPES:\n"
-    "Choose the modeling recipe based on the canonical scan geometry before emitting commands:\n"
-    "- **Recipe A (Prismatic / Planar / Mechanical Brackets, Blocks, Enclosures):**\n"
+    "Choose the modeling path based on the canonical scan geometry before emitting commands:\n"
+    "- **Prismatic / Planar / Mechanical Brackets, Blocks & Enclosures:**\n"
     "  Build from analytic sketches and primitives (`parameters.add`, `sketch.create`, `solid.extrude`, "
     "`solid.cylinder`, `solid.hole`, `solid.boolean`, `solid.mirror`, `solid.chamfer`, `solid.fillet`).\n"
-    "- **Recipe B (Curved / Tapered / Compound-Contour / Scanned Shells & Housings):**\n"
-    "  Import the canonical aligned scan `work/scan_canonical.stl` as a temporary reference body with "
-    "`{\"command\": \"mesh.import\", \"params\": {\"path\": \"work/scan_canonical.stl\", \"name\": \"RefScan\"}}`, "
-    "extract clean contour curves via `mesh.section_stack` (e.g. `{\"command\": \"mesh.section_stack\", \"params\": {\"mesh\": \"RefScan\", ...}}`), "
-    "loft/extrude smooth B-Rep surfaces and cut functional recesses/holes, and ALWAYS delete the temporary reference mesh before export "
-    "with `{\"command\": \"solid.remove\", \"params\": {\"body\": \"RefScan\"}}` so only the rebuilt watertight B-Rep solid is exported.\n\n"
+    "- **Recipe A (Curved / Tapered / Compound-Contour Scanned Shells & Housings):**\n"
+    "  1. `{\"command\": \"file.insert_mesh\", \"params\": {\"path\": \"work/scan_canonical.stl\", \"name\": \"RefScan\"}}`\n"
+    "  2. `{\"command\": \"mesh.section_stack\", \"params\": {\"body\": \"RefScan\", ...}}` to extract clean contour sections\n"
+    "  3. `surface.loft` → `surface.fair` → `surface.thicken` to build a smooth watertight B-Rep shell (`ShellSurf`)\n"
+    "  4. Cut functional recesses/holes, then ALWAYS delete temporary reference bodies before export with "
+    "`{\"command\": \"solid.remove\", \"params\": {\"bodies\": [\"RefScan\", \"ShellSurf\"]}}` (or `{\"bodies\": [\"RefScan\"]}`)\n"
+    "- **Recipe B (Complex Freeform / Organic Scan Mesh-to-Solid):**\n"
+    "  1. `{\"command\": \"file.insert_mesh\", \"params\": {\"path\": \"work/scan_canonical.stl\", \"name\": \"RefScan\"}}`\n"
+    "  2. `mesh.reduce` → `mesh.convert` to convert the simplified mesh into a watertight B-Rep solid\n"
+    "  3. ALWAYS delete the temporary mesh reference with `{\"command\": \"solid.remove\", \"params\": {\"bodies\": [\"RefScan\"]}}`\n\n"
 )
 
 _SOLIDCRAFT_FINE_DETAIL_CHEAT_SHEET = (

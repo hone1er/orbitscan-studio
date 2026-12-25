@@ -1476,7 +1476,10 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         ):
             raise HTTPException(status_code=400, detail="Invalid base_image filename.")
         for base_root in (job_dir, out_dir):
-            cand_base = ensure_within_dir(base_root, base_root / base_image_name)
+            raw_base = base_root / base_image_name
+            if raw_base.is_symlink():
+                continue
+            cand_base = ensure_within_dir(base_root, raw_base)
             if cand_base.is_file() and not cand_base.is_symlink():
                 base_img_path = cand_base
                 break
@@ -1502,7 +1505,10 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                     sys.path.insert(0, mk_src)
                 from meshkit.tools import photo_markups
 
-                has_cam_sidecar = base_img_path is not None and Path(f"{base_img_path}.camera.json").is_file()
+                cam_sidecar = Path(f"{base_img_path}.camera.json") if base_img_path is not None else None
+                has_cam_sidecar = bool(
+                    cam_sidecar is not None and not cam_sidecar.is_symlink() and cam_sidecar.is_file()
+                )
                 pm_kwargs: Dict[str, Any] = {
                     "out_png": str(indexed_png),
                     "crop_dir": str(crops_dir),
@@ -1537,11 +1543,11 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     for c in (markup_report.get("callouts") or [])[:12]:
         if not isinstance(c, dict):
             continue
-        cid = c.get("callout_id", "?")
-        col = c.get("color", "red")
+        cid = _sanitize_callout_label(c.get("callout_id", "?"), max_len=32) or "?"
+        col = _sanitize_callout_label(c.get("color", "red"), max_len=32) or "red"
         cx, cy = c.get("center_px", [0, 0])
         loc_info = _extract_callout_location(c)
-        panel = loc_info["panel"]
+        panel = _sanitize_callout_label(loc_info["panel"], max_len=64)
         pt3 = loc_info["point"]
         normal = loc_info["normal"]
         region = loc_info["circled_region"]
@@ -2276,10 +2282,19 @@ def _parse_circled_region_bbox(raw: Any) -> Optional[Tuple[float, float, float, 
     return None
 
 
+def _sanitize_callout_label(raw: Any, *, max_len: int = 64) -> str:
+    """Strip CR/LF and ASCII control characters (<32, 127) and bound length before prompt insertion."""
+    if raw is None:
+        return ""
+    cleaned = "".join(ch if (ord(ch) >= 32 and ord(ch) != 127) else " " for ch in str(raw))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_len]
+
+
 def _extract_callout_location(c: Dict[str, Any]) -> Dict[str, Any]:
     """Read 3D callout metadata from `c["location"]` (meshkit v2) with legacy top-level fallback."""
     loc = c.get("location") if isinstance(c.get("location"), dict) else {}
-    panel = str(loc.get("panel") or c.get("panel") or c.get("view") or "").strip()
+    panel = _sanitize_callout_label(loc.get("panel") or c.get("panel") or c.get("view") or "", max_len=64)
     pt3 = _parse_finite_vec3(
         loc.get("point") or c.get("model_point_mm") or c.get("point_3d") or c.get("hit_mm")
     )
@@ -2336,11 +2351,15 @@ def _compute_edit_zones_from_callouts(
                         bmax[axis_i] += delta
                 through_extended = True
 
+        min_xyz = [round(v, 2) for v in bmin]
+        max_xyz = [round(v, 2) for v in bmax]
         zones.append({
             "callout_id": c.get("callout_id"),
             "panel": info["panel"] or None,
-            "min_mm": [round(v, 2) for v in bmin],
-            "max_mm": [round(v, 2) for v in bmax],
+            "min_xyz": min_xyz,
+            "max_xyz": max_xyz,
+            "min_mm": min_xyz,
+            "max_mm": max_xyz,
             "pad_mm": round(pad, 2),
             "through_feature_extended": through_extended,
             "normal": [round(v, 3) for v in normal] if normal is not None else None,

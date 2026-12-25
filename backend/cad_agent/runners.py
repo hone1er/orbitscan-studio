@@ -205,14 +205,14 @@ def _maybe_prepare_canonical_scan(
         res = _call_with_supported_kwargs(fn, raw_mesh_path, work_dir, session_data=session_data)
         if not isinstance(res, dict):
             return fallback
-        raw_canon = res.get("canonical_stl")
+        raw_canon = res.get("canonical_stl_path") or res.get("canonical_stl")
         if not raw_canon:
             return fallback
         cand = Path(raw_canon)
         if cand.is_symlink() or not cand.is_file() or cand.stat().st_size == 0:
             return fallback
         safe_canon = ensure_within_dir(work_dir, cand)
-        t_json = res.get("transform_json")
+        t_json = res.get("transform_json_path") or res.get("transform_json")
         t_json_path: Optional[Path] = None
         if t_json:
             tj_cand = Path(t_json)
@@ -410,10 +410,18 @@ def _render_cad_corners_sheet(rebuilt_stl: Path, out_png: Path) -> bool:
 def _promote_camera_sidecar(src_png: Path, dst_png: Path, promoted_stl: Path) -> Optional[Path]:
     """Copy a `.camera.json` sidecar alongside a promoted sheet PNG and re-point mesh hashes at `promoted_stl`."""
     src_sidecar = Path(f"{src_png}.camera.json")
-    if not src_sidecar.is_file() or src_sidecar.is_symlink():
+    if src_sidecar.is_symlink() or not src_sidecar.is_file():
+        return None
+    if promoted_stl.is_symlink() or not promoted_stl.is_file():
         return None
     try:
-        data = json.loads(src_sidecar.read_text(encoding="utf-8"))
+        safe_src_sidecar = ensure_within_dir(SCANS_DIR, src_sidecar)
+        if safe_src_sidecar.is_symlink() or not safe_src_sidecar.is_file():
+            return None
+        safe_promoted_stl = ensure_within_dir(SCANS_DIR, promoted_stl)
+        if safe_promoted_stl.is_symlink() or not safe_promoted_stl.is_file():
+            return None
+        data = json.loads(safe_src_sidecar.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return None
         meshkit_src = str(ROOT_DIR / "tools" / "meshkit" / "src")
@@ -422,9 +430,9 @@ def _promote_camera_sidecar(src_png: Path, dst_png: Path, promoted_stl: Path) ->
         try:
             from meshkit.evidence import file_record
 
-            promoted_rec = file_record(promoted_stl)
+            promoted_rec = file_record(safe_promoted_stl)
         except Exception:
-            resolved_stl = promoted_stl.resolve()
+            resolved_stl = safe_promoted_stl.resolve()
             promoted_rec = {
                 "path": str(resolved_stl),
                 "sha256": hashlib.sha256(resolved_stl.read_bytes()).hexdigest() if resolved_stl.is_file() else None,
@@ -434,7 +442,7 @@ def _promote_camera_sidecar(src_png: Path, dst_png: Path, promoted_stl: Path) ->
             updated_meshes: Dict[str, Any] = {}
             for k, v in meshes.items():
                 v_path = str(v.get("path") or "") if isinstance(v, dict) else str(v or "")
-                if k in ("part", "model") or Path(v_path).name == promoted_stl.name:
+                if k in ("part", "model", "cad") or Path(v_path).name == safe_promoted_stl.name:
                     updated_meshes[k] = promoted_rec
                 else:
                     updated_meshes[k] = v
@@ -444,6 +452,8 @@ def _promote_camera_sidecar(src_png: Path, dst_png: Path, promoted_stl: Path) ->
             return None
         dst_sidecar = ensure_within_dir(SCANS_DIR, dst_sidecar_raw)
         tmp_sidecar = dst_sidecar.with_suffix(".camera.tmp")
+        if tmp_sidecar.is_symlink():
+            return None
         tmp_sidecar.write_text(json.dumps(data) + "\n", encoding="utf-8")
         os.replace(tmp_sidecar, dst_sidecar)
         return dst_sidecar
@@ -1495,7 +1505,9 @@ async def _finalize_rebuilt_cad_job(
             if cmp_png.is_file() and not cmp_png.is_symlink():
                 cmp_bytes = cmp_png.read_bytes()
                 out_cmp_png.write_bytes(cmp_bytes)
-                ensure_within_dir(SCANS_DIR, out_dir / "cad_vs_scan_views.png").write_bytes(cmp_bytes)
+                out_cad_vs_scan = ensure_within_dir(SCANS_DIR, out_dir / "cad_vs_scan_views.png")
+                out_cad_vs_scan.write_bytes(cmp_bytes)
+                _promote_camera_sidecar(cmp_png, out_cad_vs_scan, out_stl_copy)
             if cad_only_png.is_file() and not cad_only_png.is_symlink():
                 out_cad_views = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm_views.png")
                 out_cad_views.write_bytes(cad_only_png.read_bytes())
@@ -2579,60 +2591,35 @@ def _build_scan_photo_sheet_with_meta(
     except Exception:
         cv_mod = None
 
-    # Track 4A optional contract: build_scan_photo_sheet(..., canonical_transform_4x4=...) -> dict with canonical_aligned
-    build_fn = getattr(cv_mod, "build_scan_photo_sheet", None) if cv_mod is not None else None
-    if callable(build_fn):
-        res = _call_with_supported_kwargs(
-            build_fn,
-            sdir,
-            session_data,
-            safe_out,
-            count=count,
-            max_photos=count,
-            canonical_transform_4x4=canonical_transform_4x4,
-        )
-        if isinstance(res, dict):
-            sheet_raw = res.get("sheet_path") or res.get("out_png") or res.get("path")
-            sheet_p = Path(sheet_raw) if sheet_raw else safe_out
-            selected_list = res.get("selected") or res.get("photos") or []
-            aligned = bool(res.get("canonical_aligned", False))
-            if sheet_p.is_file() and not sheet_p.is_symlink() and sheet_p.stat().st_size > 0:
-                return sheet_p, list(selected_list), aligned
-            return None, [], aligned
-
-    # Track 4A optional contract: select_scan_photos(..., canonical_transform_4x4=...)
+    # Track 4A contract: select_scan_photos / select_representative_scan_photos(..., canonical_transform_4x4=...)
+    # followed directly by render_scan_photo_sheet(selected, safe_out).
     canonical_aligned = False
     select_fn = getattr(cv_mod, "select_scan_photos", None) if cv_mod is not None else None
-    if callable(select_fn):
-        sel_res = _call_with_supported_kwargs(
-            select_fn,
-            sdir,
-            session_data,
-            count,
-            canonical_transform_4x4=canonical_transform_4x4,
-        )
-        if isinstance(sel_res, dict):
-            selected = list(sel_res.get("selected") or sel_res.get("photos") or [])
-            canonical_aligned = bool(sel_res.get("canonical_aligned", False))
-        else:
-            selected = list(sel_res or [])
-            canonical_aligned = any(bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict))
-    else:
-        selected = _call_with_supported_kwargs(
-            select_representative_scan_photos,
-            sdir,
-            session_data,
-            count,
-            canonical_transform_4x4=canonical_transform_4x4,
-        )
-        if isinstance(selected, dict):
-            canonical_aligned = bool(selected.get("canonical_aligned", False))
-            selected = list(selected.get("selected") or selected.get("photos") or [])
-        else:
-            selected = list(selected or [])
-            canonical_aligned = any(bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict))
+    if not callable(select_fn):
+        select_fn = getattr(cv_mod, "select_representative_scan_photos", None) if cv_mod is not None else None
+    if not callable(select_fn):
+        select_fn = select_representative_scan_photos
 
-    sheet = render_scan_photo_sheet(selected, safe_out)
+    sel_res = _call_with_supported_kwargs(
+        select_fn,
+        sdir,
+        session_data,
+        count,
+        canonical_transform_4x4=canonical_transform_4x4,
+    )
+    if isinstance(sel_res, dict):
+        selected = list(sel_res.get("selected") or sel_res.get("photos") or [])
+        canonical_aligned = bool(sel_res.get("canonical_aligned", False)) or any(
+            bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict)
+        )
+    else:
+        selected = list(sel_res or [])
+        canonical_aligned = any(bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict))
+
+    render_fn = getattr(cv_mod, "render_scan_photo_sheet", None) if cv_mod is not None else None
+    if not callable(render_fn):
+        render_fn = render_scan_photo_sheet
+    sheet = render_fn(selected, safe_out)
     return sheet, (selected if sheet is not None else []), canonical_aligned
 
 
@@ -3553,7 +3540,7 @@ async def _run_cad_agent_job(
                     json.dumps(vlm_findings, indent=2)
                     if isinstance(vlm_findings, (list, dict))
                     else str(vlm_findings)
-                )
+                )[:4000]
                 vlm_fix_prompt = (
                     f"{task_text}\n\n"
                     f"## Independent VLM Visual Review Findings (1 Correction Pass)\n"

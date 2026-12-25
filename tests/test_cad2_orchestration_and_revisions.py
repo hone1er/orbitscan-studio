@@ -133,28 +133,33 @@ def test_markup_location_parsing_and_edit_zones_padding_with_through_feature():
     z0 = zones_cosmetic[0]
     assert z0["through_feature_extended"] is False
     assert 7.0 <= z0["pad_mm"] <= 7.3
-    assert z0["min_mm"][2] == pytest.approx(29.0 - z0["pad_mm"], abs=0.05)
-    assert z0["max_mm"][2] == pytest.approx(31.0 + z0["pad_mm"], abs=0.05)
+    assert z0["min_xyz"][2] == pytest.approx(29.0 - z0["pad_mm"], abs=0.05)
+    assert z0["max_xyz"][2] == pytest.approx(31.0 + z0["pad_mm"], abs=0.05)
 
     # Through-feature instruction ("add M5 through hole") extends along -normal (i.e. -Z)
     zones_through = routes._compute_edit_zones_from_callouts([callout_v2], "add M5 through hole at red circle")
     assert len(zones_through) == 1
     zt = zones_through[0]
     assert zt["through_feature_extended"] is True
-    assert zt["min_mm"][2] < z0["min_mm"][2] - 20.0  # Extended deeply along -Z
-    assert zt["max_mm"][2] == pytest.approx(z0["max_mm"][2], abs=0.05)  # +Z unchanged
+    assert zt["min_xyz"][2] < z0["min_xyz"][2] - 20.0  # Extended deeply along -Z
+    assert zt["max_xyz"][2] == pytest.approx(z0["max_xyz"][2], abs=0.05)  # +Z unchanged
 
     # Point-only legacy top-level fallback uses default pad = 8.0 mm
     callout_legacy = {
         "callout_id": 2,
-        "panel": "Front",
+        "panel": "Front\r\n<inject>\x07" + "X" * 90,
         "model_point_mm": [0.0, 0.0, 10.0],
     }
     zones_legacy = routes._compute_edit_zones_from_callouts([callout_legacy], "fix boss")
     assert len(zones_legacy) == 1
     assert zones_legacy[0]["pad_mm"] == 8.0
-    assert zones_legacy[0]["min_mm"] == [-8.0, -8.0, 2.0]
-    assert zones_legacy[0]["max_mm"] == [8.0, 8.0, 18.0]
+    assert zones_legacy[0]["min_xyz"] == [-8.0, -8.0, 2.0]
+    assert zones_legacy[0]["max_xyz"] == [8.0, 8.0, 18.0]
+    # Control-char & length sanitization on panel
+    assert "\r" not in zones_legacy[0]["panel"]
+    assert "\n" not in zones_legacy[0]["panel"]
+    assert "\x07" not in zones_legacy[0]["panel"]
+    assert len(zones_legacy[0]["panel"]) <= 64
 
 
 # ---------------------------------------------------------------------------
@@ -180,18 +185,29 @@ def test_new_cad_context_flags_solidcraft_routing_rule_and_fixed_cli_prompt_flag
     assert "exclude_attached_hardware" in note_lines
     assert "restore_broken_tabs_symmetry" in note_lines
 
-    # SolidCraft system prompt includes v0.59.0 Geometry Routing Rule & Recipe A/B tokens
+    # SolidCraft system prompt includes v0.59.0 Geometry Routing Rule & live-verified 4C Recipe A/B tokens
     _, sys_prompt, _ = asyncio.run(prompts._build_direct_cad_system_prompt("solidcraft"))
     for token in (
         "GEOMETRY ROUTING RULE",
         "Recipe A",
         "Recipe B",
+        "file.insert_mesh",
         "work/scan_canonical.stl",
         "mesh.section_stack",
+        '"body": "RefScan"',
         '"name": "RefScan"',
+        "surface.loft",
+        "surface.fair",
+        "surface.thicken",
+        "mesh.reduce",
+        "mesh.convert",
         "solid.remove",
+        '"bodies": ["RefScan", "ShellSurf"]',
+        '"bodies": ["RefScan"]',
     ):
         assert token in sys_prompt, f"Missing SolidCraft prompt token: {token}"
+    assert "mesh.import" not in sys_prompt
+    assert '"mesh": "RefScan"' not in sys_prompt
 
     # Fixed CLI flags in runners.py prompt template
     runners_src = (Path(__file__).resolve().parent.parent / "backend" / "cad_agent" / "runners.py").read_text(
@@ -233,7 +249,11 @@ def test_promote_camera_sidecar_repoints_sha256_and_path(tmp_path: Path, monkeyp
                     "part": {
                         "path": str(job_stl.resolve()),
                         "sha256": "0" * 64,
-                    }
+                    },
+                    "cad": {
+                        "path": str(job_stl.resolve()),
+                        "sha256": "1" * 64,
+                    },
                 },
                 "panels": [{"name": "Top", "box": [0, 0, 400, 400]}],
             }
@@ -245,9 +265,20 @@ def test_promote_camera_sidecar_repoints_sha256_and_path(tmp_path: Path, monkeyp
     assert promoted_sidecar is not None
     assert promoted_sidecar.is_file()
     data = json.loads(promoted_sidecar.read_text(encoding="utf-8"))
-    part_rec = data["meshes"]["part"]
-    assert Path(part_rec["path"]).resolve() == out_stl.resolve()
-    assert part_rec["sha256"] == hashlib.sha256(out_stl.read_bytes()).hexdigest()
+    expected_sha = hashlib.sha256(out_stl.read_bytes()).hexdigest()
+    for mesh_key in ("part", "cad"):
+        rec = data["meshes"][mesh_key]
+        assert Path(rec["path"]).resolve() == out_stl.resolve()
+        assert rec["sha256"] == expected_sha
+
+    # Symlink rejection: symlinked promoted_stl or symlinked src_sidecar must return None safely
+    sym_stl = out_dir / "sym_rebuilt.stl"
+    sym_stl.symlink_to(out_stl)
+    assert runners._promote_camera_sidecar(src_png, out_dir / "sym_out.png", sym_stl) is None
+    sym_png = job_dir / "sym_views.png"
+    sym_png.write_bytes(b"\x89PNG\r\n\x1a\nfakepng")
+    Path(f"{sym_png}.camera.json").symlink_to(src_sidecar)
+    assert runners._promote_camera_sidecar(sym_png, out_dir / "sym_out2.png", out_stl) is None
 
 
 # ---------------------------------------------------------------------------
@@ -280,9 +311,10 @@ def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monk
         _write_box_stl(canon, (40.0, 30.0, 20.0))
         t_json = Path(work_dir) / "canonical_transform.json"
         t_json.write_text(json.dumps({"tier": "B"}), encoding="utf-8")
+        # Track 4A exact keys: canonical_stl_path & transform_json_path
         return {
-            "canonical_stl": str(canon),
-            "transform_json": str(t_json),
+            "canonical_stl_path": str(canon),
+            "transform_json_path": str(t_json),
             "scan_raw_to_canonical_4x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
             "canonical_to_scan_raw_4x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
             "leveling_applied": True,
@@ -320,23 +352,29 @@ def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monk
     )
     assert res["canonical_scan"]["available"] is True
     assert res["canonical_scan"]["leveling_applied"] is True
+    assert res["canonical_scan"]["transform_json"] is not None
     assert Path(seen_mesh_paths[0]).name == "scan_canonical.stl"
     assert (job_dir / "spec.json").is_file()
     assert len(spec_calls) == 1
 
-    # Test canonical_aligned photo sheet path
+    # Test Track 4A canonical photo sheet path: build_scan_photo_sheet is 2-arg alias for render_scan_photo_sheet!
     import backend.cad_vision as cv_mod
 
-    def fake_build_photo_sheet(sdir_arg, session_data, out_png, count=8, canonical_transform_4x4=None):
+    def fake_select_photos(sdir_arg, session_data, count=8, canonical_transform_4x4=None):
         assert canonical_transform_4x4 is not None
-        Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake")
-        return {
-            "sheet_path": str(out_png),
-            "selected": [{"label": "Front"}, {"label": "Right"}],
-            "canonical_aligned": True,
-        }
+        return [
+            {"label": "Front", "canonical_aligned": True},
+            {"label": "Right", "canonical_aligned": True},
+        ]
 
-    monkeypatch.setattr(cv_mod, "build_scan_photo_sheet", fake_build_photo_sheet, raising=False)
+    def fake_render_sheet(selected_arg, out_png):
+        assert isinstance(selected_arg, list) and len(selected_arg) == 2
+        Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake")
+        return Path(out_png)
+
+    monkeypatch.setattr(cv_mod, "select_scan_photos", fake_select_photos, raising=False)
+    monkeypatch.setattr(cv_mod, "render_scan_photo_sheet", fake_render_sheet)
+    monkeypatch.setattr(cv_mod, "build_scan_photo_sheet", fake_render_sheet, raising=False)
     sheet_p, selected, aligned = runners._build_scan_photo_sheet_with_meta(
         sdir,
         job_dir,
@@ -597,7 +635,7 @@ def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned
     def fake_prepare(raw_p, work_dir, session_data=None):
         c_stl = _write_box_stl(Path(work_dir) / "scan_canonical.stl")
         return {
-            "canonical_stl": str(c_stl),
+            "canonical_stl_path": str(c_stl),
             "scan_raw_to_canonical_4x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
             "leveling_applied": True,
             "tier": "A",
@@ -610,12 +648,14 @@ def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned
 
     monkeypatch.setattr(
         cv_mod,
-        "build_scan_photo_sheet",
-        lambda _sdir, _sdata, out_png, count=8, canonical_transform_4x4=None: (
-            Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake") or None,
-            {"sheet_path": str(out_png), "selected": [{"label": "Front"}], "canonical_aligned": True},
-        )[1],
+        "select_scan_photos",
+        lambda _sdir, _sdata, count=8, canonical_transform_4x4=None: [{"label": "Front", "canonical_aligned": True}],
         raising=False,
+    )
+    monkeypatch.setattr(
+        cv_mod,
+        "render_scan_photo_sheet",
+        lambda _sel, out_png: (Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake"), Path(out_png))[1],
     )
 
     import backend.cad_agent.providers as providers_mod
@@ -637,7 +677,7 @@ def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned
 
     async def always_fail_vlm(**_kw):
         vlm_calls["n"] += 1
-        return {"verdict": "fail", "findings": ["top chamfer too sharp"]}
+        return {"verdict": "fail", "findings": ["top chamfer too sharp " + ("Z" * 6000)]}
 
     fake_vlm_mod.run_isolated_vlm_review = always_fail_vlm  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "backend.cad_agent.vlm_judge", fake_vlm_mod)
@@ -707,6 +747,8 @@ def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned
         assert ai_calls[0]["max_tool_rounds"] == 6
         assert vlm_calls["n"] == 2
         assert job.get("vlm_retry_used") is True
+        # VLM retry findings text was bounded to <= 4000 chars
+        assert "Z" * 4500 not in ai_calls[-1]["user_prompt"]
         assert any("no_gain_streak=2" in line for line in job["log"])
         # Stale turntable mismatch disclaimer removed when canonical_aligned=True
         handoff_txt = (out_dir / "agent_handoff.md").read_text(encoding="utf-8")
