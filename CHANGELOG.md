@@ -6,9 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [Unreleased] — `v0.3.0-rc` (Phase 2)
+## [Unreleased] — `v0.3.0-rc` (Phase 2 & HyperMesh Waves 1–3)
 
-> **Hardware Status:** **AutoRig Compact (202 mm)** and **AutoRig XL (450 mm)** motorized rigs remain **CAD & simulation-verified, not yet physically bench-tested**. See [`docs/BENCH_COMMISSIONING.md`](docs/BENCH_COMMISSIONING.md) and [`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](firmware/esp32_orbitscan_rig/OTA_FLASHING.md) before applying motor power or flashing OTA.
+> **Hardware Status:** **AutoRig Compact (202 mm)**, **AutoRig XL (450 mm)** motorized rigs, and the optional **4-LED photometric stereo ring** remain **CAD & simulation-verified, not yet physically bench-tested**. See [`docs/BENCH_COMMISSIONING.md`](docs/BENCH_COMMISSIONING.md), [`docs/PHOTOMETRIC_4LED_GUIDE.md`](docs/PHOTOMETRIC_4LED_GUIDE.md), and [`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](firmware/esp32_orbitscan_rig/OTA_FLASHING.md) before applying motor power or flashing OTA.
+
+### Added (HyperMesh Waves 1–3 & Quality Recovery)
+- **Swift/Metal Engine Auto-Rebuild & Packaging (`tools/swift_engine_build.py`):** Deterministic SHA-256 tree hashing across `Package.swift` + all `Sources/**/*.{swift,metal,h,c,cpp}`, atomic `orbitscan-engine.build.json` sidecar + ABI v2 runtime verification (`verify_engine_binary`), CLT-safe `.metal` shader embedding with optional `xcrun metal` syntax pre-validation, LaunchAgent wrapper (`tools/service/launch_studio.sh`), `hypermesh-apple` optional extra in `pyproject.toml`, and path-filtered `macos-15` Swift + `g++` `esp32-native-tests` CI jobs.
+- **Metal TSDF, Guided Polish & Pose/Metrology Pipeline:** Added Apple Silicon Metal TSDF/surface polish kernels (verified on synthetic CAD fixtures), streaming reconstruction pipeline, pose-prior/metrology tooling, global 30-second rig calibration wizard (`rig_cal_wizard.js`) with E-stop/busy interlocks, and `Auto` / `HyperMesh` reconstruction engine selection.
+- **Quality Recovery & Real-Scan QA (`tools/hypermesh_benchmark/`):** Added smooth-part frame rescue (`audit_real_scan_session_retention`), EXIF orientation preservation, automatic `3024 px` dense-scan resolution cap on 16 GB hosts, named hardware gate profiles (`rackmac_m1_pro_16gb`: `4608/5632 MiB`, `m4_pro_24gb`: `6656/8192 MiB`), and strictly read-only `--qa` / `--qa-session` post-deploy checks + ABI v2/Metal/Vision smoke gates in `tools/service/deploy_rackmac.sh`.
+- **Hardware & Capture Documentation:** Added [`docs/PHOTOMETRIC_4LED_GUIDE.md`](docs/PHOTOMETRIC_4LED_GUIDE.md) (`GPIO 16/17/19/21` NPN/MOSFET wiring, `popcount <= 1` brownout safety, oblique mounting — WIP/untested) and [`docs/CALIBRATION_AND_CAPTURE_GUIDE.md`](docs/CALIBRATION_AND_CAPTURE_GUIDE.md) (dual-color plates, 30 s calibration, `standard_rear_1x` / `front_truedepth_ir` / `two_pass_lidar_macro` / `photometric_4led` mode selection, and 16 GB RackMac guidelines).
 
 ### Added (Phase 2 — `v0.3.0-rc`)
 - **Offline Vendored `three.js` & Strict CSP:** Bundled `three.js` locally under `frontend/assets/vendor/` with an importmap and enforced a strict zero-`'unsafe-inline'` `script-src` Content-Security-Policy on Studio pages.
