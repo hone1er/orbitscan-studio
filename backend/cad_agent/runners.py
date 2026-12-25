@@ -2618,22 +2618,11 @@ def _build_scan_photo_sheet_with_meta(
         raise ValueError("Refusing to write scan photo sheet through a symlink")
     safe_out = ensure_within_dir(job_dir, out_cand)
 
-    try:
-        cv_mod = importlib.import_module("backend.cad_vision")
-    except Exception:
-        cv_mod = None
-
-    # Track 4A contract: select_scan_photos / select_representative_scan_photos(..., canonical_transform_4x4=...)
-    # followed directly by render_scan_photo_sheet(selected, safe_out).
+    # Preserve module-level binding so callers/tests mocking `cad_agent.select_representative_scan_photos`
+    # work while passing Track 4A's optional `canonical_transform_4x4`.
     canonical_aligned = False
-    select_fn = getattr(cv_mod, "select_scan_photos", None) if cv_mod is not None else None
-    if not callable(select_fn):
-        select_fn = getattr(cv_mod, "select_representative_scan_photos", None) if cv_mod is not None else None
-    if not callable(select_fn):
-        select_fn = select_representative_scan_photos
-
     sel_res = _call_with_supported_kwargs(
-        select_fn,
+        select_representative_scan_photos,
         sdir,
         session_data,
         count,
@@ -2648,10 +2637,7 @@ def _build_scan_photo_sheet_with_meta(
         selected = list(sel_res or [])
         canonical_aligned = any(bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict))
 
-    render_fn = getattr(cv_mod, "render_scan_photo_sheet", None) if cv_mod is not None else None
-    if not callable(render_fn):
-        render_fn = render_scan_photo_sheet
-    sheet = render_fn(selected, safe_out)
+    sheet = render_scan_photo_sheet(selected, safe_out)
     return sheet, (selected if sheet is not None else []), canonical_aligned
 
 

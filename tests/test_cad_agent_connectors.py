@@ -470,6 +470,7 @@ def test_orbitscan_mcp_stdio_handles_notifications_and_all_six_tools(tmp_path: P
     assert tool_names == {
         "inspect_scan_mesh",
         "slice_cross_sections",
+        "raycast_surface_profile",
         "detect_primitive_features",
         "compare_cad_to_scan",
         "qa_printability",

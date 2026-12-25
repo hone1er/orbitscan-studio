@@ -150,6 +150,29 @@ def test_canonical_tier2_and_tier3_trims_floor_and_levels_tilted_handheld(tmp_pa
     assert abs(float(canon.bounds[0, 2])) < 0.05
 
 
+def test_canonical_tier2_preserves_watertight_l_bracket_flange(tmp_path: Path) -> None:
+    """Watertight L-bracket horizontal base flange must NEVER be chopped off as a floor sheet."""
+    import manifold3d as m3d
+
+    base = m3d.Manifold.cube([60.0, 30.0, 8.0], center=False).translate([-30.0, -15.0, 0.0])
+    wall = m3d.Manifold.cube([8.0, 30.0, 48.0], center=False).translate([-30.0, -15.0, 0.0])
+    geo = (base + wall).to_mesh()
+    bracket = trimesh.Trimesh(vertices=geo.vert_properties[:, :3], faces=geo.tri_verts, process=True)
+    assert bracket.is_watertight
+
+    raw_stl = tmp_path / "watertight_l_bracket.stl"
+    bracket.export(str(raw_stl))
+
+    res = prepare_canonical_scan(
+        raw_stl,
+        tmp_path / "work",
+        session_data={"metrology": {"calibrated": True, "calibration_method": "handheld_known_dimension"}},
+    )
+    assert res["floor_trim_z_mm"] is None
+    canon = trimesh.load(res["canonical_stl_path"], force="mesh")
+    assert sorted(round(float(e), 1) for e in canon.extents) == [30.0, 48.0, 60.0]
+
+
 def test_canonical_tier3_rejects_leveling_on_curved_domed_part(tmp_path: Path) -> None:
     """Curved uncalibrated scan without a flat supporting base must NOT be tilted by Tier 3."""
     sphere = trimesh.creation.icosphere(subdivisions=3, radius=30.0)

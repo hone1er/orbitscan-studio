@@ -1076,6 +1076,7 @@ def test_tool_bundle_solidcraft_eval_draft_traversal_and_cleanup(
         eval_calls.append(p)
         return {"ok": True, "bodies": 1, "closed": True}
 
+    monkeypatch.setattr("backend.cad_adapters.eval_solidcraft_draft", None)
     monkeypatch.setattr(solidcraft_bridge, "solidcraft_eval", fake_sc_eval)
 
     _schemas, executor = providers.build_direct_cad_tool_bundle(

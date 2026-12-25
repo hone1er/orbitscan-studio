@@ -218,12 +218,18 @@ def prepare_canonical_scan(
         upward_frac = float(floor_report.get("upward_floor_area_fraction") or 0.0)
         color_delta = floor_report.get("color_delta_rgb")
         color_ok = color_delta is not None and math.isfinite(float(color_delta)) and float(color_delta) >= 45.0
+        try:
+            comp_count = len(mesh_mm.split(only_watertight=False))
+        except Exception:
+            comp_count = 1
+        is_single_watertight = bool(mesh_mm.is_watertight) and comp_count <= 1
         rec_trim = floor_report.get("recommended_trim_z_mm")
         if (
             has_floor
             and rec_trim is not None
             and math.isfinite(float(rec_trim))
             and (has_overhang or upward_frac >= 0.03 or color_ok)
+            and (color_ok or not is_single_watertight)
         ):
             floor_trim_z_mm = float(rec_trim)
 
@@ -232,6 +238,18 @@ def prepare_canonical_scan(
             z_trim_mm=floor_trim_z_mm,
             clean_scan_debris_fn=clean_scan_debris,
         )
+        if (
+            floor_trim_z_mm is not None
+            and not color_ok
+            and int(clean_report.get("orig_components") or 1) <= 1
+            and float(clean_report.get("trimmed_floor_area_fraction") or 0.0) > 0.45
+        ):
+            floor_trim_z_mm = None
+            cleaned, clean_report = _apply_safe_debris_and_trim(
+                mesh_mm,
+                z_trim_mm=None,
+                clean_scan_debris_fn=clean_scan_debris,
+            )
 
         # Tier 3: Guarded 3D pitch/roll leveling
         accept_level = False
