@@ -38,7 +38,7 @@ VIEWS_6: Dict[str, Tuple[np.ndarray, str, str, str]] = {
     "back": (np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]), "-X", "+Z", "+Y"),
     "left": (np.array([[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]]), "-Y", "+Z", "-X"),
     "top": (np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), "+X", "+Y", "+Z"),
-    "bottom": (np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]]), "+X", "-Y", "-Z"),
+    "bottom": (np.array([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]), "-X", "+Y", "-Z"),
 }
 
 FACE_ORDER: Tuple[str, ...] = ("front", "back", "left", "right", "top", "bottom")
@@ -1125,6 +1125,9 @@ def render_scan_vs_cad_6x3(
     cell: int = 340,
     tol_mm: float = 0.5,
     sat_mm: float = 3.0,
+    scan_path: Optional[str | Path] = None,
+    cad_path: Optional[str | Path] = None,
+    write_camera_sidecar: bool = True,
 ) -> Path:
     """Render 6 views (front, right, back, left, top, bottom) x 3 rows (SCAN, YOUR CAD, SIGNED ERROR + legend)."""
     bounds = np.asarray(scan.bounds, dtype=np.float64)
@@ -1216,10 +1219,77 @@ def render_scan_vs_cad_6x3(
         )
         _render_shaded_panel(canvas, [(t_se, c_se, b_se), (t_ce, c_ce, b_ce)], panel_inners[(2, col)], size, cavity_strength=0.0)
 
+    out_p = Path(out_png).expanduser()
+    if out_p.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlinked output PNG: {out_p.name}")
     out_img = Image.fromarray(canvas)
     _draw_colorbar_legend(out_img, cell * 3, legend_h, tol_mm=tol_mm, sat_mm=sat_mm)
-    out_img.save(out_png, format="PNG")
-    return out_png
+    out_img.save(out_p, format="PNG")
+
+    if write_camera_sidecar and (scan_path is not None or cad_path is not None):
+        import sys as _sys
+
+        try:
+            from meshkit.sheet_camera import sidecar_path as _sidecar_path
+            from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
+        except ImportError:
+            _mk_src = Path(__file__).resolve().parent.parent / "tools" / "meshkit" / "src"
+            if _mk_src.is_dir() and str(_mk_src) not in _sys.path:
+                _sys.path.insert(0, str(_mk_src))
+            from meshkit.sheet_camera import sidecar_path as _sidecar_path
+            from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
+
+        sc_p = _sidecar_path(out_p)
+        if sc_p.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked camera sidecar: {sc_p.name}")
+
+        try:
+            meshes_map: Dict[str, Any] = {}
+            if scan_path is not None:
+                raw_sp = Path(scan_path).expanduser()
+                if not raw_sp.is_symlink():
+                    sp = raw_sp.resolve()
+                    if sp.is_file():
+                        meshes_map["scan"] = str(sp)
+            if cad_path is not None:
+                raw_cp = Path(cad_path).expanduser()
+                if not raw_cp.is_symlink():
+                    cp = raw_cp.resolve()
+                    if cp.is_file():
+                        meshes_map["cad"] = str(cp)
+
+            if meshes_map:
+                cam_dist = max(size, 1.0) * 3.0
+                row_keys = ("scan", "cad", "signed_error")
+                sidecar_panels: List[Dict[str, Any]] = []
+                for row, rkey in enumerate(row_keys):
+                    if row == 0:
+                        shows = ["scan"] if "scan" in meshes_map else []
+                    elif row == 1:
+                        shows = ["cad"] if "cad" in meshes_map else []
+                    else:
+                        shows = [k for k in ("scan", "cad") if k in meshes_map]
+                    for col, view in enumerate(RENDER_VIEW_ORDER):
+                        rot = VIEWS_6[view][0]
+                        inner = panel_inners[(row, col)]
+                        iw = max(1, inner[2] - inner[0])
+                        ih = max(1, inner[3] - inner[1])
+                        px_scale = min(iw, ih) * 0.80 / max(size, 1e-3)
+                        ortho_scale = float(max(iw, ih) / max(px_scale, 1e-9))
+                        eye = centre + cam_dist * np.asarray(rot[2], dtype=np.float64)
+                        sidecar_panels.append({
+                            "name": f"{rkey}_{view}",
+                            "box": [int(inner[0]), int(inner[1]), int(inner[2]), int(inner[3])],
+                            "eye": eye.tolist(),
+                            "target": centre.tolist(),
+                            "ortho_scale": ortho_scale,
+                            "shows": list(shows),
+                        })
+                _write_sheet_sidecar(out_p, out_img.size, meshes_map, sidecar_panels)
+        except Exception:
+            pass
+
+    return out_p
 
 
 # ---------------------------------------------------------------------------

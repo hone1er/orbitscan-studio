@@ -188,13 +188,35 @@ def _trimmed_svd_icp(
     max_iters: int = 24,
     trim_fraction: float = 0.85,
     extra_rotations: Optional[Sequence[np.ndarray]] = None,
+    src_normals: Optional[np.ndarray] = None,
+    dst_normals: Optional[np.ndarray] = None,
+    normal_cos_min: float = 0.65,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Deterministic multi-start (identity + PCA SO(3) seeds) trimmed SVD ICP returning (4x4 transform, transformed src_pts)."""
+    """Deterministic multi-start (identity + PCA SO(3) seeds) trimmed SVD ICP returning (4x4 transform, transformed src_pts).
+
+    When `src_normals` and `dst_normals` are provided, correspondences are gated to compatible
+    outward normals (`dot(R @ n_src, n_dst) >= normal_cos_min`) using k-nearest candidate filtering
+    so thin-wall faces do not snap onto the opposite wall.
+    """
     src0 = src_pts.astype(np.float64)
     dst = dst_pts.astype(np.float64)
     tree = cKDTree(dst)
     src_c = src0.mean(axis=0)
     dst_c = dst.mean(axis=0)
+
+    use_normals = False
+    src_n0: Optional[np.ndarray] = None
+    dst_n: Optional[np.ndarray] = None
+    if src_normals is not None and dst_normals is not None:
+        sn = np.asarray(src_normals, dtype=np.float64)
+        dn = np.asarray(dst_normals, dtype=np.float64)
+        if sn.shape == src0.shape and dn.shape == dst.shape and len(sn) > 0 and len(dn) > 0:
+            sn_len = np.linalg.norm(sn, axis=1, keepdims=True)
+            dn_len = np.linalg.norm(dn, axis=1, keepdims=True)
+            if np.all(np.isfinite(sn)) and np.all(np.isfinite(dn)):
+                src_n0 = np.divide(sn, np.maximum(sn_len, 1e-12))
+                dst_n = np.divide(dn, np.maximum(dn_len, 1e-12))
+                use_normals = True
 
     # Candidate initial rotations: identity + the 4 proper right-handed PCA sign alignments
     b_src = _principal_frame(src0)
@@ -225,14 +247,30 @@ def _trimmed_svd_icp(
             continue
 
     # Pick the best initial rotation by trimmed median distance on a fast subsample
-    sub = src0[:: max(1, len(src0) // 600)]
+    sub_stride = max(1, len(src0) // 600)
+    sub = src0[::sub_stride]
+    sub_n = src_n0[::sub_stride] if (use_normals and src_n0 is not None) else None
     best_R = candidates[0]
     best_score = float("inf")
+    k_init = min(6, len(dst)) if use_normals else 1
     for R_cand in candidates:
         t_cand = dst_c - R_cand @ src_c
         moved = (sub @ R_cand.T) + t_cand
-        d_cand, _ = tree.query(moved, workers=1)
-        score = float(np.percentile(d_cand, 50))
+        if use_normals and sub_n is not None and dst_n is not None and k_init > 1:
+            d_k, i_k = tree.query(moved, k=k_init, workers=1)
+            rn = sub_n @ R_cand.T
+            dots = np.einsum("ij,ikj->ik", rn, dst_n[i_k])
+            compat = dots >= float(normal_cos_min)
+            has_any = np.any(compat, axis=1)
+            if int(np.sum(has_any)) >= max(12, int(0.25 * len(sub))):
+                first_hit = np.argmax(compat[has_any], axis=1)
+                d_compat = d_k[has_any, first_hit]
+                score = float(np.percentile(d_compat, 50))
+            else:
+                score = float(np.percentile(d_k[:, 0], 50)) * 2.0 + 1.0
+        else:
+            d_cand, _ = tree.query(moved, workers=1)
+            score = float(np.percentile(d_cand, 50))
         if score < best_score:
             best_score = score
             best_R = R_cand
@@ -245,12 +283,40 @@ def _trimmed_svd_icp(
 
     prev_err = float("inf")
     n_keep = max(16, int(len(src) * trim_fraction))
+    k_iter = min(8, len(dst)) if use_normals else 1
+    min_normal_pairs = max(16, int(0.15 * n_keep))
     for _ in range(max_iters):
-        dists, idxs = tree.query(src, workers=1)
-        order = np.argpartition(dists, min(n_keep - 1, len(dists) - 1))[:n_keep]
-        p = src[order]
-        q = dst[idxs[order]]
-        mean_err = float(np.mean(dists[order]))
+        if use_normals and src_n0 is not None and dst_n is not None and k_iter > 1:
+            d_k, i_k = tree.query(src, k=k_iter, workers=1)
+            cur_n = src_n0 @ total_tf[:3, :3].T
+            dots = np.einsum("ij,ikj->ik", cur_n, dst_n[i_k])
+            compat = dots >= float(normal_cos_min)
+            valid_src = np.flatnonzero(np.any(compat, axis=1))
+            if len(valid_src) >= min_normal_pairs:
+                first_col = np.argmax(compat[valid_src], axis=1)
+                cand_d = d_k[valid_src, first_col]
+                cand_i = i_k[valid_src, first_col]
+                k_trim = min(n_keep, len(valid_src))
+                if k_trim < len(valid_src):
+                    sel = np.argpartition(cand_d, k_trim - 1)[:k_trim]
+                else:
+                    sel = np.arange(len(valid_src))
+                p = src[valid_src[sel]]
+                q = dst[cand_i[sel]]
+                mean_err = float(np.mean(cand_d[sel]))
+            else:
+                dists = d_k[:, 0]
+                idxs = i_k[:, 0]
+                order = np.argpartition(dists, min(n_keep - 1, len(dists) - 1))[:n_keep]
+                p = src[order]
+                q = dst[idxs[order]]
+                mean_err = float(np.mean(dists[order]))
+        else:
+            dists, idxs = tree.query(src, workers=1)
+            order = np.argpartition(dists, min(n_keep - 1, len(dists) - 1))[:n_keep]
+            p = src[order]
+            q = dst[idxs[order]]
+            mean_err = float(np.mean(dists[order]))
 
         pc = p.mean(axis=0)
         qc = q.mean(axis=0)
@@ -332,15 +398,106 @@ def inspect_scan_mesh(mesh_path: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 2. slice_cross_sections
+# 2. slice_cross_sections & raycast_surface_profile
 # ---------------------------------------------------------------------------
+def _rdp_open_2d(pts: np.ndarray, eps: float) -> np.ndarray:
+    """Iterative Ramer-Douglas-Peucker simplification for an open 2D polyline."""
+    n = len(pts)
+    if n <= 2:
+        return pts
+    keep = np.zeros(n, dtype=bool)
+    keep[0] = True
+    keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        i0, i1 = stack.pop()
+        if i1 - i0 <= 1:
+            continue
+        a = pts[i0]
+        b = pts[i1]
+        ab = b - a
+        ab_len = float(np.hypot(ab[0], ab[1]))
+        seg = pts[i0 + 1 : i1]
+        if ab_len < 1e-12:
+            dists = np.linalg.norm(seg - a, axis=1)
+        else:
+            cross = np.abs(ab[0] * (seg[:, 1] - a[1]) - ab[1] * (seg[:, 0] - a[0]))
+            dists = cross / ab_len
+        rel_idx = int(np.argmax(dists))
+        if float(dists[rel_idx]) > eps:
+            split = i0 + 1 + rel_idx
+            keep[split] = True
+            stack.append((i0, split))
+            stack.append((split, i1))
+    return pts[keep]
+
+
+def _rdp_simplify_closed_2d(pts: np.ndarray, max_vertices: int = 24, eps_mm: float = 0.25) -> np.ndarray:
+    """Simplify a closed 2D polygon using closed-loop RDP bounded to `<= max_vertices`."""
+    arr = np.asarray(pts, dtype=np.float64)
+    cap = max(3, int(max_vertices))
+    if len(arr) <= 3:
+        return arr
+
+    # Pick anchor at min-u (tie-break min-v) and farthest vertex for stable split
+    i_a = int(np.lexsort((arr[:, 1], arr[:, 0]))[0])
+    d_from_a = np.linalg.norm(arr - arr[i_a], axis=1)
+    i_b = int(np.argmax(d_from_a))
+    if i_a == i_b:
+        return arr[: min(len(arr), cap)]
+    if i_a > i_b:
+        i_a, i_b = i_b, i_a
+
+    chain1 = arr[i_a : i_b + 1]
+    chain2 = np.concatenate([arr[i_b:], arr[: i_a + 1]], axis=0)
+    span = float(max(np.ptp(arr[:, 0]), np.ptp(arr[:, 1]), 1.0))
+
+    eps = max(1e-3, float(eps_mm))
+    best = arr
+    for _ in range(18):
+        s1 = _rdp_open_2d(chain1, eps)
+        s2 = _rdp_open_2d(chain2, eps)
+        combined = np.concatenate([s1[:-1], s2[:-1]], axis=0)
+        if len(combined) < 3:
+            break
+        best = combined
+        if len(best) <= cap:
+            return best
+        eps = min(span * 0.5, eps * 1.45)
+
+    if len(best) > cap:
+        idx = np.linspace(0, len(best) - 1, cap, dtype=np.int64)
+        best = best[idx]
+    return best
+
+
+def _resample_closed_polygon(uv: np.ndarray, max_pts: int = 256) -> np.ndarray:
+    """Uniformly resample vertices along a closed 2D polygon perimeter for wall-thickness queries."""
+    pts = np.asarray(uv, dtype=np.float64)
+    if len(pts) < 2:
+        return pts
+    nxt = np.roll(pts, -1, axis=0)
+    seg_lens = np.linalg.norm(nxt - pts, axis=1)
+    total_len = float(np.sum(seg_lens))
+    if total_len <= 1e-9:
+        return pts
+    n_samples = max(24, min(max_pts, int(round(total_len / 0.5))))
+    cum = np.concatenate([[0.0], np.cumsum(seg_lens)])
+    targets = np.linspace(0.0, total_len, n_samples, endpoint=False)
+    seg_idx = np.clip(np.searchsorted(cum, targets, side="right") - 1, 0, len(pts) - 1)
+    seg_t = np.divide(targets - cum[seg_idx], np.maximum(seg_lens[seg_idx], 1e-12))
+    return pts[seg_idx] + (nxt[seg_idx] - pts[seg_idx]) * seg_t[:, None]
+
+
 def slice_cross_sections(
     mesh_path: str,
     axis: str = "z",
     positions_mm: Optional[List[float]] = None,
     num_slices: int = 5,
+    include_polygons: bool = True,
+    max_polygon_vertices: int = 24,
 ) -> Dict[str, Any]:
-    """Slice planar cross-sections along X/Y/Z and detect 2D contour bounds and circular bore/boss candidates."""
+    """Slice planar cross-sections along X/Y/Z with RDP 2D polygons, wall-thickness estimates, slots, and bores."""
     mesh = _load_trimesh(mesh_path)
     ax = str(axis or "z").strip().lower()
     if ax not in ("x", "y", "z"):
@@ -348,6 +505,7 @@ def slice_cross_sections(
     ax_idx = {"x": 0, "y": 1, "z": 2}[ax]
     uv_idx = [i for i in (0, 1, 2) if i != ax_idx]
     uv_names = [{"0": "x", "1": "y", "2": "z"}[str(i)] for i in uv_idx]
+    poly_cap = max(3, min(128, int(max_polygon_vertices)))
 
     normal = np.zeros(3, dtype=np.float64)
     normal[ax_idx] = 1.0
@@ -371,6 +529,7 @@ def slice_cross_sections(
         sec = mesh.section(plane_origin=origin, plane_normal=normal)
         contours: List[Dict[str, Any]] = []
         circles: List[Dict[str, Any]] = []
+        slots_uv_mm: List[List[float]] = []
 
         if sec is not None:
             raw_polys: List[np.ndarray] = []
@@ -394,22 +553,19 @@ def slice_cross_sections(
             poly_infos.sort(key=lambda item: item[0], reverse=True)
 
             outer_bboxes = [(it[2], it[3], it[4], it[5]) for it in poly_infos[:1]]
+            outer_tree: Optional[cKDTree] = None
+            if poly_infos:
+                outer_tree = cKDTree(_resample_closed_polygon(poly_infos[0][6]))
+            inner_wall_samples: List[float] = []
+
             for idx_p, (area, perim, umin, umax, vmin, vmax, uv) in enumerate(poly_infos):
                 is_inner = False
                 if idx_p > 0 and outer_bboxes:
                     ou0, ou1, ov0, ov1 = outer_bboxes[0]
                     is_inner = (umin > ou0 + 0.1 and umax < ou1 - 0.1 and vmin > ov0 + 0.1 and vmax < ov1 - 0.1)
-                contours.append({
-                    "index": idx_p,
-                    "is_inner": is_inner,
-                    "bounds_uv_mm": [round(umin, 2), round(umax, 2), round(vmin, 2), round(vmax, 2)],
-                    "size_uv_mm": [round(umax - umin, 2), round(vmax - vmin, 2)],
-                    "area_mm2": round(area, 2),
-                    "perimeter_mm": round(perim, 2),
-                    "points": int(len(uv)),
-                })
 
                 # Circle fit check for bores / bosses
+                is_circle = False
                 if perim > 1.0 and area > 0.5:
                     circularity = (4.0 * math.pi * area) / (perim * perim)
                     fit = _fit_circle_2d(uv)
@@ -417,6 +573,7 @@ def slice_cross_sections(
                         cx, cy, r, rms = fit
                         diam = 2.0 * r
                         if circularity >= 0.78 and (rms / max(r, 1e-6)) <= 0.12 and 1.0 <= diam <= 300.0:
+                            is_circle = True
                             circles.append({
                                 "center_uv_mm": [round(cx, 2), round(cy, 2)],
                                 "diameter_mm": round(diam, 2),
@@ -426,11 +583,54 @@ def slice_cross_sections(
                                 "kind": "bore_hole" if is_inner else "outer_boss",
                             })
 
+                du = umax - umin
+                dv = vmax - vmin
+                wall_est: Optional[float] = None
+                if is_inner and outer_tree is not None:
+                    inner_pts = _resample_closed_polygon(uv)
+                    d_wall, _ = outer_tree.query(inner_pts, workers=1)
+                    if len(d_wall) > 0:
+                        w_med = float(np.median(d_wall))
+                        if math.isfinite(w_med) and w_med > 0.05:
+                            wall_est = round(w_med, 2)
+                            inner_wall_samples.append(w_med)
+                elif not is_inner and perim > 1.0 and area > 0.1:
+                    # Thin-strip heuristic (e.g. open C-channel / U-bracket rib): strip thickness ~= 2*A/P
+                    strip_t = (2.0 * area) / perim
+                    if strip_t < 0.35 * min(du, dv) and strip_t >= 0.2:
+                        wall_est = round(strip_t, 2)
+
+                slot_bounds: Optional[List[float]] = None
+                if is_inner and not is_circle:
+                    slot_bounds = [round(umin, 2), round(umax, 2), round(vmin, 2), round(vmax, 2)]
+                    slots_uv_mm.append(slot_bounds)
+
+                entry: Dict[str, Any] = {
+                    "index": idx_p,
+                    "is_inner": is_inner,
+                    "bounds_uv_mm": [round(umin, 2), round(umax, 2), round(vmin, 2), round(vmax, 2)],
+                    "size_uv_mm": [round(du, 2), round(dv, 2)],
+                    "area_mm2": round(area, 2),
+                    "perimeter_mm": round(perim, 2),
+                    "points": int(len(uv)),
+                    "wall_thickness_est_mm": wall_est,
+                    "slot_bounds_uv_mm": slot_bounds,
+                }
+                if include_polygons:
+                    simp = _rdp_simplify_closed_2d(uv, max_vertices=poly_cap)
+                    entry["vertices_uv_mm"] = [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in simp]
+                contours.append(entry)
+
+            # Propagate median inner-to-outer wall thickness onto the outer shell contour when present
+            if contours and inner_wall_samples and contours[0].get("wall_thickness_est_mm") is None:
+                contours[0]["wall_thickness_est_mm"] = round(float(np.median(inner_wall_samples)), 2)
+
         slices_out.append({
             "position_mm": round(pos, 2),
             "contour_count": len(contours),
             "contours": contours,
             "circular_candidates": circles,
+            "slots_uv_mm": slots_uv_mm,
         })
 
     return {
@@ -439,6 +639,105 @@ def slice_cross_sections(
         "uv_axes": uv_names,
         "slice_count": len(slices_out),
         "slices": slices_out,
+    }
+
+
+def raycast_surface_profile(
+    mesh_path: str,
+    axis: str = "z",
+    u_mm: Optional[float] = None,
+    v_mm: Optional[float] = None,
+    num_samples: int = 25,
+) -> Dict[str, Any]:
+    """Cast orthographic rays along `axis` across a line (or at a fixed `(u_mm, v_mm)`) to measure exact surface heights/steps."""
+    mesh = _load_trimesh(mesh_path)
+    ax = str(axis or "z").strip().lower()
+    if ax not in ("x", "y", "z"):
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    ax_idx = {"x": 0, "y": 1, "z": 2}[ax]
+    uv_idx = [i for i in (0, 1, 2) if i != ax_idx]
+    uv_names = [{"0": "x", "1": "y", "2": "z"}[str(i)] for i in uv_idx]
+
+    n = max(1, min(100, int(num_samples)))
+    bmin = np.asarray(mesh.bounds[0], dtype=np.float64)
+    bmax = np.asarray(mesh.bounds[1], dtype=np.float64)
+    span_u = float(bmax[uv_idx[0]] - bmin[uv_idx[0]])
+    span_v = float(bmax[uv_idx[1]] - bmin[uv_idx[1]])
+    pad_ax = max(10.0, float(bmax[ax_idx] - bmin[ax_idx]) * 0.25)
+
+    u_val = None if u_mm is None else float(u_mm)
+    v_val = None if v_mm is None else float(v_mm)
+    if u_val is not None and not math.isfinite(u_val):
+        raise ValueError("u_mm must be finite")
+    if v_val is not None and not math.isfinite(v_val):
+        raise ValueError("v_mm must be finite")
+
+    if u_val is not None and v_val is not None:
+        uv_pairs = [(u_val, v_val)]
+        sweep_axis = "point"
+    elif u_val is not None:
+        vs = np.linspace(bmin[uv_idx[1]] + 0.02 * span_v, bmax[uv_idx[1]] - 0.02 * span_v, n) if span_v > 1e-4 else [float(bmin[uv_idx[1]])]
+        uv_pairs = [(u_val, float(v)) for v in vs]
+        sweep_axis = uv_names[1]
+    elif v_val is not None:
+        us = np.linspace(bmin[uv_idx[0]] + 0.02 * span_u, bmax[uv_idx[0]] - 0.02 * span_u, n) if span_u > 1e-4 else [float(bmin[uv_idx[0]])]
+        uv_pairs = [(float(u), v_val) for u in us]
+        sweep_axis = uv_names[0]
+    else:
+        v_mid = 0.5 * float(bmin[uv_idx[1]] + bmax[uv_idx[1]])
+        us = np.linspace(bmin[uv_idx[0]] + 0.02 * span_u, bmax[uv_idx[0]] - 0.02 * span_u, n) if span_u > 1e-4 else [float(bmin[uv_idx[0]])]
+        uv_pairs = [(float(u), v_mid) for u in us]
+        sweep_axis = uv_names[0]
+
+    origins = np.zeros((len(uv_pairs), 3), dtype=np.float64)
+    directions = np.zeros((len(uv_pairs), 3), dtype=np.float64)
+    for i, (uu, vv) in enumerate(uv_pairs):
+        origins[i, uv_idx[0]] = uu
+        origins[i, uv_idx[1]] = vv
+        origins[i, ax_idx] = float(bmin[ax_idx]) - pad_ax
+        directions[i, ax_idx] = 1.0
+
+    locs, idx_ray, _ = mesh.ray.intersects_location(origins, directions, multiple_hits=True)
+    hits_by_ray: List[List[float]] = [[] for _ in range(len(uv_pairs))]
+    for loc, r_idx in zip(locs, idx_ray, strict=True):
+        hits_by_ray[int(r_idx)].append(float(loc[ax_idx]))
+
+    samples_out: List[Dict[str, Any]] = []
+    all_mins: List[float] = []
+    all_maxs: List[float] = []
+    for (uu, vv), raw_hits in zip(uv_pairs, hits_by_ray, strict=True):
+        raw_hits.sort()
+        dedup: List[float] = []
+        for h in raw_hits:
+            if not dedup or abs(h - dedup[-1]) > 1e-3:
+                dedup.append(h)
+        min_h = round(dedup[0], 3) if dedup else None
+        max_h = round(dedup[-1], 3) if dedup else None
+        span_h = round(dedup[-1] - dedup[0], 3) if len(dedup) >= 2 else None
+        if min_h is not None:
+            all_mins.append(min_h)
+        if max_h is not None:
+            all_maxs.append(max_h)
+        samples_out.append({
+            "u_mm": round(uu, 3),
+            "v_mm": round(vv, 3),
+            "hit_count": len(dedup),
+            "hits_mm": [round(h, 3) for h in dedup],
+            "min_mm": min_h,
+            "max_mm": max_h,
+            "span_mm": span_h,
+        })
+
+    return {
+        "mesh_path": str(Path(mesh_path).expanduser().resolve()),
+        "axis": ax,
+        "uv_axes": uv_names,
+        "sweep_axis": sweep_axis,
+        "sample_count": len(samples_out),
+        "hit_samples": sum(1 for s in samples_out if s["hit_count"] > 0),
+        "profile_min_mm": round(min(all_mins), 3) if all_mins else None,
+        "profile_max_mm": round(max(all_maxs), 3) if all_maxs else None,
+        "samples": samples_out,
     }
 
 
@@ -1261,8 +1560,9 @@ def compare_cad_to_scan(
     align_icp: bool = True,
     sample_count: int = 15000,
     expected_scale: float = 1.0,
+    edit_zones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Align CAD to scan (optional trimmed SVD ICP) and compute exact point-to-surface deviation statistics."""
+    """Align CAD to scan (optional normal-gated trimmed SVD ICP) and compute exact point-to-surface deviation statistics."""
     eff_scale = float(expected_scale)
     if not math.isfinite(eff_scale) or eff_scale < 0.05 or eff_scale > 20.0:
         raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {expected_scale})")
@@ -1275,6 +1575,8 @@ def compare_cad_to_scan(
     rng = np.random.default_rng(42)
     scan_pts, scan_fidx = _fast_sample_surface(scan, n, rng)
     cad_pts, cad_fidx = _fast_sample_surface(cad, n, rng)
+    scan_fn = np.asarray(scan.face_normals, dtype=np.float64)
+    cad_fn0 = np.asarray(cad.face_normals, dtype=np.float64)
     scan_tree = cKDTree(scan_pts)
     scan_tris = scan.triangles
 
@@ -1294,7 +1596,13 @@ def compare_cad_to_scan(
                 extra_rots.append(np.asarray(canon_tf[:3, :3], dtype=np.float64).T)
         except Exception:
             pass
-        tf, _ = _trimmed_svd_icp(cad_pts[sub_idx_c], scan_pts[sub_idx_s], extra_rotations=extra_rots)
+        tf, _ = _trimmed_svd_icp(
+            cad_pts[sub_idx_c],
+            scan_pts[sub_idx_s],
+            extra_rotations=extra_rots,
+            src_normals=cad_fn0[cad_fidx[sub_idx_c]],
+            dst_normals=scan_fn[scan_fidx[sub_idx_s]],
+        )
         # Only accept ICP transform if it improves or preserves alignment (avoids tiny sampling jitter on already-aligned meshes)
         pre_d = _surface_to_mesh_distances(cad_pts[sub_idx_c[:500]], scan_pts, scan_fidx, scan_tris, k_candidates=4, tree=scan_tree)
         post_pts = (cad_pts[sub_idx_c[:500]] @ tf[:3, :3].T) + tf[:3, 3]
@@ -1310,23 +1618,57 @@ def compare_cad_to_scan(
     # near scan_z_min) so a perfect watertight CAD model isn't falsely graded FAIL on its unscanned base!
     scan_z_min = float(np.min(scan_pts[:, 2]))
     bottom_band_mm = 1.5 * eff_scale
-    scan_fn = np.asarray(scan.face_normals, dtype=np.float64)
     scan_bottom_down = (scan_pts[:, 2] <= scan_z_min + bottom_band_mm) & (scan_fn[scan_fidx, 2] < -0.75)
     scan_has_open_bottom = (not bool(scan.is_watertight)) and (float(np.mean(scan_bottom_down)) < 0.015)
 
+    cad_fn = np.asarray(cad_aligned.face_normals, dtype=np.float64)
     cad_eval_pts = cad_pts
+    cad_eval_fidx = cad_fidx
     open_bottom_excluded = 0
     if scan_has_open_bottom:
-        cad_fn = np.asarray(cad_aligned.face_normals, dtype=np.float64)
         cad_bottom_cap = (cad_pts[:, 2] <= scan_z_min + bottom_band_mm) & (cad_fn[cad_fidx, 2] < -0.75)
         keep_cad = ~cad_bottom_cap
         if int(np.sum(keep_cad)) >= max(200, int(0.2 * len(cad_pts))):
             open_bottom_excluded = int(np.sum(cad_bottom_cap))
             cad_eval_pts = cad_pts[keep_cad]
+            cad_eval_fidx = cad_fidx[keep_cad]
 
     d_c2s = _surface_to_mesh_distances(cad_eval_pts, scan_pts, scan_fidx, scan_tris, tree=scan_tree)
     d_s2c = _surface_to_mesh_distances(scan_pts, cad_pts, cad_fidx, cad_aligned.triangles)
-    dists = np.concatenate([d_c2s, d_s2c])
+
+    # Single-sided / hollow-shell scan split: when the scan is non-watertight and a meaningful fraction
+    # of CAD faces point opposite to the nearest observed scan surface (unobserved inner wall of a thin shell),
+    # grade observed-surface fidelity (`scan_to_cad` + outward-normal-matched `cad_to_scan`) honestly.
+    _, nearest_scan_idx = scan_tree.query(cad_eval_pts, workers=1)
+    cad_n_eval = cad_fn[cad_eval_fidx]
+    nearest_scan_n = scan_fn[scan_fidx[nearest_scan_idx]]
+    normal_dots = np.einsum("ij,ij->i", cad_n_eval, nearest_scan_n)
+    signed_outward = np.einsum("ij,ij->i", cad_eval_pts - scan_pts[nearest_scan_idx], nearest_scan_n)
+    aligned_cad_mask = normal_dots >= 0.5
+    opposite_cad_mask = normal_dots <= -0.35
+    # Exclude only unobserved interior cavity walls (opposite normal OR non-aligned face strictly behind
+    # the observed outer scan surface); keep proud vertical ribs/fins and angled outer protrusions graded!
+    unobserved_interior_mask = opposite_cad_mask | ((~aligned_cad_mask) & (signed_outward < -0.5 * max(1.0, eff_scale)))
+    matched_cad_mask = ~unobserved_interior_mask
+    unobserved_interior_fraction = (
+        float(np.mean(unobserved_interior_mask)) if not bool(scan.is_watertight) else 0.0
+    )
+    single_sided_scan_detected = (
+        (not bool(scan.is_watertight))
+        and (unobserved_interior_fraction >= 0.12)
+        and (int(np.sum(aligned_cad_mask)) >= max(200, int(0.25 * len(cad_eval_pts))))
+    )
+    d_c2s_observed = d_c2s[matched_cad_mask] if np.any(matched_cad_mask) else d_c2s
+    obs_dists = np.concatenate([d_c2s_observed, d_s2c])
+
+    if single_sided_scan_detected:
+        d_c2s_grade = d_c2s_observed
+        cad_grade_pts = cad_eval_pts[matched_cad_mask]
+        dists = obs_dists
+    else:
+        d_c2s_grade = d_c2s
+        cad_grade_pts = cad_eval_pts
+        dists = np.concatenate([d_c2s, d_s2c])
 
     mean_mm = float(np.mean(dists))
     median_mm = float(np.median(dists))
@@ -1340,7 +1682,7 @@ def compare_cad_to_scan(
     within_100 = float(np.mean(dists <= 1.00) * 100.0)
 
     s2c_p95 = float(np.percentile(d_s2c, 95))
-    c2s_p95 = float(np.percentile(d_c2s, 95))
+    c2s_p95 = float(np.percentile(d_c2s_grade, 95))
     missing_or_extra_feature = bool(max_mm > 3.5 or p99_mm > 2.0)
 
     tol_scale = max(1.0, eff_scale)
@@ -1361,6 +1703,52 @@ def compare_cad_to_scan(
     else:
         grade = "FAIL"
 
+    # Optional outside-edit-zones preservation metrics for surgical revision verification
+    outside_edit_zones_p99_mm: Optional[float] = None
+    outside_edit_zones_max_mm: Optional[float] = None
+    outside_edit_zones_sample_count: Optional[int] = None
+    if edit_zones is not None:
+        parsed_zones: List[Tuple[np.ndarray, np.ndarray]] = []
+        for z in edit_zones:
+            if not isinstance(z, dict):
+                continue
+            raw_min = z.get("min_xyz")
+            raw_max = z.get("max_xyz")
+            if raw_min is None or raw_max is None or len(raw_min) != 3 or len(raw_max) != 3:
+                continue
+            if any(isinstance(v, bool) for v in raw_min) or any(isinstance(v, bool) for v in raw_max):
+                continue
+            try:
+                lo = np.asarray(raw_min, dtype=np.float64)
+                hi = np.asarray(raw_max, dtype=np.float64)
+            except (TypeError, ValueError):
+                continue
+            if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+                continue
+            parsed_zones.append((np.minimum(lo, hi), np.maximum(lo, hi)))
+
+        in_cad = np.zeros(len(cad_grade_pts), dtype=bool)
+        in_scan = np.zeros(len(scan_pts), dtype=bool)
+        for lo, hi in parsed_zones:
+            in_cad |= np.all((cad_grade_pts >= lo) & (cad_grade_pts <= hi), axis=1)
+            in_scan |= np.all((scan_pts >= lo) & (scan_pts <= hi), axis=1)
+        outside_d = np.concatenate([d_c2s_grade[~in_cad], d_s2c[~in_scan]])
+        outside_edit_zones_sample_count = int(len(outside_d))
+        if len(outside_d) > 0:
+            outside_edit_zones_p99_mm = round(float(np.percentile(outside_d, 99)), 3)
+            outside_edit_zones_max_mm = round(float(np.max(outside_d)), 3)
+
+    observed_surface_fidelity = {
+        "single_sided_scan_detected": bool(single_sided_scan_detected),
+        "unobserved_interior_fraction": round(float(unobserved_interior_fraction), 4),
+        "observed_cad_to_scan_median_mm": round(float(np.median(d_c2s_observed)), 3),
+        "observed_cad_to_scan_p95_mm": round(float(np.percentile(d_c2s_observed, 95)), 3),
+        "observed_median_mm": round(float(np.median(obs_dists)), 3),
+        "observed_p95_mm": round(float(np.percentile(obs_dists, 95)), 3),
+        "observed_p99_mm": round(float(np.percentile(obs_dists, 99)), 3),
+        "observed_max_mm": round(float(np.max(obs_dists)), 3),
+    }
+
     view_alignment: Optional[Dict[str, Any]] = None
     try:
         view_alignment = compute_cad_view_alignment(scan_path, cad_path)
@@ -1373,7 +1761,7 @@ def compare_cad_to_scan(
         face_conf = seam_vconf[np.asarray(scan.faces, dtype=np.int64)].mean(axis=1)
         w_s2c = np.clip(face_conf[scan_fidx], 0.05, 1.0)
         # Keep d_c2s unweighted (weight=1.0) so genuine missing CAD features are NEVER hidden
-        w_all = np.concatenate([np.ones(len(d_c2s), dtype=np.float64), w_s2c])
+        w_all = np.concatenate([np.ones(len(d_c2s_grade), dtype=np.float64), w_s2c])
         seam_weighted = {
             "confidence_file": "stitch_seam_confidence.bin",
             "low_confidence_fraction": round(float(np.mean(seam_vconf < 0.5)), 4),
@@ -1391,6 +1779,9 @@ def compare_cad_to_scan(
         "sample_count": n,
         "open_bottom_scan_detected": scan_has_open_bottom,
         "open_bottom_excluded_points": open_bottom_excluded,
+        "single_sided_scan_detected": bool(single_sided_scan_detected),
+        "unobserved_interior_fraction": round(float(unobserved_interior_fraction), 4),
+        "observed_surface_fidelity": observed_surface_fidelity,
         "grade": grade,
         "missing_or_extra_feature_detected": missing_or_extra_feature,
         "mean_mm": round(mean_mm, 3),
@@ -1399,13 +1790,16 @@ def compare_cad_to_scan(
         "p95_mm": round(p95_mm, 3),
         "p99_mm": round(p99_mm, 3),
         "max_mm": round(max_mm, 3),
-        "cad_to_scan_median_mm": round(float(np.median(d_c2s)), 3),
-        "cad_to_scan_p95_mm": round(float(np.percentile(d_c2s, 95)), 3),
+        "cad_to_scan_median_mm": round(float(np.median(d_c2s_grade)), 3),
+        "cad_to_scan_p95_mm": round(float(c2s_p95), 3),
         "scan_to_cad_median_mm": round(float(np.median(d_s2c)), 3),
-        "scan_to_cad_p95_mm": round(float(np.percentile(d_s2c, 95)), 3),
+        "scan_to_cad_p95_mm": round(float(s2c_p95), 3),
         "within_025mm_pct": round(within_025, 1),
         "within_050mm_pct": round(within_050, 1),
         "within_100mm_pct": round(within_100, 1),
+        "outside_edit_zones_p99_mm": outside_edit_zones_p99_mm,
+        "outside_edit_zones_max_mm": outside_edit_zones_max_mm,
+        "outside_edit_zones_sample_count": outside_edit_zones_sample_count,
         "cad_to_scan_transform": [[round(float(v), 6) for v in row] for row in tf_used.tolist()],
         "view_alignment": view_alignment,
         "seam_weighted": seam_weighted,
@@ -1672,22 +2066,24 @@ def render_comparison_views(
     cad_path: Optional[str] = None,
     out_png: Optional[str] = None,
     expected_scale: float = 1.0,
+    write_camera_sidecar: bool = True,
 ) -> Dict[str, Any]:
     """Render a crisp 4-view (Top, Front, Right, Isometric) shaded PNG for visual QA & AI self-review."""
     eff_scale = float(expected_scale)
     if not math.isfinite(eff_scale) or eff_scale < 0.05 or eff_scale > 20.0:
         raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {expected_scale})")
     scan = _load_trimesh(scan_path)
-    cad = _load_trimesh(cad_path) if cad_path else None
-    if cad is not None and abs(eff_scale - 1.0) > 1e-4:
+    if cad_path and abs(eff_scale - 1.0) > 1e-4:
         scan = _uniform_scale_mesh_copy(scan, eff_scale)
+    cad = _load_trimesh(cad_path) if cad_path else None
 
     # Visually align CAD to Scan if provided and offset/rotated so overlays match in all 4 views
+    cad_tf_used = np.eye(4, dtype=np.float64)
     if cad is not None:
         try:
             rng = np.random.default_rng(42)
-            s_pts, _ = _fast_sample_surface(scan, min(3000, max(500, len(scan.faces))), rng)
-            c_pts, _ = _fast_sample_surface(cad, min(3000, max(500, len(cad.faces))), rng)
+            s_pts, s_fidx = _fast_sample_surface(scan, min(3000, max(500, len(scan.faces))), rng)
+            c_pts, c_fidx = _fast_sample_surface(cad, min(3000, max(500, len(cad.faces))), rng)
             extra_rots: List[np.ndarray] = []
             try:
                 from backend.cad_detail_vision import compute_canonical_build_transform
@@ -1697,16 +2093,29 @@ def render_comparison_views(
                     extra_rots.append(np.asarray(canon_tf[:3, :3], dtype=np.float64).T)
             except Exception:
                 pass
-            tf, _ = _trimmed_svd_icp(c_pts, s_pts, extra_rotations=extra_rots)
+            tf, _ = _trimmed_svd_icp(
+                c_pts,
+                s_pts,
+                extra_rotations=extra_rots,
+                src_normals=np.asarray(cad.face_normals, dtype=np.float64)[c_fidx],
+                dst_normals=np.asarray(scan.face_normals, dtype=np.float64)[s_fidx],
+            )
             cad = cad.copy()
             cad.apply_transform(tf)
+            cad_tf_used = tf
         except Exception:
             pass
 
     if out_png:
-        png_path = Path(out_png).expanduser().resolve()
+        raw_out = Path(out_png).expanduser()
+        if raw_out.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked output PNG: {raw_out.name}")
+        png_path = raw_out.resolve()
     else:
-        png_path = Path(scan_path).expanduser().resolve().parent / "comparison_views.png"
+        raw_default = Path(scan_path).expanduser().resolve().parent / "comparison_views.png"
+        if raw_default.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked output PNG: {raw_default.name}")
+        png_path = raw_default
     png_path.parent.mkdir(parents=True, exist_ok=True)
 
     width, height = 1200, 900
@@ -1736,14 +2145,22 @@ def render_comparison_views(
     g_center = (bmin + bmax) * 0.5
     g_scale = float(np.linalg.norm(bmax - bmin))
 
-    # 4 orthographic view rotation matrices (rows: screen X, screen Y, view depth Z)
-    iso_yaw = math.radians(-38.0)
-    iso_pitch = math.radians(28.0)
-    cy, sy = math.cos(iso_yaw), math.sin(iso_yaw)
-    cp, sp = math.cos(iso_pitch), math.sin(iso_pitch)
-    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
-    rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
-    iso_rot = rx @ rz
+    # 4 orthographic view rotation matrices (rows: screen right, screen up, toward viewer)
+    # Constructed with right-handed Z-up basis matching meshkit.render_judge._camera_basis(eye, target)
+    iso_az = math.radians(38.0)
+    iso_el = math.radians(28.0)
+    iso_toward = np.array([
+        math.cos(iso_el) * math.sin(iso_az),
+        -math.cos(iso_el) * math.cos(iso_az),
+        math.sin(iso_el),
+    ], dtype=np.float64)
+    iso_toward /= np.linalg.norm(iso_toward)
+    iso_fwd = -iso_toward
+    iso_right = np.cross(iso_fwd, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+    iso_right /= np.linalg.norm(iso_right)
+    iso_up = np.cross(iso_right, iso_fwd)
+    iso_up /= np.linalg.norm(iso_up)
+    iso_rot = np.vstack([iso_right, iso_up, iso_toward])
 
     views = [
         ("Top (XY)", np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), (12, 54, 594, 468)),
@@ -1790,8 +2207,67 @@ def render_comparison_views(
             _project_and_draw_meshes(draw, mesh_specs, rot, inner, g_center, g_scale, precomputed_specs=precomputed)
 
     img.save(png_path, format="PNG", compress_level=1)
+
+    camera_sidecar_path: Optional[str] = None
+    if write_camera_sidecar and abs(eff_scale - 1.0) <= 1e-4:
+        try:
+            from meshkit.sheet_camera import sidecar_path as _sidecar_path
+            from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
+        except ImportError:
+            _mk_src = Path(__file__).resolve().parent.parent / "tools" / "meshkit" / "src"
+            if _mk_src.is_dir() and str(_mk_src) not in sys.path:
+                sys.path.insert(0, str(_mk_src))
+            from meshkit.sheet_camera import sidecar_path as _sidecar_path
+            from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
+
+        sc_p = _sidecar_path(png_path)
+        if sc_p.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked camera sidecar: {sc_p.name}")
+
+        try:
+            meshes_map: Dict[str, Any] = {}
+            shows: List[str] = []
+            raw_sp = Path(scan_path).expanduser()
+            if not raw_sp.is_symlink():
+                sp_res = raw_sp.resolve()
+                if sp_res.is_file():
+                    meshes_map["scan"] = str(sp_res)
+                    shows.append("scan")
+            if cad_path and np.allclose(cad_tf_used, np.eye(4, dtype=np.float64), atol=1e-2):
+                raw_cp = Path(cad_path).expanduser()
+                if not raw_cp.is_symlink():
+                    cp_res = raw_cp.resolve()
+                    if cp_res.is_file():
+                        meshes_map["cad"] = str(cp_res)
+                        shows.append("cad")
+
+            if meshes_map:
+                cam_dist = max(g_scale, 1.0) * 3.0
+                sidecar_panels: List[Dict[str, Any]] = []
+                for label, rot, box in views:
+                    inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
+                    iw = max(1, inner[2] - inner[0])
+                    ih = max(1, inner[3] - inner[1])
+                    px_scale = min(iw, ih) * 0.80 / max(g_scale, 1e-3)
+                    ortho_scale = float(max(iw, ih) / max(px_scale, 1e-9))
+                    eye = g_center + cam_dist * np.asarray(rot[2], dtype=np.float64)
+                    sidecar_panels.append({
+                        "name": label,
+                        "box": [int(inner[0]), int(inner[1]), int(inner[2]), int(inner[3])],
+                        "eye": eye.tolist(),
+                        "target": g_center.tolist(),
+                        "ortho_scale": ortho_scale,
+                        "shows": list(shows),
+                    })
+                written = _write_sheet_sidecar(png_path, (width, height), meshes_map, sidecar_panels)
+                if written is not None:
+                    camera_sidecar_path = str(written)
+        except Exception:
+            camera_sidecar_path = None
+
     return {
         "png_path": str(png_path),
+        "camera_sidecar_path": camera_sidecar_path,
         "width": width,
         "height": height,
         "has_cad_overlay": cad is not None,
@@ -2016,9 +2492,9 @@ def submit_cad_result(
         job_dir / "work" / "scan_canonical.stl",
         job_dir / "work" / "scan_clean.stl",
         out_dir / "edited_part_mm.stl",
-        out_dir / "print_ready_cad_mm.stl",
         out_dir / "stitched_full_360_mm.stl",
         out_dir / "calibrated_part_mm.stl",
+        out_dir / "print_ready_cad_mm.stl",
     ):
         if cand.is_file() and cand.stat().st_size > 0:
             eval_scan = cand
@@ -2156,6 +2632,7 @@ def submit_cad_result(
 TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "inspect_scan_mesh": inspect_scan_mesh,
     "slice_cross_sections": slice_cross_sections,
+    "raycast_surface_profile": raycast_surface_profile,
     "detect_primitive_features": detect_primitive_features,
     "compare_cad_to_scan": compare_cad_to_scan,
     "qa_printability": qa_printability,
@@ -2181,7 +2658,7 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
     },
     {
         "name": "slice_cross_sections",
-        "description": "Slice planar 2D cross-sections along X, Y, or Z to measure exact contour bounds, areas, perimeters, and circular bore/boss diameters in mm.",
+        "description": "Slice planar 2D cross-sections along X, Y, or Z to measure exact contour bounds, RDP-simplified 2D polygons, wall thickness, non-circular slots, areas, perimeters, and circular bore/boss diameters in mm.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2193,6 +2670,23 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                     "description": "Optional explicit slice coordinates along the chosen axis (mm).",
                 },
                 "num_slices": {"type": "integer", "minimum": 1, "maximum": 25, "default": 5},
+                "include_polygons": {"type": "boolean", "default": True},
+                "max_polygon_vertices": {"type": "integer", "minimum": 3, "maximum": 128, "default": 24},
+            },
+            "required": ["mesh_path"],
+        },
+    },
+    {
+        "name": "raycast_surface_profile",
+        "description": "Cast orthographic rays along X, Y, or Z across a profile line (or single UV point) to sample exact surface heights, step depths, and wall spans in mm.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to mesh file."},
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "default": "z"},
+                "u_mm": {"type": "number", "description": "Optional fixed coordinate along first perpendicular axis (mm)."},
+                "v_mm": {"type": "number", "description": "Optional fixed coordinate along second perpendicular axis (mm)."},
+                "num_samples": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
             },
             "required": ["mesh_path"],
         },
@@ -2224,6 +2718,17 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                     "maximum": 20.0,
                     "default": 1.0,
                     "description": "Uniform output scale factor requested for the CAD part (e.g. 0.5 for 50% size).",
+                },
+                "edit_zones": {
+                    "type": "array",
+                    "description": "Optional 3D bounding boxes [{'min_xyz': [x,y,z], 'max_xyz': [x,y,z]}] to measure outside-zone preservation.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "min_xyz": {"type": "array", "items": {"type": "number"}},
+                            "max_xyz": {"type": "array", "items": {"type": "number"}},
+                        },
+                    },
                 },
             },
             "required": ["scan_path", "cad_path"],
