@@ -1078,3 +1078,228 @@ def test_clean_blurry_tracks_poses_and_cleanup_scan_recaptures_and_retries(
         finally:
             hub.auto_scans.pop(sid, None)
             shutil.rmtree(sdir, ignore_errors=True)
+
+
+def test_rig_http_hardening_retries_and_busy_suppression(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify no-keepalive client, _wait_until_idle transient retries, move retry vs 409, and busy polling suppression."""
+    import httpx
+    from backend.rig_controller import RigNotHomedError
+
+    async def _run() -> None:
+        # 1. _get_client disables keep-alive pooling for ESP32 single-shot WebServer
+        rig = RigController()
+        client = rig._get_client()
+        try:
+            pool_limits = client._transport._pool._max_keepalive_connections  # type: ignore[attr-defined]
+            assert pool_limits == 0
+        finally:
+            await rig._close_client()
+
+        # 2. _wait_until_idle survives transient ReadTimeout("") and RemoteProtocolError("")
+        rig = RigController()
+        rig.connected = True
+        rig.is_simulated = False
+        rig.url = "http://orbitscan-rig.local"
+        rig.saved_url = rig.url
+        rig.busy = True
+
+        idle_calls = 0
+
+        class _FlakyIdleClient:
+            async def get(self, url: str, headers: Any = None, timeout: float = 5.0) -> httpx.Response:
+                nonlocal idle_calls
+                idle_calls += 1
+                if idle_calls == 1:
+                    raise httpx.ReadTimeout("")
+                if idle_calls == 2:
+                    raise httpx.RemoteProtocolError("")
+                return httpx.Response(
+                    200,
+                    json={"online": True, "busy": False, "turntable_deg": 15.0, "arm_deg": 20.0},
+                    request=httpx.Request("GET", url),
+                )
+
+        await rig._wait_until_idle(_FlakyIdleClient(), timeout_s=5.0)  # type: ignore[arg-type]
+        assert idle_calls == 3
+        assert rig.busy is False
+        assert rig.turntable_deg == 15.0
+
+        # 3. _wait_until_idle raises descriptive non-empty RuntimeError after consecutive timeouts
+        rig.busy = True
+        fail_calls = 0
+
+        class _DeadIdleClient:
+            async def get(self, url: str, headers: Any = None, timeout: float = 5.0) -> httpx.Response:
+                nonlocal fail_calls
+                fail_calls += 1
+                raise httpx.ReadTimeout("")
+
+        with pytest.raises(RuntimeError) as exc_info:
+            await rig._wait_until_idle(_DeadIdleClient(), timeout_s=5.0, max_consecutive_errors=3)  # type: ignore[arg-type]
+        assert fail_calls == 3
+        err_msg = str(exc_info.value)
+        assert "ReadTimeout" in err_msg and err_msg.strip() != ""
+
+        # 4. move() retries transient ReadTimeout("") on POST /move and succeeds,
+        #    while HTTP 409 immediately raises RigNotHomedError on attempt 1 (zero retries).
+        rig.busy = False
+        rig.elev_mode = "stepper"
+        rig.arm_homed = True
+        post_calls = 0
+
+        class _FlakyMoveClient:
+            is_closed = False
+
+            async def post(self, url: str, json: Any = None, headers: Any = None, timeout: float = 10.0) -> httpx.Response:
+                nonlocal post_calls
+                post_calls += 1
+                if post_calls == 1:
+                    raise httpx.ReadTimeout("")
+                return httpx.Response(
+                    200,
+                    json={"online": True, "busy": False, "turntable_deg": 30.0, "arm_deg": 20.0, "arm_homed": True},
+                    request=httpx.Request("POST", url),
+                )
+
+            async def get(self, url: str, headers: Any = None, timeout: float = 5.0) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={"online": True, "busy": False, "turntable_deg": 30.0, "arm_deg": 20.0},
+                    request=httpx.Request("GET", url),
+                )
+
+        rig._client = _FlakyMoveClient()  # type: ignore[assignment]
+        st = await rig.move(turntable_deg=30.0)
+        assert post_calls == 2
+        assert st["turntable_deg"] == 30.0
+
+        conflict_calls = 0
+
+        class _ConflictMoveClient:
+            is_closed = False
+
+            async def post(self, url: str, json: Any = None, headers: Any = None, timeout: float = 10.0) -> httpx.Response:
+                nonlocal conflict_calls
+                conflict_calls += 1
+                return httpx.Response(409, json={"error": "Not homed"}, request=httpx.Request("POST", url))
+
+        rig._client = _ConflictMoveClient()  # type: ignore[assignment]
+        with pytest.raises(RigNotHomedError):
+            await rig.move(arm_deg=30.0)
+        assert conflict_calls == 1
+        assert rig.arm_homed is False
+
+        # 5. poll_once() and set_display() skip HTTP calls while rig.busy is True
+        rig.busy = True
+        rig.display_detected = True
+        busy_http_calls = 0
+
+        class _NoTouchClient:
+            is_closed = False
+
+            async def get(self, *args: Any, **kwargs: Any) -> httpx.Response:
+                nonlocal busy_http_calls
+                busy_http_calls += 1
+                raise AssertionError("poll_once must not call ESP32 while busy")
+
+            async def post(self, *args: Any, **kwargs: Any) -> httpx.Response:
+                nonlocal busy_http_calls
+                busy_http_calls += 1
+                raise AssertionError("set_display must not call ESP32 while busy")
+
+        rig._client = _NoTouchClient()  # type: ignore[assignment]
+        assert await rig.poll_once() is None
+        assert await rig.set_display("Ring 1/4", "Moving") is False
+        assert busy_http_calls == 0
+
+    asyncio.run(_run())
+
+
+def test_autoscan_loop_formats_empty_timeout_exception_and_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Empty-string httpx.ReadTimeout('') must never produce `Auto-Scan error: ""` and must log traceback."""
+    import logging
+    import httpx
+
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(hub, "connected_devices", lambda sid=None: [{"id": "iphone-1"}])
+
+    prev_rig = (
+        hub.rig.connected,
+        hub.rig.is_simulated,
+        hub.rig.elev_mode,
+        hub.rig.arm_homed,
+        hub.rig._stop_requested,
+        hub.rig.turntable_deg,
+        hub.rig.arm_deg,
+    )
+    try:
+        hub.rig.connected = True
+        hub.rig.is_simulated = False
+        hub.rig.elev_mode = "servo"
+        hub.rig.arm_homed = True
+        hub.rig._stop_requested = False
+        hub.rig.turntable_deg = 0.0
+        hub.rig.arm_deg = 20.0
+
+        async def _timeout_move(**kwargs: Any) -> Dict[str, Any]:
+            raise httpx.ReadTimeout("")
+
+        async def _noop_stop(attempts: int = 3, session_id: Any = None) -> Dict[str, Any]:
+            return hub.rig.status_dict()
+
+        async def _noop_broadcast(sid: str, msg: Dict[str, Any], roles: Any = None) -> None:
+            return None
+
+        monkeypatch.setattr(hub.rig, "move", _timeout_move)
+        monkeypatch.setattr(hub, "emergency_stop_rig", _noop_stop)
+        monkeypatch.setattr(hub, "broadcast", _noop_broadcast)
+
+        with TestClient(app) as client:
+            sid = client.post("/api/sessions", json={"name": "Empty Err Format Test"}).json()["id"]
+            sdir = tmp_path / sid
+            try:
+                hub.auto_scans[sid] = {
+                    "status": "running",
+                    "stop_requested": False,
+                    "completed_shots": 0,
+                    "captured_photos": 0,
+                }
+                with caplog.at_level(logging.ERROR, logger=server.logger.name):
+                    asyncio.run(
+                        server._run_auto_scan_loop(
+                            session_id=sid,
+                            elevation_angles=[20.0],
+                            shots_per_ring=4,
+                            settle_ms=0,
+                            upload_timeout_s=1.0,
+                            auto_reconstruct=False,
+                            recon_detail="full",
+                            dry_run=True,
+                        )
+                    )
+                st = hub.auto_scans[sid]
+                assert st["status"] == "failed"
+                assert "ReadTimeout" in (st.get("error") or "")
+                assert "ReadTimeout" in (st.get("message") or "")
+                assert not (st.get("message") or "").rstrip().endswith(":")
+                assert any(
+                    rec.levelname == "ERROR" and "ReadTimeout" in rec.getMessage() and rec.exc_info is not None
+                    for rec in caplog.records
+                )
+            finally:
+                hub.auto_scans.pop(sid, None)
+                shutil.rmtree(sdir, ignore_errors=True)
+    finally:
+        (
+            hub.rig.connected,
+            hub.rig.is_simulated,
+            hub.rig.elev_mode,
+            hub.rig.arm_homed,
+            hub.rig._stop_requested,
+            hub.rig.turntable_deg,
+            hub.rig.arm_deg,
+        ) = prev_rig

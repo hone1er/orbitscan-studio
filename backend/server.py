@@ -153,6 +153,14 @@ from backend.vision_pipeline import (
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 logger = logging.getLogger(__name__)
+
+
+def _format_autoscan_exc(exc: BaseException) -> str:
+    msg = str(exc).strip()
+    name = type(exc).__name__
+    if not msg:
+        return name
+    return msg if name in msg else f"{name}: {msg}"
 _safe_inline_artifact_response = safe_inline_artifact_response
 SCANS_DIR = ROOT_DIR / "scans"
 CALIBRATIONS_DIR = ROOT_DIR / "calibrations"
@@ -663,7 +671,7 @@ class HubState:
                 if not alerted:
                     alerted = True
                     # Warn operator on the FIRST failure (~1.8 s) rather than waiting 15 s (R3 Item 11)
-                    await self._broadcast_stop_failure(str(exc), session_id)
+                    await self._broadcast_stop_failure(_format_autoscan_exc(exc), session_id)
                 if idx + 1 < attempts:
                     await asyncio.sleep(0.15)
         assert last_exc is not None
@@ -6570,19 +6578,23 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
+        err_text = _format_autoscan_exc(exc)
+        logger.exception("Manual-arm Auto-Scan failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
         state["next_suggested_deg"] = None
-        state["error"] = str(exc)
-        state["message"] = f"Auto-Scan error: {exc}"
+        state["error"] = err_text
+        state["message"] = f"Auto-Scan error: {err_text}"
         try:
             await hub.emergency_stop_rig(attempts=3, session_id=session_id)
         except Exception as stop_exc:
+            stop_text = _format_autoscan_exc(stop_exc)
+            logger.exception("Emergency stop failed after manual-arm Auto-Scan error for %s: %s", session_id, stop_text)
             state["stop_failed"] = True
-            state["stop_error"] = str(stop_exc)
+            state["stop_error"] = stop_text
             state["status"] = "stop_failed"
-            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_text}"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
-            await hub._broadcast_stop_failure(str(stop_exc), session_id)
+            await hub._broadcast_stop_failure(stop_text, session_id)
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
         await push()
     finally:
@@ -6750,18 +6762,22 @@ async def _run_auto_scan_loop(
                     },
                 )
     except Exception as exc:
+        err_text = _format_autoscan_exc(exc)
+        logger.exception("Auto-Scan failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
-        state["error"] = str(exc)
-        state["message"] = f"Auto-Scan error: {exc}"
+        state["error"] = err_text
+        state["message"] = f"Auto-Scan error: {err_text}"
         try:
             await hub.emergency_stop_rig(attempts=3)
         except Exception as stop_exc:
+            stop_text = _format_autoscan_exc(stop_exc)
+            logger.exception("Emergency stop failed after Auto-Scan error for %s: %s", session_id, stop_text)
             state["stop_failed"] = True
-            state["stop_error"] = str(stop_exc)
+            state["stop_error"] = stop_text
             state["status"] = "stop_failed"
-            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_text}"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
-            await hub._broadcast_stop_failure(str(stop_exc), session_id)
+            await hub._broadcast_stop_failure(stop_text, session_id)
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
         await push()
     finally:
@@ -7113,18 +7129,22 @@ async def _run_cleanup_scan_loop(
                     },
                 )
     except Exception as exc:
+        err_text = _format_autoscan_exc(exc)
+        logger.exception("Clean-Up Scan failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
-        state["error"] = str(exc)
-        state["message"] = f"Clean-Up Scan error: {exc}"
+        state["error"] = err_text
+        state["message"] = f"Clean-Up Scan error: {err_text}"
         try:
             await hub.emergency_stop_rig(attempts=3, session_id=session_id)
         except Exception as stop_exc:
+            stop_text = _format_autoscan_exc(stop_exc)
+            logger.exception("Emergency stop failed after Clean-Up Scan error for %s: %s", session_id, stop_text)
             state["stop_failed"] = True
-            state["stop_error"] = str(stop_exc)
+            state["stop_error"] = stop_text
             state["status"] = "stop_failed"
-            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_text}"
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
-            await hub._broadcast_stop_failure(str(stop_exc), session_id)
+            await hub._broadcast_stop_failure(stop_text, session_id)
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
         await push()
 

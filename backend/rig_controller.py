@@ -20,6 +20,7 @@ import asyncio
 from datetime import datetime
 import ipaddress
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -36,6 +37,16 @@ import httpx
 
 from backend.security import get_rig_token, validate_outbound_url
 from backend.tls_certs import detect_lan_ip
+
+logger = logging.getLogger(__name__)
+
+
+def _format_exc_detail(exc: BaseException) -> str:
+    msg = str(exc).strip()
+    name = type(exc).__name__
+    if not msg:
+        return name
+    return msg if name in msg else f"{name}: {msg}"
 
 
 def _now_iso() -> str:
@@ -159,6 +170,7 @@ class RigController:
         self._client: Optional[httpx.AsyncClient] = None
         self._motion_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
         self._stop_requested: bool = False
+        self._display_in_flight: bool = False
         self._monitor_task: Optional[asyncio.Task] = None
         self._button_listeners: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
         self._status_listeners: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
@@ -313,7 +325,8 @@ class RigController:
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=10.0)
+            limits = httpx.Limits(max_connections=8, max_keepalive_connections=0)
+            self._client = httpx.AsyncClient(timeout=10.0, limits=limits)
         return self._client
 
     async def _close_client(self) -> None:
@@ -1047,6 +1060,8 @@ class RigController:
         """Poll connected real ESP32 `/status` for health telemetry and pending physical button presses."""
         if not self.connected or not self.url or self.is_simulated:
             return None
+        if self.busy or self._get_lock().locked():
+            return None
         try:
             client = self._get_client()
             t0 = time.perf_counter()
@@ -1075,7 +1090,7 @@ class RigController:
                 if not deduped:
                     return event
         except Exception as exc:
-            self.last_error = f"Rig poll error: {exc}"
+            self.last_error = f"Rig poll error: {_format_exc_detail(exc)}"
         return None
 
     def start_monitor(
@@ -1330,6 +1345,8 @@ class RigController:
         """
         if not self.connected or not self.url or self.is_simulated or not self.display_detected:
             return False
+        if self.busy or self._display_in_flight:
+            return False
         clean1 = self._sanitize_display_line(line1)
         clean2 = self._sanitize_display_line(line2)
         try:
@@ -1345,6 +1362,7 @@ class RigController:
             "backlight": bool(backlight),
             "ttl_s": round(ttl_val, 2),
         }
+        self._display_in_flight = True
         try:
             client = self._get_client()
             resp = await client.post(
@@ -1365,18 +1383,86 @@ class RigController:
             return True
         except Exception:
             return False
+        finally:
+            self._display_in_flight = False
 
-    async def _wait_until_idle(self, client: httpx.AsyncClient, timeout_s: float = 90.0) -> None:
+    async def _post_motion_with_retry(
+        self,
+        client: httpx.AsyncClient,
+        endpoint: str,
+        payload: Dict[str, Any],
+        *,
+        timeout_s: float = 10.0,
+        max_attempts: int = 3,
+    ) -> httpx.Response:
+        """POST an idempotent motion command (`/move` absolute or `/home`) with transient transport retries.
+
+        Returns immediately on any HTTP response so `409 RigNotHomedError` and `4xx`/`5xx` are never retried.
+        """
+        attempts = max(1, int(max_attempts))
+        for attempt in range(1, attempts + 1):
+            if self._stop_requested:
+                raise RuntimeError("Rig motion aborted because an emergency stop was requested.")
+            try:
+                return await client.post(
+                    f"{self.url}{endpoint}",
+                    json=payload,
+                    headers=self._headers(self.url),
+                    timeout=timeout_s,
+                )
+            except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
+                detail = _format_exc_detail(exc)
+                logger.warning(
+                    "Transient ESP32 error on POST %s (attempt %d/%d): %s",
+                    endpoint,
+                    attempt,
+                    attempts,
+                    detail,
+                )
+                if attempt < attempts and not self._stop_requested:
+                    await asyncio.sleep(0.25 * attempt)
+                    continue
+                raise RuntimeError(
+                    f"ESP32 rig communication failed on POST {endpoint} after {attempts} attempts ({detail})"
+                ) from exc
+        raise RuntimeError(f"ESP32 rig communication failed on POST {endpoint}")
+
+    async def _wait_until_idle(
+        self,
+        client: httpx.AsyncClient,
+        timeout_s: float = 90.0,
+        max_consecutive_errors: int = 6,
+    ) -> None:
         """Poll ESP32 GET /status cooperatively while non-blocking motion finishes (keeps /stop instant!)."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
+        consecutive_errors = 0
         while self.busy and not self._stop_requested and loop.time() < deadline:
             await asyncio.sleep(0.05)
             if self._stop_requested or not self.connected or not self.url:
                 break
-            resp = await client.get(f"{self.url}/status", headers=self._headers(), timeout=5.0)
-            resp.raise_for_status()
-            self._apply_remote_status(resp.json())
+            try:
+                resp = await client.get(f"{self.url}/status", headers=self._headers(), timeout=5.0)
+                resp.raise_for_status()
+                self._apply_remote_status(resp.json())
+                consecutive_errors = 0
+            except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
+                consecutive_errors += 1
+                detail = _format_exc_detail(exc)
+                logger.warning(
+                    "Transient ESP32 status poll error while waiting for motion (%d/%d): %s",
+                    consecutive_errors,
+                    max_consecutive_errors,
+                    detail,
+                )
+                if consecutive_errors >= max_consecutive_errors or loop.time() >= deadline:
+                    raise RuntimeError(
+                        f"Lost connection to ESP32 rig while waiting for motion to finish after "
+                        f"{consecutive_errors} retries ({detail})"
+                    ) from exc
+                await asyncio.sleep(min(0.25, 0.1 * consecutive_errors))
+                if self._stop_requested:
+                    break
         if self.busy and not self._stop_requested:
             raise TimeoutError(f"ESP32 rig still busy after {timeout_s:.0f}s")
 
@@ -1415,11 +1501,12 @@ class RigController:
                 delta_deg = abs(float(turntable_deg) - self.turntable_deg) if turntable_deg is not None else 0.0
                 move_timeout = max(45.0, min(120.0, delta_deg / 6.0 + 20.0))
                 client = self._get_client()
-                resp = await client.post(
-                    f"{self.url}/move",
-                    json=payload,
-                    headers=self._headers(),
-                    timeout=10.0,
+                resp = await self._post_motion_with_retry(
+                    client,
+                    "/move",
+                    payload,
+                    timeout_s=10.0,
+                    max_attempts=3,
                 )
                 if resp.status_code == 409:
                     self.arm_homed = False
@@ -1497,7 +1584,13 @@ class RigController:
                     return self.status_dict()
 
                 client = self._get_client()
-                resp = await client.post(f"{self.url}/home", json={}, headers=self._headers(self.url), timeout=10.0)
+                resp = await self._post_motion_with_retry(
+                    client,
+                    "/home",
+                    {},
+                    timeout_s=10.0,
+                    max_attempts=3,
+                )
                 resp.raise_for_status()
                 self._apply_remote_status(resp.json())
                 await self._wait_until_idle(client)
@@ -1531,5 +1624,5 @@ class RigController:
             self.last_error = None
             return self.status_dict()
         except Exception as exc:
-            self.last_error = f"ESP32 emergency stop failed: {exc}"
+            self.last_error = f"ESP32 emergency stop failed: {_format_exc_detail(exc)}"
             raise RuntimeError(self.last_error) from exc
