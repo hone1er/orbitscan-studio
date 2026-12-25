@@ -249,6 +249,7 @@ def _maybe_build_and_write_job_spec(
     analysis: Optional[Dict[str, Any]] = None,
     output_scale: float = 1.0,
     scale_confirmed: bool = False,
+    scale_calibrated: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Lazily invoke Track 4B `backend.cad_agent.spec_builder.build_and_write_job_spec`."""
     try:
@@ -261,6 +262,7 @@ def _maybe_build_and_write_job_spec(
             job_dir=job_dir,
             run_dir=job_dir / "run",
             scan_id=scan_id,
+            canonical_mesh_path=mesh_path,
             mesh_path=mesh_path,
             scan_mesh=mesh_path,
             canonical_stl=mesh_path,
@@ -274,6 +276,7 @@ def _maybe_build_and_write_job_spec(
             analysis=analysis,
             output_scale=output_scale,
             scale_confirmed=scale_confirmed,
+            scale_calibrated=scale_calibrated,
             prefix="rebuilt_cad_mm",
         )
         return res if isinstance(res, dict) else {"ok": True}
@@ -295,6 +298,12 @@ def _maybe_evaluate_meshkit_promotion_gate(
         fn = getattr(mod, "evaluate_meshkit_promotion_gate", None)
         if not callable(fn):
             return None
+        raw_spec = job_dir / "spec.json"
+        spec_path: Optional[Path] = (
+            ensure_within_dir(job_dir, raw_spec)
+            if (not raw_spec.is_symlink() and raw_spec.is_file())
+            else None
+        )
         res = _call_with_supported_kwargs(
             fn,
             rebuilt_stl,
@@ -302,6 +311,9 @@ def _maybe_evaluate_meshkit_promotion_gate(
             run_dir=job_dir / "run",
             eval_scan=eval_scan,
             scan_mesh=eval_scan,
+            spec_path=spec_path,
+            cad_context=job.get("cad_context"),
+            output_scale=float(job.get("output_scale") or 1.0),
             job=job,
             enable_bambu_slice=bool(enable_bambu_slice),
         )
@@ -326,6 +338,8 @@ def _maybe_build_direct_cad_tool_bundle(
             return None, None
         res = _call_with_supported_kwargs(
             fn,
+            canonical_mesh_path=eval_scan,
+            work_dir=job_dir,
             job_dir=job_dir,
             eval_scan=eval_scan,
             scan_mesh=eval_scan,
@@ -336,6 +350,8 @@ def _maybe_build_direct_cad_tool_bundle(
         if isinstance(res, dict):
             return res.get("tool_executor"), res.get("tool_schemas")
         if isinstance(res, (tuple, list)) and len(res) >= 2:
+            if isinstance(res[0], list) and callable(res[1]):
+                return res[1], res[0]
             return res[0], res[1]
         return None, None
     except Exception:
@@ -361,12 +377,25 @@ async def _maybe_run_isolated_vlm_review(
         fn = getattr(mod, "run_isolated_vlm_review", None)
         if not callable(fn):
             return None
+        image_paths = [
+            p for p in (cad_views_png, cmp_png)
+            if p is not None and not p.is_symlink() and p.is_file()
+        ]
+        metrics_summary = {
+            "deviation": job.get("deviation"),
+            "qa": job.get("qa") or job.get("printability"),
+            "preflight_gate": job.get("preflight_gate"),
+        }
+        revision_instructions = str(job.get("revision_instructions") or "")
         kwargs = {
             "job_dir": job_dir,
             "run_dir": job_dir / "run",
             "rebuilt_stl": rebuilt_stl,
             "eval_scan": eval_scan,
             "scan_mesh": eval_scan,
+            "image_paths": image_paths,
+            "metrics_summary": metrics_summary,
+            "revision_instructions": revision_instructions,
             "cad_views_png": cad_views_png,
             "comparison_png": cmp_png,
             "cmp_png": cmp_png,
@@ -631,6 +660,7 @@ def _run_deterministic_analysis_sync(
             analysis=bundle,
             output_scale=output_scale,
             scale_confirmed=scale_confirmed,
+            scale_calibrated=scale_calibrated,
         )
 
     handoff_md = _render_handoff_markdown(
@@ -1415,9 +1445,11 @@ async def _finalize_rebuilt_cad_job(
     preflight_blocking: list[str] = []
     if isinstance(preflight_gate, dict):
         job["preflight_gate"] = preflight_gate
-        if preflight_gate.get("ok") is False:
+        if preflight_gate.get("passed") is False or preflight_gate.get("ok") is False:
             preflight_passed = False
-            preflight_blocking = [str(x) for x in (preflight_gate.get("blocking") or [])]
+            preflight_blocking = [
+                str(x) for x in (preflight_gate.get("blocking") or preflight_gate.get("reasons") or [])
+            ]
             job["log"].append(
                 f"MeshKit qa_preflight promotion gate blocked promotion: {'; '.join(preflight_blocking) or 'preflight failed'}"
             )
@@ -3530,7 +3562,7 @@ async def _run_cad_agent_job(
         if isinstance(vlm_res, dict):
             job["vlm_review"] = vlm_res
             vlm_verdict = str(vlm_res.get("verdict") or "").strip().lower()
-            vlm_findings = vlm_res.get("findings") or []
+            vlm_findings = vlm_res.get("blocking_or_major_defects") or vlm_res.get("findings") or []
             job["log"].append(
                 f"Isolated VLM review verdict={vlm_verdict or 'unknown'} ({len(vlm_findings)} finding(s))."
             )

@@ -326,10 +326,14 @@ def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monk
 
     fake_spec_mod = types.ModuleType("backend.cad_agent.spec_builder")
 
-    def fake_build_spec(**kwargs):
-        spec_calls.append(kwargs)
-        (Path(kwargs["job_dir"]) / "spec.json").write_text(json.dumps({"prefix": "rebuilt_cad_mm"}), encoding="utf-8")
-        (Path(kwargs["job_dir"]) / "run").mkdir(parents=True, exist_ok=True)
+    def fake_build_spec(*, job_dir, canonical_mesh_path, scale_calibrated=False, **_rest):
+        spec_calls.append({
+            "job_dir": job_dir,
+            "canonical_mesh_path": canonical_mesh_path,
+            "scale_calibrated": scale_calibrated,
+        })
+        (Path(job_dir) / "spec.json").write_text(json.dumps({"prefix": "rebuilt_cad_mm"}), encoding="utf-8")
+        (Path(job_dir) / "run").mkdir(parents=True, exist_ok=True)
         return {"ok": True}
 
     fake_spec_mod.build_and_write_job_spec = fake_build_spec  # type: ignore[attr-defined]
@@ -356,6 +360,8 @@ def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monk
     assert Path(seen_mesh_paths[0]).name == "scan_canonical.stl"
     assert (job_dir / "spec.json").is_file()
     assert len(spec_calls) == 1
+    assert Path(spec_calls[0]["canonical_mesh_path"]).name == "scan_canonical.stl"
+    assert spec_calls[0]["scale_calibrated"] is True
 
     # Test Track 4A canonical photo sheet path: build_scan_photo_sheet is 2-arg alias for render_scan_photo_sheet!
     import backend.cad_vision as cv_mod
@@ -451,13 +457,20 @@ def test_direct_tool_loop_vlm_retry_preflight_gate_and_revision_edit_zones(
     )
     assert out_legacy == "legacy_ok"
 
-    # 2) Preflight promotion gate blocking promotion when ok=False & passing enable_bambu_slice
+    # 2) Preflight promotion gate blocking promotion when passed=False (exact 4B schema) & forwarding spec_path/cad_context/output_scale
     gate_calls: List[Dict[str, Any]] = []
     fake_spec_mod = types.ModuleType("backend.cad_agent.spec_builder")
+    spec_json_file = job_dir / "spec.json"
+    spec_json_file.write_text(json.dumps({"prefix": "rebuilt_cad_mm"}), encoding="utf-8")
 
-    def fake_eval_gate(rebuilt_stl, **kwargs):
-        gate_calls.append(kwargs)
-        return {"ok": False, "blocking": ["thin wall 0.4 mm < 0.8 mm"]}
+    def fake_eval_gate(rebuilt_stl, *, spec_path=None, cad_context=None, output_scale=1.0, enable_bambu_slice=False, **_rest):
+        gate_calls.append({
+            "spec_path": spec_path,
+            "cad_context": cad_context,
+            "output_scale": output_scale,
+            "enable_bambu_slice": enable_bambu_slice,
+        })
+        return {"passed": False, "blocking": ["thin wall 0.4 mm < 0.8 mm"]}
 
     fake_spec_mod.evaluate_meshkit_promotion_gate = fake_eval_gate  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "backend.cad_agent.spec_builder", fake_spec_mod)
@@ -468,6 +481,8 @@ def test_direct_tool_loop_vlm_retry_preflight_gate_and_revision_edit_zones(
         "scan_id": "scan_direct",
         "part_name": "Box",
         "cad_adapter": "solidcraft",
+        "cad_context": {"rebuild_goal": "exact_replica"},
+        "output_scale": 1.0,
         "enable_bambu_slice": True,
         "require_review": False,
         "artifacts": [],
@@ -489,21 +504,33 @@ def test_direct_tool_loop_vlm_retry_preflight_gate_and_revision_edit_zones(
         )
     )
     assert gate_calls and gate_calls[0]["enable_bambu_slice"] is True
+    assert gate_calls[0]["spec_path"] == spec_json_file.resolve()
+    assert gate_calls[0]["cad_context"] == {"rebuild_goal": "exact_replica"}
+    assert gate_calls[0]["output_scale"] == pytest.approx(1.0)
     assert fin_job["promoted"] is False
     assert fin_job["status"] == "failed"
     assert "thin wall" in fin_job["error"]
 
-    # 3) Revision ranking via outside_edit_zones_p99_mm + max_tool_rounds=4 + no_gain_streak escalation
-    fake_spec_mod.evaluate_meshkit_promotion_gate = lambda *_a, **_kw: {"ok": True, "blocking": []}  # type: ignore[attr-defined]
+    # 3) Revision ranking via outside_edit_zones_p99_mm + max_tool_rounds=4 + exact 4B (specs, executor) tuple order
+    fake_spec_mod.evaluate_meshkit_promotion_gate = lambda *_a, **_kw: {"passed": True, "blocking": []}  # type: ignore[attr-defined]
 
     import backend.cad_agent.providers as providers_mod
 
-    monkeypatch.setattr(
-        providers_mod,
-        "build_direct_cad_tool_bundle",
-        lambda **_kw: (lambda n, a: {"ok": True}, [{"name": "inspect_scan_mesh"}]),
-        raising=False,
+    bundle_calls: List[Dict[str, Any]] = []
+
+    def fake_4b_tool_bundle(*, canonical_mesh_path, work_dir):
+        bundle_calls.append({"canonical_mesh_path": canonical_mesh_path, "work_dir": work_dir})
+        # Exact 4B tuple order: (specs, _tool_executor)
+        return ([{"name": "inspect_scan_mesh"}], lambda n, a: {"ok": True})
+
+    monkeypatch.setattr(providers_mod, "build_direct_cad_tool_bundle", fake_4b_tool_bundle, raising=False)
+    exec_fn, specs_list = runners._maybe_build_direct_cad_tool_bundle(
+        job_dir=job_dir, eval_scan=raw_stl, cad_adapter="solidcraft"
     )
+    assert callable(exec_fn)
+    assert specs_list == [{"name": "inspect_scan_mesh"}]
+    assert bundle_calls[-1]["canonical_mesh_path"] == raw_stl
+    assert bundle_calls[-1]["work_dir"] == job_dir
     rev_tool_rounds: List[int] = []
     rev_call_idx = {"n": 0}
 
@@ -580,24 +607,29 @@ def test_direct_tool_loop_vlm_retry_preflight_gate_and_revision_edit_zones(
     finally:
         runners._JOBS.pop("cad_rev1", None)
 
-    # 4) Isolated VLM review helper executes cleanly and triggers at most 1 retry in direct AI run
+    # 4) Isolated VLM review helper forwards exact 4B image_paths/metrics_summary/revision_instructions
     vlm_calls: List[Dict[str, Any]] = []
     fake_vlm_mod = types.ModuleType("backend.cad_agent.vlm_judge")
+    dummy_views = job_dir / "rebuilt_cad_mm_views.png"
+    dummy_views.write_bytes(b"\x89PNG\r\n\x1a\nfake")
 
-    async def fake_vlm_review(**kwargs):
-        vlm_calls.append(kwargs)
-        if len(vlm_calls) == 1:
-            return {"verdict": "fail", "findings": ["missing boss on top face"]}
-        return {"verdict": "pass", "findings": []}
+    async def fake_vlm_review(*, image_paths, metrics_summary, revision_instructions="", **_rest):
+        vlm_calls.append({
+            "image_paths": image_paths,
+            "metrics_summary": metrics_summary,
+            "revision_instructions": revision_instructions,
+        })
+        return {"verdict": "fail", "blocking_or_major_defects": ["missing boss on top face"]}
 
     fake_vlm_mod.run_isolated_vlm_review = fake_vlm_review  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "backend.cad_agent.vlm_judge", fake_vlm_mod)
+    fin_job["revision_instructions"] = "keep top boss"
     vlm_out = asyncio.run(
         runners._maybe_run_isolated_vlm_review(
             job_dir=job_dir,
             rebuilt_stl=cand_stl,
             eval_scan=raw_stl,
-            cad_views_png=None,
+            cad_views_png=dummy_views,
             cmp_png=None,
             job=fin_job,
             provider_id="gemini",
@@ -606,7 +638,10 @@ def test_direct_tool_loop_vlm_retry_preflight_gate_and_revision_edit_zones(
             api_key="k",
         )
     )
-    assert vlm_out == {"verdict": "fail", "findings": ["missing boss on top face"]}
+    assert vlm_out == {"verdict": "fail", "blocking_or_major_defects": ["missing boss on top face"]}
+    assert vlm_calls[0]["image_paths"] == [dummy_views]
+    assert vlm_calls[0]["revision_instructions"] == "keep top boss"
+    assert set(vlm_calls[0]["metrics_summary"].keys()) == {"deviation", "qa", "preflight_gate"}
 
     # 5) auth_matrix stays 100% covered (0 missing, 0 orphans)
     total, missing, orphans = auth_matrix.audit_app_route_coverage(server.app)
@@ -663,21 +698,21 @@ def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned
     monkeypatch.setattr(
         providers_mod,
         "build_direct_cad_tool_bundle",
-        lambda **_kw: (lambda n, a: {"ok": True}, [{"name": "inspect_scan_mesh"}]),
+        lambda *, canonical_mesh_path, work_dir: ([{"name": "inspect_scan_mesh"}], lambda n, a: {"ok": True}),
         raising=False,
     )
 
     fake_spec_mod = types.ModuleType("backend.cad_agent.spec_builder")
-    fake_spec_mod.build_and_write_job_spec = lambda **_kw: {"ok": True}  # type: ignore[attr-defined]
-    fake_spec_mod.evaluate_meshkit_promotion_gate = lambda *_a, **_kw: {"ok": True, "blocking": []}  # type: ignore[attr-defined]
+    fake_spec_mod.build_and_write_job_spec = lambda *, job_dir, canonical_mesh_path, scale_calibrated=False, **_r: {"ok": True}  # type: ignore[attr-defined]
+    fake_spec_mod.evaluate_meshkit_promotion_gate = lambda *_a, **_kw: {"passed": True, "blocking": []}  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "backend.cad_agent.spec_builder", fake_spec_mod)
 
     vlm_calls = {"n": 0}
     fake_vlm_mod = types.ModuleType("backend.cad_agent.vlm_judge")
 
-    async def always_fail_vlm(**_kw):
+    async def always_fail_vlm(*, image_paths, metrics_summary, revision_instructions="", **_rest):
         vlm_calls["n"] += 1
-        return {"verdict": "fail", "findings": ["top chamfer too sharp " + ("Z" * 6000)]}
+        return {"verdict": "fail", "blocking_or_major_defects": ["top chamfer too sharp " + ("Z" * 6000)]}
 
     fake_vlm_mod.run_isolated_vlm_review = always_fail_vlm  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "backend.cad_agent.vlm_judge", fake_vlm_mod)
