@@ -254,8 +254,8 @@ def _compute_signed_c2r(
     ref_pts: np.ndarray,
     ref_fidx: np.ndarray,
     ref_tree: cKDTree,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute exact unsigned and signed point-to-triangle distances (`+` proud / `-` recessed)."""
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute exact unsigned/signed point-to-triangle distances (`+` proud / `-` recessed) and ref face indices."""
     cp, d_c2r, fi = _exact_closest_to_mesh(cand_pts, ref_mesh, ref_pts, ref_fidx, ref_tree)
     outward_n = _outward_sampled_normals(ref_mesh, fi)
     diff = cand_pts - cp
@@ -263,7 +263,176 @@ def _compute_signed_c2r(
     signs = np.where(dot >= 0.0, 1.0, -1.0)
     signs = np.where(d_c2r <= 1e-9, 0.0, signs)
     signed = signs * d_c2r
-    return d_c2r, signed
+    return d_c2r, signed, fi
+
+
+def _unit_normals(normals: np.ndarray) -> np.ndarray:
+    arr = np.asarray(normals, dtype=np.float64)
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    return arr / np.maximum(norms, 1e-12)
+
+
+def _local_tangent_plane_rms(pts: np.ndarray, query_indices: np.ndarray, tree: cKDTree, k: int) -> float:
+    """Vectorized RMS orthogonal deviation from local k-NN best-fit tangent plane."""
+    if len(query_indices) == 0 or len(pts) < 4:
+        return 0.0
+    k_eff = max(4, min(int(k), len(pts)))
+    _, nb_idx = tree.query(pts[query_indices], k=k_eff)
+    nb_pts = pts[nb_idx]
+    centered = nb_pts - nb_pts.mean(axis=1, keepdims=True)
+    cov = np.einsum("ijk,ijl->ikl", centered, centered) / float(k_eff)
+    eigvals = np.linalg.eigvalsh(cov)
+    local_rms = np.sqrt(np.maximum(0.0, eigvals[:, 0]))
+    return float(np.sqrt(np.mean(local_rms**2)))
+
+
+def compute_surface_fidelity_metrics(
+    cand_aligned: trimesh.Trimesh,
+    ref_mesh: trimesh.Trimesh,
+    cand_pts: np.ndarray,
+    cand_fidx: np.ndarray,
+    ref_pts: np.ndarray,
+    ref_fidx: np.ndarray,
+    cand_tree: cKDTree,
+    *,
+    c2r_ref_fidx: Optional[np.ndarray] = None,
+    ref_tree: Optional[cKDTree] = None,
+    strict_scale_err_pct: float = 0.0,
+    manifest: Optional[Dict[str, Any]] = None,
+    feature_tol_mm: float = 0.35,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """Compute Wave 3 anti-dimple & CAD-fidelity metrics with bounded chunked proximity & RAM.
+
+    Returns:
+      - `normal_angle_p95_deg`: 95th percentile normal angle (deg) between candidate and reference
+      - `local_dimple_rms_mm`: high-pass local tangent-plane roughness excess on smooth faces
+      - `micro_feature_retention_pct`: % of high-curvature / small-hole / crease ref samples matched
+      - `strict_scale_err_pct`: absolute metric scale error %
+    """
+    r_tree = ref_tree if ref_tree is not None else cKDTree(ref_pts)
+    if c2r_ref_fidx is None:
+        _, _, c2r_ref_fidx = _exact_closest_to_mesh(cand_pts, ref_mesh, ref_pts, ref_fidx, r_tree)
+
+    # 1. Surface normal angle P95 (degrees)
+    cand_face_n = _unit_normals(np.asarray(cand_aligned.face_normals, dtype=np.float64))
+    ref_face_n = _unit_normals(np.asarray(ref_mesh.face_normals, dtype=np.float64))
+    c_n = cand_face_n[np.clip(cand_fidx, 0, len(cand_face_n) - 1)]
+    r_n = ref_face_n[np.clip(c2r_ref_fidx, 0, len(ref_face_n) - 1)]
+    dots = np.sum(c_n * r_n, axis=1)
+    # Handle consistent inverted global winding on uncalibrated meshes without hiding local waves
+    if len(dots) > 0 and float(np.median(dots)) < 0.0:
+        dots = -dots
+    angles_deg = np.degrees(np.arccos(np.clip(dots, -1.0, 1.0)))
+    normal_angle_p95_deg = round(float(np.percentile(angles_deg, 95)), 3) if len(angles_deg) > 0 else 0.0
+    normal_angle_median_deg = round(float(np.percentile(angles_deg, 50)), 3) if len(angles_deg) > 0 else 0.0
+
+    # 2. High-pass local dimple roughness RMS on smooth reference faces (bounded <= 4,000 samples)
+    max_rough = 4_000
+    c_step = max(1, len(cand_pts) // max_rough)
+    r_step = max(1, len(ref_pts) // max_rough)
+    c_sub_pts = cand_pts[::c_step][:max_rough]
+    r_sub_pts = ref_pts[::r_step][:max_rough]
+    r_sub_n = ref_face_n[np.clip(ref_fidx[::r_step][:max_rough], 0, len(ref_face_n) - 1)]
+
+    r_sub_tree = cKDTree(r_sub_pts)
+    c_sub_tree = cKDTree(c_sub_pts)
+
+    k_fit = 16
+    k_smooth = max(k_fit, min(40, len(r_sub_pts)))
+    _, nb_ref = r_sub_tree.query(r_sub_pts, k=k_smooth)
+    cos_ref = np.abs(np.einsum("ik,ijk->ij", r_sub_n, r_sub_n[nb_ref]))
+    # Strictly interior smooth points: all k_smooth (40) ref neighbors lie within ~16 deg,
+    # guaranteeing a k_fit (16) local tangent-plane ball never spills across a 90-deg CAD corner.
+    ref_is_smooth = np.min(cos_ref, axis=1) >= 0.96
+
+    # Exclude points very close to sharp reference creases from smooth-face dimple estimate
+    ref_smooth_idx = np.flatnonzero(ref_is_smooth)
+    if len(ref_smooth_idx) < 20:
+        ref_smooth_idx = np.arange(len(r_sub_pts), dtype=np.int64)
+        ref_is_smooth = np.ones(len(r_sub_pts), dtype=bool)
+
+    _, nearest_r = r_sub_tree.query(c_sub_pts, k=1)
+    c_mapped_ref_n = r_sub_n[nearest_r]
+    k_c_eff = max(4, min(k_fit, len(c_sub_pts)))
+    _, nb_cand = c_sub_tree.query(c_sub_pts, k=k_c_eff)
+    cos_cand_ref = np.abs(np.einsum("ik,ijk->ij", c_mapped_ref_n, c_mapped_ref_n[nb_cand]))
+    cand_smooth_idx = np.flatnonzero(ref_is_smooth[nearest_r] & (np.min(cos_cand_ref, axis=1) >= 0.95))
+    if len(cand_smooth_idx) < 20:
+        cand_smooth_idx = np.arange(len(c_sub_pts), dtype=np.int64)
+
+    ref_smooth_rms = _local_tangent_plane_rms(r_sub_pts, ref_smooth_idx, r_sub_tree, k=k_fit)
+    cand_smooth_rms = _local_tangent_plane_rms(c_sub_pts, cand_smooth_idx, c_sub_tree, k=k_fit)
+    local_dimple_rms_mm = round(max(0.0, cand_smooth_rms - ref_smooth_rms), 4)
+
+    # 3. Micro-feature retention % (high-curvature, small-hole, crease, and manifest hole samples)
+    rng = np.random.default_rng(seed + 19)
+    feature_chunks: List[np.ndarray] = []
+
+    # 3a. Reference crease/tab/step edges (>= 35 deg)
+    try:
+        adj_angles = np.asarray(ref_mesh.face_adjacency_angles, dtype=np.float64)
+        adj_edges = np.asarray(ref_mesh.face_adjacency_edges, dtype=np.int64)
+        crease_edges = adj_edges[adj_angles >= math.radians(35.0)]
+        if len(crease_edges) > 0:
+            p0 = ref_mesh.vertices[crease_edges[:, 0]]
+            p1 = ref_mesh.vertices[crease_edges[:, 1]]
+            lens = np.linalg.norm(p1 - p0, axis=1)
+            valid = lens > 1e-6
+            if np.any(valid):
+                p0, p1, lens = p0[valid], p1[valid], lens[valid]
+                cdf = np.cumsum(lens)
+                cdf /= cdf[-1]
+                n_edge_pts = 1_200
+                e_i = np.clip(np.searchsorted(cdf, rng.random(n_edge_pts), side="right"), 0, len(lens) - 1)
+                t_e = rng.random(n_edge_pts)[:, None]
+                feature_chunks.append(p0[e_i] * (1.0 - t_e) + p1[e_i] * t_e)
+    except Exception:
+        pass
+
+    # 3b. High-curvature / small-hole reference samples (local normal spread > 12 deg)
+    high_curv_mask = np.min(cos_ref, axis=1) < math.cos(math.radians(12.0))
+    if np.any(high_curv_mask):
+        hc_pts = r_sub_pts[high_curv_mask]
+        if len(hc_pts) > 1_200:
+            hc_idx = rng.choice(len(hc_pts), size=1_200, replace=False)
+            hc_pts = hc_pts[hc_idx]
+        feature_chunks.append(hc_pts)
+
+    # 3c. Manifest through-hole cylinder wall samples (strongly captures plugged screw/mounting bores)
+    holes_spec = list((manifest or {}).get("through_holes") or [])
+    if holes_spec:
+        for h in holes_spec:
+            cx, cy = float(h["center_xy_mm"][0]), float(h["center_xy_mm"][1])
+            exp_r = float(h["diameter_mm"]) * 0.5
+            z_lo = float(h.get("z_min_mm", -1e9))
+            z_hi = float(h.get("z_max_mm", 1e9))
+            rad = np.hypot(ref_pts[:, 0] - cx, ref_pts[:, 1] - cy)
+            in_bore = (rad <= exp_r + 0.6) & (ref_pts[:, 2] >= z_lo) & (ref_pts[:, 2] <= z_hi)
+            bore_pts = ref_pts[in_bore]
+            if len(bore_pts) > 0:
+                if len(bore_pts) > 600:
+                    bore_pts = bore_pts[rng.choice(len(bore_pts), size=600, replace=False)]
+                feature_chunks.append(bore_pts)
+
+    if feature_chunks:
+        feat_pts = np.vstack(feature_chunks)
+    else:
+        feat_pts = r_sub_pts[: min(1_500, len(r_sub_pts))]
+
+    _, d_feat, _ = _exact_closest_to_mesh(feat_pts, cand_aligned, cand_pts, cand_fidx, cand_tree)
+    tol = max(1e-6, float(feature_tol_mm))
+    micro_feature_retention_pct = round(float(np.mean(d_feat <= tol) * 100.0), 2) if len(d_feat) > 0 else 100.0
+
+    return {
+        "normal_angle_p95_deg": normal_angle_p95_deg,
+        "normal_angle_median_deg": normal_angle_median_deg,
+        "local_dimple_rms_mm": local_dimple_rms_mm,
+        "micro_feature_retention_pct": micro_feature_retention_pct,
+        "strict_scale_err_pct": round(abs(float(strict_scale_err_pct)), 4),
+        "feature_sample_count": int(len(feat_pts)),
+        "feature_tol_mm": round(tol, 4),
+    }
 
 
 def _evaluate_through_holes(
@@ -452,7 +621,7 @@ def evaluate_candidate_mesh(
     cand_tree = cKDTree(cand_pts_rig)
 
     # 2. Exact point-to-triangle unsigned & signed distances
-    d_c2r, signed_c2r = _compute_signed_c2r(cand_pts_rig, ref, ref_pts, ref_fidx, ref_tree)
+    d_c2r, signed_c2r, c2r_ref_fidx = _compute_signed_c2r(cand_pts_rig, ref, ref_pts, ref_fidx, ref_tree)
     _, d_r2c, _ = _exact_closest_to_mesh(ref_pts, cand_aligned, cand_pts_rig, cand_fidx, cand_tree)
     d_both = np.concatenate([d_c2r, d_r2c])
 
@@ -467,6 +636,23 @@ def evaluate_candidate_mesh(
     # Note: sim3_scale maps candidate -> reference (s * cand ~= ref), so candidate scale vs true is 1/s
     cand_to_true_scale = (1.0 / sim3_scale) if sim3_scale > 1e-9 else 1.0
     scale_drift_pct = abs(cand_to_true_scale - 1.0) * 100.0
+
+    # 2b. Wave 3 anti-dimple & CAD-fidelity metrics
+    fidelity_metrics = compute_surface_fidelity_metrics(
+        cand_aligned,
+        ref,
+        cand_pts_rig,
+        cand_fidx,
+        ref_pts,
+        ref_fidx,
+        cand_tree,
+        c2r_ref_fidx=c2r_ref_fidx,
+        ref_tree=ref_tree,
+        strict_scale_err_pct=scale_drift_pct,
+        manifest=manifest,
+        feature_tol_mm=0.35,
+        seed=seed,
+    )
 
     surface_metrics = {
         "median_mm": round(float(np.percentile(d_both, 50)), 4),
@@ -488,6 +674,10 @@ def evaluate_candidate_mesh(
         "completeness_050mm_pct": round(float(np.mean(d_r2c <= 0.50) * 100.0), 2),
         "estimated_scale_factor": round(float(cand_to_true_scale), 5),
         "scale_drift_pct": round(float(scale_drift_pct), 4),
+        "normal_angle_p95_deg": fidelity_metrics["normal_angle_p95_deg"],
+        "local_dimple_rms_mm": fidelity_metrics["local_dimple_rms_mm"],
+        "micro_feature_retention_pct": fidelity_metrics["micro_feature_retention_pct"],
+        "strict_scale_err_pct": fidelity_metrics["strict_scale_err_pct"],
     }
 
     # 3. Feature metrology: aligned BBox X/Y/Z error, through-holes, sharp edges
@@ -524,6 +714,7 @@ def evaluate_candidate_mesh(
         "fixture_name": str((manifest or {}).get("name") or "custom"),
         "expected_genus": (manifest or {}).get("expected_genus"),
         "surface": surface_metrics,
+        "fidelity": fidelity_metrics,
         "bbox": bbox_metrics,
         "holes": hole_metrics,
         "sharp_edges": edge_metrics,

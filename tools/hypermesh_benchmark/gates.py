@@ -211,6 +211,10 @@ class GateThresholds:
     max_bbox_axis_err_mm: float
     max_hole_diameter_err_mm: float
     max_sharp_edge_p95_mm: float
+    max_normal_angle_p95_deg: float = 18.0
+    max_local_dimple_rms_mm: float = 0.08
+    min_micro_feature_retention_pct: float = 85.0
+    max_strict_scale_err_pct: float = 0.50
     hard_max_scale_drift_pct: float = 1.0
     max_regression_pct: float = 10.0
 
@@ -227,6 +231,10 @@ WAVE1_THRESHOLDS = GateThresholds(
     max_bbox_axis_err_mm=0.50,
     max_hole_diameter_err_mm=0.40,
     max_sharp_edge_p95_mm=0.60,
+    max_normal_angle_p95_deg=18.0,
+    max_local_dimple_rms_mm=0.08,
+    min_micro_feature_retention_pct=85.0,
+    max_strict_scale_err_pct=0.50,
 )
 
 WAVE2_THRESHOLDS = GateThresholds(
@@ -241,6 +249,10 @@ WAVE2_THRESHOLDS = GateThresholds(
     max_bbox_axis_err_mm=0.25,
     max_hole_diameter_err_mm=0.20,
     max_sharp_edge_p95_mm=0.30,
+    max_normal_angle_p95_deg=12.0,
+    max_local_dimple_rms_mm=0.05,
+    min_micro_feature_retention_pct=92.0,
+    max_strict_scale_err_pct=0.50,
 )
 
 GATE_PRESETS: Dict[str, GateThresholds] = {
@@ -445,6 +457,30 @@ def evaluate_release_gate(
             f"Sharp-edge P95 error {float(sharp_p95):.4f} mm > {thresh.wave} limit {thresh.max_sharp_edge_p95_mm:.2f} mm."
         )
 
+    # --- 3b. Wave 3 Anti-Dimple & CAD-Fidelity Gates (when metrics present) ---
+    fidelity = eval_report.get("fidelity") or {}
+    norm_p95 = fidelity.get("normal_angle_p95_deg", surf.get("normal_angle_p95_deg"))
+    dimple_rms = fidelity.get("local_dimple_rms_mm", surf.get("local_dimple_rms_mm"))
+    micro_ret = fidelity.get("micro_feature_retention_pct", surf.get("micro_feature_retention_pct"))
+    strict_scale = fidelity.get("strict_scale_err_pct", surf.get("strict_scale_err_pct"))
+
+    if norm_p95 is not None and float(norm_p95) > thresh.max_normal_angle_p95_deg:
+        gate_failures.append(
+            f"normal_angle_p95_deg {float(norm_p95):.2f} deg > {thresh.wave} limit {thresh.max_normal_angle_p95_deg:.1f} deg."
+        )
+    if dimple_rms is not None and float(dimple_rms) > thresh.max_local_dimple_rms_mm:
+        gate_failures.append(
+            f"local_dimple_rms_mm {float(dimple_rms):.4f} mm > {thresh.wave} limit {thresh.max_local_dimple_rms_mm:.3f} mm."
+        )
+    if micro_ret is not None and float(micro_ret) < thresh.min_micro_feature_retention_pct:
+        gate_failures.append(
+            f"micro_feature_retention_pct {float(micro_ret):.2f}% < {thresh.wave} limit {thresh.min_micro_feature_retention_pct:.1f}%."
+        )
+    if strict_scale is not None and float(strict_scale) > thresh.max_strict_scale_err_pct:
+        gate_failures.append(
+            f"strict_scale_err_pct {float(strict_scale):.3f}% > {thresh.wave} calibrated limit {thresh.max_strict_scale_err_pct:.2f}%."
+        )
+
     # --- 4. >10% Regression Blocker vs Prior Tagged Report ---
     if prior_report is not None:
         max_reg = 1.0 + (thresh.max_regression_pct / 100.0)
@@ -476,6 +512,10 @@ def evaluate_release_gate(
             "bbox_max_axis_err_mm": bbox_max_err,
             "max_hole_diameter_err_mm": max_hole_err,
             "sharp_edge_p95_mm": sharp_p95,
+            "normal_angle_p95_deg": norm_p95,
+            "local_dimple_rms_mm": dimple_rms,
+            "micro_feature_retention_pct": micro_ret,
+            "strict_scale_err_pct": strict_scale,
             "euler_genus": topo.get("euler_genus"),
             "watertight": topo.get("watertight"),
             "post_capture_to_stl_s": post_capture_to_stl_s,

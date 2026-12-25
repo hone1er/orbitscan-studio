@@ -996,3 +996,168 @@ def test_real_scan_qa_retention_and_cad_shape_gate(tmp_path: Path) -> None:
         == 1
     )
 
+
+def _make_dimpled_box(extents=(60.0, 40.0, 24.0), amplitude_mm: float = 0.55, wavelength_mm: float = 8.0) -> trimesh.Trimesh:
+    """Create a watertight subdivided box whose smooth interior faces have sinusoidal dimples."""
+    box = trimesh.creation.box(extents)
+    mesh = box.subdivide().subdivide().subdivide().subdivide()
+    verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    hx, hy, hz = extents[0] * 0.5, extents[1] * 0.5, extents[2] * 0.5
+    k = 2.0 * np.pi / float(wavelength_mm)
+    # Displace interior points on smooth faces (leave corners/edges intact so bbox stays exact)
+    on_top = np.isclose(verts[:, 2], hz, atol=1e-4) & (np.abs(verts[:, 0]) < hx - 2.5) & (np.abs(verts[:, 1]) < hy - 2.5)
+    on_bot = np.isclose(verts[:, 2], -hz, atol=1e-4) & (np.abs(verts[:, 0]) < hx - 2.5) & (np.abs(verts[:, 1]) < hy - 2.5)
+    on_pos_y = np.isclose(verts[:, 1], hy, atol=1e-4) & (np.abs(verts[:, 0]) < hx - 2.5) & (np.abs(verts[:, 2]) < hz - 2.5)
+    on_neg_y = np.isclose(verts[:, 1], -hy, atol=1e-4) & (np.abs(verts[:, 0]) < hx - 2.5) & (np.abs(verts[:, 2]) < hz - 2.5)
+    wave_xy = amplitude_mm * np.sin(k * verts[:, 0]) * np.sin(k * verts[:, 1])
+    wave_xz = amplitude_mm * np.sin(k * verts[:, 0]) * np.sin(k * verts[:, 2])
+    verts[on_top, 2] += wave_xy[on_top]
+    verts[on_bot, 2] -= wave_xy[on_bot]
+    verts[on_pos_y, 1] += wave_xz[on_pos_y]
+    verts[on_neg_y, 1] -= wave_xz[on_neg_y]
+    return trimesh.Trimesh(vertices=verts, faces=np.asarray(mesh.faces, dtype=np.int64), process=True)
+
+
+def test_wave3_anti_dimple_micro_feature_scale_and_compare_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.hypermesh_benchmark import real_scan_qa as real_qa_mod
+    from tools.hypermesh_benchmark.real_scan_qa import (
+        _render_contact_sheet,
+        evaluate_mesh_against_cad_ground_truth,
+    )
+
+    # 1. Dimpled/sinusoidal wavy surface fails local_dimple_rms_mm + normal_angle_p95_deg
+    clean_box = trimesh.creation.box((60.0, 40.0, 24.0))
+    dimpled_box = _make_dimpled_box((60.0, 40.0, 24.0), amplitude_mm=0.55, wavelength_mm=8.0)
+    box_manifest = {"name": "smooth_pla_box", "expected_genus": 0, "sharp_edge_angle_deg": 60.0}
+
+    rep_clean = evaluate_candidate_mesh(clean_box.copy(), clean_box, manifest=box_manifest, samples=4000, seed=42, allow_icp=False)
+    assert rep_clean["fidelity"]["normal_angle_p95_deg"] == 0.0
+    assert rep_clean["fidelity"]["local_dimple_rms_mm"] == 0.0
+    assert rep_clean["fidelity"]["micro_feature_retention_pct"] == 100.0
+    assert rep_clean["fidelity"]["strict_scale_err_pct"] == 0.0
+
+    rep_dimpled = evaluate_candidate_mesh(dimpled_box, clean_box, manifest=box_manifest, samples=5000, seed=42, allow_icp=False)
+    assert rep_dimpled["fidelity"]["local_dimple_rms_mm"] > 0.08, rep_dimpled["fidelity"]
+    assert rep_dimpled["fidelity"]["normal_angle_p95_deg"] > 18.0, rep_dimpled["fidelity"]
+    v_dimpled = evaluate_release_gate(rep_dimpled, wave="wave2", post_capture_to_stl_s=3.0, streaming_mode=True)
+    assert v_dimpled.passed is False
+    assert any("local_dimple_rms_mm" in f for f in v_dimpled.gate_failures)
+    assert any("normal_angle_p95_deg" in f for f in v_dimpled.gate_failures)
+
+    # 2. Plugged/washed-out small features drop micro_feature_retention_pct
+    ref_bracket, bracket_manifest = build_fixture("fixture_metrology_bracket")
+    base = _box(-40.0, 40.0, -25.0, 25.0, 0.0, 12.0)
+    step = _box(-40.0, -10.0, -25.0, 25.0, 0.0, 28.0)
+    # Missing BOTH through-holes, boss, and blind pocket -> washed-out features
+    washed_out = _manifold_to_trimesh(base + step)
+    rep_br_clean = evaluate_candidate_mesh(ref_bracket.copy(), ref_bracket, manifest=bracket_manifest, samples=4000, seed=42, allow_icp=False)
+    rep_br_washed = evaluate_candidate_mesh(washed_out, ref_bracket, manifest=bracket_manifest, samples=4000, seed=42, allow_icp=False)
+    assert rep_br_clean["fidelity"]["micro_feature_retention_pct"] == 100.0
+    assert rep_br_washed["fidelity"]["micro_feature_retention_pct"] < 80.0, rep_br_washed["fidelity"]
+    v_washed = evaluate_release_gate(rep_br_washed, wave="wave2", post_capture_to_stl_s=3.0, streaming_mode=True)
+    assert any("micro_feature_retention_pct" in f for f in v_washed.gate_failures)
+
+    # Calibrated strict_scale_err_pct (> 0.5%) fails calibrated real_scan_qa gate
+    gt_stl = tmp_path / "gt_box.stl"
+    clean_box.export(str(gt_stl))
+    scaled_stl = tmp_path / "scaled_box.stl"
+    scaled_box = clean_box.copy()
+    scaled_box.apply_scale(1.015)  # +1.5% scale error
+    scaled_box.export(str(scaled_stl))
+    cad_scaled = evaluate_mesh_against_cad_ground_truth(scaled_stl, gt_stl, calibrated=True, sample_count=3000)
+    assert cad_scaled["strict_scale_err_pct"] > 0.5
+    assert cad_scaled["passed"] is False
+    assert any("strict_scale_err_pct" in f for f in cad_scaled["failures"])
+
+    # 3. Leading '-' filename rejected in _render_contact_sheet (Soren Wave 2 [Low] fix)
+    valid_stl = tmp_path / "clean_box.stl"
+    clean_box.export(str(valid_stl))
+    with pytest.raises(ValueError, match="leading '-'"):
+        _render_contact_sheet(tmp_path / "-evil.stl", tmp_path / "out.png")
+    with pytest.raises(ValueError, match="leading '-'"):
+        _render_contact_sheet(valid_stl, tmp_path / "-evil.png")
+    with pytest.raises(ValueError, match="leading '-'"):
+        _render_contact_sheet(Path("-flag.stl"), tmp_path / "out.png")
+
+    # 4. compare-wave3-modes ranks clean mesh ahead of dimpled mesh, renders 4-view sheets, and gates RSS ceiling
+    dimpled_stl = tmp_path / "dimpled_box.stl"
+    dimpled_box.export(str(dimpled_stl))
+
+    rendered_calls: list[tuple[str, str]] = []
+
+    def _fake_render_sheet(mesh_p: Path, out_p: Path) -> str:
+        rendered_calls.append((mesh_p.name, str(out_p)))
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return str(out_p)
+
+    monkeypatch.setattr(real_qa_mod, "_render_contact_sheet", _fake_render_sheet)
+
+    out_cmp_json = tmp_path / "w3_compare.json"
+    render_root = tmp_path / "w3_sheets"
+    rc_cmp = cli_main(
+        [
+            "compare-wave3-modes",
+            "--gt-cad",
+            str(gt_stl),
+            "--mode",
+            f"rear_1x_lidar={dimpled_stl}",
+            "--mode",
+            f"photometric_4led={valid_stl}",
+            "--rss-mb",
+            "rear_1x_lidar=3200",
+            "--rss-mb",
+            "photometric_4led=2400",
+            "--calibrated",
+            "--profile",
+            "rackmac_m1_pro_16gb",
+            "--samples",
+            "3000",
+            "--render-out-dir",
+            str(render_root),
+            "--out-json",
+            str(out_cmp_json),
+        ]
+    )
+    assert rc_cmp == 0
+    saved = json.loads(out_cmp_json.read_text(encoding="utf-8"))
+    assert saved["winner"] == "photometric_4led"
+    assert saved["any_rss_breach"] is False
+    assert [m["mode"] for m in saved["modes"]] == ["photometric_4led", "rear_1x_lidar"]
+    assert saved["modes"][0]["rank"] == 1 and saved["modes"][0]["passed"] is True
+    assert saved["modes"][1]["rank"] == 2 and saved["modes"][1]["passed"] is False
+    assert saved["modes"][1]["local_dimple_rms_mm"] > 0.08
+    assert saved["modes"][1]["normal_angle_p95_deg"] > 18.0
+    assert len(rendered_calls) == 4  # recon + gt sheet per mode
+
+    # Exceeding RackMac 16 GB hard ceiling (5632 MiB) exits non-zero with --gate
+    out_rss_json = tmp_path / "w3_rss_breach.json"
+    rc_rss_fail = cli_main(
+        [
+            "compare-wave3-modes",
+            "--gt-cad",
+            str(gt_stl),
+            "--mode",
+            f"front_truedepth_ir={valid_stl}",
+            "--rss-mb",
+            "front_truedepth_ir=5800",
+            "--calibrated",
+            "--profile",
+            "rackmac_m1_pro_16gb",
+            "--samples",
+            "2000",
+            "--out-json",
+            str(out_rss_json),
+            "--gate",
+        ]
+    )
+    assert rc_rss_fail == 1
+    saved_rss = json.loads(out_rss_json.read_text(encoding="utf-8"))
+    assert saved_rss["any_rss_breach"] is True
+    assert saved_rss["all_passed"] is False
+    assert saved_rss["modes"][0]["rss_passed"] is False
+    assert any("hard ceiling" in f for f in saved_rss["modes"][0]["failures"])
+
