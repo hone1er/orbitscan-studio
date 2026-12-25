@@ -1203,6 +1203,275 @@ def _remove_stray_components(mesh: trimesh.Trimesh) -> tuple[trimesh.Trimesh, in
     return cleaned, int(removed), int(len(kept))
 
 
+def _estimate_point_cloud_normals(pts: np.ndarray, *, k: int = 16, workers: int = 2) -> np.ndarray:
+    """Estimate outward-oriented unit normals for an unoriented 3D point cloud via k-NN PCA."""
+    pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+    n_pts = len(pts)
+    if n_pts < 4:
+        return np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float64), (n_pts, 1))
+
+    kk = min(max(4, int(k)), n_pts)
+    tree = cKDTree(pts)
+    _, nn_idx = tree.query(pts, k=kk, workers=workers)
+    neighbors = pts[nn_idx]  # (N, K, 3)
+    centered = neighbors - neighbors.mean(axis=1, keepdims=True)
+    cov = np.einsum("nki,nkj->nij", centered, centered) / float(kk)
+    _, eigvecs = np.linalg.eigh(cov)
+    normals = eigvecs[:, :, 0]  # smallest-eigenvalue eigenvector = local tangent plane normal
+
+    centroid = pts.mean(axis=0)
+    radial = pts - centroid
+    flip = np.sum(normals * radial, axis=1) < 0.0
+    normals[flip] *= -1.0
+    norms = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals /= np.maximum(norms, 1e-12)
+    return normals
+
+
+def _extract_flip_icp_cloud(
+    mesh_or_pts: Any,
+    sample_points: int,
+    *,
+    seed: int,
+    workers: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Normalize a Trimesh, mesh path, `(N, 3)` ndarray, or `(pts, normals)` pair for flip SE(3) ICP."""
+    if isinstance(mesh_or_pts, (str, Path)):
+        p = Path(mesh_or_pts)
+        if p.is_symlink():
+            raise ValueError(f"Refusing symlink for dual-pass mesh input: {p.name}")
+        loaded = trimesh.load(str(p), force="mesh")
+        if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
+            raise ValueError(f"Invalid empty mesh at {p}")
+        mesh_or_pts = loaded
+
+    if isinstance(mesh_or_pts, trimesh.Trimesh):
+        if len(mesh_or_pts.faces) == 0:
+            raise ValueError("Input mesh has zero faces")
+        m = _ensure_outward_normals(mesh_or_pts)
+        pts, nrms, full_pts = _sample_visibility_aware_icp_points(m, sample_points, seed=seed)
+        bbox_diag = max(float(np.linalg.norm(m.extents)), 1.0)
+        return pts, nrms, full_pts, bbox_diag
+
+    if isinstance(mesh_or_pts, tuple) and len(mesh_or_pts) == 2:
+        raw_pts = np.asarray(mesh_or_pts[0], dtype=np.float64).reshape(-1, 3)
+        raw_nrm = np.asarray(mesh_or_pts[1], dtype=np.float64).reshape(-1, 3)
+        if len(raw_pts) < 16 or len(raw_pts) != len(raw_nrm):
+            raise ValueError("Point/normal tuple must contain >= 16 matching 3D entries")
+        if len(raw_pts) > sample_points:
+            rng = np.random.default_rng(seed)
+            sel = rng.choice(len(raw_pts), size=sample_points, replace=False)
+            pts, nrms = raw_pts[sel], raw_nrm[sel]
+        else:
+            pts, nrms = raw_pts.copy(), raw_nrm.copy()
+        nrms /= np.maximum(np.linalg.norm(nrms, axis=1, keepdims=True), 1e-12)
+        ext = raw_pts.max(axis=0) - raw_pts.min(axis=0)
+        return pts, nrms, raw_pts, max(float(np.linalg.norm(ext)), 1.0)
+
+    raw_pts = np.asarray(mesh_or_pts, dtype=np.float64).reshape(-1, 3)
+    if len(raw_pts) < 16 or not np.all(np.isfinite(raw_pts)):
+        raise ValueError("Point cloud input must contain >= 16 finite 3D points")
+    if len(raw_pts) > sample_points:
+        rng = np.random.default_rng(seed)
+        sel = rng.choice(len(raw_pts), size=sample_points, replace=False)
+        pts = raw_pts[sel]
+    else:
+        pts = raw_pts.copy()
+    nrms = _estimate_point_cloud_normals(pts, k=16, workers=workers)
+    ext = raw_pts.max(axis=0) - raw_pts.min(axis=0)
+    return pts, nrms, raw_pts, max(float(np.linalg.norm(ext)), 1.0)
+
+
+def solve_dual_pass_flip_transform(
+    pass_a_mesh_or_pts: Any,
+    pass_b_mesh_or_pts: Any,
+    *,
+    init_flip: bool = True,
+    sample_points: int = 2500,
+    max_icp_iterations: int = 45,
+    trim_ratio: float = 0.72,
+) -> dict[str, Any]:
+    """Solve a proper rigid `SE(3)` 4x4 transform `T_b_to_a` mapping Pass B into Pass A's mm world frame.
+
+    Designed for single-volume HyperMesh dual-pass fusion (transforming Pass B camera poses
+    directly into Pass A's millimeter TSDF volume without post-hoc mesh stitching seams).
+    Strictly preserves `scale == 1.0` and `det(R) == +1`, capping worker threads <= 4.
+    """
+    kdtree_workers = min(4, max(1, (os.cpu_count() or 2) // 2))
+
+    pts_a, nrm_a, full_pts_a, bbox_diag_a = _extract_flip_icp_cloud(
+        pass_a_mesh_or_pts, sample_points, seed=101, workers=kdtree_workers
+    )
+    pts_b, nrm_b, full_pts_b, _ = _extract_flip_icp_cloud(
+        pass_b_mesh_or_pts, sample_points, seed=202, workers=kdtree_workers
+    )
+
+    n_coarse_a = min(1000, len(pts_a))
+    n_coarse_b = min(1000, len(pts_b))
+    pts_a_coarse, nrm_a_coarse = pts_a[:n_coarse_a], nrm_a[:n_coarse_a]
+    pts_b_coarse, nrm_b_coarse = pts_b[:n_coarse_b], nrm_b[:n_coarse_b]
+
+    tree_a_coarse = cKDTree(pts_a_coarse)
+    tree_b_coarse = cKDTree(pts_b_coarse)
+    tree_a_full = cKDTree(pts_a)
+    tree_b_full = cKDTree(pts_b)
+
+    full_center_a = full_pts_a.mean(axis=0)
+    full_center_b = full_pts_b.mean(axis=0)
+
+    raw_candidates = _build_global_candidates(full_pts_a, full_pts_b, flip_pass_b=init_flip)
+    rot_list = [R0 for _, _, R0 in raw_candidates]
+    t_list = [full_center_a - (R0 @ full_center_b) for R0 in rot_list]
+
+    stacked_b = np.vstack([(pts_b_coarse @ R0.T) + t0 for R0, t0 in zip(rot_list, t_list, strict=True)])
+    all_d_ba, all_i_ba = tree_a_coarse.query(stacked_b, workers=kdtree_workers)
+    d_ba_grid = all_d_ba.reshape(len(rot_list), n_coarse_b)
+    i_ba_grid = all_i_ba.reshape(len(rot_list), n_coarse_b)
+
+    stacked_a_in_b = np.vstack([(pts_a_coarse - t0) @ R0 for R0, t0 in zip(rot_list, t_list, strict=True)])
+    all_d_ab, all_i_ab = tree_b_coarse.query(stacked_a_in_b, workers=kdtree_workers)
+    d_ab_grid = all_d_ab.reshape(len(rot_list), n_coarse_a)
+    i_ab_grid = all_i_ab.reshape(len(rot_list), n_coarse_a)
+
+    penalty = max(5.0, 0.20 * bbox_diag_a)
+    coarse_trim = min(trim_ratio, 0.58)
+    k_b = max(16, int(n_coarse_b * coarse_trim))
+    k_b_idx = min(k_b, n_coarse_b - 1)
+    k_a = max(16, int(n_coarse_a * coarse_trim))
+    k_a_idx = min(k_a, n_coarse_a - 1)
+
+    scored_candidates: list[tuple[float, float, str, np.ndarray, np.ndarray, float]] = []
+    for idx_c, (mode_name, yaw_deg, R0) in enumerate(raw_candidates):
+        t0 = t_list[idx_c]
+        n_b_rot = nrm_b_coarse @ R0.T
+        dot_ba = np.sum(n_b_rot * nrm_a_coarse[i_ba_grid[idx_c]], axis=1)
+        ok_ba = dot_ba > NORMAL_COMPAT_COS
+        eff_ba = np.where(ok_ba, d_ba_grid[idx_c], d_ba_grid[idx_c] + penalty)
+        part_ba = np.partition(eff_ba, k_b_idx)[:k_b]
+        rms_ba = float(np.sqrt(np.mean(part_ba * part_ba)))
+
+        n_a_in_b = nrm_a_coarse @ R0
+        dot_ab = np.sum(n_a_in_b * nrm_b_coarse[i_ab_grid[idx_c]], axis=1)
+        ok_ab = dot_ab > NORMAL_COMPAT_COS
+        eff_ab = np.where(ok_ab, d_ab_grid[idx_c], d_ab_grid[idx_c] + penalty)
+        part_ab = np.partition(eff_ab, k_a_idx)[:k_a]
+        rms_ab = float(np.sqrt(np.mean(part_ab * part_ab)))
+
+        agree_frac = 0.5 * (float(np.mean(ok_ba)) + float(np.mean(ok_ab)))
+        score = 0.5 * (rms_ba + rms_ab) * (1.0 + 0.35 * (1.0 - agree_frac))
+        scored_candidates.append((score, yaw_deg, mode_name, R0, t0, 1.0))
+
+    scored_candidates.sort(key=lambda item: item[0])
+    top_candidates = _select_diverse_candidates(
+        scored_candidates,
+        limit=6,
+        min_angle_deg=18.0,
+        ensure_mode="flip_x180" if init_flip else None,
+    )
+
+    trim_fine = min(trim_ratio, 0.65)
+    best_res: dict[str, Any] | None = None
+    for _, yaw_deg, mode_name, R0, t0, _ in top_candidates:
+        R_p2p, t_p2p, _, _, _ = _trimmed_icp(
+            pts_b,
+            nrm_b,
+            tree_a_full,
+            pts_a,
+            nrm_a,
+            R0,
+            t0,
+            init_scale=1.0,
+            allow_scale=False,
+            max_iterations=max_icp_iterations,
+            trim_ratio=trim_ratio,
+        )
+        R_ref, t_ref, _, _, _ = _trimmed_point_to_plane_icp(
+            pts_b,
+            nrm_b,
+            tree_a_full,
+            pts_a,
+            nrm_a,
+            R_p2p,
+            t_p2p,
+            init_scale=1.0,
+            allow_scale=False,
+            max_iterations=25,
+            trim_ratio_start=trim_ratio,
+            trim_ratio_end=trim_fine,
+        )
+        # Re-project R_ref onto exact SO(3) (det == +1)
+        U, _, Vt = np.linalg.svd(R_ref)
+        R_clean = U @ Vt
+        if float(np.linalg.det(R_clean)) < 0.0:
+            U[:, -1] *= -1.0
+            R_clean = U @ Vt
+
+        metrics = _evaluate_bidirectional_visible_fit(
+            pts_a,
+            nrm_a,
+            tree_a_full,
+            pts_b,
+            nrm_b,
+            tree_b_full,
+            R_clean,
+            t_ref,
+            1.0,
+            bbox_diag_a=bbox_diag_a,
+            trim_ratio=trim_fine,
+        )
+        cand = {
+            "R": R_clean,
+            "t": t_ref,
+            "mode": mode_name,
+            "yaw_deg": float(yaw_deg),
+            **metrics,
+        }
+        if best_res is None or float(cand["selection_score"]) < float(best_res["selection_score"]):
+            best_res = cand
+
+    assert best_res is not None
+    R_best = best_res["R"]
+    t_best = best_res["t"]
+    T_b_to_a = np.eye(4, dtype=np.float64)
+    T_b_to_a[:3, :3] = R_best
+    T_b_to_a[:3, 3] = t_best
+
+    # Compute bidirectional inlier ratio & P90 distance of each pass's visible surface
+    # against the partner's full surface (using point-to-plane error within a Euclidean gate
+    # so random point-sampling spacing does not artificially depress inlier_ratio).
+    pts_b_aligned = (pts_b @ R_best.T) + t_best
+    pts_a_in_b = (pts_a - t_best) @ R_best
+    tree_full_a = cKDTree(full_pts_a)
+    tree_full_b = cKDTree(full_pts_b)
+    d_ba, i_ba = tree_full_a.query(pts_b_aligned, workers=kdtree_workers)
+    d_ab, i_ab = tree_full_b.query(pts_a_in_b, workers=kdtree_workers)
+
+    # Point-to-plane residual along the source surface normal (eliminates sampling-grid floor)
+    nrm_b_aligned = nrm_b @ R_best.T
+    p2pl_ba = np.abs(np.sum((pts_b_aligned - full_pts_a[i_ba]) * nrm_b_aligned, axis=1))
+    nrm_a_in_b = nrm_a @ R_best
+    p2pl_ab = np.abs(np.sum((pts_a_in_b - full_pts_b[i_ab]) * nrm_a_in_b, axis=1))
+
+    euclid_gate_mm = max(3.5, 0.05 * bbox_diag_a)
+    plane_thresh_mm = max(1.0, 0.015 * bbox_diag_a)
+    inl_ba = (d_ba <= euclid_gate_mm) & (p2pl_ba <= plane_thresh_mm)
+    inl_ab = (d_ab <= euclid_gate_mm) & (p2pl_ab <= plane_thresh_mm)
+    inlier_ratio = 0.5 * (float(np.mean(inl_ba)) + float(np.mean(inl_ab)))
+    p90_mm = float(np.percentile(np.concatenate([p2pl_ba, p2pl_ab]), 90))
+
+    return {
+        "T_b_to_a": [[round(float(x), 8) for x in row] for row in T_b_to_a.tolist()],
+        "R_b_to_a": [[round(float(x), 8) for x in row] for row in R_best.tolist()],
+        "t_b_to_a_mm": [round(float(x), 5) for x in t_best.tolist()],
+        "det_R": round(float(np.linalg.det(R_best)), 8),
+        "rms_mm": round(float(best_res["rms_mm"]), 5),
+        "p90_mm": round(p90_mm, 5),
+        "inlier_ratio": round(inlier_ratio, 4),
+        "normal_agreement": round(float(best_res.get("agree_frac", 0.0)), 4),
+        "mode": str(best_res["mode"]),
+    }
+
+
 def stitch_dual_pass_meshes(
     pass_a_path: str | Path,
     pass_b_path: str | Path,

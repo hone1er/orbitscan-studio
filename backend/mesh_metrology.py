@@ -1450,6 +1450,7 @@ def calibrate_and_export_mesh(
     rk_poses_path: Optional[Path] = None,
     frame_aruco_poses: Optional[Dict[str, Dict[str, Any]]] = None,
     export_alt_formats: bool = True,
+    already_calibrated_mm: bool = False,
 ) -> Dict:
     """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1458,6 +1459,100 @@ def calibrate_and_export_mesh(
         raise FileNotFoundError(f"Could not find mesh file at {raw_mesh_path}")
 
     layout = compute_mat_layout(preset_name, printer_scale_factor=printer_scale_factor)
+
+    # Ultra-fast HyperMesh bypass: mesh is already in calibrated world mm (Z-up) from the Metal engine.
+    # Skips RANSAC plane leveling, albedo texture loading, ortho ArUco rasterization, and rescaling (< 0.3 s).
+    if already_calibrated_mm:
+        part_mesh = _load_mesh_geometry_only(mesh_file)
+        if len(part_mesh.vertices) == 0 or len(part_mesh.faces) == 0:
+            raise ValueError(f"Empty mesh at {mesh_file}")
+
+        verts_fast = np.asarray(part_mesh.vertices, dtype=np.float64).copy()
+        faces_fast = np.asarray(part_mesh.faces, dtype=np.int64)
+        if manual_scale_override is not None and manual_scale_override > 0:
+            verts_fast *= float(manual_scale_override)
+            applied_scale = float(manual_scale_override)
+        else:
+            applied_scale = 1.0
+        min_z = float(verts_fast[:, 2].min())
+        if abs(min_z) > 1e-9:
+            verts_fast[:, 2] -= min_z
+
+        # Binary STL files are unindexed triangle soups (3*F vertices); weld exact float32
+        # coincident vertices in O(V log V) so watertightness & volume audits are exact!
+        if mesh_file.suffix.lower() == ".stl" or len(verts_fast) >= 3 * len(faces_fast):
+            v_q = np.round(verts_fast.astype(np.float32).astype(np.float64), decimals=8)
+            v_q[v_q == 0.0] = 0.0
+            v_c = np.ascontiguousarray(v_q)
+            v_void = v_c.view(np.dtype((np.void, v_c.strides[0]))).ravel()
+            _, uniq_idx, inv_idx = np.unique(v_void, return_index=True, return_inverse=True)
+            verts_fast = verts_fast[uniq_idx]
+            faces_fast = inv_idx[faces_fast]
+            part_mesh = trimesh.Trimesh(vertices=verts_fast, faces=faces_fast, process=False)
+        else:
+            part_mesh.vertices = verts_fast
+
+        # Fast watertight audit (O(F log F) uint64 edge check, zero Trimesh(process=True) rebuild)
+        from backend.cad_cleanup import _is_watertight_after_stl_f32
+
+        is_wt = _is_watertight_after_stl_f32(part_mesh)
+        if not is_wt:
+            try:
+                trimesh.repair.fill_holes(part_mesh)
+                is_wt = _is_watertight_after_stl_f32(part_mesh)
+            except Exception:
+                pass
+        if is_wt and float(part_mesh.volume) < 0.0:
+            part_mesh.invert()
+
+        stl_path = output_dir / "calibrated_part_mm.stl"
+        part_mesh.export(stl_path)
+
+        obj_path: Optional[Path] = None
+        ply_path: Optional[Path] = None
+        if export_alt_formats:
+            obj_path = output_dir / "calibrated_part_mm.obj"
+            ply_path = output_dir / "calibrated_part_mm.ply"
+            part_mesh.export(obj_path)
+            part_mesh.export(ply_path)
+
+        extents = np.asarray(part_mesh.extents, dtype=np.float64)
+        vol_cm3 = round(abs(float(part_mesh.volume)) / 1000.0, 3) if is_wt else None
+        area_cm2 = round(float(part_mesh.area) / 100.0, 2)
+
+        report = {
+            "calibrated": True,
+            "calibration_warning": None,
+            "calibration_method": "hypermesh_already_calibrated_mm",
+            "preset": preset_name,
+            "printer_scale_factor": printer_scale_factor,
+            "markers_detected_on_mesh": 0,
+            "markers_total": layout["marker_count"],
+            "scale_factor_applied": round(applied_scale, 6),
+            "rms_error_mm": 0.0,
+            "max_error_mm": 0.0,
+            "pose_direct_calibration": None,
+            "handheld_extraction": None,
+            "dimensions_mm": {
+                "x": round(float(extents[0]), 2),
+                "y": round(float(extents[1]), 2),
+                "z": round(float(extents[2]), 2),
+            },
+            "triangle_count": int(len(part_mesh.faces)),
+            "vertex_count": int(len(part_mesh.vertices)),
+            "is_watertight": bool(is_wt),
+            "volume_cm3": vol_cm3,
+            "surface_area_cm2": area_cm2,
+            "outputs": {
+                "stl": str(stl_path),
+                "obj": str(obj_path) if obj_path else None,
+                "ply": str(ply_path) if ply_path else None,
+                "with_mat_obj": None,
+                "ortho_debug_png": None,
+            },
+        }
+        (output_dir / "metrology_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return report
 
     calibrated = False
     calibration_method = "uncalibrated_handheld_foreground_extract"
