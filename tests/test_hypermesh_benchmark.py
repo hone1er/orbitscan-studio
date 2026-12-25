@@ -546,3 +546,64 @@ def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
     res_sym = hm.run(session_dir, tmp_path / "hm_run_sym", fixture_name="fixture_metrology_bracket")
     assert res_sym.stl_path.name == "real_part.stl"
     assert not res_sym.stl_path.is_symlink()
+
+
+def test_exact_closest_to_mesh_chunking_matches_unchunked_and_recovers_memory_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scipy.spatial import cKDTree
+
+    from tools.hypermesh_benchmark import evaluator as eval_mod
+
+    mesh = trimesh.creation.box((30.0, 20.0, 10.0))
+    rng = np.random.default_rng(7)
+    query_pts = rng.uniform(-25.0, 25.0, size=(6_200, 3)).astype(np.float64)
+    dummy_pts = np.asarray(mesh.vertices, dtype=np.float64)
+    dummy_fidx = np.zeros(len(dummy_pts), dtype=np.int64)
+    dummy_tree = cKDTree(dummy_pts)
+
+    cp_ref, d_ref, fi_ref = trimesh.proximity.closest_point(mesh, query_pts)
+
+    seen_batch_sizes: list[int] = []
+    real_closest = trimesh.proximity.closest_point
+
+    def _spy_closest(m, pts):
+        seen_batch_sizes.append(len(pts))
+        return real_closest(m, pts)
+
+    monkeypatch.setattr(trimesh.proximity, "closest_point", _spy_closest)
+    cp_c, d_c, fi_c = eval_mod._exact_closest_to_mesh(query_pts, mesh, dummy_pts, dummy_fidx, dummy_tree)
+    assert seen_batch_sizes == [5_000, 1_200]
+    np.testing.assert_allclose(cp_c, cp_ref, atol=1e-12)
+    np.testing.assert_allclose(d_c, d_ref, atol=1e-12)
+    np.testing.assert_array_equal(fi_c, fi_ref)
+
+    # Parameterized batch size
+    seen_batch_sizes.clear()
+    cp_p, d_p, fi_p = eval_mod._exact_closest_to_mesh(
+        query_pts[:1_800], mesh, dummy_pts, dummy_fidx, dummy_tree, batch_size=750
+    )
+    assert seen_batch_sizes == [750, 750, 300]
+    np.testing.assert_allclose(d_p, d_ref[:1_800], atol=1e-12)
+    np.testing.assert_allclose(cp_p, cp_ref[:1_800], atol=1e-12)
+    np.testing.assert_array_equal(fi_p, fi_ref[:1_800])
+
+    # Adaptive MemoryError halving recovery
+    def _oom_above_600(m, pts):
+        if len(pts) > 600:
+            raise MemoryError("simulated trimesh _MEMORY_LIMIT")
+        return real_closest(m, pts)
+
+    monkeypatch.setattr(trimesh.proximity, "closest_point", _oom_above_600)
+    cp_m, d_m, fi_m = eval_mod._exact_closest_to_mesh(
+        query_pts[:1_100], mesh, dummy_pts, dummy_fidx, dummy_tree, batch_size=1_100
+    )
+    np.testing.assert_allclose(cp_m, cp_ref[:1_100], atol=1e-12)
+    np.testing.assert_allclose(d_m, d_ref[:1_100], atol=1e-12)
+    np.testing.assert_array_equal(fi_m, fi_ref[:1_100])
+
+    # Empty query array returns cleanly shaped empty outputs
+    cp_e, d_e, fi_e = eval_mod._exact_closest_to_mesh(
+        np.empty((0, 3), dtype=np.float64), mesh, dummy_pts, dummy_fidx, dummy_tree
+    )
+    assert cp_e.shape == (0, 3) and d_e.shape == (0,) and fi_e.shape == (0,)
