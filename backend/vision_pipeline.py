@@ -9,7 +9,7 @@ import functools
 import math
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -420,13 +420,15 @@ def analyze_frame(
     verdict = "pass"
 
     edge_p95 = float(quality.get("sharpness_edge_p95", quality["sharpness_global"]))
-    if quality["sharpness_global"] < 12.0 or (quality["sharpness_global"] < 35.0 and edge_p95 < 110.0):
+    # Empirically calibrated on real 48MP smooth yellow plastic (sharp min=62.1, med=108.0,
+    # sharp sample=174.42) vs Gaussian blur (sigma3=50.85 / global=13.09, sigma6=13.97 / global=4.32).
+    if quality["sharpness_global"] < 12.0 or (quality["sharpness_global"] < 35.0 and edge_p95 < 55.0):
         verdict = "reject"
         warnings.append("Image is blurry (motion blur or missed focus)")
     elif quality["sharpness_global"] < 35.0:
         verdict = "warn"
         warnings.append("Smooth/low-texture surface (sharp edges preserved)")
-    elif quality["sharpness_center"] < 25.0 and quality["sharpness_global"] < 80.0 and edge_p95 < 110.0:
+    elif quality["sharpness_center"] < 25.0 and quality["sharpness_global"] < 80.0 and edge_p95 < 55.0:
         verdict = "warn"
         warnings.append("Soft focus on central plastic part")
 
@@ -863,36 +865,66 @@ def preprocess_handheld_frame_file(
     return info
 
 
+def _effective_frame_sharpness(q: Dict[str, Any]) -> float:
+    """Compute edge-aware sharpness so smooth plastic parts with crisp silhouettes are retained."""
+    try:
+        sharp_g = float(q.get("sharpness_global", 100.0))
+    except (TypeError, ValueError):
+        sharp_g = 100.0
+    raw_edge = q.get("sharpness_edge_p95")
+    if raw_edge is not None:
+        try:
+            return max(sharp_g, float(raw_edge) * 0.45)
+        except (TypeError, ValueError):
+            return sharp_g
+    raw_center = q.get("sharpness_center")
+    if raw_center is not None and sharp_g >= 18.0:
+        try:
+            sharp_c = float(raw_center)
+        except (TypeError, ValueError):
+            return sharp_g
+        if sharp_c >= 25.0:
+            return max(sharp_g, sharp_c * 0.85)
+    return sharp_g
+
+
 def filter_handheld_frame_outliers(
     frames: List[Dict],
     *,
     min_keep: int = 12,
     rel_sharpness_floor: float = 0.28,
+    rescued_ids: Optional[Collection[str]] = None,
 ) -> Tuple[List[Dict], List[Dict]]:
     """Filter severe blur or exposure outliers from handheld scan frames.
 
-    Always retains at least `min(min_keep, len(frames))` frames ranked by sharpness
-    and exposure balance so photogrammetry never starves for overlapping views.
+    Always retains at least `min(min_keep, len(frames))` frames ranked by effective
+    edge-aware sharpness and exposure balance so photogrammetry never starves for
+    overlapping views. Frames whose IDs appear in `rescued_ids` bypass the legacy
+    `verdict == "reject"` check (while still respecting sharpness/exposure floors).
     """
     if not frames:
         return [], []
 
     sharps = [
-        float(f.get("analysis", {}).get("quality", {}).get("sharpness_global", 100.0))
+        _effective_frame_sharpness((f.get("analysis") or {}).get("quality") or {})
         for f in frames
     ]
     med_sharp = float(np.median(sharps)) if sharps else 100.0
-    sharp_cutoff = max(28.0, med_sharp * float(rel_sharpness_floor))
+    sharp_cutoff = max(18.0, med_sharp * float(rel_sharpness_floor))
+    rescued_set = {str(x) for x in (rescued_ids or ())}
 
     kept: List[Dict] = []
     dropped: List[Dict] = []
     for f in frames:
         analysis = f.get("analysis") or {}
         q = analysis.get("quality") or {}
-        sharp = float(q.get("sharpness_global", 100.0))
+        fid = str(f.get("id")) if f.get("id") is not None else ""
+        is_rescued = bool(fid and fid in rescued_set)
+        eff_sharp = _effective_frame_sharpness(q)
         luma = float(q.get("mean_luma", 120.0))
         verdict = analysis.get("verdict")
-        if verdict == "reject" or sharp < sharp_cutoff or luma < 12.0 or luma > 248.0:
+        is_rejected = (verdict == "reject") and not is_rescued
+        if is_rejected or eff_sharp < sharp_cutoff or luma < 12.0 or luma > 248.0:
             dropped.append(f)
         else:
             kept.append(f)
@@ -903,7 +935,7 @@ def filter_handheld_frame_outliers(
             q = (item.get("analysis") or {}).get("quality") or {}
             luma = float(q.get("mean_luma", 120.0))
             luma_pen = -abs(luma - 128.0)
-            return (float(q.get("sharpness_global", 0.0)), luma_pen)
+            return (_effective_frame_sharpness(q), luma_pen)
 
         dropped_sorted = sorted(dropped, key=_rank_key, reverse=True)
         need = floor_keep - len(kept)

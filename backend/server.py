@@ -4334,7 +4334,11 @@ async def _ingest_frame(
             frame_path,
             sdir / "recon_input",
             lens_profile=data.get("lens_profile"),
-            max_dim=_resolve_recon_max_image_dim(str(auto_state.get("detail") or "full")),
+            max_dim=_resolve_recon_max_image_dim(
+                str(auto_state.get("detail") or "full"),
+                frame_count=int(auto_state.get("total_shots") or 0),
+                explicit=False,
+            ),
             enhance_low_light=confirmed_no_mat,
             frame_maybe_dim=(known_luma is None) or (float(known_luma) < 92.0),
         )
@@ -8169,10 +8173,10 @@ async def _launch_reconstruction_job(
     raw_order = str(payload.get("ordering") or "sequential").strip().lower()
     ordering = "unordered" if raw_order == "unordered" else "sequential"
     cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+    explicit_max_dim = payload.get("max_image_dim") is not None
     raw_max_dim = payload.get("max_image_dim")
     if raw_max_dim is None and preset_obj is not None:
         raw_max_dim = preset_obj.max_image_dim
-    max_image_dim = _resolve_recon_max_image_dim(detail, raw_max_dim)
     cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
     raw_max_polys = payload.get("max_polys", preset_obj.max_polys if preset_obj is not None else 0)
     try:
@@ -8208,33 +8212,60 @@ async def _launch_reconstruction_job(
     enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
 
     # Auto-exclude blurry frames (unless user overrides), while rescuing smooth-surface
-    # frames wrongly rejected by legacy global-only Laplacian scoring (missing sharpness_edge_p95).
+    # frames wrongly rejected by legacy global-only Laplacian scoring OR the overly strict
+    # pre-calibration 110.0 `sharpness_edge_p95` threshold.
     selected_frames = [
         f for f in data["frames"]
         if include_rejected or f.get("analysis", {}).get("verdict") != "reject"
     ]
     rescued_smooth = 0
+    rescued_ids: set[str] = set()
     if not include_rejected and data["frames"]:
         rejected_total = sum(1 for f in data["frames"] if f.get("analysis", {}).get("verdict") == "reject")
-        if rejected_total >= 0.30 * len(data["frames"]):
-            rescued_frames = [
-                f for f in data["frames"]
-                if _is_smooth_part_false_reject(f)
-            ]
-            if rescued_frames:
-                selected_ids = {f.get("id") for f in selected_frames}
-                added = [f for f in rescued_frames if f.get("id") not in selected_ids]
-                if added:
-                    selected_frames.extend(added)
-                    rescued_smooth = len(added)
+        selected_ids = {str(f.get("id")) for f in selected_frames if f.get("id") is not None}
+        for f in data["frames"]:
+            an = f.get("analysis") or {}
+            if an.get("verdict") != "reject":
+                continue
+            q = an.get("quality") or {}
+            has_edge = "sharpness_edge_p95" in q and q.get("sharpness_edge_p95") is not None
+            if not has_edge and rejected_total < 0.25 * len(data["frames"]):
+                continue
+            if _is_smooth_part_false_reject(f):
+                fid = str(f.get("id")) if f.get("id") is not None else ""
+                if fid and fid in selected_ids:
+                    continue
+                selected_frames.append(f)
+                if fid:
+                    selected_ids.add(fid)
+                    rescued_ids.add(fid)
+                rescued_smooth += 1
     outlier_dropped = 0
     if handheld_mode and not include_rejected and len(selected_frames) > 12:
-        selected_frames, dropped_outliers = filter_handheld_frame_outliers(selected_frames, min_keep=12)
+        selected_frames, dropped_outliers = filter_handheld_frame_outliers(
+            selected_frames,
+            min_keep=12,
+            rescued_ids=rescued_ids,
+        )
         outlier_dropped = len(dropped_outliers)
     if len(selected_frames) < 6:
         raise HTTPException(
             status_code=400,
             detail=f"Need at least 6 sharp photos for 3D reconstruction (have {len(selected_frames)} usable). Capture 24–60 multi-angle shots for best part accuracy.",
+        )
+
+    unclamped_max_dim = _resolve_recon_max_image_dim(detail, raw_max_dim, explicit=True)
+    max_image_dim = _resolve_recon_max_image_dim(
+        detail,
+        raw_max_dim,
+        frame_count=len(selected_frames),
+        explicit=explicit_max_dim,
+    )
+    ram_guard_note = ""
+    if not explicit_max_dim and max_image_dim < unclamped_max_dim:
+        ram_guard_note = (
+            f"16 GB host RAM guard: capped default max_image_dim to {max_image_dim}px "
+            f"for {len(selected_frames)}-frame full scan to stay within 5.5 GB server budget."
         )
 
     mode_label = (
@@ -8251,6 +8282,9 @@ async def _launch_reconstruction_job(
         stage_note += f" [Rescued {rescued_smooth} smooth-surface frame(s) from legacy blur threshold.]"
     if outlier_dropped > 0:
         stage_note += f" [filtered {outlier_dropped} blur/exposure outlier(s)]"
+    init_logs = [stage_note + "..."]
+    if ram_guard_note:
+        init_logs.append(ram_guard_note)
     job = {
         "status": "running",
         "stage": "staging",
@@ -8275,7 +8309,7 @@ async def _launch_reconstruction_job(
         "engine_stage": "staging",
         "cancelled": False,
         "recovery_hint": None,
-        "log": [stage_note + "..."],
+        "log": init_logs,
     }
     hub.active_jobs[session_id] = job
     await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
@@ -8498,15 +8532,50 @@ _RECON_DEFAULT_MAX_IMAGE_DIM: Dict[str, int] = {
 }
 
 
-def _resolve_recon_max_image_dim(detail: str, raw: Any = None) -> int:
-    val = raw if raw is not None else os.environ.get("ORBITSCAN_RECON_MAX_IMAGE_DIM")
-    if val is not None and str(val).strip() != "":
+def _resolve_recon_max_image_dim(
+    detail: str,
+    raw: Any = None,
+    *,
+    host_ram_gb: Optional[float] = None,
+    frame_count: Optional[int] = None,
+    explicit: bool = True,
+) -> int:
+    env_raw = os.environ.get("ORBITSCAN_RECON_MAX_IMAGE_DIM")
+    is_user_explicit = False
+    if raw is not None and str(raw).strip() != "":
         try:
-            parsed = int(val)
-            return max(0, min(16384, parsed))
+            resolved = max(0, min(16384, int(raw)))
+            is_user_explicit = bool(explicit)
         except (TypeError, ValueError):
-            pass
-    return _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
+            resolved = _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
+    elif env_raw is not None and str(env_raw).strip() != "":
+        try:
+            resolved = max(0, min(16384, int(env_raw)))
+            is_user_explicit = True
+        except (TypeError, ValueError):
+            resolved = _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
+    else:
+        resolved = _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
+
+    # Protect 16 GB RackMac servers from >5.5 GB RSS spikes on dense >=96-frame `.full` scans
+    # (empirically 4032px spiked to 6,522 MB vs 4,960 MB at 3024px on a 192-frame scan).
+    if (
+        not is_user_explicit
+        and detail == "full"
+        and resolved > 3024
+        and frame_count is not None
+        and int(frame_count) >= 96
+    ):
+        if host_ram_gb is not None:
+            ram_gb = float(host_ram_gb)
+        else:
+            res = get_host_resources()
+            total_mb = float(res.get("ram_total_mb") or 0.0)
+            ram_gb = (total_mb / 1024.0) if total_mb > 0.0 else 16.0
+        if ram_gb <= 16.5:
+            return 3024
+
+    return resolved
 
 
 def _normalize_recon_cpu_mode(raw: Any = None) -> str:
@@ -8746,18 +8815,22 @@ def _build_and_write_hypermesh_poses_manifest(
 
 
 def _is_smooth_part_false_reject(frame: Dict[str, Any]) -> bool:
-    """Identify sharp smooth-surface frames falsely rejected by legacy global-only Laplacian scoring."""
+    """Identify sharp smooth-surface frames falsely rejected by legacy global-only or 110.0 edge gates."""
     an = frame.get("analysis") or {}
     if an.get("verdict") != "reject":
         return False
     q = an.get("quality") or {}
-    if "sharpness_edge_p95" in q and q.get("sharpness_edge_p95") is not None:
-        return False
     try:
         sharp_g = float(q.get("sharpness_global") or 0.0)
         sharp_c = float(q.get("sharpness_center") or 0.0)
     except (TypeError, ValueError):
         return False
+    raw_edge = q.get("sharpness_edge_p95")
+    if raw_edge is not None:
+        try:
+            return sharp_g >= 12.0 and float(raw_edge) >= 55.0
+        except (TypeError, ValueError):
+            return False
     return sharp_g >= 18.0 and sharp_c >= 25.0
 
 

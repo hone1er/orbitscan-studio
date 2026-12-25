@@ -858,3 +858,141 @@ def test_wave2b_hypermesh_vision_mask_rings_validation_and_rackmac_profile_cli(
     captured_run = capsys.readouterr()
     assert "rackmac_m1_pro_16gb" in captured_run.err and "<= 5.5 GB hard" in captured_run.err
 
+
+def test_real_scan_qa_retention_and_cad_shape_gate(tmp_path: Path) -> None:
+    """Real-scan QA gate verifies frame retention, scale-normalized CAD fidelity, and symlink rejection."""
+    from tools.hypermesh_benchmark.real_scan_qa import (
+        audit_real_scan_session_retention,
+        evaluate_mesh_against_cad_ground_truth,
+    )
+
+    # 1. Retention audit passes on smooth-yellow session (100 legacy rescued) and fails on real blur collapse
+    good_frames = [
+        {
+            "id": f"p_{i}",
+            "analysis": {
+                "verdict": "pass",
+                "pose": {"detected_markers": 0},
+                "quality": {"sharpness_global": 45.0, "sharpness_center": 60.0, "mean_luma": 135.0},
+            },
+        }
+        for i in range(91)
+    ] + [
+        {
+            "id": f"s_{i}",
+            "analysis": {
+                "verdict": "reject",
+                "pose": {"detected_markers": 0},
+                "quality": {"sharpness_global": 24.0, "sharpness_center": 36.0, "mean_luma": 135.0},
+            },
+        }
+        for i in range(100)
+    ] + [
+        {
+            "id": "blur_0",
+            "analysis": {
+                "verdict": "reject",
+                "pose": {"detected_markers": 0},
+                "quality": {"sharpness_global": 7.0, "sharpness_center": 9.0, "mean_luma": 135.0},
+            },
+        }
+    ]
+    good_json = tmp_path / "good_session.json"
+    good_json.write_text(json.dumps({"frames": good_frames}), encoding="utf-8")
+    ret_good = audit_real_scan_session_retention(good_json, min_retention_frac=0.85)
+    assert ret_good["passed"] is True
+    assert ret_good["kept_frames"] == 191
+    assert ret_good["rescued_smooth_frames"] == 100
+
+    bad_frames = good_frames[:91] + [
+        {
+            "id": f"b_{i}",
+            "analysis": {
+                "verdict": "reject",
+                "pose": {"detected_markers": 0},
+                "quality": {"sharpness_global": 6.0, "sharpness_center": 8.0, "mean_luma": 135.0},
+            },
+        }
+        for i in range(101)
+    ]
+    bad_json = tmp_path / "bad_session.json"
+    bad_json.write_text(json.dumps({"frames": bad_frames}), encoding="utf-8")
+    ret_bad = audit_real_scan_session_retention(bad_json, min_retention_frac=0.85)
+    assert ret_bad["passed"] is False
+    assert ret_bad["kept_frames"] == 91
+
+    # 2. Scale-normalized CAD shape gate PASSES on scaled+rotated watertight bracket, FAILS on flat blob
+    gt_mesh, _ = build_fixture("fixture_metrology_bracket")
+    gt_stl = tmp_path / "gt.stl"
+    gt_mesh.export(str(gt_stl))
+
+    scaled_rot = gt_mesh.copy()
+    rot = trimesh.transformations.rotation_matrix(np.deg2rad(37.0), [0.2, 0.5, 0.8])
+    scaled_rot.apply_transform(rot)
+    scaled_rot.apply_scale(3.4)
+    scaled_rot.apply_translation([120.0, -45.0, 250.0])
+    recon_ok_stl = tmp_path / "recon_ok.stl"
+    scaled_rot.export(str(recon_ok_stl))
+
+    cad_ok = evaluate_mesh_against_cad_ground_truth(
+        recon_ok_stl,
+        gt_stl,
+        calibrated=False,
+        sample_count=4_000,
+    )
+    assert cad_ok["passed"] is True, cad_ok
+    assert cad_ok["normalized_median_mm"] < 0.5
+
+    flat_blob = trimesh.creation.box((500.0, 480.0, 35.0))
+    recon_bad_stl = tmp_path / "recon_bad.stl"
+    flat_blob.export(str(recon_bad_stl))
+    cad_bad = evaluate_mesh_against_cad_ground_truth(
+        recon_bad_stl,
+        gt_stl,
+        calibrated=False,
+        sample_count=4_000,
+    )
+    assert cad_bad["passed"] is False
+    assert len(cad_bad["failures"]) >= 2
+
+    # 3. Symlink inputs are strictly rejected
+    sym_stl = tmp_path / "sym_recon.stl"
+    sym_stl.symlink_to(recon_ok_stl)
+    with pytest.raises(ValueError, match="symlink"):
+        evaluate_mesh_against_cad_ground_truth(sym_stl, gt_stl, sample_count=500)
+
+    sym_json = tmp_path / "sym_session.json"
+    sym_json.symlink_to(good_json)
+    with pytest.raises(ValueError, match="symlink"):
+        audit_real_scan_session_retention(sym_json)
+
+    # 4. CLI validate-real-scan returns exit 0 on pass and exit 1 on fail with --gate
+    assert (
+        cli_main(
+            [
+                "validate-real-scan",
+                "--session-json",
+                str(good_json),
+                "--recon-mesh",
+                str(recon_ok_stl),
+                "--gt-cad",
+                str(gt_stl),
+                "--samples",
+                "4000",
+                "--gate",
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
+            [
+                "validate-real-scan",
+                "--session-json",
+                str(bad_json),
+                "--gate",
+            ]
+        )
+        == 1
+    )
+
