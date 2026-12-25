@@ -1,5 +1,6 @@
-# OrbitScan Studio — Core Python Runtime Dependencies
-# Install with: pip install -r requirements.txt
+# OrbitScan Studio — Core Python Runtime Dependencies (kept in sync with pyproject.toml)
+# Install with: pip install -r requirements.txt  (or: uv pip install -r requirements.txt)
+# Optional Apple Silicon MLX extra (not installed on Linux): uv pip install -e ".[hypermesh-apple]"
 
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0

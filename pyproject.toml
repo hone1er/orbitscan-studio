@@ -51,7 +51,9 @@ dependencies = [
     "pillow-heif>=0.18.0",
     "trimesh>=4.4.0",
     "manifold3d>=4.0.0",
+    "pymeshlab>=2023.12",
     "fast-simplification>=0.2.0",
+    "libigl>=2.5.0",
     "networkx>=3.0",
     "reportlab>=4.2.0",
     "qrcode>=7.4.2",
@@ -71,6 +73,9 @@ dev = [
 ]
 cad = [
     "matplotlib>=3.9.0",
+]
+hypermesh-apple = [
+    "mlx>=0.22.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [tool.setuptools.packages.find]
