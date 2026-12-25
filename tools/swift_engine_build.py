@@ -330,16 +330,34 @@ def parse_check_output(stdout: str, returncode: int) -> Dict[str, Any]:
     }
 
 
+def _is_allowed_swiftpm_release_alias(cur: Path, leaf_path: Path) -> bool:
+    """Allow SwiftPM 6.4's own `.build/release -> out/Products/Release` directory alias.
+
+    Still rejects symlinked leaf files, symlinked `.build/`, or any symlink target
+    that leaves `.build/` or does not resolve to an existing directory.
+    """
+    if cur == leaf_path or cur.name != "release" or cur.parent.name != ".build":
+        return False
+    if cur.parent.is_symlink():
+        return False
+    try:
+        build_res = cur.parent.resolve(strict=True)
+        target_res = cur.resolve(strict=True)
+    except OSError:
+        return False
+    return target_res.is_dir() and target_res != build_res and target_res.is_relative_to(build_res)
+
+
 def _has_symlink_component(path: Path, stop_at: Optional[Path] = None) -> bool:
-    """Return True if `path` or any parent component below `stop_at` is a symlink."""
+    """Return True if `path` or any disallowed parent component below `stop_at` is a symlink."""
     if path.is_symlink():
         return True
     if stop_at is None:
         return False
     stop_res = stop_at.resolve()
-    cur = path
+    cur = path.parent
     while cur != cur.parent:
-        if cur.is_symlink():
+        if cur.is_symlink() and not _is_allowed_swiftpm_release_alias(cur, path):
             return True
         try:
             if cur.resolve() == stop_res:

@@ -336,3 +336,68 @@ def test_packaging_reconciliation_launchd_and_ci_macos_job() -> None:
     linux_blob = json.dumps(jobs["test-and-lint"])
     assert "hypermesh-apple" not in linux_blob
     assert "mlx" not in linux_blob
+
+
+def test_swiftpm_64_release_alias_symlink_allowed_while_escapes_and_leaf_symlinks_rejected(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    eng = repo / "swift-engine"
+    (eng / "Sources" / "OrbitScanEngine").mkdir(parents=True)
+    (eng / "Package.swift").write_text("// swift-tools-version: 5.10\n", encoding="utf-8")
+    (eng / "Sources" / "OrbitScanEngine" / "main.swift").write_text("print(\"hi\")\n", encoding="utf-8")
+
+    # 1. Valid SwiftPM 6.4 layout: .build/release -> out/Products/Release
+    real_release = eng / ".build" / "out" / "Products" / "Release"
+    real_release.mkdir(parents=True)
+    release_alias = eng / ".build" / "release"
+    release_alias.symlink_to("out/Products/Release")
+
+    bin_path = release_alias / "orbitscan-engine"
+    (real_release / "orbitscan-engine").write_bytes(b"#!/bin/sh\necho ok\n")
+    (real_release / "orbitscan-engine").chmod(0o755)
+
+    src_hash = seb.compute_source_tree_hash(eng)
+    bin_hash = seb.compute_file_sha256(bin_path)
+    sidecar = seb.write_build_sidecar(
+        eng,
+        source_hash=src_hash,
+        binary_sha256=bin_hash,
+        swift_version="Swift 6.4",
+        abi=seb.ENGINE_ABI_VERSION,
+    )
+    assert sidecar.is_file() and not sidecar.is_symlink()
+
+    status = seb.inspect_engine_status(repo)
+    assert status["stale"] is False, status
+    ver = seb.verify_engine_binary(bin_path, repo_root=repo)
+    assert ver["ok"] is True, ver
+
+    # 2. Symlinked leaf binary inside out/Products/Release is still rejected
+    alt_bin = real_release / "real-bin"
+    alt_bin.write_bytes(b"#!/bin/sh\necho alt\n")
+    alt_bin.chmod(0o755)
+    (real_release / "orbitscan-engine").unlink()
+    (real_release / "orbitscan-engine").symlink_to(alt_bin)
+    ver_leaf = seb.verify_engine_binary(bin_path, repo_root=repo)
+    assert ver_leaf["ok"] is False and "symlink_rejected" in ver_leaf["reasons"]
+
+    # Restore real binary, then symlink leaf sidecar -> still rejected
+    (real_release / "orbitscan-engine").unlink()
+    (real_release / "orbitscan-engine").write_bytes(b"#!/bin/sh\necho ok\n")
+    (real_release / "orbitscan-engine").chmod(0o755)
+    real_sidecar = real_release / "alt.json"
+    real_sidecar.write_text(sidecar.read_text(encoding="utf-8"), encoding="utf-8")
+    (real_release / "orbitscan-engine.build.json").unlink()
+    (real_release / "orbitscan-engine.build.json").symlink_to(real_sidecar)
+    ver_sc = seb.verify_engine_binary(bin_path, repo_root=repo)
+    assert ver_sc["ok"] is False and "sidecar_symlink_rejected" in ver_sc["reasons"]
+
+    # 3. .build/release pointing outside .build/ is strictly rejected
+    evil_dir = tmp_path / "evil"
+    evil_dir.mkdir()
+    (evil_dir / "orbitscan-engine").write_bytes(b"#!/bin/sh\necho evil\n")
+    (evil_dir / "orbitscan-engine").chmod(0o755)
+    (evil_dir / "orbitscan-engine.build.json").write_text(real_sidecar.read_text(encoding="utf-8"), encoding="utf-8")
+    release_alias.unlink()
+    release_alias.symlink_to(evil_dir)
+    ver_esc = seb.verify_engine_binary(bin_path, repo_root=repo)
+    assert ver_esc["ok"] is False and "symlink_rejected" in ver_esc["reasons"]

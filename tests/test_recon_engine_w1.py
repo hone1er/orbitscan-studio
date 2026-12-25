@@ -749,3 +749,45 @@ def test_rig_calibrate_frame_to_observation_adapter_and_passthrough(
         )
         assert r2.status_code == 200
         assert captured["observations"] == flat_in
+
+
+def test_verify_swift_engine_binary_allows_swiftpm_release_alias_only_inside_dot_build(tmp_path: Path) -> None:
+    import hashlib
+    from fastapi import HTTPException
+
+    repo = tmp_path / "repo"
+    real_release = repo / "swift-engine" / ".build" / "out" / "Products" / "Release"
+    real_release.mkdir(parents=True)
+    release_alias = repo / "swift-engine" / ".build" / "release"
+    release_alias.symlink_to("out/Products/Release")
+
+    real_bin = real_release / "orbitscan-engine"
+    real_bin.write_bytes(b"fake-bin")
+    real_bin.chmod(0o755)
+    real_sc = real_release / "orbitscan-engine.build.json"
+    real_sc.write_text(
+        json.dumps({"binary_sha256": hashlib.sha256(b"fake-bin").hexdigest(), "abi": 2}),
+        encoding="utf-8",
+    )
+
+    alias_bin = release_alias / "orbitscan-engine"
+    assert server.verify_swift_engine_binary(alias_bin, repo) == alias_bin
+
+    # Leaf symlink inside out/Products/Release is rejected
+    other = real_release / "other-bin"
+    other.write_bytes(b"fake-bin")
+    real_bin.unlink()
+    real_bin.symlink_to(other)
+    with pytest.raises(HTTPException) as exc_leaf:
+        server.verify_swift_engine_binary(alias_bin, repo)
+    assert exc_leaf.value.status_code == 503
+
+    # .build/release pointing outside .build/ is rejected
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "orbitscan-engine").write_bytes(b"fake-bin")
+    release_alias.unlink()
+    release_alias.symlink_to(evil)
+    with pytest.raises(HTTPException) as exc_esc:
+        server.verify_swift_engine_binary(alias_bin, repo)
+    assert exc_esc.value.status_code == 503

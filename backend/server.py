@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 import functools
 import hashlib
 import hmac
+import importlib
 import inspect
 import io
 import ipaddress
@@ -197,12 +198,32 @@ _SWIFT_REBUILD_HINT = (
 )
 
 
+def _is_allowed_swiftpm_release_alias(cur: Path, leaf_path: Path) -> bool:
+    """Allow SwiftPM 6.4's own `.build/release -> out/Products/Release` directory alias.
+
+    Still rejects symlinked leaf files, symlinked `.build/`, or any symlink target
+    that leaves `.build/` or does not resolve to an existing directory.
+    """
+    if cur == leaf_path or cur.name != "release" or cur.parent.name != ".build":
+        return False
+    if cur.parent.is_symlink():
+        return False
+    try:
+        build_res = cur.parent.resolve(strict=True)
+        target_res = cur.resolve(strict=True)
+    except OSError:
+        return False
+    return target_res.is_dir() and target_res != build_res and target_res.is_relative_to(build_res)
+
+
 def _has_symlink_component(path: Path, anchor: Path) -> bool:
-    """Return True if `path` or any ancestor below `anchor` is a symlink."""
-    cur = path
+    """Return True if `path` or any disallowed ancestor below `anchor` is a symlink."""
+    if path.is_symlink():
+        return True
+    cur = path.parent
     anchor_res = anchor.resolve()
     while True:
-        if cur.is_symlink():
+        if cur.is_symlink() and not _is_allowed_swiftpm_release_alias(cur, path):
             return True
         if cur == anchor or cur.resolve() == anchor_res or cur.parent == cur:
             break
@@ -5122,7 +5143,7 @@ def adapt_frames_to_rig_observations(frames: List[Dict[str, Any]]) -> List[Dict[
 async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
     """Solve & persist rig turntable/arm kinematic calibration from ArUco + rig_pose frames."""
     try:
-        from backend import rig_kinematics  # type: ignore[import-not-found]
+        rig_kinematics = importlib.import_module("backend.rig_kinematics")
         solver = getattr(rig_kinematics, "solve_rig_kinematics", None)
         if solver is None:
             raise ImportError("solve_rig_kinematics unavailable")

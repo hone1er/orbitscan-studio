@@ -386,8 +386,8 @@ def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monke
     assert srv._normalize_recon_cpu_mode("max") == "max"
     assert srv._normalize_recon_cpu_mode("unknown-mode") == "balanced"
     assert srv._resolve_recon_max_image_dim("preview") == 1600
-    assert srv._resolve_recon_max_image_dim("medium") == 3024
-    assert srv._resolve_recon_max_image_dim("full") == 4032
+    assert srv._resolve_recon_max_image_dim("medium") == 2048
+    assert srv._resolve_recon_max_image_dim("full") == 2048
     assert srv._resolve_recon_max_image_dim("raw") == 0
 
     base_cmd = ["/usr/bin/true", "--detail", "full"]
@@ -396,7 +396,8 @@ def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monke
     bal_cmd = srv._wrap_recon_subprocess_cmd(base_cmd, "balanced")
     if sys.platform == "darwin":
         assert "-b" in eco_cmd
-        assert "-c" in bal_cmd and "utility" in bal_cmd
+        assert "-c" not in bal_cmd and "utility" not in bal_cmd
+        assert "10" in bal_cmd
     assert eco_cmd[-len(base_cmd):] == base_cmd
     assert bal_cmd[-len(base_cmd):] == base_cmd
 
@@ -430,10 +431,10 @@ def test_recon_cpu_mode_wrapping_and_no_silent_raw_upgrade(tmp_path: Path, monke
     body = r.json()
     assert body["detail"] == "full"
     assert body["cpu_mode"] == "balanced"
-    assert body["max_image_dim"] == 4032
+    assert body["max_image_dim"] == 2048
     assert captured["detail"] == "full"
     assert captured["cpu_mode"] == "balanced"
-    assert captured["max_image_dim"] == 4032
+    assert captured["max_image_dim"] == 2048
     assert captured["object_masking"] is True
     assert captured["ordering"] == "sequential"
     assert captured["detect_aruco_mat"] is False
