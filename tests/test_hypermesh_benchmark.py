@@ -632,3 +632,229 @@ def test_bounds_from_stl_clamps_turntable_floor_at_z_zero(tmp_path: Path) -> Non
     b_lifted = _bounds_from_stl(lifted_stl, margin_mm=5.0)
     assert b_lifted["min"][2] == pytest.approx(3.0, abs=1e-3)
 
+
+def test_wave2b_hypermesh_vision_mask_rings_validation_and_rackmac_profile_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tools.hypermesh_benchmark import gates as gates_mod
+    from tools.hypermesh_benchmark import run as run_mod
+    from tools.hypermesh_benchmark.adapters import DEFAULT_4RING_ELEVATIONS_DEG, validate_rings
+
+    fake_bin = tmp_path / "orbitscan-engine"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    session_dir = tmp_path / "session"
+    (session_dir / "frames").mkdir(parents=True)
+    (session_dir / "rig_poses.json").write_text(json.dumps({"schema_version": 1, "views": []}), encoding="utf-8")
+
+    hm = HyperMeshMetalAdapter(engine_bin=fake_bin)
+
+    # 1. `--vision-mask` opt-in forwarding on HyperMeshMetalAdapter
+    cmd_default, meta_default = hm.build_command(session_dir, tmp_path / "out_def")
+    assert "--vision-mask" not in cmd_default
+    assert meta_default["vision_mask"] is None
+
+    cmd_vm_on, meta_vm_on = hm.build_command(
+        session_dir,
+        tmp_path / "out_vm_on",
+        options={"vision_mask": True, "rings": 4},
+    )
+    assert cmd_vm_on[cmd_vm_on.index("--vision-mask") + 1] == "true"
+    assert meta_vm_on["vision_mask"] is True
+    assert meta_vm_on["rings"] == 4
+    assert meta_vm_on["elevations_deg"] == list(DEFAULT_4RING_ELEVATIONS_DEG)
+    assert meta_vm_on["elevations_deg"] == [18.0, 38.0, 62.0, 82.0]
+
+    cmd_vm_off, meta_vm_off = hm.build_command(
+        session_dir,
+        tmp_path / "out_vm_off",
+        options={"vision_mask": False, "rings": 3},
+    )
+    assert cmd_vm_off[cmd_vm_off.index("--vision-mask") + 1] == "false"
+    assert meta_vm_off["vision_mask"] is False
+    assert meta_vm_off["rings"] == 3
+    assert "elevations_deg" not in meta_vm_off
+
+    # 2. Strict `--rings` validation (`1..6` only; 0, 7, -1, bool rejected)
+    for good_r in (1, 3, 4, 6):
+        assert validate_rings(good_r) == good_r
+    for bad_r in (0, 7, -1, True, False, "4"):
+        with pytest.raises(ValueError):
+            validate_rings(bad_r)
+    for bad_r in (0, 7):
+        with pytest.raises(ValueError):
+            hm.build_command(session_dir, tmp_path / "out_bad_r", options={"rings": bad_r})
+
+    # CLI rejects --rings 0 and --rings 7 on both render-synthetic and run-engine
+    for bad_cli_r in ("0", "7"):
+        with pytest.raises(SystemExit) as exc_ren:
+            cli_main(
+                [
+                    "render-synthetic",
+                    "--fixture",
+                    "fixture_metrology_bracket",
+                    "--out-dir",
+                    str(tmp_path / "ren_bad"),
+                    "--rings",
+                    bad_cli_r,
+                ]
+            )
+        assert exc_ren.value.code != 0
+        with pytest.raises(SystemExit) as exc_run:
+            cli_main(
+                [
+                    "run-engine",
+                    "--engine",
+                    "hypermesh_metal",
+                    "--fixture",
+                    "fixture_metrology_bracket",
+                    "--session-dir",
+                    str(session_dir),
+                    "--out-dir",
+                    str(tmp_path / "run_bad"),
+                    "--rings",
+                    bad_cli_r,
+                ]
+            )
+        assert exc_run.value.code != 0
+
+    # 3. Profile resolution fallback constants (`4608`/`5632 MB` & `206.3 s`) + lazy gates hook
+    p_rack = run_mod.resolve_benchmark_profile("rackmac_m1_pro_16gb")
+    assert p_rack is not None
+    assert p_rack["host_ram_gb"] == pytest.approx(16.0)
+    assert p_rack["ram_target_mb"] == pytest.approx(4608.0)
+    assert p_rack["ram_hard_ceiling_mb"] == pytest.approx(5632.0)
+    assert p_rack["baseline_post_capture_s"] == pytest.approx(206.3)
+
+    p_m4 = run_mod.resolve_benchmark_profile("m4_pro_24gb")
+    assert p_m4 is not None
+    assert p_m4["host_ram_gb"] == pytest.approx(24.0)
+    assert p_m4["ram_hard_ceiling_mb"] == pytest.approx(8192.0)
+
+    # Lazy resolve_gate_profile integration when present on gates module
+    monkeypatch.setattr(
+        gates_mod,
+        "resolve_gate_profile",
+        lambda name: {
+            "label": "Custom RackMac Gate Profile",
+            "host_ram_gb": 16.0,
+            "ram_target_mb": 4608.0,
+            "ram_hard_ceiling_mb": 5632.0,
+            "baseline_post_capture_s": 206.3,
+        },
+        raising=False,
+    )
+    p_lazy = run_mod.resolve_benchmark_profile("rackmac_m1_pro_16gb")
+    assert p_lazy is not None and p_lazy["label"] == "Custom RackMac Gate Profile"
+
+    # 4. CLI evaluate with `--profile rackmac_m1_pro_16gb` enforces <= 5.5 GB hard ceiling & prints summary
+    stl_p, man_p, _ = export_fixture("fixture_metrology_bracket", tmp_path / "gt_prof")
+    out_ok = tmp_path / "eval_rack_ok.json"
+    rc_ok = cli_main(
+        [
+            "evaluate",
+            "--candidate",
+            str(stl_p),
+            "--reference",
+            str(stl_p),
+            "--manifest",
+            str(man_p),
+            "--samples",
+            "2000",
+            "--wave",
+            "wave2",
+            "--profile",
+            "rackmac_m1_pro_16gb",
+            "--post-capture-s",
+            "1.2",
+            "--offline-batch-s",
+            "1.2",
+            "--peak-rss-mb",
+            "4200",
+            "--streaming",
+            "--gate",
+            "--out-json",
+            str(out_ok),
+        ]
+    )
+    assert rc_ok == 0
+    captured_ok = capsys.readouterr()
+    assert "rackmac_m1_pro_16gb" in captured_ok.err
+    assert "<= 5.5 GB hard" in captured_ok.err
+    saved_ok = json.loads(out_ok.read_text(encoding="utf-8"))
+    assert saved_ok["gate"]["passed"] is True
+    assert saved_ok["profile"]["ram_hard_ceiling_mb"] == pytest.approx(5632.0)
+
+    # Exceeding 5.5 GB (5800 MB) fails RackMac profile gate, passes M4 Pro 24 GB profile gate
+    rc_fail_rack = cli_main(
+        [
+            "evaluate",
+            "--candidate",
+            str(stl_p),
+            "--reference",
+            str(stl_p),
+            "--manifest",
+            str(man_p),
+            "--samples",
+            "2000",
+            "--wave",
+            "wave2",
+            "--profile",
+            "rackmac_m1_pro_16gb",
+            "--post-capture-s",
+            "1.2",
+            "--offline-batch-s",
+            "1.2",
+            "--peak-rss-mb",
+            "5800",
+            "--streaming",
+            "--gate",
+        ]
+    )
+    assert rc_fail_rack == 1
+    captured_fail = capsys.readouterr()
+    assert "EXCEEDS" in captured_fail.err and "<= 5.5 GB hard" in captured_fail.err
+
+    # 5. CLI run-engine forwards `--rings 4` and `--vision-mask` into adapter options and uses profile
+    seen_opts: dict = {}
+
+    class _SpyAdapter(StaticMeshAdapter):
+        def run(self, session_dir, out_dir, *, fixture_name="custom", options=None):
+            seen_opts.update(dict(options or {}))
+            return super().run(session_dir, out_dir, fixture_name=fixture_name, options=options)
+
+    spy_adapter = _SpyAdapter(
+        stl_p,
+        timings=StageTimings(stage_s=0.0, recon_s=1.5, post_s=0.0, offline_batch_s=1.5),
+        peak_rss_mb=320.0,
+        streaming_mode=True,
+        engine_label="spy_hypermesh",
+    )
+    monkeypatch.setitem(ADAPTER_REGISTRY, "spy_hypermesh", spy_adapter)
+    rc_run = cli_main(
+        [
+            "run-engine",
+            "--engine",
+            "spy_hypermesh",
+            "--fixture",
+            "fixture_metrology_bracket",
+            "--session-dir",
+            str(session_dir),
+            "--out-dir",
+            str(tmp_path / "run_spy_out"),
+            "--rings",
+            "4",
+            "--vision-mask",
+            "--profile",
+            "rackmac_m1_pro_16gb",
+            "--wave",
+            "wave2",
+            "--gate",
+        ]
+    )
+    assert rc_run == 0
+    assert seen_opts == {"rings": 4, "vision_mask": True}
+    captured_run = capsys.readouterr()
+    assert "rackmac_m1_pro_16gb" in captured_run.err and "<= 5.5 GB hard" in captured_run.err
+
