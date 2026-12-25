@@ -422,23 +422,71 @@ def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
     assert "--max-polys" not in cmd_turbo
     assert "--export-poses" in cmd_turbo
     assert cmd_turbo[cmd_turbo.index("--max-image-dim") + 1] == "2048"
+    assert cmd_turbo[cmd_turbo.index("--masking") + 1] == "true"
+    assert "--precomputed-masks-dir" not in cmd_turbo
     assert meta_turbo["cad_fast"] is False
     assert meta_turbo["max_polys"] is None
+    assert meta_turbo["masking"] is True
+    assert meta_turbo["precomputed_masks_dir"] is None
 
     cmd_turbo_cf, meta_turbo_cf = turbo.build_command(
         session_dir / "frames",
         tmp_path / "out_turbo_cf" / "recon_raw",
-        options={"cad_fast": True, "max_polys": 350_000},
+        options={"cad_fast": True, "max_polys": 350_000, "masking": False},
     )
     assert "--cad-fast" in cmd_turbo_cf
     assert "--export-poses" in cmd_turbo_cf
     assert cmd_turbo_cf[cmd_turbo_cf.index("--max-polys") + 1] == "350000"
     assert cmd_turbo_cf[cmd_turbo_cf.index("--max-image-dim") + 1] == "2048"
+    assert cmd_turbo_cf[cmd_turbo_cf.index("--masking") + 1] == "false"
     assert meta_turbo_cf["cad_fast"] is True
     assert meta_turbo_cf["max_polys"] == 350_000
+    assert meta_turbo_cf["masking"] is False
+
+    # Forwarding `--masking true` + `--precomputed-masks-dir` when `<dataset>/masks/` has non-symlink PNGs
+    masks_dir = session_dir / "masks"
+    masks_dir.mkdir(parents=True)
+    (masks_dir / "shot_000.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    rk = RealityKitEngineAdapter(engine_bin=fake_bin)
+    cmd_rk, meta_rk = rk.build_command(session_dir / "frames", tmp_path / "raw_rk")
+    assert cmd_rk[cmd_rk.index("--masking") + 1] == "true"
+    assert cmd_rk[cmd_rk.index("--precomputed-masks-dir") + 1] == str(masks_dir)
+    assert meta_rk["masking"] is True
+    assert meta_rk["precomputed_masks_dir"] == str(masks_dir)
+
+    cmd_turbo_m, meta_turbo_m = turbo.build_command(session_dir / "frames", tmp_path / "raw_turbo_m")
+    assert cmd_turbo_m[cmd_turbo_m.index("--precomputed-masks-dir") + 1] == str(masks_dir)
+    assert meta_turbo_m["precomputed_masks_dir"] == str(masks_dir)
+
+    # Opt-out disables precomputed mask forwarding
+    cmd_rk_nomask, meta_rk_nomask = rk.build_command(
+        session_dir / "frames",
+        tmp_path / "raw_rk_nm",
+        options={"use_precomputed_masks": False, "masking": False},
+    )
+    assert cmd_rk_nomask[cmd_rk_nomask.index("--masking") + 1] == "false"
+    assert "--precomputed-masks-dir" not in cmd_rk_nomask
+    assert meta_rk_nomask["precomputed_masks_dir"] is None
+
+    # Reject symlinked `masks/` directory
+    sym_session = tmp_path / "sym_session"
+    (sym_session / "frames").mkdir(parents=True)
+    (sym_session / "masks").symlink_to(masks_dir)
+    with pytest.raises(ValueError, match="Symlinked masks directory"):
+        rk.build_command(sym_session / "frames", tmp_path / "raw_sym")
+    with pytest.raises(ValueError, match="Symlinked masks directory"):
+        turbo.build_command(sym_session / "frames", tmp_path / "raw_sym_t")
+
+    # Symlink-only PNG inside real masks/ is not forwarded
+    sym_png_session = tmp_path / "sym_png_session"
+    (sym_png_session / "frames").mkdir(parents=True)
+    (sym_png_session / "masks").mkdir(parents=True)
+    (sym_png_session / "masks" / "shot_000.png").symlink_to(masks_dir / "shot_000.png")
+    cmd_sym_png, meta_sym_png = rk.build_command(sym_png_session / "frames", tmp_path / "raw_sym_png")
+    assert "--precomputed-masks-dir" not in cmd_sym_png
+    assert meta_sym_png["precomputed_masks_dir"] is None
 
     # Reject leading '-' detail/ordering in adapter command builder
-    rk = RealityKitEngineAdapter(engine_bin=fake_bin)
     with pytest.raises(ValueError):
         rk.build_command(session_dir / "frames", tmp_path / "raw", options={"detail": "--cad-fast"})
     with pytest.raises(ValueError):

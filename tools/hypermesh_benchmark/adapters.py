@@ -233,6 +233,26 @@ class StaticMeshAdapter(BenchmarkEngineAdapter):
         )
 
 
+def _resolve_precomputed_masks_dir(frames_dir: Path, opts: Dict[str, Any]) -> Optional[str]:
+    """Validate and return safe `--precomputed-masks-dir` path if `<dataset>/masks/` has real PNGs."""
+    if not bool(opts.get("use_precomputed_masks", True)):
+        return None
+    raw_override = opts.get("precomputed_masks_dir")
+    masks_dir = Path(raw_override) if raw_override else (Path(frames_dir).parent / "masks")
+    if masks_dir.is_symlink():
+        raise ValueError(f"Symlinked masks directory is not allowed: {masks_dir}")
+    if not masks_dir.is_dir():
+        return None
+    has_real_png = any(
+        (not p.is_symlink()) and p.is_file()
+        for p in masks_dir.iterdir()
+        if p.suffix.lower() == ".png"
+    )
+    if not has_real_png:
+        return None
+    return _validate_safe_path_arg(masks_dir, "precomputed_masks_dir")
+
+
 class RealityKitEngineAdapter(BenchmarkEngineAdapter):
     """Runs Apple Silicon `orbitscan-engine` + `mesh_metrology` calibration and records exact timings."""
 
@@ -255,9 +275,11 @@ class RealityKitEngineAdapter(BenchmarkEngineAdapter):
         detail = validate_detail_preset(opts.get("detail", "full"))
         ordering = validate_ordering(opts.get("ordering", "sequential"))
         max_dim = int(opts.get("max_image_dim", 4032))
+        masking_enabled = bool(opts.get("masking", opts.get("object_masking", True)))
         if max_dim < 0 or max_dim > 16384:
             raise ValueError(f"max_image_dim out of bounds: {max_dim}")
 
+        precomputed_masks = _resolve_precomputed_masks_dir(frames_dir, opts)
         cmd = [
             _validate_safe_path_arg(self.engine_bin, "engine_bin"),
             "--input-dir",
@@ -270,14 +292,22 @@ class RealityKitEngineAdapter(BenchmarkEngineAdapter):
             ordering,
             "--max-image-dim",
             str(max_dim),
+            "--masking",
+            "true" if masking_enabled else "false",
         ]
+        if precomputed_masks is not None:
+            cmd.extend(["--precomputed-masks-dir", precomputed_masks])
         if opts.get("use_depth_sidecars"):
             cmd.append("--use-depth-sidecars")
         if opts.get("vision_mask"):
             cmd.extend(["--vision-mask", "true"])
-        if opts.get("object_masking") is False:
-            cmd.extend(["--masking", "false"])
-        return cmd, {"detail": detail, "ordering": ordering, "max_image_dim": max_dim}
+        return cmd, {
+            "detail": detail,
+            "ordering": ordering,
+            "max_image_dim": max_dim,
+            "masking": masking_enabled,
+            "precomputed_masks_dir": precomputed_masks,
+        }
 
     def run(
         self,
@@ -347,11 +377,13 @@ class TurboRealityKitAdapter(RealityKitEngineAdapter):
         max_dim = int(opts.get("max_image_dim", 2048))
         max_polys = int(opts.get("max_polys", 350_000))
         cad_fast = bool(opts.get("cad_fast", False))
+        masking_enabled = bool(opts.get("masking", opts.get("object_masking", True)))
         if max_dim < 0 or max_dim > 16384:
             raise ValueError(f"max_image_dim out of bounds: {max_dim}")
         if max_polys < 1000 or max_polys > 5_000_000:
             raise ValueError(f"max_polys out of bounds: {max_polys}")
 
+        precomputed_masks = _resolve_precomputed_masks_dir(frames_dir, opts)
         poses_out = Path(opts["export_poses_path"]) if opts.get("export_poses_path") else (raw_out.parent / "rk_poses.json")
         cmd = [
             _validate_safe_path_arg(self.engine_bin, "engine_bin"),
@@ -365,23 +397,27 @@ class TurboRealityKitAdapter(RealityKitEngineAdapter):
             ordering,
             "--max-image-dim",
             str(max_dim),
+            "--masking",
+            "true" if masking_enabled else "false",
             "--export-poses",
             _validate_safe_path_arg(poses_out, "export_poses_path"),
         ]
+        if precomputed_masks is not None:
+            cmd.extend(["--precomputed-masks-dir", precomputed_masks])
         if cad_fast:
             cmd.extend(["--cad-fast", "--max-polys", str(max_polys)])
         if opts.get("use_depth_sidecars"):
             cmd.append("--use-depth-sidecars")
         if opts.get("vision_mask"):
             cmd.extend(["--vision-mask", "true"])
-        if opts.get("object_masking") is False:
-            cmd.extend(["--masking", "false"])
         return cmd, {
             "detail": detail,
             "ordering": ordering,
             "max_image_dim": max_dim,
             "max_polys": max_polys if cad_fast else None,
             "cad_fast": cad_fast,
+            "masking": masking_enabled,
+            "precomputed_masks_dir": precomputed_masks,
             "export_poses_path": str(poses_out),
         }
 
