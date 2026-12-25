@@ -3502,6 +3502,24 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const heroTestBtn = document.getElementById("btnTestRigButtonHero");
       const showRigHero = Boolean(effRig?.connected || isRunning || isWaiting);
 
+      const sweepChk = document.getElementById("chkContinuousSweep");
+      const sweepHint = document.getElementById("continuousSweepHint");
+      if (sweepChk) {
+        const sweepSupported = Boolean(effRig?.connected && effRig?.sweep_supported === true);
+        const allowSweep = sweepSupported && !manualMode && !isRunning && !isWaiting;
+        sweepChk.disabled = !allowSweep;
+        if (!sweepSupported || manualMode) sweepChk.checked = false;
+        if (sweepHint) {
+          if (manualMode) {
+            sweepHint.textContent = "Available in Full Auto (2-Axis) mode.";
+          } else if (sweepSupported) {
+            sweepHint.textContent = "Spins smoothly with 100 Hz angle sync (auto-falls back to stop-and-go if iPhone doesn't support burst sweep).";
+          } else {
+            sweepHint.textContent = "Requires rig firmware with sweep support (uses stop-and-go otherwise).";
+          }
+        }
+      }
+
       if (autoScan) {
         if (autoScan.stop_failed || autoScan.status === "stop_failed") {
           showRigStopFailedAlert(autoScan.stop_error || autoScan.error || "Rig did not confirm emergency halt.");
@@ -4693,13 +4711,18 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         const presets = {
           fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
           high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
-          ultra: { elevation_angles: [15, 30, 46, 62], shots_per_ring: 24 },
+          ultra: { elevation_angles: [18, 38, 62, 82], shots_per_ring: 24 },
         };
         const hasPhoneConnected = Boolean(
           lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)
         );
         const isSimDryRun = Boolean(lastRigSnapshot?.is_simulated && !hasPhoneConnected);
         const manualShots = Number(document.getElementById("manualArmShotsSelect")?.value) || 18;
+        const useContinuousSweep = Boolean(
+          !manualMode
+          && document.getElementById("chkContinuousSweep")?.checked
+          && lastRigSnapshot?.sweep_supported === true
+        );
         const bodyPayload = manualMode
           ? {
               manual_arm: true,
@@ -4715,6 +4738,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           : {
               ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
               manual_arm: false,
+              capture_mode: useContinuousSweep ? "continuous_sweep" : "stop_and_go",
               settle_ms: isSimDryRun ? 50 : 200,
               dry_run: isSimDryRun,
               auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),

@@ -155,6 +155,10 @@ class RigController:
         self.last_error: Optional[str] = None
         self.display_detected: bool = False
         self.display_info: Optional[Dict[str, Any]] = None
+        self.sweep_active: bool = False
+        self.sweep_id: Optional[str] = None
+        self.sweep_supported: bool = False
+        self.led_sequence_supported: bool = False
 
         self._names_path_getter: Optional[Callable[[], Path]] = names_path_getter
         self._state_path_getter: Optional[Callable[[], Path]] = state_path_getter
@@ -437,6 +441,10 @@ class RigController:
             "last_error": self.last_error,
             "display_detected": self.display_detected,
             "display_info": dict(self.display_info) if isinstance(self.display_info, dict) else None,
+            "sweep_active": self.sweep_active,
+            "sweep_id": self.sweep_id,
+            "sweep_supported": self.sweep_supported,
+            "led_sequence_supported": self.led_sequence_supported,
         }
 
     def _normalize_rig_url(self, raw_url: str) -> str:
@@ -505,6 +513,10 @@ class RigController:
             self.pending_action = None
             self.display_detected = False
             self.display_info = None
+            self.sweep_active = False
+            self.sweep_id = None
+            self.sweep_supported = False
+            self.led_sequence_supported = False
             self.name = self._lookup_saved_rig_name(is_simulated=True)
             await self._emit_status_update()
             return self.status_dict()
@@ -592,6 +604,10 @@ class RigController:
             self._stop_requested = False
             self.display_detected = False
             self.display_info = None
+            self.sweep_active = False
+            self.sweep_id = None
+            self.sweep_supported = False
+            self.led_sequence_supported = False
             self.name = None
             self._apply_remote_status(data)
             self.saved_url = clean
@@ -653,6 +669,10 @@ class RigController:
         self.latency_ms = None
         self.display_detected = False
         self.display_info = None
+        self.sweep_active = False
+        self.sweep_id = None
+        self.sweep_supported = False
+        self.led_sequence_supported = False
         self._stop_requested = True
         await self._close_client()
         await self._emit_status_update()
@@ -752,6 +772,15 @@ class RigController:
             self.pending_action = str(pa) if pa in ("start_scan", "abort_scan") else None
         if "studio_callback_url" in data and data["studio_callback_url"]:
             self.studio_callback_url = str(data["studio_callback_url"])
+        if "sweep_active" in data:
+            self.sweep_active = bool(data["sweep_active"])
+        if "sweep_id" in data:
+            raw_sid = data.get("sweep_id")
+            self.sweep_id = str(raw_sid).strip()[:64] if isinstance(raw_sid, str) and raw_sid.strip() else None
+        if "sweep_supported" in data:
+            self.sweep_supported = bool(data["sweep_supported"])
+        if "led_sequence_supported" in data:
+            self.led_sequence_supported = bool(data["led_sequence_supported"])
         if "display" in data:
             disp = data["display"]
             if isinstance(disp, dict):
@@ -1320,6 +1349,158 @@ class RigController:
         self._apply_remote_status(resp.json())
         return self.status_dict()
 
+    async def start_led_sequence(
+        self,
+        *,
+        masks: List[int],
+        dwell_ms: int = 150,
+        settle_ms: int = 30,
+        repeat: int = 1,
+    ) -> Dict[str, Any]:
+        """Run a bounded photometric LED quadrant sequence (`POST /leds/sequence`, 1..16 masks, <= 10 s total)."""
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        if not isinstance(masks, list) or not (1 <= len(masks) <= 16):
+            raise ValueError("masks must be a list of 1..16 integers (0..15)")
+        clean_masks: List[int] = []
+        for m in masks:
+            if isinstance(m, bool) or not isinstance(m, int) or not (0 <= m <= 15):
+                raise ValueError("Each LED mask must be an integer between 0 and 15")
+            clean_masks.append(int(m))
+        if isinstance(dwell_ms, bool) or not isinstance(dwell_ms, int) or not (10 <= dwell_ms <= 10_000):
+            raise ValueError("dwell_ms must be an integer between 10 and 10000")
+        if isinstance(settle_ms, bool) or not isinstance(settle_ms, int) or not (0 <= settle_ms <= 5_000):
+            raise ValueError("settle_ms must be an integer between 0 and 5000")
+        if isinstance(repeat, bool) or not isinstance(repeat, int) or not (1 <= repeat <= 100):
+            raise ValueError("repeat must be an integer between 1 and 100")
+        total_ms = len(clean_masks) * (dwell_ms + settle_ms) * repeat
+        if total_ms > 10_000:
+            raise ValueError(f"LED sequence total duration ({total_ms} ms) exceeds 10000 ms safety limit")
+
+        if self.is_simulated:
+            self.led_mask = clean_masks[-1]
+            return self.status_dict()
+
+        client = self._get_client()
+        resp = await client.post(
+            f"{self.url}/leds/sequence",
+            json={
+                "masks": clean_masks,
+                "dwell_ms": int(dwell_ms),
+                "settle_ms": int(settle_ms),
+                "repeat": int(repeat),
+            },
+            headers=self._headers(self.url),
+            timeout=max(5.0, (total_ms / 1000.0) + 4.0),
+        )
+        resp.raise_for_status()
+        self._apply_remote_status(resp.json())
+        return self.status_dict()
+
+    async def start_sweep(
+        self,
+        *,
+        sweep_id: str,
+        target_deg: float = 360.0,
+        speed_deg_s: float = 30.0,
+        accel_deg_s2: float = 120.0,
+        arm_deg: Optional[float] = None,
+        udp_port: Optional[int] = None,
+        udp_host: Optional[str] = None,
+        wait_until_idle: bool = True,
+    ) -> Dict[str, Any]:
+        """Execute a bounded continuous turntable sweep (`POST /sweep`, never retries HTTP 409)."""
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        clean_sid = str(sweep_id or "").strip()
+        if not clean_sid or len(clean_sid) > 64 or any(ord(ch) < 32 or ord(ch) > 126 for ch in clean_sid):
+            raise ValueError("sweep_id must be a non-empty printable ASCII string (<= 64 chars)")
+
+        def _val_float(raw: Any, name: str, lo: float, hi: float) -> float:
+            if isinstance(raw, bool):
+                raise ValueError(f"{name} must be a finite number between {lo} and {hi}")
+            try:
+                v = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be a finite number between {lo} and {hi}") from exc
+            if not math.isfinite(v) or not (lo <= v <= hi):
+                raise ValueError(f"{name} must be between {lo} and {hi}")
+            return v
+
+        speed = _val_float(speed_deg_s, "speed_deg_s", 5.0, 90.0)
+        accel = _val_float(accel_deg_s2, "accel_deg_s2", 20.0, 360.0)
+        target = _val_float(target_deg, "target_deg", -720.0, 720.0)
+
+        clean_port: Optional[int] = None
+        if udp_port is not None:
+            if isinstance(udp_port, bool) or not isinstance(udp_port, int) or not (1024 <= udp_port <= 65535):
+                raise ValueError("udp_port must be an integer between 1024 and 65535")
+            clean_port = int(udp_port)
+
+        if arm_deg is not None and self.elev_mode == "stepper" and not self.arm_homed:
+            raise RigNotHomedError(
+                "Planetary elevation stepper is not homed. Run Home first before starting a sweep."
+            )
+
+        async with self._get_lock():
+            if self._stop_requested:
+                raise RuntimeError("Rig sweep aborted because an emergency stop was requested.")
+            self.busy = True
+            self.sweep_active = True
+            self.sweep_id = clean_sid
+            try:
+                if self.is_simulated:
+                    await asyncio.sleep(0.08)
+                    if arm_deg is not None:
+                        self.arm_deg = max(15.0, min(85.0, float(arm_deg)))
+                    self.turntable_deg = round(self.turntable_deg + target, 2)
+                    self.sweep_active = False
+                    self.sweep_id = None
+                    return self.status_dict()
+
+                payload: Dict[str, Any] = {
+                    "sweep_id": clean_sid,
+                    "target_deg": round(target, 2),
+                    "speed_deg_s": round(speed, 2),
+                    "accel_deg_s2": round(accel, 2),
+                }
+                if arm_deg is not None:
+                    payload["arm_deg"] = round(max(15.0, min(85.0, float(arm_deg))), 1)
+                if clean_port is not None:
+                    payload["udp_port"] = clean_port
+                if udp_host:
+                    payload["udp_host"] = str(udp_host).strip()
+
+                sweep_timeout = max(25.0, min(180.0, abs(target) / speed + 20.0))
+                client = self._get_client()
+                # _post_motion_with_retry returns immediately on ANY HTTP response (never retries HTTP 409!)
+                resp = await self._post_motion_with_retry(
+                    client,
+                    "/sweep",
+                    payload,
+                    timeout_s=10.0,
+                    max_attempts=3,
+                )
+                if resp.status_code == 409:
+                    self.arm_homed = False
+                    detail = "Elevation stepper is not homed. Run Home first before starting a sweep."
+                    try:
+                        err_body = resp.json()
+                        if isinstance(err_body, dict) and err_body.get("error"):
+                            detail = str(err_body["error"])
+                    except Exception:
+                        pass
+                    raise RigNotHomedError(detail)
+                resp.raise_for_status()
+                self._apply_remote_status(resp.json())
+                if wait_until_idle:
+                    await self._wait_until_idle(client, timeout_s=sweep_timeout)
+                return self.status_dict()
+            finally:
+                self.busy = False
+                self.sweep_active = False
+                self.sweep_id = None
+
     @staticmethod
     def _sanitize_display_line(text: Any) -> str:
         """Clamp to 16 printable ASCII characters (0x20..0x7E) for HD44780 1602 LCDs."""
@@ -1486,7 +1667,7 @@ class RigController:
                 if self.is_simulated:
                     await asyncio.sleep(0.08)
                     if arm_deg is not None:
-                        self.arm_deg = max(15.0, min(65.0, float(arm_deg)))
+                        self.arm_deg = max(15.0, min(85.0, float(arm_deg)))
                         self.home_switch_triggered = self.arm_deg <= 15.1
                     if turntable_deg is not None:
                         self.turntable_deg = float(turntable_deg)
@@ -1496,7 +1677,7 @@ class RigController:
                 if turntable_deg is not None:
                     payload["turntable_deg"] = float(turntable_deg)
                 if arm_deg is not None:
-                    payload["arm_deg"] = max(15.0, min(65.0, float(arm_deg)))
+                    payload["arm_deg"] = max(15.0, min(85.0, float(arm_deg)))
 
                 delta_deg = abs(float(turntable_deg) - self.turntable_deg) if turntable_deg is not None else 0.0
                 move_timeout = max(45.0, min(120.0, delta_deg / 6.0 + 20.0))

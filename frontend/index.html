@@ -2163,7 +2163,7 @@
               <select id="autoScanRecipe" aria-label="Auto-Scan Recipe">
                 <option value="fast">Fast 2-Ring (18°, 50° · 36 shots)</option>
                 <option value="high" selected>High-Detail 4-Ring (15°, 30°, 46°, 62° · 72 shots)</option>
-                <option value="ultra">Ultra CAD 4-Ring (15°, 30°, 46°, 62° · 96 shots)</option>
+                <option value="ultra">Ultra CAD 4-Ring (18°, 38°, 62°, 82° · 96 shots)</option>
               </select>
               <select id="manualArmShotsSelect" aria-label="Shots per 360° Ring" style="display:none;">
                 <option value="12">12 shots (Fast · 30°)</option>
@@ -2173,6 +2173,13 @@
               <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
                 <input type="checkbox" id="chkAutoRecon" checked style="width:auto;" />
                 Auto-build calibrated STL when done
+              </label>
+              <label id="continuousSweepRow" style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;cursor:pointer;">
+                <span style="display:flex;align-items:center;gap:8px;">
+                  <input type="checkbox" id="chkContinuousSweep" data-testid="continuous-sweep-toggle" disabled style="width:auto;" />
+                  <span>Continuous Fast Sweep</span>
+                </span>
+                <span id="continuousSweepHint" style="font-size:11px;color:var(--muted);padding-left:22px;">Requires rig firmware with sweep support (uses stop-and-go otherwise).</span>
               </label>
               <button class="emerald" id="btnAutoScanRecord">● Record Full 360° Auto-Scan</button>
               <button type="button" class="primary sm" id="btnSideCleanupScan" style="display:none;">🎯 Run Clean-Up Scan</button>

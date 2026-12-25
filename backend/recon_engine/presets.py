@@ -45,9 +45,9 @@ _PRESET_LIST: List[ReconPreset] = [
     ReconPreset(
         id="extreme_multi",
         label="Extreme Multi-Ring",
-        description="Dense 4-ring capture with full-detail poly budget for fine ribs, grooves, and micro-features.",
+        description="Dense 4-ring capture (including 82° near-nadir ring) for deep vertical bores, blind pockets, and micro-features.",
         detail="full",
-        rings=[15.0, 30.0, 46.0, 62.0],
+        rings=[18.0, 38.0, 62.0, 82.0],
         shots_per_ring=24,
         max_image_dim=2048,
         max_polys=350_000,

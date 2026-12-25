@@ -95,6 +95,7 @@ from backend.recon_engine import (
     LiveMeshBroadcaster,
     LiveVisualHullManager,
     ReconTimings,
+    SweepBeaconListener,
     build_live_mesh_response,
     get_host_resources,
     get_recon_preset,
@@ -641,6 +642,8 @@ class HubState:
         self.shutter_waiters: Dict[tuple[str, str], asyncio.Event] = {}
         # (session_id, pair_id) -> rig turntable/arm pose captured when fire_shutter was sent
         self.shot_rig_poses: Dict[tuple[str, str], Dict[str, Any]] = {}
+        # Active continuous-sweep 100 Hz UDP beacon listeners keyed by session_id
+        self.sweep_beacons: Dict[str, SweepBeaconListener] = {}
         # Per-(event_loop, session_id) asyncio locks to serialize session.json read-modify-write safely
         # (session_id, upload_id) -> lock held while that upload is processed, so a phone retry never adds a photo twice
         self.upload_id_locks: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -991,6 +994,7 @@ class HubState:
                     "resolution": meta.get("resolution"),
                     "ready": meta.get("ready", False),
                     "supports_live_view": bool(meta.get("supports_live_view")),
+                    "supports_continuous_sweep": bool(meta.get("supports_continuous_sweep")),
                     "pending_uploads": int(meta.get("pending_uploads") or 0),
                     **{key: meta[key] for key in _CAMERA_STATUS_KEYS if key in meta},
                 })
@@ -4098,6 +4102,26 @@ def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, An
             if valid_vec:
                 clean[k] = vec3
             continue
+        if kind == "camera" and k == "calibration_intrinsics":
+            if isinstance(v, list):
+                if len(v) == 9 and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(float(x)) for x in v):
+                    clean[k] = [round(float(x), 6) for x in v]
+                elif len(v) == 3 and all(
+                    isinstance(row, list)
+                    and len(row) == 3
+                    and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(float(x)) for x in row)
+                    for row in v
+                ):
+                    clean[k] = [[round(float(x), 6) for x in row] for row in v]
+            continue
+        if kind == "camera" and k == "calibration_ref_dims":
+            if (
+                isinstance(v, list)
+                and len(v) == 2
+                and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(float(x)) and float(x) > 0 for x in v)
+            ):
+                clean[k] = [int(round(float(v[0]))), int(round(float(v[1])))]
+            continue
         if isinstance(v, bool):
             if k in bool_keys:
                 clean[k] = v
@@ -4105,6 +4129,16 @@ def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, An
             try:
                 fv = float(v)
             except OverflowError:
+                continue
+            if kind == "camera" and k == "capture_t_ms":
+                if not math.isfinite(fv) or fv < 0.0 or fv > 1e15:
+                    continue
+                clean[k] = int(v) if isinstance(v, int) else round(fv, 3)
+                continue
+            if kind == "camera" and k == "exposure_s":
+                if not math.isfinite(fv) or fv < 0.0 or fv > 60.0:
+                    continue
+                clean[k] = round(fv, 8)
                 continue
             if not math.isfinite(fv) or abs(fv) > 1e9:
                 continue
@@ -4248,6 +4282,19 @@ async def _ingest_frame(
     if parsed_camera_meta:
         frame_record["camera_meta"] = parsed_camera_meta
     rig_pose = hub.shot_rig_poses.pop((session_id, safe_pair_id), None) if safe_pair_id else None
+    if rig_pose is None:
+        active_beacon = hub.sweep_beacons.get(session_id)
+        cap_t_ms = parsed_camera_meta.get("capture_t_ms") if isinstance(parsed_camera_meta, dict) else None
+        if active_beacon is not None and cap_t_ms is not None:
+            interp = active_beacon.interpolate_angle(float(cap_t_ms))
+            if interp is not None:
+                rig_pose = {
+                    "turntable_deg": round(float(interp["turntable_deg"]), 2),
+                    "arm_deg": round(float(interp["arm_deg"]), 1),
+                    "from_autoscan": True,
+                    "from_sweep_beacon": True,
+                    "capture_t_ms": cap_t_ms,
+                }
     if rig_pose is None and hub.rig.connected and not hub.rig.is_simulated:
         rig_pose = {
             "turntable_deg": round(float(hub.rig.turntable_deg), 2),
@@ -4268,8 +4315,13 @@ async def _ingest_frame(
         cov = data["coverage"]
         frame_count = len(data["frames"])
 
-    # Schedule bounded capture-time pre-staging during active Auto-Scan so recon_input/ is ready before the last shot!
     auto_state = hub.auto_scans.get(session_id)
+    if (
+        isinstance(auto_state, dict)
+        and auto_state.get("status") == "running"
+        and auto_state.get("capture_mode") == "continuous_sweep"
+    ):
+        auto_state["captured_photos"] = int(auto_state.get("captured_photos") or 0) + 1
     if (
         isinstance(auto_state, dict)
         and auto_state.get("status") in ("running", "waiting_for_arm")
@@ -6243,7 +6295,7 @@ def _parse_strict_bool(payload: Dict, key: str, default: bool) -> bool:
     return raw is True
 
 
-def _validate_elevation_angles(angles_raw: Any) -> List[float]:
+def _validate_elevation_angles(angles_raw: Any, *, max_deg: float = 68.0) -> List[float]:
     if not isinstance(angles_raw, list) or len(angles_raw) == 0 or len(angles_raw) > 12:
         raise HTTPException(status_code=400, detail="elevation_angles must be a non-empty list of 1..12 numbers")
     elevation_angles: List[float] = []
@@ -6256,7 +6308,7 @@ def _validate_elevation_angles(angles_raw: Any) -> List[float]:
             raise HTTPException(status_code=400, detail="elevation_angles entries must be finite numbers") from exc
         if not math.isfinite(fv) or fv < 0.0 or fv > 90.0:
             raise HTTPException(status_code=400, detail="elevation_angles entries must be finite degrees between 0 and 90")
-        elevation_angles.append(max(12.0, min(68.0, fv)))
+        elevation_angles.append(max(12.0, min(float(max_deg), fv)))
     return elevation_angles
 
 
@@ -6414,11 +6466,11 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
 
     angles_raw = payload.get("elevation_angles")
     if manual_arm:
-        elevation_angles = _validate_elevation_angles(angles_raw) if angles_raw is not None else []
+        elevation_angles = _validate_elevation_angles(angles_raw, max_deg=68.0) if angles_raw is not None else []
     else:
         if angles_raw is None:
             angles_raw = [20.0, 50.0]
-        elevation_angles = _validate_elevation_angles(angles_raw)
+        elevation_angles = _validate_elevation_angles(angles_raw, max_deg=85.0)
 
     def _parse_bounded_num(
         key: str,
@@ -6448,6 +6500,24 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     shots_per_ring = _parse_bounded_num("shots_per_ring", 18, 6, 36, as_int=True, reject_below=1.0)
     settle_ms = _parse_bounded_num("settle_ms", 200, 0, 3000, as_int=True, reject_below=0.0)
     upload_timeout_s = _parse_bounded_num("upload_timeout_s", 12.0, 0.2, 30.0, as_int=False, reject_below=0.05)
+    raw_sweep_speed = payload.get("sweep_speed_deg_s")
+    if raw_sweep_speed is not None:
+        if isinstance(raw_sweep_speed, bool):
+            raise HTTPException(status_code=400, detail="sweep_speed_deg_s must be a finite number between 5 and 90")
+        try:
+            speed_val = float(raw_sweep_speed)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="sweep_speed_deg_s must be a finite number between 5 and 90") from exc
+        if not math.isfinite(speed_val) or not (5.0 <= speed_val <= 90.0):
+            raise HTTPException(status_code=400, detail="sweep_speed_deg_s must be between 5 and 90 deg/s")
+        sweep_speed_deg_s = round(speed_val, 2)
+    else:
+        sweep_speed_deg_s = 30.0
+
+    raw_capture_mode = str(payload.get("capture_mode") or "stop_and_go").strip().lower()
+    if raw_capture_mode not in ("stop_and_go", "continuous_sweep"):
+        raise HTTPException(status_code=400, detail="capture_mode must be 'stop_and_go' or 'continuous_sweep'")
+
     dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
@@ -6460,6 +6530,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "status": "running",
             "stop_requested": False,
             "manual_arm": True,
+            "capture_mode": "stop_and_go",
             "auto_reconstruct": auto_reconstruct,
             "dry_run": dry_run,
             "settle_ms": settle_ms,
@@ -6484,11 +6555,28 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         hub.auto_scan_tasks[session_id] = task
         return state
 
+    effective_capture_mode = raw_capture_mode
+    sweep_fallback_reason: Optional[str] = None
+    if raw_capture_mode == "continuous_sweep":
+        devices = hub.connected_devices(session_id)
+        rig_supports_sweep = bool(hub.rig.sweep_supported)
+        ios_supports_sweep = dry_run or any(bool(d.get("supports_continuous_sweep")) for d in devices)
+        if not rig_supports_sweep:
+            effective_capture_mode = "stop_and_go"
+            sweep_fallback_reason = "Rig firmware does not advertise sweep_supported=true — falling back to stop-and-go."
+        elif not ios_supports_sweep:
+            effective_capture_mode = "stop_and_go"
+            sweep_fallback_reason = "Connected iPhone does not advertise continuous-sweep support — falling back to stop-and-go."
+
     total_shots = len(elevation_angles) * shots_per_ring
     state = {
         "status": "running",
         "stop_requested": False,
         "manual_arm": False,
+        "capture_mode": effective_capture_mode,
+        "requested_capture_mode": raw_capture_mode,
+        "sweep_speed_deg_s": sweep_speed_deg_s,
+        "sweep_fallback_reason": sweep_fallback_reason,
         "auto_reconstruct": auto_reconstruct,
         "dry_run": dry_run,
         "settle_ms": settle_ms,
@@ -6506,21 +6594,43 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "next_suggested_deg": None,
         "arm_deg": hub.rig.arm_deg,
         "turntable_deg": hub.rig.turntable_deg,
-        "message": f"Starting automated 360° scan ({len(elevation_angles)} rings × {shots_per_ring} shots)...",
+        "message": (
+            sweep_fallback_reason
+            if sweep_fallback_reason
+            else (
+                f"Starting continuous fast sweep ({len(elevation_angles)} rings @ {sweep_speed_deg_s:.0f}°/s)..."
+                if effective_capture_mode == "continuous_sweep"
+                else f"Starting automated 360° scan ({len(elevation_angles)} rings × {shots_per_ring} shots)..."
+            )
+        ),
     }
     hub.auto_scans[session_id] = state
-    task = asyncio.create_task(
-        _run_auto_scan_loop(
-            session_id=session_id,
-            elevation_angles=elevation_angles,
-            shots_per_ring=shots_per_ring,
-            settle_ms=settle_ms,
-            upload_timeout_s=upload_timeout_s,
-            auto_reconstruct=auto_reconstruct,
-            recon_detail=recon_detail,
-            dry_run=dry_run,
+    if effective_capture_mode == "continuous_sweep":
+        task = asyncio.create_task(
+            _run_continuous_sweep_loop(
+                session_id=session_id,
+                elevation_angles=elevation_angles,
+                shots_per_ring=shots_per_ring,
+                sweep_speed_deg_s=sweep_speed_deg_s,
+                settle_ms=settle_ms,
+                auto_reconstruct=auto_reconstruct,
+                recon_detail=recon_detail,
+                dry_run=dry_run,
+            )
         )
-    )
+    else:
+        task = asyncio.create_task(
+            _run_auto_scan_loop(
+                session_id=session_id,
+                elevation_angles=elevation_angles,
+                shots_per_ring=shots_per_ring,
+                settle_ms=settle_ms,
+                upload_timeout_s=upload_timeout_s,
+                auto_reconstruct=auto_reconstruct,
+                recon_detail=recon_detail,
+                dry_run=dry_run,
+            )
+        )
     hub.auto_scan_tasks[session_id] = task
     return state
 
@@ -7127,6 +7237,211 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         await push()
     finally:
         _cleanup_pending_waiters(session_id, pending_uploads)
+
+
+async def _run_continuous_sweep_loop(
+    session_id: str,
+    elevation_angles: List[float],
+    shots_per_ring: int,
+    sweep_speed_deg_s: float,
+    settle_ms: int,
+    auto_reconstruct: bool,
+    recon_detail: str,
+    dry_run: bool = False,
+) -> None:
+    """Continuous fast sweep orchestrator: 100 Hz UDP beacon + iOS WS burst + ESP32 POST /sweep."""
+    state = hub.auto_scans[session_id]
+    state["capture_mode"] = "continuous_sweep"
+    state["sweep_speed_deg_s"] = sweep_speed_deg_s
+    state.setdefault("ring_index", 1)
+    state.setdefault("total_rings", len(elevation_angles))
+    state.setdefault("shots_per_ring", shots_per_ring)
+
+    async def push() -> None:
+        state["arm_deg"] = hub.rig.arm_deg
+        state["turntable_deg"] = hub.rig.turntable_deg
+        await hub.broadcast(
+            session_id,
+            {
+                "type": "autoscan_update",
+                "auto_scan": state,
+                "rig": hub.rig.status_dict(),
+            },
+        )
+
+    beacon = SweepBeaconListener(port=0)
+    completed_cleanly = False
+    ws_sweep_active = False
+    current_sweep_id: Optional[str] = None
+
+    try:
+        if not dry_run and len(hub.connected_devices(session_id)) == 0 and int(state.get("captured_photos") or 0) == 0:
+            state["status"] = "failed"
+            state["error"] = "No photos were captured — connect an iPhone before starting Continuous Sweep."
+            state["message"] = "Continuous Sweep failed: no iPhone connected."
+            await push()
+            completed_cleanly = True
+            return
+
+        if hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
+            state["message"] = "Homing planetary NEMA 17 elevation arm to 15° limit switch..."
+            await push()
+            await hub.rig.home()
+            if not hub.rig.arm_homed:
+                raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
+            await push()
+
+        udp_port = await beacon.start()
+        hub.sweep_beacons[session_id] = beacon
+        state["udp_port"] = udp_port
+
+        for ring_idx, arm_deg in enumerate(elevation_angles):
+            if state["stop_requested"] or hub.rig._stop_requested:
+                state["stop_requested"] = True
+                break
+
+            state["ring_index"] = ring_idx + 1
+            state["ring_completed_shots"] = 0
+            state["message"] = f"Moving arm to {arm_deg:.0f}° for Continuous Sweep Ring {ring_idx + 1}/{len(elevation_angles)}..."
+            await push()
+            await hub.rig.move(arm_deg=arm_deg)
+            await asyncio.sleep(max(0.15, settle_ms / 1000.0))
+
+            if state["stop_requested"] or hub.rig._stop_requested:
+                state["stop_requested"] = True
+                break
+
+            current_sweep_id = f"sw_{session_id[:6]}_r{ring_idx + 1}_{uuid.uuid4().hex[:6]}"
+            beacon.set_allowed_sweep_id(current_sweep_id)
+            state["sweep_id"] = current_sweep_id
+            state["message"] = f"Continuous Sweep Ring {ring_idx + 1}/{len(elevation_angles)} ({arm_deg:.0f}° @ {sweep_speed_deg_s:.0f}°/s)..."
+            await push()
+
+            await hub.broadcast(
+                session_id,
+                {
+                    "type": "start_continuous_sweep",
+                    "sweep_id": current_sweep_id,
+                    "ring_index": ring_idx + 1,
+                    "total_rings": len(elevation_angles),
+                    "arm_deg": arm_deg,
+                    "speed_deg_s": sweep_speed_deg_s,
+                    "target_shots": shots_per_ring,
+                },
+                roles={"single", "studio"},
+            )
+            ws_sweep_active = True
+
+            try:
+                await hub.rig.start_sweep(
+                    sweep_id=current_sweep_id,
+                    target_deg=360.0,
+                    speed_deg_s=sweep_speed_deg_s,
+                    arm_deg=arm_deg,
+                    udp_port=udp_port,
+                    udp_host=hub.lan_ip,
+                )
+            finally:
+                if ws_sweep_active:
+                    ws_sweep_active = False
+                    await hub.broadcast(
+                        session_id,
+                        {
+                            "type": "stop_continuous_sweep",
+                            "sweep_id": current_sweep_id,
+                            "ring_index": ring_idx + 1,
+                        },
+                        roles={"single", "studio"},
+                    )
+
+            state["ring_completed_shots"] = shots_per_ring
+            state["completed_shots"] = int(state.get("completed_shots") or 0) + shots_per_ring
+            await push()
+            if not (state["stop_requested"] or hub.rig._stop_requested):
+                await asyncio.sleep(0.25)
+
+        if state["stop_requested"] or hub.rig._stop_requested:
+            state["status"] = "stopped"
+            state["message"] = f"Continuous Sweep stopped after Ring {state['ring_index']}. Rig halted safely."
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+            await push()
+            return
+
+        if int(state.get("captured_photos") or 0) == 0 and not dry_run:
+            state["status"] = "failed"
+            state["error"] = "No photos were captured during Continuous Sweep."
+            state["message"] = "Continuous Sweep failed: 0 photos received."
+            await push()
+            return
+
+        await hub.rig.home()
+        completed_cleanly = True
+        state["status"] = "completed"
+        state["message"] = (
+            f"Continuous Fast Sweep Complete ({state.get('captured_photos', 0)} photos across {len(elevation_angles)} rings)!"
+        )
+        _push_rig_lcd("Sweep Complete!", f"{int(state.get('captured_photos') or 0)} photos saved", ttl_s=12.0)
+        await push()
+
+        if auto_reconstruct:
+            data = _load_session(session_id)
+            usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
+            if len(usable) >= 6:
+                state["message"] = "Continuous Sweep done — launching Apple Silicon GPU 3D reconstruction!"
+                await push()
+                await start_reconstruction(
+                    session_id,
+                    {
+                        "engine": "auto",
+                        "detail": recon_detail,
+                        "sensitivity": "high",
+                        "cpu_mode": state.get("cpu_mode"),
+                    },
+                )
+    except asyncio.CancelledError:
+        state["stop_requested"] = True
+        state["status"] = "stopped"
+        state["message"] = "Continuous Sweep cancelled — halting rig safely."
+        raise
+    except Exception as exc:
+        err_text = _format_autoscan_exc(exc)
+        logger.exception("Continuous Sweep failed for session %s: %s", session_id, err_text)
+        state["status"] = "failed"
+        state["error"] = err_text
+        state["message"] = f"Continuous Sweep error: {err_text}"
+        _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+        await push()
+    finally:
+        if ws_sweep_active:
+            try:
+                await hub.broadcast(
+                    session_id,
+                    {
+                        "type": "stop_continuous_sweep",
+                        "sweep_id": current_sweep_id,
+                    },
+                    roles={"single", "studio"},
+                )
+            except Exception:
+                pass
+        if hub.sweep_beacons.get(session_id) is beacon:
+            hub.sweep_beacons.pop(session_id, None)
+        await beacon.stop()
+        if not completed_cleanly:
+            try:
+                await hub.emergency_stop_rig(attempts=3, session_id=session_id)
+            except Exception as stop_exc:
+                stop_text = _format_autoscan_exc(stop_exc)
+                logger.exception("Emergency stop failed after Continuous Sweep error for %s: %s", session_id, stop_text)
+                state["stop_failed"] = True
+                state["stop_error"] = stop_text
+                state["status"] = "stop_failed"
+                state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_text}"
+                state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+                try:
+                    await hub._broadcast_stop_failure(stop_text, session_id)
+                except Exception:
+                    pass
 
 
 async def _run_auto_scan_loop(
@@ -9538,6 +9853,7 @@ async def websocket_endpoint(
                             await hub.broadcast_devices(old_sid)
                             await hub.sync_live_view(old_sid)
                 meta["supports_live_view"] = bool(msg.get("supports_live_view", False))
+                meta["supports_continuous_sweep"] = bool(msg.get("supports_continuous_sweep", False))
                 meta["addresses_sent"] = hub.studio_addresses()
                 try:
                     session_data = _load_session(session_id)
