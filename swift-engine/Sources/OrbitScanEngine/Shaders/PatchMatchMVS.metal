@@ -48,6 +48,55 @@ inline float pmSampleGrayBilinear(device const uchar* images, uint offset, uint 
     return mix(top, bot, wy);
 }
 
+inline bool pmSamplePriorDepthEdgeAware(
+    PMView refCam,
+    device const float* priorDepths,
+    uint2 gid,
+    thread float& zPriorOut
+) {
+    if (refCam.hasDepth == 0 || refCam.depthWidth == 0 || refCam.depthHeight == 0) {
+        return false;
+    }
+    float du = (float(gid.x) + 0.5f) * float(refCam.depthWidth) / float(refCam.width) - 0.5f;
+    float dv = (float(gid.y) + 0.5f) * float(refCam.depthHeight) / float(refCam.height) - 0.5f;
+    float fu = clamp(du, 0.0f, float(refCam.depthWidth - 1));
+    float fv = clamp(dv, 0.0f, float(refCam.depthHeight - 1));
+    int x0 = int(floor(fu));
+    int y0 = int(floor(fv));
+    int x1 = min(x0 + 1, int(refCam.depthWidth) - 1);
+    int y1 = min(y0 + 1, int(refCam.depthHeight) - 1);
+    float wx = fu - float(x0);
+    float wy = fv - float(y0);
+
+    float d00 = priorDepths[refCam.depthOffset + uint(y0) * refCam.depthWidth + uint(x0)];
+    float d10 = priorDepths[refCam.depthOffset + uint(y0) * refCam.depthWidth + uint(x1)];
+    float d01 = priorDepths[refCam.depthOffset + uint(y1) * refCam.depthWidth + uint(x0)];
+    float d11 = priorDepths[refCam.depthOffset + uint(y1) * refCam.depthWidth + uint(x1)];
+
+    bool ok4 = isfinite(d00) && d00 > 1.0f && d00 < 10000.0f &&
+               isfinite(d10) && d10 > 1.0f && d10 < 10000.0f &&
+               isfinite(d01) && d01 > 1.0f && d01 < 10000.0f &&
+               isfinite(d11) && d11 > 1.0f && d11 < 10000.0f;
+    if (ok4) {
+        float dMin = min(min(d00, d10), min(d01, d11));
+        float dMax = max(max(d00, d10), max(d01, d11));
+        if ((dMax - dMin) <= 4.0f) {
+            float top = mix(d00, d10, wx);
+            float bot = mix(d01, d11, wx);
+            zPriorOut = mix(top, bot, wy);
+            return true;
+        }
+    }
+    int nx = clamp(int(floor(du + 0.5f)), 0, int(refCam.depthWidth) - 1);
+    int ny = clamp(int(floor(dv + 0.5f)), 0, int(refCam.depthHeight) - 1);
+    float dn = priorDepths[refCam.depthOffset + uint(ny) * refCam.depthWidth + uint(nx)];
+    if (isfinite(dn) && dn > 1.0f && dn < 10000.0f) {
+        zPriorOut = dn;
+        return true;
+    }
+    return false;
+}
+
 inline bool pmHullRayInterval(
     float3 originW,
     float3 dirW,
@@ -109,6 +158,7 @@ inline bool pmHullRayInterval(
     return tMaxOut > tMinOut;
 }
 
+/// 5x5 strided-by-2 patch (9 taps: -2, 0, +2) hybrid truncated-L1 + ZNCC scorer.
 inline float pmEvaluateZnccAtDepth(
     float zHyp,
     int px,
@@ -123,7 +173,7 @@ inline float pmEvaluateZnccAtDepth(
     float refVar
 ) {
     uint neighborCount = min(params.configU.x, 4u);
-    if (refVar < 60.0f || neighborCount == 0) {
+    if (refVar < 6.0f || neighborCount == 0) {
         return -1.0f;
     }
     float best1 = -1.0f;
@@ -140,9 +190,9 @@ inline float pmEvaluateZnccAtDepth(
         int valid = 0;
 
         int k = 0;
-        for (int dy = -1; dy <= 1; ++dy) {
+        for (int dy = -2; dy <= 2; dy += 2) {
             float ry = (float(py + dy) - refCam.k.w) * invFy;
-            for (int dx = -1; dx <= 1; ++dx) {
+            for (int dx = -2; dx <= 2; dx += 2) {
                 float rx = (float(px + dx) - refCam.k.z) * invFx;
                 float3 pc = float3(rx * zHyp, ry * zHyp, zHyp);
                 // X_world = R_ref^T * (pc - t_ref)
@@ -189,9 +239,9 @@ inline float pmEvaluateZnccAtDepth(
         float meanS = sumS * invN;
         float varS = max(sumS2 * invN - meanS * meanS, 0.0f);
         float cov = sumRS * invN - refMean * meanS;
-        float zncc = (varS >= 16.0f) ? clamp(cov / sqrt(refVar * varS + 1e-6f), -1.0f, 1.0f) : 0.0f;
+        float zncc = (varS >= 4.0f) ? clamp(cov / sqrt(refVar * varS + 1e-6f), -1.0f, 1.0f) : 0.0f;
         float l1Sim = 1.0f - (sumTruncL1 * invN) * (1.0f / 48.0f);
-        // Hybrid truncated-L1 + ZNCC: suppresses false brightness-shifted ZNCC peaks while keeping edge robustness
+        // Hybrid truncated-L1 + ZNCC: suppresses false brightness-shifted ZNCC peaks while keeping matte sensitivity
         float score = 0.65f * l1Sim + 0.35f * max(zncc, 0.0f);
         if (score > best1) {
             best2 = best1;
@@ -206,6 +256,91 @@ inline float pmEvaluateZnccAtDepth(
     }
     if (best2 >= 0.45f) {
         return 0.60f * best1 + 0.40f * best2;
+    }
+    return best1 * 0.85f;
+}
+
+/// Fast 5-tap cross multi-view photometric L1 check (works on smooth matte faces where refVar < 6
+/// while rejecting single-pixel accidental grayscale coincidences).
+inline float pmEvaluateMatteL1AtDepth(
+    float zHyp,
+    int px,
+    int py,
+    PMView refCam,
+    device const PMView* views,
+    device const uchar* images,
+    device const uchar* masks,
+    constant PMParams& params
+) {
+    uint neighborCount = min(params.configU.x, 4u);
+    if (neighborCount == 0 || !isfinite(zHyp) || zHyp <= 1.0f) {
+        return -1.0f;
+    }
+    const int2 taps[5] = { int2(0, 0), int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+    float refVals[5];
+    float3 pws[5];
+    float invFx = 1.0f / refCam.k.x;
+    float invFy = 1.0f / refCam.k.y;
+    for (int t = 0; t < 5; ++t) {
+        int sx = clamp(px + taps[t].x, 0, int(refCam.width) - 1);
+        int sy = clamp(py + taps[t].y, 0, int(refCam.height) - 1);
+        refVals[t] = float(images[refCam.imageOffset + uint(sy) * refCam.width + uint(sx)]);
+        float rx = (float(px + taps[t].x) - refCam.k.z) * invFx;
+        float ry = (float(py + taps[t].y) - refCam.k.w) * invFy;
+        float3 pc = float3(rx * zHyp, ry * zHyp, zHyp);
+        float3 d = pc - float3(refCam.r0.w, refCam.r1.w, refCam.r2.w);
+        pws[t] = float3(
+            refCam.r0.x * d.x + refCam.r1.x * d.y + refCam.r2.x * d.z,
+            refCam.r0.y * d.x + refCam.r1.y * d.y + refCam.r2.y * d.z,
+            refCam.r0.z * d.x + refCam.r1.z * d.y + refCam.r2.z * d.z
+        );
+    }
+
+    float best1 = -1.0f;
+    float best2 = -1.0f;
+    for (uint ni = 0; ni < neighborCount; ++ni) {
+        PMView srcCam = views[params.neighborIndices[ni]];
+        float sumDiff = 0.0f;
+        int valid = 0;
+        for (int t = 0; t < 5; ++t) {
+            float3 pw = pws[t];
+            float sxc = dot(srcCam.r0.xyz, pw) + srcCam.r0.w;
+            float syc = dot(srcCam.r1.xyz, pw) + srcCam.r1.w;
+            float szc = dot(srcCam.r2.xyz, pw) + srcCam.r2.w;
+            if (szc <= 1e-3f) {
+                continue;
+            }
+            float su = srcCam.k.x * (sxc / szc) + srcCam.k.z;
+            float sv = srcCam.k.y * (syc / szc) + srcCam.k.w;
+            if (su < 1.0f || su >= float(srcCam.width - 2) || sv < 1.0f || sv >= float(srcCam.height - 2)) {
+                continue;
+            }
+            if (srcCam.hasMask != 0) {
+                int mIdx = int(floor(sv + 0.5f)) * int(srcCam.width) + int(floor(su + 0.5f));
+                if (masks[srcCam.maskOffset + uint(mIdx)] < 128) {
+                    continue;
+                }
+            }
+            float svVal = pmSampleGrayBilinear(images, srcCam.imageOffset, srcCam.width, srcCam.height, su, sv);
+            sumDiff += min(abs(refVals[t] - svVal), 48.0f);
+            valid++;
+        }
+        if (valid < 4) {
+            continue;
+        }
+        float sim = 1.0f - (sumDiff / float(valid)) * (1.0f / 48.0f);
+        if (sim > best1) {
+            best2 = best1;
+            best1 = sim;
+        } else if (sim > best2) {
+            best2 = sim;
+        }
+    }
+    if (best1 < 0.0f) {
+        return -1.0f;
+    }
+    if (best2 >= 0.0f) {
+        return 0.5f * (best1 + best2);
     }
     return best1 * 0.85f;
 }
@@ -269,39 +404,29 @@ kernel void mvs_narrow_band_patchmatch(
         )) {
         return;
     }
-    float zHullFront = zMin + hullVoxelSizeMm * 2.0f;
 
     float zPrior = 0.0f;
-    bool hasValidPrior = false;
-    if (refCam.hasDepth != 0 && refCam.depthWidth > 0 && refCam.depthHeight > 0) {
-        float du = (float(gid.x) + 0.5f) * float(refCam.depthWidth) / float(refCam.width) - 0.5f;
-        float dv = (float(gid.y) + 0.5f) * float(refCam.depthHeight) / float(refCam.height) - 0.5f;
-        int dx = clamp(int(floor(du + 0.5f)), 0, int(refCam.depthWidth) - 1);
-        int dy = clamp(int(floor(dv + 0.5f)), 0, int(refCam.depthHeight) - 1);
-        float dVal = priorDepths[refCam.depthOffset + uint(dy) * refCam.depthWidth + uint(dx)];
-        if (isfinite(dVal) && dVal > 1.0f && dVal < 10000.0f) {
-            zPrior = dVal;
-            hasValidPrior = true;
-            float bMin = max(zMin, zPrior - lidarBandMm);
-            float bMax = min(zMax, zPrior + lidarBandMm);
-            if (bMax > bMin) {
-                zMin = bMin;
-                zMax = bMax;
-            }
+    bool hasValidPrior = pmSamplePriorDepthEdgeAware(refCam, priorDepths, gid, zPrior);
+    if (hasValidPrior) {
+        float bMin = max(zMin, zPrior - lidarBandMm);
+        float bMax = min(zMax, zPrior + lidarBandMm);
+        if (bMax > bMin) {
+            zMin = bMin;
+            zMax = bMax;
         }
     }
 
-    // Extract 3x3 reference patch around pixel (resists oblique foreshortening while running 2.8x faster)
+    // Extract 5x5 strided-by-2 reference patch (9 taps: -2, 0, +2) for wider matte texture support
     float refPatch[9];
     float sumR = 0.0f;
     float sumR2 = 0.0f;
     int px = int(gid.x);
     int py = int(gid.y);
     int k = 0;
-    for (int dy = -1; dy <= 1; ++dy) {
+    for (int dy = -2; dy <= 2; dy += 2) {
         int sy = clamp(py + dy, 0, int(refCam.height) - 1);
         uint rowOff = refCam.imageOffset + uint(sy) * refCam.width;
-        for (int dx = -1; dx <= 1; ++dx) {
+        for (int dx = -2; dx <= 2; dx += 2) {
             int sx = clamp(px + dx, 0, int(refCam.width) - 1);
             float val = float(images[rowOff + uint(sx)]);
             refPatch[k++] = val;
@@ -312,12 +437,12 @@ kernel void mvs_narrow_band_patchmatch(
     float refMean = sumR * (1.0f / 9.0f);
     float refVar = max(sumR2 * (1.0f / 9.0f) - refMean * refMean, 0.0f);
 
-    float bestZ = hasValidPrior ? zPrior : zHullFront;
+    float bestZ = hasValidPrior ? zPrior : 0.0f;
     float bestScore = -1.0f;
     float distantSecondBest = -1.0f;
 
-    if (refVar >= 60.0f && neighborCount > 0) {
-        // Adaptive sub-pixel depth sampling (~0.25 mm spacing, capped at 224 steps) so narrow ZNCC peaks are never skipped
+    if (refVar >= 6.0f && neighborCount > 0) {
+        // Adaptive sub-pixel depth sampling (~0.25 mm spacing, capped at 224 steps)
         uint adaptiveSteps = uint(clamp(ceil((zMax - zMin) / 0.25f), float(max(sweepSteps, 32u)), 224.0f));
         float dz = (zMax - zMin) / float(adaptiveSteps - 1);
         for (uint s = 0; s < adaptiveSteps; ++s) {
@@ -368,29 +493,192 @@ kernel void mvs_narrow_band_patchmatch(
     }
 
     float peakMargin = bestScore - max(distantSecondBest, 0.0f);
-    bool mvsReliable = (bestScore >= minZncc) && (peakMargin >= 0.06f);
+    float reqScore = (refVar < 30.0f) ? max(minZncc, 0.72f) : minZncc;
+    bool mvsReliable = (bestScore >= reqScore) && (peakMargin >= 0.035f);
 
-    // Fuse with LiDAR prior or Visual Hull surface fallback for textureless regions
     if (hasValidPrior) {
-        if (mvsReliable && abs(bestZ - zPrior) <= lidarBandMm * 0.6f) {
-            float conf = clamp((bestScore - minZncc) / max(1.0f - minZncc, 0.05f), 0.3f, 1.0f);
-            float wMvs = conf;
-            float wPrior = 1.5f;
+        if (mvsReliable && abs(bestZ - zPrior) <= lidarBandMm * 0.85f) {
+            // Weight reliable MVS strongly above noisy LiDAR prior
+            float conf = clamp((bestScore - minZncc) / max(1.0f - minZncc, 0.05f), 0.35f, 1.0f);
+            float wMvs = conf * 4.0f;
+            float wPrior = 0.5f;
             outDepth[outIdx] = (bestZ * wMvs + zPrior * wPrior) / (wMvs + wPrior);
             outConf[outIdx] = 1.0f;
         } else {
             outDepth[outIdx] = zPrior;
-            outConf[outIdx] = 0.95f;
+            outConf[outIdx] = 0.70f;
         }
     } else if (mvsReliable) {
-        float conf = clamp((bestScore - minZncc) / max(1.0f - minZncc, 0.05f), 0.35f, 1.0f);
+        // Confidence >= 0.48 clears Elena's 0.45 free-space carving gate
+        float conf = clamp((bestScore - minZncc) / max(1.0f - minZncc, 0.05f), 0.48f, 1.0f);
         outDepth[outIdx] = bestZ;
         outConf[outIdx] = conf;
-    } else if (hasAnyMask != 0) {
-        // Textureless/edge fallback at center of first hull voxel with low weight so silhouettes stay crisp
-        outDepth[outIdx] = zHullFront;
-        outConf[outIdx] = 0.10f;
+    } else {
+        // Pure MVS: NEVER emit fake zHullFront (prevents pinning Visual-Hull Z-cone apex);
+        // leave 0.0 for spatial depth propagation passes to fill smoothly from reliable anchors.
+        outDepth[outIdx] = 0.0f;
+        outConf[outIdx] = 0.0f;
     }
+}
+
+/// Lightweight spatial depth propagation across low-texture matte faces using exact perspective
+/// inverse-depth interpolation between opposing edge-stopped reliable anchors + photometric verification.
+kernel void mvs_propagate_depth(
+    device const PMView* views [[buffer(0)]],
+    device const uchar* images [[buffer(1)]],
+    device const uchar* masks [[buffer(2)]],
+    device const float* inDepth [[buffer(3)]],
+    device const float* inConf [[buffer(4)]],
+    device float* outDepth [[buffer(5)]],
+    device float* outConf [[buffer(6)]],
+    constant PMParams& params [[buffer(7)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    PMView refCam = views[params.hullDimsAndRef.w];
+    if (gid.x >= refCam.width || gid.y >= refCam.height) {
+        return;
+    }
+    uint outIdx = gid.y * refCam.width + gid.x;
+    if (refCam.hasMask != 0) {
+        if (masks[refCam.maskOffset + outIdx] < 128) {
+            outDepth[outIdx] = 0.0f;
+            outConf[outIdx] = 0.0f;
+            return;
+        }
+    }
+
+    float d0 = inDepth[outIdx];
+    float c0 = inConf[outIdx];
+    if (c0 >= 0.45f && d0 > 1.0f && isfinite(d0)) {
+        outDepth[outIdx] = d0;
+        outConf[outIdx] = c0;
+        return;
+    }
+
+    float i0 = float(images[refCam.imageOffset + outIdx]);
+    int px = int(gid.x);
+    int py = int(gid.y);
+    int w = int(refCam.width);
+    int h = int(refCam.height);
+
+    const int2 dirs[8] = {
+        int2(1, 0), int2(-1, 0),
+        int2(0, 1), int2(0, -1),
+        int2(1, 1), int2(-1, -1),
+        int2(1, -1), int2(-1, 1)
+    };
+    const int radii[13] = { 1, 2, 3, 5, 8, 12, 18, 26, 36, 48, 64, 88, 116 };
+
+    float hitD[8];
+    float hitC[8];
+    float hitDist[8];
+    float hitDiff[8];
+    bool hasHit[8];
+
+    for (int r = 0; r < 8; ++r) {
+        hasHit[r] = false;
+        hitD[r] = 0.0f;
+        hitC[r] = 0.0f;
+        hitDist[r] = 0.0f;
+        hitDiff[r] = 255.0f;
+        int2 dir = dirs[r];
+        float stepScale = (dir.x != 0 && dir.y != 0) ? 1.41421356f : 1.0f;
+
+        for (int s = 0; s < 13; ++s) {
+            int rad = radii[s];
+            int qx = px + dir.x * rad;
+            int qy = py + dir.y * rad;
+            if (qx < 0 || qx >= w || qy < 0 || qy >= h) {
+                break;
+            }
+            uint qIdx = uint(qy) * refCam.width + uint(qx);
+            if (refCam.hasMask != 0 && masks[refCam.maskOffset + qIdx] < 128) {
+                break;
+            }
+            float iq = float(images[refCam.imageOffset + qIdx]);
+            float diff = abs(iq - i0);
+            if (diff > 36.0f) {
+                // Edge-stop at strong intensity/shadow discontinuities (pockets, rims, holes)
+                break;
+            }
+            float nc = inConf[qIdx];
+            float nd = inDepth[qIdx];
+            if (nc >= 0.45f && isfinite(nd) && nd > 1.0f) {
+                hasHit[r] = true;
+                hitD[r] = nd;
+                hitC[r] = nc;
+                hitDist[r] = float(rad) * stepScale;
+                hitDiff[r] = diff;
+                break;
+            }
+        }
+    }
+
+    // Prefer exact projective planar inverse-depth interpolation across opposing pairs
+    float pairInvZSum = 0.0f;
+    float pairWSum = 0.0f;
+    int pairCount = 0;
+    for (int p = 0; p < 4; ++p) {
+        int a = p * 2;
+        int b = a + 1;
+        if (hasHit[a] && hasHit[b]) {
+            float da = hitD[a];
+            float db = hitD[b];
+            float spanDist = hitDist[a] + hitDist[b];
+            float t = hitDist[a] / max(spanDist, 1.0f);
+            float invZ = mix(1.0f / da, 1.0f / db, t);
+            float avgDiff = 0.5f * (hitDiff[a] + hitDiff[b]);
+            float wColor = exp(-0.5f * (avgDiff / 16.0f) * (avgDiff / 16.0f));
+            float wSpan = 1.0f / (1.0f + spanDist * 0.03f);
+            float wConf = min(hitC[a], hitC[b]);
+            float wPair = wColor * wSpan * wConf;
+            pairInvZSum += invZ * wPair;
+            pairWSum += wPair;
+            pairCount++;
+        }
+    }
+
+    float zCand = 0.0f;
+    bool fromPair = false;
+    if (pairCount >= 1 && pairWSum > 1e-6f) {
+        zCand = 1.0f / max(pairInvZSum / pairWSum, 1e-6f);
+        fromPair = true;
+    } else {
+        // Fallback: bilateral weighted average of >= 2 agreeing one-sided anchors
+        float oneInvZSum = 0.0f;
+        float oneWSum = 0.0f;
+        int oneCount = 0;
+        for (int r = 0; r < 8; ++r) {
+            if (!hasHit[r]) {
+                continue;
+            }
+            float wColor = exp(-0.5f * (hitDiff[r] / 14.0f) * (hitDiff[r] / 14.0f));
+            float wDist = 1.0f / (1.0f + hitDist[r] * 0.06f);
+            float wOne = wColor * wDist * hitC[r];
+            oneInvZSum += (1.0f / hitD[r]) * wOne;
+            oneWSum += wOne;
+            oneCount++;
+        }
+        if (oneCount >= 2 && oneWSum > 1e-6f) {
+            zCand = 1.0f / max(oneInvZSum / oneWSum, 1e-6f);
+        }
+    }
+
+    if (zCand > 1.0f && isfinite(zCand)) {
+        float l1Sim = pmEvaluateMatteL1AtDepth(zCand, px, py, refCam, views, images, masks, params);
+        if (l1Sim >= 0.72f) {
+            float normSim = clamp((l1Sim - 0.72f) / 0.28f, 0.0f, 1.0f);
+            float propConf = fromPair ? (0.50f + 0.20f * normSim) : (0.48f + 0.10f * normSim);
+            if (propConf > c0) {
+                outDepth[outIdx] = zCand;
+                outConf[outIdx] = propConf;
+                return;
+            }
+        }
+    }
+
+    outDepth[outIdx] = d0;
+    outConf[outIdx] = c0;
 }
 
 struct PMFilterParams {

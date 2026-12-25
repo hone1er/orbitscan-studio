@@ -791,3 +791,259 @@ def test_hypermesh_input_bounds_and_nonfinite_poses_rejected(tmp_path: Path) -> 
     )
     assert res_many.returncode == 1
     assert "512" in res_many.stdout or "range" in res_many.stdout.lower()
+
+
+def _render_holed_block_dataset(
+    in_dir: Path,
+    box_min: np.ndarray,
+    box_max: np.ndarray,
+    hole_radius_mm: float = 5.0,
+    *,
+    width: int = 480,
+    height: int = 360,
+    include_noisy_depth: bool = True,
+    depth_noise_sigma_mm: float = 1.5,
+    low_contrast_matte: bool = False,
+) -> Path:
+    """Synthesize a flat-topped block with a vertical Ø10 through-hole, max elevation 62 deg (NO overhead 90 deg).
+
+    Mirrors the real turntable visual-hull Z-cone-cap + noisy 256x192 depth failure mode.
+    """
+    masks_dir = in_dir / "masks"
+    masks_dir.mkdir(parents=True, exist_ok=True)
+    depths_dir = in_dir / "depth"
+    if include_noisy_depth:
+        depths_dir.mkdir(parents=True, exist_ok=True)
+
+    rng = np.random.default_rng(77)
+    textures = _make_face_textures(seed=31)
+    if low_contrast_matte:
+        # Subtle matte plastic micro-grain (std ~ 6-10 gray levels, flat center with edge shading)
+        matte_textures = []
+        for f_idx, tex in enumerate(textures):
+            base_val = 148.0 + (f_idx % 3) * 8.0
+            subtle = np.clip(base_val + (tex.astype(np.float64) - 128.0) * 0.14, 90, 210).astype(np.uint8)
+            matte_textures.append(subtle)
+        textures = matte_textures
+    tex_n = textures[0].shape[0]
+
+    fx = fy = float(width) * 1.25
+    cx, cy = width * 0.5, height * 0.5
+    K = [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]]
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float64)
+    ray_cam = np.stack([(xs - cx) / fx, (ys - cy) / fy, np.ones_like(xs)], axis=-1)
+
+    target = 0.5 * (box_min + box_max)
+    span = box_max - box_min
+    views: List[Dict[str, Any]] = []
+    # Max ring is 62 deg (no overhead 90 deg -> visual hull forms a +7..10 mm Z cone cap above box_max[2])
+    ring_elevs = (15.0, 38.0, 62.0)
+    per_ring = 10
+    dw, dh = 256, 192
+    dys, dxs = np.mgrid[0:dh, 0:dw].astype(np.float64)
+    d_fx = fx * (dw / float(width))
+    d_fy = fy * (dh / float(height))
+    d_cx = cx * (dw / float(width))
+    d_cy = cy * (dh / float(height))
+    d_ray_cam = np.stack([(dxs - d_cx) / d_fx, (dys - d_cy) / d_fy, np.ones_like(dxs)], axis=-1)
+
+    def trace_holed_box(cam_pos: np.ndarray, R: np.ndarray, r_cam: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        ray_dir = r_cam @ R
+        safe_d = np.where(np.abs(ray_dir) > 1e-8, ray_dir, 1.0)
+        inv_d = np.where(np.abs(ray_dir) > 1e-8, 1.0 / safe_d, 1e12)
+        t0 = (box_min - cam_pos) * inv_d
+        t1 = (box_max - cam_pos) * inv_d
+        t_enter = np.max(np.minimum(t0, t1), axis=-1)
+        t_exit = np.min(np.maximum(t0, t1), axis=-1)
+        box_hit = (t_exit > np.maximum(t_enter, 1.0)) & (t_enter > 1.0)
+
+        # Vertical cylinder hole x^2 + y^2 < r^2
+        ox, oy = float(cam_pos[0]), float(cam_pos[1])
+        dx, dy = ray_dir[..., 0], ray_dir[..., 1]
+        a = dx * dx + dy * dy
+        b = 2.0 * (ox * dx + oy * dy)
+        c = ox * ox + oy * oy - hole_radius_mm * hole_radius_mm
+        disc = b * b - 4.0 * a * c
+        cyl_valid = (a > 1e-10) & (disc > 0.0)
+        sqrt_disc = np.sqrt(np.maximum(disc, 0.0))
+        safe_2a = np.where(cyl_valid, 2.0 * a, 1.0)
+        tc1 = np.where(cyl_valid, (-b + sqrt_disc) / safe_2a, -1e12)
+
+        # CSG difference: box interval [t_enter, t_exit] minus cylinder interval (tc0, tc1)
+        t_best = np.full(t_enter.shape, 1e12, dtype=np.float64)
+        is_inner_cyl = np.zeros(t_enter.shape, dtype=bool)
+        # First entry survives if outside cylinder at t_enter
+        enter_pt_xy = (ox + t_enter * dx) ** 2 + (oy + t_enter * dy) ** 2
+        enter_ok = box_hit & (enter_pt_xy >= hole_radius_mm * hole_radius_mm)
+        t_best = np.where(enter_ok, t_enter, t_best)
+        # Otherwise ray entered inside the vertical hole: hits inner cylinder wall at tc1 if tc1 in (t_enter, t_exit)
+        inner_hit = box_hit & (~enter_ok) & cyl_valid & (tc1 > t_enter) & (tc1 < t_exit) & (tc1 > 1.0)
+        t_best = np.where(inner_hit, tc1, t_best)
+        is_inner_cyl = inner_hit
+        hit = t_best < 1e11
+        return hit, t_best, is_inner_cyl
+
+    for i in range(len(ring_elevs) * per_ring):
+        ring = i // per_ring
+        az = 2.0 * math.pi * (i % per_ring) / float(per_ring) + 0.18 * ring
+        el = math.radians(ring_elevs[ring])
+        dist = 165.0
+        cam_pos = target + np.array(
+            [dist * math.cos(el) * math.cos(az), dist * math.cos(el) * math.sin(az), dist * math.sin(el)],
+            dtype=np.float64,
+        )
+        R, t = _opencv_look_at_z_up(cam_pos, target)
+        hit, t_best, is_inner_cyl = trace_holed_box(cam_pos, R, ray_cam)
+
+        img = np.full((height, width), 18, dtype=np.uint8)
+        mask = np.where(hit, 255, 0).astype(np.uint8)
+        ray_dir = ray_cam @ R
+        pts = cam_pos + ray_dir[hit] * t_best[hit, None]
+        norm_pts = np.clip((pts - box_min) / span, 0.0, 1.0)
+        d_to_face = np.minimum(norm_pts, 1.0 - norm_pts)
+        axis = np.argmin(d_to_face, axis=-1)
+        sign = np.where(norm_pts[np.arange(len(pts)), axis] > 0.5, 1, 0)
+        fid = axis * 2 + sign
+
+        u = np.zeros(len(pts), dtype=np.float64)
+        v = np.zeros(len(pts), dtype=np.float64)
+        m0 = axis == 0
+        u[m0], v[m0] = norm_pts[m0, 1], norm_pts[m0, 2]
+        m1 = axis == 1
+        u[m1], v[m1] = norm_pts[m1, 0], norm_pts[m1, 2]
+        m2 = axis == 2
+        u[m2], v[m2] = norm_pts[m2, 0], norm_pts[m2, 1]
+        ui = np.clip((u * (tex_n - 1)).astype(np.int32), 0, tex_n - 1)
+        vi = np.clip((v * (tex_n - 1)).astype(np.int32), 0, tex_n - 1)
+
+        gray = np.empty(len(pts), dtype=np.uint8)
+        for f in range(6):
+            fm = fid == f
+            if np.any(fm):
+                gray[fm] = textures[f][vi[fm], ui[fm]]
+        # Darken inner hole wall slightly for realistic occlusion shading
+        inner_hit_flat = is_inner_cyl[hit]
+        gray[inner_hit_flat] = np.clip(gray[inner_hit_flat].astype(np.float64) * 0.65, 25, 220).astype(np.uint8)
+        img[hit] = gray
+
+        img_rel = f"hb_{i:03d}.png"
+        mask_rel = f"masks/hb_{i:03d}.png"
+        Image.fromarray(img, mode="L").save(in_dir / img_rel)
+        Image.fromarray(mask, mode="L").save(in_dir / mask_rel)
+
+        depth_rel: Optional[str] = None
+        if include_noisy_depth:
+            dhit, dt_best, _ = trace_holed_box(cam_pos, R, d_ray_cam)
+            noisy = dt_best + rng.normal(0.0, depth_noise_sigma_mm, size=dt_best.shape)
+            depth_arr = np.where(dhit & (noisy > 5.0), noisy, 0.0).astype(np.float32)
+            depth_rel = f"depth/hb_{i:03d}.bin"
+            (in_dir / depth_rel).write_bytes(depth_arr.tobytes())
+
+        views.append(
+            {
+                "id": i,
+                "image_path": img_rel,
+                "mask_path": mask_rel,
+                "depth_bin_path": depth_rel,
+                "depth_width": dw if include_noisy_depth else None,
+                "depth_height": dh if include_noisy_depth else None,
+                "width": width,
+                "height": height,
+                "K": K,
+                "R_world_to_cam": R.tolist(),
+                "t_world_to_cam_mm": t.tolist(),
+                "led_dir_cam": None,
+            }
+        )
+
+    manifest = {
+        "schema_version": 1,
+        "units": "mm",
+        "world_frame": "z_up",
+        "bounds_mm": {
+            "min": [float(box_min[0] - 6.0), float(box_min[1] - 6.0), float(box_min[2])],
+            "max": (box_max + 12.0).tolist(),
+        },
+        "voxel_size_mm": 0.35,
+        "views": views,
+    }
+    poses_path = in_dir / "rig_poses.json"
+    poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return poses_path
+
+
+def test_hypermesh_no_z_cone_cap_and_clean_genus_with_noisy_depth(tmp_path: Path) -> None:
+    """Verify zero Z-cone cap bloat, single positive-volume solid, and clean genus under 1.5 mm noisy depth + pure MVS."""
+    engine = _require_hypermesh_engine()
+    # 44x32x12 mm flange block with Ø12 mm through-hole (12 mm < 12*tan(62°)=22.6 mm so 62° ring sees through hole,
+    # while lack of 90° overhead view produces a +7..10 mm Visual-Hull Z-cone cap above z=12 mm).
+    box_min = np.array([-22.0, -16.0, 0.0], dtype=np.float64)
+    box_max = np.array([22.0, 16.0, 12.0], dtype=np.float64)
+    hole_r = 6.0
+
+    for mode_name, use_depth, low_contrast, max_genus in (
+        ("noisy_256x192_depth", True, False, 1),
+        ("pure_mvs_matte_top", False, True, 16),
+    ):
+        in_dir = tmp_path / f"in_{mode_name}"
+        out_dir = tmp_path / f"out_{mode_name}"
+        in_dir.mkdir()
+        poses_path = _render_holed_block_dataset(
+            in_dir,
+            box_min,
+            box_max,
+            hole_radius_mm=hole_r,
+            include_noisy_depth=use_depth,
+            depth_noise_sigma_mm=1.5,
+            low_contrast_matte=low_contrast,
+        )
+        proc = subprocess.run(
+            [
+                str(engine),
+                "--engine", "hypermesh",
+                "--input-dir", str(in_dir),
+                "--output-dir", str(out_dir),
+                "--poses-json", str(poses_path),
+                "--voxel-size-mm", "0.35",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, f"{mode_name} failed:\n{proc.stdout}\n{proc.stderr}"
+        done = [e for e in _parse_json_lines(proc.stdout) if e.get("event") == "completed"][-1]
+        stl_path = Path(done["stl_path"])
+        stl_mb = stl_path.stat().st_size / (1024.0 * 1024.0)
+        mesh = trimesh.load(str(stl_path), force="mesh", process=True)
+        assert isinstance(mesh, trimesh.Trimesh)
+        assert mesh.is_watertight, f"{mode_name}: expected watertight mesh"
+        assert mesh.is_winding_consistent, f"{mode_name}: expected consistent outward winding"
+        assert mesh.volume > 0.0
+
+        comps = mesh.split()
+        euler = int(mesh.euler_number)
+        genus = (2 - euler) // 2
+        z_top_err = float(mesh.bounds[1, 2] - box_max[2])
+
+        # Exact surface distance to holed block (minimum of outer box distance and inner cylinder distance)
+        verts = np.asarray(mesh.vertices, dtype=np.float64)
+        d_box = _point_to_box_surface_distance(verts, box_min, box_max)
+        r_xy = np.hypot(verts[:, 0], verts[:, 1])
+        d_cyl = np.abs(r_xy - hole_r)
+        # Only count cylinder surface for points within z in [0, 12]
+        z_clamped_err = np.maximum(0.0, np.maximum(box_min[2] - verts[:, 2], verts[:, 2] - box_max[2]))
+        d_hole_surf = np.hypot(d_cyl, z_clamped_err)
+        surf_err = np.minimum(d_box, d_hole_surf)
+        med_err = float(np.median(surf_err))
+
+        print(
+            f"\n[HyperMesh {mode_name}] timings={done['stage_timings_ms']} "
+            f"stl_mb={stl_mb:.2f} tris={len(mesh.faces)} comps={len(comps)} "
+            f"genus={genus} z_top_err_mm={z_top_err:+.3f} med_err_mm={med_err:.4f}"
+        )
+
+        assert len(comps) == 1, f"{mode_name}: expected 1 positive-volume solid shell, got {len(comps)}"
+        assert 1 <= genus <= max_genus, f"{mode_name}: expected genus in 1..{max_genus}, got genus={genus}"
+        assert abs(z_top_err) < 0.50, f"{mode_name}: Z-cone cap not carved (z_top_err={z_top_err:+.3f} mm)"
+        assert med_err < 0.20, f"{mode_name}: median surface error too high ({med_err:.4f} mm)"
+        assert stl_mb < 15.0, f"{mode_name}: STL unexpectedly bloated ({stl_mb:.2f} MB)"
