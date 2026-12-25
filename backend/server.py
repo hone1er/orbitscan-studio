@@ -5248,12 +5248,14 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
             "completed_shots": 0,
             "message": "Capturing 12-shot 2-ring rig calibration poses...",
         }
+        hub.auto_scans[session_id] = cal_state
         pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
 
         async def _push_cal() -> None:
             await hub.broadcast(session_id, {"type": "rig_updated", "rig": hub.rig.status_dict()})
 
         aborted = False
+        completed_cleanly = False
         try:
             elevation_angles = [20.0, 48.0]
             shots_per_ring = 6
@@ -5298,8 +5300,16 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
             if aborted or hub.rig._stop_requested or cal_state.get("stop_requested"):
                 raise HTTPException(status_code=400, detail="Calibration aborted by Emergency Stop")
             await hub.rig.home()
+            completed_cleanly = True
         finally:
             _cleanup_pending_waiters(session_id, pending_uploads)
+            if not completed_cleanly:
+                try:
+                    await hub.emergency_stop_rig(session_id=session_id)
+                except Exception:
+                    logger.exception("Emergency stop cleanup failed after rig calibration error for %s", session_id)
+            if hub.auto_scans.get(session_id) is cal_state:
+                hub.auto_scans.pop(session_id, None)
 
         data = await asyncio.to_thread(_load_session, session_id)
         observations = adapt_frames_to_rig_observations(data.get("frames") or [])

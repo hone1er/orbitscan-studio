@@ -984,3 +984,56 @@ def test_rig_calibrate_auto_capture_interlocks_409_unhomed_and_busy(
         r_busy = client.post("/api/rig/calibrate", json={"session_id": sid})
         assert r_busy.status_code == 409
         assert "auto-scan" in r_busy.json()["detail"].lower()
+
+
+def test_rig_calibrate_registers_busy_lock_and_emergency_stops_on_move_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren [HIGH] safety: auto-capture registers hub.auto_scans[sid], rejects concurrent 409,
+    calls hub.emergency_stop_rig() on mid-calibration move failure, and cleans up in finally.
+    """
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    fake_mod = types.ModuleType("backend.rig_kinematics")
+    fake_mod.solve_rig_kinematics = lambda obs: {"reprojection_rms_mm": 0.14}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.rig_kinematics", fake_mod)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Cal Safety"}).json()["id"]
+
+    monkeypatch.setattr(server.hub.rig, "connected", True)
+    monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+    monkeypatch.setattr(server.hub, "connected_devices", lambda _sid: [{"role": "single", "name": "iPhone"}])
+
+    estop_calls: List[Optional[str]] = []
+    concurrent_409_status: List[int] = []
+    move_entered = asyncio.Event()
+
+    async def _fake_estop(*, attempts: int = 3, session_id: Optional[str] = None) -> Dict[str, Any]:
+        estop_calls.append(session_id)
+        return {"ok": True}
+
+    async def _failing_move(*, turntable_deg: float, arm_deg: float) -> Dict[str, Any]:
+        # While rig is moving, hub.auto_scans[sid] MUST be registered so concurrent calls get HTTP 409
+        assert sid in server.hub.auto_scans
+        assert server.hub.active_autoscan_session() == sid
+        move_entered.set()
+        try:
+            await server.calibrate_rig_kinematics({"session_id": sid})
+        except server.HTTPException as exc:
+            concurrent_409_status.append(exc.status_code)
+        raise RuntimeError("stepper stall mid-calibration")
+
+    monkeypatch.setattr(server.hub, "emergency_stop_rig", _fake_estop)
+    monkeypatch.setattr(server.hub.rig, "move", _failing_move)
+
+    async def _run() -> None:
+        with pytest.raises(RuntimeError, match="stepper stall mid-calibration"):
+            await server.calibrate_rig_kinematics({"session_id": sid})
+
+    asyncio.run(_run())
+    assert move_entered.is_set()
+    assert concurrent_409_status == [409]
+    assert estop_calls == [sid]
+    assert sid not in server.hub.auto_scans
