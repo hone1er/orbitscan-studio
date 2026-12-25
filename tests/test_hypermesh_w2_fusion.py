@@ -18,7 +18,7 @@ from PIL import Image
 import pytest
 import trimesh
 
-from backend import dual_pass_stitch, hypermesh_poses, mesh_metrology, rig_kinematics
+from backend import cad_cleanup, dual_pass_stitch, hypermesh_poses, mesh_metrology, rig_kinematics
 
 
 def _rot_xyz(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
@@ -351,3 +351,74 @@ def test_already_calibrated_mm_fast_metrology_under_300ms(
 
     reloaded = trimesh.load(out_dir / "calibrated_part_mm.stl", force="mesh")
     assert abs(float(reloaded.vertices[:, 2].min())) < 1e-4
+
+
+def test_close_mesh_watertight_open_bottom_no_swiss_cheese_and_thin_shell_safety() -> None:
+    """Open-bottom solids seal with genus==0 (no Swiss-cheese tunnels), and thin open shells stay unperforated."""
+    # 1. Open-bottom solid block (turntable resting base open) -> seal_bottom_z fills full interior, genus == 0
+    box = trimesh.creation.box(extents=[50.0, 36.0, 24.0]).subdivide().subdivide()
+    box.apply_translation([0.0, 0.0, 12.0])
+    centers = box.triangles_center
+    open_block = trimesh.Trimesh(
+        vertices=box.vertices.copy(), faces=box.faces[centers[:, 2] > 0.5].copy(), process=True
+    )
+    assert not open_block.is_watertight
+    assert cad_cleanup._has_dominant_bottom_boundary(open_block) is True
+
+    # Exercise level-set directly with seal_bottom_z=True (as close_mesh_watertight now passes)
+    pre_solid = cad_cleanup._precompute_level_set_grid(open_block, max_grid_dim=72, seal_bottom_z=True)
+    assert pre_solid["is_thin_open_shell"] is False
+    solid = cad_cleanup._level_set_watertight_solid(open_block, max_grid_dim=72, smooth_sigma=0.75, precomputed=pre_solid)
+    assert solid.is_watertight
+    genus = cad_cleanup._compute_watertight_euler_genus(solid)
+    assert genus == 0, f"Expected genus==0 solid, got genus={genus}"
+    # Solid volume must match filled ~43,200 mm^3 block (not a collapsed hollow shell!)
+    assert abs(float(solid.volume)) > 35_000.0
+
+    # Also verify full close_mesh_watertight keeps genus == 0 and watertight
+    closed, info = cad_cleanup.close_mesh_watertight(open_block, taubin_iterations=2, max_grid_dim=72)
+    assert info["is_watertight"] is True
+    assert cad_cleanup._compute_watertight_euler_genus(closed) == 0
+
+    # 2. Genuinely thin open hemisphere (seal_bottom_z=False, no interior core) must survive sigma=1.25 with genus==0
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=22.0)
+    hemi_keep = sphere.triangles_center[:, 2] > -12.0
+    open_hemi = trimesh.Trimesh(vertices=sphere.vertices.copy(), faces=sphere.faces[hemi_keep].copy(), process=True)
+    pre_thin = cad_cleanup._precompute_level_set_grid(open_hemi, max_grid_dim=68, seal_bottom_z=False)
+    assert pre_thin["is_thin_open_shell"] is True
+    for sigma in (0.75, 1.25):
+        shell = cad_cleanup._level_set_watertight_solid(
+            open_hemi, max_grid_dim=68, smooth_sigma=sigma, precomputed=pre_thin
+        )
+        assert shell.is_watertight
+        shell_genus = cad_cleanup._compute_watertight_euler_genus(shell)
+        assert shell_genus == 0, f"Thin shell perforated at sigma={sigma}: genus={shell_genus}"
+
+
+def test_geometry_only_uncolored_floor_skirt_trim_without_texture() -> None:
+    """extract_handheld_foreground_mesh strips a tight circular floor skirt even when uv/albedo are None."""
+    # 80 x 50 x 28 mm bracket fused onto a Ø94 mm circular floor skirt (1.5 mm thick at Z=0..1.5), NO texture
+    bracket = trimesh.creation.box(extents=[80.0, 50.0, 28.0]).subdivide().subdivide()
+    bracket.apply_translation([0.0, 0.0, 14.0])
+    skirt = trimesh.creation.cylinder(radius=47.0, height=1.5, sections=64).subdivide()
+    skirt.apply_translation([0.0, 0.0, 0.75])
+    fused = trimesh.boolean.union([bracket, skirt], engine="manifold")
+    # Subdivide once more so skirt rim triangles stay well-localized near Z <= 4 mm
+    fused = fused.subdivide()
+    assert max(fused.extents[:2]) > 92.0
+
+    part_mesh, diag = mesh_metrology.extract_handheld_foreground_mesh(
+        np.asarray(fused.vertices, dtype=np.float64),
+        np.asarray(fused.faces, dtype=np.int64),
+        uv=None,
+        albedo_rgb=None,
+        close_watertight=True,
+        taubin_iterations=0,
+    )
+    assert diag["is_watertight"] is True
+    ext_xy = sorted(float(x) for x in part_mesh.extents[:2])
+    # Skirt (94 x 94 mm) must be trimmed back close to true 50 x 80 mm bracket footprint
+    assert ext_xy[0] < 58.0, f"Expected trimmed short XY side < 58 mm (true 50 mm), got {ext_xy}"
+    assert ext_xy[1] < 86.0, f"Expected trimmed long XY side < 86 mm (true 80 mm), got {ext_xy}"
+    assert cad_cleanup._compute_watertight_euler_genus(part_mesh) == 0
+

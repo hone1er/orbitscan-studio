@@ -1314,11 +1314,20 @@ def _precompute_level_set_grid(
         d_exact, _ = tree.query(world_near, workers=kdtree_workers)
         d_vox = (d_exact / pitch).astype(np.float32)
         interior_core = filled_3d & (~wall_sealed)
+        has_interior_core = bool(np.any(interior_core))
         is_in = interior_core[bx, by, bz]
-        # Give open thin shells a tight, faithful half-thickness (~0.75 voxel) while keeping enclosed solids full
-        shell_sdf = np.float32(0.75) - d_vox
-        refined = np.where(is_in, np.maximum(d_vox, 0.75), shell_sdf)
-        sdf_grid[bx, by, bz] = 0.35 * sdf_grid[bx, by, bz] + 0.65 * refined
+        if has_interior_core:
+            # Solid interior present: keep tight 0.75-voxel wall envelope near exterior surface
+            shell_sdf = np.float32(0.75) - d_vox
+            refined = np.where(is_in, np.maximum(d_vox, np.float32(0.75)), shell_sdf)
+            sdf_grid[bx, by, bz] = 0.35 * sdf_grid[bx, by, bz] + 0.65 * refined
+        else:
+            # Genuinely thin open shell (no enclosed interior): use a perforation-safe 1.25-voxel
+            # half-thickness so Gaussian smoothing never punches Swiss-cheese tunnels!
+            shell_sdf = np.float32(1.25) - d_vox
+            sdf_grid[bx, by, bz] = 0.25 * sdf_grid[bx, by, bz] + 0.75 * shell_sdf
+    else:
+        has_interior_core = bool(np.any(filled_3d & (~wall_sealed)))
 
     # Ensure outer border is strictly outside (-2.0) so isosurface extraction always closes completely
     sdf_grid[0, :, :] = -2.0
@@ -1334,6 +1343,7 @@ def _precompute_level_set_grid(
         "pitch": float(pitch),
         "R3": R3,
         "origin_shift": origin_shift,
+        "is_thin_open_shell": not has_interior_core,
     }
 
 
@@ -1363,7 +1373,8 @@ def _level_set_watertight_solid(
     R3 = grid_data["R3"]
     origin_shift = grid_data["origin_shift"]
 
-    sdf_smooth = gaussian_filter(sdf_grid, sigma=float(smooth_sigma)).astype(np.float32)
+    eff_sigma = min(float(smooth_sigma), 0.55) if grid_data.get("is_thin_open_shell") else float(smooth_sigma)
+    sdf_smooth = gaussian_filter(sdf_grid, sigma=eff_sigma).astype(np.float32)
     # Re-pin outer border after Gaussian blur so surface never clips the grid box
     sdf_smooth[0, :, :] = -2.0
     sdf_smooth[-1, :, :] = -2.0
@@ -1443,6 +1454,64 @@ def _faces_are_2manifold_watertight(faces: np.ndarray) -> bool:
     if n_edges > 2 and bool(np.any(keys[1:-1:2] == keys[2::2])):
         return False
     return True
+
+
+def _has_dominant_bottom_boundary(mesh: trimesh.Trimesh) -> bool:
+    """Return True if open boundary edges form a dominant bottom opening (e.g. turntable resting base)."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(verts) < 4 or len(faces) < 4:
+        return False
+    z_min = float(verts[:, 2].min())
+    z_max = float(verts[:, 2].max())
+    z_span = z_max - z_min
+    if z_span < 4.0:
+        return False
+
+    edges = np.vstack((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]))
+    lo = np.minimum(edges[:, 0], edges[:, 1])
+    hi = np.maximum(edges[:, 0], edges[:, 1])
+    keys = (lo.astype(np.uint64) << np.uint64(32)) | hi.astype(np.uint64)
+    uniq_k, counts = np.unique(keys, return_counts=True)
+    open_k = uniq_k[counts == 1]
+    if len(open_k) < 3:
+        return False
+    open_v = np.unique(np.concatenate([(open_k >> np.uint64(32)).astype(np.int64), (open_k & np.uint64(0xFFFFFFFF)).astype(np.int64)]))
+    z_tol = max(2.0, 0.14 * z_span)
+    bottom_v = open_v[verts[open_v, 2] <= z_min + z_tol]
+    if len(bottom_v) < 3 or (len(bottom_v) / float(len(open_v))) < 0.50:
+        return False
+    mesh_xy = verts[:, :2].max(axis=0) - verts[:, :2].min(axis=0)
+    mesh_xy_diag = max(float(np.hypot(mesh_xy[0], mesh_xy[1])), 1e-6)
+    bot_xy = verts[bottom_v, :2].max(axis=0) - verts[bottom_v, :2].min(axis=0)
+    bot_xy_diag = float(np.hypot(bot_xy[0], bot_xy[1]))
+    return (bot_xy_diag / mesh_xy_diag) >= 0.30
+
+
+def _compute_watertight_euler_genus(mesh: trimesh.Trimesh) -> int | None:
+    """Fast Euler genus `1 - (V - E + F) / 2` on a closed 2-manifold triangle mesh."""
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(faces) < 4 or len(verts) < 4:
+        return None
+    v32 = verts.astype(np.float32)
+    v_q = np.round(v32.astype(np.float64), decimals=8)
+    v_q[v_q == 0.0] = 0.0
+    v_c = np.ascontiguousarray(v_q)
+    v_void = v_c.view(np.dtype((np.void, v_c.strides[0]))).ravel()
+    _, inv = np.unique(v_void, return_inverse=True)
+    f_remapped = inv[faces]
+    if not _faces_are_2manifold_watertight(f_remapped):
+        return None
+    n_verts = int(len(np.unique(f_remapped)))
+    n_faces = int(len(f_remapped))
+    if (3 * n_faces) % 2 != 0:
+        return None
+    n_edges = (3 * n_faces) // 2
+    chi = n_verts - n_edges + n_faces
+    if (2 - chi) % 2 != 0:
+        return None
+    return int((2 - chi) // 2)
 
 
 def _is_watertight_after_stl_f32(mesh: trimesh.Trimesh) -> bool:
@@ -1576,17 +1645,20 @@ def close_mesh_watertight(
             else 0.0
         )
         min_acceptable_vol = max(0.35 * ref_cap_vol, 0.005 * ref_bbox_vol) if ref_cap_vol > 1e-3 else (0.005 * ref_bbox_vol)
+        # Seal bottom XY footprint when the mesh has a dominant bottom opening so
+        # binary_fill_holes fills the true solid interior instead of creating a thin hollow shell!
+        use_seal_bottom = _has_dominant_bottom_boundary(m)
         # Precompute SDF distance field + cKDTree once outside the sigma retry loop!
         level_set_precomp = _precompute_level_set_grid(
             m,
             max_grid_dim=max_grid_dim,
-            seal_bottom_z=False,
+            seal_bottom_z=use_seal_bottom,
         )
         for sigma in (0.75, 0.95, 1.25):
             solid = _level_set_watertight_solid(
                 m,
                 max_grid_dim=max_grid_dim,
-                seal_bottom_z=False,
+                seal_bottom_z=use_seal_bottom,
                 smooth_sigma=sigma,
                 precomputed=level_set_precomp,
             )
@@ -1599,6 +1671,10 @@ def close_mesh_watertight(
                 or (ref_area > 1e-3 and solid_area < 0.65 * ref_area)
             ):
                 # Reject collapsed level-set fragment (R4 Item 5 / R5 Medium #2)
+                continue
+            solid_genus = _compute_watertight_euler_genus(solid)
+            if solid_genus is not None and solid_genus > 25:
+                # Reject perforated Swiss-cheese level-set candidate rather than returning bogus tunnels
                 continue
             if len(ref_sample) >= 8 and len(solid.vertices) >= 4:
                 d_recall, _ = cKDTree(np.asarray(solid.vertices, dtype=np.float64)).query(ref_sample)

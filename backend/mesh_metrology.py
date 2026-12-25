@@ -826,6 +826,7 @@ def extract_handheld_foreground_mesh(
             support_plane_detected = True
 
     plane_lab_median: Optional[np.ndarray] = None
+    plane_z0 = float(verts[:, 2].min())
     scene_xy_center = np.mean(verts[:, :2], axis=0)
     scene_xy_radius = max(float(np.percentile(np.hypot(verts[:, 0] - scene_xy_center[0], verts[:, 1] - scene_xy_center[1]), 92)), 1e-3)
     keep_mask = np.ones(len(faces), dtype=bool)
@@ -991,6 +992,54 @@ def extract_handheld_foreground_mesh(
                 collar = (wf_z <= wz_min + 0.16 * wz_span) & (d_to_plane < 0.70 * d_to_part)
                 if int(np.sum(~collar)) >= max(40, int(0.45 * len(win_faces))):
                     win_faces = win_faces[~collar]
+
+    # Geometry-only base-rim trim (works even when face_lab is None / 0 textures):
+    # Strips thin circular floor skirts (z <= base_z + 4 mm) protruding > 2 mm outside
+    # the 2D convex hull of the elevated part body (z > base_z + 8 mm).
+    if len(win_faces) >= 40:
+        wv_idx2 = np.unique(win_faces.reshape(-1))
+        wz_min2 = float(c_verts[wv_idx2, 2].min())
+        wz_max2 = float(c_verts[wv_idx2, 2].max())
+        base_z_ref = plane_z0 if (support_plane_detected and plane_z0 <= wz_min2 + 2.0) else wz_min2
+        if (wz_max2 - base_z_ref) >= 12.0:
+            elev_pts_xy = c_verts[wv_idx2][c_verts[wv_idx2, 2] > base_z_ref + 8.0, :2]
+            if len(elev_pts_xy) >= 8:
+                from scipy.spatial import ConvexHull
+
+                try:
+                    hull = ConvexHull(elev_pts_xy)
+                except Exception:
+                    hull = None
+                if hull is not None and len(hull.vertices) >= 3:
+                    wf_z_mean2 = np.mean(c_verts[win_faces, 2], axis=1)
+                    wf_z_max2 = np.max(c_verts[win_faces, 2], axis=1)
+                    low_mask = (wf_z_mean2 <= base_z_ref + 4.0) & (wf_z_max2 <= base_z_ref + 6.0)
+                    low_indices = np.flatnonzero(low_mask)
+                    if len(low_indices) > 0:
+                        low_xy = np.mean(c_verts[win_faces[low_indices], :2], axis=1)  # (L, 2)
+                        # Outward half-space check: strictly outside hull iff max_h(a*x + b*y + c) > 0
+                        eq = hull.equations  # (H, 3), unit outward normal in [:, :2]
+                        signed_h = low_xy @ eq[:, :2].T + eq[:, 2][None, :]
+                        outside_sub = np.flatnonzero(np.max(signed_h, axis=1) > 0.0)
+                        if len(outside_sub) > 0:
+                            # Exact 2D Euclidean distance from each exterior point to hull polygon edges
+                            h_verts = elev_pts_xy[hull.vertices]  # (H, 2)
+                            a_seg = h_verts
+                            b_seg = np.roll(h_verts, -1, axis=0)
+                            ab = b_seg - a_seg  # (H, 2)
+                            ab_sq = np.maximum(np.sum(ab * ab, axis=1), 1e-12)  # (H,)
+                            pts_out = low_xy[outside_sub]  # (M, 2)
+                            ap = pts_out[:, None, :] - a_seg[None, :, :]  # (M, H, 2)
+                            t_proj = np.clip(np.sum(ap * ab[None, :, :], axis=2) / ab_sq[None, :], 0.0, 1.0)
+                            closest = a_seg[None, :, :] + t_proj[:, :, None] * ab[None, :, :]
+                            dists_mm = np.min(np.linalg.norm(pts_out[:, None, :] - closest, axis=2), axis=1)
+                            rim_trim_idx = low_indices[outside_sub[dists_mm > 2.0]]
+                            if len(rim_trim_idx) > 0 and (len(win_faces) - len(rim_trim_idx)) >= max(
+                                40, int(0.45 * len(win_faces))
+                            ):
+                                keep_rim = np.ones(len(win_faces), dtype=bool)
+                                keep_rim[rim_trim_idx] = False
+                                win_faces = win_faces[keep_rim]
 
     final_v_idx, final_inv = np.unique(win_faces.reshape(-1), return_inverse=True)
     part_mesh = trimesh.Trimesh(
