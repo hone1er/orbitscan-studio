@@ -23,8 +23,20 @@ from tools.hypermesh_benchmark.gates import collect_host_resource_headroom
 DEFAULT_ENGINE_TIMEOUT_S = 600.0
 ALLOWED_DETAIL_PRESETS = frozenset({"preview", "reduced", "medium", "full", "raw"})
 ALLOWED_ORDERINGS = frozenset({"sequential", "unordered"})
+MIN_RINGS = 1
+MAX_RINGS = 6
+DEFAULT_4RING_ELEVATIONS_DEG: Tuple[float, ...] = (18.0, 38.0, 62.0, 82.0)
 _TEXTURE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".ktx", ".ktx2", ".exr", ".tif", ".tiff", ".webp"})
 _MACOS_MAXRSS_RE = re.compile(r"^\s*(\d+)\s+maximum resident set size\b", re.M)
+
+
+def validate_rings(rings: Any) -> int:
+    """Strictly validate multi-ring trajectory count (`1..6` integer, rejecting bools)."""
+    if isinstance(rings, bool) or not isinstance(rings, int):
+        raise ValueError(f"rings must be an integer in [{MIN_RINGS}, {MAX_RINGS}], got {rings!r}")
+    if rings < MIN_RINGS or rings > MAX_RINGS:
+        raise ValueError(f"rings out of bounds [{MIN_RINGS}, {MAX_RINGS}]: {rings}")
+    return int(rings)
 
 
 def validate_detail_preset(raw: Any) -> str:
@@ -501,6 +513,13 @@ class HyperMeshMetalAdapter(BenchmarkEngineAdapter):
         if str(raw_poses or "").strip().startswith("-"):
             raise ValueError(f"Unsafe poses_json option: {raw_poses!r}")
 
+        rings_val: Optional[int] = None
+        if "rings" in opts and opts["rings"] is not None:
+            rings_val = validate_rings(opts["rings"])
+
+        vision_mask_opt = opts.get("vision_mask")
+        vision_mask_meta: Optional[bool] = None
+
         cmd = [
             _validate_safe_path_arg(self.engine_bin, "engine_bin"),
             "--engine",
@@ -514,11 +533,24 @@ class HyperMeshMetalAdapter(BenchmarkEngineAdapter):
             "--voxel-size-mm",
             f"{voxel_size_mm:.4f}",
         ]
-        return cmd, {
+        if vision_mask_opt is False:
+            cmd.extend(["--vision-mask", "false"])
+            vision_mask_meta = False
+        elif vision_mask_opt:
+            cmd.extend(["--vision-mask", "true"])
+            vision_mask_meta = True
+
+        meta: Dict[str, Any] = {
             "engine_flag": "hypermesh",
             "poses_json": str(poses_json),
             "voxel_size_mm": voxel_size_mm,
+            "vision_mask": vision_mask_meta,
         }
+        if rings_val is not None:
+            meta["rings"] = rings_val
+            if rings_val == 4:
+                meta["elevations_deg"] = list(DEFAULT_4RING_ELEVATIONS_DEG)
+        return cmd, meta
 
     def run(
         self,
