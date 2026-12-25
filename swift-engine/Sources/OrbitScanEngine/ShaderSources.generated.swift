@@ -3,7 +3,7 @@
 import Foundation
 
 enum OrbitScanEmbeddedShaders {
-    static let shaderTreeSHA256: String = "a1ca3dcaf9fb758cbc1c2f5ee366c0063b161a758594f6cbabe1b5e689c2baf8"
+    static let shaderTreeSHA256: String = "8c92f70a4d8d2ff9d52f270ed350ea1b486859bcf1dbcf4cc4ae08bee02fdc6c"
     static let sources: [String: String] = [
         "Sources/OrbitScanEngine/Shaders/PatchMatchMVS.metal": #"""
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -130,7 +130,7 @@ inline float pmEvaluateZnccAtDepth(
     float refMean,
     float refVar
 ) {
-    uint neighborCount = params.configU.x;
+    uint neighborCount = min(params.configU.x, 4u);
     if (refVar < 60.0f || neighborCount == 0) {
         return -1.0f;
     }
@@ -259,7 +259,7 @@ kernel void mvs_narrow_band_patchmatch(
     uint hasAnyMask = params.configU.z;
     float lidarBandMm = params.configF.x;
     float minZncc = params.configF.y;
-    uint neighborCount = params.configU.x;
+    uint neighborCount = min(params.configU.x, 4u);
     uint sweepSteps = params.configU.y;
 
     float zMin = 0.0f;
@@ -692,7 +692,7 @@ kernel void integrate_sparse_tsdf(
 
         float zObs = depths[cam.depthOffset + pixIdx];
         float cObs = confs[cam.confOffset + pixIdx];
-        if (zObs <= 0.0f || cObs <= 0.0f) {
+        if (!isfinite(zObs) || !isfinite(cObs) || zObs <= 0.0f || cObs <= 0.0f) {
             continue;
         }
 

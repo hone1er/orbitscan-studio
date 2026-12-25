@@ -122,7 +122,7 @@ inline float pmEvaluateZnccAtDepth(
     float refMean,
     float refVar
 ) {
-    uint neighborCount = params.configU.x;
+    uint neighborCount = min(params.configU.x, 4u);
     if (refVar < 60.0f || neighborCount == 0) {
         return -1.0f;
     }
@@ -251,7 +251,7 @@ kernel void mvs_narrow_band_patchmatch(
     uint hasAnyMask = params.configU.z;
     float lidarBandMm = params.configF.x;
     float minZncc = params.configF.y;
-    uint neighborCount = params.configU.x;
+    uint neighborCount = min(params.configU.x, 4u);
     uint sweepSteps = params.configU.y;
 
     float zMin = 0.0f;

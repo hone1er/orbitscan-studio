@@ -688,3 +688,106 @@ def test_hypermesh_security_symlink_and_path_traversal_rejected(tmp_path: Path) 
     )
     assert p5.returncode == 1
     assert "symlink" in p5.stdout.lower()
+
+
+def test_hypermesh_input_bounds_and_nonfinite_poses_rejected(tmp_path: Path) -> None:
+    """Verify non-finite R/t, oversized depth_width/depth_height, and views > 512 fail closed with exit 1."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+    Image.fromarray(np.full((32, 32), 128, dtype=np.uint8), mode="L").save(in_dir / "ok.png")
+
+    def base_view(vid: int = 0) -> Dict[str, Any]:
+        return {
+            "id": vid,
+            "image_path": "ok.png",
+            "mask_path": None,
+            "depth_bin_path": None,
+            "depth_width": None,
+            "depth_height": None,
+            "width": 32,
+            "height": 32,
+            "K": [[40.0, 0.0, 16.0], [0.0, 40.0, 16.0], [0.0, 0.0, 1.0]],
+            "R_world_to_cam": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            "t_world_to_cam_mm": [0.0, 0.0, 100.0],
+            "led_dir_cam": None,
+        }
+
+    def run_manifest(manifest_obj: Dict[str, Any], name: str) -> subprocess.CompletedProcess[str]:
+        p = in_dir / name
+        p.write_text(json.dumps(manifest_obj), encoding="utf-8")
+        return subprocess.run(
+            [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--poses-json", str(p)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    # 1. Non-finite R_world_to_cam (1e40 overflows Float32 to +inf)
+    v_bad_r = base_view()
+    v_bad_r["R_world_to_cam"][0][0] = 1e40
+    res_r = run_manifest(
+        {
+            "schema_version": 1, "units": "mm", "world_frame": "z_up",
+            "bounds_mm": {"min": [-10.0, -10.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            "voxel_size_mm": 0.5, "views": [v_bad_r],
+        },
+        "bad_r.json",
+    )
+    assert res_r.returncode == 1
+    assert "non-finite" in res_r.stdout.lower()
+
+    # 2. Non-finite t_world_to_cam_mm (1e40 overflows Float32 to +inf)
+    v_bad_t = base_view()
+    v_bad_t["t_world_to_cam_mm"][2] = 1e40
+    res_t = run_manifest(
+        {
+            "schema_version": 1, "units": "mm", "world_frame": "z_up",
+            "bounds_mm": {"min": [-10.0, -10.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            "voxel_size_mm": 0.5, "views": [v_bad_t],
+        },
+        "bad_t.json",
+    )
+    assert res_t.returncode == 1
+    assert "non-finite" in res_t.stdout.lower()
+
+    # 3. Oversized depth_width / depth_height (> 4096)
+    v_bad_depth = base_view()
+    v_bad_depth["depth_width"] = 8192
+    v_bad_depth["depth_height"] = 8192
+    res_d = run_manifest(
+        {
+            "schema_version": 1, "units": "mm", "world_frame": "z_up",
+            "bounds_mm": {"min": [-10.0, -10.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            "voxel_size_mm": 0.5, "views": [v_bad_depth],
+        },
+        "bad_depth.json",
+    )
+    assert res_d.returncode == 1
+    assert "depth_width" in res_d.stdout.lower() or "range" in res_d.stdout.lower()
+
+    # 4. Oversized view width (> 16384)
+    v_bad_dim = base_view()
+    v_bad_dim["width"] = 32768
+    res_dim = run_manifest(
+        {
+            "schema_version": 1, "units": "mm", "world_frame": "z_up",
+            "bounds_mm": {"min": [-10.0, -10.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            "voxel_size_mm": 0.5, "views": [v_bad_dim],
+        },
+        "bad_dim.json",
+    )
+    assert res_dim.returncode == 1
+
+    # 5. views.count > 512
+    res_many = run_manifest(
+        {
+            "schema_version": 1, "units": "mm", "world_frame": "z_up",
+            "bounds_mm": {"min": [-10.0, -10.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            "voxel_size_mm": 0.5, "views": [base_view(i) for i in range(513)],
+        },
+        "too_many_views.json",
+    )
+    assert res_many.returncode == 1
+    assert "512" in res_many.stdout or "range" in res_many.stdout.lower()

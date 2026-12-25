@@ -96,8 +96,25 @@ func writeDataAtomicallyRefusingSymlinks(_ data: Data, to destURL: URL) throws {
 
 /// Write a standard binary STL file (80-byte header + uint32 triangle count + 50 bytes/triangle).
 func writeBinarySTL(mesh: IndexedMesh, to url: URL) throws {
+    let vCount = mesh.vertices.count
     let triCount = mesh.triangles.count
-    var data = Data(capacity: 84 + triCount * 50)
+    guard vCount <= Int(UInt32.max), triCount <= Int(UInt32.max) else {
+        throw NSError(
+            domain: "OrbitScanHyperMesh",
+            code: 413,
+            userInfo: [NSLocalizedDescriptionKey: "Mesh exceeds UInt32 vertex/triangle count limit"]
+        )
+    }
+    let (triBytes, ov1) = triCount.multipliedReportingOverflow(by: 50)
+    let (totalBytes, ov2) = triBytes.addingReportingOverflow(84)
+    guard !ov1 && !ov2 else {
+        throw NSError(
+            domain: "OrbitScanHyperMesh",
+            code: 413,
+            userInfo: [NSLocalizedDescriptionKey: "STL byte size overflow"]
+        )
+    }
+    var data = Data(capacity: totalBytes)
 
     var header = [UInt8](repeating: 0, count: 80)
     let title = Array("OrbitScan HyperMesh Metal Engine (mm)".utf8)
@@ -118,9 +135,17 @@ func writeBinarySTL(mesh: IndexedMesh, to url: URL) throws {
     let verts = mesh.vertices
     var attrLE: UInt16 = 0
     for tri in mesh.triangles {
-        let v0 = verts[Int(tri.x)]
-        let v1 = verts[Int(tri.y)]
-        let v2 = verts[Int(tri.z)]
+        let i0 = Int(tri.x), i1 = Int(tri.y), i2 = Int(tri.z)
+        guard i0 < vCount && i1 < vCount && i2 < vCount else {
+            throw NSError(
+                domain: "OrbitScanHyperMesh",
+                code: 500,
+                userInfo: [NSLocalizedDescriptionKey: "Triangle vertex index out of bounds"]
+            )
+        }
+        let v0 = verts[i0]
+        let v1 = verts[i1]
+        let v2 = verts[i2]
         let e1 = v1 - v0
         let e2 = v2 - v0
         let cr = simd_cross(e1, e2)
@@ -142,7 +167,25 @@ func writeBinarySTL(mesh: IndexedMesh, to url: URL) throws {
 func writeOSMBv1(mesh: IndexedMesh, to url: URL) throws {
     let vCount = mesh.vertices.count
     let fCount = mesh.triangles.count
-    var data = Data(capacity: 36 + vCount * 12 + fCount * 12)
+    guard vCount <= Int(UInt32.max), fCount <= Int(UInt32.max) else {
+        throw NSError(
+            domain: "OrbitScanHyperMesh",
+            code: 413,
+            userInfo: [NSLocalizedDescriptionKey: "Preview mesh exceeds UInt32 vertex/face limit"]
+        )
+    }
+    let (vBytes, ov1) = vCount.multipliedReportingOverflow(by: 12)
+    let (fBytes, ov2) = fCount.multipliedReportingOverflow(by: 12)
+    let (vfBytes, ov3) = vBytes.addingReportingOverflow(fBytes)
+    let (totalBytes, ov4) = vfBytes.addingReportingOverflow(36)
+    guard !ov1 && !ov2 && !ov3 && !ov4 else {
+        throw NSError(
+            domain: "OrbitScanHyperMesh",
+            code: 413,
+            userInfo: [NSLocalizedDescriptionKey: "OSMB byte size overflow"]
+        )
+    }
+    var data = Data(capacity: totalBytes)
 
     data.append(contentsOf: Array("OSMB".utf8))
 
@@ -170,6 +213,13 @@ func writeOSMBv1(mesh: IndexedMesh, to url: URL) throws {
         appendF32(v.x); appendF32(v.y); appendF32(v.z)
     }
     for tri in mesh.triangles {
+        guard Int(tri.x) < vCount && Int(tri.y) < vCount && Int(tri.z) < vCount else {
+            throw NSError(
+                domain: "OrbitScanHyperMesh",
+                code: 500,
+                userInfo: [NSLocalizedDescriptionKey: "Preview mesh triangle index out of bounds"]
+            )
+        }
         appendU32(tri.x); appendU32(tri.y); appendU32(tri.z)
     }
 
@@ -547,7 +597,7 @@ func extractDualContouringMesh(volume: SparseTSDFVolume, qefLambda: Float = 0.08
 func pruneTinyFloatingComponents(_ mesh: IndexedMesh, minFraction: Double = 0.01) -> IndexedMesh {
     let vCount = mesh.vertices.count
     let fCount = mesh.triangles.count
-    guard vCount > 0, fCount > 0 else { return mesh }
+    guard vCount > 0, fCount > 0, vCount <= Int(Int32.max) else { return mesh }
 
     var parent = [Int32](repeating: 0, count: vCount)
     for i in 0..<vCount { parent[i] = Int32(i) }

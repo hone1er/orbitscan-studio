@@ -356,20 +356,44 @@ private func decodeGrayscaleUInt8(url: URL, targetW: Int, targetH: Int) throws -
     return pixels
 }
 
+private let kMaxPosesJsonBytes: Int64 = 32 * 1024 * 1024
+private let kMaxHyperMeshViews: Int = 512
+private let kMaxViewDim: Int = 16_384
+private let kMaxDepthDim: Int = 4_096
+private let kMaxPackedMediaBytes: Int = 512 * 1024 * 1024
+
 private func loadFloat32Depth(
     url: URL,
     width: Int,
     height: Int,
     camDistToBoundsCenterMm: Float
 ) throws -> [Float] {
-    let expectedBytes = width * height * MemoryLayout<Float>.size
+    guard width >= 1 && width <= kMaxDepthDim && height >= 1 && height <= kMaxDepthDim else {
+        throw HyperMeshError.invalidManifest(
+            "Depth dimensions out of allowed range 1...\(kMaxDepthDim): \(width)x\(height)"
+        )
+    }
+    let (pixelCount, ovPixels) = width.multipliedReportingOverflow(by: height)
+    let (expectedBytes, ovBytes) = pixelCount.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
+    guard !ovPixels && !ovBytes && expectedBytes > 0 && expectedBytes <= kMaxPackedMediaBytes else {
+        throw HyperMeshError.invalidManifest("Depth buffer byte size overflow for \(width)x\(height)")
+    }
+    var st = stat()
+    guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+        throw HyperMeshError.invalidManifest("Depth file is missing or not a regular file: \(url.lastPathComponent)")
+    }
+    guard Int64(st.st_size) == Int64(expectedBytes) else {
+        throw HyperMeshError.invalidManifest(
+            "Depth buffer size mismatch for \(url.lastPathComponent): got \(st.st_size), expected \(expectedBytes)"
+        )
+    }
     let data = try Data(contentsOf: url)
     guard data.count == expectedBytes else {
         throw HyperMeshError.invalidManifest(
             "Depth buffer size mismatch for \(url.lastPathComponent): got \(data.count), expected \(expectedBytes)"
         )
     }
-    var values = [Float](repeating: 0, count: width * height)
+    var values = [Float](repeating: 0, count: pixelCount)
     _ = values.withUnsafeMutableBytes { dst in
         data.copyBytes(to: dst)
     }
@@ -422,7 +446,17 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
 
         let tLoad0 = DispatchTime.now().uptimeNanoseconds
 
-        // 1. Parse and validate rig_poses.json v1
+        // 1. Parse and validate rig_poses.json v1 (bounded <= 32 MB regular file)
+        var posesStat = stat()
+        guard lstat(opts.posesJsonURL.path, &posesStat) == 0,
+              (posesStat.st_mode & S_IFMT) == S_IFREG else {
+            throw HyperMeshError.invalidManifest("poses JSON does not exist or is not a regular file")
+        }
+        guard Int64(posesStat.st_size) > 0 && Int64(posesStat.st_size) <= kMaxPosesJsonBytes else {
+            throw HyperMeshError.invalidManifest(
+                "poses JSON size \(posesStat.st_size) bytes exceeds 32 MB limit"
+            )
+        }
         let manifestData = try Data(contentsOf: opts.posesJsonURL)
         let manifest = try JSONDecoder().decode(RigPosesManifest.self, from: manifestData)
 
@@ -453,8 +487,10 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
               bMax.x > bMin.x && bMax.y > bMin.y && bMax.z > bMin.z else {
             throw HyperMeshError.invalidManifest("Invalid bounds_mm extents")
         }
-        guard !manifest.views.isEmpty else {
-            throw HyperMeshError.invalidManifest("views array must not be empty")
+        guard !manifest.views.isEmpty && manifest.views.count <= kMaxHyperMeshViews else {
+            throw HyperMeshError.invalidManifest(
+                "views count \(manifest.views.count) out of allowed range 1...\(kMaxHyperMeshViews)"
+            )
         }
 
         let rawVoxel = opts.cliVoxelSizeMm ?? manifest.voxel_size_mm ?? 0.25
@@ -482,11 +518,21 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         var anyPriorDepth = false
 
         for view in manifest.views {
-            guard view.width > 0, view.height > 0,
+            guard view.width >= 1 && view.width <= kMaxViewDim && view.height >= 1 && view.height <= kMaxViewDim,
                   view.K.count == 3, view.K.allSatisfy({ $0.count == 3 }),
                   view.R_world_to_cam.count == 3, view.R_world_to_cam.allSatisfy({ $0.count == 3 }),
                   view.t_world_to_cam_mm.count == 3 else {
-                throw HyperMeshError.invalidManifest("Malformed intrinsics/extrinsics on view id \(view.id)")
+                throw HyperMeshError.invalidManifest("Malformed dimensions/intrinsics/extrinsics on view id \(view.id)")
+            }
+            if let dw = view.depth_width, (dw < 1 || dw > kMaxDepthDim) {
+                throw HyperMeshError.invalidManifest("depth_width \(dw) out of range 1...\(kMaxDepthDim) on view id \(view.id)")
+            }
+            if let dh = view.depth_height, (dh < 1 || dh > kMaxDepthDim) {
+                throw HyperMeshError.invalidManifest("depth_height \(dh) out of range 1...\(kMaxDepthDim) on view id \(view.id)")
+            }
+            guard view.R_world_to_cam.allSatisfy({ row in row.allSatisfy({ $0.isFinite && Float($0).isFinite }) }),
+                  view.t_world_to_cam_mm.allSatisfy({ $0.isFinite && Float($0).isFinite }) else {
+                throw HyperMeshError.invalidManifest("Non-finite R_world_to_cam or t_world_to_cam_mm on view id \(view.id)")
             }
 
             let imgURL = try resolveStrictRelativeFile(view.image_path, inside: opts.inputDir, label: "image_path")
@@ -531,8 +577,22 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 r0.y * tVec.x + r1.y * tVec.y + r2.y * tVec.z,
                 r0.z * tVec.x + r1.z * tVec.y + r2.z * tVec.z
             )
+            let r2Vec = SIMD3<Float>(r2.x, r2.y, r2.z)
+            let r2Len = simd_length(r2Vec)
+            guard camCenter.x.isFinite && camCenter.y.isFinite && camCenter.z.isFinite && r2Len > 1e-4 && r2Len.isFinite else {
+                throw HyperMeshError.invalidManifest("Degenerate or non-finite pose on view id \(view.id)")
+            }
             // Optical axis (+Z_cam in world coords) = R^T * (0,0,1) = r2.xyz
-            let opticalAxis = simd_normalize(SIMD3<Float>(r2.x, r2.y, r2.z))
+            let opticalAxis = r2Vec / r2Len
+
+            let (viewPx, ovViewPx) = w.multipliedReportingOverflow(by: h)
+            guard !ovViewPx else {
+                throw HyperMeshError.invalidManifest("Working image pixel count overflow on view id \(view.id)")
+            }
+            let (nextImgCount, ovImgSum) = packedImages.count.addingReportingOverflow(viewPx)
+            guard !ovImgSum && nextImgCount < Int(UInt32.max) && nextImgCount <= kMaxPackedMediaBytes else {
+                throw HyperMeshError.invalidManifest("Packed grayscale image buffer exceeds RAM / UInt32 offset budget")
+            }
 
             let imgOffset = packedImages.count
             try autoreleasepool {
@@ -543,6 +603,10 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             var maskOffset = 0
             var hasMask = false
             if let mURL = maskURL {
+                let (nextMaskCount, ovMaskSum) = packedMasks.count.addingReportingOverflow(viewPx)
+                guard !ovMaskSum && nextMaskCount < Int(UInt32.max) && nextMaskCount <= kMaxPackedMediaBytes else {
+                    throw HyperMeshError.invalidManifest("Packed mask buffer exceeds RAM / UInt32 offset budget")
+                }
                 maskOffset = packedMasks.count
                 try autoreleasepool {
                     let maskBuf = try decodeGrayscaleUInt8(url: mURL, targetW: w, targetH: h)
@@ -556,7 +620,17 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             var depthW = 0
             var depthH = 0
             var hasDepth = false
-            if let dURL = depthURL, let dw = view.depth_width, let dh = view.depth_height, dw > 0, dh > 0 {
+            if let dURL = depthURL {
+                guard let dw = view.depth_width, let dh = view.depth_height,
+                      dw >= 1 && dw <= kMaxDepthDim && dh >= 1 && dh <= kMaxDepthDim else {
+                    throw HyperMeshError.invalidManifest("depth_bin_path requires valid depth_width/depth_height in 1...\(kMaxDepthDim) on view id \(view.id)")
+                }
+                let (dPx, ovDPx) = dw.multipliedReportingOverflow(by: dh)
+                let (nextDepthCount, ovDSum) = packedPriorDepths.count.addingReportingOverflow(dPx)
+                let (nextDepthBytes, ovDBytes) = nextDepthCount.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
+                guard !ovDPx && !ovDSum && !ovDBytes && nextDepthCount < Int(UInt32.max) && nextDepthBytes <= kMaxPackedMediaBytes else {
+                    throw HyperMeshError.invalidManifest("Packed depth buffer exceeds RAM / UInt32 offset budget")
+                }
                 depthOffset = packedPriorDepths.count
                 let camDist = simd_length(camCenter - boundsCenter)
                 try autoreleasepool {
@@ -915,53 +989,66 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         }
 
         if !psGroups.isEmpty {
-            try autoreleasepool {
-                guard let cmdBuf = pipelines.commandQueue.makeCommandBuffer(),
-                      let enc = cmdBuf.makeComputeCommandEncoder() else {
-                    throw HyperMeshError.metalBuildFailed("Failed to create Photometric Stereo command encoder")
+            var psBatch = 0
+            while psBatch < psGroups.count {
+                if isThermalThrottled(ProcessInfo.processInfo.thermalState) && viewsPerBatch > 1 {
+                    viewsPerBatch = 1
+                    emitJSON([
+                        "event": "notice",
+                        "message": "Thermal state elevated during Photometric Stereo; throttling batch size to 1"
+                    ])
                 }
-                enc.setComputePipelineState(pipelines.solvePhotometricStereo)
-                enc.setBuffer(imagesBuf, offset: 0, index: 0)
-                enc.setBuffer(masksBuf, offset: 0, index: 1)
-
-                for grp in psGroups {
-                    let lead = loadedViews[grp[0]]
-                    var off0 = SIMD4<UInt32>(0, 0, 0, 0)
-                    var off1 = SIMD4<UInt32>(0, 0, 0, 0)
-                    var lDirs = [SIMD4<Float>](repeating: SIMD4<Float>(0, 0, -1, 0), count: 8)
-                    for (k, vi) in grp.enumerated() where k < 8 {
-                        if k < 4 { off0[k] = UInt32(loadedViews[vi].imageOffset) }
-                        else { off1[k - 4] = UInt32(loadedViews[vi].imageOffset) }
-                        if let ld = loadedViews[vi].ledDirCam {
-                            lDirs[k] = SIMD4<Float>(ld.x, ld.y, ld.z, 0)
-                        }
+                let psEnd = min(psBatch + viewsPerBatch, psGroups.count)
+                try autoreleasepool {
+                    guard let cmdBuf = pipelines.commandQueue.makeCommandBuffer(),
+                          let enc = cmdBuf.makeComputeCommandEncoder() else {
+                        throw HyperMeshError.metalBuildFailed("Failed to create Photometric Stereo command encoder")
                     }
-                    var params = GPUPSParams(
-                        dimsAndCount: SIMD4<UInt32>(
-                            UInt32(lead.width), UInt32(lead.height), UInt32(grp.count), lead.hasMask ? 1 : 0
-                        ),
-                        maskAndPad: SIMD4<UInt32>(UInt32(lead.maskOffset), 0, 0, 0),
-                        imageOffsets0: off0,
-                        imageOffsets1: off1,
-                        lightDirs: (
-                            lDirs[0], lDirs[1], lDirs[2], lDirs[3],
-                            lDirs[4], lDirs[5], lDirs[6], lDirs[7]
-                        ),
-                        r0: lead.r0, r1: lead.r1, r2: lead.r2
-                    )
-                    let outOff = (viewNormalOffset[grp[0]] ?? 0) * MemoryLayout<SIMD4<Float>>.stride
-                    enc.setBuffer(psNormalsBuf, offset: outOff, index: 2)
-                    enc.setBytes(&params, length: MemoryLayout<GPUPSParams>.stride, index: 3)
-                    let tg = MTLSize(width: 16, height: 16, depth: 1)
-                    let grid = MTLSize(width: lead.width, height: lead.height, depth: 1)
-                    enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+                    enc.setComputePipelineState(pipelines.solvePhotometricStereo)
+                    enc.setBuffer(imagesBuf, offset: 0, index: 0)
+                    enc.setBuffer(masksBuf, offset: 0, index: 1)
+
+                    for gi in psBatch..<psEnd {
+                        let grp = psGroups[gi]
+                        let lead = loadedViews[grp[0]]
+                        var off0 = SIMD4<UInt32>(0, 0, 0, 0)
+                        var off1 = SIMD4<UInt32>(0, 0, 0, 0)
+                        var lDirs = [SIMD4<Float>](repeating: SIMD4<Float>(0, 0, -1, 0), count: 8)
+                        for (k, vi) in grp.enumerated() where k < 8 {
+                            if k < 4 { off0[k] = UInt32(loadedViews[vi].imageOffset) }
+                            else { off1[k - 4] = UInt32(loadedViews[vi].imageOffset) }
+                            if let ld = loadedViews[vi].ledDirCam {
+                                lDirs[k] = SIMD4<Float>(ld.x, ld.y, ld.z, 0)
+                            }
+                        }
+                        var params = GPUPSParams(
+                            dimsAndCount: SIMD4<UInt32>(
+                                UInt32(lead.width), UInt32(lead.height), UInt32(grp.count), lead.hasMask ? 1 : 0
+                            ),
+                            maskAndPad: SIMD4<UInt32>(UInt32(lead.maskOffset), 0, 0, 0),
+                            imageOffsets0: off0,
+                            imageOffsets1: off1,
+                            lightDirs: (
+                                lDirs[0], lDirs[1], lDirs[2], lDirs[3],
+                                lDirs[4], lDirs[5], lDirs[6], lDirs[7]
+                            ),
+                            r0: lead.r0, r1: lead.r1, r2: lead.r2
+                        )
+                        let outOff = (viewNormalOffset[grp[0]] ?? 0) * MemoryLayout<SIMD4<Float>>.stride
+                        enc.setBuffer(psNormalsBuf, offset: outOff, index: 2)
+                        enc.setBytes(&params, length: MemoryLayout<GPUPSParams>.stride, index: 3)
+                        let tg = MTLSize(width: 16, height: 16, depth: 1)
+                        let grid = MTLSize(width: lead.width, height: lead.height, depth: 1)
+                        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+                    }
+                    enc.endEncoding()
+                    cmdBuf.commit()
+                    cmdBuf.waitUntilCompleted()
+                    if let err = cmdBuf.error {
+                        throw HyperMeshError.metalBuildFailed("Photometric Stereo GPU error: \(err)")
+                    }
                 }
-                enc.endEncoding()
-                cmdBuf.commit()
-                cmdBuf.waitUntilCompleted()
-                if let err = cmdBuf.error {
-                    throw HyperMeshError.metalBuildFailed("Photometric Stereo GPU error: \(err)")
-                }
+                psBatch = psEnd
             }
         }
         let tMvs1 = DispatchTime.now().uptimeNanoseconds
@@ -971,27 +1058,9 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         // MARK: Stage 4 — Sparse Active-Block TSDF Fusion + Hermite Dual Contouring
         let tTsdf0 = DispatchTime.now().uptimeNanoseconds
 
-        // Ensure virtual block table stays bounded (cap active RAM safely for 16 GB RackMac)
-        let tsdfPad = max(voxelSizeMm * 4.0, hullVoxelSize * 2.0)
-        let tsdfOrigin = bMin - SIMD3<Float>(repeating: tsdfPad)
-        let tsdfSpan = extents + SIMD3<Float>(repeating: tsdfPad * 2.0)
-
-        var bxCount = max(2, Int(ceil(tsdfSpan.x / (voxelSizeMm * 8.0))))
-        var byCount = max(2, Int(ceil(tsdfSpan.y / (voxelSizeMm * 8.0))))
-        var bzCount = max(2, Int(ceil(tsdfSpan.z / (voxelSizeMm * 8.0))))
-        let maxVirtualBlocks = 8_000_000
-        while bxCount * byCount * bzCount > maxVirtualBlocks {
-            voxelSizeMm = min(1.0, voxelSizeMm * 1.25)
-            bxCount = max(2, Int(ceil(tsdfSpan.x / (voxelSizeMm * 8.0))))
-            byCount = max(2, Int(ceil(tsdfSpan.y / (voxelSizeMm * 8.0))))
-            bzCount = max(2, Int(ceil(tsdfSpan.z / (voxelSizeMm * 8.0))))
-            if voxelSizeMm >= 1.0 { break }
-        }
-        let nx = bxCount * 8
-        let ny = byCount * 8
-        let nz = bzCount * 8
-
-        // Activate ONLY 8^3 blocks overlapping the Visual Hull surface shell (plus interior classification)
+        // Activate ONLY 8^3 blocks overlapping the Visual Hull surface shell, strictly enforcing
+        // maxActiveBlocks across BOTH initial surface classification and neighbor promotion
+        // (coarsening voxelSizeMm up to 1.0 mm or failing cleanly so 16 GB RackMac stays <= 5.5 GB RSS).
         let hullPtr = hullBuf.contents().bindMemory(to: UInt8.self, capacity: hullCount)
         @inline(__always)
         func sampleHullOcc(_ pw: SIMD3<Float>) -> Bool {
@@ -1005,60 +1074,106 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             return hullPtr[(iz * hullNy + iy) * hullNx + ix] != 0
         }
 
-        let totalVirtualBlocks = bxCount * byCount * bzCount
-        var blockTable = [UInt32](repeating: SparseTSDFVolume.emptyExterior, count: totalVirtualBlocks)
+        let maxActiveBlocks = (physRAM >= 24 * 1024 * 1024 * 1024) ? 160_000 : 80_000
+        let maxVirtualBlocks = 8_000_000
+        var tsdfOrigin = bMin
+        var bxCount = 2
+        var byCount = 2
+        var bzCount = 2
+        var blockTable: [UInt32] = []
         var activeBlockCoords: [SIMD3<Int>] = []
         var gpuBlockCoords: [GPUTSDFBlockCoord] = []
 
-        // Classify each 8^3 block as emptyExterior, solidInterior, or active surface-band block
-        let blockSizeMm = voxelSizeMm * 8.0
-        for bz in 0..<bzCount {
-            for by in 0..<byCount {
-                for bx in 0..<bxCount {
-                    let bOrigin = tsdfOrigin + SIMD3<Float>(Float(bx), Float(by), Float(bz)) * blockSizeMm
-                    // Sample 8 corners + center + 6 face centers of block (expanded by 1 hull voxel margin)
-                    var anyIn = false
-                    var allIn = true
-                    let margin = max(hullVoxelSize, blockSizeMm * 0.5)
-                    let probes: [SIMD3<Float>] = [
-                        bOrigin + SIMD3<Float>(blockSizeMm * 0.5, blockSizeMm * 0.5, blockSizeMm * 0.5),
-                        bOrigin + SIMD3<Float>(-margin, -margin, -margin),
-                        bOrigin + SIMD3<Float>(blockSizeMm + margin, -margin, -margin),
-                        bOrigin + SIMD3<Float>(-margin, blockSizeMm + margin, -margin),
-                        bOrigin + SIMD3<Float>(blockSizeMm + margin, blockSizeMm + margin, -margin),
-                        bOrigin + SIMD3<Float>(-margin, -margin, blockSizeMm + margin),
-                        bOrigin + SIMD3<Float>(blockSizeMm + margin, -margin, blockSizeMm + margin),
-                        bOrigin + SIMD3<Float>(-margin, blockSizeMm + margin, blockSizeMm + margin),
-                        bOrigin + SIMD3<Float>(blockSizeMm + margin, blockSizeMm + margin, blockSizeMm + margin)
-                    ]
-                    for p in probes {
-                        if sampleHullOcc(p) {
-                            anyIn = true
-                        } else {
-                            allIn = false
-                        }
-                    }
+        while true {
+            let tsdfPad = max(voxelSizeMm * 4.0, hullVoxelSize * 2.0)
+            tsdfOrigin = bMin - SIMD3<Float>(repeating: tsdfPad)
+            let tsdfSpan = extents + SIMD3<Float>(repeating: tsdfPad * 2.0)
 
-                    let bFlat = (bz * byCount + by) * bxCount + bx
-                    if !anyIn {
-                        blockTable[bFlat] = SparseTSDFVolume.emptyExterior
-                    } else if allIn && anyMask {
-                        // Deeply inside visual hull: activate only if unmasked or if we want concave MVS carving
-                        // Keep active if within 2 blocks of boundary (handled cleanly by allocating all hull-overlapping blocks up to RAM budget)
-                        blockTable[bFlat] = SparseTSDFVolume.solidInterior
-                    } else {
-                        let blockId = UInt32(activeBlockCoords.count)
-                        blockTable[bFlat] = blockId
-                        activeBlockCoords.append(SIMD3<Int>(bx, by, bz))
-                        gpuBlockCoords.append(GPUTSDFBlockCoord(coord: SIMD4<UInt32>(UInt32(bx), UInt32(by), UInt32(bz), 0)))
+            bxCount = max(2, Int(ceil(tsdfSpan.x / (voxelSizeMm * 8.0))))
+            byCount = max(2, Int(ceil(tsdfSpan.y / (voxelSizeMm * 8.0))))
+            bzCount = max(2, Int(ceil(tsdfSpan.z / (voxelSizeMm * 8.0))))
+            let (bxy, ov1) = bxCount.multipliedReportingOverflow(by: byCount)
+            let (totalVirtualBlocks, ov2) = bxy.multipliedReportingOverflow(by: bzCount)
+            if ov1 || ov2 || totalVirtualBlocks > maxVirtualBlocks {
+                if voxelSizeMm < 1.0 {
+                    voxelSizeMm = min(1.0, voxelSizeMm * 1.25)
+                    continue
+                }
+                throw HyperMeshError.emptyReconstruction("Scene bounds exceed virtual TSDF block limit")
+            }
+
+            blockTable = [UInt32](repeating: SparseTSDFVolume.emptyExterior, count: totalVirtualBlocks)
+            activeBlockCoords.removeAll(keepingCapacity: true)
+            gpuBlockCoords.removeAll(keepingCapacity: true)
+
+            let blockSizeMm = voxelSizeMm * 8.0
+            var exceededCap = false
+            outerLoop: for bz in 0..<bzCount {
+                for by in 0..<byCount {
+                    for bx in 0..<bxCount {
+                        let bOrigin = tsdfOrigin + SIMD3<Float>(Float(bx), Float(by), Float(bz)) * blockSizeMm
+                        var anyIn = false
+                        var allIn = true
+                        let margin = max(hullVoxelSize, blockSizeMm * 0.5)
+                        let probes: [SIMD3<Float>] = [
+                            bOrigin + SIMD3<Float>(blockSizeMm * 0.5, blockSizeMm * 0.5, blockSizeMm * 0.5),
+                            bOrigin + SIMD3<Float>(-margin, -margin, -margin),
+                            bOrigin + SIMD3<Float>(blockSizeMm + margin, -margin, -margin),
+                            bOrigin + SIMD3<Float>(-margin, blockSizeMm + margin, -margin),
+                            bOrigin + SIMD3<Float>(blockSizeMm + margin, blockSizeMm + margin, -margin),
+                            bOrigin + SIMD3<Float>(-margin, -margin, blockSizeMm + margin),
+                            bOrigin + SIMD3<Float>(blockSizeMm + margin, -margin, blockSizeMm + margin),
+                            bOrigin + SIMD3<Float>(-margin, blockSizeMm + margin, blockSizeMm + margin),
+                            bOrigin + SIMD3<Float>(blockSizeMm + margin, blockSizeMm + margin, blockSizeMm + margin)
+                        ]
+                        for p in probes {
+                            if sampleHullOcc(p) {
+                                anyIn = true
+                            } else {
+                                allIn = false
+                            }
+                        }
+
+                        let bFlat = (bz * byCount + by) * bxCount + bx
+                        if !anyIn {
+                            blockTable[bFlat] = SparseTSDFVolume.emptyExterior
+                        } else if allIn && anyMask {
+                            blockTable[bFlat] = SparseTSDFVolume.solidInterior
+                        } else {
+                            if activeBlockCoords.count >= maxActiveBlocks {
+                                exceededCap = true
+                                break outerLoop
+                            }
+                            let blockId = UInt32(activeBlockCoords.count)
+                            blockTable[bFlat] = blockId
+                            activeBlockCoords.append(SIMD3<Int>(bx, by, bz))
+                            gpuBlockCoords.append(GPUTSDFBlockCoord(coord: SIMD4<UInt32>(UInt32(bx), UInt32(by), UInt32(bz), 0)))
+                        }
                     }
                 }
             }
-        }
 
-        // Also promote solidInterior blocks within 2 blocks of surface (for concave pockets carved by MVS/LiDAR)
-        // capped strictly by memory budget (<= 96,000 blocks = ~1.1 GB worst-case on 16 GB RackMac)
-        let maxActiveBlocks = (physRAM >= 24 * 1024 * 1024 * 1024) ? 160_000 : 80_000
+            if exceededCap {
+                if voxelSizeMm < 1.0 {
+                    let nextVoxel = min(1.0, voxelSizeMm * 1.25)
+                    emitJSON([
+                        "event": "notice",
+                        "message": "Active TSDF blocks exceeded RAM cap (\(maxActiveBlocks)); coarsening voxel_size_mm from \(voxelSizeMm) to \(nextVoxel)"
+                    ])
+                    voxelSizeMm = nextVoxel
+                    continue
+                }
+                throw HyperMeshError.emptyReconstruction(
+                    "Active TSDF blocks exceed host RAM budget (\(maxActiveBlocks) blocks) even at 1.0 mm voxel size"
+                )
+            }
+            break
+        }
+        let nx = bxCount * 8
+        let ny = byCount * 8
+        let nz = bzCount * 8
+
+        // Also promote solidInterior blocks within 1 block of surface (capped strictly by maxActiveBlocks)
         let initialSurfaceBlocks = activeBlockCoords
         for b in initialSurfaceBlocks {
             if activeBlockCoords.count >= maxActiveBlocks { break }

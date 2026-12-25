@@ -94,7 +94,7 @@ kernel void integrate_sparse_tsdf(
 
         float zObs = depths[cam.depthOffset + pixIdx];
         float cObs = confs[cam.confOffset + pixIdx];
-        if (zObs <= 0.0f || cObs <= 0.0f) {
+        if (!isfinite(zObs) || !isfinite(cObs) || zObs <= 0.0f || cObs <= 0.0f) {
             continue;
         }
 
