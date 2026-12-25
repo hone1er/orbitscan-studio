@@ -202,7 +202,11 @@ func listInputImageURLs(in inputDir: URL) -> [URL] {
     let fm = FileManager.default
     let exts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff"]
     return ((try? fm.contentsOfDirectory(at: inputDir, includingPropertiesForKeys: nil)) ?? [])
-        .filter { exts.contains($0.pathExtension.lowercased()) }
+        .filter { url in
+            exts.contains(url.pathExtension.lowercased())
+                && !isSymlink(url)
+                && isPathContained(url, inside: inputDir)
+        }
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
 }
 
@@ -347,6 +351,29 @@ struct OrbitScanEngineMain {
             emitJSON([
                 "event": "error",
                 "message": "RealityKit PhotogrammetrySession is not supported on this hardware."
+            ])
+            exit(1)
+        }
+
+        // Reject symlinked CLI directories and output targets before touching the filesystem
+        var cliPathChecks: [(String, URL)] = [
+            ("--input-dir", opts.inputDir),
+            ("--output-dir", opts.outputDir)
+        ]
+        if let ckptDir = opts.checkpointDir {
+            cliPathChecks.append(("--checkpoint-dir", ckptDir))
+        }
+        if let masksDir = opts.precomputedMasksDir {
+            cliPathChecks.append(("--precomputed-masks-dir", masksDir))
+        }
+        if let posesURL = opts.exportPosesPath {
+            cliPathChecks.append(("--export-poses", posesURL))
+            cliPathChecks.append(("--export-poses parent directory", posesURL.deletingLastPathComponent()))
+        }
+        for (flag, url) in cliPathChecks where isSymlink(url) {
+            emitJSON([
+                "event": "error",
+                "message": "Refusing symlinked path for \(flag): \(url.path)"
             ])
             exit(1)
         }

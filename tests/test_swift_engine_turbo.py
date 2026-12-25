@@ -382,3 +382,116 @@ def test_cad_fast_no_textures_and_export_poses_end_to_end(tmp_path: Path) -> Non
     assert isinstance(first["rotation_quat_xyzw"], list) and len(first["rotation_quat_xyzw"]) == 4
     q_norm = math.sqrt(sum(c * c for c in first["rotation_quat_xyzw"]))
     assert abs(q_norm - 1.0) < 1e-3
+
+
+def test_symlinked_cli_paths_rejected_and_mask_symlinks_skipped(tmp_path: Path) -> None:
+    """Verify symlinked --checkpoint-dir, --precomputed-masks-dir, and --export-poses fail closed with exit 1."""
+    engine = _require_engine()
+    in_dir = tmp_path / "frames"
+    out_dir = tmp_path / "out"
+    real_dir = tmp_path / "real_target"
+    in_dir.mkdir()
+    real_dir.mkdir()
+    _write_textured_frame(in_dir / "shot_000.jpg", seed=1, size=(320, 240))
+
+    # 1. Symlinked --checkpoint-dir
+    ckpt_link = tmp_path / "ckpt_link"
+    ckpt_link.symlink_to(real_dir)
+    proc_ckpt = subprocess.run(
+        [str(engine), "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--checkpoint-dir", str(ckpt_link)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_ckpt.returncode == 1
+    ev_ckpt = _parse_json_lines(proc_ckpt.stdout)
+    assert ev_ckpt and ev_ckpt[0]["event"] == "error" and "symlink" in ev_ckpt[0]["message"].lower()
+
+    # 2. Symlinked --precomputed-masks-dir
+    masks_link = tmp_path / "masks_link"
+    masks_link.symlink_to(real_dir)
+    proc_masks = subprocess.run(
+        [str(engine), "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--precomputed-masks-dir", str(masks_link)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_masks.returncode == 1
+    ev_masks = _parse_json_lines(proc_masks.stdout)
+    assert ev_masks and ev_masks[0]["event"] == "error" and "symlink" in ev_masks[0]["message"].lower()
+
+    # 3. Symlinked --export-poses target file (including dangling symlink) and symlinked parent dir
+    poses_target_link = tmp_path / "poses_link.json"
+    poses_target_link.symlink_to(real_dir / "escape.json")
+    proc_poses = subprocess.run(
+        [str(engine), "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--export-poses", str(poses_target_link)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_poses.returncode == 1
+    ev_poses = _parse_json_lines(proc_poses.stdout)
+    assert ev_poses and ev_poses[0]["event"] == "error" and "symlink" in ev_poses[0]["message"].lower()
+
+    poses_parent_link = tmp_path / "poses_parent_link"
+    poses_parent_link.symlink_to(real_dir)
+    proc_poses_parent = subprocess.run(
+        [
+            str(engine),
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--export-poses", str(poses_parent_link / "camera_poses.json"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_poses_parent.returncode == 1
+    ev_parent = _parse_json_lines(proc_poses_parent.stdout)
+    assert ev_parent and ev_parent[0]["event"] == "error" and "symlink" in ev_parent[0]["message"].lower()
+
+    # 4. Symlinked --input-dir and --output-dir
+    in_link = tmp_path / "in_link"
+    in_link.symlink_to(in_dir)
+    proc_in = subprocess.run(
+        [str(engine), "--input-dir", str(in_link), "--output-dir", str(out_dir)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_in.returncode == 1
+
+    out_link = tmp_path / "out_link"
+    out_link.symlink_to(real_dir)
+    proc_out = subprocess.run(
+        [str(engine), "--input-dir", str(in_dir), "--output-dir", str(out_link)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc_out.returncode == 1
+
+    # 5. Symlinked mask PNG inside a real --precomputed-masks-dir is skipped cleanly
+    real_masks = tmp_path / "real_masks"
+    real_masks.mkdir()
+    outside_mask = real_dir / "outside_mask.png"
+    mask_arr = np.zeros((240, 320), dtype=np.uint8)
+    mask_arr[40:200, 60:260] = 255
+    Image.fromarray(mask_arr, mode="L").save(outside_mask)
+    (real_masks / "shot_000_mask.png").symlink_to(outside_mask)
+
+    proc_skip = subprocess.run(
+        [
+            str(engine),
+            "--input-dir", str(in_dir),
+            "--output-dir", str(tmp_path / "out_skip"),
+            "--detail", "preview",
+            "--precomputed-masks-dir", str(real_masks),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    skip_events = _parse_json_lines(proc_skip.stdout)
+    skip_notices = [e.get("message", "") for e in skip_events if e.get("event") == "notice"]
+    assert any("precomputed: 0, vision: 0" in m for m in skip_notices), f"Expected symlinked mask skipped: {skip_notices}"

@@ -5,10 +5,30 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreMotion
 import CoreVideo
+import Darwin
 import Foundation
 import ImageIO
 import RealityKit
 import Vision
+
+/// Check via POSIX `lstat` (without trailing slash) so both valid and dangling symlinks are detected.
+func isSymlink(_ url: URL) -> Bool {
+    var path = url.path
+    while path.count > 1 && path.hasSuffix("/") {
+        path.removeLast()
+    }
+    var st = stat()
+    guard lstat(path, &st) == 0 else { return false }
+    return (st.st_mode & S_IFMT) == S_IFLNK
+}
+
+/// Verify that a resolved child path stays strictly inside the resolved parent directory.
+func isPathContained(_ child: URL, inside parentDir: URL) -> Bool {
+    let resolvedParent = parentDir.resolvingSymlinksInPath().standardizedFileURL.path
+    let prefix = resolvedParent.hasSuffix("/") ? resolvedParent : resolvedParent + "/"
+    let resolvedChild = child.resolvingSymlinksInPath().standardizedFileURL.path
+    return resolvedChild.hasPrefix(prefix)
+}
 
 func thermalStateName(_ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) -> String {
     switch state {
@@ -475,7 +495,11 @@ final class FrameWorker {
             masksDir.appendingPathComponent("\(stem)_mask.png"),
             masksDir.appendingPathComponent("\(stem).png")
         ]
-        guard let maskURL = candidates.first(where: { fm.fileExists(atPath: $0.path) }),
+        guard let maskURL = candidates.first(where: { candidate in
+                  !isSymlink(candidate)
+                      && fm.fileExists(atPath: candidate.path)
+                      && isPathContained(candidate, inside: masksDir)
+              }),
               let src = CGImageSourceCreateWithURL(maskURL as CFURL, nil) else {
             return nil
         }
@@ -866,7 +890,11 @@ struct AugmentedSampleSequence: Sequence {
                                         let tD0 = DispatchTime.now().uptimeNanoseconds
                                         let binURL = inputDir.appendingPathComponent("\(stem)_depth.bin")
                                         let metaURL = inputDir.appendingPathComponent("\(stem)_depth.json")
-                                        if let metaData = try? Data(contentsOf: metaURL),
+                                        if !isSymlink(binURL),
+                                           !isSymlink(metaURL),
+                                           isPathContained(binURL, inside: inputDir),
+                                           isPathContained(metaURL, inside: inputDir),
+                                           let metaData = try? Data(contentsOf: metaURL),
                                            let meta = try? JSONDecoder().decode(DepthSidecarMeta.self, from: metaData) {
                                             sawDepth = true
                                             if let depthPB = loadDepthFloat32PixelBuffer(
