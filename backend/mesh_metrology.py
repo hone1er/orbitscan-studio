@@ -129,6 +129,28 @@ def _shrink_mesh_textures_inplace(geoms: list[trimesh.Trimesh], per_tile_max_dim
                         pass
 
 
+def _load_mesh_geometry_only(mesh_path: Path) -> trimesh.Trimesh:
+    """Load only triangle geometry, skipping heavy MTL / 4K-8K texture atlas decoding."""
+    load_kwargs: Dict[str, Any] = {"process": False}
+    if mesh_path.suffix.lower() == ".obj":
+        load_kwargs["skip_materials"] = True
+    try:
+        loaded = trimesh.load(mesh_path, **load_kwargs)
+    except TypeError:
+        loaded = trimesh.load(mesh_path, process=False)
+    if isinstance(loaded, trimesh.Scene):
+        geoms = list(loaded.geometry.values())
+        if not geoms:
+            raise ValueError(f"No geometry found in {mesh_path}")
+        if len(geoms) > 1:
+            mesh = trimesh.util.concatenate(geoms)
+        else:
+            mesh = geoms[0]
+    else:
+        mesh = loaded
+    return mesh
+
+
 def _load_mesh_and_albedo(
     mesh_path: Path,
     *,
@@ -469,6 +491,227 @@ def solve_umeyama_2d(src_xy: np.ndarray, dst_xy: np.ndarray) -> Tuple[float, np.
     rms = float(np.sqrt(np.mean(errs ** 2)))
     max_err = float(np.max(errs))
     return scale, R, t, rms, max_err
+
+
+def solve_umeyama_3d(
+    src_xyz: np.ndarray,
+    dst_xyz: np.ndarray,
+) -> Tuple[float, np.ndarray, np.ndarray, float, float]:
+    """Solve optimal proper 3D similarity transform `dst = s * (R @ src) + t` (det(R) == +1)."""
+    s_pts = np.asarray(src_xyz, dtype=np.float64).reshape(-1, 3)
+    d_pts = np.asarray(dst_xyz, dtype=np.float64).reshape(-1, 3)
+    if len(s_pts) < 3 or len(s_pts) != len(d_pts):
+        raise ValueError("solve_umeyama_3d requires >= 3 matched 3D point pairs")
+
+    src_mean = s_pts.mean(axis=0)
+    dst_mean = d_pts.mean(axis=0)
+    src_c = s_pts - src_mean
+    dst_c = d_pts - dst_mean
+
+    var_src = float(np.mean(np.sum(src_c ** 2, axis=1)))
+    if var_src < 1e-12:
+        return 1.0, np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), 999.0, 999.0
+
+    cov = (dst_c.T @ src_c) / float(len(s_pts))
+    U, D, Vt = np.linalg.svd(cov)
+    S = np.eye(3, dtype=np.float64)
+    if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+        S[2, 2] = -1.0
+    R = U @ S @ Vt
+    scale = float(np.trace(np.diag(D) @ S) / var_src)
+    if not math.isfinite(scale) or scale <= 0.0:
+        return 1.0, np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), 999.0, 999.0
+    t = dst_mean - scale * (R @ src_mean)
+    pred = (scale * (s_pts @ R.T)) + t
+    errs = np.linalg.norm(pred - d_pts, axis=1)
+    rms = float(np.sqrt(np.mean(errs ** 2)))
+    max_err = float(np.max(errs))
+    return scale, R, t, rms, max_err
+
+
+def _extract_aruco_camera_center_mm(entry: Any) -> Optional[np.ndarray]:
+    """Extract 3D camera optical center in mat mm frame from a `frame_aruco_poses` entry."""
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("pose_valid") is False:
+        return None
+    for key in ("camera_center_mm", "camera_pos_mm", "position_mm"):
+        val = entry.get(key)
+        if val is not None:
+            arr = np.asarray(val, dtype=np.float64).reshape(-1)
+            if len(arr) == 3 and np.all(np.isfinite(arr)):
+                return arr
+    if entry.get("rvec") is not None and (entry.get("tvec_mm") is not None or entry.get("tvec") is not None):
+        rvec = np.asarray(entry["rvec"], dtype=np.float64).reshape(3, 1)
+        tvec = np.asarray(
+            entry["tvec_mm"] if entry.get("tvec_mm") is not None else entry["tvec"],
+            dtype=np.float64,
+        ).reshape(3)
+        if np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec)):
+            R, _ = cv2.Rodrigues(rvec)
+            return (-R.T @ tvec).reshape(3)
+    if entry.get("T_mat_to_cam") is not None:
+        T = np.asarray(entry["T_mat_to_cam"], dtype=np.float64)
+        if T.shape == (4, 4) and np.all(np.isfinite(T)):
+            R = T[:3, :3]
+            t = T[:3, 3]
+            return (-R.T @ t).reshape(3)
+    return None
+
+
+def _extract_rk_pose_position(pose_entry: Any) -> Optional[np.ndarray]:
+    """Extract 3D camera position from a RealityKit `Request.poses` JSON entry."""
+    if not isinstance(pose_entry, dict):
+        return None
+    pos = pose_entry.get("position")
+    if pos is not None:
+        arr = np.asarray(pos, dtype=np.float64).reshape(-1)
+        if len(arr) == 3 and np.all(np.isfinite(arr)):
+            return arr
+    if pose_entry.get("transform_4x4") is not None:
+        T = np.asarray(pose_entry["transform_4x4"], dtype=np.float64)
+        if T.shape == (4, 4) and np.all(np.isfinite(T)):
+            return T[:3, 3].copy()
+    return None
+
+
+def solve_pose_direct_aruco_sim3(
+    rk_poses_path: Path,
+    frame_aruco_poses: Dict[str, Dict[str, Any]],
+    *,
+    max_rms_mm: float = 2.0,
+    min_matches: int = 4,
+) -> Dict[str, Any]:
+    """Solve robust RANSAC + MAD 3D Umeyama Sim(3) between RealityKit and ArUco camera centers."""
+    p = Path(rk_poses_path)
+    if not p.is_file() or not isinstance(frame_aruco_poses, dict) or not frame_aruco_poses:
+        return {"calibrated": False, "matched_poses": 0, "reason": "poses_missing"}
+
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"calibrated": False, "matched_poses": 0, "reason": "poses_unreadable"}
+
+    poses_list = raw.get("poses") if isinstance(raw, dict) else (raw if isinstance(raw, list) else None)
+    if not isinstance(poses_list, list) or not poses_list:
+        return {"calibrated": False, "matched_poses": 0, "reason": "poses_empty"}
+
+    # Build flexible lookup table: exact key, basename, lowercase basename, lowercase stem
+    aruco_exact: Dict[str, np.ndarray] = {}
+    aruco_base: Dict[str, np.ndarray] = {}
+    aruco_stem: Dict[str, np.ndarray] = {}
+    for k, v in frame_aruco_poses.items():
+        center = _extract_aruco_camera_center_mm(v)
+        if center is None:
+            continue
+        ks = str(k)
+        aruco_exact[ks] = center
+        kp = Path(ks)
+        aruco_base[kp.name.lower()] = center
+        aruco_stem[kp.stem.lower()] = center
+
+    src_list: List[np.ndarray] = []
+    dst_list: List[np.ndarray] = []
+    for entry in poses_list:
+        if not isinstance(entry, dict):
+            continue
+        rk_pos = _extract_rk_pose_position(entry)
+        if rk_pos is None:
+            continue
+        fname = str(entry.get("filename") or entry.get("id") or "")
+        if not fname:
+            continue
+        fp = Path(fname)
+        target = (
+            aruco_exact.get(fname)
+            if fname in aruco_exact
+            else aruco_base.get(fp.name.lower())
+        )
+        if target is None:
+            target = aruco_stem.get(fp.stem.lower())
+        if target is not None:
+            src_list.append(rk_pos)
+            dst_list.append(target)
+
+    n = len(src_list)
+    if n < min_matches:
+        return {"calibrated": False, "matched_poses": n, "reason": f"only_{n}_matched_poses"}
+
+    src = np.vstack(src_list)
+    dst = np.vstack(dst_list)
+
+    # RANSAC hypothesis generation over 3-point minimal sets + full set
+    inlier_thresh_mm = max(2.5, float(max_rms_mm) * 1.5)
+    best_inliers: Optional[np.ndarray] = None
+    best_score: Tuple[int, float] = (-1, float("inf"))
+
+    def _eval_subset(idxs: Sequence[int]) -> None:
+        nonlocal best_inliers, best_score
+        idx_arr = np.asarray(idxs, dtype=np.intp)
+        try:
+            s_c, R_c, t_c, _, _ = solve_umeyama_3d(src[idx_arr], dst[idx_arr])
+        except Exception:
+            return
+        if not math.isfinite(s_c) or s_c <= 0.0:
+            return
+        pred = (s_c * (src @ R_c.T)) + t_c
+        errs = np.linalg.norm(pred - dst, axis=1)
+        inl = errs <= inlier_thresh_mm
+        cnt = int(np.sum(inl))
+        if cnt < min_matches:
+            return
+        inl_rms = float(np.sqrt(np.mean(errs[inl] ** 2)))
+        if cnt > best_score[0] or (cnt == best_score[0] and inl_rms < best_score[1]):
+            best_score = (cnt, inl_rms)
+            best_inliers = inl
+
+    _eval_subset(list(range(n)))
+    rng = np.random.default_rng(42)
+    sample_k = 4 if n >= 5 else 3
+    if n <= 10:
+        from itertools import combinations
+
+        for comb in combinations(range(n), sample_k):
+            _eval_subset(list(comb))
+    else:
+        for _ in range(250):
+            comb = rng.choice(n, size=sample_k, replace=False)
+            _eval_subset(comb.tolist())
+
+    inlier_mask = best_inliers if (best_inliers is not None and int(np.sum(best_inliers)) >= min_matches) else np.ones(n, dtype=bool)
+    scale, R, t, rms_mm, max_mm = solve_umeyama_3d(src[inlier_mask], dst[inlier_mask])
+
+    # 1-pass MAD refinement on all points so valid near-inliers are included and subtle outliers dropped
+    all_pred = (scale * (src @ R.T)) + t
+    all_errs = np.linalg.norm(all_pred - dst, axis=1)
+    inlier_errs = all_errs[inlier_mask]
+    med_err = float(np.median(inlier_errs))
+    mad = float(np.median(np.abs(inlier_errs - med_err)))
+    mad_thresh = max(1.5, min(inlier_thresh_mm, med_err + 3.0 * 1.4826 * mad))
+    refined_mask = all_errs <= mad_thresh
+    if int(np.sum(refined_mask)) >= min_matches:
+        inlier_mask = refined_mask
+        scale, R, t, rms_mm, max_mm = solve_umeyama_3d(src[inlier_mask], dst[inlier_mask])
+
+    inlier_count = int(np.sum(inlier_mask))
+    ok = (
+        inlier_count >= min_matches
+        and math.isfinite(scale)
+        and scale > 0.0
+        and math.isfinite(rms_mm)
+        and rms_mm <= float(max_rms_mm)
+    )
+    return {
+        "calibrated": bool(ok),
+        "scale": float(scale),
+        "R": R,
+        "t": t,
+        "rms_mm": float(rms_mm),
+        "max_mm": float(max_mm),
+        "matched_poses": n,
+        "inlier_poses": inlier_count,
+        "reason": "ok" if ok else f"rms_{rms_mm:.3f}mm_exceeds_{max_rms_mm:.1f}mm",
+    }
 
 
 def _sample_face_albedo_lab(
@@ -1193,6 +1436,9 @@ def calibrate_and_export_mesh(
     manual_scale_override: Optional[float] = None,
     detect_aruco_mat: bool = True,
     preserve_y_up: bool = False,
+    rk_poses_path: Optional[Path] = None,
+    frame_aruco_poses: Optional[Dict[str, Dict[str, Any]]] = None,
+    export_alt_formats: bool = True,
 ) -> Dict:
     """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1200,32 +1446,10 @@ def calibrate_and_export_mesh(
     if mesh_file is None:
         raise FileNotFoundError(f"Could not find mesh file at {raw_mesh_path}")
 
-    # Handheld (no-mat) scans only need low-res albedo for carpet vs part LAB color contrast;
-    # ArUco mat scans need crisp 4K texture for 1600px ortho marker detection.
-    albedo_cap = 4096 if detect_aruco_mat else 1024
-    mesh, uv, albedo_rgb = _load_mesh_and_albedo(mesh_file, max_albedo_dim=albedo_cap)
-    verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
-    faces = np.asarray(mesh.faces, dtype=np.int64)
-
-    # 1. Establish CAD Z-up orientation & seat base at Z = 0.
-    # For RealityKit masked objects (no floor/mat plane present), preserve RealityKit's
-    # gravity-aligned Y-up orientation via exact +90° X rotation (x, y, z) -> (x, -z, y)
-    # so RANSAC never latches onto a vertical sidewall and tips tall objects onto their side.
-    if preserve_y_up and not detect_aruco_mat:
-        verts_leveled = np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]])
-        verts_leveled[:, 2] -= float(verts_leveled[:, 2].min())
-    else:
-        normal, d = fit_dominant_mat_plane_ransac(verts, faces=faces)
-        R_level = rotation_align_vector_to_z(normal)
-        # Point on plane: p0 = -d * normal
-        p0 = -d * normal
-        verts_leveled = (verts - p0) @ R_level.T
-
-    # 2. Ortho top-down ArUco metrology directly on the reconstructed textured mesh
     layout = compute_mat_layout(preset_name, printer_scale_factor=printer_scale_factor)
-    detector = _get_aruco_detector(layout["dictionary"])
 
     calibrated = False
+    calibration_method = "uncalibrated_handheld_foreground_extract"
     calibration_warning: Optional[str] = None
     markers_found = 0
     scale_mm_per_unit = 1000.0  # Default assumption if RealityKit meters -> mm
@@ -1234,115 +1458,176 @@ def calibrate_and_export_mesh(
     rms_error_mm: Optional[float] = None
     max_error_mm: Optional[float] = None
     debug_ortho_path: Optional[Path] = None
+    pose_direct_meta: Optional[Dict[str, Any]] = None
 
-    if detect_aruco_mat and uv is not None and albedo_rgb is not None:
-        ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
-        gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
-        corners, ids, _ = detector.detectMarkers(gray)
-        if ids is None or len(ids) < 6:
-            clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-            c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
-            if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
-                corners, ids = c_eq, ids_eq
+    # Fast Path: Pose-Direct 3D Umeyama Sim(3) from RealityKit Request.poses + 2D ArUco camera centers.
+    # Skips 4K albedo loading & 1600px ortho texture rasterization completely!
+    pose_direct_res: Optional[Dict[str, Any]] = None
+    if detect_aruco_mat and rk_poses_path is not None and frame_aruco_poses:
+        pose_direct_res = solve_pose_direct_aruco_sim3(rk_poses_path, frame_aruco_poses, max_rms_mm=2.0)
 
-        # If 0 markers found, also try horizontally flipped (in case normal was inverted)
-        if ids is None or len(ids) < 2:
-            gray_flip = cv2.flip(gray, 1)
-            c2, ids2, _ = detector.detectMarkers(gray_flip)
-            if ids2 is not None and len(ids2) >= 2:
-                # Flip mesh around X-axis so +Z points upward from mat
-                verts_leveled[:, 1] *= -1.0
-                verts_leveled[:, 2] *= -1.0
-                ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
-                gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
-                corners, ids, _ = detector.detectMarkers(gray)
-                if ids is None or len(ids) < 6:
-                    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-                    c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
-                    if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
-                        corners, ids = c_eq, ids_eq
+    if pose_direct_res is not None and pose_direct_res.get("calibrated"):
+        mesh = _load_mesh_geometry_only(mesh_file)
+        uv = None
+        albedo_rgb = None
+        verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
+        faces = np.asarray(mesh.faces, dtype=np.int64)
 
-        debug_img = ortho_rgb.copy()
-        if ids is not None and len(ids) > 0:
-            src_xy = []
-            dst_xy = []
-            # Auto-recognize built-in multi-color XL platter ArUco IDs (100..123) seamlessly!
-            layout = select_matching_layout(
-                layout,
-                [int(v) for v in np.asarray(ids).reshape(-1)],
-                printer_scale_factor=printer_scale_factor,
-            )
-            markers_map = layout["markers"]
-            upp = ortho_info["units_per_px"]
-            x_min = ortho_info["x_min"]
-            y_max = ortho_info["y_max"]
+        scale_mm_per_unit = float(pose_direct_res["scale"])
+        if manual_scale_override is not None and manual_scale_override > 0:
+            scale_mm_per_unit = float(manual_scale_override)
+        R_sim3 = np.asarray(pose_direct_res["R"], dtype=np.float64)
+        t_sim3 = np.asarray(pose_direct_res["t"], dtype=np.float64)
+        verts_mm = (scale_mm_per_unit * (verts @ R_sim3.T)) + t_sim3
 
-            matched = 0
-            for c_arr, mid_val in zip(corners, np.asarray(ids).reshape(-1), strict=True):
-                mid = int(mid_val)
-                m_spec = markers_map.get(str(mid))
-                if m_spec is None:
-                    continue
-                matched += 1
-                c2d = c_arr.reshape(4, 2)
-                for k in range(4):
-                    mx = x_min + c2d[k, 0] * upp
-                    my = y_max - c2d[k, 1] * upp
-                    src_xy.append([mx, my])
-                    dst_xy.append([m_spec["corners_mm"][k][0], m_spec["corners_mm"][k][1]])
+        calibrated = True
+        calibration_method = "pose_direct_aruco_sim3"
+        rms_error_mm = float(pose_direct_res["rms_mm"])
+        max_error_mm = float(pose_direct_res["max_mm"])
+        markers_found = int(pose_direct_res["inlier_poses"])
+        pose_direct_meta = {
+            "matched_poses": int(pose_direct_res["matched_poses"]),
+            "inlier_poses": int(pose_direct_res["inlier_poses"]),
+            "rms_mm": round(rms_error_mm, 4),
+            "max_mm": round(max_error_mm, 4),
+            "scale_mm_per_unit": round(scale_mm_per_unit, 6),
+        }
+    else:
+        # Handheld (no-mat) scans only need low-res albedo for carpet vs part LAB color contrast;
+        # ArUco mat scans need crisp 4K texture for 1600px ortho marker detection.
+        albedo_cap = 4096 if detect_aruco_mat else 1024
+        mesh, uv, albedo_rgb = _load_mesh_and_albedo(mesh_file, max_albedo_dim=albedo_cap)
+        verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
+        faces = np.asarray(mesh.faces, dtype=np.int64)
 
-            markers_found = matched
-            if matched >= 2:
-                src_np = np.asarray(src_xy, dtype=np.float64)
-                dst_np = np.asarray(dst_xy, dtype=np.float64)
-                scale_mm_per_unit, R_xy, t_xy, rms_error_mm, max_error_mm = solve_umeyama_2d(src_np, dst_np)
-                # Require at least 4 matched markers and <= 2.0 mm RMS to mark true-mm calibrated
-                if matched >= 4 and scale_mm_per_unit > 0 and rms_error_mm is not None and rms_error_mm <= 2.0:
-                    calibrated = True
-                else:
-                    calibrated = False
-                    reasons = []
-                    if matched < 4:
-                        reasons.append(f"only {matched} markers detected (need >= 4)")
-                    if rms_error_mm is None or rms_error_mm > 2.0:
-                        reasons.append(
-                            f"RMS error {rms_error_mm:.2f} mm exceeds 2.0 mm limit"
-                            if rms_error_mm is not None
-                            else "invalid RMS"
+        # 1. Establish CAD Z-up orientation & seat base at Z = 0.
+        # For RealityKit masked objects (no floor/mat plane present), preserve RealityKit's
+        # gravity-aligned Y-up orientation via exact +90° X rotation (x, y, z) -> (x, -z, y)
+        # so RANSAC never latches onto a vertical sidewall and tips tall objects onto their side.
+        if preserve_y_up and not detect_aruco_mat:
+            verts_leveled = np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]])
+            verts_leveled[:, 2] -= float(verts_leveled[:, 2].min())
+        else:
+            normal, d = fit_dominant_mat_plane_ransac(verts, faces=faces)
+            R_level = rotation_align_vector_to_z(normal)
+            # Point on plane: p0 = -d * normal
+            p0 = -d * normal
+            verts_leveled = (verts - p0) @ R_level.T
+
+        # 2. Ortho top-down ArUco metrology directly on the reconstructed textured mesh
+        detector = _get_aruco_detector(layout["dictionary"])
+
+        if detect_aruco_mat and uv is not None and albedo_rgb is not None:
+            ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
+            gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
+            corners, ids, _ = detector.detectMarkers(gray)
+            if ids is None or len(ids) < 6:
+                clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+                c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
+                if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
+                    corners, ids = c_eq, ids_eq
+
+            # If 0 markers found, also try horizontally flipped (in case normal was inverted)
+            if ids is None or len(ids) < 2:
+                gray_flip = cv2.flip(gray, 1)
+                c2, ids2, _ = detector.detectMarkers(gray_flip)
+                if ids2 is not None and len(ids2) >= 2:
+                    # Flip mesh around X-axis so +Z points upward from mat
+                    verts_leveled[:, 1] *= -1.0
+                    verts_leveled[:, 2] *= -1.0
+                    ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
+                    gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
+                    corners, ids, _ = detector.detectMarkers(gray)
+                    if ids is None or len(ids) < 6:
+                        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+                        c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
+                        if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
+                            corners, ids = c_eq, ids_eq
+
+            debug_img = ortho_rgb.copy()
+            if ids is not None and len(ids) > 0:
+                src_xy = []
+                dst_xy = []
+                # Auto-recognize built-in multi-color XL platter ArUco IDs (100..123) seamlessly!
+                layout = select_matching_layout(
+                    layout,
+                    [int(v) for v in np.asarray(ids).reshape(-1)],
+                    printer_scale_factor=printer_scale_factor,
+                )
+                markers_map = layout["markers"]
+                upp = ortho_info["units_per_px"]
+                x_min = ortho_info["x_min"]
+                y_max = ortho_info["y_max"]
+
+                matched = 0
+                for c_arr, mid_val in zip(corners, np.asarray(ids).reshape(-1), strict=True):
+                    mid = int(mid_val)
+                    m_spec = markers_map.get(str(mid))
+                    if m_spec is None:
+                        continue
+                    matched += 1
+                    c2d = c_arr.reshape(4, 2)
+                    for k in range(4):
+                        mx = x_min + c2d[k, 0] * upp
+                        my = y_max - c2d[k, 1] * upp
+                        src_xy.append([mx, my])
+                        dst_xy.append([m_spec["corners_mm"][k][0], m_spec["corners_mm"][k][1]])
+
+                markers_found = matched
+                if matched >= 2:
+                    src_np = np.asarray(src_xy, dtype=np.float64)
+                    dst_np = np.asarray(dst_xy, dtype=np.float64)
+                    scale_mm_per_unit, R_xy, t_xy, rms_error_mm, max_error_mm = solve_umeyama_2d(src_np, dst_np)
+                    # Require at least 4 matched markers and <= 2.0 mm RMS to mark true-mm calibrated
+                    if matched >= 4 and scale_mm_per_unit > 0 and rms_error_mm is not None and rms_error_mm <= 2.0:
+                        calibrated = True
+                        calibration_method = "ortho_mesh_aruco_metrology"
+                    else:
+                        calibrated = False
+                        reasons = []
+                        if matched < 4:
+                            reasons.append(f"only {matched} markers detected (need >= 4)")
+                        if rms_error_mm is None or rms_error_mm > 2.0:
+                            reasons.append(
+                                f"RMS error {rms_error_mm:.2f} mm exceeds 2.0 mm limit"
+                                if rms_error_mm is not None
+                                else "invalid RMS"
+                            )
+                        calibration_warning = (
+                            "ArUco calibration not verified ("
+                            + "; ".join(reasons)
+                            + "). Use 1-click known-dimension rescale or re-shoot with >= 4 sharp mat markers visible."
                         )
-                    calibration_warning = (
-                        "ArUco calibration not verified ("
-                        + "; ".join(reasons)
-                        + "). Use 1-click known-dimension rescale or re-shoot with >= 4 sharp mat markers visible."
-                    )
-            elif matched > 0:
-                calibration_warning = f"Only {matched} ArUco marker detected (need >= 4 for verified millimeter scale)."
+                elif matched > 0:
+                    calibration_warning = f"Only {matched} ArUco marker detected (need >= 4 for verified millimeter scale)."
 
-            cv2.aruco.drawDetectedMarkers(debug_img, corners, ids, (0, 220, 90))
-            label = (
-                f"ArUco Mesh Metrology: {matched}/20 markers | RMS: {rms_error_mm:.3f} mm | Scale: {scale_mm_per_unit:.4f}"
-                if calibrated and rms_error_mm is not None
-                else f"ArUco Mesh Metrology: {matched}/20 markers (uncalibrated)"
-            )
-            cv2.rectangle(debug_img, (16, 16), (1180, 74), (15, 20, 28), -1)
-            cv2.putText(debug_img, label, (30, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (90, 255, 160), 2, cv2.LINE_AA)
+                cv2.aruco.drawDetectedMarkers(debug_img, corners, ids, (0, 220, 90))
+                label = (
+                    f"ArUco Mesh Metrology: {matched}/20 markers | RMS: {rms_error_mm:.3f} mm | Scale: {scale_mm_per_unit:.4f}"
+                    if calibrated and rms_error_mm is not None
+                    else f"ArUco Mesh Metrology: {matched}/20 markers (uncalibrated)"
+                )
+                cv2.rectangle(debug_img, (16, 16), (1180, 74), (15, 20, 28), -1)
+                cv2.putText(debug_img, label, (30, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (90, 255, 160), 2, cv2.LINE_AA)
 
-        debug_ortho_path = output_dir / "ortho_metrology_debug.png"
-        Image.fromarray(debug_img).save(debug_ortho_path)
+            debug_ortho_path = output_dir / "ortho_metrology_debug.png"
+            Image.fromarray(debug_img).save(debug_ortho_path)
 
-    if manual_scale_override is not None and manual_scale_override > 0:
-        scale_mm_per_unit = float(manual_scale_override)
+        if manual_scale_override is not None and manual_scale_override > 0:
+            scale_mm_per_unit = float(manual_scale_override)
 
-    # 3. Apply calibrated millimeter similarity transform to entire 3D mesh
-    verts_mm = np.empty_like(verts_leveled)
-    verts_mm[:, :2] = (scale_mm_per_unit * (verts_leveled[:, :2] @ R_xy.T)) + t_xy
-    verts_mm[:, 2] = scale_mm_per_unit * verts_leveled[:, 2]
+        # 3. Apply calibrated millimeter similarity transform to entire 3D mesh
+        verts_mm = np.empty_like(verts_leveled)
+        verts_mm[:, :2] = (scale_mm_per_unit * (verts_leveled[:, :2] @ R_xy.T)) + t_xy
+        verts_mm[:, 2] = scale_mm_per_unit * verts_leveled[:, 2]
 
-    # Save full calibrated mesh (with mat intact) for inspection
+    # Save full calibrated mesh (with mat intact) only for calibrated mat scans when alt formats enabled
     full_calibrated = mesh.copy()
     full_calibrated.vertices = verts_mm
-    full_obj_path = output_dir / "calibrated_with_mat.obj"
-    full_calibrated.export(full_obj_path)
+    full_obj_path: Optional[Path] = None
+    if calibrated and export_alt_formats:
+        full_obj_path = output_dir / "calibrated_with_mat.obj"
+        full_calibrated.export(full_obj_path)
 
     # 4. Separate target object from calibration mat OR handheld background surface
     handheld_diag: Optional[Dict[str, Any]] = None
@@ -1443,14 +1728,17 @@ def calibrate_and_export_mesh(
             except Exception:
                 pass
 
-    # 5. Export CAD-ready millimeter STL, OBJ, and PLY
+    # 5. Export CAD-ready millimeter STL synchronously; export optional OBJ/PLY when requested
     stl_path = output_dir / "calibrated_part_mm.stl"
-    obj_path = output_dir / "calibrated_part_mm.obj"
-    ply_path = output_dir / "calibrated_part_mm.ply"
-
     part_mesh.export(stl_path)
-    part_mesh.export(obj_path)
-    part_mesh.export(ply_path)
+
+    obj_path: Optional[Path] = None
+    ply_path: Optional[Path] = None
+    if export_alt_formats:
+        obj_path = output_dir / "calibrated_part_mm.obj"
+        ply_path = output_dir / "calibrated_part_mm.ply"
+        part_mesh.export(obj_path)
+        part_mesh.export(ply_path)
 
     extents = part_mesh.extents  # [dx, dy, dz] in mm
     vol_cm3 = round(abs(float(part_mesh.volume)) / 1000.0, 3) if part_mesh.is_watertight else None
@@ -1459,7 +1747,7 @@ def calibrate_and_export_mesh(
     report = {
         "calibrated": calibrated,
         "calibration_warning": calibration_warning,
-        "calibration_method": "ortho_mesh_aruco_metrology" if calibrated else "uncalibrated_handheld_foreground_extract",
+        "calibration_method": calibration_method,
         "preset": preset_name,
         "printer_scale_factor": printer_scale_factor,
         "markers_detected_on_mesh": markers_found,
@@ -1467,6 +1755,7 @@ def calibrate_and_export_mesh(
         "scale_factor_applied": round(float(scale_mm_per_unit), 6),
         "rms_error_mm": round(float(rms_error_mm), 4) if rms_error_mm is not None else None,
         "max_error_mm": round(float(max_error_mm), 4) if max_error_mm is not None else None,
+        "pose_direct_calibration": pose_direct_meta,
         "handheld_extraction": handheld_diag,
         "dimensions_mm": {
             "x": round(float(extents[0]), 2),
@@ -1480,9 +1769,9 @@ def calibrate_and_export_mesh(
         "surface_area_cm2": area_cm2,
         "outputs": {
             "stl": str(stl_path),
-            "obj": str(obj_path),
-            "ply": str(ply_path),
-            "with_mat_obj": str(full_obj_path),
+            "obj": str(obj_path) if obj_path else None,
+            "ply": str(ply_path) if ply_path else None,
+            "with_mat_obj": str(full_obj_path) if full_obj_path else None,
             "ortho_debug_png": str(debug_ortho_path) if debug_ortho_path else None,
         },
     }

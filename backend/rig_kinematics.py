@@ -1,0 +1,661 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""AutoRig kinematic axis & extrinsic calibration solver for HyperMesh.
+
+Fits the physical turntable rotation axis `(center_mm, axis_unit)`, elevation
+arm pivot/offset, and camera-to-arm extrinsic transform from multi-angle
+calibration observations (ArUco/ChArUco camera poses paired with stepper angles).
+Uses closed-form plane/circle SVD initialization followed by SciPy nonlinear
+least-squares refinement, and enforces device/optics fingerprint compatibility
+so stale calibrations are never applied silently.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import math
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import cv2
+import numpy as np
+from scipy.optimize import least_squares
+
+# Residual RMS quality thresholds (mm)
+RMS_GREEN_MM = 0.20
+RMS_AMBER_MM = 0.50
+
+_DEFAULT_ZOOM_TOL = 1e-3
+_DEFAULT_FOCUS_TOL = 0.02
+
+
+def _rodrigues_matrix(axis_unit: np.ndarray, angle_rad: float) -> np.ndarray:
+    """Return 3x3 right-handed rotation matrix about unit axis by `angle_rad`."""
+    k = np.asarray(axis_unit, dtype=np.float64).reshape(3)
+    kn = float(np.linalg.norm(k))
+    if kn < 1e-12 or abs(angle_rad) < 1e-15:
+        return np.eye(3, dtype=np.float64)
+    k = k / kn
+    c = math.cos(angle_rad)
+    s = math.sin(angle_rad)
+    K = np.array(
+        [
+            [0.0, -k[2], k[1]],
+            [k[2], 0.0, -k[0]],
+            [-k[1], k[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    return np.eye(3, dtype=np.float64) + s * K + (1.0 - c) * (K @ K)
+
+
+def _orthonormal_basis_from_z(z_axis: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build right-handed orthonormal basis `(e1, e2, z_unit)`."""
+    z = np.asarray(z_axis, dtype=np.float64).reshape(3)
+    z = z / max(float(np.linalg.norm(z)), 1e-12)
+    ref = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(z[0]) < 0.85 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    e1 = np.cross(ref, z)
+    e1 /= max(float(np.linalg.norm(e1)), 1e-12)
+    e2 = np.cross(z, e1)
+    e2 /= max(float(np.linalg.norm(e2)), 1e-12)
+    return e1, e2, z
+
+
+def _fit_circle_2d(pts_2d: np.ndarray) -> Tuple[np.ndarray, float]:
+    """Closed-form Kasa linear least-squares circle fit on (N, 2) points."""
+    p = np.asarray(pts_2d, dtype=np.float64)
+    if len(p) < 3:
+        center = p.mean(axis=0) if len(p) else np.zeros(2, dtype=np.float64)
+        rad = float(np.mean(np.linalg.norm(p - center, axis=1))) if len(p) else 0.0
+        return center, rad
+    A = np.column_stack([2.0 * p[:, 0], 2.0 * p[:, 1], np.ones(len(p), dtype=np.float64)])
+    b = p[:, 0] ** 2 + p[:, 1] ** 2
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    cx, cy, c0 = float(sol[0]), float(sol[1]), float(sol[2])
+    r_sq = max(0.0, c0 + cx * cx + cy * cy)
+    return np.array([cx, cy], dtype=np.float64), math.sqrt(r_sq)
+
+
+def _project_so3(M: np.ndarray) -> np.ndarray:
+    """Project a 3x3 matrix to the closest proper rotation matrix in SO(3)."""
+    U, _, Vt = np.linalg.svd(np.asarray(M, dtype=np.float64))
+    R = U @ Vt
+    if np.linalg.det(R) < 0:
+        U[:, -1] *= -1.0
+        R = U @ Vt
+    return R
+
+
+def _extract_observation(obs: Dict[str, Any]) -> Tuple[float, float, np.ndarray, Optional[np.ndarray]]:
+    """Parse one calibration observation into `(turntable_deg, arm_deg, cam_pos_mm, R_cam_to_mat)`."""
+    if not isinstance(obs, dict):
+        raise ValueError("Each observation must be a dict")
+    tt_raw = obs.get("turntable_deg")
+    if tt_raw is None:
+        tt_raw = obs.get("theta_deg")
+    if tt_raw is None:
+        raise ValueError("Observation missing turntable_deg")
+    turntable_deg = float(tt_raw)
+
+    arm_raw = obs.get("arm_deg")
+    if arm_raw is None:
+        arm_raw = obs.get("elevation_deg", 0.0)
+    arm_deg = float(arm_raw)
+
+    cam_pos: Optional[np.ndarray] = None
+    R_cam_to_mat: Optional[np.ndarray] = None
+
+    if obs.get("T_mat_to_cam") is not None:
+        T = np.asarray(obs["T_mat_to_cam"], dtype=np.float64)
+        if T.shape == (4, 4) and np.all(np.isfinite(T)):
+            R_m2c = T[:3, :3]
+            t_m2c = T[:3, 3]
+            R_cam_to_mat = _project_so3(R_m2c.T)
+            cam_pos = (-R_m2c.T @ t_m2c).reshape(3)
+    elif obs.get("rvec") is not None and (obs.get("tvec_mm") is not None or obs.get("tvec") is not None):
+        rvec = np.asarray(obs["rvec"], dtype=np.float64).reshape(3, 1)
+        tvec = np.asarray(
+            obs["tvec_mm"] if obs.get("tvec_mm") is not None else obs["tvec"],
+            dtype=np.float64,
+        ).reshape(3)
+        if np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec)):
+            R_m2c, _ = cv2.Rodrigues(rvec)
+            R_cam_to_mat = _project_so3(R_m2c.T)
+            cam_pos = (-R_m2c.T @ tvec).reshape(3)
+    elif obs.get("R_mat_to_cam") is not None and obs.get("t_mat_to_cam_mm") is not None:
+        R_m2c = np.asarray(obs["R_mat_to_cam"], dtype=np.float64).reshape(3, 3)
+        t_m2c = np.asarray(obs["t_mat_to_cam_mm"], dtype=np.float64).reshape(3)
+        if np.all(np.isfinite(R_m2c)) and np.all(np.isfinite(t_m2c)):
+            R_cam_to_mat = _project_so3(R_m2c.T)
+            cam_pos = (-R_m2c.T @ t_m2c).reshape(3)
+
+    if cam_pos is None:
+        for key in ("camera_center_mm", "camera_pos_mm", "position_mm"):
+            if obs.get(key) is not None:
+                arr = np.asarray(obs[key], dtype=np.float64).reshape(3)
+                if np.all(np.isfinite(arr)):
+                    cam_pos = arr
+                    break
+
+    if cam_pos is None or not np.all(np.isfinite(cam_pos)):
+        raise ValueError("Observation missing valid 3D camera pose or camera_center_mm")
+
+    if not math.isfinite(turntable_deg) or not math.isfinite(arm_deg):
+        raise ValueError("Observation angles must be finite")
+
+    return turntable_deg, arm_deg, cam_pos, R_cam_to_mat
+
+
+def _forward_camera_centers(
+    turntable_deg: np.ndarray,
+    arm_deg: np.ndarray,
+    center_mm: np.ndarray,
+    axis_unit: np.ndarray,
+    turntable_sign: float,
+    pivot_mm: np.ndarray,
+    arm_axis_unit: np.ndarray,
+    arm_sign: float,
+    cam_offset_mm: np.ndarray,
+) -> np.ndarray:
+    """Compute predicted camera centers in the rotating mat frame for all observations."""
+    n = len(turntable_deg)
+    preds = np.empty((n, 3), dtype=np.float64)
+    for i in range(n):
+        R_arm = _rodrigues_matrix(arm_axis_unit, arm_sign * math.radians(float(arm_deg[i])))
+        p_rig = pivot_mm + R_arm @ cam_offset_mm
+        R_tt = _rodrigues_matrix(axis_unit, turntable_sign * math.radians(float(turntable_deg[i])))
+        preds[i] = center_mm + R_tt @ (p_rig - center_mm)
+    return preds
+
+
+def solve_rig_kinematics(
+    observations: Sequence[Dict[str, Any]],
+    *,
+    device_fingerprint: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Fit AutoRig kinematic parameters from multi-angle camera pose observations.
+
+    Parameters
+    ----------
+    observations : sequence of dict
+        Each observation provides `turntable_deg`, `arm_deg` (optional, default 0),
+        and camera pose via `T_mat_to_cam` (4x4), `rvec`+`tvec_mm`, or `camera_center_mm` / `camera_pos_mm`.
+        Minimum 4 observations across at least 3 distinct turntable angles.
+    device_fingerprint : dict, optional
+        Device & optics metadata (`phone_model`, `lens`, `zoom_factor`, `rig_profile`,
+        optional `focus_position`) stored with the calibration for compatibility checks.
+
+    Returns
+    -------
+    dict
+        Fitted turntable axis, elevation pivot, camera-to-arm extrinsic, residual RMS
+        metrics, status (`"green"` / `"amber"` / `"fail"`), and stored fingerprint.
+    """
+    parsed: List[Tuple[float, float, np.ndarray, Optional[np.ndarray]]] = []
+    for obs in observations:
+        if isinstance(obs, dict) and obs.get("pose_valid") is False:
+            continue
+        parsed.append(_extract_observation(obs))
+
+    if len(parsed) < 4:
+        raise ValueError(f"Rig kinematic calibration requires at least 4 valid observations (got {len(parsed)}).")
+
+    tt_deg = np.array([p[0] for p in parsed], dtype=np.float64)
+    arm_deg = np.array([p[1] for p in parsed], dtype=np.float64)
+    pts = np.vstack([p[2] for p in parsed])  # (N, 3)
+    rotations = [p[3] for p in parsed]
+
+    # Group observations by quantized arm elevation (0.1 deg bins)
+    ring_bins: Dict[int, List[int]] = {}
+    for idx, a in enumerate(arm_deg):
+        key = int(round(a * 10.0))
+        ring_bins.setdefault(key, []).append(idx)
+
+    # 1. Closed-form turntable axis normal via weighted SVD across rings with >= 3 points
+    normal_accum = np.zeros(3, dtype=np.float64)
+    ring_planes: List[Tuple[int, np.ndarray, np.ndarray]] = []
+    for _key, idxs in sorted(ring_bins.items()):
+        if len(idxs) >= 3:
+            rp = pts[idxs]
+            mu = rp.mean(axis=0)
+            _, _, Vt = np.linalg.svd(rp - mu, full_matrices=False)
+            n_vec = Vt[-1]
+            if n_vec[2] < 0:
+                n_vec = -n_vec
+            normal_accum += n_vec * float(len(idxs))
+            ring_planes.append((key, mu, n_vec))
+
+    if float(np.linalg.norm(normal_accum)) < 1e-8:
+        # Fallback: SVD of all points
+        mu_all = pts.mean(axis=0)
+        _, _, Vt_all = np.linalg.svd(pts - mu_all, full_matrices=False)
+        axis_init = Vt_all[-1]
+        if axis_init[2] < 0:
+            axis_init = -axis_init
+    else:
+        axis_init = normal_accum / float(np.linalg.norm(normal_accum))
+
+    e1, e2, axis_init = _orthonormal_basis_from_z(axis_init)
+
+    # 2. Closed-form turntable center via 2D circle fit on each ring projected to (e1, e2)
+    center_2d_accum = np.zeros(2, dtype=np.float64)
+    center_weight = 0.0
+    for _key, idxs in sorted(ring_bins.items()):
+        if len(idxs) >= 3:
+            rp = pts[idxs]
+            p2d = np.column_stack([rp @ e1, rp @ e2])
+            c2d, _ = _fit_circle_2d(p2d)
+            center_2d_accum += c2d * float(len(idxs))
+            center_weight += float(len(idxs))
+    if center_weight > 0:
+        c2d_mean = center_2d_accum / center_weight
+    else:
+        p2d_all = np.column_stack([pts @ e1, pts @ e2])
+        c2d_mean, _ = _fit_circle_2d(p2d_all)
+
+    # Anchor turntable axis center on z = 0 plane (mat surface)
+    # Solve alpha such that (c2d[0]*e1 + c2d[1]*e2 + alpha*axis_init)[2] == 0
+    base_pt = c2d_mean[0] * e1 + c2d_mean[1] * e2
+    if abs(axis_init[2]) > 1e-6:
+        alpha = -base_pt[2] / axis_init[2]
+        center_init = base_pt + alpha * axis_init
+    else:
+        center_init = base_pt.copy()
+    center_init[2] = 0.0
+
+    # 3. Auto-detect turntable rotation sign (+1 vs -1) by minimizing un-rotated within-ring spread
+    best_tt_sign = 1.0
+    best_spread = float("inf")
+    for cand_sign in (1.0, -1.0):
+        spread = 0.0
+        for idxs in ring_bins.values():
+            if len(idxs) < 2:
+                continue
+            unrot = np.array(
+                [
+                    center_init + _rodrigues_matrix(axis_init, -cand_sign * math.radians(float(tt_deg[i]))) @ (pts[i] - center_init)
+                    for i in idxs
+                ],
+                dtype=np.float64,
+            )
+            spread += float(np.sum(np.var(unrot, axis=0))) * len(idxs)
+        if spread < best_spread:
+            best_spread = spread
+            best_tt_sign = cand_sign
+
+    # 4. Un-rotate observations into the stationary rig frame to initialize elevation arm
+    rig_pts = np.array(
+        [
+            center_init + _rodrigues_matrix(axis_init, -best_tt_sign * math.radians(float(tt_deg[i]))) @ (pts[i] - center_init)
+            for i in range(len(parsed))
+        ],
+        dtype=np.float64,
+    )
+
+    ring_keys_sorted = sorted(ring_bins.keys())
+    ring_arms = np.array([k / 10.0 for k in ring_keys_sorted], dtype=np.float64)
+    ring_means = np.vstack([rig_pts[ring_bins[k]].mean(axis=0) for k in ring_keys_sorted])  # (K, 3)
+    n_elevs = len(ring_keys_sorted)
+
+    # Determine arm plane normal (perpendicular to turntable axis) & pivot initialization
+    if n_elevs >= 3:
+        mu_r = ring_means.mean(axis=0)
+        _, _, Vt_r = np.linalg.svd(ring_means - mu_r, full_matrices=False)
+        u_raw = Vt_r[-1]
+        # Orthogonalize arm axis against turntable axis for clean initial estimate
+        u_orth = u_raw - float(np.dot(u_raw, axis_init)) * axis_init
+        if float(np.linalg.norm(u_orth)) < 1e-6:
+            u_orth = e2.copy()
+        arm_axis_init = u_orth / float(np.linalg.norm(u_orth))
+        # Fit 2D circle in the arm plane
+        a_e1, a_e2, _ = _orthonormal_basis_from_z(arm_axis_init)
+        p_arm_2d = np.column_stack([ring_means @ a_e1, ring_means @ a_e2])
+        c_arm_2d, _ = _fit_circle_2d(p_arm_2d)
+        # Keep out-of-plane coordinate at mean projection along arm_axis_init
+        u_proj = float(np.mean(ring_means @ arm_axis_init))
+        pivot_init = c_arm_2d[0] * a_e1 + c_arm_2d[1] * a_e2 + u_proj * arm_axis_init
+        # Detect arm rotation sign (+1 vs -1)
+        best_arm_sign = 1.0
+        best_arm_err = float("inf")
+        best_offset = np.zeros(3, dtype=np.float64)
+        for cand_arm_sign in (1.0, -1.0):
+            unrot_offsets = np.array(
+                [
+                    _rodrigues_matrix(arm_axis_init, -cand_arm_sign * math.radians(float(ring_arms[k])))
+                    @ (ring_means[k] - pivot_init)
+                    for k in range(n_elevs)
+                ],
+                dtype=np.float64,
+            )
+            mean_off = unrot_offsets.mean(axis=0)
+            err = float(np.sum((unrot_offsets - mean_off) ** 2))
+            if err < best_arm_err:
+                best_arm_err = err
+                best_arm_sign = cand_arm_sign
+                best_offset = mean_off
+        cam_offset_init = best_offset
+    elif n_elevs == 2:
+        # Two distinct elevations: construct arm plane from (center_init, ring_means[0], ring_means[1])
+        v0 = ring_means[0] - center_init
+        v1 = ring_means[1] - center_init
+        u_raw = np.cross(v0, v1)
+        u_orth = u_raw - float(np.dot(u_raw, axis_init)) * axis_init
+        if float(np.linalg.norm(u_orth)) < 1e-6:
+            # Fallback to cross(axis, v0)
+            u_orth = np.cross(axis_init, v0)
+        if float(np.linalg.norm(u_orth)) < 1e-6:
+            u_orth = e2.copy()
+        arm_axis_init = u_orth / float(np.linalg.norm(u_orth))
+        # Exact 2-point arc center for known angle separation dphi
+        dphi_rad = math.radians(float(ring_arms[1] - ring_arms[0]))
+        chord = ring_means[1] - ring_means[0]
+        mid = 0.5 * (ring_means[0] + ring_means[1])
+        best_arm_sign = 1.0
+        if abs(math.sin(0.5 * dphi_rad)) > 1e-4:
+            # Perpendicular bisector direction in arm plane
+            perp = np.cross(arm_axis_init, chord)
+            perp_len = float(np.linalg.norm(perp))
+            if perp_len > 1e-6:
+                perp_u = perp / perp_len
+                h_dist = 0.5 * float(np.linalg.norm(chord)) / math.tan(0.5 * dphi_rad)
+                # Pick pivot closer to turntable center_init (physical arm pivot sits near turntable axis)
+                cand_a = mid + h_dist * perp_u
+                cand_b = mid - h_dist * perp_u
+                if float(np.linalg.norm(cand_a - center_init)) <= float(np.linalg.norm(cand_b - center_init)):
+                    pivot_init = cand_a
+                    best_arm_sign = 1.0
+                else:
+                    pivot_init = cand_b
+                    best_arm_sign = -1.0
+            else:
+                pivot_init = center_init.copy()
+        else:
+            pivot_init = center_init.copy()
+        cam_offset_init = _rodrigues_matrix(
+            arm_axis_init, -best_arm_sign * math.radians(float(ring_arms[0]))
+        ) @ (ring_means[0] - pivot_init)
+    else:
+        # Single elevation ring: pivot is anchored at turntable center_init
+        v0 = ring_means[0] - center_init
+        u_raw = np.cross(axis_init, v0)
+        if float(np.linalg.norm(u_raw)) < 1e-6:
+            u_raw = e2.copy()
+        arm_axis_init = u_raw / float(np.linalg.norm(u_raw))
+        pivot_init = center_init.copy()
+        best_arm_sign = 1.0
+        cam_offset_init = _rodrigues_matrix(
+            arm_axis_init, -best_arm_sign * math.radians(float(ring_arms[0]))
+        ) @ (ring_means[0] - pivot_init)
+
+    # 5. SciPy nonlinear least-squares polish
+    # Tangent bases for minimal 2-DoF axis updates
+    ax_e1, ax_e2, ax_z0 = _orthonormal_basis_from_z(axis_init)
+    ar_e1, ar_e2, ar_z0 = _orthonormal_basis_from_z(arm_axis_init)
+
+    def _unpack(x: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        cx, cy = float(x[0]), float(x[1])
+        at1, at2 = float(x[2]), float(x[3])
+        c_vec = np.array([cx, cy, 0.0], dtype=np.float64)
+        a_vec = ax_z0 + at1 * ax_e1 + at2 * ax_e2
+        a_vec /= max(float(np.linalg.norm(a_vec)), 1e-12)
+        if n_elevs >= 2:
+            p_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
+            u_t1, u_t2 = float(x[7]), float(x[8])
+            u_vec = ar_z0 + u_t1 * ar_e1 + u_t2 * ar_e2
+            u_vec /= max(float(np.linalg.norm(u_vec)), 1e-12)
+            off_vec = np.array([float(x[9]), float(x[10]), float(x[11])], dtype=np.float64)
+        else:
+            p_vec = c_vec.copy()
+            u_vec = ar_z0.copy()
+            off_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
+        return c_vec, a_vec, p_vec, u_vec, off_vec
+
+    if n_elevs >= 2:
+        x0 = np.array(
+            [
+                center_init[0],
+                center_init[1],
+                0.0,
+                0.0,
+                pivot_init[0],
+                pivot_init[1],
+                pivot_init[2],
+                0.0,
+                0.0,
+                cam_offset_init[0],
+                cam_offset_init[1],
+                cam_offset_init[2],
+            ],
+            dtype=np.float64,
+        )
+    else:
+        x0 = np.array(
+            [
+                center_init[0],
+                center_init[1],
+                0.0,
+                0.0,
+                cam_offset_init[0],
+                cam_offset_init[1],
+                cam_offset_init[2],
+            ],
+            dtype=np.float64,
+        )
+
+    def _residuals(x: np.ndarray) -> np.ndarray:
+        c_vec, a_vec, p_vec, u_vec, off_vec = _unpack(x)
+        pred = _forward_camera_centers(
+            tt_deg, arm_deg, c_vec, a_vec, best_tt_sign, p_vec, u_vec, best_arm_sign, off_vec
+        )
+        return (pred - pts).reshape(-1)
+
+    opt = least_squares(_residuals, x0, method="trf", ftol=1e-11, xtol=1e-11, gtol=1e-11, max_nfev=400)
+    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm = _unpack(opt.x)
+    if axis_unit[2] < 0:
+        axis_unit = -axis_unit
+        best_tt_sign = -best_tt_sign
+
+    pred_pts = _forward_camera_centers(
+        tt_deg, arm_deg, center_mm, axis_unit, best_tt_sign, pivot_mm, arm_axis_unit, best_arm_sign, cam_offset_mm
+    )
+    per_obs_err_mm = np.linalg.norm(pred_pts - pts, axis=1)
+    rms_mm = float(np.sqrt(np.mean(per_obs_err_mm ** 2)))
+    max_mm = float(np.max(per_obs_err_mm))
+
+    # 6. Solve camera-to-arm rotation extrinsic if 6-DoF orientations were supplied
+    R_cam_to_arm: Optional[np.ndarray] = None
+    rot_rms_deg: Optional[float] = None
+    rot_samples: List[np.ndarray] = []
+    for i, R_c2m in enumerate(rotations):
+        if R_c2m is None:
+            continue
+        R_tt_inv = _rodrigues_matrix(axis_unit, -best_tt_sign * math.radians(float(tt_deg[i])))
+        R_arm_inv = _rodrigues_matrix(arm_axis_unit, -best_arm_sign * math.radians(float(arm_deg[i])))
+        rot_samples.append(R_arm_inv @ R_tt_inv @ R_c2m)
+
+    if rot_samples:
+        R_mean = _project_so3(np.mean(rot_samples, axis=0))
+        R_cam_to_arm = R_mean
+        ang_errs: List[float] = []
+        for R_i in rot_samples:
+            R_diff = R_mean.T @ R_i
+            cos_th = max(-1.0, min(1.0, 0.5 * (float(np.trace(R_diff)) - 1.0)))
+            ang_errs.append(math.degrees(math.acos(cos_th)))
+        rot_rms_deg = float(np.sqrt(np.mean(np.square(ang_errs))))
+
+    T_cam_to_arm = np.eye(4, dtype=np.float64)
+    if R_cam_to_arm is not None:
+        T_cam_to_arm[:3, :3] = R_cam_to_arm
+    T_cam_to_arm[:3, 3] = cam_offset_mm
+
+    if rms_mm <= RMS_GREEN_MM:
+        status = "green"
+    elif rms_mm <= RMS_AMBER_MM:
+        status = "amber"
+    else:
+        status = "fail"
+
+    return {
+        "schema_version": 1,
+        "valid": status != "fail",
+        "status": status,
+        "rms_mm": round(rms_mm, 5),
+        "max_error_mm": round(max_mm, 5),
+        "rotation_rms_deg": round(rot_rms_deg, 4) if rot_rms_deg is not None else None,
+        "observation_count": len(parsed),
+        "elevation_count": n_elevs,
+        "turntable": {
+            "center_mm": [round(float(v), 5) for v in center_mm.tolist()],
+            "axis_unit": [round(float(v), 7) for v in axis_unit.tolist()],
+            "rotation_sign": float(best_tt_sign),
+        },
+        "elevation_arm": {
+            "pivot_mm": [round(float(v), 5) for v in pivot_mm.tolist()],
+            "axis_unit": [round(float(v), 7) for v in arm_axis_unit.tolist()],
+            "rotation_sign": float(best_arm_sign),
+            "arm_radius_mm": round(float(np.linalg.norm(cam_offset_mm)), 4),
+        },
+        "camera_to_arm_extrinsic": {
+            "offset_mm": [round(float(v), 5) for v in cam_offset_mm.tolist()],
+            "rotation_3x3": (
+                [[round(float(x), 7) for x in row] for row in R_cam_to_arm.tolist()]
+                if R_cam_to_arm is not None
+                else None
+            ),
+            "T_cam_to_arm_4x4": [[round(float(x), 7) for x in row] for row in T_cam_to_arm.tolist()],
+        },
+        "device_fingerprint": dict(device_fingerprint) if isinstance(device_fingerprint, dict) else {},
+        "calibrated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def predict_camera_pose(
+    calibration: Dict[str, Any],
+    turntable_deg: float,
+    arm_deg: float,
+) -> Dict[str, Any]:
+    """Evaluate a solved rig calibration at `(turntable_deg, arm_deg)` in the mat frame."""
+    tt = calibration["turntable"]
+    arm = calibration["elevation_arm"]
+    ext = calibration["camera_to_arm_extrinsic"]
+
+    center_mm = np.asarray(tt["center_mm"], dtype=np.float64)
+    axis_unit = np.asarray(tt["axis_unit"], dtype=np.float64)
+    tt_sign = float(tt.get("rotation_sign", 1.0))
+
+    pivot_mm = np.asarray(arm["pivot_mm"], dtype=np.float64)
+    arm_axis = np.asarray(arm["axis_unit"], dtype=np.float64)
+    arm_sign = float(arm.get("rotation_sign", 1.0))
+
+    cam_offset = np.asarray(ext["offset_mm"], dtype=np.float64)
+    R_arm = _rodrigues_matrix(arm_axis, arm_sign * math.radians(float(arm_deg)))
+    R_tt = _rodrigues_matrix(axis_unit, tt_sign * math.radians(float(turntable_deg)))
+
+    p_rig = pivot_mm + R_arm @ cam_offset
+    cam_pos_mm = center_mm + R_tt @ (p_rig - center_mm)
+
+    R_c2a = ext.get("rotation_3x3")
+    T_mat_to_cam: Optional[List[List[float]]] = None
+    if R_c2a is not None:
+        R_c2m = R_tt @ R_arm @ np.asarray(R_c2a, dtype=np.float64)
+        R_m2c = R_c2m.T
+        t_m2c = -R_m2c @ cam_pos_mm
+        T = np.eye(4, dtype=np.float64)
+        T[:3, :3] = R_m2c
+        T[:3, 3] = t_m2c
+        T_mat_to_cam = T.tolist()
+
+    return {
+        "camera_center_mm": cam_pos_mm.tolist(),
+        "T_mat_to_cam": T_mat_to_cam,
+    }
+
+
+def _norm_str(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    return s if s else None
+
+
+def _to_finite_float(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def check_calibration_compatibility(
+    saved_cal: Optional[Dict[str, Any]],
+    current_fingerprint: Optional[Dict[str, Any]],
+    *,
+    zoom_tol: float = _DEFAULT_ZOOM_TOL,
+    focus_tol: float = _DEFAULT_FOCUS_TOL,
+) -> Dict[str, Any]:
+    """Return detailed compatibility report comparing a saved rig calibration against current device/optics."""
+    reasons: List[str] = []
+    mismatched_fields: List[str] = []
+
+    if not isinstance(saved_cal, dict) or not saved_cal:
+        return {"compatible": False, "reasons": ["No saved rig calibration present."], "mismatched_fields": ["calibration"]}
+
+    if saved_cal.get("valid") is False or saved_cal.get("status") == "fail":
+        reasons.append(f"Saved rig calibration failed quality gate (status={saved_cal.get('status')}).")
+        mismatched_fields.append("status")
+
+    saved_fp = saved_cal.get("device_fingerprint")
+    if not isinstance(saved_fp, dict) or not saved_fp:
+        reasons.append("Saved rig calibration is missing device_fingerprint metadata.")
+        mismatched_fields.append("device_fingerprint")
+        return {"compatible": False, "reasons": reasons, "mismatched_fields": mismatched_fields}
+
+    if not isinstance(current_fingerprint, dict) or not current_fingerprint:
+        reasons.append("Current device fingerprint is missing.")
+        mismatched_fields.append("device_fingerprint")
+        return {"compatible": False, "reasons": reasons, "mismatched_fields": mismatched_fields}
+
+    for field in ("phone_model", "lens", "rig_profile"):
+        sv = _norm_str(saved_fp.get(field))
+        cv = _norm_str(current_fingerprint.get(field))
+        if sv is None or cv is None or sv != cv:
+            mismatched_fields.append(field)
+            reasons.append(f"{field} mismatch: calibrated='{saved_fp.get(field)}' vs current='{current_fingerprint.get(field)}'.")
+
+    s_zoom = _to_finite_float(saved_fp.get("zoom_factor"))
+    c_zoom = _to_finite_float(current_fingerprint.get("zoom_factor"))
+    if s_zoom is None or c_zoom is None or abs(s_zoom - c_zoom) > float(zoom_tol):
+        mismatched_fields.append("zoom_factor")
+        reasons.append(f"zoom_factor mismatch: calibrated={s_zoom} vs current={c_zoom}.")
+
+    # Optional focus_position: if either side specifies a locked focus position, enforce match within tolerance
+    s_focus = _to_finite_float(saved_fp.get("focus_position"))
+    c_focus = _to_finite_float(current_fingerprint.get("focus_position"))
+    if s_focus is not None or c_focus is not None:
+        if s_focus is None or c_focus is None or abs(s_focus - c_focus) > float(focus_tol):
+            mismatched_fields.append("focus_position")
+            reasons.append(f"focus_position mismatch: calibrated={s_focus} vs current={c_focus}.")
+
+    return {
+        "compatible": len(reasons) == 0,
+        "reasons": reasons,
+        "mismatched_fields": mismatched_fields,
+    }
+
+
+def is_calibration_compatible(
+    saved_cal: Optional[Dict[str, Any]],
+    current_fingerprint: Optional[Dict[str, Any]],
+    *,
+    zoom_tol: float = _DEFAULT_ZOOM_TOL,
+    focus_tol: float = _DEFAULT_FOCUS_TOL,
+) -> bool:
+    """Return True iff `saved_cal` is valid and matches `current_fingerprint` optics & rig profile."""
+    return bool(
+        check_calibration_compatibility(
+            saved_cal,
+            current_fingerprint,
+            zoom_tol=zoom_tol,
+            focus_tol=focus_tol,
+        )["compatible"]
+    )
