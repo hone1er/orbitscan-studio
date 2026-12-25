@@ -2579,6 +2579,7 @@ async def system_info() -> Dict:
         },
         "swift_engine_ready": engine_ready,
         "swift_engine_path": "swift-engine/.build/release/orbitscan-engine",
+        "rig_calibration": _load_global_rig_calibration(),
         "metrology_pro": check_metrology_pro_tools(),
         "lens_profiles": lens_profiles,
         "default_printer": get_printer_by_id(),
@@ -5153,6 +5154,49 @@ def adapt_frames_to_rig_observations(frames: List[Dict[str, Any]]) -> List[Dict[
     return observations
 
 
+_GLOBAL_RIG_CAL_FILENAME = "_rig_calibration.json"
+_GLOBAL_RIG_CAL_MAX_BYTES = 1 * 1024 * 1024
+
+
+def _load_global_rig_calibration() -> Optional[Dict[str, Any]]:
+    """Load global AutoRig kinematic calibration from `SCANS_DIR/_rig_calibration.json` safely."""
+    try:
+        if SCANS_DIR.is_symlink():
+            return None
+        raw_path = SCANS_DIR / _GLOBAL_RIG_CAL_FILENAME
+        if raw_path.is_symlink():
+            return None
+        path = ensure_within_dir(SCANS_DIR, raw_path)
+        if not path.is_file() or path.is_symlink():
+            return None
+        if path.stat().st_size > _GLOBAL_RIG_CAL_MAX_BYTES:
+            return None
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_global_rig_calibration(cal_result: Dict[str, Any]) -> Path:
+    """Persist global AutoRig kinematic calibration atomically to `SCANS_DIR/_rig_calibration.json`."""
+    if SCANS_DIR.is_symlink():
+        raise ValueError("Refusing symlink for SCANS_DIR")
+    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_path = SCANS_DIR / _GLOBAL_RIG_CAL_FILENAME
+    if raw_path.is_symlink():
+        raise ValueError("Refusing symlink for _rig_calibration.json")
+    path = ensure_within_dir(SCANS_DIR, raw_path)
+    payload_bytes = json.dumps(cal_result, indent=2).encode("utf-8")
+    if len(payload_bytes) > _GLOBAL_RIG_CAL_MAX_BYTES:
+        raise ValueError("Rig calibration payload exceeds 1 MiB limit")
+    tmp_path = path.with_name(f".{_GLOBAL_RIG_CAL_FILENAME}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    if tmp_path.is_symlink():
+        raise ValueError("Refusing symlink for temporary calibration file")
+    tmp_path.write_bytes(payload_bytes)
+    os.replace(tmp_path, path)
+    return path
+
+
 @app.post("/api/rig/calibrate")
 async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
     """Solve & persist rig turntable/arm kinematic calibration from ArUco + rig_pose frames."""
@@ -5173,8 +5217,92 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         raise HTTPException(status_code=400, detail="session_id is required to run rig kinematic calibration")
 
     data = await asyncio.to_thread(_load_session, session_id)
-    raw_inputs = body.get("observations") if isinstance(body.get("observations"), list) and body.get("observations") else (data.get("frames") or [])
+    explicit_obs = isinstance(body.get("observations"), list) and len(body["observations"]) > 0
+    raw_inputs = body["observations"] if explicit_obs else (data.get("frames") or [])
     observations = adapt_frames_to_rig_observations(raw_inputs)
+
+    if (
+        len(observations) < 6
+        and not explicit_obs
+        and bool(body.get("auto_capture", True))
+        and hub.rig.connected
+        and len(hub.connected_devices(session_id)) > 0
+    ):
+        active_sid = hub.active_autoscan_session()
+        if active_sid:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot run rig calibration capture while Auto-Scan is active on session '{active_sid}'.",
+            )
+        if not hub.rig.arm_homed:
+            raise HTTPException(
+                status_code=409,
+                detail="Arm must be homed before automated rig calibration capture. Run the -2° probe and Home Arm first.",
+            )
+
+        hub.rig._stop_requested = False
+        cal_state: Dict[str, Any] = {
+            "status": "running",
+            "stop_requested": False,
+            "captured_photos": 0,
+            "completed_shots": 0,
+            "message": "Capturing 12-shot 2-ring rig calibration poses...",
+        }
+        pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
+
+        async def _push_cal() -> None:
+            await hub.broadcast(session_id, {"type": "rig_updated", "rig": hub.rig.status_dict()})
+
+        aborted = False
+        try:
+            elevation_angles = [20.0, 48.0]
+            shots_per_ring = 6
+            step_deg = 360.0 / shots_per_ring
+            settle_s = 0.150
+            upload_timeout_s = 15.0
+
+            for ring_idx, elev_deg in enumerate(elevation_angles, start=1):
+                for shot_idx in range(shots_per_ring):
+                    if hub.rig._stop_requested or cal_state.get("stop_requested"):
+                        aborted = True
+                        break
+                    angle = round(shot_idx * step_deg, 2)
+                    await hub.rig.move(turntable_deg=angle, arm_deg=elev_deg)
+                    await asyncio.sleep(settle_s)
+                    if hub.rig._stop_requested or cal_state.get("stop_requested"):
+                        aborted = True
+                        break
+                    await _trigger_and_capture_shot(
+                        session_id=session_id,
+                        state=cal_state,
+                        ring_num=ring_idx,
+                        target_angle=angle,
+                        upload_timeout_s=upload_timeout_s,
+                        push=_push_cal,
+                        pending_uploads=pending_uploads,
+                    )
+                    cal_state["completed_shots"] = int(cal_state.get("completed_shots") or 0) + 1
+                if aborted or hub.rig._stop_requested or cal_state.get("stop_requested"):
+                    aborted = True
+                    break
+
+            if not aborted:
+                await _drain_pending_uploads(
+                    session_id=session_id,
+                    state=cal_state,
+                    pending_uploads=pending_uploads,
+                    upload_timeout_s=upload_timeout_s,
+                    push=_push_cal,
+                    keep_at_most=0,
+                )
+            if aborted or hub.rig._stop_requested or cal_state.get("stop_requested"):
+                raise HTTPException(status_code=400, detail="Calibration aborted by Emergency Stop")
+            await hub.rig.home()
+        finally:
+            _cleanup_pending_waiters(session_id, pending_uploads)
+
+        data = await asyncio.to_thread(_load_session, session_id)
+        observations = adapt_frames_to_rig_observations(data.get("frames") or [])
 
     solver_kwargs: Dict[str, Any] = {}
     try:
@@ -5201,13 +5329,14 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         fresh = _load_session(session_id)
         fresh["rig_calibration"] = cal_result
         _save_session(session_id, fresh)
+    await asyncio.to_thread(_save_global_rig_calibration, cal_result)
 
     return {"ok": True, "session_id": session_id, "rig_calibration": cal_result}
 
 
 @app.get("/api/rig/status")
 async def rig_status() -> Dict:
-    return hub.rig.status_dict()
+    return {**hub.rig.status_dict(), "rig_calibration": _load_global_rig_calibration()}
 
 
 @app.post("/api/rig/config")
@@ -6479,6 +6608,7 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
 
     if will_build:
         recon_payload = {
+            "engine": "auto",
             "detail": state.get("detail") or "full",
             "sensitivity": "high",
             "cpu_mode": state.get("cpu_mode"),
@@ -7144,6 +7274,7 @@ async def _run_auto_scan_loop(
                 await start_reconstruction(
                     session_id,
                     {
+                        "engine": "auto",
                         "detail": recon_detail,
                         "sensitivity": "high",
                         "cpu_mode": state.get("cpu_mode"),
@@ -7511,6 +7642,7 @@ async def _run_cleanup_scan_loop(
                 await start_reconstruction(
                     session_id,
                     {
+                        "engine": "auto",
                         "detail": recon_detail,
                         "sensitivity": "high",
                         "cpu_mode": state.get("cpu_mode"),
@@ -8127,7 +8259,14 @@ def resolve_effective_recon_engine(
     if req == "colmap":
         return "colmap", ""
     caps = engine_caps or EngineCapabilities(ready=False)
-    has_rig_cal = bool(isinstance(session_data.get("rig_calibration"), dict) and session_data["rig_calibration"])
+    has_session_rig_cal = bool(isinstance(session_data.get("rig_calibration"), dict) and session_data["rig_calibration"])
+    rig_pose_frames = sum(
+        1
+        for f in selected_frames
+        if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
+    )
+    has_global_rig_cal = bool(rig_pose_frames >= 6 and _load_global_rig_calibration())
+    has_rig_cal = has_session_rig_cal or has_global_rig_cal
     calibrated_rig_frames = sum(
         1
         for f in selected_frames
@@ -8182,7 +8321,8 @@ def _build_and_write_hypermesh_poses_manifest(
         raise ValueError("Refusing symlink for rig_poses.json")
     poses_path = ensure_within_dir(stage_dir, raw_poses_path)
 
-    # Map staged filenames onto shallow-copied frame dicts so `image_path` matches `stage_dir`
+    # Map staged filenames onto shallow-copied frame dicts so `image_path` matches `stage_dir`,
+    # and auto-wire non-symlink depth/mask sidecars inside `stage_dir`.
     adapted_frames: List[Dict[str, Any]] = []
     for f in selected_frames:
         f_copy = dict(f)
@@ -8192,6 +8332,34 @@ def _build_and_write_hypermesh_poses_manifest(
             f_copy["filename"] = staged
         elif f_copy.get("filename") and not f_copy.get("image_path"):
             f_copy["image_path"] = f_copy["filename"]
+
+        img_rel = f_copy.get("image_path")
+        if isinstance(img_rel, str) and img_rel.strip():
+            img_stem = Path(img_rel).stem
+            if not f_copy.get("depth_bin_path"):
+                depth_rel = f"{img_stem}_depth.bin"
+                raw_depth = stage_dir / depth_rel
+                if not raw_depth.is_symlink():
+                    try:
+                        resolved_depth = ensure_within_dir(stage_dir, raw_depth)
+                        if resolved_depth.is_file() and not resolved_depth.is_symlink():
+                            f_copy["depth_bin_path"] = depth_rel
+                    except ValueError:
+                        pass
+            if not f_copy.get("mask_path"):
+                for mask_rel, raw_mask in (
+                    (f"masks/{img_stem}.png", stage_dir / "masks" / f"{img_stem}.png"),
+                    (f"{img_stem}_mask.png", stage_dir / f"{img_stem}_mask.png"),
+                ):
+                    if raw_mask.parent.is_symlink() or raw_mask.is_symlink():
+                        continue
+                    try:
+                        resolved_mask = ensure_within_dir(stage_dir, raw_mask)
+                        if resolved_mask.is_file() and not resolved_mask.is_symlink():
+                            f_copy["mask_path"] = mask_rel
+                            break
+                    except ValueError:
+                        continue
         adapted_frames.append(f_copy)
 
     sig_params = inspect.signature(builder).parameters
@@ -8213,7 +8381,7 @@ def _build_and_write_hypermesh_poses_manifest(
     if "stage_dir" in sig_params:
         kwargs["stage_dir"] = stage_dir
     if "rig_calibration" in sig_params:
-        kwargs["rig_calibration"] = session_data.get("rig_calibration")
+        kwargs["rig_calibration"] = session_data.get("rig_calibration") or _load_global_rig_calibration()
     if "lens_profile" in sig_params:
         kwargs["lens_profile"] = lens_profile if lens_profile is not None else session_data.get("lens_profile")
     if "voxel_size_mm" in sig_params:
@@ -8436,6 +8604,7 @@ async def _run_reconstruction_pipeline(
                     "--poses-json", str(poses_json_path),
                     "--voxel-size-mm", f"{voxel_mm:.3f}",
                     "--live-mesh-out", str(live_mesh_out_path),
+                    "--vision-mask", "true",
                 ]
                 launch_hm_cmd = _wrap_recon_subprocess_cmd(hm_cmd, cpu_mode=cpu_mode)
                 cpu_label = _RECON_CPU_MODE_LABELS.get(cpu_mode, cpu_mode)
