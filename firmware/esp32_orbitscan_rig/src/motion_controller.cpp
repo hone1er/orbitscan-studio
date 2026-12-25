@@ -6,6 +6,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <WiFiUdp.h>
 #include <math.h>
 #include <string.h>
 
@@ -65,6 +66,12 @@ static int           g_blinkTogglesRemaining = 0;
 static unsigned long g_blinkIntervalMs = 120UL;
 static unsigned long g_blinkLastMs = 0;
 static bool          g_blinkPinState = false;
+
+// Continuous sweep & 100 Hz UDP beacon + non-blocking 4-LED strobe state
+static WiFiUDP                      g_sweepUdp;
+static IPAddress                    g_sweepDestIp(0, 0, 0, 0);
+static orbitscan::SweepRuntimeState g_sweep = {};
+static orbitscan::LedSequenceState  g_ledSeq = {};
 
 static const uint8_t HALF_STEP_SEQ[8][4] = {
     {1, 0, 0, 0}, {1, 1, 0, 0}, {0, 1, 0, 0}, {0, 1, 1, 0},
@@ -137,7 +144,140 @@ bool isHomeSwitchTriggered() {
 }
 
 bool isMotionActive() {
-  return !orbitscan::isMotorIdle(g_interlock);
+  return !orbitscan::isMotorIdle(g_interlock) || (g_sweep.phase != orbitscan::SWEEP_IDLE);
+}
+
+bool isSweepActive() {
+  return g_sweep.phase != orbitscan::SWEEP_IDLE;
+}
+
+const char* currentSweepId() {
+  return (g_sweep.phase != orbitscan::SWEEP_IDLE && g_sweep.plan.sweepId[0] != '\0')
+      ? g_sweep.plan.sweepId
+      : nullptr;
+}
+
+bool isLedSequenceActive() {
+  return g_ledSeq.phase != orbitscan::LED_SEQ_IDLE;
+}
+
+void stopLedSequenceAndLedsOff() {
+  uint8_t safeMask = orbitscan::abortLedSequence(g_ledSeq);
+  applyLedMask(safeMask);
+}
+
+static void sendSweepBeaconPacket(bool active) {
+  if (g_sweep.plan.udpPort == 0 || g_sweep.plan.sweepId[0] == '\0') {
+    return;
+  }
+  if (g_sweepDestIp == IPAddress(0, 0, 0, 0)) {
+    return;
+  }
+  if (!httpApiIsApMode() && WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  char payload[orbitscan::SWEEP_BEACON_MAX_BYTES + 1];
+  uint32_t nowMs = static_cast<uint32_t>(millis());
+  g_sweep.beaconSeq++;
+  size_t len = orbitscan::formatSweepBeaconJson(
+      payload,
+      sizeof(payload),
+      g_sweep.plan.sweepId,
+      g_sweep.beaconSeq,
+      nowMs,
+      currentTurntableDeg(),
+      g_armDeg,
+      active ? g_sweep.currentVelDegS : 0.0f,
+      active);
+  if (len > 0U) {
+    if (g_sweepUdp.beginPacket(g_sweepDestIp, g_sweep.plan.udpPort) == 1) {
+      g_sweepUdp.write(reinterpret_cast<const uint8_t*>(payload), len);
+      g_sweepUdp.endPacket();
+    }
+  }
+  g_sweep.lastBeaconMs = nowMs;
+}
+
+static void beginSweepTurntableMotion() {
+  long tgt = lroundf((g_sweep.plan.targetTtDeg / 360.0f) * stepsPerRev());
+  long totalSteps = labs(tgt - g_currSteps);
+  if (totalSteps == 0L) {
+    g_sweep.currentVelDegS = 0.0f;
+    sendSweepBeaconPacket(false);
+    g_sweep.phase = orbitscan::SWEEP_IDLE;
+    g_interlock.stepperMoving = false;
+    return;
+  }
+  int dirSign = (tgt > g_currSteps) ? 1 : -1;
+  float spd = stepsPerRev() / 360.0f;
+  orbitscan::SweepStepProfile prof = orbitscan::computeSweepStepProfile(
+      0L, totalSteps, totalSteps,
+      g_sweep.plan.speedDegS, g_sweep.plan.accelDegS2, spd, g_motorType, dirSign);
+
+  g_ttCoilHoldPending = false;
+  g_moveStartSteps = g_currSteps;
+  g_targetSteps = tgt;
+  g_ttNextStepIntervalUs = prof.stepIntervalUs;
+  g_sweep.currentVelDegS = prof.velDegS;
+  g_lastStepUs = micros();
+  g_interlock.stepperMoving = true;
+  if (g_motorType == 1) {
+    digitalWrite(PIN_DIR, (g_targetSteps > g_currSteps) ? HIGH : LOW);
+    digitalWrite(PIN_TMC_EN, LOW);  // Active-low enable on dedicated GPIO 23
+    g_interlock.tmcEnHigh = false;
+  }
+  g_sweep.phase = orbitscan::SWEEP_RUNNING;
+  sendSweepBeaconPacket(true);
+}
+
+orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& req,
+                                                IPAddress callerIp,
+                                                orbitscan::SweepPlan* planOut) {
+  orbitscan::SweepPlan plan = {};
+  orbitscan::InterlockResult check = orbitscan::validateAndPlanSweep(
+      g_interlock, isSweepActive(), req, currentTurntableDeg(), g_motorType, &plan);
+  if (!check.allowed) {
+    return check;
+  }
+
+  g_sweep = orbitscan::SweepRuntimeState{};
+  g_sweep.plan = plan;
+  g_sweep.startMs = static_cast<uint32_t>(millis());
+  g_sweep.lastBeaconMs = g_sweep.startMs;
+  g_sweep.beaconSeq = 0;
+  g_sweep.currentVelDegS = 0.0f;
+  g_sweepDestIp = callerIp;
+
+  if (planOut != nullptr) {
+    *planOut = plan;
+  }
+
+  if (plan.moveArm && fabsf(plan.targetArmDeg - g_armDeg) >= 0.2f) {
+    if (!startArmMove(plan.targetArmDeg)) {
+      g_sweep.phase = orbitscan::SWEEP_IDLE;
+      return {false, 409, "Failed to start elevation arm move before sweep"};
+    }
+    g_sweep.phase = orbitscan::SWEEP_POSITIONING_ARM;
+    sendSweepBeaconPacket(true);
+    return {true, 200, nullptr};
+  }
+
+  beginSweepTurntableMotion();
+  return {true, 200, nullptr};
+}
+
+orbitscan::InterlockResult startLedSequence(const orbitscan::LedSequenceRequest& req) {
+  uint8_t firstMask = 0x00U;
+  orbitscan::LedSequenceState nextState = {};
+  uint32_t nowMs = static_cast<uint32_t>(millis());
+  orbitscan::InterlockResult res = orbitscan::validateAndStartLedSequence(
+      req, nowMs, &nextState, &firstMask);
+  if (!res.allowed) {
+    return res;
+  }
+  g_ledSeq = nextState;
+  applyLedMask(firstMask);
+  return {true, 200, nullptr};
 }
 
 void initBootSafePins() {
@@ -478,6 +618,15 @@ void startTurntableMove(float targetDeg) {
 }
 
 void emergencyStopImmediate() {
+  // Halt any active sweep & send final active:false UDP beacon, and force all 4 LEDs LOW!
+  bool wasSweep = (g_sweep.phase != orbitscan::SWEEP_IDLE);
+  g_sweep.currentVelDegS = 0.0f;
+  if (wasSweep) {
+    sendSweepBeaconPacket(false);
+    g_sweep.phase = orbitscan::SWEEP_IDLE;
+  }
+  stopLedSequenceAndLedsOff();
+
   // Uses shared safety_interlocks state machine: releases turntable coils, holds ELEV_EN in XL mode!
   orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
   g_elevProbeStepsRemaining = 0;
@@ -493,6 +642,14 @@ void emergencyStopImmediate() {
 }
 
 void emergencyStopAndHomeServo() {
+  bool wasSweep = (g_sweep.phase != orbitscan::SWEEP_IDLE);
+  g_sweep.currentVelDegS = 0.0f;
+  if (wasSweep) {
+    sendSweepBeaconPacket(false);
+    g_sweep.phase = orbitscan::SWEEP_IDLE;
+  }
+  stopLedSequenceAndLedsOff();
+
   orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
   g_elevProbeStepsRemaining = 0;
   g_targetSteps = g_currSteps;
@@ -530,6 +687,16 @@ static inline void pulseElevationStep() {
 }
 
 void updateMotion() {
+  // 0. Non-blocking millis() 4-LED photometric strobe state machine (fails safe to 0x00 on finish/timeout)
+  if (g_ledSeq.phase != orbitscan::LED_SEQ_IDLE) {
+    uint8_t nextLedMask = 0x00U;
+    bool maskChanged = false;
+    orbitscan::stepLedSequence(g_ledSeq, static_cast<uint32_t>(millis()), &nextLedMask, &maskChanged);
+    if (maskChanged) {
+      applyLedMask(nextLedMask);
+    }
+  }
+
   // 1. Elevation Arm Motion (Compact Servo S-curve OR AutoRig XL Planetary NEMA 17 + TMC2209 #2)
   if (g_interlock.elevMode == 1) {
     if (g_interlock.elevProbeActive) {
@@ -688,7 +855,16 @@ void updateMotion() {
     }
   }
 
-  // 2. Non-blocking zero-jerk cosine-v^2 S-curve turntable advance
+  // 1b. Transition continuous sweep from arm positioning -> turntable sweep once arm settles
+  if (g_sweep.phase == orbitscan::SWEEP_POSITIONING_ARM) {
+    if (!g_interlock.armMoving) {
+      beginSweepTurntableMotion();
+    } else if (orbitscan::shouldEmitSweepBeacon(g_sweep.lastBeaconMs, static_cast<uint32_t>(millis()))) {
+      sendSweepBeaconPacket(true);
+    }
+  }
+
+  // 2. Non-blocking zero-jerk cosine-v^2 S-curve turntable advance (or continuous sweep ramp)
   if (g_interlock.stepperMoving) {
     long total = labs(g_targetSteps - g_moveStartSteps);
     long done = labs(g_currSteps - g_moveStartSteps);
@@ -696,6 +872,11 @@ void updateMotion() {
 
     if (rem == 0) {
       g_interlock.stepperMoving = false;
+      if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
+        g_sweep.currentVelDegS = 0.0f;
+        sendSweepBeaconPacket(false);
+        g_sweep.phase = orbitscan::SWEEP_IDLE;
+      }
       if (g_motorType == 1) {
         g_ttCoilHoldPending = true;
         g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
@@ -723,15 +904,33 @@ void updateMotion() {
       }
       if (g_currSteps == g_targetSteps) {
         g_interlock.stepperMoving = false;
+        if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
+          g_sweep.currentVelDegS = 0.0f;
+          sendSweepBeaconPacket(false);
+          g_sweep.phase = orbitscan::SWEEP_IDLE;
+        }
         if (g_motorType == 1) {
           g_ttCoilHoldPending = true;
           g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
         } else {
           releaseStepperCoils();
         }
+      } else if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
+        float spd = stepsPerRev() / 360.0f;
+        orbitscan::SweepStepProfile prof = orbitscan::computeSweepStepProfile(
+            done + 1L, rem - 1L, total,
+            g_sweep.plan.speedDegS, g_sweep.plan.accelDegS2, spd, g_motorType, dir);
+        g_ttNextStepIntervalUs = prof.stepIntervalUs;
+        g_sweep.currentVelDegS = prof.velDegS;
       } else {
         g_ttNextStepIntervalUs = computeTurntableStepIntervalUs(done + 1L, rem - 1L, total);
       }
+    }
+
+    // Emit 100 Hz non-blocking UDP angle beacons while continuous sweep is running
+    if (g_sweep.phase == orbitscan::SWEEP_RUNNING &&
+        orbitscan::shouldEmitSweepBeacon(g_sweep.lastBeaconMs, static_cast<uint32_t>(millis()))) {
+      sendSweepBeaconPacket(true);
     }
   } else if (g_ttCoilHoldPending && static_cast<long>(millis() - g_ttCoilReleaseAtMs) >= 0) {
     g_ttCoilHoldPending = false;

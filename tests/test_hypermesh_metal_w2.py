@@ -1258,3 +1258,152 @@ def test_hypermesh_portrait_exif6_depth_rotation(tmp_path: Path) -> None:
     )
     assert np.all(ext_err < 1.25), f"Rotated depth extents error too high: {ext_err}"
     assert med_err < 0.25, f"Rotated depth median surface error too high: {med_err:.4f} mm"
+
+
+def test_hypermesh_bridge_sever_preserves_thin_wall_and_holes(tmp_path: Path) -> None:
+    """Directly verify cleanSparseTSDFTopology severs 1-voxel surface bridges without eroding a 1.6 mm thin wall or genus=1 hole."""
+    swiftc = subprocess.run(["which", "swiftc"], capture_output=True, text=True)
+    if sys.platform != "darwin" or swiftc.returncode != 0:
+        pytest.skip("requires macOS swiftc")
+
+    # Compile DualContouring.swift + minimal stub harness to unit-test cleanSparseTSDFTopology directly on exact voxels
+    harness_swift = r"""
+import Foundation
+import simd
+
+func isSymlink(_ url: URL) -> Bool { false }
+
+func runTest() {
+    let voxel: Float = 0.40  // 1.6 mm thin wall = 4.0 voxels thick
+    let bxCount = 6, byCount = 6, bzCount = 6  // 48^3 grid = 19.2 mm cube
+    let nx = bxCount * 8, ny = byCount * 8, nz = bzCount * 8
+    let totalBlocks = bxCount * byCount * bzCount
+
+    var blockTable = [UInt32](repeating: SparseTSDFVolume.emptyExterior, count: totalBlocks)
+    var activeBlocks: [SIMD3<Int>] = []
+    for bz in 0..<bzCount {
+        for by in 0..<byCount {
+            for bx in 0..<bxCount {
+                let flat = (bz * byCount + by) * bxCount + bx
+                blockTable[flat] = UInt32(activeBlocks.count)
+                activeBlocks.append(SIMD3<Int>(bx, by, bz))
+            }
+        }
+    }
+
+    let activeVoxels = activeBlocks.count * 512
+    var tsdf = [Float](repeating: 1.0, count: activeVoxels)
+    var scratch = [Float](repeating: 1.0, count: activeVoxels)
+    var weights = [Float](repeating: 10.0, count: activeVoxels)
+    var normals = [SIMD4<Float>](repeating: SIMD4<Float>(0, 0, 0, 0), count: 1)
+
+    func idxOf(_ x: Int, _ y: Int, _ z: Int) -> Int {
+        let bFlat = ((z >> 3) * byCount + (y >> 3)) * bxCount + (x >> 3)
+        let bId = Int(blockTable[bFlat])
+        return (bId << 9) | ((z & 7) << 6) | ((y & 7) << 3) | (x & 7)
+    }
+
+    // Build a 1.6 mm (4-voxel) thin-walled flat plate with a Ø4.8 mm (radius 6 voxels) through-hole -> exact genus = 1
+    // x in 8..39, y in 8..39, z in 16..19 (4 voxels = 1.6 mm thick)
+    let cx: Float = 23.5, cy: Float = 23.5, holeR: Float = 6.0
+    for z in 16...19 {
+        for y in 8...39 {
+            for x in 8...39 {
+                let r = hypot(Float(x) - cx, Float(y) - cy)
+                if r >= holeR {
+                    tsdf[idxOf(x, y, z)] = -0.8
+                }
+            }
+        }
+    }
+
+    // Inject a 1-voxel exterior-to-exterior surface arch/bridge above the plate (creating an artificial genus +1 handle!)
+    // Bridge rises at (12, 12, 20..21), spans across (12..18, 12, 21), drops back at (18, 12, 20..21)
+    tsdf[idxOf(12, 12, 20)] = -0.6
+    tsdf[idxOf(18, 12, 20)] = -0.6
+    for x in 12...18 {
+        tsdf[idxOf(x, 12, 21)] = -0.6
+    }
+
+    // Also inject an enclosed 2x2x2 internal air micro-cavity inside the solid region? (plate is 4 thick, put 1-voxel cavity at z=17,18)
+    tsdf[idxOf(32, 32, 17)] = 0.5
+    tsdf[idxOf(32, 32, 18)] = 0.5
+
+    tsdf.withUnsafeMutableBufferPointer { tPtr in
+        scratch.withUnsafeMutableBufferPointer { sPtr in
+            cleanSparseTSDFTopology(
+                tsdfValues: tPtr,
+                scratchValues: sPtr,
+                blockTable: blockTable,
+                activeBlocks: activeBlocks,
+                bxCount: bxCount,
+                byCount: byCount,
+                bzCount: bzCount
+            )
+        }
+    }
+
+    // Verify 1-voxel bridge arch center is severed (> 0)
+    assert(tsdf[idxOf(15, 12, 21)] > 0.0, "1-voxel surface bridge was NOT severed!")
+    // Verify 1.6 mm thin wall remains 100% intact across all 4 thickness layers (z=16..19)
+    for z in 16...19 {
+        assert(tsdf[idxOf(10, 24, z)] < 0.0, "1.6 mm thin wall eroded at z=\(z)!")
+        assert(tsdf[idxOf(8, 8, z)] < 0.0, "Sharp 90-deg thin-wall corner eroded at z=\(z)!")
+    }
+    // Verify through-hole remains open (> 0)
+    assert(tsdf[idxOf(23, 23, 17)] > 0.0, "Through-hole was wrongly closed!")
+    // Verify enclosed micro-cavity was sealed (< 0)
+    assert(tsdf[idxOf(32, 32, 17)] < 0.0 && tsdf[idxOf(32, 32, 18)] < 0.0, "Enclosed cavity not sealed!")
+
+    // Extract mesh and emit STL so Python verifies exact watertightness + genus == 1!
+    let outPath = CommandLine.arguments[1]
+    tsdf.withUnsafeBufferPointer { tBuf in
+        weights.withUnsafeBufferPointer { wBuf in
+            normals.withUnsafeBufferPointer { nBuf in
+                let vol = SparseTSDFVolume(
+                    originMm: SIMD3<Float>(0, 0, 0),
+                    voxelSizeMm: voxel,
+                    nx: nx, ny: ny, nz: nz,
+                    bxCount: bxCount, byCount: byCount, bzCount: bzCount,
+                    blockTable: blockTable,
+                    activeBlocks: activeBlocks,
+                    tsdfValues: tBuf,
+                    tsdfWeights: wBuf,
+                    tsdfNormals: nBuf,
+                    hasPSNormals: false
+                )
+                let mesh = extractDualContouringMesh(volume: vol)
+                try! writeBinarySTL(mesh: mesh, to: URL(fileURLWithPath: outPath))
+            }
+        }
+    }
+    print("OK")
+}
+
+runTest()
+"""
+    harness_path = tmp_path / "main.swift"
+    bin_path = tmp_path / "bridge_test_bin"
+    stl_out = tmp_path / "bridge_cleaned.stl"
+    harness_path.write_text(harness_swift, encoding="utf-8")
+
+    comp = subprocess.run(
+        ["swiftc", "-O", str(SWIFT_SRC_DIR / "DualContouring.swift"), str(harness_path), "-o", str(bin_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert comp.returncode == 0, f"swiftc bridge harness failed:\n{comp.stderr}"
+
+    run = subprocess.run([str(bin_path), str(stl_out)], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0 and "OK" in run.stdout, f"Bridge harness failed:\n{run.stdout}\n{run.stderr}"
+
+    mesh = trimesh.load(str(stl_out), force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight and mesh.is_winding_consistent
+    assert len(mesh.split()) == 1
+    genus = (2 - int(mesh.euler_number)) // 2
+    z_thick = float(mesh.bounds[1, 2] - mesh.bounds[0, 2])
+    print(f"\n[Bridge-Sever Thin-Wall Check] genus={genus} z_thick_mm={z_thick:.3f} tris={len(mesh.faces)}")
+    assert genus == 1, f"Expected exact genus=1 after severing 1-voxel surface bridge, got genus={genus}"
+    assert abs(z_thick - 1.6) < 0.35, f"1.6 mm thin wall thickness distorted: {z_thick:.3f} mm"
