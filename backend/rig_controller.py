@@ -1458,9 +1458,12 @@ class RigController:
                     self.sweep_id = None
                     return self.status_dict()
 
+                # ESP32 firmware strictly reads `delta_tt_deg` (or `target_tt_deg`) and targets
+                # `server.client().remoteIP()` only for SSRF safety — never send `udp_host`.
+                _ = udp_host
                 payload: Dict[str, Any] = {
                     "sweep_id": clean_sid,
-                    "target_deg": round(target, 2),
+                    "delta_tt_deg": round(target, 2),
                     "speed_deg_s": round(speed, 2),
                     "accel_deg_s2": round(accel, 2),
                 }
@@ -1468,8 +1471,6 @@ class RigController:
                     payload["arm_deg"] = round(max(15.0, min(85.0, float(arm_deg))), 1)
                 if clean_port is not None:
                     payload["udp_port"] = clean_port
-                if udp_host:
-                    payload["udp_host"] = str(udp_host).strip()
 
                 sweep_timeout = max(25.0, min(180.0, abs(target) / speed + 20.0))
                 client = self._get_client()

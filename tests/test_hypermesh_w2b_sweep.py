@@ -173,13 +173,15 @@ def test_rig_controller_start_sweep_409_no_retry_and_bounds() -> None:
         with pytest.raises(ValueError, match="udp_port"):
             await rig.start_sweep(sweep_id="sw1", target_deg=360.0, udp_port=80)
 
-        # HTTP 409 RigNotHomedError must NEVER be retried
+        # HTTP 409 RigNotHomedError must NEVER be retried; also assert exact ESP32 /sweep wire payload
         post_calls = 0
+        captured_sweep_bodies: List[Dict[str, Any]] = []
 
         def _handler(req: httpx.Request) -> httpx.Response:
             nonlocal post_calls
             if req.url.path == "/sweep":
                 post_calls += 1
+                captured_sweep_bodies.append(json.loads(req.content.decode("utf-8")))
                 return httpx.Response(409, json={"error": "arm not homed"})
             return httpx.Response(200, json={"online": True, "busy": False})
 
@@ -187,8 +189,20 @@ def test_rig_controller_start_sweep_409_no_retry_and_bounds() -> None:
         rig._client = httpx.AsyncClient(transport=transport)
         try:
             with pytest.raises(RigNotHomedError, match="arm not homed"):
-                await rig.start_sweep(sweep_id="sw_409", target_deg=360.0, speed_deg_s=30.0, udp_port=45000)
+                await rig.start_sweep(
+                    sweep_id="sw_409",
+                    target_deg=360.0,
+                    speed_deg_s=30.0,
+                    udp_port=45000,
+                    udp_host="192.0.2.10",
+                )
             assert post_calls == 1, "HTTP 409 RigNotHomedError must NEVER be retried"
+            assert len(captured_sweep_bodies) == 1
+            body = captured_sweep_bodies[0]
+            assert body["delta_tt_deg"] == 360.0
+            assert "target_deg" not in body
+            assert "udp_host" not in body
+            assert body["udp_port"] == 45000
             assert rig.arm_homed is False
             assert rig.busy is False
             assert rig.sweep_active is False
