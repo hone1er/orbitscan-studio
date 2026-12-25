@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import json
 import logging
 import math
+import statistics
 import time
 from typing import Any, Deque, Dict, Optional, Tuple
 
@@ -47,6 +48,7 @@ class SweepBeaconSample:
     vel_deg_s: float
     active: bool
     recv_mono_ms: float = 0.0
+    recv_wall_ms: float = 0.0
 
 
 def _is_strict_int(val: Any) -> bool:
@@ -67,6 +69,7 @@ def parse_sweep_beacon_datagram(
     data: bytes,
     *,
     recv_mono_ms: Optional[float] = None,
+    recv_wall_ms: Optional[float] = None,
 ) -> Optional[SweepBeaconSample]:
     """Validate and parse one ESP32 UDP sweep beacon datagram (`<= 512 B`)."""
     if not isinstance(data, (bytes, bytearray)) or len(data) == 0 or len(data) > SWEEP_BEACON_MAX_BYTES:
@@ -113,6 +116,7 @@ def parse_sweep_beacon_datagram(
         return None
 
     recv_ts = float(recv_mono_ms) if recv_mono_ms is not None else (time.monotonic() * 1000.0)
+    wall_ts = float(recv_wall_ms) if recv_wall_ms is not None else (time.time() * 1000.0)
     return SweepBeaconSample(
         v=int(ver),
         sweep_id=sweep_id,
@@ -123,6 +127,7 @@ def parse_sweep_beacon_datagram(
         vel_deg_s=vel_deg_s,
         active=active,
         recv_mono_ms=recv_ts,
+        recv_wall_ms=wall_ts,
     )
 
 
@@ -213,12 +218,22 @@ class SweepBeaconListener:
             return list(self._samples)
         return [s for s in self._samples if s.sweep_id == sweep_id]
 
-    def ingest_datagram(self, data: bytes) -> Optional[SweepBeaconSample]:
+    def ingest_datagram(
+        self,
+        data: bytes,
+        *,
+        recv_mono_ms: Optional[float] = None,
+        recv_wall_ms: Optional[float] = None,
+    ) -> Optional[SweepBeaconSample]:
         """Validate, deduplicate, and store one UDP datagram into the bounded ring buffer."""
         if not isinstance(data, (bytes, bytearray)) or len(data) > SWEEP_BEACON_MAX_BYTES:
             self.dropped_oversize += 1
             return None
-        sample = parse_sweep_beacon_datagram(data)
+        sample = parse_sweep_beacon_datagram(
+            data,
+            recv_mono_ms=recv_mono_ms,
+            recv_wall_ms=recv_wall_ms,
+        )
         if sample is None:
             self.dropped_invalid += 1
             return None
@@ -269,18 +284,27 @@ class SweepBeaconListener:
         gap_limit = self._max_interp_gap_ms if max_gap_ms is None else max(1, int(max_gap_ms))
         first = series[0]
         last = series[-1]
-        if t_val < float(first.t_ms) or t_val > float(last.t_ms):
-            return None
+        query_t_ms = t_val
+        if query_t_ms < float(first.t_ms) or query_t_ms > float(last.t_ms):
+            # Translate server-aligned iPhone Unix epoch ms (>= 1e12) into ESP32 uptime t_ms
+            # via the robust median wall-clock offset across samples in this sweep series.
+            if query_t_ms >= 1e12 and all(s.recv_wall_ms > 0.0 for s in series):
+                offset_ms = statistics.median(s.recv_wall_ms - float(s.t_ms) for s in series)
+                query_t_ms = query_t_ms - offset_ms
+                if query_t_ms < float(first.t_ms) or query_t_ms > float(last.t_ms):
+                    return None
+            else:
+                return None
 
         # Exact endpoint or single-sample match
-        if t_val == float(first.t_ms):
+        if query_t_ms == float(first.t_ms):
             return {
                 "turntable_deg": round(first.tt_deg, 3),
                 "arm_deg": round(first.arm_deg, 2),
                 "vel_deg_s": round(first.vel_deg_s, 2),
                 "t_ms": float(t_val),
             }
-        if t_val == float(last.t_ms):
+        if query_t_ms == float(last.t_ms):
             return {
                 "turntable_deg": round(last.tt_deg, 3),
                 "arm_deg": round(last.arm_deg, 2),
@@ -293,7 +317,7 @@ class SweepBeaconListener:
         hi = len(series) - 1
         while lo + 1 < hi:
             mid = (lo + hi) // 2
-            if float(series[mid].t_ms) <= t_val:
+            if float(series[mid].t_ms) <= query_t_ms:
                 lo = mid
             else:
                 hi = mid
@@ -304,7 +328,7 @@ class SweepBeaconListener:
         if dt <= 0.0 or dt > float(gap_limit):
             return None
 
-        alpha = (t_val - float(s0.t_ms)) / dt
+        alpha = (query_t_ms - float(s0.t_ms)) / dt
         tt_deg = s0.tt_deg + alpha * (s1.tt_deg - s0.tt_deg)
         arm_deg = s0.arm_deg + alpha * (s1.arm_deg - s0.arm_deg)
         vel_deg_s = s0.vel_deg_s + alpha * (s1.vel_deg_s - s0.vel_deg_s)

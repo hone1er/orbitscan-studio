@@ -594,3 +594,47 @@ def test_auto_fallback_preserve_y_up_and_bare_platter_rig_camera_poses_mm(
     c_hh = captured_calls[1]
     assert c_hh["preserve_y_up"] is True
     assert c_hh["rig_camera_poses_mm"] is None
+
+
+def test_sweep_beacon_epoch_clock_alignment_for_iphone_capture_t_ms() -> None:
+    """ESP32 uptime t_ms (1000..2000) + recv_wall_ms (~1.798e12) accurately interpolates
+    iPhone server-aligned Unix epoch capture_t_ms and rejects out-of-window epoch timestamps.
+    """
+    listener = SweepBeaconListener(allowed_sweep_id="sw_epoch")
+    base_epoch_ms = 1_798_000_000_000.0  # server Unix epoch ms corresponding to ESP32 t_ms=0
+
+    # Feed 11 samples at 100 ms intervals (ESP32 uptime 1000..2000 ms, 30 deg/s => 0..30 deg),
+    # including one packet with +40 ms Wi-Fi delivery jitter to verify robust median offset.
+    for i in range(11):
+        esp_t = 1000 + i * 100
+        jitter = 40.0 if i == 5 else 0.0
+        sample = listener.ingest_datagram(
+            _beacon_bytes(
+                sweep_id="sw_epoch",
+                seq=i + 1,
+                t_ms=esp_t,
+                tt_deg=float(i * 3.0),
+                arm_deg=25.0,
+                vel_deg_s=30.0,
+            ),
+            recv_wall_ms=base_epoch_ms + float(esp_t) + jitter,
+        )
+        assert sample is not None
+        assert sample.recv_wall_ms > 0.0
+
+    # Query midpoint at ESP32 t_ms=1450 via iPhone Unix epoch ms -> 13.5 deg
+    epoch_query = base_epoch_ms + 1450.0
+    interp = listener.interpolate_angle(epoch_query, sweep_id="sw_epoch")
+    assert interp is not None
+    assert interp["turntable_deg"] == pytest.approx(13.5, abs=1e-3)
+    assert interp["arm_deg"] == pytest.approx(25.0, abs=1e-2)
+    assert interp["t_ms"] == pytest.approx(epoch_query, abs=1e-3)
+
+    # Direct ESP32-clock query continues to work identically
+    direct = listener.interpolate_angle(1450.0, sweep_id="sw_epoch")
+    assert direct is not None
+    assert direct["turntable_deg"] == pytest.approx(13.5, abs=1e-3)
+
+    # Out-of-window epoch timestamps (before start or after end) rejected cleanly
+    assert listener.interpolate_angle(base_epoch_ms + 900.0, sweep_id="sw_epoch") is None
+    assert listener.interpolate_angle(base_epoch_ms + 2100.0, sweep_id="sw_epoch") is None
