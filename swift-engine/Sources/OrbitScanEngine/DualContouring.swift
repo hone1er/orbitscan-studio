@@ -497,6 +497,268 @@ private func mcInterpolateEdge(
     return idx
 }
 
+/// 6-connected exterior air flood-fill + 6-neighbor topological singleton/pinhole despiking on sparse active TSDF blocks.
+/// Runs in-place using `tsdfValues` + `scratchValues` (ping-pong) before Marching Cubes:
+/// 1. 2 passes of 6-neighbor despiking (air with >=5 solid neighbors -> -0.15; solid with >=5 air neighbors -> +0.15)
+///    to seal 1-voxel pinholes & bridges without eroding 1.6 mm walls, 90-deg edges, or corners.
+/// 2. 6-connected exterior air flood-fill from grid & emptyExterior block boundaries over `tsdf >= 0` voxels;
+///    flips every unreachable enclosed internal air micro-cavity voxel to -0.25.
+/// 3. 1 final despike pass to remove any singleton left after cavity sealing.
+func cleanSparseTSDFTopology(
+    tsdfValues: UnsafeMutableBufferPointer<Float>,
+    scratchValues: UnsafeMutableBufferPointer<Float>,
+    blockTable: [UInt32],
+    activeBlocks: [SIMD3<Int>],
+    bxCount: Int,
+    byCount: Int,
+    bzCount: Int
+) {
+    let activeBlockCount = activeBlocks.count
+    let activeVoxelCount = activeBlockCount * 512
+    guard activeBlockCount > 0,
+          tsdfValues.count >= activeVoxelCount,
+          scratchValues.count >= activeVoxelCount,
+          activeVoxelCount <= Int(UInt32.max) else {
+        return
+    }
+    let nx = bxCount * 8
+    let ny = byCount * 8
+    let nz = bzCount * 8
+    let emptyExt = SparseTSDFVolume.emptyExterior
+    let solidInt = SparseTSDFVolume.solidInterior
+
+    @inline(__always)
+    func sampleVal(_ src: UnsafeMutableBufferPointer<Float>, _ gx: Int, _ gy: Int, _ gz: Int) -> Float {
+        if gx <= 0 || gy <= 0 || gz <= 0 || gx >= nx - 1 || gy >= ny - 1 || gz >= nz - 1 {
+            return 1.0
+        }
+        let bx = gx >> 3
+        let by = gy >> 3
+        let bz = gz >> 3
+        let entry = blockTable[(bz * byCount + by) * bxCount + bx]
+        if entry == emptyExt { return 1.0 }
+        if entry == solidInt { return -1.0 }
+        let localIdx = ((gz & 7) << 6) | ((gy & 7) << 3) | (gx & 7)
+        return src[(Int(entry) << 9) | localIdx]
+    }
+
+    func runDespikePass(
+        src: UnsafeMutableBufferPointer<Float>,
+        dst: UnsafeMutableBufferPointer<Float>
+    ) {
+        for bIdx in 0..<activeBlockCount {
+            let bc = activeBlocks[bIdx]
+            let bx = bc.x, by = bc.y, bz = bc.z
+            let base = bIdx << 9
+            let gx0 = bx * 8, gy0 = by * 8, gz0 = bz * 8
+
+            // Fast check: if all 512 voxels in this block AND all 6 face-adjacent blocks are uniform same-sign, copy directly
+            let firstNeg = src[base] < 0.0
+            var uniform = true
+            for k in 1..<512 {
+                if (src[base + k] < 0.0) != firstNeg {
+                    uniform = false
+                    break
+                }
+            }
+            if uniform {
+                let targetBlockVal: UInt32 = firstNeg ? solidInt : emptyExt
+                var borderUniform = bx > 0 && by > 0 && bz > 0 && bx < bxCount - 1 && by < byCount - 1 && bz < bzCount - 1
+                if borderUniform {
+                    let nXm = blockTable[(bz * byCount + by) * bxCount + (bx - 1)]
+                    let nXp = blockTable[(bz * byCount + by) * bxCount + (bx + 1)]
+                    let nYm = blockTable[(bz * byCount + (by - 1)) * bxCount + bx]
+                    let nYp = blockTable[(bz * byCount + (by + 1)) * bxCount + bx]
+                    let nZm = blockTable[((bz - 1) * byCount + by) * bxCount + bx]
+                    let nZp = blockTable[((bz + 1) * byCount + by) * bxCount + bx]
+                    borderUniform = (nXm == targetBlockVal && nXp == targetBlockVal &&
+                                     nYm == targetBlockVal && nYp == targetBlockVal &&
+                                     nZm == targetBlockVal && nZp == targetBlockVal)
+                }
+                if borderUniform {
+                    for k in 0..<512 { dst[base + k] = src[base + k] }
+                    continue
+                }
+            }
+
+            for lz in 0..<8 {
+                let gz = gz0 + lz
+                let zOff = base | (lz << 6)
+                let zInner = (lz > 0 && lz < 7)
+                for ly in 0..<8 {
+                    let gy = gy0 + ly
+                    let yzOff = zOff | (ly << 3)
+                    let yInner = (ly > 0 && ly < 7)
+                    for lx in 0..<8 {
+                        let idx = yzOff | lx
+                        let c = src[idx]
+                        let solidNbrs: Int
+                        if lx > 0 && lx < 7 && yInner && zInner {
+                            // Fast interior path: all 6 neighbors live inside the same active block
+                            var s = 0
+                            if src[idx - 1] < 0.0 { s += 1 }
+                            if src[idx + 1] < 0.0 { s += 1 }
+                            if src[idx - 8] < 0.0 { s += 1 }
+                            if src[idx + 8] < 0.0 { s += 1 }
+                            if src[idx - 64] < 0.0 { s += 1 }
+                            if src[idx + 64] < 0.0 { s += 1 }
+                            solidNbrs = s
+                        } else {
+                            let gx = gx0 + lx
+                            var s = 0
+                            if sampleVal(src, gx - 1, gy, gz) < 0.0 { s += 1 }
+                            if sampleVal(src, gx + 1, gy, gz) < 0.0 { s += 1 }
+                            if sampleVal(src, gx, gy - 1, gz) < 0.0 { s += 1 }
+                            if sampleVal(src, gx, gy + 1, gz) < 0.0 { s += 1 }
+                            if sampleVal(src, gx, gy, gz - 1) < 0.0 { s += 1 }
+                            if sampleVal(src, gx, gy, gz + 1) < 0.0 { s += 1 }
+                            solidNbrs = s
+                        }
+                        if c >= 0.0 && solidNbrs >= 5 {
+                            dst[idx] = -0.15
+                        } else if c < 0.0 && solidNbrs <= 1 {
+                            dst[idx] = 0.15
+                        } else {
+                            dst[idx] = c
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 1: 2 passes of 6-neighbor topological singleton/pinhole despiking (tsdf -> scratch -> tsdf)
+    runDespikePass(src: tsdfValues, dst: scratchValues)
+    runDespikePass(src: scratchValues, dst: tsdfValues)
+
+    // Step 2: 6-connected exterior air flood-fill over all active voxels (tsdf >= 0.0)
+    var airVisited = [UInt8](repeating: 0, count: activeVoxelCount)
+    var queue: [UInt32] = []
+    queue.reserveCapacity(min(activeVoxelCount, 65_536))
+
+    @inline(__always)
+    func seedIfAir(_ idx: Int) {
+        if airVisited[idx] == 0 && tsdfValues[idx] >= 0.0 {
+            airVisited[idx] = 1
+            queue.append(UInt32(idx))
+        }
+    }
+
+    for bIdx in 0..<activeBlockCount {
+        let bc = activeBlocks[bIdx]
+        let bx = bc.x, by = bc.y, bz = bc.z
+        let base = bIdx << 9
+
+        let extXm = (bx == 0) || (blockTable[(bz * byCount + by) * bxCount + (bx - 1)] == emptyExt)
+        let extXp = (bx == bxCount - 1) || (blockTable[(bz * byCount + by) * bxCount + (bx + 1)] == emptyExt)
+        let extYm = (by == 0) || (blockTable[(bz * byCount + (by - 1)) * bxCount + bx] == emptyExt)
+        let extYp = (by == byCount - 1) || (blockTable[(bz * byCount + (by + 1)) * bxCount + bx] == emptyExt)
+        let extZm = (bz == 0) || (blockTable[((bz - 1) * byCount + by) * bxCount + bx] == emptyExt)
+        let extZp = (bz == bzCount - 1) || (blockTable[((bz + 1) * byCount + by) * bxCount + bx] == emptyExt)
+
+        if extXm {
+            for lz in 0..<8 { for ly in 0..<8 { seedIfAir(base | (lz << 6) | (ly << 3) | 0) } }
+        }
+        if extXp {
+            for lz in 0..<8 { for ly in 0..<8 { seedIfAir(base | (lz << 6) | (ly << 3) | 7) } }
+        }
+        if extYm {
+            for lz in 0..<8 { for lx in 0..<8 { seedIfAir(base | (lz << 6) | (0 << 3) | lx) } }
+        }
+        if extYp {
+            for lz in 0..<8 { for lx in 0..<8 { seedIfAir(base | (lz << 6) | (7 << 3) | lx) } }
+        }
+        if extZm {
+            for ly in 0..<8 { for lx in 0..<8 { seedIfAir(base | (0 << 6) | (ly << 3) | lx) } }
+        }
+        if extZp {
+            for ly in 0..<8 { for lx in 0..<8 { seedIfAir(base | (7 << 6) | (ly << 3) | lx) } }
+        }
+    }
+
+    @inline(__always)
+    func tryVisitGlobal(_ gx: Int, _ gy: Int, _ gz: Int) {
+        if gx < 0 || gy < 0 || gz < 0 || gx >= nx || gy >= ny || gz >= nz { return }
+        let entry = blockTable[((gz >> 3) * byCount + (gy >> 3)) * bxCount + (gx >> 3)]
+        if entry >= solidInt { return }
+        let nIdx = (Int(entry) << 9) | ((gz & 7) << 6) | ((gy & 7) << 3) | (gx & 7)
+        if airVisited[nIdx] == 0 && tsdfValues[nIdx] >= 0.0 {
+            airVisited[nIdx] = 1
+            queue.append(UInt32(nIdx))
+        }
+    }
+
+    var head = 0
+    while head < queue.count {
+        let cur = Int(queue[head])
+        head += 1
+        let bIdx = cur >> 9
+        let lx = cur & 7
+        let ly = (cur >> 3) & 7
+        let lz = (cur >> 6) & 7
+
+        if lx > 0 {
+            let n = cur - 1
+            if airVisited[n] == 0 && tsdfValues[n] >= 0.0 { airVisited[n] = 1; queue.append(UInt32(n)) }
+        } else {
+            let bc = activeBlocks[bIdx]
+            tryVisitGlobal(bc.x * 8 - 1, bc.y * 8 + ly, bc.z * 8 + lz)
+        }
+        if lx < 7 {
+            let n = cur + 1
+            if airVisited[n] == 0 && tsdfValues[n] >= 0.0 { airVisited[n] = 1; queue.append(UInt32(n)) }
+        } else {
+            let bc = activeBlocks[bIdx]
+            tryVisitGlobal(bc.x * 8 + 8, bc.y * 8 + ly, bc.z * 8 + lz)
+        }
+        if ly > 0 {
+            let n = cur - 8
+            if airVisited[n] == 0 && tsdfValues[n] >= 0.0 { airVisited[n] = 1; queue.append(UInt32(n)) }
+        } else {
+            let bc = activeBlocks[bIdx]
+            tryVisitGlobal(bc.x * 8 + lx, bc.y * 8 - 1, bc.z * 8 + lz)
+        }
+        if ly < 7 {
+            let n = cur + 8
+            if airVisited[n] == 0 && tsdfValues[n] >= 0.0 { airVisited[n] = 1; queue.append(UInt32(n)) }
+        } else {
+            let bc = activeBlocks[bIdx]
+            tryVisitGlobal(bc.x * 8 + lx, bc.y * 8 + 8, bc.z * 8 + lz)
+        }
+        if lz > 0 {
+            let n = cur - 64
+            if airVisited[n] == 0 && tsdfValues[n] >= 0.0 { airVisited[n] = 1; queue.append(UInt32(n)) }
+        } else {
+            let bc = activeBlocks[bIdx]
+            tryVisitGlobal(bc.x * 8 + lx, bc.y * 8 + ly, bc.z * 8 - 1)
+        }
+        if lz < 7 {
+            let n = cur + 64
+            if airVisited[n] == 0 && tsdfValues[n] >= 0.0 { airVisited[n] = 1; queue.append(UInt32(n)) }
+        } else {
+            let bc = activeBlocks[bIdx]
+            tryVisitGlobal(bc.x * 8 + lx, bc.y * 8 + ly, bc.z * 8 + 8)
+        }
+    }
+
+    // Flip any unreachable enclosed internal air micro-cavity voxel to -0.25f
+    var filledCavities = 0
+    for idx in 0..<activeVoxelCount {
+        if tsdfValues[idx] >= 0.0 && airVisited[idx] == 0 {
+            tsdfValues[idx] = -0.25
+            filledCavities += 1
+        }
+    }
+
+    // Step 3: 1 final despike pass if enclosed cavities were sealed (ensures zero leftover singletons)
+    if filledCavities > 0 {
+        runDespikePass(src: tsdfValues, dst: scratchValues)
+        for idx in 0..<activeVoxelCount {
+            tsdfValues[idx] = scratchValues[idx]
+        }
+    }
+}
+
 /// Extract a guaranteed watertight, outward-oriented mesh over only active sparse TSDF blocks
 /// using block-level zero-crossing pre-skip + face-consistent MSS Marching Cubes + signed-volume void removal.
 func extractDualContouringMesh(volume: SparseTSDFVolume, qefLambda: Float = 0.08) -> IndexedMesh {
@@ -504,6 +766,15 @@ func extractDualContouringMesh(volume: SparseTSDFVolume, qefLambda: Float = 0.08
     let nx = volume.nx
     let ny = volume.ny
     let nz = volume.nz
+    let maxAxisDim = 1 << 20
+    guard nx < maxAxisDim && ny < maxAxisDim && nz < maxAxisDim else {
+        return IndexedMesh(
+            vertices: [],
+            triangles: [],
+            boundsMin: SIMD3<Float>(0, 0, 0),
+            boundsMax: SIMD3<Float>(0, 0, 0)
+        )
+    }
     let bxCount = volume.bxCount
     let byCount = volume.byCount
     let bzCount = volume.bzCount
@@ -792,6 +1063,15 @@ func extractVisualHullPreviewMesh(
     ny: Int,
     nz: Int
 ) -> IndexedMesh {
+    let maxAxisDim = 1 << 20
+    guard nx < maxAxisDim && ny < maxAxisDim && nz < maxAxisDim else {
+        return IndexedMesh(
+            vertices: [],
+            triangles: [],
+            boundsMin: SIMD3<Float>(0, 0, 0),
+            boundsMax: SIMD3<Float>(0, 0, 0)
+        )
+    }
     @inline(__always)
     func sampleVal(_ x: Int, _ y: Int, _ z: Int) -> Float {
         if x <= 0 || y <= 0 || z <= 0 || x >= nx - 1 || y >= ny - 1 || z >= nz - 1 {

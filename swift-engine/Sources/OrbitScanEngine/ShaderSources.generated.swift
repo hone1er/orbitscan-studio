@@ -3,7 +3,7 @@
 import Foundation
 
 enum OrbitScanEmbeddedShaders {
-    static let shaderTreeSHA256: String = "f632598882d80d1916de08608d9c4ab850f6408fa696297ceea614ce8596e4b7"
+    static let shaderTreeSHA256: String = "2af5e0fed540ef33023324061a56aea48965533ad0fc760dfeca0c98e8d045cd"
     static let sources: [String: String] = [
         "Sources/OrbitScanEngine/Shaders/PatchMatchMVS.metal": #"""
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -25,7 +25,7 @@ struct PMView {
     uint depthWidth;
     uint depthHeight;
     uint hasDepth;
-    uint pad0;
+    uint mvsOffset;    // offset in flat float32 MVS depth/conf buffers
     uint pad1;
     uint pad2;
 };
@@ -35,7 +35,7 @@ struct PMParams {
     uint4 hullDimsAndRef;      // xyz = hullDims, w = refViewIndex
     uint4 neighborIndices;     // 4 neighbor view indices
     uint4 configU;             // x = neighborCount, y = sweepSteps, z = hasAnyMask, w = pad
-    float4 configF;            // x = lidarBandMm, y = minZncc, z = pad, w = pad
+    float4 configF;            // x = lidarBandMm, y = minZncc, z = consistencyTolMm, w = pad
 };
 
 inline float pmSampleGrayBilinear(device const uchar* images, uint offset, uint w, uint h, float u, float v) {
@@ -752,6 +752,88 @@ kernel void mvs_median_filter_depth(
     } else {
         outDepth[idx] = med;
         outConf[idx] = c0;
+    }
+}
+
+/// Multi-view 3D geometric consistency filter for pure-MVS depth maps:
+/// unprojects each pixel's depth into 3D, projects into up to 4 neighbor views, and zeros out
+/// hallucinations that fail 3D depth agreement within `tolMm = max(1.5, voxelSizeMm * 5.0)`.
+kernel void mvs_geometric_consistency(
+    device const PMView* views [[buffer(0)]],
+    device const float* allInDepth [[buffer(1)]],
+    device const float* allInConf [[buffer(2)]],
+    device float* outDepth [[buffer(3)]],
+    device float* outConf [[buffer(4)]],
+    constant PMParams& params [[buffer(5)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    PMView refCam = views[params.hullDimsAndRef.w];
+    if (gid.x >= refCam.width || gid.y >= refCam.height) {
+        return;
+    }
+    uint localIdx = gid.y * refCam.width + gid.x;
+    uint refGlobalIdx = refCam.mvsOffset + localIdx;
+    float d = allInDepth[refGlobalIdx];
+    float c0 = allInConf[refGlobalIdx];
+    if (!isfinite(d) || !isfinite(c0) || d <= 1.0f || c0 <= 0.0f) {
+        outDepth[localIdx] = 0.0f;
+        outConf[localIdx] = 0.0f;
+        return;
+    }
+
+    uint neighborCount = min(params.configU.x, 4u);
+    if (neighborCount == 0u) {
+        outDepth[localIdx] = d;
+        outConf[localIdx] = c0;
+        return;
+    }
+
+    // Unproject (gid.x, gid.y, d) from refCam into world coordinates
+    float rx = (float(gid.x) - refCam.k.z) / refCam.k.x;
+    float ry = (float(gid.y) - refCam.k.w) / refCam.k.y;
+    float3 pc = float3(rx * d, ry * d, d);
+    float3 dp = pc - float3(refCam.r0.w, refCam.r1.w, refCam.r2.w);
+    float3 pw = float3(
+        refCam.r0.x * dp.x + refCam.r1.x * dp.y + refCam.r2.x * dp.z,
+        refCam.r0.y * dp.x + refCam.r1.y * dp.y + refCam.r2.y * dp.z,
+        refCam.r0.z * dp.x + refCam.r1.z * dp.y + refCam.r2.z * dp.z
+    );
+
+    float tolMm = max(params.configF.z, 1.5f);
+    uint agreeCount = 0u;
+    for (uint ni = 0u; ni < neighborCount; ++ni) {
+        PMView srcCam = views[params.neighborIndices[ni]];
+        float sxc = dot(srcCam.r0.xyz, pw) + srcCam.r0.w;
+        float syc = dot(srcCam.r1.xyz, pw) + srcCam.r1.w;
+        float szc = dot(srcCam.r2.xyz, pw) + srcCam.r2.w;
+        if (szc <= 1e-3f) {
+            continue;
+        }
+        float su = srcCam.k.x * (sxc / szc) + srcCam.k.z;
+        float sv = srcCam.k.y * (syc / szc) + srcCam.k.w;
+        int nx = int(floor(su + 0.5f));
+        int ny = int(floor(sv + 0.5f));
+        if (nx < 0 || nx >= int(srcCam.width) || ny < 0 || ny >= int(srcCam.height)) {
+            continue;
+        }
+        uint nbrIdx = srcCam.mvsOffset + uint(ny) * srcCam.width + uint(nx);
+        float dNbr = allInDepth[nbrIdx];
+        float cNbr = allInConf[nbrIdx];
+        if (isfinite(dNbr) && isfinite(cNbr) && dNbr > 1.0f && cNbr > 0.0f && abs(dNbr - szc) <= tolMm) {
+            agreeCount++;
+        }
+    }
+
+    bool keep = (agreeCount >= 1u);
+    if (neighborCount >= 3u && c0 < 0.70f && agreeCount < 2u) {
+        keep = false;
+    }
+    if (keep) {
+        outDepth[localIdx] = d;
+        outConf[localIdx] = (agreeCount >= 2u) ? min(1.0f, max(c0, 0.55f)) : c0;
+    } else {
+        outDepth[localIdx] = 0.0f;
+        outConf[localIdx] = 0.0f;
     }
 }
 

@@ -1047,3 +1047,84 @@ def test_hypermesh_no_z_cone_cap_and_clean_genus_with_noisy_depth(tmp_path: Path
         assert abs(z_top_err) < 0.50, f"{mode_name}: Z-cone cap not carved (z_top_err={z_top_err:+.3f} mm)"
         assert med_err < 0.20, f"{mode_name}: median surface error too high ({med_err:.4f} mm)"
         assert stl_mb < 15.0, f"{mode_name}: STL unexpectedly bloated ({stl_mb:.2f} MB)"
+
+
+def test_hypermesh_turntable_z0_clamp_and_negative_z_preservation(tmp_path: Path) -> None:
+    """Verify turntable scans with bounds_mm.min.z = -5.0 clamp to Z >= 0 while below-platter scans keep Z < 0."""
+    engine = _require_hypermesh_engine()
+
+    # Case A: Single-pass turntable scan (all cameras z > 0) with legacy bounds_mm.min.z = -5.0
+    in_tt = tmp_path / "in_turntable"
+    out_tt = tmp_path / "out_turntable"
+    in_tt.mkdir()
+    hb_min = np.array([-22.0, -16.0, 0.0], dtype=np.float64)
+    hb_max = np.array([22.0, 16.0, 12.0], dtype=np.float64)
+    poses_tt = _render_holed_block_dataset(
+        in_tt, hb_min, hb_max, hole_radius_mm=6.0, include_noisy_depth=True, depth_noise_sigma_mm=2.0
+    )
+    # Explicitly inject legacy -5.0 mm Z lower bound (mirrors pre-2A.6 blender_render.py / hypermesh_poses.py)
+    manifest = json.loads(poses_tt.read_text(encoding="utf-8"))
+    manifest["bounds_mm"]["min"][2] = -5.0
+    poses_tt.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    proc_tt = subprocess.run(
+        [
+            str(engine), "--engine", "hypermesh",
+            "--input-dir", str(in_tt), "--output-dir", str(out_tt),
+            "--poses-json", str(poses_tt), "--voxel-size-mm", "0.35",
+        ],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc_tt.returncode == 0, f"Turntable Z>=0 test failed:\n{proc_tt.stdout}\n{proc_tt.stderr}"
+    events_tt = _parse_json_lines(proc_tt.stdout)
+    notices_tt = [e.get("message", "") for e in events_tt if e.get("event") == "notice"]
+    assert any("clamping bounds_mm.min.z" in msg for msg in notices_tt), f"Expected Z>=0 clamp notice: {notices_tt}"
+
+    done_tt = [e for e in events_tt if e.get("event") == "completed"][-1]
+    mesh_tt = trimesh.load(done_tt["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh_tt, trimesh.Trimesh)
+    assert mesh_tt.is_watertight and mesh_tt.is_winding_consistent
+    assert len(mesh_tt.split()) == 1
+    genus_tt = (2 - int(mesh_tt.euler_number)) // 2
+    z_min_tt = float(mesh_tt.bounds[0, 2])
+    z_max_tt = float(mesh_tt.bounds[1, 2])
+    print(
+        f"\n[HyperMesh Turntable Z>=0 Clamp + 2.0mm Noisy Despike] "
+        f"z=[{z_min_tt:.3f}, {z_max_tt:.3f}] genus={genus_tt} tris={len(mesh_tt.faces)} "
+        f"timings={done_tt['stage_timings_ms']}"
+    )
+    # No -5.0 mm underground pedestal slab!
+    assert z_min_tt >= -0.45, f"Underground slab below Z=0 was not clamped: z_min={z_min_tt:.3f} mm"
+    assert abs(z_max_tt - 12.0) < 0.50, f"Top Z error too high: {z_max_tt:.3f} mm"
+    assert genus_tt == 1, f"Expected exact genus=1 after flood-fill + 1-voxel despike under 2.0mm noise, got {genus_tt}"
+
+    # Case B: Dual-pass / below-platter scan (cameras include z < 0) spanning z = -8..+8 mm
+    in_neg = tmp_path / "in_below_platter"
+    out_neg = tmp_path / "out_below_platter"
+    in_neg.mkdir()
+    neg_min = np.array([-16.0, -12.0, -8.0], dtype=np.float64)
+    neg_max = np.array([16.0, 12.0, 8.0], dtype=np.float64)
+    poses_neg = _render_box_dataset(in_neg, neg_min, neg_max, width=320, height=240, n_views=24, include_depth=True)
+
+    proc_neg = subprocess.run(
+        [
+            str(engine), "--engine", "hypermesh",
+            "--input-dir", str(in_neg), "--output-dir", str(out_neg),
+            "--poses-json", str(poses_neg), "--voxel-size-mm", "0.45",
+        ],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc_neg.returncode == 0, f"Below-platter test failed:\n{proc_neg.stdout}\n{proc_neg.stderr}"
+    events_neg = _parse_json_lines(proc_neg.stdout)
+    notices_neg = [e.get("message", "") for e in events_neg if e.get("event") == "notice"]
+    assert not any("clamping bounds_mm.min.z" in msg for msg in notices_neg), (
+        f"Unexpected Z>=0 clamp when cameras look from z < 0: {notices_neg}"
+    )
+    done_neg = [e for e in events_neg if e.get("event") == "completed"][-1]
+    mesh_neg = trimesh.load(done_neg["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh_neg, trimesh.Trimesh)
+    assert mesh_neg.is_watertight and mesh_neg.is_winding_consistent
+    assert float(mesh_neg.bounds[0, 2]) <= -7.2, (
+        f"Negative Z geometry was truncated for below-platter scan: z_min={mesh_neg.bounds[0, 2]:.3f} mm"
+    )
+    assert (2 - int(mesh_neg.euler_number)) // 2 == 0
