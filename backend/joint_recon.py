@@ -285,11 +285,11 @@ async def execute_joint_engine(
     if dim_val > 0:
         cmd.extend(["--max-image-dim", str(dim_val)])
     use_cad_fast = (
-        bool(cad_fast)
+        bool(cad_fast) and not bool(export_usdz) and _engine_binary_supports_flag(engine_bin_path, "--cad-fast")
         if cad_fast is not None
-        else (not bool(export_usdz) and _engine_binary_supports_flag(engine_bin_path, "--cad-fast"))
+        else False
     )
-    if use_cad_fast and not bool(export_usdz):
+    if use_cad_fast:
         cmd.append("--cad-fast")
     if export_usdz:
         cmd.append("--export-usdz")

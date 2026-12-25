@@ -281,36 +281,45 @@ def test_joint_recon_passes_max_image_dim_and_cad_fast_flags(
 
     monkeypatch.setattr(joint_recon.process_launcher, "run_async_cmd", _fake_run_async_cmd)
 
-    # 1. Lightweight test stub binary -> default max_image_dim=2048 and --cad-fast enabled when export_usdz=False
+    # 1. Default (cad_fast=None): --max-image-dim 2048 passed, --cad-fast is default OFF
     stub_bin = tmp_path / "orbitscan-engine"
     stub_bin.write_text("#!/bin/sh\n", encoding="utf-8")
     res1 = asyncio.run(joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", stub_bin))
     assert "--max-image-dim" in captured_cmds[-1]
     assert captured_cmds[-1][captured_cmds[-1].index("--max-image-dim") + 1] == "2048"
-    assert "--cad-fast" in captured_cmds[-1]
+    assert "--cad-fast" not in captured_cmds[-1]
     assert "--export-usdz" not in captured_cmds[-1]
-    assert res1["cad_fast"] is True
+    assert res1["cad_fast"] is False
 
-    # 2. export_usdz=True -> disables --cad-fast and adds --export-usdz
+    # 2. Explicit cad_fast=True with export_usdz=False -> enables --cad-fast
+    res_opt = asyncio.run(
+        joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", stub_bin, cad_fast=True)
+    )
+    assert "--cad-fast" in captured_cmds[-1]
+    assert res_opt["cad_fast"] is True
+
+    # 3. export_usdz=True -> disables --cad-fast even if cad_fast=True and adds --export-usdz
     res2 = asyncio.run(
-        joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", stub_bin, max_image_dim=1600, export_usdz=True)
+        joint_recon.execute_joint_engine(
+            pooled, out_dir, True, "medium", stub_bin, max_image_dim=1600, export_usdz=True, cad_fast=True
+        )
     )
     assert captured_cmds[-1][captured_cmds[-1].index("--max-image-dim") + 1] == "1600"
     assert "--cad-fast" not in captured_cmds[-1]
     assert "--export-usdz" in captured_cmds[-1]
     assert res2["cad_fast"] is False
 
-    # 3. Older compiled Mach-O binary lacking --cad-fast string -> safely omits --cad-fast
+    # 4. Older compiled Mach-O binary lacking --cad-fast string -> safely omits --cad-fast even with cad_fast=True
     old_macho = tmp_path / "old_engine"
     old_macho.write_bytes(b"\xcf\xfa\xed\xfe" + b"orbitscan-engine --detail --max-image-dim")
-    res3 = asyncio.run(joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", old_macho))
+    res3 = asyncio.run(joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", old_macho, cad_fast=True))
     assert "--cad-fast" not in captured_cmds[-1]
     assert res3["cad_fast"] is False
 
-    # 4. New compiled Mach-O binary containing --cad-fast -> passes --cad-fast
+    # 5. New compiled Mach-O binary containing --cad-fast with explicit cad_fast=True -> passes --cad-fast
     new_macho = tmp_path / "new_engine"
     new_macho.write_bytes(b"\xcf\xfa\xed\xfe" + b"orbitscan-engine --detail --max-image-dim --cad-fast")
-    res4 = asyncio.run(joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", new_macho))
+    res4 = asyncio.run(joint_recon.execute_joint_engine(pooled, out_dir, True, "medium", new_macho, cad_fast=True))
     assert "--cad-fast" in captured_cmds[-1]
     assert res4["cad_fast"] is True
 
