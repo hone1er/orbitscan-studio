@@ -14,6 +14,7 @@ import json
 import math
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -123,14 +124,14 @@ def _apply_safe_debris_and_trim(
 
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
     _reject_symlink_path(tmp, label="temp json")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(tmp, path)
 
 
 def _atomic_export_stl(mesh: trimesh.Trimesh, path: Path) -> None:
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.stl")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.stl")
     _reject_symlink_path(tmp, label="temp stl")
     mesh.export(str(tmp), file_type="stl")
     os.replace(tmp, path)

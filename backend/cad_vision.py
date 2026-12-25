@@ -191,14 +191,24 @@ def render_scan_vs_cad(
 
     The CAD is drawn exactly where the script put it, so a part built backwards or on its side looks wrong.
     """
-    scan = load_in_build_frame(scan_path)
+    safe_out = _ensure_safe_output_png(out_png)
+    raw_scan = _load_trimesh(scan_path)
+    tf, _ = compute_canonical_build_transform(raw_scan)
+    scan = raw_scan.copy()
+    scan.apply_transform(tf)
     cad = _load_trimesh(cad_path)
+
+    scan_p = Path(scan_path).expanduser()
+    cad_p = Path(cad_path).expanduser()
+    scan_in_build_frame = bool(np.allclose(tf, np.eye(4, dtype=np.float64), atol=1e-2))
+    sidecar_scan = scan_path if (scan_in_build_frame and not scan_p.is_symlink()) else None
+    sidecar_cad = cad_path if not cad_p.is_symlink() else None
     return render_scan_vs_cad_6x3(
         scan,
         cad,
-        out_png,
-        scan_path=scan_path,
-        cad_path=cad_path,
+        safe_out,
+        scan_path=sidecar_scan,
+        cad_path=sidecar_cad,
         write_camera_sidecar=write_camera_sidecar,
     )
 

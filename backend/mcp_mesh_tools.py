@@ -1643,15 +1643,20 @@ def compare_cad_to_scan(
     cad_n_eval = cad_fn[cad_eval_fidx]
     nearest_scan_n = scan_fn[scan_fidx[nearest_scan_idx]]
     normal_dots = np.einsum("ij,ij->i", cad_n_eval, nearest_scan_n)
-    matched_cad_mask = normal_dots >= 0.5
+    signed_outward = np.einsum("ij,ij->i", cad_eval_pts - scan_pts[nearest_scan_idx], nearest_scan_n)
+    aligned_cad_mask = normal_dots >= 0.5
     opposite_cad_mask = normal_dots <= -0.35
+    # Exclude only unobserved interior cavity walls (opposite normal OR non-aligned face strictly behind
+    # the observed outer scan surface); keep proud vertical ribs/fins and angled outer protrusions graded!
+    unobserved_interior_mask = opposite_cad_mask | ((~aligned_cad_mask) & (signed_outward < -0.5 * max(1.0, eff_scale)))
+    matched_cad_mask = ~unobserved_interior_mask
     unobserved_interior_fraction = (
-        float(np.mean(opposite_cad_mask)) if not bool(scan.is_watertight) else 0.0
+        float(np.mean(unobserved_interior_mask)) if not bool(scan.is_watertight) else 0.0
     )
     single_sided_scan_detected = (
         (not bool(scan.is_watertight))
         and (unobserved_interior_fraction >= 0.12)
-        and (int(np.sum(matched_cad_mask)) >= max(200, int(0.25 * len(cad_eval_pts))))
+        and (int(np.sum(aligned_cad_mask)) >= max(200, int(0.25 * len(cad_eval_pts))))
     )
     d_c2s_observed = d_c2s[matched_cad_mask] if np.any(matched_cad_mask) else d_c2s
     obs_dists = np.concatenate([d_c2s_observed, d_s2c])
@@ -1711,8 +1716,13 @@ def compare_cad_to_scan(
             raw_max = z.get("max_xyz")
             if raw_min is None or raw_max is None or len(raw_min) != 3 or len(raw_max) != 3:
                 continue
-            lo = np.asarray(raw_min, dtype=np.float64)
-            hi = np.asarray(raw_max, dtype=np.float64)
+            if any(isinstance(v, bool) for v in raw_min) or any(isinstance(v, bool) for v in raw_max):
+                continue
+            try:
+                lo = np.asarray(raw_min, dtype=np.float64)
+                hi = np.asarray(raw_max, dtype=np.float64)
+            except (TypeError, ValueError):
+                continue
             if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
                 continue
             parsed_zones.append((np.minimum(lo, hi), np.maximum(lo, hi)))
@@ -2097,9 +2107,15 @@ def render_comparison_views(
             pass
 
     if out_png:
-        png_path = Path(out_png).expanduser().resolve()
+        raw_out = Path(out_png).expanduser()
+        if raw_out.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked output PNG: {raw_out.name}")
+        png_path = raw_out.resolve()
     else:
-        png_path = Path(scan_path).expanduser().resolve().parent / "comparison_views.png"
+        raw_default = Path(scan_path).expanduser().resolve().parent / "comparison_views.png"
+        if raw_default.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked output PNG: {raw_default.name}")
+        png_path = raw_default
     png_path.parent.mkdir(parents=True, exist_ok=True)
 
     width, height = 1200, 900
@@ -2129,14 +2145,22 @@ def render_comparison_views(
     g_center = (bmin + bmax) * 0.5
     g_scale = float(np.linalg.norm(bmax - bmin))
 
-    # 4 orthographic view rotation matrices (rows: screen X, screen Y, view depth Z)
-    iso_yaw = math.radians(-38.0)
-    iso_pitch = math.radians(28.0)
-    cy, sy = math.cos(iso_yaw), math.sin(iso_yaw)
-    cp, sp = math.cos(iso_pitch), math.sin(iso_pitch)
-    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
-    rx = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
-    iso_rot = rx @ rz
+    # 4 orthographic view rotation matrices (rows: screen right, screen up, toward viewer)
+    # Constructed with right-handed Z-up basis matching meshkit.render_judge._camera_basis(eye, target)
+    iso_az = math.radians(38.0)
+    iso_el = math.radians(28.0)
+    iso_toward = np.array([
+        math.cos(iso_el) * math.sin(iso_az),
+        -math.cos(iso_el) * math.cos(iso_az),
+        math.sin(iso_el),
+    ], dtype=np.float64)
+    iso_toward /= np.linalg.norm(iso_toward)
+    iso_fwd = -iso_toward
+    iso_right = np.cross(iso_fwd, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+    iso_right /= np.linalg.norm(iso_right)
+    iso_up = np.cross(iso_right, iso_fwd)
+    iso_up /= np.linalg.norm(iso_up)
+    iso_rot = np.vstack([iso_right, iso_up, iso_toward])
 
     views = [
         ("Top (XY)", np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), (12, 54, 594, 468)),
@@ -2187,40 +2211,57 @@ def render_comparison_views(
     camera_sidecar_path: Optional[str] = None
     if write_camera_sidecar and abs(eff_scale - 1.0) <= 1e-4:
         try:
-            try:
-                from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
-            except ImportError:
-                _mk_src = Path(__file__).resolve().parent.parent / "tools" / "meshkit" / "src"
-                if _mk_src.is_dir() and str(_mk_src) not in sys.path:
-                    sys.path.insert(0, str(_mk_src))
-                from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
+            from meshkit.sheet_camera import sidecar_path as _sidecar_path
+            from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
+        except ImportError:
+            _mk_src = Path(__file__).resolve().parent.parent / "tools" / "meshkit" / "src"
+            if _mk_src.is_dir() and str(_mk_src) not in sys.path:
+                sys.path.insert(0, str(_mk_src))
+            from meshkit.sheet_camera import sidecar_path as _sidecar_path
+            from meshkit.sheet_camera import write_sidecar as _write_sheet_sidecar
 
-            meshes_map: Dict[str, Any] = {"scan": str(Path(scan_path).expanduser().resolve())}
-            shows = ["scan"]
+        sc_p = _sidecar_path(png_path)
+        if sc_p.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked camera sidecar: {sc_p.name}")
+
+        try:
+            meshes_map: Dict[str, Any] = {}
+            shows: List[str] = []
+            raw_sp = Path(scan_path).expanduser()
+            if not raw_sp.is_symlink():
+                sp_res = raw_sp.resolve()
+                if sp_res.is_file():
+                    meshes_map["scan"] = str(sp_res)
+                    shows.append("scan")
             if cad_path and np.allclose(cad_tf_used, np.eye(4, dtype=np.float64), atol=1e-2):
-                meshes_map["cad"] = str(Path(cad_path).expanduser().resolve())
-                shows = ["scan", "cad"]
+                raw_cp = Path(cad_path).expanduser()
+                if not raw_cp.is_symlink():
+                    cp_res = raw_cp.resolve()
+                    if cp_res.is_file():
+                        meshes_map["cad"] = str(cp_res)
+                        shows.append("cad")
 
-            cam_dist = max(g_scale, 1.0) * 3.0
-            sidecar_panels: List[Dict[str, Any]] = []
-            for label, rot, box in views:
-                inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
-                iw = max(1, inner[2] - inner[0])
-                ih = max(1, inner[3] - inner[1])
-                px_scale = min(iw, ih) * 0.80 / max(g_scale, 1e-3)
-                ortho_scale = float(max(iw, ih) / max(px_scale, 1e-9))
-                eye = g_center + cam_dist * np.asarray(rot[2], dtype=np.float64)
-                sidecar_panels.append({
-                    "name": label,
-                    "box": [int(inner[0]), int(inner[1]), int(inner[2]), int(inner[3])],
-                    "eye": eye.tolist(),
-                    "target": g_center.tolist(),
-                    "ortho_scale": ortho_scale,
-                    "shows": list(shows),
-                })
-            written = _write_sheet_sidecar(png_path, (width, height), meshes_map, sidecar_panels)
-            if written is not None:
-                camera_sidecar_path = str(written)
+            if meshes_map:
+                cam_dist = max(g_scale, 1.0) * 3.0
+                sidecar_panels: List[Dict[str, Any]] = []
+                for label, rot, box in views:
+                    inner = (box[0] + 12, box[1] + 28, box[2] - 12, box[3] - 12)
+                    iw = max(1, inner[2] - inner[0])
+                    ih = max(1, inner[3] - inner[1])
+                    px_scale = min(iw, ih) * 0.80 / max(g_scale, 1e-3)
+                    ortho_scale = float(max(iw, ih) / max(px_scale, 1e-9))
+                    eye = g_center + cam_dist * np.asarray(rot[2], dtype=np.float64)
+                    sidecar_panels.append({
+                        "name": label,
+                        "box": [int(inner[0]), int(inner[1]), int(inner[2]), int(inner[3])],
+                        "eye": eye.tolist(),
+                        "target": g_center.tolist(),
+                        "ortho_scale": ortho_scale,
+                        "shows": list(shows),
+                    })
+                written = _write_sheet_sidecar(png_path, (width, height), meshes_map, sidecar_panels)
+                if written is not None:
+                    camera_sidecar_path = str(written)
         except Exception:
             camera_sidecar_path = None
 

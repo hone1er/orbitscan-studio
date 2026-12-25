@@ -268,6 +268,104 @@ def test_camera_sidecar_roundtrip_unprojection_4view_and_6x3(tmp_path: Path) -> 
     render_scan_vs_cad_6x3(box, box, out_noside, scan_path=scan_stl, cad_path=cad_stl, write_camera_sidecar=False)
     assert not sidecar_path(out_noside).exists()
 
+    # C) Off-center Isometric 3D unprojection (verifies zero 180 deg axis flip!)
+    from meshkit.render_judge import _camera_basis
+
+    iso_panel = next(p for p in cam_data["panels"] if p["name"] == "Isometric 3D")
+    ix0, iy0, ix1, iy1 = iso_panel["box"]
+    iw, ih = ix1 - ix0, iy1 - iy0
+    g_center = np.array([0.0, 0.0, 10.0], dtype=np.float64)
+    g_scale = float(np.linalg.norm([60.0, 40.0, 20.0]))
+    px_scale_iso = min(iw, ih) * 0.80 / g_scale
+    _, iso_right, iso_up, _ = _camera_basis(iso_panel["eye"], iso_panel["target"])
+    target_iso_3d = np.array([15.0, -8.0, 20.0], dtype=np.float64)
+    rel_iso = target_iso_3d - g_center
+    iso_px = int(round((ix0 + ix1) * 0.5 + float(rel_iso @ iso_right) * px_scale_iso))
+    iso_py = int(round((iy0 + iy1) * 0.5 - float(rel_iso @ iso_up) * px_scale_iso))
+
+    img_iso = cv2.imread(str(out_4v))
+    assert img_iso is not None
+    cv2.circle(img_iso, (iso_px, iso_py), 12, (0, 0, 255), thickness=4)
+    marked_iso = tmp_path / "comparison_views_iso_marked.png"
+    cv2.imwrite(str(marked_iso), img_iso)
+    mk_iso = photo_markups(str(marked_iso), sheet_png=str(out_4v), base_image_path=str(out_4v))
+    assert len(mk_iso["callouts"]) >= 1
+    loc_iso = mk_iso["callouts"][0].get("location")
+    assert loc_iso is not None and loc_iso["panel"] == "Isometric 3D"
+    pt_iso = np.asarray(loc_iso["point"], dtype=np.float64)
+    assert float(np.linalg.norm(pt_iso - target_iso_3d)) < 1.5
+
+    # D) Off-center Bottom view unprojection in 6x3 sheet (verifies zero 180 deg axis flip!)
+    bot_panel = next(p for p in cam_6x3["panels"] if p["name"] == "scan_bottom")
+    bx0, by0, bx1, by1 = bot_panel["box"]
+    bw, bh = bx1 - bx0, by1 - by0
+    size_6x3 = 60.0 * 1.05
+    px_scale_bot = min(bw, bh) * 0.80 / size_6x3
+    _, bot_right, bot_up, _ = _camera_basis(bot_panel["eye"], bot_panel["target"])
+    target_bot_3d = np.array([-14.0, 9.0, 0.0], dtype=np.float64)
+    rel_bot = target_bot_3d - g_center
+    bot_px = int(round((bx0 + bx1) * 0.5 + float(rel_bot @ bot_right) * px_scale_bot))
+    bot_py = int(round((by0 + by1) * 0.5 - float(rel_bot @ bot_up) * px_scale_bot))
+
+    img_bot = cv2.imread(str(out_6x3))
+    assert img_bot is not None
+    cv2.circle(img_bot, (bot_px, bot_py), 12, (0, 0, 255), thickness=4)
+    marked_bot = tmp_path / "scan_vs_cad_bot_marked.png"
+    cv2.imwrite(str(marked_bot), img_bot)
+    mk_bot = photo_markups(str(marked_bot), sheet_png=str(out_6x3), base_image_path=str(out_6x3))
+    assert len(mk_bot["callouts"]) >= 1
+    loc_bot = mk_bot["callouts"][0].get("location")
+    assert loc_bot is not None and loc_bot["panel"] == "scan_bottom"
+    pt_bot = np.asarray(loc_bot["point"], dtype=np.float64)
+    assert float(np.linalg.norm(pt_bot - target_bot_3d)) < 1.5
+
+    # E) Raw un-canonicalized scan (rotated/shifted) omits raw scan from .camera.json meshes
+    raw_shifted = box.copy()
+    raw_shifted.apply_transform(_rotation_z(33.0))
+    raw_shifted.apply_translation([45.0, -22.0, 12.0])
+    raw_scan_stl = tmp_path / "raw_unaligned.stl"
+    raw_shifted.export(str(raw_scan_stl))
+    out_raw = tmp_path / "raw_6x3.png"
+    render_scan_vs_cad(raw_scan_stl, cad_stl, out_raw)
+    raw_cam = json.loads(sidecar_path(out_raw).read_text(encoding="utf-8"))
+    assert "scan" not in raw_cam["meshes"]
+    assert "cad" in raw_cam["meshes"]
+
+
+def test_camera_sidecar_and_render_reject_symlinks(tmp_path: Path) -> None:
+    """render_comparison_views, render_scan_vs_cad_6x3, and render_scan_vs_cad refuse symlinked outputs/sidecars."""
+    from meshkit.sheet_camera import sidecar_path
+
+    box = trimesh.creation.box(extents=[40.0, 30.0, 20.0])
+    box.apply_translation([0.0, 0.0, 10.0])
+    scan_stl = tmp_path / "scan.stl"
+    cad_stl = tmp_path / "cad.stl"
+    box.export(str(scan_stl))
+    box.export(str(cad_stl))
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+
+    # Symlinked output PNG
+    sym_png = tmp_path / "sym_out.png"
+    sym_png.symlink_to(victim)
+    with pytest.raises(ValueError, match="symlink"):
+        render_comparison_views(str(scan_stl), str(cad_stl), str(sym_png))
+    with pytest.raises(ValueError, match="symlink"):
+        render_scan_vs_cad_6x3(box, box, sym_png, scan_path=scan_stl, cad_path=cad_stl)
+    with pytest.raises(ValueError):
+        render_scan_vs_cad(scan_stl, cad_stl, sym_png)
+
+    # Symlinked camera sidecar path
+    ok_png = tmp_path / "ok_out.png"
+    sym_sidecar = sidecar_path(ok_png)
+    sym_sidecar.symlink_to(victim)
+    with pytest.raises(ValueError, match="symlink"):
+        render_comparison_views(str(scan_stl), str(cad_stl), str(ok_png))
+    with pytest.raises(ValueError, match="symlink"):
+        render_scan_vs_cad_6x3(box, box, ok_png, scan_path=scan_stl, cad_path=cad_stl)
+    assert victim.read_text(encoding="utf-8") == "keep"
+
 
 # ---------------------------------------------------------------------------
 # 3. Single-Sided / Hollow-Shell Grading Split
@@ -301,6 +399,17 @@ def test_compare_cad_to_scan_single_sided_hollow_shell_passes_without_hiding_def
     bad_res = compare_cad_to_scan(str(scan_path), str(bad_cad_path), align_icp=False, sample_count=6000)
     assert bad_res["grade"] == "FAIL"
     assert bad_res["max_mm"] >= 5.0
+
+    # Also verify a tall perpendicular vertical fin (faces orthogonal to top +Z scan) is STILL graded and caught!
+    fin = trimesh.creation.box(extents=[2.0, 24.0, 10.0])
+    fin.apply_translation([0.0, 0.0, 24.0 + 5.0])
+    fin_cad = trimesh.util.concatenate([cad_hollow, fin])
+    fin_cad_path = tmp_path / "fin_hollow_cad.stl"
+    fin_cad.export(str(fin_cad_path))
+
+    fin_res = compare_cad_to_scan(str(scan_path), str(fin_cad_path), align_icp=False, sample_count=6000)
+    assert fin_res["grade"] == "FAIL"
+    assert fin_res["max_mm"] >= 8.0
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +556,20 @@ def test_compare_cad_to_scan_edit_zones_measures_outside_preservation(tmp_path: 
     assert res["outside_edit_zones_p99_mm"] < 0.25
     assert res["outside_edit_zones_max_mm"] is not None
     assert res["outside_edit_zones_max_mm"] < 0.5
+
+    # Malformed edit_zones (booleans / strings) are ignored safely without crashing
+    res_malformed = compare_cad_to_scan(
+        str(scan_path),
+        str(cad_path),
+        align_icp=False,
+        sample_count=2000,
+        edit_zones=[
+            {"min_xyz": [True, 0.0, 0.0], "max_xyz": [10.0, 10.0, 10.0]},
+            {"min_xyz": ["bad", 0.0, 0.0], "max_xyz": [10.0, 10.0, 10.0]},
+        ],
+    )
+    assert res_malformed["outside_edit_zones_sample_count"] is not None
+    assert res_malformed["outside_edit_zones_max_mm"] >= 5.0
 
 
 # ---------------------------------------------------------------------------
