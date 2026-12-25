@@ -401,3 +401,55 @@ def test_rig_kinematics_solve_thresholds_and_fingerprint_invalidation() -> None:
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "focus_position": 0.85}) is False
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "focus_position": None}) is False
     assert rig_kinematics.is_calibration_compatible(cal_fail, dict(fp)) is False
+
+
+def test_security_symlink_and_size_caps_and_input_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Symlink and oversized files are rejected in pose-direct Sim(3) & joint_recon; PS guards inputs."""
+    # 1. rk_poses_path symlink rejected; >16 MB poses file rejected without read_text()
+    real_poses = tmp_path / "real_poses.json"
+    real_poses.write_text('{"poses": []}', encoding="utf-8")
+    link_poses = tmp_path / "link_poses.json"
+    link_poses.symlink_to(real_poses)
+
+    with pytest.raises(ValueError, match="symlink"):
+        mesh_metrology.solve_pose_direct_aruco_sim3(link_poses, {"a.jpg": {"camera_center_mm": [0, 0, 100]}})
+
+    big_poses = tmp_path / "big_poses.json"
+    big_poses.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(mesh_metrology, "_MAX_RK_POSES_BYTES", 1)
+    big_res = mesh_metrology.solve_pose_direct_aruco_sim3(big_poses, {"a.jpg": {"camera_center_mm": [0, 0, 100]}})
+    assert big_res["calibrated"] is False
+    assert big_res["reason"] == "poses_file_too_large"
+
+    # 2. engine_bin symlink rejected in both _engine_binary_supports_flag and execute_joint_engine; >64 MB probe blocked
+    real_bin = tmp_path / "real_engine"
+    real_bin.write_bytes(b"\xcf\xfa\xed\xfe--cad-fast")
+    link_bin = tmp_path / "link_engine"
+    link_bin.symlink_to(real_bin)
+
+    assert joint_recon._engine_binary_supports_flag(link_bin) is False
+    with pytest.raises(ValueError, match="symlink"):
+        asyncio.run(joint_recon.execute_joint_engine(tmp_path, tmp_path, True, "medium", link_bin))
+
+    monkeypatch.setattr(joint_recon, "_MAX_ENGINE_BIN_PROBE_BYTES", 4)
+    assert joint_recon._engine_binary_supports_flag(real_bin) is False
+
+    # 3. photometric_stereo rejects zero-norm light_dirs and sanitizes stem against path separators
+    dummy_imgs = [np.full((16, 16, 3), 128, dtype=np.uint8) for _ in range(3)]
+    bad_lights = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 1.0]], dtype=np.float32)
+    with pytest.raises(ValueError, match="non-zero"):
+        photometric_stereo.solve_photometric_stereo(dummy_imgs, light_dirs=bad_lights)
+
+    ps_in = []
+    for k in range(4):
+        p = tmp_path / f"ps_{k}.png"
+        Image.fromarray(np.full((16, 16, 3), 100 + 10 * k, dtype=np.uint8)).save(p)
+        ps_in.append(p)
+    ps_out = tmp_path / "ps_safe_out"
+    stats = photometric_stereo.process_photometric_stereo_files(ps_in, ps_out, stem="../../evil/shot", max_dim=64)
+    for out_fp in stats["outputs"].values():
+        assert Path(out_fp).resolve().parent == ps_out.resolve()
+

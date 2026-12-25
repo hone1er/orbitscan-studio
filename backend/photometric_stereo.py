@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import re
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -88,9 +89,12 @@ def solve_photometric_stereo(
         if light_dirs is not None
         else default_led_light_matrix(n_imgs, ring_angle_deg)
     )
-    if L.shape[0] != n_imgs:
-        raise ValueError(f"Expected {L.shape[0]} images matching light_dirs, got {n_imgs}")
-    L = L / np.linalg.norm(L, axis=1, keepdims=True)
+    if L.shape[0] != n_imgs or L.ndim != 2 or L.shape[1] != 3:
+        raise ValueError(f"Expected ({n_imgs}, 3) light_dirs matching images, got {L.shape}")
+    L_norms = np.linalg.norm(L, axis=1, keepdims=True)
+    if not np.all(np.isfinite(L_norms)) or np.any(L_norms <= np.float32(1e-8)):
+        raise ValueError("light_dirs must contain finite non-zero direction vectors")
+    L = L / L_norms
 
     h, w = images_rgb[0].shape[:2]
     if max_dim is not None and max_dim > 0 and max(h, w) > int(max_dim):
@@ -240,9 +244,11 @@ def process_photometric_stereo_files(
     normals, albedo_u8, height_rel, stats = solve_photometric_stereo(imgs, ring_angle_deg=ring_angle_deg, max_dim=cap)
     del imgs
 
-    albedo_path = output_dir / f"{stem}_albedo.jpg"
-    normal_path = output_dir / f"{stem}_normals.png"
-    relief_path = output_dir / f"{stem}_relief.png"
+    raw_stem = str(stem or "ps_shot").replace("\\", "/").split("/")[-1]
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]", "_", raw_stem).strip("._") or "ps_shot"
+    albedo_path = output_dir / f"{safe_stem}_albedo.jpg"
+    normal_path = output_dir / f"{safe_stem}_normals.png"
+    relief_path = output_dir / f"{safe_stem}_relief.png"
 
     Image.fromarray(albedo_u8).save(albedo_path, quality=96)
     Image.fromarray(normal_map_to_rgb_u8(normals)).save(normal_path)

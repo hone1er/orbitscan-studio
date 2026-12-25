@@ -575,6 +575,9 @@ def _extract_rk_pose_position(pose_entry: Any) -> Optional[np.ndarray]:
     return None
 
 
+_MAX_RK_POSES_BYTES = 16 * 1024 * 1024  # 16 MB cap on Request.poses JSON before read_text()
+
+
 def solve_pose_direct_aruco_sim3(
     rk_poses_path: Path,
     frame_aruco_poses: Dict[str, Dict[str, Any]],
@@ -584,8 +587,16 @@ def solve_pose_direct_aruco_sim3(
 ) -> Dict[str, Any]:
     """Solve robust RANSAC + MAD 3D Umeyama Sim(3) between RealityKit and ArUco camera centers."""
     p = Path(rk_poses_path)
+    _reject_path_symlink(p, "rk_poses_path")
     if not p.is_file() or not isinstance(frame_aruco_poses, dict) or not frame_aruco_poses:
         return {"calibrated": False, "matched_poses": 0, "reason": "poses_missing"}
+
+    try:
+        st = p.stat()
+    except OSError:
+        return {"calibrated": False, "matched_poses": 0, "reason": "poses_unreadable"}
+    if st.st_size > _MAX_RK_POSES_BYTES:
+        return {"calibrated": False, "matched_poses": 0, "reason": "poses_file_too_large"}
 
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))

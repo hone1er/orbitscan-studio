@@ -205,6 +205,9 @@ _MACHO_MAGICS = (
 )
 
 
+_MAX_ENGINE_BIN_PROBE_BYTES = 64 * 1024 * 1024  # 64 MB cap before read_bytes()
+
+
 def _engine_binary_supports_flag(engine_bin: Path, flag: str = "--cad-fast") -> bool:
     """Fast, safe probe checking whether a compiled `orbitscan-engine` binary supports `flag`.
 
@@ -212,9 +215,13 @@ def _engine_binary_supports_flag(engine_bin: Path, flag: str = "--cad-fast") -> 
     mtime/size) so older compiled binaries never fail on an unrecognized flag, while
     allowing lightweight script/stub mocks in unit tests to receive the flag cleanly.
     """
+    if engine_bin.is_symlink():
+        return False
     try:
         st = engine_bin.stat()
     except OSError:
+        return False
+    if st.st_size > _MAX_ENGINE_BIN_PROBE_BYTES:
         return False
     cache_key = (f"{engine_bin}:{flag}", int(st.st_mtime_ns), int(st.st_size))
     cached = _BINARY_FLAG_CACHE.get(cache_key)
@@ -245,11 +252,16 @@ async def execute_joint_engine(
     cad_fast: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Run the native RealityKit reconstruction engine via `process_launcher` (mockable in tests)."""
-    if engine_bin is None or not Path(engine_bin).is_file():
+    if engine_bin is None:
         raise FileNotFoundError(
             "Native RealityKit engine binary is unavailable on this host; fall back to Dual-Pass Flip Stitch."
         )
     engine_bin_path = Path(engine_bin)
+    _reject_symlink(engine_bin_path, "engine_bin")
+    if not engine_bin_path.is_file():
+        raise FileNotFoundError(
+            "Native RealityKit engine binary is unavailable on this host; fall back to Dual-Pass Flip Stitch."
+        )
     detail_clean = str(detail or "medium").strip().lower()
     if detail_clean not in _SAFE_DETAIL_LEVELS:
         detail_clean = "medium"

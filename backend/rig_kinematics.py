@@ -448,7 +448,8 @@ def solve_rig_kinematics(
         return (pred - pts).reshape(-1)
 
     opt = least_squares(_residuals, x0, method="trf", ftol=1e-11, xtol=1e-11, gtol=1e-11, max_nfev=400)
-    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm = _unpack(opt.x)
+    x_sol = opt.x if (opt.x is not None and np.all(np.isfinite(opt.x))) else x0
+    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm = _unpack(x_sol)
     if axis_unit[2] < 0:
         axis_unit = -axis_unit
         best_tt_sign = -best_tt_sign
