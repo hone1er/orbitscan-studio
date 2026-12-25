@@ -1128,3 +1128,133 @@ def test_hypermesh_turntable_z0_clamp_and_negative_z_preservation(tmp_path: Path
         f"Negative Z geometry was truncated for below-platter scan: z_min={mesh_neg.bounds[0, 2]:.3f} mm"
     )
     assert (2 - int(mesh_neg.euler_number)) // 2 == 0
+
+
+def test_hypermesh_vision_mask_without_mask_path(tmp_path: Path) -> None:
+    """Verify --vision-mask true runs in-Swift ANE foreground masking cleanly when mask_path is null."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "vision_scene"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+
+    box_min = np.array([-18.0, -14.0, 0.0], dtype=np.float64)
+    box_max = np.array([18.0, 14.0, 22.0], dtype=np.float64)
+    poses_path = _render_box_dataset(in_dir, box_min, box_max, width=320, height=240, n_views=18, include_depth=True)
+
+    # Strip all precomputed mask_path entries so HyperMesh must generate masks via ANE Vision
+    manifest = json.loads(poses_path.read_text(encoding="utf-8"))
+    for v in manifest["views"]:
+        v["mask_path"] = None
+    poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--poses-json", str(poses_path),
+            "--voxel-size-mm", "0.45",
+            "--vision-mask", "true",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert proc.returncode == 0, f"Vision-masked HyperMesh failed:\n{proc.stdout}\n{proc.stderr}"
+    events = _parse_json_lines(proc.stdout)
+    notices = [e.get("message", "") for e in events if e.get("event") == "notice"]
+    assert any("ANE Vision masking" in m for m in notices), f"Expected ANE Vision masking notice: {notices}"
+
+    done = [e for e in events if e.get("event") == "completed"][-1]
+    total_v = len(manifest["views"])
+    applied = int(done.get("vision_masks_applied", 0))
+    fallback = int(done.get("vision_masks_fallback", 0))
+    assert applied + fallback == total_v
+
+    mesh = trimesh.load(done["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight and mesh.is_winding_consistent
+    assert mesh.volume > 0.0
+    surf_err = _point_to_box_surface_distance(np.asarray(mesh.vertices, dtype=np.float64), box_min, box_max)
+    med_err = float(np.median(surf_err))
+    print(
+        f"\n[HyperMesh Vision Mask] applied={applied}/{total_v} fallback={fallback} "
+        f"med_err_mm={med_err:.4f} timings={done['stage_timings_ms']}"
+    )
+    assert med_err < 0.25, f"Median surface error too high under Vision masking: {med_err:.4f} mm"
+
+
+def test_hypermesh_portrait_exif6_depth_rotation(tmp_path: Path) -> None:
+    """Verify landscape sensor float32 depth + EXIF orientation=6 sidecar rotates cleanly to portrait photos."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "portrait_scene"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+
+    # Asymmetric off-center tall box: wrong/unrotated landscape depth would wildly distort the top/side geometry
+    box_min = np.array([-9.0, -7.0, 0.0], dtype=np.float64)
+    box_max = np.array([15.0, 7.0, 30.0], dtype=np.float64)
+    portrait_w, portrait_h = 240, 320
+    poses_path = _render_box_dataset(
+        in_dir, box_min, box_max, width=portrait_w, height=portrait_h, n_views=24, include_depth=True
+    )
+
+    manifest = json.loads(poses_path.read_text(encoding="utf-8"))
+    for v in manifest["views"]:
+        depth_rel = v["depth_bin_path"]
+        assert depth_rel is not None
+        d_path = in_dir / depth_rel
+        upright = np.frombuffer(d_path.read_bytes(), dtype=np.float32).reshape((portrait_h, portrait_w))
+        # Inverse of EXIF 6 (90° CW): rotate 90° CCW so applying EXIF 6 restores exact upright (portrait_h, portrait_w)
+        # Note: np.rot90(..., k=1) is 90° CCW, giving shape (portrait_w=240, portrait_h=320) -> width=320, height=240
+        sensor_landscape = np.ascontiguousarray(np.rot90(upright, k=1), dtype=np.float32)
+        assert sensor_landscape.shape == (portrait_w, portrait_h)
+        d_path.write_bytes(sensor_landscape.tobytes())
+        v["depth_width"] = portrait_h   # 320 (landscape sensor width)
+        v["depth_height"] = portrait_w  # 240 (landscape sensor height)
+        sidecar = d_path.with_suffix(".json")
+        sidecar.write_text(
+            json.dumps({"width": portrait_h, "height": portrait_w, "orientation": 6}),
+            encoding="utf-8",
+        )
+    poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--poses-json", str(poses_path),
+            "--voxel-size-mm", "0.45",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert proc.returncode == 0, f"Portrait EXIF-6 depth test failed:\n{proc.stdout}\n{proc.stderr}"
+    events = _parse_json_lines(proc.stdout)
+    done = [e for e in events if e.get("event") == "completed"][-1]
+    assert int(done.get("depth_maps_rotated", 0)) == len(manifest["views"]), (
+        f"Expected all {len(manifest['views'])} depth maps rotated, got {done.get('depth_maps_rotated')}"
+    )
+
+    mesh = trimesh.load(done["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight and mesh.is_winding_consistent
+    assert len(mesh.split()) == 1
+    assert (2 - int(mesh.euler_number)) // 2 == 0
+
+    extents = mesh.bounds[1] - mesh.bounds[0]
+    target_extents = box_max - box_min
+    ext_err = np.abs(extents - target_extents)
+    surf_err = _point_to_box_surface_distance(np.asarray(mesh.vertices, dtype=np.float64), box_min, box_max)
+    med_err = float(np.median(surf_err))
+    print(
+        f"\n[HyperMesh Portrait EXIF-6 Depth] rotated={done['depth_maps_rotated']} "
+        f"extents={np.round(extents, 3).tolist()} ext_err={np.round(ext_err, 3).tolist()} "
+        f"med_err_mm={med_err:.4f}"
+    )
+    assert np.all(ext_err < 1.25), f"Rotated depth extents error too high: {ext_err}"
+    assert med_err < 0.25, f"Rotated depth median surface error too high: {med_err:.4f} mm"
