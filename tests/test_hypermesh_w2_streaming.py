@@ -823,3 +823,217 @@ def test_hypermesh_poses_manifest_2b_contract_input_dir_output_path_and_staged_f
     assert orig_frames[0]["filename"] == "shot_01.heic"
     assert "image_path" not in orig_frames[0]
     assert json.loads(out.read_text(encoding="utf-8"))["written_by_2b"] is True
+
+
+def test_global_rig_calibration_save_load_symlink_rejection_and_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Global rig calibration persists atomically, exposes on /api/rig/status & /api/system, and rejects symlinks."""
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    assert server._load_global_rig_calibration() is None
+    cal = {"status": "green", "reprojection_rms_mm": 0.13, "pose_count": 12}
+    saved_path = server._save_global_rig_calibration(cal)
+    assert saved_path == (tmp_path / "_rig_calibration.json").resolve()
+    assert server._load_global_rig_calibration() == cal
+
+    with TestClient(server.app) as client:
+        r_rig = client.get("/api/rig/status")
+        assert r_rig.status_code == 200
+        assert r_rig.json()["rig_calibration"] == cal
+
+        r_sys = client.get("/api/system")
+        assert r_sys.status_code == 200
+        assert r_sys.json()["rig_calibration"] == cal
+
+    # Symlink rejection on both load and save
+    saved_path.unlink()
+    outside = tmp_path / "other.json"
+    outside.write_text(json.dumps(cal), encoding="utf-8")
+    (tmp_path / "_rig_calibration.json").symlink_to(outside)
+    assert server._load_global_rig_calibration() is None
+    with pytest.raises(ValueError, match="Refusing symlink"):
+        server._save_global_rig_calibration(cal)
+
+
+def test_global_rig_cal_never_applies_to_non_rig_handheld_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Global rig calibration applies ONLY when >= 6 frames have rig_pose.turntable_deg (never handheld)."""
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    server._save_global_rig_calibration({"status": "green", "reprojection_rms_mm": 0.15})
+
+    caps_hm = parse_engine_capabilities({"abi": 2, "ready": True, "hypermesh_metal_supported": True})
+
+    # 1. Handheld session (no rig_pose on frames) must NOT pick up global rig calibration
+    handheld_frames = [{"id": f"h{i}", "analysis": {"pose": {"pose_valid": True}}} for i in range(12)]
+    eff_hh, _ = server.resolve_effective_recon_engine(
+        "auto",
+        engine_caps=caps_hm,
+        session_data={},
+        selected_frames=handheld_frames,
+    )
+    assert eff_hh == "realitykit"
+
+    # 2. Motorized rig session (>= 6 frames with rig_pose.turntable_deg) picks up global rig calibration
+    rig_frames = [
+        {"id": f"r{i}", "rig_pose": {"turntable_deg": float(i * 60), "arm_deg": 20.0}, "analysis": {"pose": {}}}
+        for i in range(6)
+    ]
+    eff_rig, _ = server.resolve_effective_recon_engine(
+        "auto",
+        engine_caps=caps_hm,
+        session_data={},
+        selected_frames=rig_frames,
+    )
+    assert eff_rig == "hypermesh"
+
+
+def test_hypermesh_depth_mask_sidecars_vision_mask_flag_and_ui_dropdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Manifest auto-wires non-symlink depth/mask sidecars, uses global rig cal fallback, and UI defaults to auto."""
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    global_cal = {"status": "green", "reprojection_rms_mm": 0.12}
+    server._save_global_rig_calibration(global_cal)
+
+    stage_dir = tmp_path / "recon_input"
+    (stage_dir / "masks").mkdir(parents=True, exist_ok=True)
+    (stage_dir / "shot_01_undist.jpg").write_bytes(b"img1")
+    (stage_dir / "shot_01_undist_depth.bin").write_bytes(b"\x00" * 16)
+    (stage_dir / "masks" / "shot_01_undist.png").write_bytes(b"png1")
+
+    (stage_dir / "shot_02_undist.jpg").write_bytes(b"img2")
+    real_mask = stage_dir / "real_mask.png"
+    real_mask.write_bytes(b"png2")
+    (stage_dir / "shot_02_undist_mask.png").symlink_to(real_mask)
+
+    captured: Dict[str, Any] = {}
+
+    def _fake_builder(
+        frames: Any,
+        input_dir: Path,
+        output_path: Path,
+        *,
+        rig_calibration: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        captured["frames"] = frames
+        captured["rig_calibration"] = rig_calibration
+        doc = {"schema_version": 1, "views": len(frames)}
+        output_path.write_text(json.dumps(doc), encoding="utf-8")
+        return doc
+
+    fake_mod = types.ModuleType("backend.hypermesh_poses")
+    fake_mod.build_hypermesh_poses_manifest = _fake_builder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.hypermesh_poses", fake_mod)
+
+    server._build_and_write_hypermesh_poses_manifest(
+        stage_dir=stage_dir,
+        session_data={},
+        selected_frames=[
+            {"id": "f1", "filename": "shot_01.heic"},
+            {"id": "f2", "filename": "shot_02.heic"},
+        ],
+        staged_names={"f1": "shot_01_undist.jpg", "f2": "shot_02_undist.jpg"},
+    )
+    assert captured["rig_calibration"] == global_cal
+    assert captured["frames"][0]["depth_bin_path"] == "shot_01_undist_depth.bin"
+    assert captured["frames"][0]["mask_path"] == "masks/shot_01_undist.png"
+    assert "mask_path" not in captured["frames"][1], "Symlinked mask sidecar must be skipped"
+
+    # Verify --vision-mask true in server.py hm_cmd and #reconEngine default options in index.html
+    repo_root = Path(__file__).resolve().parents[1]
+    srv_src = (repo_root / "backend" / "server.py").read_text(encoding="utf-8")
+    assert '"--vision-mask", "true"' in srv_src
+
+    html_src = (repo_root / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert '<option value="auto" selected>Auto (HyperMesh Metal → RealityKit)</option>' in html_src
+    assert '<option value="hypermesh">HyperMesh Metal GPU (Calibrated Rig)</option>' in html_src
+    assert '<option value="realitykit" selected>' not in html_src
+
+
+def test_rig_calibrate_auto_capture_interlocks_409_unhomed_and_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /api/rig/calibrate auto-capture enforces HTTP 409 when arm is unhomed or Auto-Scan is busy."""
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    fake_mod = types.ModuleType("backend.rig_kinematics")
+    fake_mod.solve_rig_kinematics = lambda obs: {"reprojection_rms_mm": 0.14}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.rig_kinematics", fake_mod)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Cal Interlock"}).json()["id"]
+
+        # Simulate connected rig + connected phone
+        monkeypatch.setattr(server.hub.rig, "connected", True)
+        monkeypatch.setattr(server.hub, "connected_devices", lambda _sid: [{"role": "single", "name": "iPhone"}])
+
+        # 1. Unhomed arm -> HTTP 409
+        monkeypatch.setattr(server.hub.rig, "arm_homed", False)
+        monkeypatch.setattr(server.hub, "active_autoscan_session", lambda: None)
+        r_unhomed = client.post("/api/rig/calibrate", json={"session_id": sid})
+        assert r_unhomed.status_code == 409
+        assert "homed" in r_unhomed.json()["detail"].lower()
+
+        # 2. Active Auto-Scan -> HTTP 409
+        monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+        monkeypatch.setattr(server.hub, "active_autoscan_session", lambda: "other_active_session")
+        r_busy = client.post("/api/rig/calibrate", json={"session_id": sid})
+        assert r_busy.status_code == 409
+        assert "auto-scan" in r_busy.json()["detail"].lower()
+
+
+def test_rig_calibrate_registers_busy_lock_and_emergency_stops_on_move_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Soren [HIGH] safety: auto-capture registers hub.auto_scans[sid], rejects concurrent 409,
+    calls hub.emergency_stop_rig() on mid-calibration move failure, and cleans up in finally.
+    """
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    fake_mod = types.ModuleType("backend.rig_kinematics")
+    fake_mod.solve_rig_kinematics = lambda obs: {"reprojection_rms_mm": 0.14}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.rig_kinematics", fake_mod)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Cal Safety"}).json()["id"]
+
+    monkeypatch.setattr(server.hub.rig, "connected", True)
+    monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+    monkeypatch.setattr(server.hub, "connected_devices", lambda _sid: [{"role": "single", "name": "iPhone"}])
+
+    estop_calls: List[Optional[str]] = []
+    concurrent_409_status: List[int] = []
+    move_entered = asyncio.Event()
+
+    async def _fake_estop(*, attempts: int = 3, session_id: Optional[str] = None) -> Dict[str, Any]:
+        estop_calls.append(session_id)
+        return {"ok": True}
+
+    async def _failing_move(*, turntable_deg: float, arm_deg: float) -> Dict[str, Any]:
+        # While rig is moving, hub.auto_scans[sid] MUST be registered so concurrent calls get HTTP 409
+        assert sid in server.hub.auto_scans
+        assert server.hub.active_autoscan_session() == sid
+        move_entered.set()
+        try:
+            await server.calibrate_rig_kinematics({"session_id": sid})
+        except server.HTTPException as exc:
+            concurrent_409_status.append(exc.status_code)
+        raise RuntimeError("stepper stall mid-calibration")
+
+    monkeypatch.setattr(server.hub, "emergency_stop_rig", _fake_estop)
+    monkeypatch.setattr(server.hub.rig, "move", _failing_move)
+
+    async def _run() -> None:
+        with pytest.raises(RuntimeError, match="stepper stall mid-calibration"):
+            await server.calibrate_rig_kinematics({"session_id": sid})
+
+    asyncio.run(_run())
+    assert move_entered.is_set()
+    assert concurrent_409_status == [409]
+    assert estop_calls == [sid]
+    assert sid not in server.hub.auto_scans
