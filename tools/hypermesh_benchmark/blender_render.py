@@ -76,7 +76,7 @@ def _bounds_from_stl(stl_path: Path, margin_mm: float = 5.0) -> Dict[str, List[f
     pad = np.array([margin_mm, margin_mm, margin_mm], dtype=np.float64)
     lo = b[0] - pad
     hi = b[1] + pad
-    lo[2] = min(lo[2], 0.0)
+    lo[2] = max(0.0, float(b[0][2]))
     return {
         "min": [round(float(v), 4) for v in lo],
         "max": [round(float(v), 4) for v in hi],
