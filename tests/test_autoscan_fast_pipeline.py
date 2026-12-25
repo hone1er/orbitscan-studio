@@ -674,3 +674,178 @@ def test_finish_autoscan_returns_and_broadcasts_recon_job_and_jpeg_draft(
             if task is not None and not task.done():
                 task.cancel()
             shutil.rmtree(tmp_path / sid, ignore_errors=True)
+
+
+def test_full_auto_multi_ring_continuous_rotation_without_unwinding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Full Auto must step continuously from current turntable_deg across all rings without unwinding to 0°."""
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    rig = hub.rig
+    monkeypatch.setattr(rig, "connected", True)
+    monkeypatch.setattr(rig, "is_simulated", False)
+    monkeypatch.setattr(rig, "elev_mode", "stepper")
+    monkeypatch.setattr(rig, "rig_profile", "xl_450")
+    monkeypatch.setattr(rig, "arm_homed", True)
+    monkeypatch.setattr(rig, "turntable_deg", 1080.0)
+    monkeypatch.setattr(rig, "arm_deg", 20.0)
+    monkeypatch.setattr(rig, "_stop_requested", False)
+
+    events: List[tuple[str, Any]] = []
+    tt_moves: List[float] = []
+    arm_moves: List[float] = []
+    home_calls: List[int] = []
+    fired_shots: List[str] = []
+
+    async def _esp32_like_move(turntable_deg: float | None = None, arm_deg: float | None = None) -> Dict[str, Any]:
+        if arm_deg is not None:
+            rig.arm_deg = float(arm_deg)
+            arm_moves.append(float(arm_deg))
+            events.append(("arm", float(arm_deg)))
+        if turntable_deg is not None:
+            rig.turntable_deg = float(turntable_deg)
+            tt_moves.append(float(turntable_deg))
+            events.append(("tt", float(turntable_deg)))
+        return rig.status_dict()
+
+    async def _esp32_like_home() -> Dict[str, Any]:
+        # Matches firmware/esp32_orbitscan_rig/src/http_api.cpp: snap turntable mod 360 instead of unwinding to 0°
+        rem = rig.turntable_deg % 360.0
+        if rem > 180.0:
+            rem -= 360.0
+        elif rem < -180.0:
+            rem += 360.0
+        rig.turntable_deg = round(rig.turntable_deg - rem, 2)
+        rig.arm_deg = 20.0
+        rig.arm_homed = True
+        home_calls.append(len(tt_moves))
+        events.append(("home", rig.turntable_deg))
+        return rig.status_dict()
+
+    monkeypatch.setattr(rig, "move", _esp32_like_move)
+    monkeypatch.setattr(rig, "home", _esp32_like_home)
+    monkeypatch.setattr(
+        hub,
+        "connected_devices",
+        lambda _sid: [{"client_id": "phone-1", "role": "single", "ready": True}],
+    )
+
+    orig_broadcast = hub.broadcast
+
+    async def _fake_phone_broadcast(session_id: str, payload: Dict[str, Any], roles: Any = None) -> None:
+        if payload.get("type") == "fire_shutter":
+            pid = str(payload["pair_id"])
+            fired_shots.append(pid)
+            waiter = hub.upload_waiters.get((session_id, pid))
+            if waiter is not None:
+                ev, rec = waiter
+                rec.append({"id": f"f_{pid}", "pair_id": pid, "analysis": {"verdict": "pass"}})
+                ev.set()
+            return
+        await orig_broadcast(session_id, payload, roles=roles)
+
+    monkeypatch.setattr(hub, "broadcast", _fake_phone_broadcast)
+
+    def _run_case(sid: str, angles: List[float], shots_per_ring: int) -> Dict[str, Any]:
+        hub.auto_scans[sid] = {
+            "status": "running",
+            "stop_requested": False,
+            "manual_arm": False,
+            "auto_reconstruct": False,
+            "dry_run": False,
+            "settle_ms": 0,
+            "upload_timeout_s": 2.0,
+            "elevation_angles": angles,
+            "shots_per_ring": shots_per_ring,
+            "ring_index": 1,
+            "total_rings": len(angles),
+            "ring_completed_shots": 0,
+            "completed_shots": 0,
+            "captured_photos": 0,
+            "total_shots": len(angles) * shots_per_ring,
+            "next_suggested_deg": None,
+            "arm_deg": rig.arm_deg,
+            "turntable_deg": rig.turntable_deg,
+            "message": "",
+        }
+        asyncio.run(
+            server._run_auto_scan_loop(
+                session_id=sid,
+                elevation_angles=angles,
+                shots_per_ring=shots_per_ring,
+                settle_ms=0,
+                upload_timeout_s=2.0,
+                auto_reconstruct=False,
+                recon_detail="preview",
+                dry_run=False,
+            )
+        )
+        return dict(hub.auto_scans[sid])
+
+    with TestClient(app) as client:
+        sid = client.post("/api/sessions", json={"name": "Full Auto Continuous"}).json()["id"]
+        try:
+            # 1a. Homed XL rig at 1080° — 4-ring High-Detail ([15, 30, 46, 62] × 6 = 24 shots)
+            st4 = _run_case(sid, [15.0, 30.0, 46.0, 62.0], 6)
+            assert st4["status"] == "completed"
+            assert st4["captured_photos"] == 24
+            assert st4["completed_shots"] == 24
+            assert len(fired_shots) == 24
+            assert arm_moves == [15.0, 30.0, 46.0, 62.0]
+            assert home_calls == [24]  # NOT called before Ring 1; only once at end to park
+            assert tt_moves[0] == 1080.0
+            deltas4 = [round(tt_moves[i] - tt_moves[i - 1], 2) for i in range(1, len(tt_moves))]
+            assert all(d in (0.0, 60.0) for d in deltas4), f"Unexpected rewind/jump in 4-ring deltas: {deltas4}"
+            assert all(a >= 1080.0 for a in tt_moves)
+
+            # 1b. Homed XL rig at 1080° — 2-ring Fast ([18, 50] × 6 = 12 shots)
+            events.clear()
+            tt_moves.clear()
+            arm_moves.clear()
+            home_calls.clear()
+            fired_shots.clear()
+            rig.turntable_deg = 1080.0
+            rig.arm_homed = True
+
+            st2 = _run_case(sid, [18.0, 50.0], 6)
+            assert st2["status"] == "completed"
+            assert st2["captured_photos"] == 12
+            assert st2["completed_shots"] == 12
+            assert len(fired_shots) == 12
+            assert arm_moves == [18.0, 50.0]
+            assert home_calls == [12]
+            assert tt_moves[0] == 1080.0
+            deltas2 = [round(tt_moves[i] - tt_moves[i - 1], 2) for i in range(1, len(tt_moves))]
+            assert all(d in (0.0, 60.0) for d in deltas2), f"Unexpected rewind/jump in 2-ring deltas: {deltas2}"
+
+            # 2. Unhomed XL rig at 1100° — interlock MUST home first (snapping mod 360 to 1080°), then sweep forward
+            events.clear()
+            tt_moves.clear()
+            arm_moves.clear()
+            home_calls.clear()
+            fired_shots.clear()
+            rig.turntable_deg = 1100.0
+            rig.arm_homed = False
+
+            stu = _run_case(sid, [18.0, 50.0], 6)
+            assert stu["status"] == "completed"
+            assert stu["captured_photos"] == 12
+            assert stu["completed_shots"] == 12
+            assert events[0] == ("home", 1080.0)
+            assert home_calls == [0, 12]
+            assert arm_moves == [18.0, 50.0]
+            assert tt_moves[0] == 1080.0
+            assert 0.0 not in tt_moves
+            deltas_u = [round(tt_moves[i] - tt_moves[i - 1], 2) for i in range(1, len(tt_moves))]
+            assert all(d in (0.0, 60.0) for d in deltas_u), f"Unexpected rewind/jump in unhomed deltas: {deltas_u}"
+        finally:
+            hub.auto_scans.pop(sid, None)
+            shutil.rmtree(tmp_path / sid, ignore_errors=True)
+
+    # 3. Frontend syncs connected_devices in renderDevices and orbitscan_rig_arm_mode across tabs
+    app_js = (Path(__file__).resolve().parents[1] / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "if (currentSession) currentSession.connected_devices = Array.isArray(devices) ? devices : [];" in app_js
+    assert 'if (e.key === "orbitscan_rig_arm_mode")' in app_js
+    assert 'window.addEventListener("storage"' in app_js

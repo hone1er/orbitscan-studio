@@ -6476,15 +6476,21 @@ async def _run_auto_scan_loop(
         if hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
             state["message"] = "Homing planetary NEMA 17 elevation arm to 15° limit switch..."
             await push()
-        await hub.rig.home()
-        if hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
-            raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
-        await push()
+            await hub.rig.home()
+            if not hub.rig.arm_homed:
+                raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
+            await push()
+
+        scan_start_deg = float(hub.rig.turntable_deg)
+        total_sweep_deg = float(len(elevation_angles)) * 360.0
+        sign = -1.0 if (scan_start_deg + total_sweep_deg > 35500.0) else 1.0
 
         total_shots = len(elevation_angles) * shots_per_ring
         for ring_idx, arm_deg in enumerate(elevation_angles):
-            if state["stop_requested"]:
+            if state["stop_requested"] or hub.rig._stop_requested:
+                state["stop_requested"] = True
                 break
+            ring_start_deg = scan_start_deg + sign * float(ring_idx) * 360.0
             state["ring_index"] = ring_idx + 1
             state["ring_completed_shots"] = 0
             state["message"] = f"Moving iPhone elevation arm to {arm_deg:.0f}° (Ring {ring_idx + 1}/{len(elevation_angles)})..."
@@ -6493,10 +6499,12 @@ async def _run_auto_scan_loop(
             await asyncio.sleep(max(0.15, settle_ms / 1000.0))
 
             for step_idx in range(shots_per_ring):
-                if state["stop_requested"]:
+                if state["stop_requested"] or hub.rig._stop_requested:
+                    state["stop_requested"] = True
                     break
-                target_angle = round(step_idx * step_deg, 2)
-                state["message"] = f"Ring {ring_idx + 1}/{len(elevation_angles)} ({arm_deg:.0f}°) · Turntable {target_angle:.0f}°..."
+                target_angle = round(ring_start_deg + sign * step_idx * step_deg, 2)
+                display_angle = int(round(target_angle)) % 360
+                state["message"] = f"Ring {ring_idx + 1}/{len(elevation_angles)} ({arm_deg:.0f}°) · Turntable {display_angle}°..."
                 await push()
                 await hub.rig.move(turntable_deg=target_angle)
                 if settle_ms > 0:
@@ -6504,7 +6512,7 @@ async def _run_auto_scan_loop(
 
                 _push_rig_lcd(
                     f"Ring {ring_idx + 1}/{len(elevation_angles)}  {int(state.get('completed_shots') or 0)}/{total_shots}",
-                    f"TT:{int(round(target_angle)) % 360}d  Arm:{int(round(arm_deg))}d",
+                    f"TT:{display_angle}d  Arm:{int(round(arm_deg))}d",
                 )
                 await _trigger_and_capture_shot(
                     session_id=session_id,

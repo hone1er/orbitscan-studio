@@ -2294,6 +2294,7 @@ import { createGuidesHubController } from "./guides_hub.js";
     });
 
     function renderDevices(devices, { liveView = false } = {}) {
+      if (currentSession) currentSession.connected_devices = Array.isArray(devices) ? devices : [];
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
       lastPhoneConnected = Boolean(phone);
       const elStatus = document.getElementById("statusPhone");
@@ -3044,6 +3045,13 @@ import { createGuidesHubController } from "./guides_hub.js";
       localStorage.setItem("orbitscan_rig_arm_mode", rigArmMode);
       renderRigState(lastRigSnapshot, lastAutoScanState);
     }
+
+    window.addEventListener("storage", (e) => {
+      if (e.key === "orbitscan_rig_arm_mode") {
+        rigArmMode = e.newValue === "manual" ? "manual" : "auto";
+        renderRigState(lastRigSnapshot, lastAutoScanState);
+      }
+    });
 
     function renderRigState(rig, autoScan) {
       const badge = document.getElementById("rigBadge");
@@ -4124,65 +4132,76 @@ import { createGuidesHubController } from "./guides_hub.js";
       } catch (_) {}
     });
 
+    let autoScanStartInFlight = false;
+
     async function startMotorizedAutoScan(fromPhysicalButton = false) {
       if (!currentSession) {
         return;
       }
-      if (autoScanRunning || lastAutoScanStatus === "waiting_for_arm") return;
-      const manualMode = rigArmMode === "manual";
-      const recipe = document.getElementById("autoScanRecipe").value;
-      const presets = {
-        fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
-        high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
-        ultra: { elevation_angles: [15, 30, 46, 62], shots_per_ring: 24 },
-      };
-      const isSimDryRun = Boolean(
-        lastRigSnapshot?.is_simulated && (!currentSession.connected_devices || currentSession.connected_devices.length === 0)
-      );
-      const manualShots = Number(document.getElementById("manualArmShotsSelect")?.value) || 18;
-      const bodyPayload = manualMode
-        ? {
-            manual_arm: true,
-            shots_per_ring: isSimDryRun ? 6 : manualShots,
-            settle_ms: isSimDryRun ? 50 : 200,
-            dry_run: isSimDryRun,
-            auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
-            auto_connect_rig: true,
-            detail: document.getElementById("reconDetail").value,
-            cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
-          }
-        : {
-            ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
-            manual_arm: false,
-            settle_ms: isSimDryRun ? 50 : 200,
-            dry_run: isSimDryRun,
-            auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
-            auto_connect_rig: true,
-            detail: document.getElementById("reconDetail").value,
-            cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
-          };
-      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyPayload),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Auto-Scan could not start", err.detail || res.statusText, "error");
-        return;
-      }
-      renderRigState(null, await res.json());
-      if (!fromPhysicalButton) {
-        showToast(
-          manualMode
-            ? "Ring 1 · Spinning 360°"
-            : (isSimDryRun ? "Simulated Motion Dry-Run Started" : "Motorized 360° Scan Started"),
-          manualMode
-            ? "Hands off — turntable spinning and capturing photos…"
-            : (isSimDryRun
-              ? "Testing 360° rig motion without an iPhone connected (dry-run)."
-              : "Capturing full multi-angle orbit automatically."),
-          "ok",
+      if (autoScanRunning || autoScanStartInFlight || lastAutoScanStatus === "waiting_for_arm") return;
+      autoScanStartInFlight = true;
+      try {
+        rigArmMode = (localStorage.getItem("orbitscan_rig_arm_mode") === "manual") ? "manual" : "auto";
+        if (autoTimer) stopAutoBurst();
+        const manualMode = rigArmMode === "manual";
+        const recipe = document.getElementById("autoScanRecipe").value;
+        const presets = {
+          fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
+          high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
+          ultra: { elevation_angles: [15, 30, 46, 62], shots_per_ring: 24 },
+        };
+        const hasPhoneConnected = Boolean(
+          lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)
         );
+        const isSimDryRun = Boolean(lastRigSnapshot?.is_simulated && !hasPhoneConnected);
+        const manualShots = Number(document.getElementById("manualArmShotsSelect")?.value) || 18;
+        const bodyPayload = manualMode
+          ? {
+              manual_arm: true,
+              shots_per_ring: isSimDryRun ? 6 : manualShots,
+              settle_ms: isSimDryRun ? 50 : 200,
+              dry_run: isSimDryRun,
+              auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
+              auto_connect_rig: true,
+              detail: document.getElementById("reconDetail").value,
+              cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+            }
+          : {
+              ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
+              manual_arm: false,
+              settle_ms: isSimDryRun ? 50 : 200,
+              dry_run: isSimDryRun,
+              auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
+              auto_connect_rig: true,
+              detail: document.getElementById("reconDetail").value,
+              cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+            };
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyPayload),
+        });
+        if (!res.ok) {
+          if (fromPhysicalButton && res.status === 409) return;
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Auto-Scan could not start", err.detail || res.statusText, "error");
+          return;
+        }
+        renderRigState(null, await res.json());
+        if (!fromPhysicalButton) {
+          showToast(
+            manualMode
+              ? "Ring 1 · Spinning 360°"
+              : (isSimDryRun ? "Simulated Motion Dry-Run Started" : "Motorized 360° Scan Started"),
+            manualMode
+              ? "Hands off — turntable spinning and capturing photos…"
+              : (isSimDryRun
+                ? "Testing 360° rig motion without an iPhone connected (dry-run)."
+                : "Capturing full multi-angle orbit automatically."),
+            "ok",
+          );
+        }
+      } finally {
+        autoScanStartInFlight = false;
       }
     }
 
@@ -8389,14 +8408,14 @@ import { createGuidesHubController } from "./guides_hub.js";
           return;
         }
         const out = await res.json();
-        if (out.event) handleRigButtonEvent(out.event);
+        if (out.event) handleRigButtonEvent(out.event, { fromDirectClick: true });
       });
     }
     document.getElementById("btnTestRigButtonHero").addEventListener("click", (e) => triggerTestRigButton(e.currentTarget));
     document.getElementById("btnRigTestBtnSide").addEventListener("click", (e) => triggerTestRigButton(e.currentTarget));
     document.getElementById("btnConnTestButton").addEventListener("click", (e) => triggerTestRigButton(e.currentTarget));
 
-    function handleRigButtonEvent(ev, { silentPrime = false } = {}) {
+    function handleRigButtonEvent(ev, { silentPrime = false, fromDirectClick = false } = {}) {
       if (!ev || !ev.event_id) return;
       if (seenButtonEventIds.has(ev.event_id)) return;
       seenButtonEventIds.add(ev.event_id);
@@ -8412,6 +8431,19 @@ import { createGuidesHubController } from "./guides_hub.js";
         showToast(`${srcLabel}: Long-Press Abort`, "Stopping scan and homing turntable & arm safely.", "warn", 5000);
         stopMotorizedAutoScan();
       } else if (ev.action === "start_scan") {
+        if (ev.source === "simulated" && !fromDirectClick && document.hidden) {
+          return;
+        }
+        if (ev.source !== "simulated" && document.hidden) {
+          setTimeout(() => {
+            if (autoScanRunning || autoScanStartInFlight || lastAutoScanStatus === "waiting_for_arm") return;
+            playButtonChime(false);
+            showToast(`${srcLabel} Pressed!`, "Launching automated 360° multi-angle scan…", "ok", 5000);
+            if (activeTab !== "scan") switchTab("scan");
+            startMotorizedAutoScan(true);
+          }, 180);
+          return;
+        }
         playButtonChime(false);
         if (ev.handled_by_server === true) {
           showToast(`${srcLabel} Pressed!`, "Starting next 360° ring…", "ok", 4500);
