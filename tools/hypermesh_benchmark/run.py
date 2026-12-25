@@ -54,6 +54,8 @@ def resolve_benchmark_profile(profile_name: Optional[str]) -> Optional[Dict[str,
     resolver = getattr(gates_mod, "resolve_gate_profile", None)
     if callable(resolver):
         resolved = resolver(key)
+        if not isinstance(resolved, dict) and hasattr(resolved, "to_dict"):
+            resolved = resolved.to_dict()
         if isinstance(resolved, dict):
             for dst_key, src_keys in (
                 ("label", ("label", "hardware", "name")),
