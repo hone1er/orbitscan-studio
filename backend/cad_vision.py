@@ -180,14 +180,27 @@ def render_reference_views(mesh_path: str | Path, out_png: Path) -> Path:
     return safe_out
 
 
-def render_scan_vs_cad(scan_path: str | Path, cad_path: str | Path, out_png: Path) -> Path:
+def render_scan_vs_cad(
+    scan_path: str | Path,
+    cad_path: str | Path,
+    out_png: Path,
+    *,
+    write_camera_sidecar: bool = True,
+) -> Path:
     """All 6 views (front, right, back, left, top, bottom) x 3 rows: SCAN, YOUR CAD, and SIGNED ERROR heatmap.
 
     The CAD is drawn exactly where the script put it, so a part built backwards or on its side looks wrong.
     """
     scan = load_in_build_frame(scan_path)
     cad = _load_trimesh(cad_path)
-    return render_scan_vs_cad_6x3(scan, cad, out_png)
+    return render_scan_vs_cad_6x3(
+        scan,
+        cad,
+        out_png,
+        scan_path=scan_path,
+        cad_path=cad_path,
+        write_camera_sidecar=write_camera_sidecar,
+    )
 
 
 def _section_loops(mesh: trimesh.Trimesh, axis: int, position: float) -> List[np.ndarray]:
@@ -417,6 +430,44 @@ def _photo_candidates(sdir: Path, session_data: Dict[str, Any]) -> List[Dict[str
         score = int(min(100.0, max(0.0, _finite(analysis.get("quality_score")) or 0.0)))
         tilts = (_finite(motion.get(key)) for key in ("tilt_elevation_deg", "elevation_deg", "pitch_deg", "pitch"))
         yaws = (_finite(motion.get(key)) for key in ("yaw_deg", "yaw"))
+
+        # Optional 3D camera center, distance, and focal length for canonical photo labeling & px/mm scale
+        cam_center: Optional[List[float]] = None
+        for c_key in ("camera_center_mm", "tvec_mm"):
+            raw_c = pose.get(c_key) if c_key in pose else frame.get(c_key)
+            if isinstance(raw_c, (list, tuple)) and len(raw_c) == 3:
+                vals = [_finite(v) for v in raw_c]
+                if all(v is not None for v in vals):
+                    cam_center = [float(v) for v in vals]  # type: ignore[arg-type]
+                    break
+        distance_mm = _finite(pose.get("distance_mm")) or _finite(frame.get("distance_mm"))
+        if distance_mm is None and cam_center is not None:
+            cn = float(np.linalg.norm(cam_center))
+            if cn > 1.0:
+                distance_mm = cn
+
+        focal_px: Optional[float] = None
+        for k_src in (pose.get("K"), frame.get("K"), _as_dict(session_data.get("camera_intrinsics")).get("K")):
+            if isinstance(k_src, (list, tuple)) and len(k_src) >= 2:
+                try:
+                    fx_v = _finite(k_src[0][0])
+                    fy_v = _finite(k_src[1][1])
+                    if fx_v and fy_v and fx_v > 0 and fy_v > 0:
+                        focal_px = 0.5 * (fx_v + fy_v)
+                        break
+                except Exception:
+                    pass
+        if focal_px is None:
+            for fx_cand in (
+                pose.get("fx"),
+                frame.get("fx"),
+                _as_dict(session_data.get("camera_intrinsics")).get("fx"),
+            ):
+                fx_v = _finite(fx_cand)
+                if fx_v is not None and fx_v > 0:
+                    focal_px = fx_v
+                    break
+
         found.append({
             "path": path,
             "filename": name,
@@ -429,6 +480,9 @@ def _photo_candidates(sdir: Path, session_data: Dict[str, Any]) -> List[Dict[str
             "elevation_deg": el if az is not None else None,
             "tilt": next((t for t in tilts if t is not None), None),
             "yaw_deg": next((y % 360.0 for y in yaws if y is not None), None),
+            "camera_center_mm": cam_center,
+            "distance_mm": distance_mm,
+            "focal_px": focal_px,
         })
     return found
 
@@ -529,12 +583,80 @@ def _pick_by_time(photos: List[Dict[str, Any]], limit: int) -> List[Dict[str, An
     return chosen + spare[: limit - len(chosen)]
 
 
+def _parse_canonical_rotation_and_scale(
+    canonical_transform_4x4: Optional[Sequence[Sequence[float]]],
+) -> Optional[Tuple[np.ndarray, float]]:
+    """Extract proper rotation matrix R (det=+1) and uniform scale factor from a 4x4 canonical transform."""
+    if canonical_transform_4x4 is None:
+        return None
+    try:
+        mat = np.asarray(canonical_transform_4x4, dtype=np.float64)
+        if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
+            return None
+        a = mat[:3, :3]
+        det = float(np.linalg.det(a))
+        if abs(det) <= 1e-12:
+            return None
+        scale = float(abs(det) ** (1.0 / 3.0))
+        u, _, vt = np.linalg.svd(a / scale)
+        r = u @ vt
+        if np.linalg.det(r) < 0:
+            u[:, -1] *= -1.0
+            r = u @ vt
+        return r, scale
+    except Exception:
+        return None
+
+
+def _canonical_face_from_view_dir(view_dir: np.ndarray) -> str:
+    """Map a unit camera-location direction vector in canonical build frame to a canonical face label."""
+    v = np.asarray(view_dir, dtype=np.float64)
+    n = float(np.linalg.norm(v))
+    if n <= 1e-12:
+        return "Front -Y"
+    dx, dy, dz = float(v[0] / n), float(v[1] / n), float(v[2] / n)
+    if dz >= 0.7071:
+        return "Top +Z"
+    if dz <= -0.7071:
+        return "Bottom -Z"
+    if abs(dy) >= abs(dx):
+        return "Front -Y" if dy <= 0.0 else "Back +Y"
+    return "Right +X" if dx >= 0.0 else "Left -X"
+
+
+def _raw_camera_dir_from_photo(photo: Dict[str, Any]) -> Optional[np.ndarray]:
+    """Unit direction pointing from the part toward the camera in raw scan coordinates."""
+    cam_center = photo.get("camera_center_mm")
+    if cam_center is not None:
+        v = np.asarray(cam_center, dtype=np.float64)
+        n = float(np.linalg.norm(v))
+        if n > 1e-9:
+            return v / n
+    az_deg = photo.get("azimuth_deg")
+    el_deg = photo.get("elevation_deg")
+    if az_deg is not None and el_deg is not None:
+        az = math.radians(float(az_deg))
+        el = math.radians(float(el_deg))
+        # Turntable convention: az=0 -> Front (-Y), az=90 -> Right (+X), az=180 -> Back (+Y), az=270 -> Left (-X)
+        return np.array(
+            [math.cos(el) * math.sin(az), -math.cos(el) * math.cos(az), math.sin(el)],
+            dtype=np.float64,
+        )
+    return None
+
+
 def select_representative_scan_photos(
-    sdir: Path, session_data: Dict[str, Any], max_photos: int = 8
+    sdir: Path,
+    session_data: Dict[str, Any],
+    max_photos: int = 8,
+    canonical_transform_4x4: Optional[Sequence[Sequence[float]]] = None,
 ) -> List[Dict[str, Any]]:
     """Choose 4 to 16 photos that show the part from every side and height the scan has.
 
-    The side names follow the turntable mat (Front is azimuth 0), not the build frame of the mesh renders.
+    When `canonical_transform_4x4` (raw scan -> canonical build frame) is supplied, camera view
+    directions are transformed into the canonical build frame so photo tiles carry exact canonical
+    face labels (`Front -Y`, `Right +X`, `Back +Y`, `Left -X`, `Top +Z`) and `px_per_mm` when
+    camera intrinsics and working distance are available.
     """
     limit = max(MIN_SCAN_PHOTOS, min(MAX_SCAN_PHOTOS, int(max_photos)))
     candidates = _photo_candidates(sdir, session_data)
@@ -545,6 +667,8 @@ def select_representative_scan_photos(
         pool = sorted(pool + rejected[:shortfall], key=lambda p: p["order"])
     if not pool:
         return []
+
+    canon_parsed = _parse_canonical_rotation_and_scale(canonical_transform_4x4)
 
     side_names = _SIDES_4 if limit <= 8 else _SIDES_8
     posed = [p for p in pool if p["azimuth_deg"] is not None]
@@ -563,7 +687,33 @@ def select_representative_scan_photos(
 
     result: List[Dict[str, Any]] = []
     for i, photo in enumerate(chosen, start=1):
-        if "side" in photo:
+        px_per_mm: Optional[float] = None
+        focal_px = photo.get("focal_px")
+        dist_mm = photo.get("distance_mm")
+        if focal_px is not None and dist_mm is not None and dist_mm > 1.0:
+            scale_mult = canon_parsed[1] if canon_parsed is not None else 1.0
+            eff_dist = float(dist_mm) * scale_mult if scale_mult > 10.0 else float(dist_mm)
+            if eff_dist > 1.0:
+                px_per_mm = round(float(focal_px) / eff_dist, 3)
+
+        canon_face: Optional[str] = None
+        canonical_aligned = False
+        raw_dir = _raw_camera_dir_from_photo(photo)
+        if canon_parsed is not None and raw_dir is not None:
+            r_canon, _ = canon_parsed
+            canon_dir = r_canon @ raw_dir
+            canon_face = _canonical_face_from_view_dir(canon_dir)
+            canonical_aligned = True
+            el_canon_deg = math.degrees(math.asin(max(-1.0, min(1.0, float(canon_dir[2])))))
+            band = _BANDS[photo["band"]] if "band" in photo else (
+                "Low" if el_canon_deg < 30.0 else "Mid" if el_canon_deg <= 50.0 else "High"
+            )
+            bucket = canon_face
+            el_out: Optional[float] = round(el_canon_deg, 1)
+            label = f"#{i} {canon_face} · {band} {el_canon_deg:.0f}°"
+            if px_per_mm is not None:
+                label = f"{label} · {px_per_mm:.1f} px/mm"
+        elif "side" in photo:
             bucket, band = side_names[photo["side"]], _BANDS[photo["band"]]
             label = f"#{i} {bucket} · {band} {photo['elevation_deg']:.0f}°"
             el_out = photo["elevation_deg"]
@@ -584,6 +734,7 @@ def select_representative_scan_photos(
         else:
             bucket, band, el_out = "Unknown", "Unknown", None
             label = f"#{i} Angle not recorded"
+
         result.append({
             "path": photo["path"],
             "filename": photo["filename"],
@@ -593,8 +744,14 @@ def select_representative_scan_photos(
             "height_band": band,
             "view_bucket": bucket,
             "quality_score": photo["quality_score"],
+            "canonical_aligned": canonical_aligned,
+            "canonical_face": canon_face,
+            "px_per_mm": px_per_mm,
         })
     return result
+
+
+select_scan_photos = select_representative_scan_photos
 
 
 def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -> Optional[Path]:
@@ -629,3 +786,6 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
         return None
     sheet.save(safe_out, format="PNG")
     return safe_out
+
+
+build_scan_photo_sheet = render_scan_photo_sheet
