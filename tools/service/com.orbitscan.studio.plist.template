@@ -7,9 +7,10 @@
 
   <key>ProgramArguments</key>
   <array>
+    <string>/bin/bash</string>
+    <string>__PROJECT_ROOT__/tools/service/launch_studio.sh</string>
+    <string>--python</string>
     <string>__PYTHON_BIN__</string>
-    <string>-m</string>
-    <string>backend.server</string>
   </array>
 
   <key>WorkingDirectory</key>

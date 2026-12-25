@@ -269,11 +269,25 @@ sync_dependencies() {
     echo "WARNING: ${venv_py} not found; skipping Python dependency sync." >&2
     return 0
   fi
+
+  local extras="${ORBITSCAN_EXTRAS:-}"
+  if [[ -z "${extras}" && -f "${ENV_FILE}" ]]; then
+    extras="$(grep -E '^ORBITSCAN_EXTRAS=' "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\''' || true)"
+  fi
+  if [[ -n "${extras}" && ! "${extras}" =~ ^[A-Za-z0-9_,.-]+$ ]]; then
+    echo "ERROR: Invalid ORBITSCAN_EXTRAS value: ${extras}" >&2
+    return 1
+  fi
+
   if command -v uv >/dev/null 2>&1; then
     echo "Syncing Python dependencies via uv..."
     uv pip install --python "${venv_py}" -r "${REPO_DIR}/requirements.txt"
     if [[ -d "${REPO_DIR}/tools/meshkit" ]]; then
       uv pip install --python "${venv_py}" --no-deps -e "${REPO_DIR}/tools/meshkit"
+    fi
+    if [[ -n "${extras}" ]]; then
+      echo "Installing optional extras via uv: [${extras}]..."
+      uv pip install --python "${venv_py}" -e "${REPO_DIR}[${extras}]"
     fi
   elif [[ -x "${venv_pip}" ]]; then
     echo "Syncing Python dependencies via .venv/bin/pip..."
@@ -281,12 +295,26 @@ sync_dependencies() {
     if [[ -d "${REPO_DIR}/tools/meshkit" ]]; then
       "${venv_pip}" install --no-deps -e "${REPO_DIR}/tools/meshkit"
     fi
+    if [[ -n "${extras}" ]]; then
+      echo "Installing optional extras via .venv/bin/pip: [${extras}]..."
+      "${venv_pip}" install -e "${REPO_DIR}[${extras}]"
+    fi
   else
     echo "WARNING: Neither uv nor .venv/bin/pip found; skipping dependency sync." >&2
   fi
 }
 
 rebuild_swift_engine_if_stale() {
+  local build_timeout="${ORBITSCAN_ENGINE_BUILD_TIMEOUT_S:-120}"
+  local py_bin="${REPO_DIR}/.venv/bin/python"
+  if [[ ! -x "${py_bin}" ]]; then
+    py_bin="$(command -v python3 || true)"
+  fi
+  if [[ -n "${py_bin}" && -f "${REPO_DIR}/tools/swift_engine_build.py" ]]; then
+    echo "Ensuring swift-engine binary matches source tree hash..."
+    "${py_bin}" "${REPO_DIR}/tools/swift_engine_build.py" --repo-dir "${REPO_DIR}" --ensure --timeout "${build_timeout}"
+    return $?
+  fi
   if command -v swift >/dev/null 2>&1 \
     && [ -f "${REPO_DIR}/swift-engine/Sources/OrbitScanEngine/main.swift" ] \
     && { [ ! -x "${REPO_DIR}/swift-engine/.build/release/orbitscan-engine" ] \

@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -178,3 +179,58 @@ jobs:
 
           print(f"PII / Secret Hygiene Check PASSED across {len(tracked)} tracked files.")
           PY
+
+  detect-swift-changes:
+    name: Detect Swift Engine Changes
+    runs-on: ubuntu-latest
+    outputs:
+      run_macos: ${{ steps.filter.outputs.run_macos }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check if macOS Swift engine build is required
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff-tree --no-commit-id --name-only -r HEAD || true)"
+          else
+            CHANGED="$(git diff --name-only "$BASE_SHA" HEAD || true)"
+          fi
+          if echo "$CHANGED" | grep -Eq '^(swift-engine/|tools/swift_engine_build\.py|\.github/workflows/ci\.yml$)'; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_macos=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  macos-swift-engine:
+    name: macOS 15 Swift/Metal Engine Build
+    needs: detect-swift-changes
+    if: needs.detect-swift-changes.outputs.run_macos == 'true'
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build and verify Swift/Metal engine binary
+        run: |
+          python3 tools/swift_engine_build.py --ensure --timeout 180
+          python3 tools/swift_engine_build.py --check-stale
+          python3 tools/swift_engine_build.py --status --run-check
+          bash -n start_orbitscan.sh tools/service/launch_studio.sh tools/service/deploy_rackmac.sh
