@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import hmac
 import os
 from pathlib import Path
 import re
@@ -380,7 +381,7 @@ def verify_model_artifact_sha256(
             f"Refusing unpinned model '{label}': a valid 64-hex SHA-256 digest is required before loading or downloading."
         )
     actual = compute_artifact_sha256(artifact_path)
-    if actual != clean_expected:
+    if not hmac.compare_digest(actual, clean_expected):
         raise DigestMismatchError(
             f"SHA-256 mismatch for model '{label}': expected {clean_expected[:16]}…, got {actual[:16]}…."
         )
