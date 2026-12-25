@@ -179,7 +179,19 @@ def _find_xcrun_metal() -> Optional[str]:
         if proc.returncode == 0:
             found = (proc.stdout or "").strip().splitlines()
             if found and found[0].strip():
-                return found[0].strip()
+                metal_path = found[0].strip()
+                # Xcode 26/27 exposes a `metal` stub even when the optional
+                # `MetalToolchain` component is not installed; probe `--version`
+                # so we skip gracefully rather than reporting a shader syntax error.
+                probe = subprocess.run(
+                    [metal_path, "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if probe.returncode == 0:
+                    return metal_path
     except Exception:
         return None
     return None
@@ -226,6 +238,14 @@ def validate_metal_shaders_with_xcrun(
                 }
             if proc.returncode != 0:
                 err_tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-1500:]
+                err_lower = err_tail.lower()
+                if "missing metal toolchain" in err_lower or "downloadcomponent metaltoolchain" in err_lower:
+                    return {
+                        "ok": True,
+                        "action": "skipped",
+                        "reason": "xcrun_metal_toolchain_missing",
+                        "checked": [],
+                    }
                 return {
                     "ok": False,
                     "action": "failed",

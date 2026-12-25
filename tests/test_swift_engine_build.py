@@ -457,6 +457,22 @@ def test_xcrun_metal_shader_prevalidation_skip_pass_and_syntax_fail(
     assert res_fail["failed_shader"] == "Sources/OrbitScanEngine/Shaders/tsdf.metal"
     assert "unknown type" in res_fail["stderr"]
 
+    # 5. Xcode 26/27 stub without downloaded MetalToolchain component -> gracefully skipped
+    def _fake_run_missing_toolchain(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="error: error: cannot execute tool 'metal' due to missing Metal Toolchain; use: xcodebuild -downloadComponent MetalToolchain",
+        )
+
+    monkeypatch.setattr(seb.subprocess, "run", _fake_run_missing_toolchain)
+    res_missing = seb.validate_metal_shaders_with_xcrun(eng)
+    assert res_missing["ok"] is True
+    assert res_missing["action"] == "skipped"
+    assert res_missing["reason"] == "xcrun_metal_toolchain_missing"
+    assert res_missing["checked"] == []
+
 
 def test_hypermesh_metal_supported_parsed_and_surfaced_in_status_and_sidecar(tmp_path: Path) -> None:
     eng, bin_path = _make_fake_engine_repo(tmp_path)
