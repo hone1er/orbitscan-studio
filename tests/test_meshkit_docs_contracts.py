@@ -126,24 +126,7 @@ def test_documented_commands_and_flags_exist(doc: Path) -> None:
             assert flag in known, f"{doc.relative_to(ROOT)}: {name} has no {flag}"
 
 
-_CAD_AGENT_PARAMS = [
-    pytest.param(
-        p,
-        id=str(p.relative_to(ROOT)),
-        marks=(
-            pytest.mark.xfail(
-                strict=False,
-                reason="Pre-merge d5f8d99: Track 4D fixes backend/cad_agent/runners.py review_record --packet/--notes",
-            )
-            if p.name == "runners.py"
-            else ()
-        ),
-    )
-    for p in CAD_AGENT_PY
-]
-
-
-@pytest.mark.parametrize("py_file", _CAD_AGENT_PARAMS)
+@pytest.mark.parametrize("py_file", CAD_AGENT_PY, ids=lambda p: str(p.relative_to(ROOT)))
 def test_backend_cad_agent_meshkit_commands_and_flags_exist(py_file: Path) -> None:
     """Every `./bin/meshkit <tool> --flag` embedded in backend/cad_agent/*.py must match the real CLI."""
     _seen, issues = _find_py_meshkit_issues(py_file)
