@@ -36,6 +36,7 @@ import {
   formatDeviationHover,
   buildHeatmapFixPrompt,
   formatViewerLivePillState,
+  formatLedQuadState,
   formatHostResourcePill,
   cadViewAlignmentCache,
   cadViewAlignmentInflight,
@@ -109,6 +110,7 @@ import {
   stitchSummary,
   getUsbStatusMeta,
   fetchPairedDevices,
+  resolveCaptureProfileUiState,
 } from "./rig_panel.js";
 
 import { createDualPassFlowController } from "./dual_pass_flow.js";
@@ -1321,6 +1323,19 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       return { scale_source: "", rms_mm: null };
     }
 
+    function renderViewerLiveLedQuad(ledMask, activeMode = false) {
+      const wrap = document.getElementById("viewerLiveLedQuad");
+      if (!wrap) return;
+      const quadState = formatLedQuadState(ledMask, { activeMode });
+      wrap.hidden = !quadState.visible;
+      wrap.setAttribute("aria-label", quadState.ariaLabel);
+      wrap.querySelectorAll(".led-q-dot[data-quad]").forEach((dot) => {
+        const bit = Number(dot.dataset.quad) || 0;
+        const on = Boolean(quadState.mask & bit);
+        dot.classList.toggle("on", on);
+      });
+    }
+
     function updateViewerLivePill(payload = {}) {
       const pill = document.getElementById("viewerLivePill");
       if (!pill) return;
@@ -1331,6 +1346,12 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const scaleCtx = payload.scale_source !== undefined
         ? { scale_source: payload.scale_source, rms_mm: payload.rms_mm ?? null }
         : resolveSessionScaleContext(currentSession, payload.metrology);
+      const ledMask = payload.led_mask != null ? Number(payload.led_mask) : Number(lastRigSnapshot?.led_mask || 0);
+      const photometricActive = Boolean(
+        payload.photometric_active
+        || activeCaptureProfile === "photometric_4led"
+        || lastAutoScanState?.capture_profile === "photometric_4led"
+      );
       const formatted = formatViewerLivePillState({
         stage: payload.stage || "frustums",
         elapsed_s: elapsedS,
@@ -1340,6 +1361,8 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         scale_source: scaleCtx.scale_source,
         rms_mm: scaleCtx.rms_mm,
         is_watertight: payload.is_watertight ?? payload.metrology?.is_watertight ?? currentSession?.metrology?.is_watertight ?? null,
+        led_mask: ledMask,
+        photometric_active: photometricActive,
       });
       pill.hidden = false;
       const dotEl = document.getElementById("viewerLiveDot");
@@ -1355,7 +1378,88 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         scaleEl.className = `badge ${formatted.scaleBadgeCls}`;
         scaleEl.textContent = formatted.scaleBadgeText;
       }
+      renderViewerLiveLedQuad(ledMask, photometricActive);
     }
+
+    let activeSurfaceMode = "standard";
+    let activeCaptureProfile = "standard_rear_1x";
+
+    function sendCaptureProfileWs(profile) {
+      if (studioWs && studioWs.readyState === WebSocket.OPEN) {
+        try {
+          studioWs.send(JSON.stringify({
+            type: "set_capture_profile",
+            profile,
+            lock_ae_wb: profile === "photometric_4led",
+          }));
+        } catch (_) {}
+      }
+    }
+
+    function syncCaptureProfileAndSurfaceUi() {
+      const ui = resolveCaptureProfileUiState({
+        rig: lastRigSnapshot,
+        devices: currentSession?.connected_devices || (lastConnectedPhone ? [lastConnectedPhone] : []),
+        surfaceMode: activeSurfaceMode,
+        captureProfile: activeCaptureProfile,
+        frameCount: currentSession?.frames?.length || 0,
+        isRunning: autoScanRunning,
+      });
+      activeSurfaceMode = ui.surfaceMode;
+      activeCaptureProfile = ui.captureProfile;
+
+      const surfaceSel = document.getElementById("surfaceModeSelect");
+      if (surfaceSel && surfaceSel.value !== ui.surfaceMode) {
+        surfaceSel.value = ui.surfaceMode;
+      }
+      const profileSel = document.getElementById("captureProfileSelect");
+      if (profileSel) {
+        const psOpt = profileSel.querySelector('option[value="photometric_4led"]');
+        if (psOpt) psOpt.disabled = !ui.ledSupported;
+        if (profileSel.value !== ui.captureProfile) {
+          profileSel.value = ui.captureProfile;
+        }
+      }
+      const chk4Led = document.getElementById("chkPhotometric4Led");
+      if (chk4Led) {
+        chk4Led.disabled = ui.photometricDisabled;
+        chk4Led.checked = ui.photometricChecked;
+      }
+      const wrap4Led = document.getElementById("photometric4LedWrap");
+      if (wrap4Led) wrap4Led.title = ui.photometricHint;
+
+      const ambientEl = document.getElementById("photometricAmbientPrompt");
+      if (ambientEl) {
+        ambientEl.textContent = ui.ambientPromptText;
+        ambientEl.hidden = !ui.showAmbientPrompt;
+      }
+      const bannerEl = document.getElementById("smoothPartGuidanceBanner");
+      if (bannerEl) {
+        bannerEl.textContent = ui.smoothGuidanceText;
+        bannerEl.hidden = !ui.showSmoothGuidance;
+      }
+    }
+
+    document.getElementById("surfaceModeSelect")?.addEventListener("change", (ev) => {
+      activeSurfaceMode = ev.target.value === "smooth_plastic" ? "smooth_plastic" : "standard";
+      syncCaptureProfileAndSurfaceUi();
+    });
+
+    document.getElementById("captureProfileSelect")?.addEventListener("change", (ev) => {
+      activeCaptureProfile = String(ev.target.value || "standard_rear_1x");
+      syncCaptureProfileAndSurfaceUi();
+      sendCaptureProfileWs(activeCaptureProfile);
+    });
+
+    document.getElementById("chkPhotometric4Led")?.addEventListener("change", (ev) => {
+      if (ev.target.checked) {
+        activeCaptureProfile = "photometric_4led";
+      } else if (activeCaptureProfile === "photometric_4led") {
+        activeCaptureProfile = "standard_rear_1x";
+      }
+      syncCaptureProfileAndSurfaceUi();
+      sendCaptureProfileWs(activeCaptureProfile);
+    });
 
     document.getElementById("viewerLivePillToggle")?.addEventListener("click", () => {
       const pill = document.getElementById("viewerLivePill");
@@ -2567,6 +2671,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       lastConnectedPhone = phone;
       lastPhoneConnected = Boolean(phone);
       updateRigCalibrationPill();
+      syncCaptureProfileAndSurfaceUi();
       const elStatus = document.getElementById("statusPhone");
       const cue = document.getElementById("phoneReadinessCue");
       const obPhone = document.getElementById("onboardPhoneStatus");
@@ -3520,6 +3625,21 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           }
         }
       }
+      syncCaptureProfileAndSurfaceUi();
+      const activeLedMask = effScan?.led_mask != null ? Number(effScan.led_mask) : Number(effRig?.led_mask || 0);
+      const isPsActive = Boolean(
+        effScan?.capture_profile === "photometric_4led"
+        || activeCaptureProfile === "photometric_4led"
+      );
+      if (isRunning && (isPsActive || activeLedMask > 0)) {
+        updateViewerLivePill({
+          stage: "frustums",
+          led_mask: activeLedMask,
+          photometric_active: isPsActive,
+        });
+      } else {
+        renderViewerLiveLedQuad(activeLedMask, isPsActive && isRunning);
+      }
 
       if (autoScan) {
         if (autoScan.stop_failed || autoScan.status === "stop_failed") {
@@ -3837,10 +3957,17 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
               });
             }
           }
+          syncCaptureProfileAndSurfaceUi();
           updateViewerLivePill({
             stage: "frustums",
             coverage_pct: msg.coverage?.overall_coverage_pct ?? null,
             frames_integrated: msg.frame_count ?? currentSession?.frames?.length ?? null,
+            led_mask: deltaFrame?.led_mask ?? msg.delta?.led_mask ?? lastRigSnapshot?.led_mask ?? 0,
+            photometric_active: Boolean(
+              deltaFrame?.ps_group_id
+              || msg.delta?.ps_group_id
+              || activeCaptureProfile === "photometric_4led"
+            ),
           });
         } else if (msg.type === "live_mesh_updated") {
           const targetSid = msg.session_id || sid;
@@ -4721,6 +4848,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         const manualShots = Number(document.getElementById("manualArmShotsSelect")?.value) || 18;
         const useContinuousSweep = Boolean(
           !manualMode
+          && activeCaptureProfile !== "photometric_4led"
           && document.getElementById("chkContinuousSweep")?.checked
           && lastRigSnapshot?.sweep_supported === true
         );
@@ -4735,11 +4863,15 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
               detail: document.getElementById("reconDetail").value,
               cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
               preset: activeScanPresetId,
+              capture_profile: activeCaptureProfile,
+              surface_mode: activeSurfaceMode,
             }
           : {
               ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
               manual_arm: false,
               capture_mode: useContinuousSweep ? "continuous_sweep" : "stop_and_go",
+              capture_profile: activeCaptureProfile,
+              surface_mode: activeSurfaceMode,
               settle_ms: isSimDryRun ? 50 : 200,
               dry_run: isSimDryRun,
               auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),

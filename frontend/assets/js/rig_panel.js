@@ -228,6 +228,69 @@ export function renderPairedDevicesList(
   container.replaceChildren(...rows);
 }
 
+export const CAPTURE_PROFILES = Object.freeze([
+  "standard_rear_1x",
+  "front_truedepth_ir",
+  "two_pass_lidar_macro",
+  "photometric_4led",
+]);
+
+export const SURFACE_MODES = Object.freeze(["standard", "smooth_plastic"]);
+
+export const AMBIENT_DIM_PROMPT = "Dim ambient room light for best 4-LED shading";
+
+export const SMOOTH_PART_GUIDANCE_TEXT =
+  "Smooth / single-color part before Shot #1: add 3–5 small matte alignment stickers or light dry-shampoo mist to break uniform reflections, or choose Photometric 4-LED / Front TrueDepth IR above.";
+
+/**
+ * Pure UI state resolver for Contract W3-F (surface mode, smooth-part guidance before shot #1,
+ * capture profile selector, 4-LED gating on `led_sequence_supported`, and ambient dim prompt).
+ */
+export function resolveCaptureProfileUiState({
+  rig = null,
+  devices = [],
+  surfaceMode = "standard",
+  captureProfile = "standard_rear_1x",
+  frameCount = 0,
+  isRunning = false,
+} = {}) {
+  const ledSupported = Boolean(
+    rig?.connected
+    && (rig?.led_sequence_supported === true
+      || Number(rig?.led_quadrants) >= 4
+      || rig?.capabilities?.led_quadrants === true)
+  );
+  const truedepthAvailable = Array.isArray(devices)
+    && devices.some((d) => d && d.truedepth_available === true);
+  const normSurface = surfaceMode === "smooth_plastic" ? "smooth_plastic" : "standard";
+  const reqProfile = CAPTURE_PROFILES.includes(captureProfile) ? captureProfile : "standard_rear_1x";
+  const effectiveProfile = (reqProfile === "photometric_4led" && !ledSupported)
+    ? "standard_rear_1x"
+    : reqProfile;
+  const photometricChecked = effectiveProfile === "photometric_4led" && ledSupported;
+  const photometricDisabled = !ledSupported || Boolean(isRunning);
+  const count = Number(frameCount);
+  const showSmoothGuidance = normSurface === "smooth_plastic" && (!Number.isFinite(count) || count <= 0);
+  const showAmbientPrompt = photometricChecked || (normSurface === "smooth_plastic" && ledSupported);
+  const photometricHint = ledSupported
+    ? AMBIENT_DIM_PROMPT
+    : "Requires ESP32 rig firmware with led_sequence_supported=true.";
+
+  return {
+    ledSupported,
+    truedepthAvailable,
+    surfaceMode: normSurface,
+    captureProfile: effectiveProfile,
+    photometricChecked,
+    photometricDisabled,
+    showSmoothGuidance,
+    smoothGuidanceText: SMOOTH_PART_GUIDANCE_TEXT,
+    showAmbientPrompt,
+    ambientPromptText: AMBIENT_DIM_PROMPT,
+    photometricHint,
+  };
+}
+
 /** Fetch paired devices from `GET /api/auth/devices` and render them into `container`. */
 export async function fetchPairedDevices(container, opts = {}) {
   if (!container) return { ok: false, devices: [] };

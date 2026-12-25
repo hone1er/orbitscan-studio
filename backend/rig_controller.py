@@ -159,6 +159,7 @@ class RigController:
         self.sweep_id: Optional[str] = None
         self.sweep_supported: bool = False
         self.led_sequence_supported: bool = False
+        self.led_quadrants: int = 0
 
         self._names_path_getter: Optional[Callable[[], Path]] = names_path_getter
         self._state_path_getter: Optional[Callable[[], Path]] = state_path_getter
@@ -445,6 +446,12 @@ class RigController:
             "sweep_id": self.sweep_id,
             "sweep_supported": self.sweep_supported,
             "led_sequence_supported": self.led_sequence_supported,
+            "led_quadrants": 4 if (self.led_quadrants >= 4 or self.led_sequence_supported) else int(self.led_quadrants),
+            "capabilities": {
+                "led_quadrants": bool(self.led_quadrants >= 4 or self.led_sequence_supported),
+                "led_sequence_supported": bool(self.led_sequence_supported),
+                "sweep_supported": bool(self.sweep_supported),
+            },
         }
 
     def _normalize_rig_url(self, raw_url: str) -> str:
@@ -517,6 +524,7 @@ class RigController:
             self.sweep_id = None
             self.sweep_supported = False
             self.led_sequence_supported = False
+            self.led_quadrants = 0
             self.name = self._lookup_saved_rig_name(is_simulated=True)
             await self._emit_status_update()
             return self.status_dict()
@@ -608,6 +616,7 @@ class RigController:
             self.sweep_id = None
             self.sweep_supported = False
             self.led_sequence_supported = False
+            self.led_quadrants = 0
             self.name = None
             self._apply_remote_status(data)
             self.saved_url = clean
@@ -673,6 +682,7 @@ class RigController:
         self.sweep_id = None
         self.sweep_supported = False
         self.led_sequence_supported = False
+        self.led_quadrants = 0
         self._stop_requested = True
         await self._close_client()
         await self._emit_status_update()
@@ -781,6 +791,17 @@ class RigController:
             self.sweep_supported = bool(data["sweep_supported"])
         if "led_sequence_supported" in data:
             self.led_sequence_supported = bool(data["led_sequence_supported"])
+        if "led_quadrants" in data and data["led_quadrants"] is not None:
+            raw_quads = data["led_quadrants"]
+            if isinstance(raw_quads, bool):
+                self.led_quadrants = 4 if raw_quads else 0
+            else:
+                try:
+                    self.led_quadrants = max(0, min(4, int(raw_quads)))
+                except (TypeError, ValueError):
+                    pass
+        elif self.led_sequence_supported and self.led_quadrants == 0:
+            self.led_quadrants = 4
         if "display" in data:
             disp = data["display"]
             if isinstance(disp, dict):
@@ -1356,16 +1377,27 @@ class RigController:
         dwell_ms: int = 150,
         settle_ms: int = 30,
         repeat: int = 1,
+        one_hot: bool = True,
     ) -> Dict[str, Any]:
-        """Run a bounded photometric LED quadrant sequence (`POST /leds/sequence`, 1..16 masks, <= 10 s total)."""
+        """Run a bounded photometric LED quadrant sequence (`POST /leds/sequence`, 1..16 masks, <= 10 s total).
+
+        When `one_hot=True` (default), every mask must have popcount <= 1 (`0, 1, 2, 4, 8`) to protect
+        the 5 V / USB power rail from simultaneous multi-quadrant current spikes.
+        """
         if not self.connected or not self.url:
             raise RuntimeError("ESP32 rig is not connected")
+        if not isinstance(one_hot, bool):
+            raise ValueError("one_hot must be a boolean")
         if not isinstance(masks, list) or not (1 <= len(masks) <= 16):
             raise ValueError("masks must be a list of 1..16 integers (0..15)")
         clean_masks: List[int] = []
         for m in masks:
             if isinstance(m, bool) or not isinstance(m, int) or not (0 <= m <= 15):
                 raise ValueError("Each LED mask must be an integer between 0 and 15")
+            if one_hot and m.bit_count() > 1:
+                raise ValueError(
+                    f"LED mask {m} violates one_hot=True safety constraint (allowed: 0, 1, 2, 4, 8)"
+                )
             clean_masks.append(int(m))
         if isinstance(dwell_ms, bool) or not isinstance(dwell_ms, int) or not (10 <= dwell_ms <= 10_000):
             raise ValueError("dwell_ms must be an integer between 10 and 10000")
@@ -1389,6 +1421,7 @@ class RigController:
                 "dwell_ms": int(dwell_ms),
                 "settle_ms": int(settle_ms),
                 "repeat": int(repeat),
+                "one_hot": bool(one_hot),
             },
             headers=self._headers(self.url),
             timeout=max(5.0, (total_ms / 1000.0) + 4.0),

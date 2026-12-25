@@ -44,6 +44,30 @@ export const LIVE_STAGE_LABELS = Object.freeze({
 });
 
 /**
+ * Format 4-quadrant LED indicator state inside `#viewerLivePill`.
+ * Bits: 1=Q1, 2=Q2, 4=Q3, 8=Q4 (one-hot during photometric_4led stereo).
+ */
+export function formatLedQuadState(ledMask = 0, { activeMode = false } = {}) {
+  const raw = Number(ledMask);
+  const mask = Number.isFinite(raw) && raw >= 0 ? (Math.trunc(raw) & 0x0f) : 0;
+  const quadrants = [1, 2, 4, 8].map((bit, idx) => ({
+    bit,
+    index: idx + 1,
+    label: `Q${idx + 1}`,
+    active: Boolean(mask & bit),
+  }));
+  const activeLabels = quadrants.filter((q) => q.active).map((q) => q.label);
+  return {
+    mask,
+    quadrants,
+    visible: Boolean(activeMode || mask > 0),
+    ariaLabel: activeLabels.length
+      ? `4-Quadrant LEDs: ${activeLabels.join(", ")} active`
+      : "4-Quadrant LEDs: Off",
+  };
+}
+
+/**
  * Format honest #viewerLivePill copy & badge state.
  * Strictly never fabricates ETA or unmeasured ±mm accuracy claims.
  */
@@ -56,6 +80,8 @@ export function formatViewerLivePillState({
   scale_source = "",
   rms_mm = null,
   is_watertight = null,
+  led_mask = 0,
+  photometric_active = false,
 } = {}) {
   const stageKey = String(stage || "frustums").toLowerCase();
   const isOpenReady = stageKey === "ready" && is_watertight === false;
@@ -97,6 +123,7 @@ export function formatViewerLivePillState({
   const dotCls = isOpenReady
     ? "dot-sm warn"
     : (stageKey === "ready" ? "dot-sm ready" : "dot-sm live");
+  const ledQuad = formatLedQuadState(led_mask, { activeMode: Boolean(photometric_active) });
   return {
     stageKey,
     phaseText,
@@ -105,6 +132,7 @@ export function formatViewerLivePillState({
     scaleBadgeCls,
     scaleBadgeText,
     dotCls,
+    ledQuad,
   };
 }
 

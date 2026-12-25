@@ -581,7 +581,38 @@ def _compute_pipeline_handoff(session_id: str, data: Dict) -> Dict:
 
 
 # Camera state a phone may report; phones that don't report it simply lack these keys.
-_CAMERA_STATUS_KEYS = ("torch_enabled", "torch_available", "zoom_factor", "zoom_stops")
+_CAMERA_STATUS_KEYS = (
+    "torch_enabled",
+    "torch_available",
+    "zoom_factor",
+    "zoom_stops",
+    "truedepth_available",
+    "sensor_mode",
+    "ae_wb_locked",
+)
+
+_CAPTURE_PROFILES = frozenset(
+    {
+        "standard_rear_1x",
+        "front_truedepth_ir",
+        "two_pass_lidar_macro",
+        "photometric_4led",
+    }
+)
+_SURFACE_MODES = frozenset({"standard", "smooth_plastic"})
+_PHOTOMETRIC_LED_QUADRANTS = (1, 2, 4, 8)
+_PHOTOMETRIC_MIN_FREE_RAM_MB = 3072.0
+
+
+def _sanitize_short_token(raw: Any, *, max_len: int = 64) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    sv = raw.strip()
+    if not sv or len(sv) > max_len:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in sv):
+        return None
+    return sv
 
 
 def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
@@ -596,9 +627,12 @@ def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
 
 
 def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
-    for key in ("torch_enabled", "torch_available"):
+    for key in ("torch_enabled", "torch_available", "truedepth_available", "ae_wb_locked"):
         if isinstance(msg.get(key), bool):
             meta[key] = msg[key]
+    sensor_mode = _sanitize_short_token(msg.get("sensor_mode"))
+    if sensor_mode is not None:
+        meta["sensor_mode"] = sensor_mode
     zoom = _parse_zoom(msg.get("zoom_factor"), 0.25, 20.0)
     if zoom is not None:
         meta["zoom_factor"] = zoom
@@ -4050,10 +4084,13 @@ _CAMERA_META_STR_KEYS = frozenset(
         "source",
         "format",
         "orientation",
+        "sensor_mode",
+        "depth_source",
+        "ps_group_id",
     }
 )
 _CAMERA_META_BOOL_KEYS = frozenset(
-    {"ae_locked", "af_locked", "torch_on", "flash_fired", "has_depth", "stabilized", "hdr"}
+    {"ae_locked", "af_locked", "ae_wb_locked", "torch_on", "flash_fired", "has_depth", "stabilized", "hdr"}
 )
 
 
@@ -4140,6 +4177,16 @@ def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, An
                     continue
                 clean[k] = round(fv, 8)
                 continue
+            if kind == "camera" and k == "iso":
+                if not math.isfinite(fv) or fv <= 0.0 or fv > 1_000_000.0:
+                    continue
+                clean[k] = int(v) if isinstance(v, int) else round(fv, 2)
+                continue
+            if kind == "camera" and k == "led_mask":
+                if not isinstance(v, int) or not (0 <= v <= 15):
+                    continue
+                clean[k] = int(v)
+                continue
             if not math.isfinite(fv) or abs(fv) > 1e9:
                 continue
             clean[k] = int(v) if isinstance(v, int) else round(fv, 4)
@@ -4179,6 +4226,12 @@ async def upload_frame(
     motion_meta: Optional[str] = Form(None),
     camera_meta: Optional[str] = Form(None),
     upload_id: str = Form(""),
+    sensor_mode: Optional[str] = Form(None),
+    depth_source: Optional[str] = Form(None),
+    led_mask: Optional[int] = Form(None),
+    ps_group_id: Optional[str] = Form(None),
+    exposure_s: Optional[float] = Form(None),
+    iso: Optional[float] = Form(None),
 ) -> Dict:
     args = (
         session_id,
@@ -4191,12 +4244,20 @@ async def upload_frame(
         motion_meta,
         camera_meta,
     )
+    capture_extras = {
+        "sensor_mode": sensor_mode,
+        "depth_source": depth_source,
+        "led_mask": led_mask,
+        "ps_group_id": ps_group_id,
+        "exposure_s": exposure_s,
+        "iso": iso,
+    }
     safe_upload_id = _validate_upload_id(upload_id)
     if not safe_upload_id:
-        return await _ingest_frame(*args)
+        return await _ingest_frame(*args, capture_extras=capture_extras)
     async with hub.upload_id_lock(session_id, safe_upload_id):
         existing = _find_uploaded_frame(session_id, safe_upload_id)
-        return existing or await _ingest_frame(*args, upload_id=safe_upload_id)
+        return existing or await _ingest_frame(*args, upload_id=safe_upload_id, capture_extras=capture_extras)
 
 
 async def _ingest_frame(
@@ -4211,6 +4272,7 @@ async def _ingest_frame(
     camera_meta: Optional[str] = None,
     *,
     upload_id: str = "",
+    capture_extras: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     data = _load_session(session_id)
     sdir = _session_dir(session_id)
@@ -4282,6 +4344,12 @@ async def _ingest_frame(
     if parsed_camera_meta:
         frame_record["camera_meta"] = parsed_camera_meta
     rig_pose = hub.shot_rig_poses.pop((session_id, safe_pair_id), None) if safe_pair_id else None
+    shot_capture_meta: Dict[str, Any] = {}
+    if isinstance(rig_pose, dict):
+        rig_pose = dict(rig_pose)
+        for _k in ("sensor_mode", "depth_source", "led_mask", "ps_group_id"):
+            if _k in rig_pose:
+                shot_capture_meta[_k] = rig_pose.pop(_k)
     if rig_pose is None:
         active_beacon = hub.sweep_beacons.get(session_id)
         cap_t_ms = parsed_camera_meta.get("capture_t_ms") if isinstance(parsed_camera_meta, dict) else None
@@ -4303,6 +4371,54 @@ async def _ingest_frame(
         }
     if rig_pose is not None:
         frame_record["rig_pose"] = rig_pose
+
+    # Contract W3-B: preserve optional sensor_mode, depth_source, led_mask, ps_group_id, exposure_s, iso on frame records.
+    extras = capture_extras or {}
+    cam_dict = parsed_camera_meta if isinstance(parsed_camera_meta, dict) else {}
+    for str_field in ("sensor_mode", "depth_source", "ps_group_id"):
+        raw_val = extras.get(str_field)
+        if raw_val is None:
+            raw_val = cam_dict.get(str_field)
+        if raw_val is None:
+            raw_val = shot_capture_meta.get(str_field)
+        clean_str = _sanitize_short_token(raw_val)
+        if clean_str is not None:
+            frame_record[str_field] = clean_str
+
+    raw_led = extras.get("led_mask")
+    if raw_led is None:
+        raw_led = cam_dict.get("led_mask")
+    if raw_led is None:
+        raw_led = shot_capture_meta.get("led_mask")
+    if raw_led is not None and not isinstance(raw_led, bool):
+        try:
+            led_int = int(raw_led)
+            if 0 <= led_int <= 15:
+                frame_record["led_mask"] = led_int
+        except (TypeError, ValueError):
+            pass
+
+    raw_exp = extras.get("exposure_s")
+    if raw_exp is None:
+        raw_exp = cam_dict.get("exposure_s")
+    if raw_exp is not None and not isinstance(raw_exp, bool):
+        try:
+            exp_f = float(raw_exp)
+            if math.isfinite(exp_f) and 0.0 <= exp_f <= 60.0:
+                frame_record["exposure_s"] = round(exp_f, 8)
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+    raw_iso = extras.get("iso")
+    if raw_iso is None:
+        raw_iso = cam_dict.get("iso")
+    if raw_iso is not None and not isinstance(raw_iso, bool):
+        try:
+            iso_f = float(raw_iso)
+            if math.isfinite(iso_f) and 0.0 < iso_f <= 1_000_000.0:
+                frame_record["iso"] = int(raw_iso) if isinstance(raw_iso, int) else round(iso_f, 2)
+        except (TypeError, ValueError, OverflowError):
+            pass
 
     # Serialize session.json read-modify-write under per-session lock so concurrent burst/focus uploads never clobber!
     async with hub.session_lock(session_id):
@@ -4354,20 +4470,25 @@ async def _ingest_frame(
             broadcaster=hub.live_mesh_broadcaster,
         )
 
+    delta_payload: Dict[str, Any] = {
+        "frame_id": frame_id,
+        "filename": frame_path.name,
+        "thumb_url": frame_record["thumb_url"],
+        "verdict": analysis.get("verdict"),
+        "quality_score": analysis.get("quality_score"),
+        "detected_markers": int((analysis.get("pose") or {}).get("detected_markers") or 0),
+        "has_native_depth": has_native_depth,
+    }
+    for _opt_k in ("led_mask", "ps_group_id", "sensor_mode", "depth_source"):
+        if _opt_k in frame_record:
+            delta_payload[_opt_k] = frame_record[_opt_k]
+
     await hub.broadcast(session_id, {
         "type": "frame_added",
         "frame": frame_record,
         "coverage": cov,
         "frame_count": frame_count,
-        "delta": {
-            "frame_id": frame_id,
-            "filename": frame_path.name,
-            "thumb_url": frame_record["thumb_url"],
-            "verdict": analysis.get("verdict"),
-            "quality_score": analysis.get("quality_score"),
-            "detected_markers": int((analysis.get("pose") or {}).get("detected_markers") or 0),
-            "has_native_depth": has_native_depth,
-        },
+        "delta": delta_payload,
     })
 
     # Wake automated ESP32 multi-angle scan orchestrator if waiting for this shot!
@@ -6522,6 +6643,44 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     if raw_capture_mode not in ("stop_and_go", "continuous_sweep"):
         raise HTTPException(status_code=400, detail="capture_mode must be 'stop_and_go' or 'continuous_sweep'")
 
+    raw_capture_profile = payload.get("capture_profile")
+    if raw_capture_profile is None and bool(payload.get("photometric_4led", False)):
+        capture_profile = "photometric_4led"
+    else:
+        capture_profile = str(raw_capture_profile or "standard_rear_1x").strip().lower()
+    if capture_profile not in _CAPTURE_PROFILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"capture_profile must be one of {sorted(_CAPTURE_PROFILES)}",
+        )
+
+    surface_mode = str(payload.get("surface_mode") or "standard").strip().lower()
+    if surface_mode not in _SURFACE_MODES:
+        raise HTTPException(status_code=400, detail="surface_mode must be 'standard' or 'smooth_plastic'")
+
+    if capture_profile == "photometric_4led":
+        if not hub.rig.led_sequence_supported:
+            raise HTTPException(
+                status_code=400,
+                detail="4-LED photometric stereo requires an ESP32 rig with led_sequence_supported=true.",
+            )
+        if not hub.rig.arm_homed:
+            raise HTTPException(
+                status_code=409,
+                detail="Elevation arm must be homed (arm_homed=true) before starting a 4-LED photometric scan.",
+            )
+        host_res = get_host_resources()
+        total_ram_mb = float(host_res.get("ram_total_mb") or 0.0)
+        avail_ram_mb = float(host_res.get("ram_available_mb") or 0.0)
+        if total_ram_mb > 0.0 and avail_ram_mb < _PHOTOMETRIC_MIN_FREE_RAM_MB:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Insufficient free RAM ({avail_ram_mb / 1024.0:.2f} GB < 3.00 GB required) "
+                    "to safely launch 4-LED photometric Auto-Scan on this host."
+                ),
+            )
+
     dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
@@ -6535,6 +6694,9 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "stop_requested": False,
             "manual_arm": True,
             "capture_mode": "stop_and_go",
+            "capture_profile": capture_profile,
+            "surface_mode": surface_mode,
+            "led_mask": int(hub.rig.led_mask),
             "auto_reconstruct": auto_reconstruct,
             "dry_run": dry_run,
             "settle_ms": settle_ms,
@@ -6559,9 +6721,11 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         hub.auto_scan_tasks[session_id] = task
         return state
 
-    effective_capture_mode = raw_capture_mode
+    effective_capture_mode = "stop_and_go" if capture_profile == "photometric_4led" else raw_capture_mode
     sweep_fallback_reason: Optional[str] = None
-    if raw_capture_mode == "continuous_sweep":
+    if capture_profile == "photometric_4led" and raw_capture_mode == "continuous_sweep":
+        sweep_fallback_reason = "4-LED photometric stereo requires stationary per-pose lighting — using stop-and-go."
+    elif effective_capture_mode == "continuous_sweep":
         devices = hub.connected_devices(session_id)
         rig_supports_sweep = bool(hub.rig.sweep_supported)
         ios_supports_sweep = dry_run or any(bool(d.get("supports_continuous_sweep")) for d in devices)
@@ -6572,13 +6736,17 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             effective_capture_mode = "stop_and_go"
             sweep_fallback_reason = "Connected iPhone does not advertise continuous-sweep support — falling back to stop-and-go."
 
-    total_shots = len(elevation_angles) * shots_per_ring
+    shots_multiplier = len(_PHOTOMETRIC_LED_QUADRANTS) if capture_profile == "photometric_4led" else 1
+    total_shots = len(elevation_angles) * shots_per_ring * shots_multiplier
     state = {
         "status": "running",
         "stop_requested": False,
         "manual_arm": False,
         "capture_mode": effective_capture_mode,
         "requested_capture_mode": raw_capture_mode,
+        "capture_profile": capture_profile,
+        "surface_mode": surface_mode,
+        "led_mask": int(hub.rig.led_mask),
         "sweep_speed_deg_s": sweep_speed_deg_s,
         "sweep_fallback_reason": sweep_fallback_reason,
         "auto_reconstruct": auto_reconstruct,
@@ -6602,9 +6770,13 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             sweep_fallback_reason
             if sweep_fallback_reason
             else (
-                f"Starting continuous fast sweep ({len(elevation_angles)} rings @ {sweep_speed_deg_s:.0f}°/s)..."
-                if effective_capture_mode == "continuous_sweep"
-                else f"Starting automated 360° scan ({len(elevation_angles)} rings × {shots_per_ring} shots)..."
+                f"Starting 4-LED photometric scan ({len(elevation_angles)} rings × {shots_per_ring} stops × 4 LEDs)..."
+                if capture_profile == "photometric_4led"
+                else (
+                    f"Starting continuous fast sweep ({len(elevation_angles)} rings @ {sweep_speed_deg_s:.0f}°/s)..."
+                    if effective_capture_mode == "continuous_sweep"
+                    else f"Starting automated 360° scan ({len(elevation_angles)} rings × {shots_per_ring} shots)..."
+                )
             )
         ),
     }
@@ -6633,6 +6805,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 auto_reconstruct=auto_reconstruct,
                 recon_detail=recon_detail,
                 dry_run=dry_run,
+                capture_profile=capture_profile,
             )
         )
     hub.auto_scan_tasks[session_id] = task
@@ -6928,6 +7101,11 @@ async def _trigger_and_capture_shot(
     reconnect_grace_s: float = 30.0,
     pending_uploads: Optional[List[tuple[str, asyncio.Event, List[Dict]]]] = None,
     max_in_flight: int = 3,
+    led_mask: Optional[int] = None,
+    ps_group_id: Optional[str] = None,
+    lock_ae_wb: Optional[bool] = None,
+    depth_source: Optional[str] = None,
+    capture_profile: Optional[str] = None,
 ) -> None:
     """Trigger connected iPhone shutter & pipeline upload behind rotation (or wait for full upload if client omits shutter_captured)."""
     disconnect_retried = False
@@ -6985,22 +7163,42 @@ async def _trigger_and_capture_shot(
         if len(hub.shot_rig_poses) >= 256:
             oldest_key = next(iter(hub.shot_rig_poses))
             hub.shot_rig_poses.pop(oldest_key, None)
-        hub.shot_rig_poses[(session_id, pair_id)] = {
+        shot_pose: Dict[str, Any] = {
             "turntable_deg": round(float(target_angle), 2),
             "arm_deg": round(float(hub.rig.arm_deg), 1),
             "from_autoscan": True,
         }
+        if led_mask is not None:
+            shot_pose["led_mask"] = int(led_mask)
+        if ps_group_id is not None:
+            shot_pose["ps_group_id"] = str(ps_group_id)
+        if depth_source is not None:
+            shot_pose["depth_source"] = str(depth_source)
+        if capture_profile is not None:
+            shot_pose["sensor_mode"] = str(capture_profile)
+        hub.shot_rig_poses[(session_id, pair_id)] = shot_pose
         keep_upload_waiter = False
+        use_w3_capture_msg = any(
+            v is not None for v in (led_mask, ps_group_id, lock_ae_wb, depth_source, capture_profile)
+        )
+        ws_capture_payload: Dict[str, Any] = {
+            "type": "capture_photo" if use_w3_capture_msg else "fire_shutter",
+            "pair_id": pair_id,
+            "capture_mode": "single",
+            "fire_at_server_ms": _now_ms() + 25,
+            "server_now_ms": _now_ms(),
+        }
+        if use_w3_capture_msg:
+            ws_capture_payload["led_mask"] = int(led_mask) if led_mask is not None else None
+            ws_capture_payload["ps_group_id"] = str(ps_group_id) if ps_group_id is not None else None
+            ws_capture_payload["lock_ae_wb"] = bool(lock_ae_wb) if lock_ae_wb is not None else None
+            ws_capture_payload["depth_source"] = str(depth_source) if depth_source is not None else None
+            if capture_profile is not None:
+                ws_capture_payload["capture_profile"] = str(capture_profile)
         try:
             await hub.broadcast(
                 session_id,
-                {
-                    "type": "fire_shutter",
-                    "pair_id": pair_id,
-                    "capture_mode": "single",
-                    "fire_at_server_ms": _now_ms() + 25,
-                    "server_now_ms": _now_ms(),
-                },
+                ws_capture_payload,
                 roles={"single", "studio"},
             )
             shutter_task = asyncio.create_task(shutter_ev.wait())
@@ -7457,20 +7655,26 @@ async def _run_auto_scan_loop(
     auto_reconstruct: bool,
     recon_detail: str,
     dry_run: bool = False,
+    capture_profile: str = "standard_rear_1x",
 ) -> None:
     state = hub.auto_scans[session_id]
     state.setdefault("manual_arm", False)
     state.setdefault("auto_reconstruct", auto_reconstruct)
+    state.setdefault("capture_profile", capture_profile)
     state.setdefault("ring_index", 1)
     state.setdefault("total_rings", len(elevation_angles))
     state.setdefault("ring_completed_shots", 0)
     state.setdefault("shots_per_ring", shots_per_ring)
     state.setdefault("next_suggested_deg", None)
     pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
+    is_photometric = capture_profile == "photometric_4led"
+    completed_cleanly = False
+    emergency_stopped = False
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
         state["turntable_deg"] = hub.rig.turntable_deg
+        state["led_mask"] = int(hub.rig.led_mask)
         await hub.broadcast(session_id, {
             "type": "autoscan_update",
             "auto_scan": state,
@@ -7486,6 +7690,7 @@ async def _run_auto_scan_loop(
                 "Connect your iPhone scanner (or enable Motion Dry-Run for a test without photos)."
             )
             await push()
+            completed_cleanly = True
             return
 
         step_deg = 360.0 / float(shots_per_ring)
@@ -7497,11 +7702,31 @@ async def _run_auto_scan_loop(
                 raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
             await push()
 
+        if is_photometric or capture_profile != "standard_rear_1x":
+            await hub.broadcast(
+                session_id,
+                {
+                    "type": "set_capture_profile",
+                    "profile": capture_profile,
+                    "lock_ae_wb": bool(is_photometric),
+                },
+                roles={"single", "studio"},
+            )
+
         scan_start_deg = float(hub.rig.turntable_deg)
         total_sweep_deg = float(len(elevation_angles)) * 360.0
         sign = -1.0 if (scan_start_deg + total_sweep_deg > 35500.0) else 1.0
 
-        total_shots = len(elevation_angles) * shots_per_ring
+        shots_multiplier = len(_PHOTOMETRIC_LED_QUADRANTS) if is_photometric else 1
+        total_shots = len(elevation_angles) * shots_per_ring * shots_multiplier
+        profile_depth_source: Optional[str] = None
+        if capture_profile == "front_truedepth_ir":
+            profile_depth_source = "truedepth_ir"
+        elif capture_profile == "two_pass_lidar_macro":
+            profile_depth_source = "lidar_macro"
+        elif is_photometric:
+            profile_depth_source = "photometric_4led"
+
         for ring_idx, arm_deg in enumerate(elevation_angles):
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
@@ -7526,28 +7751,81 @@ async def _run_auto_scan_loop(
                 if settle_ms > 0:
                     await asyncio.sleep(settle_ms / 1000.0)
 
-                _push_rig_lcd(
-                    f"Ring {ring_idx + 1}/{len(elevation_angles)}  {int(state.get('completed_shots') or 0)}/{total_shots}",
-                    f"TT:{display_angle}d  Arm:{int(round(arm_deg))}d",
-                )
-                await _trigger_and_capture_shot(
-                    session_id=session_id,
-                    state=state,
-                    ring_num=ring_idx + 1,
-                    target_angle=target_angle,
-                    upload_timeout_s=upload_timeout_s,
-                    push=push,
-                    dry_run=dry_run,
-                    reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
-                    pending_uploads=pending_uploads,
-                )
+                if is_photometric:
+                    ps_group_id = f"ps_r{ring_idx + 1}_s{step_idx + 1}_{uuid.uuid4().hex[:6]}"
+                    state["ps_group_id"] = ps_group_id
+                    for q_idx, q_mask in enumerate(_PHOTOMETRIC_LED_QUADRANTS, start=1):
+                        if state["stop_requested"] or hub.rig._stop_requested:
+                            state["stop_requested"] = True
+                            break
+                        await hub.rig.set_leds(mask=q_mask)
+                        if settle_ms > 0:
+                            await asyncio.sleep(min(0.15, settle_ms / 1000.0))
+                        state["led_mask"] = q_mask
+                        state["message"] = (
+                            f"Ring {ring_idx + 1}/{len(elevation_angles)} ({arm_deg:.0f}°) · "
+                            f"{display_angle}° · LED Q{q_idx} (mask {q_mask})"
+                        )
+                        _push_rig_lcd(
+                            f"4LED R{ring_idx + 1} Q{q_idx} {int(state.get('completed_shots') or 0)}/{total_shots}",
+                            f"TT:{display_angle}d  Arm:{int(round(arm_deg))}d",
+                        )
+                        await push()
+                        await _trigger_and_capture_shot(
+                            session_id=session_id,
+                            state=state,
+                            ring_num=ring_idx + 1,
+                            target_angle=target_angle,
+                            upload_timeout_s=upload_timeout_s,
+                            push=push,
+                            dry_run=dry_run,
+                            reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
+                            pending_uploads=pending_uploads,
+                            led_mask=q_mask,
+                            ps_group_id=ps_group_id,
+                            lock_ae_wb=True,
+                            depth_source=profile_depth_source,
+                            capture_profile="photometric_4led",
+                        )
+                        if state["stop_requested"] or hub.rig._stop_requested:
+                            state["stop_requested"] = True
+                            break
+                        state["ring_completed_shots"] = int(state.get("ring_completed_shots") or 0) + 1
+                        state["completed_shots"] += 1
+                        await push()
+                    await hub.rig.set_leds(mask=0)
+                    state["led_mask"] = 0
+                    if state["stop_requested"] or hub.rig._stop_requested:
+                        state["stop_requested"] = True
+                        break
+                else:
+                    _push_rig_lcd(
+                        f"Ring {ring_idx + 1}/{len(elevation_angles)}  {int(state.get('completed_shots') or 0)}/{total_shots}",
+                        f"TT:{display_angle}d  Arm:{int(round(arm_deg))}d",
+                    )
+                    w3_shot_kwargs: Dict[str, Any] = {}
+                    if capture_profile != "standard_rear_1x":
+                        w3_shot_kwargs["capture_profile"] = capture_profile
+                        w3_shot_kwargs["depth_source"] = profile_depth_source
+                    await _trigger_and_capture_shot(
+                        session_id=session_id,
+                        state=state,
+                        ring_num=ring_idx + 1,
+                        target_angle=target_angle,
+                        upload_timeout_s=upload_timeout_s,
+                        push=push,
+                        dry_run=dry_run,
+                        reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
+                        pending_uploads=pending_uploads,
+                        **w3_shot_kwargs,
+                    )
 
-                if state["stop_requested"] or hub.rig._stop_requested:
-                    state["stop_requested"] = True
-                    break
-                state["ring_completed_shots"] = int(state.get("ring_completed_shots") or 0) + 1
-                state["completed_shots"] += 1
-                await push()
+                    if state["stop_requested"] or hub.rig._stop_requested:
+                        state["stop_requested"] = True
+                        break
+                    state["ring_completed_shots"] = int(state.get("ring_completed_shots") or 0) + 1
+                    state["completed_shots"] += 1
+                    await push()
 
             await _drain_pending_uploads(
                 session_id=session_id,
@@ -7579,9 +7857,11 @@ async def _run_auto_scan_loop(
                 "Connect your iPhone scanner (or enable Motion Dry-Run for a test without photos)."
             )
             await push()
+            completed_cleanly = True
             return
 
         await hub.rig.home()
+        completed_cleanly = True
         state["status"] = "completed"
         if dry_run and int(state.get("captured_photos") or 0) == 0:
             state["message"] = f"360° Motion Dry-Run Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)."
@@ -7609,14 +7889,20 @@ async def _run_auto_scan_loop(
                         "cpu_mode": state.get("cpu_mode"),
                     },
                 )
+    except asyncio.CancelledError:
+        state["stop_requested"] = True
+        state["status"] = "stopped"
+        state["message"] = "Auto-Scan cancelled — halting rig safely."
+        raise
     except Exception as exc:
         err_text = _format_autoscan_exc(exc)
         logger.exception("Auto-Scan failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
         state["error"] = err_text
         state["message"] = f"Auto-Scan error: {err_text}"
+        emergency_stopped = True
         try:
-            await hub.emergency_stop_rig(attempts=3)
+            await hub.emergency_stop_rig(attempts=3, session_id=session_id)
         except Exception as stop_exc:
             stop_text = _format_autoscan_exc(stop_exc)
             logger.exception("Emergency stop failed after Auto-Scan error for %s: %s", session_id, stop_text)
@@ -7630,6 +7916,27 @@ async def _run_auto_scan_loop(
         await push()
     finally:
         _cleanup_pending_waiters(session_id, pending_uploads)
+        if is_photometric:
+            try:
+                await hub.rig.set_leds(mask=0)
+            except Exception as led_exc:
+                logger.warning("Failed to drive LEDs OFF in photometric_4led finally for %s: %s", session_id, led_exc)
+            state["led_mask"] = 0
+        if not completed_cleanly and not emergency_stopped and not state.get("stop_failed"):
+            try:
+                await hub.emergency_stop_rig(attempts=3, session_id=session_id)
+            except Exception as stop_exc:
+                stop_text = _format_autoscan_exc(stop_exc)
+                logger.exception("Emergency stop failed in Auto-Scan finally for %s: %s", session_id, stop_text)
+                state["stop_failed"] = True
+                state["stop_error"] = stop_text
+                state["status"] = "stop_failed"
+                state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_text}"
+                state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+                try:
+                    await hub._broadcast_stop_failure(stop_text, session_id)
+                except Exception:
+                    pass
 
 
 async def _remove_frame_silently(session_id: str, frame_id: str) -> None:
@@ -8261,6 +8568,37 @@ async def _launch_reconstruction_job(
         frame_count=len(selected_frames),
         explicit=explicit_max_dim,
     )
+
+    # Contract W3-E (16 GB RackMac Pixel-Budget Gate): refuse unguarded detail="raw" (max_image_dim == 0)
+    # on <= 16.5 GB hosts when eff_engine == "realitykit" and >= 48 frames unless allow_unsafe_raw=True.
+    eff_engine_for_gate, _ = resolve_effective_recon_engine(
+        engine,
+        engine_caps=engine_caps,
+        session_data=data,
+        selected_frames=selected_frames,
+    )
+    allow_unsafe_raw = bool(payload.get("allow_unsafe_raw", False))
+    if (
+        detail == "raw"
+        and max_image_dim == 0
+        and eff_engine_for_gate == "realitykit"
+        and len(selected_frames) >= 48
+        and not allow_unsafe_raw
+    ):
+        host_res = get_host_resources()
+        total_ram_mb = float(host_res.get("ram_total_mb") or 0.0)
+        host_ram_gb = (total_ram_mb / 1024.0) if total_ram_mb > 0.0 else 16.0
+        if host_ram_gb <= 16.5:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unguarded detail='raw' (max_image_dim=0) with {len(selected_frames)} frames "
+                    f"exceeds the safe pixel budget on this {host_ram_gb:.1f} GB host under RealityKit. "
+                    "Switch to detail='full' (3024 px) or engine='hypermesh', "
+                    "or pass allow_unsafe_raw=true to explicitly override."
+                ),
+            )
+
     ram_guard_note = ""
     if not explicit_max_dim and max_image_dim < unclamped_max_dim:
         ram_guard_note = (
@@ -10095,6 +10433,7 @@ async def websocket_endpoint(
                             await hub.sync_live_view(old_sid)
                 meta["supports_live_view"] = bool(msg.get("supports_live_view", False))
                 meta["supports_continuous_sweep"] = bool(msg.get("supports_continuous_sweep", False))
+                _update_camera_status(meta, msg)
                 meta["addresses_sent"] = hub.studio_addresses()
                 try:
                     session_data = _load_session(session_id)
@@ -10137,6 +10476,31 @@ async def websocket_endpoint(
                 meta["pending_uploads"] = max(0, min(9999, pending)) if isinstance(pending, int) else 0
                 _update_camera_status(meta, msg)
                 await hub.broadcast_devices(session_id)
+            elif mtype == "phone_status" and meta.get("role") == "single":
+                raw_dev_name = msg.get("device_name")
+                if isinstance(raw_dev_name, str) and raw_dev_name.strip():
+                    meta["device_name"] = _sanitize_paired_device_name(raw_dev_name)
+                if "resolution" in msg:
+                    meta["resolution"] = msg.get("resolution")
+                if "ready" in msg:
+                    meta["ready"] = bool(msg.get("ready"))
+                pending = msg.get("pending_uploads")
+                if isinstance(pending, int) and not isinstance(pending, bool):
+                    meta["pending_uploads"] = max(0, min(9999, pending))
+                _update_camera_status(meta, msg)
+                await hub.broadcast_devices(session_id)
+            elif mtype == "set_capture_profile" and meta.get("role") == "studio":
+                profile = str(msg.get("profile") or "").strip().lower()
+                if profile in _CAPTURE_PROFILES:
+                    await hub.broadcast(
+                        session_id,
+                        {
+                            "type": "set_capture_profile",
+                            "profile": profile,
+                            "lock_ae_wb": bool(msg.get("lock_ae_wb", profile == "photometric_4led")),
+                        },
+                        roles={"single"},
+                    )
             elif mtype == "trigger_capture":
                 # Low-latency 1-phone shutter trigger
                 try:
