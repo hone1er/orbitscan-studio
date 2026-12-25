@@ -1,0 +1,690 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""End-to-end live Metal tests for HyperMesh Wave 2A known-pose reconstruction engine."""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pytest
+import trimesh
+from PIL import Image, ImageDraw, ImageFilter
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE_BIN = ROOT / "swift-engine" / ".build" / "release" / "orbitscan-engine"
+SWIFT_SRC_DIR = ROOT / "swift-engine" / "Sources" / "OrbitScanEngine"
+SHADERS_DIR = SWIFT_SRC_DIR / "Shaders"
+OSMB_HEADER = struct.Struct("<4sII6f")
+
+
+def _require_hypermesh_engine() -> Path:
+    if sys.platform != "darwin" or not ENGINE_BIN.exists():
+        pytest.skip("requires built macOS orbitscan-engine release binary")
+    chk = subprocess.run([str(ENGINE_BIN), "--check"], capture_output=True, text=True, timeout=60)
+    if chk.returncode != 0:
+        pytest.skip("orbitscan-engine --check failed on this host")
+    events = _parse_json_lines(chk.stdout)
+    if not events or not events[-1].get("hypermesh_metal_supported"):
+        pytest.skip("Metal HyperMesh engine is not supported on this host")
+    return ENGINE_BIN
+
+
+def _parse_json_lines(stdout: str) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                events.append(obj)
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def _opencv_look_at_z_up(
+    cam_pos: np.ndarray,
+    target: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return OpenCV (R_world_to_cam, t_world_to_cam_mm) with +Z_cam forward, +X_cam right, +Y_cam down."""
+    forward = target - cam_pos
+    forward = forward / np.linalg.norm(forward)
+    world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    right = np.cross(forward, world_up)
+    if np.linalg.norm(right) < 1e-6:
+        world_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        right = np.cross(forward, world_up)
+    right = right / np.linalg.norm(right)
+    down = np.cross(forward, right)
+    down = down / np.linalg.norm(down)
+    # Rows of R_world_to_cam are [right; down; forward] so X_cam = R @ X_w + t
+    R = np.stack([right, down, forward], axis=0)
+    t = -(R @ cam_pos)
+    return R, t
+
+
+def _make_face_textures(seed: int = 11, tex_n: int = 192) -> List[np.ndarray]:
+    rng = np.random.default_rng(seed)
+    textures: List[np.ndarray] = []
+    for f_idx in range(6):
+        im = Image.new("L", (tex_n, tex_n), int(120 + (f_idx % 3) * 20))
+        draw = ImageDraw.Draw(im)
+        for _ in range(110):
+            x0 = int(rng.integers(0, tex_n - 18))
+            y0 = int(rng.integers(0, tex_n - 18))
+            sz = int(rng.integers(6, 26))
+            col = int(rng.integers(20, 240))
+            if rng.random() > 0.45:
+                draw.rectangle([x0, y0, x0 + sz, y0 + sz], fill=col, outline=25)
+            else:
+                draw.ellipse([x0, y0, x0 + sz, y0 + sz], fill=col, outline=235)
+        textures.append(np.asarray(im.filter(ImageFilter.GaussianBlur(0.5)), dtype=np.uint8))
+    return textures
+
+
+def _render_box_dataset(
+    in_dir: Path,
+    box_min: np.ndarray,
+    box_max: np.ndarray,
+    *,
+    width: int = 320,
+    height: int = 240,
+    n_views: int = 24,
+    include_depth: bool = False,
+) -> Path:
+    """Synthesize a calibrated Z-up OpenCV multi-view dataset of an axis-aligned textured box."""
+    masks_dir = in_dir / "masks"
+    masks_dir.mkdir(parents=True, exist_ok=True)
+    depths_dir = in_dir / "depth"
+    if include_depth:
+        depths_dir.mkdir(parents=True, exist_ok=True)
+
+    textures = _make_face_textures(seed=17)
+    tex_n = textures[0].shape[0]
+    fx = fy = float(width) * 1.25
+    cx, cy = width * 0.5, height * 0.5
+    K = [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]]
+
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float64)
+    # Unit-Z camera rays so ray parameter t == z_cam directly
+    ray_cam = np.stack([(xs - cx) / fx, (ys - cy) / fy, np.ones_like(xs)], axis=-1)
+
+    target = 0.5 * (box_min + box_max)
+    span = box_max - box_min
+    views: List[Dict[str, Any]] = []
+    per_ring = n_views // 3
+    ring_elevs = (-42.0, 0.0, 42.0)
+
+    for i in range(n_views):
+        ring = min(i // per_ring, 2)
+        az = 2.0 * math.pi * (i % per_ring) / float(per_ring) + 0.15 * ring
+        el = math.radians(ring_elevs[ring])
+        dist = 155.0
+        cam_pos = target + np.array(
+            [
+                dist * math.cos(el) * math.cos(az),
+                dist * math.cos(el) * math.sin(az),
+                dist * math.sin(el),
+            ],
+            dtype=np.float64,
+        )
+        R, t = _opencv_look_at_z_up(cam_pos, target)
+        # ray_dir_world = R^T @ ray_cam (so P_w(z) = cam_pos + z * ray_dir_world has Z_cam == z)
+        ray_dir = ray_cam @ R
+
+        safe_d = np.where(np.abs(ray_dir) > 1e-8, ray_dir, 1.0)
+        inv_d = np.where(np.abs(ray_dir) > 1e-8, 1.0 / safe_d, 1e12)
+        t0 = (box_min - cam_pos) * inv_d
+        t1 = (box_max - cam_pos) * inv_d
+        t_enter = np.max(np.minimum(t0, t1), axis=-1)
+        t_exit = np.min(np.maximum(t0, t1), axis=-1)
+        hit = (t_exit >= np.maximum(t_enter, 1.0)) & (t_enter > 1.0)
+
+        img = np.full((height, width), 20, dtype=np.uint8)
+        mask = np.zeros((height, width), dtype=np.uint8)
+        mask[hit] = 255
+
+        pts = cam_pos + ray_dir[hit] * t_enter[hit, None]
+        norm_pts = (pts - box_min) / span  # in [0, 1]
+        d_to_face = np.minimum(norm_pts, 1.0 - norm_pts)
+        axis = np.argmin(d_to_face, axis=-1)
+        sign = np.where(norm_pts[np.arange(len(pts)), axis] > 0.5, 1, 0)
+        fid = axis * 2 + sign
+
+        u = np.zeros(len(pts), dtype=np.float64)
+        v = np.zeros(len(pts), dtype=np.float64)
+        m0 = axis == 0
+        u[m0], v[m0] = norm_pts[m0, 1], norm_pts[m0, 2]
+        m1 = axis == 1
+        u[m1], v[m1] = norm_pts[m1, 0], norm_pts[m1, 2]
+        m2 = axis == 2
+        u[m2], v[m2] = norm_pts[m2, 0], norm_pts[m2, 1]
+        ui = np.clip((u * (tex_n - 1)).astype(np.int32), 0, tex_n - 1)
+        vi = np.clip((v * (tex_n - 1)).astype(np.int32), 0, tex_n - 1)
+
+        gray = np.empty(len(pts), dtype=np.uint8)
+        for f in range(6):
+            fm = fid == f
+            if np.any(fm):
+                gray[fm] = textures[f][vi[fm], ui[fm]]
+        img[hit] = gray
+
+        img_rel = f"view_{i:03d}.png"
+        mask_rel = f"masks/view_{i:03d}.png"
+        Image.fromarray(img, mode="L").save(in_dir / img_rel)
+        Image.fromarray(mask, mode="L").save(in_dir / mask_rel)
+
+        depth_rel: Optional[str] = None
+        if include_depth:
+            depth = np.zeros((height, width), dtype=np.float32)
+            depth[hit] = t_enter[hit].astype(np.float32)
+            depth_rel = f"depth/view_{i:03d}.bin"
+            (in_dir / depth_rel).write_bytes(depth.tobytes())
+
+        views.append(
+            {
+                "id": i,
+                "image_path": img_rel,
+                "mask_path": mask_rel,
+                "depth_bin_path": depth_rel,
+                "depth_width": width if include_depth else None,
+                "depth_height": height if include_depth else None,
+                "width": width,
+                "height": height,
+                "K": K,
+                "R_world_to_cam": R.tolist(),
+                "t_world_to_cam_mm": t.tolist(),
+                "led_dir_cam": None,
+            }
+        )
+
+    manifest = {
+        "schema_version": 1,
+        "units": "mm",
+        "world_frame": "z_up",
+        "bounds_mm": {
+            "min": (box_min - 8.0).tolist(),
+            "max": (box_max + 8.0).tolist(),
+        },
+        "voxel_size_mm": 0.5,
+        "views": views,
+    }
+    poses_path = in_dir / "rig_poses.json"
+    poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return poses_path
+
+
+def _render_cylinder_with_depth_and_ps_dataset(
+    in_dir: Path,
+    radius_mm: float = 15.0,
+    height_mm: float = 28.0,
+    width: int = 240,
+    height: int = 180,
+) -> Path:
+    """Synthesize a calibrated Z-up cylinder with meter-scale LiDAR depth priors + 4-LED PS burst."""
+    masks_dir = in_dir / "masks"
+    depths_dir = in_dir / "depth"
+    masks_dir.mkdir(parents=True, exist_ok=True)
+    depths_dir.mkdir(parents=True, exist_ok=True)
+
+    fx = fy = float(width) * 1.3
+    cx, cy = width * 0.5, height * 0.5
+    K = [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]]
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float64)
+    ray_cam = np.stack([(xs - cx) / fx, (ys - cy) / fy, np.ones_like(xs)], axis=-1)
+
+    target = np.array([0.0, 0.0, height_mm * 0.5], dtype=np.float64)
+    views: List[Dict[str, Any]] = []
+    view_id = 0
+
+    def trace_cylinder(cam_pos: np.ndarray, R: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        ray_dir = ray_cam @ R  # P_w(t) = cam_pos + t * ray_dir
+        ox, oy, oz = cam_pos
+        dx, dy, dz = ray_dir[..., 0], ray_dir[..., 1], ray_dir[..., 2]
+
+        # Infinite cylinder x^2 + y^2 = r^2
+        a = dx * dx + dy * dy
+        b = 2.0 * (ox * dx + oy * dy)
+        c = ox * ox + oy * oy - radius_mm * radius_mm
+        disc = b * b - 4.0 * a * c
+        valid_side = (a > 1e-10) & (disc >= 0.0)
+        sqrt_disc = np.sqrt(np.maximum(disc, 0.0))
+        t_side = np.where(valid_side, (-b - sqrt_disc) / np.where(valid_side, 2.0 * a, 1.0), 1e12)
+        z_side = oz + t_side * dz
+        valid_side &= (t_side > 1.0) & (z_side >= 0.0) & (z_side <= height_mm)
+        t_side = np.where(valid_side, t_side, 1e12)
+
+        # Caps z = 0 and z = height_mm
+        safe_dz = np.where(np.abs(dz) > 1e-8, dz, 1.0)
+        t_top = np.where(np.abs(dz) > 1e-8, (height_mm - oz) / safe_dz, 1e12)
+        px_top = ox + t_top * dx
+        py_top = oy + t_top * dy
+        valid_top = (t_top > 1.0) & (px_top * px_top + py_top * py_top <= radius_mm * radius_mm)
+        t_top = np.where(valid_top, t_top, 1e12)
+
+        t_bot = np.where(np.abs(dz) > 1e-8, (0.0 - oz) / safe_dz, 1e12)
+        px_bot = ox + t_bot * dx
+        py_bot = oy + t_bot * dy
+        valid_bot = (t_bot > 1.0) & (px_bot * px_bot + py_bot * py_bot <= radius_mm * radius_mm)
+        t_bot = np.where(valid_bot, t_bot, 1e12)
+
+        t_best = np.minimum(t_side, np.minimum(t_top, t_bot))
+        hit = t_best < 1e11
+
+        normals_w = np.zeros((height, width, 3), dtype=np.float64)
+        is_side = hit & (t_best == t_side)
+        is_top = hit & (t_best == t_top) & (~is_side)
+        is_bot = hit & (~is_side) & (~is_top)
+
+        px_s = ox + t_best[is_side] * dx[is_side]
+        py_s = oy + t_best[is_side] * dy[is_side]
+        normals_w[is_side, 0] = px_s / radius_mm
+        normals_w[is_side, 1] = py_s / radius_mm
+        normals_w[is_top, 2] = 1.0
+        normals_w[is_bot, 2] = -1.0
+        return hit, t_best, normals_w
+
+    # 24 orbit views across 3 elevation rings (-42, 0, +42 deg, 8/ring) with meter-unit LiDAR depth priors
+    cyl_elevs = (-42.0, 0.0, 42.0)
+    for i in range(24):
+        ring = i // 8
+        az = 2.0 * math.pi * (i % 8) / 8.0 + 0.2 * ring
+        el = math.radians(cyl_elevs[ring])
+        dist = 140.0
+        cam_pos = target + np.array(
+            [dist * math.cos(el) * math.cos(az), dist * math.cos(el) * math.sin(az), dist * math.sin(el)],
+            dtype=np.float64,
+        )
+        R, t = _opencv_look_at_z_up(cam_pos, target)
+        hit, t_best, normals_w = trace_cylinder(cam_pos, R)
+
+        # Lambertian shading from camera direction + subtle procedural pattern
+        n_cam = normals_w @ R.T
+        shade = np.clip(-n_cam[..., 2], 0.15, 1.0)
+        img = np.full((height, width), 16, dtype=np.uint8)
+        img[hit] = np.clip(shade[hit] * 210.0, 20, 240).astype(np.uint8)
+        mask = np.where(hit, 255, 0).astype(np.uint8)
+        depth_m = np.where(hit, t_best / 1000.0, 0.0).astype(np.float32)
+
+        img_rel = f"cyl_{view_id:03d}.png"
+        mask_rel = f"masks/cyl_{view_id:03d}.png"
+        depth_rel = f"depth/cyl_{view_id:03d}.bin"
+        Image.fromarray(img, mode="L").save(in_dir / img_rel)
+        Image.fromarray(mask, mode="L").save(in_dir / mask_rel)
+        (in_dir / depth_rel).write_bytes(depth_m.tobytes())
+
+        views.append(
+            {
+                "id": view_id,
+                "image_path": img_rel,
+                "mask_path": mask_rel,
+                "depth_bin_path": depth_rel,
+                "depth_width": width,
+                "depth_height": height,
+                "width": width,
+                "height": height,
+                "K": K,
+                "R_world_to_cam": R.tolist(),
+                "t_world_to_cam_mm": t.tolist(),
+                "led_dir_cam": None,
+            }
+        )
+        view_id += 1
+
+    # Add 4-LED Photometric Stereo burst from a single viewpoint
+    ps_cam_pos = target + np.array([135.0, 0.0, 48.0], dtype=np.float64)
+    ps_R, ps_t = _opencv_look_at_z_up(ps_cam_pos, target)
+    hit, t_best, normals_w = trace_cylinder(ps_cam_pos, ps_R)
+    n_cam = normals_w @ ps_R.T
+    led_dirs = [
+        np.array([0.0, -0.55, -0.835]),
+        np.array([0.55, 0.0, -0.835]),
+        np.array([0.0, 0.55, -0.835]),
+        np.array([-0.55, 0.0, -0.835]),
+    ]
+    mask = np.where(hit, 255, 0).astype(np.uint8)
+    depth_m = np.where(hit, t_best / 1000.0, 0.0).astype(np.float32)
+    for k, ldir in enumerate(led_dirs):
+        ldir = ldir / np.linalg.norm(ldir)
+        # Surface faces -Z_cam, light direction points toward light (-Z_cam hemisphere)
+        ndotl = np.clip(np.sum(n_cam * ldir[None, None, :], axis=-1), 0.0, 1.0)
+        # sRGB encode linear Lambertian intensity
+        srgb = np.where(ndotl <= 0.0031308, 12.92 * ndotl, 1.055 * np.power(np.maximum(ndotl, 1e-6), 1.0 / 2.4) - 0.055)
+        img = np.full((height, width), 12, dtype=np.uint8)
+        img[hit] = np.clip(srgb[hit] * 225.0, 15, 245).astype(np.uint8)
+
+        img_rel = f"ps_{k}.png"
+        mask_rel = f"masks/ps_{k}.png"
+        depth_rel = f"depth/ps_{k}.bin"
+        Image.fromarray(img, mode="L").save(in_dir / img_rel)
+        Image.fromarray(mask, mode="L").save(in_dir / mask_rel)
+        (in_dir / depth_rel).write_bytes(depth_m.tobytes())
+        views.append(
+            {
+                "id": view_id,
+                "image_path": img_rel,
+                "mask_path": mask_rel,
+                "depth_bin_path": depth_rel,
+                "depth_width": width,
+                "depth_height": height,
+                "width": width,
+                "height": height,
+                "K": K,
+                "R_world_to_cam": ps_R.tolist(),
+                "t_world_to_cam_mm": ps_t.tolist(),
+                "led_dir_cam": ldir.tolist(),
+            }
+        )
+        view_id += 1
+
+    manifest = {
+        "schema_version": 1,
+        "units": "mm",
+        "world_frame": "z_up",
+        "bounds_mm": {"min": [-22.0, -22.0, -6.0], "max": [22.0, 22.0, height_mm + 6.0]},
+        "voxel_size_mm": 0.4,
+        "views": views,
+    }
+    poses_path = in_dir / "rig_poses.json"
+    poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return poses_path
+
+
+def _point_to_box_surface_distance(pts: np.ndarray, bmin: np.ndarray, bmax: np.ndarray) -> np.ndarray:
+    """Exact unsigned Euclidean distance from points to the boundary of axis-aligned box [bmin, bmax]."""
+    clamped = np.clip(pts, bmin, bmax)
+    outside_dist = np.linalg.norm(pts - clamped, axis=-1)
+    inside = np.all((pts >= bmin) & (pts <= bmax), axis=-1)
+    dist_to_faces = np.minimum(pts - bmin, bmax - pts)
+    inside_dist = np.min(dist_to_faces, axis=-1)
+    return np.where(inside, inside_dist, outside_dist)
+
+
+def test_hypermesh_shader_files_and_spdx_headers() -> None:
+    expected_shaders = [
+        "VisualHull.metal",
+        "PatchMatchMVS.metal",
+        "SparseTSDF.metal",
+        "PhotometricStereo.metal",
+    ]
+    for name in expected_shaders:
+        p = SHADERS_DIR / name
+        assert p.is_file(), f"Missing Metal shader: {p}"
+        assert p.read_text(encoding="utf-8").splitlines()[0].strip() == "// SPDX-License-Identifier: AGPL-3.0-or-later"
+
+    for swift_name in ("DualContouring.swift", "HyperMeshPipeline.swift", "ShaderSources.generated.swift"):
+        p = SWIFT_SRC_DIR / swift_name
+        assert p.is_file(), f"Missing Swift source: {p}"
+        assert p.read_text(encoding="utf-8").splitlines()[0].strip() == "// SPDX-License-Identifier: AGPL-3.0-or-later"
+
+
+def test_check_reports_hypermesh_metal_supported() -> None:
+    engine = _require_hypermesh_engine()
+    proc = subprocess.run([str(engine), "--check"], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0
+    ev = _parse_json_lines(proc.stdout)[0]
+    assert ev["event"] == "check"
+    assert ev["ok"] is True
+    assert ev["abi"] == 2
+    assert ev["metal_supported"] is True
+    assert ev["hypermesh_metal_supported"] is True
+    assert isinstance(ev["metal_device"], str) and len(ev["metal_device"]) > 0
+
+
+def test_hypermesh_box_end_to_end_accuracy_and_osmb(tmp_path: Path) -> None:
+    """Live Metal end-to-end reconstruction of a 40x30x24 mm textured box (pure MVS + Visual Hull, no depth)."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "box_scene"
+    out_dir = tmp_path / "out"
+    live_osmb = tmp_path / "live_preview.osmb"
+    in_dir.mkdir()
+
+    box_min = np.array([-20.0, -15.0, 0.0], dtype=np.float64)
+    box_max = np.array([20.0, 15.0, 24.0], dtype=np.float64)
+    poses_path = _render_box_dataset(in_dir, box_min, box_max, width=480, height=360, n_views=30, include_depth=False)
+
+    proc = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--poses-json", str(poses_path),
+            "--voxel-size-mm", "0.35",
+            "--live-mesh-out", str(live_osmb),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"HyperMesh failed:\n{proc.stdout}\n{proc.stderr}"
+    events = _parse_json_lines(proc.stdout)
+    completed = [e for e in events if e.get("event") == "completed"]
+    assert completed, f"Missing completed event: {proc.stdout}"
+    done = completed[-1]
+
+    assert done["engine"] == "hypermesh"
+    assert done["triangle_count"] > 500
+    assert done["peak_rss_mb"] > 0 and done["peak_rss_mb"] < 2048.0
+    assert done["thermal_state"] in ("nominal", "fair", "serious", "critical")
+    timings = done["stage_timings_ms"]
+    for key in ("load", "visual_hull", "patchmatch_mvs", "sparse_tsdf", "dual_contouring", "total"):
+        assert key in timings and timings[key] >= 0.0
+    assert timings["total"] < 10_000.0, f"Expected < 10 s total runtime, got {timings['total']} ms"
+
+    # Verify binary STL is watertight, outward-wound, and sub-mm accurate
+    stl_path = Path(done["stl_path"])
+    assert stl_path.is_file() and stl_path.name == "hypermesh_mm.stl"
+    mesh = trimesh.load(str(stl_path), force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight, "Expected watertight binary STL from Dual Contouring"
+    assert mesh.is_winding_consistent, "Expected consistent outward triangle winding"
+    assert mesh.volume > 0.0
+
+    extents = mesh.bounds[1] - mesh.bounds[0]
+    target_extents = box_max - box_min
+    bbox_err_mm = np.abs(extents - target_extents)
+    surf_dists = _point_to_box_surface_distance(np.asarray(mesh.vertices, dtype=np.float64), box_min, box_max)
+    median_err_mm = float(np.median(surf_dists))
+    p95_err_mm = float(np.percentile(surf_dists, 95))
+
+    print(
+        f"\n[HyperMesh Box Metrics] timings={timings} peak_rss_mb={done['peak_rss_mb']} "
+        f"tris={len(mesh.faces)} extents={np.round(extents, 3).tolist()} "
+        f"bbox_err_mm={np.round(bbox_err_mm, 3).tolist()} "
+        f"median_err_mm={median_err_mm:.4f} p95_err_mm={p95_err_mm:.4f}"
+    )
+
+    assert len(mesh.split()) == 1, f"Expected single clean watertight shell, got {len(mesh.split())} components"
+    p1_99_ext = np.percentile(mesh.vertices, 99, axis=0) - np.percentile(mesh.vertices, 1, axis=0)
+    p1_99_err = np.abs(p1_99_ext - target_extents)
+    print(f"[HyperMesh Box Robust BBox] p1_99_ext={np.round(p1_99_ext, 3).tolist()} p1_99_err_mm={np.round(p1_99_err, 3).tolist()}")
+    assert np.all(p1_99_err < 1.15), f"Robust bounding box error too high: {p1_99_err} mm"
+    assert np.all(bbox_err_mm < 2.25), f"Raw extreme bounding box error too high: {bbox_err_mm} mm"
+    assert median_err_mm < 0.15, f"Median surface error too high: {median_err_mm:.4f} mm"
+    assert p95_err_mm < 0.50, f"P95 surface error too high: {p95_err_mm:.4f} mm"
+
+    # Verify atomic OSMB v1 preview format (<4sII6f + float32[3V] + uint32[3F])
+    assert live_osmb.is_file()
+    raw = live_osmb.read_bytes()
+    assert len(raw) >= OSMB_HEADER.size
+    magic, v_cnt, f_cnt, minx, miny, minz, maxx, maxy, maxz = OSMB_HEADER.unpack_from(raw, 0)
+    assert magic == b"OSMB"
+    assert v_cnt > 100 and f_cnt > 100
+    assert len(raw) == OSMB_HEADER.size + v_cnt * 12 + f_cnt * 12
+    assert maxx > minx and maxy > miny and maxz > minz
+
+
+def test_hypermesh_cylinder_with_depth_and_4led_ps(tmp_path: Path) -> None:
+    """Live Metal reconstruction fusing meter-unit LiDAR depth priors + 4-LED Photometric Stereo normals."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "cyl_scene"
+    out_dir = tmp_path / "out"
+    in_dir.mkdir()
+
+    radius_mm = 15.0
+    height_mm = 28.0
+    poses_path = _render_cylinder_with_depth_and_ps_dataset(in_dir, radius_mm=radius_mm, height_mm=height_mm)
+
+    proc = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--poses-json", str(poses_path),
+            "--voxel-size-mm", "0.4",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"HyperMesh cylinder failed:\n{proc.stdout}\n{proc.stderr}"
+    events = _parse_json_lines(proc.stdout)
+    done = [e for e in events if e.get("event") == "completed"][-1]
+    assert done["ps_groups"] >= 1
+    assert done["used_prior_depth"] is True
+    assert done["peak_rss_mb"] < 2048.0
+    assert done["stage_timings_ms"]["total"] < 10_000.0
+
+    mesh = trimesh.load(done["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight
+    assert mesh.is_winding_consistent
+    assert mesh.volume > 0.0
+
+    # Measure radial accuracy on side band (4 <= z <= 24 mm)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    side_mask = (verts[:, 2] >= 4.0) & (verts[:, 2] <= height_mm - 4.0)
+    radii = np.hypot(verts[side_mask, 0], verts[side_mask, 1])
+    med_radial_err = float(np.median(np.abs(radii - radius_mm)))
+    z_extent = float(mesh.bounds[1, 2] - mesh.bounds[0, 2])
+    height_err = abs(z_extent - height_mm)
+
+    print(
+        f"\n[HyperMesh Cylinder+Depth+4LED-PS] timings={done['stage_timings_ms']} "
+        f"peak_rss_mb={done['peak_rss_mb']} tris={len(mesh.faces)} "
+        f"med_radial_err_mm={med_radial_err:.4f} height_err_mm={height_err:.4f}"
+    )
+
+    assert med_radial_err < 0.30, f"Median radial error too high: {med_radial_err:.4f} mm"
+    assert height_err < 0.80, f"Height error too high: {height_err:.4f} mm"
+
+
+def test_hypermesh_security_symlink_and_path_traversal_rejected(tmp_path: Path) -> None:
+    """Verify symlinked --poses-json, --live-mesh-out, and traversal/absolute/symlinked view paths fail closed."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    outside = tmp_path / "outside"
+    in_dir.mkdir()
+    outside.mkdir()
+
+    # Valid minimal image outside and inside
+    outside_img = outside / "secret.png"
+    Image.fromarray(np.full((32, 32), 128, dtype=np.uint8), mode="L").save(outside_img)
+    inside_img = in_dir / "ok.png"
+    Image.fromarray(np.full((32, 32), 128, dtype=np.uint8), mode="L").save(inside_img)
+
+    def make_manifest(img_path: str, mask_path: Optional[str] = None) -> Dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "units": "mm",
+            "world_frame": "z_up",
+            "bounds_mm": {"min": [-10.0, -10.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            "voxel_size_mm": 0.5,
+            "views": [
+                {
+                    "id": 0,
+                    "image_path": img_path,
+                    "mask_path": mask_path,
+                    "depth_bin_path": None,
+                    "depth_width": None,
+                    "depth_height": None,
+                    "width": 32,
+                    "height": 32,
+                    "K": [[40.0, 0.0, 16.0], [0.0, 40.0, 16.0], [0.0, 0.0, 1.0]],
+                    "R_world_to_cam": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    "t_world_to_cam_mm": [0.0, 0.0, 100.0],
+                    "led_dir_cam": None,
+                }
+            ],
+        }
+
+    # 1. Symlinked --poses-json
+    real_poses = outside / "real_poses.json"
+    real_poses.write_text(json.dumps(make_manifest("ok.png")), encoding="utf-8")
+    link_poses = tmp_path / "poses_link.json"
+    link_poses.symlink_to(real_poses)
+    p1 = subprocess.run(
+        [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--poses-json", str(link_poses)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p1.returncode == 1
+    assert "symlink" in p1.stdout.lower()
+
+    # 2. Symlinked --live-mesh-out target & parent dir
+    good_poses = in_dir / "rig_poses.json"
+    good_poses.write_text(json.dumps(make_manifest("ok.png")), encoding="utf-8")
+    live_link = tmp_path / "live_link.osmb"
+    live_link.symlink_to(outside / "escape.osmb")
+    p2 = subprocess.run(
+        [
+            str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir),
+            "--poses-json", str(good_poses), "--live-mesh-out", str(live_link),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p2.returncode == 1
+    assert "symlink" in p2.stdout.lower()
+
+    live_dir_link = tmp_path / "live_dir_link"
+    live_dir_link.symlink_to(outside)
+    p2b = subprocess.run(
+        [
+            str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir),
+            "--poses-json", str(good_poses), "--live-mesh-out", str(live_dir_link / "preview.osmb"),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p2b.returncode == 1
+    assert "symlink" in p2b.stdout.lower()
+
+    # 3. Relative path traversal (../outside/secret.png)
+    trav_poses = in_dir / "trav_poses.json"
+    trav_poses.write_text(json.dumps(make_manifest("../outside/secret.png")), encoding="utf-8")
+    p3 = subprocess.run(
+        [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--poses-json", str(trav_poses)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p3.returncode == 1
+    assert "unsafe" in p3.stdout.lower() or "forbidden" in p3.stdout.lower()
+
+    # 4. Absolute image_path
+    abs_poses = in_dir / "abs_poses.json"
+    abs_poses.write_text(json.dumps(make_manifest(str(outside_img))), encoding="utf-8")
+    p4 = subprocess.run(
+        [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--poses-json", str(abs_poses)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p4.returncode == 1
+    assert "relative" in p4.stdout.lower()
+
+    # 5. Symlinked image_path inside input_dir
+    (in_dir / "sym_img.png").symlink_to(outside_img)
+    sym_poses = in_dir / "sym_poses.json"
+    sym_poses.write_text(json.dumps(make_manifest("sym_img.png")), encoding="utf-8")
+    p5 = subprocess.run(
+        [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(out_dir), "--poses-json", str(sym_poses)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p5.returncode == 1
+    assert "symlink" in p5.stdout.lower()
