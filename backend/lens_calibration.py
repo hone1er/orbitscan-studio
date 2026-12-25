@@ -161,26 +161,82 @@ def calibrate_lens_from_mat_images(
     return profile
 
 
+def preprocess_frame_single_pass(
+    image_path: Path,
+    output_path: Path,
+    *,
+    lens_profile: Optional[Dict] = None,
+    max_dim: int = 0,
+    enhance_low_light: bool = False,
+    jpeg_quality: int = 95,
+) -> Dict[str, object]:
+    """Fused single-pass decode -> optional undistort -> optional resize -> optional CLAHE -> single JPEG save.
+
+    Eliminates triple file open and double JPEG re-encoding when combining lens undistortion,
+    resolution capping, and low-light contrast enhancement.
+    """
+    decode_cap = int(max_dim) if (max_dim and int(max_dim) > 0 and not lens_profile) else None
+    rgb, _ = load_image_rgb_and_exif(image_path, max_decode_dim=decode_cap)
+    h, w = rgb.shape[:2]
+    work = rgb
+    did_undistort = False
+    did_resize = False
+    did_enhance = False
+
+    if isinstance(lens_profile, dict) and lens_profile.get("K") is not None and lens_profile.get("dist_coeffs") is not None:
+        K = np.asarray(lens_profile["K"], dtype=np.float64).copy()
+        dist = np.asarray(lens_profile["dist_coeffs"], dtype=np.float64)
+        sx = w / float(lens_profile["image_width"])
+        sy = h / float(lens_profile["image_height"])
+        K[0, :] *= sx
+        K[1, :] *= sy
+        map1, map2 = _cached_undistort_maps(
+            w,
+            h,
+            tuple(float(v) for v in K.ravel()),
+            tuple(float(v) for v in dist.ravel()),
+        )
+        work = cv2.remap(work, map1, map2, interpolation=cv2.INTER_LINEAR)
+        did_undistort = True
+
+    wh, ww = work.shape[:2]
+    if max_dim and int(max_dim) > 0 and max(ww, wh) > int(max_dim):
+        scale = float(max_dim) / float(max(ww, wh))
+        nw = max(1, int(round(ww * scale)))
+        nh = max(1, int(round(wh * scale)))
+        work = cv2.resize(work, (nw, nh), interpolation=cv2.INTER_AREA)
+        did_resize = True
+
+    if enhance_low_light:
+        lab = cv2.cvtColor(work, cv2.COLOR_RGB2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        if float(np.mean(l_chan)) < 92.0:
+            clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+            l_eq = clahe.apply(l_chan)
+            work = cv2.cvtColor(cv2.merge((l_eq, a_chan, b_chan)), cv2.COLOR_LAB2RGB)
+            did_enhance = True
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(work).save(output_path, quality=int(jpeg_quality))
+    return {
+        "output_path": output_path,
+        "width": int(work.shape[1]),
+        "height": int(work.shape[0]),
+        "did_undistort": did_undistort,
+        "did_resize": did_resize,
+        "did_enhance": did_enhance,
+        "method": "single_pass_fused",
+    }
+
+
 def undistort_image_with_profile(image_path: Path, profile: Dict, output_path: Path) -> Path:
     """Remove calibrated radial & tangential lens distortion from a photo before reconstruction."""
-    rgb, _ = load_image_rgb_and_exif(image_path)
-    h, w = rgb.shape[:2]
-    K = np.asarray(profile["K"], dtype=np.float64).copy()
-    dist = np.asarray(profile["dist_coeffs"], dtype=np.float64)
-
-    # Rescale K cleanly if photo resolution differs proportionally from calibration resolution
-    sx = w / float(profile["image_width"])
-    sy = h / float(profile["image_height"])
-    K[0, :] *= sx
-    K[1, :] *= sy
-
-    map1, map2 = _cached_undistort_maps(
-        w,
-        h,
-        tuple(float(v) for v in K.ravel()),
-        tuple(float(v) for v in dist.ravel()),
+    preprocess_frame_single_pass(
+        image_path,
+        output_path,
+        lens_profile=profile,
+        max_dim=0,
+        enhance_low_light=False,
+        jpeg_quality=96,
     )
-    undist = cv2.remap(rgb, map1, map2, interpolation=cv2.INTER_LINEAR)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(undist).save(output_path, quality=96)
     return output_path
