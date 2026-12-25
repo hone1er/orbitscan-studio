@@ -453,11 +453,12 @@ def render_compare(
 
 
 @recorded
-def render_studio(path: str, out_prefix: str) -> dict[str, Any]:
+def render_studio(path: str, out_prefix: str, color: str | None = None) -> dict[str, Any]:
     """Studio product renders: <out_prefix>_hero.png (3/4 hero) and <out_prefix>_views.png (2x2 views)."""
-    from meshkit.render_judge import render_product_studio
+    from meshkit.render_judge import material_color_rgb, render_product_studio
 
-    rep = render_product_studio(path, out_prefix)
+    kw = {"color": material_color_rgb(color, cycles=False)} if color else {}
+    rep = render_product_studio(path, out_prefix, **kw)
     rep["output_files"] = [rep["hero_path"], rep["views_path"]]
     return rep
 
@@ -815,10 +816,12 @@ def render_shop_preview(
     height: int = 1400,
     samples: int = 64,
     backend: str = "auto",
+    color: str | None = None,
 ) -> dict[str, Any]:
     """Square pure-white-background Cycles product preview PNG (auto-framed for shop product cards)."""
-    from meshkit.render_judge import render_shop_preview as _render_shop_preview
+    from meshkit.render_judge import material_color_rgb, render_shop_preview as _render_shop_preview
 
+    kw = {"color": material_color_rgb(color, cycles=True)} if color else {}
     return _render_shop_preview(
         path,
         out_png=out_png,
@@ -826,6 +829,7 @@ def render_shop_preview(
         resolution=(width, height),
         samples=samples,
         backend=backend,
+        **kw,
     )
 
 

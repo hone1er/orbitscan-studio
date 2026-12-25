@@ -1936,10 +1936,28 @@ except Exception:
 
 mat = bpy.data.materials.new("ShopPlastic")
 mat.use_nodes = True
-bsdf = mat.node_tree.nodes["Principled BSDF"]
+nt = mat.node_tree
+bsdf = nt.nodes["Principled BSDF"]
 col = cfg.get("color", [0.022, 0.022, 0.025])
-bsdf.inputs["Base Color"].default_value = (float(col[0]), float(col[1]), float(col[2]), 1.0)
-bsdf.inputs["Roughness"].default_value = float(cfg.get("roughness", 0.40))
+is_light = max(float(col[0]), float(col[1]), float(col[2])) > 0.35
+base_rgba = (float(col[0]), float(col[1]), float(col[2]), 1.0)
+if is_light:
+    # Subtle studio ambient occlusion so grooves, bevels, and embossed text stay crisp on white-on-white
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 16
+    ao.inputs["Distance"].default_value = max(0.012, float(cfg.get("radius_m", 0.15)) * 0.09)
+    ao.inputs["Color"].default_value = base_rgba
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs["Factor"].default_value = 0.55
+    mix.inputs["A"].default_value = base_rgba
+    nt.links.new(ao.outputs["AO"], mix.inputs["B"])
+    nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = float(cfg.get("roughness", 0.36))
+else:
+    bsdf.inputs["Base Color"].default_value = base_rgba
+    bsdf.inputs["Roughness"].default_value = float(cfg.get("roughness", 0.40))
 if "Specular IOR Level" in bsdf.inputs:
     bsdf.inputs["Specular IOR Level"].default_value = 0.5
 ob.data.materials.clear()
@@ -1950,7 +1968,7 @@ sc.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes["Background"]
 bg.inputs[0].default_value = (1.0, 1.0, 1.0, 1.0)
-bg.inputs[1].default_value = 0.12
+bg.inputs[1].default_value = 0.05 if is_light else 0.12
 
 center = mathutils.Vector(cfg["center_m"])
 radius = max(float(cfg["radius_m"]), 0.01)
@@ -1967,15 +1985,21 @@ def add_area(rel_dir, dist_mult, energy, size_mult):
     o.rotation_euler = (center - loc).to_track_quat("-Z", "Y").to_euler()
 
 scale_e = max(0.02, (radius / 0.15) ** 2)
-add_area((0.65, -0.85, 1.0), 3.2, 9.0 * scale_e, 3.5)
-add_area((-0.9, 0.45, 0.65), 3.4, 4.5 * scale_e, 4.2)
-add_area((0.0, 0.9, -0.4), 3.2, 2.0 * scale_e, 4.0)
+if is_light:
+    # Balanced directional key/fill/rim rig for bright white plastic on #FFFFFF without clipping
+    add_area((0.70, -0.80, 1.10), 3.2, 3.0 * scale_e, 2.8)
+    add_area((-0.90, 0.45, 0.55), 3.4, 0.75 * scale_e, 3.8)
+    add_area((0.0, 0.90, -0.35), 3.2, 0.45 * scale_e, 3.5)
+else:
+    add_area((0.65, -0.85, 1.0), 3.2, 9.0 * scale_e, 3.5)
+    add_area((-0.9, 0.45, 0.65), 3.4, 4.5 * scale_e, 4.2)
+    add_area((0.0, 0.9, -0.4), 3.2, 2.0 * scale_e, 4.0)
 
 sc.render.engine = "CYCLES"
 sc.cycles.samples = int(cfg.get("samples", 64))
 sc.cycles.use_denoising = True
 sc.render.film_transparent = True
-sc.view_settings.view_transform = "Standard"
+sc.view_settings.view_transform = "AgX" if is_light else "Standard"
 res_w, res_h = int(cfg["resolution"][0]), int(cfg["resolution"][1])
 sc.render.resolution_x = res_w
 sc.render.resolution_y = res_h
@@ -1996,6 +2020,42 @@ for v in cfg["views"]:
     sc.render.filepath = v["out_png"]
     bpy.ops.render.render(write_still=True)
 '''
+
+
+def material_color_rgb(name: str | None, *, cycles: bool = False) -> tuple[float, float, float]:
+    """Map a spec material color name (e.g. 'white', 'black', 'red') to studio/Cycles linear RGB."""
+    key = (name or "").strip().lower()
+    if cycles:
+        table = {
+            "white": (0.72, 0.72, 0.70),
+            "off-white": (0.68, 0.67, 0.63),
+            "cream": (0.70, 0.66, 0.56),
+            "black": (0.022, 0.022, 0.025),
+            "grey": (0.28, 0.29, 0.31),
+            "gray": (0.28, 0.29, 0.31),
+            "silver": (0.50, 0.51, 0.53),
+            "red": (0.52, 0.035, 0.035),
+            "blue": (0.04, 0.14, 0.52),
+            "yellow": (0.72, 0.55, 0.04),
+            "orange": (0.72, 0.20, 0.03),
+            "green": (0.04, 0.32, 0.08),
+        }
+        return table.get(key, (0.022, 0.022, 0.025))
+    table = {
+        "white": (0.85, 0.85, 0.83),
+        "off-white": (0.82, 0.81, 0.78),
+        "cream": (0.84, 0.80, 0.72),
+        "black": (0.16, 0.16, 0.17),
+        "grey": (0.52, 0.53, 0.55),
+        "gray": (0.52, 0.53, 0.55),
+        "silver": (0.72, 0.73, 0.75),
+        "red": (0.72, 0.16, 0.16),
+        "blue": (0.18, 0.34, 0.72),
+        "yellow": (0.86, 0.74, 0.18),
+        "orange": (0.86, 0.42, 0.14),
+        "green": (0.18, 0.52, 0.24),
+    }
+    return table.get(key, DEFAULT_STUDIO_COLOR)
 
 
 def _trim_and_pad_white_bg(rgba_img: Image.Image, target_w: int, target_h: int, pad_frac: float = 0.08) -> Image.Image:
