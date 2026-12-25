@@ -15,6 +15,7 @@ struct TSDFView {
     uint hasMask;
     uint normalOffset; // offset in flat float4 world normal buffer (xyz, valid)
     uint hasNormals;
+    float4 extra;      // x = depthConfWeight (e.g. 1.6 for truedepth, 1.0 default)
 };
 
 struct TSDFParams {
@@ -107,13 +108,14 @@ kernel void integrate_sparse_tsdf(
         if (sdf >= -truncNegMm) {
             if (sdf <= truncPosMm) {
                 float tsdfObs = clamp(sdf / truncPosMm, -1.0f, 1.0f);
-                float effW = cObs * 2.5f;
+                float depthConfScale = (isfinite(cam.extra.x) && cam.extra.x > 0.0f) ? cam.extra.x : 1.0f;
+                float effW = cObs * depthConfScale * 2.5f;
                 tsdf = (tsdf * weight + tsdfObs * effW) / (weight + effW);
                 weight = min(weight + effW, 128.0f);
 
                 if (hasAnyNormals != 0 && cam.hasNormals != 0 && abs(tsdfObs) < 0.75f) {
                     float4 vn = viewNormals[cam.normalOffset + pixIdx];
-                    if (vn.w > 0.0f) {
+                    if (isfinite(vn.x) && isfinite(vn.y) && isfinite(vn.z) && isfinite(vn.w) && vn.w > 0.0f) {
                         float nw = cObs * vn.w * (1.0f - abs(tsdfObs));
                         normAcc.xyz += vn.xyz * nw;
                         normAcc.w += nw;

@@ -96,7 +96,12 @@ struct LedSequenceRequest {
   int32_t dwellMs = 100;
   int32_t settleMs = 0;
   int32_t repeat = 1;
+  bool oneHot = true;
 };
+
+inline bool isOneHotLedMask(uint8_t mask) {
+  return mask <= 15U && ((mask & static_cast<uint8_t>(mask - 1U)) == 0U);
+}
 
 struct LedSequenceState {
   LedSeqPhase phase = LED_SEQ_IDLE;

@@ -31,6 +31,11 @@ struct RigPoseView: Codable {
     let R_world_to_cam: [[Double]]
     let t_world_to_cam_mm: [Double]
     let led_dir_cam: [Double]?
+    // Contract W3-C optional backward-compatible extensions
+    let ps_group_id: String?
+    let led_mask: Int?
+    let depth_source: String?
+    let normal_bin_path: String?
 }
 
 struct RigPosesManifest: Codable {
@@ -106,6 +111,7 @@ private struct GPUTSDFView {
     var hasMask: UInt32
     var normalOffset: UInt32
     var hasNormals: UInt32
+    var extra: SIMD4<Float> // x = depthConfWeight (1.6 for truedepth, 1.0 default)
 }
 
 private struct GPUTSDFParams {
@@ -344,7 +350,13 @@ private struct LoadedView {
     let depthWidth: Int
     let depthHeight: Int
     let hasDepth: Bool
+    let depthSource: String?
     let ledDirCam: SIMD3<Float>?
+    let psGroupId: String?
+    let ledMask: Int?
+    let normalBinURL: URL?
+    let srcWidth: Int
+    let srcHeight: Int
 }
 
 // MARK: - Image / Mask / Depth Loaders
@@ -371,6 +383,7 @@ private struct ViewLoadJob: Sendable {
     let effectiveDepthW: Int
     let effectiveDepthH: Int
     let depthExifRotate: Int
+    let isTrueDepth: Bool
     let camDistToBoundsCenterMm: Float
 }
 
@@ -882,12 +895,19 @@ private let kMaxHyperMeshViews: Int = 512
 private let kMaxViewDim: Int = 16_384
 private let kMaxDepthDim: Int = 4_096
 private let kMaxPackedMediaBytes: Int = 512 * 1024 * 1024
+private let kMaxPsNormalBufferBytes: Int = 512 * 1024 * 1024
+private let kConstrainedHostRAMBytes: UInt64 = 17_716_740_096 // 16.5 GiB
+private let kMaxPsWorkingSide16GB: Int = 1536
+private let kTrueDepthMinMm: Float = 120.0
+private let kTrueDepthMaxMm: Float = 900.0
+private let kTrueDepthConfWeight: Float = 1.6
 
 private func loadFloat32Depth(
     url: URL,
     rawWidth: Int,
     rawHeight: Int,
     exifRotate: Int,
+    isTrueDepth: Bool,
     camDistToBoundsCenterMm: Float
 ) throws -> [Float] {
     guard rawWidth >= 1 && rawWidth <= kMaxDepthDim && rawHeight >= 1 && rawHeight <= kMaxDepthDim else {
@@ -940,6 +960,15 @@ private func loadFloat32Depth(
             }
         }
     }
+    if isTrueDepth {
+        // Contract W3-D: clamp TrueDepth IR depth strictly to [120, 900] mm
+        for i in 0..<values.count {
+            let v = values[i]
+            if !v.isFinite || v < kTrueDepthMinMm || v > kTrueDepthMaxMm {
+                values[i] = 0.0
+            }
+        }
+    }
     let effW: Int
     let effH: Int
     if (5...8).contains(exifRotate) {
@@ -951,6 +980,76 @@ private func loadFloat32Depth(
         effH = rawHeight
     }
     return bilateralMedianFilterDepth(values, width: effW, height: effH, sigmaD: 3.0)
+}
+
+/// Load a float32 HxWx3 world-space normal sidecar (`normal_bin_path`) with strict lstat regular-file
+/// and exact byte-size checks, resampling cleanly to `(targetW, targetH)` into a SIMD4<Float> slice.
+private func loadWorldNormalSidecarInto(
+    url: URL,
+    srcWidth: Int,
+    srcHeight: Int,
+    targetW: Int,
+    targetH: Int,
+    destPtr: UnsafeMutablePointer<SIMD4<Float>>
+) throws {
+    guard srcWidth >= 1 && srcWidth <= kMaxViewDim && srcHeight >= 1 && srcHeight <= kMaxViewDim else {
+        throw HyperMeshError.invalidManifest(
+            "normal_bin_path dimensions out of allowed range: \(srcWidth)x\(srcHeight)"
+        )
+    }
+    let (srcPx, ovPx) = srcWidth.multipliedReportingOverflow(by: srcHeight)
+    let (srcFloats, ovFl) = srcPx.multipliedReportingOverflow(by: 3)
+    let (expectedBytes, ovBytes) = srcFloats.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
+    guard !ovPx && !ovFl && !ovBytes && expectedBytes > 0 && expectedBytes <= kMaxPsNormalBufferBytes else {
+        throw HyperMeshError.invalidManifest("normal_bin_path byte size overflow for \(srcWidth)x\(srcHeight)")
+    }
+
+    var st = stat()
+    guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+        throw HyperMeshError.invalidManifest("normal_bin_path is missing or not a regular file: \(url.lastPathComponent)")
+    }
+    guard Int64(st.st_size) == Int64(expectedBytes) else {
+        throw HyperMeshError.invalidManifest(
+            "normal_bin_path size mismatch for \(url.lastPathComponent): got \(st.st_size), expected \(expectedBytes)"
+        )
+    }
+
+    let data = try Data(contentsOf: url)
+    guard data.count == expectedBytes else {
+        throw HyperMeshError.invalidManifest(
+            "normal_bin_path read size mismatch for \(url.lastPathComponent): got \(data.count), expected \(expectedBytes)"
+        )
+    }
+
+    var rawNormals = [Float](repeating: 0, count: srcFloats)
+    _ = rawNormals.withUnsafeMutableBytes { dst in
+        data.copyBytes(to: dst)
+    }
+
+    rawNormals.withUnsafeBufferPointer { buf in
+        for y in 0..<targetH {
+            let sy = min(srcHeight - 1, max(0, Int((Double(y) + 0.5) * Double(srcHeight) / Double(targetH))))
+            let dstRow = y * targetW
+            let srcRow = sy * srcWidth
+            for x in 0..<targetW {
+                let sx = min(srcWidth - 1, max(0, Int((Double(x) + 0.5) * Double(srcWidth) / Double(targetW))))
+                let base = (srcRow + sx) * 3
+                let nx = buf[base]
+                let ny = buf[base + 1]
+                let nz = buf[base + 2]
+                if nx.isFinite && ny.isFinite && nz.isFinite {
+                    let v = SIMD3<Float>(nx, ny, nz)
+                    let len = simd_length(v)
+                    if len.isFinite && len > 1e-4 {
+                        let unit = v / len
+                        destPtr[dstRow + x] = SIMD4<Float>(unit.x, unit.y, unit.z, 1.0)
+                        continue
+                    }
+                }
+                destPtr[dstRow + x] = SIMD4<Float>(0, 0, 0, 0)
+            }
+        }
+    }
 }
 
 // MARK: - HyperMesh Metal Pipeline Runner
@@ -1075,9 +1174,11 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         let rawVoxel = opts.cliVoxelSizeMm ?? manifest.voxel_size_mm ?? 0.25
         var voxelSizeMm = Float(max(0.15, min(1.0, rawVoxel)))
 
-        // Cap MVS working resolution per view so 16 GB RackMac stays well below 4.5 GB RSS
+        // Cap MVS/PS working resolution per view so <= 16.5 GB RackMac stays well below 4.5 GB RSS
         let physRAM = ProcessInfo.processInfo.physicalMemory
-        let maxWorkingSide = (physRAM >= 24 * 1024 * 1024 * 1024) ? 1024 : 768
+        let isConstrained16GBHost = (physRAM <= kConstrainedHostRAMBytes)
+        let baseMaxWorkingSide = isConstrained16GBHost ? 768 : 1024
+        let maxPsWorkingSide = isConstrained16GBHost ? min(baseMaxWorkingSide, kMaxPsWorkingSide16GB) : baseMaxWorkingSide
         let initialThermal = ProcessInfo.processInfo.thermalState
         var viewsPerBatch = isThermalThrottled(initialThermal) ? 1 : 4
         if isThermalThrottled(initialThermal) {
@@ -1124,9 +1225,22 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             let depthURL: URL? = try view.depth_bin_path.map {
                 try resolveStrictRelativeFile($0, inside: opts.inputDir, label: "depth_bin_path")
             }
+            let normalBinURL: URL? = try view.normal_bin_path.map {
+                try resolveStrictRelativeFile($0, inside: opts.inputDir, label: "normal_bin_path")
+            }
+
+            let normDepthSource = view.depth_source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normPsGroupId: String? = {
+                guard let raw = view.ps_group_id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                    return nil
+                }
+                return raw
+            }()
+            let isPsCandidate = (normPsGroupId != nil || view.led_dir_cam != nil || normalBinURL != nil)
+            let effectiveMaxSide = isPsCandidate ? maxPsWorkingSide : baseMaxWorkingSide
 
             let maxDim = max(view.width, view.height)
-            let scale: Double = maxDim > maxWorkingSide ? (Double(maxWorkingSide) / Double(maxDim)) : 1.0
+            let scale: Double = maxDim > effectiveMaxSide ? (Double(effectiveMaxSide) / Double(maxDim)) : 1.0
             let w = max(16, Int((Double(view.width) * scale).rounded()))
             let h = max(16, Int((Double(view.height) * scale).rounded()))
             let sx = Double(w) / Double(view.width)
@@ -1256,7 +1370,13 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 depthWidth: effectiveDepthW,
                 depthHeight: effectiveDepthH,
                 hasDepth: hasDepth,
-                ledDirCam: ledDir
+                depthSource: normDepthSource,
+                ledDirCam: ledDir,
+                psGroupId: normPsGroupId,
+                ledMask: view.led_mask,
+                normalBinURL: normalBinURL,
+                srcWidth: view.width,
+                srcHeight: view.height
             ))
             loadJobs.append(ViewLoadJob(
                 imgURL: imgURL,
@@ -1276,6 +1396,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 effectiveDepthW: effectiveDepthW,
                 effectiveDepthH: effectiveDepthH,
                 depthExifRotate: depthExifRotate,
+                isTrueDepth: (normDepthSource == "truedepth"),
                 camDistToBoundsCenterMm: simd_length(camCenter - boundsCenter)
             ))
         }
@@ -1416,6 +1537,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                                     rawWidth: job.rawDepthW,
                                     rawHeight: job.rawDepthH,
                                     exifRotate: job.depthExifRotate,
+                                    isTrueDepth: job.isTrueDepth,
                                     camDistToBoundsCenterMm: job.camDistToBoundsCenterMm
                                 )
                                 depthWasRotated = (5...8).contains(job.depthExifRotate)
@@ -1880,14 +2002,42 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             finalMvsConfBuf = rawMvsConfBuf
         }
 
-        // Optional 4-LED Photometric Stereo normal pass (groups views sharing camera pose with >=3 LED directions)
+        // Optional 4-LED Photometric Stereo normal pass + optional precomputed normal_bin_path sidecars
+        // Contract W3-D: group PS views by explicit `ps_group_id` first, then fallback to pose proximity,
+        // and enforce a strict <= 512 MB PS normal buffer cap.
         var psGroups: [[Int]] = []
         var usedInPs = Set<Int>()
+
+        // Pass A: Explicit `ps_group_id` grouping
+        var explicitGroupOrder: [String] = []
+        var explicitGroupsById: [String: [Int]] = [:]
         for i in 0..<loadedViews.count {
-            if usedInPs.contains(i) || loadedViews[i].ledDirCam == nil { continue }
+            let v = loadedViews[i]
+            guard v.normalBinURL == nil, v.ledDirCam != nil, let gid = v.psGroupId else { continue }
+            if explicitGroupsById[gid] == nil {
+                explicitGroupOrder.append(gid)
+                explicitGroupsById[gid] = [i]
+            } else if let leadIdx = explicitGroupsById[gid]?.first {
+                let lead = loadedViews[leadIdx]
+                if v.width == lead.width && v.height == lead.height {
+                    explicitGroupsById[gid]?.append(i)
+                }
+            }
+        }
+        for gid in explicitGroupOrder {
+            if let grp = explicitGroupsById[gid], grp.count >= 3 {
+                let capped = Array(grp.prefix(8))
+                psGroups.append(capped)
+                for idx in capped { usedInPs.insert(idx) }
+            }
+        }
+
+        // Pass B: Pose-proximity fallback for legacy views with led_dir_cam but no ps_group_id
+        for i in 0..<loadedViews.count {
+            if usedInPs.contains(i) || loadedViews[i].normalBinURL != nil || loadedViews[i].ledDirCam == nil { continue }
             var grp = [i]
             for j in (i + 1)..<loadedViews.count {
-                if usedInPs.contains(j) || loadedViews[j].ledDirCam == nil { continue }
+                if usedInPs.contains(j) || loadedViews[j].normalBinURL != nil || loadedViews[j].ledDirCam == nil { continue }
                 let a = loadedViews[i]
                 let b = loadedViews[j]
                 if a.width == b.width && a.height == b.height &&
@@ -1897,28 +2047,85 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 }
             }
             if grp.count >= 3 {
-                psGroups.append(Array(grp.prefix(8)))
-                for idx in grp { usedInPs.insert(idx) }
+                let capped = Array(grp.prefix(8))
+                psGroups.append(capped)
+                for idx in capped { usedInPs.insert(idx) }
             }
         }
 
+        // Allocate PS + sidecar normal offsets strictly within the 512 MB cap
+        let maxPsNormalPixels = kMaxPsNormalBufferBytes / MemoryLayout<SIMD4<Float>>.stride
         var viewNormalOffset: [Int: Int] = [:]
+        var admittedPsGroups: [[Int]] = []
+        var sidecarNormalViews: [(viewIdx: Int, offset: Int, url: URL)] = []
         var psNormalTotalPixels = 0
+        var psNormalCapHit = false
+
         for grp in psGroups {
             let lead = loadedViews[grp[0]]
+            let (grpPx, ovPx) = lead.width.multipliedReportingOverflow(by: lead.height)
+            let (nextTotal, ovSum) = psNormalTotalPixels.addingReportingOverflow(grpPx)
+            if ovPx || ovSum || nextTotal > maxPsNormalPixels || nextTotal >= Int(UInt32.max) {
+                psNormalCapHit = true
+                continue
+            }
             for vi in grp { viewNormalOffset[vi] = psNormalTotalPixels }
-            psNormalTotalPixels += lead.width * lead.height
-        }
-        guard let psNormalsBuf = device.makeBuffer(
-            length: max(16, psNormalTotalPixels * MemoryLayout<SIMD4<Float>>.stride),
-            options: .storageModeShared
-        ) else {
-            throw HyperMeshError.metalBuildFailed("Failed to allocate Photometric Stereo normals buffer")
+            admittedPsGroups.append(grp)
+            psNormalTotalPixels = nextTotal
         }
 
-        if !psGroups.isEmpty {
+        for vi in 0..<loadedViews.count {
+            guard let nURL = loadedViews[vi].normalBinURL else { continue }
+            let v = loadedViews[vi]
+            let (vPx, ovPx) = v.width.multipliedReportingOverflow(by: v.height)
+            let (nextTotal, ovSum) = psNormalTotalPixels.addingReportingOverflow(vPx)
+            if ovPx || ovSum || nextTotal > maxPsNormalPixels || nextTotal >= Int(UInt32.max) {
+                psNormalCapHit = true
+                continue
+            }
+            viewNormalOffset[vi] = psNormalTotalPixels
+            sidecarNormalViews.append((viewIdx: vi, offset: psNormalTotalPixels, url: nURL))
+            psNormalTotalPixels = nextTotal
+        }
+
+        if psNormalCapHit {
+            emitJSON([
+                "event": "notice",
+                "message": "PS normal buffer reached 512 MB RAM cap; skipped excess normal maps safely"
+            ])
+        }
+
+        let psNormalByteLength = max(16, psNormalTotalPixels * MemoryLayout<SIMD4<Float>>.stride)
+        guard psNormalByteLength <= kMaxPsNormalBufferBytes,
+              let psNormalsBuf = device.makeBuffer(
+                  length: psNormalByteLength,
+                  options: .storageModeShared
+              ) else {
+            throw HyperMeshError.metalBuildFailed("Failed to allocate Photometric Stereo normals buffer")
+        }
+        if psNormalTotalPixels == 0 {
+            memset(psNormalsBuf.contents(), 0, 16)
+        }
+
+        // Load any explicit `normal_bin_path` sidecars directly into their disjoint psNormalsBuf slices
+        if !sidecarNormalViews.isEmpty {
+            let psNormalsBase = psNormalsBuf.contents().bindMemory(to: SIMD4<Float>.self, capacity: max(1, psNormalTotalPixels))
+            for item in sidecarNormalViews {
+                let v = loadedViews[item.viewIdx]
+                try loadWorldNormalSidecarInto(
+                    url: item.url,
+                    srcWidth: v.srcWidth,
+                    srcHeight: v.srcHeight,
+                    targetW: v.width,
+                    targetH: v.height,
+                    destPtr: psNormalsBase.advanced(by: item.offset)
+                )
+            }
+        }
+
+        if !admittedPsGroups.isEmpty {
             var psBatch = 0
-            while psBatch < psGroups.count {
+            while psBatch < admittedPsGroups.count {
                 if isThermalThrottled(ProcessInfo.processInfo.thermalState) && viewsPerBatch > 1 {
                     viewsPerBatch = 1
                     emitJSON([
@@ -1926,7 +2133,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                         "message": "Thermal state elevated during Photometric Stereo; throttling batch size to 1"
                     ])
                 }
-                let psEnd = min(psBatch + viewsPerBatch, psGroups.count)
+                let psEnd = min(psBatch + viewsPerBatch, admittedPsGroups.count)
                 try autoreleasepool {
                     guard let cmdBuf = pipelines.commandQueue.makeCommandBuffer(),
                           let enc = cmdBuf.makeComputeCommandEncoder() else {
@@ -1937,7 +2144,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                     enc.setBuffer(masksBuf, offset: 0, index: 1)
 
                     for gi in psBatch..<psEnd {
-                        let grp = psGroups[gi]
+                        let grp = admittedPsGroups[gi]
                         let lead = loadedViews[grp[0]]
                         var off0 = SIMD4<UInt32>(0, 0, 0, 0)
                         var off1 = SIMD4<UInt32>(0, 0, 0, 0)
@@ -2171,7 +2378,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         }
 
         let activeVoxelCount = activeBlockCoords.count * 512
-        let hasAnyPSNormals = !psGroups.isEmpty
+        let hasAnyPSNormals = !viewNormalOffset.isEmpty
         guard let tsdfValBuf = device.makeBuffer(
                   length: activeVoxelCount * MemoryLayout<Float>.size,
                   options: .storageModeShared
@@ -2266,7 +2473,8 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                         // Vision masks cannot blast holes into the object interior.
                         hasMask: (v.hasMask && !anyVisionMask) ? 1 : 0,
                         normalOffset: UInt32(nOff ?? 0),
-                        hasNormals: (nOff != nil) ? 1 : 0
+                        hasNormals: (nOff != nil) ? 1 : 0,
+                        extra: SIMD4<Float>(v.depthSource == "truedepth" ? kTrueDepthConfWeight : 1.0, 0, 0, 0)
                     )
                 }
                 var params = GPUTSDFParams(

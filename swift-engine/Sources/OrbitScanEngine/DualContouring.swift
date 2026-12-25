@@ -321,6 +321,54 @@ struct SparseTSDFVolume {
     }
 
     @inline(__always)
+    func samplePSNormalTrilinear(_ posMm: SIMD3<Float>) -> SIMD3<Float>? {
+        guard hasPSNormals else { return nil }
+        let g = (posMm - originMm) / voxelSizeMm - SIMD3<Float>(repeating: 0.5)
+        let x0 = Int(floor(g.x))
+        let y0 = Int(floor(g.y))
+        let z0 = Int(floor(g.z))
+        let fx = max(0.0, min(1.0, g.x - Float(x0)))
+        let fy = max(0.0, min(1.0, g.y - Float(y0)))
+        let fz = max(0.0, min(1.0, g.z - Float(z0)))
+
+        var acc = SIMD3<Float>(0, 0, 0)
+        var wSum: Float = 0.0
+        for dz in 0...1 {
+            let wz = (dz == 0) ? (1.0 - fz) : fz
+            let gz = z0 + dz
+            if gz <= 0 || gz >= nz - 1 { continue }
+            for dy in 0...1 {
+                let wy = (dy == 0) ? (1.0 - fy) : fy
+                let gy = y0 + dy
+                if gy <= 0 || gy >= ny - 1 { continue }
+                for dx in 0...1 {
+                    let wx = (dx == 0) ? (1.0 - fx) : fx
+                    let gx = x0 + dx
+                    if gx <= 0 || gx >= nx - 1 { continue }
+                    let entry = blockTable[((gz >> 3) * byCount + (gy >> 3)) * bxCount + (gx >> 3)]
+                    guard entry < Self.solidInterior else { continue }
+                    let vIdx = (Int(entry) << 9) | ((gz & 7) << 6) | ((gy & 7) << 3) | (gx & 7)
+                    guard vIdx < tsdfNormals.count else { continue }
+                    let n4 = tsdfNormals[vIdx]
+                    if n4.w > 0.25 && n4.x.isFinite && n4.y.isFinite && n4.z.isFinite {
+                        let w = wx * wy * wz
+                        let v = SIMD3<Float>(n4.x, n4.y, n4.z)
+                        let l = simd_length(v)
+                        if l > 1e-4 {
+                            acc += (v / l) * (w * n4.w)
+                            wSum += w * n4.w
+                        }
+                    }
+                }
+            }
+        }
+        guard wSum > 0.25 else { return nil }
+        let len = simd_length(acc)
+        guard len.isFinite && len > 1e-4 else { return nil }
+        return acc / len
+    }
+
+    @inline(__always)
     func voxelCenter(_ x: Int, _ y: Int, _ z: Int) -> SIMD3<Float> {
         originMm + SIMD3<Float>(Float(x) + 0.5, Float(y) + 0.5, Float(z) + 0.5) * voxelSizeMm
     }
@@ -869,10 +917,33 @@ func cleanSparseTSDFTopology(
     }
 }
 
+/// Solve symmetric positive-definite 3x3 QEF system A * x = b via Cramer's rule.
+@inline(__always)
+private func solveSymmetricQEF3x3(
+    a00: Float, a01: Float, a02: Float,
+    a11: Float, a12: Float, a22: Float,
+    b: SIMD3<Float>
+) -> SIMD3<Float>? {
+    let c00 = a11 * a22 - a12 * a12
+    let c01 = a02 * a12 - a01 * a22
+    let c02 = a01 * a12 - a02 * a11
+    let c11 = a00 * a22 - a02 * a02
+    let c12 = a01 * a02 - a00 * a12
+    let c22 = a00 * a11 - a01 * a01
+    let det = a00 * c00 + a01 * c01 + a02 * c02
+    guard det.isFinite && abs(det) > 1e-8 else { return nil }
+    let invDet = 1.0 / det
+    let x = (c00 * b.x + c01 * b.y + c02 * b.z) * invDet
+    let y = (c01 * b.x + c11 * b.y + c12 * b.z) * invDet
+    let z = (c02 * b.x + c12 * b.y + c22 * b.z) * invDet
+    guard x.isFinite && y.isFinite && z.isFinite else { return nil }
+    return SIMD3<Float>(x, y, z)
+}
+
 /// Extract a guaranteed watertight, outward-oriented mesh over only active sparse TSDF blocks
-/// using block-level zero-crossing pre-skip + face-consistent MSS Marching Cubes + signed-volume void removal.
+/// using block-level zero-crossing pre-skip + face-consistent MSS Marching Cubes + Hermite normal-guided
+/// QEF vertex refinement (bounded <= 0.45 * voxelSizeMm) + signed-volume void removal.
 func extractDualContouringMesh(volume: SparseTSDFVolume, qefLambda: Float = 0.08) -> IndexedMesh {
-    _ = qefLambda
     let nx = volume.nx
     let ny = volume.ny
     let nz = volume.nz
@@ -1016,26 +1087,115 @@ func extractDualContouringMesh(volume: SparseTSDFVolume, qefLambda: Float = 0.08
         }
     }
 
-    // Topology-preserving Nehab-style normal-guided smoothing pass only when PS normals are present
+    // Contract W3-D: Topology-preserving Hermite normal-guided QEF vertex refinement when PS/sidecar normals are present.
+    // Accumulates Hermite tangent-plane QEF over each vertex's 1-ring using tsdfNormals (w > 0.25) + qefLambda
+    // Tikhonov anchor, strictly clamping total displacement <= 0.45 * voxelSizeMm so watertightness and euler_genus
+    // are mathematically invariant.
     if volume.hasPSNormals && !vertices.isEmpty && !triangles.isEmpty {
-        var nbrSum = [SIMD3<Float>](repeating: SIMD3<Float>(0, 0, 0), count: vertices.count)
-        var nbrCnt = [Int32](repeating: 0, count: vertices.count)
-        for t in triangles {
-            let a = Int(t.x), b = Int(t.y), c = Int(t.z)
-            nbrSum[a] += vertices[b] + vertices[c]; nbrCnt[a] += 2
-            nbrSum[b] += vertices[a] + vertices[c]; nbrCnt[b] += 2
-            nbrSum[c] += vertices[a] + vertices[b]; nbrCnt[c] += 2
+        let vCount = vertices.count
+        var vertexNormals = [SIMD3<Float>?](repeating: nil, count: vCount)
+        var hasAnySampledNormal = false
+        for i in 0..<vCount {
+            if let n = volume.samplePSNormalTrilinear(vertices[i]) {
+                vertexNormals[i] = n
+                hasAnySampledNormal = true
+            }
         }
-        let maxDisp = voxelSizeMm * 0.25
-        for i in 0..<vertices.count where nbrCnt[i] > 0 {
-            let v = vertices[i]
-            let g = (v - originMm) / voxelSizeMm - SIMD3<Float>(repeating: 0.5)
-            let gx = Int(round(g.x)), gy = Int(round(g.y)), gz = Int(round(g.z))
-            if let psN = volume.samplePSNormal(gx, gy, gz) {
-                let avg = nbrSum[i] / Float(nbrCnt[i])
-                let corr = simd_dot(avg - v, psN)
-                let clamped = max(-maxDisp, min(maxDisp, corr * 0.35))
-                vertices[i] = v + psN * clamped
+        if hasAnySampledNormal {
+            // Build compact CSR 1-ring neighbor list from watertight triangle connectivity
+            var degree = [Int](repeating: 0, count: vCount)
+            for t in triangles {
+                degree[Int(t.x)] += 2
+                degree[Int(t.y)] += 2
+                degree[Int(t.z)] += 2
+            }
+            var offsets = [Int](repeating: 0, count: vCount + 1)
+            for i in 0..<vCount {
+                offsets[i + 1] = offsets[i] + degree[i]
+            }
+            var adj = [Int32](repeating: 0, count: offsets[vCount])
+            var cursor = offsets
+            for t in triangles {
+                let a = Int(t.x), b = Int(t.y), c = Int(t.z)
+                adj[cursor[a]] = Int32(b); cursor[a] += 1
+                adj[cursor[a]] = Int32(c); cursor[a] += 1
+                adj[cursor[b]] = Int32(a); cursor[b] += 1
+                adj[cursor[b]] = Int32(c); cursor[b] += 1
+                adj[cursor[c]] = Int32(a); cursor[c] += 1
+                adj[cursor[c]] = Int32(b); cursor[c] += 1
+            }
+
+            let origVerts = vertices
+            let maxDisp = voxelSizeMm * 0.45
+            let maxDispSq = maxDisp * maxDisp
+            let lambda = max(0.02, qefLambda.isFinite ? qefLambda : 0.08)
+            var nextVerts = vertices
+
+            // 2 damped Jacobi QEF iterations (fast, deterministic, never folds or alters connectivity)
+            for _ in 0..<2 {
+                for i in 0..<vCount {
+                    guard let ni = vertexNormals[i] else {
+                        nextVerts[i] = vertices[i]
+                        continue
+                    }
+                    let start = offsets[i]
+                    let end = offsets[i + 1]
+                    guard end > start else {
+                        nextVerts[i] = vertices[i]
+                        continue
+                    }
+
+                    let vOrig = origVerts[i]
+                    let vCur = vertices[i]
+                    var a00: Float = lambda
+                    var a01: Float = 0.0
+                    var a02: Float = 0.0
+                    var a11: Float = lambda
+                    var a12: Float = 0.0
+                    var a22: Float = lambda
+                    var rhs = vOrig * lambda
+
+                    let invDeg = 1.0 / Float(end - start)
+                    for p in start..<end {
+                        let j = Int(adj[p])
+                        let vj = vertices[j]
+                        let nEdge: SIMD3<Float>
+                        if let nj = vertexNormals[j] {
+                            let s = ni + nj
+                            let sl = simd_length(s)
+                            nEdge = sl > 1e-4 ? (s / sl) : ni
+                        } else {
+                            nEdge = ni
+                        }
+                        // Hermite tangent-plane constraint: dot(x - vj, nEdge) = 0
+                        let d = simd_dot(nEdge, vj)
+                        let w = invDeg
+                        a00 += w * nEdge.x * nEdge.x
+                        a01 += w * nEdge.x * nEdge.y
+                        a02 += w * nEdge.x * nEdge.z
+                        a11 += w * nEdge.y * nEdge.y
+                        a12 += w * nEdge.y * nEdge.z
+                        a22 += w * nEdge.z * nEdge.z
+                        rhs += nEdge * (w * d)
+                    }
+
+                    if let xSol = solveSymmetricQEF3x3(
+                        a00: a00, a01: a01, a02: a02,
+                        a11: a11, a12: a12, a22: a22,
+                        b: rhs
+                    ) {
+                        let blended = vCur + (xSol - vCur) * 0.65
+                        var totalDisp = blended - vOrig
+                        let dispLenSq = simd_length_squared(totalDisp)
+                        if dispLenSq > maxDispSq && dispLenSq > 1e-12 {
+                            totalDisp *= (maxDisp / sqrt(dispLenSq))
+                        }
+                        nextVerts[i] = vOrig + totalDisp
+                    } else {
+                        nextVerts[i] = vCur
+                    }
+                }
+                vertices = nextVerts
             }
         }
     }
