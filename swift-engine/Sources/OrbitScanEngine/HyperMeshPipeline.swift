@@ -339,6 +339,7 @@ private struct LoadedView {
     let imageOffset: Int
     let maskOffset: Int
     let hasMask: Bool
+    let usedVisionMask: Bool
     let depthOffset: Int
     let depthWidth: Int
     let depthHeight: Int
@@ -649,7 +650,7 @@ private func generateVisionMaskInto(
         return fillNeutral()
     }
     let fgFrac = Double(hist[255]) / Double(max(1, workW * workH))
-    guard fgFrac >= 0.004 && fgFrac <= 0.92 else {
+    guard fgFrac >= 0.01 && fgFrac <= 0.92 else {
         return fillNeutral()
     }
 
@@ -1250,6 +1251,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 imageOffset: imgOffset,
                 maskOffset: maskOffset,
                 hasMask: hasMask,
+                usedVisionMask: generateVisionMask,
                 depthOffset: depthOffset,
                 depthWidth: effectiveDepthW,
                 depthHeight: effectiveDepthH,
@@ -1500,7 +1502,11 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         let hullNx = max(8, Int(ceil(hullSpan.x / hullVoxelSize)))
         let hullNy = max(8, Int(ceil(hullSpan.y / hullVoxelSize)))
         let hullNz = max(8, Int(ceil(hullSpan.z / hullVoxelSize)))
-        let hullCount = hullNx * hullNy * hullNz
+        let (hullXY, ovHullXY) = hullNx.multipliedReportingOverflow(by: hullNy)
+        let (hullCount, ovHullXYZ) = hullXY.multipliedReportingOverflow(by: hullNz)
+        guard !ovHullXY && !ovHullXYZ && hullCount > 0 && hullCount <= kMaxPackedMediaBytes else {
+            throw HyperMeshError.metalBuildFailed("Visual Hull grid size overflow: \(hullNx)x\(hullNy)x\(hullNz)")
+        }
 
         guard let hullBuf = device.makeBuffer(length: hullCount, options: .storageModeShared) else {
             throw HyperMeshError.metalBuildFailed("Failed to allocate Visual Hull buffer")
@@ -1527,8 +1533,21 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             }
         }
 
+        let anyVisionMask = loadedViews.contains { $0.usedVisionMask }
+
         if anyMask {
             let maskedViews = loadedViews.filter { $0.hasMask }
+            let marginPx: Float = anyVisionMask ? 1.0 : 0.0
+            let maxBgFrac: Float = anyVisionMask ? 0.08 : 0.0
+            let minBgVotes: Float = anyVisionMask ? 2.0 : 1.0
+
+            guard let bgVotesBuf = device.makeBuffer(length: hullCount, options: .storageModeShared),
+                  let visVotesBuf = device.makeBuffer(length: hullCount, options: .storageModeShared) else {
+                throw HyperMeshError.metalBuildFailed("Failed to allocate Visual Hull vote buffers")
+            }
+            memset(bgVotesBuf.contents(), 0, hullCount)
+            memset(visVotesBuf.contents(), 0, hullCount)
+
             var batchStart = 0
             while batchStart < maskedViews.count {
                 if isThermalThrottled(ProcessInfo.processInfo.thermalState) && viewsPerBatch > 1 {
@@ -1539,6 +1558,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                     ])
                 }
                 let batchEnd = min(batchStart + viewsPerBatch, maskedViews.count)
+                let isFinalBatch: Float = (batchEnd == maskedViews.count) ? 1.0 : 0.0
                 try autoreleasepool {
                     let gpuCams: [GPUVHCamera] = (batchStart..<batchEnd).map { idx in
                         let v = maskedViews[idx]
@@ -1551,7 +1571,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                     var params = GPUVHParams(
                         originAndVoxel: SIMD4<Float>(hullOrigin.x, hullOrigin.y, hullOrigin.z, hullVoxelSize),
                         dimsAndViews: SIMD4<UInt32>(UInt32(hullNx), UInt32(hullNy), UInt32(hullNz), UInt32(gpuCams.count)),
-                        flags: SIMD4<Float>(0.0, 0, 0, 0)
+                        flags: SIMD4<Float>(marginPx, maxBgFrac, minBgVotes, isFinalBatch)
                     )
                     guard let camBuf = device.makeBuffer(
                               bytes: gpuCams,
@@ -1567,6 +1587,8 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                     enc.setBuffer(camBuf, offset: 0, index: 1)
                     enc.setBuffer(masksBuf, offset: 0, index: 2)
                     enc.setBytes(&params, length: MemoryLayout<GPUVHParams>.stride, index: 3)
+                    enc.setBuffer(bgVotesBuf, offset: 0, index: 4)
+                    enc.setBuffer(visVotesBuf, offset: 0, index: 5)
 
                     let tg = MTLSize(width: 8, height: 8, depth: 4)
                     let grid = MTLSize(width: hullNx, height: hullNy, depth: hullNz)
@@ -2239,7 +2261,10 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                         depthOffset: UInt32(viewPixelOffsets[vi]),
                         confOffset: UInt32(viewPixelOffsets[vi]),
                         maskOffset: UInt32(v.maskOffset),
-                        hasMask: v.hasMask ? 1 : 0,
+                        // In Vision-mask mode, Stage 2 trimmed multi-view Visual Hull voting already carved exterior
+                        // silhouettes robustly; disable per-view hard wFree=4.0 TSDF mask carving so 1-2 clipped
+                        // Vision masks cannot blast holes into the object interior.
+                        hasMask: (v.hasMask && !anyVisionMask) ? 1 : 0,
                         normalOffset: UInt32(nOff ?? 0),
                         hasNormals: (nOff != nil) ? 1 : 0
                     )

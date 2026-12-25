@@ -3,7 +3,7 @@
 import Foundation
 
 enum OrbitScanEmbeddedShaders {
-    static let shaderTreeSHA256: String = "2af5e0fed540ef33023324061a56aea48965533ad0fc760dfeca0c98e8d045cd"
+    static let shaderTreeSHA256: String = "944efa95f01192ebecd1960c5619282bb616f23de72e055c7ccc0480c3a60e77"
     static let sources: [String: String] = [
         "Sources/OrbitScanEngine/Shaders/PatchMatchMVS.metal": #"""
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -1230,7 +1230,7 @@ struct VHCamera {
 struct VHParams {
     float4 originAndVoxel; // xyz = originMm, w = voxelSizeMm
     uint4 dimsAndViews;    // xyz = dims, w = viewCount
-    float4 flags;          // x = marginPx
+    float4 flags;          // x = marginPx, y = maxBgFrac, z = minBgVotes, w = isFinalBatch
 };
 
 kernel void carve_visual_hull(
@@ -1238,6 +1238,8 @@ kernel void carve_visual_hull(
     device const VHCamera* cameras [[buffer(1)]],
     device const uchar* masks [[buffer(2)]],
     constant VHParams& params [[buffer(3)]],
+    device uchar* bgVotes [[buffer(4)]],
+    device uchar* visVotes [[buffer(5)]],
     uint3 gid [[thread_position_in_grid]]
 ) {
     uint3 dims = params.dimsAndViews.xyz;
@@ -1252,6 +1254,12 @@ kernel void carve_visual_hull(
     float3 pw = params.originAndVoxel.xyz + (float3(gid) + 0.5f) * params.originAndVoxel.w;
     uint viewCount = params.dimsAndViews.w;
     float marginPx = params.flags.x;
+    float maxBgFrac = params.flags.y;
+    float minBgVotes = params.flags.z;
+    float isFinalBatch = params.flags.w;
+
+    uint bg = uint(bgVotes[idx]);
+    uint vis = uint(visVotes[idx]);
 
     for (uint i = 0; i < viewCount; ++i) {
         VHCamera cam = cameras[i];
@@ -1267,12 +1275,15 @@ kernel void carve_visual_hull(
         float u = cam.k.x * (xc / zc) + cam.k.z;
         float v = cam.k.y * (yc / zc) + cam.k.w;
 
-        // If the voxel projects outside the camera frustum, carve only if it falls inside image bounds with mask == 0
+        // If the voxel projects outside the camera frustum, skip this view (do not clip corners)
         int ix = int(floor(u + 0.5f));
         int iy = int(floor(v + 0.5f));
         if (ix < 0 || ix >= int(cam.width) || iy < 0 || iy >= int(cam.height)) {
-            occupancy[idx] = 0;
-            return;
+            continue;
+        }
+
+        if (vis < 255u) {
+            vis += 1u;
         }
 
         // Check small 3x3 neighborhood when marginPx > 0 so thin features are never over-carved
@@ -1289,9 +1300,26 @@ kernel void carve_visual_hull(
                 }
             }
         }
-        if (!anyFg) {
+        if (!anyFg && bg < 255u) {
+            bg += 1u;
+        }
+    }
+
+    bgVotes[idx] = uchar(bg);
+    visVotes[idx] = uchar(vis);
+
+    if (isFinalBatch >= 0.5f) {
+        if (vis == 0u) {
             occupancy[idx] = 0;
-            return;
+        } else if (maxBgFrac <= 0.0f) {
+            if (bg > 0u) {
+                occupancy[idx] = 0;
+            }
+        } else {
+            uint thresh = max(uint(minBgVotes), uint(ceil(maxBgFrac * float(vis))));
+            if (bg >= thresh) {
+                occupancy[idx] = 0;
+            }
         }
     }
 }
