@@ -395,9 +395,13 @@ def test_camera_meta_contract_c_and_presets_4ring_and_ui_toggle() -> None:
     assert parsed["calibration_ref_dims"] == [2048, 1536]
     assert parsed["exposure_s"] == pytest.approx(0.00025, abs=1e-8)
 
-    # 2. extreme_multi preset updated to 4-ring [18.0, 38.0, 62.0, 82.0]
+    # 2. extreme_multi preset updated to 4-ring [18.0, 38.0, 62.0, 82.0] and restored 4032px max_image_dim
     ext_preset = resolve_recon_preset("extreme_multi")
     assert ext_preset.rings == [18.0, 38.0, 62.0, 82.0]
+    assert resolve_recon_preset("draft_15s").max_image_dim == 1600
+    assert resolve_recon_preset("cad_precision").max_image_dim == 4032
+    assert resolve_recon_preset("extreme_multi").max_image_dim == 4032
+    assert resolve_recon_preset("dual_flip").max_image_dim == 4032
 
     # 3. auth_matrix remains 100% covered
     total, missing, orphans = audit_app_route_coverage(server.app)
@@ -417,3 +421,176 @@ def test_camera_meta_contract_c_and_presets_4ring_and_ui_toggle() -> None:
     assert "chkContinuousSweep" in app_js
     assert "sweep_supported" in app_js
     assert 'capture_mode: useContinuousSweep ? "continuous_sweep" : "stop_and_go"' in app_js
+
+
+def test_auto_fallback_preserve_y_up_and_bare_platter_rig_camera_poses_mm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify:
+    1. engine='auto' falling back to RealityKit on an uncalibrated masked scan passes preserve_y_up=True.
+    2. Bare-platter calibrated rig scan passes rig_camera_poses_mm (from predict_camera_pose) when rk_poses.json exists.
+    3. Handheld scan (no rig_pose) omits rig_camera_poses_mm even when global rig calibration exists!
+    """
+    import numpy as np
+
+    from backend.recon_engine import EngineCapabilities
+
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    # Mock executable Swift binary that creates raw_out/obj/model.obj + raw_out/rk_poses.json
+    fake_bin = tmp_path / "orbitscan-engine"
+    fake_bin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "out_dir = pathlib.Path(args[args.index('--output-dir') + 1])\n"
+        "(out_dir / 'obj').mkdir(parents=True, exist_ok=True)\n"
+        "(out_dir / 'obj' / 'part.obj').write_text('v 0 0 0\\nv 1 0 0\\nv 0 1 0\\nf 1 2 3\\n')\n"
+        "if '--export-poses' in args:\n"
+        "    p = pathlib.Path(args[args.index('--export-poses') + 1])\n"
+        "    p.write_text(json.dumps({'poses': []}))\n"
+        "print(json.dumps({'event': 'completed'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(server, "SWIFT_ENGINE_BIN", fake_bin)
+
+    # Save a global rig calibration so both rig and handheld sessions can see it
+    global_cal = {"status": "green", "reprojection_rms_mm": 0.14}
+    server._save_global_rig_calibration(global_cal)
+
+    # Mock predict_camera_pose returning deterministic finite camera center per turntable angle
+    import backend.rig_kinematics as rk_mod
+
+    def _fake_predict(cal: Dict[str, Any], tt_deg: float, arm_deg: float) -> Dict[str, Any]:
+        rad = np.deg2rad(tt_deg)
+        return {
+            "camera_center_mm": [float(200.0 * np.cos(rad)), float(200.0 * np.sin(rad)), float(100.0 + arm_deg)],
+            "T_mat_to_cam": None,
+        }
+
+    monkeypatch.setattr(rk_mod, "predict_camera_pose", _fake_predict)
+
+    captured_calls: List[Dict[str, Any]] = []
+
+    def _fake_calibrate(
+        obj_dir: Path,
+        out_dir: Path,
+        *,
+        preset_name: str = "standard",
+        printer_scale_factor: float = 1.0,
+        z_crop_mm: float = 0.45,
+        detect_aruco_mat: bool = True,
+        preserve_y_up: bool = False,
+        already_calibrated_mm: bool = False,
+        rk_poses_path: Optional[Path] = None,
+        frame_aruco_poses: Optional[Dict[str, Any]] = None,
+        rig_camera_poses_mm: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        captured_calls.append(
+            {
+                "detect_aruco_mat": detect_aruco_mat,
+                "preserve_y_up": preserve_y_up,
+                "rk_poses_path": rk_poses_path,
+                "rig_camera_poses_mm": rig_camera_poses_mm,
+            }
+        )
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stl_p = out_dir / "calibrated_part_mm.stl"
+        stl_p.write_bytes(b"solid test\nendsolid test\n")
+        return {
+            "calibrated": bool(rig_camera_poses_mm),
+            "dimensions_mm": {"x": 40.0, "y": 40.0, "z": 20.0},
+            "outputs": {"stl": str(stl_p)},
+        }
+
+    monkeypatch.setattr(server, "calibrate_and_export_mesh", _fake_calibrate)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Bare Platter RK"}).json()["id"]
+
+    frames_dir = tmp_path / sid / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    rig_frames: List[Dict[str, Any]] = []
+    handheld_frames: List[Dict[str, Any]] = []
+    for i in range(6):
+        fname = f"shot_{i:02d}.jpg"
+        (frames_dir / fname).write_bytes(b"\xff\xd8\xff\xd9")
+        rig_frames.append(
+            {
+                "id": f"rf{i}",
+                "filename": fname,
+                "rig_pose": {"turntable_deg": float(i * 60.0), "arm_deg": 25.0},
+                "analysis": {"verdict": "pass", "pose": {"pose_valid": False, "detected_markers": 0}},
+            }
+        )
+        handheld_frames.append(
+            {
+                "id": f"hf{i}",
+                "filename": fname,
+                "analysis": {"verdict": "pass", "pose": {"pose_valid": False, "detected_markers": 0}},
+            }
+        )
+
+    # Capabilities: ABI v2 (exports rk_poses.json), hypermesh_metal_supported=False -> auto falls back to RealityKit
+    caps_rk_only = EngineCapabilities(
+        ready=True,
+        abi=2,
+        custom_detail_supported=True,
+        export_poses_supported=True,
+        checkpoint_supported=True,
+        hypermesh_metal_supported=False,
+    )
+
+    async def _run_cases() -> None:
+        # Case 1: Bare-platter calibrated rig scan under engine="auto" fallback
+        server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.02, "log": ["init"]}
+        await server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=rig_frames,
+            engine="auto",
+            detail="full",
+            sensitivity="high",
+            object_masking=True,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            cpu_mode="max",
+            max_image_dim=4032,
+            detect_aruco_mat=False,
+            engine_capabilities=caps_rk_only,
+        )
+
+        # Case 2: Handheld scan (no rig_pose) under engine="auto" fallback
+        server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.02, "log": ["init"]}
+        await server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=handheld_frames,
+            engine="auto",
+            detail="full",
+            sensitivity="high",
+            object_masking=True,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            cpu_mode="max",
+            max_image_dim=4032,
+            detect_aruco_mat=False,
+            engine_capabilities=caps_rk_only,
+        )
+
+    asyncio.run(_run_cases())
+    assert len(captured_calls) == 2
+
+    # Case 1 assertions: preserve_y_up=True AND rig_camera_poses_mm populated for all 6 staged frames
+    c_rig = captured_calls[0]
+    assert c_rig["preserve_y_up"] is True
+    assert c_rig["rk_poses_path"] is not None
+    assert isinstance(c_rig["rig_camera_poses_mm"], dict)
+    assert len(c_rig["rig_camera_poses_mm"]) == 6
+    first_pose = next(iter(c_rig["rig_camera_poses_mm"].values()))
+    assert len(first_pose["camera_center_mm"]) == 3
+
+    # Case 2 assertions: preserve_y_up=True AND rig_camera_poses_mm strictly omitted for handheld!
+    c_hh = captured_calls[1]
+    assert c_hh["preserve_y_up"] is True
+    assert c_hh["rig_camera_poses_mm"] is None

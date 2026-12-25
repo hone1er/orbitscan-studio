@@ -109,12 +109,13 @@ def test_cpu_mode_balanced_default_nice_wrapping_ram_guards_and_host_resources(
         assert "-b" in eco_wrapped
     assert server._wrap_recon_subprocess_cmd(base_cmd, cpu_mode="max") == base_cmd
 
-    # Updated _RECON_DEFAULT_MAX_IMAGE_DIM + env override
+    # Restored RealityKit _RECON_DEFAULT_MAX_IMAGE_DIM (4032/3024) + env override
     assert server._resolve_recon_max_image_dim("preview") == 1600
-    assert server._resolve_recon_max_image_dim("reduced") == 1600
-    assert server._resolve_recon_max_image_dim("medium") == 2048
-    assert server._resolve_recon_max_image_dim("full") == 2048
+    assert server._resolve_recon_max_image_dim("reduced") == 3024
+    assert server._resolve_recon_max_image_dim("medium") == 3024
+    assert server._resolve_recon_max_image_dim("full") == 4032
     assert server._resolve_recon_max_image_dim("raw") == 0
+    assert server._resolve_recon_max_image_dim("unknown_detail") == 4032
 
     monkeypatch.setenv("ORBITSCAN_RECON_MAX_IMAGE_DIM", "1024")
     assert server._resolve_recon_max_image_dim("full") == 1024

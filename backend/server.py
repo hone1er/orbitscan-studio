@@ -8474,9 +8474,9 @@ _RECON_CPU_MODE_LABELS: Dict[str, str] = {
 
 _RECON_DEFAULT_MAX_IMAGE_DIM: Dict[str, int] = {
     "preview": 1600,
-    "reduced": 1600,
-    "medium": 2048,
-    "full": 2048,  # HyperMesh sweet spot: 2-4x faster decode & feature matching with full sub-mm fidelity
+    "reduced": 3024,
+    "medium": 3024,
+    "full": 4032,  # Full 12 MP RealityKit input quality & native HEIC directory mode (HyperMesh downscales internally)
     "raw": 0,      # Full native resolution untouched when explicitly requested
 }
 
@@ -8489,7 +8489,7 @@ def _resolve_recon_max_image_dim(detail: str, raw: Any = None) -> int:
             return max(0, min(16384, parsed))
         except (TypeError, ValueError):
             pass
-    return _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 2048)
+    return _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
 
 
 def _normalize_recon_cpu_mode(raw: Any = None) -> str:
@@ -9332,7 +9332,7 @@ async def _run_reconstruction_pipeline(
             "printer_scale_factor": float(data.get("printer_scale_factor", 1.0)),
             "z_crop_mm": z_crop_mm,
             "detect_aruco_mat": detect_aruco_mat,
-            "preserve_y_up": (engine == "realitykit" and used_object_masking and not detect_aruco_mat),
+            "preserve_y_up": (eff_engine == "realitykit" and used_object_masking and not detect_aruco_mat),
         }
         try:
             cal_sig = inspect.signature(calibrate_and_export_mesh).parameters
@@ -9340,8 +9340,8 @@ async def _run_reconstruction_pipeline(
             cal_sig = {}
         if "already_calibrated_mm" in cal_sig and hypermesh_succeeded:
             cal_kwargs["already_calibrated_mm"] = True
+        poses_cand = raw_out / "rk_poses.json"
         if "rk_poses_path" in cal_sig:
-            poses_cand = raw_out / "rk_poses.json"
             cal_kwargs["rk_poses_path"] = poses_cand if poses_cand.is_file() else None
         if "frame_aruco_poses" in cal_sig:
             frame_aruco_poses: Dict[str, Any] = {}
@@ -9352,6 +9352,62 @@ async def _run_reconstruction_pipeline(
                     if fname:
                         frame_aruco_poses[fname] = pose_obj
             cal_kwargs["frame_aruco_poses"] = frame_aruco_poses
+        if (
+            not detect_aruco_mat
+            and eff_engine == "realitykit"
+            and poses_cand.is_file()
+            and "rig_camera_poses_mm" in cal_sig
+        ):
+            valid_rig_frames: List[tuple[Dict[str, Any], float, float]] = []
+            for f in selected_frames:
+                rp = f.get("rig_pose")
+                if not isinstance(rp, dict):
+                    continue
+                tt_raw = rp.get("turntable_deg")
+                arm_raw = rp.get("arm_deg")
+                if tt_raw is None or arm_raw is None or isinstance(tt_raw, bool) or isinstance(arm_raw, bool):
+                    continue
+                try:
+                    tt_v = float(tt_raw)
+                    arm_v = float(arm_raw)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(tt_v) and math.isfinite(arm_v):
+                    valid_rig_frames.append((f, tt_v, arm_v))
+            rig_cal = data.get("rig_calibration") or _load_global_rig_calibration()
+            if len(valid_rig_frames) >= 6 and isinstance(rig_cal, dict) and rig_cal:
+                try:
+                    rk_mod = importlib.import_module("backend.rig_kinematics")
+                    predict_fn = getattr(rk_mod, "predict_camera_pose", None)
+                except ImportError:
+                    predict_fn = None
+                if callable(predict_fn):
+                    import numpy as _np
+
+                    rig_camera_poses_mm: Dict[str, Dict[str, List[float]]] = {}
+                    for f, tt_v, arm_v in valid_rig_frames:
+                        fname = staged_names.get(f.get("id", ""), f.get("filename", ""))
+                        if not fname:
+                            continue
+                        try:
+                            pred = predict_fn(rig_cal, tt_v, arm_v)
+                            c_arr: Any = None
+                            if isinstance(pred, dict):
+                                if pred.get("camera_center_mm") is not None:
+                                    c_arr = _np.asarray(pred["camera_center_mm"], dtype=_np.float64).reshape(3)
+                                elif pred.get("T_mat_to_cam") is not None:
+                                    t_mat = _np.asarray(pred["T_mat_to_cam"], dtype=_np.float64).reshape(4, 4)
+                                    c_arr = -(t_mat[:3, :3].T @ t_mat[:3, 3])
+                            elif isinstance(pred, tuple) and len(pred) == 2:
+                                r_w2c = _np.asarray(pred[0], dtype=_np.float64).reshape(3, 3)
+                                t_w2c = _np.asarray(pred[1], dtype=_np.float64).reshape(3)
+                                c_arr = -(r_w2c.T @ t_w2c)
+                            if c_arr is not None and bool(_np.all(_np.isfinite(c_arr))):
+                                rig_camera_poses_mm[fname] = {"camera_center_mm": c_arr.tolist()}
+                        except Exception:
+                            continue
+                    if len(rig_camera_poses_mm) >= 6:
+                        cal_kwargs["rig_camera_poses_mm"] = rig_camera_poses_mm
 
         report = await asyncio.to_thread(
             calibrate_and_export_mesh,
