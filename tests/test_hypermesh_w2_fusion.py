@@ -147,6 +147,9 @@ def test_rig_poses_v1_schema_pass_b_fusion_and_security(tmp_path: Path) -> None:
     np.testing.assert_allclose(v0["K"], [[96.0, 0.0, 48.0], [0.0, 96.0, 32.0], [0.0, 0.0, 1.0]], atol=1e-4)
     assert v0["led_dir_cam"] == [0.0, 0.6, 0.8]
     assert v1["mask_path"] is None and v1["depth_bin_path"] is None and v1["led_dir_cam"] is None
+    # Contract W3-C backward-compatible optional keys default cleanly to None
+    assert v1["ps_group_id"] is None and v1["led_mask"] is None
+    assert v1["depth_source"] is None and v1["normal_bin_path"] is None
 
     # Verify exact single-volume projection equivalence for Pass B point mapped via T_b_to_a!
     X_b = np.array([12.5, -7.2, 18.0], dtype=np.float64)

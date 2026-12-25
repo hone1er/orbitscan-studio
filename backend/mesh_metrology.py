@@ -1486,6 +1486,191 @@ def undo_caliper_rescale(output_dir: Path) -> Dict[str, Any]:
     }
 
 
+_ALLOWED_DEPTH_SOURCES = frozenset({"truedepth", "lidar", "mvs"})
+
+
+def _normalize_optional_depth_source(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    val = str(raw).strip().lower()
+    if not val:
+        return None
+    if val not in _ALLOWED_DEPTH_SOURCES:
+        raise ValueError(
+            f"Unsupported depth_source {raw!r}; expected one of {sorted(_ALLOWED_DEPTH_SOURCES)} or None"
+        )
+    return val
+
+
+def calibrate_led_directions_from_sphere(
+    images: Sequence[np.ndarray],
+    sphere_center_px: Tuple[float, float],
+    sphere_radius_px: float,
+    *,
+    mode: str = "matte",
+    led_masks: Optional[Sequence[int]] = None,
+    highlight_threshold_frac: float = 0.92,
+) -> Dict[str, Any]:
+    """Calibrate per-LED 3D unit light directions in OpenCV camera coordinates from a sphere.
+
+    OpenCV camera frame (`+X` right, `+Y` down, `+Z` forward; visible normals & front-hemisphere
+    LED directions have `z < 0`):
+      - `mode="matte"`: Solves least-squares Lambertian shading `N @ g_k = I_k` across the
+        known sphere normals inside `r <= 0.90 * R` (with 1-pass MAD outlier rejection).
+      - `mode="chrome"`: Locates the specular highlight centroid `(hx, hy)` on a mirror sphere
+        and applies exact specular reflection `l = 2 (n . v) n - v` with `v = [0, 0, -1]`.
+    """
+    mode_clean = str(mode or "matte").strip().lower()
+    if mode_clean not in ("matte", "chrome"):
+        raise ValueError(f"Unsupported sphere calibration mode {mode!r}; expected 'matte' or 'chrome'")
+    n_leds = len(images)
+    if n_leds < 3:
+        raise ValueError(f"LED calibration requires at least 3 images (got {n_leds})")
+    if led_masks is not None and len(led_masks) != n_leds:
+        raise ValueError(f"led_masks length ({len(led_masks)}) must match images ({n_leds})")
+
+    if len(sphere_center_px) != 2:
+        raise ValueError("sphere_center_px must be a (cx, cy) pair")
+    cx, cy = float(sphere_center_px[0]), float(sphere_center_px[1])
+    radius = float(sphere_radius_px)
+    if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(radius) and radius >= 4.0):
+        raise ValueError(f"Invalid sphere geometry: center=({cx}, {cy}), radius={radius}")
+
+    frac = float(highlight_threshold_frac)
+    if not (math.isfinite(frac) and 0.50 <= frac <= 0.999):
+        raise ValueError(f"highlight_threshold_frac must be in [0.50, 0.999], got {highlight_threshold_frac}")
+
+    first = np.asarray(images[0])
+    if first.ndim not in (2, 3) or first.shape[0] < 8 or first.shape[1] < 8:
+        raise ValueError("Calibration sphere images must be valid 2D grayscale or 3D RGB arrays")
+    h, w = int(first.shape[0]), int(first.shape[1])
+
+    # Precompute pixel grid inside the sphere bounding box only (low peak RAM!)
+    x0 = max(0, int(math.floor(cx - radius)))
+    x1 = min(w, int(math.ceil(cx + radius)) + 1)
+    y0 = max(0, int(math.floor(cy - radius)))
+    y1 = min(h, int(math.ceil(cy + radius)) + 1)
+    if (x1 - x0) < 6 or (y1 - y0) < 6:
+        raise ValueError("Calibration sphere does not overlap the image bounds sufficiently")
+
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float64)
+    nx_grid = (xx - cx) / radius
+    ny_grid = (yy - cy) / radius
+    r2_grid = nx_grid * nx_grid + ny_grid * ny_grid
+    disk_r2_limit = 0.81 if mode_clean == "matte" else 0.96  # r <= 0.90*R (matte) / 0.98*R (chrome)
+    in_disk = r2_grid < disk_r2_limit
+    if int(np.sum(in_disk)) < 25:
+        raise ValueError("Too few valid interior pixels inside the calibration sphere disk")
+
+    nz_disk = -np.sqrt(np.maximum(1.0 - r2_grid[in_disk], 1e-9))
+    N_disk = np.column_stack([nx_grid[in_disk], ny_grid[in_disk], nz_disk])  # (P, 3) OpenCV normals
+
+    def _to_linear_luma_roi(img: np.ndarray) -> np.ndarray:
+        arr = np.asarray(img)
+        if arr.shape[:2] != (h, w):
+            raise ValueError(f"All calibration sphere images must share shape ({h}, {w}), got {arr.shape[:2]}")
+        roi = arr[y0:y1, x0:x1]
+        if roi.ndim == 3:
+            rgb_f = roi[:, :, :3].astype(np.float64)
+            if roi.dtype == np.uint8:
+                rgb_f /= 255.0
+                rgb_f = np.where(rgb_f <= 0.04045, rgb_f / 12.92, np.power((rgb_f + 0.055) / 1.055, 2.4))
+            luma = 0.2126 * rgb_f[:, :, 0] + 0.7152 * rgb_f[:, :, 1] + 0.0722 * rgb_f[:, :, 2]
+        else:
+            luma = roi.astype(np.float64)
+            if roi.dtype == np.uint8:
+                luma /= 255.0
+                luma = np.where(luma <= 0.04045, luma / 12.92, np.power((luma + 0.055) / 1.055, 2.4))
+        if not np.all(np.isfinite(luma)):
+            raise ValueError("Calibration sphere image contains non-finite pixel values")
+        return luma
+
+    dirs_out: List[List[float]] = []
+    residuals_out: List[float] = []
+
+    for idx, img in enumerate(images):
+        luma = _to_linear_luma_roi(img)
+        vals = luma[in_disk]
+        vmax = float(np.max(vals))
+        if vmax <= 1e-6:
+            raise ValueError(f"Calibration sphere image {idx} has zero signal inside the sphere disk")
+
+        if mode_clean == "chrome":
+            # Locate bright specular highlight centroid inside the chrome sphere disk
+            hi_mask = vals >= (frac * vmax)
+            hi_weights = np.maximum(vals[hi_mask] - frac * vmax * 0.5, 1e-9)
+            n_hi = N_disk[hi_mask]
+            n_mean = np.sum(n_hi * hi_weights[:, None], axis=0) / float(np.sum(hi_weights))
+            n_norm = float(np.linalg.norm(n_mean))
+            if n_norm <= 1e-8 or not np.all(np.isfinite(n_mean)):
+                raise ValueError(f"Failed to locate valid specular highlight in chrome sphere image {idx}")
+            n_unit = n_mean / n_norm
+            # Exact reflection l = 2 * (n . v) * n - v with v = [0, 0, -1]
+            v_cam = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            l_vec = 2.0 * float(np.dot(n_unit, v_cam)) * n_unit - v_cam
+            l_norm = float(np.linalg.norm(l_vec))
+            if l_norm <= 1e-8 or not np.all(np.isfinite(l_vec)):
+                raise ValueError(f"Degenerate chrome sphere light direction for image {idx}")
+            l_unit = l_vec / l_norm
+            # Angular spread of highlight pixels as residual indicator
+            spread_rms = float(np.sqrt(np.mean(np.sum((n_hi - n_unit[None, :]) ** 2, axis=1))))
+            residuals_out.append(round(spread_rms, 6))
+        else:
+            # Matte Lambertian least-squares solve over lit, non-saturated interior pixels
+            lit = (vals >= 0.08 * vmax) & (vals <= 0.97 * vmax)
+            if int(np.sum(lit)) < 16:
+                lit = vals >= 0.05 * vmax
+            if int(np.sum(lit)) < 12:
+                raise ValueError(f"Insufficient lit pixels on matte calibration sphere in image {idx}")
+
+            N_lit = N_disk[lit]
+            I_lit = vals[lit]
+            g, _, _, _ = np.linalg.lstsq(N_lit, I_lit, rcond=None)
+            pred0 = N_lit @ g
+            err0 = np.abs(I_lit - pred0)
+            # 1-pass MAD robust trim against cast shadows / weak specular glints
+            med_e = float(np.median(err0))
+            mad_e = float(np.median(np.abs(err0 - med_e)))
+            inl = err0 <= max(0.02 * vmax, med_e + 3.0 * 1.4826 * mad_e)
+            if int(np.sum(inl)) >= 12:
+                g, _, _, _ = np.linalg.lstsq(N_lit[inl], I_lit[inl], rcond=None)
+                pred_f = N_lit[inl] @ g
+                rms_res = float(np.sqrt(np.mean((I_lit[inl] - pred_f) ** 2))) / vmax
+            else:
+                rms_res = float(np.sqrt(np.mean(err0 ** 2))) / vmax
+
+            g_norm = float(np.linalg.norm(g))
+            if g_norm <= 1e-8 or not np.all(np.isfinite(g)):
+                raise ValueError(f"Degenerate matte sphere light fit for image {idx}")
+            l_unit = g / g_norm
+            residuals_out.append(round(rms_res, 6))
+
+        if l_unit[2] >= 0.0:
+            raise ValueError(
+                f"Calibrated LED {idx} direction points behind camera (lz={l_unit[2]:.4f}); check sphere mask/lighting"
+            )
+        dirs_out.append([round(float(x), 8) for x in l_unit.tolist()])
+
+    by_mask: Optional[Dict[str, List[float]]] = None
+    if led_masks is not None:
+        by_mask = {}
+        for m_val, d_vec in zip(led_masks, dirs_out, strict=True):
+            if isinstance(m_val, bool) or not isinstance(m_val, (int, np.integer)) or not (1 <= int(m_val) <= 15):
+                raise ValueError(f"Invalid led_mask value in led_masks: {m_val!r}")
+            by_mask[str(int(m_val))] = d_vec
+
+    return {
+        "mode": mode_clean,
+        "led_count": n_leds,
+        "led_directions_cam": dirs_out,
+        "led_directions_by_mask": by_mask,
+        "per_led_residual": residuals_out,
+        "mean_residual": round(float(np.mean(residuals_out)), 6),
+        "sphere_center_px": [round(cx, 3), round(cy, 3)],
+        "sphere_radius_px": round(radius, 3),
+    }
+
+
 def calibrate_and_export_mesh(
     raw_mesh_path: Path,
     output_dir: Path,
@@ -1502,8 +1687,12 @@ def calibrate_and_export_mesh(
     rig_camera_poses_mm: Optional[Dict[str, Dict[str, Any]]] = None,
     export_alt_formats: bool = True,
     already_calibrated_mm: bool = False,
+    depth_source: Optional[str] = None,
+    photometric_stereo_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict:
     """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes."""
+    norm_depth_source = _normalize_optional_depth_source(depth_source)
+    ps_meta_clean = dict(photometric_stereo_meta) if isinstance(photometric_stereo_meta, dict) else None
     output_dir.mkdir(parents=True, exist_ok=True)
     mesh_file = _find_obj_in_dir(raw_mesh_path)
     if mesh_file is None:
@@ -1584,6 +1773,8 @@ def calibrate_and_export_mesh(
             "max_error_mm": 0.0,
             "pose_direct_calibration": None,
             "handheld_extraction": None,
+            "depth_source": norm_depth_source,
+            "photometric_stereo": ps_meta_clean,
             "dimensions_mm": {
                 "x": round(float(extents[0]), 2),
                 "y": round(float(extents[1]), 2),
@@ -1926,6 +2117,8 @@ def calibrate_and_export_mesh(
         "max_error_mm": round(float(max_error_mm), 4) if max_error_mm is not None else None,
         "pose_direct_calibration": pose_direct_meta,
         "handheld_extraction": handheld_diag,
+        "depth_source": norm_depth_source,
+        "photometric_stereo": ps_meta_clean,
         "dimensions_mm": {
             "x": round(float(extents[0]), 2),
             "y": round(float(extents[1]), 2),
