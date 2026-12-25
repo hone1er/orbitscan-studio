@@ -3579,3 +3579,606 @@ assert.ok(texts.some(t => t === `Exp ${XSS}`));
 assert.ok(texts.some(t => t === `Boom ${XSS}`));
 assert.ok(texts.some(t => t === `Log ${XSS}`));
 """)
+
+
+def test_viewer_live_pill_markup_and_honest_formatting() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+
+    viewer_start = html.index('id="viewer3d"')
+    pill_start = html.index('id="viewerLivePill"')
+    viewer_tail = html[viewer_start : pill_start + 1200]
+    assert viewer_start < pill_start, "#viewerLivePill must live inside #viewer3d"
+    pill_tag = re.search(r'<div[^>]*\bid="viewerLivePill"[^>]*>', viewer_tail)
+    assert pill_tag is not None
+    pill_attrs = pill_tag.group(0)
+    for tok in (
+        'data-testid="viewer-live-pill"',
+        'role="status"',
+        'aria-live="polite"',
+        "hidden",
+    ):
+        assert tok in pill_attrs, f"Missing {tok} on #viewerLivePill"
+
+    toggle_tag = re.search(r'<button[^>]*\bid="viewerLivePillToggle"[^>]*>', viewer_tail)
+    assert toggle_tag is not None
+    assert 'aria-expanded="false"' in toggle_tag.group(0)
+
+    for eid in (
+        "viewerLivePhaseRow",
+        "viewerLiveDot",
+        "viewerLivePhaseText",
+        "viewerLiveTimeText",
+        "viewerLiveMetaRow",
+        "viewerLiveCoverageText",
+        "viewerLiveScaleBadge",
+    ):
+        assert f'id="{eid}"' in viewer_tail, f"Missing #{eid} inside #viewerLivePill"
+
+    pill_css = re.search(r"\.viewer-live-pill\s*\{([^}]*)\}", html)
+    assert pill_css is not None
+    for rule in ("position: absolute;", "top: 10px;", "left: 10px;", "z-index: 6;"):
+        assert rule in pill_css.group(1), f"Missing '{rule}' in .viewer-live-pill"
+
+    mobile_block = re.search(r"@media\s*\(max-width:\s*540px\)\s*\{(.*?)\n    \}", html, re.DOTALL)
+    assert mobile_block is not None
+    mobile_css = mobile_block.group(1)
+    assert re.search(r"\.viewer-live-meta-row\s*\{\s*display:\s*none;\s*\}", mobile_css)
+    assert re.search(r"\.viewer-live-pill\.expanded\s+\.viewer-live-meta-row\s*\{\s*display:\s*flex;\s*\}", mobile_css)
+
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{ formatViewerLivePillState, LIVE_STAGE_LABELS }} from {VIEWPORT3D_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
+const assert = require("assert");
+
+// 1. All 5 stage labels
+assert.deepStrictEqual(LIVE_STAGE_LABELS, {
+  frustums: "Tracking Poses",
+  hull: "Building Live · Coarse Hull",
+  preview: "Refining Preview Mesh",
+  final: "Finalizing Solid",
+  ready: "Ready · Watertight",
+});
+for (const [stage, label] of Object.entries(LIVE_STAGE_LABELS)) {
+  const s = formatViewerLivePillState({ stage, elapsed_s: 12 });
+  assert.strictEqual(s.phaseText, label);
+  assert.strictEqual(s.timeText, "12s");
+}
+
+// 2. Honest elapsed + optional ETA (never fabricated)
+assert.strictEqual(formatViewerLivePillState({ elapsed_s: 18, eta_s: 42 }).timeText, "18s · ~42s left");
+for (const badEta of [null, undefined, 0, NaN, -1]) {
+  const s = formatViewerLivePillState({ elapsed_s: 9, eta_s: badEta });
+  assert.strictEqual(s.timeText, "9s");
+  assert.ok(!s.timeText.includes("left"));
+}
+
+// 3. Honest scale badge
+const rigCal = formatViewerLivePillState({ scale_source: "rig_calibrated", rms_mm: 0.18 });
+assert.strictEqual(rigCal.scaleBadgeCls, "b-pass");
+assert.strictEqual(rigCal.scaleBadgeText, "Rig Cal (±0.18 mm)");
+
+const aruco = formatViewerLivePillState({ scale_source: "aruco", rms_mm: 0.24 });
+assert.strictEqual(aruco.scaleBadgeCls, "b-pass");
+assert.strictEqual(aruco.scaleBadgeText, "ArUco (±0.24 mm)");
+
+const caliper = formatViewerLivePillState({ scale_source: "caliper" });
+assert.strictEqual(caliper.scaleBadgeCls, "b-pass");
+assert.strictEqual(caliper.scaleBadgeText, "2-Pt Caliper");
+
+for (const pending of [
+  {},
+  { scale_source: "rig_calibrated", rms_mm: null },
+  { scale_source: "rig_calibrated", rms_mm: NaN },
+  { scale_source: "aruco", rms_mm: undefined },
+  { scale_source: "aruco", rms_mm: Infinity },
+  { scale_source: "uncalibrated", rms_mm: 0.1 },
+]) {
+  const s = formatViewerLivePillState(pending);
+  assert.strictEqual(s.scaleBadgeCls, "b-warn");
+  assert.strictEqual(s.scaleBadgeText, "Scale Pending");
+  assert.ok(!s.scaleBadgeText.includes("±"));
+}
+""")
+
+
+def test_hero_scan_preset_bar_and_led_quadrants_gate() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+
+    header_idx = html.index('class="header-bar"')
+    preset_idx = html.index('id="heroScanPresetRow"')
+    live_idx = html.index('id="liveViewPanel"')
+    assert header_idx < preset_idx < live_idx
+
+    hero_section = html[header_idx:live_idx]
+    assert 'data-testid="scan-preset-bar"' in hero_section
+    assert 'id="heroScanPresetHint"' in hero_section
+
+    group_match = re.search(
+        r'<div[^>]*\bid="heroScanPresetGroup"[^>]*\brole="radiogroup"[^>]*>(.*?)</div>',
+        hero_section,
+        re.DOTALL,
+    )
+    assert group_match is not None, "Missing #heroScanPresetGroup role='radiogroup'"
+    group_html = group_match.group(1)
+
+    for pid in ("draft_15s", "cad_precision", "extreme_multi", "dual_flip"):
+        btn_m = re.search(rf'<button[^>]*\bdata-testid="scan-preset-{pid}"[^>]*>', group_html)
+        assert btn_m is not None, f"Missing preset button scan-preset-{pid}"
+        btn_tag = btn_m.group(0)
+        if pid == "cad_precision":
+            assert 'aria-checked="true"' in btn_tag
+            assert 'class="active"' in btn_tag
+        else:
+            assert 'aria-checked="false"' in btn_tag
+
+    mobile_block = re.search(r"@media\s*\(max-width:\s*540px\)\s*\{(.*?)\n    \}", html, re.DOTALL)
+    assert mobile_block is not None
+    mobile_css = mobile_block.group(1)
+    assert re.search(r"#heroScanPresetGroup\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);\s*\}", mobile_css)
+    assert re.search(r"#heroScanPresetGroup button\s*\{[^}]*min-height:\s*40px;", mobile_css)
+
+    fetch_fn = _extract_js_function(app_js, "fetchReconPresets")
+    assert 'fetch("/api/recon/presets")' in fetch_fn
+
+    select_fn = _extract_js_function(app_js, "selectScanPreset")
+    assert 'document.getElementById("autoScanRecipe")' in select_fn
+
+    render_fn = _extract_js_function(app_js, "renderScanPresetBar")
+    assert "lastRigSnapshot?.capabilities?.led_quadrants === true" in render_fn
+    assert 'if (pid === "extreme_multi")' in render_fn
+    assert "ledQuadrants ? `${baseLabel} + 4-LED` : baseLabel" in render_fn
+
+
+def test_rig_cal_wizard_contract_zero_innerhtml_and_estop() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    wizard_path = JS_DIR / "rig_cal_wizard.js"
+    wizard_src = wizard_path.read_text(encoding="utf-8")
+
+    assert wizard_src.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later")
+    assert "innerHTML" not in wizard_src
+
+    rig_row_start = html.index('id="rigTelemetryRow"')
+    rig_row_end = html.index('id="rigRenameInlineRow"')
+    rig_row_html = html[rig_row_start:rig_row_end]
+    assert 'id="btnOpenRigCalWizard"' in rig_row_html
+    assert 'data-testid="open-rig-cal-btn"' in rig_row_html
+    assert 'id="rigCalWizardModal"' in html
+    assert 'data-testid="rig-cal-wizard-modal"' in html
+
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{
+  createRigCalWizardController,
+  classifyRigCalRms,
+  resolveRigCalBadgeState,
+  buildRigCalExportPayload,
+}} from {wizard_path.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
+const assert = require("assert");
+
+// 1. resolveRigCalBadgeState 3 states
+assert.deepStrictEqual(
+  resolveRigCalBadgeState({ calibration: null }),
+  { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)", mismatchReasons: [] }
+);
+const baseCal = {
+  rig_profile: "compact",
+  phone_model: "iPhone 15 Pro",
+  lens_zoom: "1.0",
+  mat_preset: "standard",
+  reprojection_rms_mm: 0.14,
+  valid: true,
+};
+const okBadge = resolveRigCalBadgeState({
+  calibration: baseCal,
+  rigProfile: "compact",
+  phoneModel: "iPhone 15 Pro",
+  lensZoom: "1.0",
+  matPreset: "standard",
+});
+assert.strictEqual(okBadge.state, "calibrated");
+assert.strictEqual(okBadge.cls, "b-pass");
+assert.strictEqual(okBadge.text, "Rig Calibrated (±0.14 mm)");
+
+for (const override of [
+  { phoneModel: "iPhone 16 Pro" },
+  { lensZoom: "2.0" },
+  { matPreset: "large" },
+  { rigProfile: "xl_450" },
+]) {
+  const mm = resolveRigCalBadgeState({
+    calibration: baseCal,
+    rigProfile: "compact",
+    phoneModel: "iPhone 15 Pro",
+    lensZoom: "1.0",
+    matPreset: "standard",
+    ...override,
+  });
+  assert.strictEqual(mm.state, "mismatch");
+  assert.strictEqual(mm.cls, "b-warn");
+  assert.strictEqual(mm.text, "Re-Calibrate");
+  assert.ok(mm.mismatchReasons.length > 0);
+}
+
+// 2. classifyRigCalRms thresholds
+assert.strictEqual(classifyRigCalRms(0.18).cls, "b-pass");
+assert.strictEqual(classifyRigCalRms(0.35).cls, "b-warn");
+assert.strictEqual(classifyRigCalRms(0.65).cls, "b-fail");
+assert.strictEqual(classifyRigCalRms(null).cls, "b-muted");
+
+// 3. Export payload structure
+const built = buildRigCalExportPayload(
+  { reprojection_rms_mm: 0.14, pose_count: 12 },
+  { rig_profile: "compact", phone_model: "iPhone 15 Pro", lens_zoom: "1.0", mat_preset: "standard" },
+  new Date("2026-04-01T12:00:00Z")
+);
+assert.strictEqual(built.filename, "orbitscan-rig-calibration-compact-2026-04-01.json");
+assert.strictEqual(built.payload.schema_version, 1);
+assert.strictEqual(built.payload.calibration.reprojection_rms_mm, 0.14);
+
+// 4. Controller lifecycle + E-stop blocks late resolve + XSS safety
+const makeEl = (tag = "div") => {
+  const classes = new Set();
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: "", type: "", value: "", disabled: false,
+    textContent: "", innerHTML: "", attrs: {}, style: { cssText: "" }, children: [], on: {},
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    },
+    get className() { return [...classes].join(" "); },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    addEventListener(type, fn) { this.on[type] = fn; },
+    appendChild(kid) { this.children.push(kid); },
+    replaceChildren(...kids) { this.children = kids; },
+  };
+  return el;
+};
+const findAll = (node, pred, out = []) => {
+  if (!node) return out;
+  if (pred(node)) out.push(node);
+  (node.children || []).forEach(c => findAll(c, pred, out));
+  return out;
+};
+const byId = (root, id) => findAll(root, n => n.id === id)[0];
+
+globalThis.document = {
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (t) => ({ nodeType: 3, textContent: String(t), children: [] }),
+  body: { appendChild() {} },
+};
+
+(async () => {
+  const modalEl = makeEl("div");
+  const calls = [];
+  let savedArgs = null;
+  let closedCount = 0;
+  let resolveCalibrate = null;
+
+  const ctrl = createRigCalWizardController({
+    modalEl,
+    openModalFn: () => {},
+    closeModalFn: () => { closedCount += 1; },
+    fetchFn: async (url, opts) => {
+      calls.push({ url, opts });
+      if (url === "/api/rig/calibrate" && resolveCalibrate) {
+        return new Promise((resolve) => { resolveCalibrate = resolve; });
+      }
+      if (url === "/api/rig/calibrate") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            rig_calibration: { reprojection_rms_mm: 0.14, pose_count: 16, valid: true },
+          }),
+        };
+      }
+      if (url === "/api/rig/jog") {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ detail: "not found" }) };
+    },
+    onSaved: (cal, ctx) => { savedArgs = { cal, ctx }; },
+  });
+
+  // Step 0
+  ctrl.open({
+    session_id: "s1",
+    rig_profile: "compact",
+    phone_model: "iPhone 15 Pro",
+    lens_zoom: "1.0",
+    mat_preset: "standard",
+  });
+  assert.ok(byId(modalEl, "rigCalPhoneChip"));
+  assert.ok(byId(modalEl, "rigCalMatChip"));
+  assert.ok(byId(modalEl, "btnRigCalStart"));
+
+  // Step 1 + E-stop blocks late resolve
+  resolveCalibrate = true;
+  const startPromise = ctrl.startCalibration();
+  assert.strictEqual(ctrl.getState().step, 1);
+  assert.ok(byId(modalEl, "rigCalProgressFill"));
+  assert.ok(byId(modalEl, "rigCalPoseProgress"));
+  const estopBtn = byId(modalEl, "btnRigCalEstop");
+  assert.ok(estopBtn);
+  assert.ok(estopBtn.style.cssText.includes("min-height:44px"));
+
+  const calCall = calls.find(c => c.url === "/api/rig/calibrate");
+  assert.strictEqual(calCall.opts.method, "POST");
+
+  await ctrl.triggerEmergencyStop();
+  const jogCall = calls.find(c => c.url === "/api/rig/jog");
+  assert.ok(jogCall);
+  assert.strictEqual(jogCall.opts.method, "POST");
+  assert.deepStrictEqual(JSON.parse(jogCall.opts.body), { stop: true });
+
+  // Now resolve the stale calibrate response after E-stop
+  resolveCalibrate({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      rig_calibration: { reprojection_rms_mm: 0.12, pose_count: 16, valid: true },
+    }),
+  });
+  await startPromise;
+  assert.strictEqual(ctrl.getState().aborted, true);
+  assert.strictEqual(ctrl.getState().step, 1);
+  assert.strictEqual(ctrl.getState().result, null);
+
+  // Successful calibrate advances to Step 2
+  resolveCalibrate = null;
+  await ctrl.startCalibration();
+  assert.strictEqual(ctrl.getState().step, 2);
+  assert.ok(byId(modalEl, "rigCalResultCard"));
+  const buttons = findAll(modalEl, n => n.tagName === "BUTTON");
+  assert.ok(buttons.some(b => b.textContent === "Export JSON"));
+  const doneBtn = byId(modalEl, "btnRigCalDone");
+  assert.ok(doneBtn);
+  doneBtn.on.click();
+  assert.strictEqual(savedArgs.cal.reprojection_rms_mm, 0.14);
+  assert.strictEqual(closedCount, 1);
+
+  // XSS safety
+  const XSS = "<img src=x onerror=alert(1)>";
+  ctrl.open({
+    session_id: "s_xss",
+    rig_profile: `prof ${XSS}`,
+    phone_model: `phone ${XSS}`,
+    mat_preset: `mat ${XSS}`,
+  });
+  const allNodes = findAll(modalEl, () => true);
+  assert.ok(allNodes.every(n => !n.innerHTML));
+  assert.ok(byId(modalEl, "rigCalPhoneChip").textContent.includes(XSS));
+  assert.ok(byId(modalEl, "rigCalMatChip").textContent.includes(XSS));
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+
+def test_viewport3d_live_mesh_pooling_frustums_and_crossfade() -> None:
+    _run_node_esm(f"""
+import {{ createRequire }} from "module";
+import {{
+  createLiveMeshStreamLayer,
+  createCameraFrustumRingLayer,
+  startCrossFadeTween,
+  LIVE_MESH_MAX_FACES,
+  LIVE_MESH_MAX_VERTS,
+  CAMERA_FRUSTUM_MAX_COUNT,
+}} from {VIEWPORT3D_JS.as_uri()!r};
+const require = createRequire(import.meta.url);
+""" + r"""
+const assert = require("assert");
+
+assert.strictEqual(LIVE_MESH_MAX_FACES, 80_000);
+assert.strictEqual(LIVE_MESH_MAX_VERTS, 160_000);
+assert.strictEqual(CAMERA_FRUSTUM_MAX_COUNT, 256);
+
+const drawRanges = [];
+const mockThree = {
+  DynamicDrawUsage: 35048,
+  BufferAttribute: class {
+    constructor(array, itemSize) {
+      this.array = array;
+      this.itemSize = itemSize;
+      this.needsUpdate = false;
+      this.usage = null;
+    }
+    setUsage(u) { this.usage = u; }
+  },
+  BufferGeometry: class {
+    constructor() { this.attrs = {}; this.index = null; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    setIndex(v) { this.index = v; }
+    setDrawRange(start, count) { drawRanges.push([start, count]); }
+    computeVertexNormals() {}
+    computeBoundingSphere() {}
+    rotateX() {}
+    dispose() {}
+  },
+  MeshStandardMaterial: class {
+    constructor(opts) { Object.assign(this, opts); }
+    dispose() {}
+  },
+  MeshBasicMaterial: class {
+    constructor(opts) { Object.assign(this, opts); }
+    dispose() {}
+  },
+  Mesh: class {
+    constructor(geometry, material) {
+      this.geometry = geometry;
+      this.material = material;
+      this.visible = true;
+      this.renderOrder = 0;
+    }
+  },
+  ConeGeometry: class {
+    rotateX() {}
+    dispose() {}
+  },
+  InstancedMesh: class {
+    constructor(geometry, material, maxCount) {
+      this.geometry = geometry;
+      this.material = material;
+      this.maxCount = maxCount;
+      this.count = 0;
+      this.visible = true;
+      this.renderOrder = 0;
+      this.frustumCulled = true;
+      this.instanceMatrix = { needsUpdate: false };
+      this.matrices = [];
+    }
+    setMatrixAt(i, m) { this.matrices[i] = m; }
+  },
+  Object3D: class {
+    constructor() {
+      this.position = { set(x, y, z) { this.x = x; this.y = y; this.z = z; } };
+      this.matrix = {};
+    }
+    lookAt() {}
+    updateMatrix() {}
+  },
+  Vector3: class {
+    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+  },
+};
+
+function makeOsmbBuffer() {
+  const vCount = 3;
+  const fCount = 1;
+  const byteLen = 36 + vCount * 12 + fCount * 12;
+  const buf = new ArrayBuffer(byteLen);
+  const dv = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  bytes[0] = 0x4f; bytes[1] = 0x53; bytes[2] = 0x4d; bytes[3] = 0x42; // "OSMB"
+  dv.setUint32(4, vCount, true);
+  dv.setUint32(8, fCount, true);
+  dv.setFloat32(12, 0, true); dv.setFloat32(16, 0, true); dv.setFloat32(20, 0, true);
+  dv.setFloat32(24, 10, true); dv.setFloat32(28, 10, true); dv.setFloat32(32, 0, true);
+  const verts = [0, 0, 0, 10, 0, 0, 0, 10, 0];
+  verts.forEach((v, i) => dv.setFloat32(36 + i * 4, v, true));
+  const idxOffset = 36 + vCount * 12;
+  [0, 1, 2].forEach((idx, i) => dv.setUint32(idxOffset + i * 4, idx, true));
+  return buf;
+}
+
+const liveLayer = createLiveMeshStreamLayer(mockThree);
+const posRef = liveLayer.positions;
+const idxRef = liveLayer.indices;
+const buf = makeOsmbBuffer();
+
+const r1 = liveLayer.update(buf, { hadMesh: false });
+assert.strictEqual(r1.ok, true);
+assert.strictEqual(r1.shouldFrame, true);
+assert.strictEqual(liveLayer.positions, posRef);
+assert.strictEqual(liveLayer.indices, idxRef);
+assert.deepStrictEqual(drawRanges[drawRanges.length - 1], [0, 3]);
+
+const r2 = liveLayer.update(buf, { hadMesh: false });
+assert.strictEqual(r2.ok, true);
+assert.strictEqual(r2.shouldFrame, false);
+assert.strictEqual(liveLayer.positions, posRef);
+assert.strictEqual(liveLayer.indices, idxRef);
+assert.deepStrictEqual(drawRanges[drawRanges.length - 1], [0, 3]);
+
+const liveLayerWithExisting = createLiveMeshStreamLayer(mockThree);
+const r3 = liveLayerWithExisting.update(buf, { hadMesh: true });
+assert.strictEqual(r3.shouldFrame, false);
+
+// Frustum ring layer
+const frustums = createCameraFrustumRingLayer(mockThree);
+assert.strictEqual(frustums.mesh.material.color, 0x22d3ee);
+assert.strictEqual(frustums.mesh.material.opacity, 0.45);
+assert.strictEqual(frustums.count(), 0);
+frustums.addFrustum({ turntable_deg: 0, arm_deg: 25 });
+frustums.addFrustum({ turntable_deg: 45, arm_deg: 35 });
+assert.strictEqual(frustums.count(), 2);
+frustums.clear();
+assert.strictEqual(frustums.count(), 0);
+
+// Cross-fade tween: normal completion
+{
+  let now = 0;
+  let nextId = 1;
+  const q = new Map();
+  let completed = 0;
+  let cancelled = 0;
+  const progress = [];
+  startCrossFadeTween({
+    durationMs: 200,
+    nowFn: () => now,
+    rafFn: (cb) => { const id = nextId++; q.set(id, cb); return id; },
+    cancelRafFn: (id) => q.delete(id),
+    onProgress: (t) => progress.push(t),
+    onComplete: () => { completed += 1; },
+    onCancel: () => { cancelled += 1; },
+  });
+  for (const ts of [100, 200]) {
+    now = ts;
+    const entries = [...q.entries()];
+    q.clear();
+    entries.forEach(([, cb]) => cb(ts));
+  }
+  assert.strictEqual(completed, 1);
+  assert.strictEqual(cancelled, 0);
+  assert.deepStrictEqual(progress, [0.5, 1]);
+}
+
+// Cross-fade tween: cancelled mid-tween
+{
+  let now = 0;
+  let nextId = 1;
+  const q = new Map();
+  let flag = false;
+  let completed = 0;
+  let cancelled = 0;
+  startCrossFadeTween({
+    durationMs: 200,
+    isCancelled: () => flag,
+    nowFn: () => now,
+    rafFn: (cb) => { const id = nextId++; q.set(id, cb); return id; },
+    cancelRafFn: (id) => q.delete(id),
+    onComplete: () => { completed += 1; },
+    onCancel: () => { cancelled += 1; },
+  });
+  now = 50;
+  let entries = [...q.entries()]; q.clear(); entries.forEach(([, cb]) => cb(50));
+  flag = true;
+  now = 200;
+  entries = [...q.entries()]; q.clear(); entries.forEach(([, cb]) => cb(200));
+  assert.strictEqual(completed, 0);
+  assert.strictEqual(cancelled, 1);
+}
+""")
+
+
+def test_ws_frame_added_delta_and_live_mesh_wiring() -> None:
+    app_js = APP_JS.read_text(encoding="utf-8")
+
+    fa_start = app_js.index('} else if (msg.type === "frame_added") {')
+    lm_start = app_js.index('} else if (msg.type === "live_mesh_updated") {', fa_start)
+    su_start = app_js.index('} else if (msg.type === "session_updated") {', lm_start)
+    rc_start = app_js.index('} else if (msg.type === "reconstruction_complete") {', su_start)
+    cj_start = app_js.index('} else if (msg.type === "cad_job_updated") {', rc_start)
+
+    frame_added_branch = app_js[fa_start:lm_start]
+    assert "refreshProject(" not in frame_added_branch
+    assert "scanViewport.addCameraFrustum(" in frame_added_branch
+    assert "updateViewerLivePill(" in frame_added_branch
+
+    live_mesh_branch = app_js[lm_start:su_start]
+    assert "projectFetch(" in live_mesh_branch
+    assert "/live-mesh" in live_mesh_branch
+    assert "seq > lastLiveMeshSeq" in live_mesh_branch
+    assert "seq !== lastLiveMeshSeq" in live_mesh_branch
+    assert "scanViewport.updateLiveMesh(" in live_mesh_branch
+
+    recon_complete_branch = app_js[rc_start:cj_start]
+    assert "crossFadeMs: 220, keepView: true" in recon_complete_branch
+
