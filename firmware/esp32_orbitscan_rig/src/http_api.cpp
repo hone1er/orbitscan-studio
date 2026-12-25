@@ -664,9 +664,14 @@ static void handleLedsSequence() {
     sendJsonError(400, "repeat must be an integer");
     return;
   }
+  if (!doc["one_hot"].isNull() && !doc["one_hot"].is<bool>()) {
+    sendJsonError(400, "one_hot must be a boolean");
+    return;
+  }
   req.dwellMs = doc["dwell_ms"].is<int>() ? doc["dwell_ms"].as<int>() : 100;
   req.settleMs = doc["settle_ms"].is<int>() ? doc["settle_ms"].as<int>() : 0;
   req.repeat = doc["repeat"].is<int>() ? doc["repeat"].as<int>() : 1;
+  req.oneHot = doc["one_hot"].is<bool>() ? doc["one_hot"].as<bool>() : true;
 
   orbitscan::InterlockResult res = startLedSequence(req);
   if (!res.allowed) {
@@ -682,6 +687,7 @@ static void handleLedsSequence() {
   resp["dwell_ms"] = req.dwellMs;
   resp["settle_ms"] = req.settleMs;
   resp["repeat"] = req.repeat;
+  resp["one_hot"] = req.oneHot;
   resp["total_duration_ms"] = static_cast<uint32_t>(req.maskCount) *
                               static_cast<uint32_t>(req.repeat) *
                               static_cast<uint32_t>(req.dwellMs + req.settleMs);

@@ -1696,3 +1696,249 @@ runTests()
     assert g_after == 0, f"Expected post-clean bridge mesh to have genus=0, got {g_after}"
     assert m_shell.is_watertight and m_shell.is_winding_consistent and len(m_shell.split()) == 1
     assert g_shell == 0, f"1.6 mm thin-wall shell perforated (expected genus=0, got {g_shell})"
+
+
+def test_hypermesh_w3_ps_group_id_truedepth_clamp_and_normal_sidecar(tmp_path: Path) -> None:
+    """Verify Contract W3-C/W3-D: explicit ps_group_id, TrueDepth [120,900] mm clamp, and lstat-safe normal_bin_path."""
+    engine = _require_hypermesh_engine()
+    in_dir = tmp_path / "w3_scene"
+    out_dir = tmp_path / "w3_out"
+    in_dir.mkdir()
+
+    box_min = np.array([-16.0, -12.0, 0.0], dtype=np.float64)
+    box_max = np.array([16.0, 12.0, 20.0], dtype=np.float64)
+    poses_path = _render_box_dataset(in_dir, box_min, box_max, width=256, height=192, n_views=18, include_depth=True)
+    manifest = json.loads(poses_path.read_text(encoding="utf-8"))
+
+    # 1. Mark depth views as depth_source="truedepth" and inject out-of-range [120, 900] mm outliers (60 mm & 1500 mm)
+    #    on border pixels to prove the [120, 900] mm TrueDepth clamp drops them cleanly.
+    normals_dir = in_dir / "normals"
+    normals_dir.mkdir(exist_ok=True)
+    for idx, v in enumerate(manifest["views"]):
+        v["depth_source"] = "truedepth"
+        d_path = in_dir / v["depth_bin_path"]
+        arr = np.frombuffer(d_path.read_bytes(), dtype=np.float32).reshape((v["depth_height"], v["depth_width"])).copy()
+        arr[0:6, 0:6] = 60.0      # below 120 mm -> clamped to 0
+        arr[-6:, -6:] = 1500.0    # above 900 mm -> clamped to 0
+        d_path.write_bytes(arr.tobytes())
+
+        # Attach explicit HxWx3 float32 normal sidecar to view 0
+        if idx == 0:
+            n_map = np.zeros((v["height"], v["width"], 3), dtype=np.float32)
+            n_map[..., 2] = 1.0  # +Z unit normal
+            n_rel = "normals/v0_normals.bin"
+            (in_dir / n_rel).write_bytes(n_map.tobytes())
+            v["normal_bin_path"] = n_rel
+
+    # 2. Add an explicit 4-LED ps_group_id burst duplicating view 1 with 4 distinct one-hot LED masks & directions
+    base_v = json.loads(json.dumps(manifest["views"][1]))
+    led_dirs = [
+        [0.45, 0.0, -0.893],
+        [-0.45, 0.0, -0.893],
+        [0.0, 0.45, -0.893],
+        [0.0, -0.45, -0.893],
+    ]
+    for k, ld in enumerate(led_dirs):
+        ps_v = json.loads(json.dumps(base_v))
+        ps_v["id"] = 100 + k
+        ps_v["ps_group_id"] = "ring0_pose01"
+        ps_v["led_mask"] = 1 << k
+        ps_v["led_dir_cam"] = ld
+        ps_v["normal_bin_path"] = None
+        manifest["views"].append(ps_v)
+
+    poses_w3 = in_dir / "rig_poses_w3.json"
+    poses_w3.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            str(engine),
+            "--engine", "hypermesh",
+            "--input-dir", str(in_dir),
+            "--output-dir", str(out_dir),
+            "--poses-json", str(poses_w3),
+            "--voxel-size-mm", "0.45",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert proc.returncode == 0, f"W3 HyperMesh run failed:\n{proc.stdout}\n{proc.stderr}"
+    events = _parse_json_lines(proc.stdout)
+    done = [e for e in events if e.get("event") == "completed"][-1]
+    mesh = trimesh.load(done["stl_path"], force="mesh", process=True)
+    assert isinstance(mesh, trimesh.Trimesh)
+    assert mesh.is_watertight and mesh.is_winding_consistent
+    assert len(mesh.split()) == 1
+    assert (2 - int(mesh.euler_number)) // 2 == 0
+    surf_err = _point_to_box_surface_distance(np.asarray(mesh.vertices, dtype=np.float64), box_min, box_max)
+    assert float(np.median(surf_err)) < 0.25
+
+    # 3. Security: wrong byte-size normal_bin_path and symlinked normal_bin_path MUST fail closed with exit 1
+    bad_size_rel = "normals/truncated.bin"
+    (in_dir / bad_size_rel).write_bytes(b"\x00" * 128)
+    m_bad_size = json.loads(json.dumps(manifest))
+    m_bad_size["views"][0]["normal_bin_path"] = bad_size_rel
+    p_bad_size = in_dir / "rig_poses_bad_norm_size.json"
+    p_bad_size.write_text(json.dumps(m_bad_size), encoding="utf-8")
+    r_bad = subprocess.run(
+        [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(tmp_path / "out_bad"), "--poses-json", str(p_bad_size)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_bad.returncode == 1 and "mismatch" in r_bad.stdout.lower()
+
+    outside = tmp_path / "outside_norm.bin"
+    outside.write_bytes(b"\x00" * (256 * 192 * 3 * 4))
+    sym_rel = "normals/sym_norm.bin"
+    (in_dir / sym_rel).symlink_to(outside)
+    m_sym = json.loads(json.dumps(manifest))
+    m_sym["views"][0]["normal_bin_path"] = sym_rel
+    p_sym = in_dir / "rig_poses_sym_norm.json"
+    p_sym.write_text(json.dumps(m_sym), encoding="utf-8")
+    r_sym = subprocess.run(
+        [str(engine), "--engine", "hypermesh", "--input-dir", str(in_dir), "--output-dir", str(tmp_path / "out_sym"), "--poses-json", str(p_sym)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_sym.returncode == 1 and "symlink" in r_sym.stdout.lower()
+
+
+def test_hypermesh_w3_hermite_qef_refinement_preserves_genus_and_clamps_displacement(tmp_path: Path) -> None:
+    """Verify Contract W3-D Hermite normal-guided QEF refinement preserves genus=1, clamps disp <= 0.45*voxel, and improves normal alignment."""
+    swiftc = subprocess.run(["which", "swiftc"], capture_output=True, text=True)
+    if sys.platform != "darwin" or swiftc.returncode != 0:
+        pytest.skip("requires macOS swiftc")
+
+    harness_swift = r"""
+import Foundation
+import simd
+
+func isSymlink(_ url: URL) -> Bool { false }
+
+func runQEFTest() {
+    let voxel: Float = 0.40
+    let bx = 6, by = 6, bz = 6
+    let nx = bx * 8, ny = by * 8, nz = bz * 8
+    let totalBlocks = bx * by * bz
+
+    var blockTable = [UInt32](repeating: SparseTSDFVolume.emptyExterior, count: totalBlocks)
+    var activeBlocks: [SIMD3<Int>] = []
+    for k in 0..<bz {
+        for j in 0..<by {
+            for i in 0..<bx {
+                blockTable[(k * by + j) * bx + i] = UInt32(activeBlocks.count)
+                activeBlocks.append(SIMD3<Int>(i, j, k))
+            }
+        }
+    }
+    let activeVoxels = activeBlocks.count * 512
+    var tsdf = [Float](repeating: 1.0, count: activeVoxels)
+    let weights = [Float](repeating: 10.0, count: activeVoxels)
+    var normals = [SIMD4<Float>](repeating: SIMD4<Float>(0, 0, 0, 0), count: activeVoxels)
+
+    func idxOf(_ x: Int, _ y: Int, _ z: Int) -> Int {
+        let bId = Int(blockTable[((z >> 3) * by + (y >> 3)) * bx + (x >> 3)])
+        return (bId << 9) | ((z & 7) << 6) | ((y & 7) << 3) | (x & 7)
+    }
+
+    // Holed plate (genus = 1) with slight staircase ripple on top/bottom TSDF values and crisp planar target normals
+    let cx: Float = 23.5, cy: Float = 23.5, holeR: Float = 6.0
+    for z in 0..<nz {
+        for y in 0..<ny {
+            for x in 0..<nx {
+                let r = hypot(Float(x) - cx, Float(y) - cy)
+                let dxBox = max(8.0 - Float(x), Float(x) - 39.0)
+                let dyBox = max(8.0 - Float(y), Float(y) - 39.0)
+                // Add tiny alternating +/-0.18 voxel quantization ripple on the top z=23.5 face
+                let ripple: Float = ((x + y) % 2 == 0) ? 0.18 : -0.18
+                let dzBox = max(14.5 - Float(z), Float(z) - (23.5 + ripple))
+                let dHole = holeR - r
+                let sdfVox = max(max(dxBox, dyBox), max(dzBox, dHole))
+                let idx = idxOf(x, y, z)
+                tsdf[idx] = max(-1.0, min(1.0, sdfVox / 2.5))
+
+                // Analytic flat top normal (0, 0, 1) with strong weight w = 2.0 (> 0.25) near top face
+                if z >= 21 && z <= 26 && x >= 9 && x <= 38 && y >= 9 && y <= 38 && r >= holeR + 1.0 {
+                    normals[idx] = SIMD4<Float>(0.0, 0.0, 1.0, 2.0)
+                }
+            }
+        }
+    }
+
+    var meshBase: IndexedMesh!
+    var meshQEF: IndexedMesh!
+    tsdf.withUnsafeBufferPointer { tBuf in
+        weights.withUnsafeBufferPointer { wBuf in
+            normals.withUnsafeBufferPointer { nBuf in
+                let volNoPS = SparseTSDFVolume(
+                    originMm: SIMD3<Float>(0, 0, 0), voxelSizeMm: voxel,
+                    nx: nx, ny: ny, nz: nz, bxCount: bx, byCount: by, bzCount: bz,
+                    blockTable: blockTable, activeBlocks: activeBlocks,
+                    tsdfValues: tBuf, tsdfWeights: wBuf, tsdfNormals: nBuf,
+                    hasPSNormals: false
+                )
+                let volPS = SparseTSDFVolume(
+                    originMm: SIMD3<Float>(0, 0, 0), voxelSizeMm: voxel,
+                    nx: nx, ny: ny, nz: nz, bxCount: bx, byCount: by, bzCount: bz,
+                    blockTable: blockTable, activeBlocks: activeBlocks,
+                    tsdfValues: tBuf, tsdfWeights: wBuf, tsdfNormals: nBuf,
+                    hasPSNormals: true
+                )
+                meshBase = extractDualContouringMesh(volume: volNoPS, qefLambda: 0.08)
+                meshQEF = extractDualContouringMesh(volume: volPS, qefLambda: 0.08)
+            }
+        }
+    }
+
+    assert(meshBase.vertices.count == meshQEF.vertices.count, "Connectivity must remain identical!")
+    assert(meshBase.triangles.count == meshQEF.triangles.count, "Triangle count must remain identical!")
+    var maxDisp: Float = 0.0
+    for i in 0..<meshBase.vertices.count {
+        let d = simd_length(meshQEF.vertices[i] - meshBase.vertices[i])
+        if d > maxDisp { maxDisp = d }
+    }
+    let limit = voxel * 0.45 + 1e-4
+    assert(maxDisp > 1e-4, "Expected non-zero Hermite QEF refinement displacement!")
+    assert(maxDisp <= limit, "Displacement \(maxDisp) exceeded 0.45*voxel limit \(limit)!")
+    print(String(format: "MAX_DISP=%.6f", maxDisp))
+
+    try! writeBinarySTL(mesh: meshBase, to: URL(fileURLWithPath: CommandLine.arguments[1]))
+    try! writeBinarySTL(mesh: meshQEF, to: URL(fileURLWithPath: CommandLine.arguments[2]))
+}
+
+runQEFTest()
+"""
+    harness_path = tmp_path / "main.swift"
+    bin_path = tmp_path / "qef_bin"
+    stl_base = tmp_path / "base.stl"
+    stl_qef = tmp_path / "qef.stl"
+    harness_path.write_text(harness_swift, encoding="utf-8")
+
+    comp = subprocess.run(
+        ["swiftc", "-O", str(SWIFT_SRC_DIR / "DualContouring.swift"), str(harness_path), "-o", str(bin_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert comp.returncode == 0, f"swiftc QEF harness failed:\n{comp.stderr}"
+    run = subprocess.run([str(bin_path), str(stl_base), str(stl_qef)], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0 and "MAX_DISP=" in run.stdout, f"QEF harness failed:\n{run.stdout}\n{run.stderr}"
+
+    m_base = trimesh.load(str(stl_base), force="mesh", process=True)
+    m_qef = trimesh.load(str(stl_qef), force="mesh", process=True)
+    assert isinstance(m_base, trimesh.Trimesh) and isinstance(m_qef, trimesh.Trimesh)
+    assert m_qef.is_watertight and m_qef.is_winding_consistent
+    assert len(m_qef.split()) == 1
+    assert (2 - int(m_qef.euler_number)) // 2 == 1
+
+    # Measure mean top-face normal deviation from +Z (should drop noticeably after Hermite QEF refinement!)
+    def top_face_normal_err(m: trimesh.Trimesh) -> float:
+        ctrs = m.triangles_center
+        # Top interior face region: z > 9.0 mm (22.5 * 0.4), away from outer boundary & hole
+        r = np.hypot(ctrs[:, 0] - 23.5 * 0.4, ctrs[:, 1] - 23.5 * 0.4)
+        mask = (ctrs[:, 2] > 8.8) & (ctrs[:, 0] > 4.2) & (ctrs[:, 0] < 14.8) & (ctrs[:, 1] > 4.2) & (ctrs[:, 1] < 14.8) & (r > 3.2)
+        fn = m.face_normals[mask]
+        assert len(fn) > 20
+        return float(np.mean(1.0 - np.clip(fn[:, 2], -1.0, 1.0)))
+
+    err_base = top_face_normal_err(m_base)
+    err_qef = top_face_normal_err(m_qef)
+    print(f"\n[Hermite QEF] {run.stdout.strip()} top_normal_err: {err_base:.5f} -> {err_qef:.5f} genus=1")
+    assert err_qef < err_base * 0.85, f"Hermite QEF did not meaningfully improve top normal alignment: {err_base:.5f} -> {err_qef:.5f}"

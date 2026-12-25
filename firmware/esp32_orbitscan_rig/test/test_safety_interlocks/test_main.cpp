@@ -384,6 +384,44 @@ void test_led_sequence_validation_and_failsafe_off() {
   TEST_ASSERT_EQUAL_UINT8(LED_SEQ_IDLE, st.phase);
 }
 
+void test_led_sequence_one_hot_default_and_override() {
+  // Default oneHot == true accepts only popcount <= 1 (0, 1, 2, 4, 8)
+  LedSequenceRequest req{};
+  TEST_ASSERT_TRUE(req.oneHot);
+  req.masks[0] = 0;
+  req.masks[1] = 1;
+  req.masks[2] = 2;
+  req.masks[3] = 4;
+  req.masks[4] = 8;
+  req.maskCount = 5;
+  req.dwellMs = 50;
+  req.settleMs = 10;
+  req.repeat = 1;
+  LedSequenceState st{};
+  uint8_t mask = 0xFF;
+  TEST_ASSERT_TRUE(validateAndStartLedSequence(req, 100U, &st, &mask).allowed);
+  TEST_ASSERT_EQUAL_UINT8(0, mask);
+
+  // Every multi-LED mask (popcount >= 2) returns HTTP 400 when oneHot == true
+  const uint8_t multiMasks[] = {3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15};
+  for (size_t i = 0; i < sizeof(multiMasks); i++) {
+    LedSequenceRequest bad = req;
+    bad.masks[2] = multiMasks[i];
+    InterlockResult r = validateAndStartLedSequence(bad, 100U, nullptr, nullptr);
+    TEST_ASSERT_FALSE(r.allowed);
+    TEST_ASSERT_EQUAL_INT(400, r.httpStatus);
+  }
+
+  // Explicit oneHot == false permits multi-LED masks within 0..15 while keeping total duration cap
+  LedSequenceRequest multi = req;
+  multi.oneHot = false;
+  multi.masks[0] = 3;
+  multi.masks[1] = 15;
+  multi.maskCount = 2;
+  TEST_ASSERT_TRUE(validateAndStartLedSequence(multi, 200U, &st, &mask).allowed);
+  TEST_ASSERT_EQUAL_UINT8(3, mask);
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -398,5 +436,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_sweep_unhomed_stepper_and_busy_return_409);
   RUN_TEST(test_sweep_validation_bounds_and_ramp_profile);
   RUN_TEST(test_led_sequence_validation_and_failsafe_off);
+  RUN_TEST(test_led_sequence_one_hot_default_and_override);
   return UNITY_END();
 }

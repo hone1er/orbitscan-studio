@@ -3,7 +3,7 @@
 import Foundation
 
 enum OrbitScanEmbeddedShaders {
-    static let shaderTreeSHA256: String = "944efa95f01192ebecd1960c5619282bb616f23de72e055c7ccc0480c3a60e77"
+    static let shaderTreeSHA256: String = "5940ff13088caa40f56812da876aa73870f49d23cc2584873c1563ca1bd2de8a"
     static let sources: [String: String] = [
         "Sources/OrbitScanEngine/Shaders/PatchMatchMVS.metal": #"""
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -956,11 +956,19 @@ kernel void solve_photometric_stereo(
         nCam = -nCam;
     }
     // Transform normal from camera space to world space: n_world = R^T * n_cam
-    float3 nWorld = normalize(float3(
+    float3 rawWorld = float3(
         params.r0.x * nCam.x + params.r1.x * nCam.y + params.r2.x * nCam.z,
         params.r0.y * nCam.x + params.r1.y * nCam.y + params.r2.y * nCam.z,
         params.r0.z * nCam.x + params.r1.z * nCam.y + params.r2.z * nCam.z
-    ));
+    );
+    float wLen = length(rawWorld);
+    if (!isfinite(wLen) || wLen < 1e-4f) {
+        return;
+    }
+    float3 nWorld = rawWorld / wLen;
+    if (!isfinite(nWorld.x) || !isfinite(nWorld.y) || !isfinite(nWorld.z)) {
+        return;
+    }
     outWorldNormals[idx] = float4(nWorld, 1.0f);
 }
 
@@ -983,6 +991,7 @@ struct TSDFView {
     uint hasMask;
     uint normalOffset; // offset in flat float4 world normal buffer (xyz, valid)
     uint hasNormals;
+    float4 extra;      // x = depthConfWeight (e.g. 1.6 for truedepth, 1.0 default)
 };
 
 struct TSDFParams {
@@ -1075,13 +1084,14 @@ kernel void integrate_sparse_tsdf(
         if (sdf >= -truncNegMm) {
             if (sdf <= truncPosMm) {
                 float tsdfObs = clamp(sdf / truncPosMm, -1.0f, 1.0f);
-                float effW = cObs * 2.5f;
+                float depthConfScale = (isfinite(cam.extra.x) && cam.extra.x > 0.0f) ? cam.extra.x : 1.0f;
+                float effW = cObs * depthConfScale * 2.5f;
                 tsdf = (tsdf * weight + tsdfObs * effW) / (weight + effW);
                 weight = min(weight + effW, 128.0f);
 
                 if (hasAnyNormals != 0 && cam.hasNormals != 0 && abs(tsdfObs) < 0.75f) {
                     float4 vn = viewNormals[cam.normalOffset + pixIdx];
-                    if (vn.w > 0.0f) {
+                    if (isfinite(vn.x) && isfinite(vn.y) && isfinite(vn.z) && isfinite(vn.w) && vn.w > 0.0f) {
                         float nw = cObs * vn.w * (1.0f - abs(tsdfObs));
                         normAcc.xyz += vn.xyz * nw;
                         normAcc.w += nw;

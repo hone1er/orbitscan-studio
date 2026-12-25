@@ -234,6 +234,9 @@ InterlockResult validateAndStartLedSequence(const LedSequenceRequest& req,
     if (req.masks[i] > 15U) {
       return {false, 400, "Each LED mask must be within 0..15"};
     }
+    if (req.oneHot && !isOneHotLedMask(req.masks[i])) {
+      return {false, 400, "one_hot mode requires popcount(mask) <= 1 (allowed: 0, 1, 2, 4, 8)"};
+    }
   }
   if (req.dwellMs < static_cast<int32_t>(LED_SEQ_DWELL_MIN_MS) ||
       req.dwellMs > static_cast<int32_t>(LED_SEQ_DWELL_MAX_MS)) {

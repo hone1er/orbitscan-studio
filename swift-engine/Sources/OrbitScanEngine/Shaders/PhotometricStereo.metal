@@ -115,10 +115,18 @@ kernel void solve_photometric_stereo(
         nCam = -nCam;
     }
     // Transform normal from camera space to world space: n_world = R^T * n_cam
-    float3 nWorld = normalize(float3(
+    float3 rawWorld = float3(
         params.r0.x * nCam.x + params.r1.x * nCam.y + params.r2.x * nCam.z,
         params.r0.y * nCam.x + params.r1.y * nCam.y + params.r2.y * nCam.z,
         params.r0.z * nCam.x + params.r1.z * nCam.y + params.r2.z * nCam.z
-    ));
+    );
+    float wLen = length(rawWorld);
+    if (!isfinite(wLen) || wLen < 1e-4f) {
+        return;
+    }
+    float3 nWorld = rawWorld / wLen;
+    if (!isfinite(nWorld.x) || !isfinite(nWorld.y) || !isfinite(nWorld.z)) {
+        return;
+    }
     outWorldNormals[idx] = float4(nWorld, 1.0f);
 }

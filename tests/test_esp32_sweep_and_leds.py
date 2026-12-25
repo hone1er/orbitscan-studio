@@ -51,6 +51,8 @@ def test_firmware_sweep_and_led_sources_have_spdx_and_safety_interlocks() -> Non
     assert "if (!requireJsonContentType()) return;" in sweep_fn
     assert "if (!requireAuth()) return;" in leds_fn
     assert "if (!requireJsonContentType()) return;" in leds_fn
+    assert 'doc["one_hot"]' in leds_fn
+    assert "isOneHotLedMask" in sweep_src
 
     # Unhomed stepper lock (HTTP 409) & busy lock (HTTP 409)
     assert "interlock.elevMode == 1 && !interlock.armHomed" in sweep_src
@@ -164,6 +166,29 @@ int main() {
   // Jump to end (1000 + 480 = 1480) -> fails safe to 0x00 and IDLE
   assert(!stepLedSequence(lst, 1480U, &curMask, &changed) && changed && curMask == 0);
   assert(lst.phase == LED_SEQ_IDLE);
+
+  // 7b. Contract W3-A: one_hot defaults to true and rejects multi-LED masks with HTTP 400
+  LedSequenceRequest oh{};
+  assert(oh.oneHot);
+  oh.masks[0] = 0; oh.masks[1] = 1; oh.masks[2] = 2; oh.masks[3] = 4; oh.masks[4] = 8;
+  oh.maskCount = 5;
+  oh.dwellMs = 40;
+  oh.settleMs = 10;
+  oh.repeat = 1;
+  assert(validateAndStartLedSequence(oh, 0U, nullptr, nullptr).allowed);
+  const uint8_t badMulti[] = {3, 5, 6, 7, 9, 12, 15};
+  for (size_t i = 0; i < sizeof(badMulti); i++) {
+    LedSequenceRequest ohBad = oh;
+    ohBad.masks[1] = badMulti[i];
+    InterlockResult rBad = validateAndStartLedSequence(ohBad, 0U, nullptr, nullptr);
+    assert(!rBad.allowed && rBad.httpStatus == 400);
+  }
+  LedSequenceRequest multiOk = oh;
+  multiOk.oneHot = false;
+  multiOk.masks[0] = 3;
+  multiOk.masks[1] = 15;
+  multiOk.maskCount = 2;
+  assert(validateAndStartLedSequence(multiOk, 0U, nullptr, nullptr).allowed);
 
   // 8. Emergency stop preserves ELEV_EN hold in XL mode
   st.stepperMoving = true;
