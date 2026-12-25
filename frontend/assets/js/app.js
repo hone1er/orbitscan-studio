@@ -1339,6 +1339,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         frames_integrated: payload.frames_integrated ?? (currentSession?.frames?.length || null),
         scale_source: scaleCtx.scale_source,
         rms_mm: scaleCtx.rms_mm,
+        is_watertight: payload.is_watertight ?? payload.metrology?.is_watertight ?? currentSession?.metrology?.is_watertight ?? null,
       });
       pill.hidden = false;
       const dotEl = document.getElementById("viewerLiveDot");

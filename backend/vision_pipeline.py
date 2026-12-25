@@ -193,9 +193,21 @@ def compute_quality_metrics(rgb: np.ndarray, *, gray: Optional[np.ndarray] = Non
     mean_luma = float(mean_mat[0, 0])
     contrast_std = float(std_mat[0, 0])
 
+    # Edge-focused sharpness (95th percentile of 8x8 Laplacian tile variances):
+    # preserves smooth/solid-color plastic parts with crisp silhouettes while still rejecting true blur.
+    if sh >= 16 and sw >= 16:
+        th = sh // 8
+        tw = sw // 8
+        cropped_lap = lap[: th * 8, : tw * 8]
+        tile_vars = cropped_lap.reshape(8, th, 8, tw).var(axis=(1, 3))
+        lap_edge_p95 = float(np.percentile(tile_vars, 95))
+    else:
+        lap_edge_p95 = lap_global
+
     return {
         "sharpness_global": round(lap_global, 2),
         "sharpness_center": round(lap_center, 2),
+        "sharpness_edge_p95": round(lap_edge_p95, 2),
         "specular_clip_pct": round(specular_clip_pct, 2),
         "dark_crush_pct": round(dark_crush_pct, 2),
         "mean_luma": round(mean_luma, 1),
@@ -407,10 +419,14 @@ def analyze_frame(
     warnings: List[str] = []
     verdict = "pass"
 
-    if quality["sharpness_global"] < 35.0:
+    edge_p95 = float(quality.get("sharpness_edge_p95", quality["sharpness_global"]))
+    if quality["sharpness_global"] < 12.0 or (quality["sharpness_global"] < 35.0 and edge_p95 < 110.0):
         verdict = "reject"
         warnings.append("Image is blurry (motion blur or missed focus)")
-    elif quality["sharpness_center"] < 25.0 and quality["sharpness_global"] < 80.0:
+    elif quality["sharpness_global"] < 35.0:
+        verdict = "warn"
+        warnings.append("Smooth/low-texture surface (sharp edges preserved)")
+    elif quality["sharpness_center"] < 25.0 and quality["sharpness_global"] < 80.0 and edge_p95 < 110.0:
         verdict = "warn"
         warnings.append("Soft focus on central plastic part")
 
@@ -435,7 +451,8 @@ def analyze_frame(
         warnings.append(f"Weak mat lock ({pose['detected_markers']} markers)")
 
     # Composite 0-100 quality score for intuitive UI badges
-    sharp_pts = min(40.0, (quality["sharpness_global"] / 180.0) * 40.0)
+    eff_sharp = max(quality["sharpness_global"], edge_p95 * 0.35)
+    sharp_pts = min(40.0, (eff_sharp / 180.0) * 40.0)
     glare_pts = max(0.0, 25.0 - quality["specular_clip_pct"] * 1.6)
     pose_pts = min(35.0, (pose.get("detected_markers", 0) / 10.0) * 35.0) if pose.get("pose_valid") else 8.0
     quality_score = int(round(max(0.0, min(100.0, sharp_pts + glare_pts + pose_pts))))

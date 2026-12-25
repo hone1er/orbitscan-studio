@@ -80,6 +80,7 @@ def parse_engine_capabilities(payload: Any, *, ready_fallback: bool = False) -> 
     custom_detail = bool(payload.get("custom_detail_supported") or abi >= 2)
     vision_masking = bool(
         payload.get("vision_masking")
+        or payload.get("vision_masking_supported")
         or payload.get("vision_foreground_masking")
         or payload.get("supports_vision_masking")
     )

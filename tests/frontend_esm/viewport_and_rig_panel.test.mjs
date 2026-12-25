@@ -14,6 +14,7 @@ import {
   snapPointOnTriangle,
   artifactUrlToViewportMeshUrl,
   parseViewportMeshBinary,
+  formatViewerLivePillState,
 } from "../../frontend/assets/js/viewport3d.js";
 
 import {
@@ -376,6 +377,20 @@ describe("viewport3d.js", () => {
     const freeCenter = snapPointOnTriangle([3.5, 3.5, 0], vA, vB, vC, 1.0, 1.0, false);
     assert.equal(freeCenter.mode, "free");
     assert.deepEqual(freeCenter.point, [3.5, 3.5, 0]);
+  });
+
+  it("formatViewerLivePillState reports open meshes honestly instead of claiming Watertight", () => {
+    const openReady = formatViewerLivePillState({ stage: "ready", elapsed_s: 42, is_watertight: false });
+    assert.equal(openReady.phaseText, "Ready · Open Mesh");
+    assert.equal(openReady.dotCls, "dot-sm warn");
+    assert.equal(openReady.phaseText.includes("Watertight"), false);
+
+    const wtReady = formatViewerLivePillState({ stage: "ready", elapsed_s: 12, is_watertight: true });
+    assert.equal(wtReady.phaseText, "Ready · Watertight");
+    assert.equal(wtReady.dotCls, "dot-sm ready");
+
+    const unknownReady = formatViewerLivePillState({ stage: "ready", elapsed_s: 12 });
+    assert.equal(unknownReady.phaseText, "Ready · Watertight");
   });
 });
 

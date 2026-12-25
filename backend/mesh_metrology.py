@@ -779,6 +779,7 @@ def extract_handheld_foreground_mesh(
     albedo_rgb: Optional[np.ndarray] = None,
     close_watertight: bool = True,
     taubin_iterations: int = 4,
+    allow_support_plane_removal: bool = True,
 ) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
     """Surgically remove background support planes (carpet/table/floor), extract the
     salient central 3D foreground object, and close it into a watertight solid.
@@ -813,7 +814,7 @@ def extract_handheld_foreground_mesh(
     elev_thresh = max(6.0, 0.025 * bbox_diag)
     elev_mask = f_z_mean > elev_thresh
     support_plane_detected = False
-    if int(np.sum(plane_cand)) >= 20 and int(np.sum(elev_mask)) >= 20 and plane_area_frac >= 0.16:
+    if allow_support_plane_removal and int(np.sum(plane_cand)) >= 20 and int(np.sum(elev_mask)) >= 20 and plane_area_frac >= 0.16:
         p_xy = f_xy_mean[plane_cand]
         e_xy = f_xy_mean[elev_mask]
         p_span = p_xy.max(axis=0) - p_xy.min(axis=0)
@@ -1810,6 +1811,7 @@ def calibrate_and_export_mesh(
             albedo_rgb=albedo_rgb,
             close_watertight=True,
             taubin_iterations=4,
+            allow_support_plane_removal=(not preserve_y_up),
         )
     else:
         # Calibrated ArUco mat path: crop cleanly below z_crop_mm and outside part placement radius

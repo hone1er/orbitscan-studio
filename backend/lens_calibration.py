@@ -175,6 +175,16 @@ def preprocess_frame_single_pass(
     Eliminates triple file open and double JPEG re-encoding when combining lens undistortion,
     resolution capping, and low-light contrast enhancement.
     """
+    exif_bytes: Optional[bytes] = None
+    try:
+        with Image.open(image_path) as im_ex:
+            exif_obj = im_ex.getexif()
+            if exif_obj:
+                exif_obj[274] = 1  # Pixels are decoded upright; never double-rotate
+                exif_bytes = exif_obj.tobytes()
+    except Exception:
+        exif_bytes = None
+
     decode_cap = int(max_dim) if (max_dim and int(max_dim) > 0 and not lens_profile) else None
     rgb, _ = load_image_rgb_and_exif(image_path, max_decode_dim=decode_cap)
     h, w = rgb.shape[:2]
@@ -216,8 +226,23 @@ def preprocess_frame_single_pass(
             work = cv2.cvtColor(cv2.merge((l_eq, a_chan, b_chan)), cv2.COLOR_LAB2RGB)
             did_enhance = True
 
+    if not did_undistort and not did_resize and not did_enhance:
+        return {
+            "output_path": output_path,
+            "width": int(work.shape[1]),
+            "height": int(work.shape[0]),
+            "did_undistort": False,
+            "did_resize": False,
+            "did_enhance": False,
+            "written": False,
+            "method": "noop_unmodified",
+        }
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(work).save(output_path, quality=int(jpeg_quality))
+    save_kwargs: Dict[str, object] = {"format": "JPEG", "quality": int(jpeg_quality)}
+    if exif_bytes:
+        save_kwargs["exif"] = exif_bytes
+    Image.fromarray(work).save(output_path, **save_kwargs)
     return {
         "output_path": output_path,
         "width": int(work.shape[1]),
@@ -225,6 +250,7 @@ def preprocess_frame_single_pass(
         "did_undistort": did_undistort,
         "did_resize": did_resize,
         "did_enhance": did_enhance,
+        "written": True,
         "method": "single_pass_fused",
     }
 

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -97,6 +98,31 @@ def stage_frame_for_recon(
     _reject_symlink(stage_dir, "recon_input directory")
     stage_dir.mkdir(parents=True, exist_ok=True)
 
+    stage_sig = {
+        "max_dim": max(0, int(max_dim or 0)),
+        "has_lens": bool(lens_profile),
+        "enhance_low_light": bool(enhance_low_light),
+    }
+    sig_path = ensure_within_dir(stage_dir, stage_dir / ".stage_sig.json")
+    if sig_path.is_symlink():
+        sig_path.unlink(missing_ok=True)
+        overwrite = True
+    elif sig_path.is_file():
+        try:
+            existing_sig = json.loads(sig_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_sig = None
+        if existing_sig != stage_sig:
+            overwrite = True
+    else:
+        overwrite = True
+
+    if overwrite:
+        tmp_sig = stage_dir / f".stage_sig.{os.getpid()}.{threading.get_ident()}.tmp"
+        if not tmp_sig.is_symlink():
+            tmp_sig.write_text(json.dumps(stage_sig, sort_keys=True), encoding="utf-8")
+            os.replace(tmp_sig, sig_path)
+
     needs_fused_pixel_pass = bool(lens_profile) or bool(enhance_low_light and frame_maybe_dim)
     dst_name = f"{src_path.stem}.jpg" if needs_fused_pixel_pass else src_path.name
     dst_path = ensure_within_dir(stage_dir, stage_dir / dst_name)
@@ -126,8 +152,16 @@ def stage_frame_for_recon(
             max_dim=max(0, int(max_dim or 0)),
             enhance_low_light=bool(enhance_low_light and frame_maybe_dim),
         )
-        method = str(info.get("method") or "single_pass_fused")
-        turned_upright = True
+        if info.get("written") is False:
+            orig_dst = ensure_within_dir(stage_dir, stage_dir / src_path.name)
+            if dst_path != orig_dst and (dst_path.is_symlink() or dst_path.exists()):
+                dst_path.unlink(missing_ok=True)
+            dst_path = orig_dst
+            method = _link_or_copy_file(src_path, orig_dst)
+            turned_upright = False
+        else:
+            method = str(info.get("method") or "single_pass_fused")
+            turned_upright = True
     else:
         method = _link_or_copy_file(src_path, dst_path)
 

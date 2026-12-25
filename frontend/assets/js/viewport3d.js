@@ -55,9 +55,13 @@ export function formatViewerLivePillState({
   frames_integrated = null,
   scale_source = "",
   rms_mm = null,
+  is_watertight = null,
 } = {}) {
   const stageKey = String(stage || "frustums").toLowerCase();
-  const phaseText = LIVE_STAGE_LABELS[stageKey] || "Building Live…";
+  const isOpenReady = stageKey === "ready" && is_watertight === false;
+  const phaseText = isOpenReady
+    ? "Ready · Open Mesh"
+    : (LIVE_STAGE_LABELS[stageKey] || "Building Live…");
   const elapsedVal = Number(elapsed_s);
   const elapsedSec = Number.isFinite(elapsedVal) && elapsedVal >= 0 ? Math.round(elapsedVal) : 0;
   const etaVal = eta_s === null || eta_s === undefined || eta_s === "" ? NaN : Number(eta_s);
@@ -90,7 +94,9 @@ export function formatViewerLivePillState({
     scaleBadgeText = "2-Pt Caliper";
   }
 
-  const dotCls = stageKey === "ready" ? "dot-sm ready" : "dot-sm live";
+  const dotCls = isOpenReady
+    ? "dot-sm warn"
+    : (stageKey === "ready" ? "dot-sm ready" : "dot-sm live");
   return {
     stageKey,
     phaseText,

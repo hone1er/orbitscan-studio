@@ -8207,11 +8207,26 @@ async def _launch_reconstruction_job(
     object_masking = bool(payload.get("object_masking", handheld_mode or vision_mask))
     enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
 
-    # Auto-exclude blurry frames (unless user overrides)
+    # Auto-exclude blurry frames (unless user overrides), while rescuing smooth-surface
+    # frames wrongly rejected by legacy global-only Laplacian scoring (missing sharpness_edge_p95).
     selected_frames = [
         f for f in data["frames"]
         if include_rejected or f.get("analysis", {}).get("verdict") != "reject"
     ]
+    rescued_smooth = 0
+    if not include_rejected and data["frames"]:
+        rejected_total = sum(1 for f in data["frames"] if f.get("analysis", {}).get("verdict") == "reject")
+        if rejected_total >= 0.30 * len(data["frames"]):
+            rescued_frames = [
+                f for f in data["frames"]
+                if _is_smooth_part_false_reject(f)
+            ]
+            if rescued_frames:
+                selected_ids = {f.get("id") for f in selected_frames}
+                added = [f for f in rescued_frames if f.get("id") not in selected_ids]
+                if added:
+                    selected_frames.extend(added)
+                    rescued_smooth = len(added)
     outlier_dropped = 0
     if handheld_mode and not include_rejected and len(selected_frames) > 12:
         selected_frames, dropped_outliers = filter_handheld_frame_outliers(selected_frames, min_keep=12)
@@ -8232,6 +8247,8 @@ async def _launch_reconstruction_job(
         )
     )
     stage_note = f"Staging {len(selected_frames)} sharp frames ({engine} | {mode_label})"
+    if rescued_smooth > 0:
+        stage_note += f" [Rescued {rescued_smooth} smooth-surface frame(s) from legacy blur threshold.]"
     if outlier_dropped > 0:
         stage_note += f" [filtered {outlier_dropped} blur/exposure outlier(s)]"
     job = {
@@ -8728,6 +8745,68 @@ def _build_and_write_hypermesh_poses_manifest(
     return poses_path
 
 
+def _is_smooth_part_false_reject(frame: Dict[str, Any]) -> bool:
+    """Identify sharp smooth-surface frames falsely rejected by legacy global-only Laplacian scoring."""
+    an = frame.get("analysis") or {}
+    if an.get("verdict") != "reject":
+        return False
+    q = an.get("quality") or {}
+    if "sharpness_edge_p95" in q and q.get("sharpness_edge_p95") is not None:
+        return False
+    try:
+        sharp_g = float(q.get("sharpness_global") or 0.0)
+        sharp_c = float(q.get("sharpness_center") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return sharp_g >= 18.0 and sharp_c >= 25.0
+
+
+def _build_realitykit_attempt_plan(
+    *,
+    object_masking: bool,
+    vision_mask: bool,
+    ordering: str,
+    sensitivity: str,
+    detect_aruco_mat: bool,
+    vision_masking_supported: bool,
+    is_rig_turntable: bool,
+) -> List[tuple[bool, bool, str, str, str]]:
+    """Build ordered RealityKit attempts: (masking, vision_mask, ordering, sensitivity, retry_msg).
+
+    Rig turntable sessions NEVER fall back to unmasked background reconstruction (which meshes
+    the rig frame & room instead of the part).
+    """
+    attempts: List[tuple[bool, bool, str, str, str]] = [
+        (object_masking, vision_mask, ordering, sensitivity, "")
+    ]
+    if object_masking and not detect_aruco_mat:
+        if ordering == "sequential":
+            attempts.append((
+                True,
+                vision_mask,
+                "unordered",
+                "high",
+                "Built-in object masking with sequential ordering could not align cleanly — retrying with unordered masked tracking...",
+            ))
+        if not vision_mask and vision_masking_supported:
+            attempts.append((
+                True,
+                True,
+                "unordered",
+                "high",
+                "Built-in object masking could not isolate this smooth/reflective part — retrying with Apple Vision ANE foreground masking...",
+            ))
+        if not is_rig_turntable:
+            attempts.append((
+                False,
+                False,
+                "unordered",
+                "high",
+                "Built-in object masking could not track this handheld part cleanly — retrying with unmasked background tracking...",
+            ))
+    return attempts
+
+
 async def _run_reconstruction_pipeline(
     session_id: str,
     selected_frames: List[Dict],
@@ -8784,6 +8863,18 @@ async def _run_reconstruction_pipeline(
         await hub.live_hull_manager.drain(session_id, timeout=3.0)
         t_stage_start = time.monotonic()
 
+        if preloaded_lens_profile is not None or not use_lens_undistort:
+            lens_profile = preloaded_lens_profile if use_lens_undistort else None
+        else:
+            data = await asyncio.to_thread(_load_session, session_id)
+            lens_profile = data.get("lens_profile")
+
+        desired_stage_sig = {
+            "max_dim": max(0, int(max_image_dim or 0)),
+            "has_lens": bool(lens_profile),
+            "enhance_low_light": bool(enhance_low_light),
+        }
+
         # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
         # NEVER destroys the previous good calibrated model in `output/`!
         def _reset_dirs() -> None:
@@ -8792,28 +8883,38 @@ async def _run_reconstruction_pipeline(
             stage_dir.mkdir(parents=True, exist_ok=True)
             raw_out.mkdir(parents=True, exist_ok=True)
             staged_out.mkdir(parents=True, exist_ok=True)
-            # Prune any stale files in recon_input/ that are not part of selected_frames
+            # Invalidate recon_input/ whenever staging parameters changed (e.g. full -> raw)
+            sig_path = stage_dir / ".stage_sig.json"
+            sig_valid = False
+            if sig_path.is_file() and not sig_path.is_symlink():
+                try:
+                    sig_valid = json.loads(sig_path.read_text(encoding="utf-8")) == desired_stage_sig
+                except Exception:
+                    sig_valid = False
             keep_stems = {Path(f["filename"]).stem for f in selected_frames if f.get("filename")}
             for existing in list(stage_dir.iterdir()):
+                if existing.name == ".stage_sig.json":
+                    continue
                 if existing.is_symlink():
                     existing.unlink(missing_ok=True)
                     continue
                 stem = existing.stem
                 base_stem = stem[:-6] if stem.endswith("_depth") else stem
-                if base_stem not in keep_stems:
+                if (not sig_valid) or (base_stem not in keep_stems):
                     if existing.is_dir():
                         shutil.rmtree(existing, ignore_errors=True)
                     else:
                         existing.unlink(missing_ok=True)
+            if sig_path.is_symlink():
+                sig_path.unlink(missing_ok=True)
+            if not sig_valid:
+                tmp_sig = stage_dir / f".stage_sig.{os.getpid()}.{threading.get_ident()}.tmp"
+                if not tmp_sig.is_symlink():
+                    tmp_sig.write_text(json.dumps(desired_stage_sig, sort_keys=True), encoding="utf-8")
+                    os.replace(tmp_sig, sig_path)
 
         await asyncio.to_thread(_reset_dirs)
         await push_job()
-
-        if preloaded_lens_profile is not None or not use_lens_undistort:
-            lens_profile = preloaded_lens_profile if use_lens_undistort else None
-        else:
-            data = await asyncio.to_thread(_load_session, session_id)
-            lens_profile = data.get("lens_profile")
         staged_names: Dict[str, str] = {}
         ram_cap = recommended_prestage_workers()
         stage_workers = 2 if cpu_mode == "eco" else min(ram_cap, os.cpu_count() or 4)
@@ -8848,7 +8949,7 @@ async def _run_reconstruction_pipeline(
                     )
                     dst = res["staged_path"]
                     did_undist = bool(lens_profile)
-                    did_enhance = bool(enhance_low_light and frame_maybe_dim)
+                    did_enhance = bool(res.get("method") == "single_pass_fused" and enhance_low_light and frame_maybe_dim)
                     did_depth = bool(res.get("depth_staged"))
                 else:
                     dst = stage_dir / f["filename"]
@@ -9079,8 +9180,8 @@ async def _run_reconstruction_pipeline(
             job["log"].append(f"COLMAP dense mesh complete: {colmap_res['mesh_path']}")
             await push_job()
         else:
-            # Run Apple Silicon PhotogrammetrySession CLI (with automatic unmasked fallback
-            # if built-in Neural Engine masking fails to track a low-texture part)
+            # Run Apple Silicon PhotogrammetrySession CLI with turntable-safe retry ladder:
+            # unordered masked -> Vision ANE mask -> (handheld only) unmasked background tracking.
             job["stage"] = "photogrammetry"
             job["stage_detail"] = None
             job["engine_stage"] = "photogrammetry"
@@ -9088,27 +9189,38 @@ async def _run_reconstruction_pipeline(
             cpu_label = _RECON_CPU_MODE_LABELS.get(cpu_mode, cpu_mode)
             dim_note = f", max_dim={max_image_dim}px" if max_image_dim > 0 else ", native res"
 
-            attempts: List[tuple[bool, str, str]] = [(object_masking, ordering, sensitivity)]
-            if object_masking and not vision_mask and not detect_aruco_mat:
-                attempts.append((False, "unordered", "high"))
+            eff_caps = engine_capabilities or EngineCapabilities(ready=True)
+            rig_pose_frames = sum(
+                1
+                for f in selected_frames
+                if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
+            )
+            is_rig_turntable = rig_pose_frames >= 6
+            attempts = _build_realitykit_attempt_plan(
+                object_masking=object_masking,
+                vision_mask=vision_mask,
+                ordering=ordering,
+                sensitivity=sensitivity,
+                detect_aruco_mat=detect_aruco_mat,
+                vision_masking_supported=bool(eff_caps.vision_masking),
+                is_rig_turntable=is_rig_turntable,
+            )
 
             t_recon_start = time.monotonic()
-            eff_caps = engine_capabilities or EngineCapabilities(ready=True)
             rk_poses_path = raw_out / "rk_poses.json"
             rk_checkpoint_dir = raw_out / "checkpoints"
             last_rk_error: Optional[RuntimeError] = None
-            for attempt_idx, (cur_masking, cur_ordering, cur_sens) in enumerate(attempts):
+            for attempt_idx, (cur_masking, cur_vision_mask, cur_ordering, cur_sens, retry_msg) in enumerate(attempts):
                 if attempt_idx > 0:
-                    job["log"].append(
-                        "Built-in object masking could not track this part cleanly — retrying with unmasked background tracking..."
-                    )
+                    job["log"].append(retry_msg)
                     await asyncio.to_thread(shutil.rmtree, raw_out, True)
                     raw_out.mkdir(parents=True, exist_ok=True)
                     await push_job()
 
                 job["log"].append(
                     f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={cur_sens}, "
-                    f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
+                    f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}"
+                    f"{', vision_mask=on' if (cur_vision_mask and cur_masking) else ''}{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
                 )
                 await push_job()
 
@@ -9120,7 +9232,7 @@ async def _run_reconstruction_pipeline(
                     "--sensitivity", cur_sens,
                     "--ordering", cur_ordering,
                     "--masking", "true" if cur_masking else "false",
-                    "--vision-mask", "true" if (vision_mask and cur_masking) else "false",
+                    "--vision-mask", "true" if (cur_vision_mask and cur_masking) else "false",
                 ]
                 if max_image_dim > 0:
                     cmd.extend(["--max-image-dim", str(max_image_dim)])
