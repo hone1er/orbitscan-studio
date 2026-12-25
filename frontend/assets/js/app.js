@@ -36,6 +36,7 @@ import {
   formatDeviationHover,
   buildHeatmapFixPrompt,
   formatViewerLivePillState,
+  formatHostResourcePill,
   cadViewAlignmentCache,
   cadViewAlignmentInflight,
   cadViewAlignmentCacheKey,
@@ -12616,6 +12617,25 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     });
     loadWorkflowPreferences();
 
+    function renderHostResourcePill(hostResources) {
+      const pill = document.getElementById("hostResourcePill");
+      if (!pill) return;
+      const formatted = formatHostResourcePill(hostResources);
+      pill.hidden = !formatted.visible;
+      pill.className = formatted.cls;
+      pill.textContent = formatted.text;
+    }
+
+    function renderHostResourceRefresh() {
+      if (!authSignedIn || document.visibilityState !== "visible") return;
+      fetch("/api/system")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((sys) => {
+          if (sys?.host_resources) renderHostResourcePill(sys.host_resources);
+        })
+        .catch(() => {});
+    }
+
     // -----------------------------------------------------------------------
     // Boot
     // -----------------------------------------------------------------------
@@ -12635,6 +12655,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         authSignedIn = true;
         const sys = await sysResp.json();
         systemNetInfo = sys;
+        renderHostResourcePill(sys.host_resources);
         const badge = document.getElementById("engineBadge");
         badge.className = "status-chip " + (sys.swift_engine_ready ? "ok" : "bad");
         badge.innerHTML = `<span class="dot-sm"></span>${sys.swift_engine_ready ? "GPU Ready" : "Swift Engine Missing"}`;
@@ -12714,6 +12735,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       // Gentle background refresh when Mesh -> CAD or Extensions tab is open (only poll active/waiting jobs!)
       setInterval(() => {
         if (document.visibilityState !== "visible") return;
+        renderHostResourceRefresh();
         if (activeTab === "extensions" && selectedExtId) {
           const ext = extensionsList.find(e => e.id === selectedExtId);
           if (ext?.connected) fetchExtensionJobs(selectedExtId);

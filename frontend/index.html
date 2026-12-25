@@ -1880,12 +1880,23 @@
       cursor: pointer; border-radius: 999px; font-weight: 700;
       padding: 3px 9px; font-size: 11px; line-height: 1.2;
     }
+    .host-resource-pill {
+      font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+      color: var(--muted); white-space: nowrap;
+    }
+    .host-resource-pill[hidden] { display: none; }
+    .host-resource-pill.warn {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+    }
 
     /* §3 375 px One-Handed Mobile Web Layout Rules */
     @media (max-width: 540px) {
       html, body { overflow-x: clip; }
       .viewer-live-meta-row { display: none; }
       .viewer-live-pill.expanded .viewer-live-meta-row { display: flex; }
+      .host-resource-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
       #heroScanPresetGroup {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -1947,6 +1958,7 @@
 
     <div class="nav-status">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
+      <span id="hostResourcePill" class="status-chip host-resource-pill" data-testid="host-resource-pill" title="Server CPU load and free unified memory" hidden></span>
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
       </button>

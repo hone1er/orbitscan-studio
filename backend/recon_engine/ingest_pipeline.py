@@ -308,6 +308,22 @@ def recommended_prestage_workers(host_ram_gb: Optional[float] = None) -> int:
     return max(1, min(3, cpus))
 
 
+def recommended_live_hull_grid_res(host_ram_gb: Optional[float] = None) -> int:
+    """Select bounded Visual Hull voxel grid resolution for host unified RAM.
+
+    - <= 16 GB RAM (e.g. 16 GB M1 Pro RackMac): 96^3
+    - >= 24 GB RAM (e.g. 24 GB M4 Pro): 128^3
+    """
+    ram_gb = host_ram_gb
+    if ram_gb is None:
+        res = get_host_resources()
+        total_mb = float(res.get("ram_total_mb") or 0.0)
+        ram_gb = (total_mb / 1024.0) if total_mb > 0 else 16.0
+    if ram_gb >= 23.5:
+        return 128
+    return 96
+
+
 class CapturePrestageManager:
     """Bounded async capture-time pre-stager so frames land in `recon_input/` during Auto-Scan.
 

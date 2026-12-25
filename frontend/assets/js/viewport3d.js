@@ -103,6 +103,52 @@ export function formatViewerLivePillState({
 }
 
 /**
+ * Format compact server CPU load & free unified RAM pill (`#hostResourcePill`).
+ * Strictly omits hostnames, LAN IPs, and PII; highlights amber when free RAM < 3.0 GB.
+ */
+export function formatHostResourcePill(hostResources) {
+  if (!hostResources || typeof hostResources !== "object") {
+    return {
+      visible: false,
+      text: "",
+      lowRam: false,
+      cls: "status-chip host-resource-pill",
+    };
+  }
+  const load1 = Number(hostResources.load_avg_1m);
+  const availMb = Number(hostResources.ram_available_mb);
+  const totalMb = Number(hostResources.ram_total_mb);
+  const parts = [];
+  if (Number.isFinite(load1) && load1 >= 0) {
+    parts.push(`CPU ${load1.toFixed(1)}`);
+  }
+  let lowRam = false;
+  if (Number.isFinite(availMb) && availMb > 0) {
+    const freeGb = availMb / 1024;
+    parts.push(`RAM ${freeGb.toFixed(1)} GB free`);
+    if (Number.isFinite(totalMb) && totalMb > 0 && freeGb < 3.0) {
+      lowRam = true;
+    } else if (freeGb < 3.0) {
+      lowRam = true;
+    }
+  }
+  if (!parts.length) {
+    return {
+      visible: false,
+      text: "",
+      lowRam: false,
+      cls: "status-chip host-resource-pill",
+    };
+  }
+  return {
+    visible: true,
+    text: parts.join(" · "),
+    lowRam,
+    cls: lowRam ? "status-chip host-resource-pill warn" : "status-chip host-resource-pill",
+  };
+}
+
+/**
  * Compute camera frustum position on the orbital sphere in Three.js Y-up view coordinates.
  */
 export function computeFrustumOrbitPosition({ turntable_deg = 0, arm_deg = 25, radius_mm = 220 } = {}) {
