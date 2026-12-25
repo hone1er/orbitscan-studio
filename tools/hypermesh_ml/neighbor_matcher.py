@@ -25,8 +25,12 @@ import cv2
 import numpy as np
 
 from tools.hypermesh_ml.model_registry import (
+    DigestMismatchError,
+    UnpinnedModelError,
+    UnsafeCachePathError,
     get_model_spec,
     resolve_model_cache_path,
+    resolve_pinned_digest,
     verify_model_artifact_sha256,
 )
 
@@ -212,33 +216,218 @@ def _load_grayscale_bounded(
     return gray, 1.0
 
 
+def _load_rgb_bounded_for_xfeat(
+    image_src: Union[np.ndarray, Path, str],
+    max_dim: int = _DEFAULT_MAX_IMAGE_DIM,
+) -> Tuple[np.ndarray, float]:
+    """Load an image into RGB uint8 bounded to ``max_dim`` (<0.8 GB RAM), returning ``(rgb, inv_scale)``."""
+    if isinstance(image_src, np.ndarray):
+        arr = image_src
+    else:
+        p = Path(image_src)
+        if p.is_symlink():
+            raise ValueError(f"Refusing symlinked input image: {p.name}")
+        arr = cv2.imread(str(p), cv2.IMREAD_COLOR)
+        if arr is None:
+            raise FileNotFoundError(f"Could not read image: {p.name}")
+        arr = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+
+    if arr.ndim == 2:
+        rgb = np.stack([arr, arr, arr], axis=-1)
+    elif arr.ndim == 3 and arr.shape[2] == 4:
+        rgb = arr[:, :, :3]
+    elif arr.ndim == 3 and arr.shape[2] == 3:
+        rgb = arr
+    else:
+        raise ValueError(f"Unsupported image shape: {arr.shape}")
+
+    if rgb.dtype != np.uint8:
+        rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+
+    h, w = rgb.shape[:2]
+    max_side = max(h, w)
+    if max_dim > 0 and max_side > max_dim:
+        scale = float(max_dim) / float(max_side)
+        new_w = max(16, int(round(w * scale)))
+        new_h = max(16, int(round(h * scale)))
+        rgb = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        return np.ascontiguousarray(rgb, dtype=np.uint8), 1.0 / scale
+    return np.ascontiguousarray(rgb, dtype=np.uint8), 1.0
+
+
+def _resolve_existing_model_path(
+    primary_id: str,
+    fallback_id: str,
+    *,
+    models_dir: Optional[Path] = None,
+) -> Tuple[str, Optional[Path]]:
+    """Resolve symlink-safe local path checking ``primary_id`` then ``fallback_id``."""
+    primary_path = resolve_model_cache_path(primary_id, models_dir=models_dir)
+    if primary_path.exists():
+        return primary_id, primary_path
+    fallback_path = resolve_model_cache_path(fallback_id, models_dir=models_dir)
+    if fallback_path.exists():
+        return fallback_id, fallback_path
+    return primary_id, None
+
+
 def _try_load_verified_coreml_xfeat_lightglue(
     models_dir: Optional[Path] = None,
-) -> Optional[Tuple[Any, Any]]:
-    """Attempt to load pinned, symlink-safe CoreML FP16 ``xfeat`` + ``lightglue`` models.
+    *,
+    manifest_path: Optional[Path] = None,
+    pinned_digests: Optional[Mapping[str, str]] = None,
+) -> Optional[Tuple[Any, Optional[Any]]]:
+    """Attempt to load pinned, symlink-safe CoreML FP16 ``xfeat-fp16`` (+ optional ``lightglue-fp16``).
 
-    Returns ``None`` if ``coremltools`` or verified local pinned artifacts are unavailable.
-    Never downloads weights and enforces ``model_registry`` SHA-256 verification.
+    Returns ``None`` if ``coremltools`` or local ``xfeat`` artifact is unavailable.
+    Strictly enforces ``model_registry`` symlink + pinned SHA-256 verification (fail-closed!).
     """
+    xfeat_id, xfeat_path = _resolve_existing_model_path("xfeat-fp16", "xfeat", models_dir=models_dir)
+    if xfeat_path is None:
+        return None
+
+    xfeat_sha = resolve_pinned_digest(
+        xfeat_id,
+        pinned_digests=pinned_digests,
+        manifest_path=manifest_path,
+        models_dir=models_dir,
+    )
+    # Fail closed if artifact exists on disk without a valid pinned SHA-256 or digest mismatches
+    verify_model_artifact_sha256(xfeat_path, xfeat_sha, model_id=xfeat_id)
+
+    lg_id, lg_path = _resolve_existing_model_path("lightglue-fp16", "lightglue", models_dir=models_dir)
+    lg_verified_path: Optional[Path] = None
+    if lg_path is not None:
+        lg_sha = resolve_pinned_digest(
+            lg_id,
+            pinned_digests=pinned_digests,
+            manifest_path=manifest_path,
+            models_dir=models_dir,
+        )
+        if lg_sha:
+            verify_model_artifact_sha256(lg_path, lg_sha, model_id=lg_id)
+            lg_verified_path = lg_path
+
     try:
         import coremltools as ct  # type: ignore[import-not-found]
     except ImportError:
         return None
 
-    xfeat_spec = get_model_spec("xfeat")
-    lg_spec = get_model_spec("lightglue")
-    xfeat_path = resolve_model_cache_path("xfeat", models_dir=models_dir)
-    lg_path = resolve_model_cache_path("lightglue", models_dir=models_dir)
-    if not (xfeat_path.exists() and lg_path.exists()):
-        return None
-
-    # Strictly fail-closed on unpinned or mismatched SHA-256 digests
-    verify_model_artifact_sha256(xfeat_path, xfeat_spec.sha256, model_id="xfeat")
-    verify_model_artifact_sha256(lg_path, lg_spec.sha256, model_id="lightglue")
-
+    get_model_spec(xfeat_id)
     xfeat_model = ct.models.MLModel(str(xfeat_path), compute_units=ct.ComputeUnit.ALL)
-    lg_model = ct.models.MLModel(str(lg_path), compute_units=ct.ComputeUnit.ALL)
+    lg_model = (
+        ct.models.MLModel(str(lg_verified_path), compute_units=ct.ComputeUnit.ALL)
+        if lg_verified_path is not None
+        else None
+    )
     return xfeat_model, lg_model
+
+
+def _extract_coreml_xfeat_features(
+    rgb: np.ndarray,
+    inv_scale: float,
+    xfeat_model: Any,
+    *,
+    max_keypoints: int,
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Run CoreML FP16 XFeat model to extract bounded ``(K, 2)`` keypoints and ``(K, D)`` float32 descriptors."""
+    cap = max(64, min(4096, int(max_keypoints)))
+    nchw = np.ascontiguousarray(
+        np.transpose(rgb.astype(np.float32) / np.float32(255.0), (2, 0, 1))[None, ...],
+        dtype=np.float32,
+    )
+    out = xfeat_model.predict({"image": nchw})
+    if not isinstance(out, Mapping):
+        raise ValueError("CoreML XFeat predictor must return a mapping with 'keypoints' and 'descriptors'")
+    raw_kps = np.asarray(out.get("keypoints", np.zeros((0, 2))), dtype=np.float32)
+    raw_desc = np.asarray(out.get("descriptors", np.zeros((0, 64))), dtype=np.float32)
+    if raw_kps.ndim == 3 and raw_kps.shape[0] == 1:
+        raw_kps = raw_kps[0]
+    if raw_desc.ndim == 3 and raw_desc.shape[0] == 1:
+        raw_desc = raw_desc[0]
+    if raw_kps.ndim != 2 or raw_kps.shape[1] < 2 or raw_kps.shape[0] == 0 or raw_desc.ndim != 2:
+        return np.zeros((0, 2), dtype=np.float32), None
+
+    k_n = min(int(raw_kps.shape[0]), int(raw_desc.shape[0]), cap)
+    pts = np.ascontiguousarray(raw_kps[:k_n, :2] * np.float32(inv_scale), dtype=np.float32)
+    desc = np.ascontiguousarray(raw_desc[:k_n], dtype=np.float32)
+    norms = np.linalg.norm(desc, axis=1, keepdims=True)
+    desc = desc / np.maximum(norms, np.float32(1e-6))
+    return pts, desc
+
+
+def _match_pair_coreml_xfeat(
+    pts_a: np.ndarray,
+    desc_a: Optional[np.ndarray],
+    pts_b: np.ndarray,
+    desc_b: Optional[np.ndarray],
+    *,
+    lightglue_model: Optional[Any] = None,
+    ratio_thresh: float = 0.82,
+    ransac_reproj_px: float = 3.0,
+    min_inliers: int = 8,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Match CoreML XFeat descriptors via optional CoreML LightGlue or vectorized cosine MNN + RANSAC F."""
+    if desc_a is None or desc_b is None or len(desc_a) < 2 or len(desc_b) < 2:
+        return np.zeros((0, 2), dtype=np.float32), np.zeros((0, 2), dtype=np.float32)
+
+    if lightglue_model is not None:
+        lg_out = lightglue_model.predict({
+            "keypoints0": pts_a[None, ...],
+            "keypoints1": pts_b[None, ...],
+            "descriptors0": desc_a[None, ...],
+            "descriptors1": desc_b[None, ...],
+        })
+        matches = np.asarray(lg_out.get("matches", np.zeros((0, 2), dtype=np.int32)), dtype=np.int32)
+        if matches.ndim == 3 and matches.shape[0] == 1:
+            matches = matches[0]
+        if matches.ndim != 2 or matches.shape[1] < 2 or len(matches) < min_inliers:
+            return np.zeros((0, 2), dtype=np.float32), np.zeros((0, 2), dtype=np.float32)
+        valid = (
+            (matches[:, 0] >= 0)
+            & (matches[:, 0] < len(pts_a))
+            & (matches[:, 1] >= 0)
+            & (matches[:, 1] < len(pts_b))
+        )
+        matches = matches[valid]
+        if len(matches) < min_inliers:
+            return np.zeros((0, 2), dtype=np.float32), np.zeros((0, 2), dtype=np.float32)
+        pa = np.ascontiguousarray(pts_a[matches[:, 0]], dtype=np.float32)
+        pb = np.ascontiguousarray(pts_b[matches[:, 1]], dtype=np.float32)
+    else:
+        # Vectorized cosine similarity + mutual nearest neighbor + Lowe ratio test
+        sim = desc_a @ desc_b.T  # (Ka, Kb) float32
+        order_a = np.argsort(-sim, axis=1)
+        best_b = order_a[:, 0]
+        best_a_for_b = np.argmax(sim, axis=0)
+        idx_a = np.arange(len(pts_a), dtype=np.int32)
+        mutual = best_a_for_b[best_b] == idx_a
+        # Convert cosine similarity to L2 distance on unit vectors: d = sqrt(max(0, 2 - 2*s))
+        d1 = np.sqrt(np.maximum(np.float32(0.0), np.float32(2.0) - np.float32(2.0) * sim[idx_a, best_b]))
+        second_b = order_a[:, 1]
+        d2 = np.sqrt(np.maximum(np.float32(0.0), np.float32(2.0) - np.float32(2.0) * sim[idx_a, second_b]))
+        good = mutual & (d1 < np.float32(ratio_thresh) * np.maximum(d2, np.float32(1e-6)))
+        if int(np.count_nonzero(good)) < min_inliers:
+            return np.zeros((0, 2), dtype=np.float32), np.zeros((0, 2), dtype=np.float32)
+        pa = np.ascontiguousarray(pts_a[idx_a[good]], dtype=np.float32)
+        pb = np.ascontiguousarray(pts_b[best_b[good]], dtype=np.float32)
+
+    if len(pa) >= 8:
+        _f_mat, inlier_mask = cv2.findFundamentalMat(
+            pa,
+            pb,
+            method=cv2.FM_RANSAC,
+            ransacReprojThreshold=float(ransac_reproj_px),
+            confidence=0.995,
+        )
+        if inlier_mask is not None:
+            mask_flat = inlier_mask.ravel().astype(bool)
+            pa = pa[mask_flat]
+            pb = pb[mask_flat]
+
+    if len(pa) < min_inliers:
+        return np.zeros((0, 2), dtype=np.float32), np.zeros((0, 2), dtype=np.float32)
+    return np.ascontiguousarray(pa, dtype=np.float32), np.ascontiguousarray(pb, dtype=np.float32)
 
 
 def _create_akaze_detector() -> Optional[Any]:
@@ -349,6 +538,8 @@ def match_rig_neighbors(
     min_inliers: int = 8,
     max_image_dim: int = _DEFAULT_MAX_IMAGE_DIM,
     models_dir: Optional[Path] = None,
+    manifest_path: Optional[Path] = None,
+    pinned_digests: Optional[Mapping[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Match sparse features strictly across ``O(N)`` rig-neighbor pairs for Bundle Adjustment.
 
@@ -373,25 +564,75 @@ def match_rig_neighbors(
     if not pairs:
         return []
 
-    # Optional CoreML XFeat + LightGlue hook (strictly gated via model_registry)
+    # Optional CoreML FP16 XFeat (+ optional LightGlue) hook gated strictly via model_registry
+    coreml_bundle: Optional[Tuple[Any, Optional[Any]]] = None
     if eff_backend == "coreml_xfeat":
-        loaded = _try_load_verified_coreml_xfeat_lightglue(models_dir=models_dir)
-        if loaded is None:
+        coreml_bundle = _try_load_verified_coreml_xfeat_lightglue(
+            models_dir=models_dir,
+            manifest_path=manifest_path,
+            pinned_digests=pinned_digests,
+        )
+        if coreml_bundle is None:
             raise RuntimeError(
                 "CoreML XFeat + LightGlue artifacts or coremltools runtime are not available locally "
                 "(zero auto-download; use backend='auto', 'akaze', or 'orb' for built-in OpenCV matching)."
             )
     elif eff_backend == "auto":
-        # Safe non-throwing probe: only activates if pinned, verified CoreML packages exist
         try:
-            _ = _try_load_verified_coreml_xfeat_lightglue(models_dir=models_dir)
-        except Exception:
-            pass
+            coreml_bundle = _try_load_verified_coreml_xfeat_lightglue(
+                models_dir=models_dir,
+                manifest_path=manifest_path,
+                pinned_digests=pinned_digests,
+            )
+        except (UnsafeCachePathError, DigestMismatchError):
+            raise
+        except (UnpinnedModelError, Exception):
+            # Clean fallback to built-in OpenCV AKAZE/ORB when unpinned or runtime absent
+            coreml_bundle = None
 
-    # Extract features once per view referenced by at least one neighbor pair (bounded memory, no global cache)
+    needed_indices = sorted({idx for pair in pairs for idx in pair})
+    eff_min_inliers = max(4, int(min_inliers))
+
+    if coreml_bundle is not None:
+        xfeat_model, lg_model = coreml_bundle
+        backend_tag = "coreml_xfeat_lightglue" if lg_model is not None else "coreml_xfeat"
+        cm_feats: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
+        for idx in needed_indices:
+            rgb, inv_scale = _load_rgb_bounded_for_xfeat(norm_views[idx].image, max_dim=max_image_dim)
+            cm_feats[idx] = _extract_coreml_xfeat_features(
+                rgb,
+                inv_scale,
+                xfeat_model,
+                max_keypoints=max_keypoints,
+            )
+        results: List[Dict[str, Any]] = []
+        for idx_a, idx_b in pairs:
+            pts_a, desc_a = cm_feats[idx_a]
+            pts_b, desc_b = cm_feats[idx_b]
+            matched_a, matched_b = _match_pair_coreml_xfeat(
+                pts_a,
+                desc_a,
+                pts_b,
+                desc_b,
+                lightglue_model=lg_model,
+                min_inliers=eff_min_inliers,
+            )
+            inlier_count = int(matched_a.shape[0])
+            if inlier_count >= eff_min_inliers:
+                results.append({
+                    "view_a": norm_views[idx_a].view_id,
+                    "view_b": norm_views[idx_b].view_id,
+                    "pts_a": matched_a,
+                    "pts_b": matched_b,
+                    "inliers": inlier_count,
+                    "backend": backend_tag,
+                })
+        cm_feats.clear()
+        return results
+
+    # Built-in OpenCV AKAZE / ORB path (bounded memory, zero persistent global cache)
     detector_kind = "orb" if eff_backend == "orb" else "akaze"
     actual_kind = detector_kind
-    needed_indices = sorted({idx for pair in pairs for idx in pair})
 
     feats: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
     for idx in needed_indices:
@@ -406,7 +647,7 @@ def match_rig_neighbors(
         feats[idx] = (pts_i, desc_i)
     backend_tag = f"opencv_{actual_kind}"
 
-    results: List[Dict[str, Any]] = []
+    results = []
     for idx_a, idx_b in pairs:
         pts_a, desc_a = feats[idx_a]
         pts_b, desc_b = feats[idx_b]
@@ -415,10 +656,10 @@ def match_rig_neighbors(
             desc_a,
             pts_b,
             desc_b,
-            min_inliers=max(4, int(min_inliers)),
+            min_inliers=eff_min_inliers,
         )
         inlier_count = int(matched_a.shape[0])
-        if inlier_count >= max(4, int(min_inliers)):
+        if inlier_count >= eff_min_inliers:
             results.append({
                 "view_a": norm_views[idx_a].view_id,
                 "view_b": norm_views[idx_b].view_id,
