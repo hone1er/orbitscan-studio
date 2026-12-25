@@ -14,8 +14,9 @@ from typing import Any, Dict, List
 import numpy as np
 from PIL import Image
 import pytest
+import trimesh
 
-from backend import hypermesh_poses, rig_kinematics
+from backend import hypermesh_poses, mesh_metrology, rig_kinematics
 from tools.hypermesh_benchmark.blender_render import generate_rig_trajectory
 
 
@@ -300,3 +301,72 @@ def test_four_ring_trajectory_uses_82deg_near_nadir_while_preserving_other_rings
     traj2 = generate_rig_trajectory(rings=2, views_per_ring=4, pose_noise_deg=0.0, seed=42)
     elevs2 = sorted({round(float(f["elevation_deg"]), 1) for f in traj2["frames"]})
     assert elevs2 == [15.0, 65.0]
+
+
+def test_bare_platter_rig_camera_poses_sim3_scales_wide_part_without_mat_crop(tmp_path: Path) -> None:
+    """Bare-platter rig_camera_poses_mm Sim(3) fixes unscaled RK (~520 mm -> true 260 mm) without ArUco mat cropping."""
+    # True part: 260 x 120 x 45 mm — intentionally wider than standard 184 mm ArUco mat!
+    true_extents = np.array([260.0, 120.0, 45.0], dtype=np.float64)
+    part_true_mm = trimesh.creation.box(extents=true_extents)
+    part_true_mm.apply_translation([0.0, 0.0, true_extents[2] * 0.5])
+
+    # Simulated uncalibrated RealityKit scale (~0.52 units across -> would become ~520 mm without Sim(3)!)
+    s_true = 500.0
+    R_true = _rot_xyz(22.0, -17.0, 48.0)
+    t_true = np.array([12.0, -8.5, 4.0], dtype=np.float64)
+
+    v_rk = ((part_true_mm.vertices - t_true) @ R_true) / s_true
+    rk_mesh = trimesh.Trimesh(vertices=v_rk, faces=part_true_mm.faces.copy(), process=False)
+    raw_stl = tmp_path / "bare_platter_rk.stl"
+    rk_mesh.export(raw_stl)
+
+    rk_poses: List[Dict[str, Any]] = []
+    rig_cam_poses_mm: Dict[str, Dict[str, Any]] = {}
+    for i in range(12):
+        az = math.radians(i * 30.0)
+        el = math.radians(24.0 + 28.0 * (i % 2))
+        rad = 320.0
+        cam_mm = np.array(
+            [
+                rad * math.cos(el) * math.cos(az),
+                rad * math.cos(el) * math.sin(az),
+                rad * math.sin(el),
+            ],
+            dtype=np.float64,
+        )
+        cam_rk = (R_true.T @ (cam_mm - t_true)) / s_true
+        fname = f"rig_{i:03d}.jpg"
+        rk_poses.append({"id": i, "filename": fname, "position": cam_rk.tolist(), "rotation_quat_xyzw": [0, 0, 0, 1]})
+        rig_cam_poses_mm[fname] = {"camera_center_mm": cam_mm.tolist()}
+
+    rk_poses_path = tmp_path / "rk_poses.json"
+    rk_poses_path.write_text(json.dumps({"poses": rk_poses}), encoding="utf-8")
+
+    out_dir = tmp_path / "bare_platter_out"
+    report = mesh_metrology.calibrate_and_export_mesh(
+        raw_stl,
+        out_dir,
+        preset_name="standard",
+        detect_aruco_mat=False,
+        rk_poses_path=rk_poses_path,
+        rig_camera_poses_mm=rig_cam_poses_mm,
+        export_alt_formats=True,
+    )
+
+    assert report["calibrated"] is True
+    assert report["calibration_method"] == "pose_direct_rig_kinematics_sim3"
+    assert report["rms_error_mm"] is not None and report["rms_error_mm"] < 0.05
+    assert abs(report["scale_factor_applied"] - s_true) < 0.1
+    assert report["is_watertight"] is True
+    assert report["outputs"]["with_mat_obj"] is None
+    assert not (out_dir / "calibrated_with_mat.obj").exists()
+    assert (out_dir / "calibrated_part_mm.stl").is_file()
+
+    # Exact dimensions recovered (< 0.5% error on all 3 axes) — wide 260 mm part NOT cropped to 184 mm mat!
+    loaded = trimesh.load(out_dir / "calibrated_part_mm.stl", force="mesh")
+    ext_sorted = np.sort(np.asarray(loaded.extents, dtype=np.float64))
+    ref_sorted = np.sort(true_extents)
+    rel_err = np.abs(ext_sorted - ref_sorted) / ref_sorted
+    assert np.all(rel_err < 0.005), f"Expected <0.5% dim error, got {ext_sorted} vs {ref_sorted}"
+    assert abs(float(loaded.vertices[:, 2].min())) < 1e-3
+
