@@ -36,7 +36,55 @@ Full reverse-engineering & plastic-replica command recipes live in `references/s
      ./bin/meshkit sc_eval part.sc                            # exact B-Rep volume/bbox/closed check
      ./bin/meshkit sc_snapshot part.sc --out-png check.png --view iso --section z=15
      ./bin/meshkit sc_stl_to_step part.3mf --out-path part.step
+     ./bin/meshkit review_record review.json --reviewer <name> --verdict pass --findings-json '[]'
      ```
+     *(In `spec.json`, use the key `prefix` — never `output_prefix`.)*
+
+## SolidCraft v0.59.0 Geometry Routing Rule & Scan-to-Surface Recipes
+
+Choose the modeling path based on the scanned part's geometry before writing the first sketch:
+
+- **Prismatic / Mechanical Parts** (brackets, enclosures, chargers, adapters, flanges, mounts, housings with planar/cylindrical faces, slots, bosses, and ribs):
+  - Build parametrically from clean constrained sketches + `solid.extrude` / `solid.revolve` / `solid.fillet` / `solid.shell` / `plastic.*` / `solid.emboss` / `solid.cell_grid`.
+- **Compound-Curved / Organic Shells** (automotive trim, fairings, contoured covers, sculpted grips, doubly curved lenses where planar sketches cannot capture the outer loft):
+  - Use **Recipe A** (section-stack lofted NURBS shell) for smooth, zero-streaking constant-thickness shells, or **Recipe B** (reduced mesh-to-analytic B-Rep reconstruction) for direct analytic surface fitting (`planes`, `cylinders`, `cones`, `spheres`, `tori`).
+
+### Recipe A — Section-Stack Lofted NURBS Shell (`v0.59.0` Live-Verified)
+`file.insert_mesh` → `mesh.section_stack` → `surface.loft` → `surface.fair` → `surface.thicken` → `solid.remove`
+
+```json
+{
+  "commands": [
+    {"command": "file.insert_mesh", "params": {"path": "work/scan_canonical.stl", "units": "mm", "name": "RefScan"}},
+    {"command": "mesh.section_stack", "params": {"body": "RefScan", "plane": "YZ", "spacing": "15 mm"}},
+    {"command": "surface.loft", "params": {"sections": [4, 5, 6, 7], "body_name": "ShellSurf"}},
+    {"command": "surface.fair", "params": {"body": "ShellSurf", "iterations": 3, "strength": 0.3}},
+    {"command": "surface.thicken", "params": {"bodies": ["ShellSurf"], "thickness": "2.5 mm", "body_name": "PartBody"}},
+    {"command": "solid.remove", "params": {"bodies": ["RefScan", "ShellSurf"]}}
+  ]
+}
+```
+
+### Recipe B — Reduced Direct Mesh-to-B-Rep Conversion (`v0.59.0` Live-Verified)
+`file.insert_mesh` → `mesh.reduce` → `mesh.convert` → `solid.remove` (for any leftover helper bodies)
+
+```json
+{
+  "commands": [
+    {"command": "file.insert_mesh", "params": {"path": "work/scan_canonical.stl", "units": "mm", "name": "RefScan"}},
+    {"command": "mesh.reduce", "params": {"body": "RefScan", "triangle_count": 4000}},
+    {"command": "mesh.convert", "params": {"body": "RefScan", "method": "reconstruct", "repair": true}},
+    {"command": "solid.remove", "params": {"bodies": ["RefScan"]}}
+  ]
+}
+```
+*(Note: when `mesh.convert` replaces `"RefScan"` in-place with the reconstructed B-Rep body, only pass leftover reference/helper bodies to `solid.remove` so you do not delete the converted solid itself.)*
+
+### 4 Live-Verified SolidCraft v0.59.0 Gotchas
+1. **Explicit Reference Body Name:** Always pass `"name": "RefScan"` on `file.insert_mesh` and `"body": "RefScan"` on every downstream `mesh.*` command (`mesh.section_stack`, `mesh.reduce`, `mesh.convert`) so headless batches never rely on implicit selection.
+2. **Deterministic Section Naming & IDs:** `mesh.section_stack` names generated sketches `"Sec 1 of N (<offset>)"` and returns deterministic integer IDs `sketches: [4, 5, ...]` — inspect the dry-run `--results` output and pass those exact integer IDs into `surface.loft.sections`.
+3. **Mandatory Reference & Helper Removal Before Export:** Always run `solid.remove` on `"RefScan"` and intermediate surface bodies like `"ShellSurf"` before exporting `.stl`/`.3mf`/`.step`, otherwise the raw scan mesh or open sheet gets exported into the printable solid.
+4. **In-Place `mesh.convert` & Mutually Exclusive Mesh Flags:** `mesh.convert` replaces the target mesh body in-place (always pair it with `mesh.reduce` first on dense scans to keep conversion fast and clean). On the headless CLI, `--quality fine` and `--chord <mm>` are **mutually exclusive** — never pass both in the same `run` invocation (`solidcraft-cli` omits `--cli`, whereas `SolidCraft` requires `--cli`).
 
 ## Core Token-Efficient Modeling Rules (From SolidCraft's Built-in Guides)
 
@@ -50,8 +98,8 @@ Full reverse-engineering & plastic-replica command recipes live in `references/s
    - Run `inspect.overhang.report`, `inspect.interference`, and `inspect.clearance` inside SolidCraft before exporting.
 3. **Export print-ready geometry cleanly:**
    - Mark the flat print face with `body.print_face` (check `body.print_faces` → `all_set: true`).
-   - Export `.3mf`/`.stl` with `--quality fine` (or `--chord 0.02`) and `lay_on_print_faces: true`, plus `.step` and `.sc`.
-   - **Always gate the exported `.3mf` through `./bin/meshkit qa_preflight`**, check scan fidelity with `deviation_audit`, and slice/audit for the H2C via `bambu_slice` + `gcode_audit`.
+   - Export `.3mf`/`.stl` with `--quality fine` **or** `--chord 0.02` (never both — `--quality` and `--chord` are mutually exclusive in v0.59.0+) and `lay_on_print_faces: true`, plus `.step` and `.sc`.
+   - **Always gate the exported `.3mf` through `./bin/meshkit qa_preflight`**, check scan fidelity with `deviation_audit`, record independent reviews with `./bin/meshkit review_record <review.json> --reviewer <name> --verdict pass --findings-json '[...]'`, and slice/audit for the H2C via `bambu_slice` + `gcode_audit`.
 
 ## Verified SolidCraft 0.59.0 Fine-Detail Command Schemas
 
