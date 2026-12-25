@@ -379,6 +379,59 @@ start_service() {
   fi
 }
 
+verify_swift_engine_smoke() {
+  local engine_bin="${REPO_DIR}/swift-engine/.build/release/orbitscan-engine"
+  if [[ "$(uname -s)" != "Darwin" || ! -x "${engine_bin}" ]]; then
+    return 0
+  fi
+  local check_out=""
+  local check_rc=0
+  check_out="$("${engine_bin}" --check 2>/dev/null)" || check_rc=$?
+  python3 - "${check_out}" "${check_rc}" <<'PY'
+import json
+import sys
+
+stdout = sys.argv[1]
+rc = int(sys.argv[2])
+parsed = None
+for line in reversed(stdout.splitlines()):
+    s = line.strip()
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                parsed = obj
+                break
+        except json.JSONDecodeError:
+            continue
+
+if rc != 0 or not isinstance(parsed, dict):
+    print(f"ERROR: orbitscan-engine --check failed (rc={rc}).", file=sys.stderr)
+    sys.exit(1)
+
+ok = parsed.get("ok") is True or (parsed.get("ok") is None and parsed.get("supported") is True)
+abi = parsed.get("abi")
+metal_device = parsed.get("metal_device") or parsed.get("device") or ""
+recommended_workers = parsed.get("recommended_workers")
+thermal_state = parsed.get("thermal_state")
+hypermesh_metal = parsed.get("hypermesh_metal_supported")
+
+if not ok or abi != 2:
+    print(
+        f"ERROR: orbitscan-engine --check smoke gate failed (ok={ok}, abi={abi}, expected ok=True and abi=2).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+print(
+    "Swift engine ABI v2 + Metal smoke OK: "
+    f"abi={abi} ok={ok} metal_device={metal_device!r} "
+    f"recommended_workers={recommended_workers} thermal_state={thermal_state} "
+    f"hypermesh_metal_supported={hypermesh_metal}"
+)
+PY
+}
+
 verify_live_service() {
   local old_pid="$1"
   local new_pid=""
@@ -428,7 +481,24 @@ PY
     return 1
   fi
 
-  echo "Verified live server: PID ${new_pid} (previous: ${old_pid:-none}), /api/health=200 (ok=true), /api/config/public=200."
+  local drain_code
+  drain_code="$(curl_local "${BASE_URL}/api/ops/drain-status" -o /dev/null -w '%{http_code}' 2>/dev/null || echo "000")"
+  if [[ "${drain_code}" != "200" ]]; then
+    echo "ERROR: ${BASE_URL}/api/ops/drain-status returned HTTP ${drain_code}." >&2
+    return 1
+  fi
+
+  # Auth-safe protected-route smoke check: accept 200 (open/authenticated) or 401 (auth-enabled without token).
+  local presets_code
+  presets_code="$(curl -ksS --max-time 5 -o /dev/null -w '%{http_code}' "${BASE_URL}/api/recon/presets" 2>/dev/null || echo "000")"
+  if [[ "${presets_code}" != "200" && "${presets_code}" != "401" ]]; then
+    echo "ERROR: ${BASE_URL}/api/recon/presets returned unexpected HTTP ${presets_code} (expected 200 or 401)." >&2
+    return 1
+  fi
+
+  echo "Verified live server: PID ${new_pid} (previous: ${old_pid:-none}), /api/health=200 (ok=true), /api/config/public=200, /api/ops/drain-status=200, /api/recon/presets=${presets_code}."
+
+  verify_swift_engine_smoke
 
   if command -v dns-sd >/dev/null 2>&1; then
     local bonjour_ok
@@ -490,7 +560,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   else
     echo "[DRY-RUN] Planned git step: fetch origin + merge --ff-only"
   fi
-  echo "[DRY-RUN] Planned steps: sync deps -> rebuild swift-engine if stale -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, Bonjour -> rollback to ${OLD_SHA} on failure."
+  echo "[DRY-RUN] Planned steps: sync deps -> rebuild swift-engine if stale -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, /api/ops/drain-status, /api/recon/presets (200|401), ABI v2 Metal smoke gate, Bonjour -> rollback to ${OLD_SHA} on failure."
   exit 0
 fi
 

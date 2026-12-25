@@ -30,6 +30,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Dict, List, Optional
 
 try:
@@ -162,6 +163,82 @@ def collect_metal_shader_files(engine_dir: Path) -> List[Path]:
     return found
 
 
+def _find_xcrun_metal() -> Optional[str]:
+    """Return path to Xcode's `metal` compiler if available, else None (CLT-only Macs / Linux)."""
+    xcrun_bin = shutil.which("xcrun")
+    if not xcrun_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [xcrun_bin, "-find", "metal"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            found = (proc.stdout or "").strip().splitlines()
+            if found and found[0].strip():
+                return found[0].strip()
+    except Exception:
+        return None
+    return None
+
+
+def validate_metal_shaders_with_xcrun(
+    engine_dir: Path,
+    *,
+    timeout_s: float = 30.0,
+) -> Dict[str, Any]:
+    """Optionally pre-validate `.metal` shaders via `xcrun metal` when installed.
+
+    Gracefully skips on Linux and Xcode Command Line Tools-only Macs (where `xcrun metal`
+    is absent) so CLT-only builds never break. Symlinked shaders are always skipped.
+    """
+    metal_files = collect_metal_shader_files(engine_dir)
+    if not metal_files:
+        return {"ok": True, "action": "skipped", "reason": "no_metal_shaders", "checked": []}
+
+    metal_bin = _find_xcrun_metal()
+    if not metal_bin:
+        return {"ok": True, "action": "skipped", "reason": "xcrun_metal_unavailable", "checked": []}
+
+    checked: List[str] = []
+    with tempfile.TemporaryDirectory(prefix="orbitscan-metal-lint-") as tmpdir:
+        for idx, mpath in enumerate(metal_files):
+            rel = mpath.relative_to(engine_dir).as_posix()
+            out_air = Path(tmpdir) / f"shader_{idx}.air"
+            try:
+                proc = subprocess.run(
+                    [metal_bin, "-x", "metal", "-c", str(mpath), "-o", str(out_air)],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return {
+                    "ok": False,
+                    "action": "failed",
+                    "reason": f"metal_validation_timeout:{rel}",
+                    "failed_shader": rel,
+                    "checked": checked,
+                }
+            if proc.returncode != 0:
+                err_tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-1500:]
+                return {
+                    "ok": False,
+                    "action": "failed",
+                    "reason": "metal_syntax_error",
+                    "failed_shader": rel,
+                    "stderr": err_tail,
+                    "checked": checked,
+                }
+            checked.append(rel)
+
+    return {"ok": True, "action": "validated", "checked": checked}
+
+
 def embed_metal_shaders(engine_dir: Path) -> Optional[Path]:
     """Generate CLT-safe `ShaderSources.generated.swift` when `.metal` shaders are present.
 
@@ -234,15 +311,18 @@ def write_build_sidecar(
     binary_sha256: str,
     swift_version: str,
     abi: int = ENGINE_ABI_VERSION,
+    hypermesh_metal_supported: Optional[bool] = None,
 ) -> Path:
     sidecar = engine_dir / SIDECAR_REL
-    payload = {
+    payload: Dict[str, Any] = {
         "abi": int(abi),
         "source_hash": source_hash,
         "binary_sha256": binary_sha256,
         "swift_version": swift_version,
         "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if hypermesh_metal_supported is not None:
+        payload["hypermesh_metal_supported"] = bool(hypermesh_metal_supported)
     _safe_atomic_write_text(sidecar, json.dumps(payload, indent=2, sort_keys=True) + "\n", root_dir=engine_dir)
     return sidecar
 
@@ -288,6 +368,9 @@ def parse_check_output(stdout: str, returncode: int) -> Dict[str, Any]:
             "abi_compatible": returncode == 0,
             "metal": None,
             "device": None,
+            "recommended_workers": None,
+            "thermal_state": None,
+            "hypermesh_metal_supported": None,
             "capabilities": [],
             "raw": (stdout or "").strip()[:500],
         }
@@ -309,22 +392,22 @@ def parse_check_output(stdout: str, returncode: int) -> Dict[str, Any]:
     if not isinstance(caps, list):
         caps = []
 
+    metal_val = parsed.get("metal_supported") if "metal_supported" in parsed else parsed.get("metal")
+    device_val = parsed.get("metal_device") if "metal_device" in parsed else parsed.get("device")
+    raw_hm = parsed.get("hypermesh_metal_supported")
+    hm_supported = bool(raw_hm) if isinstance(raw_hm, bool) else None
+
+    result_ok = bool(returncode == 0 and ok_flag and abi_ok)
     return {
-        "ok": True,
+        "ok": result_ok,
         "returncode": returncode,
         "abi": abi_int,
         "abi_compatible": abi_ok,
-        "metal": parsed.get("metal"),
-        "device": parsed.get("device"),
-        "capabilities": caps,
-        "payload": parsed,
-    } if (returncode == 0 and ok_flag and abi_ok) else {
-        "ok": False,
-        "returncode": returncode,
-        "abi": abi_int,
-        "abi_compatible": abi_ok,
-        "metal": parsed.get("metal"),
-        "device": parsed.get("device"),
+        "metal": metal_val,
+        "device": device_val,
+        "recommended_workers": parsed.get("recommended_workers"),
+        "thermal_state": parsed.get("thermal_state"),
+        "hypermesh_metal_supported": hm_supported,
         "capabilities": caps,
         "payload": parsed,
     }
@@ -534,6 +617,12 @@ def inspect_engine_status(repo_root: Path, *, run_check: bool = False) -> Dict[s
         if not check_info.get("abi_compatible", True):
             reasons.append("check_abi_mismatch")
 
+    hm_supported: Optional[bool] = None
+    if check_info is not None and isinstance(check_info.get("hypermesh_metal_supported"), bool):
+        hm_supported = check_info["hypermesh_metal_supported"]
+    elif sidecar is not None and isinstance(sidecar.get("hypermesh_metal_supported"), bool):
+        hm_supported = sidecar["hypermesh_metal_supported"]
+
     return {
         "stale": len(reasons) > 0,
         "reasons": reasons,
@@ -541,6 +630,7 @@ def inspect_engine_status(repo_root: Path, *, run_check: bool = False) -> Dict[s
         "source_hash": source_hash,
         "source_file_count": len(sources),
         "metal_files": metal_files,
+        "hypermesh_metal_supported": hm_supported,
         "binary_path": binary.relative_to(repo_root).as_posix() if engine_dir.is_dir() else str(BINARY_REL),
         "sidecar_path": sidecar_path.relative_to(repo_root).as_posix() if engine_dir.is_dir() else str(SIDECAR_REL),
         "binary_exists": binary_exists,
@@ -612,6 +702,15 @@ def ensure_engine_built(
                 "abi": ENGINE_ABI_VERSION,
             }
 
+        metal_val = validate_metal_shaders_with_xcrun(engine_dir)
+        if not metal_val.get("ok"):
+            return {
+                "ok": False,
+                "action": "error",
+                "reason": metal_val.get("reason", "metal_validation_failed"),
+                "metal_validation": metal_val,
+            }
+
         embed_metal_shaders(engine_dir)
         source_hash = compute_source_tree_hash(engine_dir)
 
@@ -650,12 +749,19 @@ def ensure_engine_built(
 
         bin_sha = compute_file_sha256(binary)
         swift_ver = detect_swift_version()
+        check_meta = run_engine_check(binary)
+        hm_supported = (
+            check_meta.get("hypermesh_metal_supported")
+            if isinstance(check_meta.get("hypermesh_metal_supported"), bool)
+            else None
+        )
         write_build_sidecar(
             engine_dir,
             source_hash=source_hash,
             binary_sha256=bin_sha,
             swift_version=swift_ver,
             abi=ENGINE_ABI_VERSION,
+            hypermesh_metal_supported=hm_supported,
         )
         return {
             "ok": True,
@@ -665,6 +771,8 @@ def ensure_engine_built(
             "binary_sha256": bin_sha,
             "swift_version": swift_ver,
             "abi": ENGINE_ABI_VERSION,
+            "hypermesh_metal_supported": hm_supported,
+            "metal_validation": metal_val,
         }
     finally:
         if fcntl is not None:

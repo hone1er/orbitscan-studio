@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tomllib
 
+import pytest
 import yaml
 
 from tools import swift_engine_build as seb
@@ -401,3 +402,145 @@ def test_swiftpm_64_release_alias_symlink_allowed_while_escapes_and_leaf_symlink
     release_alias.symlink_to(evil_dir)
     ver_esc = seb.verify_engine_binary(bin_path, repo_root=repo)
     assert ver_esc["ok"] is False and "symlink_rejected" in ver_esc["reasons"]
+
+
+def test_xcrun_metal_shader_prevalidation_skip_pass_and_syntax_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng, _ = _make_fake_engine_repo(tmp_path)
+
+    # 1. No .metal files -> skipped cleanly
+    res_none = seb.validate_metal_shaders_with_xcrun(eng)
+    assert res_none["ok"] is True
+    assert res_none["action"] == "skipped"
+    assert res_none["reason"] == "no_metal_shaders"
+
+    # Add a valid shader and a symlinked shader (symlink must be skipped!)
+    sdir = eng / "Sources" / "OrbitScanEngine" / "Shaders"
+    sdir.mkdir(parents=True, exist_ok=True)
+    (sdir / "tsdf.metal").write_text("#include <metal_stdlib>\nkernel void fuse() {}\n", encoding="utf-8")
+    outside_shader = tmp_path / "outside.metal"
+    outside_shader.write_text("INVALID METAL\n", encoding="utf-8")
+    (sdir / "linked.metal").symlink_to(outside_shader)
+
+    # 2. CLT-only Mac / Linux (no xcrun metal) -> gracefully skipped
+    monkeypatch.setattr(seb, "_find_xcrun_metal", lambda: None)
+    res_clt = seb.validate_metal_shaders_with_xcrun(eng)
+    assert res_clt["ok"] is True
+    assert res_clt["action"] == "skipped"
+    assert res_clt["reason"] == "xcrun_metal_unavailable"
+
+    # 3. xcrun metal present and passes -> validates only non-symlink shaders
+    calls: list[list[str]] = []
+
+    def _fake_run_ok(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(seb, "_find_xcrun_metal", lambda: "/usr/bin/fake-metal")
+    monkeypatch.setattr(seb.subprocess, "run", _fake_run_ok)
+    res_ok = seb.validate_metal_shaders_with_xcrun(eng)
+    assert res_ok["ok"] is True
+    assert res_ok["action"] == "validated"
+    assert res_ok["checked"] == ["Sources/OrbitScanEngine/Shaders/tsdf.metal"]
+    assert len(calls) == 1 and calls[0][0] == "/usr/bin/fake-metal"
+
+    # 4. xcrun metal fails -> reports metal_syntax_error with shader name & stderr
+    def _fake_run_fail(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="tsdf.metal:2:1: error: unknown type")
+
+    monkeypatch.setattr(seb.subprocess, "run", _fake_run_fail)
+    res_fail = seb.validate_metal_shaders_with_xcrun(eng)
+    assert res_fail["ok"] is False
+    assert res_fail["action"] == "failed"
+    assert res_fail["reason"] == "metal_syntax_error"
+    assert res_fail["failed_shader"] == "Sources/OrbitScanEngine/Shaders/tsdf.metal"
+    assert "unknown type" in res_fail["stderr"]
+
+
+def test_hypermesh_metal_supported_parsed_and_surfaced_in_status_and_sidecar(tmp_path: Path) -> None:
+    eng, bin_path = _make_fake_engine_repo(tmp_path)
+
+    # Check output with full ABI v2 + HyperMesh fields
+    check_json = json.dumps(
+        {
+            "event": "check",
+            "ok": True,
+            "supported": True,
+            "abi": 2,
+            "metal_supported": True,
+            "metal_device": "Apple M1 Pro",
+            "recommended_workers": 4,
+            "thermal_state": "nominal",
+            "hypermesh_metal_supported": True,
+        }
+    )
+    parsed = seb.parse_check_output(check_json + "\n", 0)
+    assert parsed["ok"] is True
+    assert parsed["abi"] == 2
+    assert parsed["metal"] is True
+    assert parsed["device"] == "Apple M1 Pro"
+    assert parsed["recommended_workers"] == 4
+    assert parsed["thermal_state"] == "nominal"
+    assert parsed["hypermesh_metal_supported"] is True
+
+    # Write sidecar with hypermesh_metal_supported=True -> surfaced in inspect_engine_status without running binary
+    bin_path.write_text(f"#!/bin/sh\necho '{check_json}'\n", encoding="utf-8")
+    bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR)
+    seb.write_build_sidecar(
+        eng,
+        source_hash=seb.compute_source_tree_hash(eng),
+        binary_sha256=seb.compute_file_sha256(bin_path),
+        swift_version="Apple Swift version 6.4",
+        abi=seb.ENGINE_ABI_VERSION,
+        hypermesh_metal_supported=True,
+    )
+    st_sidecar = seb.inspect_engine_status(tmp_path, run_check=False)
+    assert st_sidecar["stale"] is False
+    assert st_sidecar["hypermesh_metal_supported"] is True
+    assert st_sidecar["sidecar"]["hypermesh_metal_supported"] is True
+
+    # CLI `--status --run-check` surfaces live hypermesh_metal_supported + ABI v2 check fields
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "tools" / "swift_engine_build.py"),
+            "--repo-dir",
+            str(tmp_path),
+            "--status",
+            "--run-check",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    cli_st = json.loads(proc.stdout)
+    assert cli_st["hypermesh_metal_supported"] is True
+    assert cli_st["check"]["device"] == "Apple M1 Pro"
+    assert cli_st["check"]["recommended_workers"] == 4
+    assert cli_st["check"]["thermal_state"] == "nominal"
+
+
+def test_deploy_rackmac_auth_safe_smoke_checks_and_abi_v2_metal_gate() -> None:
+    deploy_sh = REPO_ROOT / "tools" / "service" / "deploy_rackmac.sh"
+    text = deploy_sh.read_text(encoding="utf-8")
+
+    # Public routes asserted HTTP 200
+    assert "/api/health" in text
+    assert "/api/config/public" in text
+    assert "/api/ops/drain-status" in text
+
+    # Protected route accepts 200 or 401 so auth-enabled RackMac deploys never false-fail
+    assert "/api/recon/presets" in text
+    assert '"${presets_code}" != "200" && "${presets_code}" != "401"' in text
+
+    # Post-deploy ABI v2 + Metal GPU --check smoke gate
+    assert "verify_swift_engine_smoke" in text
+    assert "abi != 2" in text
+    for field in ("metal_device", "recommended_workers", "thermal_state", "hypermesh_metal_supported"):
+        assert field in text
+
+    # Script remains syntax-clean under bash -n
+    proc = subprocess.run(["bash", "-n", str(deploy_sh)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
