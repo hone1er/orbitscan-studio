@@ -99,6 +99,8 @@ def generate_rig_trajectory(
     voxel_size_mm: float = 0.25,
     emit_masks: bool = True,
     emit_depth: bool = False,
+    depth_width: Optional[int] = None,
+    depth_height: Optional[int] = None,
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Deterministically generate calibrated **`rig_poses.json` v1** camera poses and intrinsics `K`.
@@ -168,13 +170,23 @@ def generate_rig_trajectory(
             stem = f"shot_{idx:03d}"
             r_cw_list = [[round(float(x), 7) for x in row] for row in r_cw]
             t_cw_list = [round(float(v), 5) for v in t_cw]
+            depth_rel = f"frames/{stem}_depth.bin" if emit_depth else None
+            eff_depth_w = (int(depth_width) if depth_width is not None else int(image_width)) if emit_depth else None
+            eff_depth_h = (int(depth_height) if depth_height is not None else int(image_height)) if emit_depth else None
 
             entry: Dict[str, Any] = {
+                "id": idx,
                 "frame_index": idx,
                 "filename": fname,
+                "width": int(image_width),
+                "height": int(image_height),
                 "image_path": f"frames/{fname}",
                 "mask_path": f"masks/{fname}" if emit_masks else None,
-                "depth_path": f"frames/{stem}_depth.bin" if emit_depth else None,
+                "depth_path": depth_rel,
+                "depth_bin_path": depth_rel,
+                "depth_width": eff_depth_w,
+                "depth_height": eff_depth_h,
+                "led_dir_cam": None,
                 "ring_index": r_idx,
                 "azimuth_deg": round(az_nom, 3),
                 "elevation_deg": round(elev_nom, 3),
@@ -214,6 +226,7 @@ def generate_rig_trajectory(
             "cy": round(cy, 4),
             "K": k_mat,
         },
+        "views": frames,
         "frames": frames,
     }
 
@@ -443,6 +456,8 @@ def render_synthetic_rig_dataset(
     material: str = "matte",
     emit_masks: bool = True,
     emit_depth: bool = False,
+    depth_width: int = 256,
+    depth_height: int = 192,
     depth_noise_mm: float = 1.5,
     pose_noise_deg: float = 0.0,
     voxel_size_mm: float = 0.25,
@@ -479,6 +494,8 @@ def render_synthetic_rig_dataset(
         voxel_size_mm=voxel_size_mm,
         emit_masks=emit_masks,
         emit_depth=emit_depth,
+        depth_width=depth_width if emit_depth else None,
+        depth_height=depth_height if emit_depth else None,
         seed=seed,
     )
     poses_path = out / "rig_poses.json"
@@ -492,6 +509,8 @@ def render_synthetic_rig_dataset(
         "material": str(material),
         "emit_masks": bool(emit_masks),
         "emit_depth": bool(emit_depth),
+        "depth_width": int(depth_width),
+        "depth_height": int(depth_height),
         "depth_noise_mm": float(depth_noise_mm),
     }
 

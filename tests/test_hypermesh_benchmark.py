@@ -358,9 +358,16 @@ def test_rig_poses_v1_schema_and_strictly_relative_paths() -> None:
     assert traj["voxel_size_mm"] == pytest.approx(0.25)
     assert traj["bounds_mm"] == {"min": [-45.0, -30.0, 0.0], "max": [45.0, 30.0, 33.0]}
     assert len(traj["frames"]) == 36
+    assert len(traj["views"]) == 36
+    assert traj["views"] == traj["frames"]
 
-    for fr in traj["frames"]:
-        for key in ("image_path", "mask_path", "depth_path"):
+    for fr in traj["views"]:
+        assert fr["id"] == fr["frame_index"]
+        assert fr["width"] == 1280 and fr["height"] == 960
+        assert fr["depth_bin_path"] == fr["depth_path"]
+        assert fr["depth_width"] == 1280 and fr["depth_height"] == 960
+        assert fr["led_dir_cam"] is None
+        for key in ("image_path", "mask_path", "depth_path", "depth_bin_path"):
             rel = fr[key]
             assert isinstance(rel, str) and rel
             assert not rel.startswith("/") and ".." not in rel and "\\" not in rel
@@ -373,6 +380,12 @@ def test_rig_poses_v1_schema_and_strictly_relative_paths() -> None:
         np.testing.assert_allclose(r_mat.T @ r_mat, np.eye(3), atol=1e-5)
         assert np.linalg.det(r_mat) == pytest.approx(1.0, abs=1e-5)
         assert len(fr["t_world_to_cam_mm"]) == 3
+
+    traj_no_depth = generate_rig_trajectory(rings=1, views_per_ring=4, emit_depth=False, seed=42)
+    v0 = traj_no_depth["views"][0]
+    assert v0["depth_path"] is None and v0["depth_bin_path"] is None
+    assert v0["depth_width"] is None and v0["depth_height"] is None
+    assert v0["led_dir_cam"] is None
 
 
 def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
@@ -402,14 +415,27 @@ def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
     poses_json = session_dir / "rig_poses.json"
     poses_json.write_text(json.dumps({"schema_version": 1, "frames": []}), encoding="utf-8")
 
-    # 1. TurboRealityKitAdapter command construction
+    # 1. TurboRealityKitAdapter command construction (safe default: cad_fast=False, opt-in cad_fast=True)
     turbo = TurboRealityKitAdapter(engine_bin=fake_bin)
     cmd_turbo, meta_turbo = turbo.build_command(session_dir / "frames", tmp_path / "out_turbo" / "recon_raw")
-    assert "--cad-fast" in cmd_turbo
+    assert "--cad-fast" not in cmd_turbo
+    assert "--max-polys" not in cmd_turbo
     assert "--export-poses" in cmd_turbo
-    assert cmd_turbo[cmd_turbo.index("--max-polys") + 1] == "350000"
     assert cmd_turbo[cmd_turbo.index("--max-image-dim") + 1] == "2048"
-    assert meta_turbo["cad_fast"] is True
+    assert meta_turbo["cad_fast"] is False
+    assert meta_turbo["max_polys"] is None
+
+    cmd_turbo_cf, meta_turbo_cf = turbo.build_command(
+        session_dir / "frames",
+        tmp_path / "out_turbo_cf" / "recon_raw",
+        options={"cad_fast": True, "max_polys": 350_000},
+    )
+    assert "--cad-fast" in cmd_turbo_cf
+    assert "--export-poses" in cmd_turbo_cf
+    assert cmd_turbo_cf[cmd_turbo_cf.index("--max-polys") + 1] == "350000"
+    assert cmd_turbo_cf[cmd_turbo_cf.index("--max-image-dim") + 1] == "2048"
+    assert meta_turbo_cf["cad_fast"] is True
+    assert meta_turbo_cf["max_polys"] == 350_000
 
     # Reject leading '-' detail/ordering in adapter command builder
     rk = RealityKitEngineAdapter(engine_bin=fake_bin)

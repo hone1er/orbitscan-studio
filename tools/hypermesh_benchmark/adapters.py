@@ -330,7 +330,7 @@ class RealityKitEngineAdapter(BenchmarkEngineAdapter):
 
 
 class TurboRealityKitAdapter(RealityKitEngineAdapter):
-    """Wave 1 Turbo RealityKit adapter (`--cad-fast --export-poses --max-polys 350000 --max-image-dim 2048`)."""
+    """Wave 1 Turbo RealityKit adapter (`--max-image-dim 2048 --export-poses`, opt-in `--cad-fast`)."""
 
     name = "realitykit_turbo"
 
@@ -346,6 +346,7 @@ class TurboRealityKitAdapter(RealityKitEngineAdapter):
         ordering = validate_ordering(opts.get("ordering", "sequential"))
         max_dim = int(opts.get("max_image_dim", 2048))
         max_polys = int(opts.get("max_polys", 350_000))
+        cad_fast = bool(opts.get("cad_fast", False))
         if max_dim < 0 or max_dim > 16384:
             raise ValueError(f"max_image_dim out of bounds: {max_dim}")
         if max_polys < 1000 or max_polys > 5_000_000:
@@ -364,12 +365,11 @@ class TurboRealityKitAdapter(RealityKitEngineAdapter):
             ordering,
             "--max-image-dim",
             str(max_dim),
-            "--cad-fast",
-            "--max-polys",
-            str(max_polys),
             "--export-poses",
             _validate_safe_path_arg(poses_out, "export_poses_path"),
         ]
+        if cad_fast:
+            cmd.extend(["--cad-fast", "--max-polys", str(max_polys)])
         if opts.get("use_depth_sidecars"):
             cmd.append("--use-depth-sidecars")
         if opts.get("vision_mask"):
@@ -380,8 +380,8 @@ class TurboRealityKitAdapter(RealityKitEngineAdapter):
             "detail": detail,
             "ordering": ordering,
             "max_image_dim": max_dim,
-            "max_polys": max_polys,
-            "cad_fast": True,
+            "max_polys": max_polys if cad_fast else None,
+            "cad_fast": cad_fast,
             "export_poses_path": str(poses_out),
         }
 
