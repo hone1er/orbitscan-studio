@@ -5,18 +5,26 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 
 import manifold3d as m3d
 import numpy as np
 import pytest
 import trimesh
 
+from tools.hypermesh_benchmark import adapters as adapters_mod
 from tools.hypermesh_benchmark.adapters import (
     ADAPTER_REGISTRY,
+    HyperMeshMetalAdapter,
+    RealityKitEngineAdapter,
     StageTimings,
     StaticMeshAdapter,
+    TurboRealityKitAdapter,
     get_adapter,
     register_adapter,
+    validate_detail_preset,
+    validate_ordering,
+    validate_timeout_s,
 )
 from tools.hypermesh_benchmark.blender_render import generate_rig_trajectory
 from tools.hypermesh_benchmark.evaluator import compute_euler_genus, evaluate_candidate_mesh
@@ -332,3 +340,209 @@ def test_trajectory_adapter_registry_and_cli_roundtrip(tmp_path: Path, monkeypat
     assert saved["gate"]["passed"] is True
     assert saved["evaluation"]["topology"]["euler_genus"] == 2
     assert isinstance(m3d.Manifold.cube([1.0, 1.0, 1.0]), m3d.Manifold)
+
+
+def test_rig_poses_v1_schema_and_strictly_relative_paths() -> None:
+    traj = generate_rig_trajectory(
+        rings=3,
+        views_per_ring=12,
+        bounds_mm={"min": [-45.0, -30.0, 0.0], "max": [45.0, 30.0, 33.0]},
+        voxel_size_mm=0.25,
+        emit_masks=True,
+        emit_depth=True,
+        seed=42,
+    )
+    assert traj["schema_version"] == 1
+    assert traj["units"] == "mm"
+    assert traj["world_frame"] == "z_up"
+    assert traj["voxel_size_mm"] == pytest.approx(0.25)
+    assert traj["bounds_mm"] == {"min": [-45.0, -30.0, 0.0], "max": [45.0, 30.0, 33.0]}
+    assert len(traj["frames"]) == 36
+    assert len(traj["views"]) == 36
+    assert traj["views"] == traj["frames"]
+
+    for fr in traj["views"]:
+        assert fr["id"] == fr["frame_index"]
+        assert fr["width"] == 1280 and fr["height"] == 960
+        assert fr["depth_bin_path"] == fr["depth_path"]
+        assert fr["depth_width"] == 1280 and fr["depth_height"] == 960
+        assert fr["led_dir_cam"] is None
+        for key in ("image_path", "mask_path", "depth_path", "depth_bin_path"):
+            rel = fr[key]
+            assert isinstance(rel, str) and rel
+            assert not rel.startswith("/") and ".." not in rel and "\\" not in rel
+        assert fr["image_path"].startswith("frames/")
+        assert fr["mask_path"].startswith("masks/")
+        assert fr["depth_path"].endswith("_depth.bin")
+        assert len(fr["K"]) == 3 and len(fr["K"][0]) == 3
+        r_mat = np.asarray(fr["R_world_to_cam"], dtype=np.float64)
+        assert r_mat.shape == (3, 3)
+        np.testing.assert_allclose(r_mat.T @ r_mat, np.eye(3), atol=1e-5)
+        assert np.linalg.det(r_mat) == pytest.approx(1.0, abs=1e-5)
+        assert len(fr["t_world_to_cam_mm"]) == 3
+
+    traj_no_depth = generate_rig_trajectory(rings=1, views_per_ring=4, emit_depth=False, seed=42)
+    v0 = traj_no_depth["views"][0]
+    assert v0["depth_path"] is None and v0["depth_bin_path"] is None
+    assert v0["depth_width"] is None and v0["depth_height"] is None
+    assert v0["led_dir_cam"] is None
+
+
+def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert "realitykit_turbo" in ADAPTER_REGISTRY
+    assert "hypermesh_metal" in ADAPTER_REGISTRY
+    assert isinstance(get_adapter("realitykit_turbo"), TurboRealityKitAdapter)
+    assert isinstance(get_adapter("hypermesh_metal"), HyperMeshMetalAdapter)
+
+    # Allowlist & leading '-' rejection guards
+    for bad_detail in ("--evil", "-full", "ultra", "", "full;rm"):
+        with pytest.raises(ValueError):
+            validate_detail_preset(bad_detail)
+    for bad_ord in ("--unordered", "-seq", "random", ""):
+        with pytest.raises(ValueError):
+            validate_ordering(bad_ord)
+    for bad_t in (0, -10.0, 99999.0):
+        with pytest.raises(ValueError):
+            validate_timeout_s(bad_t)
+
+    fake_bin = tmp_path / "orbitscan-engine"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    session_dir = tmp_path / "session"
+    (session_dir / "frames").mkdir(parents=True)
+    poses_json = session_dir / "rig_poses.json"
+    poses_json.write_text(json.dumps({"schema_version": 1, "frames": []}), encoding="utf-8")
+
+    # 1. TurboRealityKitAdapter command construction (safe default: cad_fast=False, opt-in cad_fast=True)
+    turbo = TurboRealityKitAdapter(engine_bin=fake_bin)
+    cmd_turbo, meta_turbo = turbo.build_command(session_dir / "frames", tmp_path / "out_turbo" / "recon_raw")
+    assert "--cad-fast" not in cmd_turbo
+    assert "--max-polys" not in cmd_turbo
+    assert "--export-poses" in cmd_turbo
+    assert cmd_turbo[cmd_turbo.index("--max-image-dim") + 1] == "2048"
+    assert cmd_turbo[cmd_turbo.index("--masking") + 1] == "true"
+    assert "--precomputed-masks-dir" not in cmd_turbo
+    assert meta_turbo["cad_fast"] is False
+    assert meta_turbo["max_polys"] is None
+    assert meta_turbo["masking"] is True
+    assert meta_turbo["precomputed_masks_dir"] is None
+
+    cmd_turbo_cf, meta_turbo_cf = turbo.build_command(
+        session_dir / "frames",
+        tmp_path / "out_turbo_cf" / "recon_raw",
+        options={"cad_fast": True, "max_polys": 350_000, "masking": False},
+    )
+    assert "--cad-fast" in cmd_turbo_cf
+    assert "--export-poses" in cmd_turbo_cf
+    assert cmd_turbo_cf[cmd_turbo_cf.index("--max-polys") + 1] == "350000"
+    assert cmd_turbo_cf[cmd_turbo_cf.index("--max-image-dim") + 1] == "2048"
+    assert cmd_turbo_cf[cmd_turbo_cf.index("--masking") + 1] == "false"
+    assert meta_turbo_cf["cad_fast"] is True
+    assert meta_turbo_cf["max_polys"] == 350_000
+    assert meta_turbo_cf["masking"] is False
+
+    # Forwarding `--masking true` + `--precomputed-masks-dir` when `<dataset>/masks/` has non-symlink PNGs
+    masks_dir = session_dir / "masks"
+    masks_dir.mkdir(parents=True)
+    (masks_dir / "shot_000.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    rk = RealityKitEngineAdapter(engine_bin=fake_bin)
+    cmd_rk, meta_rk = rk.build_command(session_dir / "frames", tmp_path / "raw_rk")
+    assert cmd_rk[cmd_rk.index("--masking") + 1] == "true"
+    assert cmd_rk[cmd_rk.index("--precomputed-masks-dir") + 1] == str(masks_dir)
+    assert meta_rk["masking"] is True
+    assert meta_rk["precomputed_masks_dir"] == str(masks_dir)
+
+    cmd_turbo_m, meta_turbo_m = turbo.build_command(session_dir / "frames", tmp_path / "raw_turbo_m")
+    assert cmd_turbo_m[cmd_turbo_m.index("--precomputed-masks-dir") + 1] == str(masks_dir)
+    assert meta_turbo_m["precomputed_masks_dir"] == str(masks_dir)
+
+    # Opt-out disables precomputed mask forwarding
+    cmd_rk_nomask, meta_rk_nomask = rk.build_command(
+        session_dir / "frames",
+        tmp_path / "raw_rk_nm",
+        options={"use_precomputed_masks": False, "masking": False},
+    )
+    assert cmd_rk_nomask[cmd_rk_nomask.index("--masking") + 1] == "false"
+    assert "--precomputed-masks-dir" not in cmd_rk_nomask
+    assert meta_rk_nomask["precomputed_masks_dir"] is None
+
+    # Reject symlinked `masks/` directory
+    sym_session = tmp_path / "sym_session"
+    (sym_session / "frames").mkdir(parents=True)
+    (sym_session / "masks").symlink_to(masks_dir)
+    with pytest.raises(ValueError, match="Symlinked masks directory"):
+        rk.build_command(sym_session / "frames", tmp_path / "raw_sym")
+    with pytest.raises(ValueError, match="Symlinked masks directory"):
+        turbo.build_command(sym_session / "frames", tmp_path / "raw_sym_t")
+
+    # Symlink-only PNG inside real masks/ is not forwarded
+    sym_png_session = tmp_path / "sym_png_session"
+    (sym_png_session / "frames").mkdir(parents=True)
+    (sym_png_session / "masks").mkdir(parents=True)
+    (sym_png_session / "masks" / "shot_000.png").symlink_to(masks_dir / "shot_000.png")
+    cmd_sym_png, meta_sym_png = rk.build_command(sym_png_session / "frames", tmp_path / "raw_sym_png")
+    assert "--precomputed-masks-dir" not in cmd_sym_png
+    assert meta_sym_png["precomputed_masks_dir"] is None
+
+    # Reject leading '-' detail/ordering in adapter command builder
+    with pytest.raises(ValueError):
+        rk.build_command(session_dir / "frames", tmp_path / "raw", options={"detail": "--cad-fast"})
+    with pytest.raises(ValueError):
+        rk.build_command(session_dir / "frames", tmp_path / "raw", options={"ordering": "-sequential"})
+
+    # 2. HyperMeshMetalAdapter command construction + explicit subprocess timeout verification
+    hm = HyperMeshMetalAdapter(engine_bin=fake_bin)
+    cmd_hm, meta_hm = hm.build_command(session_dir, tmp_path / "out_hm" / "hypermesh_out")
+    assert cmd_hm[cmd_hm.index("--engine") + 1] == "hypermesh"
+    assert "--poses-json" in cmd_hm
+    assert cmd_hm[cmd_hm.index("--voxel-size-mm") + 1] == "0.2500"
+    assert meta_hm["voxel_size_mm"] == pytest.approx(0.25)
+
+    with pytest.raises(ValueError):
+        hm.build_command(session_dir, tmp_path / "raw", options={"voxel_size_mm": 0.01})
+    with pytest.raises(ValueError):
+        hm.build_command(session_dir, tmp_path / "raw", options={"poses_json": "-evil.json"})
+
+    captured_timeouts: list[float] = []
+
+    def _fake_subproc_run(argv, **kwargs):
+        if "--output-dir" not in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="0\n", stderr="")
+        captured_timeouts.append(float(kwargs["timeout"]))
+        out_dir = Path(argv[argv.index("--output-dir") + 1])
+        obj_dir = out_dir / "obj"
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        stl_out = obj_dir / "hypermesh_mm.stl"
+        trimesh.creation.box((20.0, 20.0, 20.0)).export(str(stl_out))
+        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(adapters_mod.subprocess, "run", _fake_subproc_run)
+    res = hm.run(session_dir, tmp_path / "hm_run", fixture_name="fixture_metrology_bracket", options={"timeout_s": 42.5})
+    assert captured_timeouts == [42.5]
+    assert res.engine == "hypermesh_metal"
+    assert res.stl_path.is_file()
+    assert res.stl_path.parent.name == "obj" and res.stl_path.name == "hypermesh_mm.stl"
+
+    # Symlinked obj/hypermesh_mm.stl must be skipped in favor of real fallback STL
+    outside_stl = tmp_path / "outside.stl"
+    trimesh.creation.box((10.0, 10.0, 10.0)).export(str(outside_stl))
+
+    def _fake_subproc_symlink(argv, **kwargs):
+        if "--output-dir" not in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="0\n", stderr="")
+        out_dir = Path(argv[argv.index("--output-dir") + 1])
+        obj_dir = out_dir / "obj"
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        (obj_dir / "hypermesh_mm.stl").symlink_to(outside_stl)
+        (out_dir / "aaa_symlink.stl").symlink_to(outside_stl)
+        real_fallback = out_dir / "nested" / "real_part.stl"
+        real_fallback.parent.mkdir(parents=True, exist_ok=True)
+        trimesh.creation.box((15.0, 15.0, 15.0)).export(str(real_fallback))
+        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(adapters_mod.subprocess, "run", _fake_subproc_symlink)
+    res_sym = hm.run(session_dir, tmp_path / "hm_run_sym", fixture_name="fixture_metrology_bracket")
+    assert res_sym.stl_path.name == "real_part.stl"
+    assert not res_sym.stl_path.is_symlink()
