@@ -19,6 +19,10 @@ from tools.hypermesh_benchmark.blender_render import render_synthetic_rig_datase
 from tools.hypermesh_benchmark.evaluator import evaluate_mesh_files
 from tools.hypermesh_benchmark.fixtures import FIXTURE_BUILDERS, export_fixture
 from tools.hypermesh_benchmark.gates import evaluate_release_gate
+from tools.hypermesh_benchmark.real_scan_qa import (
+    audit_real_scan_session_retention,
+    evaluate_mesh_against_cad_ground_truth,
+)
 
 VALID_PROFILES = ("m4_pro_24gb", "rackmac_m1_pro_16gb")
 
@@ -175,6 +179,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_run.add_argument("--host-ram-gb", type=float, default=None)
     p_run.add_argument("--gate", action="store_true")
 
+    # 5. validate-real-scan
+    p_real = sub.add_parser(
+        "validate-real-scan",
+        help="Read-only real-scan frame retention audit and/or CAD ground-truth shape QA gate.",
+    )
+    p_real.add_argument("--session-json", type=Path, default=None)
+    p_real.add_argument("--min-retention", type=float, default=0.85)
+    p_real.add_argument("--recon-mesh", type=Path, default=None)
+    p_real.add_argument("--gt-cad", type=Path, default=None)
+    p_real.add_argument("--gt-body-index", type=int, default=None)
+    p_real.add_argument("--calibrated", action="store_true")
+    p_real.add_argument("--samples", type=int, default=25_000)
+    p_real.add_argument("--render-out-dir", type=Path, default=None)
+    p_real.add_argument("--gate", action="store_true", help="Exit non-zero if any real-scan QA gate fails.")
+
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.cmd == "generate-fixtures":
@@ -294,6 +313,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(summary_line, file=sys.stderr)
         print(json.dumps(out, indent=2))
         return 0 if (not args.gate or verdict.passed) else 1
+
+    if args.cmd == "validate-real-scan":
+        if args.session_json is None and (args.recon_mesh is None or args.gt_cad is None):
+            parser.error("validate-real-scan requires --session-json and/or both --recon-mesh and --gt-cad")
+        real_out: Dict[str, Any] = {}
+        all_passed = True
+        if args.session_json is not None:
+            ret_res = audit_real_scan_session_retention(
+                args.session_json,
+                min_retention_frac=args.min_retention,
+            )
+            real_out["retention"] = ret_res
+            all_passed = all_passed and bool(ret_res["passed"])
+        if args.recon_mesh is not None and args.gt_cad is not None:
+            cad_res = evaluate_mesh_against_cad_ground_truth(
+                args.recon_mesh,
+                args.gt_cad,
+                gt_body_index=args.gt_body_index,
+                calibrated=args.calibrated,
+                sample_count=args.samples,
+                render_out_dir=args.render_out_dir,
+            )
+            real_out["cad_ground_truth"] = cad_res
+            all_passed = all_passed and bool(cad_res["passed"])
+        real_out["passed"] = all_passed
+        print(json.dumps(real_out, indent=2))
+        return 0 if (not args.gate or all_passed) else 1
 
     return 2
 

@@ -22,6 +22,7 @@ from typing import Any
 import cv2
 import numpy as np
 from PIL import Image
+import pytest
 import trimesh
 
 from backend.lens_calibration import preprocess_frame_single_pass
@@ -276,3 +277,131 @@ def test_stage_sig_symlink_inside_stage_dir_is_unlinked_without_clobbering_targe
     assert precious.read_bytes() == sentinel
     assert sig_link.is_file() and not sig_link.is_symlink()
     assert json.loads(sig_link.read_text(encoding="utf-8"))["max_dim"] == 0
+
+
+def test_filter_handheld_frame_outliers_preserves_rescued_smooth_yellow_session() -> None:
+    """Reproduces the 192-frame hobbit-light session: 91 pass/warn + 100 legacy smooth false-rejects + 1 blur."""
+    from backend.vision_pipeline import filter_handheld_frame_outliers
+
+    frames = [
+        {
+            "id": f"pass_{i:03d}",
+            "analysis": {
+                "verdict": "pass" if i % 2 == 0 else "warn",
+                "quality": {"sharpness_global": 42.0 + (i % 15), "sharpness_center": 65.0, "mean_luma": 135.0},
+            },
+        }
+        for i in range(91)
+    ]
+    frames.extend(
+        {
+            "id": f"smooth_{i:03d}",
+            "analysis": {
+                "verdict": "reject",
+                "quality": {
+                    "sharpness_global": 20.0 + (i % 14),
+                    "sharpness_center": 30.0 + (i % 35),
+                    "mean_luma": 138.0,
+                },
+            },
+        }
+        for i in range(100)
+    )
+    frames.append(
+        {
+            "id": "real_blur_001",
+            "analysis": {
+                "verdict": "reject",
+                "quality": {"sharpness_global": 8.0, "sharpness_center": 10.0, "mean_luma": 130.0},
+            },
+        }
+    )
+
+    selected = [f for f in frames if f["analysis"]["verdict"] != "reject"]
+    rescued_ids: set[str] = set()
+    for f in frames:
+        if f["analysis"]["verdict"] == "reject" and server._is_smooth_part_false_reject(f):
+            selected.append(f)
+            rescued_ids.add(f["id"])
+    assert len(rescued_ids) == 100
+    assert len(selected) == 191
+
+    kept, dropped = filter_handheld_frame_outliers(selected, min_keep=12, rescued_ids=rescued_ids)
+    kept_ids = {f["id"] for f in kept}
+    assert len(kept) == 191
+    assert len(dropped) == 0
+    assert "real_blur_001" not in kept_ids
+
+
+def test_calibrated_edge_p95_accepts_smooth_yellow_62_and_rejects_sigma3_blur(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empirical threshold check: edge_p95=62 passes while sigma=3.5 blur & edge_p95=40 reject."""
+    from backend import vision_pipeline as vp
+
+    # Smooth solid-yellow frame with subtle crisp edge -> force edge_p95 in 60..95 range via monkeypatch
+    dummy = np.full((384, 512, 3), 120, dtype=np.uint8)
+    dummy_path = tmp_path / "dummy.png"
+    Image.fromarray(dummy).save(dummy_path)
+
+    monkeypatch.setattr(
+        vp,
+        "compute_quality_metrics",
+        lambda rgb, gray=None: {
+            "sharpness_global": 22.0,
+            "sharpness_center": 24.0,
+            "sharpness_edge_p95": 62.1,
+            "specular_clip_pct": 0.0,
+            "dark_crush_pct": 0.0,
+            "mean_luma": 135.0,
+            "contrast_std": 40.0,
+        },
+    )
+    res_smooth = vp.analyze_frame(dummy_path)
+    assert res_smooth["verdict"] != "reject"
+
+    # Simulated sigma=3.5 blur below 55.0 edge cutoff must reject
+    monkeypatch.setattr(
+        vp,
+        "compute_quality_metrics",
+        lambda rgb, gray=None: {
+            "sharpness_global": 13.1,
+            "sharpness_center": 18.2,
+            "sharpness_edge_p95": 50.8,
+            "specular_clip_pct": 0.0,
+            "dark_crush_pct": 0.0,
+            "mean_luma": 135.0,
+            "contrast_std": 40.0,
+        },
+    )
+    res_blur = vp.analyze_frame(dummy_path)
+    assert res_blur["verdict"] == "reject"
+
+    # Rescue predicate recovers frames falsely rejected under old 110.0 gate, not real blur
+    old_110_false_reject = {
+        "analysis": {
+            "verdict": "reject",
+            "quality": {"sharpness_global": 24.0, "sharpness_center": 32.0, "sharpness_edge_p95": 75.0},
+        }
+    }
+    true_edge_blur = {
+        "analysis": {
+            "verdict": "reject",
+            "quality": {"sharpness_global": 24.0, "sharpness_center": 32.0, "sharpness_edge_p95": 40.0},
+        }
+    }
+    assert server._is_smooth_part_false_reject(old_110_false_reject) is True
+    assert server._is_smooth_part_false_reject(true_edge_blur) is False
+
+
+def test_16gb_host_ram_guard_caps_dense_full_scan_to_3024_and_preserves_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ORBITSCAN_RECON_MAX_IMAGE_DIM", raising=False)
+    assert server._resolve_recon_max_image_dim("full", host_ram_gb=16.0, frame_count=192, explicit=False) == 3024
+    assert server._resolve_recon_max_image_dim("full", 4032, host_ram_gb=16.0, frame_count=192, explicit=False) == 3024
+    assert server._resolve_recon_max_image_dim("full", host_ram_gb=24.0, frame_count=192, explicit=False) == 4032
+    assert server._resolve_recon_max_image_dim("full", host_ram_gb=16.0, frame_count=48, explicit=False) == 4032
+    assert server._resolve_recon_max_image_dim("full", 4032, host_ram_gb=16.0, frame_count=192, explicit=True) == 4032
+    assert server._resolve_recon_max_image_dim("full") == 4032
