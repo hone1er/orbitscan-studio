@@ -36,6 +36,13 @@ from backend.recon_engine.stream_transport import (
     write_live_mesh_osmb,
     write_live_mesh_osmb_bytes,
 )
+from backend.recon_engine.sweep_beacon import (
+    SWEEP_BEACON_MAX_BUFFER,
+    SWEEP_BEACON_MAX_BYTES,
+    SweepBeaconListener,
+    SweepBeaconSample,
+    parse_sweep_beacon_datagram,
+)
 
 __all__ = [
     "CapturePrestageManager",
@@ -50,6 +57,10 @@ __all__ = [
     "RECON_PRESETS",
     "ReconPreset",
     "ReconTimings",
+    "SWEEP_BEACON_MAX_BUFFER",
+    "SWEEP_BEACON_MAX_BYTES",
+    "SweepBeaconListener",
+    "SweepBeaconSample",
     "build_live_mesh_response",
     "extract_calibrated_pose_for_hull",
     "get_host_resources",
@@ -57,6 +68,7 @@ __all__ = [
     "list_recon_presets",
     "load_live_mesh_osmb",
     "parse_engine_capabilities",
+    "parse_sweep_beacon_datagram",
     "recommended_live_hull_grid_res",
     "recommended_prestage_workers",
     "resolve_recon_preset",
