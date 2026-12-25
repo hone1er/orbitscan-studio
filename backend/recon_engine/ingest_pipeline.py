@@ -103,18 +103,19 @@ def stage_frame_for_recon(
         "has_lens": bool(lens_profile),
         "enhance_low_light": bool(enhance_low_light),
     }
-    sig_path = ensure_within_dir(stage_dir, stage_dir / ".stage_sig.json")
-    if sig_path.is_symlink():
-        sig_path.unlink(missing_ok=True)
+    raw_sig = stage_dir / ".stage_sig.json"
+    if raw_sig.is_symlink():
+        raw_sig.unlink(missing_ok=True)
         overwrite = True
-    elif sig_path.is_file():
+    sig_path = ensure_within_dir(stage_dir, raw_sig)
+    if not overwrite and sig_path.is_file():
         try:
             existing_sig = json.loads(sig_path.read_text(encoding="utf-8"))
         except Exception:
             existing_sig = None
         if existing_sig != stage_sig:
             overwrite = True
-    else:
+    elif not sig_path.is_file():
         overwrite = True
 
     if overwrite:

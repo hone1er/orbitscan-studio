@@ -248,3 +248,31 @@ def test_parse_engine_capabilities_recognizes_vision_masking_supported() -> None
     assert caps.abi == 2
     assert caps.vision_masking is True
     assert caps.hypermesh_metal_supported is True
+
+
+def test_stage_sig_symlink_inside_stage_dir_is_unlinked_without_clobbering_target(tmp_path: Path) -> None:
+    arr = np.full((240, 320, 3), 180, dtype=np.uint8)
+    src = tmp_path / "src_frame.jpg"
+    Image.fromarray(arr).save(src, format="JPEG", quality=95)
+
+    stage_dir = tmp_path / "recon_input"
+    stage_dir.mkdir(parents=True)
+    precious = stage_dir / "precious.jpg"
+    sentinel = b"SENTINEL_KEEP_UNTOUCHED"
+    precious.write_bytes(sentinel)
+
+    sig_link = stage_dir / ".stage_sig.json"
+    sig_link.symlink_to(precious)
+
+    stage_frame_for_recon(
+        src,
+        stage_dir,
+        lens_profile=None,
+        max_dim=0,
+        enhance_low_light=False,
+        frame_maybe_dim=False,
+    )
+
+    assert precious.read_bytes() == sentinel
+    assert sig_link.is_file() and not sig_link.is_symlink()
+    assert json.loads(sig_link.read_text(encoding="utf-8"))["max_dim"] == 0
