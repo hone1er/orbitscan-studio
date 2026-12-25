@@ -582,8 +582,13 @@ def test_hardware_gate_profiles_rackmac_16gb_and_m4_pro_24gb() -> None:
 
     m4 = gates.resolve_gate_profile("m4_pro_24gb")
     assert m4.name == "m4_pro_24gb"
-    assert m4.target_rss_mb == 6500.0
+    assert m4.target_rss_mb == 6656.0
     assert m4.hard_rss_mb == 8192.0
+    m4_dict = m4.to_dict()
+    assert m4_dict["ram_target_mb"] == 6656.0
+    assert m4_dict["ram_hard_ceiling_mb"] == 8192.0
+    assert m4_dict["target_rss_mb"] == 6656.0
+    assert m4_dict["hard_rss_mb"] == 8192.0
 
     # Auto-resolution picks based on host RAM tier and rejects unknown profile names
     assert gates.resolve_gate_profile(None, host_ram_gb=16.0).name == "rackmac_m1_pro_16gb"
@@ -618,7 +623,7 @@ def test_hardware_gate_profiles_rackmac_16gb_and_m4_pro_24gb() -> None:
         good_eval, wave="wave1", post_capture_to_stl_s=50.0, peak_rss_mb=6000.0, profile="m4_pro_24gb"
     )
     assert v_m4_ok.passed is True
-    assert v_m4_ok.metrics_summary["ram_target_mb"] == 6500.0
+    assert v_m4_ok.metrics_summary["ram_target_mb"] == 6656.0
     assert v_m4_ok.metrics_summary["ram_hard_ceiling_mb"] == 8192.0
 
 
@@ -646,5 +651,12 @@ def test_ci_esp32_native_tests_job_hygiene() -> None:
 
     runs_joined = "\n".join(str(s.get("run", "")) for s in esp_job["steps"])
     assert "g++" in runs_joined
+    for macro in (
+        "TEST_ASSERT_EQUAL_UINT8",
+        "TEST_ASSERT_EQUAL_UINT16",
+        "TEST_ASSERT_EQUAL_INT8",
+        "TEST_ASSERT_EQUAL_INT16",
+    ):
+        assert macro in runs_joined
     assert "platformio" not in runs_joined.lower().replace("platformio.ini", "")
 
