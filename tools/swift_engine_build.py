@@ -37,7 +37,8 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None  # type: ignore[assignment]
 
-ENGINE_ABI_VERSION = 1
+ENGINE_ABI_VERSION = 2
+SUPPORTED_ENGINE_ABIS = frozenset({1, 2})
 SOURCE_EXTENSIONS = (".swift", ".metal", ".h", ".c", ".cpp")
 GENERATED_SHADERS_REL = Path("Sources/OrbitScanEngine/ShaderSources.generated.swift")
 BINARY_REL = Path(".build/release/orbitscan-engine")
@@ -49,22 +50,61 @@ def engine_dir_for(repo_root: Path) -> Path:
     return repo_root / "swift-engine"
 
 
+def _is_safe_regular_file(path: Path, root_dir: Path) -> bool:
+    """Return True if `path` is a non-symlink regular file strictly inside `root_dir`."""
+    if _has_symlink_component(path, root_dir):
+        return False
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved.is_file() and resolved.is_relative_to(root_dir.resolve())
+
+
+def _safe_atomic_write_text(dest: Path, text: str, root_dir: Optional[Path] = None) -> None:
+    """Atomically write UTF-8 text to `dest`, refusing pre-existing symlinks on dest or tmp."""
+    if _has_symlink_component(dest, root_dir):
+        raise OSError(f"Refusing to write through symlink: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+    if tmp.is_symlink():
+        raise OSError(f"Refusing to write through symlink temp path: {tmp}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    if dest.is_symlink():
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise OSError(f"Refusing to replace symlink target: {dest}")
+    os.replace(tmp, dest)
+
+
 def collect_engine_source_files(engine_dir: Path) -> List[Path]:
-    """Return sorted source files that define the Swift/Metal engine build."""
+    """Return sorted non-symlink source files that define the Swift/Metal engine build."""
     files: List[Path] = []
     pkg = engine_dir / "Package.swift"
-    if pkg.is_file():
+    if _is_safe_regular_file(pkg, engine_dir):
         files.append(pkg)
 
     sources_dir = engine_dir / "Sources"
     generated_abs = (engine_dir / GENERATED_SHADERS_REL).resolve()
-    if sources_dir.is_dir():
+    if sources_dir.is_dir() and not _has_symlink_component(sources_dir, engine_dir):
         for path in sources_dir.rglob("*"):
-            if not path.is_file():
-                continue
             if path.name.startswith("."):
                 continue
             if path.suffix.lower() not in SOURCE_EXTENSIONS:
+                continue
+            if not _is_safe_regular_file(path, engine_dir):
                 continue
             if path.resolve() == generated_abs:
                 continue
@@ -109,14 +149,14 @@ def _swift_raw_multiline_literal(text: str) -> str:
 
 
 def collect_metal_shader_files(engine_dir: Path) -> List[Path]:
-    """Return sorted `.metal` shader files under `swift-engine/Sources`."""
+    """Return sorted non-symlink `.metal` shader files under `swift-engine/Sources`."""
     sources_dir = engine_dir / "Sources"
-    if not sources_dir.is_dir():
+    if not sources_dir.is_dir() or _has_symlink_component(sources_dir, engine_dir):
         return []
     found = [
         p
         for p in sources_dir.rglob("*.metal")
-        if p.is_file() and not p.name.startswith(".")
+        if not p.name.startswith(".") and _is_safe_regular_file(p, engine_dir)
     ]
     found.sort(key=lambda p: p.relative_to(engine_dir).as_posix())
     return found
@@ -169,16 +209,16 @@ def embed_metal_shaders(engine_dir: Path) -> Optional[Path]:
     )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    if _has_symlink_component(out_path, engine_dir):
+        raise OSError(f"Refusing to overwrite symlinked generated shader file: {out_path}")
     if not out_path.is_file() or out_path.read_text(encoding="utf-8") != body:
-        tmp = out_path.with_suffix(".swift.tmp")
-        tmp.write_text(body, encoding="utf-8")
-        os.replace(tmp, out_path)
+        _safe_atomic_write_text(out_path, body, root_dir=engine_dir)
     return out_path
 
 
 def read_build_sidecar(engine_dir: Path) -> Optional[Dict[str, Any]]:
     sidecar = engine_dir / SIDECAR_REL
-    if not sidecar.is_file():
+    if not _is_safe_regular_file(sidecar, engine_dir):
         return None
     try:
         data = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -196,7 +236,6 @@ def write_build_sidecar(
     abi: int = ENGINE_ABI_VERSION,
 ) -> Path:
     sidecar = engine_dir / SIDECAR_REL
-    sidecar.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "abi": int(abi),
         "source_hash": source_hash,
@@ -204,9 +243,7 @@ def write_build_sidecar(
         "swift_version": swift_version,
         "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    tmp = sidecar.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, sidecar)
+    _safe_atomic_write_text(sidecar, json.dumps(payload, indent=2, sort_keys=True) + "\n", root_dir=engine_dir)
     return sidecar
 
 
@@ -259,7 +296,7 @@ def parse_check_output(stdout: str, returncode: int) -> Dict[str, Any]:
     abi_int: Optional[int] = None
     if isinstance(abi_val, int) and not isinstance(abi_val, bool):
         abi_int = abi_val
-    abi_ok = True if abi_int is None else (abi_int == ENGINE_ABI_VERSION)
+    abi_ok = True if abi_int is None else (abi_int in SUPPORTED_ENGINE_ABIS)
 
     if "ok" in parsed:
         ok_flag = bool(parsed.get("ok"))
@@ -385,7 +422,7 @@ def verify_engine_binary(
         raw_abi = sidecar.get("abi") if sidecar else None
         if isinstance(raw_abi, int) and not isinstance(raw_abi, bool):
             sidecar_abi = raw_abi
-        if sidecar_abi != ENGINE_ABI_VERSION:
+        if sidecar_abi not in SUPPORTED_ENGINE_ABIS:
             reasons.append("abi_mismatch")
 
         if root_res is not None and sidecar is not None:
@@ -443,20 +480,26 @@ def inspect_engine_status(repo_root: Path, *, run_check: bool = False) -> Dict[s
     metal_files = [p.relative_to(engine_dir).as_posix() for p in collect_metal_shader_files(engine_dir)]
     source_hash = compute_source_tree_hash(engine_dir) if sources else ""
 
-    binary_exists = binary.is_file()
+    binary_symlink = _has_symlink_component(binary, engine_dir)
+    sidecar_symlink = _has_symlink_component(sidecar_path, engine_dir)
+    binary_exists = (not binary_symlink) and binary.is_file()
     binary_executable = binary_exists and os.access(binary, os.X_OK)
     binary_sha256 = compute_file_sha256(binary) if binary_exists else None
-    sidecar = read_build_sidecar(engine_dir)
+    sidecar = None if sidecar_symlink else read_build_sidecar(engine_dir)
 
     reasons: List[str] = []
     if not engine_dir.is_dir() or not sources:
         reasons.append("engine_sources_missing")
-    if not binary_exists:
+    if binary_symlink:
+        reasons.append("binary_symlink_rejected")
+    elif not binary_exists:
         reasons.append("binary_missing")
     elif not binary_executable:
         reasons.append("binary_not_executable")
 
-    if sidecar is None:
+    if sidecar_symlink:
+        reasons.append("sidecar_symlink_rejected")
+    elif sidecar is None:
         if binary_exists:
             reasons.append("sidecar_missing")
     else:
@@ -464,7 +507,7 @@ def inspect_engine_status(repo_root: Path, *, run_check: bool = False) -> Dict[s
             reasons.append("source_hash_mismatch")
         if binary_sha256 is not None and sidecar.get("binary_sha256") != binary_sha256:
             reasons.append("binary_hash_mismatch")
-        if sidecar.get("abi") != ENGINE_ABI_VERSION:
+        if sidecar.get("abi") not in SUPPORTED_ENGINE_ABIS:
             reasons.append("abi_mismatch")
 
     check_info: Optional[Dict[str, Any]] = None
@@ -521,7 +564,22 @@ def ensure_engine_built(
 
     lock_path = engine_dir / LOCK_REL
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_fh = lock_path.open("w", encoding="utf-8")
+    if _has_symlink_component(lock_path, engine_dir):
+        return {
+            "ok": False,
+            "action": "error",
+            "reason": "lock_symlink_rejected",
+        }
+    lock_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        lock_fd = os.open(lock_path, lock_flags, 0o600)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "action": "error",
+            "reason": f"lock_open_failed:{exc}",
+        }
+    lock_fh = os.fdopen(lock_fd, "w", encoding="utf-8")
     try:
         if fcntl is not None:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)

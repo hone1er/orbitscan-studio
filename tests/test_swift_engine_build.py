@@ -75,6 +75,16 @@ def test_tree_hash_detects_package_multifile_swift_and_metal_changes(tmp_path: P
     assert gen is not None and gen.is_file()
     assert seb.compute_source_tree_hash(eng) == h4
 
+    # 5. Symlinked .swift and .metal files are skipped by collectors
+    outside_swift = tmp_path / "external.swift"
+    outside_swift.write_text("let secret = 1\n", encoding="utf-8")
+    outside_metal = tmp_path / "external.metal"
+    outside_metal.write_text("kernel void secret() {}\n", encoding="utf-8")
+    (eng / "Sources" / "OrbitScanEngine" / "link.swift").symlink_to(outside_swift)
+    (eng / "Sources" / "OrbitScanEngine" / "Shaders" / "link.metal").symlink_to(outside_metal)
+    assert seb.compute_source_tree_hash(eng) == h4
+    assert all(p.name != "link.metal" for p in seb.collect_metal_shader_files(eng))
+
 
 def test_staleness_and_sidecar_mismatch_detection(tmp_path: Path) -> None:
     eng, bin_path = _make_fake_engine_repo(tmp_path)
@@ -131,16 +141,40 @@ def test_staleness_and_sidecar_mismatch_detection(tmp_path: Path) -> None:
     assert st_missing_sc["stale"] is True
     assert "sidecar_missing" in st_missing_sc["reasons"]
 
+    # Symlinked binary & symlinked sidecar are flagged stale in inspect_engine_status
+    outside = tmp_path / "ext_target"
+    outside.write_text("{}", encoding="utf-8")
+    bin_path.unlink()
+    bin_path.symlink_to(outside)
+    (eng / seb.SIDECAR_REL).symlink_to(outside)
+    st_sym = seb.inspect_engine_status(tmp_path)
+    assert st_sym["stale"] is True
+    assert "binary_symlink_rejected" in st_sym["reasons"]
+    assert "sidecar_symlink_rejected" in st_sym["reasons"]
+
 
 def test_verify_engine_binary_enforces_symlink_containment_and_sha256(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     eng, bin_path = _make_fake_engine_repo(repo)
 
-    # 1. Valid binary passes
+    # 1. Valid binary passes (both ABI v2 default and ABI v1 transition accepted)
+    assert seb.ENGINE_ABI_VERSION == 2
     res_ok = seb.verify_engine_binary(bin_path, repo_root=repo)
     assert res_ok["ok"] is True
     assert res_ok["reason"] is None
+    assert res_ok["abi"] == 2
     assert res_ok["source_stale"] is False
+
+    seb.write_build_sidecar(
+        eng,
+        source_hash=seb.compute_source_tree_hash(eng),
+        binary_sha256=seb.compute_file_sha256(bin_path),
+        swift_version="Apple Swift version 6.0",
+        abi=1,
+    )
+    res_v1 = seb.verify_engine_binary(bin_path, repo_root=repo)
+    assert res_v1["ok"] is True
+    assert res_v1["abi"] == 1
 
     # 2. Editing source sets source_stale=True while binary integrity itself stays ok
     (eng / "Sources" / "OrbitScanEngine" / "extra.swift").write_text("let x = 1\n", encoding="utf-8")
@@ -222,15 +256,19 @@ def test_clt_safe_metal_shader_embedding_handles_delimiters_and_cleanup(tmp_path
 
 
 def test_parse_check_output_handles_modern_abi_legacy_and_errors() -> None:
-    modern = seb.parse_check_output(
-        '{"ok": true, "abi": 1, "metal": true, "device": "Apple M1", "capabilities": ["realitykit", "metal_tsdf"]}\n',
+    modern_v2 = seb.parse_check_output(
+        '{"ok": true, "abi": 2, "metal": true, "device": "Apple M1", "capabilities": ["realitykit", "metal_tsdf"]}\n',
         0,
     )
-    assert modern["ok"] is True
-    assert modern["abi"] == 1
-    assert modern["abi_compatible"] is True
-    assert modern["metal"] is True
-    assert "metal_tsdf" in modern["capabilities"]
+    assert modern_v2["ok"] is True
+    assert modern_v2["abi"] == 2
+    assert modern_v2["abi_compatible"] is True
+    assert modern_v2["metal"] is True
+    assert "metal_tsdf" in modern_v2["capabilities"]
+
+    modern_v1 = seb.parse_check_output('{"ok": true, "abi": 1, "metal": true}\n', 0)
+    assert modern_v1["ok"] is True
+    assert modern_v1["abi_compatible"] is True
 
     bad_abi = seb.parse_check_output('{"ok": true, "abi": 42, "metal": true}\n', 0)
     assert bad_abi["ok"] is False
@@ -288,6 +326,11 @@ def test_packaging_reconciliation_launchd_and_ci_macos_job() -> None:
     jobs = ci["jobs"]
     assert "detect-swift-changes" in jobs
     assert "macos-swift-engine" in jobs
+    detect_steps = jobs["detect-swift-changes"]["steps"]
+    assert detect_steps[0]["with"]["fetch-depth"] == 0
+    assert "EVENT_NAME" in detect_steps[1]["env"]
+    assert "BASE_SHA" in detect_steps[1]["env"]
+    assert "${{" not in detect_steps[1]["run"]
     assert jobs["macos-swift-engine"]["runs-on"] == "macos-15"
     assert jobs["macos-swift-engine"]["needs"] == "detect-swift-changes"
     linux_blob = json.dumps(jobs["test-and-lint"])
