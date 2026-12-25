@@ -660,3 +660,118 @@ def test_ci_esp32_native_tests_job_hygiene() -> None:
         assert macro in runs_joined
     assert "platformio" not in runs_joined.lower().replace("platformio.ini", "")
 
+
+def test_deploy_rackmac_qa_flags_and_symlink_traversal_rejection(tmp_path: Path) -> None:
+    deploy_sh = REPO_ROOT / "tools" / "service" / "deploy_rackmac.sh"
+
+    # 1. --help documents --qa and --qa-session
+    help_proc = subprocess.run([str(deploy_sh), "--help"], capture_output=True, text=True, check=False)
+    assert help_proc.returncode == 0, help_proc.stderr
+    assert "--qa" in help_proc.stdout
+    assert "--qa-session" in help_proc.stdout
+
+    # Prepare a clean throwaway git repo for --dry-run testing
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=repo, check=True)
+    (repo / "README.md").write_text("# clean\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+    # 2. Valid regular session.json passes --dry-run --qa --qa-session without mutating the file
+    session_dir = tmp_path / "sample_session"
+    session_dir.mkdir()
+    session_file = session_dir / "session.json"
+    original_json = json.dumps({"id": "sample_session", "frames": [{"id": "f1", "analysis": {"verdict": "pass"}}]})
+    session_file.write_text(original_json, encoding="utf-8")
+
+    dry_ok = subprocess.run(
+        [
+            str(deploy_sh),
+            "--repo-dir",
+            str(repo),
+            "--port",
+            "59992",
+            "--dry-run",
+            "--qa",
+            "--qa-session",
+            str(session_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_ok.returncode == 0, dry_ok.stderr
+    assert "rackmac_m1_pro_16gb" in dry_ok.stdout
+    assert "4608/5632 MiB" in dry_ok.stdout
+    assert session_file.read_text(encoding="utf-8") == original_json
+
+    # 3. Path traversal in --qa-session is rejected
+    bad_trav = subprocess.run(
+        [
+            str(deploy_sh),
+            "--repo-dir",
+            str(repo),
+            "--port",
+            "59992",
+            "--dry-run",
+            "--qa-session",
+            str(session_dir / ".." / "sample_session" / "session.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_trav.returncode == 2
+    assert "traversal" in bad_trav.stderr.lower()
+
+    # 4. Symlinked session.json is rejected
+    sym_file = tmp_path / "linked_session.json"
+    sym_file.symlink_to(session_file)
+    bad_sym = subprocess.run(
+        [
+            str(deploy_sh),
+            "--repo-dir",
+            str(repo),
+            "--port",
+            "59992",
+            "--dry-run",
+            "--qa-session",
+            str(sym_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_sym.returncode == 2
+    assert "symlink" in bad_sym.stderr.lower()
+
+    # 5. Symlinked parent directory is rejected
+    sym_dir = tmp_path / "linked_dir"
+    sym_dir.symlink_to(session_dir)
+    bad_parent = subprocess.run(
+        [
+            str(deploy_sh),
+            "--repo-dir",
+            str(repo),
+            "--port",
+            "59992",
+            "--dry-run",
+            "--qa-session",
+            str(sym_dir / "session.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_parent.returncode == 2
+    assert "symlink" in bad_parent.stderr.lower()
+
+    # 6. Script references audit_real_scan_session_retention and rackmac_m1_pro_16gb
+    text = deploy_sh.read_text(encoding="utf-8")
+    assert "audit_real_scan_session_retention" in text
+    assert 'resolve_gate_profile("rackmac_m1_pro_16gb")' in text
+
+

@@ -11,6 +11,8 @@ SKIP_DRAIN_CHECK=0
 TARGET_SHA=""
 DRY_RUN=0
 LABEL_OVERRIDE=""
+RUN_QA=0
+QA_SESSION=""
 
 usage() {
   cat <<'EOF'
@@ -26,6 +28,8 @@ Options:
   --force                Allow restart even if drain-status reports active jobs
   --skip-drain-check     Skip drain-status check (requires --force)
   --label <label>        Override macOS LaunchAgent label
+  --qa                   Run strictly read-only post-deploy QA (RAM headroom vs rackmac_m1_pro_16gb + optional session audit)
+  --qa-session <path>    Path to a saved session.json (or session dir) for read-only retention audit (implies --qa)
   --dry-run              Validate repo/environment and print planned steps without changes
   -h, --help             Show this help message
 EOF
@@ -58,6 +62,15 @@ while [[ $# -gt 0 ]]; do
       LABEL_OVERRIDE="${2:?--label requires a value}"
       shift 2
       ;;
+    --qa)
+      RUN_QA=1
+      shift
+      ;;
+    --qa-session)
+      QA_SESSION="${2:?--qa-session requires a value}"
+      RUN_QA=1
+      shift 2
+      ;;
     --dry-run)
       DRY_RUN=1
       shift
@@ -87,6 +100,51 @@ fi
 if [[ ! -d "${REPO_DIR}" ]]; then
   echo "ERROR: Repository directory does not exist: ${REPO_DIR}" >&2
   exit 1
+fi
+
+validate_qa_session_path() {
+  local raw="$1"
+  [[ -n "${raw}" ]] || return 0
+  case "/${raw}/" in
+    *"/../"*|*"/./"*)
+      echo "ERROR: --qa-session rejects path traversal segments: ${raw}" >&2
+      return 1
+      ;;
+  esac
+  python3 - "${raw}" <<'PY'
+import sys
+from pathlib import Path
+
+raw = sys.argv[1]
+if "\x00" in raw:
+    print("ERROR: --qa-session rejects null bytes.", file=sys.stderr)
+    sys.exit(1)
+p = Path(raw)
+if ".." in p.parts:
+    print(f"ERROR: --qa-session rejects traversal segment: {raw}", file=sys.stderr)
+    sys.exit(1)
+if p.is_symlink():
+    print(f"ERROR: --qa-session rejects symlink target: {p}", file=sys.stderr)
+    sys.exit(1)
+for parent in p.parents:
+    if parent.is_symlink() and str(parent) not in ("/var", "/tmp", "/etc"):
+        print(f"ERROR: --qa-session rejects symlinked parent directory: {parent}", file=sys.stderr)
+        sys.exit(1)
+if not p.exists():
+    print(f"ERROR: --qa-session path does not exist: {p}", file=sys.stderr)
+    sys.exit(1)
+target = (p / "session.json") if p.is_dir() else p
+if target.is_symlink():
+    print(f"ERROR: --qa-session rejects symlinked session.json: {target}", file=sys.stderr)
+    sys.exit(1)
+if not target.is_file():
+    print(f"ERROR: --qa-session must point to a regular session.json file or directory containing one: {target}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+if [[ -n "${QA_SESSION}" ]]; then
+  validate_qa_session_path "${QA_SESSION}" || exit 2
 fi
 
 REPO_DIR="$(cd "${REPO_DIR}" && pwd)"
@@ -537,6 +595,83 @@ PY
   fi
 }
 
+run_readonly_post_deploy_qa() {
+  local live_pid="${1:-}"
+  local py_bin="${REPO_DIR}/.venv/bin/python"
+  if [[ ! -x "${py_bin}" ]]; then
+    py_bin="$(command -v python3 || true)"
+  fi
+  if [[ -z "${py_bin}" ]]; then
+    echo "ERROR: Python interpreter not found for --qa verification." >&2
+    return 1
+  fi
+  if [[ -n "${QA_SESSION}" ]]; then
+    validate_qa_session_path "${QA_SESSION}" || return 1
+  fi
+
+  local live_rss_mb=""
+  if [[ -n "${live_pid}" ]]; then
+    local rss_kb
+    rss_kb="$(ps -o rss= -p "${live_pid}" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "${rss_kb}" =~ ^[0-9]+$ ]]; then
+      live_rss_mb="$(python3 -c "print(round(${rss_kb} / 1024.0, 2))")"
+    fi
+  fi
+
+  PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
+    "${py_bin}" - "${QA_SESSION}" "${live_rss_mb}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from tools.hypermesh_benchmark.gates import collect_host_resource_headroom, resolve_gate_profile
+
+qa_session_raw = sys.argv[1].strip()
+live_rss_raw = sys.argv[2].strip()
+
+profile = resolve_gate_profile("rackmac_m1_pro_16gb")
+headroom = collect_host_resource_headroom(host_ram_gb=profile.host_ram_gb)
+
+qa_summary = {
+    "profile": profile.name,
+    "ram_target_mb": profile.target_rss_mb,
+    "ram_hard_ceiling_mb": profile.hard_rss_mb,
+    "host_headroom": headroom,
+    "live_server_rss_mb": float(live_rss_raw) if live_rss_raw else None,
+    "session_audit": None,
+}
+
+failures = []
+if live_rss_raw:
+    rss_mb = float(live_rss_raw)
+    if rss_mb > profile.hard_rss_mb:
+        failures.append(
+            f"Live server RSS {rss_mb:.1f} MiB exceeds rackmac_m1_pro_16gb hard ceiling {profile.hard_rss_mb:.1f} MiB"
+        )
+    elif rss_mb > profile.target_rss_mb:
+        print(
+            f"WARNING: Live server RSS {rss_mb:.1f} MiB exceeds rackmac_m1_pro_16gb target {profile.target_rss_mb:.1f} MiB.",
+            file=sys.stderr,
+        )
+
+if qa_session_raw:
+    from tools.hypermesh_benchmark.real_scan_qa import audit_real_scan_session_retention
+
+    p = Path(qa_session_raw)
+    session_json = (p / "session.json") if p.is_dir() else p
+    audit = audit_real_scan_session_retention(session_json)
+    qa_summary["session_audit"] = audit
+    if not audit.get("passed", False):
+        failures.extend(audit.get("failures") or ["real_scan_session_retention_failed"])
+
+print("Post-deploy read-only QA: " + json.dumps(qa_summary, sort_keys=True))
+if failures:
+    for f in failures:
+        print(f"ERROR: Post-deploy QA failed: {f}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
 # --- Preflight ---
 DIRTY_STATUS="$(git -C "${REPO_DIR}" status --porcelain)"
 OLD_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
@@ -564,7 +699,10 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   else
     echo "[DRY-RUN] Planned git step: fetch origin + merge --ff-only"
   fi
-  echo "[DRY-RUN] Planned steps: sync deps -> rebuild swift-engine if stale -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, /api/ops/drain-status, /api/recon/presets (200|401), ABI v2 Metal smoke gate, Bonjour -> rollback to ${OLD_SHA} on failure."
+  if [[ "${RUN_QA}" -eq 1 ]]; then
+    echo "[DRY-RUN] Post-deploy QA: enabled (strictly read-only rackmac_m1_pro_16gb 4608/5632 MiB RAM check; session: ${QA_SESSION:-none})"
+  fi
+  echo "[DRY-RUN] Planned steps: sync deps -> rebuild swift-engine if stale -> stop listener/LaunchAgent -> start -> verify /api/health, /api/config/public, /api/ops/drain-status, /api/recon/presets (200|401), ABI v2 Metal smoke gate, Bonjour${RUN_QA:+ -> read-only --qa gate} -> rollback to ${OLD_SHA} on failure."
   exit 0
 fi
 
@@ -622,6 +760,9 @@ rebuild_swift_engine_if_stale
 stop_running_service
 start_service
 verify_live_service "${OLD_PID}"
+if [[ "${RUN_QA}" -eq 1 ]]; then
+  run_readonly_post_deploy_qa "$(listener_pid)"
+fi
 
 trap cleanup_tmp EXIT
 echo "Deploy succeeded: ${OLD_SHA} -> ${NEW_SHA}."
