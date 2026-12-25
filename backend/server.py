@@ -8169,7 +8169,7 @@ def _build_and_write_hypermesh_poses_manifest(
     lens_profile: Optional[Dict[str, Any]] = None,
 ) -> Path:
     """Lazy-import `backend.hypermesh_poses.build_hypermesh_poses_manifest` and write `rig_poses.json` inside `stage_dir`."""
-    from backend import hypermesh_poses  # type: ignore[import-not-found]
+    hypermesh_poses = importlib.import_module("backend.hypermesh_poses")
 
     builder = getattr(hypermesh_poses, "build_hypermesh_poses_manifest", None)
     if builder is None:
