@@ -256,6 +256,23 @@ def test_execute_cad_script_solidcraft_blocks_traversal_before_spawn(
     assert called is False
 
 
+def test_execute_cad_script_solidcraft_rejects_symlinked_model_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outside = tmp_path / "outside_target.json"
+    outside.write_text("do-not-overwrite", encoding="utf-8")
+    work_dir = tmp_path / "sc_sym_src"
+    work_dir.mkdir()
+    (work_dir / "model_solidcraft.json").symlink_to(outside)
+
+    monkeypatch.setattr(cad_adapters, "_find_solidcraft_bin", lambda: "/usr/local/bin/solidcraft-cli")
+    recipe = json.dumps({"commands": [{"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10}}]})
+    with pytest.raises(ValueError, match="symlinked model_solidcraft.json"):
+        cad_adapters.execute_cad_script("solidcraft", recipe, work_dir)
+    assert outside.read_text(encoding="utf-8") == "do-not-overwrite"
+
+
 # ---------------------------------------------------------------------------
 # 3. describe_solidcraft_command regex allowlist & CLI dispatch
 # ---------------------------------------------------------------------------
@@ -265,6 +282,9 @@ def test_execute_cad_script_solidcraft_blocks_traversal_before_spawn(
     "bad_id",
     [
         "",
+        "--help",
+        "-v",
+        ".hidden",
         "Solid.Box",
         "solid.box --help",
         "solid.box;id",

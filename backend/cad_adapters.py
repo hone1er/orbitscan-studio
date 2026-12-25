@@ -806,7 +806,7 @@ def _make_rlimit_preexec(cpu_limit_s: int):
 
 
 _SC_PATH_KEYS = frozenset({"path", "file", "filename", "in", "out", "input", "output"})
-_SC_COMMAND_ID_RE = re.compile(r"\A[a-z0-9._-]{1,64}\Z")
+_SC_COMMAND_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
 
 
 def _validate_sc_rel_path(raw_path: str, work_dir: Path) -> Path:
@@ -1158,7 +1158,10 @@ def execute_cad_script(
         if not isinstance(parsed_recipe, (list, dict)):
             raise ValueError("SolidCraft CLI recipe must be a JSON object or command list.")
         _check_sc_obj(parsed_recipe, work_dir)
-        src_path = (work_dir / "model_solidcraft.json").resolve()
+        raw_src_path = work_dir / "model_solidcraft.json"
+        if raw_src_path.is_symlink():
+            raise ValueError("Refusing to overwrite symlinked model_solidcraft.json.")
+        src_path = ensure_within_dir(work_dir, raw_src_path)
         src_path.write_text(json.dumps(parsed_recipe, indent=2), encoding="utf-8")
         out_3mf = (work_dir / "rebuilt_cad_mm.3mf").resolve()
         out_step = (work_dir / "rebuilt_cad_mm.step").resolve()
