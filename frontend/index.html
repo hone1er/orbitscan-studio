@@ -861,6 +861,15 @@
     .manual-arm-paused-guidance { font-size: 12px; color: var(--text); line-height: 1.4; }
     .manual-arm-paused-tip { font-size: 11px; color: var(--muted); line-height: 1.35; }
     .manual-arm-min-note { font-size: 11px; color: #fcd34d; line-height: 1.35; }
+    .cleanup-scan-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin: 0 0 10px; padding: 9px 11px; border-radius: 10px;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.10), rgba(16, 185, 129, 0.08));
+      border: 1px solid rgba(34, 211, 238, 0.35);
+    }
+    .cleanup-scan-banner[hidden] { display: none; }
+    .cleanup-scan-summary { font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    .cleanup-scan-hint { font-size: 11px; color: var(--muted); line-height: 1.35; }
     .hero-manual-cluster {
       display: none; align-items: center; gap: 7px; flex-wrap: wrap;
       padding: 5px 8px; border-radius: 11px;
@@ -2085,6 +2094,7 @@
                 Auto-build calibrated STL when done
               </label>
               <button class="emerald" id="btnAutoScanRecord">● Record Full 360° Auto-Scan</button>
+              <button type="button" class="primary sm" id="btnSideCleanupScan" style="display:none;">🎯 Run Clean-Up Scan</button>
               <div id="manualArmSidePanel" class="manual-arm-paused-card" role="region" aria-label="Manual Arm Next Ring Controls">
                 <div id="manualArmSideTitle" class="manual-arm-paused-title">Ring 1 Complete — Move Arm</div>
                 <div id="manualArmSideSummary" class="manual-arm-paused-summary">1 ring done · 0 photos saved</div>
@@ -2296,6 +2306,16 @@
                   <button type="button" id="btnClearFramesCancel" class="sm ghost">Cancel</button>
                   <button type="button" id="btnClearFramesConfirm" class="sm danger">Clear All</button>
                 </span>
+              </div>
+            </div>
+            <div id="cleanupScanBanner" class="cleanup-scan-banner" role="region" aria-label="Clean-Up Scan" hidden>
+              <div style="display:flex;flex-direction:column;gap:2px;min-width:180px;flex:1;">
+                <div id="cleanupScanSummary" class="cleanup-scan-summary"></div>
+                <div id="cleanupScanHint" class="cleanup-scan-hint"></div>
+              </div>
+              <div class="row-auto" style="gap:6px;">
+                <button type="button" id="btnRunCleanupScan" class="primary sm">🎯 Run Clean-Up Scan</button>
+                <button type="button" id="btnDismissCleanup" class="ghost sm">Dismiss</button>
               </div>
             </div>
             <div id="filmstrip" class="filmstrip"></div>

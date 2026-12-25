@@ -2542,6 +2542,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       btnClean.style.display = rejected > 0 ? "inline-block" : "none";
       btnClean.textContent = `Clean ${rejected} Blurry`;
       syncClearAllFrames();
+      renderCleanupScanControls(s, lastRigSnapshot, lastAutoScanState);
 
       if (!filmstrip.dataset.delWired) {
         filmstrip.dataset.delWired = "1";
@@ -3217,6 +3218,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       const isManualScan = Boolean(st && st.manual_arm);
       autoScanRunning = isRunning;
       syncClearAllFrames();
+      renderCleanupScanControls(currentSession, effRig, effScan);
 
       const titleEl = document.getElementById("autoScanTitle");
       const msgEl = document.getElementById("autoScanMsg");
@@ -3760,13 +3762,159 @@ import { createGuidesHubController } from "./guides_hub.js";
 
     document.getElementById("btnCleanBlurry").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Cleaning…", async () => {
       if (!currentSession) return;
-      const bad = (currentSession.frames || []).filter(f => f.analysis?.verdict === "reject");
-      for (const f of bad) {
-        await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/frames/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/frames/clean-blurry`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Could not clean blurry frames", err.detail || res.statusText, "error");
+        return;
       }
-      showToast("Blurry frames removed", `Deleted ${bad.length} rejected frame(s).`, "ok");
+      const out = await res.json();
+      const deleted = Number(out.deleted) || 0;
+      const tracked = Number(out.tracked_poses) || 0;
+      const totalQueued = Array.isArray(out.cleanup_targets) ? out.cleanup_targets.length : tracked;
+      if (totalQueued > 0) {
+        showToast(
+          `Cleaned ${deleted} blurry frame${deleted === 1 ? "" : "s"}`,
+          `${tracked} angle${tracked === 1 ? "" : "s"} saved — tap Run Clean-Up Scan to re-shoot those spots.`,
+          "ok",
+          6000,
+        );
+      } else {
+        showToast("Blurry frames removed", `Deleted ${deleted} rejected frame(s).`, "ok");
+      }
       await refreshProject();
     }));
+
+    function formatCleanupTargetsByRing(targets) {
+      const counts = new Map();
+      for (const t of targets) {
+        const arm = Math.round(Number(t.arm_deg));
+        if (!Number.isFinite(arm)) continue;
+        counts.set(arm, (counts.get(arm) || 0) + 1);
+      }
+      return [...counts.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([arm, n]) => `${arm}° ×${n}`)
+        .join(" · ");
+    }
+
+    function renderCleanupScanControls(session, rig, autoScan) {
+      const banner = document.getElementById("cleanupScanBanner");
+      const summaryEl = document.getElementById("cleanupScanSummary");
+      const hintEl = document.getElementById("cleanupScanHint");
+      const runBtn = document.getElementById("btnRunCleanupScan");
+      const dismissBtn = document.getElementById("btnDismissCleanup");
+      const sideBtn = document.getElementById("btnSideCleanupScan");
+      if (!banner || !summaryEl || !hintEl || !runBtn || !dismissBtn || !sideBtn) return;
+
+      const targets = Array.isArray(session?.cleanup_targets) ? session.cleanup_targets : [];
+      const isCleanupRunning = Boolean(autoScan && autoScan.is_cleanup && autoScan.status === "running");
+      const otherScanActive = Boolean(
+        autoScan && !autoScan.is_cleanup && (autoScan.status === "running" || autoScan.status === "waiting_for_arm")
+      );
+      const rigOnline = Boolean(rig?.connected);
+
+      if (!session || (targets.length === 0 && !isCleanupRunning)) {
+        banner.hidden = true;
+        sideBtn.style.display = "none";
+        return;
+      }
+
+      banner.hidden = false;
+      sideBtn.style.display = "inline-flex";
+      const breakdown = formatCleanupTargetsByRing(targets);
+
+      if (isCleanupRunning) {
+        const done = Number(autoScan.completed_shots) || 0;
+        const total = Number(autoScan.total_shots) || targets.length;
+        summaryEl.textContent = `Clean-Up Scan running (${done}/${total})`;
+        hintEl.textContent = autoScan.message || "Settling longer and retrying blurry angles automatically…";
+        runBtn.textContent = `■ Stop Clean-Up (${done}/${total})`;
+        runBtn.className = "danger sm";
+        runBtn.disabled = false;
+        dismissBtn.hidden = true;
+        sideBtn.textContent = `■ Stop Clean-Up (${done}/${total})`;
+        sideBtn.className = "danger sm";
+        sideBtn.disabled = false;
+        return;
+      }
+
+      const n = targets.length;
+      summaryEl.textContent = `${n} blurry spot${n === 1 ? "" : "s"} ready to re-shoot${breakdown ? ` (${breakdown})` : ""}`;
+      if (!rigOnline) {
+        hintEl.textContent = "Connect the ESP32 rig to run a Clean-Up Scan for these saved angles.";
+      } else if (otherScanActive) {
+        hintEl.textContent = "Stop or finish the active scan before running Clean-Up Scan.";
+      } else if (rigArmMode === "manual") {
+        hintEl.textContent = "Manual Arm mode: shoots one ring at a time with 500 ms settle + up to 2 sharpness retries.";
+      } else {
+        hintEl.textContent = "Re-visits only these angles (500 ms settle + up to 2 automatic sharpness retries).";
+      }
+      runBtn.textContent = `🎯 Run Clean-Up Scan (${n})`;
+      runBtn.className = "primary sm";
+      runBtn.disabled = !rigOnline || otherScanActive;
+      dismissBtn.hidden = false;
+      sideBtn.textContent = `🎯 Clean-Up Scan (${n})`;
+      sideBtn.className = "primary sm";
+      sideBtn.disabled = !rigOnline || otherScanActive;
+    }
+
+    async function runCleanupScan() {
+      if (!currentSession) return;
+      if (lastAutoScanState?.is_cleanup && lastAutoScanState.status === "running") {
+        await stopMotorizedAutoScan();
+        return;
+      }
+      rigArmMode = (localStorage.getItem("orbitscan_rig_arm_mode") === "manual") ? "manual" : "auto";
+      const manualMode = rigArmMode === "manual";
+      const hasPhoneConnected = Boolean(
+        lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)
+      );
+      const isSimDryRun = Boolean(lastRigSnapshot?.is_simulated && !hasPhoneConnected);
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/cleanup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          manual_arm: manualMode,
+          settle_ms: isSimDryRun ? 50 : 500,
+          max_retries: 2,
+          dry_run: isSimDryRun,
+          auto_reconstruct: false,
+          auto_connect_rig: true,
+          detail: document.getElementById("reconDetail").value,
+          cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Clean-Up Scan could not start", err.detail || res.statusText, "error");
+        return;
+      }
+      renderRigState(null, await res.json());
+      showToast(
+        "Clean-Up Scan Started",
+        isSimDryRun
+          ? "Testing motion across saved blurry positions (dry-run)."
+          : "Re-visiting blurry spots with calmer settling and automatic sharpness retries.",
+        "ok",
+      );
+    }
+
+    document.getElementById("btnRunCleanupScan")?.addEventListener("click", () => runCleanupScan());
+    document.getElementById("btnSideCleanupScan")?.addEventListener("click", () => runCleanupScan());
+    document.getElementById("btnDismissCleanup")?.addEventListener("click", async () => {
+      if (!currentSession) return;
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/cleanup-targets`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        showToast("Could not dismiss clean-up targets", `HTTP ${res.status}`, "error");
+        return;
+      }
+      await refreshProject();
+    });
 
     // Drag & Drop 48MP Photos on Filmstrip
     const fpPanel = document.getElementById("filmstripPanel");

@@ -849,3 +849,232 @@ def test_full_auto_multi_ring_continuous_rotation_without_unwinding(
     assert "if (currentSession) currentSession.connected_devices = Array.isArray(devices) ? devices : [];" in app_js
     assert 'if (e.key === "orbitscan_rig_arm_mode")' in app_js
     assert 'window.addEventListener("storage"' in app_js
+
+
+def test_clean_blurry_tracks_poses_and_cleanup_scan_recaptures_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cleaning blurry shots tracks deduped rig poses, and Clean-Up Scan re-shoots only those angles with retries."""
+    from backend.auth_matrix import audit_app_route_coverage
+
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    reg_count, missing, orphans = audit_app_route_coverage(app)
+    assert reg_count > 130
+    assert missing == [], f"Missing auth policies: {missing}"
+    assert orphans == [], f"Orphan auth policies: {orphans}"
+
+    rig = hub.rig
+    monkeypatch.setattr(rig, "connected", True)
+    monkeypatch.setattr(rig, "is_simulated", False)
+    monkeypatch.setattr(rig, "elev_mode", "stepper")
+    monkeypatch.setattr(rig, "rig_profile", "xl_450")
+    monkeypatch.setattr(rig, "arm_homed", True)
+    monkeypatch.setattr(rig, "turntable_deg", 720.0)
+    monkeypatch.setattr(rig, "arm_deg", 20.0)
+    monkeypatch.setattr(rig, "_stop_requested", False)
+
+    tt_moves: List[float] = []
+    arm_moves: List[float] = []
+    home_calls: List[int] = []
+    fired_poses: List[tuple[float, float, str]] = []
+    retake_attempts_by_pose: Dict[tuple[float, float], int] = {}
+
+    async def _esp32_like_move(turntable_deg: float | None = None, arm_deg: float | None = None) -> Dict[str, Any]:
+        if arm_deg is not None:
+            rig.arm_deg = float(arm_deg)
+            arm_moves.append(float(arm_deg))
+        if turntable_deg is not None:
+            rig.turntable_deg = float(turntable_deg)
+            tt_moves.append(float(turntable_deg))
+        return rig.status_dict()
+
+    async def _esp32_like_home() -> Dict[str, Any]:
+        rem = rig.turntable_deg % 360.0
+        if rem > 180.0:
+            rem -= 360.0
+        elif rem < -180.0:
+            rem += 360.0
+        rig.turntable_deg = round(rig.turntable_deg - rem, 2)
+        rig.arm_deg = 20.0
+        rig.arm_homed = True
+        home_calls.append(len(tt_moves))
+        return rig.status_dict()
+
+    monkeypatch.setattr(rig, "move", _esp32_like_move)
+    monkeypatch.setattr(rig, "home", _esp32_like_home)
+    monkeypatch.setattr(
+        hub,
+        "connected_devices",
+        lambda _sid: [{"client_id": "phone-1", "role": "single", "ready": True}],
+    )
+
+    orig_broadcast = hub.broadcast
+
+    async def _fake_phone_broadcast(session_id: str, payload: Dict[str, Any], roles: Any = None) -> None:
+        if payload.get("type") == "fire_shutter":
+            pid = str(payload["pair_id"])
+            pose = hub.shot_rig_poses.get((session_id, pid)) or {}
+            key = (round(float(pose.get("arm_deg", rig.arm_deg)), 1), round(float(pose.get("turntable_deg", rig.turntable_deg % 360.0)), 1))
+            fired_poses.append((key[0], key[1], pid))
+            n = retake_attempts_by_pose.get(key, 0) + 1
+            retake_attempts_by_pose[key] = n
+            # Simulate attempt 1 at (15.0, 20.0) coming back blurry, attempt 2 coming back sharp!
+            verdict = "reject" if (key == (15.0, 20.0) and n == 1) else "pass"
+            frame_id = f"f_cu_{pid}_{n}"
+            fname = f"{pid}.jpg"
+            sdir = tmp_path / session_id
+            (sdir / "frames" / fname).write_bytes(b"\xff\xd8\xff\xd9")
+            (sdir / "thumbs" / fname).write_bytes(b"\xff\xd8\xff\xd9")
+            rec_obj = {
+                "id": frame_id,
+                "filename": fname,
+                "pair_id": pid,
+                "analysis": {"verdict": verdict, "quality": {"sharpness": 12.0 if verdict == "reject" else 88.0}},
+                "rig_pose": {"arm_deg": key[0], "turntable_deg": key[1], "from_autoscan": True, "from_cleanup": True},
+            }
+            async with hub.session_lock(session_id):
+                d = server._load_session(session_id)
+                d["frames"].append(rec_obj)
+                d["coverage"] = server.compute_coverage_radar(d["frames"])
+                server._save_session(session_id, d)
+            waiter = hub.upload_waiters.get((session_id, pid))
+            if waiter is not None:
+                ev, rec = waiter
+                rec.append(rec_obj)
+                ev.set()
+            return
+        await orig_broadcast(session_id, payload, roles=roles)
+
+    monkeypatch.setattr(hub, "broadcast", _fake_phone_broadcast)
+
+    with TestClient(app) as client:
+        sid = client.post("/api/sessions", json={"name": "Cleanup Scan Test"}).json()["id"]
+        sdir = tmp_path / sid
+        try:
+            # Seed frames: 1 sharp, 3 distinct blurry rig poses, 1 dup-angle blurry pose, 1 handheld blurry (no rig_pose)
+            seed_frames = [
+                ("f_sharp", "auto_r1_001.jpg", "pass", {"arm_deg": 15.0, "turntable_deg": 0.0, "from_autoscan": True}, "auto_r1_001"),
+                ("f_b1", "auto_r1_002.jpg", "reject", {"arm_deg": 15.0, "turntable_deg": 20.0, "from_autoscan": True}, "auto_r1_002"),
+                ("f_b1_dup", "auto_r1_003.jpg", "reject", {"arm_deg": 15.4, "turntable_deg": 21.0, "from_autoscan": True}, "auto_r1_003"),
+                ("f_b2", "auto_r1_010.jpg", "reject", {"arm_deg": 15.0, "turntable_deg": 180.0, "from_autoscan": True}, "auto_r1_010"),
+                ("f_b3", "auto_r3_040.jpg", "reject", {"arm_deg": 46.0, "turntable_deg": 100.0, "from_autoscan": True}, "auto_r3_040"),
+                ("f_hh", "handheld_01.jpg", "reject", None, None),
+            ]
+            d = server._load_session(sid)
+            for fid, fname, verdict, rp, pid in seed_frames:
+                (sdir / "frames" / fname).write_bytes(b"img")
+                (sdir / "thumbs" / (Path(fname).stem + ".jpg")).write_bytes(b"th")
+                rec: Dict[str, Any] = {
+                    "id": fid,
+                    "filename": fname,
+                    "pair_id": pid,
+                    "analysis": {"verdict": verdict, "quality": {"sharpness": 10.0 if verdict == "reject" else 80.0}, "warnings": ["Image is blurry"] if verdict == "reject" else []},
+                }
+                if rp is not None:
+                    rec["rig_pose"] = rp
+                d["frames"].append(rec)
+            server._save_session(sid, d)
+
+            # 1. Clean blurry atomically -> deletes 5 blurry frames, keeps 1 sharp, queues 3 deduped rig poses
+            clean_res = client.post(f"/api/sessions/{sid}/frames/clean-blurry")
+            assert clean_res.status_code == 200
+            clean_body = clean_res.json()
+            assert clean_body["deleted"] == 5
+            assert clean_body["remaining"] == 1
+            assert clean_body["untracked_no_pose"] == 1
+            assert len(clean_body["cleanup_targets"]) == 3
+            assert not (sdir / "frames" / "auto_r1_002.jpg").exists()
+            assert (sdir / "frames" / "auto_r1_001.jpg").exists()
+
+            sess_body = client.get(f"/api/sessions/{sid}").json()
+            assert len(sess_body["cleanup_targets"]) == 3
+
+            # 2. Single blurry frame delete also records its rig_pose into cleanup_targets
+            d = server._load_session(sid)
+            (sdir / "frames" / "single_bad.jpg").write_bytes(b"img")
+            (sdir / "thumbs" / "single_bad.jpg").write_bytes(b"th")
+            d["frames"].append({
+                "id": "f_single_bad",
+                "filename": "single_bad.jpg",
+                "pair_id": "auto_r4_099",
+                "analysis": {"verdict": "reject", "quality": {"sharpness": 9.0}},
+                "rig_pose": {"arm_deg": 62.0, "turntable_deg": 240.0, "from_autoscan": True},
+            })
+            server._save_session(sid, d)
+            assert client.delete(f"/api/sessions/{sid}/frames/f_single_bad").status_code == 200
+            assert len(client.get(f"/api/sessions/{sid}").json()["cleanup_targets"]) == 4
+
+            # Remove the extra 62° target so we test exact 3-spot run below
+            d = server._load_session(sid)
+            d["cleanup_targets"] = [t for t in d["cleanup_targets"] if float(t["arm_deg"]) < 60.0]
+            server._save_session(sid, d)
+
+            # 3. Full Auto Clean-Up Scan from turntable_deg=720° (no unwind, no pre-home, automatic retry on blurry retake)
+            r_cu = client.post(
+                f"/api/sessions/{sid}/auto-scan/cleanup",
+                json={"manual_arm": False, "settle_ms": 0, "max_retries": 2, "upload_timeout_s": 2.0, "auto_reconstruct": False},
+            )
+            assert r_cu.status_code == 200
+            final_cu = None
+            for _ in range(80):
+                st = client.get(f"/api/sessions/{sid}").json()
+                final_cu = st.get("auto_scan")
+                if final_cu and final_cu["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+
+            assert final_cu is not None and final_cu["status"] == "completed"
+            assert final_cu["cleanup_resolved"] == 3
+            assert final_cu["cleanup_remaining"] == 0
+            assert final_cu["captured_photos"] == 3
+            assert home_calls == [3]  # NOT called before Ring 1; only once at end
+            assert arm_moves == [15.0, 46.0]
+            assert all(a >= 720.0 for a in tt_moves), f"Unexpected backward unwind: {tt_moves}"
+            assert retake_attempts_by_pose[(15.0, 20.0)] == 2  # retried once after blurry retake
+            after_frames = server._load_session(sid)["frames"]
+            # Original 1 sharp + 3 recaptured sharp (failed blurry retake at 15°/20° auto-removed!)
+            assert len(after_frames) == 4
+            assert all((f.get("analysis") or {}).get("verdict") != "reject" for f in after_frames)
+            assert client.get(f"/api/sessions/{sid}").json()["cleanup_targets"] == []
+
+            # 4. Manual Arm Clean-Up Scan on unhomed XL stepper: NEVER calls home() or moves arm_deg, only shoots 1st ring
+            d = server._load_session(sid)
+            d["cleanup_targets"] = [
+                {"id": "cu_m1", "arm_deg": 18.0, "turntable_deg": 45.0, "ring_index": 1},
+                {"id": "cu_m2", "arm_deg": 50.0, "turntable_deg": 90.0, "ring_index": 2},
+            ]
+            server._save_session(sid, d)
+            rig.arm_homed = False
+            rig.turntable_deg = 1080.0
+            tt_moves.clear()
+            arm_moves.clear()
+            home_calls.clear()
+
+            r_m = client.post(
+                f"/api/sessions/{sid}/auto-scan/cleanup",
+                json={"manual_arm": True, "settle_ms": 0, "max_retries": 0, "upload_timeout_s": 2.0, "auto_reconstruct": False},
+            )
+            assert r_m.status_code == 200
+            for _ in range(60):
+                st = client.get(f"/api/sessions/{sid}").json()
+                final_cu = st.get("auto_scan")
+                if final_cu and final_cu["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            assert final_cu["status"] == "completed"
+            assert home_calls == []
+            assert arm_moves == []
+            assert len(tt_moves) == 1
+            rem = client.get(f"/api/sessions/{sid}").json()["cleanup_targets"]
+            assert [t["id"] for t in rem] == ["cu_m2"]
+
+            # 5. Dismiss endpoint clears remaining targets cleanly
+            clr = client.delete(f"/api/sessions/{sid}/cleanup-targets")
+            assert clr.status_code == 200
+            assert clr.json() == {"cleared": 1, "cleanup_targets": []}
+            assert client.get(f"/api/sessions/{sid}").json()["cleanup_targets"] == []
+        finally:
+            hub.auto_scans.pop(sid, None)
+            shutil.rmtree(sdir, ignore_errors=True)

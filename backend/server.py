@@ -3562,6 +3562,7 @@ async def get_session(session_id: str) -> Dict:
     data["coaching"] = _compute_scan_coaching(data, devices)
     data["rig"] = hub.rig.status_dict()
     data["auto_scan"] = hub.auto_scans.get(session_id)
+    data["cleanup_targets"] = list(data.get("cleanup_targets") or [])
     data["pipeline_handoff"] = _compute_pipeline_handoff(session_id, data)
     if isinstance(data.get("metrology"), dict) and data["metrology"].get("dimensions_mm"):
         try:
@@ -4458,6 +4459,145 @@ async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Di
     return await asyncio.to_thread(_save_workflow_prefs, cur)
 
 
+_CLEANUP_RING_RE = re.compile(r"(?:auto|cleanup)_r(\d+)_")
+
+
+def _circular_deg_distance(a: float, b: float) -> float:
+    return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+
+def _extract_cleanup_target(frame: Dict) -> Optional[Dict]:
+    """Build a canonical cleanup-scan pose target from a rejected frame with a valid rig_pose."""
+    rp = frame.get("rig_pose")
+    if not isinstance(rp, dict):
+        return None
+    raw_tt = rp.get("turntable_deg")
+    raw_arm = rp.get("arm_deg")
+    if isinstance(raw_tt, bool) or isinstance(raw_arm, bool):
+        return None
+    try:
+        tt = float(raw_tt)
+        arm = float(raw_arm)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(tt) and math.isfinite(arm)):
+        return None
+
+    pair_id = str(frame.get("pair_id") or "").strip() or None
+    ring_index: Optional[int] = None
+    if pair_id:
+        m = _CLEANUP_RING_RE.search(pair_id)
+        if m:
+            try:
+                ring_index = int(m.group(1))
+            except ValueError:
+                ring_index = None
+
+    analysis = frame.get("analysis") if isinstance(frame.get("analysis"), dict) else {}
+    quality = analysis.get("quality") if isinstance(analysis.get("quality"), dict) else {}
+    warnings = analysis.get("warnings") if isinstance(analysis.get("warnings"), list) else []
+    sharpness = quality.get("sharpness")
+    try:
+        sharpness_val = round(float(sharpness), 1) if sharpness is not None else None
+    except (TypeError, ValueError):
+        sharpness_val = None
+    reason = str(warnings[0])[:160] if warnings else "Blurry frame"
+
+    return {
+        "id": f"cu_{uuid.uuid4().hex[:8]}",
+        "arm_deg": round(max(15.0, min(65.0, arm)), 1),
+        "turntable_deg": round(tt % 360.0, 2),
+        "ring_index": ring_index,
+        "pair_id": pair_id,
+        "sharpness": sharpness_val,
+        "reason": reason,
+        "from_autoscan": bool(rp.get("from_autoscan", False)),
+        "added_at": datetime.now().isoformat(timespec="seconds"),
+        "attempts": 0,
+    }
+
+
+def _merge_cleanup_targets(
+    existing: List[Dict],
+    additions: List[Dict],
+    max_items: int = 256,
+) -> List[Dict]:
+    """Deduplicate cleanup targets within 1.5° arm / 2.5° turntable tolerance, preserving order."""
+    merged: List[Dict] = [dict(item) for item in (existing or []) if isinstance(item, dict)]
+    for cand in additions:
+        if not isinstance(cand, dict):
+            continue
+        try:
+            c_arm = float(cand["arm_deg"])
+            c_tt = float(cand["turntable_deg"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        dup = False
+        for cur in merged:
+            try:
+                if (
+                    abs(float(cur["arm_deg"]) - c_arm) <= 1.5
+                    and _circular_deg_distance(float(cur["turntable_deg"]), c_tt) <= 2.5
+                ):
+                    dup = True
+                    break
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not dup:
+            merged.append(cand)
+            if len(merged) >= max_items:
+                break
+    return merged[:max_items]
+
+
+def _collect_frame_unlink_targets(sdir: Path, frame: Dict) -> tuple[List[Path], List[Path]]:
+    """Collect verified non-symlink file and bracket-dir paths for removing a frame safely."""
+    files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
+    frames_dir = sdir / "frames"
+    thumbs_dir = sdir / "thumbs"
+    brackets_dir = sdir / "brackets"
+    fname = Path(str(frame.get("filename") or "")).name
+    stem = Path(fname).stem if fname else ""
+    if fname:
+        for base, name in (
+            (frames_dir, fname),
+            (thumbs_dir, f"{stem}.jpg"),
+            (frames_dir, f"{stem}_depth.bin"),
+            (frames_dir, f"{stem}_depth.json"),
+        ):
+            cand = base / name
+            if cand.is_symlink() or base.is_symlink():
+                continue
+            try:
+                files_to_unlink.append(ensure_within_dir(base, cand))
+            except ValueError:
+                continue
+    fid = str(frame.get("id") or "").strip()
+    if fid and frame.get("is_focus_stacked") and not brackets_dir.is_symlink():
+        bdir = brackets_dir / Path(fid).name
+        if not bdir.is_symlink():
+            try:
+                dirs_to_rmtree.append(ensure_within_dir(brackets_dir, bdir))
+            except ValueError:
+                pass
+    return files_to_unlink, dirs_to_rmtree
+
+
+def _unlink_paths_and_dirs(files_to_unlink: List[Path], dirs_to_rmtree: List[Path]) -> None:
+    for fp in files_to_unlink:
+        try:
+            fp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    for dp in dirs_to_rmtree:
+        try:
+            if dp.is_dir() and not dp.is_symlink():
+                shutil.rmtree(dp, ignore_errors=True)
+        except OSError:
+            pass
+
+
 @app.delete("/api/sessions/{session_id}/frames")
 async def clear_session_frames(session_id: str) -> Dict:
     """Atomically remove all captured frames from a session and reset coverage radar."""
@@ -4474,65 +4614,90 @@ async def clear_session_frames(session_id: str) -> Dict:
         data = _load_session(session_id)
         existing_frames = list(data.get("frames") or [])
         deleted_count = len(existing_frames)
-        frames_dir = sdir / "frames"
-        thumbs_dir = sdir / "thumbs"
-        brackets_dir = sdir / "brackets"
         for f in existing_frames:
-            fname = Path(str(f.get("filename") or "")).name
-            stem = Path(fname).stem if fname else ""
-            if fname:
-                for base, name in (
-                    (frames_dir, fname),
-                    (thumbs_dir, f"{stem}.jpg"),
-                    (frames_dir, f"{stem}_depth.bin"),
-                    (frames_dir, f"{stem}_depth.json"),
-                ):
-                    cand = base / name
-                    if cand.is_symlink() or base.is_symlink():
-                        continue
-                    try:
-                        safe_fp = ensure_within_dir(base, cand)
-                    except ValueError:
-                        continue
-                    files_to_unlink.append(safe_fp)
-            fid = str(f.get("id") or "").strip()
-            if fid and f.get("is_focus_stacked") and not brackets_dir.is_symlink():
-                bdir = brackets_dir / Path(fid).name
-                if not bdir.is_symlink():
-                    try:
-                        dirs_to_rmtree.append(ensure_within_dir(brackets_dir, bdir))
-                    except ValueError:
-                        pass
+            fps, dps = _collect_frame_unlink_targets(sdir, f)
+            files_to_unlink.extend(fps)
+            dirs_to_rmtree.extend(dps)
 
         data["frames"] = []
+        data["cleanup_targets"] = []
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
         data["coverage"] = compute_coverage_radar([])
         _save_session(session_id, data)
 
-    def _cleanup_all() -> None:
-        for fp in files_to_unlink:
-            try:
-                fp.unlink(missing_ok=True)
-            except OSError:
-                pass
-        for dp in dirs_to_rmtree:
-            try:
-                if dp.is_dir() and not dp.is_symlink():
-                    shutil.rmtree(dp, ignore_errors=True)
-            except OSError:
-                pass
-
     if files_to_unlink or dirs_to_rmtree:
-        await asyncio.to_thread(_cleanup_all)
+        await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {"deleted": deleted_count, "remaining": 0}
+
+
+@app.post("/api/sessions/{session_id}/frames/clean-blurry")
+async def clean_blurry_frames(session_id: str) -> Dict:
+    """Atomically remove all rejected/blurry frames and queue their rig poses for Clean-Up Scan."""
+    if (hub.auto_scans.get(session_id) or {}).get("status") == "running":
+        raise HTTPException(status_code=409, detail="Stop the running Auto-Scan before cleaning blurry frames.")
+    sdir = _session_dir(session_id)
+    files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
+    removed: List[Dict] = []
+    additions: List[Dict] = []
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        kept: List[Dict] = []
+        for f in data.get("frames") or []:
+            if (f.get("analysis") or {}).get("verdict") == "reject":
+                removed.append(f)
+                fps, dps = _collect_frame_unlink_targets(sdir, f)
+                files_to_unlink.extend(fps)
+                dirs_to_rmtree.extend(dps)
+                tgt = _extract_cleanup_target(f)
+                if tgt is not None:
+                    additions.append(tgt)
+            else:
+                kept.append(f)
+        if removed:
+            data["frames"] = kept
+            data["capture_mode"] = "single"
+            data.pop("rig_calibration", None)
+            data["coverage"] = compute_coverage_radar(kept)
+            if additions:
+                data["cleanup_targets"] = _merge_cleanup_targets(list(data.get("cleanup_targets") or []), additions)
+            _save_session(session_id, data)
+        else:
+            data["cleanup_targets"] = list(data.get("cleanup_targets") or [])
+        cleanup_targets = list(data.get("cleanup_targets") or [])
+
+    if files_to_unlink or dirs_to_rmtree:
+        await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
+    if removed:
+        await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {
+        "deleted": len(removed),
+        "remaining": len(data.get("frames") or []),
+        "tracked_poses": len(additions),
+        "untracked_no_pose": len(removed) - len(additions),
+        "cleanup_targets": cleanup_targets,
+    }
+
+
+@app.delete("/api/sessions/{session_id}/cleanup-targets")
+async def clear_cleanup_targets(session_id: str) -> Dict:
+    """Dismiss queued Clean-Up Scan target positions for a session."""
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        prev = len(data.get("cleanup_targets") or [])
+        data["cleanup_targets"] = []
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"cleared": prev, "cleanup_targets": []}
 
 
 @app.delete("/api/sessions/{session_id}/frames/{frame_id}")
 async def delete_frame(session_id: str, frame_id: str) -> Dict:
     sdir = _session_dir(session_id)
     files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         kept = []
@@ -4540,32 +4705,24 @@ async def delete_frame(session_id: str, frame_id: str) -> Dict:
         for f in data["frames"]:
             if f["id"] == frame_id:
                 removed = f
-                fname = Path(f["filename"]).name
-                stem = Path(fname).stem
-                files_to_unlink.extend([
-                    sdir / "frames" / fname,
-                    sdir / "thumbs" / f"{stem}.jpg",
-                    sdir / "frames" / f"{stem}_depth.bin",
-                    sdir / "frames" / f"{stem}_depth.json",
-                ])
+                fps, dps = _collect_frame_unlink_targets(sdir, f)
+                files_to_unlink.extend(fps)
+                dirs_to_rmtree.extend(dps)
             else:
                 kept.append(f)
         if removed is None:
             raise HTTPException(status_code=404, detail="Frame not found")
+        if (removed.get("analysis") or {}).get("verdict") == "reject":
+            tgt = _extract_cleanup_target(removed)
+            if tgt is not None:
+                data["cleanup_targets"] = _merge_cleanup_targets(list(data.get("cleanup_targets") or []), [tgt])
         data["frames"] = kept
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
         data["coverage"] = compute_coverage_radar(kept)
         _save_session(session_id, data)
 
-    def _unlink_all() -> None:
-        for fp in files_to_unlink:
-            try:
-                fp.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    await asyncio.to_thread(_unlink_all)
+    await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {"deleted": frame_id, "remaining": len(kept)}
 
@@ -6609,6 +6766,489 @@ async def _run_auto_scan_loop(
         await push()
     finally:
         _cleanup_pending_waiters(session_id, pending_uploads)
+
+
+async def _remove_frame_silently(session_id: str, frame_id: str) -> None:
+    """Remove a failed blurry cleanup retake so retries do not clutter the filmstrip."""
+    sdir = _session_dir(session_id)
+    files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
+    updated: Optional[Dict] = None
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        kept: List[Dict] = []
+        found = False
+        for f in data.get("frames") or []:
+            if f.get("id") == frame_id:
+                found = True
+                fps, dps = _collect_frame_unlink_targets(sdir, f)
+                files_to_unlink.extend(fps)
+                dirs_to_rmtree.extend(dps)
+            else:
+                kept.append(f)
+        if found:
+            data["frames"] = kept
+            data["coverage"] = compute_coverage_radar(kept)
+            _save_session(session_id, data)
+            updated = data
+    if files_to_unlink or dirs_to_rmtree:
+        await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
+    if updated is not None:
+        await hub.broadcast(session_id, {"type": "session_updated", "session": updated})
+
+
+async def _capture_cleanup_target(
+    *,
+    session_id: str,
+    state: Dict,
+    target: Dict,
+    ring_num: int,
+    upload_timeout_s: float,
+    max_retries: int,
+    push: Any,
+    dry_run: bool = False,
+    reconnect_grace_s: float = 30.0,
+) -> bool:
+    """Recapture one blurry rig pose with full upload wait and automatic sharpness retries.
+
+    Returns True when a sharp/usable photo was captured and saved, False otherwise.
+    """
+    arm_deg = float(target["arm_deg"])
+    tt_mod = round(float(target["turntable_deg"]) % 360.0, 2)
+    tt_disp = int(round(tt_mod)) % 360
+
+    for attempt in range(max_retries + 1):
+        if state.get("stop_requested") or hub.rig._stop_requested:
+            state["stop_requested"] = True
+            return False
+
+        if dry_run:
+            async with hub.session_lock(session_id):
+                data = _load_session(session_id)
+                data["pair_counter"] = int(data.get("pair_counter", 0)) + 1
+                data["cleanup_targets"] = [
+                    x for x in (data.get("cleanup_targets") or []) if x.get("id") != target.get("id")
+                ]
+                _save_session(session_id, data)
+            state["cleanup_resolved"] = int(state.get("cleanup_resolved") or 0) + 1
+            await asyncio.sleep(0.05)
+            return True
+
+        if len(hub.connected_devices(session_id)) == 0:
+            reconnected = await _wait_for_phone_reconnect(
+                session_id=session_id,
+                state=state,
+                ring_num=ring_num,
+                target_angle=tt_mod,
+                reconnect_grace_s=reconnect_grace_s,
+                push=push,
+            )
+            if not reconnected:
+                return False
+
+        async with hub.session_lock(session_id):
+            data = _load_session(session_id)
+            data["pair_counter"] = int(data.get("pair_counter", 0)) + 1
+            pair_id = f"cleanup_r{ring_num}_{data['pair_counter']:03d}"
+            _save_session(session_id, data)
+
+        upload_ev = asyncio.Event()
+        received: List[Dict] = []
+        disconnect_seq_before = hub.phone_disconnect_seq.get(session_id, 0)
+        hub.upload_waiters[(session_id, pair_id)] = (upload_ev, received)
+        if len(hub.shot_rig_poses) >= 256:
+            oldest_key = next(iter(hub.shot_rig_poses))
+            hub.shot_rig_poses.pop(oldest_key, None)
+        hub.shot_rig_poses[(session_id, pair_id)] = {
+            "turntable_deg": tt_mod,
+            "arm_deg": round(arm_deg, 1),
+            "from_autoscan": True,
+            "from_cleanup": True,
+        }
+        try:
+            await hub.broadcast(
+                session_id,
+                {
+                    "type": "fire_shutter",
+                    "pair_id": pair_id,
+                    "capture_mode": "single",
+                    "fire_at_server_ms": _now_ms() + 25,
+                    "server_now_ms": _now_ms(),
+                },
+                roles={"single", "studio"},
+            )
+            try:
+                await asyncio.wait_for(upload_ev.wait(), timeout=upload_timeout_s)
+            except asyncio.TimeoutError:
+                phone_dropped = (
+                    len(hub.connected_devices(session_id)) == 0
+                    or hub.phone_disconnect_seq.get(session_id, 0) > disconnect_seq_before
+                )
+                if phone_dropped:
+                    reconnected = await _wait_for_phone_reconnect(
+                        session_id=session_id,
+                        state=state,
+                        ring_num=ring_num,
+                        target_angle=tt_mod,
+                        reconnect_grace_s=reconnect_grace_s,
+                        push=push,
+                    )
+                    if not reconnected:
+                        return False
+                    continue
+                if attempt < max_retries:
+                    state["message"] = (
+                        f"Timed out at {tt_disp}° — retrying ({attempt + 1}/{max_retries})..."
+                    )
+                    await push()
+                    await asyncio.sleep(0.35)
+                    continue
+                return False
+        finally:
+            hub.upload_waiters.pop((session_id, pair_id), None)
+            hub.shot_rig_poses.pop((session_id, pair_id), None)
+
+        if received and any((r.get("analysis") or {}).get("verdict") != "reject" for r in received):
+            usable_count = sum(1 for r in received if (r.get("analysis") or {}).get("verdict") != "reject")
+            async with hub.session_lock(session_id):
+                data = _load_session(session_id)
+                data["cleanup_targets"] = [
+                    x for x in (data.get("cleanup_targets") or []) if x.get("id") != target.get("id")
+                ]
+                _save_session(session_id, data)
+            state["captured_photos"] = int(state.get("captured_photos") or 0) + usable_count
+            state["cleanup_resolved"] = int(state.get("cleanup_resolved") or 0) + 1
+            await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+            return True
+
+        # Retake came back blurry — remove failed retake frame so the filmstrip stays clean
+        for r in received:
+            rid = str(r.get("id") or "").strip()
+            if rid:
+                await _remove_frame_silently(session_id, rid)
+
+        if attempt < max_retries:
+            state["message"] = (
+                f"Still blurry at {tt_disp}° — settling 600ms and retrying ({attempt + 1}/{max_retries})..."
+            )
+            await push()
+            await asyncio.sleep(0.60)
+            continue
+
+    # All attempts exhausted: bump attempts counter and leave target queued
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        for item in data.get("cleanup_targets") or []:
+            if item.get("id") == target.get("id"):
+                item["attempts"] = int(item.get("attempts") or 0) + 1
+                break
+        _save_session(session_id, data)
+    return False
+
+
+async def _run_cleanup_scan_loop(
+    *,
+    session_id: str,
+    targets: List[Dict],
+    manual_arm: bool,
+    settle_ms: int,
+    max_retries: int,
+    upload_timeout_s: float,
+    auto_reconstruct: bool,
+    recon_detail: str,
+    dry_run: bool = False,
+) -> None:
+    """Drive the rig only to queued blurry positions, sweeping smoothly forward per elevation."""
+    state = hub.auto_scans[session_id]
+
+    async def push() -> None:
+        state["arm_deg"] = hub.rig.arm_deg
+        state["turntable_deg"] = hub.rig.turntable_deg
+        await hub.broadcast(session_id, {
+            "type": "autoscan_update",
+            "auto_scan": state,
+            "rig": hub.rig.status_dict(),
+        })
+
+    try:
+        if not dry_run and len(hub.connected_devices(session_id)) == 0:
+            state["status"] = "failed"
+            state["error"] = "No iPhone connected — connect your iPhone before starting a Clean-Up Scan."
+            state["message"] = "No iPhone connected — connect your iPhone before starting a Clean-Up Scan."
+            await push()
+            return
+
+        if not manual_arm and hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
+            state["message"] = "Homing planetary NEMA 17 elevation arm to 15° limit switch..."
+            await push()
+            await hub.rig.home()
+            if not hub.rig.arm_homed:
+                raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
+            await push()
+
+        groups: Dict[float, List[Dict]] = {}
+        for tgt in targets:
+            arm_key = round(float(tgt["arm_deg"]), 1)
+            groups.setdefault(arm_key, []).append(tgt)
+        sorted_arms = sorted(groups.keys())
+        if manual_arm and sorted_arms:
+            sorted_arms = sorted_arms[:1]
+
+        selected_total = sum(len(groups[a]) for a in sorted_arms)
+        state["total_shots"] = selected_total
+        state["completed_shots"] = 0
+        shot_idx = 0
+
+        for grp_idx, arm_deg in enumerate(sorted_arms):
+            if state.get("stop_requested") or hub.rig._stop_requested:
+                state["stop_requested"] = True
+                break
+            ring_num = int(groups[arm_deg][0].get("ring_index") or (grp_idx + 1))
+            state["ring_index"] = ring_num
+            if not manual_arm:
+                state["message"] = (
+                    f"Clean-Up: moving arm to {arm_deg:.0f}° "
+                    f"({len(groups[arm_deg])} spot{'s' if len(groups[arm_deg]) != 1 else ''})..."
+                )
+                await push()
+                await hub.rig.move(arm_deg=arm_deg)
+                await asyncio.sleep(max(0.35, settle_ms / 1000.0))
+
+            cur_tt = float(hub.rig.turntable_deg)
+            ordered = sorted(
+                groups[arm_deg],
+                key=lambda item: (float(item["turntable_deg"]) - cur_tt) % 360.0,
+            )
+            for tgt in ordered:
+                if state.get("stop_requested") or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    break
+                cur_now = float(hub.rig.turntable_deg)
+                delta = (float(tgt["turntable_deg"]) - cur_now) % 360.0
+                if cur_now + delta > 35500.0:
+                    delta -= 360.0
+                target_abs = round(cur_now + delta, 2)
+                tt_disp = int(round(float(tgt["turntable_deg"]))) % 360
+
+                state["message"] = (
+                    f"Clean-Up {shot_idx + 1}/{selected_total} · Arm {arm_deg:.0f}° · Turntable {tt_disp}°..."
+                )
+                await push()
+                await hub.rig.move(turntable_deg=target_abs)
+                if settle_ms > 0:
+                    await asyncio.sleep(settle_ms / 1000.0)
+
+                _push_rig_lcd(
+                    f"CleanUp {shot_idx + 1}/{selected_total}",
+                    f"TT:{tt_disp}d Arm:{int(round(arm_deg))}d",
+                )
+                await _capture_cleanup_target(
+                    session_id=session_id,
+                    state=state,
+                    target=tgt,
+                    ring_num=ring_num,
+                    upload_timeout_s=upload_timeout_s,
+                    max_retries=max_retries,
+                    push=push,
+                    dry_run=dry_run,
+                    reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
+                )
+                if state.get("stop_requested") or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    break
+                shot_idx += 1
+                state["completed_shots"] = shot_idx
+                await push()
+
+        if state.get("stop_failed"):
+            state["status"] = "stop_failed"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+            await push()
+            return
+
+        if state.get("stop_requested") or hub.rig._stop_requested:
+            state["status"] = "stopped"
+            state["message"] = f"Clean-Up Scan stopped after {state['completed_shots']}/{selected_total} spots."
+            _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+            await push()
+            return
+
+        if not manual_arm:
+            await hub.rig.home()
+
+        data = _load_session(session_id)
+        rem_targets = list(data.get("cleanup_targets") or [])
+        resolved = int(state.get("cleanup_resolved") or 0)
+        state["cleanup_remaining"] = len(rem_targets)
+        state["status"] = "completed"
+        if manual_arm and rem_targets:
+            next_arm = sorted({round(float(t["arm_deg"]), 1) for t in rem_targets})[0]
+            state["message"] = (
+                f"Clean-up ring done ({resolved}/{selected_total} sharp). "
+                f"Move arm to ~{int(round(next_arm))}° and tap Run Clean-Up Scan for the remaining {len(rem_targets)} spot(s)."
+            )
+        elif rem_targets:
+            state["message"] = (
+                f"Clean-Up Scan complete ({resolved}/{selected_total} sharp). "
+                f"{len(rem_targets)} spot(s) still blurry — tap Run Clean-Up Scan to try again."
+            )
+        else:
+            state["message"] = f"Clean-Up Scan complete! Recaptured {resolved}/{selected_total} sharp photo(s)."
+        _push_rig_lcd("Clean-Up Done!", f"{resolved}/{selected_total} sharp", ttl_s=10.0)
+        await push()
+        await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+
+        if auto_reconstruct and not rem_targets:
+            usable = [f for f in data.get("frames", []) if (f.get("analysis") or {}).get("verdict") != "reject"]
+            if len(usable) >= 6:
+                state["message"] = "Clean-Up complete — launching Apple Silicon GPU 3D reconstruction automatically!"
+                await push()
+                await start_reconstruction(
+                    session_id,
+                    {
+                        "detail": recon_detail,
+                        "sensitivity": "high",
+                        "cpu_mode": state.get("cpu_mode"),
+                    },
+                )
+    except Exception as exc:
+        state["status"] = "failed"
+        state["error"] = str(exc)
+        state["message"] = f"Clean-Up Scan error: {exc}"
+        try:
+            await hub.emergency_stop_rig(attempts=3, session_id=session_id)
+        except Exception as stop_exc:
+            state["stop_failed"] = True
+            state["stop_error"] = str(stop_exc)
+            state["status"] = "stop_failed"
+            state["error"] = f"STOP FAILED — CUT POWER IMMEDIATELY: {stop_exc}"
+            state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
+            await hub._broadcast_stop_failure(str(stop_exc), session_id)
+        _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+        await push()
+
+
+@app.post("/api/sessions/{session_id}/auto-scan/cleanup")
+async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Re-visit queued blurry rig poses to capture sharper replacement frames."""
+    payload = payload or {}
+    data = _load_session(session_id)
+    all_targets = list(data.get("cleanup_targets") or [])
+    if not all_targets:
+        raise HTTPException(
+            status_code=400,
+            detail="No blurry positions are queued for Clean-Up Scan on this session.",
+        )
+
+    if not hub.rig.connected and payload.get("auto_connect_rig", True):
+        try:
+            st = await asyncio.wait_for(
+                hub.rig.connect("http://orbitscan-rig.local", studio_callback_url=_rig_callback_url()),
+                timeout=2.5,
+            )
+            await _broadcast_rig_updated(st)
+        except Exception:
+            pass
+    if not hub.rig.connected:
+        raise HTTPException(
+            status_code=400,
+            detail="ESP32 motorized rig is offline. Power on orbitscan-rig.local or tap Simulate Rig.",
+        )
+
+    for other_sid, other_task in list(hub.auto_scan_tasks.items()):
+        if other_task and not other_task.done():
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "An Auto-Scan is already running for this session."
+                    if other_sid == session_id
+                    else f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first."
+                ),
+            )
+    for other_sid, other_st in list(hub.auto_scans.items()):
+        if isinstance(other_st, dict) and other_st.get("status") in ("running", "waiting_for_arm"):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "An Auto-Scan is already active on this session. Stop or finish it first."
+                    if other_sid == session_id
+                    else f"Motorized rig is busy with session '{other_sid}'. Finish or stop it first."
+                ),
+            )
+
+    manual_arm = _parse_strict_bool(payload, "manual_arm", False)
+    auto_reconstruct = _parse_strict_bool(payload, "auto_reconstruct", False)
+    dry_run = bool(payload.get("dry_run", False))
+    recon_detail = str(payload.get("detail") or "full")
+    recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+
+    def _bounded(key: str, default: float, lo: float, hi: float, *, as_int: bool = False):
+        raw = payload.get(key)
+        if raw is None:
+            return int(default) if as_int else float(default)
+        if isinstance(raw, bool):
+            raise HTTPException(status_code=400, detail=f"{key} must be a valid number")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"{key} must be a valid number") from exc
+        if not math.isfinite(val):
+            raise HTTPException(status_code=400, detail=f"{key} must be finite")
+        clamped = max(lo, min(hi, val))
+        return int(round(clamped)) if as_int else float(clamped)
+
+    settle_ms = _bounded("settle_ms", 500, 0, 3000, as_int=True)
+    max_retries = _bounded("max_retries", 2, 0, 4, as_int=True)
+    upload_timeout_s = _bounded("upload_timeout_s", 12.0, 0.2, 30.0, as_int=False)
+
+    if manual_arm:
+        first_arm = min(round(float(t["arm_deg"]), 1) for t in all_targets)
+        selected_count = sum(1 for t in all_targets if round(float(t["arm_deg"]), 1) == first_arm)
+    else:
+        selected_count = len(all_targets)
+
+    hub.rig._stop_requested = False
+    state = {
+        "status": "running",
+        "stop_requested": False,
+        "is_cleanup": True,
+        "manual_arm": manual_arm,
+        "auto_reconstruct": auto_reconstruct,
+        "dry_run": dry_run,
+        "settle_ms": settle_ms,
+        "max_retries": max_retries,
+        "upload_timeout_s": upload_timeout_s,
+        "detail": recon_detail,
+        "cpu_mode": recon_cpu_mode,
+        "ring_index": 1,
+        "total_rings": len({round(float(t["arm_deg"]), 1) for t in all_targets}),
+        "completed_shots": 0,
+        "captured_photos": 0,
+        "cleanup_resolved": 0,
+        "cleanup_remaining": len(all_targets),
+        "total_shots": selected_count,
+        "next_suggested_deg": None,
+        "arm_deg": hub.rig.arm_deg,
+        "turntable_deg": hub.rig.turntable_deg,
+        "message": f"Starting Clean-Up Scan ({selected_count} blurry spot{'s' if selected_count != 1 else ''})...",
+    }
+    hub.auto_scans[session_id] = state
+    task = asyncio.create_task(
+        _run_cleanup_scan_loop(
+            session_id=session_id,
+            targets=all_targets,
+            manual_arm=manual_arm,
+            settle_ms=settle_ms,
+            max_retries=max_retries,
+            upload_timeout_s=upload_timeout_s,
+            auto_reconstruct=auto_reconstruct,
+            recon_detail=recon_detail,
+            dry_run=dry_run,
+        )
+    )
+    hub.auto_scan_tasks[session_id] = task
+    return state
 
 
 async def _launch_reconstruction_job(
