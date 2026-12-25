@@ -600,6 +600,7 @@ _CAPTURE_PROFILES = frozenset(
     }
 )
 _SURFACE_MODES = frozenset({"standard", "smooth_plastic"})
+_CANONICAL_DEPTH_SOURCES = frozenset({"truedepth", "lidar", "mvs"})
 _PHOTOMETRIC_LED_QUADRANTS = (1, 2, 4, 8)
 _PHOTOMETRIC_MIN_FREE_RAM_MB = 3072.0
 
@@ -613,6 +614,14 @@ def _sanitize_short_token(raw: Any, *, max_len: int = 64) -> Optional[str]:
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in sv):
         return None
     return sv
+
+
+def _normalize_depth_source(raw: Any) -> Optional[str]:
+    clean = _sanitize_short_token(raw)
+    if clean is None:
+        return None
+    low = clean.lower()
+    return low if low in _CANONICAL_DEPTH_SOURCES else None
 
 
 def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
@@ -4196,6 +4205,11 @@ def _parse_frame_meta(raw: Optional[str], *, kind: str) -> Optional[Dict[str, An
                 continue
             if any(ord(ch) < 32 or ord(ch) == 127 for ch in sv):
                 continue
+            if kind == "camera" and k == "depth_source":
+                norm_ds = _normalize_depth_source(sv)
+                if norm_ds is not None:
+                    clean[k] = norm_ds
+                continue
             clean[k] = sv
     return clean or None
 
@@ -4375,7 +4389,7 @@ async def _ingest_frame(
     # Contract W3-B: preserve optional sensor_mode, depth_source, led_mask, ps_group_id, exposure_s, iso on frame records.
     extras = capture_extras or {}
     cam_dict = parsed_camera_meta if isinstance(parsed_camera_meta, dict) else {}
-    for str_field in ("sensor_mode", "depth_source", "ps_group_id"):
+    for str_field in ("sensor_mode", "ps_group_id"):
         raw_val = extras.get(str_field)
         if raw_val is None:
             raw_val = cam_dict.get(str_field)
@@ -4384,6 +4398,15 @@ async def _ingest_frame(
         clean_str = _sanitize_short_token(raw_val)
         if clean_str is not None:
             frame_record[str_field] = clean_str
+
+    raw_depth_src = extras.get("depth_source")
+    if raw_depth_src is None:
+        raw_depth_src = cam_dict.get("depth_source")
+    if raw_depth_src is None:
+        raw_depth_src = shot_capture_meta.get("depth_source")
+    norm_depth_src = _normalize_depth_source(raw_depth_src)
+    if norm_depth_src is not None:
+        frame_record["depth_source"] = norm_depth_src
 
     raw_led = extras.get("led_mask")
     if raw_led is None:
@@ -7721,11 +7744,10 @@ async def _run_auto_scan_loop(
         total_shots = len(elevation_angles) * shots_per_ring * shots_multiplier
         profile_depth_source: Optional[str] = None
         if capture_profile == "front_truedepth_ir":
-            profile_depth_source = "truedepth_ir"
+            profile_depth_source = "truedepth"
         elif capture_profile == "two_pass_lidar_macro":
-            profile_depth_source = "lidar_macro"
-        elif is_photometric:
-            profile_depth_source = "photometric_4led"
+            profile_depth_source = "lidar"
+        # photometric_4led and standard_rear_1x keep None so iOS reports "lidar" if depth was captured.
 
         for ring_idx, arm_deg in enumerate(elevation_angles):
             if state["stop_requested"] or hub.rig._stop_requested:

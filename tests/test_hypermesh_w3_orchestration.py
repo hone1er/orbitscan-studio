@@ -190,7 +190,7 @@ def test_w3b_upload_preserves_optional_capture_metadata(tmp_path: Path, monkeypa
         sess = client.post("/api/sessions", json={"name": "W3B Meta Test"}).json()
         sid = sess["id"]
 
-        # 1) Via camera_meta JSON
+        # 1) Via camera_meta JSON (canonical "lidar")
         res1 = client.post(
             f"/api/sessions/{sid}/upload",
             files={"file": ("shot1.jpg", io.BytesIO(jpg), "image/jpeg")},
@@ -199,7 +199,7 @@ def test_w3b_upload_preserves_optional_capture_metadata(tmp_path: Path, monkeypa
                 "camera_meta": json.dumps(
                     {
                         "sensor_mode": "photometric_4led",
-                        "depth_source": "lidar_macro",
+                        "depth_source": "lidar",
                         "led_mask": 4,
                         "ps_group_id": "ps_r1_s1_abc123",
                         "exposure_s": 0.0125,
@@ -211,20 +211,20 @@ def test_w3b_upload_preserves_optional_capture_metadata(tmp_path: Path, monkeypa
         assert res1.status_code == 200
         f1 = res1.json()
         assert f1["sensor_mode"] == "photometric_4led"
-        assert f1["depth_source"] == "lidar_macro"
+        assert f1["depth_source"] == "lidar"
         assert f1["led_mask"] == 4
         assert f1["ps_group_id"] == "ps_r1_s1_abc123"
         assert f1["exposure_s"] == pytest.approx(0.0125, abs=1e-6)
         assert f1["iso"] == 100
 
-        # 2) Via explicit form fields (overrides camera_meta)
+        # 2) Via explicit form fields (canonical "truedepth")
         res2 = client.post(
             f"/api/sessions/{sid}/upload",
             files={"file": ("shot2.jpg", io.BytesIO(jpg), "image/jpeg")},
             data={
                 "pair_id": "td_001",
                 "sensor_mode": "front_truedepth_ir",
-                "depth_source": "truedepth_ir",
+                "depth_source": "truedepth",
                 "led_mask": "8",
                 "ps_group_id": "ps_r1_s2_def456",
                 "exposure_s": "0.008",
@@ -234,17 +234,43 @@ def test_w3b_upload_preserves_optional_capture_metadata(tmp_path: Path, monkeypa
         assert res2.status_code == 200
         f2 = res2.json()
         assert f2["sensor_mode"] == "front_truedepth_ir"
-        assert f2["depth_source"] == "truedepth_ir"
+        assert f2["depth_source"] == "truedepth"
         assert f2["led_mask"] == 8
         assert f2["ps_group_id"] == "ps_r1_s2_def456"
         assert f2["exposure_s"] == pytest.approx(0.008, abs=1e-6)
         assert f2["iso"] == 64
 
+        # 3) Non-canonical depth_source strings normalize cleanly to None (omitted)
+        res3 = client.post(
+            f"/api/sessions/{sid}/upload",
+            files={"file": ("shot3.jpg", io.BytesIO(jpg), "image/jpeg")},
+            data={
+                "pair_id": "bad_ds_001",
+                "depth_source": "photometric_4led",
+                "camera_meta": json.dumps({"depth_source": "truedepth_ir", "sensor_mode": "rear_1x"}),
+            },
+        )
+        assert res3.status_code == 200
+        f3 = res3.json()
+        assert "depth_source" not in f3
+        assert "depth_source" not in (f3.get("camera_meta") or {})
+
+        # 4) Canonical "mvs" (case-insensitive) preserved cleanly
+        res4 = client.post(
+            f"/api/sessions/{sid}/upload",
+            files={"file": ("shot4.jpg", io.BytesIO(jpg), "image/jpeg")},
+            data={"pair_id": "mvs_001", "depth_source": "MVS"},
+        )
+        assert res4.status_code == 200
+        assert res4.json()["depth_source"] == "mvs"
+
         # Verify persisted in session.json
         reloaded = client.get(f"/api/sessions/{sid}").json()
-        assert len(reloaded["frames"]) == 2
+        assert len(reloaded["frames"]) == 4
         assert reloaded["frames"][0]["ps_group_id"] == "ps_r1_s1_abc123"
         assert reloaded["frames"][1]["sensor_mode"] == "front_truedepth_ir"
+        assert reloaded["frames"][1]["depth_source"] == "truedepth"
+        assert "depth_source" not in reloaded["frames"][2]
 
 
 # ---------------------------------------------------------------------------
@@ -399,8 +425,36 @@ def test_w3_photometric_4led_sequences_one_hot_and_finally_turns_leds_off_and_es
         assert len(cap_msgs) == 4
         assert [m["led_mask"] for m in cap_msgs] == [1, 2, 4, 8]
         assert all(m["lock_ae_wb"] is True for m in cap_msgs)
+        assert all(m["depth_source"] is None for m in cap_msgs)
         assert len({m["ps_group_id"] for m in cap_msgs}) == 1
         assert cap_msgs[0]["ps_group_id"].startswith("ps_r1_s1_")
+
+        # 1b) front_truedepth_ir & two_pass_lidar_macro emit canonical depth_source ("truedepth" / "lidar")
+        for prof, expected_ds in (("front_truedepth_ir", "truedepth"), ("two_pass_lidar_macro", "lidar")):
+            ws_messages.clear()
+            server.hub.auto_scans[sid] = {
+                "status": "running",
+                "stop_requested": False,
+                "captured_photos": 0,
+                "completed_shots": 0,
+                "ring_completed_shots": 0,
+                "total_shots": 1,
+                "capture_profile": prof,
+            }
+            await server._run_auto_scan_loop(
+                session_id=sid,
+                elevation_angles=[25.0],
+                shots_per_ring=1,
+                settle_ms=0,
+                upload_timeout_s=2.0,
+                auto_reconstruct=False,
+                recon_detail="full",
+                dry_run=False,
+                capture_profile=prof,
+            )
+            prof_caps = [m for m in ws_messages if m.get("type") == "capture_photo"]
+            assert len(prof_caps) == 1
+            assert prof_caps[0]["depth_source"] == expected_ds
 
         # 2) Mid-scan failure: crash on LED Q2 (mask=2) -> finally MUST drive LEDs OFF (0) AND call emergency_stop_rig!
         led_calls.clear()
