@@ -363,9 +363,6 @@ def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monk
     assert Path(spec_calls[0]["canonical_mesh_path"]).name == "scan_canonical.stl"
     assert spec_calls[0]["scale_calibrated"] is True
 
-    # Test Track 4A canonical photo sheet path: build_scan_photo_sheet is 2-arg alias for render_scan_photo_sheet!
-    import backend.cad_vision as cv_mod
-
     def fake_select_photos(sdir_arg, session_data, count=8, canonical_transform_4x4=None):
         assert canonical_transform_4x4 is not None
         return [
@@ -378,9 +375,8 @@ def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monk
         Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake")
         return Path(out_png)
 
-    monkeypatch.setattr(cv_mod, "select_scan_photos", fake_select_photos, raising=False)
-    monkeypatch.setattr(cv_mod, "render_scan_photo_sheet", fake_render_sheet)
-    monkeypatch.setattr(cv_mod, "build_scan_photo_sheet", fake_render_sheet, raising=False)
+    monkeypatch.setattr(runners, "select_representative_scan_photos", fake_select_photos)
+    monkeypatch.setattr(runners, "render_scan_photo_sheet", fake_render_sheet)
     sheet_p, selected, aligned = runners._build_scan_photo_sheet_with_meta(
         sdir,
         job_dir,
@@ -679,16 +675,13 @@ def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned
     fake_canonical_mod.prepare_canonical_scan = fake_prepare  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "backend.cad_canonical", fake_canonical_mod)
 
-    import backend.cad_vision as cv_mod
-
     monkeypatch.setattr(
-        cv_mod,
-        "select_scan_photos",
+        runners,
+        "select_representative_scan_photos",
         lambda _sdir, _sdata, count=8, canonical_transform_4x4=None: [{"label": "Front", "canonical_aligned": True}],
-        raising=False,
     )
     monkeypatch.setattr(
-        cv_mod,
+        runners,
         "render_scan_photo_sheet",
         lambda _sel, out_png: (Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake"), Path(out_png))[1],
     )
