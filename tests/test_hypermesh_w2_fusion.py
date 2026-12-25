@@ -422,3 +422,26 @@ def test_geometry_only_uncolored_floor_skirt_trim_without_texture() -> None:
     assert ext_xy[1] < 86.0, f"Expected trimmed long XY side < 86 mm (true 80 mm), got {ext_xy}"
     assert cad_cleanup._compute_watertight_euler_genus(part_mesh) == 0
 
+
+def test_default_bounds_mm_clamps_platter_z0_for_single_pass_and_allows_dual_pass_negative_z() -> None:
+    """Single-pass above-platter rigs set bounds_mm.min[2] == 0.0; dual-pass cameras below Z=0 preserve min_z < 0."""
+    # Single-pass cameras all above platter (C[2] >= 0)
+    above_views = []
+    for az_deg in (0.0, 90.0, 180.0, 270.0):
+        az = math.radians(az_deg)
+        cam = np.array([220.0 * math.cos(az), 220.0 * math.sin(az), 110.0], dtype=np.float64)
+        R, t = _look_at_world_to_cam(cam, np.array([0.0, 0.0, 15.0]))
+        above_views.append({"R_world_to_cam": R.tolist(), "t_world_to_cam_mm": t.tolist()})
+
+    bounds_single = hypermesh_poses._compute_default_bounds_mm(above_views)
+    assert bounds_single["min"][2] == 0.0
+    assert bounds_single["max"][2] >= 80.0
+
+    # Dual-pass with an inverted Pass B camera observing from below Z = 0 (C[2] < 0)
+    cam_below = np.array([0.0, -200.0, -85.0], dtype=np.float64)
+    R_b, t_b = _look_at_world_to_cam(cam_below, np.array([0.0, 0.0, 15.0]))
+    dual_views = [*above_views, {"R_world_to_cam": R_b.tolist(), "t_world_to_cam_mm": t_b.tolist()}]
+    bounds_dual = hypermesh_poses._compute_default_bounds_mm(dual_views)
+    assert bounds_dual["min"][2] == -5.0
+
+

@@ -468,19 +468,25 @@ def polish_neighbor_poses_ba(
 def _compute_default_bounds_mm(views: Sequence[Dict[str, Any]]) -> Dict[str, List[float]]:
     """Estimate conservative millimeter world bounds centered on the turntable origin."""
     radii: List[float] = []
+    cam_zs: List[float] = []
     max_z = 120.0
     for v in views:
         R = np.asarray(v["R_world_to_cam"], dtype=np.float64)
         t = np.asarray(v["t_world_to_cam_mm"], dtype=np.float64)
         C = -R.T @ t
         radii.append(float(math.hypot(C[0], C[1])))
+        cam_zs.append(float(C[2]))
         if C[2] > 20.0:
             max_z = max(max_z, float(C[2]) * 0.85)
     med_r = float(np.median(radii)) if radii else 220.0
     half_xy = float(np.clip(med_r * 0.55, 60.0, 260.0))
     top_z = float(np.clip(max_z, 80.0, 320.0))
+    # Single-pass turntable parts rest on Z = 0.0; clamp min_z to 0.0 unless a dual-pass camera
+    # actually observes from below Z = 0.0 (avoiding a solid -5 mm underground slab!).
+    min_cam_z = min(cam_zs) if cam_zs else 0.0
+    min_z = -5.0 if min_cam_z < 0.0 else 0.0
     return {
-        "min": [round(-half_xy, 2), round(-half_xy, 2), -5.0],
+        "min": [round(-half_xy, 2), round(-half_xy, 2), round(min_z, 2)],
         "max": [round(half_xy, 2), round(half_xy, 2), round(top_z, 2)],
     }
 

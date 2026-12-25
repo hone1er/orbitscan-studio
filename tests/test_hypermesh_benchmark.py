@@ -607,3 +607,28 @@ def test_exact_closest_to_mesh_chunking_matches_unchunked_and_recovers_memory_er
         np.empty((0, 3), dtype=np.float64), mesh, dummy_pts, dummy_fidx, dummy_tree
     )
     assert cp_e.shape == (0, 3) and d_e.shape == (0,) and fi_e.shape == (0,)
+
+
+def test_bounds_from_stl_clamps_turntable_floor_at_z_zero(tmp_path: Path) -> None:
+    """Synthetic turntable _bounds_from_stl must never emit a negative underground Z slab."""
+    from tools.hypermesh_benchmark.blender_render import _bounds_from_stl
+
+    # Part resting on Z = 0.0..28.0 mm
+    bracket, _ = build_fixture("fixture_metrology_bracket")
+    stl_path = tmp_path / "bracket.stl"
+    bracket.export(str(stl_path))
+
+    b = _bounds_from_stl(stl_path, margin_mm=5.0)
+    assert b["min"][2] == 0.0
+    assert b["max"][2] == pytest.approx(33.0, abs=1e-3)
+    assert b["min"][0] == pytest.approx(-45.0, abs=1e-3)
+    assert b["max"][0] == pytest.approx(45.0, abs=1e-3)
+
+    # Part lifted to Z = 3.0..13.0 mm keeps lo[2] >= 3.0 (never negative)
+    lifted = trimesh.creation.box((20.0, 20.0, 10.0))
+    lifted.apply_translation([0.0, 0.0, 8.0])
+    lifted_stl = tmp_path / "lifted.stl"
+    lifted.export(str(lifted_stl))
+    b_lifted = _bounds_from_stl(lifted_stl, margin_mm=5.0)
+    assert b_lifted["min"][2] == pytest.approx(3.0, abs=1e-3)
+
