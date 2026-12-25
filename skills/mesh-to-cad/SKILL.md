@@ -47,7 +47,13 @@ Use this skill whenever converting a 3D scan into a clean, print-ready parametri
      2. **Passes 3–4 (Major Structural Features):** Model primary bosses, pockets, stepped profiles, bays, and wall shells.
      3. **Passes 5–6 (Fine Surface Details):** Add AC prong slots, USB cutouts, button bezels, raised ribs, vent/louver grids, and embossed/debossed text guided by `face_relief_sheet.png` and per-face deviation metrics.
      4. **Passes 7–8+ (Per-Face Deviation Closure & Printability QA):** Close remaining per-face missing/excess regions, verify watertightness, and confirm FDM printability.
-   - When using **SolidCraft 0.59.0** for fine details, use these verified schemas (full details in `skills/solidcraft-cad/SKILL.md`):
+   - **SolidCraft v0.59.0 Geometry Routing Rule & Surfacing Recipes:**
+     - **Prismatic / mechanical parts** (brackets, chargers, adapters, housings, flanges): build from constrained sketches + `solid.extrude` / `solid.revolve` / `solid.fillet` / `solid.shell` / `plastic.*` / `solid.emboss` / `solid.cell_grid`.
+     - **Compound-curved / organic shells** (automotive trim, fairings, contoured covers):
+       - **Recipe A (NURBS lofted shell):** `file.insert_mesh` (`"name": "RefScan"`) → `mesh.section_stack` (`"body": "RefScan"`, names sketches `"Sec 1 of N (<offset>)"` and returns deterministic integer IDs `sketches: [4, 5, ...]`) → `surface.loft` (`"body_name": "ShellSurf"`) → `surface.fair` → `surface.thicken` → `solid.remove` (`"RefScan"` and `"ShellSurf"`).
+       - **Recipe B (reduced direct B-Rep convert):** `file.insert_mesh` (`"name": "RefScan"`) → `mesh.reduce` (`"body": "RefScan"`) → `mesh.convert` (`"body": "RefScan"`, replaces in-place; always pair with `mesh.reduce` on dense scans) → `solid.remove` on any remaining helper bodies.
+     - **v0.59.0 CLI & Export Gotchas:** Always remove `"RefScan"` and `"ShellSurf"` via `solid.remove` before export; pass `--script-relative --param-check warn --quality fine` (never pass `--chord` alongside `--quality` — they are mutually exclusive); omit `--cli` when invoking `solidcraft-cli`.
+   - When using **SolidCraft 0.59.0** for fine details, use these verified schemas (full details in [`skills/solidcraft-cad/SKILL.md`](../solidcraft-cad/SKILL.md)):
      - `sketch.text`: `{sketch?, text | text_expression, at: Point2, height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?, path?, reverse?}`
      - `sketch.edit_text`: `{link | entity | edits, ...}`
      - `solid.emboss`: `{sketch?, depth: LengthExpr, mode?: "emboss" | "deboss", face?: Point3, profiles?: "all" | {type: "text_regions", links: str[]} | ..., targets?, body_name?, name?}` (supports planar faces and tangent cylinder walls; pair `sketch.text` on a face plane with `solid.emboss` via `mode: "emboss"|"deboss"` and `profiles: {"type": "text_regions", "links": [...]}` or a dedicated text sketch)
@@ -111,3 +117,7 @@ All 6 measurement & QA tools are exposed via **`./bin/orbitscan-mcp`** (both JSO
   4. **Editable source script / design file** (`rebuild_part.py` / `.sc` / `.scad`) with all measured parameters documented
   5. **Visual inspection PNG(s)** (`cad_vs_scan_views.png` / multi-angle inspection sheet)
   6. **Concise engineering summary** (`dimensions_mm`, `median` / `P95` deviation, print-bed fit, print orientation, material & support notes, and any inferred hidden clearances)
+- When finalizing a `meshkit` pipeline bundle, set `prefix` (not `output_prefix`) in `spec.json` and record independent reviews with:
+  ```bash
+  ./bin/meshkit review_record <review.json> --reviewer <name> --verdict pass --findings-json '[...]'
+  ```

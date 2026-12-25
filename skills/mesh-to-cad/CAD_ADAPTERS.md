@@ -38,7 +38,7 @@ Without the SolidCraft app, the `cad-solidcraft` entry falls back to `npx -y sol
 
 | Adapter ID | CAD Engine | Connection Mode | Primary Exports | Best For |
 |---|---|---|---|---|
-| `solidcraft` | **SolidCraft MCP** *(default)* | Stdio or HTTP MCP server | `.step`, `.stl` | First-class native parametric MCP CAD modeling |
+| `solidcraft` | **SolidCraft MCP** *(default)* | Stdio or HTTP MCP server + headless CLI | `.step`, `.3mf`, `.stl`, `.sc` | First-class native parametric MCP & headless B-Rep CAD modeling |
 | `fusion360` | **Autodesk Fusion 360** | MCP bridge / local Fusion add-in HTTP endpoint | `.step`, `.stl`, `.f3d` | Engineers already working in Fusion timelines |
 | `freecad` | **FreeCAD** | Headless `freecadcmd` Python script OR FreeCAD MCP | `.step`, `.stl`, `.FCStd` | 100% open-source B-rep parametric solids |
 | `openscad` | **OpenSCAD** | Direct local `openscad` CLI (`shell=False`, timeout 60 s) | `.stl`, `.scad` | Fast deterministic CSG brackets, adapters & enclosures |
@@ -50,9 +50,20 @@ Without the SolidCraft app, the `cad-solidcraft` entry falls back to `npx -y sol
 
 ## Adapter-Specific Prompt & Workflow Notes
 
-### 1. SolidCraft MCP (`solidcraft`)
-- Pair `orbitscan-mesh` + `cad-solidcraft` in `mcp.json`.
-- Build features sequentially: base sketch on `XY` (`Z = 0`), extrude primary body, add bosses/ribs from `slice_cross_sections` offsets, cut through-holes/counterbores from `detect_primitive_features`, apply edge fillets last, export both `.step` and `.stl`, then verify via `compare_cad_to_scan`.
+### 1. SolidCraft MCP & Headless CLI (`solidcraft`, v0.59.0+)
+- Pair `orbitscan-mesh` + `cad-solidcraft` in `mcp.json`, or compile JSON command recipes headlessly via `backend/cad_adapters.py` (`solidcraft-cli run <script.json> --script-relative --param-check warn --quality fine --out rebuilt_cad_mm.stl --out rebuilt_cad_mm.3mf --out rebuilt_cad_mm.step --save rebuilt_cad_mm.sc`; when calling the app bundle binary `SolidCraft` directly, prepend `--cli`, whereas `solidcraft-cli` omits `--cli`).
+- **Geometry Routing Rule:**
+  - **Prismatic / mechanical parts** (brackets, mounts, chargers, enclosures): build sequentially from constrained sketches (`XY` on `Z = 0`), `solid.extrude`, bosses/ribs from `slice_cross_sections`, through-holes/slots from `detect_primitive_features`, and edge fillets last.
+  - **Compound-curved / organic shells** (contoured covers, trim, fairings):
+    - **Recipe A (lofted NURBS shell):** `file.insert_mesh` (`"name": "RefScan"`, relative path under `work_dir` such as `work/scan_canonical.stl`) → `mesh.section_stack` (`"body": "RefScan"`) → `surface.loft` (`"body_name": "ShellSurf"`) → `surface.fair` → `surface.thicken` → `solid.remove` (`"RefScan"`, `"ShellSurf"`).
+    - **Recipe B (reduced analytic convert):** `file.insert_mesh` (`"name": "RefScan"`) → `mesh.reduce` (`"body": "RefScan"`) → `mesh.convert` (`"body": "RefScan"`, replaces in-place) → `solid.remove` on any remaining helper bodies.
+- **4 Live-Verified SolidCraft v0.59.0 Gotchas:**
+  1. Always set explicit `"name": "RefScan"` on `file.insert_mesh` and `"body": "RefScan"` on downstream `mesh.*` ops.
+  2. `mesh.section_stack` names sketches `"Sec 1 of N (<offset>)"` and returns deterministic integer IDs `sketches: [4, 5, ...]` for `surface.loft`.
+  3. Always call `solid.remove` for `"RefScan"` and `"ShellSurf"` before exporting so raw scan meshes or open surfaces do not leak into `.stl`/`.3mf`/`.step`.
+  4. `mesh.convert` replaces in-place (always pair with `mesh.reduce` on dense scans); `--quality fine` and `--chord` are mutually exclusive — never pass both.
+- **Path Containment & Draft Dry-Run:** Every `file.*` path inside `params` (and nested dicts/lists) is restricted to safe relative paths inside `work_dir` (no absolute paths, `~`, `..`, backslashes, drive prefixes, control chars, or symlink escapes). Use `describe_solidcraft_command(command_id)` to inspect live command schemas and `eval_solidcraft_draft(script_text, work_dir)` to dry-run scripts with `--results` (no mesh export).
+- **MeshKit Verification & Review Flags:** Use `prefix` (not `output_prefix`) in `spec.json`, and record independent reviews with `./bin/meshkit review_record <review.json> --reviewer <name> --verdict pass --findings-json '[...]'`.
 
 ### 2. Autodesk Fusion 360 (`fusion360`)
 - Run your Fusion 360 MCP bridge or local add-in endpoint and enter its URL/command in OrbitScan's **Mesh → CAD** panel.

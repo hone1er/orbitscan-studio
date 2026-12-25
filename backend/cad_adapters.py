@@ -31,6 +31,7 @@ import shlex
 import shutil
 import subprocess  # noqa: F401 - exposed for unit-test monkeypatching
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -194,6 +195,17 @@ def _find_solidcraft_mcp_cmd() -> Optional[TupleStr]:
 _SOLIDCRAFT_REF_CACHE: Optional[str] = None
 
 
+def _solidcraft_cli_prefix(sc_bin: str) -> List[str]:
+    """Return argv prefix for headless SolidCraft CLI invocations.
+
+    `solidcraft-cli` accepts subcommands directly (`run`, `commands`, `skill`), whereas
+    the app bundle binary (`SolidCraft`) requires `--cli` before the subcommand.
+    """
+    if Path(sc_bin).name == "solidcraft-cli":
+        return [sc_bin]
+    return [sc_bin, "--cli"]
+
+
 def get_solidcraft_cli_reference(max_chars: int = 12000) -> str:
     """Read SolidCraft's built-in `solidcraft-modeling reference.md` via local CLI (cached)."""
     global _SOLIDCRAFT_REF_CACHE
@@ -204,7 +216,7 @@ def get_solidcraft_cli_reference(max_chars: int = 12000) -> str:
         return ""
     try:
         p = process_launcher.run_cmd(
-            [sc_bin, "--cli", "skill", "solidcraft-modeling", "reference.md"],
+            [*_solidcraft_cli_prefix(sc_bin), "skill", "solidcraft-modeling", "reference.md"],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -218,9 +230,21 @@ def get_solidcraft_cli_reference(max_chars: int = 12000) -> str:
 
 
 def _find_solidcraft_bin() -> Optional[str]:
-    cand = Path(os.environ.get("ORBITSCAN_SOLIDCRAFT_BIN", "/Applications/SolidCraft.app/Contents/MacOS/SolidCraft"))
-    if cand.is_file() and os.access(str(cand), os.X_OK):
-        return str(cand)
+    env_bin = os.environ.get("ORBITSCAN_SOLIDCRAFT_BIN")
+    if env_bin is not None and env_bin.strip() != "":
+        cand = Path(env_bin.strip())
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+        return None
+    for cand in (
+        Path("/Applications/SolidCraft.app/Contents/MacOS/SolidCraft"),
+        Path("/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli"),
+    ):
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+    found = shutil.which("solidcraft-cli")
+    if found and os.access(found, os.X_OK):
+        return found
     return None
 
 
@@ -781,6 +805,303 @@ def _make_rlimit_preexec(cpu_limit_s: int):
     return _apply
 
 
+_SC_PATH_KEYS = frozenset({"path", "file", "filename", "in", "out", "input", "output"})
+_SC_COMMAND_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
+
+
+def _validate_sc_rel_path(raw_path: str, work_dir: Path) -> Path:
+    """Validate that a SolidCraft `file.*` path is strictly relative and stays within `work_dir`."""
+    if not isinstance(raw_path, str):
+        raise ValueError("SolidCraft file path must be a string.")
+    if "\x00" in raw_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+        raise ValueError(f"Unsafe SolidCraft file path rejected (control character): {raw_path!r}")
+    if "\\" in raw_path:
+        raise ValueError(f"Unsafe SolidCraft file path rejected (backslash): {raw_path!r}")
+    clean = raw_path.strip()
+    if not clean:
+        raise ValueError("Empty SolidCraft file path rejected.")
+    if clean.startswith(("/", "~")) or Path(clean).is_absolute():
+        raise ValueError(f"Unsafe SolidCraft file path rejected (absolute or home path): {raw_path!r}")
+    if re.match(r"^[A-Za-z]:", clean):
+        raise ValueError(f"Unsafe SolidCraft file path rejected (drive prefix): {raw_path!r}")
+    parts = clean.split("/")
+    if any(p == ".." for p in parts):
+        raise ValueError(f"Unsafe SolidCraft file path rejected (traversal): {raw_path!r}")
+
+    base = work_dir.resolve()
+    cur = base
+    for part in parts:
+        if part in ("", "."):
+            continue
+        cur = cur / part
+        try:
+            resolved_cur = cur.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"Unsafe SolidCraft file path rejected (unresolvable symlink): {raw_path!r}") from exc
+        if not resolved_cur.is_relative_to(base):
+            raise ValueError(f"Unsafe SolidCraft file path rejected (escapes work_dir): {raw_path!r}")
+
+    try:
+        return ensure_within_dir(base, base / clean)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"Unsafe SolidCraft file path rejected (escapes work_dir): {raw_path!r}") from exc
+
+
+def _check_sc_obj(obj: Any, work_dir: Path, *, _in_file_cmd: bool = False) -> None:
+    """Recursively validate SolidCraft JSON recipe steps so `file.*` paths stay strictly within `work_dir`."""
+    if isinstance(obj, dict):
+        cmd_name = str(obj.get("command") or obj.get("cmd") or "").strip().lower()
+        in_file = _in_file_cmd or cmd_name.startswith("file.") or cmd_name in ("canvas.insert", "pointcloud.insert")
+        for k, v in obj.items():
+            k_norm = str(k).strip().lower()
+            if in_file and k_norm in _SC_PATH_KEYS:
+                if isinstance(v, str):
+                    _validate_sc_rel_path(v, work_dir)
+                elif isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, str):
+                            _validate_sc_rel_path(item, work_dir)
+                        else:
+                            _check_sc_obj(item, work_dir, _in_file_cmd=True)
+                elif isinstance(v, dict):
+                    _check_sc_obj(v, work_dir, _in_file_cmd=True)
+                elif v is not None:
+                    raise ValueError(f"Unsafe SolidCraft file path value for '{k}': expected relative path string.")
+            else:
+                _check_sc_obj(v, work_dir, _in_file_cmd=in_file)
+    elif isinstance(obj, list):
+        for item in obj:
+            _check_sc_obj(item, work_dir, _in_file_cmd=_in_file_cmd)
+
+
+def _build_cad_sandbox_config(work_dir: Path, eff_timeout: int) -> Optional[process_launcher.SandboxConfig]:
+    if not process_launcher.should_sandbox_cad_exec():
+        return None
+    scans_root = _active_scans_dir()
+    active_scan_dir = None
+    try:
+        resolved_work = work_dir.resolve()
+        resolved_scans = scans_root.resolve()
+        if resolved_work.is_relative_to(resolved_scans):
+            rel_parts = resolved_work.relative_to(resolved_scans).parts
+            if rel_parts:
+                active_scan_dir = resolved_scans / rel_parts[0]
+    except Exception:
+        active_scan_dir = None
+    return process_launcher.SandboxConfig(
+        job_dir=work_dir,
+        repo_root=ROOT_DIR,
+        scans_dir=scans_root,
+        active_scan_dir=active_scan_dir,
+        allow_network=False,
+        require_sandbox=(sys.platform == "darwin"),
+        timeout_s=float(eff_timeout),
+    )
+
+
+def describe_solidcraft_command(command_id: str, *, timeout_s: int = 10) -> Dict[str, Any]:
+    """Query SolidCraft CLI for the JSON schema and documentation of one command ID."""
+    if not isinstance(command_id, str) or not _SC_COMMAND_ID_RE.fullmatch(command_id):
+        raise ValueError(f"Invalid SolidCraft command_id: {command_id!r}")
+    sc_bin = _find_solidcraft_bin()
+    if not sc_bin:
+        return {
+            "available": False,
+            "command_id": command_id,
+            "reason": "SolidCraft CLI binary is not installed locally.",
+        }
+    eff_timeout = max(1, min(60, int(timeout_s)))
+    cmd = [*_solidcraft_cli_prefix(sc_bin), "commands", "--id", command_id]
+    try:
+        proc = process_launcher.run_cmd(
+            cmd,
+            env=_stripped_subprocess_env(Path(tempfile.gettempdir())),
+            capture_output=True,
+            text=True,
+            timeout=eff_timeout,
+            start_new_session=(os.name == "posix"),
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "available": False,
+            "command_id": command_id,
+            "reason": f"SolidCraft commands --id timed out after {eff_timeout}s.",
+        }
+    except OSError as exc:
+        return {
+            "available": False,
+            "command_id": command_id,
+            "reason": f"Failed to execute SolidCraft CLI: {exc}",
+        }
+    if proc.returncode != 0:
+        err_msg = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:500]
+        return {
+            "available": True,
+            "ok": False,
+            "command_id": command_id,
+            "error": err_msg,
+        }
+    try:
+        parsed = json.loads(proc.stdout or "")
+    except json.JSONDecodeError as exc:
+        return {
+            "available": True,
+            "ok": False,
+            "command_id": command_id,
+            "error": f"Invalid JSON returned by SolidCraft commands --id: {exc}",
+        }
+    if not isinstance(parsed, dict):
+        return {
+            "available": True,
+            "ok": False,
+            "command_id": command_id,
+            "error": "Unexpected non-object JSON returned by SolidCraft commands --id.",
+        }
+    out: Dict[str, Any] = dict(parsed)
+    out["available"] = True
+    out["ok"] = True
+    out.setdefault("command_id", command_id)
+    out["schema"] = parsed
+    return out
+
+
+def eval_solidcraft_draft(script_text: str, work_dir: Path, *, timeout_s: int = 15) -> Dict[str, Any]:
+    """Dry-run a SolidCraft JSON recipe inside `work_dir` with `--results` and NO mesh export.
+
+    Parses and sanitizes all `file.*` paths via `_check_sc_obj(parsed, work_dir)`, writes a
+    unique temporary JSON file inside `work_dir`, runs SolidCraft headless in a stripped env
+    with sandbox + timeout, and always deletes the temp file in `finally:`.
+    """
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        parsed_recipe = json.loads(script_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"SolidCraft CLI recipe must be valid JSON: {exc}") from exc
+    if not isinstance(parsed_recipe, (list, dict)):
+        raise ValueError("SolidCraft CLI recipe must be a JSON object or command list.")
+    _check_sc_obj(parsed_recipe, work_dir)
+
+    sc_bin = _find_solidcraft_bin()
+    if not sc_bin:
+        return {
+            "ok": False,
+            "available": False,
+            "reason": "SolidCraft CLI binary is not installed locally.",
+            "error": "SolidCraft CLI binary is not installed locally.",
+            "results": [],
+            "bodies": [],
+            "warnings": [],
+        }
+
+    eff_timeout = max(2, min(120, int(timeout_s)))
+    sandbox_opts = _build_cad_sandbox_config(work_dir, eff_timeout)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="_draft_solidcraft_",
+            suffix=".json",
+            dir=str(work_dir),
+            delete=False,
+        ) as tmp_f:
+            tmp_path = Path(tmp_f.name).resolve()
+            json.dump(parsed_recipe, tmp_f, indent=2)
+
+        cmd = [
+            *_solidcraft_cli_prefix(sc_bin),
+            "run",
+            str(tmp_path),
+            "--script-relative",
+            "--param-check",
+            "warn",
+            "--results",
+        ]
+        try:
+            proc = process_launcher.run_cmd(
+                cmd,
+                cwd=str(work_dir),
+                env=_stripped_subprocess_env(work_dir),
+                capture_output=True,
+                text=True,
+                timeout=eff_timeout,
+                start_new_session=(os.name == "posix"),
+                preexec_fn=_make_rlimit_preexec(eff_timeout) if os.name == "posix" else None,
+                sandbox_opts=sandbox_opts,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "available": True,
+                "returncode": -1,
+                "results": [],
+                "bodies": [],
+                "warnings": [],
+                "error": f"SolidCraft draft evaluation timed out after {eff_timeout}s.",
+                "stdout": "",
+                "stderr": "",
+            }
+
+        results: List[Dict[str, Any]] = []
+        step_error: Any = None
+        raw_out = (proc.stdout or "").strip()
+        if raw_out:
+            try:
+                parsed_out = json.loads(raw_out)
+                if isinstance(parsed_out, list):
+                    results = [r for r in parsed_out if isinstance(r, dict)]
+                elif isinstance(parsed_out, dict):
+                    raw_res = parsed_out.get("results")
+                    if isinstance(raw_res, list):
+                        results = [r for r in raw_res if isinstance(r, dict)]
+                    if parsed_out.get("error") is not None:
+                        step_error = parsed_out.get("error")
+            except json.JSONDecodeError:
+                pass
+
+        bodies: List[str] = []
+        warnings: List[str] = []
+        for step_res in results:
+            if isinstance(step_res.get("bodies"), list):
+                bodies = [str(b) for b in step_res["bodies"]]
+            elif isinstance(step_res.get("created_bodies"), list):
+                for b in step_res["created_bodies"]:
+                    sb = str(b)
+                    if sb not in bodies:
+                        bodies.append(sb)
+                for rb in step_res.get("removed_bodies") or []:
+                    srb = str(rb)
+                    if srb in bodies:
+                        bodies.remove(srb)
+            warn = step_res.get("warning")
+            if warn:
+                warnings.append(str(warn))
+
+        ok = (proc.returncode == 0) and (step_error is None)
+        error: Any = None
+        if not ok:
+            error = step_error if step_error is not None else (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:500]
+
+        return {
+            "ok": ok,
+            "available": True,
+            "returncode": int(proc.returncode),
+            "results": results,
+            "bodies": bodies,
+            "warnings": warnings,
+            "error": error,
+            "stdout": (proc.stdout or "")[-2000:],
+            "stderr": (proc.stderr or "")[-1000:],
+        }
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def execute_cad_script(
     adapter_id: str,
     script_text: str,
@@ -836,33 +1157,28 @@ def execute_cad_script(
             raise ValueError(f"SolidCraft CLI recipe must be valid JSON: {exc}") from exc
         if not isinstance(parsed_recipe, (list, dict)):
             raise ValueError("SolidCraft CLI recipe must be a JSON object or command list.")
-        # Reject file.* commands attempting path traversal / external reads
-        def _check_sc_obj(obj: Any) -> None:
-            if isinstance(obj, dict):
-                cmd_name = str(obj.get("command") or obj.get("cmd") or "").lower()
-                if cmd_name.startswith("file."):
-                    for k in ("path", "file", "filename", "in", "out"):
-                        v = obj.get(k)
-                        if isinstance(v, str) and (v.startswith(("/", "\\", "~")) or ".." in v.replace("\\", "/").split("/")):
-                            raise ValueError(f"Unsafe SolidCraft file path rejected: {v}")
-                for v in obj.values():
-                    _check_sc_obj(v)
-            elif isinstance(obj, list):
-                for item in obj:
-                    _check_sc_obj(item)
-
-        _check_sc_obj(parsed_recipe)
-        src_path = (work_dir / "model_solidcraft.json").resolve()
+        _check_sc_obj(parsed_recipe, work_dir)
+        raw_src_path = work_dir / "model_solidcraft.json"
+        if raw_src_path.is_symlink():
+            raise ValueError("Refusing to overwrite symlinked model_solidcraft.json.")
+        src_path = ensure_within_dir(work_dir, raw_src_path)
         src_path.write_text(json.dumps(parsed_recipe, indent=2), encoding="utf-8")
+        out_3mf = (work_dir / "rebuilt_cad_mm.3mf").resolve()
         out_step = (work_dir / "rebuilt_cad_mm.step").resolve()
         out_sc = (work_dir / "rebuilt_cad_mm.sc").resolve()
         cmd = [
-            sc_bin,
-            "--cli",
+            *_solidcraft_cli_prefix(sc_bin),
             "run",
             str(src_path),
+            "--script-relative",
+            "--param-check",
+            "warn",
+            "--quality",
+            "fine",
             "--out",
             str(out_stl),
+            "--out",
+            str(out_3mf),
             "--out",
             str(out_step),
             "--save",
@@ -888,28 +1204,7 @@ def execute_cad_script(
         )
 
     eff_timeout = max(5, min(120, int(timeout_s)))
-    sandbox_opts: Optional[process_launcher.SandboxConfig] = None
-    if process_launcher.should_sandbox_cad_exec():
-        scans_root = _active_scans_dir()
-        active_scan_dir = None
-        try:
-            resolved_work = work_dir.resolve()
-            resolved_scans = scans_root.resolve()
-            if resolved_work.is_relative_to(resolved_scans):
-                rel_parts = resolved_work.relative_to(resolved_scans).parts
-                if rel_parts:
-                    active_scan_dir = resolved_scans / rel_parts[0]
-        except Exception:
-            active_scan_dir = None
-        sandbox_opts = process_launcher.SandboxConfig(
-            job_dir=work_dir,
-            repo_root=ROOT_DIR,
-            scans_dir=scans_root,
-            active_scan_dir=active_scan_dir,
-            allow_network=False,
-            require_sandbox=(sys.platform == "darwin"),
-            timeout_s=float(eff_timeout),
-        )
+    sandbox_opts = _build_cad_sandbox_config(work_dir, eff_timeout)
     proc = process_launcher.run_cmd(
         cmd,
         cwd=str(work_dir),
@@ -928,7 +1223,7 @@ def execute_cad_script(
         raise ValueError(f"CAD execution ({adapter_id}) produced a symlinked output file; rejected.")
     safe_out_stl = ensure_within_dir(work_dir, out_stl)
 
-    return {
+    result: Dict[str, Any] = {
         "ok": True,
         "adapter": adapter_id,
         "source_path": str(src_path),
@@ -937,3 +1232,14 @@ def execute_cad_script(
         "stdout": (proc.stdout or "")[-400:],
         "stderr": (proc.stderr or "")[-400:],
     }
+    if adapter_id == "solidcraft":
+        for key, candidate in (
+            ("output_3mf", work_dir / "rebuilt_cad_mm.3mf"),
+            ("output_step", work_dir / "rebuilt_cad_mm.step"),
+            ("output_sc", work_dir / "rebuilt_cad_mm.sc"),
+        ):
+            if candidate.is_symlink():
+                raise ValueError(f"CAD execution ({adapter_id}) produced a symlinked output file ({candidate.name}); rejected.")
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                result[key] = str(ensure_within_dir(work_dir, candidate))
+    return result
