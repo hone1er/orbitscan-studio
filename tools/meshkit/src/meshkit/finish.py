@@ -248,10 +248,12 @@ def finish_part(
             if rep:
                 numbers.update({k: rep[k] for k in ("time_h", "used")})
         step("review sheet", "render_sheet", path=m, out_png=str(run / f"{prefix}_review.png"), views="corners", flat=True)
+        part_color = (spec.get("material") or {}).get("color")
+        col_kw = {"color": part_color} if part_color else {}
         if "renders" in wanted:
-            step("renders", "render_studio", path=m, out_prefix=str(out_dir / prefix))
+            step("renders", "render_studio", path=m, out_prefix=str(out_dir / prefix), **col_kw)
         if "preview_png" in wanted:
-            step("preview", "render_shop_preview", path=m, out_png=target("preview_png"))
+            step("preview", "render_shop_preview", path=m, out_png=target("preview_png"), **col_kw)
         if "preview_stl" in wanted:
             faces = len(load_trimesh(m, process=False, merge_vertices=True).faces)
             size = {"target_faces": WEB_PREVIEW_FACES, "max_dev_mm": 0.3} if faces > WEB_PREVIEW_FACES else {}
