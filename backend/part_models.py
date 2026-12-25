@@ -33,11 +33,18 @@ def _mtime_ns(path: Path) -> int:
         return 0
 
 
-def pick_part_model(out_dir: Path, *, include_cad: bool, include_edit: bool = True) -> Optional[PartModel]:
+def pick_part_model(
+    out_dir: Path,
+    *,
+    include_cad: bool,
+    include_edit: bool = True,
+    include_cleaned: bool = True,
+) -> Optional[PartModel]:
     """Return the best current model in a project's output folder, or None when nothing is built yet.
 
     A file made from the scan is skipped once the scan it came from is newer (rescaled, rebuilt or stitched).
     Between rebuilt CAD and an edited scan, the newer one is what the user last asked for.
+    Set `include_cleaned=False` to skip post-rebored `print_ready_cad_mm.stl` when feeding a raw scan into CAD rebuild.
     """
     age = {name: _mtime_ns(out_dir / name) for name in (CAD_STL, EDITED_STL, CLEANED_STL, STITCHED_STL, CALIBRATED_STL)}
     scan = age[CALIBRATED_STL]
@@ -50,7 +57,7 @@ def pick_part_model(out_dir: Path, *, include_cad: bool, include_edit: bool = Tr
     for usable, name, source in (
         (cad_ok, CAD_STL, "cad_rebuild"),
         (edit_ok, EDITED_STL, "mesh_edit"),
-        (age[CLEANED_STL] > 0 and age[CLEANED_STL] >= scan_or_stitch, CLEANED_STL, "cad_cleanup"),
+        (include_cleaned and age[CLEANED_STL] > 0 and age[CLEANED_STL] >= scan_or_stitch, CLEANED_STL, "cad_cleanup"),
         (age[STITCHED_STL] > 0 and age[STITCHED_STL] >= scan, STITCHED_STL, "dual_pass_stitch"),
         (scan > 0, CALIBRATED_STL, "metrology"),
     ):

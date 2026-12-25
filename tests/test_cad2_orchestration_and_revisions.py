@@ -1,0 +1,716 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Wave 4 (Track 4D-Orchestration) verification tests:
+- Un-rebored scan preference (`pick_part_model(include_cleaned=False)` + legacy fallback + eval order).
+- Unified canonical scan frame (`prepare_canonical_scan`), `spec.json` init (`build_and_write_job_spec`),
+  and canonical-aligned scan photo sheet disclaimer removal.
+- Markup `location` 3D unprojection parsing & padded `edit_zones` (incl. through-feature `-normal` extension)
+  + revision candidate ranking via `outside_edit_zones_p99_mm`.
+- Direct AI tool loop (`build_direct_cad_tool_bundle` + `max_tool_rounds=6/4`), `qa_preflight` promotion gate,
+  isolated VLM review (at most 1 retry), `no_gain_streak >= 2` escalation notice, promoted `.camera.json`
+  SHA-256 re-pointing, new `cad_context` feature flags, SolidCraft Recipe A/B routing rule, and fixed CLI flags.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import types
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+import trimesh
+
+from backend import auth_matrix, server
+from backend.cad_agent import diagnostics, prompts, routes, runners, store
+from backend.part_models import pick_part_model
+
+
+def _write_box_stl(path: Path, extents: tuple[float, float, float] = (40.0, 30.0, 20.0)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mesh = trimesh.creation.box(extents=extents)
+    mesh.export(str(path), file_type="stl")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Deliverable 1: Stop feeding post-rebored print_ready_cad_mm.stl to CAD rebuild
+# ---------------------------------------------------------------------------
+
+
+def test_unrebored_scan_preference_and_legacy_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(store, "SCANS_DIR", tmp_path)
+    sdir = tmp_path / "scan_unrebored"
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_01"
+    out_dir.mkdir(parents=True)
+    job_dir.mkdir(parents=True)
+    (sdir / "session.json").write_text(json.dumps({"id": "scan_unrebored", "frames": []}), encoding="utf-8")
+
+    cal_stl = _write_box_stl(out_dir / "calibrated_part_mm.stl")
+    cleaned_stl = _write_box_stl(out_dir / "print_ready_cad_mm.stl")
+    # Make print_ready_cad_mm.stl newer than calibrated_part_mm.stl
+    now = cal_stl.stat().st_mtime + 10.0
+    os.utime(cleaned_stl, (now, now))
+
+    # Default include_cleaned=True still prefers cleaned STL for printing/extensions
+    m_default = pick_part_model(out_dir, include_cad=False)
+    assert m_default is not None
+    assert m_default.path == cleaned_stl
+
+    # include_cleaned=False skips post-rebored print_ready_cad_mm.stl
+    m_raw = pick_part_model(out_dir, include_cad=False, include_cleaned=False)
+    assert m_raw is not None
+    assert m_raw.path == cal_stl
+
+    # _resolve_scan_mesh prefers un-rebored scan over print_ready_cad_mm.stl
+    _, resolved, _ = store._resolve_scan_mesh("scan_unrebored")
+    assert resolved.resolve() == cal_stl.resolve()
+
+    # _resolve_job_eval_scan_mesh puts calibrated_part_mm.stl ahead of print_ready_cad_mm.stl
+    eval_mesh = routes._resolve_job_eval_scan_mesh(job_dir, sdir)
+    assert eval_mesh is not None
+    assert eval_mesh.name == "calibrated_part_mm.stl"
+
+    # When stitched_full_360_mm.stl exists and is fresh, it beats calibrated & print_ready
+    stitched_stl = _write_box_stl(out_dir / "stitched_full_360_mm.stl")
+    os.utime(stitched_stl, (now + 5.0, now + 5.0))
+    _, resolved2, _ = store._resolve_scan_mesh("scan_unrebored")
+    assert resolved2.resolve() == stitched_stl.resolve()
+    eval_mesh2 = routes._resolve_job_eval_scan_mesh(job_dir, sdir)
+    assert eval_mesh2 is not None
+    assert eval_mesh2.name == "stitched_full_360_mm.stl"
+
+    # Legacy fallback: if ONLY print_ready_cad_mm.stl exists, _resolve_scan_mesh still succeeds
+    cal_stl.unlink()
+    stitched_stl.unlink()
+    _, resolved_fb, _ = store._resolve_scan_mesh("scan_unrebored")
+    assert resolved_fb.resolve() == cleaned_stl.resolve()
+
+    # diagnostics.py has_raw_scan check works and prefers stitched/calibrated ahead of print_ready
+    diag_src = (Path(__file__).resolve().parent.parent / "backend" / "cad_agent" / "diagnostics.py").read_text(
+        encoding="utf-8"
+    )
+    assert diag_src.index('"stitched_full_360_mm.stl"') < diag_src.index('"print_ready_cad_mm.stl"')
+    assert diag_src.index('"calibrated_part_mm.stl"') < diag_src.index('"print_ready_cad_mm.stl"')
+    caps = diagnostics.compute_job_capabilities(
+        {"id": "cad_01", "scan_id": "scan_unrebored", "status": "completed"},
+        scans_dir=tmp_path,
+    )
+    assert caps["has_raw_scan"] is True
+
+
+# ---------------------------------------------------------------------------
+# Deliverable 3: Markup location parsing & edit_zones padding (-normal extension)
+# ---------------------------------------------------------------------------
+
+
+def test_markup_location_parsing_and_edit_zones_padding_with_through_feature():
+    # MeshKit v2 nested `location` dict with circled_region & surface normal
+    callout_v2 = {
+        "callout_id": 1,
+        "color": "red",
+        "center_px": [120, 240],
+        "location": {
+            "panel": "Top",
+            "point": [10.0, 20.0, 30.0],
+            "normal": [0.0, 0.0, 1.0],
+            "circled_region": [5.0, 15.0, 29.0, 15.0, 25.0, 31.0],
+        },
+    }
+    info = routes._extract_callout_location(callout_v2)
+    assert info["panel"] == "Top"
+    assert info["point"] == (10.0, 20.0, 30.0)
+    assert info["normal"] == (0.0, 0.0, 1.0)
+    assert info["circled_region"] == (5.0, 15.0, 29.0, 15.0, 25.0, 31.0)
+
+    # diag = sqrt(10^2 + 10^2 + 2^2) = sqrt(204) ~= 14.283 -> pad = max(6.0, 0.5 * 14.283) ~= 7.14
+    zones_cosmetic = routes._compute_edit_zones_from_callouts([callout_v2], "smooth the top ridge")
+    assert len(zones_cosmetic) == 1
+    z0 = zones_cosmetic[0]
+    assert z0["through_feature_extended"] is False
+    assert 7.0 <= z0["pad_mm"] <= 7.3
+    assert z0["min_mm"][2] == pytest.approx(29.0 - z0["pad_mm"], abs=0.05)
+    assert z0["max_mm"][2] == pytest.approx(31.0 + z0["pad_mm"], abs=0.05)
+
+    # Through-feature instruction ("add M5 through hole") extends along -normal (i.e. -Z)
+    zones_through = routes._compute_edit_zones_from_callouts([callout_v2], "add M5 through hole at red circle")
+    assert len(zones_through) == 1
+    zt = zones_through[0]
+    assert zt["through_feature_extended"] is True
+    assert zt["min_mm"][2] < z0["min_mm"][2] - 20.0  # Extended deeply along -Z
+    assert zt["max_mm"][2] == pytest.approx(z0["max_mm"][2], abs=0.05)  # +Z unchanged
+
+    # Point-only legacy top-level fallback uses default pad = 8.0 mm
+    callout_legacy = {
+        "callout_id": 2,
+        "panel": "Front",
+        "model_point_mm": [0.0, 0.0, 10.0],
+    }
+    zones_legacy = routes._compute_edit_zones_from_callouts([callout_legacy], "fix boss")
+    assert len(zones_legacy) == 1
+    assert zones_legacy[0]["pad_mm"] == 8.0
+    assert zones_legacy[0]["min_mm"] == [-8.0, -8.0, 2.0]
+    assert zones_legacy[0]["max_mm"] == [8.0, 8.0, 18.0]
+
+
+# ---------------------------------------------------------------------------
+# Deliverable 4: New cad_context flags, SolidCraft Recipe A/B, & Fixed CLI Flags
+# ---------------------------------------------------------------------------
+
+
+def test_new_cad_context_flags_solidcraft_routing_rule_and_fixed_cli_prompt_flags():
+    ctx = prompts._normalize_cad_context(
+        {
+            "rebuild_goal": "exact_replica",
+            "feature_flags": [
+                "keep_vents_louvers",
+                "exclude_attached_hardware",
+                "restore_broken_tabs_symmetry",
+            ],
+        }
+    )
+    assert ctx is not None
+    assert "exclude_attached_hardware" in ctx["feature_flags"]
+    assert "restore_broken_tabs_symmetry" in ctx["feature_flags"]
+    note_lines = "\n".join(prompts._format_cad_context_note_lines(ctx))
+    assert "exclude_attached_hardware" in note_lines
+    assert "restore_broken_tabs_symmetry" in note_lines
+
+    # SolidCraft system prompt includes v0.59.0 Geometry Routing Rule & Recipe A/B tokens
+    _, sys_prompt, _ = asyncio.run(prompts._build_direct_cad_system_prompt("solidcraft"))
+    for token in (
+        "GEOMETRY ROUTING RULE",
+        "Recipe A",
+        "Recipe B",
+        "work/scan_canonical.stl",
+        "mesh.section_stack",
+        '"name": "RefScan"',
+        "solid.remove",
+    ):
+        assert token in sys_prompt, f"Missing SolidCraft prompt token: {token}"
+
+    # Fixed CLI flags in runners.py prompt template
+    runners_src = (Path(__file__).resolve().parent.parent / "backend" / "cad_agent" / "runners.py").read_text(
+        encoding="utf-8"
+    )
+    assert "review_record {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --findings-json" in runners_src
+    assert "write 'spec.json' with prefix 'rebuilt_cad_mm'" in runners_src
+    assert "output_prefix" not in runners_src
+
+
+# ---------------------------------------------------------------------------
+# Deliverable 4: Promoted .camera.json SHA-256 Re-pointing
+# ---------------------------------------------------------------------------
+
+
+def test_promote_camera_sidecar_repoints_sha256_and_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(runners, "SCANS_DIR", tmp_path)
+    sdir = tmp_path / "scan_cam"
+    job_dir = sdir / "cad_job" / "cad_99"
+    out_dir = sdir / "output"
+    job_dir.mkdir(parents=True)
+    out_dir.mkdir(parents=True)
+
+    job_stl = _write_box_stl(job_dir / "rebuilt_cad_mm.stl")
+    out_stl = out_dir / "rebuilt_cad_mm.stl"
+    out_stl.write_bytes(job_stl.read_bytes())
+
+    src_png = job_dir / "rebuilt_cad_mm_views.png"
+    dst_png = out_dir / "rebuilt_cad_mm_views.png"
+    src_png.write_bytes(b"\x89PNG\r\n\x1a\nfakepng")
+    dst_png.write_bytes(src_png.read_bytes())
+
+    src_sidecar = Path(f"{src_png}.camera.json")
+    src_sidecar.write_text(
+        json.dumps(
+            {
+                "size": [1200, 800],
+                "meshes": {
+                    "part": {
+                        "path": str(job_stl.resolve()),
+                        "sha256": "0" * 64,
+                    }
+                },
+                "panels": [{"name": "Top", "box": [0, 0, 400, 400]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    promoted_sidecar = runners._promote_camera_sidecar(src_png, dst_png, out_stl)
+    assert promoted_sidecar is not None
+    assert promoted_sidecar.is_file()
+    data = json.loads(promoted_sidecar.read_text(encoding="utf-8"))
+    part_rec = data["meshes"]["part"]
+    assert Path(part_rec["path"]).resolve() == out_stl.resolve()
+    assert part_rec["sha256"] == hashlib.sha256(out_stl.read_bytes()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Deliverables 2 & 4: Canonical Scan, spec.json Init, Canonical Photo Sheet,
+# Tool Loop, Preflight Gate, VLM Review (max 1 retry), & Revision edit_zones
+# ---------------------------------------------------------------------------
+
+
+def test_canonical_scan_spec_init_and_canonical_photo_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(runners, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(store, "SCANS_DIR", tmp_path)
+    sdir = tmp_path / "scan_canon"
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_canon"
+    out_dir.mkdir(parents=True)
+    job_dir.mkdir(parents=True)
+    raw_stl = _write_box_stl(out_dir / "calibrated_part_mm.stl")
+    (sdir / "session.json").write_text(
+        json.dumps({"id": "scan_canon", "metrology": {"calibrated": True}}),
+        encoding="utf-8",
+    )
+
+    seen_mesh_paths: List[str] = []
+    spec_calls: List[Dict[str, Any]] = []
+
+    fake_canonical_mod = types.ModuleType("backend.cad_canonical")
+
+    def fake_prepare_canonical_scan(raw_mesh_path, work_dir, session_data=None):
+        canon = Path(work_dir) / "scan_canonical.stl"
+        _write_box_stl(canon, (40.0, 30.0, 20.0))
+        t_json = Path(work_dir) / "canonical_transform.json"
+        t_json.write_text(json.dumps({"tier": "B"}), encoding="utf-8")
+        return {
+            "canonical_stl": str(canon),
+            "transform_json": str(t_json),
+            "scan_raw_to_canonical_4x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            "canonical_to_scan_raw_4x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            "leveling_applied": True,
+            "tier": "B",
+        }
+
+    fake_canonical_mod.prepare_canonical_scan = fake_prepare_canonical_scan  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_canonical", fake_canonical_mod)
+
+    fake_spec_mod = types.ModuleType("backend.cad_agent.spec_builder")
+
+    def fake_build_spec(**kwargs):
+        spec_calls.append(kwargs)
+        (Path(kwargs["job_dir"]) / "spec.json").write_text(json.dumps({"prefix": "rebuilt_cad_mm"}), encoding="utf-8")
+        (Path(kwargs["job_dir"]) / "run").mkdir(parents=True, exist_ok=True)
+        return {"ok": True}
+
+    fake_spec_mod.build_and_write_job_spec = fake_build_spec  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_agent.spec_builder", fake_spec_mod)
+
+    orig_inspect = runners.inspect_scan_mesh
+
+    def spy_inspect(p: str):
+        seen_mesh_paths.append(p)
+        return orig_inspect(p)
+
+    monkeypatch.setattr(runners, "inspect_scan_mesh", spy_inspect)
+
+    res = runners._run_deterministic_analysis_sync(
+        "scan_canon",
+        sdir,
+        raw_stl,
+        part_name="Bracket",
+        job_dir=job_dir,
+    )
+    assert res["canonical_scan"]["available"] is True
+    assert res["canonical_scan"]["leveling_applied"] is True
+    assert Path(seen_mesh_paths[0]).name == "scan_canonical.stl"
+    assert (job_dir / "spec.json").is_file()
+    assert len(spec_calls) == 1
+
+    # Test canonical_aligned photo sheet path
+    import backend.cad_vision as cv_mod
+
+    def fake_build_photo_sheet(sdir_arg, session_data, out_png, count=8, canonical_transform_4x4=None):
+        assert canonical_transform_4x4 is not None
+        Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake")
+        return {
+            "sheet_path": str(out_png),
+            "selected": [{"label": "Front"}, {"label": "Right"}],
+            "canonical_aligned": True,
+        }
+
+    monkeypatch.setattr(cv_mod, "build_scan_photo_sheet", fake_build_photo_sheet, raising=False)
+    sheet_p, selected, aligned = runners._build_scan_photo_sheet_with_meta(
+        sdir,
+        job_dir,
+        8,
+        canonical_transform_4x4=res["canonical_scan"]["scan_raw_to_canonical_4x4"],
+    )
+    assert sheet_p is not None and sheet_p.is_file()
+    assert len(selected) == 2
+    assert aligned is True
+
+
+def test_direct_tool_loop_vlm_retry_preflight_gate_and_revision_edit_zones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(runners, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(store, "SCANS_DIR", tmp_path)
+    sdir = tmp_path / "scan_direct"
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / "cad_direct"
+    out_dir.mkdir(parents=True)
+    job_dir.mkdir(parents=True)
+    raw_stl = _write_box_stl(out_dir / "calibrated_part_mm.stl")
+    (sdir / "session.json").write_text(
+        json.dumps({"id": "scan_direct", "metrology": {"calibrated": True}}),
+        encoding="utf-8",
+    )
+
+    # 1) Tool loop forwarding in _invoke_ai_with_usage (forwards when supported, skips when mock lacks kwargs)
+    captured_tool_kwargs: List[Dict[str, Any]] = []
+
+    async def fake_provider_with_tools(**kwargs):
+        captured_tool_kwargs.append(dict(kwargs))
+        return '```json\n{"commands": []}\n```'
+
+    monkeypatch.setattr(runners, "_call_ai_provider_for_cad_script", fake_provider_with_tools)
+    dummy_job: Dict[str, Any] = {"log": []}
+    asyncio.run(
+        runners._invoke_ai_with_usage(
+            dummy_job,
+            provider_id="gemini",
+            model="gemini-2.5-pro",
+            base_url="",
+            api_key="k",
+            system_prompt="sys",
+            user_prompt="usr",
+            tool_executor=lambda name, args: {"ok": True},
+            tool_schemas=[{"name": "measure"}],
+            max_tool_rounds=6,
+        )
+    )
+    assert captured_tool_kwargs[-1]["max_tool_rounds"] == 6
+    assert callable(captured_tool_kwargs[-1]["tool_executor"])
+    assert captured_tool_kwargs[-1]["tool_schemas"] == [{"name": "measure"}]
+
+    async def fake_legacy_provider(
+        *, provider_id, model, base_url, api_key, system_prompt, user_prompt, image_paths=None, brief_thinking=False
+    ):
+        return "legacy_ok"
+
+    monkeypatch.setattr(runners, "_call_ai_provider_for_cad_script", fake_legacy_provider)
+    out_legacy = asyncio.run(
+        runners._invoke_ai_with_usage(
+            dummy_job,
+            provider_id="gemini",
+            model="gemini-2.5-pro",
+            base_url="",
+            api_key="k",
+            system_prompt="sys",
+            user_prompt="usr",
+            tool_executor=lambda n, a: {},
+            tool_schemas=[],
+            max_tool_rounds=6,
+        )
+    )
+    assert out_legacy == "legacy_ok"
+
+    # 2) Preflight promotion gate blocking promotion when ok=False & passing enable_bambu_slice
+    gate_calls: List[Dict[str, Any]] = []
+    fake_spec_mod = types.ModuleType("backend.cad_agent.spec_builder")
+
+    def fake_eval_gate(rebuilt_stl, **kwargs):
+        gate_calls.append(kwargs)
+        return {"ok": False, "blocking": ["thin wall 0.4 mm < 0.8 mm"]}
+
+    fake_spec_mod.evaluate_meshkit_promotion_gate = fake_eval_gate  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_agent.spec_builder", fake_spec_mod)
+
+    cand_stl = _write_box_stl(job_dir / "rebuilt_cad_mm.stl")
+    fin_job: Dict[str, Any] = {
+        "id": "cad_direct",
+        "scan_id": "scan_direct",
+        "part_name": "Box",
+        "cad_adapter": "solidcraft",
+        "enable_bambu_slice": True,
+        "require_review": False,
+        "artifacts": [],
+        "log": [],
+    }
+    asyncio.run(
+        runners._finalize_rebuilt_cad_job(
+            job=fin_job,
+            job_id="cad_direct",
+            scan_id="scan_direct",
+            sdir=sdir,
+            out_dir=out_dir,
+            job_dir=job_dir,
+            mesh_path=raw_stl,
+            rebuilt_stl=cand_stl,
+            part_name="Box",
+            cad_adapter="solidcraft",
+            label="Test",
+        )
+    )
+    assert gate_calls and gate_calls[0]["enable_bambu_slice"] is True
+    assert fin_job["promoted"] is False
+    assert fin_job["status"] == "failed"
+    assert "thin wall" in fin_job["error"]
+
+    # 3) Revision ranking via outside_edit_zones_p99_mm + max_tool_rounds=4 + no_gain_streak escalation
+    fake_spec_mod.evaluate_meshkit_promotion_gate = lambda *_a, **_kw: {"ok": True, "blocking": []}  # type: ignore[attr-defined]
+
+    import backend.cad_agent.providers as providers_mod
+
+    monkeypatch.setattr(
+        providers_mod,
+        "build_direct_cad_tool_bundle",
+        lambda **_kw: (lambda n, a: {"ok": True}, [{"name": "inspect_scan_mesh"}]),
+        raising=False,
+    )
+    rev_tool_rounds: List[int] = []
+    rev_call_idx = {"n": 0}
+
+    async def fake_rev_ai(**kwargs):
+        rev_call_idx["n"] += 1
+        if "max_tool_rounds" in kwargs:
+            rev_tool_rounds.append(kwargs["max_tool_rounds"])
+        return f'```json\n{{"commands": [{{"command": "parameters.add", "params": {{"name": "r", "value": {rev_call_idx["n"]}}}}}]}}\n```'
+
+    monkeypatch.setattr(runners, "_call_ai_provider_for_cad_script", fake_rev_ai)
+
+    def fake_exec_cad(adapter, script, out_dir_arg, output_stl_name="rebuilt_cad_mm.stl", **_kw):
+        p = _write_box_stl(Path(out_dir_arg) / output_stl_name)
+        return {"output_stl": str(p)}
+
+    monkeypatch.setattr(runners, "execute_cad_script", fake_exec_cad)
+
+    compare_idx = {"n": 0}
+    seen_edit_zones: List[Any] = []
+
+    def fake_compare(scan_p, cad_p, expected_scale=1.0, edit_zones=None):
+        seen_edit_zones.append(edit_zones)
+        compare_idx["n"] += 1
+        # Call 1 = baseline stashed_stl (outside_p99=0.40); Call 2 = attempt 1 (global p95=4.0 due to hole edit,
+        # but outside_edit_zones_p99_mm=0.38 <= limit 0.55 -> PASSES immediately!)
+        if compare_idx["n"] == 1:
+            return {"p95_mm": 0.35, "median_mm": 0.12, "max_mm": 0.5, "grade": "PASS", "outside_edit_zones_p99_mm": 0.40}
+        return {"p95_mm": 4.2, "median_mm": 0.15, "max_mm": 8.0, "grade": "FAIL", "outside_edit_zones_p99_mm": 0.38}
+
+    monkeypatch.setattr(runners, "compare_cad_to_scan", fake_compare)
+    monkeypatch.setattr(runners, "render_scan_vs_cad", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runners, "describe_mismatch", lambda *_a, **_kw: "mismatch")
+
+    stashed = _write_box_stl(job_dir / "stashed_prev.stl")
+    rev_job: Dict[str, Any] = {
+        "id": "cad_rev1",
+        "scan_id": "scan_direct",
+        "part_name": "Box",
+        "cad_adapter": "solidcraft",
+        "require_review": False,
+        "artifacts": [],
+        "log": [],
+        "analysis": {"features": {"circular_features": []}},
+    }
+    rev_job_dir = sdir / "cad_job" / "cad_rev1"
+    rev_job_dir.mkdir(parents=True, exist_ok=True)
+    runners._JOBS["cad_rev1"] = rev_job
+    try:
+        edit_zones = [{"callout_id": 1, "min_mm": [0, 0, 0], "max_mm": [15, 15, 15], "pad_mm": 8.0}]
+        asyncio.run(
+            runners._run_direct_model_revision_job(
+                job_id="cad_rev1",
+                scan_id="scan_direct",
+                sdir=sdir,
+                mesh_path=raw_stl,
+                ai_provider="gemini",
+                model="gemini-2.5-pro",
+                base_url="",
+                api_key="k",
+                cad_adapter="solidcraft",
+                cad_settings={},
+                revision_num=1,
+                change_prompt="add through hole",
+                stashed_stl=stashed,
+                max_attempts=3,
+                edit_zones=edit_zones,
+            )
+        )
+        assert rev_tool_rounds == [4]
+        assert rev_call_idx["n"] == 1  # Early exit because outside_edit_zones_p99_mm=0.38 <= 0.55!
+        assert any(z == edit_zones for z in seen_edit_zones)
+        assert rev_job["promoted"] is True
+        assert rev_job["status"] == "completed"
+    finally:
+        runners._JOBS.pop("cad_rev1", None)
+
+    # 4) Isolated VLM review helper executes cleanly and triggers at most 1 retry in direct AI run
+    vlm_calls: List[Dict[str, Any]] = []
+    fake_vlm_mod = types.ModuleType("backend.cad_agent.vlm_judge")
+
+    async def fake_vlm_review(**kwargs):
+        vlm_calls.append(kwargs)
+        if len(vlm_calls) == 1:
+            return {"verdict": "fail", "findings": ["missing boss on top face"]}
+        return {"verdict": "pass", "findings": []}
+
+    fake_vlm_mod.run_isolated_vlm_review = fake_vlm_review  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_agent.vlm_judge", fake_vlm_mod)
+    vlm_out = asyncio.run(
+        runners._maybe_run_isolated_vlm_review(
+            job_dir=job_dir,
+            rebuilt_stl=cand_stl,
+            eval_scan=raw_stl,
+            cad_views_png=None,
+            cmp_png=None,
+            job=fin_job,
+            provider_id="gemini",
+            model="gemini-2.5-pro",
+            base_url="",
+            api_key="k",
+        )
+    )
+    assert vlm_out == {"verdict": "fail", "findings": ["missing boss on top face"]}
+
+    # 5) auth_matrix stays 100% covered (0 missing, 0 orphans)
+    total, missing, orphans = auth_matrix.audit_app_route_coverage(server.app)
+    assert total >= 120
+    assert missing == []
+    assert orphans == []
+
+
+def test_direct_initial_run_vlm_at_most_one_retry_no_gain_escalation_and_aligned_photo_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(runners, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(store, "SCANS_DIR", tmp_path)
+    sdir = tmp_path / "scan_vlm_e2e"
+    out_dir = sdir / "output"
+    out_dir.mkdir(parents=True)
+    raw_stl = _write_box_stl(out_dir / "calibrated_part_mm.stl")
+    (sdir / "session.json").write_text(
+        json.dumps({"id": "scan_vlm_e2e", "metrology": {"calibrated": True}, "frames": []}),
+        encoding="utf-8",
+    )
+
+    # Canonical scan mock + canonical-aligned photo sheet mock
+    fake_canonical_mod = types.ModuleType("backend.cad_canonical")
+
+    def fake_prepare(raw_p, work_dir, session_data=None):
+        c_stl = _write_box_stl(Path(work_dir) / "scan_canonical.stl")
+        return {
+            "canonical_stl": str(c_stl),
+            "scan_raw_to_canonical_4x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            "leveling_applied": True,
+            "tier": "A",
+        }
+
+    fake_canonical_mod.prepare_canonical_scan = fake_prepare  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_canonical", fake_canonical_mod)
+
+    import backend.cad_vision as cv_mod
+
+    monkeypatch.setattr(
+        cv_mod,
+        "build_scan_photo_sheet",
+        lambda _sdir, _sdata, out_png, count=8, canonical_transform_4x4=None: (
+            Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\nfake") or None,
+            {"sheet_path": str(out_png), "selected": [{"label": "Front"}], "canonical_aligned": True},
+        )[1],
+        raising=False,
+    )
+
+    import backend.cad_agent.providers as providers_mod
+
+    monkeypatch.setattr(
+        providers_mod,
+        "build_direct_cad_tool_bundle",
+        lambda **_kw: (lambda n, a: {"ok": True}, [{"name": "inspect_scan_mesh"}]),
+        raising=False,
+    )
+
+    fake_spec_mod = types.ModuleType("backend.cad_agent.spec_builder")
+    fake_spec_mod.build_and_write_job_spec = lambda **_kw: {"ok": True}  # type: ignore[attr-defined]
+    fake_spec_mod.evaluate_meshkit_promotion_gate = lambda *_a, **_kw: {"ok": True, "blocking": []}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_agent.spec_builder", fake_spec_mod)
+
+    vlm_calls = {"n": 0}
+    fake_vlm_mod = types.ModuleType("backend.cad_agent.vlm_judge")
+
+    async def always_fail_vlm(**_kw):
+        vlm_calls["n"] += 1
+        return {"verdict": "fail", "findings": ["top chamfer too sharp"]}
+
+    fake_vlm_mod.run_isolated_vlm_review = always_fail_vlm  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.cad_agent.vlm_judge", fake_vlm_mod)
+
+    ai_calls: List[Dict[str, Any]] = []
+
+    async def fake_ai(**kwargs):
+        ai_calls.append(dict(kwargs))
+        return '```json\n{"commands": [{"command": "parameters.add", "params": {"name": "w", "value": 40}}]}\n```'
+
+    monkeypatch.setattr(runners, "_provider_adapter_compatibility", lambda *_a, **_kw: (True, ""))
+    monkeypatch.setattr(runners, "is_cad_code_exec_enabled", lambda: True)
+    monkeypatch.setattr(runners, "_call_ai_provider_for_cad_script", fake_ai)
+    monkeypatch.setattr(
+        runners,
+        "execute_cad_script",
+        lambda adapter, script, out_d, output_stl_name="rebuilt_cad_mm.stl", **_kw: {
+            "output_stl": str(_write_box_stl(Path(out_d) / output_stl_name))
+        },
+    )
+    # Keep P95 constant (3.0 mm, WARN) across attempts so no_gain_streak hits 2 and logs escalation
+    monkeypatch.setattr(
+        runners,
+        "compare_cad_to_scan",
+        lambda *_a, **_kw: {"p95_mm": 3.0, "median_mm": 1.0, "max_mm": 4.0, "grade": "WARN"},
+    )
+    monkeypatch.setattr(runners, "render_scan_vs_cad", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runners, "describe_mismatch", lambda *_a, **_kw: "mismatch")
+    monkeypatch.setattr(runners, "_render_cad_corners_sheet", lambda stl, out_p: bool(Path(out_p).write_bytes(b"\x89PNG\r\n\x1a\nfake")))
+    monkeypatch.setattr(runners, "render_comparison_views", lambda *_a, out_png=None, **_kw: {"width": 100, "height": 100, "views": []})
+
+    job_id = "cad_vlm_e2e"
+    job: Dict[str, Any] = {
+        "id": job_id,
+        "scan_id": "scan_vlm_e2e",
+        "part_name": "TestPart",
+        "cad_adapter": "solidcraft",
+        "require_review": False,
+        "artifacts": [],
+        "log": [],
+    }
+    runners._JOBS[job_id] = job
+    try:
+        asyncio.run(
+            runners._run_cad_agent_job(
+                job_id,
+                "scan_vlm_e2e",
+                sdir,
+                raw_stl,
+                part_name="TestPart",
+                material="PETG",
+                notes="",
+                real_measurement_mm="",
+                ai_provider="gemini",
+                model="gemini-2.5-pro",
+                base_url="",
+                api_key="k",
+                cad_adapter="solidcraft",
+                cad_settings={},
+                require_review=False,
+                include_scan_photos=True,
+                scan_photo_count=4,
+                max_attempts=3,
+            )
+        )
+        # Initial attempts used max_tool_rounds=6, VLM retry used max_tool_rounds=4 (and ran at most 1 retry -> 2 VLM reviews total)
+        assert ai_calls[0]["max_tool_rounds"] == 6
+        assert vlm_calls["n"] == 2
+        assert job.get("vlm_retry_used") is True
+        assert any("no_gain_streak=2" in line for line in job["log"])
+        # Stale turntable mismatch disclaimer removed when canonical_aligned=True
+        handoff_txt = (out_dir / "agent_handoff.md").read_text(encoding="utf-8")
+        assert "sides of the turntable and may not match" not in handoff_txt
+        assert "aligned to the canonical CAD axes" in handoff_txt
+    finally:
+        runners._JOBS.pop(job_id, None)

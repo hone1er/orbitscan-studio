@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import math
 import os
+import re
 import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypatching
 import tempfile
 import time
@@ -1500,35 +1503,60 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 from meshkit.tools import photo_markups
 
                 has_cam_sidecar = base_img_path is not None and Path(f"{base_img_path}.camera.json").is_file()
-                return photo_markups(
-                    str(markup_png_path),
-                    out_png=str(indexed_png),
-                    crop_dir=str(crops_dir),
-                    min_area_px=80,
-                    pad_px=40,
-                    sheet_png=str(base_img_path) if has_cam_sidecar else None,
-                    base_image_path=str(base_img_path) if base_img_path is not None else None,
-                )
+                pm_kwargs: Dict[str, Any] = {
+                    "out_png": str(indexed_png),
+                    "crop_dir": str(crops_dir),
+                    "min_area_px": 80,
+                    "pad_px": 40,
+                    "sheet_png": str(base_img_path) if has_cam_sidecar else None,
+                }
+                try:
+                    pm_sig = inspect.signature(photo_markups).parameters
+                    if "base_image_path" in pm_sig or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in pm_sig.values()
+                    ):
+                        pm_kwargs["base_image_path"] = str(base_img_path) if base_img_path is not None else None
+                except (TypeError, ValueError):
+                    pm_kwargs["base_image_path"] = str(base_img_path) if base_img_path is not None else None
+                return photo_markups(str(markup_png_path), **pm_kwargs)
             except Exception as exc:
                 return {"callout_count": 0, "callouts": [], "note": f"Markup detector fallback: {exc}"}
 
         markup_report = await asyncio.to_thread(_analyze_markup_sync)
+        edit_zones = _compute_edit_zones_from_callouts(markup_report.get("callouts") or [], instructions)
+        markup_report["edit_zones"] = edit_zones
         markups_json = ensure_within_dir(job_dir, job_dir / f"markups_{revision_num}.json")
         markups_json.write_text(json.dumps(markup_report, indent=2, default=str), encoding="utf-8")
+    else:
+        edit_zones = []
+
+    job["revision_edit_zones"] = edit_zones
 
     # Build grounded revision prompt for the AI CAD agent
     callout_lines: list[str] = []
     for c in (markup_report.get("callouts") or [])[:12]:
+        if not isinstance(c, dict):
+            continue
         cid = c.get("callout_id", "?")
         col = c.get("color", "red")
         cx, cy = c.get("center_px", [0, 0])
-        panel = c.get("panel") or c.get("view") or ""
-        pt3 = c.get("model_point_mm") or c.get("point_3d") or c.get("hit_mm")
+        loc_info = _extract_callout_location(c)
+        panel = loc_info["panel"]
+        pt3 = loc_info["point"]
+        normal = loc_info["normal"]
+        region = loc_info["circled_region"]
         loc_extra = ""
         if panel:
             loc_extra += f" in panel '{panel}'"
-        if isinstance(pt3, (list, tuple)) and len(pt3) == 3:
-            loc_extra += f" -> 3D CAD point ({float(pt3[0]):.1f}, {float(pt3[1]):.1f}, {float(pt3[2]):.1f}) mm"
+        if pt3 is not None:
+            loc_extra += f" -> 3D CAD point ({pt3[0]:.1f}, {pt3[1]:.1f}, {pt3[2]:.1f}) mm"
+        if normal is not None:
+            loc_extra += f", surface normal ({normal[0]:.2f}, {normal[1]:.2f}, {normal[2]:.2f})"
+        if region is not None:
+            loc_extra += (
+                f", region [{region[0]:.1f}..{region[3]:.1f}, "
+                f"{region[1]:.1f}..{region[4]:.1f}, {region[2]:.1f}..{region[5]:.1f}] mm"
+            )
         callout_lines.append(f"  - Callout #{cid} ({col} mark at px [{cx}, {cy}]){loc_extra}")
 
     prompt_parts = [
@@ -1845,6 +1873,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
                 include_scan_photos=include_scan_photos,
                 scan_photo_count=scan_photo_count,
                 max_attempts=rev_max_attempts,
+                edit_zones=edit_zones,
             ),
             task_name=f"orbitscan-cad-apirev-{clean_id}-{revision_num}",
         )
@@ -2192,15 +2221,142 @@ async def api_cad_agent_job_artifact(
     )
 
 
+_THROUGH_FEATURE_RE = re.compile(
+    r"\b(hole|holes|bore|bores|through[\s-]*hole|slot|slots|cutout|cutouts|cut[\s-]*out|"
+    r"chamfer|chamfers|counterbore|countersink|pocket|port|vent|opening|aperture|drill)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_finite_vec3(raw: Any) -> Optional[Tuple[float, float, float]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    vals: list[float] = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        fv = float(item)
+        if not math.isfinite(fv):
+            return None
+        vals.append(fv)
+    return (vals[0], vals[1], vals[2])
+
+
+def _parse_circled_region_bbox(raw: Any) -> Optional[Tuple[float, float, float, float, float, float]]:
+    """Parse `circled_region` as `[xmin, ymin, zmin, xmax, ymax, zmax]`, `[[min3], [max3]]`, or `{min, max}`."""
+    if isinstance(raw, dict):
+        mn = _parse_finite_vec3(raw.get("min") or raw.get("min_mm"))
+        mx = _parse_finite_vec3(raw.get("max") or raw.get("max_mm"))
+        if mn is not None and mx is not None:
+            return (
+                min(mn[0], mx[0]),
+                min(mn[1], mx[1]),
+                min(mn[2], mx[2]),
+                max(mn[0], mx[0]),
+                max(mn[1], mx[1]),
+                max(mn[2], mx[2]),
+            )
+        return None
+    if isinstance(raw, (list, tuple)):
+        if len(raw) == 6 and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(float(x)) for x in raw):
+            x0, y0, z0, x1, y1, z1 = (float(x) for x in raw)
+            return (min(x0, x1), min(y0, y1), min(z0, z1), max(x0, x1), max(y0, y1), max(z0, z1))
+        if len(raw) == 2:
+            mn = _parse_finite_vec3(raw[0])
+            mx = _parse_finite_vec3(raw[1])
+            if mn is not None and mx is not None:
+                return (
+                    min(mn[0], mx[0]),
+                    min(mn[1], mx[1]),
+                    min(mn[2], mx[2]),
+                    max(mn[0], mx[0]),
+                    max(mn[1], mx[1]),
+                    max(mn[2], mx[2]),
+                )
+    return None
+
+
+def _extract_callout_location(c: Dict[str, Any]) -> Dict[str, Any]:
+    """Read 3D callout metadata from `c["location"]` (meshkit v2) with legacy top-level fallback."""
+    loc = c.get("location") if isinstance(c.get("location"), dict) else {}
+    panel = str(loc.get("panel") or c.get("panel") or c.get("view") or "").strip()
+    pt3 = _parse_finite_vec3(
+        loc.get("point") or c.get("model_point_mm") or c.get("point_3d") or c.get("hit_mm")
+    )
+    normal = _parse_finite_vec3(loc.get("normal") or c.get("normal"))
+    circled_region = _parse_circled_region_bbox(loc.get("circled_region") or c.get("circled_region"))
+    return {
+        "panel": panel,
+        "point": pt3,
+        "normal": normal,
+        "circled_region": circled_region,
+    }
+
+
+def _compute_edit_zones_from_callouts(
+    callouts: Sequence[Dict[str, Any]],
+    instructions: str = "",
+) -> list[Dict[str, Any]]:
+    """Build padded 3D `edit_zones` around circled callouts so revision QA does not fight intentional user edits."""
+    is_through = bool(_THROUGH_FEATURE_RE.search(str(instructions or "")))
+    zones: list[Dict[str, Any]] = []
+    for c in list(callouts or [])[:12]:
+        if not isinstance(c, dict):
+            continue
+        info = _extract_callout_location(c)
+        bbox = info["circled_region"]
+        pt3 = info["point"]
+        normal = info["normal"]
+        if bbox is not None:
+            xmin, ymin, zmin, xmax, ymax, zmax = bbox
+            dx, dy, dz = xmax - xmin, ymax - ymin, zmax - zmin
+            diag = math.sqrt(dx * dx + dy * dy + dz * dz)
+            pad = min(15.0, max(6.0, 0.5 * diag)) if diag > 1e-6 else 8.0
+        elif pt3 is not None:
+            xmin = xmax = pt3[0]
+            ymin = ymax = pt3[1]
+            zmin = zmax = pt3[2]
+            pad = 8.0
+        else:
+            continue
+
+        bmin = [xmin - pad, ymin - pad, zmin - pad]
+        bmax = [xmax + pad, ymax + pad, zmax + pad]
+        through_extended = False
+        if is_through and normal is not None:
+            nx, ny, nz = normal
+            nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if nlen > 1e-6:
+                through_depth = max(25.0, 3.0 * pad)
+                for axis_i, comp in enumerate((-nx / nlen, -ny / nlen, -nz / nlen)):
+                    delta = comp * through_depth
+                    if delta < 0.0:
+                        bmin[axis_i] += delta
+                    else:
+                        bmax[axis_i] += delta
+                through_extended = True
+
+        zones.append({
+            "callout_id": c.get("callout_id"),
+            "panel": info["panel"] or None,
+            "min_mm": [round(v, 2) for v in bmin],
+            "max_mm": [round(v, 2) for v in bmax],
+            "pad_mm": round(pad, 2),
+            "through_feature_extended": through_extended,
+            "normal": [round(v, 3) for v in normal] if normal is not None else None,
+        })
+    return zones
+
+
 def _resolve_job_eval_scan_mesh(job_dir: Path, sdir: Path) -> Optional[Path]:
     out_dir = sdir / "output"
     for cand in (
         job_dir / "work" / "scan_canonical.stl",
         job_dir / "work" / "scan_clean.stl",
         out_dir / "edited_part_mm.stl",
-        out_dir / "print_ready_cad_mm.stl",
         out_dir / "stitched_full_360_mm.stl",
         out_dir / "calibrated_part_mm.stl",
+        out_dir / "print_ready_cad_mm.stl",
     ):
         if cand.is_file() and not cand.is_symlink() and cand.stat().st_size > 0:
             return cand

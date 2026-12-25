@@ -615,7 +615,9 @@ def _resolve_scan_mesh(scan_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
     session_data = json.loads(meta_path.read_text(encoding="utf-8"))
 
     out_dir = sdir / "output"
-    model = pick_part_model(out_dir, include_cad=False)
+    model = pick_part_model(out_dir, include_cad=False, include_cleaned=False)
+    if model is None:
+        model = pick_part_model(out_dir, include_cad=False, include_cleaned=True)
     if model is not None:
         return sdir, ensure_within_dir(SCANS_DIR, model.path), session_data
 

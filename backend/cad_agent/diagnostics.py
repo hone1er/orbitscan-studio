@@ -1177,9 +1177,9 @@ def compute_job_capabilities(
         out_dir = sdir / "output"
         if out_dir.is_dir() and not out_dir.is_symlink():
             for raw_name in (
-                "print_ready_cad_mm.stl",
                 "stitched_full_360_mm.stl",
                 "calibrated_part_mm.stl",
+                "print_ready_cad_mm.stl",
                 "reconstructed_mesh.obj",
             ):
                 cand = out_dir / raw_name
