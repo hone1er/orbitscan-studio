@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib
+import inspect
 import json
 import math
 import os
@@ -167,15 +168,349 @@ def _prepare_scaled_eval_scan(eval_scan: Path, job_dir: Path, output_scale: floa
     return scaled_path
 
 
+def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Invoke `fn(*args, **filtered_kwargs)` forwarding only kwargs supported by `fn`'s signature."""
+    try:
+        params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_var_kw:
+            return fn(*args, **kwargs)
+        filtered = {k: v for k, v in kwargs.items() if k in params}
+        return fn(*args, **filtered)
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
+
+
+def _maybe_prepare_canonical_scan(
+    raw_mesh_path: Path,
+    work_dir: Path,
+    session_data: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Lazily invoke Track 4A `backend.cad_canonical.prepare_canonical_scan`, falling back to `raw_mesh_path`."""
+    fallback: Dict[str, Any] = {
+        "canonical_stl": raw_mesh_path,
+        "transform_json": None,
+        "scan_raw_to_canonical_4x4": None,
+        "canonical_to_scan_raw_4x4": None,
+        "leveling_applied": False,
+        "tier": None,
+        "available": False,
+    }
+    try:
+        mod = importlib.import_module("backend.cad_canonical")
+        fn = getattr(mod, "prepare_canonical_scan", None)
+        if not callable(fn):
+            return fallback
+        work_dir.mkdir(parents=True, exist_ok=True)
+        res = _call_with_supported_kwargs(fn, raw_mesh_path, work_dir, session_data=session_data)
+        if not isinstance(res, dict):
+            return fallback
+        raw_canon = res.get("canonical_stl_path") or res.get("canonical_stl")
+        if not raw_canon:
+            return fallback
+        cand = Path(raw_canon)
+        if cand.is_symlink() or not cand.is_file() or cand.stat().st_size == 0:
+            return fallback
+        safe_canon = ensure_within_dir(work_dir, cand)
+        t_json = res.get("transform_json_path") or res.get("transform_json")
+        t_json_path: Optional[Path] = None
+        if t_json:
+            tj_cand = Path(t_json)
+            if not tj_cand.is_symlink() and tj_cand.is_file():
+                try:
+                    t_json_path = ensure_within_dir(work_dir, tj_cand)
+                except ValueError:
+                    t_json_path = None
+        return {
+            "canonical_stl": safe_canon,
+            "transform_json": t_json_path,
+            "scan_raw_to_canonical_4x4": res.get("scan_raw_to_canonical_4x4"),
+            "canonical_to_scan_raw_4x4": res.get("canonical_to_scan_raw_4x4"),
+            "leveling_applied": bool(res.get("leveling_applied", False)),
+            "tier": res.get("tier"),
+            "available": True,
+        }
+    except Exception:
+        return fallback
+
+
+def _maybe_build_and_write_job_spec(
+    *,
+    job_dir: Path,
+    scan_id: str,
+    mesh_path: Path,
+    canonical_info: Optional[Dict[str, Any]] = None,
+    part_name: str = "",
+    material: str = "PETG",
+    notes: str = "",
+    real_measurement_mm: str = "",
+    cad_adapter: str = "solidcraft",
+    cad_context: Optional[Dict[str, Any]] = None,
+    analysis: Optional[Dict[str, Any]] = None,
+    output_scale: float = 1.0,
+    scale_confirmed: bool = False,
+    scale_calibrated: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Lazily invoke Track 4B `backend.cad_agent.spec_builder.build_and_write_job_spec`."""
+    try:
+        mod = importlib.import_module("backend.cad_agent.spec_builder")
+        fn = getattr(mod, "build_and_write_job_spec", None)
+        if not callable(fn):
+            return None
+        res = _call_with_supported_kwargs(
+            fn,
+            job_dir=job_dir,
+            run_dir=job_dir / "run",
+            scan_id=scan_id,
+            canonical_mesh_path=mesh_path,
+            mesh_path=mesh_path,
+            scan_mesh=mesh_path,
+            canonical_stl=mesh_path,
+            canonical_info=canonical_info,
+            part_name=part_name,
+            material=material,
+            notes=notes,
+            real_measurement_mm=real_measurement_mm,
+            cad_adapter=cad_adapter,
+            cad_context=cad_context,
+            analysis=analysis,
+            output_scale=output_scale,
+            scale_confirmed=scale_confirmed,
+            scale_calibrated=scale_calibrated,
+            prefix="rebuilt_cad_mm",
+        )
+        return res if isinstance(res, dict) else {"ok": True}
+    except Exception:
+        return None
+
+
+def _maybe_evaluate_meshkit_promotion_gate(
+    rebuilt_stl: Path,
+    *,
+    job_dir: Path,
+    eval_scan: Path,
+    job: Dict[str, Any],
+    enable_bambu_slice: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Lazily invoke Track 4B `backend.cad_agent.spec_builder.evaluate_meshkit_promotion_gate`."""
+    try:
+        mod = importlib.import_module("backend.cad_agent.spec_builder")
+        fn = getattr(mod, "evaluate_meshkit_promotion_gate", None)
+        if not callable(fn):
+            return None
+        raw_spec = job_dir / "spec.json"
+        spec_path: Optional[Path] = (
+            ensure_within_dir(job_dir, raw_spec)
+            if (not raw_spec.is_symlink() and raw_spec.is_file())
+            else None
+        )
+        res = _call_with_supported_kwargs(
+            fn,
+            rebuilt_stl,
+            job_dir=job_dir,
+            run_dir=job_dir / "run",
+            eval_scan=eval_scan,
+            scan_mesh=eval_scan,
+            spec_path=spec_path,
+            cad_context=job.get("cad_context"),
+            output_scale=float(job.get("output_scale") or 1.0),
+            job=job,
+            enable_bambu_slice=bool(enable_bambu_slice),
+        )
+        return res if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def _maybe_build_direct_cad_tool_bundle(
+    *,
+    job_dir: Path,
+    eval_scan: Path,
+    cad_adapter: str,
+    cad_settings: Optional[Dict[str, Any]] = None,
+    output_scale: float = 1.0,
+) -> Tuple[Optional[Any], Optional[Any]]:
+    """Lazily invoke Track 4B `backend.cad_agent.providers.build_direct_cad_tool_bundle`."""
+    try:
+        mod = importlib.import_module("backend.cad_agent.providers")
+        fn = getattr(mod, "build_direct_cad_tool_bundle", None)
+        if not callable(fn):
+            return None, None
+        res = _call_with_supported_kwargs(
+            fn,
+            canonical_mesh_path=eval_scan,
+            work_dir=job_dir,
+            job_dir=job_dir,
+            eval_scan=eval_scan,
+            scan_mesh=eval_scan,
+            cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
+            output_scale=output_scale,
+        )
+        if isinstance(res, dict):
+            return res.get("tool_executor"), res.get("tool_schemas")
+        if isinstance(res, (tuple, list)) and len(res) >= 2:
+            if isinstance(res[0], list) and callable(res[1]):
+                return res[1], res[0]
+            return res[0], res[1]
+        return None, None
+    except Exception:
+        return None, None
+
+
+async def _maybe_run_isolated_vlm_review(
+    *,
+    job_dir: Path,
+    rebuilt_stl: Path,
+    eval_scan: Path,
+    cad_views_png: Optional[Path],
+    cmp_png: Optional[Path],
+    job: Dict[str, Any],
+    provider_id: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+) -> Optional[Dict[str, Any]]:
+    """Lazily invoke Track 4B `backend.cad_agent.vlm_judge.run_isolated_vlm_review`."""
+    try:
+        mod = importlib.import_module("backend.cad_agent.vlm_judge")
+        fn = getattr(mod, "run_isolated_vlm_review", None)
+        if not callable(fn):
+            return None
+        image_paths = [
+            p for p in (cad_views_png, cmp_png)
+            if p is not None and not p.is_symlink() and p.is_file()
+        ]
+        metrics_summary = {
+            "deviation": job.get("deviation"),
+            "qa": job.get("qa") or job.get("printability"),
+            "preflight_gate": job.get("preflight_gate"),
+        }
+        revision_instructions = str(job.get("revision_instructions") or "")
+        kwargs = {
+            "job_dir": job_dir,
+            "run_dir": job_dir / "run",
+            "rebuilt_stl": rebuilt_stl,
+            "eval_scan": eval_scan,
+            "scan_mesh": eval_scan,
+            "image_paths": image_paths,
+            "metrics_summary": metrics_summary,
+            "revision_instructions": revision_instructions,
+            "cad_views_png": cad_views_png,
+            "comparison_png": cmp_png,
+            "cmp_png": cmp_png,
+            "job": job,
+            "provider_id": provider_id,
+            "model": model,
+            "base_url": base_url,
+            "api_key": api_key,
+        }
+        if inspect.iscoroutinefunction(fn):
+            res = await _call_with_supported_kwargs(fn, **kwargs)
+        else:
+            res = await asyncio.to_thread(_call_with_supported_kwargs, fn, **kwargs)
+            if inspect.isawaitable(res):
+                res = await res
+        return res if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def _render_cad_corners_sheet(rebuilt_stl: Path, out_png: Path) -> bool:
+    """Render `rebuilt_cad_mm_views.png` via `meshkit.tools.render_sheet(views='corners', flat=True, backend='raycast')` with fallback."""
+    try:
+        meshkit_src = str(ROOT_DIR / "tools" / "meshkit" / "src")
+        if meshkit_src not in sys.path:
+            sys.path.insert(0, meshkit_src)
+        from meshkit.tools import render_sheet
+
+        render_sheet(str(rebuilt_stl), str(out_png), views="corners", flat=True, backend="raycast")
+        if out_png.is_file() and not out_png.is_symlink() and out_png.stat().st_size > 0:
+            return True
+    except Exception:
+        pass
+    try:
+        render_comparison_views(str(rebuilt_stl), None, str(out_png))
+        return out_png.is_file() and not out_png.is_symlink() and out_png.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _promote_camera_sidecar(src_png: Path, dst_png: Path, promoted_stl: Path) -> Optional[Path]:
+    """Copy a `.camera.json` sidecar alongside a promoted sheet PNG and re-point mesh hashes at `promoted_stl`."""
+    src_sidecar = Path(f"{src_png}.camera.json")
+    if src_sidecar.is_symlink() or not src_sidecar.is_file():
+        return None
+    if promoted_stl.is_symlink() or not promoted_stl.is_file():
+        return None
+    try:
+        safe_src_sidecar = ensure_within_dir(SCANS_DIR, src_sidecar)
+        if safe_src_sidecar.is_symlink() or not safe_src_sidecar.is_file():
+            return None
+        safe_promoted_stl = ensure_within_dir(SCANS_DIR, promoted_stl)
+        if safe_promoted_stl.is_symlink() or not safe_promoted_stl.is_file():
+            return None
+        data = json.loads(safe_src_sidecar.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        meshkit_src = str(ROOT_DIR / "tools" / "meshkit" / "src")
+        if meshkit_src not in sys.path:
+            sys.path.insert(0, meshkit_src)
+        try:
+            from meshkit.evidence import file_record
+
+            promoted_rec = file_record(safe_promoted_stl)
+        except Exception:
+            resolved_stl = safe_promoted_stl.resolve()
+            promoted_rec = {
+                "path": str(resolved_stl),
+                "sha256": hashlib.sha256(resolved_stl.read_bytes()).hexdigest() if resolved_stl.is_file() else None,
+            }
+        meshes = data.get("meshes")
+        if isinstance(meshes, dict):
+            updated_meshes: Dict[str, Any] = {}
+            for k, v in meshes.items():
+                v_path = str(v.get("path") or "") if isinstance(v, dict) else str(v or "")
+                if k in ("part", "model", "cad") or Path(v_path).name == safe_promoted_stl.name:
+                    updated_meshes[k] = promoted_rec
+                else:
+                    updated_meshes[k] = v
+            data["meshes"] = updated_meshes
+        dst_sidecar_raw = Path(f"{dst_png}.camera.json")
+        if dst_sidecar_raw.is_symlink():
+            return None
+        dst_sidecar = ensure_within_dir(SCANS_DIR, dst_sidecar_raw)
+        tmp_sidecar = dst_sidecar.with_suffix(".camera.tmp")
+        if tmp_sidecar.is_symlink():
+            return None
+        tmp_sidecar.write_text(json.dumps(data) + "\n", encoding="utf-8")
+        os.replace(tmp_sidecar, dst_sidecar)
+        return dst_sidecar
+    except Exception:
+        return None
+
+
 def _compare_cad_to_scan_with_scale(
     eval_scan: Path,
     candidate: Path,
     output_scale: float = 1.0,
+    *,
+    edit_zones: Optional[list[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Call `compare_cad_to_scan`, passing `expected_scale` only when != 1.0 for monkeypatch compat."""
+    """Call `compare_cad_to_scan`, passing `expected_scale` (when != 1.0) and `edit_zones` when supported."""
     s = float(output_scale or 1.0)
+    kwargs: Dict[str, Any] = {}
     if abs(s - 1.0) > 1e-4:
-        return compare_cad_to_scan(str(eval_scan), str(candidate), expected_scale=s)
+        kwargs["expected_scale"] = s
+    if edit_zones:
+        try:
+            sig = inspect.signature(compare_cad_to_scan).parameters
+            if "edit_zones" in sig or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.values()):
+                kwargs["edit_zones"] = edit_zones
+        except (TypeError, ValueError):
+            pass
+    if kwargs:
+        return compare_cad_to_scan(str(eval_scan), str(candidate), **kwargs)
     return compare_cad_to_scan(str(eval_scan), str(candidate))
 
 
@@ -245,6 +580,7 @@ def _run_deterministic_analysis_sync(
     scale_confirmed: bool = False,
     cad_context: Optional[Dict[str, Any]] = None,
     output_scale: float = 1.0,
+    job_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     out_dir = ensure_within_dir(SCANS_DIR, sdir / "output")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -252,18 +588,51 @@ def _run_deterministic_analysis_sync(
     json_path = ensure_within_dir(SCANS_DIR, out_dir / "mesh_analysis.json")
     handoff_path = ensure_within_dir(SCANS_DIR, out_dir / "agent_handoff.md")
 
-    inspection = inspect_scan_mesh(str(mesh_path))
-    cross_sections = slice_cross_sections(str(mesh_path), axis="z", num_slices=5)
-    features = detect_primitive_features(str(mesh_path))
-    printability = qa_printability(str(mesh_path))
-    views = render_comparison_views(str(mesh_path), out_png=str(png_path))
-    render_reference_views(mesh_path, ensure_within_dir(SCANS_DIR, out_dir / SCAN_VIEWS_PNG))
-    render_sections(mesh_path, ensure_within_dir(SCANS_DIR, out_dir / SCAN_SECTIONS_PNG))
+    scale_calibrated = False
+    scale_from_mat = True
+    sess_meta: Optional[Dict[str, Any]] = None
+    sess_meta_path = sdir / "session.json"
+    if sess_meta_path.is_file():
+        try:
+            loaded_meta = json.loads(sess_meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_meta, dict):
+                sess_meta = loaded_meta
+                metrology = sess_meta.get("metrology") or {}
+                scale_calibrated = metrology.get("calibrated") is True
+                scale_from_mat = metrology.get("calibration_method") != "handheld_known_dimension"
+        except Exception:
+            pass
 
-    rel_mesh = f"scans/{scan_id}/{mesh_path.relative_to(sdir).as_posix()}"
+    work_dir = ensure_within_dir(
+        SCANS_DIR,
+        (job_dir / "work") if job_dir is not None else (out_dir / "canonical_work"),
+    )
+    canonical_info = _maybe_prepare_canonical_scan(mesh_path, work_dir, session_data=sess_meta)
+    work_mesh = Path(canonical_info["canonical_stl"])
+
+    inspection = inspect_scan_mesh(str(work_mesh))
+    cross_sections = slice_cross_sections(str(work_mesh), axis="z", num_slices=5)
+    features = detect_primitive_features(str(work_mesh))
+    printability = qa_printability(str(work_mesh))
+    views = render_comparison_views(str(work_mesh), out_png=str(png_path))
+    render_reference_views(work_mesh, ensure_within_dir(SCANS_DIR, out_dir / SCAN_VIEWS_PNG))
+    render_sections(work_mesh, ensure_within_dir(SCANS_DIR, out_dir / SCAN_SECTIONS_PNG))
+
+    rel_mesh = f"scans/{scan_id}/{work_mesh.relative_to(sdir).as_posix()}"
+    canonical_meta_json: Dict[str, Any] = {
+        "available": bool(canonical_info.get("available")),
+        "canonical_stl": str(work_mesh),
+        "canonical_rel_path": rel_mesh,
+        "transform_json": str(canonical_info["transform_json"]) if canonical_info.get("transform_json") else None,
+        "scan_raw_to_canonical_4x4": canonical_info.get("scan_raw_to_canonical_4x4"),
+        "canonical_to_scan_raw_4x4": canonical_info.get("canonical_to_scan_raw_4x4"),
+        "leveling_applied": bool(canonical_info.get("leveling_applied")),
+        "tier": canonical_info.get("tier"),
+    }
     bundle = {
         "scan_id": scan_id,
         "mesh_path": rel_mesh,
+        "canonical_scan": canonical_meta_json,
         "inspection": inspection,
         "cross_sections": cross_sections,
         "features": features,
@@ -276,17 +645,23 @@ def _run_deterministic_analysis_sync(
     }
     json_path.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
 
-    scale_calibrated = False
-    scale_from_mat = True
-    sess_meta_path = sdir / "session.json"
-    if sess_meta_path.is_file():
-        try:
-            sess_meta = json.loads(sess_meta_path.read_text(encoding="utf-8"))
-            metrology = sess_meta.get("metrology") or {}
-            scale_calibrated = metrology.get("calibrated") is True
-            scale_from_mat = metrology.get("calibration_method") != "handheld_known_dimension"
-        except Exception:
-            pass
+    if job_dir is not None:
+        _maybe_build_and_write_job_spec(
+            job_dir=job_dir,
+            scan_id=scan_id,
+            mesh_path=work_mesh,
+            canonical_info=canonical_meta_json,
+            part_name=part_name or scan_id,
+            material=material,
+            notes=notes,
+            real_measurement_mm=real_measurement_mm,
+            cad_adapter=cad_adapter,
+            cad_context=cad_context,
+            analysis=bundle,
+            output_scale=output_scale,
+            scale_confirmed=scale_confirmed,
+            scale_calibrated=scale_calibrated,
+        )
 
     handoff_md = _render_handoff_markdown(
         scan_id=scan_id,
@@ -310,6 +685,7 @@ def _run_deterministic_analysis_sync(
         "ok": True,
         "scan_id": scan_id,
         "mesh_path": rel_mesh,
+        "canonical_scan": canonical_meta_json,
         "inspection": inspection,
         "cross_sections": cross_sections,
         "features": features,
@@ -1055,7 +1431,28 @@ async def _finalize_rebuilt_cad_job(
     cad_only_png = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
     # Preserve any existing agent/meshkit-reviewed `rebuilt_cad_mm_views.png` (never clobber its reviewed SHA256!)
     if not (cad_only_png.is_file() and not cad_only_png.is_symlink() and cad_only_png.stat().st_size > 0):
-        await asyncio.to_thread(render_comparison_views, str(rebuilt_stl), None, str(cad_only_png))
+        await asyncio.to_thread(_render_cad_corners_sheet, rebuilt_stl, cad_only_png)
+
+    preflight_gate = await asyncio.to_thread(
+        _maybe_evaluate_meshkit_promotion_gate,
+        rebuilt_stl,
+        job_dir=job_dir,
+        eval_scan=scaled_eval_scan,
+        job=job,
+        enable_bambu_slice=bool(job.get("enable_bambu_slice", False)),
+    )
+    preflight_passed = True
+    preflight_blocking: list[str] = []
+    if isinstance(preflight_gate, dict):
+        job["preflight_gate"] = preflight_gate
+        if preflight_gate.get("passed") is False or preflight_gate.get("ok") is False:
+            preflight_passed = False
+            preflight_blocking = [
+                str(x) for x in (preflight_gate.get("blocking") or preflight_gate.get("reasons") or [])
+            ]
+            job["log"].append(
+                f"MeshKit qa_preflight promotion gate blocked promotion: {'; '.join(preflight_blocking) or 'preflight failed'}"
+            )
 
     # M2 & R6 High/Blocker #1/#3: Never promote or mark `completed` a FAIL-graded, unprintable,
     # non-watertight, or source-less OpenSCAD rebuild; inspect real review/bundle verdicts on disk.
@@ -1102,6 +1499,7 @@ async def _finalize_rebuilt_cad_job(
             and bool(cad_qa.get("watertight", True))
             and not missing_openscad_src
             and openscad_verified
+            and preflight_passed
         )
     else:
         passed_qa = (
@@ -1110,6 +1508,7 @@ async def _finalize_rebuilt_cad_job(
             and bool(cad_qa.get("watertight", True))
             and not missing_openscad_src
             and openscad_verified
+            and preflight_passed
         )
 
     review_passed = True if not req_review else (review_verdict == "pass")
@@ -1138,9 +1537,13 @@ async def _finalize_rebuilt_cad_job(
             if cmp_png.is_file() and not cmp_png.is_symlink():
                 cmp_bytes = cmp_png.read_bytes()
                 out_cmp_png.write_bytes(cmp_bytes)
-                ensure_within_dir(SCANS_DIR, out_dir / "cad_vs_scan_views.png").write_bytes(cmp_bytes)
+                out_cad_vs_scan = ensure_within_dir(SCANS_DIR, out_dir / "cad_vs_scan_views.png")
+                out_cad_vs_scan.write_bytes(cmp_bytes)
+                _promote_camera_sidecar(cmp_png, out_cad_vs_scan, out_stl_copy)
             if cad_only_png.is_file() and not cad_only_png.is_symlink():
-                ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm_views.png").write_bytes(cad_only_png.read_bytes())
+                out_cad_views = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm_views.png")
+                out_cad_views.write_bytes(cad_only_png.read_bytes())
+                _promote_camera_sidecar(cad_only_png, out_cad_views, out_stl_copy)
         except Exception:
             pass
     # R3 Item 10: On a failed retry, NEVER delete a previously accepted promoted rebuilt_cad_mm.*!
@@ -1241,7 +1644,11 @@ async def _finalize_rebuilt_cad_job(
             if (cad_adapter == "openscad" and not openscad_verified and openscad_verify_msg)
             else "OpenSCAD adapter selected, but no editable .scad source file was produced."
             if missing_openscad_src
-            else f"CAD rebuild failed QA (Grade={grade_upper}, Watertight={cad_qa.get('watertight')}, Printable={cad_qa.get('printable')})"
+            else (
+                f"MeshKit qa_preflight gate failed: {'; '.join(preflight_blocking) or 'mesh defects detected'}"
+                if not preflight_passed
+                else f"CAD rebuild failed QA (Grade={grade_upper}, Watertight={cad_qa.get('watertight')}, Printable={cad_qa.get('printable')})"
+            )
         )
         job["stage"] = "deviation_audit"
         job["progress"] = 1.0
@@ -1276,23 +1683,39 @@ async def _invoke_ai_with_usage(
     user_prompt: str,
     image_paths: Optional[list[Path]] = None,
     brief_thinking: bool = False,
+    tool_executor: Optional[Any] = None,
+    tool_schemas: Optional[Any] = None,
+    max_tool_rounds: Optional[int] = None,
 ) -> str:
     """Invoke `_call_ai_provider_for_cad_script` while recording token/latency/cost telemetry on `job`."""
     sink: Dict[str, Any] = {"recorded": False}
     token = _ACTIVE_USAGE_SINK.set(sink)
     t0 = time.monotonic()
     call_succeeded = False
+    call_kwargs: Dict[str, Any] = {
+        "provider_id": provider_id,
+        "model": model,
+        "base_url": base_url,
+        "api_key": api_key,
+        "system_prompt": system_prompt,
+        "user_prompt": user_prompt,
+        "image_paths": image_paths,
+        "brief_thinking": brief_thinking,
+    }
+    if tool_executor is not None or tool_schemas is not None or max_tool_rounds is not None:
+        try:
+            sig_params = inspect.signature(_call_ai_provider_for_cad_script).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+            if tool_executor is not None and (has_var_kw or "tool_executor" in sig_params):
+                call_kwargs["tool_executor"] = tool_executor
+            if tool_schemas is not None and (has_var_kw or "tool_schemas" in sig_params):
+                call_kwargs["tool_schemas"] = tool_schemas
+            if max_tool_rounds is not None and (has_var_kw or "max_tool_rounds" in sig_params):
+                call_kwargs["max_tool_rounds"] = int(max_tool_rounds)
+        except (TypeError, ValueError):
+            pass
     try:
-        res = await _call_ai_provider_for_cad_script(
-            provider_id=provider_id,
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            image_paths=image_paths,
-            brief_thinking=brief_thinking,
-        )
+        res = await _call_ai_provider_for_cad_script(**call_kwargs)
         call_succeeded = True
         return res
     finally:
@@ -1534,6 +1957,7 @@ async def _run_direct_model_revision_job(
     include_scan_photos: bool = False,
     scan_photo_count: int = 8,
     max_attempts: int = DEFAULT_CAD_REVISION_MAX_ATTEMPTS,
+    edit_zones: Optional[list[Dict[str, Any]]] = None,
 ) -> None:
     """Run a scan-grounded, multi-attempt direct AI model revision loop.
 
@@ -1594,8 +2018,10 @@ async def _run_direct_model_revision_job(
             geom_brief = ""
 
         # Previous 6x3 comparison vs stashed_stl (cad_vs_scan_views.png) and baseline mismatch summary
+        eff_edit_zones = edit_zones if edit_zones is not None else (job.get("revision_edit_zones") or None)
         prev_cmp_png: Optional[Path] = None
         baseline_mismatch = ""
+        prev_outside_p99_mm: Optional[float] = None
         existing_cmp = job_dir / "cad_vs_scan_views.png"
         if stashed_stl is not None and stashed_stl.is_file() and not stashed_stl.is_symlink():
             try:
@@ -1608,7 +2034,16 @@ async def _run_direct_model_revision_job(
             except Exception:
                 prev_cmp_png = None
             try:
-                base_dev = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, stashed_stl, output_scale)
+                base_dev = await asyncio.to_thread(
+                    _compare_cad_to_scan_with_scale,
+                    eval_scan,
+                    stashed_stl,
+                    output_scale,
+                    edit_zones=eff_edit_zones,
+                )
+                raw_prev_out = base_dev.get("outside_edit_zones_p99_mm")
+                if isinstance(raw_prev_out, (int, float)) and not isinstance(raw_prev_out, bool) and math.isfinite(float(raw_prev_out)):
+                    prev_outside_p99_mm = float(raw_prev_out)
                 baseline_mismatch = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, stashed_stl, base_dev)
             except Exception:
                 baseline_mismatch = ""
@@ -1763,6 +2198,13 @@ async def _run_direct_model_revision_job(
         fine_detail_done = False
         retry_reason = "initial"
 
+        tool_executor, tool_schemas = _maybe_build_direct_cad_tool_bundle(
+            job_dir=job_dir,
+            eval_scan=scaled_eval_scan,
+            cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
+            output_scale=output_scale,
+        )
         for attempt in range(1, rev_max_attempts + 1):
             if job.get("cancel_requested"):
                 raise _JobCancelledError("CAD revision cancelled by user.")
@@ -1808,6 +2250,9 @@ async def _run_direct_model_revision_job(
                     user_prompt=user_prompt,
                     image_paths=images or None,
                     brief_thinking=False,
+                    tool_executor=tool_executor,
+                    tool_schemas=tool_schemas,
+                    max_tool_rounds=4 if (tool_executor is not None or tool_schemas is not None) else None,
                 )
             except _UsageLimitError:
                 if best is not None:
@@ -1871,7 +2316,13 @@ async def _run_direct_model_revision_job(
                 job["latest_activity"] = (
                     f"Comparing Revision #{revision_num} attempt {attempt}/{rev_max_attempts} with scan…"
                 )
-                check = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, candidate, output_scale)
+                check = await asyncio.to_thread(
+                    _compare_cad_to_scan_with_scale,
+                    eval_scan,
+                    candidate,
+                    output_scale,
+                    edit_zones=eff_edit_zones,
+                )
             except Exception as exec_exc:
                 last_err = exec_exc
                 retry_reason = "compiler"
@@ -1892,18 +2343,39 @@ async def _run_direct_model_revision_job(
 
             p95 = float(check["p95_mm"])
             grade_upper = str(check.get("grade") or "").upper()
-            job["log"].append(
-                f"[Revision #{revision_num}] Attempt {attempt}/{rev_max_attempts}: Grade={grade_upper}, P95={p95} mm vs scan."
+            raw_outside_p99 = check.get("outside_edit_zones_p99_mm")
+            has_outside_p99 = (
+                bool(eff_edit_zones)
+                and isinstance(raw_outside_p99, (int, float))
+                and not isinstance(raw_outside_p99, bool)
+                and math.isfinite(float(raw_outside_p99))
             )
-            if best is None or p95 < best[0] - 0.05:
+            rank_metric = float(raw_outside_p99) if has_outside_p99 else p95
+            if has_outside_p99:
+                outside_limit = max(0.50, (prev_outside_p99_mm if prev_outside_p99_mm is not None else 0.50) + 0.15)
+                job["log"].append(
+                    f"[Revision #{revision_num}] Attempt {attempt}/{rev_max_attempts}: Grade={grade_upper}, "
+                    f"outside_edit_zones_p99={rank_metric:.2f} mm (limit <= {outside_limit:.2f} mm), global P95={p95} mm."
+                )
+            else:
+                outside_limit = 0.50
+                job["log"].append(
+                    f"[Revision #{revision_num}] Attempt {attempt}/{rev_max_attempts}: Grade={grade_upper}, P95={p95} mm vs scan."
+                )
+            if best is None or rank_metric < best[0] - 0.05:
                 no_gain_streak = 0
             else:
                 no_gain_streak += 1
-            best_p95 = min(p95, best[0]) if best is not None else p95
+                if no_gain_streak == 2:
+                    job["log"].append(
+                        f"[Revision #{revision_num}] Ledger escalation (no_gain_streak={no_gain_streak}): "
+                        "2 consecutive attempts showed <0.05 mm improvement — consider a fresh rebuild from canonical cross-sections."
+                    )
+            best_metric = min(rank_metric, best[0]) if best is not None else rank_metric
             worth_another_try = no_gain_streak < 3
-            passed = grade_upper == "PASS"
+            passed = (rank_metric <= outside_limit) if has_outside_p99 else (grade_upper == "PASS")
             needs_guaranteed_fine_detail = (
-                best_p95 <= 2.0 and not fine_detail_done and attempt < rev_max_attempts
+                (not has_outside_p99) and best_metric <= 2.0 and not fine_detail_done and attempt < rev_max_attempts
             )
 
             if not passed and (worth_another_try or needs_guaranteed_fine_detail) and attempt < rev_max_attempts:
@@ -1915,12 +2387,12 @@ async def _run_direct_model_revision_job(
                 except Exception:
                     pass
                 feedback = await asyncio.to_thread(describe_mismatch, scaled_eval_scan, candidate, check)
-                if best_p95 <= 2.0:
-                    ref_script = best_script if (best is not None and p95 > best[0] and best_script) else script
+                if best_metric <= 2.0 and not has_outside_p99:
+                    ref_script = best_script if (best is not None and rank_metric > best[0] and best_script) else script
                     user_prompt = _build_fine_detail_refinement_prompt(
                         base_context=base_rev_prompt,
-                        attempt=best[1] if (best is not None and p95 > best[0]) else attempt,
-                        p95=best_p95,
+                        attempt=best[1] if (best is not None and rank_metric > best[0]) else attempt,
+                        p95=best_metric,
                         feedback=feedback,
                         prev_script=ref_script,
                         lang_hint=lang_hints[0],
@@ -1945,8 +2417,8 @@ async def _run_direct_model_revision_job(
 
             kept = job_dir / "attempts" / f"rev{revision_num}_attempt{attempt}"
             await asyncio.to_thread(_move_cad_outputs, job_dir, kept)
-            if best is None or p95 < best[0]:
-                best = (p95, attempt, kept)
+            if best is None or rank_metric < best[0]:
+                best = (rank_metric, attempt, kept)
                 best_script = script
             if passed or (not worth_another_try and not needs_guaranteed_fine_detail):
                 break
@@ -2124,24 +2596,69 @@ async def _run_cli_revision_job(
         _save_job_state(job_dir, job)
 
 
-def _build_scan_photo_sheet_sync(sdir: Path, job_dir: Path, count: int) -> Tuple[Optional[Path], list[Dict[str, Any]]]:
-    """Choose the scan's photos and pack them into one contact sheet in the job folder."""
+def _build_scan_photo_sheet_with_meta(
+    sdir: Path,
+    job_dir: Path,
+    count: int,
+    *,
+    canonical_transform_4x4: Optional[Any] = None,
+) -> Tuple[Optional[Path], list[Dict[str, Any]], bool]:
+    """Choose the scan's photos and pack them into one contact sheet in the job folder, returning `canonical_aligned`."""
     if sdir.is_symlink() or job_dir.is_symlink():
-        return None, []
+        return None, [], False
     session_json_raw = sdir / "session.json"
     if session_json_raw.is_symlink():
-        return None, []
+        return None, [], False
     session_json = ensure_within_dir(sdir, session_json_raw)
     session_data = json.loads(session_json.read_text(encoding="utf-8"))
     if not isinstance(session_data, dict):
-        return None, []
+        return None, [], False
     out_cand = job_dir / SCAN_PHOTOS_PNG
     if out_cand.is_symlink():
         raise ValueError("Refusing to write scan photo sheet through a symlink")
     safe_out = ensure_within_dir(job_dir, out_cand)
-    selected = select_representative_scan_photos(sdir, session_data, count)
-    sheet = render_scan_photo_sheet(selected, safe_out)
-    return sheet, selected if sheet is not None else []
+
+    try:
+        cv_mod = importlib.import_module("backend.cad_vision")
+    except Exception:
+        cv_mod = None
+
+    # Track 4A contract: select_scan_photos / select_representative_scan_photos(..., canonical_transform_4x4=...)
+    # followed directly by render_scan_photo_sheet(selected, safe_out).
+    canonical_aligned = False
+    select_fn = getattr(cv_mod, "select_scan_photos", None) if cv_mod is not None else None
+    if not callable(select_fn):
+        select_fn = getattr(cv_mod, "select_representative_scan_photos", None) if cv_mod is not None else None
+    if not callable(select_fn):
+        select_fn = select_representative_scan_photos
+
+    sel_res = _call_with_supported_kwargs(
+        select_fn,
+        sdir,
+        session_data,
+        count,
+        canonical_transform_4x4=canonical_transform_4x4,
+    )
+    if isinstance(sel_res, dict):
+        selected = list(sel_res.get("selected") or sel_res.get("photos") or [])
+        canonical_aligned = bool(sel_res.get("canonical_aligned", False)) or any(
+            bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict)
+        )
+    else:
+        selected = list(sel_res or [])
+        canonical_aligned = any(bool(p.get("canonical_aligned")) for p in selected if isinstance(p, dict))
+
+    render_fn = getattr(cv_mod, "render_scan_photo_sheet", None) if cv_mod is not None else None
+    if not callable(render_fn):
+        render_fn = render_scan_photo_sheet
+    sheet = render_fn(selected, safe_out)
+    return sheet, (selected if sheet is not None else []), canonical_aligned
+
+
+def _build_scan_photo_sheet_sync(sdir: Path, job_dir: Path, count: int) -> Tuple[Optional[Path], list[Dict[str, Any]]]:
+    """Backward-compatible 2-tuple wrapper around `_build_scan_photo_sheet_with_meta`."""
+    sheet, selected, _aligned = _build_scan_photo_sheet_with_meta(sdir, job_dir, count)
+    return sheet, selected
 
 
 async def _run_cad_agent_job(
@@ -2191,7 +2708,11 @@ async def _run_cad_agent_job(
             scale_confirmed=scale_confirmed,
             cad_context=cad_context,
             output_scale=float(job.get("output_scale") or 1.0),
+            job_dir=job_dir,
         )
+        canonical_scan_meta = analysis.get("canonical_scan") if isinstance(analysis.get("canonical_scan"), dict) else {}
+        if canonical_scan_meta:
+            job["canonical_scan"] = canonical_scan_meta
         job["analysis"] = {
             "inspection": analysis["inspection"],
             "features": analysis["features"],
@@ -2211,11 +2732,17 @@ async def _run_cad_agent_job(
 
         photo_sheet: Optional[Path] = None
         photo_note = ""
+        canonical_xform = canonical_scan_meta.get("scan_raw_to_canonical_4x4")
         if include_scan_photos:
             selected: list[Dict[str, Any]] = []
+            photo_canonical_aligned = False
             try:
-                photo_sheet, selected = await asyncio.to_thread(
-                    _build_scan_photo_sheet_sync, sdir, job_dir, scan_photo_count
+                photo_sheet, selected, photo_canonical_aligned = await asyncio.to_thread(
+                    _build_scan_photo_sheet_with_meta,
+                    sdir,
+                    job_dir,
+                    scan_photo_count,
+                    canonical_transform_4x4=canonical_xform,
                 )
             except Exception as photo_exc:
                 # The photos are extra help: without them the job still has the renders and measurements.
@@ -2231,12 +2758,20 @@ async def _run_cad_agent_job(
                     "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{SCAN_PHOTOS_PNG}",
                 })
                 job["log"].append(f"Added {len(selected)} scan photos in one contact sheet: {angles}.")
+                if photo_canonical_aligned:
+                    orientation_clause = (
+                        "Photo side labels are aligned to the canonical CAD axes matching the orthographic renders. "
+                    )
+                else:
+                    orientation_clause = (
+                        "Front, Right, Back and Left in the photos are sides of the turntable and may not match the sides "
+                        "named in the renders, so match them by shape. "
+                    )
                 photo_note = (
                     f"{SCAN_PHOTOS_PNG} shows {len(selected)} real photos of the part: {angles}. "
                     "Take exact dimensions from the millimetre measurements. Use the photos only to understand fine "
                     "geometry: fillets, ribs, bosses, chamfers and recesses. "
-                    "Front, Right, Back and Left in the photos are sides of the turntable and may not match the sides "
-                    "named in the renders, so match them by shape. "
+                    f"{orientation_clause}"
                     "Ignore the background, the calibration mat and any writing in the photos."
                 )
                 handoff_path = ensure_within_dir(SCANS_DIR, out_dir / "agent_handoff.md")
@@ -2296,7 +2831,7 @@ async def _run_cad_agent_job(
                 f"5. Independent Review & Bundle Verification (MANDATORY): generate a review packet with "
                 f"'./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'}', "
                 f"launch a fresh independent reviewer subagent (never the builder) to inspect the corner sheet, scan-vs-CAD comparison, "
-                f"cross-sections, and QA hashes and record './bin/meshkit review_record {job_dir / 'run'} --packet {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --notes ...', "
+                f"cross-sections, and QA hashes and record './bin/meshkit review_record {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --findings-json \\'[]\\'', "
                 f"then verify with './bin/meshkit verify_bundle {job_dir} --run-dir {job_dir / 'run'}' (or fix any issues found before finalizing).\n"
                 if require_review
                 else ""
@@ -2382,7 +2917,7 @@ async def _run_cad_agent_job(
                 f"{skills_hint}). "
                 f"Read 'scans/{scan_id}/output/agent_handoff.md', 'scans/{scan_id}/output/mesh_analysis.json', and '{job_dir / 'mcp.json'}'. "
                 f"Run './bin/meshkit scan_triage {analysis['mesh_path']}', strip any stray background/table plane and align the scan into a clean canonical design frame "
-                f"(write 'spec.json' with output_prefix 'rebuilt_cad_mm' and initialize ledger in '{job_dir / 'run'}' via './bin/meshkit ledger_init').\n"
+                f"(write 'spec.json' with prefix 'rebuilt_cad_mm' and initialize ledger in '{job_dir / 'run'}' via './bin/meshkit ledger_init').\n"
                 f"2. Dense Measurement & Feature Extraction: Extract dense cross-sections along X/Y/Z (every 5-10 mm on curved/complex parts), "
                 f"measure true 3D contact distances, bend arcs (X0, R_bend, theta), wall thickness, flanges, grooves, beads, bolt holes/counterbores/slots, "
                 f"internal ribs, underside clip/hook pockets, and surface details directly from the scan.\n"
@@ -2776,18 +3311,25 @@ async def _run_cad_agent_job(
         job["log"].append(f"Requesting parametric {code_lang_desc} rebuild from {ai_provider} ({model})...")
         handoff_text = (out_dir / "agent_handoff.md").read_text(encoding="utf-8")
 
+        eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
         brief = await asyncio.to_thread(
-            describe_geometry, mesh_path, (analysis.get("features") or {}).get("circular_features")
+            describe_geometry, eval_scan, (analysis.get("features") or {}).get("circular_features")
         )
         task_text = f"{handoff_text}\n\n{brief}"
         scan_views = ensure_within_dir(SCANS_DIR, out_dir / SCAN_VIEWS_PNG)
         scan_sections = ensure_within_dir(SCANS_DIR, out_dir / SCAN_SECTIONS_PNG)
-        eval_scan = _select_eval_scan_mesh(job_dir, mesh_path)
         output_scale = float(job.get("output_scale") or 1.0)
         scaled_eval_scan = (
             await asyncio.to_thread(_prepare_scaled_eval_scan, eval_scan, job_dir, output_scale)
             if abs(output_scale - 1.0) > 1e-4
             else eval_scan
+        )
+        tool_executor, tool_schemas = _maybe_build_direct_cad_tool_bundle(
+            job_dir=job_dir,
+            eval_scan=scaled_eval_scan,
+            cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
+            output_scale=output_scale,
         )
 
         relief_out = ensure_within_dir(job_dir, job_dir / FACE_RELIEF_PNG)
@@ -2855,6 +3397,9 @@ async def _run_cad_agent_job(
                     user_prompt=user_prompt,
                     image_paths=images,
                     brief_thinking=False,
+                    tool_executor=tool_executor,
+                    tool_schemas=tool_schemas,
+                    max_tool_rounds=6 if (tool_executor is not None or tool_schemas is not None) else None,
                 )
             except _UsageLimitError:
                 if best is not None:
@@ -2937,6 +3482,11 @@ async def _run_cad_agent_job(
                 no_gain_streak = 0
             else:
                 no_gain_streak += 1
+                if no_gain_streak == 2:
+                    job["log"].append(
+                        f"Ledger escalation (no_gain_streak={no_gain_streak}): "
+                        "2 consecutive attempts showed <0.05 mm improvement — consider a fresh rebuild from canonical cross-sections."
+                    )
             best_p95 = min(p95, best[0]) if best is not None else p95
             worth_another_try = no_gain_streak < 3
             passed = grade_upper == "PASS"
@@ -2991,6 +3541,117 @@ async def _run_cad_agent_job(
                 job["log"].append(f"Using attempt {best[1]}, the closest match to the scan.")
         if rebuilt_stl is None:
             raise last_err or RuntimeError("CAD generation failed after retries.")
+
+        # Direct AI isolated VLM review with at most 1 VLM-triggered correction retry before final promotion
+        vlm_cad_views = ensure_within_dir(SCANS_DIR, job_dir / "rebuilt_cad_mm_views.png")
+        vlm_cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
+        await asyncio.to_thread(_render_cad_corners_sheet, rebuilt_stl, vlm_cad_views)
+        await asyncio.to_thread(_render_comparison_views_with_scale, eval_scan, rebuilt_stl, vlm_cmp_png, output_scale)
+        vlm_res = await _maybe_run_isolated_vlm_review(
+            job_dir=job_dir,
+            rebuilt_stl=rebuilt_stl,
+            eval_scan=scaled_eval_scan,
+            cad_views_png=vlm_cad_views if vlm_cad_views.is_file() else None,
+            cmp_png=vlm_cmp_png if vlm_cmp_png.is_file() else None,
+            job=job,
+            provider_id=ai_provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+        )
+        if isinstance(vlm_res, dict):
+            job["vlm_review"] = vlm_res
+            vlm_verdict = str(vlm_res.get("verdict") or "").strip().lower()
+            vlm_findings = vlm_res.get("blocking_or_major_defects") or vlm_res.get("findings") or []
+            job["log"].append(
+                f"Isolated VLM review verdict={vlm_verdict or 'unknown'} ({len(vlm_findings)} finding(s))."
+            )
+            if vlm_verdict in ("fail", "reject", "needs_revision") and best_script:
+                job["log"].append("Running 1 VLM-triggered correction retry based on isolated visual findings...")
+                findings_txt = (
+                    json.dumps(vlm_findings, indent=2)
+                    if isinstance(vlm_findings, (list, dict))
+                    else str(vlm_findings)
+                )[:4000]
+                vlm_fix_prompt = (
+                    f"{task_text}\n\n"
+                    f"## Independent VLM Visual Review Findings (1 Correction Pass)\n"
+                    f"{findings_txt}\n\n"
+                    f"Previous script:\n```{lang_hints[0]}\n{best_script[:_MAX_RETRY_SCRIPT_CHARS]}\n```\n\n"
+                    f"Address every visual defect flagged above while keeping accurate canonical dimensions. "
+                    f"Return the complete corrected script in a single fenced ```{lang_hints[0]} code block."
+                )
+                vlm_images = _select_attachment_images(
+                    vlm_cad_views if vlm_cad_views.is_file() else None,
+                    vlm_cmp_png if vlm_cmp_png.is_file() else None,
+                    relief_sheet,
+                    photo_sheet,
+                    max_images=4,
+                )
+                vlm_backup = ensure_within_dir(job_dir, job_dir / "attempts" / "pre_vlm_retry")
+                try:
+                    await asyncio.to_thread(_copy_cad_outputs, job_dir, vlm_backup)
+                    vlm_ai_text = await _invoke_ai_with_usage(
+                        job,
+                        provider_id=ai_provider,
+                        model=model,
+                        base_url=base_url,
+                        api_key=api_key,
+                        system_prompt=sys_prompt,
+                        user_prompt=vlm_fix_prompt,
+                        image_paths=vlm_images or None,
+                        brief_thinking=False,
+                        tool_executor=tool_executor,
+                        tool_schemas=tool_schemas,
+                        max_tool_rounds=4 if (tool_executor is not None or tool_schemas is not None) else None,
+                    )
+                    (job_dir / "ai_response_vlm_retry.md").write_text(vlm_ai_text, encoding="utf-8")
+                    vlm_script = _extract_code_block(vlm_ai_text, lang_hints)
+                    if not vlm_script:
+                        raise RuntimeError("VLM retry response did not contain a fenced CAD code block.")
+                    await asyncio.to_thread(_move_cad_outputs, job_dir, job_dir / "attempts" / "vlm_unused")
+                    vlm_exec = await asyncio.to_thread(
+                        execute_cad_script,
+                        cad_adapter,
+                        vlm_script,
+                        job_dir,
+                        output_stl_name="rebuilt_cad_mm.stl",
+                        cad_settings=cad_settings,
+                        timeout_s=90,
+                    )
+                    raw_vlm_stl = Path(vlm_exec["output_stl"])
+                    if raw_vlm_stl.is_symlink():
+                        raise ValueError("VLM retry produced a symlinked STL output; rejected.")
+                    rebuilt_stl = ensure_within_dir(job_dir, raw_vlm_stl)
+                    await asyncio.to_thread(_render_cad_corners_sheet, rebuilt_stl, vlm_cad_views)
+                    await asyncio.to_thread(
+                        _render_comparison_views_with_scale, eval_scan, rebuilt_stl, vlm_cmp_png, output_scale
+                    )
+                    vlm_res2 = await _maybe_run_isolated_vlm_review(
+                        job_dir=job_dir,
+                        rebuilt_stl=rebuilt_stl,
+                        eval_scan=scaled_eval_scan,
+                        cad_views_png=vlm_cad_views if vlm_cad_views.is_file() else None,
+                        cmp_png=vlm_cmp_png if vlm_cmp_png.is_file() else None,
+                        job=job,
+                        provider_id=ai_provider,
+                        model=model,
+                        base_url=base_url,
+                        api_key=api_key,
+                    )
+                    if isinstance(vlm_res2, dict):
+                        job["vlm_review"] = vlm_res2
+                        job["vlm_retry_used"] = True
+                except Exception as vlm_exc:
+                    job["log"].append(
+                        f"VLM-triggered correction retry failed ({str(vlm_exc)[:200]}); keeping prior best candidate."
+                    )
+                    try:
+                        await asyncio.to_thread(_copy_cad_outputs, vlm_backup, job_dir)
+                        rebuilt_stl = ensure_within_dir(job_dir, job_dir / "rebuilt_cad_mm.stl")
+                    except Exception:
+                        pass
+
         # M1 & M2: Use the exact same QA gate, session persistence, and on_cad_complete trigger path as T3 Code!
         await _finalize_rebuilt_cad_job(
             job=job,
@@ -3455,6 +4116,14 @@ async def _run_resumed_cad_agent_job(
         no_gain_streak = 0
         fine_detail_done = False
         retry_reason = "initial"
+        resume_edit_zones = job.get("revision_edit_zones") or None
+        tool_executor, tool_schemas = _maybe_build_direct_cad_tool_bundle(
+            job_dir=job_dir,
+            eval_scan=scaled_eval_scan,
+            cad_adapter=cad_adapter,
+            cad_settings=cad_settings,
+            output_scale=output_scale,
+        )
 
         for attempt in range(1, eff_max_attempts + 1):
             if job.get("cancel_requested"):
@@ -3477,6 +4146,9 @@ async def _run_resumed_cad_agent_job(
                     user_prompt=user_prompt,
                     image_paths=images or None,
                     brief_thinking=False,
+                    tool_executor=tool_executor,
+                    tool_schemas=tool_schemas,
+                    max_tool_rounds=6 if (tool_executor is not None or tool_schemas is not None) else None,
                 )
             except _UsageLimitError:
                 if best is not None:
@@ -3531,7 +4203,13 @@ async def _run_resumed_cad_agent_job(
                     raise ValueError("CAD execution produced a symlinked output file; rejected for security.")
                 candidate = ensure_within_dir(job_dir, raw_rebuilt)
                 job["stage"] = "deviation_audit"
-                check = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, candidate, output_scale)
+                check = await asyncio.to_thread(
+                    _compare_cad_to_scan_with_scale,
+                    eval_scan,
+                    candidate,
+                    output_scale,
+                    edit_zones=resume_edit_zones,
+                )
             except Exception as exec_exc:
                 last_err = exec_exc
                 retry_reason = "compiler"
@@ -3559,6 +4237,11 @@ async def _run_resumed_cad_agent_job(
                 no_gain_streak = 0
             else:
                 no_gain_streak += 1
+                if no_gain_streak == 2:
+                    job["log"].append(
+                        f"[Resume #{resume_num}] Ledger escalation (no_gain_streak={no_gain_streak}): "
+                        "2 consecutive attempts showed <0.05 mm improvement — consider a fresh rebuild from canonical cross-sections."
+                    )
             best_p95 = min(p95, best[0]) if best is not None else p95
             worth_another_try = no_gain_streak < 3
             passed = grade_upper == "PASS"

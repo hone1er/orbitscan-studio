@@ -46,6 +46,8 @@ CAD_CONTEXT_FEATURE_FLAGS: Tuple[str, ...] = (
     "ignore_logos_text",
     "flat_base_for_printing",
     "symmetric_lr",
+    "exclude_attached_hardware",
+    "restore_broken_tabs_symmetry",
 )
 
 CAD_CONTEXT_ALLOWED_KEYS = frozenset({
@@ -84,6 +86,12 @@ _CAD_FEATURE_FLAG_DIRECTIVES: Dict[str, str] = {
     "ignore_logos_text": "ignore_logos_text (omit embossed/debossed brand logos, serial numbers, and fine text)",
     "flat_base_for_printing": "flat_base_for_printing (keep the bottom Z=0 face cleanly flat for bed adhesion)",
     "symmetric_lr": "symmetric_lr (enforce clean left-right bilateral symmetry across the centerline)",
+    "exclude_attached_hardware": (
+        "exclude_attached_hardware (omit temporary bolts, screws, clamps, clips, cables, or test hardware attached during scanning)"
+    ),
+    "restore_broken_tabs_symmetry": (
+        "restore_broken_tabs_symmetry (reconstruct snapped, chipped, or missing tabs/ears symmetrically from the intact opposite side)"
+    ),
 }
 
 _HANDOFF_SCAN_PHOTOS_SECTION_RE = re.compile(
@@ -586,6 +594,24 @@ def _build_claude_allowed_tools(
     # Preserve order while deduplicating
     return ",".join(dict.fromkeys(allowed))
 
+_SOLIDCRAFT_GEOMETRY_ROUTING_RULE = (
+    "SOLIDCRAFT v0.59.0 GEOMETRY ROUTING RULE & VERIFIED RECIPES:\n"
+    "Choose the modeling path based on the canonical scan geometry before emitting commands:\n"
+    "- **Prismatic / Planar / Mechanical Brackets, Blocks & Enclosures:**\n"
+    "  Build from analytic sketches and primitives (`parameters.add`, `sketch.create`, `solid.extrude`, "
+    "`solid.cylinder`, `solid.hole`, `solid.boolean`, `solid.mirror`, `solid.chamfer`, `solid.fillet`).\n"
+    "- **Recipe A (Curved / Tapered / Compound-Contour Scanned Shells & Housings):**\n"
+    "  1. `{\"command\": \"file.insert_mesh\", \"params\": {\"path\": \"work/scan_canonical.stl\", \"name\": \"RefScan\"}}`\n"
+    "  2. `{\"command\": \"mesh.section_stack\", \"params\": {\"body\": \"RefScan\", ...}}` to extract clean contour sections\n"
+    "  3. `surface.loft` → `surface.fair` → `surface.thicken` to build a smooth watertight B-Rep shell (`ShellSurf`)\n"
+    "  4. Cut functional recesses/holes, then ALWAYS delete temporary reference bodies before export with "
+    "`{\"command\": \"solid.remove\", \"params\": {\"bodies\": [\"RefScan\", \"ShellSurf\"]}}` (or `{\"bodies\": [\"RefScan\"]}`)\n"
+    "- **Recipe B (Complex Freeform / Organic Scan Mesh-to-Solid):**\n"
+    "  1. `{\"command\": \"file.insert_mesh\", \"params\": {\"path\": \"work/scan_canonical.stl\", \"name\": \"RefScan\"}}`\n"
+    "  2. `mesh.reduce` → `mesh.convert` to convert the simplified mesh into a watertight B-Rep solid\n"
+    "  3. ALWAYS delete the temporary mesh reference with `{\"command\": \"solid.remove\", \"params\": {\"bodies\": [\"RefScan\"]}}`\n\n"
+)
+
 _SOLIDCRAFT_FINE_DETAIL_CHEAT_SHEET = (
     "SOLIDCRAFT 0.59.0 VERIFIED FINE-DETAIL COMMAND CHEAT SHEET:\n"
     "- `sketch.text`: `{sketch?, text | text_expression, at: [x,y], height?, angle?, font?, bold?, italic?, align?, letter_spacing?, line_spacing?}` "
@@ -629,6 +655,7 @@ async def _build_direct_cad_system_prompt(cad_adapter: str) -> Tuple[str, str, T
             "- Do NOT include `file.export` steps — OrbitScan automatically exports `.stl`, `.step`, and `.sc` via `--out` and `--save`.\n"
             "- Match the measured scan bounding box and hole/bore diameters in millimeters, centered on the XY origin with base at Z=0.\n"
             "- The attached pictures show the real scan with millimetre grids. Match which way each feature faces before its exact size.\n\n"
+            + _SOLIDCRAFT_GEOMETRY_ROUTING_RULE
             + _SOLIDCRAFT_FINE_DETAIL_CHEAT_SHEET
             + sc_ref
         )
