@@ -5,18 +5,26 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 
 import manifold3d as m3d
 import numpy as np
 import pytest
 import trimesh
 
+from tools.hypermesh_benchmark import adapters as adapters_mod
 from tools.hypermesh_benchmark.adapters import (
     ADAPTER_REGISTRY,
+    HyperMeshMetalAdapter,
+    RealityKitEngineAdapter,
     StageTimings,
     StaticMeshAdapter,
+    TurboRealityKitAdapter,
     get_adapter,
     register_adapter,
+    validate_detail_preset,
+    validate_ordering,
+    validate_timeout_s,
 )
 from tools.hypermesh_benchmark.blender_render import generate_rig_trajectory
 from tools.hypermesh_benchmark.evaluator import compute_euler_genus, evaluate_candidate_mesh
@@ -332,3 +340,111 @@ def test_trajectory_adapter_registry_and_cli_roundtrip(tmp_path: Path, monkeypat
     assert saved["gate"]["passed"] is True
     assert saved["evaluation"]["topology"]["euler_genus"] == 2
     assert isinstance(m3d.Manifold.cube([1.0, 1.0, 1.0]), m3d.Manifold)
+
+
+def test_rig_poses_v1_schema_and_strictly_relative_paths() -> None:
+    traj = generate_rig_trajectory(
+        rings=3,
+        views_per_ring=12,
+        bounds_mm={"min": [-45.0, -30.0, 0.0], "max": [45.0, 30.0, 33.0]},
+        voxel_size_mm=0.25,
+        emit_masks=True,
+        emit_depth=True,
+        seed=42,
+    )
+    assert traj["schema_version"] == 1
+    assert traj["units"] == "mm"
+    assert traj["world_frame"] == "z_up"
+    assert traj["voxel_size_mm"] == pytest.approx(0.25)
+    assert traj["bounds_mm"] == {"min": [-45.0, -30.0, 0.0], "max": [45.0, 30.0, 33.0]}
+    assert len(traj["frames"]) == 36
+
+    for fr in traj["frames"]:
+        for key in ("image_path", "mask_path", "depth_path"):
+            rel = fr[key]
+            assert isinstance(rel, str) and rel
+            assert not rel.startswith("/") and ".." not in rel and "\\" not in rel
+        assert fr["image_path"].startswith("frames/")
+        assert fr["mask_path"].startswith("masks/")
+        assert fr["depth_path"].endswith("_depth.bin")
+        assert len(fr["K"]) == 3 and len(fr["K"][0]) == 3
+        r_mat = np.asarray(fr["R_world_to_cam"], dtype=np.float64)
+        assert r_mat.shape == (3, 3)
+        np.testing.assert_allclose(r_mat.T @ r_mat, np.eye(3), atol=1e-5)
+        assert np.linalg.det(r_mat) == pytest.approx(1.0, abs=1e-5)
+        assert len(fr["t_world_to_cam_mm"]) == 3
+
+
+def test_wave2_adapters_and_security_allowlist_and_timeout_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert "realitykit_turbo" in ADAPTER_REGISTRY
+    assert "hypermesh_metal" in ADAPTER_REGISTRY
+    assert isinstance(get_adapter("realitykit_turbo"), TurboRealityKitAdapter)
+    assert isinstance(get_adapter("hypermesh_metal"), HyperMeshMetalAdapter)
+
+    # Allowlist & leading '-' rejection guards
+    for bad_detail in ("--evil", "-full", "ultra", "", "full;rm"):
+        with pytest.raises(ValueError):
+            validate_detail_preset(bad_detail)
+    for bad_ord in ("--unordered", "-seq", "random", ""):
+        with pytest.raises(ValueError):
+            validate_ordering(bad_ord)
+    for bad_t in (0, -10.0, 99999.0):
+        with pytest.raises(ValueError):
+            validate_timeout_s(bad_t)
+
+    fake_bin = tmp_path / "orbitscan-engine"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    session_dir = tmp_path / "session"
+    (session_dir / "frames").mkdir(parents=True)
+    poses_json = session_dir / "rig_poses.json"
+    poses_json.write_text(json.dumps({"schema_version": 1, "frames": []}), encoding="utf-8")
+
+    # 1. TurboRealityKitAdapter command construction
+    turbo = TurboRealityKitAdapter(engine_bin=fake_bin)
+    cmd_turbo, meta_turbo = turbo.build_command(session_dir / "frames", tmp_path / "out_turbo" / "recon_raw")
+    assert "--cad-fast" in cmd_turbo
+    assert "--export-poses" in cmd_turbo
+    assert cmd_turbo[cmd_turbo.index("--max-polys") + 1] == "350000"
+    assert cmd_turbo[cmd_turbo.index("--max-image-dim") + 1] == "2048"
+    assert meta_turbo["cad_fast"] is True
+
+    # Reject leading '-' detail/ordering in adapter command builder
+    rk = RealityKitEngineAdapter(engine_bin=fake_bin)
+    with pytest.raises(ValueError):
+        rk.build_command(session_dir / "frames", tmp_path / "raw", options={"detail": "--cad-fast"})
+    with pytest.raises(ValueError):
+        rk.build_command(session_dir / "frames", tmp_path / "raw", options={"ordering": "-sequential"})
+
+    # 2. HyperMeshMetalAdapter command construction + explicit subprocess timeout verification
+    hm = HyperMeshMetalAdapter(engine_bin=fake_bin)
+    cmd_hm, meta_hm = hm.build_command(session_dir, tmp_path / "out_hm" / "hypermesh_out")
+    assert cmd_hm[cmd_hm.index("--engine") + 1] == "hypermesh"
+    assert "--poses-json" in cmd_hm
+    assert cmd_hm[cmd_hm.index("--voxel-size-mm") + 1] == "0.2500"
+    assert meta_hm["voxel_size_mm"] == pytest.approx(0.25)
+
+    with pytest.raises(ValueError):
+        hm.build_command(session_dir, tmp_path / "raw", options={"voxel_size_mm": 0.01})
+    with pytest.raises(ValueError):
+        hm.build_command(session_dir, tmp_path / "raw", options={"poses_json": "-evil.json"})
+
+    captured_timeouts: list[float] = []
+
+    def _fake_subproc_run(argv, **kwargs):
+        if "--output-dir" not in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="0\n", stderr="")
+        captured_timeouts.append(float(kwargs["timeout"]))
+        out_dir = Path(argv[argv.index("--output-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stl_out = out_dir / "hypermesh_part_mm.stl"
+        trimesh.creation.box((20.0, 20.0, 20.0)).export(str(stl_out))
+        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(adapters_mod.subprocess, "run", _fake_subproc_run)
+    res = hm.run(session_dir, tmp_path / "hm_run", fixture_name="fixture_metrology_bracket", options={"timeout_s": 42.5})
+    assert captured_timeouts == [42.5]
+    assert res.engine == "hypermesh_metal"
+    assert res.stl_path.is_file()

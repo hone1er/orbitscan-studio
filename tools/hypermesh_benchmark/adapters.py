@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Unified reconstruction engine adapter contract for Project HyperMesh benchmarks.
 
-Every reconstruction backend (RealityKit, COLMAP, future known-pose Metal, streaming TSDF,
-hybrid 2-pass) exposes the identical `EngineRunResult` contract so all engines pass the exact
-same deterministic accuracy, topology, speed, and RAM verification gates.
+Every reconstruction backend (RealityKit, Turbo RealityKit, HyperMesh Metal, COLMAP,
+future streaming TSDF / hybrid 2-pass) exposes the identical `EngineRunResult` contract so
+all engines pass the exact same deterministic accuracy, topology, speed, and RAM gates.
 """
 
 from __future__ import annotations
@@ -11,13 +11,61 @@ from __future__ import annotations
 import abc
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import resource
 import subprocess
 import sys
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from tools.hypermesh_benchmark.gates import collect_host_resource_headroom
+
+DEFAULT_ENGINE_TIMEOUT_S = 600.0
+ALLOWED_DETAIL_PRESETS = frozenset({"preview", "reduced", "medium", "full", "raw"})
+ALLOWED_ORDERINGS = frozenset({"sequential", "unordered"})
+_TEXTURE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".ktx", ".ktx2", ".exr", ".tif", ".tiff", ".webp"})
+_MACOS_MAXRSS_RE = re.compile(r"^\s*(\d+)\s+maximum resident set size\b", re.M)
+
+
+def validate_detail_preset(raw: Any) -> str:
+    """Strictly allowlist RealityKit detail preset and reject leading '-' flag injection."""
+    val = str(raw or "").strip().lower()
+    if not val or val.startswith("-") or val not in ALLOWED_DETAIL_PRESETS:
+        raise ValueError(
+            f"Invalid detail preset {raw!r}. Allowed: {', '.join(sorted(ALLOWED_DETAIL_PRESETS))}"
+        )
+    return val
+
+
+def validate_ordering(raw: Any) -> str:
+    """Strictly allowlist RealityKit sample ordering and reject leading '-' flag injection."""
+    val = str(raw or "").strip().lower()
+    if not val or val.startswith("-") or val not in ALLOWED_ORDERINGS:
+        raise ValueError(f"Invalid ordering {raw!r}. Allowed: {', '.join(sorted(ALLOWED_ORDERINGS))}")
+    return val
+
+
+def validate_timeout_s(raw: Any, *, default: float = DEFAULT_ENGINE_TIMEOUT_S) -> float:
+    """Validate explicit subprocess timeout in seconds (> 0)."""
+    val = default if raw is None else float(raw)
+    if not (val > 0.0) or val > 7200.0:
+        raise ValueError(f"timeout_s must be in (0, 7200], got {raw!r}")
+    return val
+
+
+def _validate_safe_path_arg(path: Path, label: str) -> str:
+    """Resolve a path argument and reject leading '-' or control chars."""
+    resolved = str(Path(path).resolve())
+    if not resolved or resolved.startswith("-") or any(ch in resolved for ch in ("\x00", "\r", "\n")):
+        raise ValueError(f"Unsafe path argument for {label}: {path!r}")
+    return resolved
+
+
+def _count_baked_textures(raw_out: Path) -> int:
+    """Count image/texture files emitted alongside raw geometry in `raw_out`."""
+    if not raw_out.is_dir():
+        return 0
+    return sum(1 for p in raw_out.rglob("*") if p.is_file() and p.suffix.lower() in _TEXTURE_EXTS)
 
 
 @dataclass(frozen=True)
@@ -90,6 +138,42 @@ def _ru_maxrss_mb() -> float:
     return float(peak) / 1024.0
 
 
+def _run_engine_subprocess(
+    cmd: Sequence[str],
+    *,
+    timeout_s: float,
+    measure_isolated_rss: bool = True,
+) -> Tuple[subprocess.CompletedProcess[str], float, float]:
+    """Execute engine `cmd` with explicit timeout and return `(proc, elapsed_s, peak_rss_mb)`."""
+    argv = [str(a) for a in cmd]
+    if not argv or not argv[0] or argv[0].startswith("-"):
+        raise ValueError(f"Unsafe engine executable argv[0]: {argv[:1]!r}")
+
+    time_bin = Path("/usr/bin/time")
+    use_macos_time = measure_isolated_rss and sys.platform == "darwin" and time_bin.is_file()
+    exec_argv = [str(time_bin), "-l", *argv] if use_macos_time else argv
+
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        exec_argv,
+        capture_output=True,
+        text=True,
+        timeout=float(timeout_s),
+        shell=False,
+        check=False,
+    )
+    elapsed_s = time.monotonic() - t0
+
+    peak_rss_mb: Optional[float] = None
+    if use_macos_time and proc.stderr:
+        m = _MACOS_MAXRSS_RE.search(proc.stderr)
+        if m:
+            peak_rss_mb = float(int(m.group(1))) / (1024.0 * 1024.0)
+    if peak_rss_mb is None:
+        peak_rss_mb = _ru_maxrss_mb()
+    return proc, elapsed_s, peak_rss_mb
+
+
 class BenchmarkEngineAdapter(abc.ABC):
     """Abstract interface implemented by every reconstruction engine under benchmark."""
 
@@ -160,33 +244,26 @@ class RealityKitEngineAdapter(BenchmarkEngineAdapter):
             repo_root / "swift-engine" / ".build" / "release" / "orbitscan-engine"
         )
 
-    def run(
+    def build_command(
         self,
-        session_dir: Path,
-        out_dir: Path,
+        frames_dir: Path,
+        raw_out: Path,
         *,
-        fixture_name: str = "custom",
         options: Optional[Dict[str, Any]] = None,
-    ) -> EngineRunResult:
+    ) -> Tuple[List[str], Dict[str, Any]]:
         opts = dict(options or {})
-        if not self.engine_bin.is_file():
-            raise FileNotFoundError(f"RealityKit engine binary not found: {self.engine_bin}")
-
-        frames_dir = Path(session_dir) / "frames"
-        raw_out = Path(out_dir) / "recon_raw"
-        final_out = Path(out_dir) / "output"
-        raw_out.mkdir(parents=True, exist_ok=True)
-        final_out.mkdir(parents=True, exist_ok=True)
-
-        detail = str(opts.get("detail", "full"))
-        ordering = str(opts.get("ordering", "sequential"))
+        detail = validate_detail_preset(opts.get("detail", "full"))
+        ordering = validate_ordering(opts.get("ordering", "sequential"))
         max_dim = int(opts.get("max_image_dim", 4032))
+        if max_dim < 0 or max_dim > 16384:
+            raise ValueError(f"max_image_dim out of bounds: {max_dim}")
+
         cmd = [
-            str(self.engine_bin),
+            _validate_safe_path_arg(self.engine_bin, "engine_bin"),
             "--input-dir",
-            str(frames_dir),
+            _validate_safe_path_arg(frames_dir, "frames_dir"),
             "--output-dir",
-            str(raw_out),
+            _validate_safe_path_arg(raw_out, "raw_out"),
             "--detail",
             detail,
             "--ordering",
@@ -198,20 +275,43 @@ class RealityKitEngineAdapter(BenchmarkEngineAdapter):
             cmd.append("--use-depth-sidecars")
         if opts.get("vision_mask"):
             cmd.extend(["--vision-mask", "true"])
+        if opts.get("object_masking") is False:
+            cmd.extend(["--masking", "false"])
+        return cmd, {"detail": detail, "ordering": ordering, "max_image_dim": max_dim}
 
-        t0 = time.monotonic()
-        proc = subprocess.run(cmd, capture_output=True, text=True, shell=False, check=False)
-        t_recon = time.monotonic() - t0
+    def run(
+        self,
+        session_dir: Path,
+        out_dir: Path,
+        *,
+        fixture_name: str = "custom",
+        options: Optional[Dict[str, Any]] = None,
+    ) -> EngineRunResult:
+        opts = dict(options or {})
+        timeout_s = validate_timeout_s(opts.get("timeout_s"))
+        if not self.engine_bin.is_file():
+            raise FileNotFoundError(f"RealityKit engine binary not found: {self.engine_bin}")
+
+        frames_dir = Path(session_dir) / "frames"
+        raw_out = Path(out_dir) / "recon_raw"
+        final_out = Path(out_dir) / "output"
+        raw_out.mkdir(parents=True, exist_ok=True)
+        final_out.mkdir(parents=True, exist_ok=True)
+
+        cmd, meta = self.build_command(frames_dir, raw_out, options=opts)
+        proc, t_recon, peak_rss_mb = _run_engine_subprocess(cmd, timeout_s=timeout_s)
         if proc.returncode != 0:
             raise RuntimeError(f"RealityKit engine failed ({proc.returncode}): {proc.stderr[-600:]}")
 
+        baked_textures = _count_baked_textures(raw_out)
         t_post0 = time.monotonic()
         from backend.mesh_metrology import calibrate_and_export_mesh
 
-        calibrate_and_export_mesh(
+        metrology = calibrate_and_export_mesh(
             raw_out,
             final_out,
             detect_aruco_mat=bool(opts.get("detect_aruco_mat", True)),
+            export_alt_formats=bool(opts.get("export_alt_formats", True)),
         )
         t_post = time.monotonic() - t_post0
         stl_path = final_out / "calibrated_part_mm.stl"
@@ -220,8 +320,212 @@ class RealityKitEngineAdapter(BenchmarkEngineAdapter):
             fixture_name=fixture_name,
             stl_path=stl_path,
             stage_timings_s=StageTimings(stage_s=0.0, recon_s=t_recon, post_s=t_post),
-            peak_rss_mb=_ru_maxrss_mb(),
-            metadata={"detail": detail, "ordering": ordering, "max_image_dim": max_dim},
+            peak_rss_mb=peak_rss_mb,
+            metadata={
+                **meta,
+                "baked_texture_count": baked_textures,
+                "calibration_method": metrology.get("calibration_method"),
+            },
+        )
+
+
+class TurboRealityKitAdapter(RealityKitEngineAdapter):
+    """Wave 1 Turbo RealityKit adapter (`--cad-fast --export-poses --max-polys 350000 --max-image-dim 2048`)."""
+
+    name = "realitykit_turbo"
+
+    def build_command(
+        self,
+        frames_dir: Path,
+        raw_out: Path,
+        *,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[List[str], Dict[str, Any]]:
+        opts = dict(options or {})
+        detail = validate_detail_preset(opts.get("detail", "medium"))
+        ordering = validate_ordering(opts.get("ordering", "sequential"))
+        max_dim = int(opts.get("max_image_dim", 2048))
+        max_polys = int(opts.get("max_polys", 350_000))
+        if max_dim < 0 or max_dim > 16384:
+            raise ValueError(f"max_image_dim out of bounds: {max_dim}")
+        if max_polys < 1000 or max_polys > 5_000_000:
+            raise ValueError(f"max_polys out of bounds: {max_polys}")
+
+        poses_out = Path(opts["export_poses_path"]) if opts.get("export_poses_path") else (raw_out.parent / "rk_poses.json")
+        cmd = [
+            _validate_safe_path_arg(self.engine_bin, "engine_bin"),
+            "--input-dir",
+            _validate_safe_path_arg(frames_dir, "frames_dir"),
+            "--output-dir",
+            _validate_safe_path_arg(raw_out, "raw_out"),
+            "--detail",
+            detail,
+            "--ordering",
+            ordering,
+            "--max-image-dim",
+            str(max_dim),
+            "--cad-fast",
+            "--max-polys",
+            str(max_polys),
+            "--export-poses",
+            _validate_safe_path_arg(poses_out, "export_poses_path"),
+        ]
+        if opts.get("use_depth_sidecars"):
+            cmd.append("--use-depth-sidecars")
+        if opts.get("vision_mask"):
+            cmd.extend(["--vision-mask", "true"])
+        if opts.get("object_masking") is False:
+            cmd.extend(["--masking", "false"])
+        return cmd, {
+            "detail": detail,
+            "ordering": ordering,
+            "max_image_dim": max_dim,
+            "max_polys": max_polys,
+            "cad_fast": True,
+            "export_poses_path": str(poses_out),
+        }
+
+    def run(
+        self,
+        session_dir: Path,
+        out_dir: Path,
+        *,
+        fixture_name: str = "custom",
+        options: Optional[Dict[str, Any]] = None,
+    ) -> EngineRunResult:
+        opts = dict(options or {})
+        timeout_s = validate_timeout_s(opts.get("timeout_s"))
+        if not self.engine_bin.is_file():
+            raise FileNotFoundError(f"RealityKit engine binary not found: {self.engine_bin}")
+
+        frames_dir = Path(session_dir) / "frames"
+        raw_out = Path(out_dir) / "recon_raw"
+        final_out = Path(out_dir) / "output"
+        raw_out.mkdir(parents=True, exist_ok=True)
+        final_out.mkdir(parents=True, exist_ok=True)
+
+        cmd, meta = self.build_command(frames_dir, raw_out, options=opts)
+        proc, t_recon, peak_rss_mb = _run_engine_subprocess(cmd, timeout_s=timeout_s)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Turbo RealityKit engine failed ({proc.returncode}): {proc.stderr[-600:]}")
+
+        baked_textures = _count_baked_textures(raw_out)
+        poses_path = Path(meta["export_poses_path"])
+        t_post0 = time.monotonic()
+        from backend.mesh_metrology import calibrate_and_export_mesh
+
+        metrology = calibrate_and_export_mesh(
+            raw_out,
+            final_out,
+            detect_aruco_mat=bool(opts.get("detect_aruco_mat", True)),
+            rk_poses_path=poses_path if poses_path.is_file() else None,
+            export_alt_formats=bool(opts.get("export_alt_formats", False)),
+        )
+        t_post = time.monotonic() - t_post0
+        stl_path = final_out / "calibrated_part_mm.stl"
+        return EngineRunResult(
+            engine=self.name,
+            fixture_name=fixture_name,
+            stl_path=stl_path,
+            stage_timings_s=StageTimings(stage_s=0.0, recon_s=t_recon, post_s=t_post),
+            peak_rss_mb=peak_rss_mb,
+            metadata={
+                **meta,
+                "baked_texture_count": baked_textures,
+                "poses_exported": poses_path.is_file(),
+                "calibration_method": metrology.get("calibration_method"),
+            },
+        )
+
+
+class HyperMeshMetalAdapter(BenchmarkEngineAdapter):
+    """Wave 2 Known-Pose Metal TSDF / HyperMesh adapter (`--engine hypermesh --poses-json ... --voxel-size-mm 0.25`)."""
+
+    name = "hypermesh_metal"
+
+    def __init__(self, engine_bin: Optional[Path] = None) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        self.engine_bin = Path(engine_bin) if engine_bin else (
+            repo_root / "swift-engine" / ".build" / "release" / "orbitscan-engine"
+        )
+
+    def build_command(
+        self,
+        session_dir: Path,
+        raw_out: Path,
+        *,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[List[str], Dict[str, Any]]:
+        opts = dict(options or {})
+        voxel_size_mm = float(opts.get("voxel_size_mm", 0.25))
+        if not (0.05 <= voxel_size_mm <= 5.0):
+            raise ValueError(f"voxel_size_mm must be in [0.05, 5.0], got {voxel_size_mm!r}")
+        raw_poses = opts.get("poses_json")
+        poses_json = Path(raw_poses) if raw_poses is not None else (Path(session_dir) / "rig_poses.json")
+        if str(raw_poses or "").strip().startswith("-"):
+            raise ValueError(f"Unsafe poses_json option: {raw_poses!r}")
+
+        cmd = [
+            _validate_safe_path_arg(self.engine_bin, "engine_bin"),
+            "--engine",
+            "hypermesh",
+            "--input-dir",
+            _validate_safe_path_arg(session_dir, "session_dir"),
+            "--output-dir",
+            _validate_safe_path_arg(raw_out, "raw_out"),
+            "--poses-json",
+            _validate_safe_path_arg(poses_json, "poses_json"),
+            "--voxel-size-mm",
+            f"{voxel_size_mm:.4f}",
+        ]
+        return cmd, {
+            "engine_flag": "hypermesh",
+            "poses_json": str(poses_json),
+            "voxel_size_mm": voxel_size_mm,
+        }
+
+    def run(
+        self,
+        session_dir: Path,
+        out_dir: Path,
+        *,
+        fixture_name: str = "custom",
+        options: Optional[Dict[str, Any]] = None,
+    ) -> EngineRunResult:
+        opts = dict(options or {})
+        timeout_s = validate_timeout_s(opts.get("timeout_s"))
+        if not self.engine_bin.is_file():
+            raise FileNotFoundError(f"HyperMesh Metal engine binary not found: {self.engine_bin}")
+
+        raw_out = Path(out_dir) / "hypermesh_out"
+        raw_out.mkdir(parents=True, exist_ok=True)
+        cmd, meta = self.build_command(Path(session_dir), raw_out, options=opts)
+        poses_path = Path(meta["poses_json"])
+        if not poses_path.is_file():
+            raise FileNotFoundError(f"rig_poses.json not found for HyperMesh Metal adapter: {poses_path}")
+
+        proc, t_recon, peak_rss_mb = _run_engine_subprocess(cmd, timeout_s=timeout_s)
+        if proc.returncode != 0:
+            raise RuntimeError(f"HyperMesh Metal engine failed ({proc.returncode}): {proc.stderr[-600:]}")
+
+        stl_candidates = [
+            raw_out / "hypermesh_part_mm.stl",
+            raw_out / "calibrated_part_mm.stl",
+            raw_out / "model.stl",
+        ]
+        stl_path = next((p for p in stl_candidates if p.is_file()), None)
+        if stl_path is None:
+            found = sorted(raw_out.glob("*.stl"))
+            stl_path = found[0] if found else stl_candidates[0]
+
+        return EngineRunResult(
+            engine=self.name,
+            fixture_name=fixture_name,
+            stl_path=stl_path,
+            stage_timings_s=StageTimings(stage_s=0.0, recon_s=t_recon, post_s=0.0),
+            peak_rss_mb=peak_rss_mb,
+            streaming_mode=bool(opts.get("streaming_mode", False)),
+            metadata={**meta, "baked_texture_count": _count_baked_textures(raw_out)},
         )
 
 
@@ -263,6 +567,8 @@ class ColmapEngineAdapter(BenchmarkEngineAdapter):
 
 ADAPTER_REGISTRY: Dict[str, BenchmarkEngineAdapter] = {
     "realitykit": RealityKitEngineAdapter(),
+    "realitykit_turbo": TurboRealityKitAdapter(),
+    "hypermesh_metal": HyperMeshMetalAdapter(),
     "colmap": ColmapEngineAdapter(),
 }
 

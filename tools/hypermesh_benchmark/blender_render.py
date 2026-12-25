@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Headless Blender synthetic AutoRig multi-ring trajectory renderer.
 
-Renders calibrated RGB frames + exact camera intrinsics/extrinsics (`rig_poses.json`) +
-optional synthetic float32 LiDAR depth sidecars (`<stem>_depth.bin` + `<stem>_depth.json`)
-for any ground-truth STL fixture under matte or glossy clear-coat PBR shaders.
+Renders calibrated RGB frames (`frames/*.png`) + foreground silhouette masks (`masks/*.png`) +
+exact **`rig_poses.json` v1** (`schema_version: 1`, `units: "mm"`, `world_frame: "z_up"`,
+`bounds_mm`, `voxel_size_mm`, OpenCV `R_world_to_cam`, `t_world_to_cam_mm`, `K`, strictly
+relative paths) + optional synthetic float32 LiDAR depth sidecars (`<stem>_depth.bin` +
+`<stem>_depth.json`) for any ground-truth STL fixture under matte or glossy clear-coat PBR shaders.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+import trimesh
 
 
 class BlenderUnavailableError(RuntimeError):
@@ -54,6 +57,32 @@ def _look_at_world_to_cam_cv(eye_mm: np.ndarray, target_mm: np.ndarray) -> Tuple
     return r_cw, t_cw
 
 
+def _normalize_bounds_mm(bounds_mm: Optional[Dict[str, Sequence[float]]]) -> Dict[str, List[float]]:
+    """Return validated `{"min": [x0, y0, z0], "max": [x1, y1, z1]}` bounding volume in mm."""
+    if bounds_mm is None:
+        return {"min": [-60.0, -60.0, 0.0], "max": [60.0, 60.0, 60.0]}
+    bmin = [round(float(v), 4) for v in bounds_mm["min"]]
+    bmax = [round(float(v), 4) for v in bounds_mm["max"]]
+    if len(bmin) != 3 or len(bmax) != 3:
+        raise ValueError("bounds_mm min/max must each have length 3")
+    if any(hi <= lo for lo, hi in zip(bmin, bmax, strict=True)):
+        raise ValueError(f"Invalid bounds_mm: min={bmin}, max={bmax}")
+    return {"min": bmin, "max": bmax}
+
+
+def _bounds_from_stl(stl_path: Path, margin_mm: float = 5.0) -> Dict[str, List[float]]:
+    mesh = trimesh.load(str(stl_path), force="mesh")
+    b = np.asarray(mesh.bounds, dtype=np.float64)
+    pad = np.array([margin_mm, margin_mm, margin_mm], dtype=np.float64)
+    lo = b[0] - pad
+    hi = b[1] + pad
+    lo[2] = min(lo[2], 0.0)
+    return {
+        "min": [round(float(v), 4) for v in lo],
+        "max": [round(float(v), 4) for v in hi],
+    }
+
+
 def generate_rig_trajectory(
     *,
     rings: int = 4,
@@ -66,20 +95,27 @@ def generate_rig_trajectory(
     focal_length_mm: float = 26.0,
     sensor_width_mm: float = 36.0,
     pose_noise_deg: float = 0.0,
+    bounds_mm: Optional[Dict[str, Sequence[float]]] = None,
+    voxel_size_mm: float = 0.25,
+    emit_masks: bool = True,
+    emit_depth: bool = False,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Deterministically generate calibrated multi-ring rig camera poses and intrinsics `K`.
+    """Deterministically generate calibrated **`rig_poses.json` v1** camera poses and intrinsics `K`.
 
-    Returns a JSON-serializable `rig_poses.json` dict containing:
-      - `intrinsics`: pinhole `K` (3x3), `width`, `height`, `fx`, `fy`, `cx`, `cy`
-      - `frames`: list of views with `filename`, `ring_index`, `azimuth_deg`, `elevation_deg`,
-        `eye_mm`, `R_cw` (3x3 OpenCV world->cam), `t_cw_mm` (3), and `T_wc_gl` (4x4 Blender/OpenGL cam->world).
+    Emits strictly relative file paths (`frames/shot_XXX.png`, `masks/shot_XXX.png`,
+    optional `frames/shot_XXX_depth.bin`), OpenCV `R_world_to_cam` / `t_world_to_cam_mm`,
+    per-frame `K`, `world_frame: "z_up"`, `bounds_mm`, and `voxel_size_mm`.
     """
     if rings < 1 or views_per_ring < 4:
         raise ValueError("rings must be >= 1 and views_per_ring >= 4")
+    if not (0.05 <= float(voxel_size_mm) <= 5.0):
+        raise ValueError(f"voxel_size_mm must be in [0.05, 5.0], got {voxel_size_mm!r}")
     if elevations_deg is None:
         if rings == 4:
             elev_list = [15.0, 30.0, 45.0, 65.0]
+        elif rings == 3:
+            elev_list = [18.0, 38.0, 60.0]
         else:
             elev_list = np.linspace(15.0, 65.0, rings).tolist()
     else:
@@ -104,7 +140,6 @@ def generate_rig_trajectory(
     frames: List[Dict[str, Any]] = []
     idx = 0
     for r_idx, elev_nom in enumerate(elev_list):
-        # Half-step azimuth stagger between adjacent rings improves stereo baseline overlap
         stagger = (180.0 / views_per_ring) if (r_idx % 2 == 1) else 0.0
         for v_idx in range(views_per_ring):
             az_nom = (360.0 * v_idx / views_per_ring + stagger) % 360.0
@@ -129,26 +164,39 @@ def generate_rig_trajectory(
             t_wc_gl[:3, :3] = r_wc_gl
             t_wc_gl[:3, 3] = eye
 
-            frames.append(
-                {
-                    "frame_index": idx,
-                    "filename": f"shot_{idx:03d}.png",
-                    "ring_index": r_idx,
-                    "azimuth_deg": round(az_nom, 3),
-                    "elevation_deg": round(elev_nom, 3),
-                    "true_azimuth_deg": round(az_true, 4),
-                    "true_elevation_deg": round(el_true, 4),
-                    "eye_mm": [round(float(v), 4) for v in eye],
-                    "R_cw": [[round(float(x), 7) for x in row] for row in r_cw],
-                    "t_cw_mm": [round(float(v), 5) for v in t_cw],
-                    "T_wc_gl": [[round(float(x), 7) for x in row] for row in t_wc_gl],
-                }
-            )
+            fname = f"shot_{idx:03d}.png"
+            stem = f"shot_{idx:03d}"
+            r_cw_list = [[round(float(x), 7) for x in row] for row in r_cw]
+            t_cw_list = [round(float(v), 5) for v in t_cw]
+
+            entry: Dict[str, Any] = {
+                "frame_index": idx,
+                "filename": fname,
+                "image_path": f"frames/{fname}",
+                "mask_path": f"masks/{fname}" if emit_masks else None,
+                "depth_path": f"frames/{stem}_depth.bin" if emit_depth else None,
+                "ring_index": r_idx,
+                "azimuth_deg": round(az_nom, 3),
+                "elevation_deg": round(elev_nom, 3),
+                "true_azimuth_deg": round(az_true, 4),
+                "true_elevation_deg": round(el_true, 4),
+                "eye_mm": [round(float(v), 4) for v in eye],
+                "K": [list(row) for row in k_mat],
+                "R_world_to_cam": r_cw_list,
+                "t_world_to_cam_mm": t_cw_list,
+                "R_cw": r_cw_list,
+                "t_cw_mm": t_cw_list,
+                "T_wc_gl": [[round(float(x), 7) for x in row] for row in t_wc_gl],
+            }
+            frames.append(entry)
             idx += 1
 
     return {
         "schema_version": 1,
         "units": "mm",
+        "world_frame": "z_up",
+        "bounds_mm": _normalize_bounds_mm(bounds_mm),
+        "voxel_size_mm": round(float(voxel_size_mm), 4),
         "rings": int(rings),
         "views_per_ring": int(views_per_ring),
         "radius_mm": float(radius_mm),
@@ -201,7 +249,7 @@ else:
     bpy.ops.import_mesh.stl(filepath=stl_path)
 part_obj = bpy.context.selected_objects[0]
 
-# PBR material: matte micro-textured industrial plastic OR glossy clear-coat
+# PBR material: rich multi-scale micro-textured matte plastic (for robust SfM keypoints) OR glossy clear-coat
 mat = bpy.data.materials.new(name="HyperMeshFixtureMat")
 mat.use_nodes = True
 nodes = mat.node_tree.nodes
@@ -213,24 +261,47 @@ if cfg["material"] == "glossy_clearcoat":
     if "Coat Weight" in bsdf.inputs:
         bsdf.inputs["Coat Weight"].default_value = 0.9
 else:
-    noise = nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 0.35
-    noise.inputs["Detail"].default_value = 8.0
+    tex_coord = nodes.new("ShaderNodeTexCoord")
+    noise_hi = nodes.new("ShaderNodeTexNoise")
+    noise_hi.inputs["Scale"].default_value = 0.45
+    noise_hi.inputs["Detail"].default_value = 10.0
+    noise_hi.inputs["Roughness"].default_value = 0.65
+    voronoi = nodes.new("ShaderNodeTexVoronoi")
+    voronoi.inputs["Scale"].default_value = 0.22
+    mix_col = nodes.new("ShaderNodeMix")
+    mix_col.data_type = "RGBA"
+    mix_col.inputs["Factor"].default_value = 0.45
     ramp = nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.elements[0].color = (0.28, 0.31, 0.35, 1.0)
-    ramp.color_ramp.elements[1].color = (0.62, 0.65, 0.70, 1.0)
-    links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
-    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
-    bsdf.inputs["Roughness"].default_value = 0.65
+    ramp.color_ramp.elements[0].color = (0.20, 0.24, 0.29, 1.0)
+    ramp.color_ramp.elements[1].color = (0.76, 0.72, 0.64, 1.0)
+    links.new(tex_coord.outputs["Object"], noise_hi.inputs["Vector"])
+    links.new(tex_coord.outputs["Object"], voronoi.inputs["Vector"])
+    links.new(noise_hi.outputs["Fac"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], mix_col.inputs["A"])
+    links.new(voronoi.outputs["Color"], mix_col.inputs["B"])
+    links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = 0.72
 part_obj.data.materials.append(mat)
 
-# Neutral turntable floor plane at Z = 0
+# Neutral textured turntable floor plane at Z = 0
 bpy.ops.mesh.primitive_plane_add(size=400.0, location=(0.0, 0.0, -0.05))
 floor = bpy.context.active_object
 fmat = bpy.data.materials.new(name="FloorMat")
 fmat.use_nodes = True
-fmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.78, 0.80, 0.82, 1.0)
-fmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.85
+fnodes = fmat.node_tree.nodes
+flinks = fmat.node_tree.links
+fbsdf = fnodes["Principled BSDF"]
+fcoord = fnodes.new("ShaderNodeTexCoord")
+fnoise = fnodes.new("ShaderNodeTexNoise")
+fnoise.inputs["Scale"].default_value = 0.18
+fnoise.inputs["Detail"].default_value = 6.0
+framp = fnodes.new("ShaderNodeValToRGB")
+framp.color_ramp.elements[0].color = (0.68, 0.70, 0.73, 1.0)
+framp.color_ramp.elements[1].color = (0.86, 0.88, 0.90, 1.0)
+flinks.new(fcoord.outputs["Object"], fnoise.inputs["Vector"])
+flinks.new(fnoise.outputs["Fac"], framp.inputs["Fac"])
+flinks.new(framp.outputs["Color"], fbsdf.inputs["Base Color"])
+fbsdf.inputs["Roughness"].default_value = 0.85
 floor.data.materials.append(fmat)
 
 # Three-point studio lighting (+ specular highlight lamp when glossy)
@@ -263,7 +334,11 @@ scene.collection.objects.link(cam_obj)
 scene.camera = cam_obj
 
 frames_dir = Path(cfg["frames_dir"])
+masks_dir = Path(cfg["masks_dir"])
 frames_dir.mkdir(parents=True, exist_ok=True)
+emit_masks = bool(cfg.get("emit_masks", True))
+if emit_masks:
+    masks_dir.mkdir(parents=True, exist_ok=True)
 emit_depth = bool(cfg.get("emit_depth", False))
 depth_w = int(cfg.get("depth_width", 256))
 depth_h = int(cfg.get("depth_height", 192))
@@ -273,6 +348,9 @@ rng = np.random.default_rng(int(cfg.get("seed", 42)))
 
 depsgraph = bpy.context.evaluated_depsgraph_get()
 
+# Pass 1: RGB frames (+ optional synthetic float32 LiDAR depth sidecars)
+scene.render.image_settings.color_mode = "RGB"
+scene.render.image_settings.color_depth = "8"
 for fr in cfg["frames"]:
     mat4 = mathutils.Matrix(fr["T_wc_gl"])
     cam_obj.matrix_world = mat4
@@ -281,12 +359,11 @@ for fr in cfg["frames"]:
     bpy.ops.render.render(write_still=True)
 
     if emit_depth:
-        # Synthetic metric float32 LiDAR depth map (meters) via scene raycast from exact camera intrinsics
         fx = float(cfg["intrinsics"]["fx"]) * (depth_w / float(cfg["intrinsics"]["width"]))
         fy = float(cfg["intrinsics"]["fy"]) * (depth_h / float(cfg["intrinsics"]["height"]))
         cx = depth_w * 0.5
         cy = depth_h * 0.5
-        r_cw = np.asarray(fr["R_cw"], dtype=np.float64)
+        r_cw = np.asarray(fr["R_world_to_cam"], dtype=np.float64)
         origin = mathutils.Vector(fr["eye_mm"])
         depth_m = np.zeros((depth_h, depth_w), dtype=np.float32)
         r_wc = r_cw.T
@@ -317,6 +394,40 @@ for fr in cfg["frames"]:
             json.dumps({"width": depth_w, "height": depth_h, "units": "meters", "gravity": [0.0, 0.0, -1.0]}),
             encoding="utf-8",
         )
+
+# Pass 2: Exact foreground silhouette masks (`masks/*.png`, white=255 part on black=0 background)
+if emit_masks:
+    floor.hide_render = True
+    mask_mat = bpy.data.materials.new(name="ForegroundSilhouetteMat")
+    mask_mat.use_nodes = True
+    mnodes = mask_mat.node_tree.nodes
+    mlinks = mask_mat.node_tree.links
+    mnodes.clear()
+    out_node = mnodes.new("ShaderNodeOutputMaterial")
+    emit_node = mnodes.new("ShaderNodeEmission")
+    emit_node.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    emit_node.inputs["Strength"].default_value = 1.0
+    mlinks.new(emit_node.outputs["Emission"], out_node.inputs["Surface"])
+    part_obj.data.materials.clear()
+    part_obj.data.materials.append(mask_mat)
+
+    world = bpy.data.worlds.new(name="BlackMaskWorld")
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg is not None:
+        bg.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        bg.inputs["Strength"].default_value = 0.0
+    scene.world = world
+    scene.view_settings.view_transform = "Standard"
+    scene.render.image_settings.color_mode = "BW"
+    scene.render.image_settings.color_depth = "8"
+
+    for fr in cfg["frames"]:
+        mat4 = mathutils.Matrix(fr["T_wc_gl"])
+        cam_obj.matrix_world = mat4
+        out_mask = masks_dir / fr["filename"]
+        scene.render.filepath = str(out_mask)
+        bpy.ops.render.render(write_still=True)
 '''
 
 
@@ -328,32 +439,46 @@ def render_synthetic_rig_dataset(
     views_per_ring: int = 24,
     elevations_deg: Optional[Sequence[float]] = None,
     radius_mm: float = 240.0,
+    focal_length_mm: float = 26.0,
     material: str = "matte",
+    emit_masks: bool = True,
     emit_depth: bool = False,
     depth_noise_mm: float = 1.5,
     pose_noise_deg: float = 0.0,
+    voxel_size_mm: float = 0.25,
     image_width: int = 1280,
     image_height: int = 960,
     seed: int = 42,
     timeout_s: float = 300.0,
 ) -> Dict[str, Any]:
-    """Render a synthetic multi-ring dataset with headless Blender and write `rig_poses.json`."""
+    """Render a synthetic multi-ring dataset with headless Blender and write `rig_poses.json` v1."""
     blender_bin = find_blender_bin()
     if blender_bin is None:
         raise BlenderUnavailableError("Headless Blender not found (set ORBITSCAN_BLENDER_BIN or install blender).")
 
     out = Path(out_dir).resolve()
     frames_dir = out / "frames"
+    masks_dir = out / "masks"
     frames_dir.mkdir(parents=True, exist_ok=True)
+    if emit_masks:
+        masks_dir.mkdir(parents=True, exist_ok=True)
+
+    stl_resolved = Path(stl_path).resolve()
+    bounds_mm = _bounds_from_stl(stl_resolved, margin_mm=5.0)
 
     traj = generate_rig_trajectory(
         rings=rings,
         views_per_ring=views_per_ring,
         elevations_deg=elevations_deg,
         radius_mm=radius_mm,
+        focal_length_mm=focal_length_mm,
         image_width=image_width,
         image_height=image_height,
         pose_noise_deg=pose_noise_deg,
+        bounds_mm=bounds_mm,
+        voxel_size_mm=voxel_size_mm,
+        emit_masks=emit_masks,
+        emit_depth=emit_depth,
         seed=seed,
     )
     poses_path = out / "rig_poses.json"
@@ -361,9 +486,11 @@ def render_synthetic_rig_dataset(
 
     cfg = {
         **traj,
-        "stl_path": str(Path(stl_path).resolve()),
+        "stl_path": str(stl_resolved),
         "frames_dir": str(frames_dir),
+        "masks_dir": str(masks_dir),
         "material": str(material),
+        "emit_masks": bool(emit_masks),
         "emit_depth": bool(emit_depth),
         "depth_noise_mm": float(depth_noise_mm),
     }
@@ -399,8 +526,11 @@ def render_synthetic_rig_dataset(
     return {
         "out_dir": str(out),
         "frames_dir": str(frames_dir),
+        "masks_dir": str(masks_dir) if emit_masks else None,
         "rig_poses_path": str(poses_path),
         "frame_count": len(traj["frames"]),
+        "mask_count": len(list(masks_dir.glob("*.png"))) if emit_masks else 0,
         "material": material,
+        "emit_masks": emit_masks,
         "emit_depth": emit_depth,
     }
