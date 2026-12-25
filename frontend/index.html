@@ -1821,9 +1821,77 @@
       .guides-mobile-select-wrap { display: block; }
     }
 
+    /* Wave 1 Progressive Live 3D Pill, 4-Preset Hero Bar & AutoRig Calibration Wizard */
+    .viewer-live-pill {
+      position: absolute; top: 10px; left: 10px; z-index: 6;
+      max-width: calc(100% - 20px);
+    }
+    .viewer-live-pill[hidden] { display: none; }
+    .viewer-live-pill-btn {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+      padding: 7px 11px; border-radius: 10px;
+      background: rgba(11, 18, 32, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      color: var(--text); text-align: left; cursor: pointer;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+      max-width: 100%;
+    }
+    .viewer-live-pill-btn:hover { border-color: rgba(34, 211, 238, 0.72); }
+    .viewer-live-phase-row,
+    .viewer-live-meta-row {
+      display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+      font-size: 11.5px; line-height: 1.25;
+    }
+    .viewer-live-phase-row { font-weight: 700; color: var(--text); }
+    .viewer-live-time {
+      color: var(--cyan); font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .viewer-live-meta-row { color: var(--muted); font-size: 11px; }
+    #viewerLiveDot.live {
+      background: var(--cyan); box-shadow: 0 0 8px rgba(34, 211, 238, 0.75);
+    }
+    #viewerLiveDot.ready {
+      background: var(--green); box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+    }
+    .hero-scan-preset-row {
+      display: flex; flex-direction: column; gap: 6px;
+      padding-top: 8px; border-top: 1px solid var(--border);
+      min-width: 0;
+    }
+    #heroScanPresetGroup {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+      width: 100%;
+    }
+    #heroScanPresetGroup button {
+      min-height: 36px; padding: 6px 10px; font-size: 12px; font-weight: 700;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #heroScanPresetGroup button.active,
+    #heroScanPresetGroup button[aria-checked="true"] {
+      background: rgba(34, 211, 238, 0.16);
+      border-color: rgba(34, 211, 238, 0.55);
+      color: var(--cyan);
+    }
+    .hero-scan-preset-hint {
+      font-size: 11.5px; color: var(--muted); line-height: 1.35;
+    }
+    .rig-cal-pill-btn {
+      cursor: pointer; border-radius: 999px; font-weight: 700;
+      padding: 3px 9px; font-size: 11px; line-height: 1.2;
+    }
+
     /* §3 375 px One-Handed Mobile Web Layout Rules */
     @media (max-width: 540px) {
       html, body { overflow-x: clip; }
+      .viewer-live-meta-row { display: none; }
+      .viewer-live-pill.expanded .viewer-live-meta-row { display: flex; }
+      #heroScanPresetGroup {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      #heroScanPresetGroup button {
+        min-height: 40px; font-size: 12px; padding: 6px 8px;
+      }
       .cad-work-grid { grid-template-columns: minmax(0, 1fr); }
       .cad-next-action-card { padding: 14px; }
       .cad-next-head { flex-direction: column; align-items: flex-start; }
@@ -2037,6 +2105,7 @@
                 <span id="rigSideLcdBadge" class="badge b-a" style="display:none;">LCD 16×2</span>
                 <span id="rigSideHomedBadge" class="badge b-warn" style="display:none;">Home Required</span>
                 <span id="rigSideBtnArmed" class="badge b-pass" style="display:none;">Button Armed ✓</span>
+                <button type="button" id="btnOpenRigCalWizard" class="sm badge b-warn rig-cal-pill-btn" data-testid="open-rig-cal-btn" title="AutoRig Kinematic Calibration">Calibrate Rig (30s)</button>
                 <button type="button" id="btnRigRenameInline" class="sm ghost" title="Rename rig">✎ Rename</button>
               </div>
             </div>
@@ -2240,6 +2309,15 @@
               <input type="file" id="fileInputA" multiple accept="image/*,.heic,.heif" style="display:none;" />
               <input type="file" id="fileInputMesh" accept=".obj,.stl,.ply,.3mf" style="display:none;" />
             </div>
+          </div>
+          <div id="heroScanPresetRow" class="hero-scan-preset-row" data-testid="scan-preset-bar">
+            <div id="heroScanPresetGroup" class="seg-group" role="radiogroup" aria-label="Scan Preset">
+              <button type="button" role="radio" data-preset="draft_15s" data-testid="scan-preset-draft_15s" aria-checked="false">Fast Draft</button>
+              <button type="button" role="radio" class="active" data-preset="cad_precision" data-testid="scan-preset-cad_precision" aria-checked="true">CAD Precision</button>
+              <button type="button" role="radio" data-preset="extreme_multi" data-testid="scan-preset-extreme_multi" aria-checked="false">Extreme Detail</button>
+              <button type="button" role="radio" data-preset="dual_flip" data-testid="scan-preset-dual_flip" aria-checked="false">Dual-Pass Flip</button>
+            </div>
+            <div id="heroScanPresetHint" class="hero-scan-preset-hint">4-ring calibrated CAD capture · 72 shots · RealityKit full detail</div>
           </div>
           <div id="liveViewPanel" class="live-view" hidden>
             <div class="live-view-stage">
@@ -2499,6 +2577,19 @@
               <a id="meshEditPreviousLink" style="color:var(--cyan);font-weight:600;" download>Download the earlier edited part</a>
             </div>
             <div id="viewer3d" class="viewer-box" data-testid="viewport-canvas">
+              <div id="viewerLivePill" class="viewer-live-pill" data-testid="viewer-live-pill" role="status" aria-live="polite" hidden>
+                <button type="button" id="viewerLivePillToggle" class="viewer-live-pill-btn" aria-expanded="false">
+                  <span id="viewerLivePhaseRow" class="viewer-live-phase-row">
+                    <span id="viewerLiveDot" class="dot-sm live"></span>
+                    <span id="viewerLivePhaseText">Tracking Poses</span>
+                    <span id="viewerLiveTimeText" class="viewer-live-time">0s</span>
+                  </span>
+                  <span id="viewerLiveMetaRow" class="viewer-live-meta-row">
+                    <span id="viewerLiveCoverageText">0% coverage</span>
+                    <span id="viewerLiveScaleBadge" class="badge b-muted">Scale Pending</span>
+                  </span>
+                </button>
+              </div>
               <svg id="meshEditLoop" class="mesh-edit-loop" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true"><path /></svg>
               <div id="caliperSnapHint" class="caliper-snap-hint" hidden></div>
               <div id="caliperReadout" class="caliper-readout" role="status" aria-live="polite"></div>
@@ -4451,6 +4542,9 @@
 
   <!-- §5 Motorized Rig Bench Commissioning Wizard Modal -->
   <div id="benchWizardModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Motorized Rig Bench Commissioning"></div>
+
+  <!-- Wave 1 AutoRig Kinematic Calibration Wizard Modal -->
+  <div id="rigCalWizardModal" class="modal-backdrop" data-testid="rig-cal-wizard-modal" role="dialog" aria-modal="true" aria-label="AutoRig Kinematic Calibration"></div>
 
   <!-- §6 In-App Build & Wiring Guides Hub Modal -->
   <div id="guidesModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Build and Wiring Guides"></div>

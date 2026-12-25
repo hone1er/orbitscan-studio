@@ -35,6 +35,7 @@ import {
   resolveHeatmapGhostOverlay,
   formatDeviationHover,
   buildHeatmapFixPrompt,
+  formatViewerLivePillState,
   cadViewAlignmentCache,
   cadViewAlignmentInflight,
   cadViewAlignmentCacheKey,
@@ -112,6 +113,7 @@ import {
 import { createDualPassFlowController } from "./dual_pass_flow.js";
 import { createBenchWizardController } from "./bench_wizard.js";
 import { createGuidesHubController } from "./guides_hub.js";
+import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal_wizard.js";
 
     let THREE = null, OrbitControls = null, STLLoader = null;
 
@@ -154,6 +156,46 @@ import { createGuidesHubController } from "./guides_hub.js";
     let publicConfig = null;
     let authSignedIn = false;
     let lastRigSnapshot = null;
+    let lastRigCalibration = null;
+    let lastConnectedPhone = null;
+    let lastLiveMeshSeq = 0;
+    let livePillStartedAtMs = 0;
+    let activeScanPresetId = "cad_precision";
+    const DEFAULT_SCAN_PRESETS = [
+      {
+        id: "draft_15s",
+        label: "Fast Draft",
+        description: "Quick 2-ring preview · 36 shots · reduced detail",
+        detail: "reduced",
+        recipe: "fast",
+        dual_pass: false,
+      },
+      {
+        id: "cad_precision",
+        label: "CAD Precision",
+        description: "4-ring calibrated CAD capture · 72 shots · RealityKit full detail",
+        detail: "full",
+        recipe: "high",
+        dual_pass: false,
+      },
+      {
+        id: "extreme_multi",
+        label: "Extreme Detail",
+        description: "Dense 4-ring capture · 96 shots · high-poly CAD detail",
+        detail: "full",
+        recipe: "ultra",
+        dual_pass: false,
+      },
+      {
+        id: "dual_flip",
+        label: "Dual-Pass Flip",
+        description: "Top + flipped bottom passes joined into a watertight 360° solid",
+        detail: "full",
+        recipe: "high",
+        dual_pass: true,
+      },
+    ];
+    let scanPresetsCatalog = DEFAULT_SCAN_PRESETS.map((p) => ({ ...p }));
     let rigEventSource = null;
     let rigSseReconnectTimer = null;
     let rigFallbackPollTimer = null;
@@ -1224,7 +1266,8 @@ import { createGuidesHubController } from "./guides_hub.js";
     applyViewerGridVisibility();
 
     /** Put the project's scan, with its edits, in the Scan tab. */
-    const showScanModel = (scan, { force = false, keepView = false } = {}) => scanViewport.load(scan.url, { force, key: scan.key, keepView });
+    const showScanModel = (scan, { force = false, keepView = false, crossFadeMs = 0 } = {}) =>
+      scanViewport.load(scan.url, { force, key: scan.key, keepView, crossFadeMs });
 
     /** Put another file of the project in the Scan tab. Edits are only made on the current model, so editing ends. */
     function loadSTLIntoViewer(url) {
@@ -1240,7 +1283,230 @@ import { createGuidesHubController } from "./guides_hub.js";
 
     function clearStudioMesh() {
       scanViewport.clear();
+      lastLiveMeshSeq = 0;
+      hideViewerLivePill();
       document.getElementById("viewerDimsHud").textContent = "Millimeter Scale (1:1)";
+    }
+
+    function hideViewerLivePill() {
+      livePillStartedAtMs = 0;
+      const pill = document.getElementById("viewerLivePill");
+      const toggle = document.getElementById("viewerLivePillToggle");
+      if (pill) {
+        pill.hidden = true;
+        pill.classList.remove("expanded");
+      }
+      if (toggle) toggle.setAttribute("aria-expanded", "false");
+    }
+
+    function resolveSessionScaleContext(session, metrology) {
+      const m = metrology || session?.metrology || null;
+      const cal = lastRigCalibration || lastRigSnapshot?.rig_calibration || session?.rig_calibration || null;
+      const method = String(m?.calibration_method || m?.scale_source || m?.calibration_source || "").toLowerCase();
+      const metRms = m?.rms_error_mm != null ? Number(m.rms_error_mm) : NaN;
+      if ((method === "rig_kinematics" || method === "rig_calibrated") && Number.isFinite(metRms)) {
+        return { scale_source: "rig_calibrated", rms_mm: metRms };
+      }
+      if (m?.calibrated && (method === "handheld_known_dimension" || method === "caliper_2pt" || method === "caliper")) {
+        return { scale_source: "caliper", rms_mm: null };
+      }
+      if (m?.calibrated && Number.isFinite(metRms)) {
+        return { scale_source: "aruco", rms_mm: metRms };
+      }
+      const calRms = cal ? Number(cal.reprojection_rms_mm ?? cal.rms_mm) : NaN;
+      if (cal && cal.valid !== false && Number.isFinite(calRms)) {
+        return { scale_source: "rig_calibrated", rms_mm: calRms };
+      }
+      return { scale_source: "", rms_mm: null };
+    }
+
+    function updateViewerLivePill(payload = {}) {
+      const pill = document.getElementById("viewerLivePill");
+      if (!pill) return;
+      if (!livePillStartedAtMs) livePillStartedAtMs = Date.now();
+      const elapsedS = payload.elapsed_s != null && Number.isFinite(Number(payload.elapsed_s))
+        ? Number(payload.elapsed_s)
+        : Math.max(0, Math.round((Date.now() - livePillStartedAtMs) / 1000));
+      const scaleCtx = payload.scale_source !== undefined
+        ? { scale_source: payload.scale_source, rms_mm: payload.rms_mm ?? null }
+        : resolveSessionScaleContext(currentSession, payload.metrology);
+      const formatted = formatViewerLivePillState({
+        stage: payload.stage || "frustums",
+        elapsed_s: elapsedS,
+        eta_s: payload.eta_s ?? null,
+        coverage_pct: payload.coverage_pct ?? currentSession?.coverage?.overall_coverage_pct ?? null,
+        frames_integrated: payload.frames_integrated ?? (currentSession?.frames?.length || null),
+        scale_source: scaleCtx.scale_source,
+        rms_mm: scaleCtx.rms_mm,
+      });
+      pill.hidden = false;
+      const dotEl = document.getElementById("viewerLiveDot");
+      const phaseEl = document.getElementById("viewerLivePhaseText");
+      const timeEl = document.getElementById("viewerLiveTimeText");
+      const covEl = document.getElementById("viewerLiveCoverageText");
+      const scaleEl = document.getElementById("viewerLiveScaleBadge");
+      if (dotEl) dotEl.className = formatted.dotCls;
+      if (phaseEl) phaseEl.textContent = formatted.phaseText;
+      if (timeEl) timeEl.textContent = formatted.timeText;
+      if (covEl) covEl.textContent = formatted.coverageText;
+      if (scaleEl) {
+        scaleEl.className = `badge ${formatted.scaleBadgeCls}`;
+        scaleEl.textContent = formatted.scaleBadgeText;
+      }
+    }
+
+    document.getElementById("viewerLivePillToggle")?.addEventListener("click", () => {
+      const pill = document.getElementById("viewerLivePill");
+      const toggle = document.getElementById("viewerLivePillToggle");
+      if (!pill || !toggle) return;
+      const next = !pill.classList.contains("expanded");
+      pill.classList.toggle("expanded", next);
+      toggle.setAttribute("aria-expanded", next ? "true" : "false");
+    });
+
+    function presetIdToRecipe(presetId) {
+      if (presetId === "draft_15s") return "fast";
+      if (presetId === "extreme_multi") return "ultra";
+      return "high";
+    }
+
+    function recipeToPresetId(recipe) {
+      if (recipe === "fast") return "draft_15s";
+      if (recipe === "ultra") return "extreme_multi";
+      return activeScanPresetId === "dual_flip" ? "dual_flip" : "cad_precision";
+    }
+
+    function renderScanPresetBar() {
+      const group = document.getElementById("heroScanPresetGroup");
+      const hintEl = document.getElementById("heroScanPresetHint");
+      if (!group) return;
+      const ledQuadrants = lastRigSnapshot?.capabilities?.led_quadrants === true;
+      const presetMap = new Map(scanPresetsCatalog.map((p) => [p.id, p]));
+      group.querySelectorAll("button[data-preset]").forEach((btn) => {
+        const pid = btn.dataset.preset;
+        const meta = presetMap.get(pid);
+        const isActive = pid === activeScanPresetId;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-checked", isActive ? "true" : "false");
+        const baseLabel = meta?.label || btn.textContent.replace(/\s*\+\s*4-LED$/, "");
+        if (pid === "extreme_multi") {
+          btn.textContent = ledQuadrants ? `${baseLabel} + 4-LED` : baseLabel;
+        } else if (meta?.label) {
+          btn.textContent = meta.label;
+        }
+      });
+      if (hintEl) {
+        const activeMeta = presetMap.get(activeScanPresetId);
+        let desc = activeMeta?.description || "";
+        if (activeScanPresetId === "extreme_multi" && ledQuadrants) {
+          desc = `${desc} · 4-LED photometric lighting enabled`;
+        }
+        if (desc) hintEl.textContent = desc;
+      }
+    }
+
+    function selectScanPreset(presetId, { syncRecipe = true } = {}) {
+      const validIds = new Set(scanPresetsCatalog.map((p) => p.id));
+      const nextId = validIds.has(presetId) ? presetId : "cad_precision";
+      activeScanPresetId = nextId;
+      const meta = scanPresetsCatalog.find((p) => p.id === nextId);
+      if (syncRecipe) {
+        const recipeEl = document.getElementById("autoScanRecipe");
+        if (recipeEl) recipeEl.value = meta?.recipe || presetIdToRecipe(nextId);
+      }
+      const detailEl = document.getElementById("reconDetail");
+      if (detailEl && meta?.detail) {
+        const hasOpt = Array.from(detailEl.options || []).some((o) => o.value === meta.detail);
+        if (hasOpt) detailEl.value = meta.detail;
+      }
+      renderScanPresetBar();
+    }
+
+    async function fetchReconPresets() {
+      if (systemNetInfo && !systemNetInfo.recon_presets && !systemNetInfo.host_resources) {
+        return;
+      }
+      try {
+        const res = await fetch("/api/recon/presets");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data?.presets) && data.presets.length) {
+          const fallbackById = new Map(DEFAULT_SCAN_PRESETS.map((p) => [p.id, p]));
+          scanPresetsCatalog = data.presets.map((p) => {
+            const fb = fallbackById.get(p.id) || {};
+            return {
+              ...fb,
+              ...p,
+              label: fb.label || p.label || p.id,
+              recipe: fb.recipe || presetIdToRecipe(p.id),
+            };
+          });
+          if (data.default && scanPresetsCatalog.some((p) => p.id === data.default)) {
+            activeScanPresetId = data.default;
+          }
+          renderScanPresetBar();
+        }
+      } catch (_) {
+        // Offline fallback catalog already initialized.
+      }
+    }
+
+    (() => {
+      const group = document.getElementById("heroScanPresetGroup");
+      if (group) {
+        group.addEventListener("click", (ev) => {
+          const btn = ev.target?.closest?.("button[data-preset]");
+          if (!btn) return;
+          selectScanPreset(btn.dataset.preset, { syncRecipe: true });
+        });
+        group.addEventListener("keydown", (ev) => {
+          if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+          const btns = Array.from(group.querySelectorAll("button[data-preset]"));
+          if (!btns.length) return;
+          const idx = Math.max(0, btns.findIndex((b) => b.dataset.preset === activeScanPresetId));
+          const nextIdx = (idx + (ev.key === "ArrowRight" ? 1 : -1) + btns.length) % btns.length;
+          ev.preventDefault();
+          selectScanPreset(btns[nextIdx].dataset.preset, { syncRecipe: true });
+          btns[nextIdx].focus();
+        });
+      }
+      document.getElementById("autoScanRecipe")?.addEventListener("change", (ev) => {
+        selectScanPreset(recipeToPresetId(ev.target.value), { syncRecipe: false });
+      });
+      renderScanPresetBar();
+    })();
+
+    function getCurrentRigCalContext() {
+      const effRig = lastRigSnapshot || {};
+      const phone = lastConnectedPhone || (currentSession?.connected_devices || []).find((d) => d.role === "single") || (currentSession?.connected_devices || [])[0] || null;
+      return {
+        sessionId: currentSession?.id || "",
+        rigProfile: effRig.rig_profile || (Number(effRig.elevation_gear_ratio || 1) >= 2 ? "xl_450" : "compact"),
+        phoneModel: phone?.device_model || phone?.model || phone?.label || phone?.name || "",
+        lensZoom: phone?.zoom_factor ?? phone?.camera_zoom ?? "",
+        matPreset: currentSession?.mat_preset || document.getElementById("matDownloadPreset")?.value || "standard",
+        rigConnected: Boolean(effRig.connected),
+        existingCalibration: lastRigCalibration || effRig.rig_calibration || currentSession?.rig_calibration || null,
+      };
+    }
+
+    function updateRigCalibrationPill() {
+      const btn = document.getElementById("btnOpenRigCalWizard");
+      if (!btn) return;
+      const ctx = getCurrentRigCalContext();
+      const badge = resolveRigCalBadgeState({
+        calibration: ctx.existingCalibration,
+        rigProfile: ctx.rigProfile,
+        phoneModel: ctx.phoneModel,
+        lensZoom: ctx.lensZoom,
+        matPreset: ctx.matPreset,
+      });
+      btn.className = `sm badge ${badge.cls} rig-cal-pill-btn`;
+      btn.textContent = badge.text;
+      btn.dataset.calState = badge.state;
+      btn.title = badge.mismatchReasons?.length
+        ? `AutoRig calibration mismatch: ${badge.mismatchReasons.join(", ")}`
+        : "AutoRig Kinematic Calibration";
     }
 
     function clearCadMesh() {
@@ -2296,7 +2562,9 @@ import { createGuidesHubController } from "./guides_hub.js";
     function renderDevices(devices, { liveView = false } = {}) {
       if (currentSession) currentSession.connected_devices = Array.isArray(devices) ? devices : [];
       const phone = devices.find(d => d.role === "single") || devices[0] || null;
+      lastConnectedPhone = phone;
       lastPhoneConnected = Boolean(phone);
+      updateRigCalibrationPill();
       const elStatus = document.getElementById("statusPhone");
       const cue = document.getElementById("phoneReadinessCue");
       const obPhone = document.getElementById("onboardPhoneStatus");
@@ -2894,13 +3162,13 @@ import { createGuidesHubController } from "./guides_hub.js";
     }
 
     /** Rebuilding or rescaling a scan makes Studio drop everything derived from the old mesh. */
-    function showNewMetrology(metrology) {
+    function showNewMetrology(metrology, { crossFadeMs = 0, keepView = false } = {}) {
       Object.assign(currentSession, { metrology, cad_rebuild: null, cad_cleanup: null, dual_pass_stitch: null });
-      renderMetrology(metrology, currentSession.id, true);
+      renderMetrology(metrology, currentSession.id, true, { crossFadeMs, keepView });
       refreshPrintChoice();
     }
 
-    function renderMetrology(m, sid, forceViewerReload = false) {
+    function renderMetrology(m, sid, forceViewerReload = false, { crossFadeMs = 0, keepView = false } = {}) {
       const box = document.getElementById("metrologyBox");
       box.style.display = "flex";
       const badge = document.getElementById("metCalBadge");
@@ -2995,7 +3263,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       } else {
         document.getElementById("orthoDebugLink").style.display = "none";
       }
-      showScanModel(scan, { force: forceViewerReload });
+      showScanModel(scan, { force: forceViewerReload, keepView, crossFadeMs });
       syncCadViewportFromSession(currentSession, forceViewerReload);
     }
 
@@ -3172,6 +3440,9 @@ import { createGuidesHubController } from "./guides_hub.js";
           const lcdCtrlRow = document.getElementById("rigLcdControlsRow");
           if (sideLcdBadge) sideLcdBadge.style.display = lcdDetected ? "inline-flex" : "none";
           if (lcdCtrlRow) lcdCtrlRow.style.display = lcdDetected ? "flex" : "none";
+          if (effRig.rig_calibration) lastRigCalibration = effRig.rig_calibration;
+          updateRigCalibrationPill();
+          renderScanPresetBar();
 
           connStatusBadge.className = "badge b-pass";
           connStatusBadge.textContent = effRig.is_simulated ? "SIMULATED" : "CONNECTED";
@@ -3463,6 +3734,7 @@ import { createGuidesHubController } from "./guides_hub.js";
           renderRigState(msg.rig, msg.auto_scan);
         } else if (msg.type === "frame_added") {
           if (msg.coverage) {
+            if (currentSession) currentSession.coverage = msg.coverage;
             drawRadar(msg.coverage);
             const statRingsEl = document.getElementById("statRings");
             if (statRingsEl) {
@@ -3475,8 +3747,102 @@ import { createGuidesHubController } from "./guides_hub.js";
           if (msg.frame_count != null) {
             const statShotsEl = document.getElementById("statShots");
             if (statShotsEl) statShotsEl.textContent = String(msg.frame_count);
+            const shotPill = document.getElementById("scanShotPill");
+            if (shotPill && !acceptedCad(currentSession)) {
+              const n = Number(msg.frame_count) || 0;
+              shotPill.textContent = `${n} shot${n === 1 ? "" : "s"}`;
+            }
           }
-          await refreshProject();
+          const deltaFrame = msg.frame || msg.delta || null;
+          if (deltaFrame && currentSession) {
+            if (!Array.isArray(currentSession.frames)) currentSession.frames = [];
+            const fid = String(deltaFrame.id || deltaFrame.frame_id || "");
+            if (fid && !currentSession.frames.some((f) => String(f.id) === fid)) {
+              currentSession.frames.push(deltaFrame.id ? deltaFrame : {
+                id: fid,
+                thumb_url: deltaFrame.thumb_url || "",
+                pair_id: deltaFrame.pair_id || "shot",
+                rig_pose: deltaFrame.rig_pose || null,
+                analysis: {
+                  verdict: deltaFrame.verdict || "pass",
+                  quality_score: deltaFrame.quality_score ?? null,
+                  pose: { detected_markers: deltaFrame.detected_markers ?? 0 },
+                },
+              });
+              const usable = currentSession.frames.filter((f) => f.analysis?.verdict !== "reject").length;
+              const total = currentSession.frames.length;
+              const sumEl = document.getElementById("frameSummary");
+              if (sumEl) sumEl.textContent = `${usable} / ${total} usable`;
+              const emptyEl = filmstrip.querySelector(".filmstrip-empty");
+              if (emptyEl) emptyEl.remove();
+              if (fid && !filmstrip.querySelector(`.frame-card[data-frame-id="${CSS.escape ? CSS.escape(fid) : fid}"]`)) {
+                const verdict = deltaFrame.analysis?.verdict || deltaFrame.verdict || "pass";
+                const qScore = deltaFrame.analysis?.quality_score ?? deltaFrame.quality_score;
+                const card = document.createElement("div");
+                card.className = `frame-card ${verdict}`;
+                card.dataset.frameId = fid;
+                const delBtn = document.createElement("button");
+                delBtn.className = "del-btn";
+                delBtn.setAttribute("aria-label", "Delete frame");
+                delBtn.title = "Delete frame";
+                delBtn.dataset.id = fid;
+                delBtn.textContent = "×";
+                const img = document.createElement("img");
+                img.src = deltaFrame.thumb_url || "";
+                img.loading = "lazy";
+                img.decoding = "async";
+                img.alt = "Frame";
+                const meta = document.createElement("div");
+                meta.className = "frame-meta";
+                const badgeRow = document.createElement("div");
+                badgeRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;";
+                const b1 = document.createElement("span");
+                b1.className = "badge b-a";
+                b1.textContent = "48MP";
+                const b2 = document.createElement("span");
+                b2.className = `badge b-${verdict}`;
+                b2.textContent = qScore != null ? `${qScore}/100` : String(verdict).toUpperCase();
+                badgeRow.append(b1, b2);
+                meta.append(badgeRow);
+                card.append(delBtn, img, meta);
+                filmstrip.prepend(card);
+              }
+              syncClearAllFrames();
+            }
+            const rigPose = deltaFrame.rig_pose || null;
+            if (rigPose && (rigPose.turntable_deg != null || rigPose.arm_deg != null)) {
+              scanViewport.addCameraFrustum({
+                turntable_deg: Number(rigPose.turntable_deg) || 0,
+                arm_deg: Number(rigPose.arm_deg ?? 25),
+              });
+            }
+          }
+          updateViewerLivePill({
+            stage: "frustums",
+            coverage_pct: msg.coverage?.overall_coverage_pct ?? null,
+            frames_integrated: msg.frame_count ?? currentSession?.frames?.length ?? null,
+          });
+        } else if (msg.type === "live_mesh_updated") {
+          const targetSid = msg.session_id || sid;
+          const seq = Number(msg.seq) || 0;
+          if (currentSession?.id === targetSid && seq > lastLiveMeshSeq) {
+            lastLiveMeshSeq = seq;
+            updateViewerLivePill({
+              stage: msg.stage || "hull",
+              elapsed_s: msg.elapsed_s ?? null,
+              eta_s: msg.eta_s ?? null,
+              coverage_pct: msg.coverage_pct ?? null,
+              frames_integrated: msg.frames_integrated ?? null,
+            });
+            projectFetch(`/api/sessions/${encodeURIComponent(targetSid)}/live-mesh?seq=${encodeURIComponent(seq)}`)
+              .then(async (res) => {
+                if (!res.ok || seq !== lastLiveMeshSeq) return;
+                const buf = await res.arrayBuffer();
+                if (seq !== lastLiveMeshSeq) return;
+                scanViewport.updateLiveMesh(buf, { stage: msg.stage || "hull" });
+              })
+              .catch(() => {});
+          }
         } else if (msg.type === "session_updated") {
           await refreshProject();
         } else if (msg.type === "project_opened") {
@@ -3488,9 +3854,35 @@ import { createGuidesHubController } from "./guides_hub.js";
           if (currentSession?.id === sid) applyMeshEdit(msg.mesh_edit);
         } else if (msg.type === "reconstruction_update") {
           renderJob(msg.job);
+          if (msg.job && String(msg.job.status || "").toLowerCase() === "running") {
+            const jStage = String(msg.job.live_stage || msg.job.stage || "").toLowerCase();
+            const mappedStage = jStage === "frustums" || jStage === "hull" || jStage === "preview" || jStage === "final" || jStage === "ready"
+              ? jStage
+              : (jStage === "staging" ? "hull" : jStage === "metrology" ? "final" : "preview");
+            updateViewerLivePill({
+              stage: mappedStage,
+              elapsed_s: msg.job.elapsed_s ?? msg.job.elapsed_seconds ?? null,
+              eta_s: msg.job.eta_seconds ?? msg.job.eta_s ?? null,
+              coverage_pct: currentSession?.coverage?.overall_coverage_pct ?? null,
+              frames_integrated: currentSession?.frames?.length ?? null,
+            });
+          } else if (msg.job && ["failed", "cancelled"].includes(String(msg.job.status || "").toLowerCase())) {
+            hideViewerLivePill();
+          }
         } else if (msg.type === "reconstruction_complete") {
           renderJob(msg.job);
-          if (msg.metrology && currentSession?.id === sid) showNewMetrology(msg.metrology);
+          scanViewport.clearCameraFrustums();
+          updateViewerLivePill({
+            stage: "ready",
+            elapsed_s: msg.job?.elapsed_s ?? msg.job?.elapsed_seconds ?? null,
+            eta_s: null,
+            coverage_pct: currentSession?.coverage?.overall_coverage_pct ?? 100,
+            frames_integrated: currentSession?.frames?.length ?? null,
+            metrology: msg.metrology || currentSession?.metrology || null,
+          });
+          if (msg.metrology && currentSession?.id === sid) {
+            showNewMetrology(msg.metrology, { crossFadeMs: 220, keepView: true });
+          }
           notifyReconOutcome("complete", msg.job, msg.metrology, sid);
         } else if (msg.type === "cad_job_updated") {
           handleCadJobUpdatedEvent(msg, {
@@ -3544,6 +3936,10 @@ import { createGuidesHubController } from "./guides_hub.js";
       lastAutoScanState = null;
       autoScanRunning = false;
       clearFramesAsking = false;
+      lastLiveMeshSeq = 0;
+      hideViewerLivePill();
+      scanViewport.clearLiveMesh();
+      scanViewport.clearCameraFrustums();
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
       renderRigState(lastRigSnapshot, null);
@@ -4313,6 +4709,7 @@ import { createGuidesHubController } from "./guides_hub.js";
               auto_connect_rig: true,
               detail: document.getElementById("reconDetail").value,
               cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+              preset: activeScanPresetId,
             }
           : {
               ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
@@ -4323,6 +4720,7 @@ import { createGuidesHubController } from "./guides_hub.js";
               auto_connect_rig: true,
               detail: document.getElementById("reconDetail").value,
               cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+              preset: activeScanPresetId,
             };
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/start`, {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -12273,7 +12671,7 @@ import { createGuidesHubController } from "./guides_hub.js";
       await applyHashRoute();
 
       await openCurrentOrLatestProject();
-      await Promise.all([fetchPrinters(), fetchCadAgentStatus(), fetchExtensions().then(() => fetchPipelines()), fetchNotificationsConfig(), fetchRigStatusOnce()]);
+      await Promise.all([fetchPrinters(), fetchReconPresets(), fetchCadAgentStatus(), fetchExtensions().then(() => fetchPipelines()), fetchNotificationsConfig(), fetchRigStatusOnce()]);
       connectRigEventsSSE();
 
       syncBrowserNotificationControls();
@@ -12983,6 +13381,25 @@ import { createGuidesHubController } from "./guides_hub.js";
         const activeProfile = lastRigSnapshot?.rig_profile || "motorized_rig";
         benchWizard.open(activeProfile);
       });
+    });
+
+    // Wave 1 AutoRig Kinematic Calibration Wizard Modal
+    const rigCalWizard = createRigCalWizardController({
+      modalEl: document.getElementById("rigCalWizardModal"),
+      openModalFn: openModal,
+      closeModalFn: closeModal,
+      fetchFn: (...args) => fetch(...args),
+      showToast,
+      onSaved: (cal) => {
+        if (cal) {
+          lastRigCalibration = cal;
+          if (currentSession) currentSession.rig_calibration = cal;
+          updateRigCalibrationPill();
+        }
+      },
+    });
+    document.getElementById("btnOpenRigCalWizard")?.addEventListener("click", () => {
+      rigCalWizard.open(getCurrentRigCalContext());
     });
 
     // §6 In-App Build & Wiring Guides Hub Modal

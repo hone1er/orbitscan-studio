@@ -31,6 +31,384 @@ const MAX_VIEWPORT_MESH_CACHE = 8;
 const _IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 const viewportMeshCache = new Map();
 
+export const LIVE_MESH_MAX_FACES = 80_000;
+export const LIVE_MESH_MAX_VERTS = 160_000;
+export const CAMERA_FRUSTUM_MAX_COUNT = 256;
+
+export const LIVE_STAGE_LABELS = Object.freeze({
+  frustums: "Tracking Poses",
+  hull: "Building Live · Coarse Hull",
+  preview: "Refining Preview Mesh",
+  final: "Finalizing Solid",
+  ready: "Ready · Watertight",
+});
+
+/**
+ * Format honest #viewerLivePill copy & badge state.
+ * Strictly never fabricates ETA or unmeasured ±mm accuracy claims.
+ */
+export function formatViewerLivePillState({
+  stage = "frustums",
+  elapsed_s = 0,
+  eta_s = null,
+  coverage_pct = null,
+  frames_integrated = null,
+  scale_source = "",
+  rms_mm = null,
+} = {}) {
+  const stageKey = String(stage || "frustums").toLowerCase();
+  const phaseText = LIVE_STAGE_LABELS[stageKey] || "Building Live…";
+  const elapsedVal = Number(elapsed_s);
+  const elapsedSec = Number.isFinite(elapsedVal) && elapsedVal >= 0 ? Math.round(elapsedVal) : 0;
+  const etaVal = eta_s === null || eta_s === undefined || eta_s === "" ? NaN : Number(eta_s);
+  const hasEta = Number.isFinite(etaVal) && etaVal > 0;
+  const timeText = hasEta ? `${elapsedSec}s · ~${Math.round(etaVal)}s left` : `${elapsedSec}s`;
+
+  const covVal = coverage_pct === null || coverage_pct === undefined || coverage_pct === "" ? NaN : Number(coverage_pct);
+  const framesVal = frames_integrated === null || frames_integrated === undefined || frames_integrated === "" ? NaN : Number(frames_integrated);
+  let coverageText = "0% coverage";
+  if (Number.isFinite(covVal) && covVal >= 0) {
+    const pct = Math.max(0, Math.min(100, Math.round(covVal)));
+    coverageText = Number.isFinite(framesVal) && framesVal > 0 ? `${pct}% coverage · ${Math.round(framesVal)} shots` : `${pct}% coverage`;
+  } else if (Number.isFinite(framesVal) && framesVal > 0) {
+    coverageText = `${Math.round(framesVal)} shots`;
+  }
+
+  const src = String(scale_source || "").trim().toLowerCase();
+  const rmsVal = rms_mm === null || rms_mm === undefined || rms_mm === "" ? NaN : Number(rms_mm);
+  const hasRms = Number.isFinite(rmsVal) && rmsVal >= 0;
+  let scaleBadgeCls = "b-warn";
+  let scaleBadgeText = "Scale Pending";
+  if (src === "rig_calibrated" && hasRms) {
+    scaleBadgeCls = "b-pass";
+    scaleBadgeText = `Rig Cal (±${rmsVal.toFixed(2)} mm)`;
+  } else if (src === "aruco" && hasRms) {
+    scaleBadgeCls = "b-pass";
+    scaleBadgeText = `ArUco (±${rmsVal.toFixed(2)} mm)`;
+  } else if (src === "caliper") {
+    scaleBadgeCls = "b-pass";
+    scaleBadgeText = "2-Pt Caliper";
+  }
+
+  const dotCls = stageKey === "ready" ? "dot-sm ready" : "dot-sm live";
+  return {
+    stageKey,
+    phaseText,
+    timeText,
+    coverageText,
+    scaleBadgeCls,
+    scaleBadgeText,
+    dotCls,
+  };
+}
+
+/**
+ * Compute camera frustum position on the orbital sphere in Three.js Y-up view coordinates.
+ */
+export function computeFrustumOrbitPosition({ turntable_deg = 0, arm_deg = 25, radius_mm = 220 } = {}) {
+  const az = ((Number(turntable_deg) || 0) * Math.PI) / 180;
+  const el = ((Number(arm_deg) || 25) * Math.PI) / 180;
+  const r = Math.max(20, Number(radius_mm) || 220);
+  const horiz = r * Math.cos(el);
+  return [horiz * Math.cos(az), r * Math.sin(el), horiz * Math.sin(az)];
+}
+
+/**
+ * Pure requestAnimationFrame cross-fade tween helper that cancels cleanly when `isCancelled()` returns true.
+ */
+export function startCrossFadeTween({
+  durationMs = 220,
+  isCancelled = () => false,
+  onProgress = () => {},
+  onComplete = () => {},
+  onCancel = () => {},
+  rafFn = (cb) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(cb) : setTimeout(() => cb(Date.now()), 16)),
+  cancelRafFn = (id) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id)),
+  nowFn = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()),
+} = {}) {
+  const dur = Math.max(0, Number(durationMs) || 0);
+  let rafId = null;
+  let stopped = false;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (rafId !== null) {
+      cancelRafFn(rafId);
+      rafId = null;
+    }
+    onCancel();
+  };
+
+  if (dur <= 0) {
+    if (isCancelled()) {
+      stop();
+      return { cancel: stop };
+    }
+    onProgress(1);
+    stopped = true;
+    onComplete();
+    return { cancel: stop };
+  }
+
+  const startMs = nowFn();
+  const step = (now) => {
+    rafId = null;
+    if (stopped || isCancelled()) {
+      stop();
+      return;
+    }
+    const ts = Number.isFinite(now) ? now : nowFn();
+    const t = Math.max(0, Math.min(1, (ts - startMs) / dur));
+    onProgress(t);
+    if (t >= 1) {
+      stopped = true;
+      onComplete();
+      return;
+    }
+    rafId = rafFn(step);
+  };
+  rafId = rafFn(step);
+  return { cancel: stop };
+}
+
+/**
+ * Pre-allocated pooled live-mesh layer (`MAX_FACES = 80_000`, `MAX_VERTS = 160_000`).
+ * Updates in-place via TypedArray `.set()` + `setDrawRange` with zero per-frame GPU buffer reallocation.
+ */
+export function createLiveMeshStreamLayer(
+  threeMod,
+  { maxVerts = LIVE_MESH_MAX_VERTS, maxFaces = LIVE_MESH_MAX_FACES, color = 0x93c5fd } = {}
+) {
+  const positions = new Float32Array(maxVerts * 3);
+  const normals = new Float32Array(maxVerts * 3);
+  const indices = new Uint32Array(maxFaces * 3);
+
+  const geom = new threeMod.BufferGeometry();
+  const posAttr = new threeMod.BufferAttribute(positions, 3);
+  const normAttr = new threeMod.BufferAttribute(normals, 3);
+  const idxAttr = new threeMod.BufferAttribute(indices, 1);
+  if (typeof posAttr.setUsage === "function" && threeMod.DynamicDrawUsage !== undefined) {
+    posAttr.setUsage(threeMod.DynamicDrawUsage);
+    normAttr.setUsage(threeMod.DynamicDrawUsage);
+    idxAttr.setUsage(threeMod.DynamicDrawUsage);
+  }
+  geom.setAttribute("position", posAttr);
+  geom.setAttribute("normal", normAttr);
+  geom.setIndex(idxAttr);
+  geom.setDrawRange(0, 0);
+
+  const mat = new threeMod.MeshStandardMaterial({
+    ...MESH_SURFACE,
+    color,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const mesh = new threeMod.Mesh(geom, mat);
+  mesh.visible = false;
+  mesh.renderOrder = 2;
+
+  let liveHasFramed = false;
+  let lastVertCount = 0;
+  let lastFaceCount = 0;
+
+  function update(osmbArrayBuffer, { getStlToViewMatrix, existingStlToView = null, hadMesh = false } = {}) {
+    const parsed = parseViewportMeshBinary(osmbArrayBuffer);
+    const vCount = Math.min(parsed.vertexCount, maxVerts);
+    const fCount = Math.min(parsed.faceCount, maxFaces);
+    if (vCount === 0 || fCount === 0) {
+      return { ok: false, vertexCount: 0, faceCount: 0, shouldFrame: false, stlToView: existingStlToView, size: null, box: null };
+    }
+
+    const bounds = parsed.origBounds;
+    const minArr = [bounds[0], bounds[1], bounds[2]];
+    const maxArr = [bounds[3], bounds[4], bounds[5]];
+    const size = [
+      Math.max(0, maxArr[0] - minArr[0]),
+      Math.max(0, maxArr[1] - minArr[1]),
+      Math.max(0, maxArr[2] - minArr[2]),
+    ];
+
+    let tfArray = existingStlToView;
+    if (!tfArray && typeof getStlToViewMatrix === "function") {
+      tfArray = getStlToViewMatrix(minArr, maxArr);
+    }
+
+    const srcVerts = parsed.vertices;
+    if (Array.isArray(tfArray) && tfArray.length === 16) {
+      const m0 = tfArray[0], m1 = tfArray[1], m2 = tfArray[2];
+      const m4 = tfArray[4], m5 = tfArray[5], m6 = tfArray[6];
+      const m8 = tfArray[8], m9 = tfArray[9], m10 = tfArray[10];
+      const m12 = tfArray[12], m13 = tfArray[13], m14 = tfArray[14];
+      for (let i = 0; i < vCount; i += 1) {
+        const o = i * 3;
+        const vx = srcVerts[o];
+        const vy = srcVerts[o + 1];
+        const vz = srcVerts[o + 2];
+        positions[o] = m0 * vx + m4 * vy + m8 * vz + m12;
+        positions[o + 1] = m1 * vx + m5 * vy + m9 * vz + m13;
+        positions[o + 2] = m2 * vx + m6 * vy + m10 * vz + m14;
+      }
+    } else {
+      positions.set(srcVerts.subarray(0, vCount * 3), 0);
+    }
+
+    // Copy indices safely, clamping any out-of-range vertex references if truncated
+    const srcIdx = parsed.indices;
+    if (parsed.vertexCount <= maxVerts) {
+      indices.set(srcIdx.subarray(0, fCount * 3), 0);
+    } else {
+      let writeFaces = 0;
+      for (let f = 0; f < fCount; f += 1) {
+        const o = f * 3;
+        const a = srcIdx[o];
+        const b = srcIdx[o + 1];
+        const c = srcIdx[o + 2];
+        if (a < vCount && b < vCount && c < vCount) {
+          const wo = writeFaces * 3;
+          indices[wo] = a;
+          indices[wo + 1] = b;
+          indices[wo + 2] = c;
+          writeFaces += 1;
+        }
+      }
+      lastFaceCount = writeFaces;
+      geom.setDrawRange(0, writeFaces * 3);
+      posAttr.needsUpdate = true;
+      idxAttr.needsUpdate = true;
+      geom.computeVertexNormals();
+      normAttr.needsUpdate = true;
+      if (typeof geom.computeBoundingSphere === "function") geom.computeBoundingSphere();
+      mesh.visible = writeFaces > 0;
+      mat.opacity = 0.92;
+      lastVertCount = vCount;
+      const shouldFrame = !hadMesh && !liveHasFramed;
+      if (shouldFrame) liveHasFramed = true;
+      return {
+        ok: true,
+        vertexCount: vCount,
+        faceCount: writeFaces,
+        shouldFrame,
+        stlToView: tfArray,
+        size,
+        origBounds: bounds,
+      };
+    }
+
+    lastVertCount = vCount;
+    lastFaceCount = fCount;
+    geom.setDrawRange(0, fCount * 3);
+    posAttr.needsUpdate = true;
+    idxAttr.needsUpdate = true;
+    geom.computeVertexNormals();
+    normAttr.needsUpdate = true;
+    if (typeof geom.computeBoundingSphere === "function") geom.computeBoundingSphere();
+    mesh.visible = true;
+    mat.opacity = 0.92;
+
+    const shouldFrame = !hadMesh && !liveHasFramed;
+    if (shouldFrame) liveHasFramed = true;
+    return {
+      ok: true,
+      vertexCount: vCount,
+      faceCount: fCount,
+      shouldFrame,
+      stlToView: tfArray,
+      size,
+      origBounds: bounds,
+    };
+  }
+
+  function clear() {
+    lastVertCount = 0;
+    lastFaceCount = 0;
+    liveHasFramed = false;
+    geom.setDrawRange(0, 0);
+    mesh.visible = false;
+    mat.opacity = 0.92;
+  }
+
+  function dispose() {
+    clear();
+    geom.dispose();
+    mat.dispose();
+  }
+
+  return {
+    mesh,
+    maxVerts,
+    maxFaces,
+    positions,
+    indices,
+    update,
+    clear,
+    dispose,
+    isVisible: () => mesh.visible && lastFaceCount > 0,
+    hasFramed: () => liveHasFramed,
+    counts: () => ({ vertexCount: lastVertCount, faceCount: lastFaceCount }),
+  };
+}
+
+/**
+ * Instanced cyan camera frustum markers around the scan turntable (`MAX_FRUSTUMS = 256`).
+ */
+export function createCameraFrustumRingLayer(
+  threeMod,
+  { maxFrustums = CAMERA_FRUSTUM_MAX_COUNT, color = 0x22d3ee, opacity = 0.45 } = {}
+) {
+  const geom = new threeMod.ConeGeometry(8, 16, 4, 1, true);
+  geom.rotateX(Math.PI / 2); // align cone apex/base along +Z for lookAt
+  const mat = new threeMod.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    wireframe: true,
+    depthWrite: false,
+  });
+  const instanced = new threeMod.InstancedMesh(geom, mat, maxFrustums);
+  instanced.count = 0;
+  instanced.visible = false;
+  instanced.renderOrder = 3;
+  instanced.frustumCulled = false;
+
+  const dummy = new threeMod.Object3D();
+  const target = new threeMod.Vector3(0, 35, 0);
+
+  function addFrustum({ turntable_deg = 0, arm_deg = 25, radius_mm = 220 } = {}) {
+    if (instanced.count >= maxFrustums) return instanced.count;
+    const [x, y, z] = computeFrustumOrbitPosition({ turntable_deg, arm_deg, radius_mm });
+    dummy.position.set(x, y, z);
+    dummy.lookAt(target);
+    dummy.updateMatrix();
+    instanced.setMatrixAt(instanced.count, dummy.matrix);
+    instanced.count += 1;
+    instanced.visible = true;
+    if (instanced.instanceMatrix) instanced.instanceMatrix.needsUpdate = true;
+    return instanced.count;
+  }
+
+  function clear() {
+    instanced.count = 0;
+    instanced.visible = false;
+    if (instanced.instanceMatrix) instanced.instanceMatrix.needsUpdate = true;
+  }
+
+  function dispose() {
+    clear();
+    geom.dispose();
+    mat.dispose();
+  }
+
+  return {
+    mesh: instanced,
+    maxFrustums,
+    addFrustum,
+    clear,
+    dispose,
+    count: () => instanced.count,
+  };
+}
+
 function _lruGet(map, key) {
   if (!map.has(key)) return null;
   const val = map.get(key);
@@ -614,6 +992,10 @@ export function createOrbit3DViewport({
   let raycaster = null;
   let resizeObserver = null;
   let activeMesh = null;
+  let liveMeshLayer = null;
+  let frustumLayer = null;
+  let activeCrossFade = null;
+  let fadeOutMesh = null;
   let heatmapMesh = null;
   let heatmapData = null;
   let heatmapTolMm = 0.5;
@@ -690,11 +1072,89 @@ export function createOrbit3DViewport({
     disposeObject3D(obj);
   }
 
+  function cancelCrossFade() {
+    if (activeCrossFade) {
+      const cf = activeCrossFade;
+      activeCrossFade = null;
+      cf.cancel();
+    }
+    if (fadeOutMesh) {
+      removeFromScene(fadeOutMesh);
+      fadeOutMesh = null;
+    }
+    if (activeMesh?.material) {
+      activeMesh.material.transparent = false;
+      activeMesh.material.opacity = 1;
+      activeMesh.material.needsUpdate = true;
+    }
+  }
+
   function removeMesh() {
+    cancelCrossFade();
     clearChanges();
     if (activeMesh) removeFromScene(activeMesh);
     activeMesh = null;
     shownKey = null;
+  }
+
+  function clearLiveMesh() {
+    if (liveMeshLayer) {
+      liveMeshLayer.clear();
+      render();
+    }
+  }
+
+  function updateLiveMesh(osmbArrayBuffer, opts = {}) {
+    if (!scene || !THREE || !liveMeshLayer) return false;
+    try {
+      const hadMesh = Boolean(activeMesh || heatmapMesh);
+      const res = liveMeshLayer.update(osmbArrayBuffer, {
+        getStlToViewMatrix,
+        existingStlToView: stlToView,
+        hadMesh,
+      });
+      if (!res.ok) return false;
+      setEmpty(false);
+      if (!stlToView && res.stlToView) {
+        stlToView = res.stlToView;
+      }
+      if (!shownSize && res.size) {
+        shownSize = res.size;
+      }
+      if (res.origBounds && !shownBox) {
+        shownBox = new THREE.Box3(
+          new THREE.Vector3(res.origBounds[0], res.origBounds[1], res.origBounds[2]),
+          new THREE.Vector3(res.origBounds[3], res.origBounds[4], res.origBounds[5])
+        );
+      }
+      if (res.shouldFrame && res.size && camera && controls) {
+        const maxDim = Math.max(...res.size, 30);
+        camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+        controls.target.set(0, res.size[2] * 0.45, 0);
+        controls.update();
+      }
+      if (opts?.stage) {
+        setStatus(`Live preview (${res.faceCount.toLocaleString()} tris)`);
+      }
+      render();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function addCameraFrustum(pose = {}) {
+    if (!scene || !THREE || !frustumLayer) return 0;
+    const count = frustumLayer.addFrustum(pose);
+    setEmpty(false);
+    render();
+    return count;
+  }
+
+  function clearCameraFrustums() {
+    if (!frustumLayer) return;
+    frustumLayer.clear();
+    render();
   }
 
   function viewToStlPoint(viewPt) {
@@ -1200,6 +1660,9 @@ export function createOrbit3DViewport({
     camera.add(camKey, camKey.target, camFill, camFill.target, camRim, camRim.target);
     scene.add(camera, grid, measureGroup, hemi, ambient);
     scene.add(snapReticle);
+    liveMeshLayer = createLiveMeshStreamLayer(THREE, { color: meshColor });
+    frustumLayer = createCameraFrustumRingLayer(THREE);
+    scene.add(liveMeshLayer.mesh, frustumLayer.mesh);
 
     raycaster = new THREE.Raycaster();
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
@@ -1230,18 +1693,28 @@ export function createOrbit3DViewport({
    */
   function load(
     rawUrl,
-    { force = false, key = null, keepView = false, keepCamera = false, keepAngle = false, alignedPair = false, preTransform = null } = {}
+    {
+      force = false,
+      key = null,
+      keepView = false,
+      keepCamera = false,
+      keepAngle = false,
+      alignedPair = false,
+      preTransform = null,
+      crossFadeMs = 0,
+    } = {}
   ) {
     const path = new URL(rawUrl, location.origin).pathname;
     const modelKey = key || path;
     setEmpty(false);
     if (!scene) {
-      pendingLoad = { url: rawUrl, key, keepView, keepCamera, keepAngle, alignedPair, preTransform };
+      pendingLoad = { url: rawUrl, key, keepView, keepCamera, keepAngle, alignedPair, preTransform, crossFadeMs };
       return;
     }
     if (!force && loadedKey === modelKey) return;
     loadedKey = modelKey;
     const seq = ++loadSeq;
+    cancelCrossFade();
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
     setStatus("Loading 3D mesh…");
     fetchViewportMeshEntry(path, { force })
@@ -1260,14 +1733,26 @@ export function createOrbit3DViewport({
             )
           : geom.boundingBox;
         const { min, max } = box;
-        const hadMesh = Boolean(activeMesh && shownBox);
+        const liveVisible = Boolean(liveMeshLayer?.isVisible?.());
+        const hadMesh = Boolean((activeMesh || liveVisible) && shownBox);
         const prevSize = shownSize;
         const boxesOverlap = Boolean(shownBox?.intersectsBox(box));
         const keepOrigin = (keepView || (keepCamera && alignedPair)) && hadMesh && boxesOverlap;
         const preserveCamera = (keepView && hadMesh && boxesOverlap) || (keepCamera && keepOrigin);
         const reframeAngle = !preserveCamera && (keepAngle || keepCamera) && hadMesh && Array.isArray(prevSize);
+        const fadeDur = Math.max(0, Number(crossFadeMs) || 0);
+        const shouldCrossFade = fadeDur > 0 && !heatmapMesh && (Boolean(activeMesh) || liveVisible);
+
+        let outgoingMesh = null;
+        if (shouldCrossFade && activeMesh) {
+          outgoingMesh = activeMesh;
+          activeMesh = null;
+          shownKey = null;
+          clearChanges();
+        } else {
+          removeMesh();
+        }
         shownBox = box.clone();
-        removeMesh();
         clearMeasurements();
         const size = [max.x - min.x, max.y - min.y, max.z - min.z];
         shownSize = size;
@@ -1275,10 +1760,12 @@ export function createOrbit3DViewport({
         geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
         geom.computeVertexNormals();
 
-        activeMesh = new THREE.Mesh(
-          geom,
-          new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor })
-        );
+        const mat = new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor });
+        if (shouldCrossFade) {
+          mat.transparent = true;
+          mat.opacity = 0;
+        }
+        activeMesh = new THREE.Mesh(geom, mat);
         if (heatmapMesh) activeMesh.visible = false;
         scene.add(activeMesh);
 
@@ -1298,11 +1785,61 @@ export function createOrbit3DViewport({
           controls.target.set(0, size[2] * 0.45, 0);
           controls.update();
         }
+
+        if (shouldCrossFade) {
+          fadeOutMesh = outgoingMesh;
+          if (fadeOutMesh?.material) {
+            fadeOutMesh.material.transparent = true;
+            fadeOutMesh.material.needsUpdate = true;
+          }
+          const startLiveOpacity = liveVisible ? liveMeshLayer.mesh.material.opacity : 0;
+          activeCrossFade = startCrossFadeTween({
+            durationMs: fadeDur,
+            isCancelled: () => seq !== loadSeq,
+            onProgress: (t) => {
+              if (activeMesh?.material) {
+                activeMesh.material.opacity = t;
+              }
+              if (fadeOutMesh?.material) {
+                fadeOutMesh.material.opacity = 1 - t;
+              }
+              if (liveVisible && liveMeshLayer?.mesh?.material) {
+                liveMeshLayer.mesh.material.opacity = startLiveOpacity * (1 - t);
+              }
+              render();
+            },
+            onComplete: () => {
+              activeCrossFade = null;
+              if (fadeOutMesh) {
+                removeFromScene(fadeOutMesh);
+                fadeOutMesh = null;
+              }
+              if (liveVisible) liveMeshLayer.clear();
+              if (activeMesh?.material) {
+                activeMesh.material.transparent = false;
+                activeMesh.material.opacity = 1;
+                activeMesh.material.needsUpdate = true;
+              }
+              render();
+            },
+            onCancel: () => {
+              if (fadeOutMesh) {
+                removeFromScene(fadeOutMesh);
+                fadeOutMesh = null;
+              }
+              if (liveVisible) liveMeshLayer.clear();
+            },
+          });
+        } else if (liveVisible) {
+          liveMeshLayer.clear();
+        }
+
         shownKey = modelKey;
         const elapsedMs = Math.max(0, Math.round((typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0));
         const tag = source === "cache" ? "cached" : source === "304" ? `${elapsedMs} ms · 304` : `${elapsedMs} ms`;
         setStatus(`Loaded ${path.split("/").pop()} (${tag})`);
         onMeshLoaded?.(modelKey, size);
+        render();
       })
       .catch(() => {
         if (seq !== loadSeq) return;
@@ -1313,11 +1850,14 @@ export function createOrbit3DViewport({
 
   function clear() {
     loadSeq += 1;
+    cancelCrossFade();
     loadedKey = null;
     pendingLoad = null;
     shownBox = null;
     shownSize = null;
     stlToView = null;
+    clearLiveMesh();
+    clearCameraFrustums();
     clearHeatmap();
     removeMesh();
     clearMeasurements();
@@ -1368,8 +1908,12 @@ export function createOrbit3DViewport({
     setScanGhostOpacity,
     setSectionPlane,
     clearHeatmap,
+    updateLiveMesh,
+    clearLiveMesh,
+    addCameraFrustum,
+    clearCameraFrustums,
     isHeatmapActive: () => Boolean(heatmapMesh),
-    hasMesh: () => Boolean(activeMesh || heatmapMesh),
+    hasMesh: () => Boolean(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.()),
     canEdit: () => Boolean(renderer),
     shownKey: () => shownKey,
     isMeasuring: () => measureMode,
