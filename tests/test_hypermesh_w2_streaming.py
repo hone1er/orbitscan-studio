@@ -5,7 +5,7 @@ Covers:
 - LiveVisualHullManager graceful no-op, RAM-aware grid/worker caps, 3-frame carving publish, eviction
 - RAM-pressure deferral (< 3.0 GB free)
 - HyperMesh / auto engine routing, pose manifest write, ABI v2 flags, already_calibrated_mm handoff,
-  and automatic Turbo RealityKit fallback on non-zero exit
+  and automatic RealityKit (standard geometry preset) fallback on non-zero exit
 - auth_matrix 100% route coverage
 - #hostResourcePill markup, textContent-only update, and Node ESM formatHostResourcePill contract
 """
@@ -450,7 +450,7 @@ print(json.dumps({{"event": "completed", "stage_timings_ms": {{"sfm": 55.0}}}}),
         assert "--live-mesh-out" in hm_args
         assert captured_cal_calls[-1]["already_calibrated_mm"] is True
 
-        # 2. Non-zero exit fallback: engine="hypermesh" exits 1 -> falls back cleanly to Turbo RealityKit (--cad-fast)
+        # 2. Non-zero exit fallback: engine="hypermesh" exits 1 -> falls back cleanly to RealityKit (standard geometry preset)
         invocations_log.unlink()
         fail_hm_flag.write_text("fail", encoding="utf-8")
         server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.02, "log": ["init"]}
@@ -473,14 +473,49 @@ print(json.dumps({{"event": "completed", "stage_timings_ms": {{"sfm": 55.0}}}}),
         fb_invocations = [json.loads(line) for line in invocations_log.read_text(encoding="utf-8").splitlines() if line]
         assert len(fb_invocations) == 2
         assert fb_invocations[0][fb_invocations[0].index("--engine") + 1] == "hypermesh"
-        assert "--cad-fast" in fb_invocations[1]
+        assert "--cad-fast" not in fb_invocations[1]
         assert "--engine" not in fb_invocations[1]
         assert captured_cal_calls[-1]["already_calibrated_mm"] is False
 
         job_log = "\n".join(server.hub.active_jobs[sid]["log"])
         assert "falling back" in job_log.lower()
-        assert "realitykit" in job_log.lower()
+        assert "realitykit (standard geometry preset)" in job_log.lower()
         assert server.hub.active_jobs[sid]["status"] == "completed"
+
+        # 3. HyperMesh unavailable (no Metal support) fallback also preserves cad_fast=False (does not inject --cad-fast)
+        invocations_log.unlink()
+        fail_hm_flag.unlink(missing_ok=True)
+        server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.02, "log": ["init"]}
+        await server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=frames,
+            engine="hypermesh",
+            detail="full",
+            sensitivity="high",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            cpu_mode="max",
+            max_image_dim=1024,
+            detect_aruco_mat=True,
+            cad_fast=False,
+            max_polys=120_000,
+            engine_capabilities=EngineCapabilities(
+                ready=True,
+                abi=2,
+                custom_detail_supported=True,
+                cad_fast_supported=True,
+                export_poses_supported=True,
+                checkpoint_supported=True,
+                hypermesh_metal_supported=False,
+            ),
+        )
+        unavail_invocations = [json.loads(line) for line in invocations_log.read_text(encoding="utf-8").splitlines() if line]
+        assert len(unavail_invocations) == 1
+        assert "--cad-fast" not in unavail_invocations[0]
+        assert "--engine" not in unavail_invocations[0]
+        unavail_log = "\n".join(server.hub.active_jobs[sid]["log"])
+        assert "realitykit (standard geometry preset)" in unavail_log.lower()
 
     asyncio.run(_run_both())
 

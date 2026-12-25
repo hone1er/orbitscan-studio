@@ -50,7 +50,8 @@ def test_curated_presets_and_api_endpoint(monkeypatch: pytest.MonkeyPatch) -> No
     assert resolve_recon_preset(None).id == "cad_precision"
     assert resolve_recon_preset("unknown").id == "cad_precision"
     assert resolve_recon_preset("draft_15s").max_polys == 50_000
-    assert resolve_recon_preset("cad_precision").cad_fast is True
+    assert all(p["cad_fast"] is False for p in presets)
+    assert resolve_recon_preset("cad_precision").cad_fast is False
     assert resolve_recon_preset("dual_flip").dual_pass is True
 
     with TestClient(server.app) as client:

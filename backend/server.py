@@ -8140,7 +8140,10 @@ def resolve_effective_recon_engine(
     if req == "auto":
         if caps.hypermesh_metal_supported and has_calibrated_poses:
             return "hypermesh", "Auto-selected Metal HyperMesh (calibrated rig poses + Metal GPU supported)."
-        return "realitykit", "Auto-selected Turbo RealityKit (HyperMesh Metal unavailable or session lacks calibrated rig poses)."
+        return (
+            "realitykit",
+            "Auto-selected RealityKit (standard geometry preset) — HyperMesh Metal unavailable or session lacks calibrated rig poses.",
+        )
     if req == "hypermesh":
         if caps.hypermesh_metal_supported and has_calibrated_poses:
             return "hypermesh", "Using Metal HyperMesh engine with calibrated rig poses."
@@ -8151,7 +8154,7 @@ def resolve_effective_recon_engine(
             missing.append("no calibrated rig poses/rig_calibration")
         return (
             "realitykit",
-            f"HyperMesh unavailable ({', '.join(missing)}) — falling back to Turbo RealityKit (--cad-fast).",
+            f"HyperMesh unavailable ({', '.join(missing)}) — falling back to RealityKit (standard geometry preset).",
         )
     return "realitykit", ""
 
@@ -8401,8 +8404,6 @@ async def _run_reconstruction_pipeline(
         if route_note:
             job["log"].append(route_note)
             await push_job()
-        if engine in ("hypermesh", "auto") and eff_engine == "realitykit":
-            cad_fast = True
 
         if eff_engine == "hypermesh":
             job["stage"] = "photogrammetry"
@@ -8546,13 +8547,12 @@ async def _run_reconstruction_pipeline(
                 raise
             except Exception as hm_exc:
                 job["log"].append(
-                    f"HyperMesh failed ({hm_exc}) — falling back cleanly to Turbo RealityKit (--cad-fast)..."
+                    f"HyperMesh failed ({hm_exc}) — falling back cleanly to RealityKit (standard geometry preset)..."
                 )
                 await asyncio.to_thread(shutil.rmtree, raw_out, True)
                 raw_out.mkdir(parents=True, exist_ok=True)
                 eff_engine = "realitykit"
                 job["engine"] = "realitykit"
-                cad_fast = True
                 await push_job()
 
         if hypermesh_succeeded:
