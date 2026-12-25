@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+import inspect
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from backend import process_launcher
 from backend.job_runner import HeavyJobRunner, heavy_job_runner
@@ -193,15 +194,71 @@ def prepare_joint_recon_workspace(
     }
 
 
+_BINARY_FLAG_CACHE: Dict[Tuple[str, int, int], bool] = {}
+_MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+)
+
+
+_MAX_ENGINE_BIN_PROBE_BYTES = 64 * 1024 * 1024  # 64 MB cap before read_bytes()
+
+
+def _engine_binary_supports_flag(engine_bin: Path, flag: str = "--cad-fast") -> bool:
+    """Fast, safe probe checking whether a compiled `orbitscan-engine` binary supports `flag`.
+
+    For compiled Mach-O binaries, inspects the binary string table in <1 ms (cached by
+    mtime/size) so older compiled binaries never fail on an unrecognized flag, while
+    allowing lightweight script/stub mocks in unit tests to receive the flag cleanly.
+    """
+    if engine_bin.is_symlink():
+        return False
+    try:
+        st = engine_bin.stat()
+    except OSError:
+        return False
+    if st.st_size > _MAX_ENGINE_BIN_PROBE_BYTES:
+        return False
+    cache_key = (f"{engine_bin}:{flag}", int(st.st_mtime_ns), int(st.st_size))
+    cached = _BINARY_FLAG_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        raw = engine_bin.read_bytes()
+    except OSError:
+        return False
+    if len(raw) >= 4 and raw[:4] in _MACHO_MAGICS:
+        supported = flag.encode("utf-8") in raw
+    else:
+        # Script / test stub: check if it explicitly declares flags, or allow by default
+        supported = True if (len(raw) == 0 or flag.encode("utf-8") in raw or b"--detail" not in raw) else False
+    _BINARY_FLAG_CACHE[cache_key] = supported
+    return supported
+
+
 async def execute_joint_engine(
     pooled_frames_dir: Path,
     engine_out_dir: Path,
     mask_background: bool,
     detail: str,
     engine_bin: Optional[Path] = None,
+    *,
+    max_image_dim: int = 2048,
+    export_usdz: bool = False,
+    cad_fast: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Run the native RealityKit reconstruction engine via `process_launcher` (mockable in tests)."""
-    if engine_bin is None or not Path(engine_bin).is_file():
+    if engine_bin is None:
+        raise FileNotFoundError(
+            "Native RealityKit engine binary is unavailable on this host; fall back to Dual-Pass Flip Stitch."
+        )
+    engine_bin_path = Path(engine_bin)
+    _reject_symlink(engine_bin_path, "engine_bin")
+    if not engine_bin_path.is_file():
         raise FileNotFoundError(
             "Native RealityKit engine binary is unavailable on this host; fall back to Dual-Pass Flip Stitch."
         )
@@ -210,7 +267,7 @@ async def execute_joint_engine(
         detail_clean = "medium"
 
     cmd = [
-        str(engine_bin),
+        str(engine_bin_path),
         "--input-dir",
         str(pooled_frames_dir),
         "--output-dir",
@@ -224,6 +281,18 @@ async def execute_joint_engine(
         "--vision-mask",
         "true" if mask_background else "false",
     ]
+    dim_val = int(max_image_dim) if max_image_dim is not None else 0
+    if dim_val > 0:
+        cmd.extend(["--max-image-dim", str(dim_val)])
+    use_cad_fast = (
+        bool(cad_fast)
+        if cad_fast is not None
+        else (not bool(export_usdz) and _engine_binary_supports_flag(engine_bin_path, "--cad-fast"))
+    )
+    if use_cad_fast and not bool(export_usdz):
+        cmd.append("--cad-fast")
+    if export_usdz:
+        cmd.append("--export-usdz")
     has_depth = any(pooled_frames_dir.glob("*_depth.bin"))
     if has_depth:
         cmd.append("--use-depth-sidecars")
@@ -241,6 +310,9 @@ async def execute_joint_engine(
         "engine": "realitykit",
         "returncode": rc,
         "output_dir": str(engine_out_dir),
+        "max_image_dim": dim_val,
+        "cad_fast": bool(use_cad_fast and not export_usdz),
+        "export_usdz": bool(export_usdz),
     }
 
 
@@ -254,6 +326,9 @@ async def run_joint_reconstruction(
     engine_bin: Optional[Path] = None,
     runner: Optional[HeavyJobRunner] = None,
     engine_fn: Optional[JointEngineCallable] = None,
+    max_image_dim: int = 2048,
+    export_usdz: bool = False,
+    cad_fast: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Prepare the pooled 2-pass workspace and execute joint reconstruction via `heavy_job_runner`."""
     prep = await asyncio.to_thread(
@@ -272,12 +347,23 @@ async def run_joint_reconstruction(
         kind="reconstruction",
         scan_id=prep["joint_recon"]["pass_a_session_id"],
     ):
+        sig = inspect.signature(eff_engine)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        opt_kwargs: Dict[str, Any] = {}
+        for k, v in (
+            ("max_image_dim", max_image_dim),
+            ("export_usdz", export_usdz),
+            ("cad_fast", cad_fast),
+        ):
+            if has_var_kw or k in sig.parameters:
+                opt_kwargs[k] = v
         engine_result = await eff_engine(
             prep["pooled_frames_dir"],
             prep["engine_out_dir"],
             bool(mask_background),
             detail,
             engine_bin,
+            **opt_kwargs,
         )
 
     meta = {

@@ -25,6 +25,7 @@ This module cleans a millimeter-calibrated STL in three geometry-preserving stag
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ import numpy as np
 from scipy.ndimage import binary_dilation, binary_fill_holes, distance_transform_edt, gaussian_filter
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
+from skimage.measure import marching_cubes
 import trimesh
 
 
@@ -1211,15 +1213,14 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh, *, skirt_drop: float = 0.0) 
     return out
 
 
-def _level_set_watertight_solid(
+def _precompute_level_set_grid(
     mesh: trimesh.Trimesh,
     *,
     max_grid_dim: int = 180,
     max_total_voxels: int = 650_000,
     seal_bottom_z: bool = False,
-    smooth_sigma: float = 0.75,
-) -> trimesh.Trimesh:
-    """Guaranteed watertight manifold solidification via PCA-aligned BCC level-set SDF."""
+) -> dict[str, Any]:
+    """Precompute PCA-aligned SDF grid & cKDTree near-band refinement ONCE outside sigma retries."""
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
 
@@ -1299,7 +1300,7 @@ def _level_set_watertight_solid(
     # Subtract 0.85 voxel from 1-voxel dilation so the zero-crossing hugs the true scanned surface
     sdf_grid = (dist_in - dist_out - 0.85).astype(np.float32)
 
-    # Refine near the zero-crossing with exact cKDTree surface distance for sub-voxel fidelity
+    # Refine near the zero-crossing with exact cKDTree surface distance ONCE for sub-voxel fidelity
     near_band = np.abs(sdf_grid) <= 2.5
     if np.any(near_band):
         bx, by, bz = np.nonzero(near_band)
@@ -1309,7 +1310,8 @@ def _level_set_watertight_solid(
             grid_origin[2] + bz * pitch,
         ])
         tree = cKDTree(surf_pts)
-        d_exact, _ = tree.query(world_near, workers=-1)
+        kdtree_workers = min(4, max(1, (os.cpu_count() or 2) // 2))
+        d_exact, _ = tree.query(world_near, workers=kdtree_workers)
         d_vox = (d_exact / pitch).astype(np.float32)
         interior_core = filled_3d & (~wall_sealed)
         is_in = interior_core[bx, by, bz]
@@ -1318,7 +1320,7 @@ def _level_set_watertight_solid(
         refined = np.where(is_in, np.maximum(d_vox, 0.75), shell_sdf)
         sdf_grid[bx, by, bz] = 0.35 * sdf_grid[bx, by, bz] + 0.65 * refined
 
-    # Ensure outer border is strictly outside (-2.0) so level_set always closes completely
+    # Ensure outer border is strictly outside (-2.0) so isosurface extraction always closes completely
     sdf_grid[0, :, :] = -2.0
     sdf_grid[-1, :, :] = -2.0
     sdf_grid[:, 0, :] = -2.0
@@ -1326,60 +1328,84 @@ def _level_set_watertight_solid(
     sdf_grid[:, :, 0] = -2.0
     sdf_grid[:, :, -1] = -2.0
 
-    sdf_smooth = gaussian_filter(sdf_grid, sigma=float(smooth_sigma)).astype(np.float32)
-    g_list = sdf_smooth.ravel().tolist()
-    s0 = ny * nz
-    s1 = nz
+    return {
+        "sdf_grid": sdf_grid,
+        "grid_origin": grid_origin,
+        "pitch": float(pitch),
+        "R3": R3,
+        "origin_shift": origin_shift,
+    }
 
-    def _sdf_fn(x: float, y: float, z: float) -> float:
-        ix = int(x)
-        iy = int(y)
-        iz = int(z)
-        if ix < 0 or ix >= nx - 1 or iy < 0 or iy >= ny - 1 or iz < 0 or iz >= nz - 1:
-            return -2.0
-        fx = x - ix
-        fy = y - iy
-        fz = z - iz
-        base = ix * s0 + iy * s1 + iz
-        c000 = g_list[base]
-        c001 = g_list[base + 1]
-        c010 = g_list[base + s1]
-        c011 = g_list[base + s1 + 1]
-        c100 = g_list[base + s0]
-        c101 = g_list[base + s0 + 1]
-        c110 = g_list[base + s0 + s1]
-        c111 = g_list[base + s0 + s1 + 1]
-        c00 = c000 + (c001 - c000) * fz
-        c01 = c010 + (c011 - c010) * fz
-        c10 = c100 + (c101 - c100) * fz
-        c11 = c110 + (c111 - c110) * fz
-        c0 = c00 + (c01 - c00) * fy
-        c1 = c10 + (c11 - c10) * fy
-        return c0 + (c1 - c0) * fx
 
-    mf = m3d.Manifold.level_set(
-        _sdf_fn,
-        [0.0, 0.0, 0.0, float(nx - 1), float(ny - 1), float(nz - 1)],
-        1.0,
+def _level_set_watertight_solid(
+    mesh: trimesh.Trimesh,
+    *,
+    max_grid_dim: int = 180,
+    max_total_voxels: int = 650_000,
+    seal_bottom_z: bool = False,
+    smooth_sigma: float = 0.75,
+    precomputed: dict[str, Any] | None = None,
+) -> trimesh.Trimesh:
+    """Guaranteed watertight manifold solidification via vectorized C-speed Marching Cubes SDF."""
+    grid_data = (
+        precomputed
+        if precomputed is not None
+        else _precompute_level_set_grid(
+            mesh,
+            max_grid_dim=max_grid_dim,
+            max_total_voxels=max_total_voxels,
+            seal_bottom_z=seal_bottom_z,
+        )
     )
-    if mf.is_empty() or mf.num_tri() < 4:
+    sdf_grid = grid_data["sdf_grid"]
+    grid_origin = grid_data["grid_origin"]
+    pitch = float(grid_data["pitch"])
+    R3 = grid_data["R3"]
+    origin_shift = grid_data["origin_shift"]
+
+    sdf_smooth = gaussian_filter(sdf_grid, sigma=float(smooth_sigma)).astype(np.float32)
+    # Re-pin outer border after Gaussian blur so surface never clips the grid box
+    sdf_smooth[0, :, :] = -2.0
+    sdf_smooth[-1, :, :] = -2.0
+    sdf_smooth[:, 0, :] = -2.0
+    sdf_smooth[:, -1, :] = -2.0
+    sdf_smooth[:, :, 0] = -2.0
+    sdf_smooth[:, :, -1] = -2.0
+
+    if float(sdf_smooth.max()) <= 0.0 or float(sdf_smooth.min()) >= 0.0:
         return mesh
 
-    # Keep only largest manifold component if level_set produced stray islands
-    parts = mf.decompose()
-    if len(parts) > 1:
-        parts.sort(key=lambda p: abs(p.volume()), reverse=True)
-        mf = parts[0]
+    try:
+        v_grid, f_out, _, _ = marching_cubes(sdf_smooth, level=0.0, gradient_direction="ascent")
+    except Exception:
+        return mesh
 
-    mm = mf.to_mesh()
-    v_grid = np.asarray(mm.vert_properties[:, :3], dtype=np.float64)
-    f_out = np.asarray(mm.tri_verts, dtype=np.int64)
-    v_local_out = grid_origin + v_grid * pitch
+    if len(f_out) < 4 or len(v_grid) < 4:
+        return mesh
+
+    v_local_out = grid_origin + np.asarray(v_grid, dtype=np.float64) * pitch
     v_world_out = (v_local_out @ R3.T) + origin_shift
+    f_out = np.asarray(f_out, dtype=np.int64)
 
-    # Separate any coincident bow-tie vertices from BCC marching-tetrahedra slightly
-    # along their own local manifold vertex normal so float32 STL export & reload never
-    # welds two opposite saddle sheets into a non-manifold count-4 edge!
+    # Keep only largest manifold component via fast C++ manifold3d decompose (zero Python SDF callbacks!)
+    try:
+        m3d_in = m3d.Mesh(
+            vert_properties=np.ascontiguousarray(v_world_out, dtype=np.float32),
+            tri_verts=np.ascontiguousarray(f_out, dtype=np.uint32),
+        )
+        mf = m3d.Manifold(m3d_in)
+        if not mf.is_empty() and mf.num_tri() >= 4:
+            parts = mf.decompose()
+            if len(parts) > 1:
+                parts.sort(key=lambda p: abs(p.volume()), reverse=True)
+                mm = parts[0].to_mesh()
+                v_world_out = np.asarray(mm.vert_properties[:, :3], dtype=np.float64)
+                f_out = np.asarray(mm.tri_verts, dtype=np.int64)
+    except Exception:
+        pass
+
+    # Separate any coincident bow-tie vertices slightly along their own local manifold vertex normal
+    # so float32 STL export & reload never welds two opposite saddle sheets into a non-manifold edge!
     out0 = trimesh.Trimesh(vertices=v_world_out, faces=f_out, process=False)
     v_f32_key = np.round(v_world_out.astype(np.float32) * 1e4).astype(np.int64)
     _, inv_k, cnt_k = np.unique(v_f32_key, axis=0, return_inverse=True, return_counts=True)
@@ -1388,20 +1414,60 @@ def _level_set_watertight_solid(
         vn = np.asarray(out0.vertex_normals, dtype=np.float64)
         v_world_out[dup_mask] -= vn[dup_mask] * (0.06 * pitch)
 
-    # Use process=False so trimesh preserves manifold3d's exact 2-manifold vertex indexing!
     out = trimesh.Trimesh(vertices=v_world_out, faces=f_out, process=False)
     if out.is_watertight and out.volume < 0:
         out.invert()
     return out
 
 
-def _is_watertight_after_stl_f32(mesh: trimesh.Trimesh) -> bool:
-    """Verify watertightness survives float32 STL coordinate quantization."""
-    if not mesh.is_watertight or len(mesh.faces) < 4:
+def _faces_are_2manifold_watertight(faces: np.ndarray) -> bool:
+    """Fast O(F log F) edge-multiplicity check: True iff every undirected edge appears in exactly 2 faces."""
+    if len(faces) < 4:
         return False
-    v32 = np.asarray(mesh.vertices, dtype=np.float32).astype(np.float64)
-    reloaded = trimesh.Trimesh(vertices=v32, faces=np.asarray(mesh.faces, dtype=np.int64), process=True)
-    return bool(reloaded.is_watertight)
+    f = np.asarray(faces, dtype=np.int64)
+    e0 = f[:, [0, 1]]
+    e1 = f[:, [1, 2]]
+    e2 = f[:, [2, 0]]
+    edges = np.vstack((e0, e1, e2))
+    lo = np.minimum(edges[:, 0], edges[:, 1])
+    hi = np.maximum(edges[:, 0], edges[:, 1])
+    if np.any(lo < 0) or np.any(lo == hi):
+        return False
+    keys = (lo.astype(np.uint64) << np.uint64(32)) | hi.astype(np.uint64)
+    keys.sort()
+    n_edges = len(keys)
+    if n_edges == 0 or (n_edges & 1) != 0:
+        return False
+    if not bool(np.all(keys[0::2] == keys[1::2])):
+        return False
+    if n_edges > 2 and bool(np.any(keys[1:-1:2] == keys[2::2])):
+        return False
+    return True
+
+
+def _is_watertight_after_stl_f32(mesh: trimesh.Trimesh) -> bool:
+    """Verify watertightness survives float32 STL coordinate quantization (fast single-pass check)."""
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(faces) < 4 or len(verts) < 4:
+        return False
+    if not np.all(np.isfinite(verts)):
+        return False
+    if not _faces_are_2manifold_watertight(faces):
+        return False
+
+    # Quantize to float32 (matching binary STL) and deduplicate at trimesh's 1e-8 merge precision
+    v32 = verts.astype(np.float32)
+    if not np.all(np.isfinite(v32)):
+        return False
+    v_quant = np.round(v32.astype(np.float64), decimals=8)
+    v_quant[v_quant == 0.0] = 0.0
+    v_contig = np.ascontiguousarray(v_quant)
+    v_void = v_contig.view(np.dtype((np.void, v_contig.strides[0]))).ravel()
+    _, inv = np.unique(v_void, return_inverse=True)
+
+    f_remapped = inv[faces]
+    return _faces_are_2manifold_watertight(f_remapped)
 
 
 def close_mesh_watertight(
@@ -1510,12 +1576,19 @@ def close_mesh_watertight(
             else 0.0
         )
         min_acceptable_vol = max(0.35 * ref_cap_vol, 0.005 * ref_bbox_vol) if ref_cap_vol > 1e-3 else (0.005 * ref_bbox_vol)
+        # Precompute SDF distance field + cKDTree once outside the sigma retry loop!
+        level_set_precomp = _precompute_level_set_grid(
+            m,
+            max_grid_dim=max_grid_dim,
+            seal_bottom_z=False,
+        )
         for sigma in (0.75, 0.95, 1.25):
             solid = _level_set_watertight_solid(
                 m,
                 max_grid_dim=max_grid_dim,
                 seal_bottom_z=False,
                 smooth_sigma=sigma,
+                precomputed=level_set_precomp,
             )
             solid_vol = abs(float(solid.volume)) if (solid.is_watertight and np.isfinite(solid.volume)) else 0.0
             solid_bbox_vol = float(np.prod(np.maximum(solid.extents, 1e-6))) if len(solid.vertices) else 0.0
