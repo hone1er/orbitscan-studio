@@ -43,6 +43,78 @@ RAM_BUDGET_24GB_TARGET_MB = 6.5 * 1024.0   # 6656 MiB
 RAM_BUDGET_24GB_HARD_MB = 8.0 * 1024.0     # 8192 MiB
 
 
+@dataclass(frozen=True)
+class HardwareGateProfile:
+    """Named hardware resource & baseline profile for HyperMesh release gates."""
+
+    name: str
+    hardware: str
+    host_ram_gb: float
+    target_rss_mb: float
+    hard_rss_mb: float
+    baseline_post_capture_s: float
+    baseline_offline_batch_s: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "hardware": self.hardware,
+            "host_ram_gb": self.host_ram_gb,
+            "target_rss_mb": self.target_rss_mb,
+            "hard_rss_mb": self.hard_rss_mb,
+            "baseline_post_capture_s": self.baseline_post_capture_s,
+            "baseline_offline_batch_s": self.baseline_offline_batch_s,
+        }
+
+
+GATE_PROFILES: Dict[str, HardwareGateProfile] = {
+    "rackmac_m1_pro_16gb": HardwareGateProfile(
+        name="rackmac_m1_pro_16gb",
+        hardware=str(RACKMAC_REFERENCE_BASELINE["hardware"]),
+        host_ram_gb=16.0,
+        target_rss_mb=4608.0,
+        hard_rss_mb=5632.0,
+        baseline_post_capture_s=206.3,
+        baseline_offline_batch_s=206.3,
+    ),
+    "m4_pro_24gb": HardwareGateProfile(
+        name="m4_pro_24gb",
+        hardware="Apple M4 Pro, 24 GB RAM",
+        host_ram_gb=24.0,
+        target_rss_mb=6500.0,
+        hard_rss_mb=8192.0,
+        baseline_post_capture_s=206.3,
+        baseline_offline_batch_s=206.3,
+    ),
+}
+
+_GATE_PROFILE_ALIASES: Dict[str, str] = {
+    "rackmac": "rackmac_m1_pro_16gb",
+    "m1_pro_16gb": "rackmac_m1_pro_16gb",
+    "16gb": "rackmac_m1_pro_16gb",
+    "m4_pro": "m4_pro_24gb",
+    "24gb": "m4_pro_24gb",
+}
+
+
+def resolve_gate_profile(
+    profile_name: Optional[str] = None,
+    *,
+    host_ram_gb: Optional[float] = None,
+) -> HardwareGateProfile:
+    """Resolve a named hardware gate profile (or auto-select from host RAM if omitted/'auto')."""
+    if profile_name is None or not str(profile_name).strip() or str(profile_name).strip().lower() == "auto":
+        gb = detect_host_ram_gb() if host_ram_gb is None else float(host_ram_gb)
+        return GATE_PROFILES["m4_pro_24gb"] if gb >= 24.0 else GATE_PROFILES["rackmac_m1_pro_16gb"]
+    norm = str(profile_name).strip().lower().replace("-", "_")
+    canonical = _GATE_PROFILE_ALIASES.get(norm, norm)
+    if canonical not in GATE_PROFILES:
+        raise ValueError(
+            f"Unknown gate profile '{profile_name}'. Expected one of: {', '.join(sorted(GATE_PROFILES))}"
+        )
+    return GATE_PROFILES[canonical]
+
+
 def detect_host_ram_gb() -> float:
     """Return physical host memory in GiB (defaults safely to 16.0 if unavailable)."""
     try:
@@ -207,13 +279,25 @@ def evaluate_release_gate(
     thermal_state: Optional[str] = None,
     baseline: Optional[Dict[str, Any]] = None,
     prior_report: Optional[Dict[str, Any]] = None,
+    profile: Optional[str] = None,
 ) -> GateVerdict:
     """Evaluate an evaluation report + speed/RAM telemetry against Wave 1 or Wave 2 release gates."""
     key = str(wave or "wave1").strip().lower()
     if key not in GATE_PRESETS:
         raise ValueError(f"Unknown wave '{wave}'. Expected one of: {', '.join(sorted(GATE_PRESETS))}")
     thresh = GATE_PRESETS[key]
-    ref_base = baseline if baseline is not None else RACKMAC_REFERENCE_BASELINE
+    resolved_profile = resolve_gate_profile(profile, host_ram_gb=host_ram_gb) if profile is not None else None
+    if baseline is not None:
+        ref_base = baseline
+    elif resolved_profile is not None:
+        ref_base = {
+            **RACKMAC_REFERENCE_BASELINE,
+            "hardware": resolved_profile.hardware,
+            "post_capture_to_stl_s": resolved_profile.baseline_post_capture_s,
+            "offline_batch_s": resolved_profile.baseline_offline_batch_s,
+        }
+    else:
+        ref_base = RACKMAC_REFERENCE_BASELINE
 
     hard_failures: List[str] = []
     gate_failures: List[str] = []
@@ -247,9 +331,22 @@ def evaluate_release_gate(
         )
 
     # Dual host peak-RAM budget & thermal/CPU headroom telemetry
-    host_headroom = collect_host_resource_headroom(host_ram_gb=host_ram_gb, thermal_state=thermal_state)
-    target_ram_mb = float(host_headroom["ram_target_mb"])
-    hard_ram_mb = float(host_headroom["ram_hard_ceiling_mb"])
+    effective_host_ram_gb = (
+        host_ram_gb
+        if host_ram_gb is not None
+        else (resolved_profile.host_ram_gb if resolved_profile is not None else None)
+    )
+    host_headroom = collect_host_resource_headroom(host_ram_gb=effective_host_ram_gb, thermal_state=thermal_state)
+    target_ram_mb = (
+        float(resolved_profile.target_rss_mb)
+        if resolved_profile is not None
+        else float(host_headroom["ram_target_mb"])
+    )
+    hard_ram_mb = (
+        float(resolved_profile.hard_rss_mb)
+        if resolved_profile is not None
+        else float(host_headroom["ram_hard_ceiling_mb"])
+    )
     if peak_rss_mb is not None:
         rss = float(peak_rss_mb)
         if rss > hard_ram_mb:
@@ -392,5 +489,6 @@ def evaluate_release_gate(
             "load_avg_1m": host_headroom["load_avg_1m"],
             "cpu_load_headroom_pct": host_headroom["cpu_load_headroom_pct"],
             "reference_baseline_s": base_post_s,
+            "gate_profile": resolved_profile.name if resolved_profile is not None else None,
         },
     )

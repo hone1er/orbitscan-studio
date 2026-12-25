@@ -415,10 +415,13 @@ metal_device = parsed.get("metal_device") or parsed.get("device") or ""
 recommended_workers = parsed.get("recommended_workers")
 thermal_state = parsed.get("thermal_state")
 hypermesh_metal = parsed.get("hypermesh_metal_supported")
+vision_masking = parsed.get("vision_masking_supported")
 
-if not ok or abi != 2:
+if not ok or abi != 2 or not isinstance(vision_masking, bool):
     print(
-        f"ERROR: orbitscan-engine --check smoke gate failed (ok={ok}, abi={abi}, expected ok=True and abi=2).",
+        f"ERROR: orbitscan-engine --check smoke gate failed "
+        f"(ok={ok}, abi={abi}, vision_masking_supported={vision_masking!r}; "
+        f"expected ok=True, abi=2, bool vision_masking_supported).",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -427,7 +430,8 @@ print(
     "Swift engine ABI v2 + Metal smoke OK: "
     f"abi={abi} ok={ok} metal_device={metal_device!r} "
     f"recommended_workers={recommended_workers} thermal_state={thermal_state} "
-    f"hypermesh_metal_supported={hypermesh_metal}"
+    f"hypermesh_metal_supported={hypermesh_metal} "
+    f"vision_masking_supported={vision_masking}"
 )
 PY
 }

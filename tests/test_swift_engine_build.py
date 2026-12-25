@@ -554,9 +554,97 @@ def test_deploy_rackmac_auth_safe_smoke_checks_and_abi_v2_metal_gate() -> None:
     # Post-deploy ABI v2 + Metal GPU --check smoke gate
     assert "verify_swift_engine_smoke" in text
     assert "abi != 2" in text
-    for field in ("metal_device", "recommended_workers", "thermal_state", "hypermesh_metal_supported"):
+    for field in (
+        "metal_device",
+        "recommended_workers",
+        "thermal_state",
+        "hypermesh_metal_supported",
+        "vision_masking_supported",
+    ):
         assert field in text
 
     # Script remains syntax-clean under bash -n
     proc = subprocess.run(["bash", "-n", str(deploy_sh)], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_hardware_gate_profiles_rackmac_16gb_and_m4_pro_24gb() -> None:
+    from tools.hypermesh_benchmark import gates
+
+    assert "rackmac_m1_pro_16gb" in gates.GATE_PROFILES
+    assert "m4_pro_24gb" in gates.GATE_PROFILES
+
+    rackmac = gates.resolve_gate_profile("rackmac_m1_pro_16gb")
+    assert rackmac.name == "rackmac_m1_pro_16gb"
+    assert rackmac.target_rss_mb == 4608.0
+    assert rackmac.hard_rss_mb == 5632.0
+    assert rackmac.baseline_post_capture_s == 206.3
+
+    m4 = gates.resolve_gate_profile("m4_pro_24gb")
+    assert m4.name == "m4_pro_24gb"
+    assert m4.target_rss_mb == 6500.0
+    assert m4.hard_rss_mb == 8192.0
+
+    # Auto-resolution picks based on host RAM tier and rejects unknown profile names
+    assert gates.resolve_gate_profile(None, host_ram_gb=16.0).name == "rackmac_m1_pro_16gb"
+    assert gates.resolve_gate_profile("auto", host_ram_gb=24.0).name == "m4_pro_24gb"
+    with pytest.raises(ValueError, match="Unknown gate profile"):
+        gates.resolve_gate_profile("nonexistent_machine")
+
+    # Profile wiring in evaluate_release_gate preserves backwards compatibility & enforces profile ceilings
+    good_eval = {
+        "surface": {"median_mm": 0.12, "p95_mm": 0.35, "signed_mean_bias_mm": 0.02, "scale_drift_pct": 0.1},
+        "bbox": {"bbox_max_axis_err_mm": 0.15},
+        "holes": {"holes_expected": 0, "holes_detected": 0},
+        "sharp_edges": {"sharp_edge_p95_mm": 0.25},
+        "topology": {"watertight": True, "winding_consistent": True, "non_manifold_edges": 0, "component_count": 1},
+    }
+    v_ok = gates.evaluate_release_gate(
+        good_eval, wave="wave1", post_capture_to_stl_s=50.0, peak_rss_mb=4200.0, profile="rackmac_m1_pro_16gb"
+    )
+    assert v_ok.passed is True
+    assert v_ok.metrics_summary["gate_profile"] == "rackmac_m1_pro_16gb"
+    assert v_ok.metrics_summary["ram_target_mb"] == 4608.0
+    assert v_ok.metrics_summary["ram_hard_ceiling_mb"] == 5632.0
+
+    # 6000 MiB fails RackMac 16 GB hard ceiling (5632 MiB) but passes M4 Pro 24 GB (6500 MiB target / 8192 hard)
+    v_rackmac_oom = gates.evaluate_release_gate(
+        good_eval, wave="wave1", post_capture_to_stl_s=50.0, peak_rss_mb=6000.0, profile="rackmac_m1_pro_16gb"
+    )
+    assert v_rackmac_oom.passed is False
+    assert any("5632.0 MiB" in f for f in v_rackmac_oom.hard_failures)
+
+    v_m4_ok = gates.evaluate_release_gate(
+        good_eval, wave="wave1", post_capture_to_stl_s=50.0, peak_rss_mb=6000.0, profile="m4_pro_24gb"
+    )
+    assert v_m4_ok.passed is True
+    assert v_m4_ok.metrics_summary["ram_target_mb"] == 6500.0
+    assert v_m4_ok.metrics_summary["ram_hard_ceiling_mb"] == 8192.0
+
+
+def test_ci_esp32_native_tests_job_hygiene() -> None:
+    raw = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci = yaml.safe_load(raw)
+    jobs = ci["jobs"]
+
+    detect = jobs["detect-swift-changes"]
+    assert "run_esp32" in detect["outputs"]
+    detect_run = detect["steps"][1]["run"]
+    assert "firmware/esp32_orbitscan_rig/" in detect_run
+    assert "${{" not in detect_run
+
+    assert "esp32-native-tests" in jobs
+    esp_job = jobs["esp32-native-tests"]
+    assert esp_job["runs-on"] == "ubuntu-latest"
+    assert esp_job["needs"] == "detect-swift-changes"
+    assert "run_esp32" in str(esp_job.get("if", ""))
+
+    for step in esp_job["steps"]:
+        run_block = step.get("run")
+        if run_block is not None:
+            assert "${{" not in run_block, "No ${{ expression interpolation allowed inside run: blocks"
+
+    runs_joined = "\n".join(str(s.get("run", "")) for s in esp_job["steps"])
+    assert "g++" in runs_joined
+    assert "platformio" not in runs_joined.lower().replace("platformio.ini", "")
+
