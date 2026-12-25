@@ -31,6 +31,77 @@ from backend.vision_pipeline import estimate_camera_matrix
 SCHEMA_VERSION = 1
 _MAX_MATCHES_PER_PAIR = 256
 _MAX_DEPTH_JSON_BYTES = 2 * 1024 * 1024
+_ALLOWED_DEPTH_SOURCES = frozenset({"truedepth", "lidar", "mvs"})
+
+
+def led_mask_to_dir_cam(
+    mask: int,
+    ring_radius_mm: float = 100.0,
+    working_dist_mm: float = 300.0,
+) -> List[float]:
+    """Map an ESP32 4-LED bitmask (`1`=Top, `2`=Right, `4`=Bot, `8`=Left) to an OpenCV unit light vector.
+
+    OpenCV camera frame (`+X` right, `+Y` down, `+Z` forward; visible surface normals point `-Z`):
+    returns the unit vector pointing from the surface toward the active LED(s) on the ring.
+    """
+    if isinstance(mask, bool) or not isinstance(mask, (int, np.integer)):
+        raise ValueError(f"led_mask must be an integer bitmask in 1..15, got {mask!r}")
+    mask_int = int(mask)
+    if mask_int < 1 or mask_int > 15:
+        raise ValueError(f"led_mask must be a non-zero 4-bit mask in 1..15, got {mask_int}")
+
+    if isinstance(ring_radius_mm, bool) or isinstance(working_dist_mm, bool):
+        raise ValueError("ring_radius_mm and working_dist_mm must be positive finite floats")
+    r = float(ring_radius_mm)
+    d = float(working_dist_mm)
+    if not (math.isfinite(r) and math.isfinite(d) and r > 0.0 and d > 0.0):
+        raise ValueError(
+            f"ring_radius_mm and working_dist_mm must be positive finite numbers (got r={r}, d={d})"
+        )
+
+    hyp = math.hypot(r, d)
+    sin_t = r / hyp
+    cos_t = d / hyp
+
+    basis = (
+        (1, np.array([0.0, -sin_t, -cos_t], dtype=np.float64)),  # Top
+        (2, np.array([+sin_t, 0.0, -cos_t], dtype=np.float64)),  # Right
+        (4, np.array([0.0, +sin_t, -cos_t], dtype=np.float64)),  # Bot
+        (8, np.array([-sin_t, 0.0, -cos_t], dtype=np.float64)),  # Left
+    )
+    vec = np.zeros(3, dtype=np.float64)
+    for bit, b_dir in basis:
+        if mask_int & bit:
+            vec += b_dir
+    norm = float(np.linalg.norm(vec))
+    if not math.isfinite(norm) or norm <= 1e-12:
+        raise ValueError(f"Degenerate LED direction vector for mask={mask_int}")
+    vec /= norm
+    return [round(float(x), 8) for x in vec.tolist()]
+
+
+def _normalize_depth_source(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    val = str(raw).strip().lower()
+    if not val:
+        return None
+    if val not in _ALLOWED_DEPTH_SOURCES:
+        raise ValueError(
+            f"Unsupported depth_source {raw!r}; expected one of {sorted(_ALLOWED_DEPTH_SOURCES)} or None"
+        )
+    return val
+
+
+def _normalize_ps_group_id(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    if not val:
+        return None
+    if len(val) > 128 or any(ord(ch) < 32 for ch in val) or "/" in val or "\\" in val:
+        raise ValueError(f"Invalid ps_group_id: {raw!r}")
+    return val
 
 
 def _reject_symlink(path: Path, label: str) -> None:
@@ -573,6 +644,8 @@ def build_hypermesh_poses_manifest(
     bounds_mm: Optional[Dict[str, Any]] = None,
     neighbor_matches: Optional[Sequence[Dict[str, Any]]] = None,
     pass_b_flip_T: Optional[Any] = None,
+    led_ring_radius_mm: float = 100.0,
+    led_working_dist_mm: float = 300.0,
 ) -> Dict[str, Any]:
     """Build and atomically write a locked `rig_poses.json` v1 manifest for HyperMesh."""
     in_raw = Path(input_dir)
@@ -612,7 +685,12 @@ def build_hypermesh_poses_manifest(
         depth_rel = _validate_rel_file(
             input_root, frame.get("depth_bin_path"), f"frame[{idx}].depth_bin_path", required=False
         )
+        normal_rel = _validate_rel_file(
+            input_root, frame.get("normal_bin_path"), f"frame[{idx}].normal_bin_path", required=False
+        )
         depth_w, depth_h = _resolve_depth_dims(input_root, depth_rel, frame)
+        depth_source = _normalize_depth_source(frame.get("depth_source"))
+        ps_group_id = _normalize_ps_group_id(frame.get("ps_group_id"))
 
         width, height, K = _resolve_intrinsics_and_size(frame, abs_img, lens_profile=lens_profile)
         R_w2c, t_w2c = _extract_world_to_cam(frame, rig_calibration=rig_calibration)
@@ -626,6 +704,19 @@ def build_hypermesh_poses_manifest(
         if is_pass_b and flip_T_arr is not None:
             R_w2c, t_w2c = _apply_pass_b_flip_to_pose(R_w2c, t_w2c, flip_T_arr)
 
+        led_mask_out: Optional[int] = None
+        if frame.get("led_mask") is not None:
+            raw_lm = frame["led_mask"]
+            # Validate mask via led_mask_to_dir_cam even if explicit led_dir_cam overrides it
+            derived_led = led_mask_to_dir_cam(
+                raw_lm,
+                ring_radius_mm=float(frame.get("led_ring_radius_mm", led_ring_radius_mm)),
+                working_dist_mm=float(frame.get("led_working_dist_mm", led_working_dist_mm)),
+            )
+            led_mask_out = int(raw_lm)
+        else:
+            derived_led = None
+
         led_dir_out: Optional[List[float]] = None
         if frame.get("led_dir_cam") is not None:
             led = np.asarray(frame["led_dir_cam"], dtype=np.float64).reshape(3)
@@ -633,6 +724,8 @@ def build_hypermesh_poses_manifest(
             if not np.all(np.isfinite(led)) or ln <= 1e-8:
                 raise ValueError(f"Invalid led_dir_cam for frame[{idx}]")
             led_dir_out = [round(float(x), 6) for x in (led / ln).tolist()]
+        elif derived_led is not None:
+            led_dir_out = [round(float(x), 6) for x in derived_led]
 
         vid = int(frame["id"]) if isinstance(frame.get("id"), int) else idx
         views.append({
@@ -642,11 +735,15 @@ def build_hypermesh_poses_manifest(
             "depth_bin_path": depth_rel,
             "depth_width": depth_w,
             "depth_height": depth_h,
+            "depth_source": depth_source,
+            "normal_bin_path": normal_rel,
             "width": width,
             "height": height,
             "K": [[round(float(x), 6) for x in row] for row in K.tolist()],
             "R_world_to_cam": [[round(float(x), 8) for x in row] for row in R_w2c.tolist()],
             "t_world_to_cam_mm": [round(float(x), 5) for x in t_w2c.tolist()],
+            "ps_group_id": ps_group_id,
+            "led_mask": led_mask_out,
             "led_dir_cam": led_dir_out,
         })
 
