@@ -93,6 +93,7 @@ from backend.recon_engine import (
     CapturePrestageManager,
     EngineCapabilities,
     LiveMeshBroadcaster,
+    LiveVisualHullManager,
     ReconTimings,
     build_live_mesh_response,
     get_host_resources,
@@ -650,8 +651,9 @@ class HubState:
         self._swift_check_cache: Optional[tuple[float, float, bool]] = None
         # Cached Swift engine --check capabilities: (bin_str, mtime_ns, size, checked_monotonic, EngineCapabilities)
         self._swift_caps_cache: Optional[tuple[str, int, int, float, EngineCapabilities]] = None
-        # Capture-time bounded frame pre-staging & live preview mesh broadcaster (Project HyperMesh)
+        # Capture-time bounded frame pre-staging, live visual hull & live preview mesh broadcaster (Project HyperMesh)
         self.prestage_manager = CapturePrestageManager()
+        self.live_hull_manager = LiveVisualHullManager()
         self.live_mesh_broadcaster = LiveMeshBroadcaster(self.broadcast)
         # Connected SSE queues for /api/rig/events
         self.rig_sse_queues: Set[asyncio.Queue] = set()
@@ -3814,6 +3816,7 @@ async def delete_session(session_id: str) -> Dict:
     task = hub.active_tasks.pop(session_id, None)
     if task is not None and not task.done():
         task.cancel()
+    hub.live_hull_manager.evict(session_id)
     await heavy_job_runner.cancel_job(f"recon_{session_id}")
 
     async with hub.session_lock(session_id):
@@ -4281,6 +4284,17 @@ async def _ingest_frame(
             max_dim=_resolve_recon_max_image_dim(str(auto_state.get("detail") or "full")),
             enhance_low_light=confirmed_no_mat,
             frame_maybe_dim=(known_luma is None) or (float(known_luma) < 92.0),
+        )
+
+    # Bounded capture-time live Visual Hull carving (lazy-imported; defers cleanly if free RAM < 3.0 GB)
+    if analysis.get("verdict") != "reject":
+        hub.live_hull_manager.schedule_frame(
+            session_id,
+            sdir,
+            frame_record,
+            frame_path=frame_path,
+            coverage_pct=float(cov.get("overall_coverage_pct") or 0.0),
+            broadcaster=hub.live_mesh_broadcaster,
         )
 
     await hub.broadcast(session_id, {
@@ -7659,12 +7673,19 @@ async def _launch_reconstruction_job(
         raise HTTPException(status_code=409, detail="A 3D reconstruction is already running for this session.")
 
     engine = str(payload.get("engine") or "realitykit").lower()
-    if engine not in ("realitykit", "colmap"):
+    if engine not in ("realitykit", "hypermesh", "auto", "colmap"):
         engine = "realitykit"
     engine_caps = EngineCapabilities(ready=False)
-    if engine == "realitykit":
+    if engine in ("realitykit", "hypermesh", "auto"):
         verify_swift_engine_binary(SWIFT_ENGINE_BIN, ROOT_DIR, allow_test_scans_dir=SCANS_DIR)
         engine_caps = await hub.probe_swift_engine_capabilities()
+    raw_voxel_mm = payload.get("voxel_size_mm")
+    voxel_size_mm: Optional[float] = None
+    if raw_voxel_mm is not None and raw_voxel_mm != "":
+        try:
+            voxel_size_mm = max(0.1, min(5.0, float(raw_voxel_mm)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="voxel_size_mm must be a number") from exc
     if engine == "colmap":
         colmap_tools = check_metrology_pro_tools()
         if not colmap_tools["colmap_available"]:
@@ -7819,6 +7840,7 @@ async def _launch_reconstruction_job(
             cad_fast=cad_fast,
             max_polys=max_polys,
             engine_capabilities=engine_caps,
+            voxel_size_mm=voxel_size_mm,
         ),
         on_queued=_on_recon_queued,
         on_start=_on_recon_start,
@@ -7897,6 +7919,7 @@ async def cancel_reconstruction(session_id: str) -> Dict:
 
     if task is not None and not task.done():
         task.cancel()
+    hub.live_hull_manager.evict(session_id)
     await heavy_job_runner.cancel_job(f"recon_{session_id}")
 
     async with hub.session_lock(session_id):
@@ -8076,6 +8099,142 @@ def _wrap_recon_subprocess_cmd(cmd: List[str], cpu_mode: str = "balanced") -> Li
     return prefix + list(cmd)
 
 
+def _default_hypermesh_voxel_size_mm(detail: str, explicit_voxel_mm: Optional[float] = None) -> float:
+    if explicit_voxel_mm is not None:
+        return round(max(0.1, min(5.0, float(explicit_voxel_mm))), 3)
+    d = str(detail or "full").strip().lower()
+    if d in ("preview", "reduced"):
+        return 1.0
+    if d == "medium":
+        return 0.6
+    return 0.4
+
+
+def resolve_effective_recon_engine(
+    requested_engine: str,
+    *,
+    engine_caps: Optional[EngineCapabilities],
+    session_data: Dict[str, Any],
+    selected_frames: List[Dict[str, Any]],
+) -> tuple[str, str]:
+    """Resolve `engine` in `('realitykit', 'hypermesh', 'auto', 'colmap')` into an executable engine.
+
+    `engine='auto'` selects `hypermesh` only when the verified Swift binary advertises
+    `hypermesh_metal_supported=True` AND the session has calibrated rig poses / `rig_calibration`.
+    Otherwise routes cleanly to Turbo RealityKit (`realitykit`).
+    """
+    req = str(requested_engine or "realitykit").strip().lower()
+    if req == "colmap":
+        return "colmap", ""
+    caps = engine_caps or EngineCapabilities(ready=False)
+    has_rig_cal = bool(isinstance(session_data.get("rig_calibration"), dict) and session_data["rig_calibration"])
+    calibrated_rig_frames = sum(
+        1
+        for f in selected_frames
+        if isinstance(f.get("rig_pose"), dict)
+        and f["rig_pose"].get("turntable_deg") is not None
+        and bool(((f.get("analysis") or {}).get("pose") or {}).get("pose_valid"))
+    )
+    has_calibrated_poses = has_rig_cal or calibrated_rig_frames >= 6
+
+    if req == "auto":
+        if caps.hypermesh_metal_supported and has_calibrated_poses:
+            return "hypermesh", "Auto-selected Metal HyperMesh (calibrated rig poses + Metal GPU supported)."
+        return (
+            "realitykit",
+            "Auto-selected RealityKit (standard geometry preset) — HyperMesh Metal unavailable or session lacks calibrated rig poses.",
+        )
+    if req == "hypermesh":
+        if caps.hypermesh_metal_supported and has_calibrated_poses:
+            return "hypermesh", "Using Metal HyperMesh engine with calibrated rig poses."
+        missing = []
+        if not caps.hypermesh_metal_supported:
+            missing.append("hypermesh_metal_supported=False")
+        if not has_calibrated_poses:
+            missing.append("no calibrated rig poses/rig_calibration")
+        return (
+            "realitykit",
+            f"HyperMesh unavailable ({', '.join(missing)}) — falling back to RealityKit (standard geometry preset).",
+        )
+    return "realitykit", ""
+
+
+def _build_and_write_hypermesh_poses_manifest(
+    *,
+    stage_dir: Path,
+    session_data: Dict[str, Any],
+    selected_frames: List[Dict[str, Any]],
+    staged_names: Dict[str, str],
+    voxel_size_mm: float = 0.4,
+    lens_profile: Optional[Dict[str, Any]] = None,
+) -> Path:
+    """Lazy-import `backend.hypermesh_poses.build_hypermesh_poses_manifest` and write `rig_poses.json` inside `stage_dir`."""
+    from backend import hypermesh_poses  # type: ignore[import-not-found]
+
+    builder = getattr(hypermesh_poses, "build_hypermesh_poses_manifest", None)
+    if builder is None:
+        raise ImportError("build_hypermesh_poses_manifest unavailable")
+
+    if stage_dir.is_symlink():
+        raise ValueError("Refusing symlink for stage_dir")
+    raw_poses_path = stage_dir / "rig_poses.json"
+    if raw_poses_path.is_symlink():
+        raise ValueError("Refusing symlink for rig_poses.json")
+    poses_path = ensure_within_dir(stage_dir, raw_poses_path)
+
+    # Map staged filenames onto shallow-copied frame dicts so `image_path` matches `stage_dir`
+    adapted_frames: List[Dict[str, Any]] = []
+    for f in selected_frames:
+        f_copy = dict(f)
+        staged = staged_names.get(str(f.get("id") or ""))
+        if staged:
+            f_copy["image_path"] = staged
+            f_copy["filename"] = staged
+        elif f_copy.get("filename") and not f_copy.get("image_path"):
+            f_copy["image_path"] = f_copy["filename"]
+        adapted_frames.append(f_copy)
+
+    sig_params = inspect.signature(builder).parameters
+    kwargs: Dict[str, Any] = {}
+    if "session_data" in sig_params:
+        kwargs["session_data"] = session_data
+    elif "session" in sig_params:
+        kwargs["session"] = session_data
+    if "frames" in sig_params:
+        kwargs["frames"] = adapted_frames
+    elif "selected_frames" in sig_params:
+        kwargs["selected_frames"] = adapted_frames
+    if "input_dir" in sig_params:
+        kwargs["input_dir"] = stage_dir
+    if "output_path" in sig_params:
+        kwargs["output_path"] = poses_path
+    if "staged_names" in sig_params:
+        kwargs["staged_names"] = staged_names
+    if "stage_dir" in sig_params:
+        kwargs["stage_dir"] = stage_dir
+    if "rig_calibration" in sig_params:
+        kwargs["rig_calibration"] = session_data.get("rig_calibration")
+    if "lens_profile" in sig_params:
+        kwargs["lens_profile"] = lens_profile if lens_profile is not None else session_data.get("lens_profile")
+    if "voxel_size_mm" in sig_params:
+        kwargs["voxel_size_mm"] = float(voxel_size_mm)
+
+    manifest = builder(**kwargs) if kwargs else builder(adapted_frames)
+
+    # Track 2B's builder writes `output_path` atomically itself; only write when caller did not already write it
+    if "output_path" in kwargs and not raw_poses_path.is_symlink() and poses_path.is_file():
+        return poses_path
+    if raw_poses_path.is_symlink():
+        raise ValueError("Refusing symlink for rig_poses.json")
+    if isinstance(manifest, (dict, list)):
+        poses_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    elif isinstance(manifest, (str, bytes)):
+        poses_path.write_bytes(manifest.encode("utf-8") if isinstance(manifest, str) else manifest)
+    else:
+        raise ValueError("build_hypermesh_poses_manifest returned unsupported manifest type")
+    return poses_path
+
+
 async def _run_reconstruction_pipeline(
     session_id: str,
     selected_frames: List[Dict],
@@ -8096,6 +8255,7 @@ async def _run_reconstruction_pipeline(
     cad_fast: bool = False,
     max_polys: int = 0,
     engine_capabilities: Optional[EngineCapabilities] = None,
+    voxel_size_mm: Optional[float] = None,
 ) -> None:
     t_pipeline_start = time.monotonic()
     timings = ReconTimings()
@@ -8126,8 +8286,9 @@ async def _run_reconstruction_pipeline(
         await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
     try:
-        # Drain any in-flight capture-time pre-staging tasks before inspecting recon_input/
+        # Drain any in-flight capture-time pre-staging & live visual hull tasks before inspecting recon_input/
         await hub.prestage_manager.drain(session_id, timeout=5.0)
+        await hub.live_hull_manager.drain(session_id, timeout=3.0)
         t_stage_start = time.monotonic()
 
         # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
@@ -8182,7 +8343,7 @@ async def _run_reconstruction_pipeline(
                 known_luma = q_meta.get("mean_luma")
                 # Zero-cost pre-filter: skip decoding 48 MP HEICs in Python when frame is already well-lit
                 frame_maybe_dim = (known_luma is None) or (float(known_luma) < 92.0)
-                if engine == "realitykit":
+                if engine in ("realitykit", "hypermesh", "auto"):
                     res = await asyncio.to_thread(
                         stage_frame_for_recon,
                         src,
@@ -8231,7 +8392,172 @@ async def _run_reconstruction_pipeline(
             await push_job()
 
         used_object_masking = False
-        if engine == "colmap":
+        hypermesh_succeeded = False
+        session_snapshot = await asyncio.to_thread(_load_session, session_id)
+        eff_caps = engine_capabilities or EngineCapabilities(ready=True)
+        eff_engine, route_note = resolve_effective_recon_engine(
+            engine,
+            engine_caps=eff_caps,
+            session_data=session_snapshot,
+            selected_frames=selected_frames,
+        )
+        if route_note:
+            job["log"].append(route_note)
+            await push_job()
+
+        if eff_engine == "hypermesh":
+            job["stage"] = "photogrammetry"
+            job["stage_detail"] = None
+            job["engine_stage"] = "hypermesh"
+            job["engine"] = "hypermesh"
+            _set_progress(0.14)
+            t_hm_start = time.monotonic()
+            try:
+                verify_swift_engine_binary(SWIFT_ENGINE_BIN, ROOT_DIR, allow_test_scans_dir=SCANS_DIR)
+                voxel_mm = _default_hypermesh_voxel_size_mm(detail, voxel_size_mm)
+                poses_json_path = await asyncio.to_thread(
+                    _build_and_write_hypermesh_poses_manifest,
+                    stage_dir=stage_dir,
+                    session_data=session_snapshot,
+                    selected_frames=selected_frames,
+                    staged_names=staged_names,
+                    voxel_size_mm=voxel_mm,
+                    lens_profile=lens_profile,
+                )
+                raw_live_mesh_out = raw_out / "hypermesh_live.osmb"
+                if raw_out.is_symlink() or raw_live_mesh_out.is_symlink():
+                    raise ValueError("Refusing symlink for hypermesh_live.osmb")
+                live_mesh_out_path = ensure_within_dir(raw_out, raw_live_mesh_out)
+                hm_cmd = [
+                    str(SWIFT_ENGINE_BIN),
+                    "--engine", "hypermesh",
+                    "--input-dir", str(stage_dir),
+                    "--output-dir", str(raw_out),
+                    "--poses-json", str(poses_json_path),
+                    "--voxel-size-mm", f"{voxel_mm:.3f}",
+                    "--live-mesh-out", str(live_mesh_out_path),
+                ]
+                launch_hm_cmd = _wrap_recon_subprocess_cmd(hm_cmd, cpu_mode=cpu_mode)
+                cpu_label = _RECON_CPU_MODE_LABELS.get(cpu_mode, cpu_mode)
+                job["log"].append(
+                    f"Launching Metal HyperMesh engine (voxel={voxel_mm:.3f} mm, cpu={cpu_mode} [{cpu_label}])..."
+                )
+                await push_job()
+
+                hm_proc = await process_launcher.create_async_proc(
+                    launch_hm_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    start_new_session=(os.name == "posix"),
+                )
+                hub.active_procs[session_id] = hm_proc
+                if hm_proc.pid is not None:
+                    heavy_job_runner.register_process(
+                        f"recon_{session_id}",
+                        int(hm_proc.pid),
+                        cmd_hint=Path(launch_hm_cmd[0]).name if launch_hm_cmd else None,
+                    )
+                hm_errors: List[str] = []
+                hm_completed = False
+                try:
+                    assert hm_proc.stdout is not None
+                    while True:
+                        if job.get("cancelled"):
+                            raise asyncio.CancelledError()
+                        try:
+                            line = await asyncio.wait_for(hm_proc.stdout.readline(), timeout=4.0)
+                        except asyncio.TimeoutError:
+                            _update_elapsed()
+                            if job.get("cancelled"):
+                                raise asyncio.CancelledError() from None
+                            await push_job()
+                            continue
+                        if not line:
+                            break
+                        _update_elapsed()
+                        text = line.decode("utf-8", errors="replace").strip()
+                        if not text:
+                            continue
+                        try:
+                            ev = json.loads(text)
+                        except Exception:
+                            job["log"].append(text)
+                            await push_job()
+                            continue
+                        etype = ev.get("event")
+                        if etype == "progress":
+                            frac = max(0.0, min(1.0, float(ev.get("fraction", 0.0))))
+                            _set_progress(0.14 + 0.72 * frac)
+                            await push_job()
+                        elif etype in ("error", "failed"):
+                            msg = str(ev.get("message") or "HyperMesh engine failed")
+                            hm_errors.append(msg)
+                            job["log"].append(f"HyperMesh error: {msg}")
+                            await push_job()
+                        elif etype in ("started", "artifact_ready", "completed", "notice"):
+                            stage_ms = ev.get("stage_timings_ms") or ev.get("timings_ms")
+                            if isinstance(stage_ms, dict):
+                                for tk, tv in stage_ms.items():
+                                    try:
+                                        timings.engine_stage_timings_ms[str(tk)] = float(tv)
+                                    except (TypeError, ValueError):
+                                        pass
+                            if etype == "completed" and not hm_errors:
+                                hm_completed = True
+                                _set_progress(0.86)
+                                job["eta_seconds"] = 0.0
+                            job["log"].append(json.dumps(ev))
+                            await push_job()
+
+                    hm_rc = await hm_proc.wait()
+                    if job.get("cancelled"):
+                        raise asyncio.CancelledError()
+                    if hm_errors:
+                        raise RuntimeError("; ".join(hm_errors)[:300])
+                    if hm_rc != 0:
+                        hm_err = (
+                            (await hm_proc.stderr.read()).decode("utf-8", errors="replace").strip()
+                            if hm_proc.stderr
+                            else ""
+                        )
+                        raise RuntimeError(f"exited with code {hm_rc}" + (f": {hm_err[:240]}" if hm_err else ""))
+                    # Normalize output mesh into raw_out/obj/ if written directly into raw_out/
+                    obj_dir = raw_out / "obj"
+                    has_mesh = obj_dir.is_dir() and any(
+                        p.suffix.lower() in (".obj", ".ply", ".stl") for p in obj_dir.iterdir()
+                    )
+                    if not has_mesh:
+                        root_meshes = [
+                            p
+                            for p in raw_out.iterdir()
+                            if p.is_file() and p.suffix.lower() in (".obj", ".ply", ".stl")
+                        ]
+                        if root_meshes:
+                            obj_dir.mkdir(parents=True, exist_ok=True)
+                            for mfile in root_meshes:
+                                await asyncio.to_thread(shutil.copy2, mfile, obj_dir / mfile.name)
+                            has_mesh = True
+                    if not hm_completed and not has_mesh:
+                        raise RuntimeError("produced no output mesh")
+                    hypermesh_succeeded = True
+                    timings.t_recon_s = time.monotonic() - t_hm_start
+                finally:
+                    hub.active_procs.pop(session_id, None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as hm_exc:
+                job["log"].append(
+                    f"HyperMesh failed ({hm_exc}) — falling back cleanly to RealityKit (standard geometry preset)..."
+                )
+                await asyncio.to_thread(shutil.rmtree, raw_out, True)
+                raw_out.mkdir(parents=True, exist_ok=True)
+                eff_engine = "realitykit"
+                job["engine"] = "realitykit"
+                await push_job()
+
+        if hypermesh_succeeded:
+            pass
+        elif eff_engine == "colmap":
             job["stage"] = "colmap"
             job["stage_detail"] = None
             job["engine_stage"] = "colmap"
@@ -8518,6 +8844,8 @@ async def _run_reconstruction_pipeline(
             cal_sig = inspect.signature(calibrate_and_export_mesh).parameters
         except (TypeError, ValueError):
             cal_sig = {}
+        if "already_calibrated_mm" in cal_sig and hypermesh_succeeded:
+            cal_kwargs["already_calibrated_mm"] = True
         if "rk_poses_path" in cal_sig:
             poses_cand = raw_out / "rk_poses.json"
             cal_kwargs["rk_poses_path"] = poses_cand if poses_cand.is_file() else None
@@ -8708,6 +9036,7 @@ async def _run_reconstruction_pipeline(
             except Exception:
                 pass
     finally:
+        hub.live_hull_manager.evict(session_id)
         if staged_out.exists():
             await asyncio.to_thread(shutil.rmtree, staged_out, True)
 

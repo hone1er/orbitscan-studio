@@ -9,6 +9,10 @@ from backend.recon_engine.contracts import ReconPreset
 
 DEFAULT_PRESET_ID = "cad_precision"
 
+# NOTE: `--cad-fast` (RealityKit `.custom` CustomDetailSpecification) is intentionally
+# gated OFF (`cad_fast=False`) on all curated presets due to an Apple RealityKit `.custom`
+# high-genus topological noise regression observed in metrology benchmarks. Callers may
+# still opt in explicitly via `payload["cad_fast"] = True`.
 _PRESET_LIST: List[ReconPreset] = [
     ReconPreset(
         id="draft_15s",
@@ -19,7 +23,7 @@ _PRESET_LIST: List[ReconPreset] = [
         shots_per_ring=16,
         max_image_dim=1600,
         max_polys=50_000,
-        cad_fast=True,
+        cad_fast=False,
         dual_pass=False,
         default=False,
         est_seconds_hint="~15–25 s",
@@ -33,7 +37,7 @@ _PRESET_LIST: List[ReconPreset] = [
         shots_per_ring=24,
         max_image_dim=2048,
         max_polys=150_000,
-        cad_fast=True,
+        cad_fast=False,
         dual_pass=False,
         default=True,
         est_seconds_hint="~30–60 s",
@@ -61,7 +65,7 @@ _PRESET_LIST: List[ReconPreset] = [
         shots_per_ring=20,
         max_image_dim=2048,
         max_polys=200_000,
-        cad_fast=True,
+        cad_fast=False,
         dual_pass=True,
         default=False,
         est_seconds_hint="~45–90 s / pass",

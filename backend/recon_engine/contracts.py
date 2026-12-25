@@ -52,6 +52,7 @@ class EngineCapabilities:
     cad_fast_supported: bool = False
     export_poses_supported: bool = False
     checkpoint_supported: bool = False
+    hypermesh_metal_supported: bool = False
     raw: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -63,6 +64,7 @@ class EngineCapabilities:
             "cad_fast_supported": bool(self.cad_fast_supported),
             "export_poses_supported": bool(self.export_poses_supported),
             "checkpoint_supported": bool(self.checkpoint_supported),
+            "hypermesh_metal_supported": bool(self.hypermesh_metal_supported),
         }
 
 
@@ -94,6 +96,9 @@ def parse_engine_capabilities(payload: Any, *, ready_fallback: bool = False) -> 
         cad_fast_supported=bool(payload.get("cad_fast_supported") or custom_detail or abi >= 2),
         export_poses_supported=bool(payload.get("export_poses_supported") or abi >= 2),
         checkpoint_supported=bool(payload.get("checkpoint_supported") or abi >= 2),
+        hypermesh_metal_supported=bool(
+            payload.get("hypermesh_metal_supported") or payload.get("hypermesh_supported")
+        ),
         raw=dict(payload),
     )
 

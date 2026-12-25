@@ -12,8 +12,13 @@ from backend.recon_engine.ingest_pipeline import (
     CapturePrestageManager,
     DebouncedSessionWriter,
     get_host_resources,
+    recommended_live_hull_grid_res,
     recommended_prestage_workers,
     stage_frame_for_recon,
+)
+from backend.recon_engine.live_hull import (
+    LiveVisualHullManager,
+    extract_calibrated_pose_for_hull,
 )
 from backend.recon_engine.presets import (
     DEFAULT_PRESET_ID,
@@ -29,6 +34,7 @@ from backend.recon_engine.stream_transport import (
     build_live_mesh_response,
     load_live_mesh_osmb,
     write_live_mesh_osmb,
+    write_live_mesh_osmb_bytes,
 )
 
 __all__ = [
@@ -40,17 +46,21 @@ __all__ = [
     "LIVE_MESH_META_NAME",
     "LiveMeshBroadcaster",
     "LiveMeshMeta",
+    "LiveVisualHullManager",
     "RECON_PRESETS",
     "ReconPreset",
     "ReconTimings",
     "build_live_mesh_response",
+    "extract_calibrated_pose_for_hull",
     "get_host_resources",
     "get_recon_preset",
     "list_recon_presets",
     "load_live_mesh_osmb",
     "parse_engine_capabilities",
+    "recommended_live_hull_grid_res",
     "recommended_prestage_workers",
     "resolve_recon_preset",
     "stage_frame_for_recon",
     "write_live_mesh_osmb",
+    "write_live_mesh_osmb_bytes",
 ]
