@@ -174,6 +174,61 @@ def _apply_pass_b_flip_to_pose(
     return R_a, t_a
 
 
+def _extract_av_calibration_k(
+    frame: Dict[str, Any],
+    width: int,
+    height: int,
+) -> Optional[np.ndarray]:
+    """Extract and rescale native iOS `AVCameraCalibrationData` intrinsics if valid."""
+    sources: List[Dict[str, Any]] = []
+    if isinstance(frame.get("camera_meta"), dict):
+        sources.append(frame["camera_meta"])
+    sources.append(frame)
+
+    for src in sources:
+        raw_k = src.get("calibration_intrinsics")
+        raw_dims = src.get("calibration_ref_dims")
+        if raw_k is None or raw_dims is None:
+            continue
+        try:
+            k_arr = np.asarray(raw_k, dtype=np.float64)
+            if k_arr.size != 9:
+                continue
+            k_mat = k_arr.reshape(3, 3).copy()
+            if not np.all(np.isfinite(k_mat)):
+                continue
+            fx, fy = float(k_mat[0, 0]), float(k_mat[1, 1])
+            cx, cy = float(k_mat[0, 2]), float(k_mat[1, 2])
+            if fx <= 0.0 or fy <= 0.0 or cx < 0.0 or cy < 0.0:
+                continue
+
+            if isinstance(raw_dims, dict):
+                ref_w = float(raw_dims.get("width", 0.0))
+                ref_h = float(raw_dims.get("height", 0.0))
+            else:
+                dims_arr = np.asarray(raw_dims, dtype=np.float64).reshape(-1)
+                if len(dims_arr) != 2:
+                    continue
+                ref_w, ref_h = float(dims_arr[0]), float(dims_arr[1])
+
+            if not (math.isfinite(ref_w) and math.isfinite(ref_h) and ref_w > 0.0 and ref_h > 0.0):
+                continue
+
+            sx = float(width) / ref_w
+            sy = float(height) / ref_h
+            return np.array(
+                [
+                    [fx * sx, 0.0, cx * sx],
+                    [0.0, fy * sy, cy * sy],
+                    [0.0, 0.0, 1.0],
+                ],
+                dtype=np.float64,
+            )
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def _resolve_intrinsics_and_size(
     frame: Dict[str, Any],
     abs_img_path: Path,
@@ -190,14 +245,17 @@ def _resolve_intrinsics_and_size(
     K: Optional[np.ndarray] = None
     if frame.get("K") is not None:
         K_cand = np.asarray(frame["K"], dtype=np.float64)
-        if K_cand.shape == (3, 3) and np.all(np.isfinite(K_cand)):
+        if K_cand.shape == (3, 3) and np.all(np.isfinite(K_cand)) and K_cand[0, 0] > 0.0 and K_cand[1, 1] > 0.0:
             K = K_cand.copy()
+
+    if K is None:
+        K = _extract_av_calibration_k(frame, width, height)
 
     if K is None and isinstance(frame.get("analysis"), dict):
         pose_d = frame["analysis"].get("pose")
         if isinstance(pose_d, dict) and pose_d.get("K") is not None:
             K_cand = np.asarray(pose_d["K"], dtype=np.float64)
-            if K_cand.shape == (3, 3) and np.all(np.isfinite(K_cand)):
+            if K_cand.shape == (3, 3) and np.all(np.isfinite(K_cand)) and K_cand[0, 0] > 0.0 and K_cand[1, 1] > 0.0:
                 K = K_cand.copy()
 
     if K is None and isinstance(lens_profile, dict):

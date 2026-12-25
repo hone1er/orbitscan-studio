@@ -1498,6 +1498,7 @@ def calibrate_and_export_mesh(
     preserve_y_up: bool = False,
     rk_poses_path: Optional[Path] = None,
     frame_aruco_poses: Optional[Dict[str, Dict[str, Any]]] = None,
+    rig_camera_poses_mm: Optional[Dict[str, Dict[str, Any]]] = None,
     export_alt_formats: bool = True,
     already_calibrated_mm: bool = False,
 ) -> Dict:
@@ -1615,16 +1616,27 @@ def calibrate_and_export_mesh(
     debug_ortho_path: Optional[Path] = None
     pose_direct_meta: Optional[Dict[str, Any]] = None
 
-    # Fast Path: Pose-Direct 3D Umeyama Sim(3) from RealityKit Request.poses + 2D ArUco camera centers.
-    # Skips 4K albedo loading & 1600px ortho texture rasterization completely!
+    # Fast Path: Pose-Direct 3D Umeyama Sim(3) from RealityKit Request.poses paired with EITHER:
+    #   (a) 2D ArUco camera centers (when detect_aruco_mat=True; skips 4K albedo + 1600px ortho), OR
+    #   (b) Calibrated bare-platter rig kinematics camera centers (when detect_aruco_mat=False;
+    #       permanently eliminates 400-600 mm uncalibrated RealityKit scale drift without mat cropping!).
     pose_direct_res: Optional[Dict[str, Any]] = None
+    pose_direct_mode: Optional[str] = None
     if detect_aruco_mat and rk_poses_path is not None and frame_aruco_poses:
         pose_direct_res = solve_pose_direct_aruco_sim3(rk_poses_path, frame_aruco_poses, max_rms_mm=2.0)
+        pose_direct_mode = "pose_direct_aruco_sim3"
+    elif (not detect_aruco_mat) and rk_poses_path is not None and rig_camera_poses_mm:
+        pose_direct_res = solve_pose_direct_aruco_sim3(rk_poses_path, rig_camera_poses_mm, max_rms_mm=3.5)
+        pose_direct_mode = "pose_direct_rig_kinematics_sim3"
 
     if pose_direct_res is not None and pose_direct_res.get("calibrated"):
-        mesh = _load_mesh_geometry_only(mesh_file)
-        uv = None
-        albedo_rgb = None
+        if pose_direct_mode == "pose_direct_rig_kinematics_sim3":
+            # Bare-platter scan routes to extract_handheld_foreground_mesh; keep low-res 1024px albedo if present
+            mesh, uv, albedo_rgb = _load_mesh_and_albedo(mesh_file, max_albedo_dim=1024)
+        else:
+            mesh = _load_mesh_geometry_only(mesh_file)
+            uv = None
+            albedo_rgb = None
         verts = np.asarray(mesh.vertices, dtype=np.float64).copy()
         faces = np.asarray(mesh.faces, dtype=np.int64)
 
@@ -1636,10 +1648,10 @@ def calibrate_and_export_mesh(
         verts_mm = (scale_mm_per_unit * (verts @ R_sim3.T)) + t_sim3
 
         calibrated = True
-        calibration_method = "pose_direct_aruco_sim3"
+        calibration_method = str(pose_direct_mode or "pose_direct_aruco_sim3")
         rms_error_mm = float(pose_direct_res["rms_mm"])
         max_error_mm = float(pose_direct_res["max_mm"])
-        markers_found = int(pose_direct_res["inlier_poses"])
+        markers_found = int(pose_direct_res["inlier_poses"]) if detect_aruco_mat else 0
         pose_direct_meta = {
             "matched_poses": int(pose_direct_res["matched_poses"]),
             "inlier_poses": int(pose_direct_res["inlier_poses"]),
@@ -1776,21 +1788,21 @@ def calibrate_and_export_mesh(
         verts_mm[:, :2] = (scale_mm_per_unit * (verts_leveled[:, :2] @ R_xy.T)) + t_xy
         verts_mm[:, 2] = scale_mm_per_unit * verts_leveled[:, 2]
 
-    # Save full calibrated mesh (with mat intact) only for calibrated mat scans when alt formats enabled
+    # Save full calibrated mesh (with mat intact) only for calibrated ArUco mat scans when alt formats enabled
     full_calibrated = mesh.copy()
     full_calibrated.vertices = verts_mm
     full_obj_path: Optional[Path] = None
-    if calibrated and export_alt_formats:
+    if detect_aruco_mat and calibrated and export_alt_formats:
         full_obj_path = output_dir / "calibrated_with_mat.obj"
         full_calibrated.export(full_obj_path)
 
-    # 4. Separate target object from calibration mat OR handheld background surface
+    # 4. Separate target object from calibration mat OR handheld/bare-platter background surface
     handheld_diag: Optional[Dict[str, Any]] = None
-    if not calibrated:
-        # Handheld / no-mat path: NEVER apply blind turntable-radius cropping!
+    if not calibrated or calibration_method == "pose_direct_rig_kinematics_sim3":
+        # Handheld / bare-platter no-mat path: NEVER apply blind ArUco turntable-radius cropping!
         # Run surgical multi-pass RANSAC support-plane removal, salient foreground
         # extraction (centrality + elevation + normal diversity + color contrast),
-        # and guaranteed watertight solid closure.
+        # and guaranteed watertight solid closure while preserving exact calibrated mm scale.
         part_mesh, handheld_diag = extract_handheld_foreground_mesh(
             verts_mm,
             faces,

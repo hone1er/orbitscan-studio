@@ -12,8 +12,10 @@ so stale calibrations are never applied silently.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import cv2
 import numpy as np
@@ -25,6 +27,9 @@ RMS_AMBER_MM = 0.50
 
 _DEFAULT_ZOOM_TOL = 1e-3
 _DEFAULT_FOCUS_TOL = 0.02
+_MAX_RK_POSES_BYTES = 16 * 1024 * 1024  # 16 MiB cap before read_text()
+_MIN_MAT_FREE_POSES = 8
+_MIN_MAT_FREE_AZIMUTH_SPAN_DEG = 90.0
 
 
 def _rodrigues_matrix(axis_unit: np.ndarray, angle_rad: float) -> np.ndarray:
@@ -568,6 +573,402 @@ def predict_camera_pose(
         "camera_center_mm": cam_pos_mm.tolist(),
         "T_mat_to_cam": T_mat_to_cam,
     }
+
+
+def _quat_xyzw_to_rot(q_xyzw: Sequence[float]) -> Optional[np.ndarray]:
+    """Convert unit quaternion `[qx, qy, qz, qw]` to proper 3x3 SO(3) rotation matrix."""
+    arr = np.asarray(q_xyzw, dtype=np.float64).reshape(-1)
+    if len(arr) != 4 or not np.all(np.isfinite(arr)):
+        return None
+    norm = float(np.linalg.norm(arr))
+    if norm <= 1e-8:
+        return None
+    x, y, z, w = (arr / norm).tolist()
+    R = np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
+    return _project_so3(R)
+
+
+def _circular_azimuth_span_deg(angles_deg: Sequence[float]) -> float:
+    """Return minimal circular arc span (degrees in [0, 360]) covered by `angles_deg`."""
+    if len(angles_deg) < 2:
+        return 0.0
+    sorted_a = sorted(float(a) % 360.0 for a in angles_deg)
+    gaps = [sorted_a[i + 1] - sorted_a[i] for i in range(len(sorted_a) - 1)]
+    gaps.append((sorted_a[0] + 360.0) - sorted_a[-1])
+    return max(0.0, 360.0 - max(gaps))
+
+
+def _load_rk_poses_list(
+    rk_poses: Union[Path, str, Dict[str, Any], Sequence[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Safely load RealityKit `--export-poses` payload (symlink-safe, <= 16 MiB)."""
+    raw: Any = rk_poses
+    if isinstance(rk_poses, (Path, str)):
+        p = Path(rk_poses)
+        if p.is_symlink():
+            raise ValueError(f"Refusing symlink for rk_poses: {p.name}")
+        if not p.is_file():
+            raise FileNotFoundError(f"rk_poses file not found: {p}")
+        st = p.stat()
+        if st.st_size > _MAX_RK_POSES_BYTES:
+            raise ValueError(f"rk_poses file exceeds 16 MiB limit ({st.st_size} bytes)")
+        raw = json.loads(p.read_text(encoding="utf-8"))
+
+    if isinstance(raw, dict):
+        poses = raw.get("poses")
+    elif isinstance(raw, (list, tuple)):
+        poses = list(raw)
+    else:
+        poses = None
+
+    if not isinstance(poses, list) or not poses:
+        raise ValueError("rk_poses payload contains no camera poses")
+    return [entry for entry in poses if isinstance(entry, dict)]
+
+
+def _build_rig_pose_lookup(
+    frame_rig_poses: Union[Dict[str, Dict[str, Any]], Sequence[Dict[str, Any]]],
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Build exact, lowercase-basename, and lowercase-stem lookup tables for `(turntable_deg, arm_deg)`."""
+    exact: Dict[str, Dict[str, Any]] = {}
+    base: Dict[str, Dict[str, Any]] = {}
+    stem: Dict[str, Dict[str, Any]] = {}
+
+    def _register(key: str, val: Dict[str, Any]) -> None:
+        if not key:
+            return
+        rp = val.get("rig_pose") if isinstance(val.get("rig_pose"), dict) else val
+        if not isinstance(rp, dict):
+            return
+        exact[key] = rp
+        kp = Path(key)
+        base[kp.name.lower()] = rp
+        stem[kp.stem.lower()] = rp
+
+    if isinstance(frame_rig_poses, dict):
+        for k, v in frame_rig_poses.items():
+            if isinstance(v, dict):
+                _register(str(k), v)
+    elif isinstance(frame_rig_poses, (list, tuple)):
+        for idx, item in enumerate(frame_rig_poses):
+            if not isinstance(item, dict):
+                continue
+            key_str = str(item.get("filename") or item.get("image_path") or item.get("id") or idx)
+            _register(key_str, item)
+            if item.get("id") is not None:
+                _register(str(item["id"]), item)
+    else:
+        raise ValueError("frame_rig_poses must be a dict or sequence of frame dicts")
+
+    return exact, base, stem
+
+
+def _lookup_key_value(
+    lookup: Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]],
+    entry: Dict[str, Any],
+) -> Optional[Any]:
+    exact, base, stem = lookup
+    for raw_k in (entry.get("filename"), entry.get("id")):
+        if raw_k is None:
+            continue
+        ks = str(raw_k)
+        if ks in exact:
+            return exact[ks]
+        kp = Path(ks)
+        if kp.name.lower() in base:
+            return base[kp.name.lower()]
+        if kp.stem.lower() in stem:
+            return stem[kp.stem.lower()]
+    return None
+
+
+def solve_rig_kinematics_from_rk_poses(
+    rk_poses: Union[Path, str, Dict[str, Any], Sequence[Dict[str, Any]]],
+    frame_rig_poses: Union[Dict[str, Dict[str, Any]], Sequence[Dict[str, Any]]],
+    *,
+    scale_mm_per_unit: Optional[float] = None,
+    depth_samples_mm: Optional[Union[Dict[str, float], Sequence[float]]] = None,
+    device_fingerprint: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Mat-free AutoRig self-calibration from RealityKit `--export-poses` + stepper angles.
+
+    Fits the turntable rotation axis and platter origin directly from RealityKit's solved
+    camera poses (enforcing proper SO(3) `det(R) == +1`, `+Z` up toward elevated cameras),
+    resolves metric scale honestly from `scale_mm_per_unit`, `depth_samples_mm`, or unscaled
+    RealityKit meters (never fabricating metric certainty), and runs `solve_rig_kinematics(...)`.
+    """
+    if scale_mm_per_unit is not None:
+        s_val = float(scale_mm_per_unit)
+        if not math.isfinite(s_val) or s_val <= 0.0:
+            raise ValueError(f"scale_mm_per_unit must be finite and > 0, got {scale_mm_per_unit!r}")
+
+    poses_list = _load_rk_poses_list(rk_poses)
+    rig_lookup = _build_rig_pose_lookup(frame_rig_poses)
+
+    # Parse paired finite poses
+    paired: List[Dict[str, Any]] = []
+    for entry in poses_list:
+        rp = _lookup_key_value(rig_lookup, entry)
+        if rp is None:
+            continue
+        pos_raw = entry.get("position")
+        if pos_raw is None and entry.get("transform_4x4") is not None:
+            T_raw = np.asarray(entry["transform_4x4"], dtype=np.float64)
+            if T_raw.shape == (4, 4) and np.all(np.isfinite(T_raw)):
+                pos_raw = T_raw[:3, 3]
+        if pos_raw is None:
+            continue
+        pos = np.asarray(pos_raw, dtype=np.float64).reshape(-1)
+        if len(pos) != 3 or not np.all(np.isfinite(pos)):
+            raise ValueError("Non-finite camera position encountered in rk_poses")
+
+        tt_raw = rp.get("turntable_deg")
+        if tt_raw is None:
+            tt_raw = rp.get("theta_deg")
+        if tt_raw is None:
+            continue
+        arm_raw = rp.get("arm_deg")
+        if arm_raw is None:
+            arm_raw = rp.get("elevation_deg", 0.0)
+        tt_deg = float(tt_raw)
+        arm_deg = float(arm_raw)
+        if not (math.isfinite(tt_deg) and math.isfinite(arm_deg)):
+            raise ValueError("Non-finite turntable_deg or arm_deg in frame_rig_poses")
+
+        R_c2w: Optional[np.ndarray] = None
+        if entry.get("rotation_quat_xyzw") is not None:
+            R_c2w = _quat_xyzw_to_rot(entry["rotation_quat_xyzw"])
+            if R_c2w is None:
+                raise ValueError("Non-finite or zero-norm rotation_quat_xyzw in rk_poses")
+        elif entry.get("R_cam_to_world") is not None:
+            R_cand = np.asarray(entry["R_cam_to_world"], dtype=np.float64)
+            if R_cand.shape != (3, 3) or not np.all(np.isfinite(R_cand)):
+                raise ValueError("Invalid R_cam_to_world in rk_poses")
+            R_c2w = _project_so3(R_cand)
+        elif entry.get("transform_4x4") is not None:
+            T_raw = np.asarray(entry["transform_4x4"], dtype=np.float64)
+            if T_raw.shape == (4, 4) and np.all(np.isfinite(T_raw)):
+                R_c2w = _project_so3(T_raw[:3, :3])
+
+        paired.append({
+            "entry": entry,
+            "filename": str(entry.get("filename") or entry.get("id") or ""),
+            "pos_rk": pos,
+            "R_c2w_raw": R_c2w,
+            "turntable_deg": tt_deg,
+            "arm_deg": arm_deg,
+        })
+
+    if len(paired) < _MIN_MAT_FREE_POSES:
+        raise ValueError(
+            f"Mat-free rig self-calibration requires at least {_MIN_MAT_FREE_POSES} paired finite poses (got {len(paired)})."
+        )
+
+    az_span_deg = _circular_azimuth_span_deg([p["turntable_deg"] for p in paired])
+    if az_span_deg < _MIN_MAT_FREE_AZIMUTH_SPAN_DEG:
+        raise ValueError(
+            f"Insufficient turntable azimuth span for mat-free calibration: {az_span_deg:.1f} deg < {_MIN_MAT_FREE_AZIMUTH_SPAN_DEG:.0f} deg."
+        )
+
+    pts_rk = np.vstack([p["pos_rk"] for p in paired])  # (N, 3)
+    pts_spread = float(np.max(np.linalg.norm(pts_rk - pts_rk.mean(axis=0), axis=1)))
+    if not math.isfinite(pts_spread) or pts_spread < 1e-6:
+        raise ValueError("Degenerate camera trajectory: all RK camera positions are coincident.")
+
+    # 1. Fit turntable axis normal via weighted SVD over elevation rings
+    ring_bins: Dict[int, List[int]] = {}
+    for idx, item in enumerate(paired):
+        ring_bins.setdefault(int(round(item["arm_deg"] * 10.0)), []).append(idx)
+
+    normal_accum = np.zeros(3, dtype=np.float64)
+    for idxs in ring_bins.values():
+        if len(idxs) >= 3:
+            rp_pts = pts_rk[idxs]
+            _, _, Vt = np.linalg.svd(rp_pts - rp_pts.mean(axis=0), full_matrices=False)
+            n_vec = Vt[-1]
+            # Orient consistently against accumulator (or RK +Y up)
+            ref = normal_accum if float(np.linalg.norm(normal_accum)) > 1e-8 else np.array([0.0, 1.0, 0.0])
+            if float(np.dot(n_vec, ref)) < 0.0:
+                n_vec = -n_vec
+            normal_accum += n_vec * float(len(idxs))
+
+    if float(np.linalg.norm(normal_accum)) < 1e-8:
+        _, _, Vt_all = np.linalg.svd(pts_rk - pts_rk.mean(axis=0), full_matrices=False)
+        axis_rk = Vt_all[-1]
+    else:
+        axis_rk = normal_accum / float(np.linalg.norm(normal_accum))
+
+    # Enforce +Z up toward elevated cameras
+    sorted_ring_keys = sorted(ring_bins.keys())
+    if len(sorted_ring_keys) >= 2:
+        low_proj = float(np.mean(pts_rk[ring_bins[sorted_ring_keys[0]]] @ axis_rk))
+        high_proj = float(np.mean(pts_rk[ring_bins[sorted_ring_keys[-1]]] @ axis_rk))
+        if high_proj < low_proj:
+            axis_rk = -axis_rk
+    else:
+        # Single elevation ring: align with RealityKit gravity +Y (fallback +Z)
+        if abs(axis_rk[1]) >= abs(axis_rk[2]):
+            if axis_rk[1] < 0.0:
+                axis_rk = -axis_rk
+        elif axis_rk[2] < 0.0:
+            axis_rk = -axis_rk
+
+    # Build proper SO(3) rotation R_rk_to_mat with rows [e1, e2, axis_rk] (det == +1)
+    e1_rk, e2_rk, axis_rk = _orthonormal_basis_from_z(axis_rk)
+    R_rk_to_mat = _project_so3(np.vstack([e1_rk, e2_rk, axis_rk]))
+    axis_rk = R_rk_to_mat[2]
+
+    # Fit 2D circle center in the turntable plane to anchor platter XY origin
+    c2d_accum = np.zeros(2, dtype=np.float64)
+    c2d_w = 0.0
+    ring_radii: List[float] = []
+    for idxs in ring_bins.values():
+        if len(idxs) >= 3:
+            rp_pts = pts_rk[idxs]
+            p2d = np.column_stack([rp_pts @ R_rk_to_mat[0], rp_pts @ R_rk_to_mat[1]])
+            c2d, rad = _fit_circle_2d(p2d)
+            c2d_accum += c2d * float(len(idxs))
+            c2d_w += float(len(idxs))
+            ring_radii.append(rad)
+    if c2d_w > 0.0:
+        c2d_mean = c2d_accum / c2d_w
+    else:
+        p2d_all = np.column_stack([pts_rk @ R_rk_to_mat[0], pts_rk @ R_rk_to_mat[1]])
+        c2d_mean, rad_all = _fit_circle_2d(p2d_all)
+        ring_radii.append(rad_all)
+
+    axis_xy_rk = c2d_mean[0] * R_rk_to_mat[0] + c2d_mean[1] * R_rk_to_mat[1]
+
+    # Convert RealityKit/OpenGL camera rotations (-Z forward) to OpenCV (+Z forward) if needed
+    mean_cam_center_rk = pts_rk.mean(axis=0)
+    z_dots: List[float] = []
+    for item in paired:
+        R_raw = item["R_c2w_raw"]
+        if R_raw is not None:
+            to_center = mean_cam_center_rk - item["pos_rk"]
+            z_dots.append(float(np.dot(R_raw[:, 2], to_center)))
+    is_opengl_cam = bool(z_dots and float(np.mean(z_dots)) < 0.0)
+    gl_to_cv = np.diag([1.0, -1.0, -1.0])
+
+    # Estimate platter Z origin along axis_rk (intersection of optical rays or elevation trigonometry)
+    ray_z_votes: List[float] = []
+    for item in paired:
+        R_raw = item["R_c2w_raw"]
+        if R_raw is not None:
+            R_cv = _project_so3(R_raw @ gl_to_cv) if is_opengl_cam else R_raw
+            item["R_cv_to_rk"] = R_cv
+            fwd = R_cv[:, 2]
+            # Closest point on turntable axis line (axis_xy_rk + s * axis_rk) to ray (pos_rk + t * fwd)
+            d_vec = item["pos_rk"] - axis_xy_rk
+            b_dot = float(np.dot(fwd, axis_rk))
+            denom = 1.0 - b_dot * b_dot
+            if denom > 1e-4:
+                s_axis = (float(np.dot(d_vec, axis_rk)) - b_dot * float(np.dot(d_vec, fwd))) / denom
+                t_ray = (b_dot * float(np.dot(d_vec, axis_rk)) - float(np.dot(d_vec, fwd))) / denom
+                if t_ray > 0.0 and math.isfinite(s_axis):
+                    ray_z_votes.append(s_axis)
+        else:
+            item["R_cv_to_rk"] = None
+
+    cam_z_projs = pts_rk @ axis_rk
+    min_cam_z = float(np.min(cam_z_projs))
+    if ray_z_votes:
+        platter_z_rk = float(np.median(ray_z_votes))
+        # Ensure platter Z stays below all cameras
+        if platter_z_rk >= min_cam_z - 1e-4:
+            platter_z_rk = min_cam_z - max(float(np.median(ring_radii)) * 0.25, 1e-3)
+    else:
+        min_arm_deg = max(5.0, min(80.0, float(sorted_ring_keys[0]) / 10.0))
+        platter_z_rk = min_cam_z - max(float(np.median(ring_radii)) * math.tan(math.radians(min_arm_deg)), 1e-3)
+
+    origin_rk = axis_xy_rk + platter_z_rk * axis_rk
+
+    # 2. Resolve metric scale honestly (explicit > LiDAR depth > unscaled RK nominal meters)
+    scale_source = "unscaled_rk"
+    resolved_scale = 1000.0
+    if scale_mm_per_unit is not None:
+        resolved_scale = float(scale_mm_per_unit)
+        scale_source = "explicit_scale"
+    elif depth_samples_mm is not None:
+        ratios: List[float] = []
+        if isinstance(depth_samples_mm, dict):
+            d_exact: Dict[str, float] = {}
+            d_base: Dict[str, float] = {}
+            d_stem: Dict[str, float] = {}
+            for dk, dv in depth_samples_mm.items():
+                raw_d = dv.get("depth_mm") if isinstance(dv, dict) else dv
+                df = _to_finite_float(raw_d)
+                if df is None or not (10.0 <= df <= 10_000.0):
+                    continue
+                d_exact[str(dk)] = df
+                dp = Path(str(dk))
+                d_base[dp.name.lower()] = df
+                d_stem[dp.stem.lower()] = df
+            d_lookup = (d_exact, d_base, d_stem)
+            for item in paired:
+                dm = _lookup_key_value(d_lookup, item["entry"])
+                if dm is None:
+                    continue
+                d_rk = float(np.linalg.norm(item["pos_rk"] - origin_rk))
+                if d_rk > 1e-6:
+                    ratios.append(float(dm) / d_rk)
+        elif isinstance(depth_samples_mm, (list, tuple)):
+            for item, dv in zip(paired, depth_samples_mm, strict=False):
+                raw_d = dv.get("depth_mm") if isinstance(dv, dict) else dv
+                df = _to_finite_float(raw_d)
+                if df is None or not (10.0 <= df <= 10_000.0):
+                    continue
+                d_rk = float(np.linalg.norm(item["pos_rk"] - origin_rk))
+                if d_rk > 1e-6:
+                    ratios.append(float(df) / d_rk)
+
+        if len(ratios) >= 3:
+            med_ratio = float(np.median(ratios))
+            if math.isfinite(med_ratio) and med_ratio > 0.0:
+                resolved_scale = med_ratio
+                scale_source = "lidar_depth"
+
+    # 3. Convert to platter-aligned millimeter T_mat_to_cam observations and run solve_rig_kinematics
+    obs_list: List[Dict[str, Any]] = []
+    for item in paired:
+        cam_pos_mm = resolved_scale * (R_rk_to_mat @ (item["pos_rk"] - origin_rk))
+        R_cv = item.get("R_cv_to_rk")
+        if R_cv is not None:
+            R_c2m = _project_so3(R_rk_to_mat @ R_cv)
+            R_m2c = R_c2m.T
+            t_m2c = -(R_m2c @ cam_pos_mm)
+            T = np.eye(4, dtype=np.float64)
+            T[:3, :3] = R_m2c
+            T[:3, 3] = t_m2c
+            obs_list.append({
+                "turntable_deg": item["turntable_deg"],
+                "arm_deg": item["arm_deg"],
+                "T_mat_to_cam": T.tolist(),
+            })
+        else:
+            obs_list.append({
+                "turntable_deg": item["turntable_deg"],
+                "arm_deg": item["arm_deg"],
+                "camera_center_mm": cam_pos_mm.tolist(),
+            })
+
+    cal = solve_rig_kinematics(obs_list, device_fingerprint=device_fingerprint)
+    cal["calibration_source"] = "mat_free_rk_poses"
+    cal["scale_source"] = scale_source
+    cal["scale_mm_per_unit"] = round(float(resolved_scale), 6)
+    cal["reprojection_rms_mm"] = cal["rms_mm"]
+    cal["rk_pose_count"] = len(obs_list)
+    cal["azimuth_span_deg"] = round(float(az_span_deg), 2)
+    cal["R_rk_to_mat"] = [[round(float(x), 7) for x in row] for row in R_rk_to_mat.tolist()]
+    cal["origin_rk"] = [round(float(x), 6) for x in origin_rk.tolist()]
+    return cal
 
 
 def _norm_str(val: Any) -> Optional[str]:
