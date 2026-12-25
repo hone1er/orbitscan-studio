@@ -27,6 +27,10 @@ struct EngineOptions {
     var checkpointDir: URL? = nil
     var exportPosesPath: URL? = nil
     var precomputedMasksDir: URL? = nil
+    var engine: String = "realitykit"
+    var posesJsonPath: URL? = nil
+    var voxelSizeMm: Double? = nil
+    var liveMeshOutPath: URL? = nil
     var checkOnly: Bool = false
 }
 
@@ -88,6 +92,10 @@ func parseArgs() -> EngineOptions? {
     var checkpointPath: String?
     var exportPosesPath: String?
     var precomputedMasksPath: String?
+    var engineStr = "realitykit"
+    var posesJsonStr: String?
+    var voxelSizeMm: Double? = nil
+    var liveMeshOutStr: String?
 
     var i = 0
     while i < args.count {
@@ -146,6 +154,19 @@ func parseArgs() -> EngineOptions? {
             if i + 1 < args.count { exportPosesPath = args[i + 1]; i += 1 }
         case "--precomputed-masks-dir":
             if i + 1 < args.count { precomputedMasksPath = args[i + 1]; i += 1 }
+        case "--engine":
+            if i + 1 < args.count { engineStr = args[i + 1].lowercased(); i += 1 }
+        case "--poses-json":
+            if i + 1 < args.count { posesJsonStr = args[i + 1]; i += 1 }
+        case "--voxel-size-mm":
+            if i + 1 < args.count {
+                if let val = Double(args[i + 1]), val.isFinite {
+                    voxelSizeMm = max(0.15, min(1.0, val))
+                }
+                i += 1
+            }
+        case "--live-mesh-out":
+            if i + 1 < args.count { liveMeshOutStr = args[i + 1]; i += 1 }
         default:
             break
         }
@@ -155,7 +176,15 @@ func parseArgs() -> EngineOptions? {
     guard let inP = inputPath, let outP = outputPath else {
         emitJSON([
             "event": "error",
-            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032] [--cad-fast|--no-textures] [--max-polys 350000] [--checkpoint-dir <dir>] [--export-poses <file.json>] [--precomputed-masks-dir <dir>]"
+            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--engine realitykit|hypermesh] [--poses-json <rig_poses.json>] [--voxel-size-mm 0.25] [--live-mesh-out <preview.osmb>] [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032] [--cad-fast|--no-textures] [--max-polys 350000] [--checkpoint-dir <dir>] [--export-poses <file.json>] [--precomputed-masks-dir <dir>]"
+        ])
+        return nil
+    }
+
+    guard engineStr == "realitykit" || engineStr == "hypermesh" else {
+        emitJSON([
+            "event": "error",
+            "message": "Unsupported --engine '\(engineStr)' (expected 'realitykit' or 'hypermesh')"
         ])
         return nil
     }
@@ -177,6 +206,8 @@ func parseArgs() -> EngineOptions? {
     let precomputedMasksDir = precomputedMasksPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
     let checkpointDir = checkpointPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
     let exportPosesURL = exportPosesPath.map { URL(fileURLWithPath: $0) }
+    let posesJsonURL = posesJsonStr.map { URL(fileURLWithPath: $0) }
+    let liveMeshOutURL = liveMeshOutStr.map { URL(fileURLWithPath: $0) }
 
     return EngineOptions(
         inputDir: URL(fileURLWithPath: inP, isDirectory: true),
@@ -194,7 +225,11 @@ func parseArgs() -> EngineOptions? {
         maxPolys: maxPolys,
         checkpointDir: checkpointDir,
         exportPosesPath: exportPosesURL,
-        precomputedMasksDir: precomputedMasksDir
+        precomputedMasksDir: precomputedMasksDir,
+        engine: engineStr,
+        posesJsonPath: posesJsonURL,
+        voxelSizeMm: voxelSizeMm,
+        liveMeshOutPath: liveMeshOutURL
     )
 }
 
@@ -338,6 +373,7 @@ struct OrbitScanEngineMain {
                 "vision_masking_supported": visionSupported,
                 "custom_detail_supported": customDetailSupported,
                 "metal_supported": metalDevice != nil,
+                "hypermesh_metal_supported": metalDevice != nil,
                 "metal_device": metalDevice?.name ?? "",
                 "recommended_workers": workers,
                 "thermal_state": thermalStateName(thermal),
@@ -345,14 +381,6 @@ struct OrbitScanEngineMain {
                 "platform": "macOS Apple Silicon RealityKit"
             ])
             exit(supported ? 0 : 1)
-        }
-
-        guard PhotogrammetrySession.isSupported else {
-            emitJSON([
-                "event": "error",
-                "message": "RealityKit PhotogrammetrySession is not supported on this hardware."
-            ])
-            exit(1)
         }
 
         // Reject symlinked CLI directories and output targets before touching the filesystem
@@ -370,10 +398,45 @@ struct OrbitScanEngineMain {
             cliPathChecks.append(("--export-poses", posesURL))
             cliPathChecks.append(("--export-poses parent directory", posesURL.deletingLastPathComponent()))
         }
+        if let posesJsonURL = opts.posesJsonPath {
+            cliPathChecks.append(("--poses-json", posesJsonURL))
+            cliPathChecks.append(("--poses-json parent directory", posesJsonURL.deletingLastPathComponent()))
+        }
+        if let liveOutURL = opts.liveMeshOutPath {
+            cliPathChecks.append(("--live-mesh-out", liveOutURL))
+            cliPathChecks.append(("--live-mesh-out parent directory", liveOutURL.deletingLastPathComponent()))
+        }
         for (flag, url) in cliPathChecks where isSymlink(url) {
             emitJSON([
                 "event": "error",
                 "message": "Refusing symlinked path for \(flag): \(url.path)"
+            ])
+            exit(1)
+        }
+
+        if opts.engine == "hypermesh" {
+            guard let posesJsonURL = opts.posesJsonPath else {
+                emitJSON([
+                    "event": "error",
+                    "engine": "hypermesh",
+                    "message": "--engine hypermesh requires --poses-json <rig_poses.json>"
+                ])
+                exit(2)
+            }
+            let rc = runHyperMeshPipeline(opts: HyperMeshOptions(
+                inputDir: opts.inputDir,
+                outputDir: opts.outputDir,
+                posesJsonURL: posesJsonURL,
+                cliVoxelSizeMm: opts.voxelSizeMm,
+                liveMeshOutURL: opts.liveMeshOutPath
+            ))
+            exit(rc)
+        }
+
+        guard PhotogrammetrySession.isSupported else {
+            emitJSON([
+                "event": "error",
+                "message": "RealityKit PhotogrammetrySession is not supported on this hardware."
             ])
             exit(1)
         }

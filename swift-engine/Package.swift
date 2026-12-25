@@ -13,7 +13,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "OrbitScanEngine",
-            path: "Sources/OrbitScanEngine"
+            path: "Sources/OrbitScanEngine",
+            exclude: ["Shaders"]
         )
     ]
 )
