@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Modular reconstruction engine package for OrbitScan Studio (Project HyperMesh)."""
+
+from backend.recon_engine.contracts import (
+    EngineCapabilities,
+    LiveMeshMeta,
+    ReconPreset,
+    ReconTimings,
+    parse_engine_capabilities,
+)
+from backend.recon_engine.ingest_pipeline import (
+    CapturePrestageManager,
+    DebouncedSessionWriter,
+    get_host_resources,
+    recommended_prestage_workers,
+    stage_frame_for_recon,
+)
+from backend.recon_engine.presets import (
+    DEFAULT_PRESET_ID,
+    RECON_PRESETS,
+    get_recon_preset,
+    list_recon_presets,
+    resolve_recon_preset,
+)
+from backend.recon_engine.stream_transport import (
+    LIVE_MESH_GZ_NAME,
+    LIVE_MESH_META_NAME,
+    LiveMeshBroadcaster,
+    build_live_mesh_response,
+    load_live_mesh_osmb,
+    write_live_mesh_osmb,
+)
+
+__all__ = [
+    "CapturePrestageManager",
+    "DEFAULT_PRESET_ID",
+    "DebouncedSessionWriter",
+    "EngineCapabilities",
+    "LIVE_MESH_GZ_NAME",
+    "LIVE_MESH_META_NAME",
+    "LiveMeshBroadcaster",
+    "LiveMeshMeta",
+    "RECON_PRESETS",
+    "ReconPreset",
+    "ReconTimings",
+    "build_live_mesh_response",
+    "get_host_resources",
+    "get_recon_preset",
+    "list_recon_presets",
+    "load_live_mesh_osmb",
+    "parse_engine_capabilities",
+    "recommended_prestage_workers",
+    "resolve_recon_preset",
+    "stage_frame_for_recon",
+    "write_live_mesh_osmb",
+]

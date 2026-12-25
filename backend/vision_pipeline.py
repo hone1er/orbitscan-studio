@@ -211,6 +211,7 @@ def detect_mat_pose(
     max_detect_dim: int = 1600,
     orig_size: Optional[Tuple[int, int]] = None,
     gray: Optional[np.ndarray] = None,
+    enable_clahe_fallback: bool = True,
 ) -> Dict:
     """Detect perimeter ArUco markers and solve exact 6-DoF camera pose relative to the mat (in mm).
 
@@ -242,7 +243,8 @@ def detect_mat_pose(
     corners, ids, _ = detector.detectMarkers(gray)
 
     # Shadow / uneven lighting fallback: run CLAHE local contrast enhancement if few markers found
-    if ids is None or len(ids) < 6:
+    # Skipped when enable_clahe_fallback=False (e.g. confirmed handheld no-mat session) to avoid wasted 2nd pass.
+    if enable_clahe_fallback and (ids is None or len(ids) < 6):
         gray_eq = _get_clahe().apply(gray)
         c_eq, ids_eq, _ = detector.detectMarkers(gray_eq)
         if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
@@ -359,6 +361,7 @@ def analyze_frame(
     printer_scale_factor: float = 1.0,
     thumb_path: Optional[Path] = None,
     thumb_max_dim: int = 420,
+    enable_clahe_fallback: bool = True,
 ) -> Dict:
     """Run full optical quality check, ArUco pose lock, and optional single-pass thumbnail save.
 
@@ -391,6 +394,7 @@ def analyze_frame(
         printer_scale_factor=printer_scale_factor,
         orig_size=(orig_w, orig_h),
         gray=work_gray,
+        enable_clahe_fallback=enable_clahe_fallback,
     )
 
     if thumb_path is not None:

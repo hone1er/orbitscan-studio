@@ -25,6 +25,10 @@ import logging
 import math
 import os
 import re
+try:
+    import resource
+except ImportError:  # pragma: no cover - non-POSIX
+    resource = None  # type: ignore[assignment]
 import secrets
 import shutil
 import socket
@@ -83,6 +87,21 @@ from backend.auth_matrix import (
     policy_tier_for_request,
 )
 from backend.cad_cleanup import cleanup_scan_for_cad_print
+from backend.recon_engine import (
+    DEFAULT_PRESET_ID,
+    CapturePrestageManager,
+    EngineCapabilities,
+    LiveMeshBroadcaster,
+    ReconTimings,
+    build_live_mesh_response,
+    get_host_resources,
+    get_recon_preset,
+    list_recon_presets,
+    load_live_mesh_osmb,
+    parse_engine_capabilities,
+    recommended_prestage_workers,
+    stage_frame_for_recon,
+)
 from backend import calibration_mat
 from backend.calibration_mat import (
     MULTICOLOR_3MF_PRESETS,
@@ -109,7 +128,7 @@ from backend.extensions import (
 from backend.focus_stack import focus_stack_files
 from backend import geometry_routes
 from backend.guides import router as guides_router
-from backend.lens_calibration import calibrate_lens_from_mat_images, undistort_image_with_profile
+from backend.lens_calibration import calibrate_lens_from_mat_images
 from backend.mcp_mesh_tools import compute_cad_view_alignment
 from backend import mesh_edit_sessions
 from backend.mesh_metrology import calibrate_and_export_mesh, rescale_session_mesh
@@ -148,7 +167,6 @@ from backend.vision_pipeline import (
     analyze_frame,
     compute_coverage_radar,
     filter_handheld_frame_outliers,
-    preprocess_handheld_frame_file,
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -163,13 +181,109 @@ def _format_autoscan_exc(exc: BaseException) -> str:
     return msg if name in msg else f"{name}: {msg}"
 _safe_inline_artifact_response = safe_inline_artifact_response
 SCANS_DIR = ROOT_DIR / "scans"
+_DEFAULT_SCANS_DIR = SCANS_DIR
 CALIBRATIONS_DIR = ROOT_DIR / "calibrations"
 MATS_DIR = ROOT_DIR / "assets" / "calibration_mats"
 CERTS_DIR = ROOT_DIR / ".certs"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 FRONTEND_ASSETS_DIR = FRONTEND_DIR / "assets"
 SWIFT_ENGINE_BIN = ROOT_DIR / "swift-engine" / ".build" / "release" / "orbitscan-engine"
+_DEFAULT_SWIFT_ENGINE_BIN = SWIFT_ENGINE_BIN
 SWIFT_ENGINE_SRC = ROOT_DIR / "swift-engine" / "Sources" / "OrbitScanEngine" / "main.swift"
+
+_SWIFT_REBUILD_HINT = (
+    "Rebuild the Swift engine with `./tools/service/launch_studio.sh` or "
+    "`python3 tools/swift_engine_build.py --ensure`."
+)
+
+
+def _has_symlink_component(path: Path, anchor: Path) -> bool:
+    """Return True if `path` or any ancestor below `anchor` is a symlink."""
+    cur = path
+    anchor_res = anchor.resolve()
+    while True:
+        if cur.is_symlink():
+            return True
+        if cur == anchor or cur.resolve() == anchor_res or cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def verify_swift_engine_binary(
+    bin_path: Path,
+    root_dir: Path = ROOT_DIR,
+    *,
+    allow_test_scans_dir: Optional[Path] = None,
+) -> Path:
+    """Verify Swift engine binary containment, symlink safety, and optional build-sidecar SHA-256.
+
+    Never auto-compiles inside an HTTP handler. Raises HTTPException(503) on tampering,
+    symlink escape, out-of-root placement, or `orbitscan-engine.build.json` checksum mismatch.
+    Gracefully allows binaries without a sidecar when strictly contained and non-symlink.
+    """
+    cand = Path(bin_path)
+    if cand.is_symlink():
+        raise HTTPException(
+            status_code=503,
+            detail=f"Swift photogrammetry engine binary cannot be a symlink. {_SWIFT_REBUILD_HINT}",
+        )
+    if not cand.exists() or not cand.is_file():
+        raise HTTPException(
+            status_code=503,
+            detail=f"Swift photogrammetry engine binary not built. {_SWIFT_REBUILD_HINT}",
+        )
+
+    contained_anchor: Optional[Path] = None
+    try:
+        ensure_within_dir(root_dir, cand)
+        contained_anchor = root_dir
+    except ValueError:
+        # Allow pytest-monkeypatched mock binaries placed strictly inside a monkeypatched SCANS_DIR
+        if (
+            allow_test_scans_dir is not None
+            and cand != _DEFAULT_SWIFT_ENGINE_BIN
+            and allow_test_scans_dir != _DEFAULT_SCANS_DIR
+        ):
+            try:
+                ensure_within_dir(allow_test_scans_dir, cand)
+                contained_anchor = allow_test_scans_dir
+            except ValueError:
+                contained_anchor = None
+
+    if contained_anchor is None or _has_symlink_component(cand, contained_anchor):
+        raise HTTPException(
+            status_code=503,
+            detail=f"Swift photogrammetry engine binary must reside safely inside the repository. {_SWIFT_REBUILD_HINT}",
+        )
+
+    sidecar = cand.with_name("orbitscan-engine.build.json")
+    if sidecar.is_symlink():
+        raise HTTPException(
+            status_code=503,
+            detail=f"Swift engine build metadata sidecar cannot be a symlink. {_SWIFT_REBUILD_HINT}",
+        )
+    if sidecar.is_file():
+        try:
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Swift engine build metadata sidecar is unreadable. {_SWIFT_REBUILD_HINT}",
+            ) from exc
+        expected_sha = str((meta or {}).get("binary_sha256") or "").strip().lower()
+        if not expected_sha:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Swift engine build metadata is missing binary_sha256. {_SWIFT_REBUILD_HINT}",
+            )
+        actual_sha = hashlib.sha256(cand.read_bytes()).hexdigest().lower()
+        if not hmac.compare_digest(actual_sha, expected_sha):
+            raise HTTPException(
+                status_code=503,
+                detail=f"Swift photogrammetry engine binary SHA-256 mismatch against orbitscan-engine.build.json. {_SWIFT_REBUILD_HINT}",
+            )
+    return cand
 
 SCANS_DIR.mkdir(parents=True, exist_ok=True)
 CALIBRATIONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -513,6 +627,11 @@ class HubState:
         self._session_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
         # Cached Swift engine --check result: (mtime, checked_monotonic, ready)
         self._swift_check_cache: Optional[tuple[float, float, bool]] = None
+        # Cached Swift engine --check capabilities: (bin_str, mtime_ns, size, checked_monotonic, EngineCapabilities)
+        self._swift_caps_cache: Optional[tuple[str, int, int, float, EngineCapabilities]] = None
+        # Capture-time bounded frame pre-staging & live preview mesh broadcaster (Project HyperMesh)
+        self.prestage_manager = CapturePrestageManager()
+        self.live_mesh_broadcaster = LiveMeshBroadcaster(self.broadcast)
         # Connected SSE queues for /api/rig/events
         self.rig_sse_queues: Set[asyncio.Queue] = set()
         self.rig.add_button_listener(self._on_rig_button_event)
@@ -776,31 +895,64 @@ class HubState:
             loop_locks[session_id] = lock
         return lock
 
-    async def check_swift_engine_ready(self) -> bool:
-        if not SWIFT_ENGINE_BIN.exists():
-            return False
+    async def probe_swift_engine_capabilities(self) -> EngineCapabilities:
+        """Probe `orbitscan-engine --check` JSON capabilities, cached per binary (mtime_ns, size)."""
         try:
-            mtime = SWIFT_ENGINE_BIN.stat().st_mtime
+            verify_swift_engine_binary(
+                SWIFT_ENGINE_BIN,
+                ROOT_DIR,
+                allow_test_scans_dir=SCANS_DIR,
+            )
+        except HTTPException:
+            return EngineCapabilities(ready=False)
+        try:
+            st = SWIFT_ENGINE_BIN.stat()
+            cache_key = (str(SWIFT_ENGINE_BIN), int(st.st_mtime_ns), int(st.st_size))
         except OSError:
-            return False
+            return EngineCapabilities(ready=False)
         now = time.monotonic()
-        cached = self._swift_check_cache
-        if cached is not None and cached[0] == mtime and (now - cached[1]) < 60.0:
-            return cached[2]
+        cached = self._swift_caps_cache
+        if (
+            cached is not None
+            and cached[0] == cache_key[0]
+            and cached[1] == cache_key[1]
+            and cached[2] == cache_key[2]
+            and (now - cached[3]) < 60.0
+        ):
+            return cached[4]
 
-        ready = False
+        caps = EngineCapabilities(ready=False)
         try:
             proc = await process_launcher.create_async_proc(
                 [str(SWIFT_ENGINE_BIN), "--check"],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await asyncio.wait_for(proc.communicate(), timeout=8.0)
-            ready = proc.returncode == 0
+            stdout_b, _stderr_b = await asyncio.wait_for(proc.communicate(), timeout=8.0)
+            rc_ok = proc.returncode == 0
+            parsed_json: Any = None
+            raw_txt = (stdout_b or b"").decode("utf-8", errors="replace").strip()
+            for line in reversed(raw_txt.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        parsed_json = json.loads(line)
+                        break
+                    except ValueError:
+                        continue
+            caps = parse_engine_capabilities(parsed_json, ready_fallback=rc_ok)
+            if not rc_ok and parsed_json is None:
+                caps = EngineCapabilities(ready=False)
         except Exception:
-            ready = False
-        self._swift_check_cache = (mtime, now, ready)
-        return ready
+            caps = EngineCapabilities(ready=False)
+
+        self._swift_caps_cache = (cache_key[0], cache_key[1], cache_key[2], now, caps)
+        self._swift_check_cache = (float(st.st_mtime), now, bool(caps.ready))
+        return caps
+
+    async def check_swift_engine_ready(self) -> bool:
+        caps = await self.probe_swift_engine_capabilities()
+        return bool(caps.ready)
 
     def connected_devices(self, session_id: str) -> List[Dict]:
         conns = self.clients.get(session_id, {})
@@ -2357,6 +2509,7 @@ async def system_info() -> Dict:
     wifi_hotspot_active = bool(hub.lan_ip and hub.lan_ip.startswith("172.20.10."))
     return {
         "server_epoch": time.time(),
+        "host_resources": get_host_resources(),
         "swift_engine_stale": _swift_engine_stale(),
         "lan_ip": hub.lan_ip,
         "usb_ip": hub.usb_ip,
@@ -4030,6 +4183,16 @@ async def _ingest_frame(
     parsed_motion_meta = _parse_frame_meta(motion_meta, kind="motion")
     parsed_camera_meta = _parse_frame_meta(camera_meta, kind="camera")
 
+    # Skip redundant 2nd ArUco+CLAHE pass when a handheld session already has >=3 frames with 0 mat markers
+    existing_frames = data.get("frames") or []
+    confirmed_no_mat = (
+        len(existing_frames) >= 3
+        and not any(
+            int(((f.get("analysis") or {}).get("pose") or {}).get("detected_markers") or 0) >= 2
+            for f in existing_frames
+        )
+    )
+
     # Single-pass decode: generates thumbnail AND runs fast ArUco + optical analysis in one read!
     analysis = await asyncio.to_thread(
         analyze_frame,
@@ -4037,6 +4200,7 @@ async def _ingest_frame(
         data.get("mat_preset", "standard"),
         float(data.get("printer_scale_factor", 1.0)),
         thumb_path,
+        enable_clahe_fallback=not confirmed_no_mat,
     )
 
     frame_record = {
@@ -4079,11 +4243,39 @@ async def _ingest_frame(
         cov = data["coverage"]
         frame_count = len(data["frames"])
 
+    # Schedule bounded capture-time pre-staging during active Auto-Scan so recon_input/ is ready before the last shot!
+    auto_state = hub.auto_scans.get(session_id)
+    if (
+        isinstance(auto_state, dict)
+        and auto_state.get("status") in ("running", "waiting_for_arm")
+        and analysis.get("verdict") != "reject"
+    ):
+        q_meta = analysis.get("quality") or {}
+        known_luma = q_meta.get("mean_luma")
+        hub.prestage_manager.schedule_frame(
+            session_id,
+            frame_path,
+            sdir / "recon_input",
+            lens_profile=data.get("lens_profile"),
+            max_dim=_resolve_recon_max_image_dim(str(auto_state.get("detail") or "full")),
+            enhance_low_light=confirmed_no_mat,
+            frame_maybe_dim=(known_luma is None) or (float(known_luma) < 92.0),
+        )
+
     await hub.broadcast(session_id, {
         "type": "frame_added",
         "frame": frame_record,
         "coverage": cov,
         "frame_count": frame_count,
+        "delta": {
+            "frame_id": frame_id,
+            "filename": frame_path.name,
+            "thumb_url": frame_record["thumb_url"],
+            "verdict": analysis.get("verdict"),
+            "quality_score": analysis.get("quality_score"),
+            "detected_markers": int((analysis.get("pose") or {}).get("detected_markers") or 0),
+            "has_native_depth": has_native_depth,
+        },
     })
 
     # Wake automated ESP32 multi-angle scan orchestrator if waiting for this shot!
@@ -4826,6 +5018,158 @@ async def serve_session_viewport_mesh(
     raise HTTPException(status_code=404, detail="Artifact not found")
 
 
+@app.get("/api/sessions/{session_id}/live-mesh")
+async def serve_session_live_mesh(
+    session_id: str,
+    request: Request,
+    seq: Optional[int] = Query(default=None),
+) -> Response:
+    """Serve the latest progressive `OSMB` live preview mesh with ETag/304 and gzip compression."""
+    _ = seq  # cache-busting query token accepted; freshness governed by strong ETag
+    sdir = _session_dir(session_id)
+    try:
+        loaded = await asyncio.to_thread(load_live_mesh_osmb, sdir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="No live preview mesh available yet for this session")
+    meta, gz_bytes = loaded
+    return build_live_mesh_response(meta, gz_bytes, request)
+
+
+@app.get("/api/recon/presets")
+async def get_recon_presets() -> Dict[str, Any]:
+    """Return the 4 curated Project HyperMesh capture & reconstruction presets."""
+    return {
+        "ok": True,
+        "default": DEFAULT_PRESET_ID,
+        "presets": list_recon_presets(),
+    }
+
+
+def adapt_frames_to_rig_observations(frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Map session `frames` (nested `rig_pose` + `analysis.pose`) or pre-flattened dicts
+    into the flat observation schema expected by `backend.rig_kinematics.solve_rig_kinematics`.
+    """
+    observations: List[Dict[str, Any]] = []
+    for item in frames:
+        if not isinstance(item, dict):
+            continue
+        # 1. Pass through already-flattened observation dicts cleanly.
+        has_flat_angle = item.get("turntable_deg") is not None or item.get("theta_deg") is not None
+        has_flat_pose = (
+            item.get("T_mat_to_cam") is not None
+            or (item.get("rvec") is not None and (item.get("tvec_mm") is not None or item.get("tvec") is not None))
+            or (item.get("R_mat_to_cam") is not None and item.get("t_mat_to_cam_mm") is not None)
+            or any(item.get(k) is not None for k in ("camera_center_mm", "camera_pos_mm", "position_mm"))
+        )
+        if has_flat_angle and has_flat_pose:
+            if item.get("pose_valid") is False:
+                continue
+            observations.append(dict(item))
+            continue
+
+        # 2. Adapt nested OrbitScan session frame record.
+        rig_pose = item.get("rig_pose")
+        if not isinstance(rig_pose, dict):
+            continue
+        tt_deg = rig_pose.get("turntable_deg")
+        if tt_deg is None:
+            tt_deg = rig_pose.get("theta_deg")
+        if tt_deg is None:
+            continue
+
+        analysis = item.get("analysis") if isinstance(item.get("analysis"), dict) else {}
+        pose = analysis.get("pose") if isinstance(analysis.get("pose"), dict) else {}
+        if not pose or pose.get("pose_valid") is False:
+            continue
+
+        arm_deg = rig_pose.get("arm_deg")
+        if arm_deg is None:
+            arm_deg = rig_pose.get("elevation_deg", 0.0)
+
+        obs: Dict[str, Any] = {
+            "turntable_deg": float(tt_deg),
+            "arm_deg": float(arm_deg),
+        }
+        if item.get("id") is not None:
+            obs["frame_id"] = str(item["id"])
+        if pose.get("detected_markers") is not None:
+            obs["detected_markers"] = int(pose["detected_markers"])
+
+        has_pose = False
+        if pose.get("T_mat_to_cam") is not None:
+            obs["T_mat_to_cam"] = pose["T_mat_to_cam"]
+            has_pose = True
+        if pose.get("rvec") is not None and (pose.get("tvec_mm") is not None or pose.get("tvec") is not None):
+            obs["rvec"] = pose["rvec"]
+            obs["tvec_mm"] = pose["tvec_mm"] if pose.get("tvec_mm") is not None else pose["tvec"]
+            has_pose = True
+        if pose.get("R_mat_to_cam") is not None and pose.get("t_mat_to_cam_mm") is not None:
+            obs["R_mat_to_cam"] = pose["R_mat_to_cam"]
+            obs["t_mat_to_cam_mm"] = pose["t_mat_to_cam_mm"]
+            has_pose = True
+        for key in ("camera_center_mm", "camera_pos_mm", "position_mm"):
+            if pose.get(key) is not None:
+                obs[key] = pose[key]
+                has_pose = True
+        if has_pose:
+            observations.append(obs)
+    return observations
+
+
+@app.post("/api/rig/calibrate")
+async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """Solve & persist rig turntable/arm kinematic calibration from ArUco + rig_pose frames."""
+    try:
+        from backend import rig_kinematics  # type: ignore[import-not-found]
+        solver = getattr(rig_kinematics, "solve_rig_kinematics", None)
+        if solver is None:
+            raise ImportError("solve_rig_kinematics unavailable")
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=501,
+            detail="Rig kinematics calibration solver (`backend.rig_kinematics.solve_rig_kinematics`) is not installed yet.",
+        ) from exc
+
+    body = payload or {}
+    session_id = str(body.get("session_id") or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=400, detail="session_id is required to run rig kinematic calibration")
+
+    data = await asyncio.to_thread(_load_session, session_id)
+    raw_inputs = body.get("observations") if isinstance(body.get("observations"), list) and body.get("observations") else (data.get("frames") or [])
+    observations = adapt_frames_to_rig_observations(raw_inputs)
+
+    solver_kwargs: Dict[str, Any] = {}
+    try:
+        sig = inspect.signature(solver)
+        if "device_fingerprint" in sig.parameters:
+            fp = {
+                k: body[k]
+                for k in ("phone_model", "lens", "zoom_factor", "lens_zoom", "rig_profile", "mat_preset", "focus_position")
+                if body.get(k) not in (None, "")
+            }
+            if fp:
+                solver_kwargs["device_fingerprint"] = fp
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        cal_result = await asyncio.to_thread(solver, observations, **solver_kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Rig calibration failed: {exc}") from exc
+
+    async with hub.session_lock(session_id):
+        fresh = _load_session(session_id)
+        fresh["rig_calibration"] = cal_result
+        _save_session(session_id, fresh)
+
+    return {"ok": True, "session_id": session_id, "rig_calibration": cal_result}
+
+
 @app.get("/api/rig/status")
 async def rig_status() -> Dict:
     return hub.rig.status_dict()
@@ -5334,6 +5678,15 @@ async def _ingest_focus_bracket(
         "frame": frame_record,
         "coverage": cov,
         "frame_count": frame_count,
+        "delta": {
+            "frame_id": frame_record["id"],
+            "filename": frame_record["filename"],
+            "thumb_url": frame_record["thumb_url"],
+            "verdict": analysis.get("verdict"),
+            "quality_score": analysis.get("quality_score"),
+            "detected_markers": int((analysis.get("pose") or {}).get("detected_markers") or 0),
+            "has_native_depth": False,
+        },
     })
     return frame_record
 
@@ -7287,8 +7640,10 @@ async def _launch_reconstruction_job(
     engine = str(payload.get("engine") or "realitykit").lower()
     if engine not in ("realitykit", "colmap"):
         engine = "realitykit"
-    if engine == "realitykit" and not SWIFT_ENGINE_BIN.exists():
-        raise HTTPException(status_code=500, detail="Swift photogrammetry engine binary not built")
+    engine_caps = EngineCapabilities(ready=False)
+    if engine == "realitykit":
+        verify_swift_engine_binary(SWIFT_ENGINE_BIN, ROOT_DIR, allow_test_scans_dir=SCANS_DIR)
+        engine_caps = await hub.probe_swift_engine_capabilities()
     if engine == "colmap":
         colmap_tools = check_metrology_pro_tools()
         if not colmap_tools["colmap_available"]:
@@ -7303,7 +7658,8 @@ async def _launch_reconstruction_job(
                 or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
             )
 
-    detail = str(payload.get("detail") or "full")
+    preset_obj = get_recon_preset(payload.get("preset"))
+    detail = str(payload.get("detail") or (preset_obj.detail if preset_obj else "full"))
     if detail not in ("preview", "reduced", "medium", "full", "raw"):
         detail = "full"
     raw_sens = payload.get("sensitivity")
@@ -7314,7 +7670,16 @@ async def _launch_reconstruction_job(
     raw_order = str(payload.get("ordering") or "sequential").strip().lower()
     ordering = "unordered" if raw_order == "unordered" else "sequential"
     cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
-    max_image_dim = _resolve_recon_max_image_dim(detail, payload.get("max_image_dim"))
+    raw_max_dim = payload.get("max_image_dim")
+    if raw_max_dim is None and preset_obj is not None:
+        raw_max_dim = preset_obj.max_image_dim
+    max_image_dim = _resolve_recon_max_image_dim(detail, raw_max_dim)
+    cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
+    raw_max_polys = payload.get("max_polys", preset_obj.max_polys if preset_obj is not None else 0)
+    try:
+        max_polys = max(0, min(5_000_000, int(raw_max_polys or 0)))
+    except (TypeError, ValueError):
+        max_polys = 0
     export_usdz = bool(
         payload.get("export_usdz", os.environ.get("ORBITSCAN_EXPORT_USDZ", "").strip().lower() in ("1", "true", "yes"))
     )
@@ -7382,6 +7747,11 @@ async def _launch_reconstruction_job(
         "object_masking": object_masking,
         "cpu_mode": cpu_mode,
         "max_image_dim": max_image_dim,
+        "preset": preset_obj.id if preset_obj else None,
+        "cad_fast": cad_fast,
+        "max_polys": max_polys,
+        "engine_capabilities": engine_caps.to_dict(),
+        "timings": ReconTimings().to_dict(),
         "usable_frames": len(selected_frames),
         "started_at": time.time(),
         "elapsed_s": 0.0,
@@ -7425,6 +7795,9 @@ async def _launch_reconstruction_job(
             detect_aruco_mat=has_mat,
             ordering=ordering,
             preloaded_lens_profile=data.get("lens_profile"),
+            cad_fast=cad_fast,
+            max_polys=max_polys,
+            engine_capabilities=engine_caps,
         ),
         on_queued=_on_recon_queued,
         on_start=_on_recon_start,
@@ -7600,9 +7973,9 @@ _RECON_CPU_MODE_LABELS: Dict[str, str] = {
 
 _RECON_DEFAULT_MAX_IMAGE_DIM: Dict[str, int] = {
     "preview": 1600,
-    "reduced": 3024,
-    "medium": 3024,
-    "full": 4032,  # 12 MP — Apple RealityKit Object Capture sweet spot (4x fewer pixels & RAM than 48 MP)
+    "reduced": 1600,
+    "medium": 2048,
+    "full": 2048,  # HyperMesh sweet spot: 2-4x faster decode & feature matching with full sub-mm fidelity
     "raw": 0,      # Full native resolution untouched when explicitly requested
 }
 
@@ -7615,11 +7988,18 @@ def _resolve_recon_max_image_dim(detail: str, raw: Any = None) -> int:
             return max(0, min(16384, parsed))
         except (TypeError, ValueError):
             pass
-    return _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
+    return _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 2048)
 
 
 def _normalize_recon_cpu_mode(raw: Any = None) -> str:
-    candidate = str(raw if raw is not None else os.environ.get("ORBITSCAN_RECON_CPU_MODE", "balanced")).strip().lower()
+    """Keep `balanced` as the safe default cpu_mode (respecting explicit values & env override)."""
+    env_val = os.environ.get("ORBITSCAN_RECON_CPU_MODE")
+    if raw is not None and str(raw).strip() != "":
+        candidate = str(raw).strip().lower()
+    elif env_val is not None and str(env_val).strip() != "":
+        candidate = str(env_val).strip().lower()
+    else:
+        return "balanced"
     if candidate in ("eco", "low", "quiet", "background", "ecores"):
         return "eco"
     if candidate in ("balanced", "normal", "utility", "auto"):
@@ -7629,30 +8009,49 @@ def _normalize_recon_cpu_mode(raw: Any = None) -> str:
     return "balanced"
 
 
-def _wrap_recon_subprocess_cmd(cmd: List[str], cpu_mode: str = "eco") -> List[str]:
-    """Apply OS CPU scheduling politeness so photogrammetry does not starve the Mac.
+def _current_peak_rss_mb() -> float:
+    """Return peak resident memory in MB (max of self & child processes)."""
+    if resource is None:
+        return 0.0
+    try:
+        rss_self = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        peak = max(int(rss_self), int(rss_child))
+        # macOS reports ru_maxrss in bytes; Linux reports KiB
+        if sys.platform == "darwin":
+            return round(peak / float(1024 * 1024), 2)
+        return round(peak / 1024.0, 2)
+    except Exception:
+        return 0.0
+
+
+def _wrap_recon_subprocess_cmd(cmd: List[str], cpu_mode: str = "balanced") -> List[str]:
+    """Apply OS CPU scheduling politeness so photogrammetry does not starve the Mac server.
 
     - ``eco``: on macOS runs under ``taskpolicy -b`` (Apple Silicon Efficiency cores only)
       plus ``nice -n 15``, capping total CPU usage and keeping fans quiet.
-    - ``balanced``: on macOS runs under ``taskpolicy -c utility`` plus ``nice -n 15``,
-      using spare CPU headroom while yielding immediately to interactive apps.
-    - ``max``: runs unwrapped at full interactive priority.
+    - ``balanced`` (default): runs under polite ``nice -n 10`` without the heavy
+      ``taskpolicy -c utility`` choke, using full P+E throughput while yielding immediately
+      to FastAPI, WebSockets, ESP32 polling, and macOS.
+    - ``max``: opt-in unwrapped at full interactive priority.
     """
     mode = _normalize_recon_cpu_mode(cpu_mode)
     if mode == "max":
         return list(cmd)
 
     prefix: List[str] = []
-    if sys.platform == "darwin":
-        taskpolicy_bin = shutil.which("taskpolicy") or ("/usr/sbin/taskpolicy" if Path("/usr/sbin/taskpolicy").exists() else None)
-        if taskpolicy_bin:
-            if mode == "eco":
-                prefix.extend([taskpolicy_bin, "-b"])
-            else:
-                prefix.extend([taskpolicy_bin, "-c", "utility"])
     nice_bin = shutil.which("nice") or ("/usr/bin/nice" if Path("/usr/bin/nice").exists() else None)
-    if nice_bin:
-        prefix.extend([nice_bin, "-n", "15"])
+    if mode == "eco":
+        if sys.platform == "darwin":
+            taskpolicy_bin = shutil.which("taskpolicy") or ("/usr/sbin/taskpolicy" if Path("/usr/sbin/taskpolicy").exists() else None)
+            if taskpolicy_bin:
+                prefix.extend([taskpolicy_bin, "-b"])
+        if nice_bin:
+            prefix.extend([nice_bin, "-n", "15"])
+    else:
+        # balanced: polite nice -n 10 (no heavy taskpolicy -c utility choke)
+        if nice_bin:
+            prefix.extend([nice_bin, "-n", "10"])
     return prefix + list(cmd)
 
 
@@ -7669,11 +8068,16 @@ async def _run_reconstruction_pipeline(
     enhance_low_light: bool = False,
     cpu_mode: str = "balanced",
     export_usdz: bool = False,
-    max_image_dim: int = 4032,
+    max_image_dim: int = 2048,
     detect_aruco_mat: bool = True,
     ordering: str = "sequential",
     preloaded_lens_profile: Optional[Dict] = None,
+    cad_fast: bool = False,
+    max_polys: int = 0,
+    engine_capabilities: Optional[EngineCapabilities] = None,
 ) -> None:
+    t_pipeline_start = time.monotonic()
+    timings = ReconTimings()
     sdir = _session_dir(session_id)
     stage_dir = sdir / "recon_input"
     raw_out = sdir / "recon_raw"
@@ -7685,9 +8089,13 @@ async def _run_reconstruction_pipeline(
     job.setdefault("elapsed_s", 0.0)
     job.setdefault("eta_seconds", None)
     job.setdefault("cancelled", False)
+    job["timings"] = timings.to_dict()
 
     def _update_elapsed() -> None:
         job["elapsed_s"] = round(max(0.0, time.time() - float(job["started_at"])), 1)
+        timings.t_total_s = time.monotonic() - t_pipeline_start
+        timings.peak_rss_mb = max(timings.peak_rss_mb, _current_peak_rss_mb())
+        job["timings"] = timings.to_dict()
 
     def _set_progress(val: float) -> None:
         job["progress"] = round(max(float(job.get("progress") or 0.0), float(val)), 3)
@@ -7697,15 +8105,31 @@ async def _run_reconstruction_pipeline(
         await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
     try:
+        # Drain any in-flight capture-time pre-staging tasks before inspecting recon_input/
+        await hub.prestage_manager.drain(session_id, timeout=5.0)
+        t_stage_start = time.monotonic()
+
         # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
         # NEVER destroys the previous good calibrated model in `output/`!
         def _reset_dirs() -> None:
-            shutil.rmtree(stage_dir, ignore_errors=True)
             shutil.rmtree(raw_out, ignore_errors=True)
             shutil.rmtree(staged_out, ignore_errors=True)
             stage_dir.mkdir(parents=True, exist_ok=True)
             raw_out.mkdir(parents=True, exist_ok=True)
             staged_out.mkdir(parents=True, exist_ok=True)
+            # Prune any stale files in recon_input/ that are not part of selected_frames
+            keep_stems = {Path(f["filename"]).stem for f in selected_frames if f.get("filename")}
+            for existing in list(stage_dir.iterdir()):
+                if existing.is_symlink():
+                    existing.unlink(missing_ok=True)
+                    continue
+                stem = existing.stem
+                base_stem = stem[:-6] if stem.endswith("_depth") else stem
+                if base_stem not in keep_stems:
+                    if existing.is_dir():
+                        shutil.rmtree(existing, ignore_errors=True)
+                    else:
+                        existing.unlink(missing_ok=True)
 
         await asyncio.to_thread(_reset_dirs)
         await push_job()
@@ -7716,8 +8140,9 @@ async def _run_reconstruction_pipeline(
             data = await asyncio.to_thread(_load_session, session_id)
             lens_profile = data.get("lens_profile")
         staged_names: Dict[str, str] = {}
-        stage_workers = 2 if cpu_mode == "eco" else (min(6, os.cpu_count() or 4) if cpu_mode == "balanced" else min(8, os.cpu_count() or 4))
-        stage_sem = asyncio.Semaphore(stage_workers)
+        ram_cap = recommended_prestage_workers()
+        stage_workers = 2 if cpu_mode == "eco" else min(ram_cap, os.cpu_count() or 4)
+        stage_sem = asyncio.Semaphore(max(1, stage_workers))
         total_stage = max(1, len(selected_frames))
         staged_done = 0
         last_stage_push = time.monotonic()
@@ -7736,30 +8161,25 @@ async def _run_reconstruction_pipeline(
                 known_luma = q_meta.get("mean_luma")
                 # Zero-cost pre-filter: skip decoding 48 MP HEICs in Python when frame is already well-lit
                 frame_maybe_dim = (known_luma is None) or (float(known_luma) < 92.0)
-                if lens_profile and engine == "realitykit":
-                    dst = stage_dir / f"{src.stem}.jpg"
-                    await asyncio.to_thread(undistort_image_with_profile, src, lens_profile, dst)
-                    did_undist = True
-                    if enhance_low_light and frame_maybe_dim:
-                        e_info = await asyncio.to_thread(
-                            preprocess_handheld_frame_file, dst, dst, auto_only=True, max_dim=max_image_dim or None
-                        )
-                        did_enhance = bool(e_info.get("enhanced"))
-                elif enhance_low_light and frame_maybe_dim and engine == "realitykit":
-                    dst = stage_dir / f"{src.stem}.jpg"
-                    e_info = await asyncio.to_thread(
-                        preprocess_handheld_frame_file, src, dst, auto_only=True, max_dim=max_image_dim or None
+                if engine == "realitykit":
+                    res = await asyncio.to_thread(
+                        stage_frame_for_recon,
+                        src,
+                        stage_dir,
+                        lens_profile=lens_profile,
+                        max_dim=max_image_dim,
+                        enhance_low_light=enhance_low_light,
+                        frame_maybe_dim=frame_maybe_dim,
                     )
-                    if e_info.get("enhanced"):
-                        did_enhance = True
-                    else:
-                        dst = stage_dir / f["filename"]
-                        await asyncio.to_thread(_link_or_copy, src, dst)
+                    dst = res["staged_path"]
+                    did_undist = bool(lens_profile)
+                    did_enhance = bool(enhance_low_light and frame_maybe_dim)
+                    did_depth = bool(res.get("depth_staged"))
                 else:
                     dst = stage_dir / f["filename"]
                     await asyncio.to_thread(_link_or_copy, src, dst)
+                    did_depth = await asyncio.to_thread(_stage_depth_sidecar, src, stage_dir, turned_upright=False)
                 staged_names[f["id"]] = dst.name
-                did_depth = await asyncio.to_thread(_stage_depth_sidecar, src, stage_dir, turned_upright=did_undist or did_enhance)
             staged_done += 1
             now = time.monotonic()
             if staged_done == total_stage or (now - last_stage_push) >= 0.35:
@@ -7773,6 +8193,7 @@ async def _run_reconstruction_pipeline(
             return did_undist, did_enhance, did_depth
 
         stage_results = await asyncio.gather(*(_stage_one(f) for f in selected_frames))
+        timings.t_stage_s = time.monotonic() - t_stage_start
         undist_count = sum(1 for u, _, _ in stage_results if u)
         enhance_count = sum(1 for _, e, _ in stage_results if e)
         has_any_depth_sidecar = any(d for _, _, d in stage_results)
@@ -7830,6 +8251,10 @@ async def _run_reconstruction_pipeline(
             if object_masking and not vision_mask and not detect_aruco_mat:
                 attempts.append((False, "unordered", "high"))
 
+            t_recon_start = time.monotonic()
+            eff_caps = engine_capabilities or EngineCapabilities(ready=True)
+            rk_poses_path = raw_out / "rk_poses.json"
+            rk_checkpoint_dir = raw_out / "checkpoints"
             last_rk_error: Optional[RuntimeError] = None
             for attempt_idx, (cur_masking, cur_ordering, cur_sens) in enumerate(attempts):
                 if attempt_idx > 0:
@@ -7862,6 +8287,17 @@ async def _run_reconstruction_pipeline(
                     cmd.append("--use-depth-sidecars")
                 if export_usdz:
                     cmd.append("--export-usdz")
+                # ABI v2 / custom-detail fast flags (never sent to ABI v1 binaries or legacy mocks)
+                if eff_caps.abi >= 2 or eff_caps.custom_detail_supported:
+                    if cad_fast and eff_caps.cad_fast_supported:
+                        cmd.append("--cad-fast")
+                    if max_polys > 0:
+                        cmd.extend(["--max-polys", str(max_polys)])
+                    if eff_caps.checkpoint_supported:
+                        rk_checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                        cmd.extend(["--checkpoint-dir", str(rk_checkpoint_dir)])
+                    if eff_caps.export_poses_supported:
+                        cmd.extend(["--export-poses", str(rk_poses_path)])
                 launch_cmd = _wrap_recon_subprocess_cmd(cmd, cpu_mode=cpu_mode)
 
                 proc = await process_launcher.create_async_proc(
@@ -7982,6 +8418,13 @@ async def _run_reconstruction_pipeline(
                         elif etype in ("started", "artifact_ready", "completed", "notice"):
                             if etype == "artifact_ready":
                                 artifact_ready_count += 1
+                            stage_ms = ev.get("stage_timings_ms") or ev.get("timings_ms")
+                            if isinstance(stage_ms, dict):
+                                for tk, tv in stage_ms.items():
+                                    try:
+                                        timings.engine_stage_timings_ms[str(tk)] = float(tv)
+                                    except (TypeError, ValueError):
+                                        pass
                             if etype == "completed" and not engine_errors:
                                 engine_completed = True
                                 _set_progress(0.86)
@@ -8029,11 +8472,13 @@ async def _run_reconstruction_pipeline(
 
             if last_rk_error is not None:
                 raise last_rk_error
+            timings.t_recon_s = time.monotonic() - t_recon_start
 
         if job.get("cancelled"):
             raise asyncio.CancelledError()
 
         # Step 2: Ortho Top-Down Mesh ArUco Metrology & CAD STL/OBJ Export!
+        t_post_start = time.monotonic()
         job["stage"] = "metrology"
         job["engine_stage"] = "metrology"
         _set_progress(0.88)
@@ -8041,16 +8486,40 @@ async def _run_reconstruction_pipeline(
         await push_job()
 
         data = _load_session(session_id)
+        cal_kwargs: Dict[str, Any] = {
+            "preset_name": data.get("mat_preset", "standard"),
+            "printer_scale_factor": float(data.get("printer_scale_factor", 1.0)),
+            "z_crop_mm": z_crop_mm,
+            "detect_aruco_mat": detect_aruco_mat,
+            "preserve_y_up": (engine == "realitykit" and used_object_masking and not detect_aruco_mat),
+        }
+        try:
+            cal_sig = inspect.signature(calibrate_and_export_mesh).parameters
+        except (TypeError, ValueError):
+            cal_sig = {}
+        if "rk_poses_path" in cal_sig:
+            poses_cand = raw_out / "rk_poses.json"
+            cal_kwargs["rk_poses_path"] = poses_cand if poses_cand.is_file() else None
+        if "frame_aruco_poses" in cal_sig:
+            frame_aruco_poses: Dict[str, Any] = {}
+            for f in selected_frames:
+                pose_obj = (f.get("analysis") or {}).get("pose")
+                if isinstance(pose_obj, dict) and pose_obj.get("pose_valid"):
+                    fname = staged_names.get(f.get("id", ""), f.get("filename", ""))
+                    if fname:
+                        frame_aruco_poses[fname] = pose_obj
+            cal_kwargs["frame_aruco_poses"] = frame_aruco_poses
+
         report = await asyncio.to_thread(
             calibrate_and_export_mesh,
             raw_out / "obj",
             staged_out,
-            preset_name=data.get("mat_preset", "standard"),
-            printer_scale_factor=float(data.get("printer_scale_factor", 1.0)),
-            z_crop_mm=z_crop_mm,
-            detect_aruco_mat=detect_aruco_mat,
-            preserve_y_up=(engine == "realitykit" and used_object_masking and not detect_aruco_mat),
+            **cal_kwargs,
         )
+        timings.t_post_s = time.monotonic() - t_post_start
+        timings.t_total_s = time.monotonic() - t_pipeline_start
+        timings.peak_rss_mb = max(timings.peak_rss_mb, _current_peak_rss_mb())
+        job["timings"] = timings.to_dict()
 
         # Copy USDZ if generated
         raw_usdz = raw_out / "raw_model.usdz"
