@@ -115,7 +115,7 @@ def generate_rig_trajectory(
         raise ValueError(f"voxel_size_mm must be in [0.05, 5.0], got {voxel_size_mm!r}")
     if elevations_deg is None:
         if rings == 4:
-            elev_list = [15.0, 30.0, 45.0, 65.0]
+            elev_list = [18.0, 38.0, 62.0, 82.0]
         elif rings == 3:
             elev_list = [18.0, 38.0, 60.0]
         else:
