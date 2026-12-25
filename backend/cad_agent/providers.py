@@ -9,11 +9,13 @@ import json
 import math
 import os
 import shutil
+import sys
+import tempfile
 import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -904,6 +906,468 @@ def _encode_image_attachments(
     return out
 
 
+MAX_DIRECT_TOOL_ROUNDS = 8
+MAX_TOOL_OUTPUT_BYTES = 16 * 1024
+_FINAL_TOOL_ROUND_PROMPT = (
+    "Tool call budget reached. Do NOT call any more tools. "
+    "Emit ONLY the final complete, executable CAD script now."
+)
+
+_MESHKIT_SRC_DIR = Path(__file__).resolve().parents[2] / "tools" / "meshkit" / "src"
+
+_GEOMETRY_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "slice_cross_sections",
+        "description": (
+            "Slice planar cross-sections of the canonical scan mesh along x, y, or z to inspect "
+            "2D contour bounds, inner holes, and circular bore/boss candidates."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "Slice normal axis."},
+                "positions_mm": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Optional explicit slice coordinates in mm (max 25).",
+                },
+                "num_slices": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 25,
+                    "description": "Number of evenly spaced slices when positions_mm is omitted.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "raycast_surface_profile",
+        "description": (
+            "Raycast an elevation map on the canonical scan mesh along x, y, or z and fit a "
+            "normalized 2D polynomial surface profile."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "Raycast axis."},
+                "direction": {
+                    "type": "integer",
+                    "enum": [-1, 1],
+                    "description": "-1 rays from +axis downward, +1 rays from -axis upward.",
+                },
+                "degree": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6,
+                    "description": "Total polynomial degree (default 4).",
+                },
+                "erode_mm": {"type": "number", "minimum": 0.0, "description": "Boundary erosion margin in mm."},
+                "grid_step_mm": {
+                    "type": "number",
+                    "minimum": 0.25,
+                    "description": "Raycast grid spacing in mm (default 2.0).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "symmetry_audit",
+        "description": (
+            "Mirror surface samples of the canonical scan mesh across axis=plane and measure "
+            "point-to-surface symmetry deviation in mm."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "Mirror axis (default x)."},
+                "plane": {"type": "number", "description": "Mirror plane coordinate in mm (default 0.0)."},
+                "samples": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 50000,
+                    "description": "Surface sample count (default 10000).",
+                },
+            },
+            "required": [],
+        },
+    },
+)
+
+_SOLIDCRAFT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "solidcraft_describe_command",
+        "description": (
+            "Look up SolidCraft CLI / modeling command syntax and parameter documentation for a command name."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "SolidCraft command name or keyword to look up."},
+            },
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "solidcraft_eval_draft",
+        "description": (
+            "Dry-run evaluate a draft SolidCraft JSON command script in an isolated temp file inside the job "
+            "workspace and return exact B-Rep body volume, bbox, and closed status without exporting files."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "script": {
+                    "description": "SolidCraft JSON command script (JSON string, list of commands, or object).",
+                },
+            },
+            "required": ["script"],
+        },
+    },
+)
+
+
+def _ensure_meshkit_src_on_path() -> None:
+    if _MESHKIT_SRC_DIR.is_dir():
+        src_str = str(_MESHKIT_SRC_DIR)
+        if src_str not in sys.path:
+            sys.path.insert(0, src_str)
+
+
+def _cap_tool_result(payload: Any, max_bytes: int = MAX_TOOL_OUTPUT_BYTES) -> Tuple[Dict[str, Any], str]:
+    """Ensure every tool result is a JSON-serializable dict whose UTF-8 JSON size is <= `max_bytes`."""
+    obj: Dict[str, Any] = payload if isinstance(payload, dict) else {"result": payload}
+    encoded = json.dumps(obj, separators=(",", ":"), default=str)
+    raw = encoded.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return obj, encoded
+
+    # Shrink preview cleanly so final JSON envelope is strictly <= max_bytes UTF-8 bytes
+    overhead = 192
+    budget = max(64, max_bytes - overhead)
+    preview = raw[:budget].decode("utf-8", errors="ignore")
+    while True:
+        truncated_obj: Dict[str, Any] = {
+            "truncated": True,
+            "original_bytes": len(raw),
+            "max_bytes": max_bytes,
+            "preview": preview,
+        }
+        trunc_json = json.dumps(truncated_obj, separators=(",", ":"), default=str)
+        if len(trunc_json.encode("utf-8")) <= max_bytes or len(preview) <= 32:
+            return truncated_obj, trunc_json
+        preview = preview[: max(32, len(preview) - 256)]
+
+
+def _normalize_tool_schemas(tool_schemas: Optional[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Normalize canonical, OpenAI-function, or Anthropic-style tool schemas into canonical dicts."""
+    if not tool_schemas:
+        return []
+    out: List[Dict[str, Any]] = []
+    for raw in tool_schemas:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("type") == "function" and isinstance(raw.get("function"), dict):
+            fn = raw["function"]
+            name = str(fn.get("name") or "").strip()
+            desc = str(fn.get("description") or "").strip()
+            params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {"type": "object", "properties": {}}
+        else:
+            name = str(raw.get("name") or "").strip()
+            desc = str(raw.get("description") or "").strip()
+            raw_params = raw.get("parameters") if isinstance(raw.get("parameters"), dict) else raw.get("input_schema")
+            params = raw_params if isinstance(raw_params, dict) else {"type": "object", "properties": {}}
+        if not name:
+            continue
+        out.append({"name": name, "description": desc, "parameters": params})
+    return out
+
+
+def _validate_no_external_paths_in_draft(obj: Any, work_dir_resolved: Path) -> None:
+    """Reject path traversal or external filesystem references inside an LLM SolidCraft draft script."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).strip().lower()
+            if kl in ("file", "path", "input", "output", "out_path", "in_design", "save", "mesh_path", "stl", "step"):
+                if isinstance(v, str) and v.strip():
+                    raw_s = v.strip()
+                    if ".." in Path(raw_s).parts or raw_s.startswith("~"):
+                        raise ValueError("Draft script path traversal is not allowed.")
+                    cand = Path(raw_s)
+                    if cand.is_absolute():
+                        try:
+                            cand.resolve().relative_to(work_dir_resolved)
+                        except ValueError as exc:
+                            raise ValueError("Draft script references path outside work_dir.") from exc
+            _validate_no_external_paths_in_draft(v, work_dir_resolved)
+    elif isinstance(obj, list):
+        for item in obj:
+            _validate_no_external_paths_in_draft(item, work_dir_resolved)
+
+
+def _describe_solidcraft_command_text(command: str, reference_text: str) -> Dict[str, Any]:
+    """Extract relevant SolidCraft command documentation lines from reference markdown."""
+    cmd = str(command or "").strip()
+    if not cmd:
+        return {"ok": False, "command": "", "found": False, "error": "command must be a non-empty string"}
+    if not reference_text:
+        return {
+            "ok": True,
+            "command": cmd,
+            "found": False,
+            "documentation": "SolidCraft CLI reference is unavailable on this host.",
+        }
+    lines = reference_text.splitlines()
+    needle = cmd.lower()
+    matches: List[str] = []
+    for idx, line in enumerate(lines):
+        if needle in line.lower():
+            start = max(0, idx - 2)
+            end = min(len(lines), idx + 12)
+            snippet = "\n".join(lines[start:end]).strip()
+            if snippet and snippet not in matches:
+                matches.append(snippet)
+            if len(matches) >= 3:
+                break
+    if not matches:
+        return {
+            "ok": True,
+            "command": cmd,
+            "found": False,
+            "documentation": f"No exact entry found for '{cmd}' in SolidCraft reference.",
+        }
+    return {
+        "ok": True,
+        "command": cmd,
+        "found": True,
+        "documentation": "\n\n---\n\n".join(matches)[:8000],
+    }
+
+
+def build_direct_cad_tool_bundle(
+    canonical_mesh_path: Path,
+    *,
+    cad_adapter: str,
+    work_dir: Path,
+) -> Tuple[List[Dict[str, Any]], Callable[[str, Dict[str, Any]], Dict[str, Any]]]:
+    """Build bounded read-only tool schemas and a security-pinned `tool_executor` for direct CAD loops.
+
+    Exposes `slice_cross_sections`, `raycast_surface_profile`, and `symmetry_audit` for all adapters,
+    plus `solidcraft_describe_command` and `solidcraft_eval_draft` when `cad_adapter == "solidcraft"`.
+    Pins `mesh_path` strictly to `canonical_mesh_path`, blocks path traversal outside `work_dir`,
+    validates unknown tool names, and caps every serialized tool result to <= 16 KB.
+    """
+    mesh_p = Path(canonical_mesh_path)
+    if mesh_p.is_symlink():
+        raise ValueError("Refusing symlinked canonical_mesh_path for CAD tool bundle.")
+    work_p = Path(work_dir)
+    if work_p.is_symlink():
+        raise ValueError("Refusing symlinked work_dir for CAD tool bundle.")
+
+    pinned_mesh_str = str(mesh_p.resolve())
+    work_dir_resolved = work_p.resolve()
+    adapter_norm = str(cad_adapter or "").strip().lower()
+
+    specs: List[Dict[str, Any]] = [dict(s) for s in _GEOMETRY_TOOL_SPECS]
+    if adapter_norm == "solidcraft":
+        specs.extend(dict(s) for s in _SOLIDCRAFT_TOOL_SPECS)
+    allowed_names = frozenset(s["name"] for s in specs)
+
+    def _tool_executor(tool_name: str, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(tool_name or "").strip()
+        if name not in allowed_names:
+            capped, _ = _cap_tool_result({"ok": False, "error": f"Unknown or disallowed tool '{name}'."})
+            return capped
+        args = raw_args if isinstance(raw_args, dict) else {}
+
+        try:
+            if name == "slice_cross_sections":
+                from backend import mcp_mesh_tools
+
+                axis = str(args.get("axis") or "z").strip().lower()
+                if axis not in ("x", "y", "z"):
+                    axis = "z"
+                raw_pos = args.get("positions_mm")
+                positions_mm: Optional[List[float]] = None
+                if isinstance(raw_pos, list) and raw_pos:
+                    positions_mm = [
+                        float(v)
+                        for v in raw_pos[:25]
+                        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v))
+                    ]
+                raw_num = args.get("num_slices", 5)
+                num_slices = (
+                    max(1, min(25, int(raw_num)))
+                    if not isinstance(raw_num, bool) and isinstance(raw_num, (int, float))
+                    else 5
+                )
+                # Strictly pin mesh_path to canonical_mesh_path (ignore any LLM-supplied mesh_path/path)
+                res = mcp_mesh_tools.slice_cross_sections(
+                    pinned_mesh_str,
+                    axis=axis,
+                    positions_mm=positions_mm,
+                    num_slices=num_slices,
+                )
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "raycast_surface_profile":
+                _ensure_meshkit_src_on_path()
+                from meshkit import align_compare
+
+                axis = str(args.get("axis") or "z").strip().lower()
+                if axis not in ("x", "y", "z"):
+                    axis = "z"
+                raw_dir = args.get("direction", -1)
+                direction = 1 if (not isinstance(raw_dir, bool) and isinstance(raw_dir, (int, float)) and raw_dir > 0) else -1
+                raw_deg = args.get("degree", 4)
+                degree = (
+                    max(0, min(6, int(raw_deg)))
+                    if not isinstance(raw_deg, bool) and isinstance(raw_deg, (int, float))
+                    else 4
+                )
+                raw_erode = args.get("erode_mm", 2.0)
+                erode_mm = (
+                    max(0.0, min(50.0, float(raw_erode)))
+                    if not isinstance(raw_erode, bool) and isinstance(raw_erode, (int, float)) and math.isfinite(float(raw_erode))
+                    else 2.0
+                )
+                raw_step = args.get("grid_step_mm", 2.0)
+                grid_step_mm = (
+                    max(0.25, min(25.0, float(raw_step)))
+                    if not isinstance(raw_step, bool) and isinstance(raw_step, (int, float)) and math.isfinite(float(raw_step))
+                    else 2.0
+                )
+                # Strictly pin scan_mesh to canonical_mesh_path; forbid ref_mesh/out_plot_png writes
+                res = align_compare.raycast_surface_and_fit_poly(
+                    pinned_mesh_str,
+                    ref_mesh=None,
+                    axis=axis,
+                    direction=direction,
+                    degree=degree,
+                    erode_mm=erode_mm,
+                    grid_step_mm=grid_step_mm,
+                    out_plot_png=None,
+                )
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "symmetry_audit":
+                _ensure_meshkit_src_on_path()
+                from meshkit import tools as meshkit_tools
+
+                axis = str(args.get("axis") or "x").strip().lower()
+                if axis not in ("x", "y", "z"):
+                    axis = "x"
+                raw_plane = args.get("plane", 0.0)
+                plane = (
+                    float(raw_plane)
+                    if not isinstance(raw_plane, bool) and isinstance(raw_plane, (int, float)) and math.isfinite(float(raw_plane))
+                    else 0.0
+                )
+                raw_samples = args.get("samples", 10000)
+                samples = (
+                    max(1000, min(50000, int(raw_samples)))
+                    if not isinstance(raw_samples, bool) and isinstance(raw_samples, (int, float))
+                    else 10000
+                )
+                res = meshkit_tools.symmetry_audit(
+                    pinned_mesh_str,
+                    axis=axis,
+                    plane=plane,
+                    samples=samples,
+                )
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "solidcraft_describe_command":
+                from backend import cad_adapters
+
+                cmd = str(args.get("command") or "").strip()
+                describe_fn = getattr(cad_adapters, "describe_solidcraft_command", None)
+                if callable(describe_fn):
+                    res = describe_fn(cmd)
+                else:
+                    ref_text = cad_adapters.get_solidcraft_cli_reference(max_chars=24000)
+                    res = _describe_solidcraft_command_text(cmd, ref_text)
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "solidcraft_eval_draft":
+                _ensure_meshkit_src_on_path()
+                from meshkit import solidcraft_bridge
+
+                raw_script = args.get("script")
+                if raw_script is None:
+                    capped, _ = _cap_tool_result({"ok": False, "error": "Missing required 'script' argument."})
+                    return capped
+                if isinstance(raw_script, str):
+                    try:
+                        parsed_script = json.loads(raw_script)
+                    except json.JSONDecodeError as exc:
+                        capped, _ = _cap_tool_result({"ok": False, "error": f"Invalid SolidCraft JSON: {exc}"})
+                        return capped
+                elif isinstance(raw_script, (dict, list)):
+                    parsed_script = raw_script
+                else:
+                    capped, _ = _cap_tool_result({"ok": False, "error": "SolidCraft draft script must be JSON."})
+                    return capped
+
+                _validate_no_external_paths_in_draft(parsed_script, work_dir_resolved)
+
+                drafts_dir = work_dir_resolved / "_tool_drafts"
+                if drafts_dir.is_symlink():
+                    raise ValueError("Refusing symlinked _tool_drafts directory.")
+                drafts_dir.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix="draft_", suffix=".json", dir=str(drafts_dir))
+                draft_path = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(parsed_script, fh)
+                    res = solidcraft_bridge.solidcraft_eval(str(draft_path))
+                finally:
+                    try:
+                        if draft_path.exists():
+                            draft_path.unlink()
+                    except OSError:
+                        pass
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+        except Exception as exc:
+            capped, _ = _cap_tool_result({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:600]})
+            return capped
+
+        capped, _ = _cap_tool_result({"ok": False, "error": f"Unhandled tool '{name}'."})
+        return capped
+
+    return specs, _tool_executor
+
+
+def _invoke_tool_safely(
+    tool_executor: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    tool_name: str,
+    raw_args: Any,
+) -> Tuple[Dict[str, Any], str]:
+    """Execute one model-requested tool safely and return `(capped_dict, capped_json_str)` <= 16 KB."""
+    if isinstance(raw_args, str):
+        try:
+            parsed = json.loads(raw_args) if raw_args.strip() else {}
+            args: Dict[str, Any] = parsed if isinstance(parsed, dict) else {"value": parsed}
+        except json.JSONDecodeError as exc:
+            return _cap_tool_result({"ok": False, "error": f"Malformed JSON tool arguments: {exc}"})
+    elif isinstance(raw_args, dict):
+        args = raw_args
+    else:
+        args = {}
+    try:
+        out = tool_executor(str(tool_name or ""), args)
+    except Exception as exc:
+        out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:600]}
+    return _cap_tool_result(out)
+
+
 async def _call_ai_provider_for_cad_script(
     provider_id: str,
     model: str,
@@ -914,6 +1378,9 @@ async def _call_ai_provider_for_cad_script(
     image_paths: Optional[Sequence[Path]] = None,
     brief_thinking: bool = False,
     json_answer: bool = False,
+    tool_executor: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+    tool_schemas: Optional[Sequence[Dict[str, Any]]] = None,
+    max_tool_rounds: int = 0,
 ) -> str:
     """Call configured Cloud or Local AI provider to generate or revise a parametric CAD script.
 
@@ -922,6 +1389,8 @@ async def _call_ai_provider_for_cad_script(
     Local servers that reject image inputs automatically fall back once to text-only.
     `brief_thinking` limits how long Gemini reasons before it answers; other providers ignore it.
     `json_answer` makes Ollama answer in JSON, which small local models need; other providers ignore it.
+    When `tool_executor`, `tool_schemas`, and `max_tool_rounds > 0` (clamped `0..8`) are supplied,
+    runs a bounded read-only tool loop and strips tools on the final round so the model emits a script.
     """
     spec = PROVIDER_SPECS[provider_id]
     eff_url = _validate_provider_url(provider_id, base_url)
@@ -929,7 +1398,9 @@ async def _call_ai_provider_for_cad_script(
         raise RuntimeError(f"API key is required for provider '{provider_id}'")
 
     img_attachments = _encode_image_attachments(image_paths)
-    t_call_start = time.monotonic()
+    norm_tools = _normalize_tool_schemas(tool_schemas)
+    eff_max_rounds = max(0, min(MAX_DIRECT_TOOL_ROUNDS, int(max_tool_rounds or 0)))
+    use_tools = bool(tool_executor is not None and norm_tools and eff_max_rounds > 0)
 
     # The answer arrives in one piece, and thinking models can take over 5 minutes to correct a shape from pictures.
     timeout = httpx.Timeout(connect=15.0, read=600.0, write=30.0, pool=15.0)
@@ -945,146 +1416,280 @@ async def _call_ai_provider_for_cad_script(
                 ] + [{"type": "text", "text": user_prompt}]
             else:
                 user_content = user_prompt
-            resp = await client.post(
-                f"{eff_url}/v1/messages",
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json={
+            anthropic_tools = [
+                {"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
+                for t in norm_tools
+            ]
+            messages: List[Dict[str, Any]] = [{"role": "user", "content": user_content}]
+            total_rounds = eff_max_rounds + 1 if use_tools else 1
+            for round_idx in range(total_rounds):
+                t_call_start = time.monotonic()
+                body: Dict[str, Any] = {
                     "model": model,
                     "max_tokens": 16384,
                     "system": system_prompt,
-                    "messages": [{"role": "user", "content": user_content}],
-                },
-            )
-            _raise_for_ai_response_status(resp, provider_id, model)
-            data = resp.json()
-            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-            _record_provider_call_usage(
-                provider_id=provider_id,
-                model=model,
-                input_tokens=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
-                output_tokens=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
-                elapsed_seconds=time.monotonic() - t_call_start,
-            )
-            if data.get("stop_reason") == "max_tokens":
-                raise RuntimeError(
-                    "Anthropic response was truncated (stop_reason=max_tokens); refusing to run incomplete CAD script."
+                    "messages": messages,
+                }
+                if use_tools and round_idx < eff_max_rounds:
+                    body["tools"] = anthropic_tools
+                resp = await client.post(
+                    f"{eff_url}/v1/messages",
+                    headers={
+                        "x-api-key": api_key,
+                        "anthropic-version": "2023-06-01",
+                        "content-type": "application/json",
+                    },
+                    json=body,
                 )
-            blocks = data.get("content") or []
-            return "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict))
+                _raise_for_ai_response_status(resp, provider_id, model)
+                data = resp.json()
+                usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                _record_provider_call_usage(
+                    provider_id=provider_id,
+                    model=model,
+                    input_tokens=usage.get("input_tokens") if isinstance(usage.get("input_tokens"), int) else None,
+                    output_tokens=usage.get("output_tokens") if isinstance(usage.get("output_tokens"), int) else None,
+                    elapsed_seconds=time.monotonic() - t_call_start,
+                )
+                if data.get("stop_reason") == "max_tokens":
+                    raise RuntimeError(
+                        "Anthropic response was truncated (stop_reason=max_tokens); refusing to run incomplete CAD script."
+                    )
+                blocks = data.get("content") or []
+                tool_uses = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]
+                if use_tools and tool_executor is not None and tool_uses and round_idx < eff_max_rounds:
+                    messages.append({"role": "assistant", "content": blocks})
+                    result_blocks: List[Dict[str, Any]] = []
+                    for idx_tu, tu in enumerate(tool_uses):
+                        _, res_json = _invoke_tool_safely(
+                            tool_executor,
+                            str(tu.get("name") or ""),
+                            tu.get("input"),
+                        )
+                        result_blocks.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": str(tu.get("id") or f"toolu_{round_idx}_{idx_tu}"),
+                                "content": res_json,
+                            }
+                        )
+                    if round_idx == eff_max_rounds - 1:
+                        result_blocks.append({"type": "text", "text": _FINAL_TOOL_ROUND_PROMPT})
+                    messages.append({"role": "user", "content": result_blocks})
+                    continue
+                return "\n".join(
+                    str(b.get("text") or "")
+                    for b in blocks
+                    if isinstance(b, dict) and b.get("type", "text") == "text"
+                )
+            return ""
 
         if provider_id == "google_gemini":
             parts: list[Dict[str, Any]] = [{"text": user_prompt}]
             for mime, b64 in img_attachments:
                 parts.append({"inlineData": {"mimeType": mime, "data": b64}})
-            # Gemini's thinking counts towards its reply limit, so a long think can leave no room for the script, or
-            # last until the connection drops. Then ask once more with little thinking. Models without this setting answer 400: ask them plainly.
-            levels: list[Optional[str]] = ["low", None] if brief_thinking else [None, "low"]
-            cands: list[Dict[str, Any]] = []
-            last_gemini_data: Dict[str, Any] = {}
-            truncated = False
-            for level in levels:
-                body: Dict[str, Any] = {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": parts}],
+            gemini_tools = [
+                {
+                    "functionDeclarations": [
+                        {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}
+                        for t in norm_tools
+                    ]
                 }
-                if level:
-                    body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": level}}
-                try:
-                    clean_gemini_model = str(model or "").strip()
-                    if clean_gemini_model.startswith("models/"):
-                        clean_gemini_model = clean_gemini_model[len("models/"):]
-                    quoted_gemini_model = urllib.parse.quote(clean_gemini_model, safe="")
-                    resp = await client.post(
-                        f"{eff_url}/models/{quoted_gemini_model}:generateContent",
-                        headers={"x-goog-api-key": api_key, "content-type": "application/json"},
-                        json=body,
-                    )
-                except httpx.ConnectError:
-                    raise
-                except httpx.TransportError as exc:
-                    if level is None and levels[-1] == "low":
-                        continue
-                    raise RuntimeError(f"Google Gemini did not finish its answer ({type(exc).__name__}).") from exc
-                if level and resp.status_code == 400:
-                    if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
-                        continue
-                _raise_for_ai_response_status(resp, provider_id, model)
-                last_gemini_data = resp.json() if isinstance(resp.json(), dict) else {}
-                cands = last_gemini_data.get("candidates") or []
-                truncated = bool(cands) and str(cands[0].get("finishReason") or "").upper() == "MAX_TOKENS"
-                if not truncated or level:
-                    break
-            umeta = last_gemini_data.get("usageMetadata") if isinstance(last_gemini_data.get("usageMetadata"), dict) else {}
-            gem_in = umeta.get("promptTokenCount") if isinstance(umeta.get("promptTokenCount"), int) else None
-            gem_cand = umeta.get("candidatesTokenCount") if isinstance(umeta.get("candidatesTokenCount"), int) else None
-            gem_thoughts = umeta.get("thoughtsTokenCount") if isinstance(umeta.get("thoughtsTokenCount"), int) else 0
-            gem_out = (gem_cand + gem_thoughts) if gem_cand is not None else None
-            _record_provider_call_usage(
-                provider_id=provider_id,
-                model=model,
-                input_tokens=gem_in,
-                output_tokens=gem_out,
-                elapsed_seconds=time.monotonic() - t_call_start,
-            )
-            if truncated:
-                raise RuntimeError(
-                    "Google Gemini response was truncated (finishReason=MAX_TOKENS); refusing to run incomplete CAD script."
+            ]
+            contents: List[Dict[str, Any]] = [{"role": "user", "parts": parts}]
+            total_rounds = eff_max_rounds + 1 if use_tools else 1
+            for round_idx in range(total_rounds):
+                t_call_start = time.monotonic()
+                # Gemini's thinking counts towards its reply limit, so a long think can leave no room for the script, or
+                # last until the connection drops. Then ask once more with little thinking. Models without this setting answer 400: ask them plainly.
+                levels: list[Optional[str]] = ["low", None] if brief_thinking else [None, "low"]
+                cands: list[Dict[str, Any]] = []
+                last_gemini_data: Dict[str, Any] = {}
+                truncated = False
+                for level in levels:
+                    body = {
+                        "systemInstruction": {"parts": [{"text": system_prompt}]},
+                        "contents": contents,
+                    }
+                    if use_tools and round_idx < eff_max_rounds:
+                        body["tools"] = gemini_tools
+                    if level:
+                        body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": level}}
+                    try:
+                        clean_gemini_model = str(model or "").strip()
+                        if clean_gemini_model.startswith("models/"):
+                            clean_gemini_model = clean_gemini_model[len("models/"):]
+                        quoted_gemini_model = urllib.parse.quote(clean_gemini_model, safe="")
+                        resp = await client.post(
+                            f"{eff_url}/models/{quoted_gemini_model}:generateContent",
+                            headers={"x-goog-api-key": api_key, "content-type": "application/json"},
+                            json=body,
+                        )
+                    except httpx.ConnectError:
+                        raise
+                    except httpx.TransportError as exc:
+                        if level is None and levels[-1] == "low":
+                            continue
+                        raise RuntimeError(f"Google Gemini did not finish its answer ({type(exc).__name__}).") from exc
+                    if level and resp.status_code == 400:
+                        if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
+                            continue
+                    _raise_for_ai_response_status(resp, provider_id, model)
+                    raw_json = resp.json()
+                    last_gemini_data = raw_json if isinstance(raw_json, dict) else {}
+                    cands = last_gemini_data.get("candidates") or []
+                    truncated = bool(cands) and str(cands[0].get("finishReason") or "").upper() == "MAX_TOKENS"
+                    if not truncated or level:
+                        break
+                umeta = last_gemini_data.get("usageMetadata") if isinstance(last_gemini_data.get("usageMetadata"), dict) else {}
+                gem_in = umeta.get("promptTokenCount") if isinstance(umeta.get("promptTokenCount"), int) else None
+                gem_cand = umeta.get("candidatesTokenCount") if isinstance(umeta.get("candidatesTokenCount"), int) else None
+                gem_thoughts = umeta.get("thoughtsTokenCount") if isinstance(umeta.get("thoughtsTokenCount"), int) else 0
+                gem_out = (gem_cand + gem_thoughts) if gem_cand is not None else None
+                _record_provider_call_usage(
+                    provider_id=provider_id,
+                    model=model,
+                    input_tokens=gem_in,
+                    output_tokens=gem_out,
+                    elapsed_seconds=time.monotonic() - t_call_start,
                 )
-            if not cands:
-                return ""
-            out_parts = ((cands[0].get("content") or {}).get("parts")) or []
-            return "\n".join(str(p.get("text") or "") for p in out_parts if isinstance(p, dict))
+                if truncated:
+                    raise RuntimeError(
+                        "Google Gemini response was truncated (finishReason=MAX_TOKENS); refusing to run incomplete CAD script."
+                    )
+                if not cands:
+                    return ""
+                out_parts = ((cands[0].get("content") or {}).get("parts")) or []
+                fn_calls = [
+                    p["functionCall"]
+                    for p in out_parts
+                    if isinstance(p, dict) and isinstance(p.get("functionCall"), dict)
+                ]
+                if use_tools and tool_executor is not None and fn_calls and round_idx < eff_max_rounds:
+                    contents.append({"role": "model", "parts": out_parts})
+                    resp_parts: List[Dict[str, Any]] = []
+                    for fc in fn_calls:
+                        fc_name = str(fc.get("name") or "")
+                        res_dict, _ = _invoke_tool_safely(tool_executor, fc_name, fc.get("args"))
+                        resp_parts.append(
+                            {
+                                "functionResponse": {
+                                    "name": fc_name,
+                                    "response": res_dict,
+                                }
+                            }
+                        )
+                    if round_idx == eff_max_rounds - 1:
+                        resp_parts.append({"text": _FINAL_TOOL_ROUND_PROMPT})
+                    contents.append({"role": "user", "parts": resp_parts})
+                    continue
+                return "\n".join(str(p.get("text") or "") for p in out_parts if isinstance(p, dict) and "text" in p)
+            return ""
 
         if provider_id == "ollama":
             user_msg: Dict[str, Any] = {"role": "user", "content": user_prompt}
             if img_attachments:
                 user_msg["images"] = [b64 for _, b64 in img_attachments]
             json_format = {"format": "json"} if json_answer else {}
-            resp = await client.post(
-                f"{eff_url}/api/chat",
-                json={
+            ollama_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t["name"],
+                        "description": t["description"],
+                        "parameters": t["parameters"],
+                    },
+                }
+                for t in norm_tools
+            ]
+            ollama_messages: List[Dict[str, Any]] = [
+                {"role": "system", "content": system_prompt},
+                user_msg,
+            ]
+            tools_active = use_tools
+            total_rounds = eff_max_rounds + 1 if tools_active else 1
+            for round_idx in range(total_rounds):
+                t_call_start = time.monotonic()
+                pass_tools = tools_active and round_idx < eff_max_rounds
+                payload: Dict[str, Any] = {
                     "model": model,
                     "stream": False,
-                    **json_format,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        user_msg,
-                    ],
-                },
-            )
-            if resp.status_code == 400 and img_attachments:
-                if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
-                    # Non-vision local Ollama coding model — fall back once to text-only prompt
-                    resp = await client.post(
-                        f"{eff_url}/api/chat",
-                        json={
+                    "messages": ollama_messages,
+                }
+                if pass_tools:
+                    payload["tools"] = ollama_tools
+                else:
+                    payload.update(json_format)
+
+                resp = await client.post(f"{eff_url}/api/chat", json=payload)
+
+                # On round 0 HTTP 400 (unsupported tools on older/small Ollama models), fall back cleanly to single-shot
+                if resp.status_code == 400 and round_idx == 0 and pass_tools:
+                    if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
+                        tools_active = False
+                        pass_tools = False
+                        fallback_payload: Dict[str, Any] = {
                             "model": model,
                             "stream": False,
                             **json_format,
-                            "messages": [
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                        },
-                    )
-            _raise_for_ai_response_status(resp, provider_id, model)
-            data = resp.json()
-            _record_provider_call_usage(
-                provider_id=provider_id,
-                model=model,
-                input_tokens=data.get("prompt_eval_count") if isinstance(data.get("prompt_eval_count"), int) else None,
-                output_tokens=data.get("eval_count") if isinstance(data.get("eval_count"), int) else None,
-                elapsed_seconds=time.monotonic() - t_call_start,
-            )
-            if str(data.get("done_reason") or "").lower() == "length":
-                raise RuntimeError(
-                    "Ollama response was truncated (done_reason=length); refusing to run incomplete CAD script."
+                            "messages": ollama_messages,
+                        }
+                        resp = await client.post(f"{eff_url}/api/chat", json=fallback_payload)
+
+                if resp.status_code == 400 and img_attachments and round_idx == 0:
+                    if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
+                        # Non-vision local Ollama coding model — fall back once to text-only prompt
+                        ollama_messages = [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ]
+                        retry_payload: Dict[str, Any] = {
+                            "model": model,
+                            "stream": False,
+                            "messages": ollama_messages,
+                        }
+                        if pass_tools:
+                            retry_payload["tools"] = ollama_tools
+                        else:
+                            retry_payload.update(json_format)
+                        resp = await client.post(f"{eff_url}/api/chat", json=retry_payload)
+
+                _raise_for_ai_response_status(resp, provider_id, model)
+                data = resp.json()
+                _record_provider_call_usage(
+                    provider_id=provider_id,
+                    model=model,
+                    input_tokens=data.get("prompt_eval_count") if isinstance(data.get("prompt_eval_count"), int) else None,
+                    output_tokens=data.get("eval_count") if isinstance(data.get("eval_count"), int) else None,
+                    elapsed_seconds=time.monotonic() - t_call_start,
                 )
-            return str((data.get("message") or {}).get("content") or "")
+                if str(data.get("done_reason") or "").lower() == "length":
+                    raise RuntimeError(
+                        "Ollama response was truncated (done_reason=length); refusing to run incomplete CAD script."
+                    )
+                msg = data.get("message") if isinstance(data.get("message"), dict) else {}
+                tool_calls = msg.get("tool_calls") or []
+                if tools_active and tool_executor is not None and tool_calls and round_idx < eff_max_rounds:
+                    ollama_messages.append(
+                        {
+                            "role": "assistant",
+                            "content": str(msg.get("content") or ""),
+                            "tool_calls": tool_calls,
+                        }
+                    )
+                    for tc in tool_calls:
+                        fn = tc.get("function") if isinstance(tc, dict) and isinstance(tc.get("function"), dict) else {}
+                        _, res_json = _invoke_tool_safely(
+                            tool_executor,
+                            str(fn.get("name") or ""),
+                            fn.get("arguments"),
+                        )
+                        ollama_messages.append({"role": "tool", "content": res_json})
+                    if round_idx == eff_max_rounds - 1:
+                        ollama_messages.append({"role": "user", "content": _FINAL_TOOL_ROUND_PROMPT})
+                    continue
+                return str(msg.get("content") or "")
+            return ""
 
         # OpenAI-compatible (openai, openrouter, custom_openai, lmstudio, llamacpp_vllm)
         headers = {"content-type": "application/json"}
@@ -1097,48 +1702,114 @@ async def _call_ai_provider_for_cad_script(
             ]
         else:
             oai_user_content = user_prompt
-        resp = await client.post(
-            f"{eff_url}/chat/completions",
-            headers=headers,
-            json={
+        oai_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["parameters"],
+                },
+            }
+            for t in norm_tools
+        ]
+        oai_messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": oai_user_content},
+        ]
+        tools_active = use_tools
+        total_rounds = eff_max_rounds + 1 if tools_active else 1
+        for round_idx in range(total_rounds):
+            t_call_start = time.monotonic()
+            pass_tools = tools_active and round_idx < eff_max_rounds
+            oai_payload: Dict[str, Any] = {
                 "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": oai_user_content},
-                ],
+                "messages": oai_messages,
                 "temperature": 0.1,
-            },
-        )
-        if resp.status_code == 400 and img_attachments:
-            if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
-                # Text-only OpenAI-compatible endpoint — fall back once to text-only prompt
-                resp = await client.post(
-                    f"{eff_url}/chat/completions",
-                    headers=headers,
-                    json={
-                        "model": model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "temperature": 0.1,
-                    },
-                )
-        _raise_for_ai_response_status(resp, provider_id, model)
-        data = resp.json()
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        _record_provider_call_usage(
-            provider_id=provider_id,
-            model=model,
-            input_tokens=usage.get("prompt_tokens") if isinstance(usage.get("prompt_tokens"), int) else None,
-            output_tokens=usage.get("completion_tokens") if isinstance(usage.get("completion_tokens"), int) else None,
-            elapsed_seconds=time.monotonic() - t_call_start,
-        )
-        choices = data.get("choices") or []
-        if choices and str(choices[0].get("finish_reason") or "").lower() == "length":
-            raise RuntimeError(
-                f"{provider_id} response was truncated (finish_reason=length); refusing to run incomplete CAD script."
+            }
+            if pass_tools:
+                oai_payload["tools"] = oai_tools
+                oai_payload["tool_choice"] = "auto"
+
+            resp = await client.post(
+                f"{eff_url}/chat/completions",
+                headers=headers,
+                json=oai_payload,
             )
-        if not choices:
-            return ""
-        return str((choices[0].get("message") or {}).get("content") or "")
+            if resp.status_code == 400 and round_idx == 0 and pass_tools and spec.kind == "local":
+                if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
+                    tools_active = False
+                    pass_tools = False
+                    oai_payload.pop("tools", None)
+                    oai_payload.pop("tool_choice", None)
+                    resp = await client.post(
+                        f"{eff_url}/chat/completions",
+                        headers=headers,
+                        json=oai_payload,
+                    )
+            if resp.status_code == 400 and img_attachments and round_idx == 0:
+                if _detect_usage_limit(_extract_http_error_snippet(resp), status_code=400) is None:
+                    # Text-only OpenAI-compatible endpoint — fall back once to text-only prompt
+                    oai_messages = [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ]
+                    retry_oai: Dict[str, Any] = {
+                        "model": model,
+                        "messages": oai_messages,
+                        "temperature": 0.1,
+                    }
+                    if pass_tools:
+                        retry_oai["tools"] = oai_tools
+                        retry_oai["tool_choice"] = "auto"
+                    resp = await client.post(
+                        f"{eff_url}/chat/completions",
+                        headers=headers,
+                        json=retry_oai,
+                    )
+            _raise_for_ai_response_status(resp, provider_id, model)
+            data = resp.json()
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            _record_provider_call_usage(
+                provider_id=provider_id,
+                model=model,
+                input_tokens=usage.get("prompt_tokens") if isinstance(usage.get("prompt_tokens"), int) else None,
+                output_tokens=usage.get("completion_tokens") if isinstance(usage.get("completion_tokens"), int) else None,
+                elapsed_seconds=time.monotonic() - t_call_start,
+            )
+            choices = data.get("choices") or []
+            if choices and str(choices[0].get("finish_reason") or "").lower() == "length":
+                raise RuntimeError(
+                    f"{provider_id} response was truncated (finish_reason=length); refusing to run incomplete CAD script."
+                )
+            if not choices:
+                return ""
+            msg = choices[0].get("message") if isinstance(choices[0].get("message"), dict) else {}
+            tool_calls = msg.get("tool_calls") or []
+            if tools_active and tool_executor is not None and tool_calls and round_idx < eff_max_rounds:
+                oai_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": msg.get("content") or "",
+                        "tool_calls": tool_calls,
+                    }
+                )
+                for idx_tc, tc in enumerate(tool_calls):
+                    fn = tc.get("function") if isinstance(tc, dict) and isinstance(tc.get("function"), dict) else {}
+                    _, res_json = _invoke_tool_safely(
+                        tool_executor,
+                        str(fn.get("name") or ""),
+                        fn.get("arguments"),
+                    )
+                    oai_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or f"call_{round_idx}_{idx_tc}"),
+                            "content": res_json,
+                        }
+                    )
+                if round_idx == eff_max_rounds - 1:
+                    oai_messages.append({"role": "user", "content": _FINAL_TOOL_ROUND_PROMPT})
+                continue
+            return str(msg.get("content") or "")
+        return ""
