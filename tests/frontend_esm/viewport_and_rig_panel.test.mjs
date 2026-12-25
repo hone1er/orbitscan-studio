@@ -15,6 +15,7 @@ import {
   artifactUrlToViewportMeshUrl,
   parseViewportMeshBinary,
   formatViewerLivePillState,
+  formatLedQuadState,
 } from "../../frontend/assets/js/viewport3d.js";
 
 import {
@@ -23,6 +24,8 @@ import {
   renderPairedDevicesList,
   stitchSummary,
   getUsbStatusMeta,
+  AMBIENT_DIM_PROMPT,
+  resolveCaptureProfileUiState,
 } from "../../frontend/assets/js/rig_panel.js";
 
 function unitDir(pos, target) {
@@ -579,5 +582,71 @@ describe("fast viewport OSMB helpers", () => {
     assert.throws(() => parseViewportMeshBinary(badMagic), /magic/i);
     assert.throws(() => parseViewportMeshBinary(buf.slice(0, 40)), /mismatch/i);
     assert.throws(() => parseViewportMeshBinary(buf.slice(0, 12)), /Invalid OSMB/i);
+  });
+});
+
+describe("Wave 3 Contract W3-F (4-LED quad pill + smooth-part & capture-profile UX)", () => {
+  it("formatLedQuadState highlights exact one-hot quadrant bits and hides when idle", () => {
+    const off = formatLedQuadState(0, { activeMode: false });
+    assert.equal(off.visible, false);
+    assert.equal(off.mask, 0);
+    assert.equal(off.quadrants.every((q) => !q.active), true);
+    assert.equal(off.ariaLabel, "4-Quadrant LEDs: Off");
+
+    const q3 = formatLedQuadState(4, { activeMode: true });
+    assert.equal(q3.visible, true);
+    assert.equal(q3.mask, 4);
+    assert.deepEqual(
+      q3.quadrants.map((q) => q.active),
+      [false, false, true, false],
+    );
+    assert.equal(q3.ariaLabel, "4-Quadrant LEDs: Q3 active");
+
+    const pill = formatViewerLivePillState({
+      stage: "frustums",
+      elapsed_s: 12,
+      led_mask: 8,
+      photometric_active: true,
+    });
+    assert.equal(pill.ledQuad.visible, true);
+    assert.equal(pill.ledQuad.quadrants[3].active, true);
+  });
+
+  it("resolveCaptureProfileUiState gates 4-LED on led_sequence_supported and shows smooth-part guidance before shot #1", () => {
+    const unsupported = resolveCaptureProfileUiState({
+      rig: { connected: true, led_sequence_supported: false },
+      surfaceMode: "smooth_plastic",
+      captureProfile: "photometric_4led",
+      frameCount: 0,
+    });
+    assert.equal(unsupported.ledSupported, false);
+    assert.equal(unsupported.photometricDisabled, true);
+    assert.equal(unsupported.photometricChecked, false);
+    assert.equal(unsupported.captureProfile, "standard_rear_1x");
+    assert.equal(unsupported.showSmoothGuidance, true);
+
+    const supported = resolveCaptureProfileUiState({
+      rig: { connected: true, led_sequence_supported: true, led_quadrants: 4 },
+      devices: [{ truedepth_available: true, sensor_mode: "front_truedepth_ir" }],
+      surfaceMode: "smooth_plastic",
+      captureProfile: "photometric_4led",
+      frameCount: 0,
+    });
+    assert.equal(supported.ledSupported, true);
+    assert.equal(supported.truedepthAvailable, true);
+    assert.equal(supported.photometricDisabled, false);
+    assert.equal(supported.photometricChecked, true);
+    assert.equal(supported.captureProfile, "photometric_4led");
+    assert.equal(supported.showAmbientPrompt, true);
+    assert.equal(supported.ambientPromptText, AMBIENT_DIM_PROMPT);
+    assert.equal(AMBIENT_DIM_PROMPT, "Dim ambient room light for best 4-LED shading");
+
+    const afterShot1 = resolveCaptureProfileUiState({
+      rig: { connected: true, led_sequence_supported: true },
+      surfaceMode: "smooth_plastic",
+      captureProfile: "standard_rear_1x",
+      frameCount: 1,
+    });
+    assert.equal(afterShot1.showSmoothGuidance, false);
   });
 });
