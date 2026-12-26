@@ -1,7 +1,7 @@
 # OrbitScan AutoRig XL (450 mm Large-Part Edition) — BOM, STL Table & Dual-Stepper Wiring
 
 > [!WARNING]
-> **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested):** The parts pass assembly, motion, fit and load checks in simulation, and the firmware compiles — **however, the physical AutoRig XL hardware and electronics have not yet been physically assembled or bench-tested on real hardware.** Treat this build as an early open-hardware prototype: verify all voltages and TMC2209 `Vref` settings with a multimeter before powering on, and always run the `-2°` elevation direction probe with **no phone mounted** before first homing.
+> **Hardware Status — Physically Built & Bench-Tested (Minus Optional 4-LED Ring):** The **AutoRig XL (motorized dual-stepper build, minus the optional 4-LED photometric stereo ring)** has been **physically built & bench-tested** on real hardware as an early prototype — v2 refinements for anti-tip stability, arm keyway engagement, center-hub markings, and direct-drive turntable are in progress. The **optional 4-LED photometric stereo ring** is **not yet physically bench-tested.** Always verify all voltages and TMC2209 `Vref` settings with a multimeter before powering on, and always run the `-2°` elevation direction probe with **no phone mounted** before first homing.
 
 > **Hardware License:** CERN Open Hardware Licence Version 2 — Strongly Reciprocal (`CERN-OHL-S v2`) · **Firmware:** ESP32 AutoRig `v0.2.0` (`elev_mode = "stepper"`, `elevation_gear_ratio = 20.0` MG20)
 

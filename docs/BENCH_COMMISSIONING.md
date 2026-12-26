@@ -1,7 +1,7 @@
 # OrbitScan AutoRig — Bench Commissioning Guide (Compact & XL)
 
 > [!WARNING]
-> **Hardware Status — CAD & Simulation-Verified, Pending Physical Bench Testing:** Both **AutoRig Compact (202 mm)** and **AutoRig XL (450 mm)** pass watertight STL reload, `0.000 mm³` kinematic collision checks, firmware compilation, and software simulations — **neither motorized rig has completed physical bench validation yet.** Do not skip a single electrical or mechanical safety check below.
+> **Hardware Status — AutoRig XL Bench-Tested (Minus 4-LED Ring); Compact & 4-LED Ring Pending:** **AutoRig XL (motorized dual-stepper build, minus the optional 4-LED photometric stereo ring)** has been **physically built & bench-tested** as an early prototype (v2 refinements in progress). **AutoRig Compact (202 mm)** and the **optional 4-LED ring** pass watertight STL reload, `0.000 mm³` kinematic collision checks, firmware compilation, and software simulations, **not yet physically bench-tested.** Do not skip a single electrical or mechanical safety check below.
 
 This commissioning checklist covers safe first bring-up for **AutoRig Compact (202 mm)** and **AutoRig XL (450 mm)**, from bare-board flashing through multimeter rail verification, switch/LCD checks, motion probes, and signed ECDSA P-256 LAN OTA setup.
 

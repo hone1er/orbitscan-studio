@@ -1,7 +1,7 @@
 # OrbitScan AutoRig (v0.2) — Illustrated Assembly & Wiring Guide
 
 > [!WARNING]
-> **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested):** While CAD geometry is watertight and collision-verified (`0.000 mm³`), firmware compiles cleanly with safety interlocks, and simulations pass, **the physical motorized rigs (Compact and XL) and electronics have not yet been physically assembled or bench-tested on real hardware.** Treat the motorized hardware as an early prototype WIP: verify every rail voltage and TMC2209 `Vref` with a multimeter before connecting motors/ESP32, and always run first-home direction tests with **no phone mounted**.
+> **Hardware Status — AutoRig XL Bench-Tested (Minus 4-LED Ring); Compact & 4-LED Ring Pending:** The **AutoRig XL (motorized dual-stepper build, minus the optional 4-LED photometric stereo ring)** has been **physically built & bench-tested** on real hardware as an early prototype (v2 mechanical refinements in progress). **AutoRig Compact (202 mm)** and the **optional 4-LED photometric stereo ring** remain CAD-verified (`0.000 mm³`) & simulated, **not yet physically bench-tested.** Verify every rail voltage and TMC2209 `Vref` with a multimeter before connecting motors/ESP32, and always run first-home direction tests with **no phone mounted**.
 
 > **Hardware License:** CERN Open Hardware Licence Version 2 — Strongly Reciprocal (`CERN-OHL-S v2`) · **Firmware:** ESP32 AutoRig `v0.2.0`
 

@@ -242,6 +242,8 @@ def test_oss_governance_and_licenses_present() -> None:
     for rel in wip_docs:
         txt = (ROOT / rel).read_text(encoding="utf-8").lower()
         assert "not yet" in txt and "bench-tested" in txt, f"Missing Hardware WIP disclaimer in {rel}"
+    xl_bom = (ROOT / "cad/autorig_xl/BOM_AND_WIRING.md").read_text(encoding="utf-8").lower()
+    assert "physically built & bench-tested" in xl_bom and "4-led" in xl_bom
 
 
 def test_cad_manifests_use_portable_relative_paths_and_pass() -> None:

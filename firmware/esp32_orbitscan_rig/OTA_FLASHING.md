@@ -1,6 +1,6 @@
 # OrbitScan AutoRig ESP32 — Signed LAN OTA & `min_spiffs.csv` Flashing Guide
 
-> **License:** `AGPL-3.0-or-later` · **Hardware Status:** Motorized rigs remain WIP (not yet physically bench-tested). Follow every electrical and motion interlock below before flashing.
+> **License:** `AGPL-3.0-or-later` · **Hardware Status:** AutoRig XL (minus optional 4-LED ring) is physically bench-tested (early prototype); AutoRig Compact & 4-LED ring remain WIP (not yet physically bench-tested). Follow every electrical and motion interlock below before flashing.
 
 ---
 

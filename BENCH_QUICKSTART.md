@@ -1,7 +1,7 @@
 # OrbitScan Bench Quick-Start Card (Bench → 3D Model → Print)
 
 > [!WARNING]
-> **Hardware Status — Active Work in Progress (Not Yet Physically Bench-Tested):** AutoRig Compact and AutoRig XL are CAD-verified (`0.000 mm³` collision) and simulated, **but have not yet been physically assembled or bench-tested on real hardware.** Always verify buck voltages/`Vref` with a multimeter and test elevation direction (`Test -2° Probe`) with **no phone mounted** before first homing.
+> **Hardware Status — AutoRig XL Bench-Tested (Minus 4-LED Ring); Compact & 4-LED Ring Pending:** **AutoRig XL (motorized dual-stepper build, minus the optional 4-LED ring)** has been **physically built and bench-tested** as an early prototype (v2 mechanical refinements in progress). **AutoRig Compact (202 mm)** and the **optional 4-LED photometric stereo ring** are CAD-verified (`0.000 mm³` collision) and simulated, **not yet physically bench-tested.** Always verify buck voltages/`Vref` with a multimeter and test elevation direction (`Test -2° Probe`) with **no phone mounted** before first homing.
 
 > **Print & tape this card (and the permanent QR sticker from `https://<your-mac>.local:8443/api/bench-qr`) right beside the Lazy Susan.** Anyone at the workbench can scan a part end-to-end with just an iPhone and one press of the physical Start-Scan button.
 

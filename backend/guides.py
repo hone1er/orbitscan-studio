@@ -31,6 +31,11 @@ MOTORIZED_WIP_NOTICE = (
     "CAD & simulation verified — not yet physically bench-tested. "
     "Complete multimeter power checks and pre-home direction probes before mounting a phone."
 )
+XL_BENCH_TESTED_NOTICE = (
+    "AutoRig XL (minus optional 4-LED ring) has been physically built & bench-tested "
+    "(early prototype); the optional 4-LED ring is not yet physically bench-tested. "
+    "Complete multimeter power checks and pre-home direction probes before mounting a phone."
+)
 
 _SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MD_LINK_RE = re.compile(r"(!?\[[^\]]*\])\(([^)\s]+)(\s+\"[^\"]*\")?\)")
@@ -177,7 +182,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         rel_path="docs/wiring/beginner_wiring_xl_dual_stepper.svg",
         summary="Color-coded beginner wiring map for AutoRig XL with dual TMC2209 drivers and 12V 5A PSU.",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="xl dual stepper tmc2209 pg10 pg14 nema17 12v 5a mp1584en kw11-3z gpio 13 14 18 22 23",
         svg_key="beginner_wiring_xl_dual_stepper.svg",
         png_key="beginner_wiring_xl_dual_stepper.png",
@@ -219,7 +224,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         rel_path="docs/wiring/schematic_xl_dual_stepper.svg",
         summary="Full electrical schematic for AutoRig XL with pull-ups, VMOT bulk caps, EMI filter cap, and star ground.",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="schematic xl dual stepper tmc2209 10k pullup 100uf 470uf 100nf c1 c2 c3 c4 r1 r2 star ground",
         svg_key="schematic_xl_dual_stepper.svg",
         png_key="schematic_xl_dual_stepper.png",
@@ -344,7 +349,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Interactive 3D kinematic viewer of the 520 mm AutoRig XL planetary-stepper rig and 450 mm scan envelope.",
         kit_id="xl_motorized",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="xl 520mm 450mm 3d animation kinematics simulation planetary stepper yoke",
         interactive_slug="autorig-xl-animation",
     ),
@@ -371,7 +376,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Complete hardware BOM, PG10/MG10/PG14 planetary gearbox specs, fasteners, and safety checks for AutoRig XL.",
         kit_id="xl_motorized",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="bom bill of materials xl 520mm pg10 mg10 pg14 planetary nema17 kw11-3z m3 m4 m2 screws",
         interactive_slug="autorig-xl-animation",
     ),
@@ -430,7 +435,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Assembly instructions for the full motorized 520 mm AutoRig XL with planetary tilt motor and microswitch.",
         kit_id="xl_motorized",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="assembly xl motorized 520mm planetary gearbox collar microswitch yoke clamp",
     ),
     GuideEntry(
@@ -442,7 +447,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="How to retrofit motors, planetary tilt drive, and electronics onto an existing manual XL rig.",
         kit_id="xl_upgrade",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="assembly upgrade xl manual to motorized retrofit planetary gearbox",
     ),
     # --- 4. Print Kits (10) ---
@@ -533,7 +538,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Complete plate list, slicer settings, and assembly guide for the motorized 520 mm AutoRig XL.",
         kit_id="xl_motorized",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="print guide xl motorized 520mm 3mf plates planetary stepper",
     ),
     GuideEntry(
@@ -545,7 +550,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Extra printed parts required to convert a manual 520 mm XL turntable into a motorized AutoRig XL.",
         kit_id="xl_upgrade",
         rig_profile="xl_450",
-        hardware_wip_notice=MOTORIZED_WIP_NOTICE,
+        hardware_wip_notice=XL_BENCH_TESTED_NOTICE,
         keywords="print guide xl upgrade motorized 520mm 3mf plates",
     ),
     GuideEntry(

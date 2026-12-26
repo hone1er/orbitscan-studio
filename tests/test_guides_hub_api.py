@@ -98,11 +98,15 @@ def test_catalog_structure_categories_and_print_kits_parity(monkeypatch: pytest.
     found_kit_ids = {e.kit_id for e in print_kit_entries if e.kit_id}
     assert _EXPECTED_KIT_IDS.issubset(found_kit_ids)
 
-    # Motorized guides truthfully report CAD/simulation-verified, not yet physically bench-tested
+    # Motorized guides truthfully report hardware bench-test status per rig
     for entry in guides.GUIDE_CATALOG:
-        if entry.kit_id in ("compact_motorized", "compact_upgrade", "xl_motorized", "xl_upgrade"):
+        if entry.kit_id in ("compact_motorized", "compact_upgrade"):
+            assert entry.hardware_wip_notice
+            assert "not yet physically bench-tested" in entry.hardware_wip_notice.lower()
+        elif entry.kit_id in ("xl_motorized", "xl_upgrade"):
             assert entry.hardware_wip_notice
             low = entry.hardware_wip_notice.lower()
+            assert "physically built & bench-tested" in low
             assert "not yet physically bench-tested" in low
 
 

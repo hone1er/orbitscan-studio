@@ -33,7 +33,7 @@
 </div>
 
 > [!WARNING]
-> **Hardware Status — Motorized Rigs Are Active WIP (Not Yet Physically Bench-Tested):** **Handheld (No-Mat)** scanning and **Manual Lazy Susan** turntables are ready to use today. All **AutoRig Compact** and **AutoRig XL** CAD STLs pass binary-reload watertightness and `0.000 mm³` kinematic collision audits, ESP32 firmware compiles cleanly with safety interlocks, and simulations pass — **however, the physical motorized rigs and electronics have not yet been physically assembled or bench-tested on real hardware.** Treat the motorized hardware as an early open-hardware prototype: verify every buck converter voltage and TMC2209 `Vref` with a multimeter before powering on, and always run the `-2°` elevation direction probe with **no phone mounted** before first homing.
+> **Hardware Status — AutoRig XL Bench-Tested (Minus 4-LED Ring); Compact & 4-LED Ring Pending:** **Handheld (No-Mat)** scanning and **Manual Lazy Susan** turntables are ready to use today. The **AutoRig XL (motorized dual-stepper build, minus the optional 4-LED photometric stereo ring)** has now been **physically built and bench-tested** as an early prototype (mechanical v2 refinements for stability, keyway engagement, and direct-drive turntable are in progress). **AutoRig Compact (202 mm)** and the **optional 4-LED photometric stereo ring** remain CAD & simulation-verified, **not yet physically bench-tested.** Always verify every buck converter voltage and TMC2209 `Vref` with a multimeter before powering on, and always run the `-2°` elevation direction probe with **no phone mounted** before first homing.
 
 ---
 

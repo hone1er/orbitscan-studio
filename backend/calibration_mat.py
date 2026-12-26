@@ -1676,8 +1676,9 @@ def build_xl_multicolor_platter_zip(output_dir: Optional[Path] = None) -> bytes:
         "OrbitScan Studio auto-recognizes them whenever you scan in `XL 450 mm` mode!",
         "",
         "## Hardware Status",
-        "- This platter and the motorized XL rig are checked in CAD and simulation only. Bench testing on real "
-        "hardware is still in progress.",
+        "- The motorized AutoRig XL build (minus the optional 4-LED ring) and multi-color platter have been "
+        "physically built and bench-tested as an early prototype (v2 refinements in progress; optional 4-LED "
+        "ring is not yet physically bench-tested).",
         "",
     ]
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
