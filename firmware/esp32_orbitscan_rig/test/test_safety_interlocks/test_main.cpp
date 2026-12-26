@@ -422,6 +422,43 @@ void test_led_sequence_one_hot_default_and_override() {
   TEST_ASSERT_EQUAL_UINT8(3, mask);
 }
 
+void test_xl_turntable_motion_profile_gentler_than_compact() {
+  RigInterlockState compactState{};
+  compactState.elevMode = 0;
+  compactState.elevationGearRatio = 1.0f;
+  TEST_ASSERT_FALSE(isXlRigProfile(compactState));
+
+  RigInterlockState xlStepper{};
+  xlStepper.elevMode = 1;
+  xlStepper.elevationGearRatio = 1.0f;
+  TEST_ASSERT_TRUE(isXlRigProfile(xlStepper));
+
+  RigInterlockState xlRatio{};
+  xlRatio.elevMode = 0;
+  xlRatio.elevationGearRatio = 20.0f;
+  TEST_ASSERT_TRUE(isXlRigProfile(xlRatio));
+
+  TurntableMotionLimits byj = getTurntableMotionLimits(0, true);
+  TurntableMotionLimits compact = getTurntableMotionLimits(1, false);
+  TurntableMotionLimits xl = getTurntableMotionLimits(1, true);
+
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, TT_28BYJ_V_CRUISE_DEG_S, byj.vCruiseDegS);
+  TEST_ASSERT_EQUAL_UINT32(TT_28BYJ_MIN_STEP_US, byj.minStepIntervalUs);
+
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, TT_NEMA_V_CRUISE_DEG_S, compact.vCruiseDegS);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, TT_NEMA_A_MAX_DEG_S2, compact.aMaxDegS2);
+  TEST_ASSERT_EQUAL_UINT32(TT_NEMA_MIN_STEP_US, compact.minStepIntervalUs);
+
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, TT_NEMA_XL_V_MIN_DEG_S, xl.vMinDegS);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, TT_NEMA_XL_V_CRUISE_DEG_S, xl.vCruiseDegS);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, TT_NEMA_XL_A_MAX_DEG_S2, xl.aMaxDegS2);
+  TEST_ASSERT_EQUAL_UINT32(TT_NEMA_XL_MIN_STEP_US, xl.minStepIntervalUs);
+
+  TEST_ASSERT_TRUE(xl.vCruiseDegS < compact.vCruiseDegS);
+  TEST_ASSERT_TRUE(xl.aMaxDegS2 < compact.aMaxDegS2);
+  TEST_ASSERT_TRUE(xl.minStepIntervalUs > compact.minStepIntervalUs);
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -437,5 +474,6 @@ int main(int argc, char** argv) {
   RUN_TEST(test_sweep_validation_bounds_and_ramp_profile);
   RUN_TEST(test_led_sequence_validation_and_failsafe_off);
   RUN_TEST(test_led_sequence_one_hot_default_and_override);
+  RUN_TEST(test_xl_turntable_motion_profile_gentler_than_compact);
   return UNITY_END();
 }

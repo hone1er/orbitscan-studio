@@ -32,6 +32,35 @@ bool isMotorIdle(const RigInterlockState& state) {
            state.homePhase != HOME_IDLE || state.elevProbeActive);
 }
 
+bool isXlRigProfile(const RigInterlockState& state) {
+  return (state.elevMode == 1 || state.elevationGearRatio >= 2.0f);
+}
+
+TurntableMotionLimits getTurntableMotionLimits(int motorType, bool xlProfile) {
+  if (motorType == 0) {
+    return TurntableMotionLimits{
+        TT_28BYJ_V_MIN_DEG_S,
+        TT_28BYJ_V_CRUISE_DEG_S,
+        TT_28BYJ_A_MAX_DEG_S2,
+        TT_28BYJ_MIN_STEP_US,
+    };
+  }
+  if (xlProfile) {
+    return TurntableMotionLimits{
+        TT_NEMA_XL_V_MIN_DEG_S,
+        TT_NEMA_XL_V_CRUISE_DEG_S,
+        TT_NEMA_XL_A_MAX_DEG_S2,
+        TT_NEMA_XL_MIN_STEP_US,
+    };
+  }
+  return TurntableMotionLimits{
+      TT_NEMA_V_MIN_DEG_S,
+      TT_NEMA_V_CRUISE_DEG_S,
+      TT_NEMA_A_MAX_DEG_S2,
+      TT_NEMA_MIN_STEP_US,
+  };
+}
+
 float clampElevationGearRatioValue(float ratio, int elevMode) {
   if (!isfinite(ratio)) {
     return (elevMode == 1) ? ELEV_DEFAULT_XL_RATIO : 1.0f;

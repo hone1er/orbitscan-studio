@@ -685,13 +685,16 @@ export function createRigCalWizardController({
     const rotRmsDeg = parseFiniteNumber(state.result?.rotation_rms_deg);
     const camCenterRmsMm = parseFiniteNumber(state.result?.rms_mm);
     const armAngleScale = parseFiniteNumber(state.result?.elevation_arm?.angle_scale);
+    const armSagCos = parseFiniteNumber(state.result?.elevation_arm?.sag_cos_deg);
     const armScaleNote = normalizeNonEmpty(state.result?.arm_scale_note);
+    const slipWarning = normalizeNonEmpty(state.result?.turntable_slip_warning);
     const metricParts = [];
     if (Number.isFinite(kinSurfMm)) metricParts.push(`Surface RMS ±${kinSurfMm.toFixed(2)} mm`);
     if (Number.isFinite(kinReproj4k)) metricParts.push(`2D Reproj ${kinReproj4k.toFixed(2)} px @4K`);
     if (Number.isFinite(rotRmsDeg)) metricParts.push(`Rot RMS ${rotRmsDeg.toFixed(2)}°`);
     if (Number.isFinite(camCenterRmsMm)) metricParts.push(`Cam Center RMS ±${camCenterRmsMm.toFixed(2)} mm`);
     if (Number.isFinite(armAngleScale)) metricParts.push(`Arm Scale ${armAngleScale.toFixed(4)}×`);
+    if (Number.isFinite(armSagCos) && Math.abs(armSagCos) >= 0.1) metricParts.push(`Arm Sag ${armSagCos.toFixed(1)}°`);
 
     return makeEl(
       "div",
@@ -731,6 +734,14 @@ export function createRigCalWizardController({
             text: armScaleNote,
             attrs: { "data-testid": "rig-cal-arm-scale-note" },
             css: "font-size:12px;color:var(--warn, #fbbf24);",
+          })
+        : null,
+      slipWarning
+        ? makeEl("div", {
+            text: slipWarning,
+            className: "b-fail",
+            attrs: { role: "alert", "data-testid": "rig-cal-slip-warning" },
+            css: "padding:8px 10px;border-radius:8px;border:1px solid var(--border);font-size:12px;line-height:1.4;",
           })
         : null,
       layoutLabel

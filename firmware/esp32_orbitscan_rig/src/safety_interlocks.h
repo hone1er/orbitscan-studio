@@ -46,6 +46,13 @@ struct StopAction {
   bool holdElevationEnable;
 };
 
+struct TurntableMotionLimits {
+  float vMinDegS;
+  float vCruiseDegS;
+  float aMaxDegS2;
+  unsigned long minStepIntervalUs;
+};
+
 struct RigInterlockState {
   int elevMode = ORBITSCAN_DEFAULT_ELEV_MODE;
   float elevationGearRatio = ORBITSCAN_DEFAULT_ELEVATION_GEAR_RATIO;
@@ -63,6 +70,8 @@ struct RigInterlockState {
 BootPinDefaults getBootPinDefaults();
 void resetToBootSafeState(RigInterlockState& state);
 bool isMotorIdle(const RigInterlockState& state);
+bool isXlRigProfile(const RigInterlockState& state);
+TurntableMotionLimits getTurntableMotionLimits(int motorType, bool xlProfile);
 
 float clampElevationGearRatioValue(float ratio, int elevMode);
 float computeElevStepsPerDeg(float gearRatio, int elevMode);

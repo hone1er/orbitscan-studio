@@ -170,6 +170,28 @@ def _gram_schmidt_perp_frame(u_vec: np.ndarray, ref_e1: np.ndarray) -> Tuple[np.
     return e1, e2
 
 
+def _effective_arm_angle_deg(
+    arm_deg: float,
+    angle_scale: float = 1.0,
+    sag_cos_deg: float = 0.0,
+) -> float:
+    """Return effective elevation angle (deg) with linear scaling + cosine gravity-sag release."""
+    a = float(arm_deg)
+    return float(angle_scale) * a + float(sag_cos_deg) * (math.cos(math.radians(a)) - 1.0)
+
+
+def _is_arm_mapping_monotonic(angle_scale: float, sag_cos_deg: float) -> bool:
+    """Ensure d(arm_eff)/d(arm_deg) stays strongly positive across the full travel range."""
+    if not (math.isfinite(angle_scale) and math.isfinite(sag_cos_deg)):
+        return False
+    scale_rad = math.pi / 180.0
+    for a in (15.0, 30.0, 45.0, 60.0, 75.0, 85.0):
+        deriv = float(angle_scale) - float(sag_cos_deg) * scale_rad * math.sin(math.radians(a))
+        if deriv < 0.45:
+            return False
+    return True
+
+
 def _forward_camera_centers(
     turntable_deg: np.ndarray,
     arm_deg: np.ndarray,
@@ -181,12 +203,14 @@ def _forward_camera_centers(
     arm_sign: float,
     cam_offset_mm: np.ndarray,
     arm_angle_scale: float = 1.0,
+    arm_sag_cos_deg: float = 0.0,
 ) -> np.ndarray:
     """Compute predicted camera centers in the rotating mat frame for all observations."""
     n = len(turntable_deg)
     preds = np.empty((n, 3), dtype=np.float64)
     for i in range(n):
-        R_arm = _rodrigues_matrix(arm_axis_unit, arm_sign * math.radians(arm_angle_scale * float(arm_deg[i])))
+        eff_arm = _effective_arm_angle_deg(float(arm_deg[i]), arm_angle_scale, arm_sag_cos_deg)
+        R_arm = _rodrigues_matrix(arm_axis_unit, arm_sign * math.radians(eff_arm))
         p_rig = pivot_mm + R_arm @ cam_offset_mm
         R_tt = _rodrigues_matrix(axis_unit, turntable_sign * math.radians(float(turntable_deg[i])))
         preds[i] = center_mm + R_tt @ (p_rig - center_mm)
@@ -499,9 +523,11 @@ def solve_rig_kinematics(
             R_c2a_init = _project_so3(np.mean(c2a_samples, axis=0))
 
     # 5. SciPy nonlinear least-squares polish
+    use_sag = bool(n_elevs >= 3 and use_rot_coupling)
+
     def _unpack(
         x: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, float]:
         cx, cy = float(x[0]), float(x[1])
         at1, at2 = float(x[2]), float(x[3])
         c_vec = np.array([cx, cy, 0.0], dtype=np.float64)
@@ -519,36 +545,37 @@ def solve_rig_kinematics(
                 cr = np.array([float(x[12]), float(x[13]), float(x[14])], dtype=np.float64)
                 cn = float(np.linalg.norm(cr))
                 R_c2a = R_c2a_init @ (_rodrigues_matrix(cr / cn, cn) if cn > 1e-12 else np.eye(3, dtype=np.float64))
+                sag_cos = float(x[15]) if use_sag else 0.0
             else:
                 a_scale = 1.0
                 R_c2a = R_c2a_init
+                sag_cos = 0.0
         else:
             p_vec = c_vec.copy()
             u_vec = ar_z0.copy()
             off_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
             a_scale = 1.0
             R_c2a = R_c2a_init
-        return c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a
+            sag_cos = 0.0
+        return c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a, sag_cos
 
     if n_elevs >= 2 and use_rot_coupling:
-        x0 = np.array(
-            [
-                center_init[0], center_init[1], 0.0, 0.0,
-                pivot_init[0], pivot_init[1], pivot_init[2], 0.0, 0.0,
-                o1_init, o2_init,
-                float(np.clip(arm_angle_scale_init, 0.81, 1.24)),
-                0.0, 0.0, 0.0,
-            ],
-            dtype=np.float64,
-        )
-        lb = np.array(
-            [-np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, 0.80, -1.0, -1.0, -1.0],
-            dtype=np.float64,
-        )
-        ub = np.array(
-            [np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, 1.25, 1.0, 1.0, 1.0],
-            dtype=np.float64,
-        )
+        x0_list = [
+            center_init[0], center_init[1], 0.0, 0.0,
+            pivot_init[0], pivot_init[1], pivot_init[2], 0.0, 0.0,
+            o1_init, o2_init,
+            float(np.clip(arm_angle_scale_init, 0.76, 1.24)),
+            0.0, 0.0, 0.0,
+        ]
+        lb_list = [-np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, 0.75, -1.0, -1.0, -1.0]
+        ub_list = [np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, 1.25, 1.0, 1.0, 1.0]
+        if use_sag:
+            x0_list.append(0.0)
+            lb_list.append(-35.0)
+            ub_list.append(35.0)
+        x0 = np.array(x0_list, dtype=np.float64)
+        lb = np.array(lb_list, dtype=np.float64)
+        ub = np.array(ub_list, dtype=np.float64)
     elif n_elevs >= 2:
         x0 = np.array(
             [
@@ -575,32 +602,37 @@ def solve_rig_kinematics(
     valid_rot_indices = [i for i, r in enumerate(rotations) if r is not None]
 
     def _residuals(x: np.ndarray) -> np.ndarray:
-        c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a = _unpack(x)
+        c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a, sag_cos = _unpack(x)
         pred = _forward_camera_centers(
-            tt_deg, arm_deg, c_vec, a_vec, best_tt_sign, p_vec, u_vec, best_arm_sign, off_vec, a_scale
+            tt_deg, arm_deg, c_vec, a_vec, best_tt_sign, p_vec, u_vec, best_arm_sign, off_vec, a_scale, sag_cos
         )
         parts: List[np.ndarray] = [(pred - pts).reshape(-1)]
         if use_rot_coupling:
             rot_res = np.empty(len(valid_rot_indices) * 3, dtype=np.float64)
             for j, idx in enumerate(valid_rot_indices):
                 R_tt = _rodrigues_matrix(a_vec, best_tt_sign * math.radians(float(tt_deg[idx])))
-                R_arm = _rodrigues_matrix(u_vec, best_arm_sign * math.radians(a_scale * float(arm_deg[idx])))
+                eff_arm = _effective_arm_angle_deg(float(arm_deg[idx]), a_scale, sag_cos)
+                R_arm = _rodrigues_matrix(u_vec, best_arm_sign * math.radians(eff_arm))
                 R_pred = R_tt @ R_arm @ R_c2a
                 rot_res[j * 3 : (j + 1) * 3] = rot_weight_mm_per_rad * _rodrigues_vec(R_pred.T @ rotations[idx])
             parts.append(rot_res)
-            if n_elevs == 2:
+            if n_elevs >= 2:
                 parts.append(np.array([15.0 * float(np.dot(u_vec, a_vec))], dtype=np.float64))
+            if use_sag:
+                parts.append(np.array([0.04 * sag_cos], dtype=np.float64))
         return np.concatenate(parts)
 
     opt = least_squares(_residuals, x0, bounds=(lb, ub), method="trf", ftol=1e-11, xtol=1e-11, gtol=1e-11, max_nfev=400)
     x_sol = opt.x if (opt.x is not None and np.all(np.isfinite(opt.x))) else x0
-    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm, arm_angle_scale, _R_c2a_sol = _unpack(x_sol)
+    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm, arm_angle_scale, _R_c2a_sol, arm_sag_cos_deg = _unpack(x_sol)
+    if not _is_arm_mapping_monotonic(arm_angle_scale, arm_sag_cos_deg):
+        arm_sag_cos_deg = 0.0
     if axis_unit[2] < 0:
         axis_unit = -axis_unit
         best_tt_sign = -best_tt_sign
 
     pred_pts = _forward_camera_centers(
-        tt_deg, arm_deg, center_mm, axis_unit, best_tt_sign, pivot_mm, arm_axis_unit, best_arm_sign, cam_offset_mm, arm_angle_scale
+        tt_deg, arm_deg, center_mm, axis_unit, best_tt_sign, pivot_mm, arm_axis_unit, best_arm_sign, cam_offset_mm, arm_angle_scale, arm_sag_cos_deg
     )
     per_obs_err_mm = np.linalg.norm(pred_pts - pts, axis=1)
     all_obs_rms_mm = float(np.sqrt(np.mean(per_obs_err_mm ** 2)))
@@ -626,12 +658,14 @@ def solve_rig_kinematics(
             max_nfev=400,
         )
         if opt_rob.x is not None and np.all(np.isfinite(opt_rob.x)):
-            c_r, a_r, p_r, u_r, off_r, s_r, _R_r = _unpack(opt_rob.x)
+            c_r, a_r, p_r, u_r, off_r, s_r, _R_r, sag_r = _unpack(opt_rob.x)
+            if not _is_arm_mapping_monotonic(s_r, sag_r):
+                sag_r = 0.0
             sign_r = best_tt_sign
             if a_r[2] < 0:
                 a_r = -a_r
                 sign_r = -sign_r
-            pred_r = _forward_camera_centers(tt_deg, arm_deg, c_r, a_r, sign_r, p_r, u_r, best_arm_sign, off_r, s_r)
+            pred_r = _forward_camera_centers(tt_deg, arm_deg, c_r, a_r, sign_r, p_r, u_r, best_arm_sign, off_r, s_r, sag_r)
             errs_r = np.linalg.norm(pred_r - pts, axis=1)
             med_r = float(np.median(errs_r))
             thr_r = max(1.5, 3.0 * med_r)
@@ -641,7 +675,7 @@ def solve_rig_kinematics(
                 inlier_rms_r = float(np.sqrt(np.mean(errs_r[mask_r] ** 2)))
                 if inlier_rms_r <= all_obs_rms_mm:
                     center_mm, axis_unit, best_tt_sign = c_r, a_r, sign_r
-                    pivot_mm, arm_axis_unit, cam_offset_mm, arm_angle_scale = p_r, u_r, off_r, s_r
+                    pivot_mm, arm_axis_unit, cam_offset_mm, arm_angle_scale, arm_sag_cos_deg = p_r, u_r, off_r, s_r, sag_r
                     per_obs_err_mm = errs_r
                     all_obs_rms_mm = float(np.sqrt(np.mean(errs_r ** 2)))
                     max_mm = float(np.max(errs_r))
@@ -660,9 +694,10 @@ def solve_rig_kinematics(
         if R_c2m is None or (robust_used and not bool(inlier_mask[i])):
             continue
         R_tt_inv = _rodrigues_matrix(axis_unit, -best_tt_sign * math.radians(float(tt_deg[i])))
+        eff_arm_i = _effective_arm_angle_deg(float(arm_deg[i]), arm_angle_scale, arm_sag_cos_deg)
         R_arm_inv = _rodrigues_matrix(
             arm_axis_unit,
-            -best_arm_sign * math.radians(arm_angle_scale * float(arm_deg[i])),
+            -best_arm_sign * math.radians(eff_arm_i),
         )
         rot_samples.append(R_arm_inv @ R_tt_inv @ R_c2m)
 
@@ -714,6 +749,7 @@ def solve_rig_kinematics(
             "axis_unit": [round(float(v), 7) for v in arm_axis_unit.tolist()],
             "rotation_sign": float(best_arm_sign),
             "angle_scale": round(float(arm_angle_scale), 6),
+            "sag_cos_deg": round(float(arm_sag_cos_deg), 4),
             "arm_radius_mm": round(float(np.linalg.norm(cam_offset_mm)), 4),
         },
         "camera_to_arm_extrinsic": {
@@ -980,6 +1016,7 @@ def _evaluate_kinematic_2d_metrics(
     fx: float,
     k1: float,
     k2: float,
+    sag_cos_deg: float = 0.0,
 ) -> Dict[str, Any]:
     """Project all observed 2D ArUco corners through the rigid kinematic model via OpenCV."""
     cx, cy = w_ref / 2.0, h_ref / 2.0
@@ -995,7 +1032,8 @@ def _evaluate_kinematic_2d_metrics(
         rp = x["rig_pose"]
         tt_val = float(rp["turntable_deg"])
         arm_val = float(rp.get("arm_deg", 0.0) or 0.0)
-        R_arm = _rodrigues_matrix(arm_axis_unit, arm_sign * math.radians(angle_scale * arm_val))
+        eff_arm = _effective_arm_angle_deg(arm_val, angle_scale, sag_cos_deg)
+        R_arm = _rodrigues_matrix(arm_axis_unit, arm_sign * math.radians(eff_arm))
         R_tt = _rodrigues_matrix(axis_unit, tt_sign * math.radians(tt_val))
         cam_pos = center_mm + R_tt @ ((pivot_mm + R_arm @ cam_offset_mm) - center_mm)
         R_c2m = R_tt @ R_arm @ R_c2a
@@ -1065,6 +1103,7 @@ def refine_rig_kinematics_bundle(
     arm_axis0 /= max(float(np.linalg.norm(arm_axis0)), 1e-12)
     arm_sign = float(arm_d.get("rotation_sign", 1.0))
     angle_scale0 = float(arm_d.get("angle_scale", 1.0))
+    sag_cos0_raw = float(arm_d.get("sag_cos_deg", 0.0))
 
     off0 = np.asarray(ext_d["offset_mm"], dtype=np.float64).reshape(3)
     par0 = float(np.dot(off0, arm_axis0))
@@ -1091,6 +1130,10 @@ def refine_rig_kinematics_bundle(
             k2_0 = float(d_si[1])
 
     cx, cy = w_ref / 2.0, h_ref / 2.0
+    n_elevs = len({int(round(float(x["rig_pose"].get("arm_deg", 0.0) or 0.0) * 10.0)) for x in group})
+    use_sag = bool(n_elevs >= 3)
+    sag_cos0 = sag_cos0_raw if use_sag else 0.0
+
     before = _evaluate_kinematic_2d_metrics(
         group,
         w_ref=w_ref,
@@ -1107,13 +1150,13 @@ def refine_rig_kinematics_bundle(
         fx=fx0,
         k1=k1_0,
         k2=k2_0,
+        sag_cos_deg=sag_cos0,
     )
 
     ax_e1, ax_e2, ax_z0 = _orthonormal_basis_from_z(axis0)
     ar_e1, ar_e2, ar_z0 = _orthonormal_basis_from_z(arm_axis0)
     o1_0 = float(np.dot(off0, ar_e1))
     o2_0 = float(np.dot(off0, ar_e2))
-    n_elevs = len({int(round(float(x["rig_pose"].get("arm_deg", 0.0) or 0.0) * 10.0)) for x in group})
 
     tt_vals = [float(x["rig_pose"]["turntable_deg"]) for x in group]
     arm_vals = [float(x["rig_pose"].get("arm_deg", 0.0) or 0.0) for x in group]
@@ -1136,13 +1179,15 @@ def refine_rig_kinematics_bundle(
         fx = float(x[15])
         k1 = float(x[16])
         k2 = float(x[17])
-        return c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2
+        sag_cos = float(x[18]) if use_sag else 0.0
+        return c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2, sag_cos
 
     def _residuals(x: np.ndarray) -> np.ndarray:
-        c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2 = _unpack(x)
+        c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2, sag_cos = _unpack(x)
         parts: List[np.ndarray] = []
         for tt_v, arm_v, obj, img in zip(tt_vals, arm_vals, obj_list, img_list, strict=True):
-            R_arm = _rodrigues_matrix(u_vec, arm_sign * math.radians(a_scale * arm_v))
+            eff_arm = _effective_arm_angle_deg(arm_v, a_scale, sag_cos)
+            R_arm = _rodrigues_matrix(u_vec, arm_sign * math.radians(eff_arm))
             R_tt = _rodrigues_matrix(a_vec, tt_sign * math.radians(tt_v))
             cam_pos = c_vec + R_tt @ ((p_vec + R_arm @ off_vec) - c_vec)
             R_c2m = R_tt @ R_arm @ R_c2a
@@ -1162,28 +1207,28 @@ def refine_rig_kinematics_bundle(
             if np.any(behind):
                 diff[behind] += 500.0
             parts.append(diff.reshape(-1))
-        if n_elevs == 2:
+        if n_elevs >= 2:
             parts.append(np.array([30.0 * float(np.dot(u_vec, a_vec))], dtype=np.float64))
+        if use_sag:
+            parts.append(np.array([0.04 * sag_cos], dtype=np.float64))
         return np.concatenate(parts)
 
-    lb = np.array(
-        [-np.inf, -np.inf, -0.8, -0.8, -np.inf, -np.inf, -np.inf, -0.8, -0.8, 0.80, -np.inf, -np.inf, -1.0, -1.0, -1.0, 0.75 * fx0, -0.6, -1.2],
-        dtype=np.float64,
-    )
-    ub = np.array(
-        [np.inf, np.inf, 0.8, 0.8, np.inf, np.inf, np.inf, 0.8, 0.8, 1.25, np.inf, np.inf, 1.0, 1.0, 1.0, 1.30 * fx0, 0.6, 1.2],
-        dtype=np.float64,
-    )
-    x0_raw = np.array(
-        [center0[0], center0[1], 0.0, 0.0, pivot0[0], pivot0[1], pivot0[2], 0.0, 0.0, angle_scale0, o1_0, o2_0, 0.0, 0.0, 0.0, fx0, k1_0, k2_0],
-        dtype=np.float64,
-    )
+    lb_list = [-np.inf, -np.inf, -0.8, -0.8, -np.inf, -np.inf, -np.inf, -0.8, -0.8, 0.75, -np.inf, -np.inf, -1.0, -1.0, -1.0, 0.75 * fx0, -0.6, -1.2]
+    ub_list = [np.inf, np.inf, 0.8, 0.8, np.inf, np.inf, np.inf, 0.8, 0.8, 1.25, np.inf, np.inf, 1.0, 1.0, 1.0, 1.30 * fx0, 0.6, 1.2]
+    x0_list = [center0[0], center0[1], 0.0, 0.0, pivot0[0], pivot0[1], pivot0[2], 0.0, 0.0, angle_scale0, o1_0, o2_0, 0.0, 0.0, 0.0, fx0, k1_0, k2_0]
+    if use_sag:
+        lb_list.append(-35.0)
+        ub_list.append(35.0)
+        x0_list.append(sag_cos0)
+    lb = np.array(lb_list, dtype=np.float64)
+    ub = np.array(ub_list, dtype=np.float64)
+    x0_raw = np.array(x0_list, dtype=np.float64)
     eps = 1e-6
     x0 = np.where(np.isfinite(lb), np.maximum(x0_raw, lb + eps), x0_raw)
     x0 = np.where(np.isfinite(ub), np.minimum(x0, ub - eps), x0)
 
-    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin = (
-        center0, axis0, pivot0, arm_axis0, angle_scale0, off0, R_c2a0, fx0, k1_0, k2_0
+    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin, sag_fin = (
+        center0, axis0, pivot0, arm_axis0, angle_scale0, off0, R_c2a0, fx0, k1_0, k2_0, sag_cos0
     )
     metrics_fin = before
     ba_accepted = False
@@ -1201,9 +1246,15 @@ def refine_rig_kinematics_bundle(
             max_nfev=250,
         )
         if opt.x is not None and np.all(np.isfinite(opt.x)):
-            c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c = _unpack(opt.x)
+            c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, sag_c = _unpack(opt.x)
             arm_r_c = float(np.linalg.norm(off_c))
-            if 80.0 <= arm_r_c <= 700.0 and np.all(np.isfinite(c_c)) and np.all(np.isfinite(p_c)) and np.all(np.isfinite(off_c)):
+            if (
+                80.0 <= arm_r_c <= 700.0
+                and _is_arm_mapping_monotonic(s_c, sag_c)
+                and np.all(np.isfinite(c_c))
+                and np.all(np.isfinite(p_c))
+                and np.all(np.isfinite(off_c))
+            ):
                 if a_c[2] < 0:
                     a_c = -a_c
                     tt_sign_c = -tt_sign
@@ -1225,10 +1276,11 @@ def refine_rig_kinematics_bundle(
                     fx=fx_c,
                     k1=k1_c,
                     k2=k2_c,
+                    sag_cos_deg=sag_c,
                 )
                 if cand_metrics["kinematic_reproj_rms_px"] <= before["kinematic_reproj_rms_px"] * 1.02:
-                    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin = (
-                        c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c
+                    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin, sag_fin = (
+                        c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, sag_c
                     )
                     tt_sign = tt_sign_c
                     metrics_fin = cand_metrics
@@ -1251,7 +1303,8 @@ def refine_rig_kinematics_bundle(
         rp = x["rig_pose"]
         tt_v = float(rp["turntable_deg"])
         arm_v = float(rp.get("arm_deg", 0.0) or 0.0)
-        R_arm = _rodrigues_matrix(u_fin, arm_sign * math.radians(s_fin * arm_v))
+        eff_arm_f = _effective_arm_angle_deg(arm_v, s_fin, sag_fin)
+        R_arm = _rodrigues_matrix(u_fin, arm_sign * math.radians(eff_arm_f))
         R_tt = _rodrigues_matrix(a_fin, tt_sign * math.radians(tt_v))
         pred_pos = c_fin + R_tt @ ((p_fin + R_arm @ off_fin) - c_fin)
         pred_R_c2m = R_tt @ R_arm @ R_fin
@@ -1364,6 +1417,7 @@ def refine_rig_kinematics_bundle(
         "axis_unit": [round(float(v), 7) for v in u_fin.tolist()],
         "rotation_sign": float(arm_sign),
         "angle_scale": round(float(s_fin), 6),
+        "sag_cos_deg": round(float(sag_fin), 4),
         "arm_radius_mm": round(float(np.linalg.norm(off_fin)), 4),
     }
     out["camera_to_arm_extrinsic"] = {
@@ -1381,10 +1435,10 @@ def refine_rig_kinematics_bundle(
     si_out["refined_pose_count"] = len(valid_idx)
     out["solved_intrinsics"] = si_out
 
-    if abs(s_fin - 1.0) >= 0.02:
+    if abs(s_fin - 1.0) >= 0.02 or abs(sag_fin) >= 1.0:
         out["arm_scale_note"] = (
             f"Compensated {(s_fin - 1.0) * 100.0:+.1f}% elevation arm travel scaling "
-            f"(angle_scale={s_fin:.4f})."
+            f"(angle_scale={s_fin:.4f}, sag_cos_deg={sag_fin:+.2f}°)."
         )
 
     per_frame_map: Dict[str, Dict[str, Any]] = {}
@@ -1423,6 +1477,90 @@ def refine_rig_kinematics_bundle(
     return out
 
 
+def detect_turntable_step_slips(
+    per_frame_diagnostics: Sequence[Dict[str, Any]],
+    *,
+    slip_threshold_deg: float = 1.5,
+) -> Dict[str, Any]:
+    """Audit within-ring turntable step deltas for skipped steps or mechanical slippage."""
+    thr = max(0.25, float(slip_threshold_deg))
+    rows_by_ring: Dict[int, List[Dict[str, Any]]] = {}
+    for row in per_frame_diagnostics:
+        if not isinstance(row, dict):
+            continue
+        arm_raw = row.get("arm_deg")
+        tt_raw = row.get("tt_deg")
+        if arm_raw is None or tt_raw is None or isinstance(arm_raw, bool) or isinstance(tt_raw, bool):
+            continue
+        try:
+            arm_f = float(arm_raw)
+            tt_f = float(tt_raw)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(arm_f) and math.isfinite(tt_f)):
+            continue
+        ring_key = int(round(arm_f * 10.0))
+        rows_by_ring.setdefault(ring_key, []).append(row)
+
+    slips: List[Dict[str, Any]] = []
+    max_abs_slip = 0.0
+
+    for _rk, ring_rows in sorted(rows_by_ring.items()):
+        pairs: List[Tuple[Dict[str, Any], float, float]] = []
+        sign_votes = 0
+        for prev, curr in zip(ring_rows, ring_rows[1:], strict=False):
+            d_az_raw = curr.get("d_az_deg")
+            if d_az_raw is None or isinstance(d_az_raw, bool):
+                continue
+            try:
+                cmd_delta = ((float(curr["tt_deg"]) - float(prev["tt_deg"]) + 180.0) % 360.0) - 180.0
+                meas_delta = float(d_az_raw)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(cmd_delta) and math.isfinite(meas_delta)) or abs(cmd_delta) < 1.0:
+                continue
+            pairs.append((curr, cmd_delta, meas_delta))
+            if abs(meas_delta) > 1.0:
+                sign_votes += 1 if (meas_delta * cmd_delta) >= 0.0 else -1
+
+        dom_sign = 1.0 if sign_votes >= 0 else -1.0
+        for curr, cmd_delta, meas_delta in pairs:
+            expected_step = dom_sign * cmd_delta
+            slip_deg = meas_delta - expected_step
+            if abs(slip_deg) > thr:
+                abs_slip = abs(slip_deg)
+                if abs_slip > max_abs_slip:
+                    max_abs_slip = abs_slip
+                slips.append({
+                    "pair_id": curr.get("pair_id"),
+                    "arm_deg": curr.get("arm_deg"),
+                    "tt_deg": curr.get("tt_deg"),
+                    "commanded_step_deg": round(expected_step, 2),
+                    "measured_step_deg": round(meas_delta, 2),
+                    "slip_deg": round(slip_deg, 2),
+                })
+
+    warning: Optional[str] = None
+    if slips:
+        worst = max(slips, key=lambda s: abs(float(s["slip_deg"])))
+        warning = (
+            f"Turntable step slip detected on {len(slips)} move(s) "
+            f"(worst: {worst.get('pair_id')} moved {worst['measured_step_deg']:+.2f}° vs "
+            f"{worst['commanded_step_deg']:+.2f}° commanded, slip {worst['slip_deg']:+.2f}°). "
+            "Check the 16T pinion M3 set-screw, platter roller drag, turntable TMC2209 Vref/heat, "
+            "and flash the gentle XL turntable firmware profile."
+        )
+
+    return {
+        "detected": bool(slips),
+        "slip_count": len(slips),
+        "max_slip_deg": round(max_abs_slip, 2),
+        "slip_threshold_deg": round(thr, 2),
+        "slips": slips,
+        "warning": warning,
+    }
+
+
 def predict_camera_pose(
     calibration: Dict[str, Any],
     turntable_deg: float,
@@ -1441,9 +1579,11 @@ def predict_camera_pose(
     arm_axis = np.asarray(arm["axis_unit"], dtype=np.float64)
     arm_sign = float(arm.get("rotation_sign", 1.0))
     arm_angle_scale = float(arm.get("angle_scale", 1.0))
+    arm_sag_cos_deg = float(arm.get("sag_cos_deg", 0.0))
 
     cam_offset = np.asarray(ext["offset_mm"], dtype=np.float64)
-    R_arm = _rodrigues_matrix(arm_axis, arm_sign * math.radians(arm_angle_scale * float(arm_deg)))
+    eff_arm = _effective_arm_angle_deg(float(arm_deg), arm_angle_scale, arm_sag_cos_deg)
+    R_arm = _rodrigues_matrix(arm_axis, arm_sign * math.radians(eff_arm))
     R_tt = _rodrigues_matrix(axis_unit, tt_sign * math.radians(float(turntable_deg)))
 
     p_rig = pivot_mm + R_arm @ cam_offset

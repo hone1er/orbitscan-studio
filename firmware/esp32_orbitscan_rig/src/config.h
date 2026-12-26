@@ -89,15 +89,22 @@ static constexpr float TURNTABLE_MAX_DEG =  36000.0f;
 static constexpr float STEP_DELTA_MAX_DEG = 3600.0f;
 
 // Smooth zero-jerk cosine-v^2 S-curve turntable motion parameters
-// NEMA 17 (16,400 usteps/rev = 45.556 steps/deg): <= 0.136 g at 450 mm XL rim, 3s idle hold avoids backlash snap
-static constexpr float         TT_NEMA_V_MIN_DEG_S    = 14.0f;
-static constexpr float         TT_NEMA_V_CRUISE_DEG_S = 100.0f;
-static constexpr float         TT_NEMA_A_MAX_DEG_S2   = 340.0f;
-static constexpr unsigned long TT_NEMA_COIL_HOLD_MS   = 3000UL;
+// Compact NEMA 17 (16,400 usteps/rev = 45.556 steps/deg): 3s idle hold avoids backlash snap
+static constexpr float         TT_NEMA_V_MIN_DEG_S      = 14.0f;
+static constexpr float         TT_NEMA_V_CRUISE_DEG_S   = 100.0f;
+static constexpr float         TT_NEMA_A_MAX_DEG_S2     = 340.0f;
+static constexpr unsigned long TT_NEMA_MIN_STEP_US      = 190UL;
+static constexpr unsigned long TT_NEMA_COIL_HOLD_MS     = 3000UL;
+// AutoRig XL NEMA 17 (heavy Ø520 mm 8-wedge platter): gentle ramp avoids skipped steps at 12 V
+static constexpr float         TT_NEMA_XL_V_MIN_DEG_S    = 8.0f;
+static constexpr float         TT_NEMA_XL_V_CRUISE_DEG_S = 35.0f;
+static constexpr float         TT_NEMA_XL_A_MAX_DEG_S2   = 65.0f;
+static constexpr unsigned long TT_NEMA_XL_MIN_STEP_US    = 550UL;
 // 28BYJ-48 (20,888.34 half-steps/rev = 58.02 steps/deg): stay safely inside pull-in/pull-out torque
-static constexpr float         TT_28BYJ_V_MIN_DEG_S    = 5.0f;
-static constexpr float         TT_28BYJ_V_CRUISE_DEG_S = 12.0f;
-static constexpr float         TT_28BYJ_A_MAX_DEG_S2   = 35.0f;
+static constexpr float         TT_28BYJ_V_MIN_DEG_S     = 5.0f;
+static constexpr float         TT_28BYJ_V_CRUISE_DEG_S  = 12.0f;
+static constexpr float         TT_28BYJ_A_MAX_DEG_S2    = 35.0f;
+static constexpr unsigned long TT_28BYJ_MIN_STEP_US     = 1350UL;
 
 // GPIO Pin Assignments (ESP32-WROOM-32; avoids strapping 0/12/15, SPI flash 6-11, and input-only 34-39.
 // Optional 1602 I2C LCD uses GPIO 4 (SDA) & GPIO 5 (SCL) via a BSS138 3.3V<->5V level shifter — GPIO 5's

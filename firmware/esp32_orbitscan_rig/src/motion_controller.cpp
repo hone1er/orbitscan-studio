@@ -566,9 +566,11 @@ bool startArmMove(float targetDeg, float degPerSec) {
 
 static unsigned long computeTurntableStepIntervalUs(long done, long rem, long total) {
   float stepsPerDeg = stepsPerRev() / 360.0f;
-  float vMin = (g_motorType == 0) ? TT_28BYJ_V_MIN_DEG_S : TT_NEMA_V_MIN_DEG_S;
-  float vCruise = (g_motorType == 0) ? TT_28BYJ_V_CRUISE_DEG_S : TT_NEMA_V_CRUISE_DEG_S;
-  float aMax = (g_motorType == 0) ? TT_28BYJ_A_MAX_DEG_S2 : TT_NEMA_A_MAX_DEG_S2;
+  orbitscan::TurntableMotionLimits limits = orbitscan::getTurntableMotionLimits(
+      g_motorType, orbitscan::isXlRigProfile(g_interlock));
+  float vMin = limits.vMinDegS;
+  float vCruise = limits.vCruiseDegS;
+  float aMax = limits.aMaxDegS2;
 
   float rampMaxDeg = (PI * 0.25f) * (vCruise * vCruise - vMin * vMin) / max(1.0f, aMax);
   long rampMaxSteps = max(16L, lroundf(rampMaxDeg * stepsPerDeg));
@@ -586,7 +588,7 @@ static unsigned long computeTurntableStepIntervalUs(long done, long rem, long to
 
   float vStepsPerSec = max(1.0f, sqrtf(max(1.0f, vSq)) * stepsPerDeg);
   unsigned long intervalUs = static_cast<unsigned long>(1000000.0f / vStepsPerSec);
-  return constrain(intervalUs, (g_motorType == 0) ? 1350UL : 190UL, 6000UL);
+  return constrain(intervalUs, limits.minStepIntervalUs, 6000UL);
 }
 
 void startTurntableMove(float targetDeg) {

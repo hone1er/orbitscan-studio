@@ -5876,7 +5876,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     })
                     try:
                         await hub._send_text_locked(t_ws, t_meta, ws_msg, timeout=5.0)
-                        upload_timeout_s = 24.0 if refocus_sweep else 18.0
+                        upload_timeout_s = 35.0 if refocus_sweep else 20.0
                         await asyncio.wait_for(upload_ev.wait(), timeout=upload_timeout_s)
                     except asyncio.TimeoutError:
                         _append_connection_log(
@@ -6138,6 +6138,12 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     "inlier": pf.get("inlier"),
                 })
             cal_result["per_frame_diagnostics"] = per_frame_diags
+            slip_fn = getattr(rig_kinematics, "detect_turntable_step_slips", None)
+            if callable(slip_fn):
+                slip_audit = slip_fn(per_frame_diags)
+                cal_result["turntable_step_audit"] = slip_audit
+                if slip_audit.get("detected") and slip_audit.get("warning"):
+                    cal_result["turntable_slip_warning"] = slip_audit["warning"]
 
     # Only persist into a project session.json for legacy explicit session-bound offline solves.
     if session_id and not captured_records:

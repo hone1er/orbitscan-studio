@@ -422,6 +422,8 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert d0["d_az_deg"] is None
             assert d1["d_az_deg"] is not None and math.isfinite(float(d1["d_az_deg"]))
             assert abs(float(d1["d_az_deg"]) - 60.0) < 0.5
+            assert cal["turntable_step_audit"]["detected"] is False
+            assert cal["turntable_step_audit"]["slip_count"] == 0
 
             # Verify ephemeral work dir cleaned up and project has ZERO frames added!
             assert not (tmp_path / "_rig_calibration_work").exists()
@@ -441,6 +443,7 @@ def _synth_rig_frame_entries(
     *,
     elevations: tuple[float, ...],
     angle_scale_true: float = 1.049,
+    sag_cos_true: float = 0.0,
     fx_true: float = 2910.0,
     k1_true: float = 0.045,
     k2_true: float = -0.09,
@@ -477,7 +480,8 @@ def _synth_rig_frame_entries(
 
     entries: List[Dict[str, Any]] = []
     for r_idx, arm_deg in enumerate(elevations):
-        R_arm = rig_kinematics._rodrigues_matrix(arm_axis_true, math.radians(angle_scale_true * arm_deg))
+        eff_arm = rig_kinematics._effective_arm_angle_deg(arm_deg, angle_scale_true, sag_cos_true)
+        R_arm = rig_kinematics._rodrigues_matrix(arm_axis_true, math.radians(eff_arm))
         for k in range(6):
             tt_deg = k * 60.0
             R_tt = rig_kinematics._rodrigues_matrix(axis_true, math.radians(tt_deg))
@@ -614,3 +618,63 @@ def test_detect_mat_pose_4k_focal_refinement_threshold() -> None:
     assert pose_no_ref["pose_valid"] is True
     assert pose_ref["pose_valid"] is True
     assert pose_ref["reproj_error_px"] <= pose_no_ref["reproj_error_px"]
+
+
+def test_refine_rig_kinematics_bundle_compensates_nonlinear_gravity_sag() -> None:
+    entries, c_t, a_t, p_t, u_t, off_t, _R_c2a_t = _synth_rig_frame_entries(
+        elevations=(28.0, 44.0, 60.0),
+        angle_scale_true=0.85,
+        sag_cos_true=-22.0,
+        fx_true=2910.0,
+        k1_true=0.045,
+        k2_true=-0.09,
+        marker_noise_mm=0.0,
+    )
+    assert len(entries) == 18
+    refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
+    assert solved is not None
+    cal_stage2 = rig_kinematics.solve_rig_kinematics(refined_obs)
+    cal_ba = rig_kinematics.refine_rig_kinematics_bundle(cal_stage2, entries, solved)
+    assert cal_ba["bundle_adjusted"] is True
+    assert cal_ba["status"] == "green"
+    assert cal_ba["valid"] is True
+    assert cal_ba["kinematic_reproj_rms_4k_px"] < 1.0
+    assert cal_ba["kinematic_surface_rms_mm"] < 0.20
+    assert abs(float(cal_ba["elevation_arm"]["sag_cos_deg"]) - (-22.0)) < 1.5
+    assert "sag_cos_deg" in (cal_ba.get("arm_scale_note") or "")
+
+    # Held-out prediction at arm_deg=52.0 honors both angle_scale and sag_cos_deg
+    eff_52 = rig_kinematics._effective_arm_angle_deg(52.0, 0.85, -22.0)
+    R_arm_h = rig_kinematics._rodrigues_matrix(u_t, math.radians(eff_52))
+    R_tt_h = rig_kinematics._rodrigues_matrix(a_t, math.radians(137.0))
+    expected = c_t + R_tt_h @ ((p_t + R_arm_h @ off_t) - c_t)
+    pred = np.asarray(rig_kinematics.predict_camera_pose(cal_ba, 137.0, 52.0)["camera_center_mm"])
+    assert float(np.linalg.norm(pred - expected)) < 0.50
+
+
+def test_detect_turntable_step_slips_flags_real_world_skips_and_passes_clean_rings() -> None:
+    clean_rows = [
+        {"pair_id": f"r1_{i + 1}", "arm_deg": 28.0, "tt_deg": 100.0 + i * 60.0, "d_az_deg": None if i == 0 else 60.05}
+        for i in range(6)
+    ] + [
+        {"pair_id": f"r2_{i + 1}", "arm_deg": 44.0, "tt_deg": 460.0 + i * 60.0, "d_az_deg": None if i == 0 else 59.85}
+        for i in range(6)
+    ]
+    clean_audit = rig_kinematics.detect_turntable_step_slips(clean_rows)
+    assert clean_audit["detected"] is False
+    assert clean_audit["slip_count"] == 0
+    assert clean_audit["warning"] is None
+
+    slip_rows = [
+        {"pair_id": "rcal_r3_01", "arm_deg": 60.0, "tt_deg": 5775.0, "d_az_deg": None},
+        {"pair_id": "rcal_r3_02", "arm_deg": 60.0, "tt_deg": 5835.0, "d_az_deg": 55.61},
+        {"pair_id": "rcal_r3_03", "arm_deg": 60.0, "tt_deg": 5895.0, "d_az_deg": 59.68},
+        {"pair_id": "rcal_r3_04", "arm_deg": 60.0, "tt_deg": 5955.0, "d_az_deg": 60.55},
+        {"pair_id": "rcal_r3_05", "arm_deg": 60.0, "tt_deg": 6015.0, "d_az_deg": 60.02},
+        {"pair_id": "rcal_r3_06", "arm_deg": 60.0, "tt_deg": 6075.0, "d_az_deg": 56.72},
+    ]
+    slip_audit = rig_kinematics.detect_turntable_step_slips(slip_rows)
+    assert slip_audit["detected"] is True
+    assert slip_audit["slip_count"] == 2
+    assert math.isclose(float(slip_audit["max_slip_deg"]), 4.39, abs_tol=1e-2)
+    assert slip_audit["warning"] and "rcal_r3_02" in slip_audit["warning"]
