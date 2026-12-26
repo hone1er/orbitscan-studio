@@ -5637,7 +5637,9 @@ def _collect_calibration_focus_and_fingerprint(
                     fp["zoom_factor"] = round(zf, 3)
             except (TypeError, ValueError):
                 pass
-        fpos = cam_m.get("focus_position")
+        fpos = cam_m.get("focus_lens_position")
+        if fpos is None:
+            fpos = cam_m.get("focus_position")
         if fpos is None:
             fpos = cam_m.get("lens_position")
         if fpos is not None and not isinstance(fpos, bool):
@@ -5691,6 +5693,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
     raw_inputs = body["observations"] if explicit_obs else ((data.get("frames") or []) if data else [])
     observations = adapt_frames_to_rig_observations(raw_inputs)
     captured_records: List[Dict[str, Any]] = []
+    corr_entries: List[Dict[str, Any]] = []
     solved_intrinsics: Optional[Dict[str, Any]] = None
     backlash_preloaded = False
 
@@ -5742,7 +5745,11 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         hub.calibration_active_scale_factor = printer_scale_factor
         hub.calibration_work_dirs[run_id] = work_dir
 
-        elevation_angles = [20.0, 48.0]
+        elevation_angles = (
+            [28.0, 44.0, 60.0]
+            if (mat_preset == "xl_450" or hub.rig.rig_profile == "xl_450")
+            else [25.0, 42.0, 58.0]
+        )
         shots_per_ring = 6
         step_deg = 360.0 / shots_per_ring
         total_shots = len(elevation_angles) * shots_per_ring
@@ -5795,9 +5802,9 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     aborted = True
                     break
                 if ring_idx > 1:
-                    # Keep turntable monotonic forward while elevating arm to Ring 2.
+                    # Keep turntable monotonic forward while elevating arm to next ring.
                     await hub.rig.move(arm_deg=elev_deg)
-                    await asyncio.sleep(0.45)
+                    await asyncio.sleep(0.60)
 
                 for shot_idx in range(shots_per_ring):
                     if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
@@ -5806,10 +5813,10 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     shot_counter += 1
                     angle = round(base_tt + sign * ((ring_idx - 1) * 360.0 + shot_idx * step_deg), 2)
                     pair_id = f"rcal_r{ring_idx}_{shot_idx + 1:02d}"
-                    refocus_sweep = bool(shot_idx == 0)
+                    refocus_sweep = bool(ring_idx == 1 and shot_idx == 0)
 
                     await hub.rig.move(turntable_deg=angle, arm_deg=elev_deg)
-                    await asyncio.sleep(0.25)
+                    await asyncio.sleep(0.35)
                     if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                         aborted = True
                         break
@@ -6027,10 +6034,61 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                 cal_result["marker_polarity"] = max(set(pols), key=pols.count)
             if lays:
                 cal_result["mat_layout"] = max(set(lays), key=lays.count)
+
+        # Direct 2D-corner kinematic bundle adjustment (refines rig + intrinsics & adds exact 2D gates)
+        ba_fn = getattr(rig_kinematics, "refine_rig_kinematics_bundle", None)
+        if callable(ba_fn) and len(corr_entries) >= 4 and solved_intrinsics is not None:
+            cal_result = await asyncio.to_thread(ba_fn, cal_result, corr_entries, solved_intrinsics)
+
+        per_frame_map = cal_result.pop("_per_frame_map", None)
+        if not isinstance(per_frame_map, dict):
+            per_frame_map = {}
+
         if backlash_preloaded:
             cal_result["backlash_preloaded"] = True
         if focus_positions:
             cal_result["calibration_focus_positions"] = focus_positions
+
+        if captured_records:
+            per_frame_diags: List[Dict[str, Any]] = []
+            for rec in captured_records:
+                fid = str(rec.get("id") or "")
+                rp_rec = rec.get("rig_pose") if isinstance(rec.get("rig_pose"), dict) else {}
+                an_rec = rec.get("analysis") if isinstance(rec.get("analysis"), dict) else {}
+                pose_rec = an_rec.get("pose") if isinstance(an_rec.get("pose"), dict) else {}
+                q_rec = an_rec.get("quality") if isinstance(an_rec.get("quality"), dict) else {}
+                cm_rec = rec.get("camera_meta") if isinstance(rec.get("camera_meta"), dict) else {}
+                pf = per_frame_map.get(fid) if isinstance(per_frame_map.get(fid), dict) else {}
+                fpos_val = cm_rec.get("focus_lens_position")
+                if fpos_val is None:
+                    fpos_val = cm_rec.get("focus_position")
+                if fpos_val is None:
+                    fpos_val = cm_rec.get("lens_position")
+                fpos_out: Optional[float] = None
+                if fpos_val is not None and not isinstance(fpos_val, bool):
+                    try:
+                        fv = float(fpos_val)
+                        if math.isfinite(fv):
+                            fpos_out = round(fv, 4)
+                    except (TypeError, ValueError):
+                        pass
+                per_frame_diags.append({
+                    "pair_id": rec.get("pair_id"),
+                    "tt_deg": rp_rec.get("turntable_deg"),
+                    "arm_deg": rp_rec.get("arm_deg"),
+                    "detected_markers": int(pose_rec.get("detected_markers") or 0),
+                    "reproj_error_px": (
+                        pf["reproj_error_px"]
+                        if pf.get("reproj_error_px") is not None
+                        else pose_rec.get("reproj_error_px")
+                    ),
+                    "kinematic_reproj_px": pf.get("kinematic_reproj_px"),
+                    "sharpness_global": q_rec.get("sharpness_global"),
+                    "focus_lens_position": fpos_out,
+                    "residual_mm": pf.get("residual_mm"),
+                    "inlier": pf.get("inlier"),
+                })
+            cal_result["per_frame_diagnostics"] = per_frame_diags
 
     # Only persist into a project session.json for legacy explicit session-bound offline solves.
     if session_id and not captured_records:

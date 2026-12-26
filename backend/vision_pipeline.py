@@ -475,7 +475,7 @@ def detect_mat_pose(
 
     # Bounded 1-DoF scalar focal-length refinement when EXIF focal length is slightly rounded (e.g. 48MP 1x).
     max_dim = float(max(orig_w, orig_h))
-    if k_is_exif and refine_focal and len(matched_ids) >= 4 and reproj_err_px > max(8.0, 0.0015 * max_dim):
+    if k_is_exif and refine_focal and len(matched_ids) >= 4 and reproj_err_px > max(4.0, 0.0012 * max_dim):
         f0 = float(K_eff[0, 0])
         try:
             cal_flags = (

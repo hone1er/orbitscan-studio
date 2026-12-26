@@ -660,7 +660,16 @@ export function createRigCalWizardController({
 
   function renderStep2() {
     const rms = extractRmsMm(state.result);
-    const verdict = classifyRigCalRms(rms);
+    const baseVerdict = classifyRigCalRms(rms);
+    const rawStatus = normalizeNonEmpty(state.result?.status).toLowerCase();
+    const verdict =
+      rawStatus === "green"
+        ? { cls: "b-pass", label: "High Precision", passed: true, rmsText: baseVerdict.rmsText }
+        : rawStatus === "amber"
+          ? { cls: "b-warn", label: "Acceptable", passed: true, rmsText: baseVerdict.rmsText }
+          : rawStatus === "fail"
+            ? { cls: "b-fail", label: "Re-Calibrate Recommended", passed: false, rmsText: baseVerdict.rmsText }
+            : baseVerdict;
     const poseCount = extractPoseCount(state.result);
     const contextLine = formatBoundContextLine(state.context, state.result);
     const solvedF35 = parseFiniteNumber(state.result?.solved_intrinsics?.focal_35mm_equiv);
@@ -671,6 +680,18 @@ export function createRigCalWizardController({
         ? "Standard Black-on-White"
         : "";
     const layoutLabel = normalizeNonEmpty(state.result?.mat_layout || state.result?.solved_intrinsics?.mat_layout);
+    const kinSurfMm = parseFiniteNumber(state.result?.kinematic_surface_rms_mm);
+    const kinReproj4k = parseFiniteNumber(state.result?.kinematic_reproj_rms_4k_px);
+    const rotRmsDeg = parseFiniteNumber(state.result?.rotation_rms_deg);
+    const camCenterRmsMm = parseFiniteNumber(state.result?.rms_mm);
+    const armAngleScale = parseFiniteNumber(state.result?.elevation_arm?.angle_scale);
+    const armScaleNote = normalizeNonEmpty(state.result?.arm_scale_note);
+    const metricParts = [];
+    if (Number.isFinite(kinSurfMm)) metricParts.push(`Surface RMS ±${kinSurfMm.toFixed(2)} mm`);
+    if (Number.isFinite(kinReproj4k)) metricParts.push(`2D Reproj ${kinReproj4k.toFixed(2)} px @4K`);
+    if (Number.isFinite(rotRmsDeg)) metricParts.push(`Rot RMS ${rotRmsDeg.toFixed(2)}°`);
+    if (Number.isFinite(camCenterRmsMm)) metricParts.push(`Cam Center RMS ±${camCenterRmsMm.toFixed(2)} mm`);
+    if (Number.isFinite(armAngleScale)) metricParts.push(`Arm Scale ${armAngleScale.toFixed(4)}×`);
 
     return makeEl(
       "div",
@@ -698,6 +719,20 @@ export function createRigCalWizardController({
         text: `Measured reprojection RMS: ${verdict.rmsText}`,
         css: "font-size:13.5px;font-weight:700;color:var(--text);",
       }),
+      metricParts.length > 0
+        ? makeEl("div", {
+            text: metricParts.join(" · "),
+            attrs: { "data-testid": "rig-cal-kinematic-metrics" },
+            css: "font-size:12px;color:var(--text);opacity:0.92;",
+          })
+        : null,
+      armScaleNote
+        ? makeEl("div", {
+            text: armScaleNote,
+            attrs: { "data-testid": "rig-cal-arm-scale-note" },
+            css: "font-size:12px;color:var(--warn, #fbbf24);",
+          })
+        : null,
       layoutLabel
         ? makeEl("div", {
             text: `Detected platter layout: ${layoutLabel}`,

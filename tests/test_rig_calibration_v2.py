@@ -358,7 +358,9 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
                     "id": f"cal_{pair_id}",
                     "pair_id": pair_id,
                     "rig_pose": server.hub.calibration_poses.pop((run_id, pair_id), None),
+                    "camera_meta": {"focus_lens_position": 0.58},
                     "analysis": {
+                        "quality": {"sharpness_global": 240.0},
                         "pose": {
                             "pose_valid": True,
                             "detected_markers": 24,
@@ -367,7 +369,7 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
                             "camera_pos_mm": [
                                 370.0 * math.cos(math.radians(server.hub.rig.turntable_deg)),
                                 370.0 * math.sin(math.radians(server.hub.rig.turntable_deg)),
-                                188.0 if server.hub.rig.arm_deg < 30.0 else 350.0,
+                                188.0 if server.hub.rig.arm_deg < 35.0 else (290.0 if server.hub.rig.arm_deg < 50.0 else 380.0),
                             ],
                         },
                     },
@@ -397,16 +399,22 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert cal["marker_polarity"] == "inverted"
             assert "focus_position" not in (cal.get("device_fingerprint") or {})
 
-            # Verify monotonic forward turntable sweep (preload + 12 shots, zero reversal!)
+            # Verify monotonic forward turntable sweep (preload + 18 shots across 3 rings, zero reversal!)
             tt_seq = [m[0] for m in captured_moves]
             assert tt_seq[0] == 15.0
             assert all(b >= a for a, b in zip(tt_seq, tt_seq[1:], strict=False))
-            assert len(sent_capture_cmds) == 12
+            arm_seq = sorted({m[1] for m in captured_moves})
+            assert arm_seq == [28.0, 44.0, 60.0]
+            assert len(sent_capture_cmds) == 18
             assert sent_capture_cmds[0]["upload_path"] == "/api/rig/calibrate/upload"
             assert sent_capture_cmds[0]["purpose"] == "rig_calibration"
             assert sent_capture_cmds[0]["refocus_sweep"] is True
-            assert sent_capture_cmds[1]["refocus_sweep"] is False
-            assert sent_capture_cmds[6]["refocus_sweep"] is True
+            assert all(c["refocus_sweep"] is False for c in sent_capture_cmds[1:])
+            assert cal["per_frame_diagnostics"]
+            assert len(cal["per_frame_diagnostics"]) == 18
+            assert "_per_frame_map" not in cal
+            assert cal["calibration_focus_positions"] == [0.58] * 18
+            assert cal["per_frame_diagnostics"][0]["focus_lens_position"] == 0.58
 
             # Verify ephemeral work dir cleaned up and project has ZERO frames added!
             assert not (tmp_path / "_rig_calibration_work").exists()
@@ -420,3 +428,182 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert all(not s["id"].startswith("_") for s in sessions)
         finally:
             server.hub.clients.pop(server.RIG_CALIBRATION_WS_ID, None)
+
+
+def _synth_rig_frame_entries(
+    *,
+    elevations: tuple[float, ...],
+    angle_scale_true: float = 1.049,
+    fx_true: float = 2910.0,
+    k1_true: float = 0.045,
+    k2_true: float = -0.09,
+    marker_noise_mm: float = 0.0,
+    mixed_ring1_8k: bool = False,
+    seed: int = 7,
+) -> tuple[List[Dict[str, Any]], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    center_true = np.array([0.8, -0.6, 0.0], dtype=np.float64)
+    axis_true = np.array([0.004, -0.003, 1.0], dtype=np.float64)
+    axis_true /= np.linalg.norm(axis_true)
+    arm_axis_true = np.array([0.93, 0.367, 0.0], dtype=np.float64)
+    arm_axis_true -= np.dot(arm_axis_true, axis_true) * axis_true
+    arm_axis_true /= np.linalg.norm(arm_axis_true)
+    pivot_true = np.array([1.2, -0.9, 60.0], dtype=np.float64)
+    cam_off_true = np.cross(np.array([0.0, 0.0, 1.0]), arm_axis_true)
+    cam_off_true -= np.dot(cam_off_true, arm_axis_true) * arm_axis_true
+    cam_off_true = cam_off_true / np.linalg.norm(cam_off_true) * 370.0
+
+    # Camera looking toward (0,0,0) at arm_deg=0
+    eye0 = pivot_true + cam_off_true
+    fwd0 = -eye0 / np.linalg.norm(eye0)
+    right0 = np.cross(fwd0, np.array([0.0, 0.0, 1.0]))
+    right0 /= np.linalg.norm(right0)
+    down0 = np.cross(fwd0, right0)
+    R_m2c0 = np.vstack([right0, down0, fwd0])
+    R_c2a_true = R_m2c0.T
+
+    layout = compute_xl_platter_layout()
+    w4, h4 = 4032, 3024
+    K4 = np.array([[fx_true, 0.0, w4 / 2.0], [0.0, fx_true, h4 / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    dist_true = np.array([k1_true, k2_true, 0.0, 0.0, 0.0], dtype=np.float64)
+    K_exif = np.array([[fx_true * 0.96, 0.0, w4 / 2.0], [0.0, fx_true * 0.96, h4 / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    entries: List[Dict[str, Any]] = []
+    for r_idx, arm_deg in enumerate(elevations):
+        R_arm = rig_kinematics._rodrigues_matrix(arm_axis_true, math.radians(angle_scale_true * arm_deg))
+        for k in range(6):
+            tt_deg = k * 60.0
+            R_tt = rig_kinematics._rodrigues_matrix(axis_true, math.radians(tt_deg))
+            cam_pos = center_true + R_tt @ ((pivot_true + R_arm @ cam_off_true) - center_true)
+            R_c2m = R_tt @ R_arm @ R_c2a_true
+            R_m2c = R_c2m.T
+            t_m2c = -R_m2c @ cam_pos
+            rvec, _ = cv2.Rodrigues(R_m2c)
+
+            obj_pts = []
+            img_pts = []
+            for m in layout["markers"].values():
+                c_mm = np.asarray(m["corners_mm"], dtype=np.float64)
+                if marker_noise_mm > 0.0:
+                    c_obs_mm = c_mm + rng.normal(0.0, marker_noise_mm, size=c_mm.shape)
+                else:
+                    c_obs_mm = c_mm
+                p2d, _ = cv2.projectPoints(c_obs_mm, rvec, t_m2c, K4, dist_true)
+                p2d = p2d.reshape(-1, 2)
+                # Keep markers inside the 4032x3024 frame (simulates realistic partial 1.0x FOV!)
+                if np.all((p2d[:, 0] >= 20.0) & (p2d[:, 0] <= w4 - 20.0) & (p2d[:, 1] >= 20.0) & (p2d[:, 1] <= h4 - 20.0)):
+                    obj_pts.extend(c_mm.tolist())
+                    img_pts.extend(p2d.tolist())
+            if len(obj_pts) < 12:
+                continue
+            scale_in = 2.0 if (mixed_ring1_8k and r_idx == 0) else 1.0
+            img_arr = np.asarray(img_pts, dtype=np.float64) * scale_in
+            K_in = K_exif.copy()
+            K_in[0, :] *= scale_in
+            K_in[1, :] *= scale_in
+            entries.append({
+                "rig_pose": {"turntable_deg": tt_deg, "arm_deg": arm_deg},
+                "obj_pts_mm": obj_pts,
+                "img_pts_px": img_arr.tolist(),
+                "image_size": [int(w4 * scale_in), int(h4 * scale_in)],
+                "K_init": K_in.tolist(),
+                "marker_polarity": "inverted",
+                "mat_layout": "xl_450_platter",
+                "frame_id": f"r{r_idx + 1}_{k + 1}",
+                "detected_markers": len(obj_pts) // 4,
+            })
+    return entries, center_true, axis_true, pivot_true, arm_axis_true, cam_off_true, R_c2a_true
+
+
+def test_solve_rig_kinematics_recovers_angle_scale_2ring_and_3ring() -> None:
+    for elevs in ((20.0, 48.0), (28.0, 44.0, 60.0)):
+        entries, c_t, a_t, p_t, u_t, off_t, R_c2a_t = _synth_rig_frame_entries(
+            elevations=elevs,
+            angle_scale_true=1.049,
+            k1_true=0.0,
+            k2_true=0.0,
+        )
+        obs = []
+        for arm_deg in elevs:
+            R_arm = rig_kinematics._rodrigues_matrix(u_t, math.radians(1.049 * arm_deg))
+            for k in range(6):
+                tt_deg = k * 60.0
+                R_tt = rig_kinematics._rodrigues_matrix(a_t, math.radians(tt_deg))
+                cam_pos = c_t + R_tt @ ((p_t + R_arm @ off_t) - c_t)
+                R_c2m = R_tt @ R_arm @ R_c2a_t
+                R_m2c = R_c2m.T
+                t_m2c = -R_m2c @ cam_pos
+                T = np.eye(4, dtype=np.float64)
+                T[:3, :3] = R_m2c
+                T[:3, 3] = t_m2c
+                obs.append({"turntable_deg": tt_deg, "arm_deg": arm_deg, "T_mat_to_cam": T.tolist()})
+        assert len(entries) >= 10
+        cal = rig_kinematics.solve_rig_kinematics(obs)
+        assert abs(float(cal["elevation_arm"]["angle_scale"]) - 1.049) < 0.003
+        assert abs(float(cal["elevation_arm"]["axis_unit"][2])) < 0.02
+        assert cal["rotation_rms_deg"] < 0.05
+        assert cal["rms_mm"] < 0.05
+        # predict_camera_pose honors angle_scale
+        pred = np.asarray(rig_kinematics.predict_camera_pose(cal, 137.0, 52.0)["camera_center_mm"])
+        R_arm_h = rig_kinematics._rodrigues_matrix(u_t, math.radians(1.049 * 52.0))
+        R_tt_h = rig_kinematics._rodrigues_matrix(a_t, math.radians(137.0))
+        expected = c_t + R_tt_h @ ((p_t + R_arm_h @ off_t) - c_t)
+        assert float(np.linalg.norm(pred - expected)) < 0.15
+
+
+def test_joint_intrinsics_normalizes_mixed_8k_and_4k_rings() -> None:
+    entries, *_ = _synth_rig_frame_entries(
+        elevations=(28.0, 44.0),
+        angle_scale_true=1.049,
+        mixed_ring1_8k=True,
+    )
+    assert len(entries) == 12
+    refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
+    assert solved is not None
+    assert len(refined_obs) == 12
+    assert solved["frame_count"] == 12
+    assert solved["image_size"] in ([4032, 3024], [8064, 6048])
+
+
+def test_refine_rig_kinematics_bundle_3ring_noisy_partial_fov() -> None:
+    entries, *_ = _synth_rig_frame_entries(
+        elevations=(28.0, 44.0, 60.0),
+        angle_scale_true=1.049,
+        fx_true=2910.0,
+        k1_true=0.045,
+        k2_true=-0.09,
+        marker_noise_mm=0.25,
+    )
+    assert len(entries) == 18
+    refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
+    assert solved is not None
+    cal_stage2 = rig_kinematics.solve_rig_kinematics(refined_obs)
+    cal_ba = rig_kinematics.refine_rig_kinematics_bundle(cal_stage2, entries, solved)
+    assert cal_ba["bundle_adjusted"] is True
+    # 0.25 mm 3D corner noise at ~410 mm & fx=2910 has a Cramér-Rao floor of ~2.5 px / ~0.35 mm.
+    assert cal_ba["kinematic_reproj_rms_4k_px"] < 3.0
+    assert cal_ba["kinematic_surface_rms_mm"] < 0.45
+    assert cal_ba["status"] in ("green", "amber")
+    assert cal_ba["valid"] is True
+    assert abs(float(cal_ba["elevation_arm"]["angle_scale"]) - 1.049) < 0.01
+    assert "arm_scale_note" in cal_ba
+    assert len(cal_ba["_per_frame_map"]) == 18
+
+
+def test_detect_mat_pose_4k_focal_refinement_threshold() -> None:
+    # Build a 4032x3024 synthetic platter with a 6% short EXIF focal guess so error sits around 5-8 px
+    fx_true = 2910.0
+    img, _K_true, _, _ = _render_synthetic_xl_platter_image(
+        inverted=True,
+        width=4032,
+        height=3024,
+        fx_true=fx_true,
+        fy_true=fx_true,
+        cam_pos_mm=(-90.0, 260.0, 340.0),
+    )
+    K_short = np.array([[fx_true * 0.94, 0.0, 2016.0], [0.0, fx_true * 0.94, 1512.0], [0.0, 0.0, 1.0]])
+    pose_no_ref = vision_pipeline.detect_mat_pose(img, K_short, preset_name="xl_450", refine_focal=False)
+    pose_ref = vision_pipeline.detect_mat_pose(img, K_short, preset_name="xl_450", refine_focal=True)
+    assert pose_no_ref["pose_valid"] is True
+    assert pose_ref["pose_valid"] is True
+    assert pose_ref["reproj_error_px"] <= pose_no_ref["reproj_error_px"]
