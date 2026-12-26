@@ -5815,7 +5815,11 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     pair_id = f"rcal_r{ring_idx}_{shot_idx + 1:02d}"
                     refocus_sweep = bool(ring_idx == 1 and shot_idx == 0)
 
+                    t_mv = time.monotonic()
                     await hub.rig.move(turntable_deg=angle, arm_deg=elev_deg)
+                    move_elapsed_s = round(time.monotonic() - t_mv, 2)
+                    rig_tt_actual = round(float(hub.rig.turntable_deg), 2)
+                    rig_arm_actual = round(float(hub.rig.arm_deg), 1)
                     await asyncio.sleep(0.35)
                     if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                         aborted = True
@@ -5852,6 +5856,9 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     hub.calibration_poses[(run_id, pair_id)] = {
                         "turntable_deg": round(float(angle), 2),
                         "arm_deg": round(float(elev_deg), 1),
+                        "rig_tt_actual": rig_tt_actual,
+                        "rig_arm_actual": rig_arm_actual,
+                        "move_elapsed_s": move_elapsed_s,
                         "from_autoscan": True,
                         "from_calibration": True,
                         "backlash_preloaded": True,
@@ -6051,6 +6058,8 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
         if captured_records:
             per_frame_diags: List[Dict[str, Any]] = []
+            prev_arm_key: Optional[float] = None
+            prev_az: Optional[float] = None
             for rec in captured_records:
                 fid = str(rec.get("id") or "")
                 rp_rec = rec.get("rig_pose") if isinstance(rec.get("rig_pose"), dict) else {}
@@ -6072,10 +6081,43 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                             fpos_out = round(fv, 4)
                     except (TypeError, ValueError):
                         pass
+
+                cam_pos_out = pf.get("camera_pos_mm")
+                if cam_pos_out is None and isinstance(pose_rec.get("camera_pos_mm"), (list, tuple)) and len(pose_rec["camera_pos_mm"]) == 3:
+                    cam_pos_out = [round(float(v), 2) for v in pose_rec["camera_pos_mm"]]
+                r_xy_out = pf.get("r_xy_mm")
+                z_out = pf.get("z_mm")
+                az_out = pf.get("azimuth_deg")
+                el_out = pf.get("elevation_deg")
+                if isinstance(cam_pos_out, list) and len(cam_pos_out) == 3:
+                    if r_xy_out is None:
+                        r_xy_out = round(math.hypot(float(cam_pos_out[0]), float(cam_pos_out[1])), 2)
+                    if z_out is None:
+                        z_out = round(float(cam_pos_out[2]), 2)
+                    if az_out is None:
+                        az_out = round((math.degrees(math.atan2(float(cam_pos_out[1]), float(cam_pos_out[0]))) + 360.0) % 360.0, 2)
+                    if el_out is None:
+                        el_out = round(math.degrees(math.atan2(float(cam_pos_out[2]), max(1e-6, math.hypot(float(cam_pos_out[0]), float(cam_pos_out[1]))))), 2)
+
+                arm_key = None
+                if rp_rec.get("arm_deg") is not None:
+                    try:
+                        arm_key = round(float(rp_rec["arm_deg"]), 1)
+                    except (TypeError, ValueError):
+                        arm_key = None
+                d_az_out: Optional[float] = None
+                if az_out is not None and prev_az is not None and arm_key is not None and arm_key == prev_arm_key:
+                    d_az_out = round(((float(az_out) - prev_az + 180.0) % 360.0) - 180.0, 2)
+                prev_arm_key = arm_key
+                prev_az = float(az_out) if az_out is not None else None
+
                 per_frame_diags.append({
                     "pair_id": rec.get("pair_id"),
                     "tt_deg": rp_rec.get("turntable_deg"),
                     "arm_deg": rp_rec.get("arm_deg"),
+                    "rig_tt_actual": rp_rec.get("rig_tt_actual"),
+                    "rig_arm_actual": rp_rec.get("rig_arm_actual"),
+                    "move_elapsed_s": rp_rec.get("move_elapsed_s"),
                     "detected_markers": int(pose_rec.get("detected_markers") or 0),
                     "reproj_error_px": (
                         pf["reproj_error_px"]
@@ -6085,6 +6127,13 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     "kinematic_reproj_px": pf.get("kinematic_reproj_px"),
                     "sharpness_global": q_rec.get("sharpness_global"),
                     "focus_lens_position": fpos_out,
+                    "camera_pos_mm": cam_pos_out,
+                    "r_xy_mm": r_xy_out,
+                    "z_mm": z_out,
+                    "azimuth_deg": az_out,
+                    "d_az_deg": d_az_out,
+                    "elevation_deg": el_out,
+                    "rot_err_deg": pf.get("rot_err_deg"),
                     "residual_mm": pf.get("residual_mm"),
                     "inlier": pf.get("inlier"),
                 })

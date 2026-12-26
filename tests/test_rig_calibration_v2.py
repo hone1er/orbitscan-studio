@@ -414,7 +414,14 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert len(cal["per_frame_diagnostics"]) == 18
             assert "_per_frame_map" not in cal
             assert cal["calibration_focus_positions"] == [0.58] * 18
-            assert cal["per_frame_diagnostics"][0]["focus_lens_position"] == 0.58
+            d0 = cal["per_frame_diagnostics"][0]
+            d1 = cal["per_frame_diagnostics"][1]
+            assert d0["focus_lens_position"] == 0.58
+            for field in ("r_xy_mm", "z_mm", "azimuth_deg", "elevation_deg", "move_elapsed_s"):
+                assert d0[field] is not None and math.isfinite(float(d0[field]))
+            assert d0["d_az_deg"] is None
+            assert d1["d_az_deg"] is not None and math.isfinite(float(d1["d_az_deg"]))
+            assert abs(float(d1["d_az_deg"]) - 60.0) < 0.5
 
             # Verify ephemeral work dir cleaned up and project has ZERO frames added!
             assert not (tmp_path / "_rig_calibration_work").exists()

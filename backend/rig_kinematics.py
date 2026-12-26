@@ -1242,6 +1242,7 @@ def refine_rig_kinematics_bundle(
     pos_errs: List[float] = []
     rot_errs: List[float] = []
     pnp_reproj: List[Optional[float]] = []
+    pnp_cam_pos: List[Optional[List[float]]] = []
     fids: List[str] = []
 
     for i, x in enumerate(group):
@@ -1266,6 +1267,12 @@ def refine_rig_kinematics_bundle(
         if ok:
             try:
                 rv, tv = cv2.solvePnPRefineLM(obj, img, K_fin, dist_fin, rv, tv)
+                proj0, _ = cv2.projectPoints(obj, rv, tv, K_fin, dist_fin)
+                errs0 = np.linalg.norm(proj0.reshape(-1, 2) - img, axis=1)
+                med_e0 = float(np.median(errs0))
+                inliers0 = errs0 <= max(4.0, 2.5 * med_e0)
+                if 8 <= int(np.sum(inliers0)) < len(obj):
+                    rv, tv = cv2.solvePnPRefineLM(obj[inliers0], img[inliers0], K_fin, dist_fin, rv, tv)
             except Exception:
                 pass
             R_m2c_f, _ = cv2.Rodrigues(rv)
@@ -1278,10 +1285,12 @@ def refine_rig_kinematics_bundle(
                 rot_errs.append(math.degrees(math.acos(cos_th)))
                 proj_f, _ = cv2.projectPoints(obj, rv, tv, K_fin, dist_fin)
                 pnp_reproj.append(float(np.sqrt(np.mean(np.sum((proj_f.reshape(-1, 2) - img) ** 2, axis=1)))))
+                pnp_cam_pos.append([float(cam_pos_f[0]), float(cam_pos_f[1]), float(cam_pos_f[2])])
                 continue
         pos_errs.append(float("nan"))
         rot_errs.append(float("nan"))
         pnp_reproj.append(None)
+        pnp_cam_pos.append(None)
 
     valid_idx = [i for i, e in enumerate(pos_errs) if math.isfinite(e)]
     if valid_idx:
@@ -1381,10 +1390,33 @@ def refine_rig_kinematics_bundle(
     per_frame_map: Dict[str, Dict[str, Any]] = {}
     for i, fid in enumerate(fids):
         err_val = pos_errs[i] if i < len(pos_errs) and math.isfinite(pos_errs[i]) else None
+        rot_val = rot_errs[i] if i < len(rot_errs) and math.isfinite(rot_errs[i]) else None
+        cp = pnp_cam_pos[i] if i < len(pnp_cam_pos) else None
+        if cp is not None:
+            r_xy = math.hypot(cp[0], cp[1])
+            az_deg = (math.degrees(math.atan2(cp[1], cp[0])) + 360.0) % 360.0
+            el_deg = math.degrees(math.atan2(cp[2], max(1e-6, r_xy)))
+            cp_out: Optional[List[float]] = [round(cp[0], 2), round(cp[1], 2), round(cp[2], 2)]
+            r_xy_out: Optional[float] = round(r_xy, 2)
+            z_out: Optional[float] = round(cp[2], 2)
+            az_out: Optional[float] = round(az_deg, 2)
+            el_out: Optional[float] = round(el_deg, 2)
+        else:
+            cp_out = None
+            r_xy_out = None
+            z_out = None
+            az_out = None
+            el_out = None
         per_frame_map[fid] = {
             "reproj_error_px": round(pnp_reproj[i], 3) if pnp_reproj[i] is not None else None,
             "kinematic_reproj_px": metrics_fin["frame_reproj_px"].get(fid),
             "residual_mm": round(err_val, 4) if err_val is not None else None,
+            "rot_err_deg": round(rot_val, 3) if rot_val is not None else None,
+            "camera_pos_mm": cp_out,
+            "r_xy_mm": r_xy_out,
+            "z_mm": z_out,
+            "azimuth_deg": az_out,
+            "elevation_deg": el_out,
             "inlier": i in inlier_set,
         }
     out["_per_frame_map"] = per_frame_map
