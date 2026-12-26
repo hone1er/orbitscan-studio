@@ -1815,11 +1815,15 @@ def calibrate_and_export_mesh(
     pose_direct_res: Optional[Dict[str, Any]] = None
     pose_direct_mode: Optional[str] = None
     if detect_aruco_mat and rk_poses_path is not None and frame_aruco_poses:
-        pose_direct_res = solve_pose_direct_aruco_sim3(rk_poses_path, frame_aruco_poses, max_rms_mm=2.0)
-        pose_direct_mode = "pose_direct_aruco_sim3"
-    elif (not detect_aruco_mat) and rk_poses_path is not None and rig_camera_poses_mm:
-        pose_direct_res = solve_pose_direct_aruco_sim3(rk_poses_path, rig_camera_poses_mm, max_rms_mm=3.5)
-        pose_direct_mode = "pose_direct_rig_kinematics_sim3"
+        cand_res = solve_pose_direct_aruco_sim3(rk_poses_path, frame_aruco_poses, max_rms_mm=2.0)
+        if cand_res is not None and cand_res.get("calibrated"):
+            pose_direct_res = cand_res
+            pose_direct_mode = "pose_direct_aruco_sim3"
+    if (pose_direct_res is None or not pose_direct_res.get("calibrated")) and rk_poses_path is not None and rig_camera_poses_mm:
+        cand_res = solve_pose_direct_aruco_sim3(rk_poses_path, rig_camera_poses_mm, max_rms_mm=3.5)
+        if cand_res is not None and cand_res.get("calibrated"):
+            pose_direct_res = cand_res
+            pose_direct_mode = "pose_direct_rig_kinematics_sim3"
 
     if pose_direct_res is not None and pose_direct_res.get("calibrated"):
         if pose_direct_mode == "pose_direct_rig_kinematics_sim3":
@@ -1843,7 +1847,7 @@ def calibrate_and_export_mesh(
         calibration_method = str(pose_direct_mode or "pose_direct_aruco_sim3")
         rms_error_mm = float(pose_direct_res["rms_mm"])
         max_error_mm = float(pose_direct_res["max_mm"])
-        markers_found = int(pose_direct_res["inlier_poses"]) if detect_aruco_mat else 0
+        markers_found = int(pose_direct_res["inlier_poses"]) if pose_direct_mode == "pose_direct_aruco_sim3" else 0
         pose_direct_meta = {
             "matched_poses": int(pose_direct_res["matched_poses"]),
             "inlier_poses": int(pose_direct_res["inlier_poses"]),

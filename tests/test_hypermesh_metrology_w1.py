@@ -405,7 +405,13 @@ def test_rig_kinematics_solve_thresholds_and_fingerprint_invalidation() -> None:
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "focus_position": 0.63}) is True
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "phone_model": "iPhone 15 Pro"}) is False
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "lens": "ultrawide_0.5x"}) is False
-    assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "zoom_factor": 2.0}) is False
+    assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "zoom_factor": 1.5}) is True
+    assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "zoom_factor": 2.0}) is True
+    assert rig_kinematics.is_calibration_compatible(
+        cal_green, {**fp, "zoom_factor": 2.0}, allow_wide_sensor_crop=False
+    ) is False
+    assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "zoom_factor": 0.5}) is False
+    assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "zoom_factor": 3.0}) is False
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "rig_profile": "autorig_xl"}) is False
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "focus_position": 0.85}) is False
     assert rig_kinematics.is_calibration_compatible(cal_green, {**fp, "focus_position": None}) is False

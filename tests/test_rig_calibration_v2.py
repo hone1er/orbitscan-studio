@@ -678,3 +678,149 @@ def test_detect_turntable_step_slips_flags_real_world_skips_and_passes_clean_rin
     assert slip_audit["slip_count"] == 2
     assert math.isclose(float(slip_audit["max_slip_deg"]), 4.39, abs_tol=1e-2)
     assert slip_audit["warning"] and "rcal_r3_02" in slip_audit["warning"]
+
+
+def test_calibrate_and_export_mesh_falls_back_to_rig_kinematics_when_no_aruco_visible(tmp_path: Path) -> None:
+    """When detect_aruco_mat=True yields zero markers (e.g. 1.5x/2x zoom crop), RealityKit falls back to rig_camera_poses_mm."""
+    import json
+    import trimesh
+    from backend import mesh_metrology
+
+    # Build a synthetic unit-scale box centered at (0, 0, 0.5) inside a 1x1x1 RK space
+    raw_dir = tmp_path / "rk_raw"
+    raw_dir.mkdir()
+    box = trimesh.creation.box(extents=[0.4, 0.4, 0.6])
+    box.apply_translation([0.0, 0.0, 0.3])
+    box.export(raw_dir / "model.obj")
+
+    # Known Sim(3): scale=100 mm/unit, identity rotation, zero translation
+    scale_true = 100.0
+    poses_rk = []
+    rig_poses_mm = {}
+    for idx in range(8):
+        ang = math.radians(idx * 45.0)
+        c_mm = [300.0 * math.cos(ang), 300.0 * math.sin(ang), 200.0]
+        c_rk = [v / scale_true for v in c_mm]
+        fname = f"frame_{idx:02d}.jpg"
+        poses_rk.append({"filename": fname, "position": c_rk, "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]})
+        rig_poses_mm[fname] = {"camera_center_mm": c_mm}
+    rk_poses_path = tmp_path / "rk_poses.json"
+    rk_poses_path.write_text(json.dumps({"poses": poses_rk}), encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    report = mesh_metrology.calibrate_and_export_mesh(
+        raw_dir,
+        out_dir,
+        preset_name="xl_450",
+        detect_aruco_mat=True,
+        rk_poses_path=rk_poses_path,
+        frame_aruco_poses={},
+        rig_camera_poses_mm=rig_poses_mm,
+        export_alt_formats=False,
+    )
+    assert report["calibrated"] is True
+    assert report["calibration_method"] == "pose_direct_rig_kinematics_sim3"
+    assert report["markers_detected_on_mesh"] == 0
+    assert math.isclose(float(report["scale_factor_applied"]), scale_true, rel_tol=1e-3)
+
+
+def test_center_puck_layout_3mf_card_and_endpoints(tmp_path: Path) -> None:
+    """Removable Ø110 mm center calibration puck/card: 12/12 ArUco detection (<0.25 mm error), watertight .3mf, and API."""
+    import io
+    import json
+    import zipfile
+    import trimesh
+    from xml.etree import ElementTree as ET
+    from fastapi.testclient import TestClient
+    from backend import calibration_mat as cm
+    from backend.server import app
+
+    puck_layout = cm.compute_center_puck_layout()
+    assert puck_layout["preset"]["name"] == "center_puck"
+    assert puck_layout["marker_count"] == 12
+    assert set(puck_layout["markers"].keys()) == {str(i) for i in range(140, 152)}
+
+    std_layout = cm.compute_mat_layout("standard")
+    paper_xl = cm.compute_mat_layout("xl_450")
+    assert cm.select_matching_layout(std_layout, [140, 141, 148])["preset"]["name"] == "center_puck"
+    assert cm.select_matching_layout(paper_xl, [140, 144, 151])["preset"]["name"] == "center_puck"
+    assert cm.select_matching_layout(paper_xl, [100, 101, 102])["preset"]["name"] == "xl_450_platter"
+    assert cm.select_matching_layout(paper_xl, [0, 1, 2, 3])["preset"]["name"] == "xl_450"
+
+    # 1. Multi-color .3mf watertightness, Bambu config, and bottom-face 12/12 ArUco accuracy
+    raw_3mf = cm.build_multicolor_calibration_mat_3mf("center_puck")
+    with zipfile.ZipFile(io.BytesIO(raw_3mf), "r") as zf:
+        names = set(zf.namelist())
+        assert "Metadata/project_settings.config" in names
+        assert "Metadata/model_settings.config" in names
+        obj_xml = ET.fromstring(zf.read("3D/Objects/object_1.model"))
+    ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+    meshes = {}
+    for obj in obj_xml.findall(".//m:object", ns):
+        verts = np.array(
+            [[float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])] for v in obj.findall(".//m:vertex", ns)],
+            dtype=np.float64,
+        )
+        faces = np.array(
+            [[int(t.attrib["v1"]), int(t.attrib["v2"]), int(t.attrib["v3"])] for t in obj.findall(".//m:triangle", ns)],
+            dtype=np.int64,
+        )
+        meshes[obj.attrib["name"]] = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+    assert meshes["Matte_White_Base"].is_watertight is True
+    assert meshes["Matte_Black_ArUco_Inlay"].is_watertight is True
+
+    b_m = meshes["Matte_Black_ArUco_Inlay"]
+    f_verts = b_m.vertices[b_m.faces]
+    bot_tris = f_verts[np.max(np.abs(f_verts[:, :, 2]), axis=1) < 0.05]
+    res = 1600
+    span_mm = 116.0
+    img_3mf = np.full((res, res), 250, dtype=np.uint8)
+    for tri in bot_tris:
+        # Undo face-down 180° X flip to recover top-down (+X right, +Y up) coordinates
+        px = np.round((tri[:, 0] + span_mm / 2.0) / span_mm * (res - 1)).astype(np.int32)
+        py = np.round((span_mm / 2.0 + tri[:, 1]) / span_mm * (res - 1)).astype(np.int32)
+        cv2.fillConvexPoly(img_3mf, np.stack([px, py], axis=-1), 10)
+    det = cv2.aruco.ArucoDetector(cm.get_aruco_dictionary("DICT_5X5_250"), cv2.aruco.DetectorParameters())
+    corners, ids, _ = det.detectMarkers(img_3mf)
+    assert ids is not None and {int(i) for i in ids.reshape(-1)} == set(range(140, 152))
+    max_err_3mf = 0.0
+    for c_arr, mid_val in zip(corners, ids.reshape(-1), strict=True):
+        expected = np.asarray(puck_layout["markers"][str(int(mid_val))]["corners_mm"], dtype=np.float64)[:, :2]
+        c2d = c_arr.reshape(4, 2)
+        got = np.column_stack([
+            -span_mm / 2.0 + (c2d[:, 0] / (res - 1)) * span_mm,
+            span_mm / 2.0 - (c2d[:, 1] / (res - 1)) * span_mm,
+        ])
+        max_err_3mf = max(max_err_3mf, float(np.max(np.linalg.norm(got - expected, axis=1))))
+    assert max_err_3mf < 0.25, f"Center puck .3mf corner error too high: {max_err_3mf:.3f} mm"
+
+    # 2. Printable 300 DPI PNG + vector Letter PDF + JSON spec
+    card = cm.generate_center_puck_card_files(tmp_path, paper="letter", dpi=300)
+    assert card["pdf"].read_bytes().startswith(b"%PDF-")
+    json_data = json.loads(card["json"].read_text(encoding="utf-8"))
+    assert json_data["marker_count"] == 12
+    img_card = cv2.imread(str(card["png"]), cv2.IMREAD_GRAYSCALE)
+    assert img_card is not None
+    c_card, ids_card, _ = det.detectMarkers(img_card)
+    assert ids_card is not None and {int(i) for i in ids_card.reshape(-1)} == set(range(140, 152))
+    px_per_mm = 300.0 / 25.4
+    half_canvas_mm = 116.0 / 2.0
+    max_err_png = 0.0
+    for c_arr, mid_val in zip(c_card, ids_card.reshape(-1), strict=True):
+        expected = np.asarray(puck_layout["markers"][str(int(mid_val))]["corners_mm"], dtype=np.float64)[:, :2]
+        c2d = c_arr.reshape(4, 2)
+        got = np.column_stack([
+            c2d[:, 0] / px_per_mm - half_canvas_mm,
+            half_canvas_mm - c2d[:, 1] / px_per_mm,
+        ])
+        max_err_png = max(max_err_png, float(np.max(np.linalg.norm(got - expected, axis=1))))
+    assert max_err_png < 0.25, f"Center puck PNG corner error too high: {max_err_png:.3f} mm"
+
+    # 3. REST API routes
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        r_3mf = client.get("/api/calibration-mat/3mf?preset=center_puck")
+        assert r_3mf.status_code == 200 and r_3mf.headers["content-type"].startswith("model/3mf")
+        r_pdf = client.get("/api/calibration-mat?preset=center_puck&paper=letter")
+        assert r_pdf.status_code == 200 and r_pdf.headers["content-type"].startswith("application/pdf")
+        r_bad = client.get("/api/calibration-mat?preset=center_puck&paper=poster")
+        assert r_bad.status_code == 400

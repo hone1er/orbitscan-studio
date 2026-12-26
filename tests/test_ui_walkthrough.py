@@ -3784,9 +3784,23 @@ assert.strictEqual(okBadge.state, "calibrated");
 assert.strictEqual(okBadge.cls, "b-pass");
 assert.strictEqual(okBadge.text, "Rig Calibrated (±0.14 mm)");
 
+for (const sameWideZoom of ["1.5", "2.0"]) {
+  const wideOk = resolveRigCalBadgeState({
+    calibration: baseCal,
+    rigProfile: "compact",
+    phoneModel: "iPhone 15 Pro",
+    lensZoom: sameWideZoom,
+    matPreset: "standard",
+  });
+  assert.strictEqual(wideOk.state, "calibrated", `Expected ${sameWideZoom}x to share Wide sensor calibration`);
+  assert.strictEqual(wideOk.cls, "b-pass");
+  assert.strictEqual(wideOk.mismatchReasons.length, 0);
+}
+
 for (const override of [
   { phoneModel: "iPhone 16 Pro" },
-  { lensZoom: "2.0" },
+  { lensZoom: "0.5" },
+  { lensZoom: "3.0" },
   { matPreset: "large" },
   { rigProfile: "xl_450" },
 ]) {

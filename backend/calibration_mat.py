@@ -605,6 +605,7 @@ MULTICOLOR_3MF_PRESETS: Tuple[str, ...] = (
     "compact_platter",
     "lazy_susan_platter",
     "xl_platter",
+    "center_puck",
 )
 
 XL_PLATTER_MARKER_ID_BASE = 100
@@ -614,6 +615,16 @@ XL_PLATTER_RING_RADIUS_MM = 241.0
 XL_PLATTER_MARKER_SIZE_MM = 24.0
 XL_PLATTER_LOCAL_ANGLES_DEG: Tuple[float, ...] = (10.0, 0.0, -10.0)
 
+CENTER_PUCK_MARKER_ID_BASE = 140
+CENTER_PUCK_OUTER_COUNT = 8
+CENTER_PUCK_INNER_COUNT = 4
+CENTER_PUCK_OUTER_RADIUS_MM = 42.0
+CENTER_PUCK_INNER_RADIUS_MM = 19.0
+CENTER_PUCK_MARKER_SIZE_MM = 14.0
+CENTER_PUCK_DIAMETER_MM = 110.0
+CENTER_PUCK_THICKNESS_MM = 2.4
+CENTER_PUCK_CALIPER_BAR_MM = 80.0
+
 
 def select_matching_layout(
     base_layout: Dict,
@@ -621,7 +632,7 @@ def select_matching_layout(
     *,
     printer_scale_factor: float = 1.0,
 ) -> Dict:
-    """Return ``compute_xl_platter_layout`` if detected IDs match the built-in XL platter (100..123) better than ``base_layout``."""
+    """Return the built-in platter or removable center-puck layout if detected IDs match it better than ``base_layout``."""
     id_set = {int(mid) for mid in detected_ids}
     if not id_set:
         return base_layout
@@ -630,9 +641,83 @@ def select_matching_layout(
     xl_lo = XL_PLATTER_MARKER_ID_BASE
     xl_hi = xl_lo + XL_PLATTER_WEDGE_COUNT * XL_PLATTER_MARKERS_PER_WEDGE
     xl_hits = sum(1 for mid in id_set if xl_lo <= mid < xl_hi)
+    puck_lo = CENTER_PUCK_MARKER_ID_BASE
+    puck_hi = puck_lo + CENTER_PUCK_OUTER_COUNT + CENTER_PUCK_INNER_COUNT
+    puck_hits = sum(1 for mid in id_set if puck_lo <= mid < puck_hi)
+    if puck_hits > base_hits and puck_hits >= xl_hits:
+        return compute_center_puck_layout(printer_scale_factor=printer_scale_factor)
     if xl_hits > base_hits:
         return compute_xl_platter_layout(printer_scale_factor=printer_scale_factor)
     return base_layout
+
+
+def compute_center_puck_layout(printer_scale_factor: float = 1.0) -> Dict:
+    """Compute exact 3D mm corners for the removable Ø110 mm center calibration puck/card.
+
+    Uses dedicated DICT_5X5_250 IDs 140..151 (zero collision with paper mats 0..23 or
+    XL platter rim markers 100..123):
+      - Outer ring (IDs 140..147): 8 tangentially-aligned 14 mm markers at R = 42.0 mm
+      - Inner ring (IDs 148..151): 4 tangentially-aligned 14 mm markers at R = 19.0 mm
+    """
+    s = float(printer_scale_factor)
+    size = CENTER_PUCK_MARKER_SIZE_MM * s
+    half = size / 2.0
+    r_outer = CENTER_PUCK_OUTER_RADIUS_MM * s
+    r_inner = CENTER_PUCK_INNER_RADIUS_MM * s
+    markers: Dict[str, Dict] = {}
+
+    def _add_ring(ring_name: str, id_start: int, count: int, radius: float) -> None:
+        step_deg = 360.0 / float(count)
+        for idx in range(count):
+            mid = id_start + idx
+            theta_deg = 90.0 - idx * step_deg
+            rad = math.radians(theta_deg)
+            ux_r, uy_r = math.cos(rad), math.sin(rad)       # Marker UP (outward radial)
+            ux_t, uy_t = math.sin(rad), -math.cos(rad)      # Marker RIGHT (clockwise tangent)
+            cx = radius * ux_r
+            cy = radius * uy_r
+            corners_mm = [
+                [round(cx - half * ux_t + half * ux_r, 4), round(cy - half * uy_t + half * uy_r, 4), 0.0],  # TL
+                [round(cx + half * ux_t + half * ux_r, 4), round(cy + half * uy_t + half * uy_r, 4), 0.0],  # TR
+                [round(cx + half * ux_t - half * ux_r, 4), round(cy + half * uy_t - half * uy_r, 4), 0.0],  # BR
+                [round(cx - half * ux_t - half * ux_r, 4), round(cy - half * uy_t - half * uy_r, 4), 0.0],  # BL
+            ]
+            markers[str(mid)] = {
+                "id": mid,
+                "ring": ring_name,
+                "angle_deg": round(theta_deg, 2),
+                "center_mm": [round(cx, 4), round(cy, 4), 0.0],
+                "size_mm": round(size, 4),
+                "corners_mm": corners_mm,
+            }
+
+    _add_ring("outer", CENTER_PUCK_MARKER_ID_BASE, CENTER_PUCK_OUTER_COUNT, r_outer)
+    _add_ring("inner", CENTER_PUCK_MARKER_ID_BASE + CENTER_PUCK_OUTER_COUNT, CENTER_PUCK_INNER_COUNT, r_inner)
+
+    return {
+        "preset": {
+            "name": "center_puck",
+            "label": "Removable Center Calibration Puck/Card (Ø110 mm, 12 ArUco IDs 140–151)",
+            "dictionary_name": "DICT_5X5_250",
+            "marker_size_mm": round(size, 4),
+            "part_zone_diameter_mm": round(CENTER_PUCK_DIAMETER_MM * s, 4),
+            "outer_border_mm": round(CENTER_PUCK_DIAMETER_MM * s, 4),
+            "caliper_bar_mm": round(CENTER_PUCK_CALIPER_BAR_MM * s, 4),
+        },
+        "label": "Removable Center Calibration Puck/Card (Ø110 mm, 12 ArUco IDs 140–151)",
+        "dictionary": "DICT_5X5_250",
+        "layout_mode": "dual_ring_rotated",
+        "printer_scale_factor": s,
+        "marker_count": len(markers),
+        "marker_size_mm": round(size, 4),
+        "outer_ring_radius_mm": round(r_outer, 4),
+        "inner_ring_radius_mm": round(r_inner, 4),
+        "part_zone_diameter_mm": round(CENTER_PUCK_DIAMETER_MM * s, 4),
+        "outer_border_mm": round(CENTER_PUCK_DIAMETER_MM * s, 4),
+        "outer_span_mm": round(2.0 * (r_outer + half), 4),
+        "caliper_bar_mm": round(CENTER_PUCK_CALIPER_BAR_MM * s, 4),
+        "markers": markers,
+    }
 
 
 def compute_xl_platter_layout(printer_scale_factor: float = 1.0) -> Dict:
@@ -1093,6 +1178,284 @@ def _build_xl_wedge_inlay_manifolds(wedge_index: int, *, z_top: float, inlay_dep
     )
 
 
+def _build_center_puck_inlay_manifolds(*, z_top: float, inlay_depth: float = 0.6, xy_pad: float = 0.004):
+    """Build the 12 tangentially-aligned 14 mm ArUco markers (IDs 140..151), center crosshair,
+    and 12 o'clock alignment triangle for the removable Ø110 mm center calibration puck."""
+    import manifold3d
+
+    layout = compute_center_puck_layout(printer_scale_factor=1.0)
+    aruco_dict = get_aruco_dictionary("DICT_5X5_250")
+    size = CENTER_PUCK_MARKER_SIZE_MM
+    half = size / 2.0
+    cell = size / 7.0
+    z_in = z_top - inlay_depth
+    z_cut_h = inlay_depth + 0.08
+
+    black_boxes = []
+    cut_boxes = []
+
+    for m in layout["markers"].values():
+        mid = int(m["id"])
+        theta_deg = float(m["angle_deg"])
+        cx = float(m["center_mm"][0])
+        cy = float(m["center_mm"][1])
+        rot_z_deg = theta_deg - 90.0
+        grid = cv2.aruco.generateImageMarker(aruco_dict, mid, 7)
+
+        for r in range(7):
+            y_top = half - r * cell
+            y_bot = y_top - cell
+            c = 0
+            while c < 7:
+                if int(grid[r, c]) < 128:
+                    c_end = c + 1
+                    while c_end < 7 and int(grid[r, c_end]) < 128:
+                        c_end += 1
+                    x_left = -half + c * cell
+                    x_right = -half + c_end * cell
+                    dx = (x_right - x_left) + 2.0 * xy_pad
+                    dy = (y_top - y_bot) + 2.0 * xy_pad
+                    tx = x_left - xy_pad
+                    ty = y_bot - xy_pad
+                    black_boxes.append(
+                        manifold3d.Manifold.cube([dx, dy, inlay_depth], center=False)
+                        .translate([tx, ty, z_in])
+                        .rotate([0.0, 0.0, rot_z_deg])
+                        .translate([cx, cy, 0.0])
+                    )
+                    cut_boxes.append(
+                        manifold3d.Manifold.cube([dx, dy, z_cut_h], center=False)
+                        .translate([tx, ty, z_in])
+                        .rotate([0.0, 0.0, rot_z_deg])
+                        .translate([cx, cy, 0.0])
+                    )
+                    c = c_end
+                else:
+                    c += 1
+
+    # Centered 6 × 6 mm alignment crosshair (1.0 mm wide) inside open Ø24 mm hub center
+    black_boxes.append(manifold3d.Manifold.cube([6.0, 1.0, inlay_depth], center=False).translate([-3.0, -0.5, z_in]))
+    cut_boxes.append(manifold3d.Manifold.cube([6.0, 1.0, z_cut_h], center=False).translate([-3.0, -0.5, z_in]))
+    black_boxes.append(manifold3d.Manifold.cube([1.0, 6.0, inlay_depth], center=False).translate([-0.5, -3.0, z_in]))
+    cut_boxes.append(manifold3d.Manifold.cube([1.0, 6.0, z_cut_h], center=False).translate([-0.5, -3.0, z_in]))
+
+    # Crisp 12 o'clock (+Y) alignment triangle
+    tri_cs = manifold3d.CrossSection([[[-2.5, 50.5], [2.5, 50.5], [0.0, 53.8]]])
+    black_boxes.append(tri_cs.extrude(inlay_depth).translate([0.0, 0.0, z_in]))
+    cut_boxes.append(tri_cs.extrude(z_cut_h).translate([0.0, 0.0, z_in]))
+
+    return (
+        manifold3d.Manifold.batch_boolean(black_boxes, manifold3d.OpType.Add),
+        manifold3d.Manifold.batch_boolean(cut_boxes, manifold3d.OpType.Add),
+    )
+
+
+def render_center_puck_image(
+    dpi: int = 300,
+    printer_scale_factor: float = 1.0,
+) -> Tuple[np.ndarray, Dict]:
+    """Render a crisp 300 DPI printable PNG of the Ø110 mm removable center calibration puck/card."""
+    layout = compute_center_puck_layout(printer_scale_factor=printer_scale_factor)
+    aruco_dict = get_aruco_dictionary("DICT_5X5_250")
+    s = float(printer_scale_factor)
+    canvas_mm = 116.0 * s
+    px_per_mm = dpi / 25.4
+    side_px = int(round(canvas_mm * px_per_mm))
+    img = np.full((side_px, side_px, 3), 255, dtype=np.uint8)
+
+    def mm_to_px(x_mm: float, y_mm: float) -> Tuple[int, int]:
+        px = int(round((x_mm + canvas_mm / 2.0) * px_per_mm))
+        py = int(round((canvas_mm / 2.0 - y_mm) * px_per_mm))
+        return px, py
+
+    center_px = mm_to_px(0.0, 0.0)
+    disc_r_px = int(round((CENTER_PUCK_DIAMETER_MM * s / 2.0) * px_per_mm))
+    cv2.circle(img, center_px, disc_r_px, (165, 172, 182), max(1, int(round(0.35 * px_per_mm))), cv2.LINE_AA)
+
+    # Center 6 × 6 mm crosshair
+    cross_arm = 3.0 * s
+    cross_w = max(1, int(round(1.0 * s * px_per_mm)))
+    cv2.line(img, mm_to_px(-cross_arm, 0.0), mm_to_px(cross_arm, 0.0), (20, 20, 20), cross_w)
+    cv2.line(img, mm_to_px(0.0, -cross_arm), mm_to_px(0.0, cross_arm), (20, 20, 20), cross_w)
+
+    # 12 o'clock (+Y) alignment triangle
+    tri_pts = np.array([mm_to_px(-2.5 * s, 50.5 * s), mm_to_px(2.5 * s, 50.5 * s), mm_to_px(0.0, 53.8 * s)], dtype=np.int32)
+    cv2.fillConvexPoly(img, tri_pts, (20, 20, 20))
+
+    # Draw all 12 rotated ArUco markers using run-length merged exact millimeter polygons
+    size = float(layout["marker_size_mm"])
+    half = size / 2.0
+    cell = size / 7.0
+    for m in layout["markers"].values():
+        mid = int(m["id"])
+        theta_deg = float(m["angle_deg"])
+        rad = math.radians(theta_deg)
+        ux_r, uy_r = math.cos(rad), math.sin(rad)
+        ux_t, uy_t = math.sin(rad), -math.cos(rad)
+        cx = float(m["center_mm"][0])
+        cy = float(m["center_mm"][1])
+        grid = cv2.aruco.generateImageMarker(aruco_dict, mid, 7)
+
+        for r in range(7):
+            y_top = half - r * cell
+            y_bot = y_top - cell
+            c_idx = 0
+            while c_idx < 7:
+                if int(grid[r, c_idx]) < 128:
+                    c_end = c_idx + 1
+                    while c_end < 7 and int(grid[r, c_end]) < 128:
+                        c_end += 1
+                    x_left = -half + c_idx * cell
+                    x_right = -half + c_end * cell
+                    poly_mm = [
+                        (x_left, y_top),
+                        (x_right, y_top),
+                        (x_right, y_bot),
+                        (x_left, y_bot),
+                    ]
+                    pts_px = []
+                    for xl, yl in poly_mm:
+                        wx = cx + xl * ux_t + yl * ux_r
+                        wy = cy + xl * uy_t + yl * uy_r
+                        pts_px.append(mm_to_px(wx, wy))
+                    cv2.fillConvexPoly(img, np.array(pts_px, dtype=np.int32), (0, 0, 0))
+                    c_idx = c_end
+                else:
+                    c_idx += 1
+
+    return img, layout
+
+
+def generate_center_puck_card_files(
+    output_dir: Path,
+    paper: Literal["letter", "a4"] = "letter",
+    dpi: int = 300,
+) -> Dict[str, Path]:
+    """Generate 100%-scale vector PDF, 300 DPI PNG, and JSON spec for the Ø110 mm center calibration puck/card."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    img, layout = render_center_puck_image(dpi=dpi, printer_scale_factor=1.0)
+    png_path = output_dir / "orbitscan_center_puck.png"
+    json_path = output_dir / "orbitscan_center_puck.json"
+    pdf_path = output_dir / f"orbitscan_center_puck_{paper}.pdf"
+
+    Image.fromarray(img).save(png_path, dpi=(dpi, dpi))
+    json_path.write_text(json.dumps(layout, indent=2), encoding="utf-8")
+
+    page_w, page_h = LETTER if paper == "letter" else A4
+    c = canvas.Canvas(str(pdf_path), pagesize=(page_w, page_h))
+    c.setTitle(f"OrbitScan Studio Center Calibration Puck Card Ø110 mm ({paper.upper()})")
+
+    cx_page = page_w / 2.0
+    cy_page = page_h / 2.0 + 12.0 * mm
+
+    # Header instructions
+    c.setFillColorRGB(0.08, 0.08, 0.1)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawCentredString(cx_page, page_h - 18.0 * mm, "OrbitScan Center Calibration Card (Ø110 mm)")
+    c.setFont("Helvetica", 9.0)
+    c.drawCentredString(
+        cx_page,
+        page_h - 24.5 * mm,
+        "PRINT AT EXACT 100% / ACTUAL SIZE (DO NOT SCALE TO FIT)  ·  Matte paper or cardstock recommended",
+    )
+    c.setFont("Helvetica", 8.0)
+    c.setFillColorRGB(0.28, 0.30, 0.35)
+    c.drawCentredString(
+        cx_page,
+        page_h - 30.0 * mm,
+        "Cut along the Ø110 mm dashed circle, center on the turntable hub for 1.5×/2×/3×/TrueDepth calibration, then remove to scan.",
+    )
+
+    # Dashed Ø110 mm cut circle
+    c.saveState()
+    c.setStrokeColorRGB(0.45, 0.48, 0.54)
+    c.setLineWidth(0.75)
+    c.setDash(4, 3)
+    c.circle(cx_page, cy_page, (CENTER_PUCK_DIAMETER_MM / 2.0) * mm, stroke=1, fill=0)
+    c.restoreState()
+
+    # Center 6 × 6 mm alignment crosshair
+    c.saveState()
+    c.setStrokeColorRGB(0.06, 0.06, 0.06)
+    c.setLineWidth(1.0 * mm)
+    c.line(cx_page - 3.0 * mm, cy_page, cx_page + 3.0 * mm, cy_page)
+    c.line(cx_page, cy_page - 3.0 * mm, cx_page, cy_page + 3.0 * mm)
+
+    # 12 o'clock (+Y) alignment triangle
+    c.setFillColorRGB(0.06, 0.06, 0.06)
+    tri_path = c.beginPath()
+    tri_path.moveTo(cx_page - 2.5 * mm, cy_page + 50.5 * mm)
+    tri_path.lineTo(cx_page + 2.5 * mm, cy_page + 50.5 * mm)
+    tri_path.lineTo(cx_page, cy_page + 53.8 * mm)
+    tri_path.close()
+    c.drawPath(tri_path, stroke=0, fill=1)
+    c.restoreState()
+
+    # Draw all 12 vector ArUco markers (DICT_5X5_250 IDs 140..151)
+    aruco_dict = get_aruco_dictionary("DICT_5X5_250")
+    size = CENTER_PUCK_MARKER_SIZE_MM
+    half = size / 2.0
+    cell = size / 7.0
+    c.setFillColorRGB(0.0, 0.0, 0.0)
+    for m in layout["markers"].values():
+        mid = int(m["id"])
+        theta_deg = float(m["angle_deg"])
+        mx = float(m["center_mm"][0])
+        my = float(m["center_mm"][1])
+        grid = cv2.aruco.generateImageMarker(aruco_dict, mid, 7)
+
+        c.saveState()
+        c.translate(cx_page + mx * mm, cy_page + my * mm)
+        c.rotate(theta_deg - 90.0)
+        for r in range(7):
+            y_bot = (half - (r + 1) * cell) * mm
+            cell_h = cell * mm
+            col = 0
+            while col < 7:
+                if int(grid[r, col]) < 128:
+                    col_end = col + 1
+                    while col_end < 7 and int(grid[r, col_end]) < 128:
+                        col_end += 1
+                    x_left = (-half + col * cell) * mm
+                    rect_w = ((col_end - col) * cell) * mm
+                    c.rect(x_left, y_bot, rect_w, cell_h, stroke=0, fill=1)
+                    col = col_end
+                else:
+                    col += 1
+        c.restoreState()
+
+    # Horizontal 80 mm caliper verification bar below the disc
+    _draw_caliper_bar_horizontal(
+        c,
+        cx_page,
+        cy_page - (CENTER_PUCK_DIAMETER_MM / 2.0 + 18.0) * mm,
+        CENTER_PUCK_CALIPER_BAR_MM,
+        "CALIPER CHECK: EXACTLY 80.0 mm (End-to-End)",
+    )
+
+    c.setFillColorRGB(0.25, 0.27, 0.32)
+    c.setFont("Helvetica", 7.8)
+    c.drawCentredString(
+        cx_page,
+        14.0 * mm,
+        "Dict: DICT_5X5_250  |  IDs: 140–151 (8 outer @ R=42 mm, 4 inner @ R=19 mm, 14.0 mm markers)  |  Auto-detected by OrbitScan Studio",
+    )
+    c.setFont("Helvetica", 7.2)
+    c.drawCentredString(
+        cx_page,
+        9.5 * mm,
+        "License: CERN-OHL-S-2.0  |  Pairs with 3D-printed orbitscan_center_puck_multicolor.3mf",
+    )
+
+    c.showPage()
+    c.save()
+    return {
+        "pdf": pdf_path,
+        "png": png_path,
+        "json": json_path,
+    }
+
+
 def build_multicolor_calibration_mat_3mf(
     preset_name: str = "standard",
     *,
@@ -1101,7 +1464,7 @@ def build_multicolor_calibration_mat_3mf(
     inlay_depth_mm: float = 0.6,
     face_down: bool = True,
 ) -> bytes:
-    """Build a watertight 2-color Bambu Studio `.3mf` calibration plate or built-in platter.
+    """Build a watertight 2-color Bambu Studio `.3mf` calibration plate, puck, or built-in platter.
 
     All outputs include `Metadata/project_settings.config` + `Metadata/model_settings.config`
     so Bambu Studio / OrcaSlicer open with **Slot 1 = Matte White PLA (#F4F4F2)** and
@@ -1113,6 +1476,7 @@ def build_multicolor_calibration_mat_3mf(
     - ``compact_platter``:    Built-in 202 × 202 mm AutoRig Compact geared platter w/ ArUco IDs 0..19
     - ``lazy_susan_platter``: Built-in 202 × 202 mm Manual Lazy Susan platter w/ ArUco IDs 0..19
     - ``xl_platter``:         Built-in AutoRig XL 45° platter rim wedge (`plate=1..8`, IDs 100..123)
+    - ``center_puck``:        Removable Ø110 × 2.4 mm center calibration puck w/ ArUco IDs 140..151
     """
     if preset_name not in MULTICOLOR_3MF_PRESETS:
         raise ValueError(
@@ -1200,6 +1564,42 @@ def build_multicolor_calibration_mat_3mf(
             description="Prints top-face-down with zero supports (3 swaps at bottom 0.6mm). Slot 1: Matte White PLA. Slot 2: Matte Black PLA.",
         )
 
+    if preset_name == "center_puck":
+        puck_t = max(1.4, min(5.0, float(thickness_mm) if thickness_mm != 2.0 else CENTER_PUCK_THICKNESS_MM))
+        r_outer = CENTER_PUCK_DIAMETER_MM / 2.0
+        profile = [[
+            [0.0, 0.0],
+            [r_outer - 0.5, 0.0],
+            [r_outer, 0.5],
+            [r_outer, puck_t],
+            [0.0, puck_t],
+        ]]
+        base_asm = manifold3d.CrossSection(profile).revolve(180)
+        black_raw, cut_raw = _build_center_puck_inlay_manifolds(z_top=puck_t, inlay_depth=inlay_depth)
+        black_asm = black_raw ^ base_asm
+        white_asm = base_asm - cut_raw
+        if face_down:
+            white_print = white_asm.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, puck_t])
+            black_print = black_asm.rotate([180.0, 0.0, 0.0]).translate([0.0, 0.0, puck_t])
+        else:
+            white_print, black_print = white_asm, black_asm
+        w_verts, w_faces = _manifold_to_verts_faces(white_print)
+        b_verts, b_faces = _manifold_to_verts_faces(black_print)
+        return _build_bambu_multicolor_3mf_bytes(
+            w_verts,
+            w_faces,
+            b_verts,
+            b_faces,
+            assembly_name="OrbitScan_Center_Calibration_Puck",
+            title="OrbitScan Center Calibration Puck (Ø110 mm · 12 ArUco IDs 140–151 · Multi-Color)",
+            description=(
+                "Removable Ø110 × 2.4 mm center calibration puck (DICT_5X5_250 IDs 140–151). "
+                "Prints face-down on smooth/matte plate with zero supports (3 swaps in bottom 0.6 mm). "
+                "Slot 1: Matte White PLA. Slot 2: Matte Black PLA. Center on turntable hub to calibrate "
+                "1.5×/2×/Telephoto/TrueDepth lenses, then lift off before scanning."
+            ),
+        )
+
     # preset_name == "xl_platter" (Wedge 1..8)
     from cad.autorig_xl.generate_autorig_xl import XL_PARAMS, build_xl_platter_rim_wedge
 
@@ -1245,7 +1645,7 @@ def generate_multicolor_mat_3mf_file(
     output_dir.mkdir(parents=True, exist_ok=True)
     if preset_name == "xl_platter":
         out_path = output_dir / f"orbitscan_xl_platter_wedge_{int(plate)}_multicolor.3mf"
-    elif preset_name in ("compact_platter", "lazy_susan_platter"):
+    elif preset_name in ("compact_platter", "lazy_susan_platter", "center_puck"):
         out_path = output_dir / f"orbitscan_{preset_name}_multicolor.3mf"
     else:
         out_path = output_dir / f"orbitscan_mat_{preset_name}_multicolor.3mf"

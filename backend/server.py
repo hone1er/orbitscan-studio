@@ -112,6 +112,7 @@ from backend.calibration_mat import (
     XL_PLATTER_WEDGE_COUNT,
     build_xl_multicolor_platter_zip,
     generate_calibration_mat_files,
+    generate_center_puck_card_files,
     generate_multicolor_mat_3mf_file,
 )
 from backend.mesh_preview import (
@@ -344,6 +345,10 @@ def _ensure_mats_exist() -> None:
             pdf_path = MATS_DIR / f"orbitscan_mat_{preset}_{paper}.pdf"
             if not pdf_path.exists():
                 generate_calibration_mat_files(MATS_DIR, preset_name=preset, paper=paper)  # type: ignore[arg-type]
+    for paper in ("letter", "a4"):
+        puck_pdf = MATS_DIR / f"orbitscan_center_puck_{paper}.pdf"
+        if not puck_pdf.exists():
+            generate_center_puck_card_files(MATS_DIR, paper=paper)  # type: ignore[arg-type]
 
 
 ALLOWED_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"})
@@ -3400,6 +3405,16 @@ async def qr_code_image(
 
 
 async def _serve_calibration_mat(preset: str, paper: str) -> FileResponse:
+    if preset == "center_puck":
+        if paper not in ("letter", "a4"):
+            raise HTTPException(status_code=400, detail="paper must be letter or a4 for center_puck")
+        try:
+            pdf_path = ensure_within_dir(MATS_DIR, MATS_DIR / f"orbitscan_center_puck_{paper}.pdf")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid calibration mat path") from exc
+        if not pdf_path.exists():
+            await asyncio.to_thread(generate_center_puck_card_files, MATS_DIR, paper)  # type: ignore[arg-type]
+        return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
     if preset not in PRESETS:
         raise HTTPException(status_code=404, detail="Unknown mat preset")
     if paper not in ("letter", "a4", "poster"):
@@ -10532,8 +10547,7 @@ async def _run_reconstruction_pipeline(
                         frame_aruco_poses[fname] = pose_obj
             cal_kwargs["frame_aruco_poses"] = frame_aruco_poses
         if (
-            not detect_aruco_mat
-            and eff_engine == "realitykit"
+            eff_engine == "realitykit"
             and poses_cand.is_file()
             and "rig_camera_poses_mm" in cal_sig
         ):
@@ -10554,7 +10568,12 @@ async def _run_reconstruction_pipeline(
                 if math.isfinite(tt_v) and math.isfinite(arm_v):
                     valid_rig_frames.append((f, tt_v, arm_v))
             rig_cal = data.get("rig_calibration") or _load_global_rig_calibration()
-            if len(valid_rig_frames) >= 6 and isinstance(rig_cal, dict) and rig_cal:
+            if (
+                len(valid_rig_frames) >= 6
+                and isinstance(rig_cal, dict)
+                and rig_cal
+                and rig_cal.get("valid") is not False
+            ):
                 try:
                     rk_mod = importlib.import_module("backend.rig_kinematics")
                     predict_fn = getattr(rk_mod, "predict_camera_pose", None)

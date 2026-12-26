@@ -27,6 +27,9 @@ RMS_AMBER_MM = 0.50
 
 _DEFAULT_ZOOM_TOL = 1e-3
 _DEFAULT_FOCUS_TOL = 0.02
+_WIDE_SENSOR_CROP_ZOOM_MIN = 0.95
+_WIDE_SENSOR_CROP_ZOOM_MAX = 2.05
+_WIDE_LENS_LABELS = frozenset({"wide", "wide_1x", "rear_48mp", "rear48mp", "main"})
 _MAX_RK_POSES_BYTES = 16 * 1024 * 1024  # 16 MiB cap before read_text()
 _MIN_MAT_FREE_POSES = 8
 _MIN_MAT_FREE_AZIMUTH_SPAN_DEG = 90.0
@@ -2019,12 +2022,27 @@ def _to_finite_float(val: Any) -> Optional[float]:
     return f if math.isfinite(f) else None
 
 
+def _physical_lens_band(zoom: float) -> str:
+    """Classify a rear-camera zoom factor into its physical optical module band."""
+    if zoom < _WIDE_SENSOR_CROP_ZOOM_MIN:
+        return "ultra_wide"
+    if zoom <= _WIDE_SENSOR_CROP_ZOOM_MAX:
+        return "wide_main"
+    return "telephoto"
+
+
+def _is_wide_lens_label(lens_val: Optional[str]) -> bool:
+    """Return True when a lens label is absent or refers to the primary Wide 1x camera."""
+    return lens_val is None or lens_val in _WIDE_LENS_LABELS
+
+
 def check_calibration_compatibility(
     saved_cal: Optional[Dict[str, Any]],
     current_fingerprint: Optional[Dict[str, Any]],
     *,
     zoom_tol: float = _DEFAULT_ZOOM_TOL,
     focus_tol: float = _DEFAULT_FOCUS_TOL,
+    allow_wide_sensor_crop: bool = True,
 ) -> Dict[str, Any]:
     """Return detailed compatibility report comparing a saved rig calibration against current device/optics."""
     reasons: List[str] = []
@@ -2057,7 +2075,19 @@ def check_calibration_compatibility(
 
     s_zoom = _to_finite_float(saved_fp.get("zoom_factor"))
     c_zoom = _to_finite_float(current_fingerprint.get("zoom_factor"))
-    if s_zoom is None or c_zoom is None or abs(s_zoom - c_zoom) > float(zoom_tol):
+    zoom_ok = False
+    if s_zoom is not None and c_zoom is not None:
+        if abs(s_zoom - c_zoom) <= float(zoom_tol):
+            zoom_ok = True
+        elif (
+            allow_wide_sensor_crop
+            and _physical_lens_band(s_zoom) == "wide_main"
+            and _physical_lens_band(c_zoom) == "wide_main"
+            and _is_wide_lens_label(_norm_str(saved_fp.get("lens")))
+            and _is_wide_lens_label(_norm_str(current_fingerprint.get("lens")))
+        ):
+            zoom_ok = True
+    if not zoom_ok:
         mismatched_fields.append("zoom_factor")
         reasons.append(f"zoom_factor mismatch: calibrated={s_zoom} vs current={c_zoom}.")
 
@@ -2082,6 +2112,7 @@ def is_calibration_compatible(
     *,
     zoom_tol: float = _DEFAULT_ZOOM_TOL,
     focus_tol: float = _DEFAULT_FOCUS_TOL,
+    allow_wide_sensor_crop: bool = True,
 ) -> bool:
     """Return True iff `saved_cal` is valid and matches `current_fingerprint` optics & rig profile."""
     return bool(
@@ -2090,5 +2121,6 @@ def is_calibration_compatible(
             current_fingerprint,
             zoom_tol=zoom_tol,
             focus_tol=focus_tol,
+            allow_wide_sensor_crop=allow_wide_sensor_crop,
         )["compatible"]
     )

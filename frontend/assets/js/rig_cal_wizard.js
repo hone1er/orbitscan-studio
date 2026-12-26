@@ -43,6 +43,12 @@ function normalizeContext(ctx = {}) {
   };
 }
 
+function classifyPhysicalLensBand(zoomNum) {
+  if (zoomNum < 0.95) return "ultra_wide";
+  if (zoomNum <= 2.05) return "wide_main";
+  return "telephoto";
+}
+
 function formatZoomLabel(lensZoom) {
   const raw = normalizeNonEmpty(lensZoom);
   if (!raw) return "";
@@ -124,7 +130,10 @@ export function resolveRigCalBadgeState({
     const savedZoomNum = parseFiniteNumber(savedZoomRaw);
     const currentZoomNum = parseFiniteNumber(currentZoomRaw);
     if (Number.isFinite(savedZoomNum) && Number.isFinite(currentZoomNum)) {
-      if (Math.abs(savedZoomNum - currentZoomNum) > 0.01) {
+      const sameWideSensor =
+        classifyPhysicalLensBand(savedZoomNum) === "wide_main" &&
+        classifyPhysicalLensBand(currentZoomNum) === "wide_main";
+      if (Math.abs(savedZoomNum - currentZoomNum) > 0.01 && !sameWideSensor) {
         mismatchReasons.push(`lens_zoom changed (${savedZoomRaw} → ${currentZoomRaw})`);
       }
     } else if (savedZoomRaw.toLowerCase() !== currentZoomRaw.toLowerCase()) {
