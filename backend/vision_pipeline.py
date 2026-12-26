@@ -215,6 +215,125 @@ def compute_quality_metrics(rgb: np.ndarray, *, gray: Optional[np.ndarray] = Non
     }
 
 
+def _count_matched_markers(layout: Dict, flat_ids: List[int], printer_scale_factor: float) -> Tuple[int, Dict]:
+    matched_layout = select_matching_layout(layout, flat_ids, printer_scale_factor=printer_scale_factor)
+    markers_map = matched_layout["markers"]
+    hits = sum(1 for mid in flat_ids if str(mid) in markers_map)
+    return hits, matched_layout
+
+
+def _detect_single_polarity(
+    detector: cv2.aruco.ArucoDetector,
+    gray_img: np.ndarray,
+    layout: Dict,
+    printer_scale_factor: float,
+    *,
+    enable_clahe_fallback: bool = True,
+) -> Tuple[Tuple[Any, ...], List[int], int, Dict]:
+    corners, ids, _ = detector.detectMarkers(gray_img)
+    flat_ids = [int(mid_val) for mid_val in np.asarray(ids).reshape(-1)] if ids is not None and len(ids) > 0 else []
+    hits, matched_layout = _count_matched_markers(layout, flat_ids, printer_scale_factor) if flat_ids else (0, layout)
+
+    if enable_clahe_fallback and hits < 6:
+        gray_eq = _get_clahe().apply(gray_img)
+        c_eq, ids_eq, _ = detector.detectMarkers(gray_eq)
+        if ids_eq is not None and len(ids_eq) > 0:
+            flat_eq = [int(mid_val) for mid_val in np.asarray(ids_eq).reshape(-1)]
+            hits_eq, layout_eq = _count_matched_markers(layout, flat_eq, printer_scale_factor)
+            if hits_eq > hits or (hits_eq == hits and len(flat_eq) > len(flat_ids)):
+                corners, flat_ids, hits, matched_layout = c_eq, flat_eq, hits_eq, layout_eq
+
+    return corners, flat_ids, hits, matched_layout
+
+
+def _detect_markers_with_polarity(
+    detector: cv2.aruco.ArucoDetector,
+    gray: np.ndarray,
+    layout: Dict,
+    printer_scale_factor: float,
+    *,
+    enable_clahe_fallback: bool = True,
+) -> Tuple[Tuple[Any, ...], List[int], Dict, str]:
+    """Detect standard black-on-white or inverted white-on-black ArUco markers.
+
+    Runs the production detector (`detectInvertedMarker=False`) on `gray`, then if fewer
+    than 6 layout markers matched, retries on `255 - gray`. Never combines
+    `detectInvertedMarker=True` with explicit grayscale inversion.
+    """
+    corners, flat_ids, hits, matched_layout = _detect_single_polarity(
+        detector,
+        gray,
+        layout,
+        printer_scale_factor,
+        enable_clahe_fallback=enable_clahe_fallback,
+    )
+    polarity = "standard"
+
+    if hits < 6:
+        inv_gray = cv2.bitwise_not(gray)
+        inv_corners, inv_ids, inv_hits, inv_layout = _detect_single_polarity(
+            detector,
+            inv_gray,
+            layout,
+            printer_scale_factor,
+            enable_clahe_fallback=enable_clahe_fallback,
+        )
+        if inv_hits > hits:
+            corners, flat_ids, matched_layout, polarity = inv_corners, inv_ids, inv_layout, "inverted"
+
+    return corners, flat_ids, matched_layout, polarity
+
+
+def extract_camera_matrix_from_meta(
+    camera_meta: Optional[Dict[str, Any]],
+    orig_w: int,
+    orig_h: int,
+) -> Optional[np.ndarray]:
+    """Parse & rescale native iOS `AVCameraCalibrationData` intrinsics to `(orig_w, orig_h)`."""
+    if not isinstance(camera_meta, dict) or orig_w <= 0 or orig_h <= 0:
+        return None
+    raw_k = camera_meta.get("calibration_intrinsics")
+    if raw_k is None:
+        return None
+    try:
+        K = np.asarray(raw_k, dtype=np.float64)
+    except (TypeError, ValueError):
+        return None
+    if K.shape != (3, 3) or not np.all(np.isfinite(K)):
+        return None
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    cx, cy = float(K[0, 2]), float(K[1, 2])
+    if fx <= 0.0 or fy <= 0.0:
+        return None
+
+    ref_dims = camera_meta.get("calibration_ref_dims")
+    if isinstance(ref_dims, (list, tuple)) and len(ref_dims) == 2:
+        try:
+            ref_w, ref_h = float(ref_dims[0]), float(ref_dims[1])
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(ref_w) and math.isfinite(ref_h) and ref_w > 0.0 and ref_h > 0.0):
+            return None
+        # Handle 90° portrait/landscape EXIF rotation mismatch between ref_dims and image dimensions.
+        if (ref_w > ref_h) != (orig_w > orig_h):
+            ref_w, ref_h = ref_h, ref_w
+            fx, fy = fy, fx
+            cx, cy = cy, cx
+        sx = float(orig_w) / ref_w
+        sy = float(orig_h) / ref_h
+        fx *= sx
+        fy *= sy
+        cx *= sx
+        cy *= sy
+
+    if not (math.isfinite(fx) and math.isfinite(fy) and fx > 0.0 and fy > 0.0):
+        return None
+    return np.array(
+        [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+
+
 def detect_mat_pose(
     rgb: np.ndarray,
     K: np.ndarray,
@@ -224,24 +343,30 @@ def detect_mat_pose(
     orig_size: Optional[Tuple[int, int]] = None,
     gray: Optional[np.ndarray] = None,
     enable_clahe_fallback: bool = True,
+    camera_meta: Optional[Dict[str, Any]] = None,
+    dist_coeffs: Optional[np.ndarray] = None,
+    refine_focal: bool = True,
+    return_correspondences: bool = False,
 ) -> Dict:
     """Detect perimeter ArUco markers and solve exact 6-DoF camera pose relative to the mat (in mm).
 
     Optimized for 48MP HEIC & 4K captures: runs ArUco detection at <=1600px (8x faster),
-    applies CLAHE contrast recovery under shadows if needed, rescales corners back to full
-    sensor coordinates, and prunes outlier corners before Levenberg-Marquardt refinement.
+    applies CLAHE contrast recovery and inverted-polarity (`255 - gray`) fallback for
+    white-on-black multi-color platters, rescales corners back to full sensor coordinates,
+    and prunes outlier corners before Levenberg-Marquardt refinement.
     """
     layout = _cached_mat_layout(preset_name, round(float(printer_scale_factor), 6))
     detector = _get_aruco_detector(layout["dictionary"])
 
     h, w = rgb.shape[:2]
     if orig_size is not None:
-        orig_w, orig_h = orig_size
+        orig_w, orig_h = int(orig_size[0]), int(orig_size[1])
         det_scale_x = w / float(orig_w)
         det_scale_y = h / float(orig_h)
         det_scale = min(det_scale_x, det_scale_y)
         gray = gray if gray is not None else cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     else:
+        orig_w, orig_h = w, h
         det_scale = min(1.0, max_detect_dim / float(max(w, h)))
         if det_scale < 1.0:
             small = cv2.resize(rgb, (int(round(w * det_scale)), int(round(h * det_scale))), interpolation=cv2.INTER_AREA)
@@ -252,17 +377,15 @@ def detect_mat_pose(
             det_scale_x = det_scale_y = 1.0
             gray = gray if gray is not None else cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
-    corners, ids, _ = detector.detectMarkers(gray)
+    corners, flat_ids, layout, polarity = _detect_markers_with_polarity(
+        detector,
+        gray,
+        layout,
+        printer_scale_factor,
+        enable_clahe_fallback=enable_clahe_fallback,
+    )
 
-    # Shadow / uneven lighting fallback: run CLAHE local contrast enhancement if few markers found
-    # Skipped when enable_clahe_fallback=False (e.g. confirmed handheld no-mat session) to avoid wasted 2nd pass.
-    if enable_clahe_fallback and (ids is None or len(ids) < 6):
-        gray_eq = _get_clahe().apply(gray)
-        c_eq, ids_eq, _ = detector.detectMarkers(gray_eq)
-        if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
-            corners, ids = c_eq, ids_eq
-
-    if ids is None or len(ids) == 0:
+    if not flat_ids:
         return {
             "detected_markers": 0,
             "marker_ids": [],
@@ -274,9 +397,8 @@ def detect_mat_pose(
     obj_pts = []
     img_pts = []
     matched_ids = []
-    flat_ids = [int(mid_val) for mid_val in np.asarray(ids).reshape(-1)]
-    layout = select_matching_layout(layout, flat_ids, printer_scale_factor=printer_scale_factor)
     markers_map = layout["markers"]
+    mat_layout_name = str((layout.get("preset") or {}).get("name") or preset_name)
 
     for c_arr, mid in zip(corners, flat_ids, strict=True):
         m_spec = markers_map.get(str(mid))
@@ -293,31 +415,39 @@ def detect_mat_pose(
             "detected_markers": len(matched_ids),
             "marker_ids": sorted(matched_ids),
             "pose_valid": False,
+            "marker_polarity": polarity,
+            "mat_layout": mat_layout_name,
         }
+
+    K_meta = extract_camera_matrix_from_meta(camera_meta, orig_w, orig_h)
+    K_eff = K_meta.copy() if K_meta is not None else np.asarray(K, dtype=np.float64).copy()
+    k_is_exif = K_meta is None and dist_coeffs is None
 
     obj_np = np.asarray(obj_pts, dtype=np.float64)
     img_np = np.asarray(img_pts, dtype=np.float64)
-    dist = np.zeros((4, 1), dtype=np.float64)
+    dist = np.asarray(dist_coeffs, dtype=np.float64).reshape(-1, 1) if dist_coeffs is not None else np.zeros((4, 1), dtype=np.float64)
 
-    ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K, dist, flags=cv2.SOLVEPNP_ITERATIVE)
+    ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K_eff, dist, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok:
-        ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K, dist, flags=cv2.SOLVEPNP_EPNP)
+        ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K_eff, dist, flags=cv2.SOLVEPNP_EPNP)
     if not ok:
         return {
             "detected_markers": len(matched_ids),
             "marker_ids": sorted(matched_ids),
             "pose_valid": False,
+            "marker_polarity": polarity,
+            "mat_layout": mat_layout_name,
         }
 
     # Refine pose with Levenberg-Marquardt + 1-pass outlier corner pruning for sub-pixel accuracy
     try:
-        rvec, tvec = cv2.solvePnPRefineLM(obj_np, img_np, K, dist, rvec, tvec)
-        proj0, _ = cv2.projectPoints(obj_np, rvec, tvec, K, dist)
+        rvec, tvec = cv2.solvePnPRefineLM(obj_np, img_np, K_eff, dist, rvec, tvec)
+        proj0, _ = cv2.projectPoints(obj_np, rvec, tvec, K_eff, dist)
         errs0 = np.linalg.norm(proj0.reshape(-1, 2) - img_np, axis=1)
         med_err = float(np.median(errs0))
         inliers = errs0 <= max(3.5 * inv_scale, 2.5 * med_err)
         if int(np.sum(inliers)) >= 8 and int(np.sum(inliers)) < len(obj_np):
-            rvec, tvec = cv2.solvePnPRefineLM(obj_np[inliers], img_np[inliers], K, dist, rvec, tvec)
+            rvec, tvec = cv2.solvePnPRefineLM(obj_np[inliers], img_np[inliers], K_eff, dist, rvec, tvec)
     except Exception:
         pass
 
@@ -328,10 +458,10 @@ def detect_mat_pose(
     cam_pos_mm = (-R.T @ t).reshape(3)
     if cam_pos_mm[2] < 0:
         # Try IPPE planar disambiguation or flip via RANSAC
-        ok2, rvec2, tvec2, _ = cv2.solvePnPRansac(obj_np, img_np, K, dist, flags=cv2.SOLVEPNP_EPNP)
+        ok2, rvec2, tvec2, _ = cv2.solvePnPRansac(obj_np, img_np, K_eff, dist, flags=cv2.SOLVEPNP_EPNP)
         if ok2:
             try:
-                rvec2, tvec2 = cv2.solvePnPRefineLM(obj_np, img_np, K, dist, rvec2, tvec2)
+                rvec2, tvec2 = cv2.solvePnPRefineLM(obj_np, img_np, K_eff, dist, rvec2, tvec2)
             except Exception:
                 pass
             R2, _ = cv2.Rodrigues(rvec2)
@@ -340,9 +470,58 @@ def detect_mat_pose(
             if c2[2] > 0:
                 rvec, tvec, R, t, cam_pos_mm = rvec2, tvec2, R2, t2, c2
 
-    proj, _ = cv2.projectPoints(obj_np, rvec, tvec, K, dist)
+    proj, _ = cv2.projectPoints(obj_np, rvec, tvec, K_eff, dist)
     reproj_err_px = float(np.sqrt(np.mean(np.sum((proj.reshape(-1, 2) - img_np) ** 2, axis=1))))
 
+    # Bounded 1-DoF scalar focal-length refinement when EXIF focal length is slightly rounded (e.g. 48MP 1x).
+    max_dim = float(max(orig_w, orig_h))
+    if k_is_exif and refine_focal and len(matched_ids) >= 4 and reproj_err_px > max(8.0, 0.0015 * max_dim):
+        f0 = float(K_eff[0, 0])
+        try:
+            cal_flags = (
+                cv2.CALIB_USE_INTRINSIC_GUESS
+                | cv2.CALIB_FIX_ASPECT_RATIO
+                | cv2.CALIB_FIX_PRINCIPAL_POINT
+                | cv2.CALIB_ZERO_TANGENT_DIST
+                | cv2.CALIB_FIX_K1
+                | cv2.CALIB_FIX_K2
+                | cv2.CALIB_FIX_K3
+            )
+            _, K_try, _, rvecs_try, tvecs_try = cv2.calibrateCamera(
+                [obj_np.astype(np.float32)],
+                [img_np.astype(np.float32)],
+                (orig_w, orig_h),
+                K_eff.copy(),
+                np.zeros((5, 1), dtype=np.float64),
+                flags=cal_flags,
+            )
+            f_try = float(K_try[0, 0])
+            if (
+                np.all(np.isfinite(K_try))
+                and 0.75 * f0 <= f_try <= 1.35 * f0
+                and rvecs_try
+                and tvecs_try
+            ):
+                r_try, t_try = np.asarray(rvecs_try[0], dtype=np.float64), np.asarray(tvecs_try[0], dtype=np.float64)
+                R_try, _ = cv2.Rodrigues(r_try)
+                t_flat = t_try.reshape(3)
+                c_try = (-R_try.T @ t_flat).reshape(3)
+                proj_try, _ = cv2.projectPoints(obj_np, r_try, t_try, K_try, np.zeros((4, 1), dtype=np.float64))
+                err_try = float(np.sqrt(np.mean(np.sum((proj_try.reshape(-1, 2) - img_np) ** 2, axis=1))))
+                if c_try[2] > 5.0 and math.isfinite(err_try) and err_try < reproj_err_px:
+                    K_eff, rvec, tvec, R, t, cam_pos_mm, reproj_err_px = (
+                        K_try,
+                        r_try,
+                        t_try,
+                        R_try,
+                        t_flat,
+                        c_try,
+                        err_try,
+                    )
+        except Exception:
+            pass
+
+    max_reproj_px = max(12.0, 0.003 * max_dim)
     dist_mm = float(np.linalg.norm(cam_pos_mm))
     horiz = math.hypot(float(cam_pos_mm[0]), float(cam_pos_mm[1]))
     elevation_deg = float(math.degrees(math.atan2(float(cam_pos_mm[2]), max(1e-6, horiz))))
@@ -353,18 +532,27 @@ def detect_mat_pose(
     T[:3, :3] = R
     T[:3, 3] = t
 
-    return {
+    out: Dict[str, Any] = {
         "detected_markers": len(matched_ids),
         "marker_ids": sorted(matched_ids),
-        "pose_valid": bool(cam_pos_mm[2] > 5.0 and reproj_err_px < 12.0),
+        "pose_valid": bool(cam_pos_mm[2] > 5.0 and reproj_err_px < max_reproj_px),
         "reproj_error_px": round(reproj_err_px, 3),
         "camera_pos_mm": [round(float(v), 2) for v in cam_pos_mm],
         "distance_mm": round(dist_mm, 1),
         "azimuth_deg": round(azimuth_deg, 1),
         "elevation_deg": round(elevation_deg, 1),
         "T_mat_to_cam": T.tolist(),
-        "K": K.tolist(),
+        "K": K_eff.tolist(),
+        "marker_polarity": polarity,
+        "mat_layout": mat_layout_name,
     }
+    if return_correspondences:
+        out["_correspondences"] = {
+            "obj_pts_mm": obj_np.tolist(),
+            "img_pts_px": img_np.tolist(),
+            "image_size": [orig_w, orig_h],
+        }
+    return out
 
 
 def analyze_frame(
@@ -374,6 +562,8 @@ def analyze_frame(
     thumb_path: Optional[Path] = None,
     thumb_max_dim: int = 420,
     enable_clahe_fallback: bool = True,
+    camera_meta: Optional[Dict[str, Any]] = None,
+    return_correspondences: bool = False,
 ) -> Dict:
     """Run full optical quality check, ArUco pose lock, and optional single-pass thumbnail save.
 
@@ -407,6 +597,8 @@ def analyze_frame(
         orig_size=(orig_w, orig_h),
         gray=work_gray,
         enable_clahe_fallback=enable_clahe_fallback,
+        camera_meta=camera_meta,
+        return_correspondences=return_correspondences,
     )
 
     if thumb_path is not None:

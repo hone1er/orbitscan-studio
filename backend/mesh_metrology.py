@@ -1877,31 +1877,46 @@ def calibrate_and_export_mesh(
         detector = _get_aruco_detector(layout["dictionary"])
 
         if detect_aruco_mat and uv is not None and albedo_rgb is not None:
+            def _detect_ortho_polarity(gray_img: np.ndarray) -> Tuple[Any, Any, int]:
+                clahe_obj = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+
+                def _run_one_pol(img_g: np.ndarray) -> Tuple[Any, Any, int]:
+                    c_best, ids_best = detector.detectMarkers(img_g)[:2]
+                    f_best = [int(v) for v in np.asarray(ids_best).reshape(-1)] if ids_best is not None and len(ids_best) > 0 else []
+                    l_best = select_matching_layout(layout, f_best, printer_scale_factor=printer_scale_factor) if f_best else layout
+                    h_best = sum(1 for mid in f_best if str(mid) in l_best["markers"])
+                    if h_best < 6:
+                        c_eq, ids_eq = detector.detectMarkers(clahe_obj.apply(img_g))[:2]
+                        if ids_eq is not None and len(ids_eq) > 0:
+                            f_eq = [int(v) for v in np.asarray(ids_eq).reshape(-1)]
+                            l_eq = select_matching_layout(layout, f_eq, printer_scale_factor=printer_scale_factor)
+                            h_eq = sum(1 for mid in f_eq if str(mid) in l_eq["markers"])
+                            if h_eq > h_best or (h_eq == h_best and len(f_eq) > len(f_best)):
+                                c_best, ids_best, h_best = c_eq, ids_eq, h_eq
+                    return c_best, ids_best, h_best
+
+                c_std, ids_std, h_std = _run_one_pol(gray_img)
+                if h_std < 6:
+                    c_inv, ids_inv, h_inv = _run_one_pol(cv2.bitwise_not(gray_img))
+                    if h_inv > h_std:
+                        return c_inv, ids_inv, h_inv
+                return c_std, ids_std, h_std
+
             ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
             gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
-            corners, ids, _ = detector.detectMarkers(gray)
-            if ids is None or len(ids) < 6:
-                clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-                c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
-                if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
-                    corners, ids = c_eq, ids_eq
+            corners, ids, matched_hits = _detect_ortho_polarity(gray)
 
-            # If 0 markers found, also try horizontally flipped (in case normal was inverted)
-            if ids is None or len(ids) < 2:
+            # If < 2 matched markers found, also try horizontally flipped (in case normal was inverted)
+            if matched_hits < 2:
                 gray_flip = cv2.flip(gray, 1)
-                c2, ids2, _ = detector.detectMarkers(gray_flip)
-                if ids2 is not None and len(ids2) >= 2:
+                _, _, flip_hits = _detect_ortho_polarity(gray_flip)
+                if flip_hits >= 2:
                     # Flip mesh around X-axis so +Z points upward from mat
                     verts_leveled[:, 1] *= -1.0
                     verts_leveled[:, 2] *= -1.0
                     ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
                     gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
-                    corners, ids, _ = detector.detectMarkers(gray)
-                    if ids is None or len(ids) < 6:
-                        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-                        c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
-                        if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
-                            corners, ids = c_eq, ids_eq
+                    corners, ids, _ = _detect_ortho_polarity(gray)
 
             debug_img = ortho_rgb.copy()
             if ids is not None and len(ids) > 0:

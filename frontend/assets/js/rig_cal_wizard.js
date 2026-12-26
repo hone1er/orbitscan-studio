@@ -370,7 +370,6 @@ export function createRigCalWizardController({
     render();
 
     const body = {
-      session_id: state.context.session_id,
       rig_profile: state.context.rig_profile,
       phone_model: state.context.phone_model,
       lens_zoom: state.context.lens_zoom,
@@ -420,6 +419,48 @@ export function createRigCalWizardController({
     return cloneState(state);
   }
 
+  function applyLiveUpdate(calRun) {
+    if (!calRun || typeof calRun !== "object") return cloneState(state);
+    if (calRun.active === true) {
+      state.aborted = false;
+      state.busy = true;
+      if (state.step < 1 && state.open) state.step = 1;
+      const pct = parseFiniteNumber(calRun.pct);
+      if (Number.isFinite(pct)) {
+        state.progressPct = Math.max(0, Math.min(100, pct));
+      }
+      if (calRun.message) {
+        state.progressText = String(calRun.message);
+      } else {
+        const shot = parseFiniteNumber(calRun.shot_index ?? calRun.completed_shots);
+        const total = parseFiniteNumber(calRun.total_shots);
+        const markers = parseFiniteNumber(calRun.last_detected_markers);
+        if (Number.isFinite(shot) && Number.isFinite(total) && total > 0) {
+          const markerSuffix = Number.isFinite(markers) && markers > 0 ? ` · ${markers} markers` : "";
+          state.progressText = `Shot ${Math.round(shot)}/${Math.round(total)}${markerSuffix}`;
+        }
+      }
+      render();
+      return cloneState(state);
+    }
+    if (calRun.phase === "done" && calRun.rig_calibration && typeof calRun.rig_calibration === "object") {
+      if (!state.aborted) {
+        setResult(calRun.rig_calibration, true);
+      }
+      return cloneState(state);
+    }
+    if (calRun.phase === "aborted" || calRun.phase === "error") {
+      state.busy = false;
+      if (!state.errorMsg && calRun.message) {
+        state.errorMsg = String(calRun.message);
+      }
+      if (calRun.message) state.progressText = String(calRun.message);
+      state.progressPct = 0;
+      render();
+    }
+    return cloneState(state);
+  }
+
   async function triggerEmergencyStop() {
     activeRunId += 1;
     state.aborted = true;
@@ -429,11 +470,18 @@ export function createRigCalWizardController({
     state.progressText = "Aborted by Emergency Stop.";
     render();
 
-    const res = await requestJson("/api/rig/jog", {
+    let res = await requestJson("/api/rig/calibrate/stop", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stop: true }),
+      body: JSON.stringify({}),
     });
+    if (!res.ok && res.status === 404) {
+      res = await requestJson("/api/rig/jog", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stop: true }),
+      });
+    }
 
     if (res.ok) {
       notify("Emergency Stop", "Rig motion stop sent and calibration aborted.", "warn");
@@ -553,7 +601,7 @@ export function createRigCalWizardController({
       "div",
       { css: "display:flex;flex-direction:column;gap:12px;" },
       makeEl("p", {
-        text: "Place the calibration mat flat and centered on the turntable platter, then securely mount the iPhone on the AutoRig arm before starting.",
+        text: "Place the calibration mat flat and centered on the turntable platter, then securely mount the iPhone on the AutoRig arm before starting. Calibration runs in its own isolated workspace — no photos are saved to any scan project.",
         css: "margin:0;font-size:13px;line-height:1.5;color:var(--text);",
       }),
       makeEl(
@@ -615,6 +663,14 @@ export function createRigCalWizardController({
     const verdict = classifyRigCalRms(rms);
     const poseCount = extractPoseCount(state.result);
     const contextLine = formatBoundContextLine(state.context, state.result);
+    const solvedF35 = parseFiniteNumber(state.result?.solved_intrinsics?.focal_35mm_equiv);
+    const rawPolarity = normalizeNonEmpty(state.result?.marker_polarity || state.result?.solved_intrinsics?.marker_polarity);
+    const polarityLabel = rawPolarity === "inverted"
+      ? "Inverted White-on-Black"
+      : rawPolarity === "standard"
+        ? "Standard Black-on-White"
+        : "";
+    const layoutLabel = normalizeNonEmpty(state.result?.mat_layout || state.result?.solved_intrinsics?.mat_layout);
 
     return makeEl(
       "div",
@@ -630,12 +686,24 @@ export function createRigCalWizardController({
         }),
         poseCount !== null
           ? makeBadge("b-muted", `Poses: ${poseCount}`, { testId: "rig-cal-pose-count" })
+          : null,
+        Number.isFinite(solvedF35) && solvedF35 > 0
+          ? makeBadge("b-muted", `Lens: ${solvedF35.toFixed(1)} mm eq`, { testId: "rig-cal-focal-badge" })
+          : null,
+        polarityLabel
+          ? makeBadge("b-muted", polarityLabel, { testId: "rig-cal-polarity-badge" })
           : null
       ),
       makeEl("div", {
         text: `Measured reprojection RMS: ${verdict.rmsText}`,
         css: "font-size:13.5px;font-weight:700;color:var(--text);",
       }),
+      layoutLabel
+        ? makeEl("div", {
+            text: `Detected platter layout: ${layoutLabel}`,
+            css: "font-size:12px;color:var(--text);opacity:0.9;",
+          })
+        : null,
       makeEl("div", {
         text: contextLine,
         css: "font-size:12px;color:var(--muted);",
@@ -786,6 +854,7 @@ export function createRigCalWizardController({
     close,
     getState: () => cloneState(state),
     startCalibration,
+    applyLiveUpdate,
     triggerEmergencyStop,
     setProgress,
     setResult,

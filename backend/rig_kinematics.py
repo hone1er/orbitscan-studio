@@ -463,15 +463,60 @@ def solve_rig_kinematics(
         tt_deg, arm_deg, center_mm, axis_unit, best_tt_sign, pivot_mm, arm_axis_unit, best_arm_sign, cam_offset_mm
     )
     per_obs_err_mm = np.linalg.norm(pred_pts - pts, axis=1)
-    rms_mm = float(np.sqrt(np.mean(per_obs_err_mm ** 2)))
+    all_obs_rms_mm = float(np.sqrt(np.mean(per_obs_err_mm ** 2)))
+    median_mm = float(np.median(per_obs_err_mm))
     max_mm = float(np.max(per_obs_err_mm))
+    rms_mm = all_obs_rms_mm
+    inlier_mask = np.ones(len(parsed), dtype=bool)
+    robust_used = False
+
+    # Robust soft_l1 polish only when clear isolated outliers (e.g. reversal backlash on Shot 0)
+    # pull the initial L2 fit; clean observations stay pure L2.
+    if len(parsed) >= 8 and max_mm > max(2.5, 2.5 * median_mm):
+        opt_rob = least_squares(
+            _residuals,
+            x_sol,
+            method="trf",
+            loss="soft_l1",
+            f_scale=1.0,
+            ftol=1e-11,
+            xtol=1e-11,
+            gtol=1e-11,
+            max_nfev=400,
+        )
+        if opt_rob.x is not None and np.all(np.isfinite(opt_rob.x)):
+            c_r, a_r, p_r, u_r, off_r = _unpack(opt_rob.x)
+            sign_r = best_tt_sign
+            if a_r[2] < 0:
+                a_r = -a_r
+                sign_r = -sign_r
+            pred_r = _forward_camera_centers(tt_deg, arm_deg, c_r, a_r, sign_r, p_r, u_r, best_arm_sign, off_r)
+            errs_r = np.linalg.norm(pred_r - pts, axis=1)
+            med_r = float(np.median(errs_r))
+            thr_r = max(1.5, 3.0 * med_r)
+            mask_r = errs_r <= thr_r
+            inliers_r = int(np.sum(mask_r))
+            if inliers_r >= 6:
+                inlier_rms_r = float(np.sqrt(np.mean(errs_r[mask_r] ** 2)))
+                if inlier_rms_r <= all_obs_rms_mm:
+                    center_mm, axis_unit, best_tt_sign = c_r, a_r, sign_r
+                    pivot_mm, arm_axis_unit, cam_offset_mm = p_r, u_r, off_r
+                    per_obs_err_mm = errs_r
+                    all_obs_rms_mm = float(np.sqrt(np.mean(errs_r ** 2)))
+                    max_mm = float(np.max(errs_r))
+                    inlier_mask = mask_r
+                    rms_mm = inlier_rms_r
+                    robust_used = True
+
+    inlier_count = int(np.sum(inlier_mask))
+    outlier_count = int(len(parsed) - inlier_count)
 
     # 6. Solve camera-to-arm rotation extrinsic if 6-DoF orientations were supplied
     R_cam_to_arm: Optional[np.ndarray] = None
     rot_rms_deg: Optional[float] = None
     rot_samples: List[np.ndarray] = []
     for i, R_c2m in enumerate(rotations):
-        if R_c2m is None:
+        if R_c2m is None or (robust_used and not bool(inlier_mask[i])):
             continue
         R_tt_inv = _rodrigues_matrix(axis_unit, -best_tt_sign * math.radians(float(tt_deg[i])))
         R_arm_inv = _rodrigues_matrix(arm_axis_unit, -best_arm_sign * math.radians(float(arm_deg[i])))
@@ -492,21 +537,28 @@ def solve_rig_kinematics(
         T_cam_to_arm[:3, :3] = R_cam_to_arm
     T_cam_to_arm[:3, 3] = cam_offset_mm
 
-    if rms_mm <= RMS_GREEN_MM:
+    if inlier_count < 6 and robust_used:
+        status = "fail"
+    elif rms_mm <= RMS_GREEN_MM:
         status = "green"
     elif rms_mm <= RMS_AMBER_MM:
         status = "amber"
     else:
         status = "fail"
 
-    return {
+    result: Dict[str, Any] = {
         "schema_version": 1,
         "valid": status != "fail",
         "status": status,
         "rms_mm": round(rms_mm, 5),
+        "reprojection_rms_mm": round(rms_mm, 5),
+        "all_obs_rms_mm": round(all_obs_rms_mm, 5),
         "max_error_mm": round(max_mm, 5),
         "rotation_rms_deg": round(rot_rms_deg, 4) if rot_rms_deg is not None else None,
         "observation_count": len(parsed),
+        "pose_count": len(parsed),
+        "inlier_count": inlier_count,
+        "outlier_count": outlier_count,
         "elevation_count": n_elevs,
         "turntable": {
             "center_mm": [round(float(v), 5) for v in center_mm.tolist()],
@@ -531,6 +583,191 @@ def solve_rig_kinematics(
         "device_fingerprint": dict(device_fingerprint) if isinstance(device_fingerprint, dict) else {},
         "calibrated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+    return result
+
+
+def refine_calibration_observations_with_joint_intrinsics(
+    frame_entries: Sequence[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Jointly solve scalar focal length + `(k1, k2)` across multi-angle planar calibration frames
+    and re-solve each frame's 6-DoF `T_mat_to_cam` pose using the refined intrinsics.
+
+    Each entry in `frame_entries` contains `rig_pose`, `obj_pts_mm`, `img_pts_px`,
+    `image_size` `(W, H)`, `K_init` `(3, 3)`, and optional `marker_polarity`, `mat_layout`,
+    `frame_id`, `detected_markers`.
+    """
+    by_size: Dict[Tuple[int, int], List[Dict[str, Any]]] = {}
+    for entry in frame_entries:
+        if not isinstance(entry, dict):
+            continue
+        rp = entry.get("rig_pose")
+        if not isinstance(rp, dict) or rp.get("turntable_deg") is None:
+            continue
+        obj_raw = entry.get("obj_pts_mm")
+        img_raw = entry.get("img_pts_px")
+        sz_raw = entry.get("image_size")
+        k_raw = entry.get("K_init")
+        if obj_raw is None or img_raw is None or sz_raw is None or k_raw is None:
+            continue
+        try:
+            obj_arr = np.asarray(obj_raw, dtype=np.float64).reshape(-1, 3)
+            img_arr = np.asarray(img_raw, dtype=np.float64).reshape(-1, 2)
+            w, h = int(sz_raw[0]), int(sz_raw[1])
+            K_init = np.asarray(k_raw, dtype=np.float64).reshape(3, 3)
+        except (TypeError, ValueError, IndexError):
+            continue
+        if (
+            len(obj_arr) < 8
+            or len(obj_arr) != len(img_arr)
+            or w <= 0
+            or h <= 0
+            or not np.all(np.isfinite(obj_arr))
+            or not np.all(np.isfinite(img_arr))
+            or not np.all(np.isfinite(K_init))
+            or float(K_init[0, 0]) <= 0.0
+        ):
+            continue
+        by_size.setdefault((w, h), []).append(
+            {
+                "rig_pose": rp,
+                "obj": obj_arr,
+                "img": img_arr,
+                "K_init": K_init,
+                "marker_polarity": entry.get("marker_polarity"),
+                "mat_layout": entry.get("mat_layout"),
+                "frame_id": entry.get("frame_id"),
+                "detected_markers": entry.get("detected_markers"),
+            }
+        )
+
+    if not by_size:
+        return [], None
+
+    (w, h), group = max(by_size.items(), key=lambda kv: (len(kv[1]), sum(len(x["obj"]) for x in kv[1])))
+    total_corners = sum(len(x["obj"]) for x in group)
+    if len(group) < 4 or total_corners < 48:
+        return [], None
+
+    f0 = float(np.median([float(x["K_init"][0, 0]) for x in group]))
+    K_guess = np.array([[f0, 0.0, w / 2.0], [0.0, f0, h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    dist_guess = np.zeros((5, 1), dtype=np.float64)
+
+    flags = (
+        cv2.CALIB_USE_INTRINSIC_GUESS
+        | cv2.CALIB_FIX_ASPECT_RATIO
+        | cv2.CALIB_FIX_PRINCIPAL_POINT
+        | cv2.CALIB_ZERO_TANGENT_DIST
+        | cv2.CALIB_FIX_K3
+    )
+    obj_list = [x["obj"].astype(np.float32) for x in group]
+    img_list = [x["img"].astype(np.float32) for x in group]
+
+    try:
+        rms_px, K_cal, dist_cal, _, _ = cv2.calibrateCamera(
+            obj_list, img_list, (w, h), K_guess, dist_guess, flags=flags
+        )
+    except Exception:
+        return [], None
+
+    d_flat = np.asarray(dist_cal, dtype=np.float64).reshape(-1)
+    fx = float(K_cal[0, 0])
+    k1 = float(d_flat[0]) if len(d_flat) >= 1 else 0.0
+    k2 = float(d_flat[1]) if len(d_flat) >= 2 else 0.0
+    if not (
+        np.all(np.isfinite(K_cal))
+        and np.all(np.isfinite(d_flat))
+        and math.isfinite(rms_px)
+        and 0.65 * f0 <= fx <= 1.45 * f0
+        and abs(k1) < 0.8
+        and abs(k2) < 1.5
+    ):
+        return [], None
+
+    diag_px = math.hypot(float(w), float(h))
+    focal_35mm = (fx / max(diag_px, 1e-6)) * 43.2666
+
+    # Dominant polarity & mat_layout across the group
+    pol_counts: Dict[str, int] = {}
+    lay_counts: Dict[str, int] = {}
+    for x in group:
+        if x["marker_polarity"]:
+            ps = str(x["marker_polarity"])
+            pol_counts[ps] = pol_counts.get(ps, 0) + 1
+        if x["mat_layout"]:
+            ls = str(x["mat_layout"])
+            lay_counts[ls] = lay_counts.get(ls, 0) + 1
+    dom_polarity = max(pol_counts.items(), key=lambda kv: kv[1])[0] if pol_counts else None
+    dom_layout = max(lay_counts.items(), key=lambda kv: kv[1])[0] if lay_counts else None
+
+    max_reproj_px = max(12.0, 0.003 * float(max(w, h)))
+    refined_obs: List[Dict[str, Any]] = []
+    for x in group:
+        obj_np = x["obj"]
+        img_np = x["img"]
+        ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K_cal, dist_cal, flags=cv2.SOLVEPNP_ITERATIVE)
+        if not ok:
+            ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K_cal, dist_cal, flags=cv2.SOLVEPNP_EPNP)
+        if not ok:
+            continue
+        try:
+            rvec, tvec = cv2.solvePnPRefineLM(obj_np, img_np, K_cal, dist_cal, rvec, tvec)
+            proj0, _ = cv2.projectPoints(obj_np, rvec, tvec, K_cal, dist_cal)
+            errs0 = np.linalg.norm(proj0.reshape(-1, 2) - img_np, axis=1)
+            med_e = float(np.median(errs0))
+            inliers = errs0 <= max(4.0, 2.5 * med_e)
+            if int(np.sum(inliers)) >= 8 and int(np.sum(inliers)) < len(obj_np):
+                rvec, tvec = cv2.solvePnPRefineLM(obj_np[inliers], img_np[inliers], K_cal, dist_cal, rvec, tvec)
+        except Exception:
+            pass
+        R, _ = cv2.Rodrigues(rvec)
+        t = tvec.reshape(3)
+        cam_pos_mm = (-R.T @ t).reshape(3)
+        if cam_pos_mm[2] <= 5.0:
+            ok2, rvec2, tvec2, _ = cv2.solvePnPRansac(obj_np, img_np, K_cal, dist_cal, flags=cv2.SOLVEPNP_EPNP)
+            if ok2:
+                try:
+                    rvec2, tvec2 = cv2.solvePnPRefineLM(obj_np, img_np, K_cal, dist_cal, rvec2, tvec2)
+                except Exception:
+                    pass
+                R2, _ = cv2.Rodrigues(rvec2)
+                t2 = tvec2.reshape(3)
+                c2 = (-R2.T @ t2).reshape(3)
+                if c2[2] > 5.0:
+                    rvec, tvec, R, t, cam_pos_mm = rvec2, tvec2, R2, t2, c2
+        if cam_pos_mm[2] <= 5.0:
+            continue
+        proj, _ = cv2.projectPoints(obj_np, rvec, tvec, K_cal, dist_cal)
+        err_px = float(np.sqrt(np.mean(np.sum((proj.reshape(-1, 2) - img_np) ** 2, axis=1))))
+        if not math.isfinite(err_px) or err_px >= max_reproj_px:
+            continue
+        T = np.eye(4, dtype=np.float64)
+        T[:3, :3] = R
+        T[:3, 3] = t
+        rp = x["rig_pose"]
+        obs_dict: Dict[str, Any] = {
+            "turntable_deg": float(rp["turntable_deg"]),
+            "arm_deg": float(rp.get("arm_deg", 0.0) or 0.0),
+            "T_mat_to_cam": T.tolist(),
+            "reproj_error_px": round(err_px, 3),
+        }
+        if x.get("frame_id") is not None:
+            obs_dict["frame_id"] = str(x["frame_id"])
+        if x.get("detected_markers") is not None:
+            obs_dict["detected_markers"] = int(x["detected_markers"])
+        refined_obs.append(obs_dict)
+
+    solved_intrinsics: Dict[str, Any] = {
+        "K": [[round(float(v), 6) for v in row] for row in K_cal.tolist()],
+        "dist_coeffs": [round(float(v), 8) for v in d_flat.tolist()],
+        "image_size": [int(w), int(h)],
+        "reproj_rms_px": round(float(rms_px), 4),
+        "focal_35mm_equiv": round(float(focal_35mm), 3),
+        "frame_count": len(group),
+        "refined_pose_count": len(refined_obs),
+        "marker_polarity": dom_polarity,
+        "mat_layout": dom_layout,
+    }
+    return refined_obs, solved_intrinsics
 
 
 def predict_camera_pose(

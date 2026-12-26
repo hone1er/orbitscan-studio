@@ -636,7 +636,7 @@ def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
 
 
 def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
-    for key in ("torch_enabled", "torch_available", "truedepth_available", "ae_wb_locked"):
+    for key in ("torch_enabled", "torch_available", "truedepth_available", "ae_wb_locked", "calibration_channel_supported"):
         if isinstance(msg.get(key), bool):
             meta[key] = msg[key]
     sensor_mode = _sanitize_short_token(msg.get("sensor_mode"))
@@ -687,6 +687,16 @@ class HubState:
         self.shot_rig_poses: Dict[tuple[str, str], Dict[str, Any]] = {}
         # Active continuous-sweep 100 Hz UDP beacon listeners keyed by session_id
         self.sweep_beacons: Dict[str, SweepBeaconListener] = {}
+        # Dedicated non-project AutoRig kinematic calibration runtime state
+        self.calibration_state: Dict[str, Any] = {"active": False, "phase": "idle"}
+        self.calibration_waiters: Dict[tuple[str, str], tuple[asyncio.Event, List[Dict]]] = {}
+        self.calibration_shutter_waiters: Dict[tuple[str, str], asyncio.Event] = {}
+        self.calibration_poses: Dict[tuple[str, str], Dict[str, Any]] = {}
+        self.calibration_work_dirs: Dict[str, Path] = {}
+        self.calibration_active_run_id: Optional[str] = None
+        self.calibration_active_mat_preset: str = "standard"
+        self.calibration_active_scale_factor: float = 1.0
+        self.calibration_stop_requested: bool = False
         # Per-(event_loop, session_id) asyncio locks to serialize session.json read-modify-write safely
         # (session_id, upload_id) -> lock held while that upload is processed, so a phone retry never adds a photo twice
         self.upload_id_locks: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -1038,10 +1048,38 @@ class HubState:
                     "ready": meta.get("ready", False),
                     "supports_live_view": bool(meta.get("supports_live_view")),
                     "supports_continuous_sweep": bool(meta.get("supports_continuous_sweep")),
+                    "calibration_channel_supported": bool(meta.get("calibration_channel_supported")),
                     "pending_uploads": int(meta.get("pending_uploads") or 0),
                     **{key: meta[key] for key in _CAMERA_STATUS_KEYS if key in meta},
                 })
         return devices
+
+    def find_calibration_phone_ws(self) -> Optional[tuple[str, WebSocket, Dict[str, Any]]]:
+        """Locate an active camera phone WebSocket, preferring the dedicated `_rig_calibration` channel."""
+        cal_conns = self.clients.get(RIG_CALIBRATION_WS_ID, {})
+        for ws, meta in list(cal_conns.items()):
+            if meta.get("role") == "single":
+                return (RIG_CALIBRATION_WS_ID, ws, meta)
+        for sid, conns in list(self.clients.items()):
+            if sid == RIG_CALIBRATION_WS_ID:
+                continue
+            for ws, meta in list(conns.items()):
+                if meta.get("role") == "single":
+                    return (sid, ws, meta)
+        return None
+
+    async def broadcast_rig_calibration_update(self, payload: Dict[str, Any]) -> None:
+        """Broadcast live AutoRig calibration progress across all connected Studio & phone WebSockets."""
+        msg = json.dumps({"type": "rig_calibration_update", "calibration_run": payload})
+        for sid, conns in list(self.clients.items()):
+            dead: List[tuple[WebSocket, Dict]] = []
+            for ws, meta in list(conns.items()):
+                try:
+                    await self._send_text_locked(ws, meta, msg, timeout=5.0)
+                except Exception:
+                    dead.append((ws, meta))
+            for ws, meta in dead:
+                await self._close_and_evict_ws(sid, ws, meta, code=1011, reason="cal_broadcast_failed")
 
     async def broadcast_devices(self, session_id: str) -> None:
         await self.broadcast(session_id, {
@@ -4336,6 +4374,7 @@ async def _ingest_frame(
         float(data.get("printer_scale_factor", 1.0)),
         thumb_path,
         enable_clahe_fallback=not confirmed_no_mat,
+        camera_meta=parsed_camera_meta,
     )
 
     frame_record = {
@@ -5354,8 +5393,54 @@ def adapt_frames_to_rig_observations(frames: List[Dict[str, Any]]) -> List[Dict[
     return observations
 
 
+RIG_CALIBRATION_WS_ID = "_rig_calibration"
+_RIG_CAL_WORK_DIRNAME = "_rig_calibration_work"
+_RIG_CAL_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _GLOBAL_RIG_CAL_FILENAME = "_rig_calibration.json"
 _GLOBAL_RIG_CAL_MAX_BYTES = 1 * 1024 * 1024
+
+
+def _rig_cal_work_root() -> Path:
+    if SCANS_DIR.is_symlink():
+        raise ValueError("Refusing symlink for SCANS_DIR")
+    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_root = SCANS_DIR / _RIG_CAL_WORK_DIRNAME
+    if raw_root.is_symlink():
+        raise ValueError("Refusing symlink for _rig_calibration_work")
+    root = ensure_within_dir(SCANS_DIR, raw_root)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _cleanup_rig_cal_work_dir(work_dir: Optional[Path]) -> None:
+    if work_dir is None:
+        return
+    try:
+        if work_dir.is_symlink():
+            return
+        if work_dir.is_dir():
+            shutil.rmtree(work_dir, ignore_errors=True)
+        root = SCANS_DIR / _RIG_CAL_WORK_DIRNAME
+        if root.is_dir() and not root.is_symlink() and not any(root.iterdir()):
+            root.rmdir()
+    except OSError:
+        pass
+
+
+def _calibration_phone_summary(entry: Optional[tuple[str, WebSocket, Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    if entry is None:
+        return None
+    ws_sid, _ws, meta = entry
+    return {
+        "channel": ws_sid,
+        "dedicated_channel": ws_sid == RIG_CALIBRATION_WS_ID,
+        "device_name": meta.get("device_name", "iPhone"),
+        "resolution": meta.get("resolution"),
+        "sensor_mode": meta.get("sensor_mode"),
+        "zoom_factor": meta.get("zoom_factor"),
+        "calibration_channel_supported": bool(meta.get("calibration_channel_supported")),
+        "ready": bool(meta.get("ready", False)),
+    }
 
 
 def _load_global_rig_calibration() -> Optional[Dict[str, Any]]:
@@ -5397,9 +5482,184 @@ def _save_global_rig_calibration(cal_result: Dict[str, Any]) -> Path:
     return path
 
 
+@app.get("/api/rig/calibrate/status")
+async def get_rig_calibration_status() -> Dict[str, Any]:
+    phone_entry = hub.find_calibration_phone_ws()
+    return {
+        "rig": hub.rig.status_dict(),
+        "calibration_run": dict(hub.calibration_state),
+        "rig_calibration": _load_global_rig_calibration(),
+        "phone_connected": phone_entry is not None,
+        "phone": _calibration_phone_summary(phone_entry),
+    }
+
+
+@app.post("/api/rig/calibrate/stop")
+async def stop_rig_calibration() -> Dict[str, Any]:
+    hub.calibration_stop_requested = True
+    try:
+        rig_st = await hub.emergency_stop_rig(attempts=3)
+    except Exception as exc:
+        await hub._broadcast_stop_failure(str(exc))
+        raise HTTPException(
+            status_code=502,
+            detail=f"STOP FAILED: CUT POWER TO RIG IMMEDIATELY ({exc})",
+        ) from exc
+    if hub.calibration_state.get("active"):
+        hub.calibration_state = {
+            **hub.calibration_state,
+            "active": False,
+            "phase": "aborted",
+            "message": "Calibration aborted by Emergency Stop.",
+        }
+        await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
+    return {"ok": True, "rig": rig_st}
+
+
+@app.post("/api/rig/calibrate/upload")
+async def upload_rig_calibration_frame(
+    file: UploadFile = File(...),
+    run_id: str = Form(...),
+    pair_id: str = Form(...),
+    camera_meta: Optional[str] = Form(None),
+    motion_meta: Optional[str] = Form(None),
+    device_name: str = Form("iPhone"),
+) -> Dict[str, Any]:
+    """Accept an ephemeral calibration frame isolated from all scan projects."""
+    clean_run_id = str(run_id or "").strip()
+    if not _RIG_CAL_RUN_ID_RE.fullmatch(clean_run_id):
+        raise HTTPException(status_code=400, detail="Invalid run_id")
+    if hub.calibration_active_run_id != clean_run_id:
+        raise HTTPException(status_code=409, detail="No active calibration run matching run_id")
+    safe_pair_id = _sanitize_token(pair_id)
+    if not safe_pair_id:
+        raise HTTPException(status_code=400, detail="Invalid pair_id")
+    ext = _validate_image_extension(file.filename, ".jpg")
+    work_dir = hub.calibration_work_dirs.get(clean_run_id)
+    if work_dir is None:
+        raise HTTPException(status_code=409, detail="Calibration work directory unavailable")
+    try:
+        work_root = _rig_cal_work_root()
+        if work_dir.is_symlink():
+            raise ValueError("Refusing symlink for calibration work_dir")
+        safe_work_dir = ensure_within_dir(work_root, work_dir)
+        safe_work_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"{safe_pair_id}_{uuid.uuid4().hex[:8]}{ext}"
+        raw_target = safe_work_dir / fname
+        if raw_target.is_symlink():
+            raise ValueError("Refusing symlink for calibration upload file")
+        frame_path = ensure_within_dir(safe_work_dir, raw_target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    raw_bytes = await read_upload_limited(file)
+    await asyncio.to_thread(frame_path.write_bytes, raw_bytes)
+    del raw_bytes
+
+    parsed_camera_meta = _parse_frame_meta(camera_meta, kind="camera")
+    parsed_motion_meta = _parse_frame_meta(motion_meta, kind="motion")
+    preset_name = hub.calibration_active_mat_preset
+    if preset_name not in PRESETS:
+        preset_name = "xl_450" if hub.rig.rig_profile == "xl_450" else "standard"
+    scale_factor = float(hub.calibration_active_scale_factor or 1.0)
+
+    analysis = await asyncio.to_thread(
+        analyze_frame,
+        frame_path,
+        preset_name,
+        scale_factor,
+        None,
+        enable_clahe_fallback=True,
+        camera_meta=parsed_camera_meta,
+        return_correspondences=True,
+    )
+    rig_pose = hub.calibration_poses.pop((clean_run_id, safe_pair_id), None)
+    pose_obj = dict(analysis.get("pose") or {})
+    corr = pose_obj.pop("_correspondences", None)
+    analysis["pose"] = pose_obj
+
+    rec: Dict[str, Any] = {
+        "id": f"cal_{uuid.uuid4().hex[:8]}",
+        "pair_id": safe_pair_id,
+        "device_name": str(device_name or "iPhone"),
+        "rig_pose": rig_pose,
+        "camera_meta": parsed_camera_meta,
+        "motion_meta": parsed_motion_meta,
+        "analysis": analysis,
+        "correspondences": corr,
+    }
+    waiter = hub.calibration_waiters.get((clean_run_id, safe_pair_id))
+    if waiter is not None:
+        ev, rec_list = waiter
+        rec_list.append(rec)
+        ev.set()
+
+    quality = analysis.get("quality") or {}
+    return {
+        "ok": True,
+        "pair_id": safe_pair_id,
+        "detected_markers": int(pose_obj.get("detected_markers") or 0),
+        "pose_valid": bool(pose_obj.get("pose_valid")),
+        "marker_polarity": pose_obj.get("marker_polarity"),
+        "verdict": analysis.get("verdict"),
+        "sharpness_global": quality.get("sharpness_global"),
+    }
+
+
+def _collect_calibration_focus_and_fingerprint(
+    records: List[Dict[str, Any]],
+    body: Dict[str, Any],
+    *,
+    mat_preset: str,
+) -> tuple[Dict[str, Any], List[float]]:
+    fp: Dict[str, Any] = {
+        k: body[k]
+        for k in ("phone_model", "lens", "zoom_factor", "lens_zoom", "rig_profile", "mat_preset")
+        if body.get(k) not in (None, "")
+    }
+    fp.setdefault("mat_preset", mat_preset)
+    if hub.rig.rig_profile:
+        fp.setdefault("rig_profile", hub.rig.rig_profile)
+    focus_positions: List[float] = []
+    for rec in records:
+        cam_m = rec.get("camera_meta") if isinstance(rec.get("camera_meta"), dict) else {}
+        exif = ((rec.get("analysis") or {}).get("exif")) if isinstance(rec.get("analysis"), dict) else {}
+        if not isinstance(exif, dict):
+            exif = {}
+        if not fp.get("phone_model") and exif.get("Model"):
+            fp["phone_model"] = str(exif["Model"])
+        if not fp.get("lens") and (cam_m.get("sensor_mode") or cam_m.get("lens")):
+            fp["lens"] = str(cam_m.get("sensor_mode") or cam_m.get("lens"))
+        if fp.get("zoom_factor") is None and cam_m.get("zoom_factor") is not None:
+            try:
+                zf = float(cam_m["zoom_factor"])
+                if math.isfinite(zf) and zf > 0:
+                    fp["zoom_factor"] = round(zf, 3)
+            except (TypeError, ValueError):
+                pass
+        fpos = cam_m.get("focus_position")
+        if fpos is None:
+            fpos = cam_m.get("lens_position")
+        if fpos is not None and not isinstance(fpos, bool):
+            try:
+                ff = float(fpos)
+                if math.isfinite(ff):
+                    focus_positions.append(round(ff, 4))
+            except (TypeError, ValueError):
+                pass
+    if fp.get("zoom_factor") is None and fp.get("lens_zoom") not in (None, ""):
+        try:
+            fp["zoom_factor"] = round(float(str(fp["lens_zoom"]).rstrip("xX")), 3)
+        except (TypeError, ValueError):
+            pass
+    # Never pin focus_position in device_fingerprint: empty-platter focus differs from tall scanned parts.
+    fp.pop("focus_position", None)
+    return fp, focus_positions
+
+
 @app.post("/api/rig/calibrate")
 async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
-    """Solve & persist rig turntable/arm kinematic calibration from ArUco + rig_pose frames."""
+    """Solve & persist rig turntable/arm kinematic calibration in an isolated non-project workspace."""
     try:
         rig_kinematics = importlib.import_module("backend.rig_kinematics")
         solver = getattr(rig_kinematics, "solve_rig_kinematics", None)
@@ -5413,135 +5673,390 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
     body = payload or {}
     session_id = str(body.get("session_id") or "").strip()
-    if not session_id:
-        raise HTTPException(status_code=400, detail="session_id is required to run rig kinematic calibration")
-
-    data = await asyncio.to_thread(_load_session, session_id)
     explicit_obs = isinstance(body.get("observations"), list) and len(body["observations"]) > 0
-    raw_inputs = body["observations"] if explicit_obs else (data.get("frames") or [])
-    observations = adapt_frames_to_rig_observations(raw_inputs)
+    auto_capture = bool(body.get("auto_capture", True))
+    mat_preset = str(body.get("mat_preset") or ("xl_450" if hub.rig.rig_profile == "xl_450" else "standard")).strip()
+    if mat_preset not in PRESETS:
+        mat_preset = "xl_450" if hub.rig.rig_profile == "xl_450" else "standard"
+    try:
+        printer_scale_factor = float(body.get("printer_scale_factor") or 1.0)
+    except (TypeError, ValueError):
+        printer_scale_factor = 1.0
+    if not (0.8 <= printer_scale_factor <= 1.2):
+        printer_scale_factor = 1.0
 
-    if (
-        len(observations) < 6
-        and not explicit_obs
-        and bool(body.get("auto_capture", True))
-        and hub.rig.connected
-        and len(hub.connected_devices(session_id)) > 0
-    ):
+    data: Optional[Dict[str, Any]] = None
+    if session_id and (explicit_obs or not auto_capture or not hub.rig.connected):
+        data = await asyncio.to_thread(_load_session, session_id)
+    raw_inputs = body["observations"] if explicit_obs else ((data.get("frames") or []) if data else [])
+    observations = adapt_frames_to_rig_observations(raw_inputs)
+    captured_records: List[Dict[str, Any]] = []
+    solved_intrinsics: Optional[Dict[str, Any]] = None
+    backlash_preloaded = False
+
+    phone_entry = hub.find_calibration_phone_ws() if (not explicit_obs and auto_capture and hub.rig.connected) else None
+    has_phone_for_cal = (phone_entry is not None) or (
+        bool(session_id) and len(hub.connected_devices(session_id)) > 0
+    )
+
+    if len(observations) < 6 and not explicit_obs and auto_capture and hub.rig.connected:
         active_sid = hub.active_autoscan_session()
         if active_sid:
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot run rig calibration capture while Auto-Scan is active on session '{active_sid}'.",
             )
+        if hub.calibration_active_run_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot start rig calibration while another calibration run is active.",
+            )
         if not hub.rig.arm_homed:
             raise HTTPException(
                 status_code=409,
                 detail="Arm must be homed before automated rig calibration capture. Run the -2° probe and Home Arm first.",
             )
+        if not has_phone_for_cal:
+            raise HTTPException(
+                status_code=400,
+                detail="Connect your iPhone to OrbitScan Studio before starting automated rig calibration.",
+            )
+
+        run_id = f"rcal_{uuid.uuid4().hex[:10]}"
+        lock_key = session_id or RIG_CALIBRATION_WS_ID
+        work_dir: Optional[Path] = None
+        try:
+            work_root = _rig_cal_work_root()
+            raw_work = work_root / run_id
+            if raw_work.is_symlink():
+                raise ValueError("Refusing symlink for calibration work directory")
+            work_dir = ensure_within_dir(work_root, raw_work)
+            work_dir.mkdir(parents=True, exist_ok=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         hub.rig._stop_requested = False
+        hub.calibration_stop_requested = False
+        hub.calibration_active_run_id = run_id
+        hub.calibration_active_mat_preset = mat_preset
+        hub.calibration_active_scale_factor = printer_scale_factor
+        hub.calibration_work_dirs[run_id] = work_dir
+
+        elevation_angles = [20.0, 48.0]
+        shots_per_ring = 6
+        step_deg = 360.0 / shots_per_ring
+        total_shots = len(elevation_angles) * shots_per_ring
+
         cal_state: Dict[str, Any] = {
             "status": "running",
-            "stop_requested": False,
-            "captured_photos": 0,
+            "active": True,
+            "run_id": run_id,
+            "phase": "preparing",
+            "ring_index": 1,
+            "ring_count": len(elevation_angles),
+            "shot_index": 0,
+            "total_shots": total_shots,
             "completed_shots": 0,
-            "message": "Capturing 12-shot 2-ring rig calibration poses...",
+            "valid_shots": 0,
+            "last_detected_markers": 0,
+            "pct": 5,
+            "stop_requested": False,
+            "message": "Pre-loading turntable backlash & focusing camera on platter markers...",
         }
-        hub.auto_scans[session_id] = cal_state
-        pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
-
-        async def _push_cal() -> None:
-            await hub.broadcast(session_id, {"type": "rig_updated", "rig": hub.rig.status_dict()})
+        hub.auto_scans[lock_key] = cal_state
+        hub.calibration_state = dict(cal_state)
 
         aborted = False
         completed_cleanly = False
+        shot_counter = 0
         try:
-            elevation_angles = [20.0, 48.0]
-            shots_per_ring = 6
-            step_deg = 360.0 / shots_per_ring
-            settle_s = 0.150
-            upload_timeout_s = 15.0
+            await hub.broadcast_rig_calibration_update(dict(cal_state))
+
+            # Wait briefly for a cold iPhone camera to open RigCalibrationView + AVCaptureSession before Shot 1.
+            wait_deadline = time.monotonic() + 4.5
+            while time.monotonic() < wait_deadline:
+                if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
+                    break
+                chk_entry = hub.find_calibration_phone_ws()
+                if chk_entry is not None and bool(chk_entry[2].get("ready")):
+                    break
+                await asyncio.sleep(0.15)
+
+            # Monotonic forward backlash preload: zero direction reversal across all 12 shots!
+            start_tt = float(hub.rig.turntable_deg)
+            sign = -1.0 if (start_tt + 800.0 > 35500.0) else 1.0
+            base_tt = round(start_tt + sign * 15.0, 2)
+            await hub.rig.move(turntable_deg=base_tt, arm_deg=elevation_angles[0])
+            await asyncio.sleep(0.30)
+            backlash_preloaded = True
 
             for ring_idx, elev_deg in enumerate(elevation_angles, start=1):
+                if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
+                    aborted = True
+                    break
+                if ring_idx > 1:
+                    # Keep turntable monotonic forward while elevating arm to Ring 2.
+                    await hub.rig.move(arm_deg=elev_deg)
+                    await asyncio.sleep(0.45)
+
                 for shot_idx in range(shots_per_ring):
-                    if hub.rig._stop_requested or cal_state.get("stop_requested"):
+                    if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                         aborted = True
                         break
-                    angle = round(shot_idx * step_deg, 2)
+                    shot_counter += 1
+                    angle = round(base_tt + sign * ((ring_idx - 1) * 360.0 + shot_idx * step_deg), 2)
+                    pair_id = f"rcal_r{ring_idx}_{shot_idx + 1:02d}"
+                    refocus_sweep = bool(shot_idx == 0)
+
                     await hub.rig.move(turntable_deg=angle, arm_deg=elev_deg)
-                    await asyncio.sleep(settle_s)
-                    if hub.rig._stop_requested or cal_state.get("stop_requested"):
+                    await asyncio.sleep(0.25)
+                    if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                         aborted = True
                         break
-                    await _trigger_and_capture_shot(
-                        session_id=session_id,
-                        state=cal_state,
-                        ring_num=ring_idx,
-                        target_angle=angle,
-                        upload_timeout_s=upload_timeout_s,
-                        push=_push_cal,
-                        pending_uploads=pending_uploads,
+
+                    cal_state.update({
+                        "phase": "capturing",
+                        "ring_index": ring_idx,
+                        "shot_index": shot_counter,
+                        "pct": int(round(10 + 75 * ((shot_counter - 1) / float(total_shots)))),
+                        "message": (
+                            f"Ring {ring_idx}/{len(elevation_angles)} ({elev_deg:.0f}°) · "
+                            f"Shot {shot_counter}/{total_shots}"
+                            + (" · Focusing on platter…" if refocus_sweep else "…")
+                        ),
+                    })
+                    hub.calibration_state = dict(cal_state)
+                    await hub.broadcast_rig_calibration_update(dict(cal_state))
+
+                    # Refresh target phone WS right before each shot so a phone that just navigated
+                    # onto the dedicated `_rig_calibration` channel receives the command immediately.
+                    target_entry = hub.find_calibration_phone_ws()
+                    if target_entry is None:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="iPhone disconnected during calibration capture.",
+                        )
+                    _t_sid, t_ws, t_meta = target_entry
+                    upload_ev = asyncio.Event()
+                    shutter_ev = asyncio.Event()
+                    received: List[Dict[str, Any]] = []
+                    hub.calibration_waiters[(run_id, pair_id)] = (upload_ev, received)
+                    hub.calibration_shutter_waiters[(run_id, pair_id)] = shutter_ev
+                    hub.calibration_poses[(run_id, pair_id)] = {
+                        "turntable_deg": round(float(angle), 2),
+                        "arm_deg": round(float(elev_deg), 1),
+                        "from_autoscan": True,
+                        "from_calibration": True,
+                        "backlash_preloaded": True,
+                    }
+                    ws_msg = json.dumps({
+                        "type": "capture_photo",
+                        "purpose": "rig_calibration",
+                        "run_id": run_id,
+                        "upload_path": "/api/rig/calibrate/upload",
+                        "pair_id": pair_id,
+                        "fire_at_server_ms": _now_ms() + 30,
+                        "server_now_ms": _now_ms(),
+                        "lock_ae_wb": True,
+                        "refocus_sweep": refocus_sweep,
+                    })
+                    try:
+                        await hub._send_text_locked(t_ws, t_meta, ws_msg, timeout=5.0)
+                        upload_timeout_s = 24.0 if refocus_sweep else 18.0
+                        await asyncio.wait_for(upload_ev.wait(), timeout=upload_timeout_s)
+                    except asyncio.TimeoutError:
+                        _append_connection_log(
+                            "RIG_CAL_UPLOAD_TIMEOUT",
+                            run_id=run_id,
+                            pair_id=pair_id,
+                        )
+                    finally:
+                        hub.calibration_waiters.pop((run_id, pair_id), None)
+                        hub.calibration_shutter_waiters.pop((run_id, pair_id), None)
+                        hub.calibration_poses.pop((run_id, pair_id), None)
+
+                    last_det = 0
+                    if received:
+                        rec = received[-1]
+                        captured_records.append(rec)
+                        pose_rec = (rec.get("analysis") or {}).get("pose") or {}
+                        last_det = int(pose_rec.get("detected_markers") or 0)
+                        if pose_rec.get("pose_valid"):
+                            cal_state["valid_shots"] = int(cal_state.get("valid_shots") or 0) + 1
+                    cal_state["completed_shots"] = shot_counter
+                    cal_state["last_detected_markers"] = last_det
+                    cal_state["pct"] = int(round(10 + 75 * (shot_counter / float(total_shots))))
+                    cal_state["message"] = (
+                        f"Ring {ring_idx}/{len(elevation_angles)} · Shot {shot_counter}/{total_shots} · "
+                        f"{last_det} markers"
                     )
-                    cal_state["completed_shots"] = int(cal_state.get("completed_shots") or 0) + 1
-                if aborted or hub.rig._stop_requested or cal_state.get("stop_requested"):
+                    hub.calibration_state = dict(cal_state)
+                    await hub.broadcast_rig_calibration_update(dict(cal_state))
+                    await hub.broadcast(lock_key, {"type": "rig_updated", "rig": hub.rig.status_dict()})
+
+                if aborted or hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                     aborted = True
                     break
 
-            if not aborted:
-                await _drain_pending_uploads(
-                    session_id=session_id,
-                    state=cal_state,
-                    pending_uploads=pending_uploads,
-                    upload_timeout_s=upload_timeout_s,
-                    push=_push_cal,
-                    keep_at_most=0,
-                )
-            if aborted or hub.rig._stop_requested or cal_state.get("stop_requested"):
+            if aborted or hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                 raise HTTPException(status_code=400, detail="Calibration aborted by Emergency Stop")
+
+            cal_state.update({
+                "phase": "solving",
+                "pct": 90,
+                "message": "Refining camera intrinsics & solving rig kinematics...",
+            })
+            hub.calibration_state = dict(cal_state)
+            await hub.broadcast_rig_calibration_update(dict(cal_state))
             await hub.rig.home()
             completed_cleanly = True
         finally:
-            _cleanup_pending_waiters(session_id, pending_uploads)
+            for k in list(hub.calibration_waiters.keys()):
+                if k[0] == run_id:
+                    hub.calibration_waiters.pop(k, None)
+            for k in list(hub.calibration_shutter_waiters.keys()):
+                if k[0] == run_id:
+                    hub.calibration_shutter_waiters.pop(k, None)
+            for k in list(hub.calibration_poses.keys()):
+                if k[0] == run_id:
+                    hub.calibration_poses.pop(k, None)
+            hub.calibration_work_dirs.pop(run_id, None)
+            if hub.calibration_active_run_id == run_id:
+                hub.calibration_active_run_id = None
+            await asyncio.to_thread(_cleanup_rig_cal_work_dir, work_dir)
             if not completed_cleanly:
                 try:
-                    await hub.emergency_stop_rig(session_id=session_id)
+                    await hub.emergency_stop_rig(session_id=session_id or None)
                 except Exception:
-                    logger.exception("Emergency stop cleanup failed after rig calibration error for %s", session_id)
-            if hub.auto_scans.get(session_id) is cal_state:
-                hub.auto_scans.pop(session_id, None)
+                    logger.exception("Emergency stop cleanup failed after rig calibration error")
+                hub.calibration_state = {
+                    **cal_state,
+                    "active": False,
+                    "status": "error",
+                    "phase": "aborted" if aborted else "error",
+                    "pct": 0,
+                    "message": "Calibration aborted." if aborted else "Calibration halted due to error.",
+                }
+                await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
+            if hub.auto_scans.get(lock_key) is cal_state:
+                hub.auto_scans.pop(lock_key, None)
 
-        data = await asyncio.to_thread(_load_session, session_id)
-        observations = adapt_frames_to_rig_observations(data.get("frames") or [])
+        # Build joint-intrinsic refined observations from ephemeral correspondences first!
+        joint_fn = getattr(rig_kinematics, "refine_calibration_observations_with_joint_intrinsics", None)
+        corr_entries: List[Dict[str, Any]] = []
+        for rec in captured_records:
+            corr = rec.get("correspondences")
+            pose_obj = (rec.get("analysis") or {}).get("pose") or {}
+            rp = rec.get("rig_pose")
+            if isinstance(corr, dict) and isinstance(rp, dict) and pose_obj.get("K") is not None:
+                corr_entries.append({
+                    "rig_pose": rp,
+                    "obj_pts_mm": corr.get("obj_pts_mm"),
+                    "img_pts_px": corr.get("img_pts_px"),
+                    "image_size": corr.get("image_size"),
+                    "K_init": pose_obj.get("K"),
+                    "marker_polarity": pose_obj.get("marker_polarity"),
+                    "mat_layout": pose_obj.get("mat_layout"),
+                    "frame_id": rec.get("id"),
+                    "detected_markers": pose_obj.get("detected_markers"),
+                })
+        if callable(joint_fn) and len(corr_entries) >= 4:
+            refined_obs, solved_intrinsics = await asyncio.to_thread(joint_fn, corr_entries)
+            if len(refined_obs) >= 4:
+                observations = refined_obs
+            else:
+                observations = adapt_frames_to_rig_observations(captured_records)
+        else:
+            observations = adapt_frames_to_rig_observations(captured_records)
 
+    fp_dict, focus_positions = _collect_calibration_focus_and_fingerprint(
+        captured_records, body, mat_preset=mat_preset
+    )
     solver_kwargs: Dict[str, Any] = {}
     try:
         sig = inspect.signature(solver)
-        if "device_fingerprint" in sig.parameters:
-            fp = {
-                k: body[k]
-                for k in ("phone_model", "lens", "zoom_factor", "lens_zoom", "rig_profile", "mat_preset", "focus_position")
-                if body.get(k) not in (None, "")
-            }
-            if fp:
-                solver_kwargs["device_fingerprint"] = fp
+        if "device_fingerprint" in sig.parameters and fp_dict:
+            solver_kwargs["device_fingerprint"] = fp_dict
     except (TypeError, ValueError):
         pass
 
     try:
         cal_result = await asyncio.to_thread(solver, observations, **solver_kwargs)
     except ValueError as exc:
+        if captured_records:
+            hub.calibration_state = {
+                "active": False,
+                "status": "error",
+                "phase": "error",
+                "pct": 0,
+                "message": str(exc),
+            }
+            await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        if captured_records:
+            hub.calibration_state = {
+                "active": False,
+                "status": "error",
+                "phase": "error",
+                "pct": 0,
+                "message": f"Rig calibration failed: {exc}",
+            }
+            await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
         raise HTTPException(status_code=500, detail=f"Rig calibration failed: {exc}") from exc
 
-    async with hub.session_lock(session_id):
-        fresh = _load_session(session_id)
-        fresh["rig_calibration"] = cal_result
-        _save_session(session_id, fresh)
+    if isinstance(cal_result, dict):
+        if solved_intrinsics is not None:
+            cal_result["solved_intrinsics"] = solved_intrinsics
+            if solved_intrinsics.get("marker_polarity"):
+                cal_result["marker_polarity"] = solved_intrinsics["marker_polarity"]
+            if solved_intrinsics.get("mat_layout"):
+                cal_result["mat_layout"] = solved_intrinsics["mat_layout"]
+        elif captured_records:
+            pols = [
+                str(((r.get("analysis") or {}).get("pose") or {}).get("marker_polarity"))
+                for r in captured_records
+                if ((r.get("analysis") or {}).get("pose") or {}).get("marker_polarity")
+            ]
+            lays = [
+                str(((r.get("analysis") or {}).get("pose") or {}).get("mat_layout"))
+                for r in captured_records
+                if ((r.get("analysis") or {}).get("pose") or {}).get("mat_layout")
+            ]
+            if pols:
+                cal_result["marker_polarity"] = max(set(pols), key=pols.count)
+            if lays:
+                cal_result["mat_layout"] = max(set(lays), key=lays.count)
+        if backlash_preloaded:
+            cal_result["backlash_preloaded"] = True
+        if focus_positions:
+            cal_result["calibration_focus_positions"] = focus_positions
+
+    # Only persist into a project session.json for legacy explicit session-bound offline solves.
+    if session_id and not captured_records:
+        async with hub.session_lock(session_id):
+            fresh = _load_session(session_id)
+            fresh["rig_calibration"] = cal_result
+            _save_session(session_id, fresh)
     await asyncio.to_thread(_save_global_rig_calibration, cal_result)
 
-    return {"ok": True, "session_id": session_id, "rig_calibration": cal_result}
+    hub.calibration_state = {
+        "active": False,
+        "status": "completed",
+        "phase": "done",
+        "pct": 100,
+        "completed_shots": len(captured_records) or int(cal_result.get("pose_count") or cal_result.get("observation_count") or 0),
+        "total_shots": len(captured_records) or int(cal_result.get("pose_count") or cal_result.get("observation_count") or 0),
+        "valid_shots": int(cal_result.get("inlier_count") or cal_result.get("observation_count") or 0),
+        "rig_calibration": cal_result,
+        "message": f"Calibration complete ({cal_result.get('status')}).",
+    }
+    await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
+
+    resp_out: Dict[str, Any] = {"ok": True, "rig_calibration": cal_result}
+    if session_id:
+        resp_out["session_id"] = session_id
+    return resp_out
 
 
 @app.get("/api/rig/status")
@@ -5854,6 +6369,7 @@ async def rig_jog(payload: Dict) -> Dict:
         raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
     try:
         if payload.get("stop"):
+            hub.calibration_stop_requested = True
             try:
                 st = await hub.emergency_stop_rig(attempts=3)
             except Exception as exc:
@@ -7738,7 +8254,12 @@ async def _run_auto_scan_loop(
 
         scan_start_deg = float(hub.rig.turntable_deg)
         total_sweep_deg = float(len(elevation_angles)) * 360.0
-        sign = -1.0 if (scan_start_deg + total_sweep_deg > 35500.0) else 1.0
+        sign = -1.0 if (scan_start_deg + total_sweep_deg + 20.0 > 35500.0) else 1.0
+        # Forward backlash preload before Ring 1 Shot 0 so gears engage consistently from the first frame.
+        if not dry_run and hub.rig.connected and elevation_angles:
+            scan_start_deg = round(scan_start_deg + sign * 15.0, 2)
+            await hub.rig.move(turntable_deg=scan_start_deg, arm_deg=elevation_angles[0])
+            await asyncio.sleep(max(0.15, settle_ms / 1000.0))
 
         shots_multiplier = len(_PHOTOMETRIC_LED_QUADRANTS) if is_photometric else 1
         total_shots = len(elevation_angles) * shots_per_ring * shots_multiplier
@@ -10323,11 +10844,13 @@ async def websocket_endpoint(
         await ws.close(code=1013)
         return
 
-    try:
-        _session_dir(session_id)
-    except HTTPException:
-        await ws.close(code=1008)
-        return
+    is_cal_channel = session_id == RIG_CALIBRATION_WS_ID
+    if not is_cal_channel:
+        try:
+            _session_dir(session_id)
+        except HTTPException:
+            await ws.close(code=1008)
+            return
     await ws.accept()
     client_id = uuid.uuid4().hex[:8]
     # Single-phone architecture: only "studio" and "single" roles exist (normalize legacy roles cleanly).
@@ -10374,18 +10897,26 @@ async def websocket_endpoint(
 
     await hub.broadcast_devices(session_id)
     await hub.sync_live_view(session_id)
-    open_id = _open_project_id()
-    if open_id and open_id != session_id:
-        # A phone or page coming back after another project was opened
-        await hub._send_text_locked(
-            ws,
-            meta,
-            json.dumps({
-                "type": "project_opened",
-                "session_id": open_id,
-                "session_name": _load_session(open_id)["name"],
-            }),
-        )
+    if is_cal_channel:
+        if hub.calibration_state.get("active"):
+            await hub._send_text_locked(
+                ws,
+                meta,
+                json.dumps({"type": "rig_calibration_update", "calibration_run": dict(hub.calibration_state)}),
+            )
+    else:
+        open_id = _open_project_id()
+        if open_id and open_id != session_id:
+            # A phone or page coming back after another project was opened
+            await hub._send_text_locked(
+                ws,
+                meta,
+                json.dumps({
+                    "type": "project_opened",
+                    "session_id": open_id,
+                    "session_name": _load_session(open_id)["name"],
+                }),
+            )
 
     last_live_frame_at = 0.0
     close_code: Optional[int] = None
@@ -10457,20 +10988,26 @@ async def websocket_endpoint(
                 meta["supports_continuous_sweep"] = bool(msg.get("supports_continuous_sweep", False))
                 _update_camera_status(meta, msg)
                 meta["addresses_sent"] = hub.studio_addresses()
-                try:
-                    session_data = _load_session(session_id)
-                except HTTPException:
-                    session_data = {}
-                await hub._send_text_locked(
-                    ws,
-                    meta,
-                    json.dumps({
+                if is_cal_channel:
+                    hello_payload: Dict[str, Any] = {
+                        "type": "studio_hello",
+                        "session_name": "AutoRig Calibration",
+                        "frame_count": 0,
+                        "addresses": meta["addresses_sent"],
+                        "calibration_mode": True,
+                    }
+                else:
+                    try:
+                        session_data = _load_session(session_id)
+                    except HTTPException:
+                        session_data = {}
+                    hello_payload = {
                         "type": "studio_hello",
                         "session_name": session_data.get("name"),
                         "frame_count": len(session_data.get("frames", [])),
                         "addresses": meta["addresses_sent"],
-                    }),
-                )
+                    }
+                await hub._send_text_locked(ws, meta, json.dumps(hello_payload))
                 await hub.broadcast_devices(session_id)
                 await hub.sync_live_view(session_id)
             elif mtype == "set_live_view":
@@ -10486,6 +11023,10 @@ async def websocket_endpoint(
                     shutter_ev = hub.shutter_waiters.get((session_id, pid))
                     if shutter_ev is not None:
                         shutter_ev.set()
+                    if hub.calibration_active_run_id:
+                        cal_sh_ev = hub.calibration_shutter_waiters.get((hub.calibration_active_run_id, pid))
+                        if cal_sh_ev is not None:
+                            cal_sh_ev.set()
             elif mtype == "device_status":
                 raw_dev_name = msg.get("device_name")
                 if isinstance(raw_dev_name, str) and raw_dev_name.strip():

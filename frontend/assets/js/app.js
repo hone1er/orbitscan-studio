@@ -160,6 +160,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     let authSignedIn = false;
     let lastRigSnapshot = null;
     let lastRigCalibration = null;
+    let rigCalWizardRef = null;
     let lastConnectedPhone = null;
     let lastLiveMeshSeq = 0;
     let livePillStartedAtMs = 0;
@@ -3855,6 +3856,12 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           renderDevices(msg.devices || [], { liveView: msg.live_view });
         } else if (msg.type === "rig_updated") {
           renderRigState(msg.rig, null);
+        } else if (msg.type === "rig_calibration_update" && msg.calibration_run) {
+          rigCalWizardRef?.applyLiveUpdate(msg.calibration_run);
+          if (msg.calibration_run.rig_calibration && typeof msg.calibration_run.rig_calibration === "object") {
+            lastRigCalibration = msg.calibration_run.rig_calibration;
+            updateRigCalibrationPill();
+          }
         } else if (msg.type === "rig_stop_failed") {
           showRigStopFailedAlert(msg.error || msg.message || "Rig did not confirm emergency stop.");
         } else if (msg.type === "rig_stop_recovered") {
@@ -13572,11 +13579,11 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       onSaved: (cal) => {
         if (cal) {
           lastRigCalibration = cal;
-          if (currentSession) currentSession.rig_calibration = cal;
           updateRigCalibrationPill();
         }
       },
     });
+    rigCalWizardRef = rigCalWizard;
     document.getElementById("btnOpenRigCalWizard")?.addEventListener("click", () => {
       rigCalWizard.open(getCurrentRigCalContext());
     });

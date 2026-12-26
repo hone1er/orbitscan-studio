@@ -80,18 +80,32 @@ def calibrate_lens_from_mat_images(
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
         detector = _get_detector(dict_name)
-        corners, ids, _ = detector.detectMarkers(gray)
-        if ids is None or len(ids) < 6:
-            clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-            c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray))
-            if ids_eq is not None and (ids is None or len(ids_eq) > len(ids)):
-                corners, ids = c_eq, ids_eq
-        if ids is None or len(ids) < 4:
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+
+        def _detect_pol(gray_img: np.ndarray):
+            c_best, ids_best, _ = detector.detectMarkers(gray_img)
+            f_best = [int(v) for v in np.asarray(ids_best).reshape(-1)] if ids_best is not None and len(ids_best) > 0 else []
+            l_best = select_matching_layout(layout, f_best, printer_scale_factor=printer_scale_factor) if f_best else layout
+            h_best = sum(1 for mid in f_best if str(mid) in l_best["markers"])
+            if h_best < 6:
+                c_eq, ids_eq, _ = detector.detectMarkers(clahe.apply(gray_img))
+                if ids_eq is not None and len(ids_eq) > 0:
+                    f_eq = [int(v) for v in np.asarray(ids_eq).reshape(-1)]
+                    l_eq = select_matching_layout(layout, f_eq, printer_scale_factor=printer_scale_factor)
+                    h_eq = sum(1 for mid in f_eq if str(mid) in l_eq["markers"])
+                    if h_eq > h_best or (h_eq == h_best and len(f_eq) > len(f_best)):
+                        c_best, f_best, h_best, l_best = c_eq, f_eq, h_eq, l_eq
+            return c_best, f_best, h_best, l_best
+
+        corners, flat_ids, matched_hits, frame_layout = _detect_pol(gray)
+        if matched_hits < 6:
+            c_inv, f_inv, h_inv, l_inv = _detect_pol(cv2.bitwise_not(gray))
+            if h_inv > matched_hits:
+                corners, flat_ids, matched_hits, frame_layout = c_inv, f_inv, h_inv, l_inv
+        if matched_hits < 4:
             return None
 
         inv_xy = np.array([inv_sx, inv_sy], dtype=np.float64)
-        flat_ids = [int(mid_val) for mid_val in np.asarray(ids).reshape(-1)]
-        frame_layout = select_matching_layout(layout, flat_ids, printer_scale_factor=printer_scale_factor)
         frame_markers = frame_layout["markers"]
         obj_pts = []
         img_pts = []

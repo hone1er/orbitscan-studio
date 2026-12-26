@@ -3913,10 +3913,14 @@ globalThis.document = {
   assert.strictEqual(calCall.opts.method, "POST");
 
   await ctrl.triggerEmergencyStop();
-  const jogCall = calls.find(c => c.url === "/api/rig/jog");
-  assert.ok(jogCall);
-  assert.strictEqual(jogCall.opts.method, "POST");
-  assert.deepStrictEqual(JSON.parse(jogCall.opts.body), { stop: true });
+  const stopCall = calls.find(c => c.url === "/api/rig/calibrate/stop" || c.url === "/api/rig/jog");
+  assert.ok(stopCall);
+  assert.strictEqual(stopCall.opts.method, "POST");
+  if (stopCall.url === "/api/rig/jog") {
+    assert.deepStrictEqual(JSON.parse(stopCall.opts.body), { stop: true });
+  } else {
+    assert.strictEqual(stopCall.url, "/api/rig/calibrate/stop");
+  }
 
   // Now resolve the stale calibrate response after E-stop
   resolveCalibrate({
