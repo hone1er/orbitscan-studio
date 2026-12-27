@@ -4428,6 +4428,7 @@ async def _ingest_frame(
                     "turntable_deg": round(float(interp["turntable_deg"]), 2),
                     "arm_deg": round(float(interp["arm_deg"]), 1),
                     "from_autoscan": True,
+                    "manual_arm": False,
                     "from_sweep_beacon": True,
                     "capture_t_ms": cap_t_ms,
                 }
@@ -7850,6 +7851,7 @@ async def _trigger_and_capture_shot(
             "turntable_deg": round(float(target_angle), 2),
             "arm_deg": round(float(hub.rig.arm_deg), 1),
             "from_autoscan": True,
+            "manual_arm": bool(state.get("manual_arm", False)),
         }
         if led_mask is not None:
             shot_pose["led_mask"] = int(led_mask)

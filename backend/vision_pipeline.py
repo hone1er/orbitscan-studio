@@ -701,22 +701,37 @@ def _extract_frame_radar_pose(
     use_manual_rig_az: bool,
 ) -> Optional[Tuple[float, float, str]]:
     """Return `(azimuth_deg, elevation_deg, source)` using ArUco, rig+phone tilt, or phone IMU."""
+    rig_pose = frame.get("rig_pose") if isinstance(frame.get("rig_pose"), dict) else None
+    motorized_arm_el = (
+        _finite_float(rig_pose.get("arm_deg"))
+        if (
+            rig_pose is not None
+            and rig_pose.get("from_autoscan") is True
+            and rig_pose.get("manual_arm") is False
+        )
+        else None
+    )
+
     pose = frame.get("analysis", {}).get("pose", {}) if isinstance(frame.get("analysis"), dict) else {}
     if isinstance(pose, dict) and pose.get("pose_valid") is True:
         az = _finite_float(pose.get("azimuth_deg"))
         el = _finite_float(pose.get("elevation_deg"))
         if az is not None and el is not None:
-            return (az % 360.0, el, "aruco")
+            radar_el = max(0.0, min(90.0, motorized_arm_el)) if motorized_arm_el is not None else el
+            return (az % 360.0, radar_el, "aruco")
 
     motion = frame.get("motion_meta") if isinstance(frame.get("motion_meta"), dict) else None
     phone_el = _phone_motion_elevation_deg(motion)
 
-    rig_pose = frame.get("rig_pose") if isinstance(frame.get("rig_pose"), dict) else None
     if rig_pose is not None:
         tt = _finite_float(rig_pose.get("turntable_deg"))
         from_auto = rig_pose.get("from_autoscan") is True
         if tt is not None and (from_auto or use_manual_rig_az):
-            el = phone_el if phone_el is not None else _finite_float(rig_pose.get("arm_deg"))
+            el = (
+                motorized_arm_el
+                if motorized_arm_el is not None
+                else (phone_el if phone_el is not None else _finite_float(rig_pose.get("arm_deg")))
+            )
             if el is not None:
                 return (tt % 360.0, max(0.0, min(90.0, el)), "rig_sensor")
 

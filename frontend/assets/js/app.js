@@ -2967,11 +2967,16 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             const q = f.analysis?.quality || {};
             const qScore = f.analysis?.quality_score;
             const p = f.analysis?.pose || {};
-            const rawElev = (p.pose_valid && p.elevation_deg != null)
-              ? Number(p.elevation_deg)
-              : (f.motion_meta?.tilt_elevation_deg != null
-                ? Number(f.motion_meta.tilt_elevation_deg)
-                : (f.rig_pose?.arm_deg != null ? Number(f.rig_pose.arm_deg) : null));
+            const isMotorizedAuto = Boolean(
+              f.rig_pose?.from_autoscan === true && f.rig_pose?.manual_arm === false && f.rig_pose?.arm_deg != null
+            );
+            const rawElev = isMotorizedAuto
+              ? Number(f.rig_pose.arm_deg)
+              : ((p.pose_valid && p.elevation_deg != null)
+                ? Number(p.elevation_deg)
+                : (f.motion_meta?.tilt_elevation_deg != null
+                  ? Number(f.motion_meta.tilt_elevation_deg)
+                  : (f.rig_pose?.arm_deg != null ? Number(f.rig_pose.arm_deg) : null)));
             const elev = rawElev != null && Number.isFinite(rawElev) ? Math.round(rawElev) : null;
             const bandLabel = elev == null
               ? "48MP"
@@ -4854,7 +4859,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         const presets = {
           fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
           high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
-          ultra: { elevation_angles: [18, 38, 62, 65], shots_per_ring: 24 },
+          ultra: { elevation_angles: [18, 34, 50, 65], shots_per_ring: 24 },
         };
         const hasPhoneConnected = Boolean(
           lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)

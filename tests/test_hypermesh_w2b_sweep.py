@@ -11,7 +11,7 @@ Covers:
   WS start/stop_continuous_sweep + beacon capture_t_ms interpolation + camera_meta Contract C parsing,
   and mid-sweep exception/cancellation emergency_stop_rig + socket cleanup
 - auth_matrix 100% route coverage (0 missing, 0 orphans)
-- extreme_multi 4-ring preset [18.0, 38.0, 62.0, 65.0] and zero-innerHTML Continuous Fast Sweep UI toggle
+- extreme_multi 4-ring preset [18.0, 34.0, 50.0, 65.0] and zero-innerHTML Continuous Fast Sweep UI toggle
 """
 
 from __future__ import annotations
@@ -409,9 +409,9 @@ def test_camera_meta_contract_c_and_presets_4ring_and_ui_toggle() -> None:
     assert parsed["calibration_ref_dims"] == [2048, 1536]
     assert parsed["exposure_s"] == pytest.approx(0.00025, abs=1e-8)
 
-    # 2. extreme_multi preset capped to firmware-safe 4-ring [18.0, 38.0, 62.0, 65.0] and 4032px max_image_dim
+    # 2. extreme_multi preset evenly spaced across firmware-safe 4-ring [18.0, 34.0, 50.0, 65.0] and 4032px max_image_dim
     ext_preset = resolve_recon_preset("extreme_multi")
-    assert ext_preset.rings == [18.0, 38.0, 62.0, 65.0]
+    assert ext_preset.rings == [18.0, 34.0, 50.0, 65.0]
     assert resolve_recon_preset("draft_15s").max_image_dim == 1600
     assert resolve_recon_preset("cad_precision").max_image_dim == 4032
     assert resolve_recon_preset("extreme_multi").max_image_dim == 4032
@@ -429,7 +429,7 @@ def test_camera_meta_contract_c_and_presets_4ring_and_ui_toggle() -> None:
     assert 'id="chkContinuousSweep"' in html
     assert 'data-testid="continuous-sweep-toggle"' in html
     assert "Continuous Fast Sweep" in html
-    assert "18°, 38°, 62°, 65°" in html
+    assert "18°, 34°, 50°, 65°" in html
 
     app_js = (repo_root / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
     assert "chkContinuousSweep" in app_js

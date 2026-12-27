@@ -45,9 +45,9 @@ _PRESET_LIST: List[ReconPreset] = [
     ReconPreset(
         id="extreme_multi",
         label="Extreme Multi-Ring",
-        description="Dense 4-ring capture (18°–65° firmware-safe top ring) for deep vertical bores, blind pockets, and micro-features.",
+        description="Dense evenly spaced 4-ring capture (18°–65° firmware-safe) for deep vertical bores, blind pockets, and micro-features.",
         detail="full",
-        rings=[18.0, 38.0, 62.0, 65.0],
+        rings=[18.0, 34.0, 50.0, 65.0],
         shots_per_ring=24,
         max_image_dim=4032,
         max_polys=350_000,

@@ -357,17 +357,67 @@ def test_k3_mustache_distortion_recovery_and_65deg_preset_and_badge_contracts() 
     assert len(cal_ba["solved_intrinsics"]["dist_coeffs"]) >= 5
     assert cal_ba["kinematic_reproj_rms_4k_px"] < 1.0
 
-    # 2. Firmware-safe 65 deg cap across Python preset, UI HTML, and JS
-    assert resolve_recon_preset("extreme_multi").rings == [18.0, 38.0, 62.0, 65.0]
+    # 2. Firmware-safe evenly spaced 65 deg cap across Python preset, UI HTML, and JS
+    assert resolve_recon_preset("extreme_multi").rings == [18.0, 34.0, 50.0, 65.0]
     html = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert "18°, 38°, 62°, 65°" in html
+    assert "18°, 34°, 50°, 65°" in html
     assert "82°" not in html
     app_js = (REPO_ROOT / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
-    assert "[18, 38, 62, 65]" in app_js
+    assert "[18, 34, 50, 65]" in app_js
     assert '"Scale Not Verified"' in app_js
     vp_js = (REPO_ROOT / "frontend" / "assets" / "js" / "viewport3d.js").read_text(encoding="utf-8")
     assert '"Scale Not Verified"' in vp_js
     assert 'src === "unverified"' in vp_js
+
+
+def test_motorized_ring_radar_uses_arm_deg_and_4ring_fills_100pct() -> None:
+    """Full Auto 2-Axis ring classification uses commanded arm_deg so XL pivot height never shifts Ring 1 to Mid-Low."""
+    from backend import vision_pipeline
+
+    # 1. Single Ring 1 frame at arm=18° whose XL pivot-elevated floor-origin optical elevation is 28.9°
+    f_r1 = [{
+        "rig_pose": {"turntable_deg": 0.0, "arm_deg": 18.0, "from_autoscan": True, "manual_arm": False},
+        "analysis": {"pose": {"pose_valid": True, "azimuth_deg": 0.0, "elevation_deg": 28.9, "detected_markers": 14}},
+    }]
+    cov_r1 = vision_pipeline.compute_coverage_radar(f_r1, bins=12)
+    assert cov_r1["rings"]["low_el"][0] == 1
+    assert sum(cov_r1["rings"]["mid_low_el"]) == 0
+    assert cov_r1["last_sector"]["ring"] == "low_el"
+    assert cov_r1["last_sector"]["elevation_deg"] == 18.0
+    # Raw optical pose remains untouched for 3D geometry/PnP
+    assert f_r1[0]["analysis"]["pose"]["elevation_deg"] == 28.9
+
+    # 2. All 4 Ultra CAD rings [18, 34, 50, 65] with pivot-elevated optical elevations fill all 4 bands 1:1 -> 100%
+    frames_4ring = []
+    for arm_deg, opt_el in ((18.0, 29.0), (34.0, 43.0), (50.0, 57.0), (65.0, 69.0)):
+        for b in range(12):
+            az = float(b * 30)
+            frames_4ring.append({
+                "rig_pose": {"turntable_deg": az, "arm_deg": arm_deg, "from_autoscan": True, "manual_arm": False},
+                "analysis": {"pose": {"pose_valid": True, "azimuth_deg": az, "elevation_deg": opt_el, "detected_markers": 12}},
+            })
+    cov4 = vision_pipeline.compute_coverage_radar(frames_4ring, bins=12)
+    assert cov4["coverage_pct_low_el"] == 100.0
+    assert cov4["coverage_pct_mid_low_el"] == 100.0
+    assert cov4["coverage_pct_mid_high_el"] == 100.0
+    assert cov4["coverage_pct_high_el"] == 100.0
+    assert cov4["overall_coverage_pct"] == 100.0
+
+    # 3. Manual Arm (manual_arm=True or omitted) still prefers ArUco / phone IMU tilt over unmoved arm_deg
+    f_manual = [
+        {
+            "rig_pose": {"turntable_deg": 0.0, "arm_deg": 18.0, "from_autoscan": True, "manual_arm": True},
+            "analysis": {"pose": {"pose_valid": True, "azimuth_deg": 0.0, "elevation_deg": 32.0}},
+        },
+        {
+            "rig_pose": {"turntable_deg": 30.0, "arm_deg": 15.0, "from_autoscan": True},
+            "motion_meta": {"tilt_elevation_deg": 62.0},
+        },
+    ]
+    cov_m = vision_pipeline.compute_coverage_radar(f_manual, bins=12)
+    assert cov_m["rings"]["mid_low_el"][0] == 1
+    assert cov_m["rings"]["high_el"][1] == 1
+    assert sum(cov_m["rings"]["low_el"]) == 0
 
 
 def test_silhouette_gate_failure_falls_back_to_masked_realitykit(
