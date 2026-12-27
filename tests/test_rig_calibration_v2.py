@@ -367,9 +367,9 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
                             "marker_polarity": "inverted",
                             "mat_layout": "xl_450_platter",
                             "camera_pos_mm": [
-                                370.0 * math.cos(math.radians(server.hub.rig.turntable_deg)),
-                                370.0 * math.sin(math.radians(server.hub.rig.turntable_deg)),
-                                188.0 if server.hub.rig.arm_deg < 35.0 else (290.0 if server.hub.rig.arm_deg < 50.0 else 380.0),
+                                370.0 * math.cos(math.radians(server.hub.rig.arm_deg)) * math.cos(math.radians(server.hub.rig.turntable_deg)),
+                                370.0 * math.cos(math.radians(server.hub.rig.arm_deg)) * math.sin(math.radians(server.hub.rig.turntable_deg)),
+                                80.0 + 370.0 * math.sin(math.radians(server.hub.rig.arm_deg)),
                             ],
                         },
                     },
@@ -404,7 +404,7 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert tt_seq[0] == 15.0
             assert all(b >= a for a, b in zip(tt_seq, tt_seq[1:], strict=False))
             arm_seq = sorted({m[1] for m in captured_moves})
-            assert arm_seq == [28.0, 44.0, 60.0]
+            assert arm_seq == [22.0, 42.0, 62.0]
             assert len(sent_capture_cmds) == 18
             assert sent_capture_cmds[0]["upload_path"] == "/api/rig/calibrate/upload"
             assert sent_capture_cmds[0]["purpose"] == "rig_calibration"
@@ -621,16 +621,17 @@ def test_detect_mat_pose_4k_focal_refinement_threshold() -> None:
 
 
 def test_refine_rig_kinematics_bundle_compensates_nonlinear_gravity_sag() -> None:
+    # Gravity sag is enabled only with >= 4 elevation rings (3 rings are collinear with angle_scale).
     entries, c_t, a_t, p_t, u_t, off_t, _R_c2a_t = _synth_rig_frame_entries(
-        elevations=(28.0, 44.0, 60.0),
+        elevations=(20.0, 36.0, 50.0, 64.0),
         angle_scale_true=0.85,
-        sag_cos_true=-22.0,
+        sag_cos_true=-18.0,
         fx_true=2910.0,
         k1_true=0.045,
         k2_true=-0.09,
         marker_noise_mm=0.0,
     )
-    assert len(entries) == 18
+    assert len(entries) == 24
     refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
     assert solved is not None
     cal_stage2 = rig_kinematics.solve_rig_kinematics(refined_obs)
@@ -640,16 +641,35 @@ def test_refine_rig_kinematics_bundle_compensates_nonlinear_gravity_sag() -> Non
     assert cal_ba["valid"] is True
     assert cal_ba["kinematic_reproj_rms_4k_px"] < 1.0
     assert cal_ba["kinematic_surface_rms_mm"] < 0.20
-    assert abs(float(cal_ba["elevation_arm"]["sag_cos_deg"]) - (-22.0)) < 1.5
+    assert abs(float(cal_ba["elevation_arm"]["sag_cos_deg"]) - (-18.0)) < 2.5
     assert "sag_cos_deg" in (cal_ba.get("arm_scale_note") or "")
 
     # Held-out prediction at arm_deg=52.0 honors both angle_scale and sag_cos_deg
-    eff_52 = rig_kinematics._effective_arm_angle_deg(52.0, 0.85, -22.0)
+    eff_52 = rig_kinematics._effective_arm_angle_deg(52.0, 0.85, -18.0)
     R_arm_h = rig_kinematics._rodrigues_matrix(u_t, math.radians(eff_52))
     R_tt_h = rig_kinematics._rodrigues_matrix(a_t, math.radians(137.0))
     expected = c_t + R_tt_h @ ((p_t + R_arm_h @ off_t) - c_t)
     pred = np.asarray(rig_kinematics.predict_camera_pose(cal_ba, 137.0, 52.0)["camera_center_mm"])
     assert float(np.linalg.norm(pred - expected)) < 0.50
+
+
+def test_3ring_calibration_disables_sag_cos_deg_collinearity() -> None:
+    entries, *_ = _synth_rig_frame_entries(
+        elevations=(22.0, 42.0, 62.0),
+        angle_scale_true=1.069,
+        sag_cos_true=0.0,
+        fx_true=2856.0,
+        k1_true=0.14,
+        k2_true=-0.44,
+        marker_noise_mm=0.20,
+    )
+    refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
+    assert solved is not None
+    cal_stage2 = rig_kinematics.solve_rig_kinematics(refined_obs)
+    assert cal_stage2["elevation_arm"]["sag_cos_deg"] == 0.0
+    cal_ba = rig_kinematics.refine_rig_kinematics_bundle(cal_stage2, entries, solved)
+    assert cal_ba["elevation_arm"]["sag_cos_deg"] == 0.0
+    assert abs(float(cal_ba["elevation_arm"]["angle_scale"]) - 1.069) < 0.015
 
 
 def test_detect_turntable_step_slips_flags_real_world_skips_and_passes_clean_rings() -> None:

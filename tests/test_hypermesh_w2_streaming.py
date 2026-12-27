@@ -261,28 +261,38 @@ def test_hypermesh_capabilities_and_routing_rules() -> None:
         for i in range(6)
     ]
 
-    # auto + Metal + rig_calibration -> hypermesh
+    # auto ALWAYS selects realitykit (default accuracy engine)
     eff, note = server.resolve_effective_recon_engine(
         "auto",
         engine_caps=caps_hm,
         session_data=cal_session,
         selected_frames=uncal_frames,
     )
-    assert eff == "hypermesh"
-    assert "HyperMesh" in note
+    assert eff == "realitykit"
+    assert "RealityKit" in note
 
-    # auto + Metal + >= 6 calibrated rig_pose frames -> hypermesh
+    # explicit hypermesh + Metal + rig_calibration -> hypermesh
+    eff_hm_cal, hm_note = server.resolve_effective_recon_engine(
+        "hypermesh",
+        engine_caps=caps_hm,
+        session_data=cal_session,
+        selected_frames=uncal_frames,
+    )
+    assert eff_hm_cal == "hypermesh"
+    assert "HyperMesh" in hm_note
+
+    # explicit hypermesh + Metal + >= 6 calibrated rig_pose frames -> hypermesh
     eff_rig, _ = server.resolve_effective_recon_engine(
-        "auto",
+        "hypermesh",
         engine_caps=caps_hm,
         session_data=uncal_session,
         selected_frames=rig_frames,
     )
     assert eff_rig == "hypermesh"
 
-    # auto + no Metal -> realitykit
+    # explicit hypermesh + no Metal -> realitykit
     eff_no_metal, _ = server.resolve_effective_recon_engine(
-        "auto",
+        "hypermesh",
         engine_caps=caps_no_hm,
         session_data=cal_session,
         selected_frames=rig_frames,
@@ -418,12 +428,12 @@ print(json.dumps({{"event": "completed", "stage_timings_ms": {{"sfm": 55.0}}}}),
     )
 
     async def _run_both() -> None:
-        # 1. Happy path: engine="auto" with Metal + rig_calibration selects hypermesh
+        # 1. Happy path: explicit engine="hypermesh" with Metal + rig_calibration runs hypermesh
         server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.02, "log": ["init"]}
         await server._run_reconstruction_pipeline(
             session_id=sid,
             selected_frames=frames,
-            engine="auto",
+            engine="hypermesh",
             detail="full",
             sensitivity="high",
             object_masking=False,
@@ -869,25 +879,46 @@ def test_global_rig_cal_never_applies_to_non_rig_handheld_session(
     # 1. Handheld session (no rig_pose on frames) must NOT pick up global rig calibration
     handheld_frames = [{"id": f"h{i}", "analysis": {"pose": {"pose_valid": True}}} for i in range(12)]
     eff_hh, _ = server.resolve_effective_recon_engine(
-        "auto",
+        "hypermesh",
         engine_caps=caps_hm,
         session_data={},
         selected_frames=handheld_frames,
     )
     assert eff_hh == "realitykit"
 
-    # 2. Motorized rig session (>= 6 frames with rig_pose.turntable_deg) picks up global rig calibration
+    # 2. Motorized rig session (>= 6 frames with rig_pose.turntable_deg) picks up global rig calibration for explicit hypermesh
     rig_frames = [
         {"id": f"r{i}", "rig_pose": {"turntable_deg": float(i * 60), "arm_deg": 20.0}, "analysis": {"pose": {}}}
         for i in range(6)
     ]
     eff_rig, _ = server.resolve_effective_recon_engine(
-        "auto",
+        "hypermesh",
         engine_caps=caps_hm,
         session_data={},
         selected_frames=rig_frames,
     )
     assert eff_rig == "hypermesh"
+
+    # 3. auto ALWAYS routes to realitykit even with valid global rig calibration
+    eff_auto, _ = server.resolve_effective_recon_engine(
+        "auto",
+        engine_caps=caps_hm,
+        session_data={},
+        selected_frames=rig_frames,
+    )
+    assert eff_auto == "realitykit"
+
+    # 4. Invalid (valid=False) global rig calibration is ignored
+    server._save_global_rig_calibration({"status": "fail", "valid": False, "rms_mm": 2.4})
+    assert server._load_global_rig_calibration() is None
+    assert server._load_global_rig_calibration(allow_invalid=True)["valid"] is False
+    eff_inv, _ = server.resolve_effective_recon_engine(
+        "hypermesh",
+        engine_caps=caps_hm,
+        session_data={},
+        selected_frames=rig_frames,
+    )
+    assert eff_inv == "realitykit"
 
 
 def test_hypermesh_depth_mask_sidecars_vision_mask_flag_and_ui_dropdown(

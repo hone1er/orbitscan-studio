@@ -126,6 +126,7 @@ def test_rig_poses_v1_schema_pass_b_fusion_and_security(tmp_path: Path) -> None:
         lens_profile=lens_prof,
         voxel_size_mm=0.25,
         pass_b_flip_T=T_b_to_a,
+        calibrate_lidar_to_mat=False,
     )
 
     assert out_json.is_file()
@@ -342,7 +343,11 @@ def test_already_calibrated_mm_fast_metrology_under_300ms(
     elapsed_s = time.perf_counter() - t0
 
     assert elapsed_s < 0.30, f"Expected already_calibrated_mm metrology < 0.30s, took {elapsed_s:.3f}s"
-    assert report["calibrated"] is True
+    assert report["calibrated"] is False
+    assert report["scale_verified"] is False
+    assert report["rms_error_mm"] is None
+    assert report["max_error_mm"] is None
+    assert report["calibration_warning"]
     assert report["calibration_method"] == "hypermesh_already_calibrated_mm"
     assert report["scale_factor_applied"] == 1.0
     assert report["is_watertight"] is True
@@ -351,6 +356,22 @@ def test_already_calibrated_mm_fast_metrology_under_300ms(
     assert (out_dir / "calibrated_part_mm.stl").is_file()
     assert report["outputs"]["obj"] is None
     assert report["outputs"]["ply"] is None
+
+    verified_report = mesh_metrology.calibrate_and_export_mesh(
+        raw_stl,
+        tmp_path / "fast_out_verified",
+        export_alt_formats=False,
+        already_calibrated_mm=True,
+        verified_rms_mm=0.24,
+        verified_max_error_mm=0.61,
+        verified_markers=12,
+    )
+    assert verified_report["calibrated"] is True
+    assert verified_report["scale_verified"] is True
+    assert verified_report["rms_error_mm"] == 0.24
+    assert verified_report["max_error_mm"] == 0.61
+    assert verified_report["markers_detected_on_mesh"] == 12
+    assert verified_report["calibration_warning"] is None
 
     reloaded = trimesh.load(out_dir / "calibrated_part_mm.stl", force="mesh")
     assert abs(float(reloaded.vertices[:, 2].min())) < 1e-4

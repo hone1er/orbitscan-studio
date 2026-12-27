@@ -1308,6 +1308,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const cal = lastRigCalibration || lastRigSnapshot?.rig_calibration || session?.rig_calibration || null;
       const method = String(m?.calibration_method || m?.scale_source || m?.calibration_source || "").toLowerCase();
       const metRms = m?.rms_error_mm != null ? Number(m.rms_error_mm) : NaN;
+      if (m?.calibration_method === "hypermesh_already_calibrated_mm" && !m?.calibrated) {
+        return { scale_source: "unverified", rms_mm: null };
+      }
       if ((method === "rig_kinematics" || method === "rig_calibrated") && Number.isFinite(metRms)) {
         return { scale_source: "rig_calibrated", rms_mm: metRms };
       }
@@ -3283,10 +3286,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const isCalibrated = Boolean(m.calibrated);
       const isImportedMesh = usesNativeUnits(m);
       syncScanCardHeadings(!isCalibrated && !isImportedMesh);
+      const isUnverifiedHyperMesh = (m.calibration_method === "hypermesh_already_calibrated_mm" && !isCalibrated);
       if (isCalibrated) {
         badge.textContent = m.calibration_method === "handheld_known_dimension"
           ? "CALIBRATED (1-Dim Snap)"
           : `CALIBRATED (${m.markers_detected_on_mesh}/${m.markers_total} mk)`;
+      } else if (isUnverifiedHyperMesh) {
+        badge.textContent = "Scale Not Verified";
       } else if (isImportedMesh) {
         badge.textContent = m.auto_scaled_from_meters ? "IMPORTED (m→mm)" : "IMPORTED (Verify Scale)";
       } else {
@@ -3331,7 +3337,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const triCount = m.triangle_count ?? m.faces;
       const isWatertight = Boolean(m.is_watertight ?? m.watertight);
       document.getElementById("metDims").textContent = `${m.dimensions_mm.x} × ${m.dimensions_mm.y} × ${m.dimensions_mm.z} mm`;
-      document.getElementById("metRms").textContent = m.rms_error_mm != null ? `±${m.rms_error_mm} mm` : "N/A";
+      document.getElementById("metRms").textContent = m.rms_error_mm != null
+        ? `±${m.rms_error_mm} mm`
+        : (isUnverifiedHyperMesh ? "Unverified" : "N/A");
       document.getElementById("metTris").textContent = Number.isFinite(Number(triCount)) ? Number(triCount).toLocaleString() : "--";
       document.getElementById("metVol").textContent = `${isWatertight ? "Solid" : "Open"} · ${m.volume_cm3 != null ? m.volume_cm3 + " cm³" : "--"}`;
 
@@ -4846,7 +4854,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         const presets = {
           fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
           high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
-          ultra: { elevation_angles: [18, 38, 62, 82], shots_per_ring: 24 },
+          ultra: { elevation_angles: [18, 38, 62, 65], shots_per_ring: 24 },
         };
         const hasPhoneConnected = Boolean(
           lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)

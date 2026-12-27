@@ -17,6 +17,7 @@ struct VHParams {
     float4 originAndVoxel; // xyz = originMm, w = voxelSizeMm
     uint4 dimsAndViews;    // xyz = dims, w = viewCount
     float4 flags;          // x = marginPx, y = maxBgFrac, z = minBgVotes, w = isFinalBatch
+    uint4 votes;           // x = cameras that must see a voxel for it to survive
 };
 
 kernel void carve_visual_hull(
@@ -95,7 +96,7 @@ kernel void carve_visual_hull(
     visVotes[idx] = uchar(vis);
 
     if (isFinalBatch >= 0.5f) {
-        if (vis == 0u) {
+        if (vis < max(params.votes.x, 1u)) {
             occupancy[idx] = 0;
         } else if (maxBgFrac <= 0.0f) {
             if (bg > 0u) {

@@ -118,6 +118,9 @@ export function formatViewerLivePillState({
   } else if (src === "caliper") {
     scaleBadgeCls = "b-pass";
     scaleBadgeText = "2-Pt Caliper";
+  } else if (src === "unverified") {
+    scaleBadgeCls = "b-warn";
+    scaleBadgeText = "Scale Not Verified";
   }
 
   const dotCls = isOpenReady

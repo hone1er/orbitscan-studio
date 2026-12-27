@@ -1687,6 +1687,9 @@ def calibrate_and_export_mesh(
     rig_camera_poses_mm: Optional[Dict[str, Dict[str, Any]]] = None,
     export_alt_formats: bool = True,
     already_calibrated_mm: bool = False,
+    verified_rms_mm: Optional[float] = None,
+    verified_max_error_mm: Optional[float] = None,
+    verified_markers: int = 0,
     depth_source: Optional[str] = None,
     photometric_stereo_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict:
@@ -1760,17 +1763,39 @@ def calibrate_and_export_mesh(
         vol_cm3 = round(abs(float(part_mesh.volume)) / 1000.0, 3) if is_wt else None
         area_cm2 = round(float(part_mesh.area) / 100.0, 2)
 
+        has_verified_rms = (
+            verified_rms_mm is not None
+            and not isinstance(verified_rms_mm, bool)
+            and math.isfinite(float(verified_rms_mm))
+            and float(verified_rms_mm) >= 0.0
+        )
+        ver_max = (
+            round(float(verified_max_error_mm), 4)
+            if (
+                has_verified_rms
+                and verified_max_error_mm is not None
+                and not isinstance(verified_max_error_mm, bool)
+                and math.isfinite(float(verified_max_error_mm))
+                and float(verified_max_error_mm) >= 0.0
+            )
+            else None
+        )
         report = {
-            "calibrated": True,
-            "calibration_warning": None,
+            "calibrated": bool(has_verified_rms),
+            "scale_verified": bool(has_verified_rms),
+            "calibration_warning": (
+                None
+                if has_verified_rms
+                else "HyperMesh metric scale was inferred from camera poses and not independently verified on the finished mesh. Verify one dimension with calipers or rebuild with RealityKit ArUco metrology."
+            ),
             "calibration_method": "hypermesh_already_calibrated_mm",
             "preset": preset_name,
             "printer_scale_factor": printer_scale_factor,
-            "markers_detected_on_mesh": 0,
+            "markers_detected_on_mesh": int(verified_markers) if has_verified_rms else 0,
             "markers_total": layout["marker_count"],
             "scale_factor_applied": round(applied_scale, 6),
-            "rms_error_mm": 0.0,
-            "max_error_mm": 0.0,
+            "rms_error_mm": round(float(verified_rms_mm), 4) if has_verified_rms else None,
+            "max_error_mm": ver_max,
             "pose_direct_calibration": None,
             "handheld_extraction": None,
             "depth_source": norm_depth_source,
@@ -1867,7 +1892,7 @@ def calibrate_and_export_mesh(
         # For RealityKit masked objects (no floor/mat plane present), preserve RealityKit's
         # gravity-aligned Y-up orientation via exact +90° X rotation (x, y, z) -> (x, -z, y)
         # so RANSAC never latches onto a vertical sidewall and tips tall objects onto their side.
-        if preserve_y_up and not detect_aruco_mat:
+        if preserve_y_up:
             verts_leveled = np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]])
             verts_leveled[:, 2] -= float(verts_leveled[:, 2].min())
         else:

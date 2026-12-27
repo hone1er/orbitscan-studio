@@ -3,7 +3,7 @@
 import Foundation
 
 enum OrbitScanEmbeddedShaders {
-    static let shaderTreeSHA256: String = "5940ff13088caa40f56812da876aa73870f49d23cc2584873c1563ca1bd2de8a"
+    static let shaderTreeSHA256: String = "d5c90bf29c5d4bd79e4c85150f3da31873296f07fe02a8ff6888c653bca163f5"
     static let sources: [String: String] = [
         "Sources/OrbitScanEngine/Shaders/PatchMatchMVS.metal": #"""
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -1241,6 +1241,7 @@ struct VHParams {
     float4 originAndVoxel; // xyz = originMm, w = voxelSizeMm
     uint4 dimsAndViews;    // xyz = dims, w = viewCount
     float4 flags;          // x = marginPx, y = maxBgFrac, z = minBgVotes, w = isFinalBatch
+    uint4 votes;           // x = cameras that must see a voxel for it to survive
 };
 
 kernel void carve_visual_hull(
@@ -1319,7 +1320,7 @@ kernel void carve_visual_hull(
     visVotes[idx] = uchar(vis);
 
     if (isFinalBatch >= 0.5f) {
-        if (vis == 0u) {
+        if (vis < max(params.votes.x, 1u)) {
             occupancy[idx] = 0;
         } else if (maxBgFrac <= 0.0f) {
             if (bg > 0u) {

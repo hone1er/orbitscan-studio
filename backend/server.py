@@ -5458,8 +5458,12 @@ def _calibration_phone_summary(entry: Optional[tuple[str, WebSocket, Dict[str, A
     }
 
 
-def _load_global_rig_calibration() -> Optional[Dict[str, Any]]:
-    """Load global AutoRig kinematic calibration from `SCANS_DIR/_rig_calibration.json` safely."""
+def _load_global_rig_calibration(*, allow_invalid: bool = False) -> Optional[Dict[str, Any]]:
+    """Load global AutoRig kinematic calibration from `SCANS_DIR/_rig_calibration.json` safely.
+
+    Returns `None` when the saved calibration is marked `valid=False` unless `allow_invalid=True`
+    (for read-only status inspection).
+    """
     try:
         if SCANS_DIR.is_symlink():
             return None
@@ -5472,7 +5476,11 @@ def _load_global_rig_calibration() -> Optional[Dict[str, Any]]:
         if path.stat().st_size > _GLOBAL_RIG_CAL_MAX_BYTES:
             return None
         parsed = json.loads(path.read_text(encoding="utf-8"))
-        return parsed if isinstance(parsed, dict) else None
+        if not isinstance(parsed, dict):
+            return None
+        if not allow_invalid and parsed.get("valid") is False:
+            return None
+        return parsed
     except (OSError, ValueError, TypeError):
         return None
 
@@ -5503,7 +5511,7 @@ async def get_rig_calibration_status() -> Dict[str, Any]:
     return {
         "rig": hub.rig.status_dict(),
         "calibration_run": dict(hub.calibration_state),
-        "rig_calibration": _load_global_rig_calibration(),
+        "rig_calibration": _load_global_rig_calibration(allow_invalid=True),
         "phone_connected": phone_entry is not None,
         "phone": _calibration_phone_summary(phone_entry),
     }
@@ -5761,7 +5769,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         hub.calibration_work_dirs[run_id] = work_dir
 
         elevation_angles = (
-            [28.0, 44.0, 60.0]
+            [22.0, 42.0, 62.0]
             if (mat_preset == "xl_450" or hub.rig.rig_profile == "xl_450")
             else [25.0, 42.0, 58.0]
         )
@@ -6160,13 +6168,17 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                 if slip_audit.get("detected") and slip_audit.get("warning"):
                     cal_result["turntable_slip_warning"] = slip_audit["warning"]
 
-    # Only persist into a project session.json for legacy explicit session-bound offline solves.
-    if session_id and not captured_records:
-        async with hub.session_lock(session_id):
-            fresh = _load_session(session_id)
-            fresh["rig_calibration"] = cal_result
-            _save_session(session_id, fresh)
-    await asyncio.to_thread(_save_global_rig_calibration, cal_result)
+    # Never overwrite a good saved calibration (or attach to a session) with a failed fit.
+    should_save_cal = cal_result.get("valid") is not False
+    cal_result["saved"] = bool(should_save_cal)
+    if should_save_cal:
+        # Only persist into a project session.json for legacy explicit session-bound offline solves.
+        if session_id and not captured_records:
+            async with hub.session_lock(session_id):
+                fresh = _load_session(session_id)
+                fresh["rig_calibration"] = cal_result
+                _save_session(session_id, fresh)
+        await asyncio.to_thread(_save_global_rig_calibration, cal_result)
 
     hub.calibration_state = {
         "active": False,
@@ -6177,7 +6189,11 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         "total_shots": len(captured_records) or int(cal_result.get("pose_count") or cal_result.get("observation_count") or 0),
         "valid_shots": int(cal_result.get("inlier_count") or cal_result.get("observation_count") or 0),
         "rig_calibration": cal_result,
-        "message": f"Calibration complete ({cal_result.get('status')}).",
+        "message": (
+            f"Calibration complete ({cal_result.get('status')})."
+            if should_save_cal
+            else f"Calibration complete ({cal_result.get('status')} — not saved; existing valid calibration preserved)."
+        ),
     }
     await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
 
@@ -6189,7 +6205,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
 @app.get("/api/rig/status")
 async def rig_status() -> Dict:
-    return {**hub.rig.status_dict(), "rig_calibration": _load_global_rig_calibration()}
+    return {**hub.rig.status_dict(), "rig_calibration": _load_global_rig_calibration(allow_invalid=True)}
 
 
 @app.post("/api/rig/config")
@@ -9171,22 +9187,26 @@ async def _launch_reconstruction_job(
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
 
-    # Auto-detect whether calibration mat markers were used.
-    # - Calibrated ArUco mat mode: keep masking OFF so RealityKit reconstructs the mat
-    #   for exact ortho ArUco millimeter metrology.
-    # - Handheld (no-mat) mode: enable Apple Neural Engine built-in object masking by
-    #   default so RealityKit isolates the foreground part instead of meshing & texturing
-    #   the entire room (~5-6x faster, ~4x less RAM/CPU). If built-in masking ever fails
-    #   on an ultra-low-texture part, _run_reconstruction_pipeline automatically falls back
-    #   to unmasked background-tracked reconstruction + foreground plane extraction.
+    # Auto-detect whether calibration mat markers and/or motorized rig poses are present.
+    # - Handheld & motorized rig turntable scans enable object masking (and ANE Vision masking
+    #   by default on rig scans when supported) so RealityKit isolates the part cleanly instead
+    #   of failing alignment on static background walls.
     frames_with_mat = sum(
         1 for f in data["frames"]
         if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
     )
+    is_rig_scan = (
+        sum(
+            1
+            for f in data["frames"]
+            if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
+        )
+        >= 6
+    )
     has_mat = frames_with_mat >= 3
     handheld_mode = not has_mat
-    vision_mask = bool(payload.get("vision_mask", False))
-    object_masking = bool(payload.get("object_masking", handheld_mode or vision_mask))
+    vision_mask = bool(payload.get("vision_mask", is_rig_scan and bool(engine_caps.vision_masking)))
+    object_masking = bool(payload.get("object_masking", handheld_mode or is_rig_scan or vision_mask))
     enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
 
     # Auto-exclude blurry frames (unless user overrides), while rescuing smooth-surface
@@ -9671,15 +9691,21 @@ def resolve_effective_recon_engine(
 ) -> tuple[str, str]:
     """Resolve `engine` in `('realitykit', 'hypermesh', 'auto', 'colmap')` into an executable engine.
 
-    `engine='auto'` selects `hypermesh` only when the verified Swift binary advertises
-    `hypermesh_metal_supported=True` AND the session has calibrated rig poses / `rig_calibration`.
-    Otherwise routes cleanly to Turbo RealityKit (`realitykit`).
+    `engine='auto'` always selects Apple Silicon RealityKit as the default accuracy engine.
+    Explicit `engine='hypermesh'` remains selectable when the verified Swift binary advertises
+    `hypermesh_metal_supported=True` AND the session has calibrated rig poses / valid `rig_calibration`.
     """
     req = str(requested_engine or "realitykit").strip().lower()
     if req == "colmap":
         return "colmap", ""
+    if req == "auto":
+        return (
+            "realitykit",
+            "Auto-selected Apple Silicon RealityKit (default accuracy engine; select HyperMesh explicitly for experimental Metal TSDF).",
+        )
     caps = engine_caps or EngineCapabilities(ready=False)
-    has_session_rig_cal = bool(isinstance(session_data.get("rig_calibration"), dict) and session_data["rig_calibration"])
+    sess_cal = session_data.get("rig_calibration")
+    has_session_rig_cal = bool(isinstance(sess_cal, dict) and sess_cal and sess_cal.get("valid") is not False)
     rig_pose_frames = sum(
         1
         for f in selected_frames
@@ -9696,13 +9722,6 @@ def resolve_effective_recon_engine(
     )
     has_calibrated_poses = has_rig_cal or calibrated_rig_frames >= 6
 
-    if req == "auto":
-        if caps.hypermesh_metal_supported and has_calibrated_poses:
-            return "hypermesh", "Auto-selected Metal HyperMesh (calibrated rig poses + Metal GPU supported)."
-        return (
-            "realitykit",
-            "Auto-selected RealityKit (standard geometry preset) — HyperMesh Metal unavailable or session lacks calibrated rig poses.",
-        )
     if req == "hypermesh":
         if caps.hypermesh_metal_supported and has_calibrated_poses:
             return "hypermesh", "Using Metal HyperMesh engine with calibrated rig poses."
@@ -9801,7 +9820,9 @@ def _build_and_write_hypermesh_poses_manifest(
     if "stage_dir" in sig_params:
         kwargs["stage_dir"] = stage_dir
     if "rig_calibration" in sig_params:
-        kwargs["rig_calibration"] = session_data.get("rig_calibration") or _load_global_rig_calibration()
+        sess_rc = session_data.get("rig_calibration")
+        valid_sess_rc = sess_rc if (isinstance(sess_rc, dict) and sess_rc.get("valid") is not False) else None
+        kwargs["rig_calibration"] = valid_sess_rc or _load_global_rig_calibration()
     if "lens_profile" in sig_params:
         kwargs["lens_profile"] = lens_profile if lens_profile is not None else session_data.get("lens_profile")
     if "voxel_size_mm" in sig_params:
@@ -9861,7 +9882,7 @@ def _build_realitykit_attempt_plan(
     attempts: List[tuple[bool, bool, str, str, str]] = [
         (object_masking, vision_mask, ordering, sensitivity, "")
     ]
-    if object_masking and not detect_aruco_mat:
+    if object_masking:
         if ordering == "sequential":
             attempts.append((
                 True,
@@ -9878,7 +9899,7 @@ def _build_realitykit_attempt_plan(
                 "high",
                 "Built-in object masking could not isolate this smooth/reflective part — retrying with Apple Vision ANE foreground masking...",
             ))
-        if not is_rig_turntable:
+        if not is_rig_turntable and not detect_aruco_mat:
             attempts.append((
                 False,
                 False,
@@ -10216,6 +10237,34 @@ async def _run_reconstruction_pipeline(
                             has_mesh = True
                     if not hm_completed and not has_mesh:
                         raise RuntimeError("produced no output mesh")
+                    # Post-HyperMesh silhouette coverage sanity gate (never accept collapsed floating specks!)
+                    sil_dir = raw_out / "silhouette_samples"
+                    if obj_dir.is_dir() and not sil_dir.is_symlink() and sil_dir.is_dir():
+                        cand_meshes = sorted(
+                            [p for p in obj_dir.iterdir() if p.is_file() and p.suffix.lower() in (".stl", ".obj", ".ply")],
+                            key=lambda p: (0 if p.name == "hypermesh_mm.stl" else 1, p.name),
+                        )
+                        if cand_meshes:
+                            hypermesh_poses = importlib.import_module("backend.hypermesh_poses")
+                            sil_fn = getattr(hypermesh_poses, "evaluate_hypermesh_silhouette_coverage", None)
+                            if callable(sil_fn):
+                                sil_res = await asyncio.to_thread(
+                                    sil_fn,
+                                    cand_meshes[0],
+                                    poses_json_path,
+                                    sil_dir,
+                                    min_median_coverage=0.85,
+                                )
+                                if isinstance(sil_res, dict):
+                                    med_pct = float(sil_res.get("median_coverage") or 0.0) * 100.0
+                                    views_chk = int(sil_res.get("views_checked") or 0)
+                                    job["log"].append(
+                                        f"HyperMesh silhouette coverage check: median {med_pct:.1f}% across {views_chk} views (gate >= 85.0%)."
+                                    )
+                                    if not sil_res.get("passed", False):
+                                        raise RuntimeError(
+                                            f"silhouette coverage gate failed (median {med_pct:.1f}% < 85.0% across {views_chk} views)"
+                                        )
                     hypermesh_succeeded = True
                     timings.t_recon_s = time.monotonic() - t_hm_start
                 finally:
@@ -10230,6 +10279,15 @@ async def _run_reconstruction_pipeline(
                 raw_out.mkdir(parents=True, exist_ok=True)
                 eff_engine = "realitykit"
                 job["engine"] = "realitykit"
+                rig_pose_cnt = sum(
+                    1
+                    for f in selected_frames
+                    if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
+                )
+                if rig_pose_cnt >= 6:
+                    object_masking = True
+                    if eff_caps.vision_masking:
+                        vision_mask = True
                 await push_job()
 
         if hypermesh_succeeded:
@@ -10526,7 +10584,7 @@ async def _run_reconstruction_pipeline(
             "printer_scale_factor": float(data.get("printer_scale_factor", 1.0)),
             "z_crop_mm": z_crop_mm,
             "detect_aruco_mat": detect_aruco_mat,
-            "preserve_y_up": (eff_engine == "realitykit" and used_object_masking and not detect_aruco_mat),
+            "preserve_y_up": (eff_engine == "realitykit" and used_object_masking),
         }
         try:
             cal_sig = inspect.signature(calibrate_and_export_mesh).parameters

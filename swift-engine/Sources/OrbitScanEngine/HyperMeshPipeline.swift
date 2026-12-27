@@ -64,6 +64,7 @@ private struct GPUVHParams {
     var originAndVoxel: SIMD4<Float>
     var dimsAndViews: SIMD4<UInt32>
     var flags: SIMD4<Float>
+    var votes: SIMD4<UInt32> // x = cameras that must see a voxel for it to survive
 }
 
 private struct GPUPMView {
@@ -393,8 +394,21 @@ private struct HyperMeshDepthSidecarMeta: Codable {
 
 private let kMaxDepthSidecarJsonBytes: Int64 = 2 * 1024 * 1024
 
-/// Decode a CGImage once, using ImageIO direct downscaled thumbnail decoding when the source image
-/// exceeds the target working resolution.
+/// EXIF orientation (1...8) of a photo, or 1 when it has none.
+private func exifOrientation(of src: CGImageSource) -> Int {
+    guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+          let ori = props[kCGImagePropertyOrientation as String] as? Int,
+          (1...8).contains(ori) else {
+        return 1
+    }
+    return ori
+}
+
+/// Decode a CGImage once and upright, using ImageIO direct downscaled thumbnail decoding when the source
+/// image exceeds the target working resolution.
+///
+/// `srcW`/`srcH`, `K` and the pose in `rig_poses.json` all describe the upright photo, but an iPhone stores a
+/// portrait photo sideways with an EXIF orientation. Decoding it without that turn puts every pixel in the wrong place.
 private func decodeWorkingCGImage(
     url: URL,
     srcW: Int,
@@ -406,18 +420,21 @@ private func decodeWorkingCGImage(
         throw HyperMeshError.invalidManifest("Failed to open image source: \(url.lastPathComponent)")
     }
     let maxTarget = max(targetW, targetH)
-    if max(srcW, srcH) > maxTarget {
+    let needsDownscale = max(srcW, srcH) > maxTarget
+    let isTurned = exifOrientation(of: src) != 1
+    if needsDownscale || isTurned {
         let thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxTarget,
-            kCGImageSourceCreateThumbnailWithTransform: false,
+            kCGImageSourceThumbnailMaxPixelSize: needsDownscale ? maxTarget : kMaxViewDim,
+            kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: false
         ]
         if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
             return thumb
         }
     }
-    if let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+    // The full decode ignores EXIF orientation, so it is only safe for a photo that is already upright.
+    if !isTurned, let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
         return full
     }
     throw HyperMeshError.invalidManifest("Failed to decode image: \(url.lastPathComponent)")
@@ -464,6 +481,23 @@ private func decodeGrayscaleUInt8Into(
         targetH: targetH,
         destPtr: destPtr
     )
+}
+
+/// Vision runs on a copy of the photo no larger than 512 px.
+private func visionWorkSize(targetW: Int, targetH: Int) -> (width: Int, height: Int, scale: Double) {
+    let maxSide = max(targetW, targetH)
+    let scale = maxSide > 512 ? 512.0 / Double(maxSide) : 1.0
+    return (
+        max(16, Int((Double(targetW) * scale).rounded())),
+        max(16, Int((Double(targetH) * scale).rounded())),
+        scale
+    )
+}
+
+/// How far, in pixels at Vision's working size, a mask is grown so it never cuts into the part.
+private func visionDilateRadius(workW: Int, workH: Int, dilateFrac: Double) -> Double {
+    let radius = Double(min(workW, workH)) * max(0.0, min(0.10, dilateFrac))
+    return radius >= 0.75 ? min(radius, 32.0) : 0.0
 }
 
 private let kVisionBinaryLUT: [Pixel_8] = (0..<256).map { $0 >= 96 ? 255 : 0 }
@@ -565,10 +599,7 @@ private func generateVisionMaskInto(
         return fillNeutral()
     }
 
-    let maxSide = max(targetW, targetH)
-    let visionScale: CGFloat = maxSide > 512 ? (512.0 / CGFloat(maxSide)) : 1.0
-    let workW = max(16, Int((CGFloat(targetW) * visionScale).rounded()))
-    let workH = max(16, Int((CGFloat(targetH) * visionScale).rounded()))
+    let (workW, workH, _) = visionWorkSize(targetW: targetW, targetH: targetH)
 
     var workCI = CIImage(cgImage: cgImage)
     let origExtent = workCI.extent
@@ -608,11 +639,11 @@ private func generateVisionMaskInto(
     }
     maskCI = maskCI.cropped(to: CGRect(x: 0, y: 0, width: workW, height: workH))
 
-    let dilateRadius = Float(Double(min(workW, workH)) * max(0.0, min(0.10, dilateFrac)))
-    if dilateRadius >= 0.75 {
+    let dilateRadius = visionDilateRadius(workW: workW, workH: workH, dilateFrac: dilateFrac)
+    if dilateRadius > 0 {
         let dilate = CIFilter.morphologyMaximum()
         dilate.inputImage = maskCI
-        dilate.radius = min(dilateRadius, 32.0)
+        dilate.radius = Float(dilateRadius)
         if let dilated = dilate.outputImage {
             maskCI = dilated.cropped(to: CGRect(x: 0, y: 0, width: workW, height: workH))
         }
@@ -694,13 +725,13 @@ private func generateVisionMaskInto(
     return (upErr == kvImageNoError) ? true : fillNeutral()
 }
 
-/// Inspect sibling non-symlink `<stem>_depth.json` (<= 2 MiB, strictly contained in `inputDir`)
-/// for EXIF `"orientation"` in 1...8.
+/// EXIF orientation that turns the raw depth map upright: `"orientation"` from the sibling non-symlink
+/// `<stem>_depth.json` (<= 2 MiB, strictly contained in `inputDir`), else the photo's own tag.
 private func readDepthSidecarOrientation(
     depthURL: URL,
     imgURL: URL,
     inputDir: URL
-) -> Int? {
+) -> Int {
     let depthStem = depthURL.deletingPathExtension().lastPathComponent
     let imgStem = imgURL.deletingPathExtension().lastPathComponent
     let depthDir = depthURL.deletingLastPathComponent()
@@ -727,21 +758,23 @@ private func readDepthSidecarOrientation(
             return ori
         }
     }
-    return nil
+    guard let src = CGImageSourceCreateWithURL(imgURL as CFURL, nil) else { return 1 }
+    return exifOrientation(of: src)
 }
 
-/// Rotate a float32 depth array for EXIF orientations 5...8 (matching `TurboIngestion.swift` exactly).
+/// Turn a float32 depth array upright for EXIF orientations 2...8 (matching `TurboIngestion.swift` exactly).
 private func rotateFloat32DepthExif(
     _ srcVals: [Float],
     width: Int,
     height: Int,
     orientation: Int
 ) -> [Float] {
-    guard (5...8).contains(orientation), width > 0, height > 0, srcVals.count == width * height else {
+    guard (2...8).contains(orientation), width > 0, height > 0, srcVals.count == width * height else {
         return srcVals
     }
-    let outW = height
-    let outH = width
+    let swaps = (5...8).contains(orientation)
+    let outW = swaps ? height : width
+    let outH = swaps ? width : height
     var dstVals = [Float](repeating: 0.0, count: outW * outH)
     let srcBytesPerRow = width * MemoryLayout<Float>.size
     let dstBytesPerRow = outW * MemoryLayout<Float>.size
@@ -763,6 +796,12 @@ private func rotateFloat32DepthExif(
             )
             var err: vImage_Error = kvImageNoError
             switch orientation {
+            case 2:
+                err = vImageHorizontalReflect_PlanarF(&srcBuf, &dstBuf, vImage_Flags(kvImageNoFlags))
+            case 3:
+                err = vImageRotate90_PlanarF(&srcBuf, &dstBuf, UInt8(kRotate180DegreesClockwise), 0.0, vImage_Flags(kvImageNoFlags))
+            case 4:
+                err = vImageVerticalReflect_PlanarF(&srcBuf, &dstBuf, vImage_Flags(kvImageNoFlags))
             case 5:
                 var tmp = [Float](repeating: 0.0, count: outW * outH)
                 err = tmp.withUnsafeMutableBytes { tmpRaw in
@@ -892,6 +931,64 @@ private func bilateralMedianFilterDepth(
 
 private let kMaxPosesJsonBytes: Int64 = 32 * 1024 * 1024
 private let kMaxHyperMeshViews: Int = 512
+private let kMaxSilhouetteSamples = 12
+
+/// Save up to 12 evenly spread foreground masks as `<output-dir>/silhouette_samples/*.png` plus `index.json`, so
+/// the server can check the finished mesh against what the photos show. Returns how many were saved.
+private func writeSilhouetteSamples(
+    views: [LoadedView],
+    candidates: [Int],
+    masks: UnsafeMutableRawPointer,
+    visionDilateFrac: Double,
+    outputDir: URL
+) throws -> Int {
+    let dir = outputDir.appendingPathComponent("silhouette_samples", isDirectory: true)
+    if isSymlink(outputDir) || isSymlink(dir) {
+        throw HyperMeshError.unsafePath("Refusing symlinked silhouette sample directory: \(dir.path)")
+    }
+    try? FileManager.default.removeItem(at: dir)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let count = min(kMaxSilhouetteSamples, candidates.count)
+    var samples: [[String: Any]] = []
+    for i in 0..<count {
+        let viewIndex = candidates[i * candidates.count / count]
+        let v = views[viewIndex]
+        guard let ctx = CGContext(
+                  data: masks.advanced(by: v.maskOffset),
+                  width: v.width,
+                  height: v.height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: v.width,
+                  space: CGColorSpaceCreateDeviceGray(),
+                  bitmapInfo: CGImageAlphaInfo.none.rawValue
+              ),
+              let image = ctx.makeImage() else {
+            continue
+        }
+        let name = String(format: "view_%04d.png", viewIndex)
+        guard let dst = CGImageDestinationCreateWithURL(
+                  dir.appendingPathComponent(name) as CFURL, "public.png" as CFString, 1, nil
+              ) else {
+            continue
+        }
+        CGImageDestinationAddImage(dst, image, nil)
+        guard CGImageDestinationFinalize(dst) else { continue }
+
+        var dilatePx = 0.0
+        if v.usedVisionMask {
+            let work = visionWorkSize(targetW: v.width, targetH: v.height)
+            dilatePx = visionDilateRadius(workW: work.width, workH: work.height, dilateFrac: visionDilateFrac) / work.scale
+        }
+        samples.append([
+            "view_index": viewIndex, "mask": name, "width": v.width, "height": v.height, "dilate_px": dilatePx
+        ])
+    }
+    let index = try JSONSerialization.data(withJSONObject: ["schema_version": 1, "samples": samples], options: [.sortedKeys])
+    try index.write(to: dir.appendingPathComponent("index.json"), options: .atomic)
+    return samples.count
+}
+
 private let kMaxViewDim: Int = 16_384
 private let kMaxDepthDim: Int = 4_096
 private let kMaxPackedMediaBytes: Int = 512 * 1024 * 1024
@@ -969,16 +1066,10 @@ private func loadFloat32Depth(
             }
         }
     }
-    let effW: Int
-    let effH: Int
-    if (5...8).contains(exifRotate) {
-        values = rotateFloat32DepthExif(values, width: rawWidth, height: rawHeight, orientation: exifRotate)
-        effW = rawHeight
-        effH = rawWidth
-    } else {
-        effW = rawWidth
-        effH = rawHeight
-    }
+    values = rotateFloat32DepthExif(values, width: rawWidth, height: rawHeight, orientation: exifRotate)
+    let swaps = (5...8).contains(exifRotate)
+    let effW = swaps ? rawHeight : rawWidth
+    let effH = swaps ? rawWidth : rawHeight
     return bilateralMedianFilterDepth(values, width: effW, height: effH, sigmaD: 3.0)
 }
 
@@ -1328,17 +1419,13 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 totalPriorDepthFloats = nextDepthCount
                 rawDepthW = dw
                 rawDepthH = dh
-                if let ori = readDepthSidecarOrientation(depthURL: dURL, imgURL: imgURL, inputDir: opts.inputDir),
-                   (5...8).contains(ori),
-                   (dw > dh) != (w > h) {
-                    effectiveDepthW = dh
-                    effectiveDepthH = dw
-                    depthExifRotate = ori
-                } else {
-                    effectiveDepthW = dw
-                    effectiveDepthH = dh
-                    depthExifRotate = 1
-                }
+                // Orientations 5...8 swap width and height, so a map that already has the photo's shape was
+                // turned before it got here. The shape cannot tell for 2...4, where the tag alone decides.
+                let ori = readDepthSidecarOrientation(depthURL: dURL, imgURL: imgURL, inputDir: opts.inputDir)
+                let swaps = (5...8).contains(ori)
+                depthExifRotate = (swaps && (dw > dh) == (w > h)) ? 1 : ori
+                effectiveDepthW = (5...8).contains(depthExifRotate) ? dh : dw
+                effectiveDepthH = (5...8).contains(depthExifRotate) ? dw : dh
                 hasDepth = true
                 anyPriorDepth = true
             }
@@ -1434,7 +1521,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             private var nextIndex: Int = 0
             private var firstErr: Error?
             private var visionApplied: Int = 0
-            private var visionFallback: Int = 0
+            private var neutralMaskViews = Set<Int>()
             private var depthRotated: Int = 0
             let totalCount: Int
 
@@ -1459,19 +1546,19 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                 lock.unlock()
             }
 
-            func recordStats(visionOk: Bool?, depthWasRotated: Bool) {
+            func recordStats(viewIndex: Int, visionOk: Bool?, depthWasRotated: Bool) {
                 lock.lock()
                 if let ok = visionOk {
-                    if ok { visionApplied += 1 } else { visionFallback += 1 }
+                    if ok { visionApplied += 1 } else { neutralMaskViews.insert(viewIndex) }
                 }
                 if depthWasRotated { depthRotated += 1 }
                 lock.unlock()
             }
 
-            func snapshot() -> (error: Error?, visionApplied: Int, visionFallback: Int, depthRotated: Int) {
+            func snapshot() -> (error: Error?, visionApplied: Int, neutralMaskViews: Set<Int>, depthRotated: Int) {
                 lock.lock()
                 defer { lock.unlock() }
-                return (firstErr, visionApplied, visionFallback, depthRotated)
+                return (firstErr, visionApplied, neutralMaskViews, depthRotated)
             }
         }
 
@@ -1540,7 +1627,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                                     isTrueDepth: job.isTrueDepth,
                                     camDistToBoundsCenterMm: job.camDistToBoundsCenterMm
                                 )
-                                depthWasRotated = (5...8).contains(job.depthExifRotate)
+                                depthWasRotated = job.depthExifRotate != 1
                                 let byteCount = dVals.count * MemoryLayout<Float>.size
                                 dVals.withUnsafeBytes { raw in
                                     if let src = raw.baseAddress, byteCount > 0 {
@@ -1552,7 +1639,7 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                                     }
                                 }
                             }
-                            coordinator.recordStats(visionOk: visionResult, depthWasRotated: depthWasRotated)
+                            coordinator.recordStats(viewIndex: idx, visionOk: visionResult, depthWasRotated: depthWasRotated)
                         } catch {
                             coordinator.recordError(error)
                         }
@@ -1570,16 +1657,17 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
         if let loadErr = loadSnap.error {
             throw loadErr
         }
-        if loadSnap.visionApplied > 0 || loadSnap.visionFallback > 0 {
+        let visionFallback = loadSnap.neutralMaskViews.count
+        if loadSnap.visionApplied > 0 || visionFallback > 0 {
             emitJSON([
                 "event": "notice",
-                "message": "HyperMesh ANE Vision masking generated \(loadSnap.visionApplied)/\(loadSnap.visionApplied + loadSnap.visionFallback) masks (neutral fallback: \(loadSnap.visionFallback))"
+                "message": "HyperMesh ANE Vision masking generated \(loadSnap.visionApplied)/\(loadSnap.visionApplied + visionFallback) masks (neutral fallback: \(visionFallback))"
             ])
         }
         if loadSnap.depthRotated > 0 {
             emitJSON([
                 "event": "notice",
-                "message": "Rotated \(loadSnap.depthRotated) LiDAR depth maps to match upright portrait EXIF orientation"
+                "message": "Turned \(loadSnap.depthRotated) depth maps upright to match their photos"
             ])
         }
 
@@ -1657,8 +1745,31 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
 
         let anyVisionMask = loadedViews.contains { $0.usedVisionMask }
 
+        // A failed Vision mask is all foreground. It says nothing about a voxel, so it must not count as a camera
+        // that saw it, unless there is no real mask at all.
+        let realMaskViews = loadedViews.indices.filter {
+            loadedViews[$0].hasMask && !loadSnap.neutralMaskViews.contains($0)
+        }
+        var silhouetteSamples = 0
+        do {
+            silhouetteSamples = try writeSilhouetteSamples(
+                views: loadedViews,
+                candidates: realMaskViews,
+                masks: masksBuf.contents(),
+                visionDilateFrac: opts.maskDilateFrac,
+                outputDir: opts.outputDir
+            )
+        } catch {
+            emitJSON(["event": "notice", "message": "Could not save silhouette samples: \(error)"])
+        }
+
         if anyMask {
-            let maskedViews = loadedViews.filter { $0.hasMask }
+            let maskedViews = realMaskViews.isEmpty
+                ? loadedViews.filter { $0.hasMask }
+                : realMaskViews.map { loadedViews[$0] }
+            // With Vision masks it takes 2 background votes to carve a voxel, so one that a single camera sees can
+            // never be carved and is left floating in a corner. Three cameras must see it, or all of a smaller set.
+            let minVisibleViews = UInt32(min(3, maskedViews.count))
             let marginPx: Float = anyVisionMask ? 1.0 : 0.0
             let maxBgFrac: Float = anyVisionMask ? 0.08 : 0.0
             let minBgVotes: Float = anyVisionMask ? 2.0 : 1.0
@@ -1693,7 +1804,8 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
                     var params = GPUVHParams(
                         originAndVoxel: SIMD4<Float>(hullOrigin.x, hullOrigin.y, hullOrigin.z, hullVoxelSize),
                         dimsAndViews: SIMD4<UInt32>(UInt32(hullNx), UInt32(hullNy), UInt32(hullNz), UInt32(gpuCams.count)),
-                        flags: SIMD4<Float>(marginPx, maxBgFrac, minBgVotes, isFinalBatch)
+                        flags: SIMD4<Float>(marginPx, maxBgFrac, minBgVotes, isFinalBatch),
+                        votes: SIMD4<UInt32>(minVisibleViews, 0, 0, 0)
                     )
                     guard let camBuf = device.makeBuffer(
                               bytes: gpuCams,
@@ -2644,8 +2756,9 @@ func runHyperMeshPipeline(opts: HyperMeshOptions) -> Int32 {
             "ps_groups": psGroups.count,
             "used_prior_depth": anyPriorDepth,
             "vision_masks_applied": loadSnap.visionApplied,
-            "vision_masks_fallback": loadSnap.visionFallback,
+            "vision_masks_fallback": visionFallback,
             "depth_maps_rotated": loadSnap.depthRotated,
+            "silhouette_samples": silhouetteSamples,
             "voxel_size_mm": voxelSizeMm,
             "stage_timings_ms": timings,
             "peak_rss_mb": peakRssMB(),
