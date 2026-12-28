@@ -511,18 +511,20 @@ def test_aruco_rig_launch_defaults_and_precomputed_masks_cli(
     async def _check_launch() -> None:
         server.hub.active_jobs.clear()
         job = await server._launch_reconstruction_job(sid, {}, preloaded_data=sess)
-        assert job["detail"] == "raw"
-        assert job["max_image_dim"] == 4032
+        assert job["detail"] == "full"
+        assert job["max_image_dim"] == 2400
         assert job["ordering"] == "unordered"
         assert job["vision_mask"] is False
-        assert job["object_masking"] is True
+        assert job["object_masking"] is False
+        assert job["background_blur_mask"] is True
         assert job["enhance_shadows"] is True
         assert job["use_lens_undistort"] is False
         assert job["use_depth_sidecars"] is False
 
     asyncio.run(_check_launch())
 
-    # Verify _run_reconstruction_pipeline passes --precomputed-masks-dir and omits --use-depth-sidecars
+    # Verify explicit object_masking=True, background_blur_mask=False still passes
+    # --precomputed-masks-dir and omits --use-depth-sidecars
     inv_log = tmp_path / "inv.jsonl"
     fake_bin = tmp_path / "fake-engine"
     fake_bin.write_text(

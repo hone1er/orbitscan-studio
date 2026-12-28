@@ -88,7 +88,11 @@ from backend.auth_matrix import (
     policy_tier_for_request,
 )
 from backend.lens_calibration import is_lens_profile_physically_valid
-from backend.platter_mask import generate_platter_cylinder_masks, solve_session_joint_aruco_poses
+from backend.platter_mask import (
+    composite_blurred_exterior_frames,
+    generate_platter_cylinder_masks,
+    solve_session_joint_aruco_poses,
+)
 from backend.cad_cleanup import cleanup_scan_for_cad_print
 from backend.recon_engine import (
     DEFAULT_PRESET_ID,
@@ -9332,7 +9336,7 @@ async def _launch_reconstruction_job(
     elif preset_obj is not None:
         detail = preset_obj.detail
     elif has_mat and is_rig_scan:
-        detail = "raw"
+        detail = "full"
     else:
         detail = "full"
     if detail not in ("preview", "reduced", "medium", "full", "raw"):
@@ -9348,13 +9352,26 @@ async def _launch_reconstruction_job(
     else:
         ordering = "unordered" if (is_rig_scan or multi_ring_rig) else "sequential"
     cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+    use_blurbg_default = bool(
+        has_mat and is_rig_scan and payload.get("vision_mask") is None and payload.get("object_masking") is None
+    )
+    if use_blurbg_default:
+        background_blur_mask = bool(payload.get("background_blur_mask", True))
+    else:
+        background_blur_mask = bool(payload.get("background_blur_mask", False))
+    if payload.get("vision_mask") is True or payload.get("object_masking") is True or not has_mat:
+        background_blur_mask = False
     explicit_max_dim = payload.get("max_image_dim") is not None
     raw_max_dim = payload.get("max_image_dim")
     if raw_max_dim is None:
         if preset_obj is not None:
             raw_max_dim = preset_obj.max_image_dim
         elif not (raw_detail_arg is not None and str(raw_detail_arg).strip() != "") and has_mat and is_rig_scan:
-            raw_max_dim = 4032
+            if background_blur_mask:
+                host_ram_gb = (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
+                raw_max_dim = 2400 if host_ram_gb <= 16.5 else 3024
+            else:
+                raw_max_dim = 4032
     cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
     raw_max_polys = payload.get("max_polys", preset_obj.max_polys if preset_obj is not None else 0)
     try:
@@ -9370,8 +9387,14 @@ async def _launch_reconstruction_job(
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
 
-    use_platter_cylinder_mask = bool(has_mat and is_rig_scan and payload.get("vision_mask") is None)
-    if use_platter_cylinder_mask:
+    use_platter_cylinder_mask = bool(
+        has_mat and is_rig_scan and not background_blur_mask and payload.get("vision_mask") is None
+    )
+    if background_blur_mask:
+        vision_mask = False
+        object_masking = False
+        enhance_shadows = bool(payload.get("enhance_shadows", True))
+    elif use_platter_cylinder_mask:
         vision_mask = False
         object_masking = bool(payload.get("object_masking", True))
         enhance_shadows = bool(payload.get("enhance_shadows", True))
@@ -9482,15 +9505,19 @@ async def _launch_reconstruction_job(
         )
 
     mode_label = (
-        "ArUco platter-mask metrology mode"
-        if use_platter_cylinder_mask
+        "ArUco soft-bokeh full mode"
+        if background_blur_mask
         else (
-            "ArUco mat metrology mode"
-            if has_mat
+            "ArUco platter-mask metrology mode"
+            if use_platter_cylinder_mask
             else (
-                "handheld Vision-masked mode"
-                if vision_mask
-                else ("handheld Neural Engine masked mode" if object_masking else "handheld unmasked mode")
+                "ArUco mat metrology mode"
+                if has_mat
+                else (
+                    "handheld Vision-masked mode"
+                    if vision_mask
+                    else ("handheld Neural Engine masked mode" if object_masking else "handheld unmasked mode")
+                )
             )
         )
     )
@@ -9513,6 +9540,7 @@ async def _launch_reconstruction_job(
         "ordering": ordering,
         "object_masking": object_masking,
         "vision_mask": vision_mask,
+        "background_blur_mask": background_blur_mask,
         "enhance_shadows": enhance_shadows,
         "use_lens_undistort": use_lens_undistort,
         "use_depth_sidecars": use_depth_sidecars,
@@ -9557,6 +9585,7 @@ async def _launch_reconstruction_job(
             sensitivity=sensitivity,
             object_masking=object_masking,
             vision_mask=vision_mask,
+            background_blur_mask=background_blur_mask,
             enhance_low_light=enhance_low_light,
             enhance_shadows=enhance_shadows,
             use_lens_undistort=use_lens_undistort,
@@ -10114,6 +10143,7 @@ async def _run_reconstruction_pipeline(
     use_lens_undistort: bool,
     z_crop_mm: float,
     vision_mask: bool = False,
+    background_blur_mask: bool = False,
     enhance_low_light: bool = False,
     enhance_shadows: bool = False,
     use_depth_sidecars: Optional[bool] = None,
@@ -10554,10 +10584,85 @@ async def _run_reconstruction_pipeline(
             )
             is_rig_turntable = rig_pose_frames >= 6
 
+            rk_input_dir = stage_dir
+            # On ArUco-mat scans without explicit Vision masking or hard cylinder masks, composite
+            # soft Gaussian exterior bokeh so RealityKit `--masking false --detail full` suppresses
+            # static room clutter while eliminating hard-stencil back-dome breakthrough holes.
+            supports_precomp_masks = bool(eff_caps.abi >= 2 or eff_caps.custom_detail_supported)
+            if detect_aruco_mat and background_blur_mask and not object_masking and not vision_mask:
+                preset_cur = session_snapshot.get("mat_preset") or "standard"
+                p_scale_cur = float(session_snapshot.get("printer_scale_factor") or 1.0)
+                joint_res = await asyncio.to_thread(
+                    solve_session_joint_aruco_poses,
+                    selected_frames,
+                    sdir / "frames",
+                    preset_name=preset_cur,
+                    printer_scale_factor=p_scale_cur,
+                    max_workers=stage_workers,
+                )
+                if joint_res.get("ok"):
+                    poses_orig = joint_res["poses_by_filename"]
+                    staged_name_by_orig = {
+                        str(f["filename"]): staged_names.get(f.get("id", ""), str(f["filename"]))
+                        for f in selected_frames
+                        if f.get("filename")
+                    }
+                    joint_frame_aruco_poses = {}
+                    for orig_n, st_n in staged_name_by_orig.items():
+                        p_obj = poses_orig.get(orig_n)
+                        if isinstance(p_obj, dict) and p_obj.get("pose_valid"):
+                            joint_frame_aruco_poses[st_n] = p_obj
+                    blur_dir = sdir / "recon_input_blurbg"
+                    if not blur_dir.is_symlink():
+                        blur_res = await asyncio.to_thread(
+                            composite_blurred_exterior_frames,
+                            poses_orig,
+                            staged_name_by_orig,
+                            stage_dir,
+                            blur_dir,
+                            preset_name=preset_cur,
+                            printer_scale_factor=p_scale_cur,
+                            blur_sigma_px=45.0,
+                            feather_px=12.0,
+                            max_workers=stage_workers,
+                        )
+                        if blur_res.get("ok") and not blur_dir.is_symlink():
+                            rk_input_dir = blur_dir
+                            job["log"].append(
+                                f"Composited soft-bokeh exterior background on "
+                                f"{blur_res['composited_frames']}/{blur_res['expected_frames']} frames "
+                                f"(sharp={blur_res['median_sharp_frac']*100:.1f}%, "
+                                f"joint_rms={joint_res['joint_rms_px']:.2f}px, {blur_res['elapsed_s']:.2f}s)."
+                            )
+                            await push_job()
+                        else:
+                            object_masking = True
+                            if eff_caps.vision_masking and is_rig_turntable:
+                                vision_mask = True
+                            job["log"].append(
+                                "Soft-bokeh exterior compositing coverage insufficient — falling back safely to masked tracking."
+                            )
+                            await push_job()
+                    else:
+                        object_masking = True
+                        if eff_caps.vision_masking and is_rig_turntable:
+                            vision_mask = True
+                        job["log"].append(
+                            "Refusing symlinked recon_input_blurbg directory — falling back safely to masked tracking."
+                        )
+                        await push_job()
+                else:
+                    object_masking = True
+                    if eff_caps.vision_masking and is_rig_turntable:
+                        vision_mask = True
+                    job["log"].append(
+                        f"Session-joint ArUco refinement unavailable ({joint_res.get('reason')}) — falling back safely to masked tracking."
+                    )
+                    await push_job()
+
             # On ArUco-mat scans without explicit Vision masking, solve session-joint bounded
             # (k1,k2,k3) poses and generate 2-tier 3D platter+part cylinder masks so static room
             # clutter is excluded while 100% of rotating platter anchors stay intact.
-            supports_precomp_masks = bool(eff_caps.abi >= 2 or eff_caps.custom_detail_supported)
             if detect_aruco_mat and object_masking and not vision_mask:
                 preset_cur = session_snapshot.get("mat_preset") or "standard"
                 p_scale_cur = float(session_snapshot.get("printer_scale_factor") or 1.0)
@@ -10637,17 +10742,20 @@ async def _run_reconstruction_pipeline(
                 use_precomp_this_attempt = bool(
                     cur_masking and not cur_vision_mask and precomputed_masks_dir is not None and not precomputed_masks_dir.is_symlink()
                 )
+                use_blurbg_this_attempt = bool(
+                    not cur_masking and not cur_vision_mask and rk_input_dir != stage_dir and not rk_input_dir.is_symlink()
+                )
                 job["log"].append(
                     f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={cur_sens}, "
                     f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}"
-                    f"{', platter_mask=on' if use_precomp_this_attempt else (', vision_mask=on' if (cur_vision_mask and cur_masking) else '')}"
+                    f"{', blur_bg=on' if use_blurbg_this_attempt else (', platter_mask=on' if use_precomp_this_attempt else (', vision_mask=on' if (cur_vision_mask and cur_masking) else ''))}"
                     f"{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
                 )
                 await push_job()
 
                 cmd = [
                     str(SWIFT_ENGINE_BIN),
-                    "--input-dir", str(stage_dir),
+                    "--input-dir", str(rk_input_dir if not cur_masking else stage_dir),
                     "--output-dir", str(raw_out),
                     "--detail", detail,
                     "--sensitivity", cur_sens,

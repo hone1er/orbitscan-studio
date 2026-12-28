@@ -491,31 +491,12 @@ def _project_circle_hull(
     return hull if hull is not None and len(hull) >= 3 else None
 
 
-def generate_platter_cylinder_masks(
+def _extract_platter_and_part_radii(
     frame_poses: Dict[str, Dict[str, Any]],
-    staged_name_by_orig: Dict[str, str],
-    out_dir: Path,
-    *,
-    preset_name: PresetName = "standard",
-    printer_scale_factor: float = 1.0,
-    mask_max_dim: int = 1008,
-    part_height_mm: float = 190.0,
-    circle_segments: int = 72,
-) -> Dict[str, Any]:
-    """Generate 2-tier 3D-projected platter+part cylinder masks (`<staged_stem>.png`, 8-bit 0/255)."""
-    t0 = time.monotonic()
-    _reject_symlink(out_dir, "masks output directory")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    resolved_out = out_dir.resolve()
-
-    # Clear stale masks safely without following symlinks
-    for child in list(out_dir.iterdir()):
-        if child.is_symlink() or child.is_file():
-            child.unlink(missing_ok=True)
-
-    if not frame_poses or not staged_name_by_orig:
-        return {"ok": False, "masks_dir": str(out_dir), "masks_written": 0, "median_fg_frac": 0.0, "elapsed_s": 0.0}
-
+    preset_name: PresetName,
+    printer_scale_factor: float,
+) -> Tuple[float, float]:
+    """Compute shared `(r_platter_mm, r_part_mm)` radii from calibrated poses and mat layout."""
     base_layout = compute_mat_layout(preset_name, printer_scale_factor=printer_scale_factor)
     all_ids: List[int] = []
     cam_dists: List[float] = []
@@ -558,6 +539,68 @@ def generate_platter_cylinder_masks(
         r_part = max(35.0, min(part_zone_r * 0.98, 0.30 * med_cam_dist))
     else:
         r_part = max(75.0, min(145.0, min(part_zone_r * 0.90, 0.30 * med_cam_dist)))
+    return float(r_platter), float(r_part)
+
+
+def _composite_one_blurred_exterior(
+    rgb: np.ndarray,
+    mask: np.ndarray,
+    *,
+    blur_sigma_px: float,
+    feather_px: float,
+) -> np.ndarray:
+    """Apply smooth exterior Gaussian bokeh while keeping `mask == 255` pixels bit-identical."""
+    h, w = rgb.shape[:2]
+    max_dim = float(max(w, h))
+    eff_feather = max(1.0, float(feather_px) * (max_dim / 2400.0))
+    dist_ext = cv2.distanceTransform((mask == 0).astype(np.uint8), cv2.DIST_L2, 5)
+    alpha = np.clip(1.0 - dist_ext / eff_feather, 0.0, 1.0)[:, :, None]
+
+    eff_sigma = max(1.0, float(blur_sigma_px) * (max_dim / 2400.0))
+    ds = 4 if min(w, h) >= 64 else 1
+    if ds > 1:
+        small_w = max(1, w // ds)
+        small_h = max(1, h // ds)
+        small = cv2.resize(rgb, (small_w, small_h), interpolation=cv2.INTER_AREA)
+        blur_small = cv2.GaussianBlur(small, (0, 0), sigmaX=eff_sigma / float(ds), sigmaY=eff_sigma / float(ds))
+        blur_full = cv2.resize(blur_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    else:
+        blur_full = cv2.GaussianBlur(rgb, (0, 0), sigmaX=eff_sigma, sigmaY=eff_sigma)
+
+    rgb_f = rgb.astype(np.float32)
+    blur_f = blur_full.astype(np.float32)
+    out_rgb = np.clip(alpha * rgb_f + (1.0 - alpha) * blur_f, 0.0, 255.0).astype(np.uint8)
+    sharp = mask == 255
+    out_rgb[sharp] = rgb[sharp]
+    return out_rgb
+
+
+def generate_platter_cylinder_masks(
+    frame_poses: Dict[str, Dict[str, Any]],
+    staged_name_by_orig: Dict[str, str],
+    out_dir: Path,
+    *,
+    preset_name: PresetName = "standard",
+    printer_scale_factor: float = 1.0,
+    mask_max_dim: int = 1008,
+    part_height_mm: float = 190.0,
+    circle_segments: int = 72,
+) -> Dict[str, Any]:
+    """Generate 2-tier 3D-projected platter+part cylinder masks (`<staged_stem>.png`, 8-bit 0/255)."""
+    t0 = time.monotonic()
+    _reject_symlink(out_dir, "masks output directory")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_out = out_dir.resolve()
+
+    # Clear stale masks safely without following symlinks
+    for child in list(out_dir.iterdir()):
+        if child.is_symlink() or child.is_file():
+            child.unlink(missing_ok=True)
+
+    if not frame_poses or not staged_name_by_orig:
+        return {"ok": False, "masks_dir": str(out_dir), "masks_written": 0, "median_fg_frac": 0.0, "elapsed_s": 0.0}
+
+    r_platter, r_part = _extract_platter_and_part_radii(frame_poses, preset_name, printer_scale_factor)
 
     n_seg = max(24, int(circle_segments))
     angles = np.linspace(0.0, 2.0 * math.pi, n_seg, endpoint=False)
@@ -666,6 +709,244 @@ def generate_platter_cylinder_masks(
         "masks_written": int(masks_written),
         "expected_frames": int(len(staged_name_by_orig)),
         "median_fg_frac": round(median_fg, 4),
+        "r_platter_mm": round(float(r_platter), 2),
+        "r_part_mm": round(float(r_part), 2),
+        "elapsed_s": round(time.monotonic() - t0, 3),
+    }
+
+
+def composite_blurred_exterior_frames(
+    frame_poses: Dict[str, Dict[str, Any]],
+    staged_name_by_orig: Dict[str, str],
+    src_dir: Path,
+    out_dir: Path,
+    *,
+    preset_name: PresetName = "standard",
+    printer_scale_factor: float = 1.0,
+    blur_sigma_px: float = 45.0,
+    feather_px: float = 12.0,
+    part_height_mm: float = 190.0,
+    circle_segments: int = 72,
+    jpeg_quality: int = 95,
+    max_workers: int = 4,
+) -> Dict[str, Any]:
+    """Composite soft Gaussian bokeh onto static room exterior while preserving platter & part pixels.
+
+    Uses strictly exterior distance-transform feathering so zero blur bleeds into the part,
+    interior cutouts, or perimeter ArUco markers, enabling RealityKit `--masking false --detail full`
+    without hard black-stencil back-dome breakthrough holes.
+    """
+    t0 = time.monotonic()
+    _reject_symlink(src_dir, "source frames directory")
+    _reject_symlink(out_dir, "blurred exterior output directory")
+    if not src_dir.is_dir():
+        return {
+            "ok": False,
+            "out_dir": str(out_dir),
+            "composited_frames": 0,
+            "expected_frames": int(len(staged_name_by_orig)),
+            "median_sharp_frac": 0.0,
+            "blur_sigma_px": float(blur_sigma_px),
+            "feather_px": float(feather_px),
+            "r_platter_mm": 0.0,
+            "r_part_mm": 0.0,
+            "elapsed_s": 0.0,
+        }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_src = src_dir.resolve()
+    resolved_out = out_dir.resolve()
+
+    for child in list(out_dir.iterdir()):
+        if child.is_symlink() or child.is_file():
+            child.unlink(missing_ok=True)
+
+    if not frame_poses or not staged_name_by_orig:
+        return {
+            "ok": False,
+            "out_dir": str(out_dir),
+            "composited_frames": 0,
+            "expected_frames": int(len(staged_name_by_orig)),
+            "median_sharp_frac": 0.0,
+            "blur_sigma_px": float(blur_sigma_px),
+            "feather_px": float(feather_px),
+            "r_platter_mm": 0.0,
+            "r_part_mm": 0.0,
+            "elapsed_s": 0.0,
+        }
+
+    r_platter, r_part = _extract_platter_and_part_radii(frame_poses, preset_name, printer_scale_factor)
+    n_seg = max(24, int(circle_segments))
+    angles = np.linspace(0.0, 2.0 * math.pi, n_seg, endpoint=False)
+    cos_a = np.cos(angles)
+    sin_a = np.sin(angles)
+    platter_rings = [
+        np.column_stack([r_platter * cos_a, r_platter * sin_a, np.full(n_seg, z_val, dtype=np.float64)])
+        for z_val in (-6.0, 8.0)
+    ]
+    part_rings = [
+        np.column_stack([r_part * cos_a, r_part * sin_a, np.full(n_seg, z_val, dtype=np.float64)])
+        for z_val in (0.0, float(part_height_mm))
+    ]
+
+    pid = os.getpid()
+
+    def _work_one(item: Tuple[str, str]) -> Optional[float]:
+        orig_name, staged_name = item
+        raw_staged = str(staged_name or "").strip()
+        if not raw_staged or "/" in raw_staged or "\\" in raw_staged or ".." in raw_staged or raw_staged in (".", ".."):
+            return None
+        raw_src = src_dir / raw_staged
+        if raw_src.is_symlink():
+            raise ValueError(f"Refusing symlink for source frame: {raw_src.name}")
+        src_path = ensure_within_dir(resolved_src, raw_src)
+        if not src_path.is_file():
+            return None
+
+        pose = frame_poses.get(orig_name)
+        if not isinstance(pose, dict) or pose.get("pose_valid") is False:
+            return None
+        if pose.get("T_mat_to_cam") is None or pose.get("K") is None:
+            return None
+
+        try:
+            T = np.asarray(pose["T_mat_to_cam"], dtype=np.float64)
+            K_orig = np.asarray(pose["K"], dtype=np.float64)
+            if T.shape != (4, 4) or K_orig.shape != (3, 3):
+                return None
+            if not (np.all(np.isfinite(T)) and np.all(np.isfinite(K_orig))):
+                return None
+            dist_raw = pose.get("dist_coeffs")
+            dist_vec = (
+                np.asarray(dist_raw, dtype=np.float64).reshape(-1, 1)
+                if dist_raw is not None
+                else np.zeros((5, 1), dtype=np.float64)
+            )
+            if not np.all(np.isfinite(dist_vec)):
+                dist_vec = np.zeros((5, 1), dtype=np.float64)
+
+            exif_obj = None
+            try:
+                with Image.open(src_path) as im_ex:
+                    loaded_exif = im_ex.getexif()
+                    if loaded_exif:
+                        loaded_exif[274] = 1
+                        exif_obj = loaded_exif
+            except Exception:
+                exif_obj = None
+
+            rgb, _ = load_image_rgb_and_exif(src_path)
+            h, w = rgb.shape[:2]
+            if w < 16 or h < 16:
+                return None
+
+            img_size = pose.get("image_size")
+            if isinstance(img_size, (list, tuple)) and len(img_size) == 2:
+                orig_w, orig_h = float(img_size[0]), float(img_size[1])
+            else:
+                orig_w = max(2.0 * float(K_orig[0, 2]), 1.0)
+                orig_h = max(2.0 * float(K_orig[1, 2]), 1.0)
+            if orig_w < 16.0 or orig_h < 16.0:
+                return None
+
+            K_img = K_orig.copy()
+            K_img[0, :] *= float(w) / orig_w
+            K_img[1, :] *= float(h) / orig_h
+            R = T[:3, :3]
+            t = T[:3, 3]
+            rvec, _ = cv2.Rodrigues(R)
+
+            mask = np.zeros((h, w), dtype=np.uint8)
+            hull_platter = _project_circle_hull(platter_rings, R, t, rvec, K_img, dist_vec, w, h)
+            if hull_platter is not None:
+                cv2.fillConvexPoly(mask, hull_platter, 255)
+            hull_part = _project_circle_hull(part_rings, R, t, rvec, K_img, dist_vec, w, h)
+            if hull_part is not None:
+                cv2.fillConvexPoly(mask, hull_part, 255)
+
+            sharp_frac = float(np.count_nonzero(mask)) / float(w * h)
+            if sharp_frac < 0.01:
+                return None
+
+            out_rgb = _composite_one_blurred_exterior(
+                rgb,
+                mask,
+                blur_sigma_px=blur_sigma_px,
+                feather_px=feather_px,
+            )
+
+            exif_bytes: Optional[bytes] = None
+            if exif_obj is not None:
+                try:
+                    exif_obj[274] = 1
+                    exif_obj.pop(0x8825, None)  # Strip GPS IFD
+                    exif_ifd = exif_obj.get_ifd(0x8769)
+                    if exif_ifd is not None:
+                        exif_ifd.pop(0x927C, None)  # Strip MakerNote ({MakerApple})
+                        exif_ifd[0xA002] = int(w)
+                        exif_ifd[0xA003] = int(h)
+                    exif_bytes = exif_obj.tobytes()
+                except Exception:
+                    try:
+                        exif_obj.pop(0x8825, None)
+                        exif_bytes = exif_obj.tobytes()
+                    except Exception:
+                        exif_bytes = None
+
+            staged_stem = Path(raw_staged).stem
+            if not staged_stem or staged_stem in (".", ".."):
+                return None
+            raw_out = out_dir / f"{staged_stem}.jpg"
+            if raw_out.is_symlink():
+                raise ValueError(f"Refusing symlink for composited output: {raw_out.name}")
+            dst_path = ensure_within_dir(resolved_out, raw_out)
+            tid = threading.get_ident()
+            raw_tmp = out_dir / f".{staged_stem}.{pid}.{tid}.tmp.jpg"
+            if raw_tmp.is_symlink():
+                raise ValueError(f"Refusing symlink for temp composited frame: {raw_tmp.name}")
+            tmp_path = ensure_within_dir(resolved_out, raw_tmp)
+
+            save_kwargs: Dict[str, Any] = {
+                "format": "JPEG",
+                "quality": int(jpeg_quality),
+                "subsampling": 0,
+            }
+            if exif_bytes:
+                save_kwargs["exif"] = exif_bytes
+            Image.fromarray(out_rgb, mode="RGB").save(tmp_path, **save_kwargs)
+            os.replace(tmp_path, dst_path)
+            return sharp_frac
+        except ValueError:
+            raise
+        except Exception:
+            return None
+
+    items = list(staged_name_by_orig.items())
+    workers = max(1, min(int(max_workers), len(items), os.cpu_count() or 4))
+    sharp_fracs: List[float] = []
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for res in pool.map(_work_one, items):
+                if res is not None:
+                    sharp_fracs.append(res)
+    else:
+        for item in items:
+            res = _work_one(item)
+            if res is not None:
+                sharp_fracs.append(res)
+
+    composited_frames = len(sharp_fracs)
+    min_required = max(6, int(0.75 * len(staged_name_by_orig)))
+    median_sharp = float(np.median(sharp_fracs)) if sharp_fracs else 0.0
+    ok = composited_frames >= min_required and 0.05 <= median_sharp <= 0.96
+    return {
+        "ok": bool(ok),
+        "out_dir": str(out_dir),
+        "composited_frames": int(composited_frames),
+        "expected_frames": int(len(staged_name_by_orig)),
+        "median_sharp_frac": round(median_sharp, 4),
+        "blur_sigma_px": float(blur_sigma_px),
+        "feather_px": float(feather_px),
         "r_platter_mm": round(float(r_platter), 2),
         "r_part_mm": round(float(r_part), 2),
         "elapsed_s": round(time.monotonic() - t0, 3),

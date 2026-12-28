@@ -1592,13 +1592,17 @@ def _detect_arch_bridge_base_loop(mesh: trimesh.Trimesh) -> dict[str, Any]:
     outer_poly, outer_area, outer_perim = polys[0]
     if outer_area < 400.0:
         return {"detected": False}
+    contained_inner_area = 0.0
     for inner_poly, inner_area, _ in polys[1:]:
         if inner_area > 0.05 * outer_area:
             try:
                 if outer_poly.contains(inner_poly.representative_point()):
-                    return {"detected": False}
+                    contained_inner_area += inner_area
             except Exception:
                 pass
+    net_base_area = max(0.0, outer_area - contained_inner_area)
+    if net_base_area < 400.0:
+        return {"detected": False}
 
     z_sample = z_min + min(max(3.5, 0.06 * z_span), 8.0)
     if z_sample >= z_max - 1.0:
@@ -1611,12 +1615,18 @@ def _detect_arch_bridge_base_loop(mesh: trimesh.Trimesh) -> dict[str, Any]:
     if sec is None:
         return {"detected": False}
 
+    iso_ratio = (outer_perim ** 2) / max(4.0 * float(np.pi) * outer_area, 1e-6)
     slice_polys: list[Polygon] = []
+    open_polyline_len = 0.0
     for raw_lp in sec.discrete:
         arr = np.asarray(raw_lp, dtype=np.float64)
-        if len(arr) < 4:
+        if len(arr) < 2:
             continue
         if float(np.linalg.norm(arr[0, :2] - arr[-1, :2])) > 1.5:
+            diffs = np.diff(arr[:, :2], axis=0)
+            open_polyline_len += float(np.sum(np.linalg.norm(diffs, axis=1)))
+            continue
+        if len(arr) < 4:
             continue
         try:
             sp = Polygon(arr[:, :2])
@@ -1627,6 +1637,25 @@ def _detect_arch_bridge_base_loop(mesh: trimesh.Trimesh) -> dict[str, Any]:
         except Exception:
             continue
     if not slice_polys:
+        sec_verts = np.asarray(sec.vertices, dtype=np.float64)
+        for ent in getattr(sec, "entities", ()) or ():
+            if getattr(ent, "closed", False):
+                continue
+            pts_idx = np.asarray(getattr(ent, "points", ()), dtype=np.int64)
+            if len(pts_idx) >= 2:
+                pts_2d = sec_verts[pts_idx, :2]
+                open_polyline_len += float(np.sum(np.linalg.norm(np.diff(pts_2d, axis=0), axis=1)))
+        if open_polyline_len >= 0.35 * outer_perim:
+            return {
+                "detected": True,
+                "reason": "open_thin_wall_cross_section",
+                "outer_loop_area_mm2": round(net_base_area, 2),
+                "slice_material_area_mm2": 0.0,
+                "slice_z_mm": round(z_sample - z_min, 2),
+                "slice_components": 0,
+                "area_ratio": 999.0,
+                "isoperimetric_ratio": round(iso_ratio, 3),
+            }
         return {"detected": False}
 
     acc = None
@@ -1637,12 +1666,11 @@ def _detect_arch_bridge_base_loop(mesh: trimesh.Trimesh) -> dict[str, Any]:
 
     mat_area = float(acc.area)
     n_comp = len(acc.geoms) if hasattr(acc, "geoms") else 1
-    area_ratio = outer_area / max(mat_area, 1e-6)
-    iso_ratio = (outer_perim ** 2) / max(4.0 * float(np.pi) * outer_area, 1e-6)
-    if area_ratio > 2.2 and (n_comp >= 2 or iso_ratio > 2.2):
+    area_ratio = net_base_area / max(mat_area, 1e-6)
+    if area_ratio > 2.2:
         return {
             "detected": True,
-            "outer_loop_area_mm2": round(outer_area, 2),
+            "outer_loop_area_mm2": round(net_base_area, 2),
             "slice_material_area_mm2": round(mat_area, 2),
             "slice_z_mm": round(z_sample - z_min, 2),
             "slice_components": int(n_comp),

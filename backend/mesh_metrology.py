@@ -2267,6 +2267,7 @@ def calibrate_and_export_mesh(
 
     # 4. Separate target object from calibration mat OR handheld/bare-platter background surface
     handheld_diag: Optional[Dict[str, Any]] = None
+    closure_info: Dict[str, Any] = {"closure_method": "none"}
     if not calibrated or calibration_method == "pose_direct_rig_kinematics_sim3":
         # Handheld / bare-platter no-mat path: NEVER apply blind ArUco turntable-radius cropping!
         # Run surgical multi-pass RANSAC support-plane removal, salient foreground
@@ -2281,6 +2282,13 @@ def calibrate_and_export_mesh(
             taubin_iterations=4,
             allow_support_plane_removal=(not preserve_y_up),
         )
+        closure_info = {
+            "closure_method": str(
+                (handheld_diag or {}).get("closure_method")
+                or ("already_watertight" if part_mesh.is_watertight else "open")
+            ),
+            "is_watertight": bool(part_mesh.is_watertight),
+        }
     else:
         # Calibrated ArUco mat path: crop cleanly below z_crop_mm and outside part placement radius
         face_verts_mm = verts_mm[faces]
@@ -2448,6 +2456,7 @@ def calibrate_and_export_mesh(
         "max_error_mm": round(float(max_error_mm), 4) if max_error_mm is not None else None,
         "pose_direct_calibration": pose_direct_meta,
         "platter_crop": platter_crop_diag,
+        "closure": closure_info,
         "handheld_extraction": handheld_diag,
         "depth_source": norm_depth_source,
         "photometric_stereo": ps_meta_clean,
