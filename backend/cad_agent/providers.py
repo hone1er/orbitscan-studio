@@ -27,7 +27,7 @@ from backend.cad_adapters import (
     is_cad_code_exec_enabled,
 )
 from backend.http_client import build_hardened_async_client, validate_google_gemini_url
-from backend.security import validate_outbound_url
+from backend.security import ensure_within_dir, validate_outbound_url
 
 from backend.cad_agent.store import (
     SCANS_DIR,
@@ -1027,6 +1027,106 @@ _SOLIDCRAFT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
     },
 )
 
+_ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "active_vision_status",
+        "description": (
+            "Query Active Vision arming state, remaining close-up shot budget, and rig readiness "
+            "for the active scan session."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+    {
+        "name": "capture_active_closeup",
+        "description": (
+            "Capture a targeted close-up photo from the armed Active Vision rig to inspect ambiguous "
+            "fillets, small bores, recess depths, or thin tabs before committing CAD dimensions."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "turntable_deg": {"type": "number", "description": "Optional explicit turntable angle in degrees."},
+                "arm_deg": {
+                    "type": "number",
+                    "minimum": 15.0,
+                    "maximum": 65.0,
+                    "description": "Optional explicit arm elevation angle in degrees (15..65).",
+                },
+                "target_xyz_mm": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Optional 3D target point [x, y, z] in mm.",
+                },
+                "normal_xyz": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Optional outward surface normal [nx, ny, nz] at target.",
+                },
+                "feature_span_mm": {"type": "number", "description": "Optional feature span in mm."},
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Optional zoom factor (0.5..4.0; omit to use server-computed framing zoom).",
+                },
+                "torch": {
+                    "type": "boolean",
+                    "description": "Optional camera torch override (omit to use server torch_recommended).",
+                },
+                "led_mask": {
+                    "type": "integer",
+                    "enum": [0, 1, 2, 4, 8],
+                    "description": "Optional one-hot photometric LED bitmask (0, 1, 2, 4, or 8).",
+                },
+                "focus_mode": {"type": "string", "description": "Camera focus mode (default 'auto')."},
+                "focus_position": {"type": "number", "description": "Optional manual lens focus position (0..1)."},
+                "ev_bias": {
+                    "type": "number",
+                    "minimum": -2.0,
+                    "maximum": 2.0,
+                    "description": "Exposure compensation bias (-2..2).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "overlay_cad_on_closeup",
+        "description": (
+            "Project a candidate CAD mesh wireframe onto an Active Vision close-up photo inside the job "
+            "workspace to verify geometric alignment."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cad_mesh_path": {"type": "string", "description": "CAD mesh path inside work_dir."},
+                "photo_path": {"type": "string", "description": "Close-up photo path inside work_dir."},
+                "out_png_path": {"type": "string", "description": "Output overlay PNG path inside work_dir."},
+                "turntable_deg": {"type": "number", "description": "Optional turntable angle in degrees."},
+                "arm_deg": {
+                    "type": "number",
+                    "minimum": 15.0,
+                    "maximum": 65.0,
+                    "description": "Optional arm angle in degrees (15..65).",
+                },
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Camera zoom factor (0.5..4.0, default 1.0).",
+                },
+                "rig_calibration_path": {"type": "string", "description": "Optional rig calibration JSON path inside work_dir."},
+                "canonical_transform_path": {"type": "string", "description": "Optional 4x4 transform JSON path inside work_dir."},
+            },
+            "required": ["cad_mesh_path", "photo_path", "out_png_path"],
+        },
+    },
+)
+
 
 def _ensure_meshkit_src_on_path() -> None:
     if _MESHKIT_SRC_DIR.is_dir():
@@ -1188,17 +1288,80 @@ def _describe_solidcraft_command_text(command: str, reference_text: str) -> Dict
     }
 
 
+def _pin_tool_path_in_work_dir(
+    raw_path: Any,
+    work_dir_resolved: Path,
+    *,
+    work_dir_raw: Optional[Path] = None,
+    field_name: str,
+    must_exist: bool,
+) -> Path:
+    """Strictly pin a model-supplied path inside `work_dir_resolved`, refusing symlinks and traversal."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError(f"{field_name} must be a non-empty path inside work_dir.")
+    raw_s = raw_path.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_s):
+        raise ValueError(f"{field_name} must not contain control characters.")
+    if "\\" in raw_s:
+        raise ValueError(f"{field_name} must not contain backslashes.")
+    if len(raw_s) >= 2 and raw_s[0].isalpha() and raw_s[1] == ":":
+        raise ValueError(f"{field_name} must not use drive prefixes.")
+    raw_p = Path(raw_s)
+    if ".." in raw_p.parts or raw_s.startswith("~"):
+        raise ValueError(f"{field_name} path traversal is not allowed.")
+
+    if raw_p.is_absolute():
+        if raw_p.is_symlink():
+            raise ValueError(f"Refusing symlinked {field_name}.")
+        rel_parts: Optional[Tuple[str, ...]] = None
+        for base_cand in (work_dir_resolved, work_dir_raw):
+            if base_cand is None:
+                continue
+            try:
+                rel_parts = raw_p.relative_to(base_cand).parts
+                break
+            except ValueError:
+                continue
+        if rel_parts is None:
+            raise ValueError(f"{field_name} escapes work_dir.")
+        cand = work_dir_resolved.joinpath(*rel_parts)
+    else:
+        rel_parts = raw_p.parts
+        cand = work_dir_resolved / raw_p
+
+    cur = work_dir_resolved
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlinked path component in {field_name}.")
+    if cand.is_symlink():
+        raise ValueError(f"Refusing symlinked {field_name}.")
+
+    resolved = ensure_within_dir(work_dir_resolved, cand)
+    if resolved.is_symlink():
+        raise ValueError(f"Refusing symlinked {field_name}.")
+    if must_exist and not resolved.is_file():
+        raise FileNotFoundError(f"{field_name} not found inside work_dir.")
+    if not must_exist and resolved.is_dir():
+        raise ValueError(f"{field_name} must be a file path, not a directory.")
+    return resolved
+
+
 def build_direct_cad_tool_bundle(
     canonical_mesh_path: Path,
     *,
     cad_adapter: str,
     work_dir: Path,
+    active_vision_session_id: Optional[str] = None,
+    active_vision_armed: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Callable[[str, Dict[str, Any]], Dict[str, Any]]]:
     """Build bounded read-only tool schemas and a security-pinned `tool_executor` for direct CAD loops.
 
     Exposes `slice_cross_sections`, `raycast_surface_profile`, and `symmetry_audit` for all adapters,
     plus `solidcraft_describe_command` and `solidcraft_eval_draft` when `cad_adapter == "solidcraft"`.
-    Pins `mesh_path` strictly to `canonical_mesh_path`, blocks path traversal outside `work_dir`,
+    Optionally exposes `active_vision_status`, `capture_active_closeup`, and `overlay_cad_on_closeup`
+    ONLY when `ORBITSCAN_ALLOW_AI_RIG_CONTROL=1`, `active_vision_armed=True`, and `active_vision_session_id`
+    is valid. Pins `mesh_path`, `session_id`, and Active Vision file paths strictly inside `work_dir`,
     validates unknown tool names, and caps every serialized tool result to <= 16 KB.
     """
     mesh_p = Path(canonical_mesh_path)
@@ -1215,6 +1378,22 @@ def build_direct_cad_tool_bundle(
     specs: List[Dict[str, Any]] = [dict(s) for s in _GEOMETRY_TOOL_SPECS]
     if adapter_norm == "solidcraft":
         specs.extend(dict(s) for s in _SOLIDCRAFT_TOOL_SPECS)
+
+    pinned_av_session_id: Optional[str] = None
+    if (
+        active_vision_armed is True
+        and os.environ.get("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "").strip() == "1"
+        and isinstance(active_vision_session_id, str)
+    ):
+        from backend import mcp_mesh_tools as _av_mcp_tools
+
+        try:
+            pinned_av_session_id = _av_mcp_tools._validate_active_vision_session_id(active_vision_session_id)
+        except ValueError:
+            pinned_av_session_id = None
+        if pinned_av_session_id is not None:
+            specs.extend(dict(s) for s in _ACTIVE_VISION_DIRECT_TOOL_SPECS)
+
     allowed_names = frozenset(s["name"] for s in specs)
 
     def _tool_executor(tool_name: str, raw_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1380,6 +1559,100 @@ def build_direct_cad_tool_bundle(
                                 draft_path.unlink()
                         except OSError:
                             pass
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "active_vision_status" and pinned_av_session_id is not None:
+                from backend import mcp_mesh_tools
+
+                # Strictly pin session_id to server-provided active_vision_session_id (ignore any LLM arg)
+                res = mcp_mesh_tools.active_vision_status(pinned_av_session_id)
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "capture_active_closeup" and pinned_av_session_id is not None:
+                from backend import mcp_mesh_tools
+
+                # Strictly pin session_id AND purpose='cad_inspect' (ignore any LLM arg so the CAD loop
+                # cannot pass 'mesh_nbv' to mutate scans/{sid}/frames/ or double its shot cap).
+                # Forward zoom_factor and torch untouched so None lets AV-2 apply AV-1 framing/torch defaults.
+                res = mcp_mesh_tools.capture_active_closeup(
+                    pinned_av_session_id,
+                    turntable_deg=args.get("turntable_deg"),
+                    arm_deg=args.get("arm_deg"),
+                    target_xyz_mm=args.get("target_xyz_mm"),
+                    normal_xyz=args.get("normal_xyz"),
+                    feature_span_mm=args.get("feature_span_mm"),
+                    zoom_factor=args.get("zoom_factor"),
+                    torch=args.get("torch"),
+                    led_mask=0 if args.get("led_mask") is None else args["led_mask"],
+                    focus_mode="auto" if args.get("focus_mode") is None else args["focus_mode"],
+                    focus_position=args.get("focus_position"),
+                    ev_bias=0.0 if args.get("ev_bias") is None else args["ev_bias"],
+                    purpose="cad_inspect",
+                )
+                capped, _ = _cap_tool_result(res)
+                return capped
+
+            if name == "overlay_cad_on_closeup" and pinned_av_session_id is not None:
+                from backend import mcp_mesh_tools
+
+                pinned_cad = _pin_tool_path_in_work_dir(
+                    args.get("cad_mesh_path"),
+                    work_dir_resolved,
+                    work_dir_raw=work_p,
+                    field_name="cad_mesh_path",
+                    must_exist=True,
+                )
+                pinned_photo = _pin_tool_path_in_work_dir(
+                    args.get("photo_path"),
+                    work_dir_resolved,
+                    work_dir_raw=work_p,
+                    field_name="photo_path",
+                    must_exist=True,
+                )
+                pinned_out = _pin_tool_path_in_work_dir(
+                    args.get("out_png_path"),
+                    work_dir_resolved,
+                    work_dir_raw=work_p,
+                    field_name="out_png_path",
+                    must_exist=False,
+                )
+                pinned_cal: Optional[str] = None
+                if args.get("rig_calibration_path") is not None and str(args.get("rig_calibration_path")).strip():
+                    pinned_cal = str(
+                        _pin_tool_path_in_work_dir(
+                            args.get("rig_calibration_path"),
+                            work_dir_resolved,
+                            work_dir_raw=work_p,
+                            field_name="rig_calibration_path",
+                            must_exist=True,
+                        )
+                    )
+                pinned_tf: Optional[str] = None
+                if (
+                    args.get("canonical_transform_path") is not None
+                    and str(args.get("canonical_transform_path")).strip()
+                ):
+                    pinned_tf = str(
+                        _pin_tool_path_in_work_dir(
+                            args.get("canonical_transform_path"),
+                            work_dir_resolved,
+                            work_dir_raw=work_p,
+                            field_name="canonical_transform_path",
+                            must_exist=True,
+                        )
+                    )
+                res = mcp_mesh_tools.overlay_cad_on_closeup(
+                    str(pinned_cad),
+                    str(pinned_photo),
+                    str(pinned_out),
+                    turntable_deg=args.get("turntable_deg"),
+                    arm_deg=args.get("arm_deg"),
+                    zoom_factor=1.0 if args.get("zoom_factor") is None else args["zoom_factor"],
+                    rig_calibration_path=pinned_cal,
+                    canonical_transform_path=pinned_tf,
+                )
                 capped, _ = _cap_tool_result(res)
                 return capped
 
