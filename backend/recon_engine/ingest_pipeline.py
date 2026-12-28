@@ -84,6 +84,7 @@ def stage_frame_for_recon(
     max_dim: int = 0,
     enhance_low_light: bool = False,
     enhance_shadows: bool = False,
+    strip_apple_makernote: bool = False,
     frame_maybe_dim: bool = False,
     stage_depth_sidecars: bool = True,
     overwrite: bool = False,
@@ -100,12 +101,14 @@ def stage_frame_for_recon(
     stage_dir.mkdir(parents=True, exist_ok=True)
 
     valid_lens_profile = lens_profile if is_lens_profile_physically_valid(lens_profile) else None
-    stage_sig = {
+    stage_sig: Dict[str, Any] = {
         "max_dim": max(0, int(max_dim or 0)),
         "has_lens": bool(valid_lens_profile),
         "enhance_low_light": bool(enhance_low_light),
         "enhance_shadows": bool(enhance_shadows),
     }
+    if strip_apple_makernote:
+        stage_sig["strip_apple_makernote"] = True
     raw_sig = stage_dir / ".stage_sig.json"
     if raw_sig.is_symlink():
         raw_sig.unlink(missing_ok=True)
@@ -127,10 +130,12 @@ def stage_frame_for_recon(
             tmp_sig.write_text(json.dumps(stage_sig, sort_keys=True), encoding="utf-8")
             os.replace(tmp_sig, sig_path)
 
+    needs_clean_heic_strip = bool(strip_apple_makernote and src_path.suffix.lower() in (".heic", ".heif"))
     needs_fused_pixel_pass = (
         bool(valid_lens_profile)
         or bool(enhance_low_light and frame_maybe_dim)
         or bool(enhance_shadows)
+        or needs_clean_heic_strip
     )
     dst_name = f"{src_path.stem}.jpg" if needs_fused_pixel_pass else src_path.name
     dst_path = ensure_within_dir(stage_dir, stage_dir / dst_name)
@@ -160,6 +165,7 @@ def stage_frame_for_recon(
             max_dim=max(0, int(max_dim or 0)),
             enhance_low_light=bool(enhance_low_light and frame_maybe_dim),
             enhance_shadows=bool(enhance_shadows),
+            force_clean_jpeg=needs_clean_heic_strip,
         )
         if info.get("written") is False:
             orig_dst = ensure_within_dir(stage_dir, stage_dir / src_path.name)

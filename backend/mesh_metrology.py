@@ -2089,20 +2089,22 @@ def calibrate_and_export_mesh(
                                 src_xy.append([x_min + c2d[k, 0] * upp, y_max - c2d[k, 1] * upp])
                                 dst_xy.append([m_spec["corners_mm"][k][0], m_spec["corners_mm"][k][1]])
                         ortho_ref_meta["ortho_markers_found"] = matched_o
-                        if matched_o >= 6:
+                        if matched_o >= 4:
                             o_scale, o_R, o_t, o_rms, o_max = solve_umeyama_2d(
                                 np.asarray(src_xy, dtype=np.float64),
                                 np.asarray(dst_xy, dtype=np.float64),
                             )
+                            max_o_rms = 1.2 if matched_o >= 6 else 0.8
                             ortho_ref_meta["ortho_scale_correction"] = round(float(o_scale), 6)
                             ortho_ref_meta["ortho_rms_mm"] = round(float(o_rms), 4)
                             ortho_ref_meta["ortho_max_mm"] = round(float(o_max), 4)
+                            ortho_ref_meta["ortho_rms_gate_mm"] = max_o_rms
                             if (
                                 manual_scale_override is None
                                 and math.isfinite(o_scale)
                                 and 0.90 <= o_scale <= 1.10
                                 and math.isfinite(o_rms)
-                                and o_rms <= 1.2
+                                and o_rms <= max_o_rms
                             ):
                                 verts_mm[:, :2] = (o_scale * (verts_mm[:, :2] @ o_R.T)) + o_t
                                 verts_mm[:, 2] *= o_scale
@@ -2398,19 +2400,21 @@ def calibrate_and_export_mesh(
             part_mesh.vertices[:, 2] -= min_z
 
         # H6: Close open mat-resting base into a watertight solid while preserving calibrated geometry
+        # and refusing flat-slab bridging across hollow open arches between separate contact ears.
+        closure_info: Dict[str, Any] = {"closure_method": "already_watertight" if part_mesh.is_watertight else "open"}
         try:
             trimesh.repair.fix_normals(part_mesh)
             if not part_mesh.is_watertight:
                 from backend.cad_cleanup import close_mesh_watertight
 
-                closed_part, _ = close_mesh_watertight(part_mesh, taubin_iterations=0)
+                closed_part, closure_info = close_mesh_watertight(part_mesh, taubin_iterations=0)
                 if closed_part is not None and len(closed_part.faces) >= 4:
                     part_mesh = closed_part
                     min_z2 = float(part_mesh.vertices[:, 2].min())
                     part_mesh.vertices[:, 2] -= min_z2
         except Exception:
             try:
-                if not part_mesh.is_watertight:
+                if not part_mesh.is_watertight and closure_info.get("closure_method") != "skipped_arch_bridge":
                     trimesh.repair.fill_holes(part_mesh)
             except Exception:
                 pass

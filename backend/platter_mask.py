@@ -65,6 +65,161 @@ def _is_valid_joint_distortion(K: np.ndarray, dist: np.ndarray, f0: float) -> bo
     return abs(k1) <= 1.0 and abs(k2) <= 2.0 and abs(k3) <= 2.0
 
 
+def _rot_z_deg(deg: float) -> np.ndarray:
+    rad = math.radians(float(deg))
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def _extract_rig_angles(frame: Dict[str, Any]) -> Optional[Tuple[float, float]]:
+    """Extract finite `(arm_deg, tt_deg)` from a frame's `rig_pose` dict, if available."""
+    rp = frame.get("rig_pose")
+    if not isinstance(rp, dict):
+        return None
+    raw_arm = rp.get("arm_deg")
+    if raw_arm is None:
+        raw_arm = rp.get("elevation_deg")
+    raw_tt = rp.get("turntable_deg")
+    if raw_tt is None:
+        raw_tt = rp.get("angle_deg")
+    if isinstance(raw_arm, bool) or isinstance(raw_tt, bool):
+        return None
+    if raw_arm is None or raw_tt is None:
+        return None
+    try:
+        arm_f = float(raw_arm)
+        tt_f = float(raw_tt)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(arm_f) and math.isfinite(tt_f)):
+        return None
+    return arm_f, tt_f
+
+
+def _fill_missing_ring_poses_by_turntable_orbit(
+    selected_frames: Sequence[Dict[str, Any]],
+    poses_by_filename: Dict[str, Dict[str, Any]],
+    K_joint: np.ndarray,
+    dist_vec: np.ndarray,
+    img_size: Tuple[int, int],
+    mat_layout: str,
+    *,
+    max_pos_med_err_mm: float = 8.0,
+    max_rot_med_err_deg: float = 3.0,
+) -> int:
+    """Fill `<3`-marker frames on a turntable ring by circular Z-orbit fitting from `>= 3` solved peers.
+
+    Tests both turntable rotation signs (`+1`, `-1`), projects the canonical camera frame at `tt = 0°`
+    via median position and SVD-orthogonalized mean rotation, and fails closed if residuals exceed
+    `max_pos_med_err_mm` or `max_rot_med_err_deg` (e.g. turntable slip).
+    """
+    rings: Dict[float, List[Tuple[str, float]]] = {}
+    for f in selected_frames:
+        if not isinstance(f, dict):
+            continue
+        fname = str(f.get("filename") or "").strip()
+        if not fname or "/" in fname or "\\" in fname or fname in (".", ".."):
+            continue
+        ang = _extract_rig_angles(f)
+        if ang is None:
+            continue
+        arm_deg, tt_deg = ang
+        rings.setdefault(round(arm_deg, 1), []).append((fname, tt_deg))
+
+    filled = 0
+    K_list = np.asarray(K_joint, dtype=np.float64).tolist()
+    dist_list = np.asarray(dist_vec, dtype=np.float64).reshape(-1).tolist()
+    size_list = [int(img_size[0]), int(img_size[1])]
+
+    for entries in rings.values():
+        solved: List[Tuple[float, np.ndarray, np.ndarray]] = []
+        missing: List[Tuple[str, float]] = []
+        for fname, tt_deg in entries:
+            pose = poses_by_filename.get(fname)
+            if isinstance(pose, dict) and pose.get("pose_valid") and pose.get("T_mat_to_cam") is not None:
+                T_arr = np.asarray(pose["T_mat_to_cam"], dtype=np.float64)
+                if T_arr.shape == (4, 4) and np.all(np.isfinite(T_arr)):
+                    R_i = T_arr[:3, :3]
+                    t_i = T_arr[:3, 3]
+                    cam_i = (-R_i.T @ t_i).reshape(3)
+                    if np.all(np.isfinite(cam_i)):
+                        solved.append((tt_deg, R_i, cam_i))
+                        continue
+            missing.append((fname, tt_deg))
+
+        if len(solved) < 3 or not missing:
+            continue
+
+        best: Optional[Tuple[float, float, float, np.ndarray, np.ndarray]] = None
+        for sign in (1.0, -1.0):
+            cam0_samples = np.vstack([_rot_z_deg(-sign * tt_i) @ cam_i for tt_i, _, cam_i in solved])
+            cam0 = np.median(cam0_samples, axis=0)
+            R0_sum = np.zeros((3, 3), dtype=np.float64)
+            for tt_i, R_i, _ in solved:
+                R0_sum += R_i @ _rot_z_deg(sign * tt_i)
+            u, _, vt = np.linalg.svd(R0_sum / float(len(solved)))
+            R0 = u @ vt
+            if float(np.linalg.det(R0)) < 0.0:
+                u[:, -1] *= -1.0
+                R0 = u @ vt
+
+            pos_errs: List[float] = []
+            rot_errs: List[float] = []
+            for tt_i, R_i, cam_i in solved:
+                pred_cam = _rot_z_deg(sign * tt_i) @ cam0
+                pred_R = R0 @ _rot_z_deg(-sign * tt_i)
+                pos_errs.append(float(np.linalg.norm(pred_cam - cam_i)))
+                cos_ang = max(-1.0, min(1.0, (float(np.trace(pred_R.T @ R_i)) - 1.0) * 0.5))
+                rot_errs.append(math.degrees(math.acos(cos_ang)))
+            pos_med = float(np.median(pos_errs))
+            rot_med = float(np.median(rot_errs))
+            if best is None or (pos_med, rot_med) < (best[1], best[2]):
+                best = (sign, pos_med, rot_med, R0, cam0)
+
+        if best is None:
+            continue
+        s_best, pos_med_err_mm, rot_med_err_deg, R0, cam0 = best
+        if (
+            not (math.isfinite(pos_med_err_mm) and math.isfinite(rot_med_err_deg))
+            or pos_med_err_mm > float(max_pos_med_err_mm)
+            or rot_med_err_deg > float(max_rot_med_err_deg)
+        ):
+            continue
+
+        for fname_j, tt_j in missing:
+            R_j = R0 @ _rot_z_deg(-s_best * tt_j)
+            cam_pos_j = (_rot_z_deg(s_best * tt_j) @ cam0).reshape(3)
+            if not np.all(np.isfinite(cam_pos_j)) or float(cam_pos_j[2]) <= 5.0:
+                continue
+            t_j = (-R_j @ cam_pos_j).reshape(3)
+            T_j = np.eye(4, dtype=np.float64)
+            T_j[:3, :3] = R_j
+            T_j[:3, 3] = t_j
+            dist_mm = float(np.linalg.norm(cam_pos_j))
+            horiz = math.hypot(float(cam_pos_j[0]), float(cam_pos_j[1]))
+            poses_by_filename[fname_j] = {
+                "detected_markers": 0,
+                "marker_ids": [],
+                "pose_valid": True,
+                "pose_source": "turntable_orbit_fill",
+                "orbit_pos_med_mm": round(pos_med_err_mm, 3),
+                "orbit_rot_med_deg": round(rot_med_err_deg, 3),
+                "camera_pos_mm": [round(float(v), 3) for v in cam_pos_j],
+                "camera_center_mm": [float(v) for v in cam_pos_j],
+                "distance_mm": round(dist_mm, 2),
+                "azimuth_deg": round(float((math.degrees(math.atan2(float(cam_pos_j[1]), float(cam_pos_j[0]))) + 360.0) % 360.0), 2),
+                "elevation_deg": round(float(math.degrees(math.atan2(float(cam_pos_j[2]), max(1e-6, horiz)))), 2),
+                "T_mat_to_cam": T_j.tolist(),
+                "K": K_list,
+                "dist_coeffs": dist_list,
+                "image_size": size_list,
+                "mat_layout": mat_layout,
+            }
+            filled += 1
+
+    return filled
+
+
 def solve_session_joint_aruco_poses(
     selected_frames: Sequence[Dict[str, Any]],
     frames_dir: Path,
@@ -280,6 +435,15 @@ def solve_session_joint_aruco_poses(
     if len(poses_by_filename) < 6:
         return {"ok": False, "reason": f"only_{len(poses_by_filename)}_refined_poses", "poses_by_filename": {}}
 
+    orbit_filled_count = _fill_missing_ring_poses_by_turntable_orbit(
+        selected_frames,
+        poses_by_filename,
+        K_joint,
+        dist_vec,
+        img_size,
+        eff_layout_name,
+    )
+
     return {
         "ok": True,
         "poses_by_filename": poses_by_filename,
@@ -289,6 +453,7 @@ def solve_session_joint_aruco_poses(
         "joint_rms_px": round(float(rms), 4),
         "median_reproj_px": round(float(np.median(per_frame_errs)), 4),
         "frames_used": len(poses_by_filename),
+        "orbit_filled_frames": int(orbit_filled_count),
         "total_corners": int(total_corners),
         "mat_layout": eff_layout_name,
         "marker_ids": sorted(set(all_ids)),
