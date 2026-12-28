@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypatching
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -143,13 +144,29 @@ def _safe_write_json_in_dir(anchor_dir: Path, filename: str, payload: Dict[str, 
     if raw_target.is_symlink():
         raise ValueError(f"Refusing to write JSON through symlink '{filename}'")
     safe_target = ensure_within_dir(anchor_dir, raw_target)
-    raw_tmp = anchor_dir / f".{filename}.{os.getpid()}.tmp"
+    raw_tmp = anchor_dir / f".{filename}.{os.getpid()}.{threading.get_ident()}.tmp"
     if raw_tmp.is_symlink():
         raw_tmp.unlink()
     safe_tmp = ensure_within_dir(anchor_dir, raw_tmp)
     safe_tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(safe_tmp, safe_target)
     return safe_target
+
+
+def _resolve_contained_reproject_png(job_dir: Path, raw_rp: Any) -> Optional[Path]:
+    """Validate that a returned photo-reprojection PNG stays strictly inside `job_dir` without symlinks."""
+    if not raw_rp:
+        return None
+    rp = Path(raw_rp)
+    if rp.is_symlink():
+        return None
+    try:
+        safe_rp = ensure_within_dir(job_dir, rp)
+    except ValueError:
+        return None
+    if safe_rp.is_file() and not safe_rp.is_symlink() and safe_rp.stat().st_size > 0:
+        return safe_rp
+    return None
 
 
 def _call_with_aliased_kwargs(
@@ -161,14 +178,21 @@ def _call_with_aliased_kwargs(
     """Invoke `fn(*args, ...)` passing canonical kwargs when `**kwargs` exists, or matched alias names."""
     try:
         params = inspect.signature(fn).parameters
+        positional_names = [
+            name
+            for name, p in params.items()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        bound_positional = set(positional_names[: len(args)])
         has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         if has_var_kw:
-            return fn(*args, **canonical_kwargs)
+            safe_canon = {k: v for k, v in canonical_kwargs.items() if k not in bound_positional}
+            return fn(*args, **safe_canon)
         merged: Dict[str, Any] = {}
         if alias_kwargs:
             merged.update(alias_kwargs)
         merged.update(canonical_kwargs)
-        filtered = {k: v for k, v in merged.items() if k in params}
+        filtered = {k: v for k, v in merged.items() if k in params and k not in bound_positional}
         return fn(*args, **filtered)
     except (TypeError, ValueError):
         return fn(*args, **canonical_kwargs)
@@ -289,20 +313,18 @@ def _maybe_reproject_cad_on_photos(
         safe_json = ensure_within_dir(safe_work, raw_json)
         res = _call_with_aliased_kwargs(
             fn,
-            (cad_stl, sdir),
+            (cad_stl, safe_png),
             canonical_kwargs={
+                "session_dir": sdir,
                 "canonical_transform_4x4": canonical_xform,
-                "out_png": safe_png,
                 "out_json": safe_json,
             },
             alias_kwargs={
-                "session_dir": sdir,
                 "sdir": sdir,
                 "canonical_xform": canonical_xform,
                 "transform_4x4": canonical_xform,
                 "job_dir": job_dir,
                 "work_dir": safe_work,
-                "output_png": safe_png,
                 "output_json": safe_json,
             },
         )
@@ -1697,16 +1719,14 @@ async def _finalize_rebuilt_cad_job(
         )
         if isinstance(fin_reproj, dict):
             job["photo_reproject"] = fin_reproj
-            raw_rp = fin_reproj.get("out_png")
-            if raw_rp:
-                rp = Path(raw_rp)
-                if rp.is_file() and not rp.is_symlink() and rp.stat().st_size > 0:
-                    if not any(a.get("name") == rp.name for a in job.get("artifacts", [])):
-                        job.setdefault("artifacts", []).append({
-                            "name": rp.name,
-                            "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{rp.name}",
-                        })
-                    job["log"].append(f"Generated calibrated photo reprojection overlay ({rp.name}).")
+            safe_rp = _resolve_contained_reproject_png(job_dir, fin_reproj.get("out_png"))
+            if safe_rp is not None:
+                if not any(a.get("name") == safe_rp.name for a in job.get("artifacts", [])):
+                    job.setdefault("artifacts", []).append({
+                        "name": safe_rp.name,
+                        "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{safe_rp.name}",
+                    })
+                job["log"].append(f"Generated calibrated photo reprojection overlay ({safe_rp.name}).")
 
     preflight_gate = await asyncio.to_thread(
         _maybe_evaluate_meshkit_promotion_gate,
@@ -3924,16 +3944,14 @@ async def _run_cad_agent_job(
             )
             if isinstance(reproj_res, dict):
                 job["photo_reproject"] = reproj_res
-                raw_rp = reproj_res.get("out_png")
-                if raw_rp:
-                    rp = Path(raw_rp)
-                    if rp.is_file() and not rp.is_symlink() and rp.stat().st_size > 0:
-                        vlm_reproject_png = rp
-                        if not any(a.get("name") == rp.name for a in job.get("artifacts", [])):
-                            job["artifacts"].append({
-                                "name": rp.name,
-                                "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{rp.name}",
-                            })
+                safe_rp = _resolve_contained_reproject_png(job_dir, reproj_res.get("out_png"))
+                if safe_rp is not None:
+                    vlm_reproject_png = safe_rp
+                    if not any(a.get("name") == safe_rp.name for a in job.get("artifacts", [])):
+                        job["artifacts"].append({
+                            "name": safe_rp.name,
+                            "url": f"/api/cad-agent/jobs/{job_id}/artifacts/{safe_rp.name}",
+                        })
         vlm_res = await _maybe_run_isolated_vlm_review(
             job_dir=job_dir,
             rebuilt_stl=rebuilt_stl,
@@ -4028,11 +4046,9 @@ async def _run_cad_agent_job(
                         )
                         if isinstance(reproj_res2, dict):
                             job["photo_reproject"] = reproj_res2
-                            raw_rp2 = reproj_res2.get("out_png")
-                            if raw_rp2:
-                                rp2 = Path(raw_rp2)
-                                if rp2.is_file() and not rp2.is_symlink() and rp2.stat().st_size > 0:
-                                    vlm_reproject_png2 = rp2
+                            vlm_reproject_png2 = _resolve_contained_reproject_png(
+                                job_dir, reproj_res2.get("out_png")
+                            )
                     vlm_res2 = await _maybe_run_isolated_vlm_review(
                         job_dir=job_dir,
                         rebuilt_stl=rebuilt_stl,

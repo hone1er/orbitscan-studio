@@ -211,22 +211,53 @@ def test_cw1_cw2_lazy_wrappers_degrade_gracefully_and_wire_when_present(
     assert saved_bundle["primitives"]["planar_fraction"] == pytest.approx(0.84)
     assert saved_bundle["scan_confidence"]["low_confidence_zones"][0]["reason"] == "dark_concave_interior"
 
-    # C) Mock CW-2 photo_reproject + symlink guard
+    # C) Mock CW-2 photo_reproject (exact CW-2 signature!) + symlink guard
     fake_cw2 = types.ModuleType("meshkit.photo_reproject")
+    cw2_seen: Dict[str, Any] = {}
 
-    def fake_reproject(cad_stl, session_dir, *, canonical_transform_4x4=None, out_png=None, out_json=None):
+    def fake_reproject(
+        cad_mesh_path,
+        out_png,
+        *,
+        session_dir=None,
+        canonical_transform_4x4=None,
+        max_views=6,
+        crease_angle_deg=28.0,
+        out_json=None,
+    ):
+        cw2_seen.update({
+            "cad_mesh_path": Path(cad_mesh_path),
+            "out_png": Path(out_png),
+            "session_dir": Path(session_dir) if session_dir is not None else None,
+            "canonical_transform_4x4": canonical_transform_4x4,
+            "out_json": Path(out_json) if out_json is not None else None,
+        })
         Image.new("RGB", (64, 48), (20, 180, 90)).save(out_png, format="PNG")
         return {"views_reprojected": 4, "mean_silhouette_iou": 0.94}
 
     fake_cw2.reproject_cad_on_photos = fake_reproject  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "meshkit.photo_reproject", fake_cw2)
 
-    reproj = runners._maybe_reproject_cad_on_photos(raw_stl, sdir, None, job_dir)
+    ident_4x4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    reproj = runners._maybe_reproject_cad_on_photos(raw_stl, sdir, ident_4x4, job_dir)
     assert reproj is not None
     assert reproj["mean_silhouette_iou"] == pytest.approx(0.94)
+    assert cw2_seen["cad_mesh_path"] == raw_stl
+    assert cw2_seen["out_png"] == (job_dir / "cad_photo_reproject.png").resolve()
+    assert cw2_seen["session_dir"] == sdir
+    assert cw2_seen["canonical_transform_4x4"] == ident_4x4
+    assert cw2_seen["out_json"] == (job_dir / "work" / "photo_reproject.json").resolve()
     assert Path(reproj["out_png"]) == (job_dir / "cad_photo_reproject.png").resolve()
     assert (job_dir / "cad_photo_reproject.png").is_file()
     assert (job_dir / "work" / "photo_reproject.json").is_file()
+
+    # Escaping out_png returned by callee must be rejected by containment check
+    outside_escape_png = tmp_path / "escape.png"
+    Image.new("RGB", (16, 16), (255, 0, 0)).save(outside_escape_png, format="PNG")
+    assert runners._resolve_contained_reproject_png(job_dir, outside_escape_png) is None
+    assert runners._resolve_contained_reproject_png(job_dir, job_dir / "cad_photo_reproject.png") == (
+        job_dir / "cad_photo_reproject.png"
+    ).resolve()
 
     # Symlinked cad_photo_reproject.png must be rejected (returns None)
     (job_dir / "cad_photo_reproject.png").unlink()
@@ -403,7 +434,16 @@ def test_reprojection_first_vlm_wiring_and_key_photo_attachments(
 
     fake_cw2 = types.ModuleType("meshkit.photo_reproject")
 
-    def fake_reproj(cad_stl, session_dir, *, canonical_transform_4x4=None, out_png=None, out_json=None):
+    def fake_reproj(
+        cad_mesh_path,
+        out_png,
+        *,
+        session_dir=None,
+        canonical_transform_4x4=None,
+        max_views=6,
+        crease_angle_deg=28.0,
+        out_json=None,
+    ):
         Image.new("RGB", (64, 48), (10, 200, 120)).save(out_png, format="PNG")
         return {"mean_silhouette_iou": 0.93, "views": 4}
 

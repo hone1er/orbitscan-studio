@@ -10,7 +10,9 @@ workshop. When the user turns them on, 4 to 16 photos from different sides and h
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
+import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -1006,7 +1008,16 @@ def export_key_scan_photos(
         if max(img.size) > eff_max_dim:
             img.thumbnail((eff_max_dim, eff_max_dim), Image.Resampling.LANCZOS)
         # Fresh RGB PIL image saved without exif= strips GPS/camera EXIF metadata completely.
-        img.save(safe_dst, format="JPEG", quality=92, optimize=True)
+        raw_tmp = out_dir_p / f".{fname}.{os.getpid()}.{threading.get_ident()}.tmp"
+        if raw_tmp.is_symlink():
+            raw_tmp.unlink()
+        safe_tmp = ensure_within_dir(safe_out_dir, raw_tmp)
+        try:
+            img.save(safe_tmp, format="JPEG", quality=92, optimize=True)
+            os.replace(safe_tmp, safe_dst)
+        except Exception:
+            safe_tmp.unlink(missing_ok=True)
+            raise
 
         exported.append({
             "index": out_idx,
