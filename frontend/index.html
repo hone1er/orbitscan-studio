@@ -2240,6 +2240,49 @@
                 <input type="checkbox" id="chkAutoRecon" checked style="width:auto;" />
                 Auto-build calibrated STL when done
               </label>
+              <div id="autopilotCard" class="panel-sub" style="padding:10px 11px;gap:7px;flex-direction:column;border-radius:10px;">
+                <div class="row-auto" style="justify-content:space-between;align-items:center;gap:6px;">
+                  <label style="display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;cursor:pointer;margin:0;flex:1;">
+                    <input type="checkbox" id="chkAutopilotEnabled" style="width:auto;" />
+                    <span>Zero-Touch Autopilot</span>
+                  </label>
+                  <span id="autopilotBadge" class="badge b-muted">Off</span>
+                </div>
+                <div style="font-size:10.5px;color:var(--muted);line-height:1.35;">
+                  Scan → Mesh → AI Infill → Clean → AI CAD → ping only when ready.
+                </div>
+                <div id="autopilotOptions" style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border);padding-top:7px;" hidden>
+                  <div class="row-auto" style="justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                    <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;margin:0;">
+                      <input type="checkbox" id="chkAutopilotNbv" style="width:auto;" />
+                      <span>AI Mesh Infill (NBV)</span>
+                    </label>
+                    <select id="autopilotNbvViews" aria-label="Max AI infill views" style="width:78px;padding:3px 6px;font-size:11px;">
+                      <option value="4">4 shots</option>
+                      <option value="6" selected>6 shots</option>
+                      <option value="8">8 shots</option>
+                      <option value="12">12 shots</option>
+                    </select>
+                  </div>
+                  <div class="row-auto" style="justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                    <span id="autopilotNbvHint" style="font-size:10.5px;color:var(--muted);flex:1;"></span>
+                    <button type="button" id="btnAutopilotArmRig" class="sm ghost" style="padding:2px 8px;font-size:10.5px;" hidden>Arm Rig</button>
+                  </div>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;margin:0;">
+                    <input type="checkbox" id="chkAutopilotClean" checked style="width:auto;" />
+                    <span>Clean mesh before CAD</span>
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;margin:0;">
+                    <input type="checkbox" id="chkAutopilotCad" checked style="width:auto;" />
+                    <span>Auto-run AI Mesh → CAD</span>
+                  </label>
+                  <div id="autopilotCadHint" style="font-size:10.5px;color:var(--muted);" hidden></div>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;margin:0;">
+                    <input type="checkbox" id="chkAutopilotQuiet" checked style="width:auto;" />
+                    <span>Quiet until final part is ready</span>
+                  </label>
+                </div>
+              </div>
               <label id="continuousSweepRow" style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;cursor:pointer;">
                 <span style="display:flex;align-items:center;gap:8px;">
                   <input type="checkbox" id="chkContinuousSweep" data-testid="continuous-sweep-toggle" disabled style="width:auto;" />
@@ -2459,6 +2502,19 @@
             </div>
             <button type="button" id="btnScanBarToExt" class="sm ghost">🚀 Send to Extensions</button>
           </div>
+        </div>
+
+        <!-- Zero-Touch Autopilot Live Pipeline Strip -->
+        <div id="autopilotStatusBanner" class="flip-pass-active-banner" role="status" aria-live="polite" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="row-auto" style="gap:8px;">
+              <span id="autopilotStageBadge" class="badge b-a">Autopilot</span>
+              <strong id="autopilotStatusHeadline" style="font-size:13px;color:var(--text);">Zero-Touch Autopilot</strong>
+            </div>
+            <button type="button" id="btnAutopilotOpenCad" class="sm emerald" hidden>Open in CAD Workspace</button>
+          </div>
+          <div id="autopilotStatusMessage" style="font-size:12px;color:#cbd5e1;line-height:1.4;"></div>
+          <div id="autopilotStepPills" class="flip-reasons-row"></div>
         </div>
 
         <!-- Auto-Flip Advisory Banner (shown when geometry suggests flipping for sub-1 mm underside accuracy) -->

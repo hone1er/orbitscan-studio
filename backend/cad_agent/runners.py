@@ -1770,6 +1770,66 @@ async def _poll_t3_thread_live(
     raise RuntimeError(f"T3 Code thread {thread_id} timed out after {timeout_s}s.")
 
 
+async def _notify_cad_job_outcome(
+    job: Dict[str, Any],
+    event_type: str,
+    title: str,
+    body: str,
+) -> None:
+    """Fire a deduplicated notification on terminal CAD job outcomes without breaking the job."""
+    try:
+        from backend import notifier
+
+        job_id = str(job.get("id") or "")
+        await notifier.notify_event(
+            event_type,
+            job_id,
+            title,
+            body,
+            dedupe_key=f"cad:{job_id}:{event_type}",
+        )
+    except Exception:
+        pass
+
+
+def _sync_autopilot_cad_outcome(
+    sdir: Path,
+    job: Dict[str, Any],
+    *,
+    stage: str,
+    message: str,
+) -> None:
+    """Persist Autopilot status updates on session.json when a CAD job triggered by Autopilot finishes."""
+    if not job.get("triggered_by_autopilot"):
+        return
+    meta_path = sdir / "session.json"
+    if sdir.is_symlink() or meta_path.is_symlink() or not meta_path.is_file():
+        return
+    try:
+        sdata = json.loads(meta_path.read_text(encoding="utf-8"))
+        now_iso = _now_iso()
+        ap_res = sdata.get("autopilot_result")
+        if isinstance(ap_res, dict):
+            ap_res["stage"] = stage
+            ap_res["cad_job_status"] = str(job.get("status") or "")
+            ap_res["cad_job_id"] = str(job.get("id") or "")
+            ap_res["message"] = message
+            ap_res["updated_at"] = now_iso
+        sdata["autopilot_state"] = {
+            "stage": stage,
+            "message": message,
+            "cad_job_id": str(job.get("id") or ""),
+            "cad_job_status": str(job.get("status") or ""),
+            "updated_at": now_iso,
+        }
+        tmp_meta = meta_path.parent / f".session.json.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
+        if not tmp_meta.is_symlink():
+            tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
+            os.replace(tmp_meta, meta_path)
+    except Exception:
+        pass
+
+
 async def _finalize_rebuilt_cad_job(
     *,
     job: Dict[str, Any],
@@ -2108,6 +2168,26 @@ async def _finalize_rebuilt_cad_job(
             f"P95={deviation['p95_mm']} mm, Max={deviation['max_mm']} mm. Rebuilt CAD kept in job artifacts for inspection and NOT promoted."
         )
     _save_job_state(job_dir, job)
+    if passed_qa:
+        msg_ok = (
+            f"Grade {grade_upper} · CAD→Scan med {deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm · "
+            f"Printable={cad_qa['printable']} · Review={review_verdict}"
+        )
+        _sync_autopilot_cad_outcome(sdir, job, stage="ready_for_inspection", message=msg_ok)
+        await _notify_cad_job_outcome(
+            job,
+            "cad_ready",
+            f"OrbitScan CAD Ready for Inspection: {part_name}",
+            msg_ok,
+        )
+    else:
+        _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message=fail_reason)
+        await _notify_cad_job_outcome(
+            job,
+            "cad_failed",
+            f"OrbitScan CAD Needs Inspection: {part_name}",
+            fail_reason,
+        )
 
 
 async def _invoke_ai_with_usage(
@@ -2216,6 +2296,18 @@ async def _handle_usage_limit_or_auto_fallback(
                 f"Auto-fallback not used ({reject_reason}); pausing cleanly for manual model switch."
             )
         _pause_job_for_usage_limit(job, job_dir, job_id, exc, stashed_stl=stashed_stl)
+        _sync_autopilot_cad_outcome(
+            sdir,
+            job,
+            stage="needs_attention",
+            message=str(job.get("pause_reason") or "Usage limit reached — paused for model switch."),
+        )
+        await _notify_cad_job_outcome(
+            job,
+            "need_help",
+            f"OrbitScan CAD Needs Input: {job.get('part_name') or scan_id}",
+            str(job.get("pause_reason") or "AI usage limit reached; resume with another model."),
+        )
         return
 
     new_provider = str(target["provider"])
@@ -3307,6 +3399,18 @@ async def _run_cad_agent_job(
                 f"`claim_cad_job('{job_id}')` and `submit_cad_result('{job_id}', stl_path=...)`."
             )
             _save_job_state(job_dir, job)
+            _sync_autopilot_cad_outcome(
+                sdir,
+                job,
+                stage="needs_attention",
+                message=str(job.get("handoff_detail") or "CAD job needs manual handoff or action."),
+            )
+            await _notify_cad_job_outcome(
+                job,
+                "need_help",
+                f"OrbitScan CAD Needs Input: {part_name}",
+                str(job.get("handoff_detail") or "CAD job is waiting for manual handoff or input."),
+            )
             return
 
         def _build_autonomous_handoff_prompt() -> str:
@@ -3824,6 +3928,18 @@ async def _run_cad_agent_job(
                     f"T3 Code {t_info} finished (saved ai_response.md) without writing rebuilt_cad_mm.stl. Review thread output or send a follow-up."
                 )
                 _save_job_state(job_dir, job)
+            _sync_autopilot_cad_outcome(
+                sdir,
+                job,
+                stage="needs_attention",
+                message=str(job.get("handoff_detail") or "CAD job needs manual handoff or action."),
+            )
+            await _notify_cad_job_outcome(
+                job,
+                "need_help",
+                f"OrbitScan CAD Needs Input: {part_name}",
+                str(job.get("handoff_detail") or "CAD job is waiting for manual handoff or input."),
+            )
             return
 
         # Direct AI model -> CLI CAD script execution path (with SolidCraft ref + compiler-error feedback retry)
@@ -4275,6 +4391,13 @@ async def _run_cad_agent_job(
         job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
         job["log"].append(f"FAILED: {err_txt}")
         _save_job_state(job_dir, job)
+        _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message=err_txt[:220])
+        await _notify_cad_job_outcome(
+            job,
+            "cad_failed",
+            f"OrbitScan CAD Failed: {part_name}",
+            err_txt[:220] or "CAD rebuild failed — inspect job logs.",
+        )
 
 
 async def _run_resumed_cad_agent_job(
@@ -4582,6 +4705,18 @@ async def _run_resumed_cad_agent_job(
                 )
                 job["latest_activity"] = f"T3 Code {t_info} finished without writing rebuilt_cad_mm.stl"
                 _save_job_state(job_dir, job)
+            _sync_autopilot_cad_outcome(
+                sdir,
+                job,
+                stage="needs_attention",
+                message=str(job.get("handoff_detail") or "CAD job needs manual handoff or action."),
+            )
+            await _notify_cad_job_outcome(
+                job,
+                "need_help",
+                f"OrbitScan CAD Needs Input: {part_name}",
+                str(job.get("handoff_detail") or "CAD job is waiting for manual handoff or input."),
+            )
             return
 
         # 3. Direct Cloud / Local AI API continuation in the same job_dir

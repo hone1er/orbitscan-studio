@@ -447,6 +447,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
 
       const doneBanner = document.getElementById("reconDoneBanner");
       if (kind === "complete") {
+        const ap = currentSession?.auto_pipeline;
+        const quietActive = Boolean(
+          ap?.enabled && ap?.quiet_until_final && !ap?.dry_run && (ap?.auto_cad || ap?.ai_nbv_infill)
+        );
+        if (quietActive) {
+          return;
+        }
         const dims = metrology?.dimensions_mm;
         const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Watertight STL ready";
         const calTxt = metrology?.calibrated ? "Calibrated mm" : "Uncalibrated — 1-click rescale ready";
@@ -3059,7 +3066,149 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
       renderProTools(s);
       renderFlipWorkflowUI(s);
+      renderAutopilotUI(s);
       if (typeof syncCadContinuationBar === "function") syncCadContinuationBar(s);
+    }
+
+    let lastAutopilotCadNotifyKey = null;
+
+    function renderAutopilotUI(s) {
+      const chkEn = document.getElementById("chkAutopilotEnabled");
+      const badge = document.getElementById("autopilotBadge");
+      const optsBox = document.getElementById("autopilotOptions");
+      const chkNbv = document.getElementById("chkAutopilotNbv");
+      const selNbvViews = document.getElementById("autopilotNbvViews");
+      const nbvHint = document.getElementById("autopilotNbvHint");
+      const btnArm = document.getElementById("btnAutopilotArmRig");
+      const chkClean = document.getElementById("chkAutopilotClean");
+      const chkCad = document.getElementById("chkAutopilotCad");
+      const cadHint = document.getElementById("autopilotCadHint");
+      const chkQuiet = document.getElementById("chkAutopilotQuiet");
+      const banner = document.getElementById("autopilotStatusBanner");
+      if (!s || !chkEn) return;
+
+      const ap = s.auto_pipeline || {};
+      const enabled = Boolean(ap.enabled);
+      chkEn.checked = enabled;
+      if (optsBox) optsBox.hidden = !enabled;
+      if (badge) {
+        badge.className = `badge ${enabled ? "b-pass" : "b-muted"}`;
+        badge.textContent = enabled ? "Armed" : "Off";
+      }
+      if (chkNbv) chkNbv.checked = Boolean(ap.ai_nbv_infill);
+      if (selNbvViews && ap.nbv_max_views) selNbvViews.value = String(ap.nbv_max_views);
+      if (chkClean) chkClean.checked = ap.clean_mesh !== false;
+      if (chkCad) chkCad.checked = Boolean(ap.auto_cad);
+      if (chkQuiet) chkQuiet.checked = Boolean(ap.quiet_until_final);
+
+      const avEnabled = Boolean(activeVisionStatus?.control_enabled);
+      const avArmed = Boolean(activeVisionStatus?.session_armed || s.active_vision_armed);
+      if (nbvHint) {
+        if (!ap.ai_nbv_infill) {
+          nbvHint.textContent = "";
+        } else if (!avEnabled) {
+          nbvHint.textContent = "Enable AI Rig Control in CAD Settings first.";
+        } else if (!avArmed) {
+          nbvHint.textContent = "Session not armed for AI rig motion yet.";
+        } else {
+          nbvHint.textContent = "AI Active Vision ready & armed.";
+        }
+      }
+      if (btnArm) {
+        btnArm.hidden = !(enabled && ap.ai_nbv_infill && avEnabled && !avArmed);
+      }
+      if (cadHint) {
+        cadHint.hidden = !(enabled && ap.auto_cad);
+        cadHint.textContent = "Uses your configured Mesh → CAD AI provider & adapter automatically.";
+      }
+
+      if (banner) {
+        const st = s.autopilot_state || (s.autopilot_result?.stage ? {
+          stage: s.autopilot_result.stage,
+          message: s.autopilot_result.message || "",
+          cad_job_id: s.autopilot_result.cad_job_id || null,
+        } : null);
+        if (!st || !st.stage || st.stage === "idle") {
+          banner.hidden = true;
+          return;
+        }
+        banner.hidden = false;
+        const stageBadge = document.getElementById("autopilotStageBadge");
+        const stageHeadline = document.getElementById("autopilotStatusHeadline");
+        const stageMsg = document.getElementById("autopilotStatusMessage");
+        const pillsRow = document.getElementById("autopilotStepPills");
+        const btnOpenCad = document.getElementById("btnAutopilotOpenCad");
+
+        const stageMap = {
+          nbv_infill: { cls: "b-v", label: "AI Infill", title: "AI Active Vision inspecting mesh…" },
+          nbv_rebuilding: { cls: "b-v", label: "Rebuilding", title: "Rebuilding mesh with AI fill views…" },
+          cleaning: { cls: "b-a", label: "Cleaning", title: "Cleaning 3D mesh for CAD…" },
+          cad_running: { cls: "b-v", label: "AI CAD Running", title: "Converting mesh to parametric CAD…" },
+          ready_for_inspection: { cls: "b-pass", label: "Ready", title: "Ready for your inspection ✓" },
+          needs_attention: { cls: "b-fail", label: "Needs Attention", title: "Autopilot needs attention" },
+        };
+        const info = stageMap[st.stage] || { cls: "b-a", label: "Autopilot", title: "Zero-Touch Autopilot" };
+        if (stageBadge) {
+          stageBadge.className = `badge ${info.cls}`;
+          stageBadge.textContent = info.label;
+        }
+        if (stageHeadline) stageHeadline.textContent = info.title;
+        if (stageMsg) stageMsg.textContent = String(st.message || "");
+        if (btnOpenCad) {
+          const cid = st.cad_job_id || s.autopilot_result?.cad_job_id;
+          btnOpenCad.hidden = !cid;
+          btnOpenCad.dataset.jobId = cid ? String(cid) : "";
+        }
+        if (pillsRow) {
+          const order = ["nbv_infill", "nbv_rebuilding", "cleaning", "cad_running", "ready_for_inspection"];
+          const labels = ["AI Infill", "Rebuild", "Clean", "AI CAD", "Ready"];
+          const curIdx = order.indexOf(st.stage);
+          const els = labels.map((lbl, idx) => {
+            const sp = document.createElement("span");
+            const done = st.stage === "ready_for_inspection" || (curIdx >= 0 && idx < curIdx);
+            const cur = idx === curIdx && st.stage !== "ready_for_inspection";
+            sp.className = `badge ${done ? "b-pass" : (cur ? "b-a" : "b-muted")}`;
+            sp.textContent = lbl;
+            return sp;
+          });
+          pillsRow.replaceChildren(...els);
+        }
+      }
+    }
+
+    async function persistAutopilotSettings() {
+      if (!currentSession?.id) return;
+      const payload = {
+        auto_pipeline: {
+          ...(currentSession.auto_pipeline || {}),
+          enabled: Boolean(document.getElementById("chkAutopilotEnabled")?.checked),
+          ai_nbv_infill: Boolean(document.getElementById("chkAutopilotNbv")?.checked),
+          nbv_max_views: Number(document.getElementById("autopilotNbvViews")?.value) || 6,
+          clean_mesh: document.getElementById("chkAutopilotClean")?.checked !== false,
+          auto_cad: Boolean(document.getElementById("chkAutopilotCad")?.checked),
+          quiet_until_final: Boolean(document.getElementById("chkAutopilotQuiet")?.checked),
+          scan_recipe: document.getElementById("autoScanRecipe")?.value || "high",
+          recon_detail: document.getElementById("reconDetail")?.value || "full",
+        },
+      };
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Autopilot settings not saved", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+          return;
+        }
+        const updated = await res.json();
+        currentSession = updated;
+        renderAutopilotUI(updated);
+      } catch (err) {
+        if (err instanceof ProjectChanged) return;
+        showToast("Autopilot settings not saved", String(err?.message || err), "error");
+      }
     }
 
     let dismissedFlipRecKey = null;
@@ -4221,6 +4370,17 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             }
             notifyReconOutcome("complete", msg.job, msg.metrology, sid);
           }
+        } else if (msg.type === "autopilot_update" && msg.autopilot_state) {
+          if (currentSession?.id === sid) {
+            currentSession.autopilot_state = msg.autopilot_state;
+            renderAutopilotUI(currentSession);
+          }
+        } else if (msg.type === "autopilot_dispatched") {
+          if (currentSession?.id === sid) {
+            if (msg.result) currentSession.autopilot_result = msg.result;
+            if (msg.autopilot_state) currentSession.autopilot_state = msg.autopilot_state;
+            renderAutopilotUI(currentSession);
+          }
         } else if (msg.type === "cad_job_updated") {
           handleCadJobUpdatedEvent(msg, {
             currentSessionId: currentSession?.id || sid,
@@ -4246,6 +4406,26 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
               selectCadAgentJob(jobId);
             },
           });
+          const cj = msg.job || msg;
+          const cStatus = String(cj?.status || "").toLowerCase();
+          if (cj?.id && ["completed", "failed", "handoff_ready"].includes(cStatus)) {
+            const nKey = `${cj.id}:${cStatus}`;
+            if (lastAutopilotCadNotifyKey !== nKey) {
+              lastAutopilotCadNotifyKey = nKey;
+              if (cStatus === "completed") {
+                playReconCompleteChime();
+                showToast("CAD Ready for Inspection!", `Job ${cj.id} finished — open CAD workspace to inspect.`, "ok", 8000);
+              } else if (cStatus === "failed") {
+                playReconFailedChime();
+                showToast("CAD Rebuild Needs Attention", `Job ${cj.id} failed QA or hit an error.`, "error", 8000);
+              } else if (cStatus === "handoff_ready") {
+                showToast("CAD Job Waiting for Input", `Job ${cj.id} needs attention in CAD workspace.`, "warn", 8000);
+              }
+              if (currentSession?.id === sid && currentSession.auto_pipeline?.auto_cad) {
+                refreshProject();
+              }
+            }
+          }
         }
       };
     }
@@ -9503,7 +9683,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         }
         playButtonChime(false);
         if (ev.handled_by_server === true) {
-          showToast(`${srcLabel} Pressed!`, "Starting next 360° ring…", "ok", 4500);
+          const isFullStart = ev.handled_action === "start_scan";
+          showToast(
+            `${srcLabel} Pressed!`,
+            isFullStart ? "Launching Zero-Touch automated 360° scan…" : "Starting next 360° ring…",
+            "ok",
+            4500,
+          );
           if (activeTab !== "scan") switchTab("scan");
           return;
         }
@@ -12060,6 +12246,21 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     document.getElementById("btnToggleActiveVisionArm")?.addEventListener("click", (e) => toggleActiveVisionArm(e.currentTarget));
+    ["chkAutopilotEnabled", "chkAutopilotNbv", "autopilotNbvViews", "chkAutopilotClean", "chkAutopilotCad", "chkAutopilotQuiet"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", () => persistAutopilotSettings());
+    });
+    document.getElementById("autoScanRecipe")?.addEventListener("change", () => {
+      if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
+    });
+    document.getElementById("reconDetail")?.addEventListener("change", () => {
+      if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
+    });
+    document.getElementById("btnAutopilotArmRig")?.addEventListener("click", (e) => toggleActiveVisionArm(e.currentTarget));
+    document.getElementById("btnAutopilotOpenCad")?.addEventListener("click", async (e) => {
+      const jid = e.currentTarget?.dataset?.jobId || "";
+      switchTab("cad-agent");
+      if (jid) await selectCadAgentJob(jid);
+    });
     document.getElementById("btnAvResetShots")?.addEventListener("click", (e) => resetActiveVisionShots(e.currentTarget));
     document.getElementById("btnCadManualPromote")?.addEventListener("click", (e) => handleManualPromoteCadJob(e.currentTarget));
     document.getElementById("btnDetectLocalModels").addEventListener("click", (e) =>

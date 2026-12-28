@@ -605,28 +605,37 @@ def _safe_scan_id(raw: str) -> str:
     return clean
 
 
-def _resolve_scan_mesh(scan_id: str) -> Tuple[Path, Path, Dict[str, Any]]:
+def _resolve_scan_mesh(scan_id: str, *, prefer_cleaned: bool = False) -> Tuple[Path, Path, Dict[str, Any]]:
     safe_sid = _safe_scan_id(scan_id)
     try:
         sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / safe_sid)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid scan_id") from exc
     meta_path = sdir / "session.json"
-    if not meta_path.is_file():
+    if meta_path.is_symlink() or not meta_path.is_file():
         raise HTTPException(status_code=404, detail=f"Scan session '{safe_sid}' not found")
     session_data = json.loads(meta_path.read_text(encoding="utf-8"))
 
     out_dir = sdir / "output"
-    model = pick_part_model(out_dir, include_cad=False, include_cleaned=False)
-    if model is None:
+    if out_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="Refusing symlinked output directory")
+    if prefer_cleaned:
         model = pick_part_model(out_dir, include_cad=False, include_cleaned=True)
+        if model is None:
+            model = pick_part_model(out_dir, include_cad=False, include_cleaned=False)
+    else:
+        model = pick_part_model(out_dir, include_cad=False, include_cleaned=False)
+        if model is None:
+            model = pick_part_model(out_dir, include_cad=False, include_cleaned=True)
     if model is not None:
+        if model.path.is_symlink():
+            raise HTTPException(status_code=400, detail="Refusing symlinked scan mesh")
         return sdir, ensure_within_dir(SCANS_DIR, model.path), session_data
 
     for sub in (out_dir, sdir / "recon_raw", sdir / "recon_raw" / "obj"):
-        if sub.is_dir():
+        if sub.is_dir() and not sub.is_symlink():
             for ext in ("*.stl", "*.obj", "*.ply"):
-                matches = sorted(sub.glob(ext))
+                matches = sorted(p for p in sub.glob(ext) if not p.is_symlink())
                 if matches:
                     return sdir, ensure_within_dir(SCANS_DIR, matches[0]), session_data
 

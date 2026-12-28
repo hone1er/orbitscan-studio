@@ -1182,12 +1182,27 @@ async def api_cad_agent_analyze(
     response_model_exclude_unset=True,
 )
 async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    return await start_cad_agent_job_internal(payload)
+
+
+async def start_cad_agent_job_internal(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Start a CAD Agent job from HTTP or internal Autopilot with full validation & safety gates."""
     global _ACTIVE_JOB_TASK
     if _ACTIVE_JOB_TASK is not None and not _ACTIVE_JOB_TASK.done():
         raise HTTPException(status_code=409, detail="A CAD Agent job is already running. Wait for it to finish.")
 
+    raw_prefer_cleaned = payload.get("prefer_cleaned", False)
+    if not isinstance(raw_prefer_cleaned, bool):
+        raise HTTPException(status_code=400, detail="prefer_cleaned must be a boolean")
+    prefer_cleaned = raw_prefer_cleaned
+
+    raw_autopilot = payload.get("triggered_by_autopilot", False)
+    if not isinstance(raw_autopilot, bool):
+        raise HTTPException(status_code=400, detail="triggered_by_autopilot must be a boolean")
+    triggered_by_autopilot = raw_autopilot
+
     scan_id = _safe_scan_id(str(payload.get("scan_id") or ""))
-    sdir, mesh_path, session_data = _resolve_scan_mesh(scan_id)
+    sdir, mesh_path, session_data = _resolve_scan_mesh(scan_id, prefer_cleaned=prefer_cleaned)
     cur = _load_raw_config()
 
     ai_provider = str(payload.get("ai_provider") or cur["ai_provider"]).strip().lower()
@@ -1290,6 +1305,8 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
         "output_scale": output_scale,
         "output_scale_source": output_scale_source,
         "can_undo_scale": False,
+        "triggered_by_autopilot": triggered_by_autopilot,
+        "source_mesh_filename": mesh_path.name,
         "include_scan_photos": include_scan_photos,
         "scan_photos_consented_providers": [ai_provider] if include_scan_photos else [],
         "scan_photo_count": scan_photo_count,

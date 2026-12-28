@@ -1,0 +1,355 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tests for Zero-Touch Autopilot (NBV mesh infill -> clean -> AI CAD -> quiet final ping) & headless button."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+from fastapi import HTTPException
+import pytest
+import trimesh
+
+import backend.active_vision_routes as av_routes
+import backend.cad_agent as cad_agent
+import backend.cad_agent.store as cad_store
+from backend import notifier
+import backend.server as server
+
+
+def _seed_session(
+    scans_dir: Path,
+    sid: str,
+    *,
+    auto_pipeline: Dict[str, Any] | None = None,
+    active_vision_armed: bool = False,
+    with_stl: bool = True,
+) -> Path:
+    sdir = scans_dir / sid
+    (sdir / "frames").mkdir(parents=True, exist_ok=True)
+    (sdir / "output").mkdir(parents=True, exist_ok=True)
+    (sdir / "frames" / "f001.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+    if with_stl:
+        trimesh.creation.box((20, 20, 20)).export(sdir / "output" / "calibrated_part_mm.stl")
+    doc: Dict[str, Any] = {
+        "id": sid,
+        "name": "Autopilot Part",
+        "mat_preset": "standard",
+        "printer_scale_factor": 1.0,
+        "frames": [{"id": "f001", "filename": "f001.jpg", "analysis": {"verdict": "pass"}}],
+        "reconstruction": {"status": "running", "progress": 0.05, "started_at": 1700000100.0, "log": []},
+        "auto_pipeline": auto_pipeline or {"enabled": False},
+        "active_vision_armed": active_vision_armed,
+    }
+    (sdir / "session.json").write_text(json.dumps(doc), encoding="utf-8")
+    return sdir
+
+
+def test_normalize_auto_pipeline_defaults_and_clamping() -> None:
+    d = server._normalize_auto_pipeline(None)
+    assert d["enabled"] is False
+    assert d["ai_nbv_infill"] is False
+    assert d["nbv_max_views"] == 6
+    assert d["nbv_min_views_threshold"] == 2
+    assert d["clean_mesh"] is True
+    assert d["auto_cad"] is False
+    assert d["cad_include_scan_photos"] is False
+    assert d["cad_require_review"] is True
+    assert d["quiet_until_final"] is False
+    assert d["scan_recipe"] == "high"
+    assert d["recon_detail"] == "full"
+
+    c = server._normalize_auto_pipeline(
+        {
+            "enabled": True,
+            "ai_nbv_infill": True,
+            "nbv_max_views": 999,
+            "nbv_min_views_threshold": -5,
+            "clean_mesh": False,
+            "auto_cad": True,
+            "quiet_until_final": True,
+            "scan_recipe": "invalid",
+            "recon_detail": "raw",
+        }
+    )
+    assert c["enabled"] is True
+    assert c["nbv_max_views"] == 24
+    assert c["nbv_min_views_threshold"] == 1
+    assert c["clean_mesh"] is False
+    assert c["auto_cad"] is True
+    assert c["quiet_until_final"] is True
+    assert c["scan_recipe"] == "high"
+    assert c["recon_detail"] == "full"
+
+    assert notifier.EVENT_TOGGLE_KEY["cad_ready"] == "notify_handoff"
+    assert notifier.EVENT_TOGGLE_KEY["cad_failed"] == "notify_need_help"
+    assert notifier.EVENT_SUBTITLE["cad_ready"] == "CAD Ready for Inspection"
+
+
+def test_resolve_scan_mesh_prefer_cleaned_and_symlink_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cad_store, "SCANS_DIR", tmp_path)
+    sid = "scan_clean_pref"
+    sdir = _seed_session(tmp_path, sid, with_stl=True)
+    cleaned = sdir / "output" / "print_ready_cad_mm.stl"
+    trimesh.creation.box((20, 20, 20)).export(cleaned)
+
+    _, raw_p, _ = cad_store._resolve_scan_mesh(sid, prefer_cleaned=False)
+    assert raw_p.name == "calibrated_part_mm.stl"
+
+    _, clean_p, _ = cad_store._resolve_scan_mesh(sid, prefer_cleaned=True)
+    assert clean_p.name == "print_ready_cad_mm.stl"
+
+    # Symlink refusal
+    cleaned.unlink()
+    cleaned.symlink_to(sdir / "output" / "calibrated_part_mm.stl")
+    with pytest.raises(HTTPException):
+        cad_store._resolve_scan_mesh(sid, prefer_cleaned=True)
+
+
+def test_autopilot_quiet_until_final_cleans_and_hands_off_to_cad(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(notifier, "SCANS_DIR", tmp_path)
+    sid = "scan_quiet_cad"
+    sdir = _seed_session(
+        tmp_path,
+        sid,
+        auto_pipeline={
+            "enabled": True,
+            "ai_nbv_infill": False,
+            "clean_mesh": True,
+            "auto_cad": True,
+            "quiet_until_final": True,
+            "material": "PETG",
+        },
+    )
+
+    events: List[Dict[str, Any]] = []
+    cad_calls: List[Dict[str, Any]] = []
+    clean_calls: List[Dict[str, Any]] = []
+
+    async def _fake_notify(event_type, slug, title, body, **kwargs):
+        events.append({"event_type": event_type, "slug": slug, "title": title, "body": body})
+        return {"delivered": True}
+
+    async def _fake_clean(session_id: str, input_name: str = "calibrated_part_mm.stl", **kwargs: Any):
+        clean_calls.append({"session_id": session_id, "input_name": input_name})
+        return {"ok": True, "download_url": f"/api/sessions/{session_id}/artifacts/print_ready_cad_mm.stl"}
+
+    async def _fake_start_cad(payload: Dict[str, Any]) -> Dict[str, Any]:
+        cad_calls.append(dict(payload))
+        return {"ok": True, "job_id": "cad_ap_01", "job": {"id": "cad_ap_01", "status": "running"}}
+
+    def _fake_colmap(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        out_obj = Path(args[1]) / "obj"
+        out_obj.mkdir(parents=True, exist_ok=True)
+        mp = out_obj / "model.obj"
+        mp.write_text("# dummy\n", encoding="utf-8")
+        return {"ok": True, "mesh_path": str(mp)}
+
+    def _fake_cal(raw_obj: Path, out_dir: Path, **kwargs: Any) -> Dict[str, Any]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stl = out_dir / "calibrated_part_mm.stl"
+        trimesh.creation.box((20, 20, 20)).export(stl)
+        return {"calibrated": True, "dimensions_mm": {"x": 20, "y": 20, "z": 20}, "outputs": {"stl": str(stl)}}
+
+    monkeypatch.setattr(notifier, "notify_event", _fake_notify)
+    monkeypatch.setattr(server, "_clean_up_model", _fake_clean)
+    monkeypatch.setattr(cad_agent, "start_cad_agent_job_internal", _fake_start_cad)
+    monkeypatch.setattr(server, "run_colmap_metrology_pipeline", _fake_colmap)
+    monkeypatch.setattr(server, "calibrate_and_export_mesh", _fake_cal)
+
+    server.hub.active_jobs[sid] = {
+        "status": "running",
+        "stage": "staging",
+        "progress": 0.05,
+        "started_at": 1700000100.0,
+        "log": [],
+    }
+    doc = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    asyncio.run(
+        server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=doc["frames"],
+            engine="colmap",
+            detail="medium",
+            sensitivity="normal",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+        )
+    )
+
+    # Quiet mode suppressed intermediate recon_complete ping, cleaned mesh, and launched AI CAD with prefer_cleaned=True
+    assert events == []
+    assert len(clean_calls) == 1
+    assert len(cad_calls) == 1
+    assert cad_calls[0]["prefer_cleaned"] is True
+    assert cad_calls[0]["triggered_by_autopilot"] is True
+    saved = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    assert saved["autopilot_state"]["stage"] == "cad_running"
+    assert saved["autopilot_result"]["cad_job_id"] == "cad_ap_01"
+
+
+def test_autopilot_nbv_runs_once_and_skips_when_disarmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(notifier, "SCANS_DIR", tmp_path)
+    sid = "scan_nbv_once"
+    sdir = _seed_session(
+        tmp_path,
+        sid,
+        auto_pipeline={
+            "enabled": True,
+            "ai_nbv_infill": True,
+            "nbv_max_views": 4,
+            "clean_mesh": False,
+            "auto_cad": False,
+            "quiet_until_final": True,
+        },
+        active_vision_armed=True,
+    )
+
+    nbv_calls: List[Dict[str, Any]] = []
+    relaunch_calls: List[Dict[str, Any]] = []
+    events: List[str] = []
+
+    async def _fake_nbv(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        nbv_calls.append({"session_id": session_id, "payload": payload})
+        return {"ok": True, "captured_count": 3}
+
+    async def _fake_launch(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        relaunch_calls.append({"session_id": session_id, "payload": payload})
+        return {"status": "queued"}
+
+    async def _fake_notify(event_type, *args, **kwargs):
+        events.append(event_type)
+        return {"delivered": True}
+
+    def _fake_colmap(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        out_obj = Path(args[1]) / "obj"
+        out_obj.mkdir(parents=True, exist_ok=True)
+        mp = out_obj / "model.obj"
+        mp.write_text("# dummy\n", encoding="utf-8")
+        return {"ok": True, "mesh_path": str(mp)}
+
+    def _fake_cal(raw_obj: Path, out_dir: Path, **kwargs: Any) -> Dict[str, Any]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stl = out_dir / "calibrated_part_mm.stl"
+        trimesh.creation.box((20, 20, 20)).export(stl)
+        return {"calibrated": True, "dimensions_mm": {"x": 20, "y": 20, "z": 20}, "outputs": {"stl": str(stl)}}
+
+    monkeypatch.setattr(av_routes, "is_ai_rig_control_enabled", lambda: True)
+    monkeypatch.setattr(av_routes, "execute_active_vision_nbv", _fake_nbv)
+    monkeypatch.setattr(server, "_launch_reconstruction_job", _fake_launch)
+    monkeypatch.setattr(notifier, "notify_event", _fake_notify)
+    monkeypatch.setattr(server, "run_colmap_metrology_pipeline", _fake_colmap)
+    monkeypatch.setattr(server, "calibrate_and_export_mesh", _fake_cal)
+    monkeypatch.setattr(server.hub.rig, "connected", True)
+    monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+    monkeypatch.setattr(server.hub.rig, "_stop_requested", False)
+    monkeypatch.setattr(server.hub, "connected_devices", lambda _sid: [{"device_name": "iPhone"}])
+
+    server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.05, "started_at": 1.0, "log": []}
+    doc = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    # Pass 1 triggers NBV once and schedules single is_nbv_rebuild=True follow-up
+    asyncio.run(
+        server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=doc["frames"],
+            engine="colmap",
+            detail="medium",
+            sensitivity="normal",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            is_nbv_rebuild=False,
+        )
+    )
+    assert len(nbv_calls) == 1
+    assert len(relaunch_calls) == 1
+    assert relaunch_calls[0]["payload"]["is_nbv_rebuild"] is True
+
+    # Follow-up rebuild skips NBV (no infinite loop!) and emits single final handoff ping
+    server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.05, "started_at": 2.0, "log": []}
+    asyncio.run(
+        server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=doc["frames"],
+            engine="colmap",
+            detail="medium",
+            sensitivity="normal",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            is_nbv_rebuild=True,
+        )
+    )
+    assert len(nbv_calls) == 1
+    assert events == ["handoff"]
+
+    # Disarmed session safely skips NBV without crashing
+    doc["active_vision_armed"] = False
+    (sdir / "session.json").write_text(json.dumps(doc), encoding="utf-8")
+    events.clear()
+    server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.05, "started_at": 3.0, "log": []}
+    asyncio.run(
+        server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=doc["frames"],
+            engine="colmap",
+            detail="medium",
+            sensitivity="normal",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            is_nbv_rebuild=False,
+        )
+    )
+    assert len(nbv_calls) == 1
+    saved = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    assert saved["autopilot_result"]["nbv_infill"]["skipped_reason"] == "session_not_armed"
+
+
+def test_headless_physical_rig_button_starts_autoscan_only_without_studio_tab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    sid = "scan_headless_btn"
+    _seed_session(
+        tmp_path,
+        sid,
+        auto_pipeline={"enabled": True, "scan_recipe": "fast", "recon_detail": "medium"},
+    )
+    server._set_open_project_id(sid)
+    server.hub.auto_scans.clear()
+    server.hub.clients.clear()
+
+    calls: List[Dict[str, Any]] = []
+
+    async def _fake_start_auto(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        calls.append({"session_id": session_id, "payload": payload})
+        return {"status": "running"}
+
+    monkeypatch.setattr(server, "start_auto_scan", _fake_start_auto)
+
+    # 1. No studio client -> handled headlessly by server
+    ev1 = {"action": "start_scan", "seq": 1, "source": "physical_button"}
+    asyncio.run(server.hub._on_rig_button_event(ev1))
+    assert ev1.get("handled_by_server") is True
+    assert ev1.get("handled_action") == "start_scan"
+    assert len(calls) == 1
+    assert calls[0]["session_id"] == sid
+    assert calls[0]["payload"]["elevation_angles"] == [18.0, 50.0]
+    assert calls[0]["payload"]["detail"] == "medium"
+
+    # 2. Studio client connected -> defers cleanly to browser tab
+    server.hub.clients[sid] = {object(): {"role": "studio"}}
+    ev2 = {"action": "start_scan", "seq": 2, "source": "physical_button"}
+    asyncio.run(server.hub._on_rig_button_event(ev2))
+    assert ev2.get("handled_by_server") is None
+    assert len(calls) == 1

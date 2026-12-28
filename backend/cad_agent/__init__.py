@@ -319,6 +319,7 @@ from backend.cad_agent.routes import (
     api_cad_agent_status,
     api_cad_agent_test_connection,
     router,
+    start_cad_agent_job_internal,
 )
 
 cad_agent_router = router
@@ -611,6 +612,7 @@ __all__ = [
     "api_cad_agent_status",
     "api_cad_agent_test_connection",
     "router",
+    "start_cad_agent_job_internal",
 ]
 
 _SUBMODULES = (

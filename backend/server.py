@@ -979,7 +979,8 @@ class HubState:
 
     async def _on_rig_button_event(self, event: Dict) -> None:
         action = str(event.get("action") or "").strip().lower()
-        # Handle physical start_scan server-side when a Manual Arm scan is paused waiting for the next ring
+        # Handle physical start_scan server-side when a Manual Arm scan is paused waiting for the next ring,
+        # OR headlessly when zero Studio browser tabs are connected to the open project!
         if action == "start_scan":
             waiting_sid: Optional[str] = None
             for sid, state in list(self.auto_scans.items()):
@@ -994,9 +995,43 @@ class HubState:
                 try:
                     await _start_manual_arm_ring(waiting_sid)
                     event["handled_by_server"] = True
+                    event["handled_action"] = "next_ring"
                     event["session_id"] = waiting_sid
                 except Exception as exc:
                     logger.warning("Physical rig button failed to advance Manual Arm ring for %s: %s", waiting_sid, exc)
+            elif self.active_autoscan_session() is None:
+                target_sid = _open_project_id()
+                has_studio_client = bool(
+                    target_sid
+                    and any(
+                        m.get("role") == "studio"
+                        for m in self.clients.get(target_sid, {}).values()
+                    )
+                )
+                if target_sid and not has_studio_client:
+                    try:
+                        target_data = _load_session(target_sid)
+                        auto_pl = _normalize_auto_pipeline(target_data.get("auto_pipeline"))
+                        recipe_map = {
+                            "fast": ([18.0, 50.0], 18),
+                            "high": ([15.0, 30.0, 46.0, 62.0], 18),
+                            "ultra": ([18.0, 34.0, 50.0, 65.0], 24),
+                        }
+                        elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
+                        await start_auto_scan(
+                            target_sid,
+                            {
+                                "elevation_angles": elev_angles,
+                                "shots_per_ring": shots_per_ring,
+                                "auto_reconstruct": True,
+                                "detail": auto_pl["recon_detail"],
+                            },
+                        )
+                        event["handled_by_server"] = True
+                        event["handled_action"] = "start_scan"
+                        event["session_id"] = target_sid
+                    except Exception as exc:
+                        logger.warning("Physical rig button headless Auto-Scan failed for %s: %s", target_sid, exc)
         # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
         elif action == "abort_scan":
             affected_sids: List[str] = []
@@ -3752,18 +3787,68 @@ async def list_sessions() -> List[Dict]:
     return await asyncio.to_thread(_list_sessions_sync)
 
 
+_AUTOPILOT_SCAN_RECIPES = ("fast", "high", "ultra")
+_AUTOPILOT_RECON_DETAILS = ("preview", "reduced", "medium", "full")
+
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        iv = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, iv))
+
+
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
+    scan_recipe = str(raw.get("scan_recipe") or "high").strip().lower()
+    if scan_recipe not in _AUTOPILOT_SCAN_RECIPES:
+        scan_recipe = "high"
+    recon_detail = str(raw.get("recon_detail") or "full").strip().lower()
+    if recon_detail not in _AUTOPILOT_RECON_DETAILS:
+        recon_detail = "full"
     return {
-        "enabled": bool(raw.get("enabled", False)),
+        "enabled": raw.get("enabled") is True,
         "extension_id": str(raw.get("extension_id") or "").strip(),
         "pipeline_id": str(raw.get("pipeline_id") or "").strip(),
         "fields": dict(fields),
         "notes": str(raw.get("notes") or "").strip(),
         "material": str(raw.get("material") or "PETG").strip() or "PETG",
-        "dry_run": bool(raw.get("dry_run", False)),
+        "dry_run": raw.get("dry_run") is True,
+        "ai_nbv_infill": raw.get("ai_nbv_infill") is True,
+        "nbv_max_views": _clamp_int(raw.get("nbv_max_views"), 6, 1, 24),
+        "nbv_min_views_threshold": _clamp_int(raw.get("nbv_min_views_threshold"), 2, 1, 20),
+        "clean_mesh": raw.get("clean_mesh") is not False,
+        "auto_cad": raw.get("auto_cad") is True,
+        "cad_include_scan_photos": raw.get("cad_include_scan_photos") is True,
+        "cad_require_review": raw.get("cad_require_review") is not False,
+        "quiet_until_final": raw.get("quiet_until_final") is True,
+        "scan_recipe": scan_recipe,
+        "recon_detail": recon_detail,
     }
+
+
+async def _update_autopilot_stage(
+    session_id: str,
+    stage: str,
+    message: str,
+    **extra: Any,
+) -> Dict[str, Any]:
+    state: Dict[str, Any] = {
+        "stage": stage,
+        "message": message,
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        **extra,
+    }
+    async with hub.session_lock(session_id):
+        d = _load_session(session_id)
+        d["autopilot_state"] = state
+        _save_session(session_id, d)
+    await hub.broadcast(session_id, {"type": "autopilot_update", "autopilot_state": state})
+    return state
 
 
 # ---------------------------------------------------------------------------
@@ -9812,6 +9897,8 @@ async def _launch_reconstruction_job(
                 or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
             )
 
+    scan_pass: int
+    is_nbv_rebuild = _parse_strict_bool(payload, "is_nbv_rebuild", False)
     if "scan_pass" in payload and payload.get("scan_pass") is not None:
         raw_sp = payload.get("scan_pass")
         if isinstance(raw_sp, bool) or raw_sp not in (1, 2):
@@ -10086,6 +10173,7 @@ async def _launch_reconstruction_job(
         "ordering": ordering,
         "scan_pass": scan_pass,
         "auto_stitch": auto_stitch,
+        "is_nbv_rebuild": is_nbv_rebuild,
         "object_masking": object_masking,
         "vision_mask": vision_mask,
         "background_blur_mask": background_blur_mask,
@@ -10146,7 +10234,7 @@ async def _launch_reconstruction_job(
         job["queue_position"] = None
 
     task = heavy_job_runner.submit(
-        job_id=f"recon_{session_id}",
+        job_id=f"recon_nbv_{session_id}" if is_nbv_rebuild else f"recon_{session_id}",
         kind="reconstruction",
         scan_id=session_id,
         coro_factory=lambda: _run_reconstruction_pipeline(
@@ -10176,6 +10264,7 @@ async def _launch_reconstruction_job(
             scan_pass=scan_pass,
             auto_stitch=auto_stitch,
             stitch_merge_mode=stitch_merge_mode,
+            is_nbv_rebuild=is_nbv_rebuild,
         ),
         on_queued=_on_recon_queued,
         on_start=_on_recon_start,
@@ -10735,6 +10824,7 @@ async def _run_reconstruction_pipeline(
     scan_pass: int = 1,
     auto_stitch: bool = False,
     stitch_merge_mode: str = "auto",
+    is_nbv_rebuild: bool = False,
 ) -> None:
     t_pipeline_start = time.monotonic()
     timings = ReconTimings()
@@ -11836,33 +11926,114 @@ async def _run_reconstruction_pipeline(
         await mesh_edit_sessions.scan_changed(session_id)
         await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
 
-        # Notify via macOS Notification Center, ntfy, and webhooks even if the browser is closed
-        try:
-            part_name = str(data.get("name") or session_id)
-            dims = report.get("dimensions_mm") or {}
-            dim_str = (
-                f"{dims['x']} × {dims['y']} × {dims['z']} mm"
-                if all(dims.get(k) is not None for k in ("x", "y", "z"))
-                else "STL ready"
+        # Zero-Touch Autopilot: quiet intermediate ping when NBV / AI CAD / Pipeline will send the final ping!
+        auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
+        will_continue_autopilot = bool(
+            auto_pl["enabled"]
+            and not auto_pl["dry_run"]
+            and (
+                auto_pl["ai_nbv_infill"]
+                or auto_pl["auto_cad"]
+                or auto_pl["pipeline_id"]
+                or auto_pl["extension_id"]
             )
-            cal_txt = "Calibrated" if report.get("calibrated") else "Uncalibrated — 1-click rescale ready"
-            await notifier.notify_event(
-                "recon_complete",
-                session_id,
-                f"OrbitScan: {part_name} STL ready",
-                f"{dim_str} ({cal_txt}). Open OrbitScan Studio to inspect or export.",
-                dedupe_key=f"{session_id}:recon_complete:{int(job.get('started_at') or 0)}",
-            )
-        except Exception:
-            pass
+        )
+        suppress_intermediate_ping = bool(
+            auto_pl["enabled"] and auto_pl["quiet_until_final"] and will_continue_autopilot
+        )
 
-        # Zero-Touch Autopilot: Auto-run CAD Cleanup + optional Extension handoff!
-        auto_pl = data.get("auto_pipeline") or {}
+        # Notify via macOS Notification Center, ntfy, and webhooks even if the browser is closed
+        if not suppress_intermediate_ping:
+            try:
+                part_name = str(data.get("name") or session_id)
+                dims = report.get("dimensions_mm") or {}
+                dim_str = (
+                    f"{dims['x']} × {dims['y']} × {dims['z']} mm"
+                    if all(dims.get(k) is not None for k in ("x", "y", "z"))
+                    else "STL ready"
+                )
+                cal_txt = "Calibrated" if report.get("calibrated") else "Uncalibrated — 1-click rescale ready"
+                await notifier.notify_event(
+                    "recon_complete",
+                    session_id,
+                    f"OrbitScan: {part_name} STL ready",
+                    f"{dim_str} ({cal_txt}). Open OrbitScan Studio to inspect or export.",
+                    dedupe_key=f"{session_id}:recon_complete:{int(job.get('started_at') or 0)}",
+                )
+            except Exception:
+                pass
+
+        # Optional single-pass AI Active Vision NBV mesh infill before cleanup & CAD
+        nbv_summary: Optional[Dict[str, Any]] = None
+        if auto_pl["enabled"] and auto_pl["ai_nbv_infill"] and not auto_pl["dry_run"] and not is_nbv_rebuild:
+            skip_reason: Optional[str] = None
+            if not active_vision_routes.is_ai_rig_control_enabled():
+                skip_reason = "ai_rig_control_disabled"
+            elif data.get("active_vision_armed") is not True:
+                skip_reason = "session_not_armed"
+            elif not hub.rig.connected:
+                skip_reason = "rig_offline"
+            elif not hub.rig.arm_homed:
+                skip_reason = "arm_not_homed"
+            elif not hub.connected_devices(session_id):
+                skip_reason = "phone_offline"
+            elif getattr(hub.rig, "_stop_requested", False):
+                skip_reason = "stop_requested"
+
+            if skip_reason is not None:
+                nbv_summary = {"ran": False, "captured_count": 0, "skipped_reason": skip_reason}
+            else:
+                await _update_autopilot_stage(
+                    session_id,
+                    "nbv_infill",
+                    "AI Active Vision inspecting mesh & capturing fill views…",
+                )
+                try:
+                    nbv_res = await active_vision_routes.execute_active_vision_nbv(
+                        session_id,
+                        {
+                            "max_views": auto_pl["nbv_max_views"],
+                            "min_views_threshold": auto_pl["nbv_min_views_threshold"],
+                        },
+                    )
+                    captured = int(nbv_res.get("captured_count") or 0)
+                    nbv_summary = {
+                        "ran": True,
+                        "captured_count": captured,
+                        "aborted": bool(nbv_res.get("aborted", False)),
+                        "abort_reason": nbv_res.get("abort_reason"),
+                    }
+                    if captured > 0:
+                        await _update_autopilot_stage(
+                            session_id,
+                            "nbv_rebuilding",
+                            f"Captured {captured} AI fill view(s) — rebuilding higher-accuracy mesh…",
+                            nbv_summary=nbv_summary,
+                        )
+                        await _launch_reconstruction_job(
+                            session_id,
+                            {
+                                "engine": engine,
+                                "detail": detail,
+                                "sensitivity": sensitivity,
+                                "cpu_mode": cpu_mode,
+                                "z_crop_mm": z_crop_mm,
+                                "is_nbv_rebuild": True,
+                            },
+                        )
+                        return
+                except Exception as nbv_exc:
+                    nbv_summary = {
+                        "ran": False,
+                        "captured_count": 0,
+                        "error": str(nbv_exc)[:220],
+                    }
+
         already_triggered_pipelines: set[str] = set()
-        if auto_pl.get("enabled"):
-            if auto_pl.get("pipeline_id") and not auto_pl.get("dry_run"):
+        if auto_pl["enabled"]:
+            if auto_pl["pipeline_id"] and not auto_pl["dry_run"]:
                 already_triggered_pipelines.add(str(auto_pl["pipeline_id"]))
-            await _dispatch_autopilot(session_id)
+            await _dispatch_autopilot(session_id, nbv_summary=nbv_summary)
 
         # Fire any saved multi-step pipelines configured with trigger="on_scan_complete"
         try:
@@ -11967,19 +12138,35 @@ async def _run_reconstruction_pipeline(
             await asyncio.to_thread(shutil.rmtree, staged_out, True)
 
 
-async def _dispatch_autopilot(session_id: str) -> Dict:
-    """Zero-Touch Autopilot: Run CAD Feature Cleanup -> Optional Extension Handoff -> Notify User."""
+async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str, Any]] = None) -> Dict:
+    """Zero-Touch Autopilot: Clean Mesh -> Optional AI Mesh->CAD -> Optional Extension Handoff -> Ping."""
     sdir = _session_dir(session_id)
     data = _load_session(session_id)
     auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
 
-    # 1. Run Scan-to-Print CAD Feature Cleanup automatically if calibrated_part_mm.stl exists
-    in_stl = sdir / "output" / "calibrated_part_mm.stl"
+    # 1. Clean best scan STL automatically when enabled
+    out_dir = sdir / "output"
+    stitched_stl = out_dir / "stitched_full_360_mm.stl"
+    base_stl = out_dir / "calibrated_part_mm.stl"
+    src_input_name = "calibrated_part_mm.stl"
+    if (
+        not out_dir.is_symlink()
+        and not stitched_stl.is_symlink()
+        and stitched_stl.is_file()
+        and (not base_stl.is_file() or stitched_stl.stat().st_mtime_ns >= base_stl.stat().st_mtime_ns)
+    ):
+        src_input_name = "stitched_full_360_mm.stl"
+    in_stl = out_dir / src_input_name
     cad_report = None
-    if in_stl.exists():
+    if auto_pl["clean_mesh"] and not out_dir.is_symlink() and not in_stl.is_symlink() and in_stl.is_file():
+        await _update_autopilot_stage(session_id, "cleaning", "Cleaning 3D mesh for CAD & printing…")
         try:
             cad_report = await _clean_up_model(
-                session_id, taubin_iterations=6, snap_planes=True, rebore_metric_holes=False
+                session_id,
+                input_name=src_input_name,
+                taubin_iterations=6,
+                snap_planes=True,
+                rebore_metric_holes=False,
             )
         except Exception as exc:
             cad_report = {"error": str(exc)}
@@ -11987,7 +12174,36 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
     data = _load_session(session_id)
     handoff = _compute_pipeline_handoff(session_id, data)
 
-    # 2. If a multi-step pipeline_id or single extension_id is configured, dispatch cleanly
+    # 2. Optional automatic AI Mesh -> CAD handoff
+    cad_agent_result: Optional[Dict[str, Any]] = None
+    if auto_pl["auto_cad"] and not auto_pl["dry_run"]:
+        await _update_autopilot_stage(session_id, "cad_running", "Starting AI Mesh → CAD conversion…")
+        try:
+            from backend.cad_agent import start_cad_agent_job_internal
+
+            cad_resp = await start_cad_agent_job_internal(
+                {
+                    "scan_id": session_id,
+                    "part_name": data.get("name") or session_id,
+                    "material": auto_pl["material"],
+                    "notes": auto_pl["notes"],
+                    "require_review": auto_pl["cad_require_review"],
+                    "include_scan_photos": auto_pl["cad_include_scan_photos"],
+                    "prefer_cleaned": bool(cad_report and not cad_report.get("error")),
+                    "triggered_by_autopilot": True,
+                }
+            )
+            cad_agent_result = {
+                "ok": True,
+                "job_id": cad_resp.get("job_id"),
+                "status": (cad_resp.get("job") or {}).get("status", "running"),
+            }
+        except HTTPException as exc:
+            cad_agent_result = {"ok": False, "error": str(exc.detail)}
+        except Exception as exc:
+            cad_agent_result = {"ok": False, "error": str(exc)}
+
+    # 3. If a multi-step pipeline_id or single extension_id is configured, dispatch cleanly
     pipeline_id = auto_pl.get("pipeline_id") or ""
     ext_id = auto_pl.get("extension_id") or ""
     pipe_run: Optional[Dict[str, Any]] = None
@@ -12049,21 +12265,59 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
             "message": "CAD cleanup complete; calibrated STL and reference photos ready for export or extension handoff.",
         }
 
+    if cad_agent_result is not None and cad_agent_result.get("ok"):
+        final_stage = "cad_running"
+        final_msg = "Mesh cleaned & passed to AI Mesh → CAD. You will be pinged when ready for inspection."
+    elif cad_agent_result is not None and not cad_agent_result.get("ok"):
+        final_stage = "needs_attention"
+        final_msg = f"Mesh ready, but AI Mesh → CAD could not start: {cad_agent_result.get('error')}"
+    else:
+        final_stage = "ready_for_inspection"
+        final_msg = "Cleaned 3D mesh ready for inspection."
+
     summary: Dict[str, Any] = {
         "dispatched_at": datetime.now().isoformat(timespec="seconds"),
+        "stage": final_stage,
+        "message": final_msg,
         "cad_cleanup_ok": bool(cad_report and not cad_report.get("error")),
         "handoff": handoff,
         "extension": ext_result,
     }
+    if nbv_summary is not None:
+        summary["nbv_infill"] = nbv_summary
+    if cad_agent_result is not None:
+        summary["cad_agent"] = cad_agent_result
+        summary["cad_job_id"] = cad_agent_result.get("job_id")
     if pipe_run is not None:
         summary["pipeline"] = pipe_run
+
+    ap_state: Dict[str, Any] = {
+        "stage": final_stage,
+        "message": final_msg,
+        "cad_job_id": (cad_agent_result or {}).get("job_id"),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+    }
     async with hub.session_lock(session_id):
         d = _load_session(session_id)
         d["autopilot_result"] = summary
+        d["autopilot_state"] = ap_state
         _save_session(session_id, d)
 
-    await hub.broadcast(session_id, {"type": "autopilot_dispatched", "result": summary})
+    await hub.broadcast(session_id, {"type": "autopilot_dispatched", "result": summary, "autopilot_state": ap_state})
     track_url = f"{hub.protocol}://{_mdns_hostname()}:{hub.port}/#extensions"
+    if cad_agent_result is not None and cad_agent_result.get("ok"):
+        # Quiet until CAD finishes — `cad_agent/runners.py` sends the final `cad_ready` / `cad_failed` / `need_help` ping.
+        return summary
+    if cad_agent_result is not None and not cad_agent_result.get("ok"):
+        await notifier.notify_event(
+            "need_help",
+            session_id,
+            f"OrbitScan Autopilot Needs Help: {data.get('name') or session_id}",
+            final_msg,
+            url=track_url,
+            dedupe_key=f"autopilot:{session_id}:cad_start_err:{int(time.time()) // 60}",
+        )
+        return summary
     if pipe_run is not None:
         run_id = str(pipe_run.get("run_id") or pipeline_id)
         await notifier.notify_event(
@@ -12084,6 +12338,15 @@ async def _dispatch_autopilot(session_id: str) -> Dict:
             f"3D scan cleaned & sent to extension '{ext_id}' ({status}).",
             url=track_url,
             dedupe_key=f"autopilot:{session_id}:{job_id}",
+        )
+    elif auto_pl["quiet_until_final"] and auto_pl["enabled"] and not auto_pl["dry_run"]:
+        await notifier.notify_event(
+            "handoff",
+            session_id,
+            f"OrbitScan Ready for Inspection: {data.get('name') or session_id}",
+            final_msg,
+            url=track_url,
+            dedupe_key=f"autopilot:{session_id}:ready:{summary['dispatched_at']}",
         )
     return summary
 
