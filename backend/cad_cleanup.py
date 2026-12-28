@@ -1637,14 +1637,16 @@ def _detect_arch_bridge_base_loop(mesh: trimesh.Trimesh) -> dict[str, Any]:
         except Exception:
             continue
     if not slice_polys:
-        sec_verts = np.asarray(sec.vertices, dtype=np.float64)
-        for ent in getattr(sec, "entities", ()) or ():
-            if getattr(ent, "closed", False):
-                continue
-            pts_idx = np.asarray(getattr(ent, "points", ()), dtype=np.int64)
-            if len(pts_idx) >= 2:
-                pts_2d = sec_verts[pts_idx, :2]
-                open_polyline_len += float(np.sum(np.linalg.norm(np.diff(pts_2d, axis=0), axis=1)))
+        raw_entities = getattr(sec, "entities", None)
+        if open_polyline_len == 0.0 and raw_entities is not None:
+            sec_verts = np.asarray(sec.vertices, dtype=np.float64)
+            for ent in raw_entities:
+                if getattr(ent, "closed", False):
+                    continue
+                pts_idx = np.asarray(getattr(ent, "points", ()), dtype=np.int64)
+                if len(pts_idx) >= 2:
+                    pts_2d = sec_verts[pts_idx, :2]
+                    open_polyline_len += float(np.sum(np.linalg.norm(np.diff(pts_2d, axis=0), axis=1)))
         if open_polyline_len >= 0.35 * outer_perim:
             return {
                 "detected": True,

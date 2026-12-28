@@ -7532,7 +7532,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "requested_capture_mode": raw_capture_mode,
         "capture_profile": capture_profile,
         "surface_mode": surface_mode,
-        "auto_torch": auto_torch,
+        "auto_torch": bool(auto_torch and effective_capture_mode != "continuous_sweep"),
         "auto_torch_below_deg": auto_torch_below_deg,
         "torch_enabled": False,
         "led_mask": int(hub.rig.led_mask),
@@ -10589,6 +10589,7 @@ async def _run_reconstruction_pipeline(
             # soft Gaussian exterior bokeh so RealityKit `--masking false --detail full` suppresses
             # static room clutter while eliminating hard-stencil back-dome breakthrough holes.
             supports_precomp_masks = bool(eff_caps.abi >= 2 or eff_caps.custom_detail_supported)
+            cached_joint_res: Optional[Dict[str, Any]] = None
             if detect_aruco_mat and background_blur_mask and not object_masking and not vision_mask:
                 preset_cur = session_snapshot.get("mat_preset") or "standard"
                 p_scale_cur = float(session_snapshot.get("printer_scale_factor") or 1.0)
@@ -10600,6 +10601,7 @@ async def _run_reconstruction_pipeline(
                     printer_scale_factor=p_scale_cur,
                     max_workers=stage_workers,
                 )
+                cached_joint_res = joint_res
                 if joint_res.get("ok"):
                     poses_orig = joint_res["poses_by_filename"]
                     staged_name_by_orig = {
@@ -10666,14 +10668,17 @@ async def _run_reconstruction_pipeline(
             if detect_aruco_mat and object_masking and not vision_mask:
                 preset_cur = session_snapshot.get("mat_preset") or "standard"
                 p_scale_cur = float(session_snapshot.get("printer_scale_factor") or 1.0)
-                joint_res = await asyncio.to_thread(
-                    solve_session_joint_aruco_poses,
-                    selected_frames,
-                    sdir / "frames",
-                    preset_name=preset_cur,
-                    printer_scale_factor=p_scale_cur,
-                    max_workers=stage_workers,
-                )
+                if cached_joint_res is not None:
+                    joint_res = cached_joint_res
+                else:
+                    joint_res = await asyncio.to_thread(
+                        solve_session_joint_aruco_poses,
+                        selected_frames,
+                        sdir / "frames",
+                        preset_name=preset_cur,
+                        printer_scale_factor=p_scale_cur,
+                        max_workers=stage_workers,
+                    )
                 if joint_res.get("ok"):
                     poses_orig = joint_res["poses_by_filename"]
                     staged_name_by_orig = {

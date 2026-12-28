@@ -913,8 +913,15 @@ def composite_blurred_exterior_frames(
             }
             if exif_bytes:
                 save_kwargs["exif"] = exif_bytes
-            Image.fromarray(out_rgb, mode="RGB").save(tmp_path, **save_kwargs)
-            os.replace(tmp_path, dst_path)
+            try:
+                Image.fromarray(out_rgb, mode="RGB").save(tmp_path, **save_kwargs)
+                os.replace(tmp_path, dst_path)
+            except Exception:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
             return sharp_frac
         except ValueError:
             raise

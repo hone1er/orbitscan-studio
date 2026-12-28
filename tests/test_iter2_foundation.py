@@ -760,3 +760,89 @@ def test_mesh_metrology_persists_closure_key(tmp_path: Path) -> None:
     saved = json.loads((out_dir / "metrology_report.json").read_text(encoding="utf-8"))
     assert "closure" in saved
     assert saved["closure"]["closure_method"] == "already_watertight"
+
+
+def test_arch_bridge_guard_handles_ndarray_entities_and_no_double_count(monkeypatch: Any) -> None:
+    """_detect_arch_bridge_base_loop handles multi-element ndarray sec.entities without ValueError."""
+    from backend import cad_cleanup
+
+    # Hollow open square tube (bottom loop passes base filter)
+    outer = m3d.Manifold.cube([50.0, 50.0, 40.0], center=True).translate([0.0, 0.0, 20.0])
+    inner = m3d.Manifold.cube([42.0, 42.0, 42.0], center=True).translate([0.0, 0.0, 20.0])
+    hollow = _mf_to_trimesh(outer - inner)
+    # Remove bottom cap faces at z ~ 0 so there is an open base loop
+    keep = hollow.triangles_center[:, 2] > 0.5
+    open_box = trimesh.Trimesh(vertices=hollow.vertices, faces=hollow.faces[keep], process=True)
+
+    class _FakeEntity:
+        def __init__(self, pts: list[int], closed: bool = False) -> None:
+            self.points = pts
+            self.closed = closed
+
+    class _FakeSec:
+        vertices = np.array([[0.0, 0.0, 8.0], [100.0, 0.0, 8.0], [0.0, 100.0, 8.0]], dtype=np.float64)
+        discrete: list[np.ndarray] = []
+        # Multi-element np.ndarray previously raised ValueError on `getattr(...) or ()`
+        entities = np.array([_FakeEntity([0, 1]), _FakeEntity([0, 2])], dtype=object)
+
+    monkeypatch.setattr(open_box, "section", lambda **_kw: _FakeSec())
+    res = cad_cleanup._detect_arch_bridge_base_loop(open_box)
+    assert res["detected"] is True
+    assert res["reason"] == "open_thin_wall_cross_section"
+
+    # When sec.discrete already accumulated open polyline length, entities must NOT be double-counted
+    class _FakeSecDiscrete:
+        vertices = np.array([[0.0, 0.0, 8.0], [50.0, 0.0, 8.0]], dtype=np.float64)
+        # Length = 50 mm (below 0.35 * ~200 mm = 70 mm threshold); double-counting would falsely hit 100 mm
+        discrete = [np.array([[0.0, 0.0, 8.0], [50.0, 0.0, 8.0]], dtype=np.float64)]
+        entities = np.array([_FakeEntity([0, 1]), _FakeEntity([0, 1])], dtype=object)
+
+    monkeypatch.setattr(open_box, "section", lambda **_kw: _FakeSecDiscrete())
+    res2 = cad_cleanup._detect_arch_bridge_base_loop(open_box)
+    assert res2["detected"] is False
+
+
+def test_composite_blurred_exterior_frames_cleans_temp_on_save_failure(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """If Image.save fails, no lingering .tmp.jpg file remains in out_dir."""
+    from backend import platter_mask
+
+    src_dir = tmp_path / "src"
+    out_dir = tmp_path / "out"
+    src_dir.mkdir()
+    img_path = src_dir / "f1.jpg"
+    Image.new("RGB", (64, 48), color=(120, 140, 160)).save(img_path, format="JPEG")
+
+    poses = {
+        "f1.jpg": {
+            "pose_valid": True,
+            "K": [[100.0, 0.0, 32.0], [0.0, 100.0, 24.0], [0.0, 0.0, 1.0]],
+            "rvec": [0.0, 0.0, 0.0],
+            "tvec_mm": [0.0, 0.0, 400.0],
+        }
+    }
+    monkeypatch.setattr(
+        platter_mask,
+        "_extract_platter_and_part_radii",
+        lambda *_a, **_kw: (200.0, 100.0),
+    )
+    monkeypatch.setattr(
+        platter_mask,
+        "_composite_one_blurred_exterior",
+        lambda rgb, *_a, **_kw: (rgb, 0.5),
+    )
+
+    def _boom_save(self: Any, *_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Image.Image, "save", _boom_save)
+    platter_mask.composite_blurred_exterior_frames(
+        poses,
+        {"f1.jpg": "f1.jpg"},
+        src_dir,
+        out_dir,
+        max_workers=1,
+    )
+    assert list(out_dir.glob("*.tmp.jpg")) == []
