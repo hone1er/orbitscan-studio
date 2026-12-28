@@ -4008,6 +4008,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
 @app.get("/api/sessions/{session_id}", response_model=SessionResponse, response_model_exclude_unset=True)
 async def get_session(session_id: str) -> Dict:
     data = _load_session(session_id)
+    data["auto_pipeline"] = _normalize_auto_pipeline(data.get("auto_pipeline"))
     data["capture_mode"] = "single"
     data.pop("rig_calibration", None)
     active_pass = 2 if data.get("active_scan_pass") == 2 else 1

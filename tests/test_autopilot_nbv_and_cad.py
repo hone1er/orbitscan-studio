@@ -444,3 +444,42 @@ def test_autopilot_audit_regressions_symlinks_and_guards(
     assert saved["autopilot_state"]["cad_job_id"] == "cad_02"
     assert saved["autopilot_state"]["cad_job_status"] == "completed"
 
+
+def test_get_session_normalizes_legacy_auto_pipeline_without_mutating_disk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    sid = "scan_legacy_auto_pl"
+    legacy_ap = {
+        "dry_run": False,
+        "enabled": False,
+        "extension_id": "",
+        "fields": {},
+        "material": "PETG",
+        "notes": "",
+        "pipeline_id": "",
+    }
+    sdir = _seed_session(tmp_path, sid, auto_pipeline=legacy_ap, with_stl=False)
+    meta_path = sdir / "session.json"
+    raw_before = meta_path.read_text(encoding="utf-8")
+    mtime_before = meta_path.stat().st_mtime_ns
+
+    res = asyncio.run(server.get_session(sid))
+    ap = res["auto_pipeline"]
+    assert ap["ai_nbv_infill"] is False
+    assert ap["nbv_max_views"] == 6
+    assert ap["nbv_min_views_threshold"] == 2
+    assert ap["clean_mesh"] is True
+    assert ap["auto_cad"] is False
+    assert ap["cad_include_scan_photos"] is False
+    assert ap["cad_require_review"] is True
+    assert ap["quiet_until_final"] is False
+    assert ap["scan_recipe"] == "high"
+    assert ap["recon_detail"] == "full"
+    # Legacy keys preserved
+    assert ap["material"] == "PETG"
+    assert ap["enabled"] is False
+    # Zero disk mutation
+    assert meta_path.read_text(encoding="utf-8") == raw_before
+    assert meta_path.stat().st_mtime_ns == mtime_before
+
