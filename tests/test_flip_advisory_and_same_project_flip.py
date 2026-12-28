@@ -401,7 +401,30 @@ def test_same_project_flip_full_lifecycle_and_auto_stitch(
     assert r_del_p2.status_code == 200
     assert r_del_p2.json()["deleted"] == 6
     assert r_del_p2.json()["remaining"] == 6
+    # Verify stale Pass 2 artifacts & metadata were cleared on Pass 2 DELETE /frames
+    after_del = _read_session(isolated_env, sid)
+    assert after_del["flip_pass"]["status"] == "ready_to_capture"
+    assert after_del["flip_pass"]["pass2_stl"] is None
+    assert not (sdir / "output" / "pass2_calibrated_part_mm.stl").exists()
 
+    # Verify HTTP 400 validation failure in _launch_reconstruction_job does NOT lock flip_pass.status="reconstructing"
+    r_bad_recon = client.post(
+        f"/api/sessions/{sid}/reconstruct",
+        json={"engine": "colmap", "scan_pass": 2, "z_crop_mm": 0.45},
+    )
+    assert r_bad_recon.status_code == 400
+    assert _read_session(isolated_env, sid)["flip_pass"]["status"] == "ready_to_capture"
+
+    # Verify queued stitch in hub.active_stitches blocks reconstruct (409) & cancel (409)
+    server.hub.active_stitches.append(sid)
+    try:
+        assert client.post(f"/api/sessions/{sid}/reconstruct", json={"scan_pass": 2}).status_code == 409
+        assert client.post(f"/api/sessions/{sid}/flip-pass/cancel", json={"discard_pass2_frames": True}).status_code == 409
+    finally:
+        server.hub.active_stitches.remove(sid)
+
+    # Restore Pass 2 STL to test pause -> ready_to_stitch -> discard cleanup
+    trimesh.creation.box((140, 140, 108)).export(sdir / "output" / "pass2_calibrated_part_mm.stl")
     _add_pass2_frames(isolated_env, sid, good=2, bad=0)
     r_pause = client.post(f"/api/sessions/{sid}/flip-pass/cancel", json={"discard_pass2_frames": False})
     assert r_pause.status_code == 200

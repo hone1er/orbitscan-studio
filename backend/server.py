@@ -3937,7 +3937,7 @@ async def get_session(session_id: str) -> Dict:
             except ValueError:
                 pass
         if data["metrology"].get("flip_recommendation") is None:
-            adv = _get_or_compute_flip_advisory(session_id, _session_dir(session_id), data["metrology"])
+            adv = await _get_or_compute_flip_advisory(session_id, _session_dir(session_id), data["metrology"])
             if adv is not None:
                 data["metrology"] = {**data["metrology"], "flip_recommendation": adv}
     if session_id in hub.active_jobs:
@@ -5228,6 +5228,8 @@ async def clear_session_frames(session_id: str) -> Dict:
             remaining_count = len(kept)
             if isinstance(data.get("flip_pass"), dict):
                 data["flip_pass"]["status"] = "ready_to_capture"
+                data["flip_pass"]["pass2_stl"] = None
+                data["flip_pass"]["pass2_metrology"] = None
                 data["flip_pass"]["error"] = None
             data["coverage"] = compute_coverage_radar(_frames_for_pass(kept, 2))
             _sync_flip_pass_counts(data)
@@ -5248,6 +5250,8 @@ async def clear_session_frames(session_id: str) -> Dict:
 
     if files_to_unlink or dirs_to_rmtree:
         await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
+    if active_pass == 2:
+        await asyncio.to_thread(_unlink_pass2_artifacts, sdir / "output")
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {"deleted": deleted_count, "remaining": remaining_count}
 
@@ -7148,18 +7152,25 @@ def _sync_flip_pass_counts(data: Dict[str, Any]) -> None:
     fp["pass2_usable_count"] = p2_usable
 
 
-def _atomic_copy_regular_file(src: Path, dst: Path, *, root_dir: Path) -> Path:
-    """Atomically copy `src` to `dst` after pre-resolve symlink & containment checks."""
+def _reject_symlink_ancestors_within(path: Path, root_dir: Path, label: str) -> None:
     if root_dir.is_symlink():
         raise ValueError("Refusing symlink root directory")
-    for p, label in (
-        (src.parent, "source directory"),
-        (src, "source file"),
-        (dst.parent, "destination directory"),
-        (dst, "destination file"),
-    ):
-        if p.is_symlink():
-            raise ValueError(f"Refusing symlink for {label}")
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink for {label}")
+    root_abs = Path(os.path.abspath(str(root_dir)))
+    cur = Path(os.path.abspath(str(path))).parent
+    while cur != root_abs:
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink ancestor for {label}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+
+def _atomic_copy_regular_file(src: Path, dst: Path, *, root_dir: Path) -> Path:
+    """Atomically copy `src` to `dst` after pre-resolve symlink & containment checks."""
+    _reject_symlink_ancestors_within(src, root_dir, "source file")
+    _reject_symlink_ancestors_within(dst, root_dir, "destination file")
     safe_root = root_dir.resolve()
     safe_src_dir = ensure_within_dir(safe_root, src.parent)
     safe_src = ensure_within_dir(safe_src_dir, src)
@@ -7184,8 +7195,7 @@ def _atomic_copy_regular_file(src: Path, dst: Path, *, root_dir: Path) -> Path:
 
 
 def _atomic_write_json_safe(dst: Path, payload: Dict[str, Any], *, root_dir: Path) -> Path:
-    if root_dir.is_symlink() or dst.parent.is_symlink() or dst.is_symlink():
-        raise ValueError("Refusing symlink for JSON destination")
+    _reject_symlink_ancestors_within(dst, root_dir, "JSON destination")
     safe_root = root_dir.resolve()
     safe_dst_dir = ensure_within_dir(safe_root, dst.parent)
     safe_dst_dir.mkdir(parents=True, exist_ok=True)
@@ -7205,12 +7215,12 @@ def _atomic_write_json_safe(dst: Path, payload: Dict[str, Any], *, root_dir: Pat
     return safe_dst
 
 
-def _get_or_compute_flip_advisory(
+async def _get_or_compute_flip_advisory(
     session_id: str,
     sdir: Path,
     metrology: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
-    """Read-only cached backfill of `flip_recommendation` for older sessions lacking it."""
+    """Read-only cached backfill of `flip_recommendation` offloaded off the event loop."""
     existing = metrology.get("flip_recommendation")
     if isinstance(existing, dict):
         return existing
@@ -7230,7 +7240,8 @@ def _get_or_compute_flip_advisory(
     cached = hub.flip_advisory_cache.get(cache_key)
     if cached is not None:
         return cached
-    adv = assess_flip_recommendation_from_stl(
+    adv = await asyncio.to_thread(
+        assess_flip_recommendation_from_stl,
         safe_stl,
         closure_info=metrology.get("closure") if isinstance(metrology.get("closure"), dict) else None,
         platter_crop_diag=metrology.get("platter_crop") if isinstance(metrology.get("platter_crop"), dict) else None,
@@ -7262,6 +7273,7 @@ async def _execute_same_project_stitch_unlocked(
     merge_mode: str = "auto",
     flip_pass_b: bool = True,
     allow_scale: Optional[bool] = None,
+    track_active_stitch: bool = True,
 ) -> Dict[str, Any]:
     """Align & merge same-project Pass 1 + Pass 2 STLs without acquiring `heavy_job_runner.slot`."""
     if merge_mode not in _STITCH_MERGE_MODES:
@@ -7311,7 +7323,8 @@ async def _execute_same_project_stitch_unlocked(
     p2_cal = ((fp_cur.get("pass2_metrology") or {}).get("calibrated")) is True
     eff_allow_scale = (not (p1_cal and p2_cal)) if allow_scale is None else bool(allow_scale)
 
-    hub.active_stitches.append(session_id)
+    if track_active_stitch:
+        hub.active_stitches.append(session_id)
     try:
         try:
             report = await asyncio.to_thread(
@@ -7360,7 +7373,7 @@ async def _execute_same_project_stitch_unlocked(
         await hub.broadcast(session_id, {"type": "session_updated", "session": data})
         return report
     finally:
-        if session_id in hub.active_stitches:
+        if track_active_stitch and session_id in hub.active_stitches:
             hub.active_stitches.remove(session_id)
 
 
@@ -7521,17 +7534,24 @@ async def stitch_same_project_flip_pass(session_id: str, payload: Optional[Dict]
     if "allow_scale" in payload and payload.get("allow_scale") is not None:
         allow_scale = _parse_strict_bool(payload, "allow_scale", False)
 
-    async with heavy_job_runner.slot(
-        job_id=f"stitch_{session_id}",
-        kind="stitch",
-        scan_id=session_id,
-    ):
-        return await _execute_same_project_stitch_unlocked(
-            session_id,
-            merge_mode=merge_mode,
-            flip_pass_b=flip_pass_b,
-            allow_scale=allow_scale,
-        )
+    _ensure_session_no_active_work(session_id)
+    hub.active_stitches.append(session_id)
+    try:
+        async with heavy_job_runner.slot(
+            job_id=f"stitch_{session_id}",
+            kind="stitch",
+            scan_id=session_id,
+        ):
+            return await _execute_same_project_stitch_unlocked(
+                session_id,
+                merge_mode=merge_mode,
+                flip_pass_b=flip_pass_b,
+                allow_scale=allow_scale,
+                track_active_stitch=False,
+            )
+    finally:
+        if session_id in hub.active_stitches:
+            hub.active_stitches.remove(session_id)
 
 
 @app.post("/api/sessions/{session_id}/stitch-flip")
@@ -7545,17 +7565,24 @@ async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
         allow_scale: Optional[bool] = None
         if "allow_scale" in payload and payload.get("allow_scale") is not None:
             allow_scale = _parse_strict_bool(payload, "allow_scale", False)
-        async with heavy_job_runner.slot(
-            job_id=f"stitch_{session_id}",
-            kind="stitch",
-            scan_id=session_id,
-        ):
-            return await _execute_same_project_stitch_unlocked(
-                session_id,
-                merge_mode=merge_mode,
-                flip_pass_b=flip_pass_b,
-                allow_scale=allow_scale,
-            )
+        _ensure_session_no_active_work(session_id)
+        hub.active_stitches.append(session_id)
+        try:
+            async with heavy_job_runner.slot(
+                job_id=f"stitch_{session_id}",
+                kind="stitch",
+                scan_id=session_id,
+            ):
+                return await _execute_same_project_stitch_unlocked(
+                    session_id,
+                    merge_mode=merge_mode,
+                    flip_pass_b=flip_pass_b,
+                    allow_scale=allow_scale,
+                    track_active_stitch=False,
+                )
+        finally:
+            if session_id in hub.active_stitches:
+                hub.active_stitches.remove(session_id)
 
     hub.active_stitches.append(session_id)
     try:
@@ -9752,8 +9779,10 @@ async def _launch_reconstruction_job(
     data = preloaded_data if preloaded_data is not None else await asyncio.to_thread(_load_session, session_id)
 
     active = hub.active_jobs.get(session_id)
-    if active and active.get("status") == "running":
-        raise HTTPException(status_code=409, detail="A 3D reconstruction is already running for this session.")
+    if active and active.get("status") in ("running", "queued"):
+        raise HTTPException(status_code=409, detail="A 3D reconstruction is already running or queued for this session.")
+    if session_id in hub.active_stitches:
+        raise HTTPException(status_code=409, detail="A dual-pass stitch is currently running or queued for this session.")
 
     engine = str(payload.get("engine") or "realitykit").lower()
     if engine not in ("realitykit", "hypermesh", "auto", "colmap"):
@@ -9792,6 +9821,8 @@ async def _launch_reconstruction_job(
         scan_pass = 2 if data.get("active_scan_pass") == 2 else 1
 
     fp_existing = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+    p1_snap_check: Optional[Path] = None
+    p1_def_check: Optional[Path] = None
     if scan_pass == 2:
         auto_stitch = _parse_strict_bool(payload, "auto_stitch", bool(fp_existing.get("auto_stitch", True)))
         stitch_merge_mode = payload.get("merge_mode", fp_existing.get("merge_mode") or "auto")
@@ -9805,24 +9836,6 @@ async def _launch_reconstruction_job(
         p1_def_check = out_check / "calibrated_part_mm.stl"
         if not p1_snap_check.is_file() and not p1_def_check.is_file():
             raise HTTPException(status_code=400, detail="Build Pass 1 before reconstructing the flipped Pass 2 scan.")
-        if not p1_snap_check.is_file() and p1_def_check.is_file():
-            await asyncio.to_thread(_atomic_copy_regular_file, p1_def_check, p1_snap_check, root_dir=SCANS_DIR)
-        async with hub.session_lock(session_id):
-            data = _load_session(session_id)
-            fp_upd = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
-            fp_upd.update(
-                {
-                    "status": "reconstructing",
-                    "pass1_stl": _PASS1_STL_NAME,
-                    "pass1_metrology": fp_upd.get("pass1_metrology") or data.get("metrology"),
-                    "auto_stitch": auto_stitch,
-                    "merge_mode": stitch_merge_mode,
-                    "error": None,
-                }
-            )
-            data["flip_pass"] = fp_upd
-            _sync_flip_pass_counts(data)
-            _save_session(session_id, data)
     else:
         auto_stitch = False
         stitch_merge_mode = "auto"
@@ -10095,6 +10108,30 @@ async def _launch_reconstruction_job(
         "recovery_hint": None,
         "log": init_logs,
     }
+    if scan_pass == 2 and p1_snap_check is not None and p1_def_check is not None:
+        if not p1_snap_check.is_file() and p1_def_check.is_file():
+            try:
+                await asyncio.to_thread(_atomic_copy_regular_file, p1_def_check, p1_snap_check, root_dir=SCANS_DIR)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"Failed to snapshot Pass 1 STL: {exc}") from exc
+        async with hub.session_lock(session_id):
+            data = _load_session(session_id)
+            fp_upd = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+            fp_upd.update(
+                {
+                    "status": "reconstructing",
+                    "pass1_stl": _PASS1_STL_NAME,
+                    "pass1_metrology": fp_upd.get("pass1_metrology") or data.get("metrology"),
+                    "auto_stitch": auto_stitch,
+                    "merge_mode": stitch_merge_mode,
+                    "error": None,
+                }
+            )
+            data["flip_pass"] = fp_upd
+            _sync_flip_pass_counts(data)
+            _save_session(session_id, data)
+        await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+
     hub.active_jobs[session_id] = job
     await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
@@ -11739,6 +11776,7 @@ async def _run_reconstruction_pipeline(
                 data = _load_session(session_id)
                 data["reconstruction"] = job
                 _save_session(session_id, data)
+            await hub.broadcast(session_id, {"type": "session_updated", "session": data})
             await hub.broadcast(
                 session_id,
                 {
@@ -11867,6 +11905,8 @@ async def _run_reconstruction_pipeline(
                     _sync_flip_pass_counts(data)
                 data["reconstruction"] = job
                 _save_session(session_id, data)
+            if is_pass2:
+                await hub.broadcast(session_id, {"type": "session_updated", "session": data})
         except Exception:
             pass
         await push_job()
@@ -11904,6 +11944,8 @@ async def _run_reconstruction_pipeline(
                     _sync_flip_pass_counts(data)
                 data["reconstruction"] = job
                 _save_session(session_id, data)
+            if is_pass2:
+                await hub.broadcast(session_id, {"type": "session_updated", "session": data})
         except Exception:
             pass
         await push_job()

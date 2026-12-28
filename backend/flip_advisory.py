@@ -80,7 +80,13 @@ def assess_flip_recommendation(
     if bool(mesh.is_watertight):
         try:
             mesh_vol = abs(float(mesh.volume))
-            hull_vol = float(mesh.convex_hull.volume)
+            if len(verts) > 25000:
+                step = max(1, len(verts) // 25000)
+                hull_pts = verts[::step]
+                hull_mesh = trimesh.convex.convex_hull(hull_pts)
+                hull_vol = float(hull_mesh.volume)
+            else:
+                hull_vol = float(mesh.convex_hull.volume)
             if np.isfinite(mesh_vol) and np.isfinite(hull_vol) and hull_vol > 1e-6:
                 solidity_ratio = float(np.clip(mesh_vol / hull_vol, 0.0, 1.0))
         except Exception:

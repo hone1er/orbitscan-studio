@@ -4191,6 +4191,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             });
           } else if (msg.job && ["failed", "cancelled"].includes(String(msg.job.status || "").toLowerCase())) {
             hideViewerLivePill();
+            if (Number(msg.job.scan_pass) === 2 && currentSession?.id === sid) {
+              await refreshProject();
+            }
           }
         } else if (msg.type === "reconstruction_complete") {
           renderJob(msg.job);
@@ -4213,6 +4216,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             const stUrl = msg.dual_pass_stitch.download_url || `/api/sessions/${encodeURIComponent(sid)}/artifacts/stitched_full_360_mm.stl`;
             loadSTLIntoViewer(stUrl);
           } else {
+            if (Number(msg.job?.scan_pass) === 2 && currentSession?.id === sid) {
+              await refreshProject();
+            }
             notifyReconOutcome("complete", msg.job, msg.metrology, sid);
           }
         } else if (msg.type === "cad_job_updated") {
