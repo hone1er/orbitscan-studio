@@ -2441,6 +2441,8 @@ def report_cad_progress(
 
     _record_mcp_heartbeat(agent_name, method="report_cad_progress")
     _, job_dir, job = _locate_cad_job_state(job_id)
+    if job.get("cancel_requested") or str(job.get("status") or "").lower() == "cancelled":
+        raise RuntimeError(f"CAD Agent job '{job_id}' was cancelled by user.")
     now_iso = _dt.now().isoformat(timespec="seconds")
     clean_msg = str(message or "").strip()[:1500]
     if stage:
@@ -2475,6 +2477,8 @@ def submit_cad_result(
 
     _record_mcp_heartbeat(agent_name, method="submit_cad_result")
     sdir, job_dir, job = _locate_cad_job_state(job_id)
+    if job.get("cancel_requested") or str(job.get("status") or "").lower() == "cancelled":
+        raise RuntimeError(f"CAD Agent job '{job_id}' was cancelled by user.")
     src_stl = Path(stl_path).expanduser().resolve()
     if not src_stl.is_file() or src_stl.stat().st_size == 0:
         raise FileNotFoundError(f"Submitted STL file not found or empty: {stl_path}")

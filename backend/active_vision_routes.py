@@ -272,6 +272,18 @@ def _parse_arm_deg(raw: Any, name: str = "arm_deg") -> float:
     return round(val, 2)
 
 
+def _shortest_turntable_target_deg(current_deg: float, target_deg: float) -> float:
+    """Unwrap `target_deg` to the nearest equivalent angle within +-180 deg of `current_deg`."""
+    cur = float(current_deg)
+    tgt = float(target_deg)
+    if abs(tgt - cur) <= 180.0:
+        return round(tgt, 3)
+    delta = ((tgt - cur + 180.0) % 360.0) - 180.0
+    if abs(delta + 180.0) < 1e-9:
+        delta = 180.0
+    return round(cur + delta, 3)
+
+
 def _clamp_arm_deg(val: float) -> float:
     return round(max(ARM_DEG_MIN, min(ARM_DEG_MAX, float(val))), 2)
 
@@ -1033,19 +1045,32 @@ async def _run_single_capture(
         if getattr(hub.rig, "_stop_requested", False):
             raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
 
-        # 2. Move rig to target pose (arm_deg clamped strictly inside [15, 65])
+        # 2. Move rig to target pose (arm_deg clamped strictly inside [15, 65]; shortest +-180 deg turntable wrap)
+        cur_tt = float(getattr(hub.rig, "turntable_deg", 0.0))
+        cmd_tt = _shortest_turntable_target_deg(cur_tt, target_tt)
+        display_tt = float(target_tt) % 360.0
         await _emit_active_vision_activity(
             session_id,
             {
                 **base_activity,
                 "phase": "moving_rig",
-                "message": f"Moving rig → Turntable {target_tt:.1f}°, Arm {target_arm:.1f}°",
+                "message": f"Moving rig → Turntable {display_tt:.1f}°, Arm {target_arm:.1f}°",
             },
         )
         try:
-            await hub.rig.move(turntable_deg=target_tt, arm_deg=target_arm)
+            await hub.rig.move(turntable_deg=cmd_tt, arm_deg=target_arm)
         except RigNotHomedError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except TimeoutError:
+            try:
+                stop_fn = getattr(hub, "emergency_stop_rig", None)
+                if callable(stop_fn):
+                    await stop_fn(attempts=3, session_id=session_id)
+                elif getattr(hub.rig, "connected", False):
+                    await hub.rig.stop()
+            except Exception as stop_exc:
+                logger.warning("Active-vision timeout emergency stop failed for session=%s: %s", session_id, stop_exc)
+            raise
 
         actual_pose = {
             "turntable_deg": round(float(hub.rig.turntable_deg), 2),

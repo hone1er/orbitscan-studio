@@ -80,6 +80,7 @@ from backend.cad_agent.store import (
     _save_job_state,
     _select_eval_scan_mesh,
     _summarize_workspace_checkpoint,
+    emit_cad_job_updated,
 )
 from backend.cad_agent.diagnostics import (
     _ACTIVE_USAGE_SINK,
@@ -2462,15 +2463,25 @@ async def _run_cad_revision_job(
             )
     except _UsageLimitError as exc:
         _pause_job_for_usage_limit(job, job_dir, job_id, exc, stashed_stl=stashed_stl)
-    except _JobCancelledError as exc:
+    except (_JobCancelledError, asyncio.CancelledError) as exc:
+        pgid_or_pid = job.get("pgid") or job.get("pid")
+        if isinstance(pgid_or_pid, int) and not isinstance(pgid_or_pid, bool):
+            try:
+                await asyncio.to_thread(process_launcher.terminate_process_group, int(pgid_or_pid), 2.0)
+            except Exception:
+                pass
         _restore_stashed_stl(job_dir, stashed_stl)
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
+        job["process_alive"] = False
         job["error"] = None
         job["failure_guidance"] = None
         job["latest_activity"] = f"Revision #{revision_num} cancelled by user"
-        job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc}")
+        job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc or 'task cancelled'}")
         _save_job_state(job_dir, job)
+        emit_cad_job_updated(job, force=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
     except Exception as exc:
         _restore_stashed_stl(job_dir, stashed_stl)
         err_txt = _error_text(exc)
@@ -3023,7 +3034,13 @@ async def _run_direct_model_revision_job(
             except Exception:
                 pass
         _pause_job_for_usage_limit(job, job_dir, job_id, exc, stashed_stl=stashed_stl)
-    except _JobCancelledError as exc:
+    except (_JobCancelledError, asyncio.CancelledError) as exc:
+        pgid_or_pid = job.get("pgid") or job.get("pid")
+        if isinstance(pgid_or_pid, int) and not isinstance(pgid_or_pid, bool):
+            try:
+                await asyncio.to_thread(process_launcher.terminate_process_group, int(pgid_or_pid), 2.0)
+            except Exception:
+                pass
         if orig_backed_up:
             try:
                 await asyncio.to_thread(_move_cad_outputs, orig_backup_dir, job_dir)
@@ -3032,11 +3049,15 @@ async def _run_direct_model_revision_job(
         _restore_stashed_stl(job_dir, stashed_stl)
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
+        job["process_alive"] = False
         job["error"] = None
         job["failure_guidance"] = None
         job["latest_activity"] = f"Revision #{revision_num} cancelled by user"
-        job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc}")
+        job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc or 'task cancelled'}")
         _save_job_state(job_dir, job)
+        emit_cad_job_updated(job, force=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
     except Exception as exc:
         if orig_backed_up:
             try:
@@ -3143,15 +3164,25 @@ async def _run_cli_revision_job(
             )
     except _UsageLimitError as exc:
         _pause_job_for_usage_limit(job, job_dir, job_id, exc, stashed_stl=stashed_stl)
-    except _JobCancelledError as exc:
+    except (_JobCancelledError, asyncio.CancelledError) as exc:
+        pgid_or_pid = job.get("pgid") or job.get("pid")
+        if isinstance(pgid_or_pid, int) and not isinstance(pgid_or_pid, bool):
+            try:
+                await asyncio.to_thread(process_launcher.terminate_process_group, int(pgid_or_pid), 2.0)
+            except Exception:
+                pass
         _restore_stashed_stl(job_dir, stashed_stl)
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
+        job["process_alive"] = False
         job["error"] = None
         job["failure_guidance"] = None
         job["latest_activity"] = f"Revision #{revision_num} cancelled by user"
-        job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc}")
+        job["log"].append(f"REVISION #{revision_num} CANCELLED: {exc or 'task cancelled'}")
         _save_job_state(job_dir, job)
+        emit_cad_job_updated(job, force=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
     except Exception as exc:
         _restore_stashed_stl(job_dir, stashed_stl)
         err_txt = _error_text(exc)
@@ -4383,15 +4414,25 @@ async def _run_cad_agent_job(
             cad_adapter=cad_adapter,
             cad_settings=cad_settings,
         )
-    except _JobCancelledError as exc:
+    except (_JobCancelledError, asyncio.CancelledError) as exc:
+        pgid_or_pid = job.get("pgid") or job.get("pid")
+        if isinstance(pgid_or_pid, int) and not isinstance(pgid_or_pid, bool):
+            try:
+                await asyncio.to_thread(process_launcher.terminate_process_group, int(pgid_or_pid), 2.0)
+            except Exception:
+                pass
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
+        job["process_alive"] = False
         job["error"] = None
         job["failure_guidance"] = None
         job["latest_activity"] = "Cancelled by user"
-        job["log"].append(f"CANCELLED: {exc}")
+        job["log"].append(f"CANCELLED: {exc or 'task cancelled'}")
         _save_job_state(job_dir, job)
         _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message="CAD job cancelled by user.")
+        emit_cad_job_updated(job, force=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
     except Exception as exc:
         err_txt = _error_text(exc)
         try:
@@ -5069,15 +5110,25 @@ async def _run_resumed_cad_agent_job(
             cad_adapter=cad_adapter,
             cad_settings=cad_settings,
         )
-    except _JobCancelledError as exc:
+    except (_JobCancelledError, asyncio.CancelledError) as exc:
+        pgid_or_pid = job.get("pgid") or job.get("pid")
+        if isinstance(pgid_or_pid, int) and not isinstance(pgid_or_pid, bool):
+            try:
+                await asyncio.to_thread(process_launcher.terminate_process_group, int(pgid_or_pid), 2.0)
+            except Exception:
+                pass
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
+        job["process_alive"] = False
         job["error"] = None
         job["failure_guidance"] = None
         job["latest_activity"] = "Cancelled by user"
-        job["log"].append(f"RESUME CANCELLED: {exc}")
+        job["log"].append(f"RESUME CANCELLED: {exc or 'task cancelled'}")
         _save_job_state(job_dir, job)
         _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message="Resumed CAD job cancelled by user.")
+        emit_cad_job_updated(job, force=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
     except Exception as exc:
         err_txt = _error_text(exc)
         try:

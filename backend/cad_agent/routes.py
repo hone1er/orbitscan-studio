@@ -49,6 +49,7 @@ from backend.cad_agent.store import (
     _ACTIVE_JOB_TASK,
     _CONFIG_LOCK,
     _JOBS,
+    _JOB_TASKS,
     _decode_png_base64,
     _get_or_load_job,
     _load_persisted_jobs,
@@ -2223,23 +2224,97 @@ async def api_cad_agent_job_cancel(job_id: str) -> Dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail="CAD Agent job not found")
     job["cancel_requested"] = True
-    job["log"].append("Cancel requested by user...")
-    if str(job.get("status") or "").lower() == "queued":
-        await heavy_job_runner.cancel_job(clean_id)
+    job.setdefault("log", []).append("Cancel requested by user...")
+
+    pgid_or_pid_raw = job.get("pgid") or job.get("pid")
+    if isinstance(pgid_or_pid_raw, int) and not isinstance(pgid_or_pid_raw, bool):
+        try:
+            await asyncio.to_thread(process_launcher.terminate_process_group, int(pgid_or_pid_raw), 2.0)
+        except Exception:
+            pass
+
+    await heavy_job_runner.cancel_job(clean_id)
+    active_task = _JOB_TASKS.get(clean_id)
+    if active_task is not None and not active_task.done():
+        active_task.cancel()
+
+    scan_id = str(job.get("scan_id") or "").strip()
+    if scan_id:
+        try:
+            from backend import active_vision_routes
+
+            if active_vision_routes.get_busy_session() == scan_id:
+                hub = active_vision_routes._CTX.get("get_hub")
+                if callable(hub):
+                    hub_obj = hub()
+                    stop_fn = getattr(hub_obj, "emergency_stop_rig", None)
+                    if callable(stop_fn):
+                        await stop_fn(attempts=3, session_id=scan_id)
+        except Exception:
+            pass
+
+    cur_status = str(job.get("status") or "").lower()
+    if cur_status in ("queued", "running", "waiting_input", "handoff_ready"):
         job["status"] = "cancelled"
         job["stage"] = "cancelled"
         job["queue_position"] = None
         job["process_alive"] = False
-        job["error"] = "Cancelled by user"
+        job["error"] = None
+        job["failure_guidance"] = None
+        job["latest_activity"] = "Cancelled by user"
         try:
-            sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_scan_id(job["scan_id"]))
-            _save_job_state(sdir / "cad_job" / clean_id, job)
+            safe_sid = _safe_scan_id(scan_id)
+            raw_sdir = SCANS_DIR / safe_sid
+            if not SCANS_DIR.is_symlink() and not raw_sdir.is_symlink():
+                sdir = ensure_within_dir(SCANS_DIR, raw_sdir)
+                raw_cad_root = sdir / "cad_job"
+                raw_job_dir = raw_cad_root / clean_id
+                if not raw_cad_root.is_symlink() and not raw_job_dir.is_symlink():
+                    job_dir = ensure_within_dir(sdir, raw_job_dir)
+                    _save_job_state(job_dir, job)
+                    from backend.cad_agent.runners import _sync_autopilot_cad_outcome
+
+                    _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message="CAD job cancelled by user.")
         except Exception:
             pass
-    elif isinstance(job.get("pgid") or job.get("pid"), int):
-        pgid_or_pid = int(job.get("pgid") or job.get("pid"))
-        await asyncio.to_thread(process_launcher.terminate_process_group, pgid_or_pid, 2.0)
     emit_cad_job_updated(job, force=True)
+
+    thread_id = str(job.get("thread_id") or "").strip()
+    if thread_id and re.match(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$", thread_id):
+        t3_bin = _find_t3_bin()
+        if t3_bin:
+            def _stop_t3_thread_best_effort() -> None:
+                t3_env = _t3_subprocess_env()
+                for cmd in (
+                    [
+                        t3_bin,
+                        "thread",
+                        "send",
+                        thread_id,
+                        "CANCELLED BY USER: Stop immediately and do not make any further edits or tool calls.",
+                    ],
+                    [t3_bin, "thread", "settle", thread_id, "--json"],
+                ):
+                    try:
+                        process_launcher.run_cmd(
+                            cmd,
+                            cwd=str(ROOT_DIR),
+                            env=t3_env,
+                            capture_output=True,
+                            text=True,
+                            timeout=8,
+                        )
+                    except Exception:
+                        pass
+
+            async def _bg_stop_t3() -> None:
+                try:
+                    await asyncio.to_thread(_stop_t3_thread_best_effort)
+                except Exception:
+                    pass
+
+            asyncio.create_task(_bg_stop_t3(), name=f"orbitscan-t3-cancel-{clean_id}")
+
     return {"ok": True, "job": _enrich_job_live_timings(job)}
 
 

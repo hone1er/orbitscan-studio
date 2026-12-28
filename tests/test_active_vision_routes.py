@@ -1173,3 +1173,51 @@ def test_execute_nbv_clears_planning_activity_on_zero_views_and_pre_capture_exit
 
     monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", None)
     monkeypatch.setattr(av_routes, "_ACTIVE_VISION_ACTIVITY", None)
+
+
+def test_shortest_turntable_wrap_and_timeout_auto_stop(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert av_routes._shortest_turntable_target_deg(6120.0, 45.0) == 6165.0
+    assert av_routes._shortest_turntable_target_deg(6120.0, 315.0) == 6075.0
+    assert av_routes._shortest_turntable_target_deg(0.0, 180.0) == 180.0
+    assert av_routes._shortest_turntable_target_deg(1080.0, 15.0) == 1095.0
+
+    client, sid, _ = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
+    _arm_session(client, sid, max_shots=4, reset_counter=True)
+
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls)
+
+    # Start at high cumulative angle -> capture at 45 deg rotates +45 deg (to 6165.0), NOT -6075 deg!
+    server_mod.hub.rig.turntable_deg = 6120.0
+    resp = client.post(
+        f"/api/sessions/{sid}/active-vision/capture",
+        json={"turntable_deg": 45.0, "arm_deg": 30.0, "settle_ms": 0},
+    )
+    assert resp.status_code == 200, resp.text
+    assert server_mod.hub.rig.turntable_deg == 6165.0
+
+    # TimeoutError from hub.rig.move triggers emergency_stop_rig and clears activity
+    stop_called = {"n": 0}
+
+    async def _timeout_move(turntable_deg=None, arm_deg=None):
+        raise TimeoutError("ESP32 rig still busy after 120s")
+
+    async def _fake_estop(attempts: int = 3, session_id=None):
+        stop_called["n"] += 1
+        return server_mod.hub.rig.status_dict()
+
+    monkeypatch.setattr(server_mod.hub.rig, "move", _timeout_move)
+    monkeypatch.setattr(server_mod.hub, "emergency_stop_rig", _fake_estop)
+    with pytest.raises(TimeoutError, match="still busy"):
+        client.post(
+            f"/api/sessions/{sid}/active-vision/capture",
+            json={"turntable_deg": 90.0, "arm_deg": 30.0, "settle_ms": 0},
+        )
+    assert stop_called["n"] == 1
+    assert av_routes.get_active_vision_activity() is None

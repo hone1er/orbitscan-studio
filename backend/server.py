@@ -10032,7 +10032,10 @@ async def _launch_reconstruction_job(
     explicit_max_dim = payload.get("max_image_dim") is not None
     raw_max_dim = payload.get("max_image_dim")
     if raw_max_dim is None:
-        if preset_obj is not None:
+        if background_blur_mask and detail == "full" and has_mat and is_rig_scan:
+            host_ram_gb = (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
+            raw_max_dim = 2400 if host_ram_gb <= 16.5 else 3024
+        elif preset_obj is not None:
             raw_max_dim = preset_obj.max_image_dim
         elif not (raw_detail_arg is not None and str(raw_detail_arg).strip() != "") and has_mat and is_rig_scan:
             if background_blur_mask:
@@ -12033,6 +12036,7 @@ async def _run_reconstruction_pipeline(
                         {
                             "max_views": auto_pl["nbv_max_views"],
                             "min_views_threshold": auto_pl["nbv_min_views_threshold"],
+                            "prefer_closeup_zoom": 1.0,
                         },
                     )
                     captured = int(nbv_res.get("captured_count") or 0)

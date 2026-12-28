@@ -1565,6 +1565,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
               ...fb,
               ...p,
               label: fb.label || p.label || p.id,
+              detail: fb.detail || p.detail,
               recipe: fb.recipe || presetIdToRecipe(p.id),
             };
           });
@@ -11813,12 +11814,24 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const guidance = resolveCadFailureGuidance(job, { hasDraftStl: Boolean(cadJobStlUrl(job)) });
       if (actionId === "cancel" || actionId === "stop") {
         try {
-          const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST" });
+          const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/cancel`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (handleCadAgentForbidden(res)) return;
           if (res.ok) {
-            showToast("CAD rebuild stopped", "Your scan and workspace are preserved.", "info");
+            const out = await res.json().catch(() => ({}));
+            if (out.job) renderCadJobDetail(out.job);
+            showToast("CAD rebuild stopped", "Your scan and workspace are preserved.", "warn");
             selectCadAgentJob(job.id);
+          } else {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            showToast("Could not stop rebuild", err.detail || `HTTP ${res.status}`, "error");
           }
-        } catch (_) {}
+        } catch (err) {
+          showToast("Could not stop rebuild", err?.message || "Network error", "error");
+        }
       } else if (actionId === "allow_exec") {
         await allowExecAndRunNow(null);
       } else if (actionId === "run_mcp") {

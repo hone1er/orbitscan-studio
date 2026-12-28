@@ -549,3 +549,180 @@ def test_autoscan_extreme_multi_preserves_preset_and_guards_unguarded_raw(
     server.hub.auto_scans.clear()
     server.hub.auto_scan_tasks.clear()
 
+
+def test_blurbg_full_2400_ui_preset_nbv_1x_and_stop_rebuild_cancel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fastapi.testclient import TestClient
+
+    import backend.cad_agent.routes as cad_routes
+    import backend.cad_agent.store as cad_store
+    import backend.mcp_mesh_tools as mcp_tools
+    from backend.recon_engine.contracts import EngineCapabilities
+
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(cad_store, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(cad_routes, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(mcp_tools, "_mcp_scans_dir", lambda: tmp_path)
+    monkeypatch.setattr(server, "get_host_resources", lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 9000.0})
+
+    # 1. Blur-BG + detail='full' caps max_image_dim=2400 on 16 GB even with preset='extreme_multi'
+    sid = "scan_blurbg_2400"
+    sdir = tmp_path / sid
+    fdir = sdir / "frames"
+    fdir.mkdir(parents=True)
+    frames = []
+    for i in range(12):
+        fname = f"f{i:02d}.jpg"
+        (fdir / fname).write_bytes(b"\xff\xd8\xff\xd9")
+        frames.append({
+            "id": f"f{i}",
+            "filename": fname,
+            "rig_pose": {"turntable_deg": float(i * 30), "arm_deg": 18.0 if i < 6 else 50.0},
+            "analysis": {"verdict": "pass", "pose": {"detected_markers": 8, "pose_valid": True}},
+        })
+    sess = {
+        "id": sid,
+        "name": "BlurBG Test",
+        "mat_preset": "xl_450",
+        "frames": frames,
+        "auto_pipeline": {
+            "enabled": True,
+            "ai_nbv_infill": True,
+            "nbv_max_views": 4,
+            "clean_mesh": False,
+            "auto_cad": False,
+        },
+        "active_vision_armed": True,
+    }
+    (sdir / "session.json").write_text(json.dumps(sess), encoding="utf-8")
+
+    async def _fake_probe() -> EngineCapabilities:
+        return EngineCapabilities(ready=True, abi=2, vision_masking=True, custom_detail_supported=True)
+
+    def _fake_submit(**kwargs: Any) -> Any:
+        class _Dummy:
+            def add_done_callback(self, _cb: Any) -> None:
+                pass
+        return _Dummy()
+
+    monkeypatch.setattr(server, "verify_swift_engine_binary", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server.hub, "probe_swift_engine_capabilities", _fake_probe)
+    monkeypatch.setattr(server.hub, "broadcast", lambda *_a, **_kw: asyncio.sleep(0))
+    monkeypatch.setattr(server.heavy_job_runner, "submit", _fake_submit)
+    server.hub.active_jobs.clear()
+    job_recon = asyncio.run(
+        server._launch_reconstruction_job(
+            sid,
+            {"preset": "extreme_multi", "detail": "full"},
+            preloaded_data=sess,
+        )
+    )
+    assert job_recon["background_blur_mask"] is True
+    assert job_recon["detail"] == "full"
+    assert job_recon["max_image_dim"] == 2400
+
+    # 2. Autopilot NBV passes prefer_closeup_zoom=1.0
+    nbv_payloads: List[Dict[str, Any]] = []
+
+    async def _fake_nbv(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        nbv_payloads.append(dict(payload))
+        return {"ok": True, "captured_count": 0}
+
+    monkeypatch.setattr(av_routes, "is_ai_rig_control_enabled", lambda: True)
+    monkeypatch.setattr(av_routes, "execute_active_vision_nbv", _fake_nbv)
+    monkeypatch.setattr(server, "_launch_reconstruction_job", lambda *_a, **_kw: asyncio.sleep(0))
+    monkeypatch.setattr(notifier, "notify_event", lambda *_a, **_kw: asyncio.sleep(0, result={"delivered": True}))
+    monkeypatch.setattr(
+        server,
+        "run_colmap_metrology_pipeline",
+        lambda *args, **kwargs: (
+            (Path(args[1]) / "obj").mkdir(parents=True, exist_ok=True),
+            (Path(args[1]) / "obj" / "model.obj").write_text("# d\n", encoding="utf-8"),
+            {"ok": True, "mesh_path": str(Path(args[1]) / "obj" / "model.obj")},
+        )[-1],
+    )
+    monkeypatch.setattr(
+        server,
+        "calibrate_and_export_mesh",
+        lambda raw_obj, out_dir, **kwargs: (
+            out_dir.mkdir(parents=True, exist_ok=True),
+            trimesh.creation.box((20, 20, 20)).export(out_dir / "calibrated_part_mm.stl"),
+            {"calibrated": True, "dimensions_mm": {"x": 20, "y": 20, "z": 20}, "outputs": {"stl": str(out_dir / "calibrated_part_mm.stl")}},
+        )[-1],
+    )
+    monkeypatch.setattr(server.hub.rig, "connected", True)
+    monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+    monkeypatch.setattr(server.hub.rig, "_stop_requested", False)
+    monkeypatch.setattr(server.hub, "connected_devices", lambda _sid: [{"device_name": "iPhone"}])
+    server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.05, "started_at": 1.0, "log": []}
+    asyncio.run(
+        server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=frames[:6],
+            engine="colmap",
+            detail="medium",
+            sensitivity="normal",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+        )
+    )
+    assert len(nbv_payloads) == 1
+    assert nbv_payloads[0]["prefer_closeup_zoom"] == 1.0
+
+    # 3. POST /api/cad-agent/jobs/{id}/cancel cancels immediately & MCP writes reject cancelled jobs
+    jid = "cad_cancel_test_01"
+    job_dir = sdir / "cad_job" / jid
+    job_dir.mkdir(parents=True, exist_ok=True)
+    cad_job = {
+        "id": jid,
+        "scan_id": sid,
+        "status": "running",
+        "stage": "executing_cad",
+        "process_alive": True,
+        "log": [],
+    }
+    cad_store._JOBS[jid] = cad_job
+    cad_store._save_job_state(job_dir, cad_job)
+    fake_cancelled = {"called": False}
+
+    class _FakeTask:
+        def done(self) -> bool:
+            return False
+
+        def cancel(self) -> None:
+            fake_cancelled["called"] = True
+
+    cad_store._JOB_TASKS[jid] = _FakeTask()  # type: ignore[assignment]
+    try:
+        with TestClient(server.app, client=("127.0.0.1", 50000)) as client:
+            res = client.post(
+                f"/api/cad-agent/jobs/{jid}/cancel",
+                headers={"Content-Type": "application/json"},
+                json={},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["job"]["status"] == "cancelled"
+            assert body["job"]["stage"] == "cancelled"
+            assert body["job"]["process_alive"] is False
+            assert fake_cancelled["called"] is True
+    finally:
+        cad_store._JOB_TASKS.pop(jid, None)
+        cad_store._JOBS.pop(jid, None)
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        mcp_tools.report_cad_progress(jid, "late update", stage="executing_cad", progress=0.8)
+    dummy_stl = job_dir / "late.stl"
+    trimesh.creation.box((10, 10, 10)).export(dummy_stl)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        mcp_tools.submit_cad_result(jid, str(dummy_stl))
+
+    # 4. Frontend handleCadNextAction sends Content-Type: application/json on /cancel
+    app_js = (Path(__file__).resolve().parents[1] / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
+    idx = app_js.index("async function handleCadNextAction")
+    snippet = app_js[idx : idx + 700]
+    assert 'headers: { "Content-Type": "application/json" }' in snippet
+    assert "body: JSON.stringify({})" in snippet
+
