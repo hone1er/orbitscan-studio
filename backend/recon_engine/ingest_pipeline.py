@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 from PIL import Image
 
-from backend.lens_calibration import preprocess_frame_single_pass
+from backend.lens_calibration import is_lens_profile_physically_valid, preprocess_frame_single_pass
 from backend.security import ensure_within_dir
 
 logger = logging.getLogger(__name__)
@@ -83,14 +83,15 @@ def stage_frame_for_recon(
     lens_profile: Optional[Dict[str, Any]] = None,
     max_dim: int = 0,
     enhance_low_light: bool = False,
+    enhance_shadows: bool = False,
     frame_maybe_dim: bool = False,
     stage_depth_sidecars: bool = True,
     overwrite: bool = False,
 ) -> Dict[str, Any]:
     """Stage one capture frame into `stage_dir` using a fused single-pass or zero-cost hardlink.
 
-    Eliminates triple file open & double JPEG encode when lens undistortion, downscaling, and
-    optional low-light CLAHE enhancement are combined.
+    Eliminates triple file open & double JPEG encode when lens undistortion, downscaling,
+    low-light CLAHE enhancement, and shadow-only cavity lift are combined.
     """
     _reject_symlink(src_path, "source frame")
     if not src_path.is_file():
@@ -98,10 +99,12 @@ def stage_frame_for_recon(
     _reject_symlink(stage_dir, "recon_input directory")
     stage_dir.mkdir(parents=True, exist_ok=True)
 
+    valid_lens_profile = lens_profile if is_lens_profile_physically_valid(lens_profile) else None
     stage_sig = {
         "max_dim": max(0, int(max_dim or 0)),
-        "has_lens": bool(lens_profile),
+        "has_lens": bool(valid_lens_profile),
         "enhance_low_light": bool(enhance_low_light),
+        "enhance_shadows": bool(enhance_shadows),
     }
     raw_sig = stage_dir / ".stage_sig.json"
     if raw_sig.is_symlink():
@@ -124,7 +127,11 @@ def stage_frame_for_recon(
             tmp_sig.write_text(json.dumps(stage_sig, sort_keys=True), encoding="utf-8")
             os.replace(tmp_sig, sig_path)
 
-    needs_fused_pixel_pass = bool(lens_profile) or bool(enhance_low_light and frame_maybe_dim)
+    needs_fused_pixel_pass = (
+        bool(valid_lens_profile)
+        or bool(enhance_low_light and frame_maybe_dim)
+        or bool(enhance_shadows)
+    )
     dst_name = f"{src_path.stem}.jpg" if needs_fused_pixel_pass else src_path.name
     dst_path = ensure_within_dir(stage_dir, stage_dir / dst_name)
 
@@ -149,9 +156,10 @@ def stage_frame_for_recon(
         info = preprocess_frame_single_pass(
             src_path,
             dst_path,
-            lens_profile=lens_profile,
+            lens_profile=valid_lens_profile,
             max_dim=max(0, int(max_dim or 0)),
             enhance_low_light=bool(enhance_low_light and frame_maybe_dim),
+            enhance_shadows=bool(enhance_shadows),
         )
         if info.get("written") is False:
             orig_dst = ensure_within_dir(stage_dir, stage_dir / src_path.name)
@@ -407,6 +415,7 @@ class CapturePrestageManager:
         lens_profile: Optional[Dict[str, Any]] = None,
         max_dim: int = 0,
         enhance_low_light: bool = False,
+        enhance_shadows: bool = False,
         frame_maybe_dim: bool = False,
     ) -> Optional[asyncio.Task[Any]]:
         """Enqueue a bounded background pre-stage task without blocking HTTP upload ACK."""
@@ -433,6 +442,7 @@ class CapturePrestageManager:
                         lens_profile=lens_profile,
                         max_dim=max_dim,
                         enhance_low_light=enhance_low_light,
+                        enhance_shadows=enhance_shadows,
                         frame_maybe_dim=frame_maybe_dim,
                     )
                 except Exception as exc:

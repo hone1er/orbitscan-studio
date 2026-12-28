@@ -11,6 +11,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import functools
 import json
+import math
 import os
 import threading
 from pathlib import Path
@@ -52,6 +53,52 @@ def _cached_undistort_maps(
     dist = np.asarray(dist_flat, dtype=np.float64)
     new_K, _ = cv2.getOptimalNewCameraMatrix(K, dist, (w, h), alpha=0.0)
     return cv2.initUndistortRectifyMap(K, dist, None, new_K, (w, h), cv2.CV_16SC2)
+
+
+def is_lens_profile_physically_valid(profile: Optional[Dict]) -> bool:
+    """Validate that a lens calibration profile has finite, physically plausible K and distortion."""
+    if not isinstance(profile, dict):
+        return False
+    if profile.get("K") is None or profile.get("dist_coeffs") is None:
+        return False
+    try:
+        iw = float(profile.get("image_width") or 0.0)
+        ih = float(profile.get("image_height") or 0.0)
+        if not (math.isfinite(iw) and math.isfinite(ih) and iw >= 16.0 and ih >= 16.0):
+            return False
+        K = np.asarray(profile["K"], dtype=np.float64)
+        dist = np.asarray(profile["dist_coeffs"], dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return False
+    if K.shape != (3, 3) or not np.all(np.isfinite(K)):
+        return False
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    if fx <= 0.0 or fy <= 0.0 or not (0.2 * max(iw, ih) <= fx <= 10.0 * max(iw, ih)):
+        return False
+    if dist.size == 0 or not np.all(np.isfinite(dist)):
+        return False
+    k1 = float(dist[0]) if dist.size > 0 else 0.0
+    k2 = float(dist[1]) if dist.size > 1 else 0.0
+    k3 = float(dist[4]) if dist.size > 4 else 0.0
+    if abs(k1) > 1.5 or abs(k2) > 5.0 or abs(k3) > 5.0:
+        return False
+    if dist.size > 5 and float(np.max(np.abs(dist[4:]))) > 2.0:
+        return False
+    return True
+
+
+def _apply_shadow_only_cavity_lift(rgb: np.ndarray) -> np.ndarray:
+    """Lift dark shadowed cavity texture in CIE LAB without clipping highlights or markers."""
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    l_chan, a_chan, b_chan = cv2.split(lab)
+    l_f = l_chan.astype(np.float32)
+    w_shad = np.clip((135.0 - l_f) / 95.0, 0.0, 1.0) ** 1.5
+    l_lift = np.clip(l_f + 28.0 * w_shad * np.clip((l_f - 12.0) / 60.0, 0.0, 1.0), 0.0, 255.0)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(16, 16))
+    l_clahe = clahe.apply(l_lift.astype(np.uint8)).astype(np.float32)
+    blend = 0.55 * w_shad
+    l_out = np.clip((1.0 - blend) * l_lift + blend * l_clahe, 0.0, 255.0).astype(np.uint8)
+    return cv2.cvtColor(cv2.merge((l_out, a_chan, b_chan)), cv2.COLOR_LAB2RGB)
 
 
 def calibrate_lens_from_mat_images(
@@ -145,14 +192,41 @@ def calibrate_lens_from_mat_images(
             f"Need at least 4 sharp multi-angle mat photos of the same resolution (found {len(obj_points_all)} usable)."
         )
 
+    # Physically bounded 3-term radial distortion (k1, k2, k3); avoids CALIB_RATIONAL_MODEL
+    # polynomial blowup on planar ring markers while capturing smartphone mustache distortion.
+    est_f = 0.72 * float(max(img_size[0], img_size[1]))
+    k_guess = np.array(
+        [[est_f, 0.0, img_size[0] * 0.5], [0.0, est_f, img_size[1] * 0.5], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    base_flags = cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_ZERO_TANGENT_DIST
     rms, K, dist, _, _ = cv2.calibrateCamera(
         obj_points_all,
         img_points_all,
         img_size,
-        None,
-        None,
-        flags=cv2.CALIB_RATIONAL_MODEL if len(obj_points_all) >= 12 else 0,
+        k_guess.copy(),
+        np.zeros((5, 1), dtype=np.float64),
+        flags=base_flags if len(obj_points_all) >= 12 else (base_flags | cv2.CALIB_FIX_K3),
     )
+    d_flat = np.asarray(dist, dtype=np.float64).reshape(-1)
+    k1_v = float(d_flat[0]) if d_flat.size > 0 else 0.0
+    k2_v = float(d_flat[1]) if d_flat.size > 1 else 0.0
+    k3_v = float(d_flat[4]) if d_flat.size > 4 else 0.0
+    if (
+        not np.all(np.isfinite(K))
+        or not np.all(np.isfinite(d_flat))
+        or abs(k1_v) > 1.0
+        or abs(k2_v) > 2.0
+        or abs(k3_v) > 2.0
+    ):
+        rms, K, dist, _, _ = cv2.calibrateCamera(
+            obj_points_all,
+            img_points_all,
+            img_size,
+            k_guess.copy(),
+            np.zeros((5, 1), dtype=np.float64),
+            flags=base_flags | cv2.CALIB_FIX_K3,
+        )
 
     save_dir.mkdir(parents=True, exist_ok=True)
     safe = "".join(ch for ch in profile_name if ch.isalnum() or ch in ("-", "_")) or "iphone_lens"
@@ -182,36 +256,39 @@ def preprocess_frame_single_pass(
     lens_profile: Optional[Dict] = None,
     max_dim: int = 0,
     enhance_low_light: bool = False,
+    enhance_shadows: bool = False,
     jpeg_quality: int = 95,
 ) -> Dict[str, object]:
-    """Fused single-pass decode -> optional undistort -> optional resize -> optional CLAHE -> single JPEG save.
+    """Fused single-pass decode -> optional undistort -> optional resize -> optional lift -> single JPEG save.
 
     Eliminates triple file open and double JPEG re-encoding when combining lens undistortion,
-    resolution capping, and low-light contrast enhancement.
+    resolution capping, low-light recovery, and shadow-only cavity texture lift.
     """
-    exif_bytes: Optional[bytes] = None
+    valid_profile = lens_profile if is_lens_profile_physically_valid(lens_profile) else None
+    exif_obj = None
     try:
         with Image.open(image_path) as im_ex:
-            exif_obj = im_ex.getexif()
-            if exif_obj:
-                exif_obj[274] = 1  # Pixels are decoded upright; never double-rotate
-                exif_bytes = exif_obj.tobytes()
+            loaded_exif = im_ex.getexif()
+            if loaded_exif:
+                loaded_exif[274] = 1  # Pixels are decoded upright; never double-rotate
+                exif_obj = loaded_exif
     except Exception:
-        exif_bytes = None
+        exif_obj = None
 
-    decode_cap = int(max_dim) if (max_dim and int(max_dim) > 0 and not lens_profile) else None
+    decode_cap = int(max_dim) if (max_dim and int(max_dim) > 0 and not valid_profile) else None
     rgb, _ = load_image_rgb_and_exif(image_path, max_decode_dim=decode_cap)
     h, w = rgb.shape[:2]
     work = rgb
     did_undistort = False
     did_resize = False
     did_enhance = False
+    did_shadow_lift = False
 
-    if isinstance(lens_profile, dict) and lens_profile.get("K") is not None and lens_profile.get("dist_coeffs") is not None:
-        K = np.asarray(lens_profile["K"], dtype=np.float64).copy()
-        dist = np.asarray(lens_profile["dist_coeffs"], dtype=np.float64)
-        sx = w / float(lens_profile["image_width"])
-        sy = h / float(lens_profile["image_height"])
+    if valid_profile is not None:
+        K = np.asarray(valid_profile["K"], dtype=np.float64).copy()
+        dist = np.asarray(valid_profile["dist_coeffs"], dtype=np.float64)
+        sx = w / float(valid_profile["image_width"])
+        sy = h / float(valid_profile["image_height"])
         K[0, :] *= sx
         K[1, :] *= sy
         map1, map2 = _cached_undistort_maps(
@@ -231,7 +308,10 @@ def preprocess_frame_single_pass(
         work = cv2.resize(work, (nw, nh), interpolation=cv2.INTER_AREA)
         did_resize = True
 
-    if enhance_low_light:
+    if enhance_shadows:
+        work = _apply_shadow_only_cavity_lift(work)
+        did_shadow_lift = True
+    elif enhance_low_light:
         lab = cv2.cvtColor(work, cv2.COLOR_RGB2LAB)
         l_chan, a_chan, b_chan = cv2.split(lab)
         if float(np.mean(l_chan)) < 92.0:
@@ -240,7 +320,7 @@ def preprocess_frame_single_pass(
             work = cv2.cvtColor(cv2.merge((l_eq, a_chan, b_chan)), cv2.COLOR_LAB2RGB)
             did_enhance = True
 
-    if not did_undistort and not did_resize and not did_enhance:
+    if not did_undistort and not did_resize and not did_enhance and not did_shadow_lift:
         return {
             "output_path": output_path,
             "width": int(work.shape[1]),
@@ -248,22 +328,40 @@ def preprocess_frame_single_pass(
             "did_undistort": False,
             "did_resize": False,
             "did_enhance": False,
+            "did_shadow_lift": False,
             "written": False,
             "method": "noop_unmodified",
         }
 
+    out_h, out_w = int(work.shape[0]), int(work.shape[1])
+    exif_bytes: Optional[bytes] = None
+    if exif_obj is not None:
+        try:
+            exif_obj[274] = 1
+            exif_ifd = exif_obj.get_ifd(0x8769)
+            if exif_ifd is not None:
+                exif_ifd[0xA002] = out_w
+                exif_ifd[0xA003] = out_h
+            exif_bytes = exif_obj.tobytes()
+        except Exception:
+            try:
+                exif_bytes = exif_obj.tobytes()
+            except Exception:
+                exif_bytes = None
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    save_kwargs: Dict[str, object] = {"format": "JPEG", "quality": int(jpeg_quality)}
+    save_kwargs: Dict[str, object] = {"format": "JPEG", "quality": int(jpeg_quality), "subsampling": 0}
     if exif_bytes:
         save_kwargs["exif"] = exif_bytes
     Image.fromarray(work).save(output_path, **save_kwargs)
     return {
         "output_path": output_path,
-        "width": int(work.shape[1]),
-        "height": int(work.shape[0]),
+        "width": out_w,
+        "height": out_h,
         "did_undistort": did_undistort,
         "did_resize": did_resize,
         "did_enhance": did_enhance,
+        "did_shadow_lift": did_shadow_lift,
         "written": True,
         "method": "single_pass_fused",
     }

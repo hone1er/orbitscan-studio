@@ -87,6 +87,8 @@ from backend.auth_matrix import (
     is_truthy_refresh_param,
     policy_tier_for_request,
 )
+from backend.lens_calibration import is_lens_profile_physically_valid
+from backend.platter_mask import generate_platter_cylinder_masks, solve_session_joint_aruco_poses
 from backend.cad_cleanup import cleanup_scan_for_cad_print
 from backend.recon_engine import (
     DEFAULT_PRESET_ID,
@@ -9157,42 +9159,11 @@ async def _launch_reconstruction_job(
                 or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
             )
 
-    preset_obj = get_recon_preset(payload.get("preset"))
-    detail = str(payload.get("detail") or (preset_obj.detail if preset_obj else "full"))
-    if detail not in ("preview", "reduced", "medium", "full", "raw"):
-        detail = "full"
-    raw_sens = payload.get("sensitivity")
-    if raw_sens in ("normal", "high"):
-        sensitivity = str(raw_sens)
-    else:
-        sensitivity = "high" if detail in ("full", "raw") else "normal"
-    raw_order = str(payload.get("ordering") or "sequential").strip().lower()
-    ordering = "unordered" if raw_order == "unordered" else "sequential"
-    cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
-    explicit_max_dim = payload.get("max_image_dim") is not None
-    raw_max_dim = payload.get("max_image_dim")
-    if raw_max_dim is None and preset_obj is not None:
-        raw_max_dim = preset_obj.max_image_dim
-    cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
-    raw_max_polys = payload.get("max_polys", preset_obj.max_polys if preset_obj is not None else 0)
-    try:
-        max_polys = max(0, min(5_000_000, int(raw_max_polys or 0)))
-    except (TypeError, ValueError):
-        max_polys = 0
-    export_usdz = bool(
-        payload.get("export_usdz", os.environ.get("ORBITSCAN_EXPORT_USDZ", "").strip().lower() in ("1", "true", "yes"))
-    )
-    include_rejected = bool(payload.get("include_rejected", False))
-    use_lens_undistort = bool(payload.get("use_lens_undistort", True))
-    try:
-        z_crop_mm = max(0.0, min(50.0, float(payload.get("z_crop_mm", 0.45))))
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
-
     # Auto-detect whether calibration mat markers and/or motorized rig poses are present.
-    # - Handheld & motorized rig turntable scans enable object masking (and ANE Vision masking
-    #   by default on rig scans when supported) so RealityKit isolates the part cleanly instead
-    #   of failing alignment on static background walls.
+    # - ArUco rig turntable scans use 2-tier 3D platter+part cylinder masks (preserving 100%
+    #   of rotating platter anchors), shadow-only cavity lift, RealityKit `.raw` @ 3600px,
+    #   unordered tracking, native Apple EXIF lens model, and Stage-2 ortho ArUco lock.
+    # - Bare-platter (no-mat) rig scans keep Vision ANE masking enabled by default.
     frames_with_mat = sum(
         1 for f in data["frames"]
         if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
@@ -9205,10 +9176,76 @@ async def _launch_reconstruction_job(
         )
         >= 6
     )
+    distinct_arm_rings: set[int] = set()
+    for f in data["frames"]:
+        rp = f.get("rig_pose")
+        if isinstance(rp, dict):
+            arm_raw = rp.get("arm_deg")
+            if arm_raw is not None and not isinstance(arm_raw, bool):
+                try:
+                    arm_v = float(arm_raw)
+                    if math.isfinite(arm_v):
+                        distinct_arm_rings.add(int(round(arm_v / 5.0)))
+                except (TypeError, ValueError):
+                    pass
+    multi_ring_rig = bool(is_rig_scan and len(distinct_arm_rings) >= 2)
     has_mat = frames_with_mat >= 3
     handheld_mode = not has_mat
-    vision_mask = bool(payload.get("vision_mask", is_rig_scan and bool(engine_caps.vision_masking)))
-    object_masking = bool(payload.get("object_masking", handheld_mode or is_rig_scan or vision_mask))
+
+    preset_obj = get_recon_preset(payload.get("preset"))
+    raw_detail_arg = payload.get("detail")
+    if raw_detail_arg is not None and str(raw_detail_arg).strip() != "":
+        detail = str(raw_detail_arg)
+    elif preset_obj is not None:
+        detail = preset_obj.detail
+    elif has_mat and is_rig_scan:
+        detail = "raw"
+    else:
+        detail = "full"
+    if detail not in ("preview", "reduced", "medium", "full", "raw"):
+        detail = "full"
+    raw_sens = payload.get("sensitivity")
+    if raw_sens in ("normal", "high"):
+        sensitivity = str(raw_sens)
+    else:
+        sensitivity = "high" if detail in ("full", "raw") else "normal"
+    raw_order_arg = payload.get("ordering")
+    if raw_order_arg is not None and str(raw_order_arg).strip() != "":
+        ordering = "unordered" if str(raw_order_arg).strip().lower() == "unordered" else "sequential"
+    else:
+        ordering = "unordered" if (is_rig_scan or multi_ring_rig) else "sequential"
+    cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+    explicit_max_dim = payload.get("max_image_dim") is not None
+    raw_max_dim = payload.get("max_image_dim")
+    if raw_max_dim is None:
+        if preset_obj is not None:
+            raw_max_dim = preset_obj.max_image_dim
+        elif not (raw_detail_arg is not None and str(raw_detail_arg).strip() != "") and has_mat and is_rig_scan:
+            raw_max_dim = 4032
+    cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
+    raw_max_polys = payload.get("max_polys", preset_obj.max_polys if preset_obj is not None else 0)
+    try:
+        max_polys = max(0, min(5_000_000, int(raw_max_polys or 0)))
+    except (TypeError, ValueError):
+        max_polys = 0
+    export_usdz = bool(
+        payload.get("export_usdz", os.environ.get("ORBITSCAN_EXPORT_USDZ", "").strip().lower() in ("1", "true", "yes"))
+    )
+    include_rejected = bool(payload.get("include_rejected", False))
+    try:
+        z_crop_mm = max(0.0, min(50.0, float(payload.get("z_crop_mm", 0.45))))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="z_crop_mm must be a number") from exc
+
+    use_platter_cylinder_mask = bool(has_mat and is_rig_scan and payload.get("vision_mask") is None)
+    if use_platter_cylinder_mask:
+        vision_mask = False
+        object_masking = bool(payload.get("object_masking", True))
+        enhance_shadows = bool(payload.get("enhance_shadows", True))
+    else:
+        vision_mask = bool(payload.get("vision_mask", is_rig_scan and bool(engine_caps.vision_masking)))
+        object_masking = bool(payload.get("object_masking", handheld_mode or is_rig_scan or vision_mask))
+        enhance_shadows = bool(payload.get("enhance_shadows", False))
     enhance_low_light = bool(payload.get("enhance_low_light", handheld_mode))
 
     # Auto-exclude blurry frames (unless user overrides), while rescuing smooth-surface
@@ -9270,6 +9307,18 @@ async def _launch_reconstruction_job(
         session_data=data,
         selected_frames=selected_frames,
     )
+    has_lidar_depth = any(
+        str(f.get("depth_source") or (f.get("analysis") or {}).get("depth_source") or "").strip().lower() == "lidar"
+        for f in selected_frames
+    )
+    if payload.get("use_depth_sidecars") is not None:
+        use_depth_sidecars = bool(payload.get("use_depth_sidecars"))
+    else:
+        use_depth_sidecars = not (has_mat or has_lidar_depth)
+    if payload.get("use_lens_undistort") is not None:
+        use_lens_undistort = bool(payload.get("use_lens_undistort"))
+    else:
+        use_lens_undistort = eff_engine_for_gate != "realitykit"
     allow_unsafe_raw = bool(payload.get("allow_unsafe_raw", False))
     if (
         detail == "raw"
@@ -9296,16 +9345,20 @@ async def _launch_reconstruction_job(
     if not explicit_max_dim and max_image_dim < unclamped_max_dim:
         ram_guard_note = (
             f"16 GB host RAM guard: capped default max_image_dim to {max_image_dim}px "
-            f"for {len(selected_frames)}-frame full scan to stay within 5.5 GB server budget."
+            f"for {len(selected_frames)}-frame {detail} scan to stay within 5.5 GB server budget."
         )
 
     mode_label = (
-        "ArUco mat metrology mode"
-        if has_mat
+        "ArUco platter-mask metrology mode"
+        if use_platter_cylinder_mask
         else (
-            "handheld Vision-masked mode"
-            if vision_mask
-            else ("handheld Neural Engine masked mode" if object_masking else "handheld unmasked mode")
+            "ArUco mat metrology mode"
+            if has_mat
+            else (
+                "handheld Vision-masked mode"
+                if vision_mask
+                else ("handheld Neural Engine masked mode" if object_masking else "handheld unmasked mode")
+            )
         )
     )
     stage_note = f"Staging {len(selected_frames)} sharp frames ({engine} | {mode_label})"
@@ -9326,6 +9379,10 @@ async def _launch_reconstruction_job(
         "sensitivity": sensitivity,
         "ordering": ordering,
         "object_masking": object_masking,
+        "vision_mask": vision_mask,
+        "enhance_shadows": enhance_shadows,
+        "use_lens_undistort": use_lens_undistort,
+        "use_depth_sidecars": use_depth_sidecars,
         "cpu_mode": cpu_mode,
         "max_image_dim": max_image_dim,
         "preset": preset_obj.id if preset_obj else None,
@@ -9368,7 +9425,9 @@ async def _launch_reconstruction_job(
             object_masking=object_masking,
             vision_mask=vision_mask,
             enhance_low_light=enhance_low_light,
+            enhance_shadows=enhance_shadows,
             use_lens_undistort=use_lens_undistort,
+            use_depth_sidecars=use_depth_sidecars,
             z_crop_mm=z_crop_mm,
             cpu_mode=cpu_mode,
             export_usdz=export_usdz,
@@ -9588,23 +9647,23 @@ def _resolve_recon_max_image_dim(
     else:
         resolved = _RECON_DEFAULT_MAX_IMAGE_DIM.get(detail, 4032)
 
-    # Protect 16 GB RackMac servers from >5.5 GB RSS spikes on dense >=96-frame `.full` scans
-    # (empirically 4032px spiked to 6,522 MB vs 4,960 MB at 3024px on a 192-frame scan).
-    if (
-        not is_user_explicit
-        and detail == "full"
-        and resolved > 3024
-        and frame_count is not None
-        and int(frame_count) >= 96
-    ):
-        if host_ram_gb is not None:
-            ram_gb = float(host_ram_gb)
-        else:
-            res = get_host_resources()
-            total_mb = float(res.get("ram_total_mb") or 0.0)
-            ram_gb = (total_mb / 1024.0) if total_mb > 0.0 else 16.0
-        if ram_gb <= 16.5:
-            return 3024
+    # Protect 16 GB RackMac servers from >5.5 GB RSS/footprint spikes on dense scans:
+    # - `detail="full"` >=96 frames capped to 3024px (6,522 MB -> 4,960 MB).
+    # - `detail="raw"` >=48 frames with bounded default >3600px capped to 3600px (6.67 GiB -> 4.60-5.07 GiB);
+    #   leaves `resolved == 0` untouched so Contract W3-E's HTTP 400 unguarded raw gate stays intact.
+    if not is_user_explicit and frame_count is not None:
+        if detail == "full" and resolved > 3024 and int(frame_count) >= 96:
+            ram_gb = float(host_ram_gb) if host_ram_gb is not None else (
+                (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
+            )
+            if ram_gb <= 16.5:
+                return 3024
+        if detail == "raw" and resolved > 3600 and int(frame_count) >= 48:
+            ram_gb = float(host_ram_gb) if host_ram_gb is not None else (
+                (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
+            )
+            if ram_gb <= 16.5:
+                return 3600
 
     return resolved
 
@@ -9923,6 +9982,8 @@ async def _run_reconstruction_pipeline(
     z_crop_mm: float,
     vision_mask: bool = False,
     enhance_low_light: bool = False,
+    enhance_shadows: bool = False,
+    use_depth_sidecars: Optional[bool] = None,
     cpu_mode: str = "balanced",
     export_usdz: bool = False,
     max_image_dim: int = 2048,
@@ -9973,11 +10034,15 @@ async def _run_reconstruction_pipeline(
         else:
             data = await asyncio.to_thread(_load_session, session_id)
             lens_profile = data.get("lens_profile")
+        if lens_profile is not None and not is_lens_profile_physically_valid(lens_profile):
+            job["log"].append("Ignoring non-physical legacy lens calibration profile; keeping native camera optics.")
+            lens_profile = None
 
         desired_stage_sig = {
             "max_dim": max(0, int(max_image_dim or 0)),
             "has_lens": bool(lens_profile),
             "enhance_low_light": bool(enhance_low_light),
+            "enhance_shadows": bool(enhance_shadows),
         }
 
         # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
@@ -10050,6 +10115,7 @@ async def _run_reconstruction_pipeline(
                         lens_profile=lens_profile,
                         max_dim=max_image_dim,
                         enhance_low_light=enhance_low_light,
+                        enhance_shadows=enhance_shadows,
                         frame_maybe_dim=frame_maybe_dim,
                     )
                     dst = res["staged_path"]
@@ -10092,6 +10158,9 @@ async def _run_reconstruction_pipeline(
 
         used_object_masking = False
         hypermesh_succeeded = False
+        joint_frame_aruco_poses: Optional[Dict[str, Any]] = None
+        precomputed_masks_dir: Optional[Path] = None
+        eff_use_depth_sidecars = (not detect_aruco_mat) if use_depth_sidecars is None else bool(use_depth_sidecars)
         session_snapshot = await asyncio.to_thread(_load_session, session_id)
         eff_caps = engine_capabilities or EngineCapabilities(ready=True)
         eff_engine, route_note = resolve_effective_recon_engine(
@@ -10338,6 +10407,66 @@ async def _run_reconstruction_pipeline(
                 if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
             )
             is_rig_turntable = rig_pose_frames >= 6
+
+            # On ArUco-mat scans without explicit Vision masking, solve session-joint bounded
+            # (k1,k2,k3) poses and generate 2-tier 3D platter+part cylinder masks so static room
+            # clutter is excluded while 100% of rotating platter anchors stay intact.
+            supports_precomp_masks = bool(eff_caps.abi >= 2 or eff_caps.custom_detail_supported)
+            if detect_aruco_mat and object_masking and not vision_mask:
+                preset_cur = session_snapshot.get("mat_preset") or "standard"
+                p_scale_cur = float(session_snapshot.get("printer_scale_factor") or 1.0)
+                joint_res = await asyncio.to_thread(
+                    solve_session_joint_aruco_poses,
+                    selected_frames,
+                    sdir / "frames",
+                    preset_name=preset_cur,
+                    printer_scale_factor=p_scale_cur,
+                    max_workers=stage_workers,
+                )
+                if joint_res.get("ok"):
+                    poses_orig = joint_res["poses_by_filename"]
+                    staged_name_by_orig = {
+                        str(f["filename"]): staged_names.get(f.get("id", ""), str(f["filename"]))
+                        for f in selected_frames
+                        if f.get("filename")
+                    }
+                    joint_frame_aruco_poses = {}
+                    for orig_n, st_n in staged_name_by_orig.items():
+                        p_obj = poses_orig.get(orig_n)
+                        if isinstance(p_obj, dict) and p_obj.get("pose_valid"):
+                            joint_frame_aruco_poses[st_n] = p_obj
+                    if supports_precomp_masks:
+                        raw_masks_dir = sdir / "recon_masks"
+                        if not raw_masks_dir.is_symlink():
+                            mask_res = await asyncio.to_thread(
+                                generate_platter_cylinder_masks,
+                                poses_orig,
+                                staged_name_by_orig,
+                                raw_masks_dir,
+                                preset_name=preset_cur,
+                                printer_scale_factor=p_scale_cur,
+                            )
+                            if mask_res.get("ok") and not raw_masks_dir.is_symlink():
+                                precomputed_masks_dir = raw_masks_dir
+                                job["log"].append(
+                                    f"Generated {mask_res['masks_written']}/{mask_res['expected_frames']} 3D platter+part masks "
+                                    f"(fg={mask_res['median_fg_frac']*100:.1f}%, joint_rms={joint_res['joint_rms_px']:.2f}px, "
+                                    f"{mask_res['elapsed_s']:.2f}s)."
+                                )
+                                await push_job()
+                            elif eff_caps.vision_masking and is_rig_turntable:
+                                vision_mask = True
+                                job["log"].append(
+                                    "3D platter+part mask coverage insufficient — falling back cleanly to Vision ANE masking."
+                                )
+                                await push_job()
+                elif eff_caps.vision_masking and is_rig_turntable:
+                    vision_mask = True
+                    job["log"].append(
+                        f"Session-joint ArUco refinement unavailable ({joint_res.get('reason')}) — falling back cleanly to Vision ANE masking."
+                    )
+                    await push_job()
+
             attempts = _build_realitykit_attempt_plan(
                 object_masking=object_masking,
                 vision_mask=vision_mask,
@@ -10359,10 +10488,14 @@ async def _run_reconstruction_pipeline(
                     raw_out.mkdir(parents=True, exist_ok=True)
                     await push_job()
 
+                use_precomp_this_attempt = bool(
+                    cur_masking and not cur_vision_mask and precomputed_masks_dir is not None and not precomputed_masks_dir.is_symlink()
+                )
                 job["log"].append(
                     f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={cur_sens}, "
                     f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}"
-                    f"{', vision_mask=on' if (cur_vision_mask and cur_masking) else ''}{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
+                    f"{', platter_mask=on' if use_precomp_this_attempt else (', vision_mask=on' if (cur_vision_mask and cur_masking) else '')}"
+                    f"{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
                 )
                 await push_job()
 
@@ -10376,9 +10509,11 @@ async def _run_reconstruction_pipeline(
                     "--masking", "true" if cur_masking else "false",
                     "--vision-mask", "true" if (cur_vision_mask and cur_masking) else "false",
                 ]
+                if use_precomp_this_attempt and precomputed_masks_dir is not None:
+                    cmd.extend(["--precomputed-masks-dir", str(precomputed_masks_dir)])
                 if max_image_dim > 0:
                     cmd.extend(["--max-image-dim", str(max_image_dim)])
-                if has_any_depth_sidecar:
+                if eff_use_depth_sidecars and has_any_depth_sidecar:
                     cmd.append("--use-depth-sidecars")
                 if export_usdz:
                     cmd.append("--export-usdz")
@@ -10598,14 +10733,17 @@ async def _run_reconstruction_pipeline(
         if "rk_poses_path" in cal_sig:
             cal_kwargs["rk_poses_path"] = poses_cand if poses_cand.is_file() else None
         if "frame_aruco_poses" in cal_sig:
-            frame_aruco_poses: Dict[str, Any] = {}
-            for f in selected_frames:
-                pose_obj = (f.get("analysis") or {}).get("pose")
-                if isinstance(pose_obj, dict) and pose_obj.get("pose_valid"):
-                    fname = staged_names.get(f.get("id", ""), f.get("filename", ""))
-                    if fname:
-                        frame_aruco_poses[fname] = pose_obj
-            cal_kwargs["frame_aruco_poses"] = frame_aruco_poses
+            if joint_frame_aruco_poses:
+                cal_kwargs["frame_aruco_poses"] = joint_frame_aruco_poses
+            else:
+                frame_aruco_poses: Dict[str, Any] = {}
+                for f in selected_frames:
+                    pose_obj = (f.get("analysis") or {}).get("pose")
+                    if isinstance(pose_obj, dict) and pose_obj.get("pose_valid"):
+                        fname = staged_names.get(f.get("id", ""), f.get("filename", ""))
+                        if fname:
+                            frame_aruco_poses[fname] = pose_obj
+                cal_kwargs["frame_aruco_poses"] = frame_aruco_poses
         if (
             eff_engine == "realitykit"
             and poses_cand.is_file()

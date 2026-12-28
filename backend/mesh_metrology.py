@@ -1671,6 +1671,146 @@ def calibrate_led_directions_from_sphere(
     }
 
 
+def _layout_ring_geometry(layout: Dict[str, Any]) -> Tuple[float, float]:
+    """Return `(marker_ring_radius_mm, marker_size_mm)` for circular or square mat layouts."""
+    raw_r = layout.get("ring_radius_mm")
+    ring_r = 0.0
+    if raw_r is not None and not isinstance(raw_r, bool):
+        try:
+            rv = float(raw_r)
+            if math.isfinite(rv) and rv > 0.0:
+                ring_r = rv
+        except (TypeError, ValueError):
+            pass
+    if ring_r <= 0.0:
+        radii = [
+            math.hypot(float(m["center_mm"][0]), float(m["center_mm"][1]))
+            for m in (layout.get("markers") or {}).values()
+            if isinstance(m, dict) and isinstance(m.get("center_mm"), (list, tuple)) and len(m["center_mm"]) >= 2
+        ]
+        ring_r = float(np.median(radii)) if radii else 80.0
+    raw_sz = layout.get("marker_size_mm")
+    if raw_sz is None:
+        raw_sz = (layout.get("preset") or {}).get("marker_size_mm")
+    try:
+        marker_sz = float(raw_sz) if raw_sz is not None else 22.0
+    except (TypeError, ValueError):
+        marker_sz = 22.0
+    return ring_r, max(4.0, marker_sz)
+
+
+def _detect_platter_ring_stats(
+    verts_mm: np.ndarray,
+    faces: np.ndarray,
+    layout: Dict[str, Any],
+    *,
+    min_faces: int = 150,
+) -> Dict[str, Any]:
+    """Detect whether a reconstructed turntable platter ring is present around the origin."""
+    ring_r, marker_sz = _layout_ring_geometry(layout)
+    part_zone_r = 0.5 * float(layout.get("part_zone_diameter_mm") or 108.0)
+    r_lo = max(part_zone_r * 0.50, 0.48 * ring_r, 60.0 if ring_r >= 100.0 else 40.0)
+    r_hi = ring_r + 35.0
+    if len(faces) < min_faces or len(verts_mm) < 16:
+        return {"has_platter": False, "face_count": 0, "r_lo": r_lo, "r_hi": r_hi, "ring_r": ring_r, "marker_sz": marker_sz}
+
+    fv = verts_mm[faces]
+    fn = np.cross(fv[:, 1] - fv[:, 0], fv[:, 2] - fv[:, 0])
+    fn_len = np.linalg.norm(fn, axis=1)
+    nz = np.divide(fn[:, 2], fn_len, out=np.zeros_like(fn_len), where=fn_len > 1e-12)
+    f_center = np.mean(fv, axis=1)
+    f_r = np.hypot(f_center[:, 0], f_center[:, 1])
+    f_z = f_center[:, 2]
+
+    ring_mask = (np.abs(f_z) <= 12.0) & (np.abs(nz) >= 0.85) & (f_r >= r_lo) & (f_r <= r_hi)
+    # Prefer upward-facing platter normals; flip sign check if majority faces -Z
+    up_cnt = int(np.sum(ring_mask & (nz >= 0.85)))
+    dn_cnt = int(np.sum(ring_mask & (nz <= -0.85)))
+    if up_cnt >= dn_cnt:
+        ring_mask &= nz >= 0.85
+    else:
+        ring_mask &= nz <= -0.85
+    cnt = int(np.sum(ring_mask))
+    if cnt < min_faces:
+        return {"has_platter": False, "face_count": cnt, "r_lo": r_lo, "r_hi": r_hi, "ring_r": ring_r, "marker_sz": marker_sz}
+
+    return {
+        "has_platter": True,
+        "face_count": cnt,
+        "ring_mask": ring_mask,
+        "r_lo": r_lo,
+        "r_hi": r_hi,
+        "ring_r": ring_r,
+        "marker_sz": marker_sz,
+    }
+
+
+def _fit_platter_plane_mad(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float, float]:
+    """2-pass MAD-trimmed SVD plane fit returning `(unit_normal_z_pos, centroid, tilt_deg, rms_mm)`."""
+    p = np.asarray(pts, dtype=np.float64)
+    inliers = np.ones(len(p), dtype=bool)
+    normal = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    centroid = p.mean(axis=0)
+    rms_mm = 0.0
+    for _pass in range(2):
+        sub = p[inliers]
+        if len(sub) < 12:
+            break
+        centroid = sub.mean(axis=0)
+        _, _, vt = np.linalg.svd(sub - centroid, full_matrices=False)
+        normal = vt[-1]
+        norm_len = float(np.linalg.norm(normal))
+        if norm_len <= 1e-12:
+            normal = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            break
+        normal /= norm_len
+        if normal[2] < 0.0:
+            normal = -normal
+        dists = np.abs((p - centroid) @ normal)
+        med_d = float(np.median(dists))
+        mad_d = float(np.median(np.abs(dists - med_d)))
+        thresh = max(0.5, med_d + 3.0 * 1.4826 * mad_d)
+        next_in = dists <= thresh
+        if int(np.sum(next_in)) >= 12:
+            inliers = next_in
+        sub_d = np.abs((p[inliers] - centroid) @ normal)
+        rms_mm = float(np.sqrt(np.mean(sub_d ** 2)))
+    tilt_deg = float(math.degrees(math.acos(max(-1.0, min(1.0, float(normal[2]))))))
+    return normal, centroid, tilt_deg, rms_mm
+
+
+def _detect_ortho_aruco_polarity(
+    detector: Any,
+    gray_img: np.ndarray,
+    layout: Dict[str, Any],
+    printer_scale_factor: float,
+) -> Tuple[Any, Any, int]:
+    """Detect ArUco markers on an orthographic mat render across standard/inverted polarity & CLAHE."""
+    clahe_obj = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+
+    def _run_one_pol(img_g: np.ndarray) -> Tuple[Any, Any, int]:
+        c_best, ids_best = detector.detectMarkers(img_g)[:2]
+        f_best = [int(v) for v in np.asarray(ids_best).reshape(-1)] if ids_best is not None and len(ids_best) > 0 else []
+        l_best = select_matching_layout(layout, f_best, printer_scale_factor=printer_scale_factor) if f_best else layout
+        h_best = sum(1 for mid in f_best if str(mid) in l_best["markers"])
+        if h_best < 6:
+            c_eq, ids_eq = detector.detectMarkers(clahe_obj.apply(img_g))[:2]
+            if ids_eq is not None and len(ids_eq) > 0:
+                f_eq = [int(v) for v in np.asarray(ids_eq).reshape(-1)]
+                l_eq = select_matching_layout(layout, f_eq, printer_scale_factor=printer_scale_factor)
+                h_eq = sum(1 for mid in f_eq if str(mid) in l_eq["markers"])
+                if h_eq > h_best or (h_eq == h_best and len(f_eq) > len(f_best)):
+                    c_best, ids_best, h_best = c_eq, ids_eq, h_eq
+        return c_best, ids_best, h_best
+
+    c_std, ids_std, h_std = _run_one_pol(gray_img)
+    if h_std < 6:
+        c_inv, ids_inv, h_inv = _run_one_pol(cv2.bitwise_not(gray_img))
+        if h_inv > h_std:
+            return c_inv, ids_inv, h_inv
+    return c_std, ids_std, h_std
+
+
 def calibrate_and_export_mesh(
     raw_mesh_path: Path,
     output_dir: Path,
@@ -1832,9 +1972,12 @@ def calibrate_and_export_mesh(
     max_error_mm: Optional[float] = None
     debug_ortho_path: Optional[Path] = None
     pose_direct_meta: Optional[Dict[str, Any]] = None
+    platter_crop_ctx: Optional[Dict[str, Any]] = None
+    platter_crop_diag: Optional[Dict[str, Any]] = None
 
     # Fast Path: Pose-Direct 3D Umeyama Sim(3) from RealityKit Request.poses paired with EITHER:
-    #   (a) 2D ArUco camera centers (when detect_aruco_mat=True; skips 4K albedo + 1600px ortho), OR
+    #   (a) 2D ArUco camera centers (when detect_aruco_mat=True; skips 4K albedo + 1600px ortho
+    #       unless a reconstructed turntable platter ring is present for Stage-2 refinement), OR
     #   (b) Calibrated bare-platter rig kinematics camera centers (when detect_aruco_mat=False;
     #       permanently eliminates 400-600 mm uncalibrated RealityKit scale drift without mat cropping!).
     pose_direct_res: Optional[Dict[str, Any]] = None
@@ -1880,6 +2023,116 @@ def calibrate_and_export_mesh(
             "max_mm": round(max_error_mm, 4),
             "scale_mm_per_unit": round(scale_mm_per_unit, 6),
         }
+
+        # Stage 2: When a reconstructed platter ring is present on a pose-direct ArUco scan,
+        # level the platter exactly to Z=0.000, refine isotropic scale directly against the
+        # reconstructed platter's ArUco markers, and enable albedo-aware platter cropping.
+        if pose_direct_mode == "pose_direct_aruco_sim3":
+            ring_stats = _detect_platter_ring_stats(verts_mm, faces, layout)
+            if ring_stats["has_platter"]:
+                ring_mask = ring_stats["ring_mask"]
+                ring_v_idx = np.unique(faces[ring_mask].reshape(-1))
+                p_normal, p_centroid, tilt_deg, plane_rms_mm = _fit_platter_plane_mad(verts_mm[ring_v_idx])
+                leveled = False
+                if tilt_deg <= 10.0 and plane_rms_mm <= 1.5:
+                    R_lvl = rotation_align_vector_to_z(p_normal)
+                    # Preserve Stage-1 XY mat origin even on partial/asymmetric platter rings.
+                    verts_mm = (verts_mm - p_centroid) @ R_lvl.T + np.array(
+                        [p_centroid[0], p_centroid[1], 0.0],
+                        dtype=np.float64,
+                    )
+                    ring_z_med = float(np.median(verts_mm[ring_v_idx, 2]))
+                    verts_mm[:, 2] -= ring_z_med
+                    leveled = True
+
+                try:
+                    _, uv_tex, albedo_tex = _load_mesh_and_albedo(mesh_file, max_albedo_dim=4096)
+                    uv = uv_tex if (uv_tex is not None and len(uv_tex) == len(verts_mm)) else None
+                    albedo_rgb = albedo_tex if uv is not None else None
+                except Exception:
+                    uv = None
+                    albedo_rgb = None
+
+                ortho_ref_meta: Dict[str, Any] = {
+                    "platter_faces": int(ring_stats["face_count"]),
+                    "platter_leveled": leveled,
+                    "platter_tilt_deg": round(tilt_deg, 4),
+                    "platter_plane_rms_mm": round(plane_rms_mm, 4),
+                    "ortho_applied": False,
+                }
+                if uv is not None and albedo_rgb is not None:
+                    detector = _get_aruco_detector(layout["dictionary"])
+                    ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_mm, faces, uv, albedo_rgb, resolution=1600)
+                    gray_ortho = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
+                    o_corners, o_ids, _ = _detect_ortho_aruco_polarity(detector, gray_ortho, layout, printer_scale_factor)
+                    debug_img = ortho_rgb.copy()
+                    if o_ids is not None and len(o_ids) > 0:
+                        layout = select_matching_layout(
+                            layout,
+                            [int(v) for v in np.asarray(o_ids).reshape(-1)],
+                            printer_scale_factor=printer_scale_factor,
+                        )
+                        markers_map = layout["markers"]
+                        upp = ortho_info["units_per_px"]
+                        x_min = ortho_info["x_min"]
+                        y_max = ortho_info["y_max"]
+                        src_xy: List[List[float]] = []
+                        dst_xy: List[List[float]] = []
+                        matched_o = 0
+                        for c_arr, mid_val in zip(o_corners, np.asarray(o_ids).reshape(-1), strict=True):
+                            m_spec = markers_map.get(str(int(mid_val)))
+                            if m_spec is None:
+                                continue
+                            matched_o += 1
+                            c2d = c_arr.reshape(4, 2)
+                            for k in range(4):
+                                src_xy.append([x_min + c2d[k, 0] * upp, y_max - c2d[k, 1] * upp])
+                                dst_xy.append([m_spec["corners_mm"][k][0], m_spec["corners_mm"][k][1]])
+                        ortho_ref_meta["ortho_markers_found"] = matched_o
+                        if matched_o >= 6:
+                            o_scale, o_R, o_t, o_rms, o_max = solve_umeyama_2d(
+                                np.asarray(src_xy, dtype=np.float64),
+                                np.asarray(dst_xy, dtype=np.float64),
+                            )
+                            ortho_ref_meta["ortho_scale_correction"] = round(float(o_scale), 6)
+                            ortho_ref_meta["ortho_rms_mm"] = round(float(o_rms), 4)
+                            ortho_ref_meta["ortho_max_mm"] = round(float(o_max), 4)
+                            if (
+                                manual_scale_override is None
+                                and math.isfinite(o_scale)
+                                and 0.90 <= o_scale <= 1.10
+                                and math.isfinite(o_rms)
+                                and o_rms <= 1.2
+                            ):
+                                verts_mm[:, :2] = (o_scale * (verts_mm[:, :2] @ o_R.T)) + o_t
+                                verts_mm[:, 2] *= o_scale
+                                verts_mm[:, 2] -= float(np.median(verts_mm[ring_v_idx, 2]))
+                                scale_mm_per_unit *= float(o_scale)
+                                rms_error_mm = float(o_rms)
+                                max_error_mm = float(o_max)
+                                markers_found = int(matched_o)
+                                calibration_method = "pose_direct_plus_ortho_aruco"
+                                ortho_ref_meta["ortho_applied"] = True
+                                pose_direct_meta["scale_mm_per_unit"] = round(scale_mm_per_unit, 6)
+                        cv2.aruco.drawDetectedMarkers(debug_img, o_corners, o_ids, (0, 220, 90))
+                        label = (
+                            f"Ortho Refinement: {matched_o} mk | RMS: {ortho_ref_meta.get('ortho_rms_mm')} mm | "
+                            f"x{ortho_ref_meta.get('ortho_scale_correction')}"
+                        )
+                        cv2.rectangle(debug_img, (16, 16), (1180, 74), (15, 20, 28), -1)
+                        cv2.putText(debug_img, label, (30, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (90, 255, 160), 2, cv2.LINE_AA)
+                    debug_ortho_path = output_dir / "ortho_metrology_debug.png"
+                    _reject_path_symlink(debug_ortho_path, "ortho_metrology_debug.png")
+                    Image.fromarray(debug_img).save(debug_ortho_path)
+
+                pose_direct_meta["ortho_refinement"] = ortho_ref_meta
+                ring_stats_after = _detect_platter_ring_stats(verts_mm, faces, layout)
+                active_ring = ring_stats_after if ring_stats_after["has_platter"] else ring_stats
+                platter_crop_ctx = {
+                    "ring_stats": active_ring,
+                    "r_lo": active_ring["r_lo"],
+                    "r_hi": active_ring["r_hi"],
+                }
     else:
         # Handheld (no-mat) scans only need low-res albedo for carpet vs part LAB color contrast;
         # ArUco mat scans need crisp 4K texture for 1600px ortho marker detection.
@@ -1907,29 +2160,7 @@ def calibrate_and_export_mesh(
 
         if detect_aruco_mat and uv is not None and albedo_rgb is not None:
             def _detect_ortho_polarity(gray_img: np.ndarray) -> Tuple[Any, Any, int]:
-                clahe_obj = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-
-                def _run_one_pol(img_g: np.ndarray) -> Tuple[Any, Any, int]:
-                    c_best, ids_best = detector.detectMarkers(img_g)[:2]
-                    f_best = [int(v) for v in np.asarray(ids_best).reshape(-1)] if ids_best is not None and len(ids_best) > 0 else []
-                    l_best = select_matching_layout(layout, f_best, printer_scale_factor=printer_scale_factor) if f_best else layout
-                    h_best = sum(1 for mid in f_best if str(mid) in l_best["markers"])
-                    if h_best < 6:
-                        c_eq, ids_eq = detector.detectMarkers(clahe_obj.apply(img_g))[:2]
-                        if ids_eq is not None and len(ids_eq) > 0:
-                            f_eq = [int(v) for v in np.asarray(ids_eq).reshape(-1)]
-                            l_eq = select_matching_layout(layout, f_eq, printer_scale_factor=printer_scale_factor)
-                            h_eq = sum(1 for mid in f_eq if str(mid) in l_eq["markers"])
-                            if h_eq > h_best or (h_eq == h_best and len(f_eq) > len(f_best)):
-                                c_best, ids_best, h_best = c_eq, ids_eq, h_eq
-                    return c_best, ids_best, h_best
-
-                c_std, ids_std, h_std = _run_one_pol(gray_img)
-                if h_std < 6:
-                    c_inv, ids_inv, h_inv = _run_one_pol(cv2.bitwise_not(gray_img))
-                    if h_inv > h_std:
-                        return c_inv, ids_inv, h_inv
-                return c_std, ids_std, h_std
+                return _detect_ortho_aruco_polarity(detector, gray_img, layout, printer_scale_factor)
 
             ortho_rgb, ortho_info = rasterize_ortho_mat_texture(verts_leveled, faces, uv, albedo_rgb, resolution=1600)
             gray = cv2.cvtColor(ortho_rgb, cv2.COLOR_RGB2GRAY)
@@ -2050,34 +2281,86 @@ def calibrate_and_export_mesh(
         )
     else:
         # Calibrated ArUco mat path: crop cleanly below z_crop_mm and outside part placement radius
-        part_radius_mm = (layout["part_zone_diameter_mm"] / 2.0) * 1.12  # Slight 12% margin around placement circle
         face_verts_mm = verts_mm[faces]
         face_z_max = np.max(face_verts_mm[:, :, 2], axis=1)
         face_z_min = np.min(face_verts_mm[:, :, 2], axis=1)
+        face_z_mean = np.mean(face_verts_mm[:, :, 2], axis=1)
         face_r_min = np.min(np.hypot(face_verts_mm[:, :, 0], face_verts_mm[:, :, 1]), axis=1)
+        face_r_mean = np.mean(np.hypot(face_verts_mm[:, :, 0], face_verts_mm[:, :, 1]), axis=1)
 
-        keep_mask = face_z_max > z_crop_mm
-        if crop_outside_mat_zone:
-            keep_mask &= face_r_min <= part_radius_mm
+        v0 = face_verts_mm[:, 0, :]
+        v1 = face_verts_mm[:, 1, :]
+        v2 = face_verts_mm[:, 2, :]
+        fn = np.cross(v1 - v0, v2 - v0)
+        fn_norm = np.linalg.norm(fn, axis=1)
+        nz = np.divide(fn[:, 2], fn_norm, out=np.zeros_like(fn_norm), where=fn_norm > 1e-12)
 
-        # Remove flat upward-facing mat crust left inside through-hole openings (R3 Item 9)
-        if int(np.sum(keep_mask)) >= 4:
-            part_z_hi = float(np.percentile(face_z_max[keep_mask], 98))
-            mat_hole_z_cap = min(1.5, max(z_crop_mm + 0.5, 0.12 * part_z_hi))
-            if part_z_hi > mat_hole_z_cap * 1.5:
-                v0 = face_verts_mm[:, 0, :]
-                v1 = face_verts_mm[:, 1, :]
-                v2 = face_verts_mm[:, 2, :]
-                fn = np.cross(v1 - v0, v2 - v0)
-                fn_norm = np.linalg.norm(fn, axis=1)
-                nz = np.divide(fn[:, 2], fn_norm, out=np.zeros_like(fn_norm), where=fn_norm > 1e-12)
-                is_mat_crust = (
-                    (nz > 0.90)
-                    & (face_z_max <= mat_hole_z_cap)
-                    & (face_z_min <= z_crop_mm + 0.45)
+        if platter_crop_ctx is not None:
+            marker_ring_r, marker_sz_mm = _layout_ring_geometry(layout)
+            part_radius_mm = max(20.0, min(layout["part_zone_diameter_mm"] / 2.0, marker_ring_r - marker_sz_mm * 0.65))
+            r_lo = float(platter_crop_ctx["r_lo"])
+            r_hi = float(platter_crop_ctx["r_hi"])
+            face_lab = _sample_face_albedo_lab(faces, uv, albedo_rgb)
+            albedo_used = False
+            color_delta_e: Optional[float] = None
+            drop_mask = face_z_max <= max(0.6, z_crop_mm)
+            if crop_outside_mat_zone:
+                drop_mask |= face_r_min > part_radius_mm
+
+            if face_lab is not None:
+                p_ring_mask = (np.abs(face_z_mean) <= 2.0) & (nz >= 0.80) & (face_r_mean >= r_lo) & (face_r_mean <= r_hi)
+                part_body_mask = (face_z_mean >= 15.0) & (face_r_mean <= part_radius_mm * 0.90)
+                if int(np.sum(p_ring_mask)) >= 20 and int(np.sum(part_body_mask)) >= 20:
+                    platter_lab = np.median(face_lab[p_ring_mask], axis=0)
+                    part_lab = np.median(face_lab[part_body_mask], axis=0)
+                    color_delta_e = float(np.linalg.norm(platter_lab - part_lab))
+                    if color_delta_e >= 18.0:
+                        de_platter = np.linalg.norm(face_lab - platter_lab[None, :], axis=1)
+                        de_part = np.linalg.norm(face_lab - part_lab[None, :], axis=1)
+                        # Preserve bright part-colored horizontal flanges/tabs while stripping black platter skirts.
+                        thin_floor_z = max(1.2, z_crop_mm + 0.5)
+                        drop_mask |= (
+                            ((face_z_mean < thin_floor_z) & (nz > 0.78))
+                            | ((face_z_mean < 4.0) & (de_platter < de_part))
+                        )
+                        albedo_used = True
+
+            if not albedo_used:
+                ring_band_mask = (np.abs(face_z_mean) <= 2.5) & (nz >= 0.80) & (face_r_mean >= r_lo) & (face_r_mean <= r_hi)
+                platter_z_p95 = float(np.percentile(face_z_mean[ring_band_mask], 95)) if int(np.sum(ring_band_mask)) >= 12 else 0.3
+                platter_z_p95 = min(2.0, max(0.0, platter_z_p95))
+                drop_mask = (
+                    (face_z_max <= max(z_crop_mm, platter_z_p95 + 0.3))
+                    | ((face_z_mean < 3.5) & (nz > 0.80))
                 )
-                if int(np.sum(keep_mask & ~is_mat_crust)) >= 4:
-                    keep_mask &= ~is_mat_crust
+                if crop_outside_mat_zone:
+                    drop_mask |= face_r_min > part_radius_mm
+
+            keep_mask = ~drop_mask
+            platter_crop_diag = {
+                "albedo_aware": bool(albedo_used),
+                "color_delta_e": round(color_delta_e, 2) if color_delta_e is not None else None,
+                "part_radius_mm": round(part_radius_mm, 2),
+                "platter_faces_dropped": int(np.sum(drop_mask)),
+            }
+        else:
+            part_radius_mm = (layout["part_zone_diameter_mm"] / 2.0) * 1.12  # Slight 12% margin around placement circle
+            keep_mask = face_z_max > z_crop_mm
+            if crop_outside_mat_zone:
+                keep_mask &= face_r_min <= part_radius_mm
+
+            # Remove flat upward-facing mat crust left inside through-hole openings (R3 Item 9)
+            if int(np.sum(keep_mask)) >= 4:
+                part_z_hi = float(np.percentile(face_z_max[keep_mask], 98))
+                mat_hole_z_cap = min(1.5, max(z_crop_mm + 0.5, 0.12 * part_z_hi))
+                if part_z_hi > mat_hole_z_cap * 1.5:
+                    is_mat_crust = (
+                        (nz > 0.90)
+                        & (face_z_max <= mat_hole_z_cap)
+                        & (face_z_min <= z_crop_mm + 0.45)
+                    )
+                    if int(np.sum(keep_mask & ~is_mat_crust)) >= 4:
+                        keep_mask &= ~is_mat_crust
 
         if int(np.sum(keep_mask)) >= 4:
             cropped_faces = faces[keep_mask]
@@ -2160,6 +2443,7 @@ def calibrate_and_export_mesh(
         "rms_error_mm": round(float(rms_error_mm), 4) if rms_error_mm is not None else None,
         "max_error_mm": round(float(max_error_mm), 4) if max_error_mm is not None else None,
         "pose_direct_calibration": pose_direct_meta,
+        "platter_crop": platter_crop_diag,
         "handheld_extraction": handheld_diag,
         "depth_source": norm_depth_source,
         "photometric_stereo": ps_meta_clean,
