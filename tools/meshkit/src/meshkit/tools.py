@@ -13,6 +13,7 @@ because the CLI flags and the MCP input schema are both generated from them.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -379,6 +380,102 @@ def symmetry_audit(path: str, axis: str = "x", plane: float = 0.0, samples: int 
     from meshkit.align_compare import symmetry_deviation_audit
 
     return symmetry_deviation_audit(path, axis=axis, plane=plane, samples=samples)
+
+
+def _load_json_arg(raw: str, label: str) -> Any:
+    """Parse an inline JSON string or load a non-symlink JSON file path."""
+    text = str(raw).strip()
+    if not text:
+        raise ValueError(f"{label} is empty.")
+    if text[0] in "[{":
+        return json.loads(text)
+    p = Path(text)
+    if p.is_symlink():
+        raise ValueError(f"Refusing symlink for {label}: {p}")
+    if not p.is_file():
+        raise FileNotFoundError(f"JSON file not found for {label}: {p}")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _call_optional_primitive_tool(
+    tool_name: str,
+    fn_name: str,
+    path: str,
+    candidate_kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    """Lazy-import `meshkit.primitive_decomp.<fn_name>` and invoke it, or return a clean unavailable payload."""
+    try:
+        import importlib
+
+        mod = importlib.import_module("meshkit.primitive_decomp")
+        fn = getattr(mod, fn_name)
+    except (ImportError, AttributeError) as exc:
+        return to_json_safe(
+            {
+                "ok": False,
+                "available": False,
+                "tool": tool_name,
+                "path": str(path),
+                "error": (
+                    f"meshkit.primitive_decomp.{fn_name} is not available yet "
+                    f"(pending CW-1 primitive decomposition module merge): {exc}"
+                ),
+            }
+        )
+
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    filtered = {
+        k: v
+        for k, v in candidate_kwargs.items()
+        if v is not None and (accepts_var_kw or k in params)
+    }
+    return to_json_safe(fn(path, **filtered))
+
+
+def scan_primitives(
+    path: str,
+    out_json: str | None = None,
+    plane_tol_mm: float = 0.35,
+    cylinder_tol_mm: float = 0.45,
+    min_region_area_mm2: float = 25.0,
+    max_primitives: int = 24,
+) -> dict[str, Any]:
+    """Decompose a scan mesh into analytic design-intent primitives (planes, cylinders, freeform regions) via meshkit.primitive_decomp."""
+    return _call_optional_primitive_tool(
+        "scan_primitives",
+        "decompose_scan_primitives",
+        path,
+        {
+            "out_json": out_json,
+            "plane_tol_mm": plane_tol_mm,
+            "cylinder_tol_mm": cylinder_tol_mm,
+            "min_region_area_mm2": min_region_area_mm2,
+            "max_primitives": max_primitives,
+        },
+    )
+
+
+def scan_confidence(
+    path: str,
+    out_json: str | None = None,
+    session_dir: str | None = None,
+    z_bed_margin_mm: float = 2.0,
+    roughness_threshold_mm: float = 0.5,
+) -> dict[str, Any]:
+    """Classify per-region scan surface confidence (clean surface vs occluded underside, putty/fixture, high-roughness noise) via meshkit.primitive_decomp."""
+    return _call_optional_primitive_tool(
+        "scan_confidence",
+        "mask_scan_confidence",
+        path,
+        {
+            "out_json": out_json,
+            "session_dir": session_dir,
+            "z_bed_margin_mm": z_bed_margin_mm,
+            "roughness_threshold_mm": roughness_threshold_mm,
+        },
+    )
 
 
 def cross_sections(
@@ -770,6 +867,51 @@ def photo_compare(
         out_png=out_png,
         labels=labels,
         tile_width=tile_width,
+    )
+
+
+def photo_reproject(
+    cad_path: str,
+    out_png: str,
+    session_dir: str | None = None,
+    photos_json: str | None = None,
+    canonical_transform_json: str | None = None,
+    max_views: int = 6,
+    crease_angle_deg: float = 28.0,
+    out_json: str | None = None,
+) -> dict[str, Any]:
+    """Project sharp CAD creases & view-dependent silhouettes onto calibrated photos and score 2D silhouette IoU + contour px error."""
+    from meshkit.photo_reproject import reproject_cad_on_photos
+
+    photo_entries = None
+    if photos_json is not None:
+        loaded = _load_json_arg(photos_json, "photos_json")
+        if isinstance(loaded, dict) and isinstance(loaded.get("views"), list):
+            photo_entries = loaded["views"]
+        elif isinstance(loaded, dict) and isinstance(loaded.get("photo_entries"), list):
+            photo_entries = loaded["photo_entries"]
+        elif isinstance(loaded, list):
+            photo_entries = loaded
+        else:
+            raise ValueError("photos_json must decode to a list of photo entry dicts (or an object with 'views'/'photo_entries').")
+
+    canonical_tf = None
+    if canonical_transform_json is not None:
+        loaded_tf = _load_json_arg(canonical_transform_json, "canonical_transform_json")
+        if isinstance(loaded_tf, dict):
+            canonical_tf = loaded_tf.get("canonical_transform_4x4") or loaded_tf.get("transform_4x4") or loaded_tf.get("matrix")
+        else:
+            canonical_tf = loaded_tf
+
+    return reproject_cad_on_photos(
+        cad_path,
+        out_png,
+        session_dir=session_dir,
+        photo_entries=photo_entries,
+        canonical_transform_4x4=canonical_tf,
+        max_views=max_views,
+        crease_angle_deg=crease_angle_deg,
+        out_json=out_json,
     )
 
 
@@ -1180,6 +1322,8 @@ TOOLS: dict[str, ToolSpec] = {
         ToolSpec("scan_align_icp", scan_align_icp, "scan", False),
         ToolSpec("deviation_audit", deviation_audit, "scan", True),
         ToolSpec("symmetry_audit", symmetry_audit, "scan", True),
+        ToolSpec("scan_primitives", scan_primitives, "scan", True),
+        ToolSpec("scan_confidence", scan_confidence, "scan", True),
         ToolSpec("cross_sections", cross_sections, "scan", False),
         ToolSpec("cad_mirror", cad_mirror, "cad", False),
         ToolSpec("cad_boolean", cad_boolean, "cad", False),
@@ -1197,6 +1341,7 @@ TOOLS: dict[str, ToolSpec] = {
         ToolSpec("photo_profile", photo_profile, "photo", False),
         ToolSpec("photo_markups", photo_markups, "photo", False),
         ToolSpec("photo_compare", photo_compare, "photo", False),
+        ToolSpec("photo_reproject", photo_reproject, "photo", False),
         ToolSpec("support_fence", support_fence, "slice", False),
         ToolSpec("bambu_slice", bambu_slice, "slice", False),
         ToolSpec("gcode_audit", gcode_audit, "slice", True),

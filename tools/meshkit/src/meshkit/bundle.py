@@ -24,6 +24,133 @@ from meshkit.spec import open_questions, spec_key
 
 REVIEW_ROUNDS_BEFORE_USER = 3
 
+DESIGN_INTENT_CHECKLIST: tuple[str, ...] = (
+    "Planar vs curved surface class: verify against calibrated photo reprojection and primitive_decomposition.json that truly flat faces (e.g., flat backs, mounting flanges) stay planar at full true extents instead of shrinking or doming, and curved faces match real photo curvature.",
+    "Sharp creases & feature edges: inspect projected sharp dihedral creases (> 28 deg) against visible seams, steps, bosses, and edges across Front/Side/Rear-3/4/Top/Low photos rather than checking watertightness alone.",
+    "2D silhouette IoU & contour fit: verify CAD-over-photo silhouette overlay alignment (target mean_silhouette_iou >= 0.85, median_contour_px <= 10.0 px); flag if cad_photo_reproject.png is missing when calibrated session photos exist.",
+    "Excluded putty/fixture & occluded scan zones: check scan_confidence.json and source photos to confirm putty, tape, turntable artifacts, and occluded undersides are excluded BEFORE chasing noisy scan deviation in occluded regions.",
+)
+
+
+def _safe_read_json_file(path: Path) -> dict[str, Any] | None:
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _summarize_reproject_report(path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "path": str(path.resolve()),
+        "verdict": data.get("verdict"),
+        "ok": data.get("ok"),
+        "views_rendered": data.get("views_rendered"),
+        "mean_silhouette_iou": data.get("mean_silhouette_iou"),
+        "median_contour_px": data.get("median_contour_px"),
+        "p90_contour_px": data.get("p90_contour_px"),
+    }
+
+
+def _summarize_primitive_decomp(data: dict[str, Any]) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    for key in ("ok", "verdict", "primitive_count", "plane_count", "cylinder_count", "freeform_fraction", "planar_fraction", "summary"):
+        if key in data:
+            summary[key] = data[key]
+    if "primitives" in data and isinstance(data["primitives"], list):
+        summary.setdefault("primitive_count", len(data["primitives"]))
+        by_kind: dict[str, int] = {}
+        for item in data["primitives"]:
+            if isinstance(item, dict):
+                kind = str(item.get("type") or item.get("kind") or "unknown")
+                by_kind[kind] = by_kind.get(kind, 0) + 1
+        if by_kind:
+            summary["by_kind"] = by_kind
+    return summary or {"keys": sorted(data.keys())[:12]}
+
+
+def _summarize_scan_confidence(data: dict[str, Any]) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    for key in (
+        "ok",
+        "verdict",
+        "high_confidence_fraction",
+        "low_confidence_fraction",
+        "excluded_fraction",
+        "occluded_fraction",
+        "excluded_zones",
+        "summary",
+    ):
+        if key in data:
+            summary[key] = data[key]
+    return summary or {"keys": sorted(data.keys())[:12]}
+
+
+def _discover_design_intent_evidence(output_dir: Path) -> dict[str, Any]:
+    """Auto-detect optional photo-reprojection, primitive-decomposition, and scan-confidence evidence."""
+    search_dirs: list[Path] = []
+    for d in (output_dir, output_dir / "work"):
+        if not d.is_symlink() and d.is_dir():
+            search_dirs.append(d)
+
+    reproject_pngs: list[str] = []
+    seen_pngs: set[str] = set()
+    reproject_reports: list[dict[str, Any]] = []
+    seen_jsons: set[str] = set()
+
+    primitive_json_path: str | None = None
+    primitive_summary: dict[str, Any] | None = None
+    confidence_json_path: str | None = None
+    confidence_summary: dict[str, Any] | None = None
+
+    for d in search_dirs:
+        # Prefer canonical cad_photo_reproject.png first, then any *_photo_reproject.png
+        png_candidates = [d / "cad_photo_reproject.png", *sorted(d.glob("*_photo_reproject.png"))]
+        for p in png_candidates:
+            if p.is_symlink() or not p.is_file() or p.stat().st_size == 0:
+                continue
+            rp = str(p.resolve())
+            if rp not in seen_pngs:
+                seen_pngs.add(rp)
+                reproject_pngs.append(rp)
+
+        json_candidates = [d / "cad_photo_reproject.json", *sorted(d.glob("*_photo_reproject.json"))]
+        for jp in json_candidates:
+            if jp.is_symlink() or not jp.is_file():
+                continue
+            rjp = str(jp.resolve())
+            if rjp in seen_jsons:
+                continue
+            data = _safe_read_json_file(jp)
+            if data is not None:
+                seen_jsons.add(rjp)
+                reproject_reports.append(_summarize_reproject_report(jp, data))
+
+        if primitive_json_path is None:
+            cand = d / "primitive_decomposition.json"
+            data = _safe_read_json_file(cand)
+            if data is not None:
+                primitive_json_path = str(cand.resolve())
+                primitive_summary = _summarize_primitive_decomp(data)
+
+        if confidence_json_path is None:
+            cand = d / "scan_confidence.json"
+            data = _safe_read_json_file(cand)
+            if data is not None:
+                confidence_json_path = str(cand.resolve())
+                confidence_summary = _summarize_scan_confidence(data)
+
+    return {
+        "photo_reproject_pngs": reproject_pngs,
+        "photo_reproject_reports": reproject_reports,
+        "primitive_decomposition_json": primitive_json_path,
+        "primitive_decomposition_summary": primitive_summary,
+        "scan_confidence_json": confidence_json_path,
+        "scan_confidence_summary": confidence_summary,
+    }
+
 # Deliverable -> file names that satisfy it, most wanted first, and what kind of file it must be.
 DELIVERABLE_FILES: dict[str, list[tuple[tuple[str, ...], str]]] = {
     "mesh": [(("{p}.3mf", "{p}.stl"), "mesh")],
@@ -300,7 +427,8 @@ def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: s
         if (_hashes(e["inputs"]) | _hashes(e["outputs"])) & current
     ]
     latest = status["latest_iteration"] or {}
-    sheets = [p for p in bundle["file_hashes"] if p.endswith(".png")]
+    design_intent = _discover_design_intent_evidence(Path(output_dir))
+    sheets = [*design_intent["photo_reproject_pngs"], *(p for p in bundle["file_hashes"] if p.endswith(".png"))]
     for e in _checks(events):  # review sheets kept in the run folder, as long as they show the current mesh
         if _hashes(e["inputs"]) & current and (e["tool"].startswith("render_") or e["tool"] == "qa_preflight"):
             sheets += [r["path"] for r in e["outputs"] if r["path"].endswith(".png") and file_record(r["path"]) == r]
@@ -321,13 +449,16 @@ def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: s
         "bundle_blocking": bundle["blocking"],
         "bundle_warnings": bundle["warnings"],
         "checks": checks,
+        "design_intent_evidence": design_intent,
+        "design_intent_checklist": list(DESIGN_INTENT_CHECKLIST),
         "sheets": list(dict.fromkeys(sheets)),
         "files": bundle["file_hashes"],
         "spec_sha": spec_fingerprint(run_dir),
         "previous_findings": [f for e in events if e.get("event") == "review" for f in e["findings"]],
         "reviewer_instructions": [
             "You must not have built or logged this part. Do not edit its files; report findings.",
-            "Repeat at least one check yourself on the file itself (qa_preflight, qa_fit, gcode_audit) instead of trusting the list.",
+            "Foreground calibrated photo-reprojection & primitive design-intent checks FIRST (planar vs curved class, sharp creases, 2D silhouette IoU/contour fit, and excluded putty/fixture zones) before chasing noisy scan deviation in occluded regions.",
+            "Repeat at least one check yourself on the file itself (qa_preflight, qa_fit, gcode_audit, or photo_reproject) instead of trusting the list.",
             "Look at every sheet and compare it with the source photos. The corner sheet is flat-shaded: stripes on it are real facets. Judge each warning and each declared exception: is its reason true?",
             "Check the spec against what the user said. A critical size that nobody measured is a finding.",
             "Finish with review_record. verdict 'pass' means you would print and sell this part as it is.",
@@ -352,10 +483,37 @@ def _packet_markdown(p: dict[str, Any], out_json: Path) -> str:
     def bullets(items: Iterable[Any]) -> str:
         return "\n".join(f"- {i}" for i in items) or "- none"
 
+    def checklist(items: Iterable[Any]) -> str:
+        return "\n".join(f"- [ ] {i}" for i in items) or "- none"
+
+    di = p.get("design_intent_evidence") or {}
+    di_lines: list[str] = []
+    for png in di.get("photo_reproject_pngs") or []:
+        di_lines.append(f"photo_reproject overlay: `{png}`")
+    for rep in di.get("photo_reproject_reports") or []:
+        di_lines.append(
+            f"photo_reproject metrics (`{Path(rep['path']).name}`): verdict={rep.get('verdict')}, "
+            f"mean_silhouette_iou={rep.get('mean_silhouette_iou')}, "
+            f"median_contour_px={rep.get('median_contour_px')}, p90_contour_px={rep.get('p90_contour_px')} "
+            f"({rep.get('views_rendered')} views)"
+        )
+    if di.get("primitive_decomposition_json"):
+        di_lines.append(
+            f"primitive_decomposition: `{di['primitive_decomposition_json']}` "
+            f"({json.dumps(di.get('primitive_decomposition_summary') or {}, sort_keys=True)})"
+        )
+    if di.get("scan_confidence_json"):
+        di_lines.append(
+            f"scan_confidence: `{di['scan_confidence_json']}` "
+            f"({json.dumps(di.get('scan_confidence_summary') or {}, sort_keys=True)})"
+        )
+
     exceptions = {json.dumps(x, sort_keys=True) for c in p["checks"] for x in c["exceptions"]}
     return (
         f"# Review packet: {p['part_name']}\n\nBuilt by: {', '.join(p['builders'])}. Packet: `{out_json}`\n\n"
         f"## Your task\n{bullets(p['reviewer_instructions'])}\n\n"
+        f"## Design-Intent Photo-Reprojection Checklist\n{checklist(p.get('design_intent_checklist') or DESIGN_INTENT_CHECKLIST)}\n\n"
+        f"## Design-Intent Evidence\n{bullets(di_lines)}\n\n"
         f"## Claims\n{bullets(f'{k}: {v}' for k, v in p['claims'].items())}\n\n"
         f"## Not yet satisfied\n{bullets(p['bundle_blocking'])}\n\n## Open questions for the user\n{bullets(p['open_questions'])}\n\n"
         f"## Checks\n{bullets(f'''{c['tool']} on {c['file']}: {'pass' if c['passed'] else 'FAIL ' + str(c['blocking'])}''' for c in p['checks'])}\n\n"
