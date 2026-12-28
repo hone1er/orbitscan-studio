@@ -26,6 +26,8 @@ import {
   getUsbStatusMeta,
   AMBIENT_DIM_PROMPT,
   resolveCaptureProfileUiState,
+  formatActiveVisionOptics,
+  describeActiveVisionState,
 } from "../../frontend/assets/js/rig_panel.js";
 
 function unitDir(pos, target) {
@@ -648,5 +650,92 @@ describe("Wave 3 Contract W3-F (4-LED quad pill + smooth-part & capture-profile 
       frameCount: 1,
     });
     assert.equal(afterShot1.showSmoothGuidance, false);
+  });
+});
+
+describe("Live AI Rig Control UI helpers", () => {
+  it("formatActiveVisionOptics summarizes zoom, torch, LED, focus, and EV cleanly", () => {
+    assert.equal(formatActiveVisionOptics(null), "");
+    assert.equal(
+      formatActiveVisionOptics({
+        zoom_factor: 1.5,
+        torch: true,
+        led_mask: 2,
+        focus_position: 0.55,
+        ev_bias: 0.3,
+      }),
+      "1.5× · Torch ON · LED #2 · Focus 0.55 · EV +0.3",
+    );
+    assert.equal(
+      formatActiveVisionOptics({ zoom_factor: 1.0, torch: false, led_mask: 0, focus_position: "auto", ev_bias: 0.0 }),
+      "1.0×",
+    );
+  });
+
+  it("describeActiveVisionState maps idle, armed standby, planning, moving, completed, and aborted states", () => {
+    const idle = describeActiveVisionState(null, { session_armed: false, shots_used: 0, max_shots: 12 });
+    assert.equal(idle.visible, false);
+    assert.equal(idle.navChipVisible, false);
+
+    const standby = describeActiveVisionState(null, { session_armed: true, shots_used: 2, max_shots: 12 });
+    assert.equal(standby.visible, false);
+    assert.equal(standby.navChipVisible, true);
+    assert.equal(standby.navChipText, "AI Armed (2/12)");
+    assert.equal(standby.canDisarm, true);
+
+    const planning = describeActiveVisionState(
+      { active: true, phase: "planning", purpose: "plan_nbv", message: "AI analyzing mesh…" },
+      { session_armed: true, shots_used: 2, max_shots: 12 },
+    );
+    assert.equal(planning.visible, true);
+    assert.equal(planning.isPlanning, true);
+    assert.equal(planning.isHardwareMoving, false);
+    assert.equal(planning.tone, "plan");
+    assert.equal(planning.canStop, false);
+    assert.equal(planning.navChipText, "AI Planning NBV");
+
+    const moving = describeActiveVisionState(
+      {
+        active: true,
+        phase: "moving_rig",
+        purpose: "mesh_nbv",
+        step_index: 2,
+        total_steps: 6,
+        target_pose: { turntable_deg: 120.5, arm_deg: 32.0 },
+        optics: { zoom_factor: 1.5, torch: true },
+        shots_used: 3,
+        shot_limit: 12,
+        message: "Moving rig → Turntable 120.5°, Arm 32.0°",
+      },
+      { session_armed: true, shots_used: 2, max_shots: 12 },
+    );
+    assert.equal(moving.visible, true);
+    assert.equal(moving.isHardwareMoving, true);
+    assert.equal(moving.tone, "live");
+    assert.equal(moving.modeLabel, "Mesh NBV Infill");
+    assert.equal(moving.poseText, "→ TT 120.5° · Arm 32.0°");
+    assert.equal(moving.opticsText, "1.5× · Torch ON");
+    assert.equal(moving.progressText, "Shot 2 / 6");
+    assert.equal(moving.progressPct, 33);
+    assert.equal(moving.budgetText, "Budget 3 / 12");
+    assert.equal(moving.canStop, true);
+    assert.equal(moving.canDisarm, false);
+    assert.equal(moving.navChipTone, "ai-live");
+    assert.equal(moving.navChipText, "AI Moving Rig (2/6)");
+
+    const done = describeActiveVisionState(
+      { active: false, phase: "completed", purpose: "cad_inspect", message: "Captured shot." },
+      { session_armed: true, shots_used: 4, max_shots: 12 },
+    );
+    assert.equal(done.visible, true);
+    assert.equal(done.tone, "ok");
+    assert.equal(done.canStop, false);
+
+    const aborted = describeActiveVisionState(
+      { active: false, phase: "aborted", purpose: "mesh_nbv", message: "Stopped." },
+      { session_armed: true, shots_used: 4, max_shots: 12 },
+    );
+    assert.equal(aborted.visible, true);
+    assert.equal(aborted.tone, "warn");
   });
 });

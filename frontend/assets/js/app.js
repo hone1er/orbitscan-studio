@@ -111,6 +111,8 @@ import {
   getUsbStatusMeta,
   fetchPairedDevices,
   resolveCaptureProfileUiState,
+  formatActiveVisionOptics,
+  describeActiveVisionState,
 } from "./rig_panel.js";
 
 import {
@@ -3069,6 +3071,11 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       renderProTools(s);
       renderFlipWorkflowUI(s);
       renderAutopilotUI(s);
+      if (s.active_vision_activity !== undefined) {
+        applyActiveVisionActivity(s.active_vision_activity || null);
+      } else {
+        renderAiRigLiveUI();
+      }
       if (typeof syncCadContinuationBar === "function") syncCadContinuationBar(s);
     }
 
@@ -3808,14 +3815,22 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         const sliderRow = document.getElementById("armSliderRow");
         if (sliderRow) sliderRow.style.display = manualMode ? "none" : "flex";
         const sliderEl = document.getElementById("armSlider");
+        const aiBusy = isAiRigHardwareActive();
         if (sliderEl) {
-          sliderEl.disabled = manualMode || needsHome;
-          sliderEl.title = manualMode
-            ? "Manual Arm mode active — move arm by hand between rings"
-            : (needsHome ? "Home the planetary stepper arm first before jogging elevation" : "Elevation Arm Pitch");
+          sliderEl.disabled = manualMode || needsHome || aiBusy;
+          sliderEl.title = aiBusy
+            ? "AI Active Vision is controlling the rig — press Emergency Stop to take over"
+            : (manualMode
+              ? "Manual Arm mode active — move arm by hand between rings"
+              : (needsHome ? "Home the planetary stepper arm first before jogging elevation" : "Elevation Arm Pitch"));
         }
+        ["btnJogLeft", "btnJogRight"].forEach((id) => {
+          const btn = document.getElementById(id);
+          if (btn) btn.disabled = aiBusy;
+        });
         const jogHomeBtn = document.getElementById("btnJogHome");
         if (jogHomeBtn) {
+          jogHomeBtn.disabled = aiBusy;
           jogHomeBtn.className = (needsHome && !manualMode) ? "amber" : "";
           jogHomeBtn.textContent = (needsHome && !manualMode) ? "Home Arm" : "Home";
         }
@@ -4383,6 +4398,21 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             if (msg.autopilot_state) currentSession.autopilot_state = msg.autopilot_state;
             renderAutopilotUI(currentSession);
           }
+        } else if (msg.type === "active_vision_update" && msg.activity) {
+          const act = msg.activity;
+          if (activeVisionStatus && currentSession?.id === (act.session_id || msg.session_id || sid)) {
+            if (Number.isFinite(Number(act.shots_used))) activeVisionStatus.shots_used = Number(act.shots_used);
+            if (Number.isFinite(Number(act.shot_limit)) && Number(act.shot_limit) > 0) {
+              activeVisionStatus.max_shots = Number(act.shot_limit);
+            }
+          }
+          applyActiveVisionActivity(act);
+        } else if (msg.type === "active_vision_status_changed") {
+          const avSid = msg.session_id || sid;
+          if (currentSession?.id === avSid) {
+            fetchActiveVisionStatus(avSid);
+            renderAutopilotUI(currentSession);
+          }
         } else if (msg.type === "cad_job_updated") {
           handleCadJobUpdatedEvent(msg, {
             currentSessionId: currentSession?.id || sid,
@@ -4802,6 +4832,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           auto_connect_rig: true,
           detail: document.getElementById("reconDetail").value,
           cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
+          preset: activeScanPresetId,
         }),
       });
       if (!res.ok) {
@@ -5116,7 +5147,14 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         renderRigState(await res.json(), null);
       } else if (res.status === 409) {
         const err = await res.json().catch(() => ({}));
-        showToast("Home Arm Required", err.detail || "Click Home first to calibrate the 15° elevation switch before moving the arm.", "warn", 5500);
+        const detailTxt = String(err.detail || "");
+        const busyConflict = /active vision|auto-scan/i.test(detailTxt);
+        showToast(
+          busyConflict ? "Rig Busy" : "Home Arm Required",
+          detailTxt || "Click Home first to calibrate the 15° elevation switch before moving the arm.",
+          "warn",
+          5500
+        );
       } else {
         const err = await res.json().catch(() => ({}));
         showToast("Rig jog failed", err.detail || `HTTP ${res.status}`, "error");
@@ -5482,6 +5520,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             engine: document.getElementById("reconEngine").value,
             detail,
             cpu_mode: cpuMode,
+            preset: activeScanPresetId,
             z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
             use_lens_undistort: document.getElementById("chkLensUndistort").checked,
           }),
@@ -10355,6 +10394,122 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     }
 
     let activeVisionStatus = null;
+    let activeVisionActivity = null;
+    let aiRigBannerClearTimer = null;
+
+    function isAiRigHardwareActive() {
+      return Boolean(activeVisionActivity?.active && activeVisionActivity?.phase !== "planning");
+    }
+
+    function renderAiRigLiveUI() {
+      const vm = describeActiveVisionState(activeVisionActivity, activeVisionStatus);
+      const banner = document.getElementById("aiRigLiveBanner");
+      const titleEl = document.getElementById("aiRigLiveTitle");
+      const modeBadge = document.getElementById("aiRigLiveModeBadge");
+      const msgEl = document.getElementById("aiRigLiveMessage");
+      const chipPose = document.getElementById("aiRigChipPose");
+      const chipOptics = document.getElementById("aiRigChipOptics");
+      const chipProg = document.getElementById("aiRigChipProgress");
+      const chipBudget = document.getElementById("aiRigChipBudget");
+      const progWrap = document.getElementById("aiRigLiveProgressWrap");
+      const progFill = document.getElementById("aiRigLiveProgressFill");
+      const btnEstop = document.getElementById("btnAiRigEstop");
+      const btnDisarm = document.getElementById("btnAiRigQuickDisarm");
+
+      if (banner) {
+        banner.hidden = !vm.visible;
+        if (vm.visible) {
+          banner.className = `ai-rig-banner tone-${vm.tone}`;
+          if (titleEl) titleEl.textContent = vm.headline;
+          if (modeBadge) {
+            modeBadge.textContent = vm.modeLabel;
+            modeBadge.className = `badge ${vm.tone === "ok" ? "b-pass" : (vm.tone === "bad" ? "b-reject" : (vm.tone === "plan" ? "b-a" : "b-warn"))}`;
+          }
+          if (msgEl) msgEl.textContent = vm.detail;
+          if (chipPose) { chipPose.hidden = !vm.poseText; chipPose.textContent = vm.poseText; }
+          if (chipOptics) { chipOptics.hidden = !vm.opticsText; chipOptics.textContent = vm.opticsText; }
+          if (chipProg) { chipProg.hidden = !vm.progressText; chipProg.textContent = vm.progressText; }
+          if (chipBudget) { chipBudget.hidden = !vm.budgetText; chipBudget.textContent = vm.budgetText; }
+          if (progWrap && progFill) {
+            progWrap.hidden = !vm.progressText;
+            progFill.style.width = `${vm.progressPct}%`;
+          }
+          if (btnEstop) btnEstop.hidden = !vm.canStop;
+          if (btnDisarm) btnDisarm.hidden = !vm.canDisarm;
+        }
+      }
+
+      const navChip = document.getElementById("navAiRigChip");
+      const navChipTxt = document.getElementById("navAiRigChipText");
+      if (navChip && navChipTxt) {
+        navChip.hidden = !vm.navChipVisible;
+        navChip.className = `status-chip ${vm.navChipTone === "ai-live" ? "ai-live" : (vm.navChipTone === "cyan" ? "" : "warn")}`.trim();
+        navChipTxt.textContent = vm.navChipText;
+      }
+
+      const rigNotice = document.getElementById("rigAiActiveNotice");
+      const rigNoticeTxt = document.getElementById("rigAiActiveText");
+      if (rigNotice && rigNoticeTxt) {
+        rigNotice.hidden = !vm.isHardwareMoving;
+        if (vm.isHardwareMoving) {
+          rigNoticeTxt.textContent = vm.detail || "AI is controlling the rig — manual jog locked.";
+        }
+      }
+
+      const avLine = document.getElementById("avLiveActionLine");
+      if (avLine) {
+        const showLine = vm.visible && (vm.isHardwareMoving || vm.isPlanning || vm.tone === "ok" || vm.tone === "warn" || vm.tone === "bad");
+        avLine.hidden = !showLine;
+        if (showLine) {
+          const extras = [vm.poseText, vm.opticsText || formatActiveVisionOptics(activeVisionActivity?.optics)].filter(Boolean).join(" · ");
+          avLine.textContent = extras ? `${vm.detail} (${extras})` : vm.detail;
+          avLine.style.color = vm.tone === "bad" ? "var(--red)" : (vm.tone === "ok" ? "var(--green)" : (vm.tone === "live" ? "#fde68a" : "var(--cyan)"));
+        }
+      }
+    }
+
+    function applyActiveVisionActivity(act) {
+      if (aiRigBannerClearTimer) {
+        clearTimeout(aiRigBannerClearTimer);
+        aiRigBannerClearTimer = null;
+      }
+      activeVisionActivity = (act && typeof act === "object" && act.phase) ? act : null;
+      if (activeVisionActivity && !activeVisionActivity.active) {
+        const delayMs = activeVisionActivity.phase === "completed" ? 4500 : 6500;
+        aiRigBannerClearTimer = setTimeout(() => {
+          aiRigBannerClearTimer = null;
+          if (activeVisionActivity && !activeVisionActivity.active) {
+            activeVisionActivity = null;
+            renderAiRigLiveUI();
+            renderActiveVisionBar(activeVisionStatus);
+          }
+        }, delayMs);
+      }
+      renderAiRigLiveUI();
+      renderActiveVisionBar(activeVisionStatus);
+      renderRigState(lastRigSnapshot, lastAutoScanState);
+    }
+
+    async function triggerAiRigEmergencyStop(btnEl) {
+      return withButtonBusy(btnEl, "Stopping…", async () => {
+        try {
+          const res = await fetch("/api/rig/jog", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ stop: true }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            showRigStopFailedAlert(err.detail || res.statusText);
+            return;
+          }
+          renderRigState(await res.json(), null);
+          showToast("Emergency Stop Sent", "AI rig motion halted.", "warn", 5000);
+        } catch (err) {
+          showRigStopFailedAlert(err?.message || "Network error sending stop command");
+        }
+      });
+    }
 
     function renderAiRigConsentCard(data) {
       const badge = document.getElementById("cadAiRigConsentBadge");
@@ -10501,7 +10656,19 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (quickBtn) quickBtn.hidden = true;
       if (resetBtn) resetBtn.disabled = used === 0;
       if (armed) {
-        if (badge) { badge.className = "badge b-pass"; badge.textContent = "Armed"; }
+        const sameActive = Boolean(activeVisionActivity?.active && activeVisionActivity?.session_id === sid);
+        if (badge) {
+          if (sameActive && activeVisionActivity.phase === "planning") {
+            badge.className = "badge b-a";
+            badge.textContent = "AI Planning";
+          } else if (sameActive) {
+            badge.className = "badge b-warn";
+            badge.textContent = "AI Active";
+          } else {
+            badge.className = "badge b-pass";
+            badge.textContent = "Armed";
+          }
+        }
         if (armBtn) { armBtn.disabled = false; armBtn.className = "sm amber"; armBtn.textContent = "Disarm AI Rig"; }
       } else {
         if (badge) { badge.className = "badge b-muted"; badge.textContent = "Disarmed"; }
@@ -10531,6 +10698,17 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         if (currentSession?.id !== sid) return null;
         activeVisionStatus = data;
         renderActiveVisionBar(data);
+        if (data.activity !== undefined) {
+          if (data.activity) {
+            applyActiveVisionActivity(data.activity);
+          } else if (activeVisionActivity?.active) {
+            applyActiveVisionActivity(null);
+          } else {
+            renderAiRigLiveUI();
+          }
+        } else {
+          renderAiRigLiveUI();
+        }
         return data;
       } catch (err) {
         if (err instanceof ProjectChanged) return null;
@@ -12249,6 +12427,16 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     document.getElementById("btnToggleActiveVisionArm")?.addEventListener("click", (e) => toggleActiveVisionArm(e.currentTarget));
+    document.getElementById("btnAiRigEstop")?.addEventListener("click", (e) => triggerAiRigEmergencyStop(e.currentTarget));
+    document.getElementById("btnRigAiStop")?.addEventListener("click", (e) => triggerAiRigEmergencyStop(e.currentTarget));
+    document.getElementById("btnAiRigQuickDisarm")?.addEventListener("click", (e) => {
+      if (activeVisionStatus?.session_armed) toggleActiveVisionArm(e.currentTarget);
+    });
+    document.getElementById("navAiRigChip")?.addEventListener("click", () => {
+      switchTab("cad-agent");
+      const bar = document.getElementById("cadActiveVisionBar");
+      if (bar && typeof bar.scrollIntoView === "function") bar.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
     ["chkAutopilotEnabled", "chkAutopilotNbv", "autopilotNbvViews", "chkAutopilotClean", "chkAutopilotCad", "chkAutopilotQuiet"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", () => persistAutopilotSettings());
     });

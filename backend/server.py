@@ -4009,6 +4009,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
 async def get_session(session_id: str) -> Dict:
     data = _load_session(session_id)
     data["auto_pipeline"] = _normalize_auto_pipeline(data.get("auto_pipeline"))
+    data["active_vision_activity"] = active_vision_routes.get_active_vision_activity()
     data["capture_mode"] = "single"
     data.pop("rig_calibration", None)
     active_pass = 2 if data.get("active_scan_pass") == 2 else 1
@@ -6758,6 +6759,15 @@ async def rig_jog(payload: Dict) -> Dict:
                     status_code=409,
                     detail=f"Cannot jog or home rig while Auto-Scan is running on session '{active_sid}'. Stop Auto-Scan first.",
                 )
+            av_busy_sid = active_vision_routes.get_busy_session()
+            if av_busy_sid:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Cannot jog or home rig while AI Active Vision is controlling the rig on session '{av_busy_sid}'. "
+                        "Press Emergency Stop first."
+                    ),
+                )
             hub.rig._stop_requested = False
             if payload.get("home"):
                 st = await hub.rig.home()
@@ -8054,6 +8064,8 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             )
 
     dry_run = bool(payload.get("dry_run", False))
+    raw_preset = str(payload.get("preset") or "").strip()
+    recon_preset = raw_preset if (raw_preset and get_recon_preset(raw_preset) is not None) else None
     recon_detail = str(payload.get("detail") or "full")
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
     raw_auto_torch = payload.get("auto_torch")
@@ -8088,6 +8100,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "settle_ms": settle_ms,
             "upload_timeout_s": upload_timeout_s,
             "detail": recon_detail,
+            "preset": recon_preset,
             "cpu_mode": recon_cpu_mode,
             "elevation_angles": elevation_angles,
             "shots_per_ring": shots_per_ring,
@@ -8144,6 +8157,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "settle_ms": settle_ms,
         "upload_timeout_s": upload_timeout_s,
         "detail": recon_detail,
+        "preset": recon_preset,
         "cpu_mode": recon_cpu_mode,
         "elevation_angles": elevation_angles,
         "shots_per_ring": shots_per_ring,
@@ -8297,13 +8311,11 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     )
 
     if will_build:
-        recon_payload = {
-            "engine": "auto",
-            "detail": state.get("detail") or "full",
-            "sensitivity": "high",
-            "cpu_mode": state.get("cpu_mode"),
-            "scan_pass": state_pass,
-        }
+        recon_payload = _build_autoscan_recon_payload(
+            state,
+            recon_detail=state.get("detail") or "full",
+            scan_pass=state_pass,
+        )
         if start_reconstruction is _DEFAULT_START_RECONSTRUCTION:
             recon_job = await _launch_reconstruction_job(
                 session_id,
@@ -8989,13 +9001,7 @@ async def _run_continuous_sweep_loop(
                 await push()
                 await start_reconstruction(
                     session_id,
-                    {
-                        "engine": "auto",
-                        "detail": recon_detail,
-                        "sensitivity": "high",
-                        "cpu_mode": state.get("cpu_mode"),
-                        "scan_pass": state_pass,
-                    },
+                    _build_autoscan_recon_payload(state, recon_detail=recon_detail, scan_pass=state_pass),
                 )
     except asyncio.CancelledError:
         state["stop_requested"] = True
@@ -9306,13 +9312,7 @@ async def _run_auto_scan_loop(
                 await push()
                 await start_reconstruction(
                     session_id,
-                    {
-                        "engine": "auto",
-                        "detail": recon_detail,
-                        "sensitivity": "high",
-                        "cpu_mode": state.get("cpu_mode"),
-                        "scan_pass": state_pass,
-                    },
+                    _build_autoscan_recon_payload(state, recon_detail=recon_detail, scan_pass=state_pass),
                 )
     except asyncio.CancelledError:
         state["stop_requested"] = True
@@ -9712,12 +9712,7 @@ async def _run_cleanup_scan_loop(
                 await push()
                 await start_reconstruction(
                     session_id,
-                    {
-                        "engine": "auto",
-                        "detail": recon_detail,
-                        "sensitivity": "high",
-                        "cpu_mode": state.get("cpu_mode"),
-                    },
+                    _build_autoscan_recon_payload(state, recon_detail=recon_detail),
                 )
     except Exception as exc:
         err_text = _format_autoscan_exc(exc)
@@ -9791,6 +9786,8 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
     manual_arm = _parse_strict_bool(payload, "manual_arm", False)
     auto_reconstruct = _parse_strict_bool(payload, "auto_reconstruct", False)
     dry_run = bool(payload.get("dry_run", False))
+    raw_preset = str(payload.get("preset") or "").strip()
+    recon_preset = raw_preset if (raw_preset and get_recon_preset(raw_preset) is not None) else None
     recon_detail = str(payload.get("detail") or "full")
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
 
@@ -9831,6 +9828,7 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
         "max_retries": max_retries,
         "upload_timeout_s": upload_timeout_s,
         "detail": recon_detail,
+        "preset": recon_preset,
         "cpu_mode": recon_cpu_mode,
         "ring_index": 1,
         "total_rings": len({round(float(t["arm_deg"]), 1) for t in all_targets}),
@@ -9860,6 +9858,35 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
     )
     hub.auto_scan_tasks[session_id] = task
     return state
+
+
+def _build_autoscan_recon_payload(
+    state: Dict[str, Any],
+    *,
+    recon_detail: Optional[str] = None,
+    scan_pass: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Build a RAM-safe reconstruction payload for Auto-Scan handoff (preserving validated presets)."""
+    eff_detail = str(recon_detail or state.get("detail") or "full").strip().lower() or "full"
+    raw_preset = str(state.get("preset") or "").strip()
+    preset_obj = get_recon_preset(raw_preset) if raw_preset else None
+    out: Dict[str, Any] = {
+        "engine": "auto",
+        "detail": eff_detail,
+        "sensitivity": "high",
+        "cpu_mode": state.get("cpu_mode"),
+    }
+    if scan_pass is not None:
+        out["scan_pass"] = scan_pass
+    if preset_obj is not None:
+        out["preset"] = preset_obj.id
+    elif eff_detail == "raw":
+        host_res = get_host_resources()
+        total_ram_mb = float(host_res.get("ram_total_mb") or 0.0)
+        host_ram_gb = (total_ram_mb / 1024.0) if total_ram_mb > 0.0 else 16.0
+        if host_ram_gb <= 16.5:
+            out["detail"] = "full"
+    return out
 
 
 async def _launch_reconstruction_job(
@@ -12021,15 +12048,18 @@ async def _run_reconstruction_pipeline(
                             f"Captured {captured} AI fill view(s) — rebuilding higher-accuracy mesh…",
                             nbv_summary=nbv_summary,
                         )
+                        nbv_rebuild_payload: Dict[str, Any] = {
+                            "engine": engine,
+                            "detail": "full" if (detail == "raw" and max_image_dim == 0) else detail,
+                            "sensitivity": sensitivity,
+                            "cpu_mode": cpu_mode,
+                            "z_crop_mm": z_crop_mm,
+                        }
+                        if max_image_dim > 0:
+                            nbv_rebuild_payload["max_image_dim"] = max_image_dim
                         await _launch_reconstruction_job(
                             session_id,
-                            {
-                                "engine": engine,
-                                "detail": detail,
-                                "sensitivity": sensitivity,
-                                "cpu_mode": cpu_mode,
-                                "z_crop_mm": z_crop_mm,
-                            },
+                            nbv_rebuild_payload,
                             is_nbv_rebuild=True,
                         )
                         return

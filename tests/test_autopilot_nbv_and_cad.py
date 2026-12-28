@@ -483,3 +483,69 @@ def test_get_session_normalizes_legacy_auto_pipeline_without_mutating_disk(
     assert meta_path.read_text(encoding="utf-8") == raw_before
     assert meta_path.stat().st_mtime_ns == mtime_before
 
+
+def test_autoscan_extreme_multi_preserves_preset_and_guards_unguarded_raw(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(server, "get_host_resources", lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 8192.0})
+    sid = "scan_extreme_raw"
+    _seed_session(tmp_path, sid, with_stl=False)
+
+    # 1. Valid extreme_multi preset preserved so W3-E uses preset's max_image_dim=4032 (capped to 3600 on 16 GB)
+    p_extreme = server._build_autoscan_recon_payload(
+        {"detail": "raw", "preset": "extreme_multi", "cpu_mode": "balanced"},
+        recon_detail="raw",
+        scan_pass=1,
+    )
+    assert p_extreme["preset"] == "extreme_multi"
+    assert p_extreme["detail"] == "raw"
+    assert p_extreme["scan_pass"] == 1
+
+    # 2. Unguarded detail='raw' without a preset safely falls back to 'full' on <= 16.5 GB hosts
+    p_raw_no_preset = server._build_autoscan_recon_payload(
+        {"detail": "raw", "preset": None, "cpu_mode": "balanced"},
+        recon_detail="raw",
+        scan_pass=1,
+    )
+    assert "preset" not in p_raw_no_preset
+    assert p_raw_no_preset["detail"] == "full"
+
+    # 3. On > 16.5 GB hosts, detail='raw' without a preset is preserved
+    monkeypatch.setattr(server, "get_host_resources", lambda: {"ram_total_mb": 32768.0, "ram_available_mb": 20000.0})
+    p_raw_32gb = server._build_autoscan_recon_payload(
+        {"detail": "raw", "preset": None, "cpu_mode": "balanced"},
+        recon_detail="raw",
+    )
+    assert p_raw_32gb["detail"] == "raw"
+
+    # 4. start_auto_scan persists validated preset in state (and drops unknown preset)
+    monkeypatch.setattr(server.hub.rig, "connected", True)
+    monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+    monkeypatch.setattr(server.hub.rig, "led_sequence_supported", False)
+    monkeypatch.setattr(server.hub, "connected_devices", lambda _sid: [{"device_name": "iPhone"}])
+    server.hub.auto_scans.clear()
+    server.hub.auto_scan_tasks.clear()
+
+    async def _noop_loop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(server, "_run_auto_scan_loop", _noop_loop)
+    st = asyncio.run(
+        server.start_auto_scan(
+            sid,
+            {
+                "elevation_angles": [18.0, 34.0, 50.0, 65.0],
+                "shots_per_ring": 24,
+                "detail": "raw",
+                "preset": "extreme_multi",
+                "auto_reconstruct": True,
+                "dry_run": True,
+            },
+        )
+    )
+    assert st["preset"] == "extreme_multi"
+    assert st["detail"] == "raw"
+    server.hub.auto_scans.clear()
+    server.hub.auto_scan_tasks.clear()
+

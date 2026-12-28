@@ -92,6 +92,75 @@ ALLOWED_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif
 
 _CTX: Dict[str, Any] = {}
 _ACTIVE_VISION_BUSY_SESSION: Optional[str] = None
+_ACTIVE_VISION_ACTIVITY: Optional[Dict[str, Any]] = None
+
+
+def get_busy_session() -> Optional[str]:
+    """Return the session_id currently holding the Active Vision hardware lock, or None."""
+    return _ACTIVE_VISION_BUSY_SESSION
+
+
+def get_active_vision_activity() -> Optional[Dict[str, Any]]:
+    """Return a shallow copy of the current live Active Vision activity, or None."""
+    if not isinstance(_ACTIVE_VISION_ACTIVITY, dict):
+        return None
+    return dict(_ACTIVE_VISION_ACTIVITY)
+
+
+def _format_optics_summary(optics: Dict[str, Any]) -> str:
+    """Format a concise plain-English summary of camera/LED settings."""
+    parts: List[str] = []
+    zoom = optics.get("zoom_factor")
+    if zoom is not None:
+        try:
+            zv = float(zoom)
+            if math.isfinite(zv):
+                parts.append(f"{zv:.1f}× zoom")
+        except (TypeError, ValueError):
+            pass
+    if optics.get("torch") is True:
+        parts.append("Torch ON")
+    led_mask = optics.get("led_mask")
+    if isinstance(led_mask, int) and not isinstance(led_mask, bool) and led_mask > 0:
+        quad = {1: "Q1", 2: "Q2", 4: "Q3", 8: "Q4"}.get(led_mask, f"mask {led_mask}")
+        parts.append(f"LED {quad}")
+    fp = optics.get("focus_position")
+    if isinstance(fp, (int, float)) and not isinstance(fp, bool) and math.isfinite(float(fp)):
+        parts.append(f"Focus {float(fp):.2f}")
+    ev = optics.get("ev_bias")
+    if isinstance(ev, (int, float)) and not isinstance(ev, bool) and math.isfinite(float(ev)) and abs(float(ev)) >= 0.05:
+        parts.append(f"EV {float(ev):+.1f}")
+    return " · ".join(parts) if parts else "1.0× default optics"
+
+
+async def _emit_active_vision_activity(session_id: str, activity: Dict[str, Any]) -> None:
+    """Update live in-memory activity state and best-effort broadcast `active_vision_update`."""
+    global _ACTIVE_VISION_ACTIVITY
+    payload = dict(activity)
+    payload.setdefault("session_id", session_id)
+    payload["updated_at"] = round(time.time(), 3)
+    _ACTIVE_VISION_ACTIVITY = payload if payload.get("active") else None
+
+    ctx_hub = _CTX.get("get_hub")
+    if not callable(ctx_hub):
+        return
+    try:
+        hub = ctx_hub()
+    except Exception:
+        return
+    clients = getattr(hub, "clients", None)
+    targets = set(clients.keys()) if isinstance(clients, dict) else set()
+    targets.add(session_id)
+    msg = {
+        "type": "active_vision_update",
+        "session_id": session_id,
+        "activity": dict(payload),
+    }
+    for sid in targets:
+        try:
+            await hub.broadcast(sid, msg)
+        except Exception as exc:
+            logger.debug("Active-vision WS broadcast skipped for session=%s: %s", sid, exc)
 
 
 def bind(
@@ -906,6 +975,10 @@ async def _run_single_capture(
     *,
     shot_limit: int,
     reset_on_exit: bool = True,
+    step_index: int = 1,
+    total_steps: int = 1,
+    started_at: Optional[float] = None,
+    shots_used_before: int = 0,
 ) -> Dict[str, Any]:
     """Move rig, apply optics/lighting, capture & save single shot; ALWAYS resets optics when `reset_on_exit`."""
     hub = _require_ctx("get_hub")()
@@ -938,6 +1011,22 @@ async def _run_single_capture(
         "focus_position": focus_position,
         "ev_bias": ev_bias,
     }
+    optics_summary = _format_optics_summary(optics_payload)
+    target_pose = {"turntable_deg": round(float(target_tt), 2), "arm_deg": round(float(target_arm), 2)}
+    t_start = started_at if started_at is not None else round(time.time(), 3)
+    base_activity: Dict[str, Any] = {
+        "active": True,
+        "session_id": session_id,
+        "purpose": purpose,
+        "step_index": step_index,
+        "total_steps": total_steps,
+        "target_pose": target_pose,
+        "actual_pose": None,
+        "optics": optics_payload,
+        "shots_used": shots_used_before,
+        "shot_limit": shot_limit,
+        "started_at": t_start,
+    }
 
     try:
         # 1. Re-check emergency stop before moving hardware
@@ -945,6 +1034,14 @@ async def _run_single_capture(
             raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
 
         # 2. Move rig to target pose (arm_deg clamped strictly inside [15, 65])
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                **base_activity,
+                "phase": "moving_rig",
+                "message": f"Moving rig → Turntable {target_tt:.1f}°, Arm {target_arm:.1f}°",
+            },
+        )
         try:
             await hub.rig.move(turntable_deg=target_tt, arm_deg=target_arm)
         except RigNotHomedError as exc:
@@ -954,11 +1051,29 @@ async def _run_single_capture(
             "turntable_deg": round(float(hub.rig.turntable_deg), 2),
             "arm_deg": round(float(hub.rig.arm_deg), 2),
         }
+        base_activity["actual_pose"] = actual_pose
+        try:
+            rig_st = hub.rig.status_dict()
+            clients = getattr(hub, "clients", None)
+            rig_targets = set(clients.keys()) if isinstance(clients, dict) else set()
+            rig_targets.add(session_id)
+            for sid in rig_targets:
+                await hub.broadcast(sid, {"type": "rig_updated", "rig": rig_st})
+        except Exception:
+            pass
 
         if getattr(hub.rig, "_stop_requested", False):
             raise HTTPException(status_code=409, detail="Rig emergency stop requested after rig move.")
 
         # 3. Apply optics & lighting
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                **base_activity,
+                "phase": "configuring_optics",
+                "message": f"Adjusting optics ({optics_summary})…",
+            },
+        )
         await _apply_optics_and_lighting(
             session_id,
             zoom_factor=zoom_factor,
@@ -969,6 +1084,15 @@ async def _run_single_capture(
         )
 
         # 4. Wait settle time (with emergency-stop checks)
+        if settle_ms > 0:
+            await _emit_active_vision_activity(
+                session_id,
+                {
+                    **base_activity,
+                    "phase": "settling",
+                    "message": f"Settling rig ({settle_ms} ms)…",
+                },
+            )
         await _sleep_with_estop(hub, settle_ms / 1000.0)
 
         if getattr(hub.rig, "_stop_requested", False):
@@ -978,6 +1102,14 @@ async def _run_single_capture(
         pair_id = f"av_{'cad' if purpose == 'cad_inspect' else 'nbv'}_{uuid.uuid4().hex[:8]}"
         upload_ev = asyncio.Event()
         received: List[Dict[str, Any]] = []
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                **base_activity,
+                "phase": "capturing",
+                "message": f"Capturing {'CAD close-up' if purpose == 'cad_inspect' else 'NBV mesh infill'} photo ({step_index}/{total_steps})…",
+            },
+        )
 
         if purpose == "cad_inspect":
             hub.active_vision_inspect_waiters[(session_id, pair_id)] = {
@@ -1041,6 +1173,17 @@ async def _run_single_capture(
             shots_used = int(latest.get("active_vision_shots_used") or 0) + 1
             latest["active_vision_shots_used"] = shots_used
             save_session(session_id, latest)
+
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                **base_activity,
+                "phase": "shot_saved",
+                "shots_used": shots_used,
+                "last_filename": filename,
+                "message": f"Captured shot {step_index}/{total_steps} ({filename})",
+            },
+        )
 
         result: Dict[str, Any] = {
             "ok": True,
@@ -1114,6 +1257,8 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
         "arm_deg": round(float(getattr(hub.rig, "arm_deg", 0.0)), 2),
         "turntable_deg": round(float(getattr(hub.rig, "turntable_deg", 0.0)), 2),
         "busy": busy,
+        "busy_session": _ACTIVE_VISION_BUSY_SESSION,
+        "activity": get_active_vision_activity(),
         "stop_requested": bool(getattr(hub.rig, "_stop_requested", False)),
         "phone_connected": phone is not None,
         "phone_capabilities": phone_caps,
@@ -1168,6 +1313,24 @@ async def arm_active_vision(
         save_session(session_id, data)
         shots_used = data["active_vision_shots_used"]
 
+    try:
+        clients = getattr(hub, "clients", None)
+        targets = set(clients.keys()) if isinstance(clients, dict) else set()
+        targets.add(session_id)
+        for sid in targets:
+            await hub.broadcast(
+                sid,
+                {
+                    "type": "active_vision_status_changed",
+                    "session_id": session_id,
+                    "armed": armed,
+                    "shots_used": shots_used,
+                    "max_shots": clamped_max,
+                },
+            )
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "session_id": session_id,
@@ -1212,16 +1375,50 @@ async def plan_active_vision_nbv(
     sdir = Path(_require_ctx("session_dir")(session_id))
     mesh_path, mesh_source = _resolve_session_scan_mesh(session_id)
 
-    plan = await asyncio.to_thread(
-        _invoke_plan_nbv,
-        mesh_path=mesh_path,
-        session_dir=sdir,
-        session_data=data,
-        max_views=max_views,
-        min_views_threshold=min_views_threshold,
-        prefer_closeup_zoom=prefer_closeup_zoom,
-        enable_torch_below_deg=enable_torch_below_deg,
-    )
+    emitted_plan = _ACTIVE_VISION_BUSY_SESSION is None
+    plan: Optional[Dict[str, Any]] = None
+    plan_error: Optional[str] = None
+    if emitted_plan:
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                "active": True,
+                "phase": "planning",
+                "purpose": "plan_nbv",
+                "message": "AI analyzing mesh for unseen gaps…",
+                "started_at": round(time.time(), 3),
+            },
+        )
+    try:
+        plan = await asyncio.to_thread(
+            _invoke_plan_nbv,
+            mesh_path=mesh_path,
+            session_dir=sdir,
+            session_data=data,
+            max_views=max_views,
+            min_views_threshold=min_views_threshold,
+            prefer_closeup_zoom=prefer_closeup_zoom,
+            enable_torch_below_deg=enable_torch_below_deg,
+        )
+    except Exception as exc:
+        plan_error = str(exc)
+        raise
+    finally:
+        if emitted_plan:
+            planned_count = len((plan or {}).get("views") or [])
+            await _emit_active_vision_activity(
+                session_id,
+                {
+                    "active": False,
+                    "phase": "error" if plan_error is not None else "completed",
+                    "purpose": "plan_nbv",
+                    "message": (
+                        f"NBV planning failed: {plan_error[:140]}"
+                        if plan_error is not None
+                        else f"Planned {planned_count} Next-Best-View shot{'s' if planned_count != 1 else ''}."
+                    ),
+                },
+            )
     return {
         "ok": True,
         "session_id": session_id,
@@ -1266,14 +1463,56 @@ async def capture_active_vision_shot(
         )
 
     _ACTIVE_VISION_BUSY_SESSION = session_id
+    cap_res: Optional[Dict[str, Any]] = None
+    cap_error: Optional[str] = None
+    started_at = round(time.time(), 3)
     try:
-        return await _run_single_capture(
+        cap_res = await _run_single_capture(
             session_id,
             spec,
             shot_limit=shot_limit,
-            reset_on_exit=True,
+            reset_on_exit=False,
+            step_index=1,
+            total_steps=1,
+            started_at=started_at,
+            shots_used_before=shots_used,
         )
+        return cap_res
+    except Exception as exc:
+        cap_error = str(getattr(exc, "detail", exc))
+        raise
     finally:
+        # Emit terminal activity BEFORE optics reset so reset WS frames remain strictly last.
+        final_shots = int((cap_res or {}).get("shots_used", shots_used))
+        last_fn = (cap_res or {}).get("filename")
+        is_estop = bool(getattr(hub.rig, "_stop_requested", False))
+        term_phase = "aborted" if is_estop else ("error" if cap_error is not None else "completed")
+        term_msg = (
+            "AI rig capture aborted by Emergency Stop — resetting optics."
+            if is_estop
+            else (
+                f"AI rig capture failed: {cap_error[:140]}"
+                if cap_error is not None
+                else f"AI captured {'CAD close-up' if spec['purpose'] == 'cad_inspect' else 'NBV photo'} ({last_fn or 'saved'}) — resetting optics."
+            )
+        )
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                "active": False,
+                "phase": term_phase,
+                "purpose": spec["purpose"],
+                "step_index": 1,
+                "total_steps": 1,
+                "shots_used": final_shots,
+                "shot_limit": shot_limit,
+                "last_filename": last_fn,
+                "optics_reset": True,
+                "started_at": started_at,
+                "message": term_msg,
+            },
+        )
+        await _reset_optics_and_lighting(session_id)
         _ACTIVE_VISION_BUSY_SESSION = None
 
 
@@ -1345,16 +1584,38 @@ async def execute_active_vision_nbv(
         )
         sdir = Path(_require_ctx("session_dir")(session_id))
         mesh_path, _ = _resolve_session_scan_mesh(session_id)
-        plan = await asyncio.to_thread(
-            _invoke_plan_nbv,
-            mesh_path=mesh_path,
-            session_dir=sdir,
-            session_data=data,
-            max_views=max_views,
-            min_views_threshold=min_views_threshold,
-            prefer_closeup_zoom=prefer_closeup_zoom,
-            enable_torch_below_deg=enable_torch_below_deg,
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                "active": True,
+                "phase": "planning",
+                "purpose": "mesh_nbv",
+                "message": "AI planning Next-Best-View infill shots…",
+                "started_at": round(time.time(), 3),
+            },
         )
+        try:
+            plan = await asyncio.to_thread(
+                _invoke_plan_nbv,
+                mesh_path=mesh_path,
+                session_dir=sdir,
+                session_data=data,
+                max_views=max_views,
+                min_views_threshold=min_views_threshold,
+                prefer_closeup_zoom=prefer_closeup_zoom,
+                enable_torch_below_deg=enable_torch_below_deg,
+            )
+        except Exception as exc:
+            await _emit_active_vision_activity(
+                session_id,
+                {
+                    "active": False,
+                    "phase": "error",
+                    "purpose": "mesh_nbv",
+                    "message": f"NBV planning failed: {str(exc)[:140]}",
+                },
+            )
+            raise
         selected_views = list(plan.get("views") or [])[:max_views]
         # Re-read session after off-thread NBV planning to enforce fresh arming & shot budget before hardware motion
         data = _require_ctx("load_session")(session_id)
@@ -1417,8 +1678,10 @@ async def execute_active_vision_nbv(
     latest_shots_used = shots_used
 
     _ACTIVE_VISION_BUSY_SESSION = session_id
+    nbv_error: Optional[str] = None
+    started_at = round(time.time(), 3)
     try:
-        for spec in parsed_specs:
+        for idx, spec in enumerate(parsed_specs, start=1):
             if getattr(hub.rig, "_stop_requested", False):
                 aborted = True
                 abort_reason = "emergency_stop"
@@ -1428,10 +1691,46 @@ async def execute_active_vision_nbv(
                 spec,
                 shot_limit=shot_limit,
                 reset_on_exit=False,
+                step_index=idx,
+                total_steps=len(parsed_specs),
+                started_at=started_at,
+                shots_used_before=latest_shots_used,
             )
             captured.append(shot_res)
             latest_shots_used = int(shot_res.get("shots_used", latest_shots_used))
+    except Exception as exc:
+        nbv_error = str(getattr(exc, "detail", exc))
+        raise
     finally:
+        # Emit terminal activity BEFORE optics reset so reset WS frames remain strictly last.
+        is_estop = aborted or bool(getattr(hub.rig, "_stop_requested", False))
+        term_phase = "aborted" if is_estop else ("error" if nbv_error is not None else "completed")
+        last_fn = captured[-1].get("filename") if captured else None
+        term_msg = (
+            f"AI NBV sweep stopped ({len(captured)}/{len(parsed_specs)} captured) — resetting optics."
+            if is_estop
+            else (
+                f"AI NBV sweep failed after {len(captured)}/{len(parsed_specs)}: {nbv_error[:120]}"
+                if nbv_error is not None
+                else f"AI NBV sweep complete ({len(captured)}/{len(parsed_specs)} captured) — resetting optics."
+            )
+        )
+        await _emit_active_vision_activity(
+            session_id,
+            {
+                "active": False,
+                "phase": term_phase,
+                "purpose": "mesh_nbv",
+                "step_index": len(captured),
+                "total_steps": len(parsed_specs),
+                "shots_used": latest_shots_used,
+                "shot_limit": shot_limit,
+                "last_filename": last_fn,
+                "optics_reset": True,
+                "started_at": started_at,
+                "message": term_msg,
+            },
+        )
         await _reset_optics_and_lighting(session_id)
         _ACTIVE_VISION_BUSY_SESSION = None
 

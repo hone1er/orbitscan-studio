@@ -213,6 +213,7 @@ def test_fail_closed_403_when_session_unarmed(av_client, monkeypatch: pytest.Mon
 def test_hardware_interlocks_400_and_409(av_client, monkeypatch: pytest.MonkeyPatch) -> None:
     client, sid, _ = av_client
     monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
     _arm_session(client, sid)
 
     # Disconnected rig -> 400
@@ -401,6 +402,7 @@ def test_finally_always_resets_optics_on_exception_and_timeout(
 ) -> None:
     client, sid, _ = av_client
     monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
     _arm_session(client, sid)
 
     # Case A: Upload timeout -> 504, but ALL 5 optics/LED resets MUST still run!
@@ -961,6 +963,7 @@ def test_led_mask_enforces_one_hot_5v_rail_safety(
 ) -> None:
     client, sid, _ = av_client
     monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
     _arm_session(client, sid)
 
     # Multi-bit LED masks MUST be rejected with HTTP 400 (popcount > 1 violates 5V rail safety)
@@ -983,3 +986,100 @@ def test_led_mask_enforces_one_hot_5v_rail_safety(
         )
         assert resp.status_code == 200, f"Expected 200 for one-hot led_mask={valid_mask}: {resp.text}"
         assert resp.json()["optics"]["led_mask"] == valid_mask
+
+
+def test_live_activity_broadcasts_ordering_status_and_jog_409_lock(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sid, _ = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
+    _arm_session(client, sid)
+
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls)
+
+    # 1. Single capture emits ordered active_vision_update phases + rig_updated BEFORE the 4 optics resets
+    resp = client.post(
+        f"/api/sessions/{sid}/active-vision/capture",
+        json={
+            "turntable_deg": 45.0,
+            "arm_deg": 35.0,
+            "zoom_factor": 1.5,
+            "torch": True,
+            "settle_ms": 0,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    av_phases = [
+        e["activity"]["phase"]
+        for e in ws_events
+        if e.get("type") == "active_vision_update" and e.get("session_id") == sid
+    ]
+    assert av_phases == ["moving_rig", "configuring_optics", "capturing", "shot_saved", "completed"]
+    assert any(e.get("type") == "rig_updated" and e.get("session_id") == sid for e in ws_events)
+    assert ws_events[-5].get("type") == "active_vision_update"
+    assert ws_events[-5]["activity"]["active"] is False
+    _assert_reset_sent(ws_events, led_calls)
+    assert av_routes.get_active_vision_activity() is None
+
+    # 2. Multi-view NBV sweep emits step_index / total_steps across all views and clears activity at end
+    ws_events.clear()
+    led_calls.clear()
+    nbv_resp = client.post(
+        f"/api/sessions/{sid}/active-vision/execute-nbv",
+        json={
+            "views": [
+                {"turntable_deg": 0.0, "arm_deg": 30.0, "zoom_factor": 1.5, "torch": False, "settle_ms": 0},
+                {"turntable_deg": 180.0, "arm_deg": 45.0, "zoom_factor": 2.0, "torch": True, "settle_ms": 0},
+            ]
+        },
+    )
+    assert nbv_resp.status_code == 200, nbv_resp.text
+    nbv_events = [
+        e["activity"]
+        for e in ws_events
+        if e.get("type") == "active_vision_update" and e.get("session_id") == sid
+    ]
+    assert [(a["phase"], a["step_index"], a["total_steps"]) for a in nbv_events if a["active"]][:2] == [
+        ("moving_rig", 1, 2),
+        ("configuring_optics", 1, 2),
+    ]
+    assert nbv_events[-1]["active"] is False
+    assert nbv_events[-1]["phase"] == "completed"
+    _assert_reset_sent(ws_events, led_calls)
+    assert av_routes.get_active_vision_activity() is None
+
+    # 3. While Active Vision holds the hardware lock, status/session expose activity and jog returns 409,
+    #    while {"stop": true} remains allowed!
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", sid)
+    monkeypatch.setattr(
+        av_routes,
+        "_ACTIVE_VISION_ACTIVITY",
+        {
+            "active": True,
+            "session_id": sid,
+            "phase": "moving_rig",
+            "purpose": "cad_inspect",
+            "message": "Moving rig → Turntable 45.0°, Arm 35.0°",
+        },
+    )
+    st = client.get(f"/api/sessions/{sid}/active-vision/status").json()
+    assert st["busy_session"] == sid
+    assert st["activity"]["phase"] == "moving_rig"
+    sess = client.get(f"/api/sessions/{sid}").json()
+    assert sess["active_vision_activity"]["phase"] == "moving_rig"
+
+    jog_blocked = client.post("/api/rig/jog", json={"delta_deg": 15.0})
+    assert jog_blocked.status_code == 409
+    assert "active vision" in jog_blocked.json()["detail"].lower()
+
+    jog_stop = client.post("/api/rig/jog", json={"stop": True})
+    assert jog_stop.status_code == 200
+
+    # Clean up module globals
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", None)
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_ACTIVITY", None)
+    assert client.get(f"/api/sessions/{sid}/active-vision/status").json()["activity"] is None

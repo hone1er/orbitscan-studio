@@ -1782,6 +1782,12 @@
           updateRigBarUI(msg.rig);
         } else if (msg.type === "rig_stop_failed") {
           showToast("🚨 STOP FAILED — CUT POWER!", { sub: msg.error || "Rig did not confirm halt. Unplug power immediately!", tone: "bad", durationMs: 12000 });
+        } else if (msg.type === "active_vision_update" && msg.activity) {
+          const avPhase = String(msg.activity.phase || "");
+          if (["moving_rig", "capturing", "completed", "aborted", "error"].includes(avPhase)) {
+            const avTone = avPhase === "error" || avPhase === "aborted" ? "warn" : (avPhase === "completed" ? "ok" : "info");
+            showToast("🤖 AI Controlling Rig", { sub: String(msg.activity.message || avPhase), tone: avTone, durationMs: 3600 });
+          }
         } else if (msg.type === "rig_button" && msg.event) {
           handleRigButtonEvent(msg.event);
         } else if (msg.type === "autoscan_update") {

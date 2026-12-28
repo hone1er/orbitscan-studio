@@ -313,3 +313,150 @@ export async function fetchPairedDevices(container, opts = {}) {
     return { ok: false, status: 0, devices: [] };
   }
 }
+
+/**
+ * Format a concise plain-English summary of camera optics & LED quadrant settings
+ * for the live AI Rig Control banner and Active Vision bar.
+ */
+export function formatActiveVisionOptics(optics) {
+  if (!optics || typeof optics !== "object") return "";
+  const parts = [];
+  if (isNum(optics.zoom_factor)) {
+    const z = Number(optics.zoom_factor);
+    parts.push(`${z.toFixed(1)}×`);
+  }
+  if (optics.torch === true) {
+    parts.push("Torch ON");
+  }
+  const led = Number(optics.led_mask);
+  if (Number.isInteger(led) && led > 0) {
+    const qMap = { 1: "LED #1", 2: "LED #2", 4: "LED #3", 8: "LED #4" };
+    parts.push(qMap[led] || `LED ${led}`);
+  }
+  if (isNum(optics.focus_position)) {
+    parts.push(`Focus ${Number(optics.focus_position).toFixed(2)}`);
+  }
+  if (isNum(optics.ev_bias) && Math.abs(Number(optics.ev_bias)) >= 0.05) {
+    const ev = Number(optics.ev_bias);
+    parts.push(`EV ${ev >= 0 ? "+" : ""}${ev.toFixed(1)}`);
+  }
+  return parts.join(" · ");
+}
+
+const AV_PURPOSE_LABELS = {
+  cad_inspect: "CAD Close-Up",
+  mesh_nbv: "Mesh NBV Infill",
+  plan_nbv: "NBV Planning",
+};
+
+const AV_PHASE_HEADLINES = {
+  planning: "AI PLANNING VIEWS",
+  moving_rig: "AI CONTROLLING RIG",
+  configuring_optics: "AI CONTROLLING RIG",
+  settling: "AI CONTROLLING RIG",
+  capturing: "AI CONTROLLING RIG",
+  shot_saved: "AI CONTROLLING RIG",
+  completed: "AI RIG RUN COMPLETE",
+  aborted: "AI RIG STOPPED",
+  error: "AI RIG ERROR",
+};
+
+/**
+ * Pure UI view-model mapper for the live AI Rig Control banner, nav chip,
+ * Motorized Rig sidebar lock notice, and CAD Active Vision live status line.
+ */
+export function describeActiveVisionState(activity, avStatus = null) {
+  const armed = Boolean(avStatus?.session_armed);
+  const used = Math.max(0, Number(avStatus?.shots_used || 0));
+  const maxShots = Math.max(1, Number(avStatus?.max_shots || 12));
+  const armedStandbyChip = {
+    navChipVisible: armed,
+    navChipTone: "warn",
+    navChipText: `AI Armed (${used}/${maxShots})`,
+  };
+
+  if (!activity || typeof activity !== "object" || !activity.phase) {
+    return {
+      visible: false,
+      isHardwareMoving: false,
+      isPlanning: false,
+      tone: "muted",
+      modeLabel: "",
+      headline: "",
+      detail: "",
+      poseText: "",
+      opticsText: "",
+      progressText: "",
+      progressPct: 0,
+      budgetText: armed ? `${used} / ${maxShots} shots` : "",
+      canStop: false,
+      canDisarm: armed,
+      ...armedStandbyChip,
+    };
+  }
+
+  const phase = String(activity.phase || "");
+  const active = Boolean(activity.active);
+  const purpose = String(activity.purpose || "");
+  const isPlanning = active && phase === "planning";
+  const isHardwareMoving = active && !isPlanning;
+  const modeLabel = AV_PURPOSE_LABELS[purpose] || "Active Vision";
+  const headline = AV_PHASE_HEADLINES[phase] || (active ? "AI CONTROLLING RIG" : "AI RIG STATUS");
+
+  let tone = "live";
+  if (isPlanning) tone = "plan";
+  else if (!active && phase === "completed") tone = "ok";
+  else if (!active && phase === "aborted") tone = "warn";
+  else if (!active && phase === "error") tone = "bad";
+
+  const pose = activity.actual_pose || activity.target_pose || null;
+  let poseText = "";
+  if (pose && isNum(pose.turntable_deg) && isNum(pose.arm_deg)) {
+    const prefix = activity.actual_pose ? "" : "→ ";
+    poseText = `${prefix}TT ${Number(pose.turntable_deg).toFixed(1)}° · Arm ${Number(pose.arm_deg).toFixed(1)}°`;
+  }
+
+  const opticsText = formatActiveVisionOptics(activity.optics);
+
+  const stepIdx = Math.max(0, Number(activity.step_index || 0));
+  const totalSteps = Math.max(0, Number(activity.total_steps || 0));
+  const progressText = totalSteps > 0 ? `Shot ${stepIdx} / ${totalSteps}` : "";
+  const progressPct = totalSteps > 0 ? Math.max(0, Math.min(100, Math.round((stepIdx / totalSteps) * 100))) : 0;
+
+  const actUsed = isNum(activity.shots_used) ? Math.max(0, Number(activity.shots_used)) : used;
+  const actLimit = isNum(activity.shot_limit) && Number(activity.shot_limit) > 0 ? Number(activity.shot_limit) : maxShots;
+  const budgetText = (isNum(activity.shot_limit) || armed) ? `Budget ${actUsed} / ${actLimit}` : "";
+
+  let navChipVisible = armed;
+  let navChipTone = "warn";
+  let navChipText = `AI Armed (${used}/${maxShots})`;
+  if (isHardwareMoving) {
+    navChipVisible = true;
+    navChipTone = "ai-live";
+    navChipText = totalSteps > 0 ? `AI Moving Rig (${stepIdx}/${totalSteps})` : "AI Controlling Rig";
+  } else if (isPlanning) {
+    navChipVisible = true;
+    navChipTone = "cyan";
+    navChipText = "AI Planning NBV";
+  }
+
+  return {
+    visible: true,
+    isHardwareMoving,
+    isPlanning,
+    tone,
+    modeLabel,
+    headline,
+    detail: String(activity.message || ""),
+    poseText,
+    opticsText,
+    progressText,
+    progressPct,
+    budgetText,
+    canStop: isHardwareMoving,
+    canDisarm: armed && !isHardwareMoving,
+    navChipVisible,
+    navChipTone,
+    navChipText,
+  };
+}

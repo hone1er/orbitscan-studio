@@ -132,6 +132,69 @@
     .status-chip.ok { background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.28); color: #34d399; }
     .status-chip.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.34); color: #fbbf24; }
     .status-chip.bad { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.36); color: #fca5a5; }
+    .status-chip.ai-live {
+      background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.65); color: #fde68a;
+      cursor: pointer; font-weight: 800;
+    }
+    .status-chip.ai-live .dot-sm { animation: aiRigPulse 1.2s ease-in-out infinite; }
+    button.status-chip { cursor: pointer; font-family: inherit; }
+    @keyframes aiRigPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.28); }
+    }
+    .ai-rig-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      margin: 10px 14px 0; padding: 11px 14px; border-radius: 12px;
+      background: rgba(15, 23, 42, 0.94); border: 1.5px solid rgba(34, 211, 238, 0.55);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+    }
+    .ai-rig-banner[hidden] { display: none; }
+    .ai-rig-banner.tone-live {
+      background: linear-gradient(90deg, rgba(120, 53, 15, 0.35), rgba(14, 116, 144, 0.32));
+      border-color: rgba(245, 158, 11, 0.8);
+    }
+    .ai-rig-banner.tone-plan {
+      background: linear-gradient(90deg, rgba(49, 46, 129, 0.38), rgba(14, 116, 144, 0.32));
+      border-color: rgba(56, 189, 248, 0.72);
+    }
+    .ai-rig-banner.tone-ok { background: rgba(6, 78, 59, 0.32); border-color: rgba(16, 185, 129, 0.65); }
+    .ai-rig-banner.tone-warn { background: rgba(120, 53, 15, 0.32); border-color: rgba(245, 158, 11, 0.65); }
+    .ai-rig-banner.tone-bad { background: rgba(127, 29, 29, 0.36); border-color: rgba(239, 68, 68, 0.75); }
+    .ai-rig-dot {
+      width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+      background: var(--amber); box-shadow: 0 0 10px rgba(245, 158, 11, 0.8);
+      animation: aiRigPulse 1.2s ease-in-out infinite;
+    }
+    .ai-rig-banner.tone-plan .ai-rig-dot { background: var(--cyan); box-shadow: 0 0 10px rgba(34, 211, 238, 0.75); }
+    .ai-rig-banner.tone-ok .ai-rig-dot { background: var(--green); box-shadow: none; animation: none; }
+    .ai-rig-banner.tone-warn .ai-rig-dot { background: var(--amber); box-shadow: none; animation: none; }
+    .ai-rig-banner.tone-bad .ai-rig-dot { background: var(--red); box-shadow: none; animation: none; }
+    .ai-rig-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .ai-rig-chip {
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(148, 163, 184, 0.34);
+      color: var(--text); font-variant-numeric: tabular-nums;
+    }
+    .ai-rig-chip[hidden] { display: none; }
+    .ai-rig-progress {
+      width: 100%; max-width: 340px; height: 5px; margin-top: 6px;
+      border-radius: 999px; background: rgba(148, 163, 184, 0.22); overflow: hidden;
+    }
+    .ai-rig-progress[hidden] { display: none; }
+    .ai-rig-progress > div {
+      height: 100%; width: 0%; background: linear-gradient(90deg, var(--amber), var(--cyan));
+      transition: width 0.25s ease;
+    }
+    .rig-ai-notice {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 9px;
+      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.55);
+      font-size: 11.5px; color: #fde68a;
+    }
+    .rig-ai-notice[hidden] { display: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .ai-rig-dot, .status-chip.ai-live .dot-sm { animation: none; }
+    }
     .dot-sm { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 
     /* Views */
@@ -2024,6 +2087,7 @@
 
     <div class="nav-status">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
+      <button type="button" id="navAiRigChip" class="status-chip" hidden title="View AI Rig Control status"><span class="dot-sm"></span><span id="navAiRigChipText">AI Armed</span></button>
       <span id="hostResourcePill" class="status-chip host-resource-pill" data-testid="host-resource-pill" title="Server CPU load and free unified memory" hidden></span>
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
@@ -2055,6 +2119,33 @@
       </div>
     </div>
     <button type="button" id="btnDismissStopAlert" class="sm danger" style="border:1px solid #fca5a5;">I Cut Power · Dismiss</button>
+  </div>
+
+  <!-- Live AI Rig Control Banner (visible across all 3 tabs while AI plans/moves the rig) -->
+  <div id="aiRigLiveBanner" class="ai-rig-banner tone-live" role="status" aria-live="polite" hidden>
+    <div style="display:flex;align-items:flex-start;gap:11px;flex:1;min-width:240px;">
+      <span class="ai-rig-dot" style="margin-top:5px;" aria-hidden="true"></span>
+      <div style="flex:1;min-width:0;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="aiRigLiveTitle" style="font-weight:900;font-size:12.5px;letter-spacing:0.03em;color:#fff;">AI CONTROLLING RIG</span>
+          <span id="aiRigLiveModeBadge" class="badge b-warn">Active Vision</span>
+        </div>
+        <div id="aiRigLiveMessage" style="font-size:12.5px;color:#f1f5f9;margin-top:2px;"></div>
+        <div id="aiRigLiveChips" class="ai-rig-chips">
+          <span id="aiRigChipPose" class="ai-rig-chip" hidden></span>
+          <span id="aiRigChipOptics" class="ai-rig-chip" hidden></span>
+          <span id="aiRigChipProgress" class="ai-rig-chip" hidden></span>
+          <span id="aiRigChipBudget" class="ai-rig-chip" hidden></span>
+        </div>
+        <div id="aiRigLiveProgressWrap" class="ai-rig-progress" hidden>
+          <div id="aiRigLiveProgressFill"></div>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button type="button" id="btnAiRigQuickDisarm" class="sm ghost" hidden>Disarm</button>
+      <button type="button" id="btnAiRigEstop" class="sm danger" hidden>⛔ Emergency Stop</button>
+    </div>
   </div>
 
   <!-- =================================================================== -->
@@ -2208,6 +2299,10 @@
                   <button type="button" id="btnHomeArmInline" class="amber sm">Home Arm Now</button>
                 </div>
                 <button type="button" id="btnSwitchManualArmInline" class="sm ghost" style="align-self:flex-start;padding:3px 6px;font-size:11px;color:#67e8f9;text-decoration:underline;">No motorized arm? Switch to Manual Arm</button>
+              </div>
+              <div id="rigAiActiveNotice" class="rig-ai-notice" role="status" hidden>
+                <span id="rigAiActiveText" style="flex:1;min-width:140px;">AI is controlling the rig — manual jog locked.</span>
+                <button type="button" id="btnRigAiStop" class="sm danger">⛔ Stop AI</button>
               </div>
               <div class="row">
                 <button id="btnJogLeft">-15°</button>
@@ -3442,6 +3537,7 @@
               <button type="button" id="btnAvResetShots" class="sm ghost" style="padding:3px 9px;font-size:11px;" disabled>Reset</button>
               <button type="button" id="btnAvEnableConsentQuick" class="sm emerald" style="padding:3px 9px;font-size:11px;" hidden>Enable in Settings</button>
             </div>
+            <div id="avLiveActionLine" style="font-size:11.5px;color:var(--cyan);font-weight:600;" hidden></div>
             <div id="avRigReadinessNote" style="font-size:11px;color:var(--muted);"></div>
           </div>
 
