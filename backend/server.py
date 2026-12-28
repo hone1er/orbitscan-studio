@@ -2385,6 +2385,7 @@ active_vision_routes.bind(
     load_session=_load_session,
     save_session=_save_session,
     now_ms=_now_ms,
+    load_global_rig_calibration=lambda: _load_global_rig_calibration(),
 )
 app.include_router(active_vision_routes.router)
 

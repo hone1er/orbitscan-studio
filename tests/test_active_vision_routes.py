@@ -17,6 +17,7 @@ import pytest
 import trimesh
 
 import backend.active_vision_routes as av_routes
+import backend.auth_matrix as auth_matrix
 import backend.server as server_mod
 
 
@@ -419,7 +420,7 @@ def test_finally_always_resets_optics_on_exception_and_timeout(
             "arm_deg": 40.0,
             "zoom_factor": 2.5,
             "torch": True,
-            "led_mask": 5,
+            "led_mask": 4,
             "focus_mode": "manual",
             "focus_position": 0.35,
             "ev_bias": -1.0,
@@ -450,7 +451,7 @@ def test_finally_always_resets_optics_on_exception_and_timeout(
                 "arm_deg": 30.0,
                 "zoom_factor": 3.0,
                 "torch": True,
-                "led_mask": 15,
+                "led_mask": 8,
                 "focus_mode": "manual",
                 "focus_position": 0.6,
                 "ev_bias": 1.25,
@@ -485,7 +486,7 @@ def test_cad_inspect_storage_isolation_and_symlink_rejection(
             "arm_deg": 45.0,
             "zoom_factor": 2.0,
             "torch": True,
-            "led_mask": 3,
+            "led_mask": 2,
             "focus_mode": "manual",
             "focus_position": 0.4,
             "ev_bias": -0.5,
@@ -780,3 +781,205 @@ def test_ws_set_focus_and_set_exposure_bias_strict_relay_and_status(
 
         studio.send_json({"type": "set_exposure_bias", "ev_bias": 2.0})
         assert phone.receive_json() == {"type": "set_exposure_bias", "ev_bias": 2.0}
+
+
+# ---------------------------------------------------------------------------
+# 9. Soren AV-S Audit Regression Tests (Auth Matrix, AV-1 Parity, Reload, One-Hot LED)
+# ---------------------------------------------------------------------------
+
+
+def test_active_vision_auth_matrix_tiers_and_complete_coverage() -> None:
+    expected = {
+        ("GET", "/api/sessions/{session_id}/active-vision/status"): auth_matrix.TIER_PAIRED_DEVICE,
+        ("POST", "/api/sessions/{session_id}/active-vision/plan-nbv"): auth_matrix.TIER_PAIRED_DEVICE,
+        ("POST", "/api/sessions/{session_id}/active-vision/arm"): auth_matrix.TIER_MASTER,
+        ("POST", "/api/sessions/{session_id}/active-vision/capture"): auth_matrix.TIER_MASTER,
+        ("POST", "/api/sessions/{session_id}/active-vision/execute-nbv"): auth_matrix.TIER_MASTER,
+    }
+    for (method, tpl), tier in expected.items():
+        sample_path = tpl.replace("{session_id}", "scan_demo")
+        assert auth_matrix.policy_tier_for_request(sample_path, method) == tier
+
+    total, missing, orphans = auth_matrix.audit_app_route_coverage(server_mod.app)
+    assert total >= 120
+    assert missing == []
+    assert orphans == []
+
+
+def test_av1_exact_signatures_rig_calibration_and_torch_recommended(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sid, sdir = av_client
+    out_dir = sdir / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    trimesh.creation.box((20.0, 20.0, 20.0)).export(out_dir / "calibrated_part_mm.stl")
+
+    # Seed a global rig calibration file under SCANS_DIR/_rig_calibration.json and a sample frame
+    global_cal = {"valid": True, "source": "global_rig_cal", "rms_mm": 0.41}
+    (sdir.parent / "_rig_calibration.json").write_text(json.dumps(global_cal), encoding="utf-8")
+    sess_path = sdir / "session.json"
+    sess_data = json.loads(sess_path.read_text(encoding="utf-8"))
+    sess_data["frames"] = [{"filename": "shot_01.jpg", "rig_pose": {"turntable_deg": 0.0, "arm_deg": 25.0}}]
+    sess_path.write_text(json.dumps(sess_data, indent=2), encoding="utf-8")
+
+    seen_plan: Dict[str, Any] = {}
+    seen_aim: Dict[str, Any] = {}
+    fake_av = types.ModuleType("backend.active_vision")
+
+    # Exact AV-1 signature (required session_frames, rig_calibration, arm_bounds_deg; NO **kwargs!)
+    def strict_plan_nbv_mesh_views(
+        mesh_path: str,
+        session_frames: List[Dict[str, Any]],
+        *,
+        rig_calibration: Optional[Dict[str, Any]] = None,
+        max_views: int = 12,
+        min_views_threshold: int = 2,
+        prefer_closeup_zoom: float = 1.5,
+        enable_torch_below_deg: float = 45.0,
+        arm_bounds_deg: tuple[float, float] = (15.0, 65.0),
+    ) -> Dict[str, Any]:
+        seen_plan.update(
+            {
+                "mesh_path": mesh_path,
+                "session_frames": session_frames,
+                "rig_calibration": rig_calibration,
+                "arm_bounds_deg": arm_bounds_deg,
+            }
+        )
+        return {
+            "views": [{"turntable_deg": 45.0, "arm_deg": 32.0, "zoom_factor": prefer_closeup_zoom, "torch": True}]
+        }
+
+    def strict_solve_aim_pose_for_feature(
+        target_xyz_mm: List[float],
+        *,
+        normal_xyz: Optional[List[float]] = None,
+        feature_span_mm: Optional[float] = None,
+        canonical_to_mat_4x4: Optional[List[List[float]]] = None,
+        session_frames: Optional[List[Dict[str, Any]]] = None,
+        rig_calibration: Optional[Dict[str, Any]] = None,
+        arm_bounds_deg: tuple[float, float] = (15.0, 65.0),
+    ) -> Dict[str, Any]:
+        seen_aim.update(
+            {
+                "target_xyz_mm": target_xyz_mm,
+                "session_frames": session_frames,
+                "rig_calibration": rig_calibration,
+                "arm_bounds_deg": arm_bounds_deg,
+            }
+        )
+        # Return torch_recommended (without "torch") to verify fallback mapping!
+        return {"turntable_deg": 42.0, "arm_deg": 35.0, "zoom_factor": 2.0, "torch_recommended": True}
+
+    fake_av.plan_nbv_mesh_views = strict_plan_nbv_mesh_views  # type: ignore[attr-defined]
+    fake_av.solve_aim_pose_for_feature = strict_solve_aim_pose_for_feature  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.active_vision", fake_av)
+
+    # 1. plan-nbv forwards session_frames, global rig_calibration, and arm_bounds_deg without TypeError
+    plan_resp = client.post(f"/api/sessions/{sid}/active-vision/plan-nbv", json={"max_views": 4})
+    assert plan_resp.status_code == 200, plan_resp.text
+    assert seen_plan["session_frames"] == sess_data["frames"]
+    assert seen_plan["rig_calibration"] == global_cal
+    assert seen_plan["arm_bounds_deg"] == (15.0, 65.0)
+
+    # 2. capture via target_xyz_mm forwards session_frames, rig_calibration, arm_bounds_deg & honors torch_recommended
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    _arm_session(client, sid)
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls)
+
+    cap_resp = client.post(
+        f"/api/sessions/{sid}/active-vision/capture",
+        json={"target_xyz_mm": [5.0, 10.0, 12.0], "settle_ms": 0},
+    )
+    assert cap_resp.status_code == 200, cap_resp.text
+    assert seen_aim["session_frames"] == sess_data["frames"]
+    assert seen_aim["rig_calibration"] == global_cal
+    assert seen_aim["arm_bounds_deg"] == (15.0, 65.0)
+    assert cap_resp.json()["optics"]["torch"] is True
+    assert any(e.get("type") == "set_torch" and e.get("enabled") is True for e in ws_events)
+
+
+def test_execute_nbv_reloads_session_after_planning_for_disarm_and_budget(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sid, sdir = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    out_dir = sdir / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    trimesh.creation.box((20.0, 20.0, 20.0)).export(out_dir / "calibrated_part_mm.stl")
+    _arm_session(client, sid)
+
+    moved = {"called": False}
+
+    async def spy_move(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        moved["called"] = True
+        return {}
+
+    monkeypatch.setattr(server_mod.hub.rig, "move", spy_move)
+
+    mode = {"action": "disarm"}
+    fake_av = types.ModuleType("backend.active_vision")
+
+    def plan_with_concurrent_mutation(mesh_path: str, session_frames: List[Dict[str, Any]], **_kw: Any) -> Dict[str, Any]:
+        sess_path = sdir / "session.json"
+        cur = json.loads(sess_path.read_text(encoding="utf-8"))
+        if mode["action"] == "disarm":
+            cur["active_vision_armed"] = False
+        elif mode["action"] == "spend_budget":
+            cur["active_vision_shots_used"] = 23
+        sess_path.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+        return {
+            "views": [
+                {"turntable_deg": 20.0, "arm_deg": 30.0},
+                {"turntable_deg": 120.0, "arm_deg": 40.0},
+            ]
+        }
+
+    fake_av.plan_nbv_mesh_views = plan_with_concurrent_mutation  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "backend.active_vision", fake_av)
+
+    # Case A: Session disarmed while plan_nbv_mesh_views ran -> 403 and zero rig motion
+    resp_disarmed = client.post(f"/api/sessions/{sid}/active-vision/execute-nbv", json={"max_views": 4, "settle_ms": 0})
+    assert resp_disarmed.status_code == 403
+    assert moved["called"] is False
+
+    # Case B: Shots consumed while plan_nbv_mesh_views ran (23 + 2 > 24) -> 429 and zero rig motion
+    _arm_session(client, sid, reset_counter=True)
+    mode["action"] = "spend_budget"
+    resp_budget = client.post(f"/api/sessions/{sid}/active-vision/execute-nbv", json={"max_views": 4, "settle_ms": 0})
+    assert resp_budget.status_code == 429
+    assert moved["called"] is False
+
+
+def test_led_mask_enforces_one_hot_5v_rail_safety(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sid, _ = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    _arm_session(client, sid)
+
+    # Multi-bit LED masks MUST be rejected with HTTP 400 (popcount > 1 violates 5V rail safety)
+    for multi_mask in (3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15):
+        resp = client.post(
+            f"/api/sessions/{sid}/active-vision/capture",
+            json={"turntable_deg": 0.0, "arm_deg": 30.0, "led_mask": multi_mask, "settle_ms": 0},
+        )
+        assert resp.status_code == 400, f"Expected 400 for multi-bit led_mask={multi_mask}, got {resp.status_code}"
+        assert "one-hot" in resp.json()["detail"].lower()
+
+    # Valid one-hot masks {0, 1, 2, 4, 8} are accepted
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls)
+    for valid_mask in (0, 1, 2, 4, 8):
+        resp = client.post(
+            f"/api/sessions/{sid}/active-vision/capture",
+            json={"turntable_deg": 0.0, "arm_deg": 30.0, "led_mask": valid_mask, "settle_ms": 0},
+        )
+        assert resp.status_code == 200, f"Expected 200 for one-hot led_mask={valid_mask}: {resp.text}"
+        assert resp.json()["optics"]["led_mask"] == valid_mask

@@ -78,6 +78,7 @@ FOCUS_MIN = 0.0
 FOCUS_MAX = 1.0
 LED_MASK_MIN = 0
 LED_MASK_MAX = 15
+ALLOWED_ONE_HOT_LED_MASKS = frozenset({0, 1, 2, 4, 8})
 SETTLE_MS_MIN = 0
 SETTLE_MS_MAX = 3000
 DEFAULT_SETTLE_MS = 400
@@ -100,6 +101,7 @@ def bind(
     load_session: Callable[[str], Dict[str, Any]],
     save_session: Callable[[str, Dict[str, Any]], None],
     now_ms: Callable[[], float],
+    load_global_rig_calibration: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
 ) -> None:
     """Bind server runtime callbacks so this router stays decoupled from `server.py`."""
     _CTX.update(
@@ -110,6 +112,7 @@ def bind(
             "load_session": load_session,
             "save_session": save_session,
             "now_ms": now_ms,
+            "load_global_rig_calibration": load_global_rig_calibration,
         }
     )
 
@@ -198,6 +201,49 @@ def _clamp_arm_deg(val: float) -> float:
 def _parse_turntable_deg(raw: Any, name: str = "turntable_deg") -> float:
     val = _parse_strict_float(raw, name, low=-TURNTABLE_DEG_ABS_MAX, high=TURNTABLE_DEG_ABS_MAX)
     return round(val % 360.0, 2)
+
+
+def _parse_one_hot_led_mask(raw: Any, name: str = "led_mask") -> int:
+    """Validate AI-driven LED mask strictly to one-hot {0, 1, 2, 4, 8} (popcount <= 1) for 5V rail safety."""
+    val = _parse_strict_int(raw, name, low=LED_MASK_MIN, high=LED_MASK_MAX)
+    if val not in ALLOWED_ONE_HOT_LED_MASKS or val.bit_count() > 1:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{name} must be one-hot (0, 1, 2, 4, or 8; at most 1 LED quadrant active for 5V rail safety)",
+        )
+    return val
+
+
+def _resolve_rig_calibration(session_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Return session rig calibration when present and valid, else global SCANS_DIR/_rig_calibration.json."""
+    sess_cal = session_data.get("rig_calibration")
+    if isinstance(sess_cal, dict) and sess_cal.get("valid") is not False:
+        return sess_cal
+    loader = _CTX.get("load_global_rig_calibration")
+    if callable(loader):
+        try:
+            loaded = loader()
+            if isinstance(loaded, dict) and loaded.get("valid") is not False:
+                return loaded
+        except Exception:
+            pass
+    get_scans_dir = _CTX.get("get_scans_dir")
+    if callable(get_scans_dir):
+        try:
+            scans_dir = Path(get_scans_dir())
+            if scans_dir.is_symlink():
+                return None
+            raw_path = scans_dir / "_rig_calibration.json"
+            if raw_path.is_symlink():
+                return None
+            safe_path = ensure_within_dir(scans_dir, raw_path)
+            if safe_path.is_file() and not safe_path.is_symlink() and safe_path.stat().st_size <= 256 * 1024:
+                parsed = json.loads(safe_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict) and parsed.get("valid") is not False:
+                    return parsed
+        except (OSError, ValueError, TypeError):
+            return None
+    return None
 
 
 def _parse_purpose(raw: Any) -> str:
@@ -444,17 +490,21 @@ def _invoke_plan_nbv(
 ) -> Dict[str, Any]:
     fn = _import_active_vision_fn("plan_nbv_mesh_views")
     frames = session_data.get("frames") or []
+    rig_cal = _resolve_rig_calibration(session_data)
     candidate_kwargs: Dict[str, Any] = {
         "mesh_path": str(mesh_path),
         "stl_path": str(mesh_path),
         "session_dir": str(session_dir),
         "session_data": session_data,
+        "session_frames": frames,
         "frames": frames,
         "existing_frames": frames,
+        "rig_calibration": rig_cal,
         "max_views": max_views,
         "min_views_threshold": min_views_threshold,
         "prefer_closeup_zoom": prefer_closeup_zoom,
         "enable_torch_below_deg": enable_torch_below_deg,
+        "arm_bounds_deg": (ARM_DEG_MIN, ARM_DEG_MAX),
         "arm_min_deg": ARM_DEG_MIN,
         "arm_max_deg": ARM_DEG_MAX,
     }
@@ -472,13 +522,18 @@ def _invoke_solve_aim_pose(
     rig_profile: str,
 ) -> Dict[str, Any]:
     fn = _import_active_vision_fn("solve_aim_pose_for_feature")
+    frames = session_data.get("frames") or []
+    rig_cal = _resolve_rig_calibration(session_data)
     candidate_kwargs: Dict[str, Any] = {
         "target_xyz_mm": target_xyz_mm,
         "normal_xyz": normal_xyz,
         "feature_span_mm": feature_span_mm,
         "canonical_to_mat_4x4": canonical_to_mat_4x4,
+        "session_frames": frames,
         "session_data": session_data,
+        "rig_calibration": rig_cal,
         "rig_profile": rig_profile,
+        "arm_bounds_deg": (ARM_DEG_MIN, ARM_DEG_MAX),
         "arm_min_deg": ARM_DEG_MIN,
         "arm_max_deg": ARM_DEG_MAX,
     }
@@ -780,16 +835,15 @@ def _parse_single_capture_spec(
     )
 
     raw_torch = payload.get("torch")
-    if raw_torch is None and solved_meta is not None and isinstance(solved_meta.get("torch"), bool):
-        raw_torch = solved_meta["torch"]
+    if raw_torch is None and solved_meta is not None:
+        if isinstance(solved_meta.get("torch"), bool):
+            raw_torch = solved_meta["torch"]
+        elif isinstance(solved_meta.get("torch_recommended"), bool):
+            raw_torch = solved_meta["torch_recommended"]
     torch = _parse_strict_bool(raw_torch, "torch") if raw_torch is not None else False
 
     raw_led = payload.get("led_mask")
-    led_mask = (
-        _parse_strict_int(raw_led, "led_mask", low=LED_MASK_MIN, high=LED_MASK_MAX)
-        if raw_led is not None
-        else 0
-    )
+    led_mask = _parse_one_hot_led_mask(raw_led, "led_mask") if raw_led is not None else 0
 
     focus_mode, focus_position = _parse_focus_settings(
         payload.get("focus_mode"),
@@ -1289,6 +1343,13 @@ async def execute_active_vision_nbv(
             enable_torch_below_deg=enable_torch_below_deg,
         )
         selected_views = list(plan.get("views") or [])[:max_views]
+        # Re-read session after off-thread NBV planning to enforce fresh arming & shot budget before hardware motion
+        data = _require_ctx("load_session")(session_id)
+        if data.get("active_vision_armed") is not True:
+            raise HTTPException(
+                status_code=403,
+                detail="Session is no longer armed for active-vision rig control.",
+            )
 
     rig_profile = str(getattr(hub.rig, "rig_profile", "compact") or "compact")
     parsed_specs: List[Dict[str, Any]] = []
