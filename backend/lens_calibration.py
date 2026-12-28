@@ -257,6 +257,7 @@ def preprocess_frame_single_pass(
     max_dim: int = 0,
     enhance_low_light: bool = False,
     enhance_shadows: bool = False,
+    force_clean_jpeg: bool = False,
     jpeg_quality: int = 95,
 ) -> Dict[str, object]:
     """Fused single-pass decode -> optional undistort -> optional resize -> optional lift -> single JPEG save.
@@ -320,7 +321,7 @@ def preprocess_frame_single_pass(
             work = cv2.cvtColor(cv2.merge((l_eq, a_chan, b_chan)), cv2.COLOR_LAB2RGB)
             did_enhance = True
 
-    if not did_undistort and not did_resize and not did_enhance and not did_shadow_lift:
+    if not did_undistort and not did_resize and not did_enhance and not did_shadow_lift and not force_clean_jpeg:
         return {
             "output_path": output_path,
             "width": int(work.shape[1]),
@@ -329,6 +330,7 @@ def preprocess_frame_single_pass(
             "did_resize": False,
             "did_enhance": False,
             "did_shadow_lift": False,
+            "did_strip_makernote": False,
             "written": False,
             "method": "noop_unmodified",
         }
@@ -338,13 +340,16 @@ def preprocess_frame_single_pass(
     if exif_obj is not None:
         try:
             exif_obj[274] = 1
+            exif_obj.pop(0x8825, None)  # Strip GPS IFD
             exif_ifd = exif_obj.get_ifd(0x8769)
             if exif_ifd is not None:
+                exif_ifd.pop(0x927C, None)  # Strip MakerNote ({MakerApple} stationary-phone IMU)
                 exif_ifd[0xA002] = out_w
                 exif_ifd[0xA003] = out_h
             exif_bytes = exif_obj.tobytes()
         except Exception:
             try:
+                exif_obj.pop(0x8825, None)
                 exif_bytes = exif_obj.tobytes()
             except Exception:
                 exif_bytes = None
@@ -362,6 +367,7 @@ def preprocess_frame_single_pass(
         "did_resize": did_resize,
         "did_enhance": did_enhance,
         "did_shadow_lift": did_shadow_lift,
+        "did_strip_makernote": True,
         "written": True,
         "method": "single_pass_fused",
     }
