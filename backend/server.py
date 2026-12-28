@@ -132,6 +132,7 @@ from backend.extensions import (
     safe_inline_artifact_response,
 )
 from backend.focus_stack import focus_stack_files
+from backend import active_vision_routes
 from backend import geometry_routes
 from backend.guides import router as guides_router
 from backend.lens_calibration import calibrate_lens_from_mat_images
@@ -596,6 +597,10 @@ _CAMERA_STATUS_KEYS = (
     "truedepth_available",
     "sensor_mode",
     "ae_wb_locked",
+    "focus_supported",
+    "exposure_bias_supported",
+    "focus_position",
+    "exposure_bias",
 )
 
 _CAPTURE_PROFILES = frozenset(
@@ -642,8 +647,54 @@ def _parse_zoom(raw: Any, low: float, high: float) -> Optional[float]:
     return round(max(low, min(high, value)), 2) if math.isfinite(value) else None
 
 
+def _parse_focus_position(raw: Any, *, strict_bounds: bool = True) -> Optional[float | str]:
+    """Parse focus lens position: `"auto"` or a finite float in `[0.0, 1.0]`."""
+    if isinstance(raw, str):
+        return "auto" if raw.strip().lower() == "auto" else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
+        return None
+    if strict_bounds:
+        return round(value, 4) if 0.0 <= value <= 1.0 else None
+    return round(max(0.0, min(1.0, value)), 4)
+
+
+def _parse_exposure_bias(
+    raw: Any,
+    *,
+    low: float = -2.0,
+    high: float = 2.0,
+    strict_bounds: bool = True,
+) -> Optional[float]:
+    """Parse camera exposure bias (EV stops) as a finite float, rejecting booleans and NaN/Inf."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
+        return None
+    if strict_bounds:
+        return round(value, 3) if low <= value <= high else None
+    return round(max(low, min(high, value)), 3)
+
+
 def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
-    for key in ("torch_enabled", "torch_available", "truedepth_available", "ae_wb_locked", "calibration_channel_supported"):
+    for key in (
+        "torch_enabled",
+        "torch_available",
+        "truedepth_available",
+        "ae_wb_locked",
+        "calibration_channel_supported",
+        "focus_supported",
+        "exposure_bias_supported",
+    ):
         if isinstance(msg.get(key), bool):
             meta[key] = msg[key]
     sensor_mode = _sanitize_short_token(msg.get("sensor_mode"))
@@ -652,6 +703,12 @@ def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
     zoom = _parse_zoom(msg.get("zoom_factor"), 0.25, 20.0)
     if zoom is not None:
         meta["zoom_factor"] = zoom
+    focus_pos = _parse_focus_position(msg.get("focus_position"), strict_bounds=False)
+    if focus_pos is not None:
+        meta["focus_position"] = focus_pos
+    ev_bias = _parse_exposure_bias(msg.get("exposure_bias"), low=-4.0, high=4.0, strict_bounds=False)
+    if ev_bias is not None:
+        meta["exposure_bias"] = ev_bias
     stops = msg.get("zoom_stops")
     if isinstance(stops, list):
         parsed = {_parse_zoom(stop, 0.25, 20.0) for stop in stops[:64]} - {None}
@@ -688,6 +745,8 @@ class HubState:
         self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
         # (session_id, pair_id) -> list of uploaded frame dicts + asyncio.Event waiter
         self.upload_waiters: Dict[tuple[str, str], tuple[asyncio.Event, List[Dict]]] = {}
+        # (session_id, pair_id) -> active-vision cad_inspect upload intercept waiter (bypasses session["frames"])
+        self.active_vision_inspect_waiters: Dict[tuple[str, str], Dict[str, Any]] = {}
         # (session_id, pair_id) -> event set immediately when iPhone finishes shutter exposure
         self.shutter_waiters: Dict[tuple[str, str], asyncio.Event] = {}
         # (session_id, pair_id) -> rig turntable/arm pose captured when fire_shutter was sent
@@ -2319,6 +2378,15 @@ geometry_routes.bind(
     on_scan_changed=mesh_edit_sessions.scan_changed,
 )
 app.include_router(geometry_routes.router)
+active_vision_routes.bind(
+    get_hub=lambda: hub,
+    get_scans_dir=lambda: SCANS_DIR,
+    session_dir=_session_dir,
+    load_session=_load_session,
+    save_session=_save_session,
+    now_ms=_now_ms,
+)
+app.include_router(active_vision_routes.router)
 
 
 @app.get("/api/health")
@@ -4352,6 +4420,18 @@ async def _ingest_frame(
     # Single-phone architecture: normalize any legacy role string cleanly to "single"
     role = "single"
     safe_pair_id = _sanitize_token(pair_id)
+    if safe_pair_id and (session_id, safe_pair_id) in hub.active_vision_inspect_waiters:
+        intercepted = await active_vision_routes.handle_cad_inspect_upload(
+            session_id=session_id,
+            pair_id=safe_pair_id,
+            file=file,
+            depth_file=depth_file,
+            depth_meta=depth_meta,
+            device_name=device_name,
+            capture_skew_ms=capture_skew_ms,
+        )
+        if intercepted is not None:
+            return intercepted
     stem = f"{safe_pair_id}_{role}_{frame_id}" if safe_pair_id else f"{role}_{frame_id}"
     frame_path = ensure_within_dir(sdir / "frames", sdir / "frames" / f"{stem}{ext}")
     thumb_path = ensure_within_dir(sdir / "thumbs", sdir / "thumbs" / f"{stem}.jpg")
@@ -4420,6 +4500,8 @@ async def _ingest_frame(
         for _k in ("sensor_mode", "depth_source", "led_mask", "ps_group_id"):
             if _k in rig_pose:
                 shot_capture_meta[_k] = rig_pose.pop(_k)
+        if rig_pose.get("active_vision_nbv") is True:
+            frame_record["active_vision_nbv"] = True
     if rig_pose is None:
         active_beacon = hub.sweep_beacons.get(session_id)
         cap_t_ms = parsed_camera_meta.get("capture_t_ms") if isinstance(parsed_camera_meta, dict) else None
@@ -11428,6 +11510,22 @@ async def websocket_endpoint(
                 zoom = _parse_zoom(msg.get("zoom"), 0.5, 10.0)
                 if zoom is not None:
                     await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})
+            elif mtype == "set_focus" and meta.get("role") == "studio":
+                focus_pos = _parse_focus_position(msg.get("focus_position"), strict_bounds=True)
+                if focus_pos is not None:
+                    await hub.broadcast(
+                        session_id,
+                        {"type": "set_focus", "focus_position": focus_pos},
+                        roles={"single"},
+                    )
+            elif mtype == "set_exposure_bias" and meta.get("role") == "studio":
+                ev_bias = _parse_exposure_bias(msg.get("ev_bias"), low=-2.0, high=2.0, strict_bounds=True)
+                if ev_bias is not None:
+                    await hub.broadcast(
+                        session_id,
+                        {"type": "set_exposure_bias", "ev_bias": ev_bias},
+                        roles={"single"},
+                    )
     except WebSocketDisconnect as exc:
         close_code = exc.code
         close_reason = str(getattr(exc, "reason", None) or "")

@@ -1,0 +1,1375 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Active-Vision Backend Routes & Optics Safety for OrbitScan Studio (Track AV-2).
+
+Provides fail-closed HTTP endpoints for AI-driven Next-Best-View (NBV) planning,
+targeted close-up CAD inspection (`purpose="cad_inspect"`), and sequential NBV
+mesh capture (`purpose="mesh_nbv"`):
+
+- `GET  /api/sessions/{session_id}/active-vision/status`
+- `POST /api/sessions/{session_id}/active-vision/arm`
+- `POST /api/sessions/{session_id}/active-vision/plan-nbv`
+- `POST /api/sessions/{session_id}/active-vision/capture`
+- `POST /api/sessions/{session_id}/active-vision/execute-nbv`
+
+Safety invariants (all fail-closed):
+1. `ORBITSCAN_ALLOW_AI_RIG_CONTROL` environment variable MUST equal `"1"`
+   (`HTTP 403` otherwise) for arming and any hardware motion / capture.
+2. Per-session explicit arming flag `active_vision_armed: bool` in `session.json`
+   MUST be `True` (`HTTP 403` otherwise) for `/capture` and `/execute-nbv`.
+3. Rig must be connected (`HTTP 400`), `arm_homed == True` (`HTTP 409`), and no
+   Auto-Scan, calibration run, or other active-vision capture may be active
+   (`HTTP 409`).
+4. `arm_deg` is strictly validated and clamped within `[15.0, 65.0]°`.
+5. `hub.rig._stop_requested` emergency stop is checked before every move and
+   every shutter trigger, and during settle/upload waits.
+6. Per-session shot budget (`active_vision_shots_used`) enforces hard caps of
+   `12` for `cad_inspect` and `24` for `mesh_nbv` (`HTTP 429` on exceed).
+7. Every capture / execute-nbv flow runs inside `try / finally:` that ALWAYS
+   resets phone `torch=false`, `zoom=1.0`, `focus_position="auto"`,
+   `ev_bias=0.0`, and rig `led_mask=0` (best-effort with warning logs).
+8. `purpose="cad_inspect"` writes ONLY under `scans/{sid}/cad_job/active_closeups/`
+   via `_ingest_frame` upload interception (with pre-resolve symlink checks +
+   `ensure_within_dir`) and NEVER mutates `session["frames"]`.
+   `purpose="mesh_nbv"` ingests cleanly into `scans/{sid}/frames/` with
+   `rig_pose` and `active_vision_nbv=True`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from datetime import datetime
+import importlib
+import inspect
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+import uuid
+
+from fastapi import APIRouter, Body, HTTPException
+
+from backend.part_models import pick_part_model
+from backend.rig_controller import RigNotHomedError
+from backend.security import ensure_within_dir, read_upload_limited
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+ENV_ALLOW_AI_RIG_CONTROL = "ORBITSCAN_ALLOW_AI_RIG_CONTROL"
+
+ARM_DEG_MIN = 15.0
+ARM_DEG_MAX = 65.0
+TURNTABLE_DEG_ABS_MAX = 3600.0
+
+DEFAULT_MAX_SHOTS = 12
+MAX_SHOTS_CAD_INSPECT = 12
+MAX_SHOTS_MESH_NBV = 24
+
+ZOOM_MIN = 0.5
+ZOOM_MAX = 4.0
+EV_BIAS_MIN = -2.0
+EV_BIAS_MAX = 2.0
+FOCUS_MIN = 0.0
+FOCUS_MAX = 1.0
+LED_MASK_MIN = 0
+LED_MASK_MAX = 15
+SETTLE_MS_MIN = 0
+SETTLE_MS_MAX = 3000
+DEFAULT_SETTLE_MS = 400
+UPLOAD_TIMEOUT_MIN_S = 0.05
+UPLOAD_TIMEOUT_MAX_S = 60.0
+DEFAULT_UPLOAD_TIMEOUT_S = 15.0
+
+VALID_PURPOSES = frozenset({"cad_inspect", "mesh_nbv"})
+ALLOWED_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff"})
+
+_CTX: Dict[str, Any] = {}
+_ACTIVE_VISION_BUSY_SESSION: Optional[str] = None
+
+
+def bind(
+    *,
+    get_hub: Callable[[], Any],
+    get_scans_dir: Callable[[], Path],
+    session_dir: Callable[[str], Path],
+    load_session: Callable[[str], Dict[str, Any]],
+    save_session: Callable[[str, Dict[str, Any]], None],
+    now_ms: Callable[[], float],
+) -> None:
+    """Bind server runtime callbacks so this router stays decoupled from `server.py`."""
+    _CTX.update(
+        {
+            "get_hub": get_hub,
+            "get_scans_dir": get_scans_dir,
+            "session_dir": session_dir,
+            "load_session": load_session,
+            "save_session": save_session,
+            "now_ms": now_ms,
+        }
+    )
+
+
+def _require_ctx(key: str) -> Any:
+    val = _CTX.get(key)
+    if val is None:
+        raise RuntimeError(f"active_vision_routes not bound: missing '{key}'")
+    return val
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed validation & security helpers
+# ---------------------------------------------------------------------------
+
+
+def is_ai_rig_control_enabled() -> bool:
+    """Return True strictly when ORBITSCAN_ALLOW_AI_RIG_CONTROL == '1'."""
+    return os.environ.get(ENV_ALLOW_AI_RIG_CONTROL, "").strip() == "1"
+
+
+def _require_ai_rig_control_env() -> None:
+    if not is_ai_rig_control_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Active-vision rig control is disabled by default. "
+                f"Set {ENV_ALLOW_AI_RIG_CONTROL}=1 to enable."
+            ),
+        )
+
+
+def _parse_strict_bool(raw: Any, name: str) -> bool:
+    if not isinstance(raw, bool):
+        raise HTTPException(status_code=400, detail=f"{name} must be a boolean")
+    return raw
+
+
+def _parse_strict_int(
+    raw: Any,
+    name: str,
+    *,
+    low: Optional[int] = None,
+    high: Optional[int] = None,
+) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise HTTPException(status_code=400, detail=f"{name} must be an integer")
+    if low is not None and raw < low:
+        raise HTTPException(status_code=400, detail=f"{name} must be >= {low}")
+    if high is not None and raw > high:
+        raise HTTPException(status_code=400, detail=f"{name} must be <= {high}")
+    return raw
+
+
+def _parse_strict_float(
+    raw: Any,
+    name: str,
+    *,
+    low: Optional[float] = None,
+    high: Optional[float] = None,
+) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise HTTPException(status_code=400, detail=f"{name} must be a finite number")
+    try:
+        val = float(raw)
+    except OverflowError as exc:
+        raise HTTPException(status_code=400, detail=f"{name} must be a finite number") from exc
+    if not math.isfinite(val):
+        raise HTTPException(status_code=400, detail=f"{name} must be a finite number")
+    if low is not None and val < low:
+        raise HTTPException(status_code=400, detail=f"{name} must be >= {low}")
+    if high is not None and val > high:
+        raise HTTPException(status_code=400, detail=f"{name} must be <= {high}")
+    return val
+
+
+def _parse_arm_deg(raw: Any, name: str = "arm_deg") -> float:
+    val = _parse_strict_float(raw, name, low=ARM_DEG_MIN, high=ARM_DEG_MAX)
+    return round(val, 2)
+
+
+def _clamp_arm_deg(val: float) -> float:
+    return round(max(ARM_DEG_MIN, min(ARM_DEG_MAX, float(val))), 2)
+
+
+def _parse_turntable_deg(raw: Any, name: str = "turntable_deg") -> float:
+    val = _parse_strict_float(raw, name, low=-TURNTABLE_DEG_ABS_MAX, high=TURNTABLE_DEG_ABS_MAX)
+    return round(val % 360.0, 2)
+
+
+def _parse_purpose(raw: Any) -> str:
+    if raw is None:
+        return "cad_inspect"
+    if not isinstance(raw, str):
+        raise HTTPException(status_code=400, detail="purpose must be 'cad_inspect' or 'mesh_nbv'")
+    norm = raw.strip().lower()
+    if norm not in VALID_PURPOSES:
+        raise HTTPException(status_code=400, detail="purpose must be 'cad_inspect' or 'mesh_nbv'")
+    return norm
+
+
+def _parse_focus_settings(
+    raw_mode: Any,
+    raw_position: Any,
+) -> Tuple[str, Union[str, float]]:
+    """Validate focus_mode ('auto'|'manual') and focus_position (0.0..1.0 or 'auto')."""
+    mode: Optional[str] = None
+    if raw_mode is not None:
+        if not isinstance(raw_mode, str):
+            raise HTTPException(status_code=400, detail="focus_mode must be 'auto' or 'manual'")
+        mode = raw_mode.strip().lower()
+        if mode not in ("auto", "manual"):
+            raise HTTPException(status_code=400, detail="focus_mode must be 'auto' or 'manual'")
+
+    if raw_position is None:
+        if mode == "manual":
+            raise HTTPException(
+                status_code=400,
+                detail="focus_position (0.0..1.0) is required when focus_mode='manual'",
+            )
+        return ("auto", "auto")
+
+    if isinstance(raw_position, str):
+        if raw_position.strip().lower() == "auto":
+            if mode == "manual":
+                raise HTTPException(
+                    status_code=400,
+                    detail="focus_position must be a float in [0.0, 1.0] when focus_mode='manual'",
+                )
+            return ("auto", "auto")
+        raise HTTPException(
+            status_code=400,
+            detail="focus_position must be a finite float in [0.0, 1.0] or 'auto'",
+        )
+
+    pos = _parse_strict_float(raw_position, "focus_position", low=FOCUS_MIN, high=FOCUS_MAX)
+    pos_rounded = round(pos, 4)
+    if mode == "auto":
+        return ("auto", "auto")
+    return ("manual", pos_rounded)
+
+
+def _parse_vec3(raw: Any, name: str) -> List[float]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        raise HTTPException(status_code=400, detail=f"{name} must be a 3-element numeric vector")
+    return [_parse_strict_float(v, f"{name}[{i}]") for i, v in enumerate(raw)]
+
+
+def _parse_mat4x4(raw: Any, name: str = "canonical_to_mat_4x4") -> List[List[float]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        raise HTTPException(status_code=400, detail=f"{name} must be a 4x4 numeric matrix")
+    rows: List[List[float]] = []
+    for r_idx, row in enumerate(raw):
+        if not isinstance(row, (list, tuple)) or len(row) != 4:
+            raise HTTPException(status_code=400, detail=f"{name}[{r_idx}] must have 4 finite numbers")
+        rows.append([_parse_strict_float(v, f"{name}[{r_idx}][{c_idx}]") for c_idx, v in enumerate(row)])
+    return rows
+
+
+def _reject_symlink_chain(path: Path, anchor: Path, label: str) -> Path:
+    """Reject symlinks on `path` or any component up to `anchor`, then verify `ensure_within_dir`."""
+    cand = Path(path)
+    anc = Path(anchor)
+    if anc.is_symlink():
+        raise HTTPException(status_code=400, detail=f"Refusing symlink anchor for {label}")
+    if cand.is_symlink():
+        raise HTTPException(status_code=400, detail=f"Refusing symlink for {label}")
+
+    anc_res = anc.resolve()
+    cur = cand
+    for _ in range(64):
+        if cur.is_symlink():
+            raise HTTPException(status_code=400, detail=f"Refusing symlink in path for {label}")
+        if cur == anc or cur.parent == cur:
+            break
+        try:
+            if cur.exists() and cur.resolve() == anc_res:
+                break
+        except OSError:
+            pass
+        cur = cur.parent
+
+    try:
+        return ensure_within_dir(anc, cand)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Path escapes allowed directory for {label}") from exc
+
+
+def _resolve_active_closeups_dir(sdir: Path, *, create: bool = False) -> Path:
+    """Validate and optionally create `scans/{sid}/cad_job/active_closeups/` with strict symlink hygiene."""
+    scans_dir = Path(_require_ctx("get_scans_dir")())
+    _reject_symlink_chain(sdir, scans_dir, "session directory")
+    cad_job_dir = sdir / "cad_job"
+    closeups_dir = cad_job_dir / "active_closeups"
+    _reject_symlink_chain(cad_job_dir, sdir, "cad_job directory")
+    resolved = _reject_symlink_chain(closeups_dir, sdir, "active_closeups directory")
+    if create:
+        cad_job_dir.mkdir(parents=True, exist_ok=True)
+        closeups_dir.mkdir(parents=True, exist_ok=True)
+        resolved = _reject_symlink_chain(closeups_dir, sdir, "active_closeups directory")
+    return resolved
+
+
+def _resolve_session_scan_mesh(session_id: str) -> Tuple[Path, str]:
+    """Resolve the best scan mesh via `pick_part_model` with strict symlink rejection."""
+    scans_dir = Path(_require_ctx("get_scans_dir")())
+    sdir = Path(_require_ctx("session_dir")(session_id))
+    _reject_symlink_chain(sdir, scans_dir, "session directory")
+    out_dir = sdir / "output"
+    _reject_symlink_chain(out_dir, sdir, "session output directory")
+    model = pick_part_model(out_dir, include_cad=False)
+    if model is None:
+        model = pick_part_model(out_dir, include_cad=True)
+    if model is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No reconstructed scan mesh found for this session.",
+        )
+    safe_mesh = _reject_symlink_chain(model.path, out_dir, "scan mesh")
+    if not safe_mesh.is_file():
+        raise HTTPException(status_code=404, detail="Scan mesh file not found.")
+    return safe_mesh, model.source
+
+
+def _effective_shot_limit(session_data: Dict[str, Any], purpose: str) -> int:
+    """Return the effective shot cap for `purpose`, respecting both session override and hard caps."""
+    hard_max = MAX_SHOTS_MESH_NBV if purpose == "mesh_nbv" else MAX_SHOTS_CAD_INSPECT
+    raw_max = session_data.get("active_vision_max_shots")
+    explicit = bool(session_data.get("active_vision_max_shots_explicit", False))
+    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1:
+        clamped_session_max = min(MAX_SHOTS_MESH_NBV, raw_max)
+        if explicit or clamped_session_max != DEFAULT_MAX_SHOTS:
+            return min(clamped_session_max, hard_max)
+    return hard_max
+
+
+def _validate_image_ext(filename: Optional[str]) -> str:
+    raw = str(filename or "").strip()
+    ext = Path(raw).suffix.lower() if raw else ""
+    if not ext:
+        return ".jpg"
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported image extension '{ext}'.",
+        )
+    return ext
+
+
+# ---------------------------------------------------------------------------
+# Track AV-1 lazy-import adapter (`backend.active_vision`)
+# ---------------------------------------------------------------------------
+
+
+def _import_active_vision_fn(fn_name: str) -> Callable[..., Any]:
+    """Lazy-import `backend.active_vision.<fn_name>`; raise HTTP 503 if Track AV-1 is unavailable."""
+    try:
+        mod = importlib.import_module("backend.active_vision")
+    except (ImportError, ModuleNotFoundError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Active-vision geometry module (backend.active_vision) is not available: {exc}",
+        ) from exc
+    fn = getattr(mod, fn_name, None)
+    if not callable(fn):
+        raise HTTPException(
+            status_code=503,
+            detail=f"Active-vision function '{fn_name}' is not available in backend.active_vision.",
+        )
+    return fn
+
+
+def _call_with_compatible_kwargs(fn: Callable[..., Any], candidate_kwargs: Dict[str, Any]) -> Any:
+    """Call `fn` passing only keyword arguments accepted by its signature (or all if **kwargs present)."""
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_var_kw:
+        return fn(**candidate_kwargs)
+    filtered = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return fn(**filtered)
+
+
+def _to_plain_dict(obj: Any) -> Any:
+    if hasattr(obj, "to_dict") and callable(obj.to_dict):
+        return obj.to_dict()
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return dataclasses.asdict(obj)
+    return obj
+
+
+def _clamp_planned_view_arm(view: Any) -> Any:
+    plain = _to_plain_dict(view)
+    if isinstance(plain, dict) and "arm_deg" in plain:
+        raw_arm = plain["arm_deg"]
+        if not isinstance(raw_arm, bool) and isinstance(raw_arm, (int, float)) and math.isfinite(float(raw_arm)):
+            plain = dict(plain)
+            plain["arm_deg"] = _clamp_arm_deg(float(raw_arm))
+    return plain
+
+
+def _normalize_plan_result(raw_plan: Any) -> Dict[str, Any]:
+    plain = _to_plain_dict(raw_plan)
+    if isinstance(plain, list):
+        views = [_clamp_planned_view_arm(v) for v in plain]
+        return {"views": views, "view_count": len(views)}
+    if isinstance(plain, dict):
+        out = dict(plain)
+        raw_views = out.get("views")
+        if raw_views is None and isinstance(out.get("planned_views"), list):
+            raw_views = out["planned_views"]
+        if isinstance(raw_views, list):
+            views = [_clamp_planned_view_arm(v) for v in raw_views]
+            out["views"] = views
+            out.setdefault("view_count", len(views))
+        else:
+            out["views"] = []
+            out.setdefault("view_count", 0)
+        return out
+    raise HTTPException(status_code=500, detail="plan_nbv_mesh_views returned an invalid result type.")
+
+
+def _invoke_plan_nbv(
+    *,
+    mesh_path: Path,
+    session_dir: Path,
+    session_data: Dict[str, Any],
+    max_views: int,
+    min_views_threshold: int,
+    prefer_closeup_zoom: float,
+    enable_torch_below_deg: float,
+) -> Dict[str, Any]:
+    fn = _import_active_vision_fn("plan_nbv_mesh_views")
+    frames = session_data.get("frames") or []
+    candidate_kwargs: Dict[str, Any] = {
+        "mesh_path": str(mesh_path),
+        "stl_path": str(mesh_path),
+        "session_dir": str(session_dir),
+        "session_data": session_data,
+        "frames": frames,
+        "existing_frames": frames,
+        "max_views": max_views,
+        "min_views_threshold": min_views_threshold,
+        "prefer_closeup_zoom": prefer_closeup_zoom,
+        "enable_torch_below_deg": enable_torch_below_deg,
+        "arm_min_deg": ARM_DEG_MIN,
+        "arm_max_deg": ARM_DEG_MAX,
+    }
+    raw_plan = _call_with_compatible_kwargs(fn, candidate_kwargs)
+    return _normalize_plan_result(raw_plan)
+
+
+def _invoke_solve_aim_pose(
+    *,
+    target_xyz_mm: List[float],
+    normal_xyz: Optional[List[float]],
+    feature_span_mm: Optional[float],
+    canonical_to_mat_4x4: Optional[List[List[float]]],
+    session_data: Dict[str, Any],
+    rig_profile: str,
+) -> Dict[str, Any]:
+    fn = _import_active_vision_fn("solve_aim_pose_for_feature")
+    candidate_kwargs: Dict[str, Any] = {
+        "target_xyz_mm": target_xyz_mm,
+        "normal_xyz": normal_xyz,
+        "feature_span_mm": feature_span_mm,
+        "canonical_to_mat_4x4": canonical_to_mat_4x4,
+        "session_data": session_data,
+        "rig_profile": rig_profile,
+        "arm_min_deg": ARM_DEG_MIN,
+        "arm_max_deg": ARM_DEG_MAX,
+    }
+    raw = _to_plain_dict(_call_with_compatible_kwargs(fn, candidate_kwargs))
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=500,
+            detail="solve_aim_pose_for_feature returned an invalid pose result.",
+        )
+    if "turntable_deg" not in raw or "arm_deg" not in raw:
+        raise HTTPException(
+            status_code=500,
+            detail="solve_aim_pose_for_feature result is missing turntable_deg or arm_deg.",
+        )
+    # Validate finiteness and clamp arm_deg strictly inside [15.0, 65.0]
+    tt = _parse_turntable_deg(raw["turntable_deg"], "solved.turntable_deg")
+    arm_raw = _parse_strict_float(raw["arm_deg"], "solved.arm_deg")
+    arm_clamped = _clamp_arm_deg(arm_raw)
+    out = dict(raw)
+    out["turntable_deg"] = tt
+    out["arm_deg"] = arm_clamped
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Optics & lighting control + ALWAYS-reset hygiene
+# ---------------------------------------------------------------------------
+
+
+async def _apply_optics_and_lighting(
+    session_id: str,
+    *,
+    zoom_factor: float,
+    torch: bool,
+    focus_position: Union[str, float],
+    ev_bias: float,
+    led_mask: int,
+) -> None:
+    hub = _require_ctx("get_hub")()
+    await hub.broadcast(session_id, {"type": "set_zoom", "zoom": round(zoom_factor, 2)}, roles={"single"})
+    await hub.broadcast(session_id, {"type": "set_torch", "enabled": bool(torch)}, roles={"single"})
+    await hub.broadcast(session_id, {"type": "set_focus", "focus_position": focus_position}, roles={"single"})
+    await hub.broadcast(session_id, {"type": "set_exposure_bias", "ev_bias": round(ev_bias, 3)}, roles={"single"})
+    if led_mask > 0 or int(getattr(hub.rig, "led_mask", 0) or 0) != led_mask:
+        await hub.rig.set_leds(mask=led_mask)
+
+
+async def _reset_optics_and_lighting(session_id: str) -> None:
+    """ALWAYS reset phone torch/zoom/focus/EV and rig LEDs in `finally:`; best-effort, never raises."""
+    hub = _require_ctx("get_hub")()
+    ws_resets = (
+        {"type": "set_torch", "enabled": False},
+        {"type": "set_zoom", "zoom": 1.0},
+        {"type": "set_focus", "focus_position": "auto"},
+        {"type": "set_exposure_bias", "ev_bias": 0.0},
+    )
+    for msg in ws_resets:
+        try:
+            await hub.broadcast(session_id, msg, roles={"single"})
+        except Exception as exc:
+            logger.warning(
+                "Active-vision optics reset failed for session=%s cmd=%s: %s",
+                session_id,
+                msg["type"],
+                exc,
+            )
+    try:
+        if getattr(hub.rig, "connected", False):
+            await hub.rig.set_leds(mask=0)
+        else:
+            logger.warning(
+                "Active-vision LED reset skipped for session=%s: rig disconnected",
+                session_id,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Active-vision LED reset failed for session=%s: %s",
+            session_id,
+            exc,
+        )
+
+
+def _check_hardware_interlocks(hub: Any) -> None:
+    """Verify rig connectivity, homing, idle locks, and emergency stop state."""
+    if not getattr(hub.rig, "connected", False):
+        raise HTTPException(status_code=400, detail="ESP32 rig is not connected.")
+    if getattr(hub.rig, "arm_homed", False) is not True:
+        raise HTTPException(
+            status_code=409,
+            detail="Rig elevation arm is not homed. Home the rig before active-vision capture.",
+        )
+    active_scan = hub.active_autoscan_session()
+    if active_scan is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Auto-Scan is currently active for session '{active_scan}'.",
+        )
+    cal_state = getattr(hub, "calibration_state", None)
+    if isinstance(cal_state, dict) and cal_state.get("active"):
+        raise HTTPException(
+            status_code=409,
+            detail="Rig calibration is currently active.",
+        )
+    if getattr(hub.rig, "_stop_requested", False):
+        raise HTTPException(
+            status_code=409,
+            detail="Rig emergency stop is active; clear emergency stop before capturing.",
+        )
+    if _ACTIVE_VISION_BUSY_SESSION is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Another active-vision capture is already in progress for session '{_ACTIVE_VISION_BUSY_SESSION}'.",
+        )
+
+
+async def _sleep_with_estop(hub: Any, duration_s: float) -> None:
+    """Sleep `duration_s` in small slices so an emergency stop aborts promptly."""
+    if duration_s <= 0.0:
+        if getattr(hub.rig, "_stop_requested", False):
+            raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
+        return
+    deadline = time.monotonic() + duration_s
+    while True:
+        if getattr(hub.rig, "_stop_requested", False):
+            raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            break
+        await asyncio.sleep(min(0.05, rem))
+
+
+async def _wait_for_upload_with_estop(
+    hub: Any,
+    event: asyncio.Event,
+    timeout_s: float,
+    pair_id: str,
+) -> None:
+    """Wait for upload completion while checking emergency stop every 50ms."""
+    deadline = time.monotonic() + timeout_s
+    while not event.is_set():
+        if getattr(hub.rig, "_stop_requested", False):
+            raise HTTPException(status_code=409, detail="Rig emergency stop requested while waiting for upload.")
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Timed out waiting for phone upload for pair_id={pair_id}.",
+            )
+        try:
+            await asyncio.wait_for(event.wait(), timeout=min(0.05, rem))
+        except asyncio.TimeoutError:
+            continue
+
+
+# ---------------------------------------------------------------------------
+# Upload interception for `purpose="cad_inspect"`
+# ---------------------------------------------------------------------------
+
+
+async def handle_cad_inspect_upload(
+    *,
+    session_id: str,
+    pair_id: str,
+    file: Any,
+    depth_file: Any = None,
+    depth_meta: Optional[str] = None,
+    device_name: str = "iPhone",
+    capture_skew_ms: float = 0.0,
+) -> Optional[Dict[str, Any]]:
+    """Intercept a `cad_inspect` upload and save ONLY under `scans/{sid}/cad_job/active_closeups/`.
+
+    Returns the saved closeup record if `(session_id, pair_id)` matched an active
+    `cad_inspect` waiter; returns `None` otherwise so normal `_ingest_frame` runs.
+    """
+    hub = _require_ctx("get_hub")()
+    waiters = getattr(hub, "active_vision_inspect_waiters", None)
+    if not pair_id or not isinstance(waiters, dict):
+        return None
+    waiter = waiters.get((session_id, pair_id))
+    if waiter is None:
+        return None
+
+    sdir = Path(_require_ctx("session_dir")(session_id))
+    closeups_dir = _resolve_active_closeups_dir(sdir, create=True)
+    ext = _validate_image_ext(getattr(file, "filename", None))
+    stem = f"{pair_id}_{uuid.uuid4().hex[:6]}"
+    filename = f"{stem}{ext}"
+    target_path = _reject_symlink_chain(closeups_dir / filename, closeups_dir, "closeup image")
+
+    raw_bytes = await read_upload_limited(file)
+    tmp_path = _reject_symlink_chain(
+        closeups_dir / f".{filename}.{uuid.uuid4().hex[:6]}.tmp",
+        closeups_dir,
+        "closeup temp image",
+    )
+    await asyncio.to_thread(tmp_path.write_bytes, raw_bytes)
+    await asyncio.to_thread(os.replace, tmp_path, target_path)
+    del raw_bytes
+
+    has_native_depth = False
+    if depth_file is not None and depth_meta:
+        depth_bytes = await read_upload_limited(depth_file)
+        depth_bin = _reject_symlink_chain(closeups_dir / f"{stem}_depth.bin", closeups_dir, "closeup depth bin")
+        depth_json = _reject_symlink_chain(closeups_dir / f"{stem}_depth.json", closeups_dir, "closeup depth json")
+        await asyncio.to_thread(depth_bin.write_bytes, depth_bytes)
+        await asyncio.to_thread(depth_json.write_text, depth_meta, "utf-8")
+        has_native_depth = True
+
+    record: Dict[str, Any] = {
+        "id": f"av_{uuid.uuid4().hex[:8]}",
+        "purpose": "cad_inspect",
+        "filename": filename,
+        "saved_path": f"cad_job/active_closeups/{filename}",
+        "pair_id": pair_id,
+        "device_name": device_name,
+        "capture_skew_ms": round(float(capture_skew_ms), 2),
+        "has_native_depth": has_native_depth,
+        "pose": dict(waiter.get("pose") or {}),
+        "optics": dict(waiter.get("optics") or {}),
+        "uploaded_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+    meta_path = _reject_symlink_chain(closeups_dir / f"{stem}_meta.json", closeups_dir, "closeup metadata")
+    await asyncio.to_thread(meta_path.write_text, json.dumps(record, indent=2), "utf-8")
+
+    waiter["received"].append(record)
+    waiter["event"].set()
+    return record
+
+
+# ---------------------------------------------------------------------------
+# Core single-shot capture executor
+# ---------------------------------------------------------------------------
+
+
+def _parse_single_capture_spec(
+    payload: Dict[str, Any],
+    *,
+    session_data: Dict[str, Any],
+    rig_profile: str,
+    default_purpose: str = "cad_inspect",
+    default_settle_ms: int = DEFAULT_SETTLE_MS,
+    default_timeout_s: float = DEFAULT_UPLOAD_TIMEOUT_S,
+) -> Dict[str, Any]:
+    """Strictly parse and validate pose + optics + purpose for a single active-vision shot."""
+    purpose = _parse_purpose(payload.get("purpose", default_purpose))
+    has_explicit_pose = ("turntable_deg" in payload) or ("arm_deg" in payload)
+    has_target_xyz = payload.get("target_xyz_mm") is not None
+
+    solved_meta: Optional[Dict[str, Any]] = None
+    if has_target_xyz and not has_explicit_pose:
+        target_xyz = _parse_vec3(payload.get("target_xyz_mm"), "target_xyz_mm")
+        normal_xyz = (
+            _parse_vec3(payload.get("normal_xyz"), "normal_xyz")
+            if payload.get("normal_xyz") is not None
+            else None
+        )
+        feature_span_mm = (
+            _parse_strict_float(payload.get("feature_span_mm"), "feature_span_mm", low=0.1, high=2000.0)
+            if payload.get("feature_span_mm") is not None
+            else None
+        )
+        canonical_to_mat = (
+            _parse_mat4x4(payload.get("canonical_to_mat_4x4"))
+            if payload.get("canonical_to_mat_4x4") is not None
+            else None
+        )
+        solved_meta = _invoke_solve_aim_pose(
+            target_xyz_mm=target_xyz,
+            normal_xyz=normal_xyz,
+            feature_span_mm=feature_span_mm,
+            canonical_to_mat_4x4=canonical_to_mat,
+            session_data=session_data,
+            rig_profile=rig_profile,
+        )
+        turntable_deg = solved_meta["turntable_deg"]
+        arm_deg = solved_meta["arm_deg"]
+    elif has_explicit_pose:
+        if "turntable_deg" not in payload or "arm_deg" not in payload:
+            raise HTTPException(
+                status_code=400,
+                detail="Both turntable_deg and arm_deg are required for explicit pose capture.",
+            )
+        turntable_deg = _parse_turntable_deg(payload.get("turntable_deg"))
+        arm_deg = _parse_arm_deg(payload.get("arm_deg"))
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either explicit {turntable_deg, arm_deg} or feature aim {target_xyz_mm}.",
+        )
+
+    raw_zoom = payload.get("zoom_factor")
+    if raw_zoom is None and solved_meta is not None:
+        raw_zoom = solved_meta.get("zoom_factor", solved_meta.get("recommended_zoom"))
+    zoom_factor = (
+        round(_parse_strict_float(raw_zoom, "zoom_factor", low=ZOOM_MIN, high=ZOOM_MAX), 2)
+        if raw_zoom is not None
+        else 1.0
+    )
+
+    raw_torch = payload.get("torch")
+    if raw_torch is None and solved_meta is not None and isinstance(solved_meta.get("torch"), bool):
+        raw_torch = solved_meta["torch"]
+    torch = _parse_strict_bool(raw_torch, "torch") if raw_torch is not None else False
+
+    raw_led = payload.get("led_mask")
+    led_mask = (
+        _parse_strict_int(raw_led, "led_mask", low=LED_MASK_MIN, high=LED_MASK_MAX)
+        if raw_led is not None
+        else 0
+    )
+
+    focus_mode, focus_position = _parse_focus_settings(
+        payload.get("focus_mode"),
+        payload.get("focus_position"),
+    )
+
+    raw_ev = payload.get("ev_bias")
+    ev_bias = (
+        round(_parse_strict_float(raw_ev, "ev_bias", low=EV_BIAS_MIN, high=EV_BIAS_MAX), 3)
+        if raw_ev is not None
+        else 0.0
+    )
+
+    raw_settle = payload.get("settle_ms")
+    settle_ms = (
+        _parse_strict_int(raw_settle, "settle_ms", low=SETTLE_MS_MIN, high=SETTLE_MS_MAX)
+        if raw_settle is not None
+        else default_settle_ms
+    )
+
+    raw_timeout = payload.get("upload_timeout_s")
+    upload_timeout_s = (
+        _parse_strict_float(
+            raw_timeout,
+            "upload_timeout_s",
+            low=UPLOAD_TIMEOUT_MIN_S,
+            high=UPLOAD_TIMEOUT_MAX_S,
+        )
+        if raw_timeout is not None
+        else default_timeout_s
+    )
+
+    return {
+        "purpose": purpose,
+        "turntable_deg": turntable_deg,
+        "arm_deg": arm_deg,
+        "zoom_factor": zoom_factor,
+        "torch": torch,
+        "led_mask": led_mask,
+        "focus_mode": focus_mode,
+        "focus_position": focus_position,
+        "ev_bias": ev_bias,
+        "settle_ms": settle_ms,
+        "upload_timeout_s": upload_timeout_s,
+    }
+
+
+async def _run_single_capture(
+    session_id: str,
+    spec: Dict[str, Any],
+    *,
+    shot_limit: int,
+    reset_on_exit: bool = True,
+) -> Dict[str, Any]:
+    """Move rig, apply optics/lighting, capture & save single shot; ALWAYS resets optics when `reset_on_exit`."""
+    hub = _require_ctx("get_hub")()
+    load_session = _require_ctx("load_session")
+    save_session = _require_ctx("save_session")
+    session_dir = _require_ctx("session_dir")
+    now_ms = _require_ctx("now_ms")
+
+    purpose = spec["purpose"]
+    target_tt = spec["turntable_deg"]
+    target_arm = _clamp_arm_deg(spec["arm_deg"])
+    zoom_factor = spec["zoom_factor"]
+    torch = spec["torch"]
+    led_mask = spec["led_mask"]
+    focus_mode = spec["focus_mode"]
+    focus_position = spec["focus_position"]
+    ev_bias = spec["ev_bias"]
+    settle_ms = spec["settle_ms"]
+    upload_timeout_s = spec["upload_timeout_s"]
+
+    sdir = Path(session_dir(session_id))
+    if purpose == "cad_inspect":
+        _resolve_active_closeups_dir(sdir, create=True)
+
+    optics_payload = {
+        "zoom_factor": zoom_factor,
+        "torch": torch,
+        "led_mask": led_mask,
+        "focus_mode": focus_mode,
+        "focus_position": focus_position,
+        "ev_bias": ev_bias,
+    }
+
+    try:
+        # 1. Re-check emergency stop before moving hardware
+        if getattr(hub.rig, "_stop_requested", False):
+            raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
+
+        # 2. Move rig to target pose (arm_deg clamped strictly inside [15, 65])
+        try:
+            await hub.rig.move(turntable_deg=target_tt, arm_deg=target_arm)
+        except RigNotHomedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        actual_pose = {
+            "turntable_deg": round(float(hub.rig.turntable_deg), 2),
+            "arm_deg": round(float(hub.rig.arm_deg), 2),
+        }
+
+        if getattr(hub.rig, "_stop_requested", False):
+            raise HTTPException(status_code=409, detail="Rig emergency stop requested after rig move.")
+
+        # 3. Apply optics & lighting
+        await _apply_optics_and_lighting(
+            session_id,
+            zoom_factor=zoom_factor,
+            torch=torch,
+            focus_position=focus_position,
+            ev_bias=ev_bias,
+            led_mask=led_mask,
+        )
+
+        # 4. Wait settle time (with emergency-stop checks)
+        await _sleep_with_estop(hub, settle_ms / 1000.0)
+
+        if getattr(hub.rig, "_stop_requested", False):
+            raise HTTPException(status_code=409, detail="Rig emergency stop requested before capture.")
+
+        # 5. Prepare waiter & trigger single shutter capture
+        pair_id = f"av_{'cad' if purpose == 'cad_inspect' else 'nbv'}_{uuid.uuid4().hex[:8]}"
+        upload_ev = asyncio.Event()
+        received: List[Dict[str, Any]] = []
+
+        if purpose == "cad_inspect":
+            hub.active_vision_inspect_waiters[(session_id, pair_id)] = {
+                "event": upload_ev,
+                "received": received,
+                "pose": actual_pose,
+                "optics": optics_payload,
+            }
+        else:
+            hub.upload_waiters[(session_id, pair_id)] = (upload_ev, received)
+            if len(hub.shot_rig_poses) >= 256:
+                oldest_key = next(iter(hub.shot_rig_poses))
+                hub.shot_rig_poses.pop(oldest_key, None)
+            hub.shot_rig_poses[(session_id, pair_id)] = {
+                "turntable_deg": actual_pose["turntable_deg"],
+                "arm_deg": actual_pose["arm_deg"],
+                "from_autoscan": False,
+                "active_vision_nbv": True,
+                "led_mask": led_mask,
+            }
+
+        try:
+            fire_now = now_ms()
+            await hub.broadcast(
+                session_id,
+                {
+                    "type": "fire_shutter",
+                    "pair_id": pair_id,
+                    "capture_mode": "single",
+                    "purpose": purpose,
+                    "fire_at_server_ms": fire_now + 25.0,
+                    "server_now_ms": fire_now,
+                },
+                roles={"single", "studio"},
+            )
+            await _wait_for_upload_with_estop(hub, upload_ev, upload_timeout_s, pair_id)
+        finally:
+            if purpose == "cad_inspect":
+                hub.active_vision_inspect_waiters.pop((session_id, pair_id), None)
+            else:
+                hub.upload_waiters.pop((session_id, pair_id), None)
+                hub.shutter_waiters.pop((session_id, pair_id), None)
+                hub.shot_rig_poses.pop((session_id, pair_id), None)
+
+        if not received:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Upload event completed without a saved record for pair_id={pair_id}.",
+            )
+        record = received[0]
+        filename = str(record.get("filename") or "")
+        saved_path = (
+            str(record.get("saved_path"))
+            if purpose == "cad_inspect"
+            else f"frames/{filename}"
+        )
+
+        # 6. Increment per-session shot budget counter under session_lock
+        async with hub.session_lock(session_id):
+            latest = load_session(session_id)
+            shots_used = int(latest.get("active_vision_shots_used") or 0) + 1
+            latest["active_vision_shots_used"] = shots_used
+            save_session(session_id, latest)
+
+        result: Dict[str, Any] = {
+            "ok": True,
+            "purpose": purpose,
+            "saved_path": saved_path,
+            "filename": filename,
+            "pair_id": pair_id,
+            "pose": actual_pose,
+            "optics": optics_payload,
+            "shots_used": shots_used,
+            "shots_remaining": max(0, shot_limit - shots_used),
+        }
+        if isinstance(record.get("stationary_check"), dict):
+            result["stationary_check"] = record["stationary_check"]
+        return result
+    finally:
+        if reset_on_exit:
+            await _reset_optics_and_lighting(session_id)
+
+
+# ---------------------------------------------------------------------------
+# FastAPI Routes
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/sessions/{session_id}/active-vision/status")
+async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
+    """Return active-vision environment, session arming, shot budget, rig, and phone capabilities."""
+    hub = _require_ctx("get_hub")()
+    data = _require_ctx("load_session")(session_id)
+    devices = hub.connected_devices(session_id)
+    phone = devices[0] if devices else None
+
+    phone_caps: Dict[str, Any] = {
+        "torch_available": bool(phone.get("torch_available", False)) if phone else False,
+        "zoom_stops": list(phone.get("zoom_stops") or []) if phone else [],
+        "focus_supported": bool(phone.get("focus_supported", False)) if phone else False,
+        "exposure_bias_supported": bool(phone.get("exposure_bias_supported", False)) if phone else False,
+        "resolution": phone.get("resolution") if phone else None,
+        "zoom_factor": phone.get("zoom_factor") if phone else None,
+        "torch_enabled": bool(phone.get("torch_enabled", False)) if phone else False,
+    }
+    if phone and "focus_position" in phone:
+        phone_caps["focus_position"] = phone["focus_position"]
+    if phone and "exposure_bias" in phone:
+        phone_caps["exposure_bias"] = phone["exposure_bias"]
+
+    cal_active = bool(isinstance(getattr(hub, "calibration_state", None), dict) and hub.calibration_state.get("active"))
+    busy = bool(
+        getattr(hub.rig, "busy", False)
+        or hub.active_autoscan_session() is not None
+        or cal_active
+        or _ACTIVE_VISION_BUSY_SESSION is not None
+    )
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "env_enabled": is_ai_rig_control_enabled(),
+        "session_armed": bool(data.get("active_vision_armed", False)),
+        "shots_used": int(data.get("active_vision_shots_used") or 0),
+        "max_shots": int(data.get("active_vision_max_shots") or DEFAULT_MAX_SHOTS),
+        "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
+        "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
+        "rig_connected": bool(getattr(hub.rig, "connected", False)),
+        "arm_homed": bool(getattr(hub.rig, "arm_homed", False)),
+        "arm_deg": round(float(getattr(hub.rig, "arm_deg", 0.0)), 2),
+        "turntable_deg": round(float(getattr(hub.rig, "turntable_deg", 0.0)), 2),
+        "busy": busy,
+        "stop_requested": bool(getattr(hub.rig, "_stop_requested", False)),
+        "phone_connected": phone is not None,
+        "phone_capabilities": phone_caps,
+    }
+
+
+@router.post("/api/sessions/{session_id}/active-vision/arm")
+async def arm_active_vision(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Explicitly arm or disarm per-session active-vision rig control (fail-closed)."""
+    _require_ai_rig_control_env()
+    body = payload if isinstance(payload, dict) else {}
+
+    if "armed" not in body:
+        raise HTTPException(status_code=400, detail="armed (boolean) is required")
+    armed = _parse_strict_bool(body.get("armed"), "armed")
+
+    raw_confirm = body.get("confirm_hardware", False)
+    confirm_hardware = _parse_strict_bool(raw_confirm, "confirm_hardware")
+    if armed and not confirm_hardware:
+        raise HTTPException(
+            status_code=400,
+            detail="confirm_hardware must be true to arm active-vision hardware control.",
+        )
+
+    raw_reset = body.get("reset_counter", False)
+    reset_counter = _parse_strict_bool(raw_reset, "reset_counter")
+
+    raw_max_shots = body.get("max_shots")
+    max_shots_explicit = raw_max_shots is not None
+    if max_shots_explicit:
+        parsed_max = _parse_strict_int(raw_max_shots, "max_shots")
+        clamped_max = max(1, min(MAX_SHOTS_MESH_NBV, parsed_max))
+    else:
+        clamped_max = DEFAULT_MAX_SHOTS
+
+    hub = _require_ctx("get_hub")()
+    load_session = _require_ctx("load_session")
+    save_session = _require_ctx("save_session")
+
+    async with hub.session_lock(session_id):
+        data = load_session(session_id)
+        data["active_vision_armed"] = armed
+        data["active_vision_max_shots"] = clamped_max
+        data["active_vision_max_shots_explicit"] = max_shots_explicit
+        if reset_counter:
+            data["active_vision_shots_used"] = 0
+        else:
+            data["active_vision_shots_used"] = int(data.get("active_vision_shots_used") or 0)
+        save_session(session_id, data)
+        shots_used = data["active_vision_shots_used"]
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "armed": armed,
+        "active_vision_armed": armed,
+        "max_shots": clamped_max,
+        "shots_used": shots_used,
+        "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
+        "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
+    }
+
+
+@router.post("/api/sessions/{session_id}/active-vision/plan-nbv")
+async def plan_active_vision_nbv(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Read-only Next-Best-View planning over the session's best scan mesh."""
+    body = payload if isinstance(payload, dict) else {}
+    max_views = (
+        _parse_strict_int(body.get("max_views"), "max_views", low=1, high=MAX_SHOTS_MESH_NBV)
+        if body.get("max_views") is not None
+        else 12
+    )
+    min_views_threshold = (
+        _parse_strict_int(body.get("min_views_threshold"), "min_views_threshold", low=1, high=20)
+        if body.get("min_views_threshold") is not None
+        else 2
+    )
+    prefer_closeup_zoom = (
+        round(_parse_strict_float(body.get("prefer_closeup_zoom"), "prefer_closeup_zoom", low=ZOOM_MIN, high=ZOOM_MAX), 2)
+        if body.get("prefer_closeup_zoom") is not None
+        else 1.5
+    )
+    enable_torch_below_deg = (
+        round(_parse_strict_float(body.get("enable_torch_below_deg"), "enable_torch_below_deg", low=0.0, high=90.0), 2)
+        if body.get("enable_torch_below_deg") is not None
+        else 45.0
+    )
+
+    data = _require_ctx("load_session")(session_id)
+    sdir = Path(_require_ctx("session_dir")(session_id))
+    mesh_path, mesh_source = _resolve_session_scan_mesh(session_id)
+
+    plan = await asyncio.to_thread(
+        _invoke_plan_nbv,
+        mesh_path=mesh_path,
+        session_dir=sdir,
+        session_data=data,
+        max_views=max_views,
+        min_views_threshold=min_views_threshold,
+        prefer_closeup_zoom=prefer_closeup_zoom,
+        enable_torch_below_deg=enable_torch_below_deg,
+    )
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "mesh_file": mesh_path.name,
+        "mesh_source": mesh_source,
+        **plan,
+    }
+
+
+@router.post("/api/sessions/{session_id}/active-vision/capture")
+async def capture_active_vision_shot(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Move rig, configure phone optics/lighting, capture 1 shot, and ALWAYS reset optics in `finally:`."""
+    global _ACTIVE_VISION_BUSY_SESSION
+    _require_ai_rig_control_env()
+
+    hub = _require_ctx("get_hub")()
+    data = _require_ctx("load_session")(session_id)
+    if data.get("active_vision_armed") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail="Session is not armed for active-vision rig control. Call /active-vision/arm first.",
+        )
+
+    body = payload if isinstance(payload, dict) else {}
+    rig_profile = str(getattr(hub.rig, "rig_profile", "compact") or "compact")
+    spec = _parse_single_capture_spec(body, session_data=data, rig_profile=rig_profile)
+
+    _check_hardware_interlocks(hub)
+
+    shot_limit = _effective_shot_limit(data, spec["purpose"])
+    shots_used = int(data.get("active_vision_shots_used") or 0)
+    if shots_used >= shot_limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Active-vision shot budget exceeded for purpose='{spec['purpose']}' "
+                f"({shots_used}/{shot_limit} shots used)."
+            ),
+        )
+
+    _ACTIVE_VISION_BUSY_SESSION = session_id
+    try:
+        return await _run_single_capture(
+            session_id,
+            spec,
+            shot_limit=shot_limit,
+            reset_on_exit=True,
+        )
+    finally:
+        _ACTIVE_VISION_BUSY_SESSION = None
+
+
+@router.post("/api/sessions/{session_id}/active-vision/execute-nbv")
+async def execute_active_vision_nbv(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Execute a multi-view NBV capture sequence (`purpose='mesh_nbv'`) with strict safety & ALWAYS-reset."""
+    global _ACTIVE_VISION_BUSY_SESSION
+    _require_ai_rig_control_env()
+
+    hub = _require_ctx("get_hub")()
+    data = _require_ctx("load_session")(session_id)
+    if data.get("active_vision_armed") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail="Session is not armed for active-vision rig control. Call /active-vision/arm first.",
+        )
+
+    body = payload if isinstance(payload, dict) else {}
+    max_views = (
+        _parse_strict_int(body.get("max_views"), "max_views", low=1, high=MAX_SHOTS_MESH_NBV)
+        if body.get("max_views") is not None
+        else 12
+    )
+    settle_ms = (
+        _parse_strict_int(body.get("settle_ms"), "settle_ms", low=SETTLE_MS_MIN, high=SETTLE_MS_MAX)
+        if body.get("settle_ms") is not None
+        else DEFAULT_SETTLE_MS
+    )
+    upload_timeout_s = (
+        _parse_strict_float(
+            body.get("upload_timeout_s"),
+            "upload_timeout_s",
+            low=UPLOAD_TIMEOUT_MIN_S,
+            high=UPLOAD_TIMEOUT_MAX_S,
+        )
+        if body.get("upload_timeout_s") is not None
+        else DEFAULT_UPLOAD_TIMEOUT_S
+    )
+
+    raw_views = body.get("views")
+    if raw_views is not None:
+        if not isinstance(raw_views, list) or len(raw_views) == 0:
+            raise HTTPException(status_code=400, detail="views must be a non-empty list of view dicts")
+        selected_views = raw_views[:max_views]
+    else:
+        min_views_threshold = (
+            _parse_strict_int(body.get("min_views_threshold"), "min_views_threshold", low=1, high=20)
+            if body.get("min_views_threshold") is not None
+            else 2
+        )
+        prefer_closeup_zoom = (
+            round(
+                _parse_strict_float(body.get("prefer_closeup_zoom"), "prefer_closeup_zoom", low=ZOOM_MIN, high=ZOOM_MAX),
+                2,
+            )
+            if body.get("prefer_closeup_zoom") is not None
+            else 1.5
+        )
+        enable_torch_below_deg = (
+            round(
+                _parse_strict_float(body.get("enable_torch_below_deg"), "enable_torch_below_deg", low=0.0, high=90.0),
+                2,
+            )
+            if body.get("enable_torch_below_deg") is not None
+            else 45.0
+        )
+        sdir = Path(_require_ctx("session_dir")(session_id))
+        mesh_path, _ = _resolve_session_scan_mesh(session_id)
+        plan = await asyncio.to_thread(
+            _invoke_plan_nbv,
+            mesh_path=mesh_path,
+            session_dir=sdir,
+            session_data=data,
+            max_views=max_views,
+            min_views_threshold=min_views_threshold,
+            prefer_closeup_zoom=prefer_closeup_zoom,
+            enable_torch_below_deg=enable_torch_below_deg,
+        )
+        selected_views = list(plan.get("views") or [])[:max_views]
+
+    rig_profile = str(getattr(hub.rig, "rig_profile", "compact") or "compact")
+    parsed_specs: List[Dict[str, Any]] = []
+    for idx, view in enumerate(selected_views):
+        if not isinstance(view, dict):
+            raise HTTPException(status_code=400, detail=f"views[{idx}] must be an object")
+        view_copy = dict(view)
+        view_copy["purpose"] = "mesh_nbv"
+        view_copy.setdefault("settle_ms", settle_ms)
+        view_copy.setdefault("upload_timeout_s", upload_timeout_s)
+        parsed_specs.append(
+            _parse_single_capture_spec(
+                view_copy,
+                session_data=data,
+                rig_profile=rig_profile,
+                default_purpose="mesh_nbv",
+                default_settle_ms=settle_ms,
+                default_timeout_s=upload_timeout_s,
+            )
+        )
+
+    _check_hardware_interlocks(hub)
+
+    shot_limit = _effective_shot_limit(data, "mesh_nbv")
+    shots_used = int(data.get("active_vision_shots_used") or 0)
+    if not parsed_specs:
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "purpose": "mesh_nbv",
+            "requested_views": 0,
+            "captured_count": 0,
+            "captured": [],
+            "aborted": False,
+            "abort_reason": None,
+            "shots_used": shots_used,
+            "shots_remaining": max(0, shot_limit - shots_used),
+        }
+
+    if shots_used + len(parsed_specs) > shot_limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Executing {len(parsed_specs)} NBV views exceeds remaining shot budget "
+                f"({max(0, shot_limit - shots_used)} remaining of {shot_limit})."
+            ),
+        )
+
+    captured: List[Dict[str, Any]] = []
+    aborted = False
+    abort_reason: Optional[str] = None
+    latest_shots_used = shots_used
+
+    _ACTIVE_VISION_BUSY_SESSION = session_id
+    try:
+        for spec in parsed_specs:
+            if getattr(hub.rig, "_stop_requested", False):
+                aborted = True
+                abort_reason = "emergency_stop"
+                break
+            shot_res = await _run_single_capture(
+                session_id,
+                spec,
+                shot_limit=shot_limit,
+                reset_on_exit=False,
+            )
+            captured.append(shot_res)
+            latest_shots_used = int(shot_res.get("shots_used", latest_shots_used))
+    finally:
+        await _reset_optics_and_lighting(session_id)
+        _ACTIVE_VISION_BUSY_SESSION = None
+
+    return {
+        "ok": not aborted,
+        "session_id": session_id,
+        "purpose": "mesh_nbv",
+        "requested_views": len(parsed_specs),
+        "captured_count": len(captured),
+        "captured": captured,
+        "aborted": aborted,
+        "abort_reason": abort_reason,
+        "shots_used": latest_shots_used,
+        "shots_remaining": max(0, shot_limit - latest_shots_used),
+    }
