@@ -7,26 +7,34 @@ description: Master end-to-end orchestrator for turning raw 3D scans, reference 
 
 References: intake `references/intake-interview-checklist.md`, spec schema `references/part-spec.md`, replica & engineering rules `references/vintage-plastic-replicas.md`, stage gates `references/pipeline-stages.md`.
 
-All tools: `./bin/meshkit list` (54 `meshkit` tools; identical in `meshkit` MCP). Gate tools taking `--run-dir` record their own SHA-256 file evidence and verdict in the ledger; typed claims cannot override tool results.
+All tools: `./bin/meshkit list` (57 `meshkit` tools; identical in `meshkit` MCP). Gate tools taking `--run-dir` record their own SHA-256 file evidence and verdict in the ledger; typed claims cannot override tool results.
+
+## Photo-First Trust Hierarchy (Non-Negotiable)
+- **Photos = primary truth** for **surface class** (flat planar vs. ruled vs. curved), **crease sharpness**, **topology**, and **small features** (twin-bar bridges, ribs, bosses, clips, slots). Keep `work/photos_sheet.png` for initial triage, and save **4–6 full-res orthogonal & 3/4 key views** in `work/key_photos/` for detail inspection and calibrated reprojection.
+- **Scan mesh = 1:1 mm metric truth** for **global dimensions**, **3D hole centers**, and **axes**.
+- **Confidence-gated deviation:** Run `./bin/meshkit scan_confidence` and **NEVER chase `< 1 mm` scan deviation** in dark, glossy, deep concave interior, occluded, or putty/fixture-contaminated zones.
 
 ## Runbook
-1. **Prep & triage first (zero modeling):**
-   - Uploaded/inbox part folder: `./bin/meshkit inbox_prepare <part_dir>` (sorts scans + `.mtl`/textures, converts standalone `.usdz`, deduplicates `.heic`/`.jpg` photos, parses `notes.txt`, runs `scan_triage`, and writes `work/photos_sheet.png`) + `./bin/meshkit print_log`.
-   - Ad-hoc files: `./bin/meshkit scan_triage <scan>`, `./bin/meshkit photo_sheet <photos...> --out-png work/photos_sheet.png`, `./bin/meshkit print_log`.
+1. **Prep, primitive decomposition & confidence masking first (zero modeling):**
+   - Uploaded/inbox part folder: `./bin/meshkit inbox_prepare <part_dir>` (sorts scans + `.mtl`/textures, converts standalone `.usdz`, deduplicates `.heic`/`.jpg` photos, parses `notes.txt`, runs `scan_triage`, writes `work/photos_sheet.png`, and stages full-res key views in `work/key_photos/`) + `./bin/meshkit print_log`.
+   - Ad-hoc files: `./bin/meshkit scan_triage <scan>`, `./bin/meshkit photo_sheet <photos...> --out-png work/photos_sheet.png` (+ copy 4–6 full-res orthogonal/3/4 views to `work/key_photos/`), `./bin/meshkit print_log`.
    - Multiple scans (e.g. top + underside): clean each with `scan_clean` and register onto one shared frame with `scan_align_icp`.
+   - **Decompose & mask BEFORE slicing:** Run `./bin/meshkit scan_primitives <scan>` (RANSAC planes, cylinders, cones, symmetry plane, sharp normal-discontinuity ridges & intersections) and `./bin/meshkit scan_confidence <scan>` (platter contact, colored putty/fixture blobs, occluded dark concave interiors) BEFORE placing targeted `cross_sections` (no mandatory 5–10 mm dense slicing across prismatic parts).
 2. **Low-touch intake & `spec.json` (`references/part-spec.md`):**
    - Confirm `scale.status = "confirmed"` from **any** measurement in `notes.txt`, a caliper/ruler/tape photo (`photo_measure`), or known standard hardware (measure `scan_mm` in 3D between contact points, never a 2D axis projection).
    - For `"you decide"` or blank non-critical fields, pick safe defaults and record them — **do not ask**.
-   - Initialize: `./bin/meshkit ledger_init runs/<part> --part-name "<part>" --source-files <scan> --spec-path spec.json --builder <you>`.
+   - Initialize: `./bin/meshkit ledger_init runs/<part> --part-name "<part>" --source-files <scan> --spec-path spec.json --builder <you>` (use `prefix` in `spec.json`, never `output_prefix`).
    - If `ask_user_before_building` is empty, proceed straight through to finished deliverables without pausing. Otherwise ask **one** short numbered list (defaults in brackets). For Left/Right pairs sold as separate SKUs, use one parameterized build script (`--side left|right`) and one `spec_<side>.json` + `runs/<part>_<side>` per SKU.
-3. **Build & verify geometric fidelity:**
+3. **Build (primitive B-Rep default) & close design intent via `photo_reproject`:**
+   - Default to **feature-based primitive B-Rep** (parametric primitives + 2-profile ruled/faceted lofts + Boolean plane cuts + selective edge fillets + native `solid.shell`), reserving `mesh.section_stack` → `surface.loft` strictly for organic freeform zones without planar facets.
    - Write a deterministic build script producing `<prefix>.3mf` (plus `.sc`/`.step` when using SolidCraft `sc_run`). Wrap heavy custom scripts in `tools/meshkit/scripts/rss_watchdog.py --limit-gb 8 --exclusive -- ...`.
-   - For replicas, check outer-surface accuracy before `finish` (`deviation_audit`, `render_compare`, `photo_compare`), excluding non-part hardware and restoring broken features.
-4. **Finish (1 command per SKU):**
+   - **Primary Visual Gate before `finish`:** Run **`./bin/meshkit photo_reproject`** (CAD silhouette + `>28°` crease wireframe over calibrated `work/key_photos/` + 2D silhouette IoU & contour px error) alongside confidence-masked `deviation_audit` and `render_compare`/`photo_compare`, excluding non-part hardware and restoring broken features.
+   - **Streamlined compliance:** Defer full multi-agent ledger/review rounds until `photo_reproject` + the primitive feature checklist visually close!
+4. **Finish (fast final gate — 1 command per SKU):**
    `./bin/meshkit finish runs/<part> --spec-path spec.json --builder <you> --ops "what changed"` builds, gates (`qa_preflight`, `qa_fit`), fences (`support_fence`), simplifies (`_light` + `<=100k`-tri `preview.stl`), exports STEP, slices (`bambu_slice` + `--bare` weight slice), renders sheets/studio/white-bg shop previews, generates `product info.txt` + `cost.json`, and logs the iteration. Stops at the first blocker; skips unchanged steps by hash.
 5. **Iterate cleanly:** If `escalate_fresh_rebuild` triggers (`stacked_depth >= 3` or `consecutive_qa_failures >= 2`), stop patching derived meshes and rebuild from clean sources.
-6. **Independent review (mandatory):**
-   `./bin/meshkit review_packet runs/<part> <out_dir> --out-json runs/<part>/review.json --out-md runs/<part>/review.md`, then delegate to a **fresh** reviewer (never a builder of this run) who inspects the renders/metrics and records `./bin/meshkit review_record runs/<part>/review.json --reviewer <name> --verdict pass|changes --findings-json '[...]'`. Any later file or spec edit voids the review. After 3 rounds without `pass`, report to the user.
+6. **Independent review (after design closure — photo-intent first):**
+   Run `./bin/meshkit review_packet runs/<part> <out_dir> --out-json runs/<part>/review.json --out-md runs/<part>/review.md` **only after** `photo_reproject` + primitive feature checklist visually close, then delegate to a **fresh** reviewer (never a builder of this run). **Reviewer priority:** judge **design-intent match against calibrated photos (`photo_reproject` + `work/key_photos/`) first** (surface class, crease sharpness, feature topology) before checking watertightness and confidence-masked scan deviation, then record `./bin/meshkit review_record runs/<part>/review.json --reviewer <name> --verdict pass|changes --findings-json '[...]'`. Any later file or spec edit voids the review. After 3 rounds without `pass`, report to the user.
 7. **Bundle gate, store staging & handoff:**
    - `./bin/meshkit verify_bundle <out_dir> --run-dir runs/<part>` must pass.
    - When a product/storefront bundle is requested (`product_info` deliverable), stage via `./bin/meshkit shop_stage <out_dir> --run-dir runs/<part>` (copies `info.txt`, white-bg previews, and web-safe `preview.stl`) or hand off to an OrbitScan Storefront Extension.
