@@ -799,3 +799,225 @@ def render_scan_photo_sheet(selected: Sequence[Dict[str, Any]], out_png: Path) -
 
 
 build_scan_photo_sheet = render_scan_photo_sheet
+
+
+def _key_view_unit_dir(photo: Dict[str, Any]) -> Optional[np.ndarray]:
+    """Compute a unit camera direction vector for key-view diversity selection."""
+    az = _finite(photo.get("azimuth_deg"))
+    el = _finite(photo.get("elevation_deg"))
+    if az is not None and el is not None:
+        az_r = math.radians(az)
+        el_r = math.radians(max(-89.0, min(89.0, el)))
+        return np.array(
+            [math.cos(el_r) * math.sin(az_r), -math.cos(el_r) * math.cos(az_r), math.sin(el_r)],
+            dtype=np.float64,
+        )
+    face_raw = str(photo.get("canonical_face") or photo.get("view_bucket") or "").strip().lower()
+    if not face_raw or face_raw in ("unknown", "handheld"):
+        return None
+    band_raw = str(photo.get("height_band") or "").strip().lower()
+    el_deg = el if el is not None else (60.0 if band_raw == "high" else 15.0 if band_raw == "low" else 30.0)
+    el_r = math.radians(max(-89.0, min(89.0, el_deg)))
+    if "top" in face_raw:
+        return np.array([0.0, -0.15, 0.9887], dtype=np.float64)
+    if "bottom" in face_raw or "underside" in face_raw:
+        return np.array([0.0, -0.15, -0.9887], dtype=np.float64)
+    face_az: Optional[float] = None
+    if "front-right" in face_raw:
+        face_az = 45.0
+    elif "back-right" in face_raw:
+        face_az = 135.0
+    elif "back-left" in face_raw:
+        face_az = 225.0
+    elif "front-left" in face_raw:
+        face_az = 315.0
+    elif "front" in face_raw:
+        face_az = 0.0
+    elif "right" in face_raw:
+        face_az = 90.0
+    elif "back" in face_raw or "rear" in face_raw:
+        face_az = 180.0
+    elif "left" in face_raw:
+        face_az = 270.0
+    if face_az is None:
+        return None
+    az_r = math.radians(face_az)
+    return np.array(
+        [math.cos(el_r) * math.sin(az_r), -math.cos(el_r) * math.cos(az_r), math.sin(el_r)],
+        dtype=np.float64,
+    )
+
+
+def _select_distinct_key_views(candidates: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Pick up to `limit` most distinct orthogonal / 3/4 views (Front, Side, Rear-3/4, Top/High, Low/Underside, Side-2)."""
+    if len(candidates) <= limit:
+        return list(candidates)
+
+    directed: List[Tuple[int, Dict[str, Any], np.ndarray]] = []
+    undirected: List[Tuple[int, Dict[str, Any]]] = []
+    for idx, photo in enumerate(candidates):
+        d = _key_view_unit_dir(photo)
+        if d is not None:
+            directed.append((idx, photo, d))
+        else:
+            undirected.append((idx, photo))
+
+    if len(directed) < min(2, limit):
+        picks = sorted({int(round(i)) for i in np.linspace(0, len(candidates) - 1, limit)})
+        return [candidates[i] for i in picks[:limit]]
+
+    def _unit(az_deg: float, el_deg: float) -> np.ndarray:
+        az_r, el_r = math.radians(az_deg), math.radians(el_deg)
+        return np.array(
+            [math.cos(el_r) * math.sin(az_r), -math.cos(el_r) * math.cos(az_r), math.sin(el_r)],
+            dtype=np.float64,
+        )
+
+    # Canonical target directions: Front, Side (+X), Rear-3/4, Top/High, Low/Underside, Opposite Side (-X)
+    targets = (
+        ("front", _unit(0.0, 20.0)),
+        ("side", _unit(90.0, 22.0)),
+        ("rear_3q", _unit(215.0, 28.0)),
+        ("top_high", _unit(0.0, 75.0)),
+        ("low_under", _unit(30.0, -10.0)),
+        ("side_opp", _unit(270.0, 25.0)),
+    )
+
+    chosen_ids: set[int] = set()
+    chosen_entries: List[Tuple[int, Dict[str, Any], np.ndarray]] = []
+    min_sep_cos = math.cos(math.radians(18.0))
+
+    for slot_name, target_dir in targets:
+        if len(chosen_entries) >= limit:
+            break
+        best_cand: Optional[Tuple[int, Dict[str, Any], np.ndarray]] = None
+        best_score = -1e9
+        for item in directed:
+            idx, photo, d = item
+            if idx in chosen_ids:
+                continue
+            if chosen_entries and max(float(np.dot(d, c_dir)) for _, _, c_dir in chosen_entries) > min_sep_cos:
+                continue
+            align = float(np.dot(d, target_dir))
+            if slot_name == "top_high":
+                # Strongly reward highest elevation / Top views
+                align = 0.7 * float(d[2]) + 0.3 * align
+            elif slot_name == "low_under":
+                # Strongly reward lowest elevation / Underside views
+                align = 0.7 * (-float(d[2])) + 0.3 * align
+            elif align < 0.35:
+                continue
+            q_bonus = (float(_finite(photo.get("quality_score")) or 50.0) / 100.0) * 0.08
+            score = align + q_bonus
+            if score > best_score:
+                best_score = score
+                best_cand = item
+        if best_cand is not None:
+            chosen_ids.add(best_cand[0])
+            chosen_entries.append(best_cand)
+
+    # Fill any remaining slots with farthest-point angular diversity across remaining directed views
+    while len(chosen_entries) < limit:
+        remaining = [item for item in directed if item[0] not in chosen_ids]
+        if not remaining:
+            break
+        if not chosen_entries:
+            best_item = max(remaining, key=lambda it: float(_finite(it[1].get("quality_score")) or 0.0))
+        else:
+            chosen_dirs = np.array([c_dir for _, _, c_dir in chosen_entries], dtype=np.float64)
+
+            def _angular_gain(it: Tuple[int, Dict[str, Any], np.ndarray], dirs: np.ndarray = chosen_dirs) -> float:
+                nearest_rad = math.acos(float(np.clip(np.max(dirs @ it[2]), -1.0, 1.0)))
+                q_factor = 0.65 + (float(_finite(it[1].get("quality_score")) or 50.0) / 300.0)
+                return nearest_rad * q_factor
+
+            best_item = max(remaining, key=_angular_gain)
+        chosen_ids.add(best_item[0])
+        chosen_entries.append(best_item)
+
+    result = [photo for _, photo, _ in chosen_entries]
+    if len(result) < limit and undirected:
+        need = limit - len(result)
+        picks = sorted({int(round(i)) for i in np.linspace(0, len(undirected) - 1, min(need, len(undirected)))})
+        result.extend(undirected[i][1] for i in picks[:need])
+    return result[:limit]
+
+
+def export_key_scan_photos(
+    selected: Sequence[Dict[str, Any]],
+    out_dir: Path,
+    *,
+    max_views: int = 6,
+    max_dim: int = 1600,
+) -> List[Dict[str, Any]]:
+    """Export 4-6 distinct full-resolution metadata-stripped key scan photos (`key_view_01.jpg`..`key_view_06.jpg`).
+
+    Picks the most distinct orthogonal and 3/4 views (Front, Side, Rear-3/4, Top/High, Low/Underside),
+    decodes upright EXIF-oriented RGB via `load_image_rgb_and_exif(..., max_decode_dim=max_dim)`, and
+    re-encodes clean metadata-stripped JPEGs inside `out_dir` with pre-resolve symlink + containment guards.
+    """
+    if not selected:
+        return []
+    limit = max(1, min(6, int(max_views)))
+    eff_max_dim = max(256, min(4096, int(max_dim)))
+
+    out_dir_p = Path(out_dir)
+    if out_dir_p.is_symlink() or out_dir_p.parent.is_symlink():
+        raise ValueError("Refusing to export key scan photos through a symlinked directory")
+    out_dir_p.mkdir(parents=True, exist_ok=True)
+    safe_out_dir = out_dir_p.resolve()
+
+    valid_candidates: List[Dict[str, Any]] = []
+    for item in selected:
+        if not isinstance(item, dict):
+            continue
+        raw_src = item.get("path")
+        if not raw_src:
+            continue
+        src_path = Path(raw_src)
+        if src_path.is_symlink() or not src_path.is_file():
+            continue
+        valid_candidates.append(item)
+
+    if not valid_candidates:
+        return []
+
+    chosen = _select_distinct_key_views(valid_candidates, limit)
+    exported: List[Dict[str, Any]] = []
+    for photo in chosen:
+        src_path = Path(photo["path"])
+        if src_path.is_symlink() or not src_path.is_file():
+            continue
+        try:
+            rgb, _ = load_image_rgb_and_exif(src_path, max_decode_dim=eff_max_dim)
+        except Exception:
+            continue
+
+        out_idx = len(exported) + 1
+        fname = f"key_view_{out_idx:02d}.jpg"
+        raw_dst = out_dir_p / fname
+        if raw_dst.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlinked key scan photo '{fname}'")
+        safe_dst = ensure_within_dir(safe_out_dir, raw_dst)
+
+        img = Image.fromarray(rgb)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        if max(img.size) > eff_max_dim:
+            img.thumbnail((eff_max_dim, eff_max_dim), Image.Resampling.LANCZOS)
+        # Fresh RGB PIL image saved without exif= strips GPS/camera EXIF metadata completely.
+        img.save(safe_dst, format="JPEG", quality=92, optimize=True)
+
+        exported.append({
+            "index": out_idx,
+            "label": str(photo.get("label") or f"#{out_idx}"),
+            "canonical_face": photo.get("canonical_face"),
+            "elevation_deg": photo.get("elevation_deg"),
+            "azimuth_deg": photo.get("azimuth_deg"),
+            "path": str(safe_dst),
+            "filename": fname,
+            "source_path": str(src_path),
+            "px_per_mm": photo.get("px_per_mm"),
+        })
+
+    return exported
