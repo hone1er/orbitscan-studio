@@ -3234,6 +3234,10 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const chkNbv = document.getElementById("chkAutopilotNbv");
       const selNbvViews = document.getElementById("autopilotNbvViews");
       const nbvHint = document.getElementById("autopilotNbvHint");
+      const rigArmBox = document.getElementById("autopilotRigArmBox");
+      const rigArmBadge = document.getElementById("autopilotRigArmBadge");
+      const rigArmHint = document.getElementById("autopilotRigArmHint");
+      const btnOpenSettings = document.getElementById("btnAutopilotOpenSettings");
       const btnArm = document.getElementById("btnAutopilotArmRig");
       const chkClean = document.getElementById("chkAutopilotClean");
       const chkCad = document.getElementById("chkAutopilotCad");
@@ -3244,11 +3248,29 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
 
       const ap = s.auto_pipeline || {};
       const enabled = Boolean(ap.enabled);
+      const needsRigArm = Boolean(ap.ai_nbv_infill || ap.auto_cad);
+      const avEnabled = Boolean(activeVisionStatus?.control_enabled);
+      const avArmed = Boolean(activeVisionStatus?.session_armed || s.active_vision_armed);
+
       chkEn.checked = enabled;
       if (optsBox) optsBox.hidden = !enabled;
       if (badge) {
-        badge.className = `badge ${enabled ? "b-pass" : "b-muted"}`;
-        badge.textContent = enabled ? "Armed" : "Off";
+        if (!enabled) {
+          badge.className = "badge b-muted";
+          badge.textContent = "Off";
+        } else if (needsRigArm && !avEnabled) {
+          badge.className = "badge b-a";
+          badge.textContent = "Needs Settings";
+        } else if (needsRigArm && !avArmed) {
+          badge.className = "badge b-a";
+          badge.textContent = "Arm Rig Needed";
+        } else if (avArmed) {
+          badge.className = "badge b-pass";
+          badge.textContent = "On · Rig Armed";
+        } else {
+          badge.className = "badge b-pass";
+          badge.textContent = "On";
+        }
       }
       if (chkNbv) chkNbv.checked = Boolean(ap.ai_nbv_infill);
       if (selNbvViews && ap.nbv_max_views) selNbvViews.value = String(ap.nbv_max_views);
@@ -3256,21 +3278,50 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (chkCad) chkCad.checked = Boolean(ap.auto_cad);
       if (chkQuiet) chkQuiet.checked = Boolean(ap.quiet_until_final);
 
-      const avEnabled = Boolean(activeVisionStatus?.control_enabled);
-      const avArmed = Boolean(activeVisionStatus?.session_armed || s.active_vision_armed);
       if (nbvHint) {
         if (!ap.ai_nbv_infill) {
           nbvHint.textContent = "";
+          nbvHint.hidden = true;
         } else if (!avEnabled) {
-          nbvHint.textContent = "Enable AI Rig Control in CAD Settings first.";
+          nbvHint.hidden = false;
+          nbvHint.textContent = "Enable AI Rig Control in CAD Settings first so NBV infill can run.";
         } else if (!avArmed) {
-          nbvHint.textContent = "Session not armed for AI rig motion yet.";
+          nbvHint.hidden = false;
+          nbvHint.textContent = "Arm the rig below before pressing Start so NBV infill isn't skipped.";
         } else {
-          nbvHint.textContent = "AI Active Vision ready & armed.";
+          nbvHint.hidden = false;
+          nbvHint.textContent = "AI Active Vision NBV infill ready.";
         }
       }
-      if (btnArm) {
-        btnArm.hidden = !(enabled && ap.ai_nbv_infill && avEnabled && !avArmed);
+      if (rigArmBox) {
+        rigArmBox.hidden = !(enabled && needsRigArm);
+      }
+      if (rigArmBadge && rigArmHint && btnOpenSettings && btnArm) {
+        if (!avEnabled) {
+          rigArmBadge.className = "badge b-a";
+          rigArmBadge.textContent = "Settings Off";
+          rigArmHint.textContent = "AI Rig Control is off in CAD Settings — enable it so Autopilot can run AI infill & CAD close-ups.";
+          btnOpenSettings.hidden = false;
+          btnArm.hidden = true;
+        } else if (!avArmed) {
+          rigArmBadge.className = "badge b-a";
+          rigArmBadge.textContent = "Rig Unarmed";
+          rigArmHint.textContent = "Arm this project before scanning so AI can move the rig for mesh infill & CAD close-ups.";
+          btnOpenSettings.hidden = true;
+          btnArm.hidden = false;
+          btnArm.className = "sm emerald";
+          btnArm.textContent = "Arm AI Rig Control";
+        } else {
+          const used = Number.isFinite(Number(activeVisionStatus?.shots_used)) ? Number(activeVisionStatus.shots_used) : 0;
+          const max = Number.isFinite(Number(activeVisionStatus?.max_shots)) ? Number(activeVisionStatus.max_shots) : 12;
+          rigArmBadge.className = "badge b-pass";
+          rigArmBadge.textContent = "Rig Armed ✓";
+          rigArmHint.textContent = `AI rig control armed (${used}/${max} shots used).`;
+          btnOpenSettings.hidden = true;
+          btnArm.hidden = false;
+          btnArm.className = "sm ghost";
+          btnArm.textContent = "Disarm";
+        }
       }
       if (cadHint) {
         cadHint.hidden = !(enabled && ap.auto_cad);
@@ -3360,6 +3411,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         const updated = await res.json();
         currentSession = updated;
         renderAutopilotUI(updated);
+        if (payload.auto_pipeline.enabled && !activeVisionStatus) {
+          fetchActiveVisionStatus(currentSession.id);
+        }
       } catch (err) {
         if (err instanceof ProjectChanged) return;
         showToast("Autopilot settings not saved", String(err?.message || err), "error");
@@ -10835,6 +10889,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (!sid) {
         activeVisionStatus = null;
         renderActiveVisionBar(null);
+        if (currentSession) renderAutopilotUI(currentSession);
         return null;
       }
       try {
@@ -10844,6 +10899,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         if (currentSession?.id !== sid) return null;
         activeVisionStatus = data;
         renderActiveVisionBar(data);
+        renderAutopilotUI(currentSession);
         if (data.activity !== undefined) {
           if (data.activity) {
             applyActiveVisionActivity(data.activity);
@@ -12605,6 +12661,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
     });
     document.getElementById("btnAutopilotArmRig")?.addEventListener("click", (e) => toggleActiveVisionArm(e.currentTarget));
+    document.getElementById("btnAutopilotOpenSettings")?.addEventListener("click", () => {
+      switchTab("cad-agent");
+      const dr = document.getElementById("cadConnectorsDrawer");
+      if (dr) { dr.dataset.userToggled = "1"; dr.open = true; }
+      const card = document.getElementById("cadAiRigConsentCard");
+      if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
     document.getElementById("btnAutopilotOpenCad")?.addEventListener("click", async (e) => {
       const jid = e.currentTarget?.dataset?.jobId || "";
       switchTab("cad-agent");

@@ -115,6 +115,7 @@ from backend.cad_agent.prompts import (
     _build_resume_handoff_prompt,
     _cad_max_attempts,
     _extract_code_block,
+    _format_active_vision_handoff_section,
     _format_cad_context_note_lines,
     _format_output_scale_section,
     _render_handoff_markdown,
@@ -595,6 +596,16 @@ def _read_session_active_vision_armed(sdir: Path) -> bool:
             return False
         data = json.loads(safe_meta.read_text(encoding="utf-8"))
         return isinstance(data, dict) and data.get("active_vision_armed") is True
+    except Exception:
+        return False
+
+
+def _is_active_vision_enabled() -> bool:
+    """Return True when global AI Rig Control consent/env is active."""
+    try:
+        from backend import active_vision_routes
+
+        return bool(active_vision_routes.is_ai_rig_control_enabled())
     except Exception:
         return False
 
@@ -3565,6 +3576,12 @@ async def _run_cad_agent_job(
                 f"4. Streamlined Final Closure: Run './bin/meshkit qa_preflight' and './bin/orbitscan-mcp --cli compare_cad_to_scan'. "
                 f"{review_step}\n"
             )
+            av_section = _format_active_vision_handoff_section(
+                scan_id,
+                job_dir,
+                enabled=_is_active_vision_enabled(),
+                armed=_read_session_active_vision_armed(sdir),
+            )
             return (
                 f"Execute OrbitScan Studio's generic Scan-to-CAD-to-Print pipeline on scan '{analysis['mesh_path']}' "
                 f"(session '{scan_id}', target material: {material or 'PETG'}, chosen CAD adapter: '{cad_adapter}')."
@@ -3574,6 +3591,7 @@ async def _run_cad_agent_job(
                 f"- Permitted Bash prefixes are ONLY: {adapter_cli_list}.\n"
                 f"- Run ONE direct command per Bash call with full paths. NEVER use `cd`, `ls`, pipes (`|`), command chaining (`&&`, `||`, `;`), or redirects — they are denied by the sandbox.\n"
                 f"- Use the Read, Write, Edit, Glob, and Grep tools for file inspection and editing.\n\n"
+                f"{av_section}"
                 f"Trust Hierarchy (MANDATORY):\n"
                 f"- Photos are primary truth for surface class (flat vs. curved), crease sharpness, topology, and small features (ribs, twin-bar bridges, bosses, recesses).\n"
                 f"- The scan mesh is metric 1:1 mm truth for global dimensions, 3D hole centers, and axes.\n"
@@ -4522,6 +4540,8 @@ async def _run_resumed_cad_agent_job(
             resume_notes=resume_notes,
             include_scan_photos=include_scan_photos,
             output_scale=float(job.get("output_scale") or 1.0),
+            active_vision_enabled=_is_active_vision_enabled(),
+            active_vision_armed=_read_session_active_vision_armed(sdir),
         )
         resume_num = int(job.get("resume_count") or 1)
         (job_dir / f"resume_prompt_{resume_num}.md").write_text(resume_prompt, encoding="utf-8")

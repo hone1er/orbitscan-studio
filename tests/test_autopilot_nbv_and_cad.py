@@ -869,3 +869,30 @@ def test_auto_scan_focus_phone_on_platter_wait_skip_and_preserve_manual(
     assert asyncio.run(server._focus_phone_on_platter(sid, state, _push, timeout_s=1.0, dry_run=True)) is None
     assert sent == []
 
+
+def test_autonomous_handoff_prompt_av_section_and_autopilot_arm_ui() -> None:
+    root = Path(__file__).resolve().parents[1]
+    runners_src = (root / "backend" / "cad_agent" / "runners.py").read_text(encoding="utf-8")
+    assert "_format_active_vision_handoff_section(" in runners_src
+    assert "_is_active_vision_enabled()" in runners_src
+    assert "active_vision_enabled=_is_active_vision_enabled()" in runners_src
+
+    index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        'id="autopilotRigArmBox"',
+        'id="autopilotRigArmBadge"',
+        'id="autopilotRigArmHint"',
+        'id="btnAutopilotOpenSettings"',
+        'id="btnAutopilotArmRig"',
+    ):
+        assert marker in index_html
+
+    app_js = (root / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "renderAutopilotUI(currentSession);" in app_js
+    assert '"Arm Rig Needed"' in app_js
+    assert '"On · Rig Armed"' in app_js
+    assert 'getElementById("btnAutopilotOpenSettings")?.addEventListener' in app_js
+    fn_start = app_js.index("function renderAutopilotUI(")
+    fn_end = app_js.index("async function persistAutopilotSettings(")
+    assert "innerHTML" not in app_js[fn_start:fn_end]
+

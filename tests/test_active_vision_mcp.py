@@ -805,3 +805,109 @@ def test_active_vision_bounds_parity_with_av2_server(
     tools_md = (Path(__file__).resolve().parent.parent / "skills/mesh-to-cad/TOOLS.md").read_text(encoding="utf-8")
     assert "scans/<session_id>/cad_job/active_closeups/" in tools_md
     assert "scans/<session_id>/active_vision/" not in tools_md
+
+
+def test_dotenv_token_fallback_symlink_refusal_and_scrubbing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'export ORBITSCAN_API_TOKEN="secret-loopback-tok-99"\n'
+        "ORBITSCAN_STUDIO_URL=http://127.0.0.1:8443 # local\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.delenv("ORBITSCAN_STUDIO_URL", raising=False)
+
+    assert mcp_mesh_tools._read_repo_dotenv_key("ORBITSCAN_API_TOKEN", env_path=env_file) == "secret-loopback-tok-99"
+    assert mcp_mesh_tools._read_repo_dotenv_key("ORBITSCAN_STUDIO_URL", env_path=env_file) == "http://127.0.0.1:8443"
+    # Never mutates os.environ
+    assert "ORBITSCAN_API_TOKEN" not in os.environ
+    assert "ORBITSCAN_STUDIO_URL" not in os.environ
+
+    # Symlinked .env must be refused
+    sym_env = tmp_path / "sym.env"
+    sym_env.symlink_to(env_file)
+    assert mcp_mesh_tools._read_repo_dotenv_key("ORBITSCAN_API_TOKEN", env_path=sym_env) == ""
+
+    # Under pytest with env_path=None, auto-load is skipped cleanly
+    assert mcp_mesh_tools._read_repo_dotenv_key("ORBITSCAN_API_TOKEN") == ""
+
+    # _active_vision_http_request falls back to _read_repo_dotenv_key and scrubs token on error
+    seen_headers: Dict[str, str] = {}
+
+    class _ErrOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 0.0) -> Any:
+            seen_headers.update({k.lower(): v for k, v in req.header_items()})
+            raise urllib.error.HTTPError(
+                req.full_url,
+                401,
+                "Unauthorized",
+                {},  # type: ignore[arg-type]
+                io.BytesIO(b'{"detail":"bad token secret-loopback-tok-99"}'),
+            )
+
+    monkeypatch.setattr(
+        mcp_mesh_tools,
+        "_read_repo_dotenv_key",
+        lambda k, **_kw: "secret-loopback-tok-99" if k == "ORBITSCAN_API_TOKEN" else "",
+    )
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_h: _ErrOpener())
+    res = mcp_mesh_tools.active_vision_status("scan_env_01")
+    assert seen_headers.get("x-orbitscan-token") == "secret-loopback-tok-99"
+    assert res["ok"] is False
+    assert "secret-loopback-tok-99" not in json.dumps(res)
+    assert "[REDACTED]" in res["error"]
+
+
+def test_active_vision_handoff_section_and_resume_prompt(tmp_path: Path) -> None:
+    job_dir = tmp_path / "scans" / "scan_av_p1" / "cad_job" / "cad_01"
+    job_dir.mkdir(parents=True)
+
+    assert prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=False, armed=True) == ""
+    assert prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=True, armed=False) == ""
+    assert prompts._format_active_vision_handoff_section("../bad", job_dir, enabled=True, armed=True) == ""
+
+    sec = prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=True, armed=True)
+    assert "./bin/orbitscan-mcp --cli active_vision_status" in sec
+    assert "./bin/orbitscan-mcp --cli capture_active_closeup" in sec
+    assert "./bin/orbitscan-mcp --cli overlay_cad_on_closeup" in sec
+    assert '"purpose": "cad_inspect"' in sec
+
+    p_unarmed = prompts._build_resume_handoff_prompt(
+        scan_id="scan_av_p1",
+        mesh_rel="scans/scan_av_p1/output/calibrated_part_mm.stl",
+        job_dir=job_dir,
+        out_dir=tmp_path / "scans" / "scan_av_p1" / "output",
+        part_name="Bracket",
+        material="PETG",
+        cad_adapter="solidcraft",
+        prev_provider="t3_code",
+        prev_model="m1",
+        checkpoint={},
+        require_review=False,
+        active_vision_enabled=True,
+        active_vision_armed=False,
+    )
+    assert "ACTIVE VISION RIG CONTROL" not in p_unarmed
+
+    p_armed = prompts._build_resume_handoff_prompt(
+        scan_id="scan_av_p1",
+        mesh_rel="scans/scan_av_p1/output/calibrated_part_mm.stl",
+        job_dir=job_dir,
+        out_dir=tmp_path / "scans" / "scan_av_p1" / "output",
+        part_name="Bracket",
+        material="PETG",
+        cad_adapter="solidcraft",
+        prev_provider="t3_code",
+        prev_model="m1",
+        checkpoint={},
+        require_review=False,
+        active_vision_enabled=True,
+        active_vision_armed=True,
+    )
+    assert "ACTIVE VISION RIG CONTROL (ARMED FOR THIS SESSION)" in p_armed
+    assert "./bin/orbitscan-mcp --cli capture_active_closeup" in p_armed

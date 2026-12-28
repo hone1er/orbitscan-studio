@@ -2706,13 +2706,74 @@ def _validate_active_vision_session_id(session_id: Any) -> str:
     return session_id
 
 
+_DOTENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DOTENV_MAX_BYTES = 256 * 1024
+
+
+def _read_repo_dotenv_key(key: str, *, env_path: Optional[Path] = None) -> str:
+    """Silently read one key from the repo `.env` strictly in memory (never mutates `os.environ`).
+
+    When `env_path` is omitted, skips auto-loading under pytest so unit tests are
+    never polluted by a developer's local `.env` file.
+    """
+    if not _DOTENV_KEY_RE.match(key):
+        return ""
+    if env_path is None:
+        if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+            return ""
+        target = Path(__file__).resolve().parent.parent / ".env"
+    else:
+        target = Path(env_path)
+    try:
+        if target.is_symlink():
+            return ""
+        parent = target.parent
+        if parent != target and str(parent) not in ("/tmp", "/var") and parent.is_symlink():
+            return ""
+        if not target.is_file() or target.stat().st_size > _DOTENV_MAX_BYTES:
+            return ""
+        raw_text = target.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") and len(line) > 7:
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        k, raw_val = line.split("=", 1)
+        if k.strip() != key:
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            quote = val[0]
+            inner = val[1:-1]
+            if quote == '"':
+                inner = (
+                    inner.replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace('\\"', '"')
+                    .replace("\\\\", "\\")
+                )
+            val = inner
+        elif " #" in val:
+            val = val.split(" #", 1)[0].strip()
+        return val.strip()
+    return ""
+
+
 def _validate_loopback_studio_url(raw_url: Optional[str] = None) -> Tuple[str, str]:
     """Validate OrbitScan Studio base URL is strictly loopback http(s) with zero SSRF vectors.
 
     Returns ``(clean_base_url, scheme)``.
     """
     if raw_url is None:
-        url = os.environ.get("ORBITSCAN_STUDIO_URL", "https://127.0.0.1:8443").strip()
+        url = os.environ.get("ORBITSCAN_STUDIO_URL", "").strip()
+        if not url:
+            url = _read_repo_dotenv_key("ORBITSCAN_STUDIO_URL")
         if not url:
             url = "https://127.0.0.1:8443"
     else:
@@ -2786,7 +2847,7 @@ def _active_vision_http_request(
         headers["Content-Type"] = "application/json"
         body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
-    token = os.environ.get("ORBITSCAN_API_TOKEN", "").strip()
+    token = os.environ.get("ORBITSCAN_API_TOKEN", "").strip() or _read_repo_dotenv_key("ORBITSCAN_API_TOKEN")
     if token:
         headers["X-OrbitScan-Token"] = token
 

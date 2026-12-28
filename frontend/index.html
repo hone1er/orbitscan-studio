@@ -2375,9 +2375,16 @@
                       <option value="12">12 shots</option>
                     </select>
                   </div>
-                  <div class="row-auto" style="justify-content:space-between;gap:6px;flex-wrap:wrap;">
-                    <span id="autopilotNbvHint" style="font-size:10.5px;color:var(--muted);flex:1;"></span>
-                    <button type="button" id="btnAutopilotArmRig" class="sm ghost" style="padding:2px 8px;font-size:10.5px;" hidden>Arm Rig</button>
+                  <div id="autopilotNbvHint" style="font-size:10.5px;color:var(--muted);line-height:1.35;"></div>
+                  <div id="autopilotRigArmBox" style="display:flex;flex-direction:column;gap:5px;padding:7px 8px;border-radius:8px;border:1px solid var(--border);background:rgba(15,23,42,0.55);" hidden>
+                    <div class="row-auto" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span id="autopilotRigArmBadge" class="badge b-a">Rig Unarmed</span>
+                      <div class="row-auto" style="gap:5px;">
+                        <button type="button" id="btnAutopilotOpenSettings" class="sm ghost" style="padding:2px 8px;font-size:10.5px;" hidden>Open Settings</button>
+                        <button type="button" id="btnAutopilotArmRig" class="sm emerald" style="padding:2px 9px;font-size:10.5px;" hidden>Arm AI Rig Control</button>
+                      </div>
+                    </div>
+                    <span id="autopilotRigArmHint" style="font-size:10.5px;color:var(--muted);line-height:1.35;"></span>
                   </div>
                   <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;margin:0;">
                     <input type="checkbox" id="chkAutopilotClean" checked style="width:auto;" />
