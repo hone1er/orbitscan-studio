@@ -167,6 +167,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("GET", "/api/sessions/{session_id}/active-vision/status", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/plan-nbv", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/artifacts/{filename}", TIER_PAIRED_DEVICE),
+    RoutePolicy("GET", "/api/sessions/{session_id}/export-zip", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/live-mesh", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/viewport-mesh/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/auto-scan/cleanup", TIER_PAIRED_DEVICE),

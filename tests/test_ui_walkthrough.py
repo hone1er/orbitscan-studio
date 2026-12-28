@@ -1034,9 +1034,11 @@ def test_studio_shows_and_controls_the_iphone_light_and_zoom() -> None:
     assert "syncRemoteCamera(phone);" in _extract_js_function(app_js, "renderDevices")
     assert "formatPhoneBatteryState(phone);" in _extract_js_function(app_js, "renderDevices")
     assert "innerHTML" not in _extract_js_function(app_js, "renderDevices")
-    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"', 'id="btnRemoteFocusPlatter"', 'id="btnRemoteFocusAuto"', 'id="navPhoneBatteryPill"', 'id="phoneBatteryBadge"'):
+    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"', 'id="btnRemoteFocusPlatter"', 'id="btnRemoteFocusAuto"', 'id="navPhoneBatteryPill"', 'id="phoneBatteryBadge"', 'id="btnDownloadProjectZip"'):
         tag = re.search(rf"<[^>]*{element}[^>]*>", html)
         assert tag and tag.group(0).endswith(" hidden>")
+    assert 'id="dlProjectZip"' in html
+    assert "/export-zip" in app_js
     assert ".seg-group[hidden] { display: none; }" in html
     assert "innerHTML" not in _extract_js_function(app_js, "renderRemoteCamera")
 

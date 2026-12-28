@@ -3021,6 +3021,18 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
 
       document.getElementById("activeSessionTitle").textContent = s.name;
       document.getElementById("navProjectName").textContent = s.name;
+      const btnProjectZip = document.getElementById("btnDownloadProjectZip");
+      if (btnProjectZip) {
+        const hasExportable = Boolean(
+          (Array.isArray(s.frames) && s.frames.length > 0)
+          || s.metrology?.outputs
+          || s.cad_cleanup?.download_url
+          || s.dual_pass_stitch?.download_url
+          || (s.reference_photo_count || 0) > 0
+        );
+        btnProjectZip.hidden = !hasExportable;
+        if (s.id) btnProjectZip.href = `/api/sessions/${encodeURIComponent(s.id)}/export-zip`;
+      }
       renderProjectSummaries();
       const isUncalibratedMesh = Boolean(s.metrology && s.metrology.calibrated === false);
       const framesForMode = s.frames || [];
@@ -3897,6 +3909,14 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         dlUsdz.style.display = "inline-flex";
       } else {
         dlUsdz.style.display = "none";
+      }
+      const zipUrl = `/api/sessions/${encodeURIComponent(sid)}/export-zip`;
+      const dlProjectZip = document.getElementById("dlProjectZip");
+      if (dlProjectZip) dlProjectZip.href = zipUrl;
+      const btnProjectZipHero = document.getElementById("btnDownloadProjectZip");
+      if (btnProjectZipHero) {
+        btnProjectZipHero.href = zipUrl;
+        btnProjectZipHero.hidden = false;
       }
       document.getElementById("viewerDimsHud").textContent = scan.label;
       lastMetrologyDims = scan.dims;

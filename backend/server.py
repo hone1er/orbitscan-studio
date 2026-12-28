@@ -35,10 +35,12 @@ import shutil
 import socket
 import subprocess  # noqa: F401 - exposed for unit-test monkeypatching
 import sys
+import tempfile
 import threading
 import time
 import uuid
 import weakref
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set
@@ -48,6 +50,7 @@ import qrcode
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 from PIL import Image
 
 from backend.security import (
@@ -5580,6 +5583,180 @@ async def serve_artifact(
                 return resp
             return _safe_inline_artifact_response(cand, safe_name, inline=want_inline)
     raise HTTPException(status_code=404, detail="Artifact not found")
+
+
+_PROJECT_ZIP_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"})
+_PROJECT_ZIP_MESH_EXTS = frozenset({".stl", ".obj", ".mtl", ".3mf", ".ply", ".step", ".stp", ".usdz"})
+_PROJECT_ZIP_RAW_MESH_EXTS = frozenset({".stl", ".obj", ".ply", ".3mf"})
+_PROJECT_ZIP_STORED_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".3mf", ".usdz"})
+_PROJECT_ZIP_MAX_FILES = 2000
+_PROJECT_ZIP_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _unlink_temp_file_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _collect_safe_dir_files(
+    sdir: Path,
+    rel_parts: tuple[str, ...],
+    exts: frozenset[str],
+    *,
+    skip_prefixes: tuple[str, ...] = (),
+) -> List[Path]:
+    """Return sorted regular non-symlink files inside `sdir / rel_parts` matching `exts`."""
+    cur = sdir
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return []
+    if not cur.is_dir():
+        return []
+    try:
+        safe_dir = ensure_within_dir(sdir, cur)
+    except ValueError:
+        return []
+
+    out: List[Path] = []
+    for entry in sorted(safe_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_symlink() or entry.name.startswith("."):
+            continue
+        if skip_prefixes and any(entry.name.startswith(px) for px in skip_prefixes):
+            continue
+        if entry.suffix.lower() not in exts:
+            continue
+        try:
+            safe_file = ensure_within_dir(safe_dir, entry)
+        except ValueError:
+            continue
+        if not safe_file.is_symlink() and safe_file.is_file():
+            out.append(safe_file)
+    return out
+
+
+def _build_project_export_zip(
+    session_id: str,
+    data: Dict[str, Any],
+    *,
+    include_images: bool = True,
+    include_mesh: bool = True,
+) -> tuple[Path, str]:
+    """Build a bounded temporary ZIP archive containing a project's images and 3D meshes."""
+    if SCANS_DIR.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid scans directory")
+    if not session_id or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in session_id):
+        raise HTTPException(status_code=400, detail="Invalid session_id")
+    raw_sdir = SCANS_DIR / session_id
+    if raw_sdir.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid session directory")
+    sdir = _session_dir(session_id)
+
+    entries: List[tuple[str, Path, str]] = []
+    counts: Dict[str, int] = {"scan": 0, "closeups": 0, "reference": 0, "mesh": 0}
+    if include_images:
+        for p in _collect_safe_dir_files(sdir, ("frames",), _PROJECT_ZIP_IMAGE_EXTS):
+            entries.append((f"images/scan/{p.name}", p, "scan"))
+        for p in _collect_safe_dir_files(sdir, ("cad_job", "active_closeups"), _PROJECT_ZIP_IMAGE_EXTS):
+            entries.append((f"images/closeups/{p.name}", p, "closeups"))
+        for p in _collect_safe_dir_files(sdir, ("ref_photos",), _PROJECT_ZIP_IMAGE_EXTS):
+            entries.append((f"images/reference/{p.name}", p, "reference"))
+    if include_mesh:
+        mesh_files = _collect_safe_dir_files(
+            sdir,
+            ("output",),
+            _PROJECT_ZIP_MESH_EXTS,
+            skip_prefixes=("preview_viewport",),
+        )
+        if not mesh_files:
+            mesh_files = _collect_safe_dir_files(sdir, ("recon_raw",), _PROJECT_ZIP_RAW_MESH_EXTS)
+        for p in mesh_files:
+            entries.append((f"mesh/{p.name}", p, "mesh"))
+
+    if not entries:
+        raise HTTPException(
+            status_code=404,
+            detail="Project has no images or meshes to download yet.",
+        )
+    if len(entries) > _PROJECT_ZIP_MAX_FILES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Project exceeds maximum export file limit ({_PROJECT_ZIP_MAX_FILES}).",
+        )
+
+    total_bytes = 0
+    manifest_files: List[Dict[str, Any]] = []
+    for arcname, src, bucket in entries:
+        st = src.stat()
+        total_bytes += int(st.st_size)
+        if total_bytes > _PROJECT_ZIP_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Project exceeds maximum export size limit (2 GiB).",
+            )
+        counts[bucket] += 1
+        manifest_files.append({"path": arcname, "size_bytes": int(st.st_size)})
+
+    manifest = {
+        "session_id": session_id,
+        "project_name": str(data.get("name") or session_id),
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "counts": counts,
+        "files": manifest_files,
+    }
+
+    fd, tmp_name = tempfile.mkstemp(prefix="orbitscan_export_", suffix=".zip")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp_path, mode="w", allowZip64=True) as zf:
+            for arcname, src, _bucket in entries:
+                comp = (
+                    zipfile.ZIP_STORED
+                    if src.suffix.lower() in _PROJECT_ZIP_STORED_EXTS
+                    else zipfile.ZIP_DEFLATED
+                )
+                zf.write(src, arcname=arcname, compress_type=comp)
+            zf.writestr(
+                "manifest.json",
+                json.dumps(manifest, indent=2),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+    except Exception:
+        _unlink_temp_file_quietly(tmp_path)
+        raise
+
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(data.get("name") or "")).strip("._-")[:64] or session_id
+    return tmp_path, f"{slug}_project.zip"
+
+
+@app.get("/api/sessions/{session_id}/export-zip")
+async def export_project_zip(
+    session_id: str,
+    include_images: bool = Query(True),
+    include_mesh: bool = Query(True),
+) -> FileResponse:
+    """Download a ZIP archive containing all project images and reconstructed/CAD meshes."""
+    data = await asyncio.to_thread(_load_session, session_id)
+    tmp_path, download_name = await asyncio.to_thread(
+        _build_project_export_zip,
+        session_id,
+        data,
+        include_images=include_images,
+        include_mesh=include_mesh,
+    )
+    return FileResponse(
+        path=tmp_path,
+        media_type="application/zip",
+        filename=download_name,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(_unlink_temp_file_quietly, tmp_path),
+    )
 
 
 @app.get("/api/sessions/{session_id}/viewport-mesh/{filename}")

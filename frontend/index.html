@@ -2561,6 +2561,7 @@
               <button id="btnTestRigButtonHero" class="sm ghost" style="display:none;" aria-label="Test physical lazy Susan start button" title="Simulate pressing the physical GPIO 27 Start Button on the lazy Susan">Test Rig Button</button>
               <button id="btnImportA" class="ghost" aria-label="Import 48MP photos">+ Import 48MP Photos</button>
               <button id="btnImportMeshScan" class="ghost" aria-label="Import existing 3D scan mesh (.obj, .stl, .ply, .3mf)" title="Import an existing 3D scan (.obj / .stl / .ply / .3mf) directly into the Scan-to-CAD pipeline">📦 Import Mesh</button>
+              <a id="btnDownloadProjectZip" class="link-btn ghost" download title="Download a ZIP archive with all project images and 3D meshes" hidden>📦 Download ZIP</a>
               <input type="file" id="fileInputA" multiple accept="image/*,.heic,.heif" style="display:none;" />
               <input type="file" id="fileInputMesh" accept=".obj,.stl,.ply,.3mf" style="display:none;" />
             </div>
@@ -2884,6 +2885,7 @@
                 <a id="dlStl" class="link-btn" download>Download STL (mm)</a>
                 <a id="dlObj" class="link-btn" download>OBJ</a>
                 <a id="dlUsdz" class="link-btn" download style="display:none;">USDZ</a>
+                <a id="dlProjectZip" class="link-btn" download title="Download all project images and 3D meshes as one ZIP">Project ZIP</a>
               </div>
               <a id="orthoDebugLink" target="_blank" style="display:none;">
                 <img id="orthoDebugImg" style="width:100%;border-radius:8px;border:1px solid var(--border);" alt="Ortho Metrology Verification" />
