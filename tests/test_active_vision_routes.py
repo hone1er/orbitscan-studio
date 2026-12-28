@@ -1083,3 +1083,93 @@ def test_live_activity_broadcasts_ordering_status_and_jog_409_lock(
     monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", None)
     monkeypatch.setattr(av_routes, "_ACTIVE_VISION_ACTIVITY", None)
     assert client.get(f"/api/sessions/{sid}/active-vision/status").json()["activity"] is None
+
+
+def test_execute_nbv_clears_planning_activity_on_zero_views_and_pre_capture_exits(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sid, sdir = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
+    _arm_session(client, sid, max_shots=1, reset_counter=True)
+
+    # Seed a tiny mesh so _resolve_session_scan_mesh succeeds
+    import trimesh
+
+    out_dir = sdir / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    trimesh.creation.box((20, 20, 20)).export(out_dir / "calibrated_part_mm.stl")
+
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls)
+
+    # 1. 0-view NBV plan returns 200 and clears planning activity to None
+    monkeypatch.setattr(av_routes, "_invoke_plan_nbv", lambda **kwargs: {"views": []})
+    r0 = client.post(f"/api/sessions/{sid}/active-vision/execute-nbv", json={"max_views": 4})
+    assert r0.status_code == 200, r0.text
+    assert r0.json()["captured_count"] == 0
+    assert av_routes.get_active_vision_activity() is None
+    phases0 = [e["activity"] for e in ws_events if e.get("type") == "active_vision_update"]
+    assert [(a["phase"], a["active"]) for a in phases0] == [("planning", True), ("completed", False)]
+
+    # 2. Shot-budget exceeded (429) after planning clears planning activity to None
+    ws_events.clear()
+    monkeypatch.setattr(
+        av_routes,
+        "_invoke_plan_nbv",
+        lambda **kwargs: {
+            "views": [
+                {"turntable_deg": 0.0, "arm_deg": 30.0},
+                {"turntable_deg": 180.0, "arm_deg": 30.0},
+            ]
+        },
+    )
+    r429 = client.post(f"/api/sessions/{sid}/active-vision/execute-nbv", json={"max_views": 4})
+    assert r429.status_code == 429, r429.text
+    assert av_routes.get_active_vision_activity() is None
+    phases429 = [e["activity"] for e in ws_events if e.get("type") == "active_vision_update"]
+    assert [(a["phase"], a["active"]) for a in phases429] == [("planning", True), ("error", False)]
+
+    # 3. Post-plan disarm (403) clears planning activity to None
+    ws_events.clear()
+
+    def _plan_and_disarm(**kwargs):
+        meta_path = sdir / "session.json"
+        doc = json.loads(meta_path.read_text(encoding="utf-8"))
+        doc["active_vision_armed"] = False
+        meta_path.write_text(json.dumps(doc), encoding="utf-8")
+        return {"views": [{"turntable_deg": 0.0, "arm_deg": 30.0}]}
+
+    monkeypatch.setattr(av_routes, "_invoke_plan_nbv", _plan_and_disarm)
+    r403 = client.post(f"/api/sessions/{sid}/active-vision/execute-nbv", json={"max_views": 4})
+    assert r403.status_code == 403, r403.text
+    assert av_routes.get_active_vision_activity() is None
+    phases403 = [e["activity"] for e in ws_events if e.get("type") == "active_vision_update"]
+    assert [(a["phase"], a["active"]) for a in phases403] == [("planning", True), ("error", False)]
+
+    # 4. Concurrent call while another session holds _ACTIVE_VISION_BUSY_SESSION does NOT clobber its banner
+    _arm_session(client, sid, max_shots=4, reset_counter=True)
+    ws_events.clear()
+    other_act = {
+        "active": True,
+        "session_id": "other_scan",
+        "phase": "moving_rig",
+        "purpose": "cad_inspect",
+        "message": "Moving rig for other_scan",
+    }
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", "other_scan")
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_ACTIVITY", dict(other_act))
+    monkeypatch.setattr(
+        av_routes,
+        "_invoke_plan_nbv",
+        lambda **kwargs: {"views": [{"turntable_deg": 0.0, "arm_deg": 30.0}]},
+    )
+    r_busy = client.post(f"/api/sessions/{sid}/active-vision/execute-nbv", json={"max_views": 4})
+    assert r_busy.status_code == 409, r_busy.text
+    assert av_routes.get_active_vision_activity() == other_act
+    assert [e for e in ws_events if e.get("type") == "active_vision_update"] == []
+
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", None)
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_ACTIVITY", None)

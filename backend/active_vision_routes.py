@@ -1404,7 +1404,7 @@ async def plan_active_vision_nbv(
         plan_error = str(exc)
         raise
     finally:
-        if emitted_plan:
+        if emitted_plan and _ACTIVE_VISION_BUSY_SESSION is None:
             planned_count = len((plan or {}).get("views") or [])
             await _emit_active_vision_activity(
                 session_id,
@@ -1556,45 +1556,51 @@ async def execute_active_vision_nbv(
     )
 
     raw_views = body.get("views")
-    if raw_views is not None:
-        if not isinstance(raw_views, list) or len(raw_views) == 0:
-            raise HTTPException(status_code=400, detail="views must be a non-empty list of view dicts")
-        selected_views = raw_views[:max_views]
-    else:
-        min_views_threshold = (
-            _parse_strict_int(body.get("min_views_threshold"), "min_views_threshold", low=1, high=20)
-            if body.get("min_views_threshold") is not None
-            else 2
-        )
-        prefer_closeup_zoom = (
-            round(
-                _parse_strict_float(body.get("prefer_closeup_zoom"), "prefer_closeup_zoom", low=ZOOM_MIN, high=ZOOM_MAX),
-                2,
+    emitted_plan = False
+    entered_capture = False
+    plan_zero_views = False
+    pre_capture_error: Optional[str] = None
+    try:
+        if raw_views is not None:
+            if not isinstance(raw_views, list) or len(raw_views) == 0:
+                raise HTTPException(status_code=400, detail="views must be a non-empty list of view dicts")
+            selected_views = raw_views[:max_views]
+        else:
+            min_views_threshold = (
+                _parse_strict_int(body.get("min_views_threshold"), "min_views_threshold", low=1, high=20)
+                if body.get("min_views_threshold") is not None
+                else 2
             )
-            if body.get("prefer_closeup_zoom") is not None
-            else 1.5
-        )
-        enable_torch_below_deg = (
-            round(
-                _parse_strict_float(body.get("enable_torch_below_deg"), "enable_torch_below_deg", low=0.0, high=90.0),
-                2,
+            prefer_closeup_zoom = (
+                round(
+                    _parse_strict_float(body.get("prefer_closeup_zoom"), "prefer_closeup_zoom", low=ZOOM_MIN, high=ZOOM_MAX),
+                    2,
+                )
+                if body.get("prefer_closeup_zoom") is not None
+                else 1.5
             )
-            if body.get("enable_torch_below_deg") is not None
-            else 45.0
-        )
-        sdir = Path(_require_ctx("session_dir")(session_id))
-        mesh_path, _ = _resolve_session_scan_mesh(session_id)
-        await _emit_active_vision_activity(
-            session_id,
-            {
-                "active": True,
-                "phase": "planning",
-                "purpose": "mesh_nbv",
-                "message": "AI planning Next-Best-View infill shots…",
-                "started_at": round(time.time(), 3),
-            },
-        )
-        try:
+            enable_torch_below_deg = (
+                round(
+                    _parse_strict_float(body.get("enable_torch_below_deg"), "enable_torch_below_deg", low=0.0, high=90.0),
+                    2,
+                )
+                if body.get("enable_torch_below_deg") is not None
+                else 45.0
+            )
+            sdir = Path(_require_ctx("session_dir")(session_id))
+            mesh_path, _ = _resolve_session_scan_mesh(session_id)
+            emitted_plan = _ACTIVE_VISION_BUSY_SESSION is None
+            if emitted_plan:
+                await _emit_active_vision_activity(
+                    session_id,
+                    {
+                        "active": True,
+                        "phase": "planning",
+                        "purpose": "mesh_nbv",
+                        "message": "AI planning Next-Best-View infill shots…",
+                        "started_at": round(time.time(), 3),
+                    },
+                )
             plan = await asyncio.to_thread(
                 _invoke_plan_nbv,
                 mesh_path=mesh_path,
@@ -1605,79 +1611,89 @@ async def execute_active_vision_nbv(
                 prefer_closeup_zoom=prefer_closeup_zoom,
                 enable_torch_below_deg=enable_torch_below_deg,
             )
-        except Exception as exc:
+            selected_views = list(plan.get("views") or [])[:max_views]
+            # Re-read session after off-thread NBV planning to enforce fresh arming & shot budget before hardware motion
+            data = _require_ctx("load_session")(session_id)
+            if data.get("active_vision_armed") is not True:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Session is no longer armed for active-vision rig control.",
+                )
+
+        rig_profile = str(getattr(hub.rig, "rig_profile", "compact") or "compact")
+        parsed_specs: List[Dict[str, Any]] = []
+        for idx, view in enumerate(selected_views):
+            if not isinstance(view, dict):
+                raise HTTPException(status_code=400, detail=f"views[{idx}] must be an object")
+            view_copy = dict(view)
+            view_copy["purpose"] = "mesh_nbv"
+            view_copy.setdefault("settle_ms", settle_ms)
+            view_copy.setdefault("upload_timeout_s", upload_timeout_s)
+            parsed_specs.append(
+                _parse_single_capture_spec(
+                    view_copy,
+                    session_data=data,
+                    rig_profile=rig_profile,
+                    default_purpose="mesh_nbv",
+                    default_settle_ms=settle_ms,
+                    default_timeout_s=upload_timeout_s,
+                )
+            )
+
+        _check_hardware_interlocks(hub)
+
+        shot_limit = _effective_shot_limit(data, "mesh_nbv")
+        shots_used = int(data.get("active_vision_shots_used") or 0)
+        if not parsed_specs:
+            plan_zero_views = True
+            return {
+                "ok": True,
+                "session_id": session_id,
+                "purpose": "mesh_nbv",
+                "requested_views": 0,
+                "captured_count": 0,
+                "captured": [],
+                "aborted": False,
+                "abort_reason": None,
+                "shots_used": shots_used,
+                "shots_remaining": max(0, shot_limit - shots_used),
+            }
+
+        if shots_used + len(parsed_specs) > shot_limit:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Executing {len(parsed_specs)} NBV views exceeds remaining shot budget "
+                    f"({max(0, shot_limit - shots_used)} remaining of {shot_limit})."
+                ),
+            )
+
+        _ACTIVE_VISION_BUSY_SESSION = session_id
+        entered_capture = True
+    except Exception as exc:
+        pre_capture_error = str(getattr(exc, "detail", exc))
+        raise
+    finally:
+        if emitted_plan and not entered_capture and _ACTIVE_VISION_BUSY_SESSION is None:
             await _emit_active_vision_activity(
                 session_id,
                 {
                     "active": False,
-                    "phase": "error",
+                    "phase": "completed" if plan_zero_views else "error",
                     "purpose": "mesh_nbv",
-                    "message": f"NBV planning failed: {str(exc)[:140]}",
+                    "message": (
+                        "No unseen mesh gaps found — no extra shots needed."
+                        if plan_zero_views
+                        else f"NBV planning stopped: {(pre_capture_error or 'error')[:140]}"
+                    ),
                 },
             )
-            raise
-        selected_views = list(plan.get("views") or [])[:max_views]
-        # Re-read session after off-thread NBV planning to enforce fresh arming & shot budget before hardware motion
-        data = _require_ctx("load_session")(session_id)
-        if data.get("active_vision_armed") is not True:
-            raise HTTPException(
-                status_code=403,
-                detail="Session is no longer armed for active-vision rig control.",
-            )
-
-    rig_profile = str(getattr(hub.rig, "rig_profile", "compact") or "compact")
-    parsed_specs: List[Dict[str, Any]] = []
-    for idx, view in enumerate(selected_views):
-        if not isinstance(view, dict):
-            raise HTTPException(status_code=400, detail=f"views[{idx}] must be an object")
-        view_copy = dict(view)
-        view_copy["purpose"] = "mesh_nbv"
-        view_copy.setdefault("settle_ms", settle_ms)
-        view_copy.setdefault("upload_timeout_s", upload_timeout_s)
-        parsed_specs.append(
-            _parse_single_capture_spec(
-                view_copy,
-                session_data=data,
-                rig_profile=rig_profile,
-                default_purpose="mesh_nbv",
-                default_settle_ms=settle_ms,
-                default_timeout_s=upload_timeout_s,
-            )
-        )
-
-    _check_hardware_interlocks(hub)
-
-    shot_limit = _effective_shot_limit(data, "mesh_nbv")
-    shots_used = int(data.get("active_vision_shots_used") or 0)
-    if not parsed_specs:
-        return {
-            "ok": True,
-            "session_id": session_id,
-            "purpose": "mesh_nbv",
-            "requested_views": 0,
-            "captured_count": 0,
-            "captured": [],
-            "aborted": False,
-            "abort_reason": None,
-            "shots_used": shots_used,
-            "shots_remaining": max(0, shot_limit - shots_used),
-        }
-
-    if shots_used + len(parsed_specs) > shot_limit:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"Executing {len(parsed_specs)} NBV views exceeds remaining shot budget "
-                f"({max(0, shot_limit - shots_used)} remaining of {shot_limit})."
-            ),
-        )
 
     captured: List[Dict[str, Any]] = []
     aborted = False
     abort_reason: Optional[str] = None
     latest_shots_used = shots_used
 
-    _ACTIVE_VISION_BUSY_SESSION = session_id
     nbv_error: Optional[str] = None
     started_at = round(time.time(), 3)
     try:

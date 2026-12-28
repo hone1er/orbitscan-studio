@@ -9878,9 +9878,10 @@ def _build_autoscan_recon_payload(
     }
     if scan_pass is not None:
         out["scan_pass"] = scan_pass
+    has_bounded_preset_dim = bool(preset_obj is not None and int(getattr(preset_obj, "max_image_dim", 0) or 0) > 0)
     if preset_obj is not None:
         out["preset"] = preset_obj.id
-    elif eff_detail == "raw":
+    if eff_detail == "raw" and not has_bounded_preset_dim:
         host_res = get_host_resources()
         total_ram_mb = float(host_res.get("ram_total_mb") or 0.0)
         host_ram_gb = (total_ram_mb / 1024.0) if total_ram_mb > 0.0 else 16.0
