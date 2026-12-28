@@ -74,10 +74,28 @@ def _reject_symlink(path: Path, label: str = "path") -> None:
         raise ValueError(f"Refusing symlink for {label}: {path.name}")
 
 
+def _reject_symlink_ancestors(path: Path, label: str = "path") -> None:
+    """Refuse symlinked parent or non-root ancestor directories BEFORE mkdir/resolve.
+
+    Top-level OS system symlinks (e.g. macOS `/var -> private/var`, `/tmp -> private/tmp`,
+    where `len(parts) <= 2` on absolute paths) are skipped so standard temp paths remain valid.
+    """
+    parent = path.parent
+    if parent != path and parent != Path("."):
+        _reject_symlink(parent, label=f"{label} parent")
+    for anc in path.parents:
+        if anc == Path(".") or anc == anc.parent:
+            continue
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            continue
+        _reject_symlink(anc, label=f"{label} ancestor")
+
+
 def _validate_input_file(path: str | Path, label: str) -> Path:
-    """Validate an existing non-symlinked input file path."""
+    """Validate an existing non-symlinked input file path and its parent/ancestors."""
     raw = Path(path).expanduser()
     _reject_symlink(raw, label=label)
+    _reject_symlink_ancestors(raw, label=label)
     resolved = ensure_within_dir(raw.parent, raw)
     if not resolved.is_file():
         raise FileNotFoundError(f"{label} not found: {raw.name}")
@@ -85,9 +103,10 @@ def _validate_input_file(path: str | Path, label: str) -> Path:
 
 
 def _validate_output_file(path: str | Path, label: str) -> Path:
-    """Validate a non-symlinked output file path and prepare its parent directory."""
+    """Validate a non-symlinked output file path and its parent/ancestors before mkdir."""
     raw = Path(path).expanduser()
     _reject_symlink(raw, label=label)
+    _reject_symlink_ancestors(raw, label=label)
     raw.parent.mkdir(parents=True, exist_ok=True)
     return ensure_within_dir(raw.parent, raw)
 

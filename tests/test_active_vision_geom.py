@@ -541,6 +541,24 @@ class TestProjectCadWireframeOnPhoto:
         with pytest.raises(ValueError, match="symlink"):
             project_cad_wireframe_on_photo(real_mesh, real_photo, dangling_out, T_mat_to_cam=T, K=K)
 
+        # Symlinked parent directory (and nested ancestor) on input or output must be refused before mkdir/resolve
+        real_dir = tmp_path / "real_dir"
+        real_dir.mkdir()
+        cube.export(str(real_dir / "nested_m.stl"))
+        sym_dir = tmp_path / "sym_dir"
+        sym_dir.symlink_to(real_dir)
+
+        with pytest.raises(ValueError, match="symlink"):
+            project_cad_wireframe_on_photo(sym_dir / "nested_m.stl", real_photo, tmp_path / "out_ok.png", T_mat_to_cam=T, K=K)
+        with pytest.raises(ValueError, match="symlink"):
+            project_cad_wireframe_on_photo(real_mesh, real_photo, sym_dir / "escaped_out.png", T_mat_to_cam=T, K=K)
+        with pytest.raises(ValueError, match="symlink"):
+            project_cad_wireframe_on_photo(
+                real_mesh, real_photo, sym_dir / "new_subdir" / "escaped_out.png", T_mat_to_cam=T, K=K
+            )
+        assert not (real_dir / "new_subdir").exists()
+        assert not (real_dir / "escaped_out.png").exists()
+
 
 # ---------------------------------------------------------------------------
 # 4. Tests for verify_part_stationary_on_platter
