@@ -73,6 +73,7 @@ def _validate_child_path(root_dir: Path, raw_rel: str, label: str) -> Path:
 def _atomic_write_bytes(target: Path, data: bytes, label: str) -> Path:
     """Atomically write bytes to `target` using a same-directory temp file and `os.replace`."""
     _reject_symlink(target, label)
+    _reject_symlink(target.parent, f"{label}.parent")
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -97,6 +98,7 @@ def _atomic_write_bytes(target: Path, data: bytes, label: str) -> Path:
 def _atomic_save_png(img: Image.Image, target: Path) -> Path:
     """Atomically save a PIL image as PNG to `target`."""
     _reject_symlink(target, "out_png")
+    _reject_symlink(target.parent, "out_png.parent")
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -1220,11 +1222,13 @@ def reproject_cad_on_photos(
     out_json_path = Path(out_json) if out_json is not None else None
     sess_path = Path(session_dir) if session_dir is not None else None
 
-    # Pre-resolve symlink checks on all caller-supplied paths
+    # Pre-resolve symlink checks on all caller-supplied paths (and output parent dirs before mkdir)
     _reject_symlink(cad_path, "cad_mesh_path")
     _reject_symlink(out_png_path, "out_png")
+    _reject_symlink(out_png_path.parent, "out_png.parent")
     if out_json_path is not None:
         _reject_symlink(out_json_path, "out_json")
+        _reject_symlink(out_json_path.parent, "out_json.parent")
     if sess_path is not None:
         _reject_symlink(sess_path, "session_dir")
 

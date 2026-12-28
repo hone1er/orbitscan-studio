@@ -32,10 +32,15 @@ DESIGN_INTENT_CHECKLIST: tuple[str, ...] = (
 )
 
 
+_MAX_EVIDENCE_JSON_BYTES = 16 * 1024 * 1024
+
+
 def _safe_read_json_file(path: Path) -> dict[str, Any] | None:
     if path.is_symlink() or not path.is_file():
         return None
     try:
+        if path.stat().st_size > _MAX_EVIDENCE_JSON_BYTES:
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
@@ -56,18 +61,25 @@ def _summarize_reproject_report(path: Path, data: dict[str, Any]) -> dict[str, A
 
 def _summarize_primitive_decomp(data: dict[str, Any]) -> dict[str, Any]:
     summary: dict[str, Any] = {}
-    for key in ("ok", "verdict", "primitive_count", "plane_count", "cylinder_count", "freeform_fraction", "planar_fraction", "summary"):
+    for key in (
+        "ok",
+        "verdict",
+        "primitive_coverage_fraction",
+        "recommended_strategy",
+        "symmetry_plane",
+        "summary",
+    ):
         if key in data:
             summary[key] = data[key]
-    if "primitives" in data and isinstance(data["primitives"], list):
-        summary.setdefault("primitive_count", len(data["primitives"]))
-        by_kind: dict[str, int] = {}
-        for item in data["primitives"]:
-            if isinstance(item, dict):
-                kind = str(item.get("type") or item.get("kind") or "unknown")
-                by_kind[kind] = by_kind.get(kind, 0) + 1
-        if by_kind:
-            summary["by_kind"] = by_kind
+    if "planes" in data:
+        planes = data["planes"]
+        summary["plane_count"] = len(planes) if isinstance(planes, list) else planes
+    if "cylinders_and_cones" in data:
+        cyls = data["cylinders_and_cones"]
+        summary["cylinders_and_cones_count"] = len(cyls) if isinstance(cyls, list) else cyls
+    if "sharp_creases" in data:
+        creases = data["sharp_creases"]
+        summary["sharp_creases"] = len(creases) if isinstance(creases, list) else creases
     return summary or {"keys": sorted(data.keys())[:12]}
 
 
@@ -76,11 +88,11 @@ def _summarize_scan_confidence(data: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "ok",
         "verdict",
-        "high_confidence_fraction",
-        "low_confidence_fraction",
-        "excluded_fraction",
-        "occluded_fraction",
-        "excluded_zones",
+        "trusted_face_fraction",
+        "wall_thickness_readable",
+        "untrusted_zones",
+        "fixture_detected",
+        "occluded_cavity_detected",
         "summary",
     ):
         if key in data:
@@ -116,7 +128,11 @@ def _discover_design_intent_evidence(output_dir: Path) -> dict[str, Any]:
                 seen_pngs.add(rp)
                 reproject_pngs.append(rp)
 
-        json_candidates = [d / "cad_photo_reproject.json", *sorted(d.glob("*_photo_reproject.json"))]
+        json_candidates = [
+            d / "cad_photo_reproject.json",
+            d / "photo_reproject.json",
+            *sorted(d.glob("*_photo_reproject.json")),
+        ]
         for jp in json_candidates:
             if jp.is_symlink() or not jp.is_file():
                 continue

@@ -382,18 +382,25 @@ def symmetry_audit(path: str, axis: str = "x", plane: float = 0.0, samples: int 
     return symmetry_deviation_audit(path, axis=axis, plane=plane, samples=samples)
 
 
+_MAX_JSON_ARG_BYTES = 16 * 1024 * 1024
+
+
 def _load_json_arg(raw: str, label: str) -> Any:
-    """Parse an inline JSON string or load a non-symlink JSON file path."""
+    """Parse an inline JSON string or load a non-symlink JSON file path (<= 16 MiB)."""
     text = str(raw).strip()
     if not text:
         raise ValueError(f"{label} is empty.")
     if text[0] in "[{":
+        if len(text.encode("utf-8")) > _MAX_JSON_ARG_BYTES:
+            raise ValueError(f"{label} exceeds 16 MiB limit.")
         return json.loads(text)
     p = Path(text)
     if p.is_symlink():
         raise ValueError(f"Refusing symlink for {label}: {p}")
     if not p.is_file():
         raise FileNotFoundError(f"JSON file not found for {label}: {p}")
+    if p.stat().st_size > _MAX_JSON_ARG_BYTES:
+        raise ValueError(f"JSON file for {label} exceeds 16 MiB limit: {p}")
     return json.loads(p.read_text(encoding="utf-8"))
 
 
@@ -437,22 +444,20 @@ def _call_optional_primitive_tool(
 def scan_primitives(
     path: str,
     out_json: str | None = None,
-    plane_tol_mm: float = 0.35,
-    cylinder_tol_mm: float = 0.45,
-    min_region_area_mm2: float = 25.0,
-    max_primitives: int = 24,
+    max_planes: int = 8,
+    max_cylinders: int = 4,
+    crease_angle_deg: float = 28.0,
 ) -> dict[str, Any]:
-    """Decompose a scan mesh into analytic design-intent primitives (planes, cylinders, freeform regions) via meshkit.primitive_decomp."""
+    """Decompose a scan mesh into analytic design-intent primitives (planes, cylinders/cones, sharp creases) via meshkit.primitive_decomp."""
     return _call_optional_primitive_tool(
         "scan_primitives",
         "decompose_scan_primitives",
         path,
         {
             "out_json": out_json,
-            "plane_tol_mm": plane_tol_mm,
-            "cylinder_tol_mm": cylinder_tol_mm,
-            "min_region_area_mm2": min_region_area_mm2,
-            "max_primitives": max_primitives,
+            "max_planes": max_planes,
+            "max_cylinders": max_cylinders,
+            "crease_angle_deg": crease_angle_deg,
         },
     )
 
@@ -461,10 +466,18 @@ def scan_confidence(
     path: str,
     out_json: str | None = None,
     session_dir: str | None = None,
-    z_bed_margin_mm: float = 2.0,
-    roughness_threshold_mm: float = 0.5,
+    platter_band_mm: float = 3.0,
+    canonical_transform_json: str | None = None,
 ) -> dict[str, Any]:
-    """Classify per-region scan surface confidence (clean surface vs occluded underside, putty/fixture, high-roughness noise) via meshkit.primitive_decomp."""
+    """Classify per-region scan surface confidence (trusted faces, platter/fixture/occluded untrusted zones) via meshkit.primitive_decomp."""
+    canonical_tf = None
+    if canonical_transform_json is not None:
+        loaded_tf = _load_json_arg(canonical_transform_json, "canonical_transform_json")
+        if isinstance(loaded_tf, dict):
+            canonical_tf = loaded_tf.get("canonical_transform_4x4") or loaded_tf.get("transform_4x4") or loaded_tf.get("matrix")
+        else:
+            canonical_tf = loaded_tf
+
     return _call_optional_primitive_tool(
         "scan_confidence",
         "mask_scan_confidence",
@@ -472,8 +485,9 @@ def scan_confidence(
         {
             "out_json": out_json,
             "session_dir": session_dir,
-            "z_bed_margin_mm": z_bed_margin_mm,
-            "roughness_threshold_mm": roughness_threshold_mm,
+            "platter_band_mm": platter_band_mm,
+            "canonical_transform_4x4": canonical_tf,
+            "canonical_transform_json": canonical_transform_json,
         },
     )
 

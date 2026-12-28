@@ -363,6 +363,21 @@ def test_symlink_rejection_on_all_paths(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="symlink"):
         reproject_cad_on_photos(real_stl, tmp_path / "ok3.png", session_dir=sym_sdir)
 
+    # Symlink parent directories for out_png and out_json MUST be rejected before mkdir
+    real_out_dir = tmp_path / "real_out_dir"
+    real_out_dir.mkdir()
+    sym_out_dir = tmp_path / "sym_out_dir"
+    sym_out_dir.symlink_to(real_out_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        reproject_cad_on_photos(real_stl, sym_out_dir / "nested.png", photo_entries=valid_entry)
+    with pytest.raises(ValueError, match="symlink"):
+        reproject_cad_on_photos(
+            real_stl,
+            tmp_path / "ok_parent.png",
+            photo_entries=valid_entry,
+            out_json=sym_out_dir / "nested.json",
+        )
+
     # Symlink frame inside an otherwise real session_dir
     (real_sdir / "frames" / "evil.png").symlink_to(real_photo)
     (real_sdir / "session.json").write_text(
@@ -387,11 +402,20 @@ def test_tools_registration_cli_list_mcp_schema_and_lazy_cw1_wrappers(tmp_path: 
     assert TOOLS["scan_confidence"].group == "scan"
     assert TOOLS["scan_confidence"].read_only is True
 
-    # MCP JSON schema generation succeeds for all 3 tools
-    for name in ("photo_reproject", "scan_primitives", "scan_confidence"):
-        schema = _tool_input_schema(TOOLS[name].fn)
-        assert schema["type"] == "object"
-        assert "properties" in schema
+    # MCP JSON schema generation succeeds for all 3 tools and matches exact CW-1 parameter names
+    prim_schema = _tool_input_schema(TOOLS["scan_primitives"].fn)
+    assert prim_schema["type"] == "object"
+    assert {"path", "out_json", "max_planes", "max_cylinders", "crease_angle_deg"} == set(prim_schema["properties"].keys())
+
+    conf_schema = _tool_input_schema(TOOLS["scan_confidence"].fn)
+    assert conf_schema["type"] == "object"
+    assert {"path", "out_json", "session_dir", "platter_band_mm", "canonical_transform_json"} == set(
+        conf_schema["properties"].keys()
+    )
+
+    reproj_schema = _tool_input_schema(TOOLS["photo_reproject"].fn)
+    assert reproj_schema["type"] == "object"
+    assert "cad_path" in reproj_schema["properties"] and "out_png" in reproj_schema["properties"]
 
     # `./bin/meshkit list` exposes all 3 tools
     repo_root = Path(__file__).resolve().parents[1]
@@ -421,23 +445,41 @@ def test_tools_registration_cli_list_mcp_schema_and_lazy_cw1_wrappers(tmp_path: 
     assert res_c["available"] is False
     assert "CW-1" in res_c["error"]
 
-    # Clean dispatch when CW-1 `meshkit.primitive_decomp` is present
+    # Clean dispatch when CW-1 `meshkit.primitive_decomp` is present with exact CW-1 kwargs
     fake_mod = types.ModuleType("meshkit.primitive_decomp")
-    fake_mod.decompose_scan_primitives = lambda p, plane_tol_mm=0.35: {  # type: ignore[attr-defined]
+    fake_mod.decompose_scan_primitives = lambda p, out_json=None, max_planes=8, max_cylinders=4, crease_angle_deg=28.0: {  # type: ignore[attr-defined]
         "ok": True,
         "path": str(p),
-        "plane_tol_mm": plane_tol_mm,
-        "plane_count": 6,
+        "max_planes": max_planes,
+        "max_cylinders": max_cylinders,
+        "crease_angle_deg": crease_angle_deg,
+        "planes": [{"id": i} for i in range(6)],
     }
-    fake_mod.mask_scan_confidence = lambda p, z_bed_margin_mm=2.0: {  # type: ignore[attr-defined]
+    fake_mod.mask_scan_confidence = lambda p, out_json=None, session_dir=None, platter_band_mm=3.0, canonical_transform_4x4=None: {  # type: ignore[attr-defined]
         "ok": True,
         "path": str(p),
-        "z_bed_margin_mm": z_bed_margin_mm,
-        "high_confidence_fraction": 0.91,
+        "session_dir": session_dir,
+        "platter_band_mm": platter_band_mm,
+        "has_tf": canonical_transform_4x4 is not None,
+        "trusted_face_fraction": 0.91,
     }
     monkeypatch.setitem(sys.modules, "meshkit.primitive_decomp", fake_mod)
-    assert call_tool("scan_primitives", path=str(dummy_stl), plane_tol_mm=0.25)["plane_count"] == 6
-    assert call_tool("scan_confidence", path=str(dummy_stl), z_bed_margin_mm=1.5)["high_confidence_fraction"] == 0.91
+    got_p = call_tool("scan_primitives", path=str(dummy_stl), max_planes=10, max_cylinders=3, crease_angle_deg=32.0)
+    assert got_p["max_planes"] == 10 and got_p["max_cylinders"] == 3 and got_p["crease_angle_deg"] == 32.0
+    got_c = call_tool(
+        "scan_confidence",
+        path=str(dummy_stl),
+        platter_band_mm=2.5,
+        canonical_transform_json=json.dumps(np.eye(4).tolist()),
+    )
+    assert got_c["platter_band_mm"] == 2.5 and got_c["has_tf"] is True and got_c["trusted_face_fraction"] == 0.91
+
+    # 16 MiB cap in _load_json_arg rejects oversized JSON files before read_text()
+    oversized_json = tmp_path / "huge.json"
+    with oversized_json.open("wb") as fh:
+        fh.truncate(16 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="16 MiB"):
+        call_tool("photo_reproject", cad_path=str(dummy_stl), out_png=str(tmp_path / "x.png"), photos_json=str(oversized_json))
 
 
     # call_tool("photo_reproject", ...) works with inline JSON and JSON file paths
@@ -507,10 +549,11 @@ def test_review_packet_auto_detects_design_intent_evidence_and_preserves_bundle_
     assert pkt_empty["design_intent_evidence"]["scan_confidence_json"] is None
     assert "## Design-Intent Photo-Reprojection Checklist" in pkt_empty_md.read_text(encoding="utf-8")
 
-    # Now populate optional CW-2 / CW-1 design-intent evidence files inside output_dir and output_dir/work
+    # Now populate optional CW-2 / CW-3 / CW-1 design-intent evidence files inside output_dir and output_dir/work
     reproj_png = out_dir / "cad_photo_reproject.png"
     Image.new("RGB", (960, 720), (30, 30, 30)).save(reproj_png)
-    reproj_json = out_dir / "cad_photo_reproject.json"
+    # CW-3 writes `work/photo_reproject.json` — verify it is auto-detected!
+    reproj_json = work_dir / "photo_reproject.json"
     reproj_json.write_text(
         json.dumps(
             {
@@ -525,11 +568,30 @@ def test_review_packet_auto_detects_design_intent_evidence_and_preserves_bundle_
         encoding="utf-8",
     )
     (work_dir / "primitive_decomposition.json").write_text(
-        json.dumps({"ok": True, "plane_count": 6, "planar_fraction": 0.98, "primitives": [{"type": "plane"}]}),
+        json.dumps(
+            {
+                "ok": True,
+                "planes": [{"id": 0}, {"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 5}],
+                "cylinders_and_cones": [{"id": 0}],
+                "primitive_coverage_fraction": 0.96,
+                "recommended_strategy": "analytic_brep_primary",
+                "symmetry_plane": {"axis": "x", "offset_mm": 0.0},
+                "sharp_creases": [{"edge_count": 12}],
+            }
+        ),
         encoding="utf-8",
     )
     (work_dir / "scan_confidence.json").write_text(
-        json.dumps({"ok": True, "high_confidence_fraction": 0.87, "excluded_zones": ["putty_pad"]}),
+        json.dumps(
+            {
+                "ok": True,
+                "trusted_face_fraction": 0.87,
+                "wall_thickness_readable": True,
+                "untrusted_zones": ["putty_pad", "platter_base"],
+                "fixture_detected": True,
+                "occluded_cavity_detected": False,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -544,16 +606,29 @@ def test_review_packet_auto_detects_design_intent_evidence_and_preserves_bundle_
     assert str(reproj_png.resolve()) in di["photo_reproject_pngs"]
     assert str(reproj_png.resolve()) in pkt["sheets"]
     assert len(di["photo_reproject_reports"]) == 1
+    assert di["photo_reproject_reports"][0]["path"] == str(reproj_json.resolve())
     assert di["photo_reproject_reports"][0]["mean_silhouette_iou"] == 0.94
     assert di["primitive_decomposition_json"] == str((work_dir / "primitive_decomposition.json").resolve())
-    assert di["primitive_decomposition_summary"]["plane_count"] == 6
+    p_sum = di["primitive_decomposition_summary"]
+    assert p_sum["plane_count"] == 6
+    assert p_sum["cylinders_and_cones_count"] == 1
+    assert p_sum["primitive_coverage_fraction"] == 0.96
+    assert p_sum["recommended_strategy"] == "analytic_brep_primary"
+    assert p_sum["symmetry_plane"] == {"axis": "x", "offset_mm": 0.0}
+    assert p_sum["sharp_creases"] == 1
     assert di["scan_confidence_json"] == str((work_dir / "scan_confidence.json").resolve())
-    assert di["scan_confidence_summary"]["high_confidence_fraction"] == 0.87
+    c_sum = di["scan_confidence_summary"]
+    assert c_sum["trusted_face_fraction"] == 0.87
+    assert c_sum["wall_thickness_readable"] is True
+    assert c_sum["untrusted_zones"] == ["putty_pad", "platter_base"]
+    assert c_sum["fixture_detected"] is True
+    assert c_sum["occluded_cavity_detected"] is False
     assert len(pkt["design_intent_checklist"]) >= 4
 
     assert "## Design-Intent Photo-Reprojection Checklist" in md
     assert "## Design-Intent Evidence" in md
     assert "cad_photo_reproject.png" in md
+    assert "photo_reproject.json" in md
     assert "primitive_decomposition.json" in md
     assert "scan_confidence.json" in md
 
@@ -562,3 +637,11 @@ def test_review_packet_auto_detects_design_intent_evidence_and_preserves_bundle_
     assert rec["verdict"] == "pass"
     bundle = verify_deliverables_bundle(out_dir, run_dir=run_dir)
     assert bundle["passed"] is True
+
+    # 16 MiB cap in _safe_read_json_file skips oversized evidence JSON safely
+    from meshkit.bundle import _safe_read_json_file
+
+    oversized_ev = work_dir / "oversized.json"
+    with oversized_ev.open("wb") as fh:
+        fh.truncate(16 * 1024 * 1024 + 1)
+    assert _safe_read_json_file(oversized_ev) is None
