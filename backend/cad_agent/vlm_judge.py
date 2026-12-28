@@ -59,7 +59,7 @@ Respond with ONLY a single strict JSON object matching this exact schema (no mar
   "defects": [
     {
       "severity": "blocker" | "major" | "minor" | "cosmetic",
-      "view": "<front|back|left|right|top|bottom|iso|overlay|closeup>",
+      "view": "<reprojection|front|back|left|right|top|bottom|iso|overlay|closeup>",
       "feature": "<feature name>",
       "location_hint_mm": [0.0, 0.0, 0.0],
       "issue": "<concise factual defect description>",
@@ -70,8 +70,23 @@ Respond with ONLY a single strict JSON object matching this exact schema (no mar
 }
 
 Rules:
+- PRIORITIZE DESIGN-INTENT MATCH AGAINST CALIBRATED PHOTO REPROJECTIONS: When calibrated photo
+  reprojection overlays (`cad_photo_reproject.png`) or real photos are attached, treat them as primary
+  visual truth for design intent:
+  1. Silhouette fit and overall proportions against the calibrated photos.
+  2. Surface class fidelity — flat planar panels must be crisp planes, not wavy/bulged spline surfaces;
+     curved panels must follow true smooth arcs.
+  3. Sharp creases and crisp mechanical transitions vs. unintentionally melted/over-filleted edges.
+  4. Open topology and small functional features — open twin-bar bridges, slots, vents, louvers, ribs,
+     bosses, and recesses must remain open/distinct rather than bridged over into solid plates.
+  5. Fixture/putty exclusion — NEVER penalize a clean CAD model for omitting mounting putty blobs, clay,
+     tape, clamps, fixtures, or table artifacts visible in raw scans or photos.
+- RESPECT UNTRUSTED / NOISY SCAN ZONES: Do NOT fail a clean, photo-faithful CAD model solely for
+  raw scan-to-CAD deviation in dark, glossy, deep concave interior, or putty/fixture-contaminated
+  low-confidence zones flagged in `scan_confidence` or `photo_reproject` metrics.
 - Use severity "blocker" or "major" for missing/wrong functional features, wrong silhouette/proportions,
-  severe misalignment, inverted or broken faces, or unmet user revision instructions.
+  wavy surfaces where photos show flat panels, filled-in open bridges/slots, severe misalignment,
+  inverted or broken faces, or unmet user revision instructions.
 - Use severity "minor" or "cosmetic" for small non-functional fillet/chamfer differences or subtle shading artifacts.
 - Set verdict to "fail" whenever any "blocker" or "major" defect is present; otherwise "pass".
 """
@@ -355,10 +370,24 @@ async def run_isolated_vlm_review(
         }
 
     clean_metrics = _scrub_metrics_summary(metrics_summary if isinstance(metrics_summary, dict) else {})
+    has_reprojection = any("reproject" in p.name.lower() for p in valid_paths)
+    has_confidence_mask = isinstance(clean_metrics, dict) and clean_metrics.get("scan_confidence") is not None
     user_lines = [
-        "Inspect the attached CAD/scan comparison and render sheets against these deterministic metrics:",
-        json.dumps(clean_metrics, indent=2, sort_keys=True),
+        "Inspect the attached CAD inspection images against these deterministic metrics:",
+        f"Attached images (in order): {', '.join(p.name for p in valid_paths[: len(encoded)])}",
     ]
+    if has_reprojection:
+        user_lines.append(
+            "A calibrated CAD-on-photo reprojection overlay is attached first: prioritize design-intent match "
+            "on the real photos (silhouette fit, flat vs curved panels, sharp creases, open bridges/slots vs "
+            "filled solid plates, and exclusion of mounting putty/fixture blobs) over noisy raw scan deviation."
+        )
+    if has_confidence_mask:
+        user_lines.append(
+            "Low-confidence scan zones (dark, glossy, deep concave interior, or putty/fixture-contaminated areas) "
+            "are summarized in `scan_confidence` — do not penalize clean photo-faithful CAD for raw scan noise there."
+        )
+    user_lines.append(json.dumps(clean_metrics, indent=2, sort_keys=True))
     clean_rev = _sanitize_revision_text(revision_instructions)
     if clean_rev:
         user_lines.extend(
