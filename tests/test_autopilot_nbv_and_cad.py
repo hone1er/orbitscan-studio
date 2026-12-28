@@ -14,6 +14,7 @@ import trimesh
 
 import backend.active_vision_routes as av_routes
 import backend.cad_agent as cad_agent
+import backend.cad_agent.runners as cad_runners
 import backend.cad_agent.store as cad_store
 from backend import notifier
 import backend.server as server
@@ -139,8 +140,8 @@ def test_autopilot_quiet_until_final_cleans_and_hands_off_to_cad(
         clean_calls.append({"session_id": session_id, "input_name": input_name})
         return {"ok": True, "download_url": f"/api/sessions/{session_id}/artifacts/print_ready_cad_mm.stl"}
 
-    async def _fake_start_cad(payload: Dict[str, Any]) -> Dict[str, Any]:
-        cad_calls.append(dict(payload))
+    async def _fake_start_cad(payload: Dict[str, Any], *, triggered_by_autopilot: bool = False) -> Dict[str, Any]:
+        cad_calls.append({**payload, "triggered_by_autopilot": triggered_by_autopilot})
         return {"ok": True, "job_id": "cad_ap_01", "job": {"id": "cad_ap_01", "status": "running"}}
 
     def _fake_colmap(*args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -222,8 +223,8 @@ def test_autopilot_nbv_runs_once_and_skips_when_disarmed(
         nbv_calls.append({"session_id": session_id, "payload": payload})
         return {"ok": True, "captured_count": 3}
 
-    async def _fake_launch(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        relaunch_calls.append({"session_id": session_id, "payload": payload})
+    async def _fake_launch(session_id: str, payload: Dict[str, Any], *, is_nbv_rebuild: bool = False) -> Dict[str, Any]:
+        relaunch_calls.append({"session_id": session_id, "payload": payload, "is_nbv_rebuild": is_nbv_rebuild})
         return {"status": "queued"}
 
     async def _fake_notify(event_type, *args, **kwargs):
@@ -272,7 +273,7 @@ def test_autopilot_nbv_runs_once_and_skips_when_disarmed(
     )
     assert len(nbv_calls) == 1
     assert len(relaunch_calls) == 1
-    assert relaunch_calls[0]["payload"]["is_nbv_rebuild"] is True
+    assert relaunch_calls[0]["is_nbv_rebuild"] is True
 
     # Follow-up rebuild skips NBV (no infinite loop!) and emits single final handoff ping
     server.hub.active_jobs[sid] = {"status": "running", "stage": "staging", "progress": 0.05, "started_at": 2.0, "log": []}
@@ -353,3 +354,93 @@ def test_headless_physical_rig_button_starts_autoscan_only_without_studio_tab(
     asyncio.run(server.hub._on_rig_button_event(ev2))
     assert ev2.get("handled_by_server") is None
     assert len(calls) == 1
+
+
+def test_autopilot_audit_regressions_symlinks_and_guards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    monkeypatch.setattr(cad_store, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(cad_runners, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+
+    # 1a. _resolve_scan_mesh refuses symlinked SCANS_DIR / sid
+    target_dir = _seed_session(outside_dir, "real_scan", with_stl=True)
+    link_sdir = scans_dir / "scan_symlink_dir"
+    link_sdir.symlink_to(target_dir)
+    with pytest.raises(HTTPException) as exc_dir:
+        cad_store._resolve_scan_mesh("scan_symlink_dir")
+    assert exc_dir.value.status_code == 400
+
+    # 1b. _resolve_scan_mesh refuses symlinked recon_raw in fallback branch (no mesh in output/)
+    sdir_raw = _seed_session(scans_dir, "scan_symlink_raw", with_stl=False)
+    outside_recon = outside_dir / "recon_raw"
+    outside_recon.mkdir()
+    trimesh.creation.box((10, 10, 10)).export(outside_recon / "part.stl")
+    (sdir_raw / "recon_raw").symlink_to(outside_recon)
+    with pytest.raises(HTTPException) as exc_raw:
+        cad_store._resolve_scan_mesh("scan_symlink_raw")
+    assert exc_raw.value.status_code == 400
+
+    # 2. _on_rig_button_event skips headless start_scan during active recon or stitch
+    sid_btn = "scan_btn_guard"
+    _seed_session(scans_dir, sid_btn, auto_pipeline={"enabled": True, "scan_recipe": "fast"})
+    server._set_open_project_id(sid_btn)
+    server.hub.auto_scans.clear()
+    server.hub.clients.clear()
+    server.hub.active_jobs.clear()
+    server.hub.active_stitches.clear()
+
+    calls: List[Dict[str, Any]] = []
+
+    async def _fake_start_auto(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        calls.append({"session_id": session_id, "payload": payload})
+        return {"status": "running"}
+
+    monkeypatch.setattr(server, "start_auto_scan", _fake_start_auto)
+
+    server.hub.active_jobs[sid_btn] = {"status": "running"}
+    ev_recon = {"action": "start_scan", "seq": 10, "source": "physical_button"}
+    asyncio.run(server.hub._on_rig_button_event(ev_recon))
+    assert ev_recon.get("handled_by_server") is None
+    assert calls == []
+
+    server.hub.active_jobs.clear()
+    server.hub.active_stitches.append(sid_btn)
+    ev_stitch = {"action": "start_scan", "seq": 11, "source": "physical_button"}
+    asyncio.run(server.hub._on_rig_button_event(ev_stitch))
+    assert ev_stitch.get("handled_by_server") is None
+    assert calls == []
+    server.hub.active_stitches.clear()
+
+    # 3a. _sync_autopilot_cad_outcome refuses symlinked session.json without writing target
+    sdir_sync_bad = scans_dir / "scan_sync_symlink"
+    sdir_sync_bad.mkdir()
+    outside_meta = outside_dir / "session.json"
+    outside_meta.write_text(json.dumps({"id": "outside"}), encoding="utf-8")
+    (sdir_sync_bad / "session.json").symlink_to(outside_meta)
+    cad_runners._sync_autopilot_cad_outcome(
+        sdir_sync_bad,
+        {"id": "cad_01", "status": "completed", "triggered_by_autopilot": True},
+        stage="cad_ready",
+        message="Done",
+    )
+    assert json.loads(outside_meta.read_text(encoding="utf-8")) == {"id": "outside"}
+
+    # 3b. _sync_autopilot_cad_outcome updates autopilot_state on a valid session dir
+    sdir_sync_ok = _seed_session(scans_dir, "scan_sync_ok")
+    cad_runners._sync_autopilot_cad_outcome(
+        sdir_sync_ok,
+        {"id": "cad_02", "status": "completed", "triggered_by_autopilot": True},
+        stage="cad_ready",
+        message="Ready for inspection",
+    )
+    saved = json.loads((sdir_sync_ok / "session.json").read_text(encoding="utf-8"))
+    assert saved["autopilot_state"]["stage"] == "cad_ready"
+    assert saved["autopilot_state"]["message"] == "Ready for inspection"
+    assert saved["autopilot_state"]["cad_job_id"] == "cad_02"
+    assert saved["autopilot_state"]["cad_job_status"] == "completed"
+

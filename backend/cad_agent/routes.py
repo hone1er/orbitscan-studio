@@ -1185,7 +1185,11 @@ async def api_cad_agent_run(payload: Dict[str, Any] = Body(...)) -> Dict[str, An
     return await start_cad_agent_job_internal(payload)
 
 
-async def start_cad_agent_job_internal(payload: Dict[str, Any]) -> Dict[str, Any]:
+async def start_cad_agent_job_internal(
+    payload: Dict[str, Any],
+    *,
+    triggered_by_autopilot: bool = False,
+) -> Dict[str, Any]:
     """Start a CAD Agent job from HTTP or internal Autopilot with full validation & safety gates."""
     global _ACTIVE_JOB_TASK
     if _ACTIVE_JOB_TASK is not None and not _ACTIVE_JOB_TASK.done():
@@ -1195,11 +1199,6 @@ async def start_cad_agent_job_internal(payload: Dict[str, Any]) -> Dict[str, Any
     if not isinstance(raw_prefer_cleaned, bool):
         raise HTTPException(status_code=400, detail="prefer_cleaned must be a boolean")
     prefer_cleaned = raw_prefer_cleaned
-
-    raw_autopilot = payload.get("triggered_by_autopilot", False)
-    if not isinstance(raw_autopilot, bool):
-        raise HTTPException(status_code=400, detail="triggered_by_autopilot must be a boolean")
-    triggered_by_autopilot = raw_autopilot
 
     scan_id = _safe_scan_id(str(payload.get("scan_id") or ""))
     sdir, mesh_path, session_data = _resolve_scan_mesh(scan_id, prefer_cleaned=prefer_cleaned)

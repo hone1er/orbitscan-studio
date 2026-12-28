@@ -1009,29 +1009,36 @@ class HubState:
                     )
                 )
                 if target_sid and not has_studio_client:
-                    try:
-                        target_data = _load_session(target_sid)
-                        auto_pl = _normalize_auto_pipeline(target_data.get("auto_pipeline"))
-                        recipe_map = {
-                            "fast": ([18.0, 50.0], 18),
-                            "high": ([15.0, 30.0, 46.0, 62.0], 18),
-                            "ultra": ([18.0, 34.0, 50.0, 65.0], 24),
-                        }
-                        elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
-                        await start_auto_scan(
-                            target_sid,
-                            {
-                                "elevation_angles": elev_angles,
-                                "shots_per_ring": shots_per_ring,
-                                "auto_reconstruct": True,
-                                "detail": auto_pl["recon_detail"],
-                            },
-                        )
-                        event["handled_by_server"] = True
-                        event["handled_action"] = "start_scan"
-                        event["session_id"] = target_sid
-                    except Exception as exc:
-                        logger.warning("Physical rig button headless Auto-Scan failed for %s: %s", target_sid, exc)
+                    active_recon = hub.active_jobs.get(target_sid)
+                    if (
+                        isinstance(active_recon, dict)
+                        and active_recon.get("status") in ("running", "queued")
+                    ) or target_sid in hub.active_stitches:
+                        logger.info("Physical rig button skipped headless start for %s: reconstruction/stitch active", target_sid)
+                    else:
+                        try:
+                            target_data = _load_session(target_sid)
+                            auto_pl = _normalize_auto_pipeline(target_data.get("auto_pipeline"))
+                            recipe_map = {
+                                "fast": ([18.0, 50.0], 18),
+                                "high": ([15.0, 30.0, 46.0, 62.0], 18),
+                                "ultra": ([18.0, 34.0, 50.0, 65.0], 24),
+                            }
+                            elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
+                            await start_auto_scan(
+                                target_sid,
+                                {
+                                    "elevation_angles": elev_angles,
+                                    "shots_per_ring": shots_per_ring,
+                                    "auto_reconstruct": True,
+                                    "detail": auto_pl["recon_detail"],
+                                },
+                            )
+                            event["handled_by_server"] = True
+                            event["handled_action"] = "start_scan"
+                            event["session_id"] = target_sid
+                        except Exception as exc:
+                            logger.warning("Physical rig button headless Auto-Scan failed for %s: %s", target_sid, exc)
         # Handle physical emergency abort directly on the server even when ZERO browser tabs are open!
         elif action == "abort_scan":
             affected_sids: List[str] = []
@@ -9859,6 +9866,7 @@ async def _launch_reconstruction_job(
     payload: Optional[Dict] = None,
     *,
     preloaded_data: Optional[Dict] = None,
+    is_nbv_rebuild: bool = False,
 ) -> Dict:
     payload = payload or {}
     data = preloaded_data if preloaded_data is not None else await asyncio.to_thread(_load_session, session_id)
@@ -9897,8 +9905,6 @@ async def _launch_reconstruction_job(
                 or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
             )
 
-    scan_pass: int
-    is_nbv_rebuild = _parse_strict_bool(payload, "is_nbv_rebuild", False)
     if "scan_pass" in payload and payload.get("scan_pass") is not None:
         raw_sp = payload.get("scan_pass")
         if isinstance(raw_sp, bool) or raw_sp not in (1, 2):
@@ -10270,8 +10276,12 @@ async def _launch_reconstruction_job(
         on_start=_on_recon_start,
         task_name=f"orbitscan-recon-{session_id}",
     )
+    def _clear_active_task(done_task: asyncio.Task, sid: str = session_id) -> None:
+        if hub.active_tasks.get(sid) is done_task:
+            hub.active_tasks.pop(sid, None)
+
     hub.active_tasks[session_id] = task
-    task.add_done_callback(lambda _t, sid=session_id: hub.active_tasks.pop(sid, None))
+    task.add_done_callback(_clear_active_task)
     return job
 
 
@@ -12018,8 +12028,8 @@ async def _run_reconstruction_pipeline(
                                 "sensitivity": sensitivity,
                                 "cpu_mode": cpu_mode,
                                 "z_crop_mm": z_crop_mm,
-                                "is_nbv_rebuild": True,
                             },
+                            is_nbv_rebuild=True,
                         )
                         return
                 except Exception as nbv_exc:
@@ -12190,8 +12200,8 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
                     "require_review": auto_pl["cad_require_review"],
                     "include_scan_photos": auto_pl["cad_include_scan_photos"],
                     "prefer_cleaned": bool(cad_report and not cad_report.get("error")),
-                    "triggered_by_autopilot": True,
-                }
+                },
+                triggered_by_autopilot=True,
             )
             cad_agent_result = {
                 "ok": True,

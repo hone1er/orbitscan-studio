@@ -1799,14 +1799,21 @@ def _sync_autopilot_cad_outcome(
     stage: str,
     message: str,
 ) -> None:
-    """Persist Autopilot status updates on session.json when a CAD job triggered by Autopilot finishes."""
+    """Persist Autopilot status updates on session.json safely when an Autopilot CAD job finishes."""
     if not job.get("triggered_by_autopilot"):
         return
-    meta_path = sdir / "session.json"
-    if sdir.is_symlink() or meta_path.is_symlink() or not meta_path.is_file():
+    if SCANS_DIR.is_symlink() or sdir.is_symlink():
         return
+    meta_path = sdir / "session.json"
+    if meta_path.is_symlink():
+        return
+    tmp_meta: Optional[Path] = None
     try:
-        sdata = json.loads(meta_path.read_text(encoding="utf-8"))
+        safe_sdir = ensure_within_dir(SCANS_DIR, sdir)
+        safe_meta = ensure_within_dir(safe_sdir, meta_path)
+        if not safe_meta.is_file() or safe_meta.stat().st_size > 16 * 1024 * 1024:
+            return
+        sdata = json.loads(safe_meta.read_text(encoding="utf-8"))
         now_iso = _now_iso()
         ap_res = sdata.get("autopilot_result")
         if isinstance(ap_res, dict):
@@ -1822,12 +1829,20 @@ def _sync_autopilot_cad_outcome(
             "cad_job_status": str(job.get("status") or ""),
             "updated_at": now_iso,
         }
-        tmp_meta = meta_path.parent / f".session.json.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
-        if not tmp_meta.is_symlink():
-            tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
-            os.replace(tmp_meta, meta_path)
+        tmp_meta = ensure_within_dir(
+            safe_sdir,
+            safe_sdir / f".session.json.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}",
+        )
+        if tmp_meta.is_symlink():
+            return
+        tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
+        os.replace(tmp_meta, safe_meta)
     except Exception:
-        pass
+        if tmp_meta is not None:
+            try:
+                tmp_meta.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 async def _finalize_rebuilt_cad_job(
@@ -4376,6 +4391,7 @@ async def _run_cad_agent_job(
         job["latest_activity"] = "Cancelled by user"
         job["log"].append(f"CANCELLED: {exc}")
         _save_job_state(job_dir, job)
+        _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message="CAD job cancelled by user.")
     except Exception as exc:
         err_txt = _error_text(exc)
         try:
@@ -5061,6 +5077,7 @@ async def _run_resumed_cad_agent_job(
         job["latest_activity"] = "Cancelled by user"
         job["log"].append(f"RESUME CANCELLED: {exc}")
         _save_job_state(job_dir, job)
+        _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message="Resumed CAD job cancelled by user.")
     except Exception as exc:
         err_txt = _error_text(exc)
         try:
@@ -5076,3 +5093,10 @@ async def _run_resumed_cad_agent_job(
         job["failure_guidance"] = _build_failure_guidance(job, job_dir=job_dir, error_text=err_txt)
         job["log"].append(f"RESUME FAILED: {err_txt}")
         _save_job_state(job_dir, job)
+        _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message=err_txt[:220])
+        await _notify_cad_job_outcome(
+            job,
+            "cad_failed",
+            f"OrbitScan CAD Failed: {part_name}",
+            err_txt[:220] or "Resumed CAD rebuild failed — inspect job logs.",
+        )

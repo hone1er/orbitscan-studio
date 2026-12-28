@@ -607,8 +607,11 @@ def _safe_scan_id(raw: str) -> str:
 
 def _resolve_scan_mesh(scan_id: str, *, prefer_cleaned: bool = False) -> Tuple[Path, Path, Dict[str, Any]]:
     safe_sid = _safe_scan_id(scan_id)
+    raw_sdir = SCANS_DIR / safe_sid
+    if SCANS_DIR.is_symlink() or raw_sdir.is_symlink():
+        raise HTTPException(status_code=400, detail="Refusing symlinked scan directory")
     try:
-        sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / safe_sid)
+        sdir = ensure_within_dir(SCANS_DIR, raw_sdir)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid scan_id") from exc
     meta_path = sdir / "session.json"
@@ -632,7 +635,10 @@ def _resolve_scan_mesh(scan_id: str, *, prefer_cleaned: bool = False) -> Tuple[P
             raise HTTPException(status_code=400, detail="Refusing symlinked scan mesh")
         return sdir, ensure_within_dir(SCANS_DIR, model.path), session_data
 
-    for sub in (out_dir, sdir / "recon_raw", sdir / "recon_raw" / "obj"):
+    raw_recon_dir = sdir / "recon_raw"
+    if raw_recon_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="Refusing symlinked recon_raw directory")
+    for sub in (out_dir, raw_recon_dir, raw_recon_dir / "obj"):
         if sub.is_dir() and not sub.is_symlink():
             for ext in ("*.stl", "*.obj", "*.ply"):
                 matches = sorted(p for p in sub.glob(ext) if not p.is_symlink())

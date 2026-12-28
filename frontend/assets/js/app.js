@@ -448,8 +448,10 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const doneBanner = document.getElementById("reconDoneBanner");
       if (kind === "complete") {
         const ap = currentSession?.auto_pipeline;
+        const willWaitForCad = Boolean(ap?.auto_cad);
+        const willWaitForNbv = Boolean(ap?.ai_nbv_infill && !job?.is_nbv_rebuild);
         const quietActive = Boolean(
-          ap?.enabled && ap?.quiet_until_final && !ap?.dry_run && (ap?.auto_cad || ap?.ai_nbv_infill)
+          ap?.enabled && ap?.quiet_until_final && !ap?.dry_run && (willWaitForCad || willWaitForNbv)
         );
         if (quietActive) {
           return;
@@ -4408,7 +4410,8 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           });
           const cj = msg.job || msg;
           const cStatus = String(cj?.status || "").toLowerCase();
-          if (cj?.id && ["completed", "failed", "handoff_ready"].includes(cStatus)) {
+          const cScanId = String(cj?.scan_id || sid || "");
+          if (cj?.id && currentSession?.id === cScanId && ["completed", "failed", "handoff_ready"].includes(cStatus)) {
             const nKey = `${cj.id}:${cStatus}`;
             if (lastAutopilotCadNotifyKey !== nKey) {
               lastAutopilotCadNotifyKey = nKey;
@@ -4421,7 +4424,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
               } else if (cStatus === "handoff_ready") {
                 showToast("CAD Job Waiting for Input", `Job ${cj.id} needs attention in CAD workspace.`, "warn", 8000);
               }
-              if (currentSession?.id === sid && currentSession.auto_pipeline?.auto_cad) {
+              if (currentSession.auto_pipeline?.auto_cad) {
                 refreshProject();
               }
             }
