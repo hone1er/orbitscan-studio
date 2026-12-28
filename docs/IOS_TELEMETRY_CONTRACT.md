@@ -182,3 +182,34 @@ Both `orbitscan-ios` and `orbitscan-studio` (`tests/test_ios_telemetry_contract.
 2. **Missing explicit `orientation` in iOS `depth_meta`:** `extractFloat32Depth` omits `orientation` / `captureRotationAngle`. Studio/RealityKit infers rotation strictly from the photo's EXIF tag `274`. If any iOS codec delivers pre-rotated portrait pixels (`EXIF=1`, `w < h`) alongside unrotated landscape depth (`w > h`), RealityKit fails the 2% aspect check and drops depth for that frame.
 3. **Unsigned `tilt_elevation_deg`:** `abs(g.z)` folds upward-looking (`g.z > 0`) and downward-looking (`g.z < 0`) views into `[0, 90]`, which works for overhead scans but loses underside hemisphere sign (recoverable once `gravity[2]` is preserved in `motion_meta`).
 4. **Raw `pitch_deg`/`roll_deg` vs UI horizon:** `motion_meta.roll_deg` is raw CoreMotion device roll (e.g., `±60°..±90°` in landscape), whereas the iOS HUD displays horizon-adjusted `CameraFraming.Horizon.rollDeg`.
+
+---
+
+## 8. Active-Vision Optics Control & Capability Telemetry (`WebSocket /ws/{sessionId}`)
+
+Studio (`role == "studio"`) and the Active-Vision routes (`backend/active_vision_routes.py`) control rear-camera focus and exposure compensation over the session WebSocket alongside `set_torch` and `set_zoom`. All commands are relayed exclusively to connected `role == "single"` iOS clients and strictly validated server-side (non-studio senders, booleans, `NaN`/`Inf`, and out-of-range values are silently dropped).
+
+### 8.1 Studio → iPhone Commands
+
+| Message `type` | Payload Schema | Validation & Bounds | Reset Default (`finally:`) |
+|---|---|---|---|
+| `set_focus` | `{"type": "set_focus", "focus_position": "auto" \| number}` | `"auto"` (continuous autofocus) or finite float in `[0.0, 1.0]` (`0.0` = closest macro focus, `1.0` = infinity, mapping to `AVCaptureDevice.setFocusModeLocked(lensPosition:)`). Booleans, `NaN`/`Inf`, and values outside `[0.0, 1.0]` are dropped. | `{"type": "set_focus", "focus_position": "auto"}` |
+| `set_exposure_bias` | `{"type": "set_exposure_bias", "ev_bias": number}` | Finite float in `[-2.0, 2.0]` EV stops (mapping to `AVCaptureDevice.setExposureTargetBias(_:)`). Booleans, `NaN`/`Inf`, and values outside `[-2.0, 2.0]` are dropped. | `{"type": "set_exposure_bias", "ev_bias": 0.0}` |
+| `set_torch` | `{"type": "set_torch", "enabled": bool}` | Boolean torch toggle. | `{"type": "set_torch", "enabled": false}` |
+| `set_zoom` | `{"type": "set_zoom", "zoom": number}` | Finite float (`[0.5, 10.0]` WS relay; `[0.5, 4.0]` Active-Vision API). | `{"type": "set_zoom", "zoom": 1.0}` |
+
+### 8.2 iPhone → Studio Capability & Optics Status Keys (`hello` / `device_status` / `phone_status`)
+
+Parsed by `backend/server.py:_update_camera_status`, exposed in `devices_updated`, and surfaced via `GET /api/sessions/{session_id}/active-vision/status` under `phone_capabilities`:
+
+| Status Key | Type | Range / Notes |
+|---|---|---|
+| `focus_supported` | `bool` | `true` when the active rear lens supports locked manual lens-position focus (`isLockingFocusWithCustomLensPositionSupported`). |
+| `exposure_bias_supported` | `bool` | `true` when the active camera supports `setExposureTargetBias(_:)`. |
+| `focus_position` *(opt)* | `"auto"` \| `float` | Current focus mode/position (`"auto"` or bounded `[0.0, 1.0]`, rounded to 4 decimals). |
+| `exposure_bias` *(opt)* | `float` | Current exposure target bias in EV stops (bounded `[-4.0, 4.0]`, rounded to 3 decimals). |
+| `torch_available` / `torch_enabled` | `bool` | Rear LED flash availability and active state. |
+| `zoom_stops` / `zoom_factor` | `float[]` / `float` | Supported optical zoom stops and active zoom factor (`[0.25, 20.0]`). |
+| `resolution` | `string` *(opt)* | Active capture resolution label reported by the companion app. |
+
+> **Optics Safety Guarantee:** Every Active-Vision `/capture` and `/execute-nbv` request executes inside a `try / finally:` block that always broadcasts `set_torch(false)`, `set_zoom(1.0)`, `set_focus("auto")`, `set_exposure_bias(0.0)`, and resets rig `led_mask=0`—even on capture timeout, rig error, or emergency stop.

@@ -112,6 +112,9 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/calibration-mat/open-in-slicer", TIER_MASTER),
     RoutePolicy("POST", "/api/printers/kits/{variant_id}/open-in-slicer", TIER_MASTER),
     RoutePolicy("POST", "/api/sessions/{session_id}/open-in-slicer", TIER_MASTER),
+    RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/arm", TIER_MASTER),
+    RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/capture", TIER_MASTER),
+    RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/execute-nbv", TIER_MASTER),
 
     # --- Paired-Device CAD Execution (default-OFF for paired phones; requires allow_cad_exec=true) ---
     RoutePolicy("POST", "/api/cad-agent/run", TIER_PAIRED_DEVICE_CAD_EXEC),
@@ -159,6 +162,8 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/sessions", TIER_PAIRED_DEVICE),
     RoutePolicy("DELETE", "/api/sessions/{session_id}", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}", TIER_PAIRED_DEVICE),
+    RoutePolicy("GET", "/api/sessions/{session_id}/active-vision/status", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/plan-nbv", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/artifacts/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/live-mesh", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/viewport-mesh/{filename}", TIER_PAIRED_DEVICE),
