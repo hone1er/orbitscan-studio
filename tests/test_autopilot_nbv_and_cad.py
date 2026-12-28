@@ -719,6 +719,74 @@ def test_blurbg_full_2400_ui_preset_nbv_1x_and_stop_rebuild_cancel(
     with pytest.raises(RuntimeError, match="cancelled"):
         mcp_tools.submit_cad_result(jid, str(dummy_stl))
 
+    # 3b. Terminal jobs are safe no-ops and t3 CLI is gated by ORBITSCAN_ALLOW_CAD_CODE_EXEC
+    av_stop_calls: List[str] = []
+    t3_find_calls: List[str] = []
+
+    class _FakeHub:
+        async def emergency_stop_rig(self, attempts: int = 3, session_id: str = "") -> None:
+            av_stop_calls.append(session_id)
+
+    monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "0")
+    monkeypatch.setattr(cad_routes, "is_cad_code_exec_enabled", lambda: False)
+    monkeypatch.setattr(cad_routes, "_find_t3_bin", lambda: (t3_find_calls.append("called"), "/usr/bin/t3")[1])
+    monkeypatch.setattr(av_routes, "get_busy_session", lambda: sid)
+    monkeypatch.setitem(av_routes._CTX, "get_hub", lambda: _FakeHub())
+
+    done_jid = "cad_done_noop_01"
+    done_job = {
+        "id": done_jid,
+        "scan_id": sid,
+        "status": "completed",
+        "stage": "done",
+        "thread_id": "thread-valid-01",
+        "process_alive": False,
+        "log": [],
+    }
+    cad_store._JOBS[done_jid] = done_job
+    try:
+        with TestClient(server.app, client=("127.0.0.1", 50000)) as client:
+            res_done = client.post(
+                f"/api/cad-agent/jobs/{done_jid}/cancel",
+                headers={"Content-Type": "application/json"},
+                json={},
+            )
+            assert res_done.status_code == 200, res_done.text
+            assert res_done.json()["job"]["status"] == "completed"
+            assert not done_job.get("cancel_requested")
+            assert av_stop_calls == []
+            assert t3_find_calls == []
+    finally:
+        cad_store._JOBS.pop(done_jid, None)
+
+    gated_jid = "cad_exec_gated_01"
+    gated_dir = sdir / "cad_job" / gated_jid
+    gated_dir.mkdir(parents=True, exist_ok=True)
+    gated_job = {
+        "id": gated_jid,
+        "scan_id": sid,
+        "status": "running",
+        "stage": "executing_cad",
+        "thread_id": "thread-valid-02",
+        "process_alive": False,
+        "log": [],
+    }
+    cad_store._JOBS[gated_jid] = gated_job
+    cad_store._save_job_state(gated_dir, gated_job)
+    try:
+        with TestClient(server.app, client=("127.0.0.1", 50000)) as client:
+            res_gated = client.post(
+                f"/api/cad-agent/jobs/{gated_jid}/cancel",
+                headers={"Content-Type": "application/json"},
+                json={},
+            )
+            assert res_gated.status_code == 200, res_gated.text
+            assert res_gated.json()["job"]["status"] == "cancelled"
+            assert av_stop_calls == [sid]
+            assert t3_find_calls == []
+    finally:
+        cad_store._JOBS.pop(gated_jid, None)
+
     # 4. Frontend handleCadNextAction sends Content-Type: application/json on /cancel
     app_js = (Path(__file__).resolve().parents[1] / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
     idx = app_js.index("async function handleCadNextAction")
