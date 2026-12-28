@@ -94,12 +94,19 @@ def test_backend_wrapper_reexports_and_symlink_refusal(tmp_path: Path) -> None:
 
     real_dir = tmp_path / "real_dir"
     real_dir.mkdir()
+    box.export(str(real_dir / "nested.stl"))
     sym_dir = tmp_path / "sym_dir"
     sym_dir.symlink_to(real_dir)
     with pytest.raises(ValueError, match="symlink"):
         decompose_scan_primitives(real_stl, out_json=sym_dir / "out.json")
     with pytest.raises(ValueError, match="symlink"):
+        decompose_scan_primitives(sym_dir / "nested.stl")
+    with pytest.raises(ValueError, match="symlink"):
+        mask_scan_confidence(sym_dir / "nested.stl")
+    with pytest.raises(ValueError, match="symlink"):
         mask_scan_confidence(real_stl, session_dir=sym_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        mask_scan_confidence(real_stl, session_dir=sym_dir / "sub_session")
 
 
 # ---------------------------------------------------------------------------
@@ -273,3 +280,66 @@ def test_mask_scan_confidence_detects_putty_from_calibrated_session_photos(tmp_p
     putty_zones = [z for z in res["untrusted_zones"] if z["kind"] == "fixture_putty"]
     assert len(putty_zones) >= 1
     assert "session_photos" in putty_zones[0]["reason"]
+
+
+def test_mask_scan_confidence_t_mat_to_cam_k_rescaling_and_session_json_autoload(tmp_path: Path) -> None:
+    """Supports 4x4 T_mat_to_cam, K rescaling when image_size differs, CLI session.json auto-load, and 16 MiB/symlink guards."""
+    box = trimesh.creation.box(extents=[40.0, 40.0, 40.0]).subdivide().subdivide().subdivide()
+    box.apply_translation([0.0, 0.0, 20.0])
+    stl = tmp_path / "uncolored_part_tmat.stl"
+    box.export(str(stl))
+
+    # Decoded image is 200x200, while stored pose K was calibrated for image_size=[400, 400] (2x scale!)
+    sdir = tmp_path / "cli_session"
+    frames_dir = sdir / "frames"
+    frames_dir.mkdir(parents=True)
+    img = np.full((200, 200, 3), [42, 44, 48], dtype=np.uint8)
+    img[115:145, 112:145] = [20, 120, 245]
+    Image.fromarray(img).save(frames_dir / "front_tmat.png")
+
+    T_mat_to_cam = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 20.0],
+        [0.0, 1.0, 0.0, 120.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    K_400 = [[400.0, 0.0, 200.0], [0.0, 400.0, 200.0], [0.0, 0.0, 1.0]]
+    session_payload: dict[str, Any] = {
+        "frames": [
+            {
+                "filename": "front_tmat.png",
+                "analysis": {
+                    "pose": {
+                        "K": K_400,
+                        "T_mat_to_cam": T_mat_to_cam,
+                        "image_size": [400, 400],
+                    }
+                },
+            }
+        ]
+    }
+    (sdir / "session.json").write_text(json.dumps(session_payload), encoding="utf-8")
+
+    # CLI mode: session_data=None -> auto-loads session.json, uses T_mat_to_cam, rescales K from 400->200
+    res = mask_scan_confidence(stl, session_dir=sdir, session_data=None, platter_band_mm=2.0)
+    assert res["ok"] is True
+    assert res["fixture_detected"] is True
+    putty_zones = [z for z in res["untrusted_zones"] if z["kind"] == "fixture_putty"]
+    assert len(putty_zones) >= 1
+    assert "session_photos" in putty_zones[0]["reason"]
+
+    # Symlinked session.json must be refused
+    sym_sdir = tmp_path / "sym_sj_session"
+    sym_sdir.mkdir()
+    (sym_sdir / "session.json").symlink_to(sdir / "session.json")
+    with pytest.raises(ValueError, match="symlink"):
+        mask_scan_confidence(stl, session_dir=sym_sdir, session_data=None)
+
+    # Oversized session.json (> 16 MiB) must be refused before reading into memory
+    big_sdir = tmp_path / "big_sj_session"
+    big_sdir.mkdir()
+    big_sj = big_sdir / "session.json"
+    with big_sj.open("wb") as fh:
+        fh.truncate(16 * 1024 * 1024 + 16)
+    with pytest.raises(ValueError, match="16 MiB"):
+        mask_scan_confidence(stl, session_dir=big_sdir, session_data=None)

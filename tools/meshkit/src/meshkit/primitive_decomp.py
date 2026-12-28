@@ -33,6 +33,7 @@ __all__ = [
 ]
 
 _MAX_IMAGE_BYTES = 32 * 1024 * 1024
+_MAX_SESSION_JSON_BYTES = 16 * 1024 * 1024
 _PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"})
 
 
@@ -46,13 +47,52 @@ def _reject_symlink(path: Path, label: str = "path") -> None:
         raise ValueError(f"Refusing symlinked {label}: {path.name}")
 
 
+def _reject_symlink_ancestors(path: Path, label: str = "path") -> None:
+    """Refuse symlinked parent or non-root ancestor directories BEFORE mkdir/resolve.
+
+    Skips top-level OS root symlinks (e.g. macOS `/var -> private/var`, `/tmp -> private/tmp`
+    where `len(parts) <= 2` on absolute paths) so standard temp paths remain valid.
+    """
+    parent = path.parent
+    if parent != path and parent != Path("."):
+        _reject_symlink(parent, label=f"{label} parent")
+    for anc in path.parents:
+        if anc == Path(".") or anc == anc.parent:
+            continue
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            continue
+        _reject_symlink(anc, label=f"{label} ancestor")
+
+
+def _load_session_json_safe(safe_session_dir: Path) -> dict[str, Any] | None:
+    """Safely load `<session_dir>/session.json`, refusing symlinks, escapes, and files > 16 MiB."""
+    raw_sj = safe_session_dir / "session.json"
+    _reject_symlink(raw_sj, label="session.json")
+    if not raw_sj.exists():
+        return None
+    sj_res = raw_sj.resolve()
+    try:
+        sj_res.relative_to(safe_session_dir)
+    except ValueError as exc:
+        raise ValueError("session.json escapes session_dir") from exc
+    if not sj_res.is_file():
+        return None
+    st = sj_res.stat()
+    if st.st_size > _MAX_SESSION_JSON_BYTES:
+        raise ValueError(
+            f"session.json exceeds maximum allowed size ({_MAX_SESSION_JSON_BYTES // (1024 * 1024)} MiB)"
+        )
+    loaded = json.loads(sj_res.read_text(encoding="utf-8"))
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _validate_out_json_path(out_json: str | Path | None) -> Path | None:
     if out_json is None:
         return None
     raw = Path(out_json).expanduser()
     _reject_symlink(raw, label="out_json")
+    _reject_symlink_ancestors(raw, label="out_json")
     parent = raw.parent
-    _reject_symlink(parent, label="out_json parent")
     parent.mkdir(parents=True, exist_ok=True)
     parent_res = parent.resolve()
     target_res = (parent_res / raw.name).resolve()
@@ -1026,6 +1066,7 @@ def decompose_scan_primitives(
     """Decompose a scanned triangle mesh into analytic planes, cylinders/cones, symmetry, creases, and intersections."""
     raw_mesh_p = Path(mesh_path).expanduser()
     _reject_symlink(raw_mesh_p, label="mesh_path")
+    _reject_symlink_ancestors(raw_mesh_p, label="mesh_path")
     mesh_res = raw_mesh_p.resolve()
     if not mesh_res.is_file():
         raise FileNotFoundError(f"Mesh file not found: {raw_mesh_p.name}")
@@ -1219,15 +1260,32 @@ def _project_session_photo_rgb(
         analysis = frame.get("analysis") if isinstance(frame.get("analysis"), dict) else {}
         pose = analysis.get("pose") if isinstance(analysis.get("pose"), dict) else {}
         k_raw = pose.get("K") or frame.get("K")
+        t4_raw = (
+            pose.get("T_mat_to_cam")
+            or pose.get("T_world_to_cam")
+            or frame.get("T_mat_to_cam")
+            or frame.get("T_world_to_cam")
+        )
         r_raw = pose.get("R_world_to_cam") or frame.get("R_world_to_cam")
         t_raw = pose.get("t_world_to_cam_mm") or frame.get("t_world_to_cam_mm")
-        if k_raw is None or r_raw is None or t_raw is None:
+        if k_raw is None:
             continue
         try:
             K = np.asarray(k_raw, dtype=np.float64)
-            R = np.asarray(r_raw, dtype=np.float64)
-            t = np.asarray(t_raw, dtype=np.float64).reshape(3)
-            if K.shape != (3, 3) or R.shape != (3, 3) or not (np.all(np.isfinite(K)) and np.all(np.isfinite(R)) and np.all(np.isfinite(t))):
+            if K.shape != (3, 3) or not np.all(np.isfinite(K)):
+                continue
+            if t4_raw is not None:
+                T_mat = np.asarray(t4_raw, dtype=np.float64)
+                if T_mat.shape != (4, 4) or not np.all(np.isfinite(T_mat)):
+                    continue
+                R = T_mat[:3, :3]
+                t = T_mat[:3, 3]
+            elif r_raw is not None and t_raw is not None:
+                R = np.asarray(r_raw, dtype=np.float64)
+                t = np.asarray(t_raw, dtype=np.float64).reshape(3)
+                if R.shape != (3, 3) or not (np.all(np.isfinite(R)) and np.all(np.isfinite(t))):
+                    continue
+            else:
                 continue
         except (TypeError, ValueError):
             continue
@@ -1240,6 +1298,24 @@ def _project_session_photo_rgb(
         h_img, w_img, _ = arr.shape
         if h_img < 8 or w_img < 8:
             continue
+
+        # Rescale K if stored pose image_size [orig_w, orig_h] differs from decoded photo dims
+        img_size_raw = pose.get("image_size") or frame.get("image_size")
+        if isinstance(img_size_raw, (list, tuple)) and len(img_size_raw) == 2:
+            if not (isinstance(img_size_raw[0], bool) or isinstance(img_size_raw[1], bool)):
+                try:
+                    orig_w, orig_h = float(img_size_raw[0]), float(img_size_raw[1])
+                    if math.isfinite(orig_w) and math.isfinite(orig_h) and orig_w > 0.0 and orig_h > 0.0:
+                        if abs(orig_w - w_img) > 0.5 or abs(orig_h - h_img) > 0.5:
+                            sx = float(w_img) / orig_w
+                            sy = float(h_img) / orig_h
+                            K = K.copy()
+                            K[0, 0] *= sx
+                            K[0, 2] *= sx
+                            K[1, 1] *= sy
+                            K[1, 2] *= sy
+                except (TypeError, ValueError):
+                    pass
 
         x_cam = (pts_world @ R.T) + t[None, :]
         n_cam = nrm_world @ R.T
@@ -1445,6 +1521,7 @@ def mask_scan_confidence(
     """Identify untrusted scan zones: platter contact band, colored fixture putty, and occluded concave cavities."""
     raw_mesh_p = Path(mesh_path).expanduser()
     _reject_symlink(raw_mesh_p, label="mesh_path")
+    _reject_symlink_ancestors(raw_mesh_p, label="mesh_path")
     mesh_res = raw_mesh_p.resolve()
     if not mesh_res.is_file():
         raise FileNotFoundError(f"Mesh file not found: {raw_mesh_p.name}")
@@ -1453,7 +1530,12 @@ def mask_scan_confidence(
     if session_dir is not None:
         raw_sd = Path(session_dir).expanduser()
         _reject_symlink(raw_sd, label="session_dir")
+        _reject_symlink_ancestors(raw_sd, label="session_dir")
         safe_session_dir = raw_sd.resolve()
+
+    effective_session_data = session_data
+    if safe_session_dir is not None and effective_session_data is None:
+        effective_session_data = _load_session_json_safe(safe_session_dir)
 
     safe_out = _validate_out_json_path(out_json)
 
@@ -1506,9 +1588,9 @@ def mask_scan_confidence(
 
     photo_rgb: np.ndarray | None = None
     photo_valid: np.ndarray | None = None
-    if safe_session_dir is not None and isinstance(session_data, dict):
+    if safe_session_dir is not None and isinstance(effective_session_data, dict):
         photo_rgb, photo_valid = _project_session_photo_rgb(
-            centers, normals, safe_session_dir, session_data, canonical_transform_4x4
+            centers, normals, safe_session_dir, effective_session_data, canonical_transform_4x4
         )
         if face_rgb is None and photo_rgb is not None and photo_valid is not None:
             face_rgb = photo_rgb
