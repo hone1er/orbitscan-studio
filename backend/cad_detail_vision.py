@@ -1370,8 +1370,9 @@ def compute_per_face_deviation(
     sample_count: int = 8000,
     thresh_mm: float = 0.4,
     precomputed: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = None,
+    open_bottom_scan: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
-    """Compute P95 and worst missing/excess boxes for all 6 canonical faces."""
+    """Compute P95, median, directional attribution, and worst missing/excess boxes for all 6 canonical faces."""
     if precomputed is not None:
         scan_pts, scan_fi, to_cad, cad_pts, cad_fi, to_scan = precomputed
     else:
@@ -1386,6 +1387,16 @@ def compute_per_face_deviation(
     scan_faces_idx = _assign_face_indices(scan_fn)
     cad_faces_idx = _assign_face_indices(cad_fn)
 
+    # Compute signed outward projections via KDTree so shifted flat walls distinguish
+    # CAD proud (CAD sticks out beyond scan) vs missing/recessed (scan sticks out beyond CAD).
+    signed_c2s = np.zeros(len(cad_pts), dtype=np.float64)
+    signed_s2c = np.zeros(len(scan_pts), dtype=np.float64)
+    if len(scan_pts) > 0 and len(cad_pts) > 0:
+        _, nn_scan_idx = cKDTree(scan_pts).query(cad_pts, workers=1)
+        _, nn_cad_idx = cKDTree(cad_pts).query(scan_pts, workers=1)
+        signed_c2s = np.einsum("ij,ij->i", cad_pts - scan_pts[nn_scan_idx], cad_fn)
+        signed_s2c = np.einsum("ij,ij->i", scan_pts - cad_pts[nn_cad_idx], scan_fn)
+
     result: Dict[str, Dict[str, Any]] = {}
     for f_idx, face in enumerate(FACE_ORDER):
         s_mask = scan_faces_idx == f_idx
@@ -1395,14 +1406,38 @@ def compute_per_face_deviation(
         combined = np.concatenate([s_dists, c_dists]) if (len(s_dists) + len(c_dists)) > 0 else np.zeros(0)
 
         p95 = float(np.percentile(combined, 95)) if len(combined) else 0.0
+        median_mm = float(np.median(combined)) if len(combined) else 0.0
+        within_1mm_pct = float(np.mean(combined <= 1.0) * 100.0) if len(combined) else 100.0
         miss_p95 = float(np.percentile(s_dists, 95)) if len(s_dists) else 0.0
         exc_p95 = float(np.percentile(c_dists, 95)) if len(c_dists) else 0.0
         worst = float(np.max(combined)) if len(combined) else 0.0
+
+        proud_n = int(np.sum((c_dists > 0.75) & (signed_c2s[c_mask] > 0.50)))
+        missing_n = int(np.sum((s_dists > 0.75) & (signed_s2c[s_mask] > 0.50)))
+
+        if p95 <= 0.50:
+            dominant_issue = "aligned"
+        elif face == "bottom" and open_bottom_scan and proud_n > max(int(missing_n * 1.4), 3):
+            dominant_issue = "scan_occlusion_likely"
+        elif proud_n > max(int(missing_n * 1.35), 3):
+            dominant_issue = "cad_proud"
+        elif missing_n > max(int(proud_n * 1.35), 3):
+            dominant_issue = "cad_missing"
+        elif exc_p95 > miss_p95 * 1.35 and exc_p95 > 0.75:
+            dominant_issue = "cad_proud"
+        elif miss_p95 > exc_p95 * 1.35 and miss_p95 > 0.75:
+            dominant_issue = "cad_missing"
+        else:
+            dominant_issue = "mixed"
 
         result[face] = {
             "face": face,
             "direction": VIEWS_6[face][3],
             "p95_mm": round(p95, 2),
+            "median_mm": round(median_mm, 2),
+            "within_1mm_pct": round(within_1mm_pct, 1),
+            "sample_count": int(len(combined)),
+            "dominant_issue": dominant_issue,
             "missing_p95_mm": round(miss_p95, 2),
             "excess_p95_mm": round(exc_p95, 2),
             "max_mm": round(worst, 2),

@@ -960,43 +960,127 @@ def _render_comparison_views_with_scale(
     return render_comparison_views(str(eval_scan), str(cad_path) if cad_path is not None else None, str(out_png))
 
 
+def _load_aligned_meshes_for_per_face(
+    eval_scan: Path,
+    rebuilt_stl: Path,
+    cad_to_scan_transform: Any = None,
+    *,
+    canon_fn: Any = None,
+) -> Tuple[Any, Any]:
+    """Load scan and CAD meshes in a shared ICP-aligned canonical build frame."""
+    import numpy as np
+    from backend.cad_vision import load_in_build_frame
+    from backend.mcp_mesh_tools import _load_trimesh
+
+    cad_mesh = _load_trimesh(rebuilt_stl)
+    if cad_to_scan_transform is not None:
+        try:
+            tf = np.asarray(cad_to_scan_transform, dtype=np.float64)
+            if tf.shape == (4, 4) and np.all(np.isfinite(tf)):
+                cad_mesh = cad_mesh.copy()
+                cad_mesh.apply_transform(tf)
+        except Exception:
+            pass
+
+    if callable(canon_fn):
+        scan_mesh = _load_trimesh(eval_scan)
+        if len(getattr(scan_mesh, "vertices", ())) > 0:
+            tf_canon, _ = canon_fn(scan_mesh)
+            scan_mesh = scan_mesh.copy()
+            scan_mesh.apply_transform(tf_canon)
+            cad_mesh = cad_mesh.copy()
+            cad_mesh.apply_transform(tf_canon)
+        return scan_mesh, cad_mesh
+
+    scan_mesh = load_in_build_frame(eval_scan)
+    return scan_mesh, cad_mesh
+
+
+def _compute_per_face_bundle(
+    eval_scan: Path,
+    rebuilt_stl: Path,
+    *,
+    cad_to_scan_transform: Any = None,
+    open_bottom_scan: bool = False,
+) -> Tuple[Optional[Dict[str, Optional[float]]], Optional[Dict[str, Dict[str, Any]]]]:
+    """Compute backwards-compatible `per_face_mm` plus rich `per_face_details` if available."""
+    try:
+        mod = importlib.import_module("backend.cad_detail_vision")
+        fn = getattr(mod, "compute_per_face_deviation", None)
+        if not callable(fn):
+            return None, None
+        canon_fn = getattr(mod, "compute_canonical_build_transform", None)
+        scan_mesh, cad_mesh = _load_aligned_meshes_for_per_face(
+            eval_scan,
+            rebuilt_stl,
+            cad_to_scan_transform=cad_to_scan_transform,
+            canon_fn=canon_fn,
+        )
+        sig_params = inspect.signature(fn).parameters
+        if "open_bottom_scan" in sig_params:
+            raw = fn(scan_mesh, cad_mesh, open_bottom_scan=bool(open_bottom_scan))
+        else:
+            raw = fn(scan_mesh, cad_mesh)
+        if not isinstance(raw, dict):
+            return None, None
+
+        def _num(val: Any) -> Optional[float]:
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                return float(val)
+            return None
+
+        out: Dict[str, Optional[float]] = {}
+        details: Dict[str, Dict[str, Any]] = {}
+        for face in ("top", "bottom", "front", "back", "left", "right"):
+            if face not in raw:
+                continue
+            val = raw[face]
+            if isinstance(val, dict):
+                p95 = _num(val.get("p95_mm"))
+                out[face] = round(p95, 2) if p95 is not None else None
+                detail_rec: Dict[str, Any] = {"face": face}
+                if isinstance(val.get("direction"), str):
+                    detail_rec["direction"] = val["direction"]
+                if p95 is not None:
+                    detail_rec["p95_mm"] = round(p95, 2)
+                for key in ("median_mm", "within_1mm_pct", "missing_p95_mm", "excess_p95_mm", "max_mm"):
+                    nval = _num(val.get(key))
+                    if nval is not None:
+                        detail_rec[key] = round(nval, 1 if key == "within_1mm_pct" else 2)
+                sc_val = val.get("sample_count")
+                if isinstance(sc_val, int) and not isinstance(sc_val, bool) and sc_val >= 0:
+                    detail_rec["sample_count"] = sc_val
+                dom_val = val.get("dominant_issue")
+                if isinstance(dom_val, str) and dom_val.strip():
+                    detail_rec["dominant_issue"] = dom_val.strip()
+                for box_key in ("worst_missing_boxes", "worst_excess_boxes"):
+                    raw_boxes = val.get(box_key)
+                    if isinstance(raw_boxes, list):
+                        detail_rec[box_key] = raw_boxes[:2]
+                if len(detail_rec) > 1:
+                    details[face] = detail_rec
+            elif val is None:
+                out[face] = None
+            else:
+                nval = _num(val)
+                if nval is not None:
+                    out[face] = round(nval, 2)
+        return (out or None), (details or None)
+    except Exception:
+        return None, None
+
+
 def _maybe_compute_per_face_deviation(eval_scan: Path, rebuilt_stl: Path) -> Optional[Dict[str, Optional[float]]]:
     """Optionally call `backend.cad_detail_vision.compute_per_face_deviation` if available.
 
     Normalizes both rich per-face detail dicts (`{"p95_mm": ...}`) and flat `{face: float}` dicts
     into `{top, bottom, front, back, left, right}` P95 millimeter values for Web/iOS UI chips.
     """
-    try:
-        mod = importlib.import_module("backend.cad_detail_vision")
-        fn = getattr(mod, "compute_per_face_deviation", None)
-        if not callable(fn):
-            return None
-        from backend.cad_vision import load_in_build_frame
-        from backend.mcp_mesh_tools import _load_trimesh
+    per_face_mm, _ = _compute_per_face_bundle(eval_scan, rebuilt_stl)
+    return per_face_mm
 
-        scan_mesh = load_in_build_frame(eval_scan)
-        cad_mesh = _load_trimesh(rebuilt_stl)
-        raw = fn(scan_mesh, cad_mesh)
-        if not isinstance(raw, dict):
-            return None
-        out: Dict[str, Optional[float]] = {}
-        for face in ("top", "bottom", "front", "back", "left", "right"):
-            if face not in raw:
-                continue
-            val = raw[face]
-            if isinstance(val, dict):
-                p95 = val.get("p95_mm")
-                if isinstance(p95, (int, float)) and not isinstance(p95, bool) and math.isfinite(float(p95)):
-                    out[face] = round(float(p95), 2)
-                else:
-                    out[face] = None
-            elif val is None:
-                out[face] = None
-            elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
-                out[face] = round(float(val), 2)
-        return out or None
-    except Exception:
-        return None
+
+_ORIG_MAYBE_COMPUTE_PER_FACE = _maybe_compute_per_face_deviation
 
 
 def _run_deterministic_analysis_sync(
@@ -1937,12 +2021,27 @@ async def _finalize_rebuilt_cad_job(
         else eval_scan
     )
     deviation = await asyncio.to_thread(_compare_cad_to_scan_with_scale, eval_scan, rebuilt_stl, output_scale)
-    per_face_mm = await asyncio.to_thread(_maybe_compute_per_face_deviation, scaled_eval_scan, rebuilt_stl)
+    per_face_details: Optional[Dict[str, Dict[str, Any]]] = None
+    if _maybe_compute_per_face_deviation is _ORIG_MAYBE_COMPUTE_PER_FACE:
+        per_face_mm, per_face_details = await asyncio.to_thread(
+            _compute_per_face_bundle,
+            scaled_eval_scan,
+            rebuilt_stl,
+            cad_to_scan_transform=deviation.get("cad_to_scan_transform") if isinstance(deviation, dict) else None,
+            open_bottom_scan=bool(deviation.get("open_bottom_scan_detected")) if isinstance(deviation, dict) else False,
+        )
+    else:
+        per_face_mm = await asyncio.to_thread(_maybe_compute_per_face_deviation, scaled_eval_scan, rebuilt_stl)
     if per_face_mm is not None and isinstance(deviation, dict):
         deviation["per_face_mm"] = per_face_mm
         job["per_face_mm"] = per_face_mm
     else:
         job.pop("per_face_mm", None)
+    if per_face_details and isinstance(deviation, dict):
+        deviation["per_face_details"] = per_face_details
+        job["per_face_details"] = per_face_details
+    else:
+        job.pop("per_face_details", None)
     cad_qa = await asyncio.to_thread(qa_printability, str(rebuilt_stl))
     dfam_summary = await asyncio.to_thread(compute_preprint_dfam_summary, rebuilt_stl, cad_qa)
     job["dfam_summary"] = dfam_summary

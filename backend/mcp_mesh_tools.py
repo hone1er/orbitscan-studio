@@ -2526,6 +2526,29 @@ def submit_cad_result(
     cad_only_png = job_dir / "rebuilt_cad_mm_views.png"
     render_comparison_views(str(dst_stl), None, str(cad_only_png))
 
+    try:
+        from backend.cad_agent.runners import _compute_per_face_bundle, _prepare_scaled_eval_scan
+
+        pf_eval_scan = (
+            _prepare_scaled_eval_scan(eval_scan, job_dir, output_scale)
+            if abs(output_scale - 1.0) > 1e-4
+            else eval_scan
+        )
+        per_face_mm, per_face_details = _compute_per_face_bundle(
+            pf_eval_scan,
+            dst_stl,
+            cad_to_scan_transform=deviation.get("cad_to_scan_transform") if isinstance(deviation, dict) else None,
+            open_bottom_scan=bool(deviation.get("open_bottom_scan_detected")) if isinstance(deviation, dict) else False,
+        )
+        if per_face_mm is not None and isinstance(deviation, dict):
+            deviation["per_face_mm"] = per_face_mm
+            job["per_face_mm"] = per_face_mm
+        if per_face_details and isinstance(deviation, dict):
+            deviation["per_face_details"] = per_face_details
+            job["per_face_details"] = per_face_details
+    except Exception:
+        pass
+
     grade_upper = str(deviation.get("grade") or "").upper()
     is_user_revision = int(job.get("revision_count") or 0) > 0
     if is_user_revision:

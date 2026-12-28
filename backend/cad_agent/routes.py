@@ -2679,6 +2679,32 @@ def _apply_job_scale_sync(
             deviation = compare_cad_to_scan(str(eval_scan), str(rebuilt_stl))
             cmp_png = ensure_within_dir(SCANS_DIR, job_dir / "cad_vs_scan_views.png")
             render_comparison_views(str(eval_scan), str(rebuilt_stl), str(cmp_png))
+        try:
+            from backend.cad_agent.runners import _compute_per_face_bundle, _prepare_scaled_eval_scan
+
+            pf_eval_scan = (
+                _prepare_scaled_eval_scan(eval_scan, job_dir, new_scale)
+                if abs(new_scale - 1.0) > 1e-4
+                else eval_scan
+            )
+            per_face_mm, per_face_details = _compute_per_face_bundle(
+                pf_eval_scan,
+                rebuilt_stl,
+                cad_to_scan_transform=deviation.get("cad_to_scan_transform") if isinstance(deviation, dict) else None,
+                open_bottom_scan=bool(deviation.get("open_bottom_scan_detected")) if isinstance(deviation, dict) else False,
+            )
+            if per_face_mm is not None and isinstance(deviation, dict):
+                deviation["per_face_mm"] = per_face_mm
+                job["per_face_mm"] = per_face_mm
+            else:
+                job.pop("per_face_mm", None)
+            if per_face_details and isinstance(deviation, dict):
+                deviation["per_face_details"] = per_face_details
+                job["per_face_details"] = per_face_details
+            else:
+                job.pop("per_face_details", None)
+        except Exception:
+            pass
     else:
         deviation = job.get("deviation")
         cmp_png = job_dir / "cad_vs_scan_views.png"
@@ -2830,20 +2856,24 @@ async def api_cad_agent_job_scale(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post(
-    "/jobs/{job_id}/promote",
-    dependencies=[Depends(_require_cad_agent_mutation_gate)],
-)
-async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
-    """Manually promote a finished CAD job's built STL (and siblings) as the project's active CAD."""
+async def _promote_cad_job_internal(
+    job_id: str,
+    *,
+    qa_override_mode: bool = False,
+    override_reason: str = "",
+) -> Dict[str, Any]:
+    """Shared validation, atomic promotion, session sync, and Autopilot hook for manual promote & QA override."""
     import trimesh
+    from backend.cad_agent.runners import _sync_autopilot_cad_outcome
+    from backend.mesh_preview import prewarm_viewport_mesh_safe
 
     clean_id = _safe_scan_id(job_id)
     job = _get_or_load_job(clean_id)
     if job is None:
         raise HTTPException(status_code=404, detail="CAD Agent job not found")
     if str(job.get("status") or "").lower() in ("queued", "running", "waiting_input"):
-        raise HTTPException(status_code=409, detail="Cannot promote a CAD job while it is still active.")
+        action_word = "override QA for" if qa_override_mode else "promote"
+        raise HTTPException(status_code=409, detail=f"Cannot {action_word} a CAD job while it is still active.")
 
     scan_id = _safe_scan_id(str(job.get("scan_id") or ""))
     sdir_raw = SCANS_DIR / scan_id
@@ -2894,33 +2924,69 @@ async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     now_iso = _now_iso()
+    dev = job.get("deviation") if isinstance(job.get("deviation"), dict) else {}
+    qa = job.get("printability") if isinstance(job.get("printability"), dict) else {}
+    grade_upper = str(dev.get("grade") or "").upper() or None
+    stale_note = f" Cleared stale: {', '.join(removed_stale)}." if removed_stale else ""
+
+    qa_override_rec: Optional[Dict[str, Any]] = None
+    if qa_override_mode:
+        original_status = str(job.get("status") or "")
+        original_error = _sanitize_usage_limit_message(str(job.get("error") or ""), max_len=240) or None
+        qa_override_rec = {
+            "overridden": True,
+            "accepted_at": now_iso,
+            "reason": override_reason,
+            "original_grade": grade_upper,
+            "original_status": original_status,
+            "original_error": original_error,
+            "p95_mm": dev.get("p95_mm"),
+            "median_mm": dev.get("cad_to_scan_median_mm", dev.get("median_mm")),
+            "watertight": qa.get("watertight"),
+            "printable": qa.get("printable"),
+        }
+        job["qa_overridden"] = True
+        job["qa_override"] = qa_override_rec
+        job["verified_export"] = bool(qa.get("watertight", True) and qa.get("printable", True))
+        job["latest_activity"] = (
+            f"User overrode QA deviation gate ({grade_upper or 'FAIL'}) and accepted CAD.{stale_note}"
+        )
+        job.setdefault("log", []).append(
+            f"[QA Override] User accepted {clean_id} (original Grade={grade_upper or 'FAIL'}, P95={dev.get('p95_mm')} mm): "
+            f"{override_reason}.{stale_note}"
+        )
+    else:
+        job["latest_activity"] = f"Manually promoted as project CAD.{stale_note}"
+        job.setdefault("log", []).append(
+            f"[Manual Promote] Promoted {clean_id} as the active project CAD.{stale_note}"
+        )
+
     job["promoted"] = True
     job["manual_promoted"] = True
     job["promoted_at"] = now_iso
     job["status"] = "completed"
     job["stage"] = "done"
+    job["progress"] = 1.0
     job["error"] = None
     job["failure_guidance"] = None
     job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{clean_id}/artifacts/rebuilt_cad_mm.stl"
     job["last_activity_at"] = now_iso
     job["last_activity_epoch"] = time.time()
-    stale_note = f" Cleared stale: {', '.join(removed_stale)}." if removed_stale else ""
-    job["latest_activity"] = f"Manually promoted as project CAD.{stale_note}"
-    job.setdefault("log", []).append(
-        f"[Manual Promote] Promoted {clean_id} as the active project CAD.{stale_note}"
-    )
     _refresh_job_artifacts(job, job_dir, clean_id)
     _save_job_state(job_dir, job)
+
+    try:
+        out_stl_copy = ensure_within_dir(out_dir, out_dir / "rebuilt_cad_mm.stl")
+        await asyncio.to_thread(prewarm_viewport_mesh_safe, out_stl_copy, out_dir)
+    except Exception:
+        pass
 
     meta_raw = sdir / "session.json"
     if not meta_raw.is_symlink() and meta_raw.is_file():
         meta_path = ensure_within_dir(SCANS_DIR, meta_raw)
         try:
             sdata = json.loads(meta_path.read_text(encoding="utf-8"))
-            dev = job.get("deviation") if isinstance(job.get("deviation"), dict) else {}
-            qa = job.get("printability") if isinstance(job.get("printability"), dict) else {}
-            grade_upper = str(dev.get("grade") or "").upper() or None
-            attempt_rec = {
+            attempt_rec: Dict[str, Any] = {
                 "job_id": clean_id,
                 "part_name": job.get("part_name") or scan_id,
                 "cad_adapter": job.get("cad_adapter") or "solidcraft",
@@ -2938,6 +3004,9 @@ async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
                 "promoted_files": list(promoted_extra.keys()),
                 "completed_at": now_iso,
             }
+            if qa_override_rec is not None:
+                attempt_rec["qa_overridden"] = True
+                attempt_rec["qa_override"] = qa_override_rec
             sdata["cad_rebuild"] = attempt_rec
             sdata["last_cad_attempt"] = attempt_rec
             raw_tmp_meta = meta_path.parent / f".session.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
@@ -2956,8 +3025,16 @@ async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
         except Exception:
             pass
 
+    if job.get("triggered_by_autopilot"):
+        ap_msg = (
+            f"User overrode QA deviation gate ({grade_upper or 'FAIL'}) and accepted CAD."
+            if qa_override_mode
+            else "User manually promoted CAD as the active project model."
+        )
+        _sync_autopilot_cad_outcome(sdir, job, stage="ready_for_inspection", message=ap_msg)
+
     emit_cad_job_updated(job, force=True)
-    return {
+    resp: Dict[str, Any] = {
         "ok": True,
         "promoted": True,
         "manual_promoted": True,
@@ -2965,6 +3042,48 @@ async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
         "removed_stale_files": removed_stale,
         "job": _enrich_job_live_timings(job),
     }
+    if qa_override_rec is not None:
+        resp["qa_overridden"] = True
+        resp["qa_override"] = qa_override_rec
+    return resp
+
+
+@router.post(
+    "/jobs/{job_id}/promote",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+)
+async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
+    """Manually promote a finished CAD job's built STL (and siblings) as the project's active CAD."""
+    return await _promote_cad_job_internal(job_id, qa_override_mode=False)
+
+
+@router.post(
+    "/jobs/{job_id}/override-qa",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+)
+async def api_cad_agent_job_override_qa(
+    job_id: str,
+    payload: Dict[str, Any] = Body(...),
+) -> Dict[str, Any]:
+    """Explicitly override the automatic QA deviation gate and promote the CAD model while keeping raw metrics."""
+    if payload.get("confirm_override") is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation requires confirm_override=true.",
+        )
+    raw_reason = payload.get("reason")
+    if raw_reason is not None and not isinstance(raw_reason, str):
+        raise HTTPException(status_code=400, detail="reason must be a string.")
+    clean_reason = (
+        _sanitize_usage_limit_message(raw_reason, max_len=240)
+        if isinstance(raw_reason, str)
+        else ""
+    ) or "User visually verified CAD model and overrode automatic QA deviation gate."
+    return await _promote_cad_job_internal(
+        job_id,
+        qa_override_mode=True,
+        override_reason=clean_reason,
+    )
 
 
 @router.post(

@@ -9,6 +9,7 @@ import {
   resolveHeatmapGhostOverlay,
   signedDeviationToRgb,
   classifyFaceFromNormal,
+  computeFaceCameraPose,
   formatDeviationHover,
   buildHeatmapFixPrompt,
   snapPointOnTriangle,
@@ -775,5 +776,25 @@ describe("Live AI Rig Control UI helpers", () => {
     const full = formatPhoneBatteryState({ battery_pct: 100, battery_state: "full" });
     assert.equal(full.charging, true);
     assert.equal(full.title.includes("fully charged"), true);
+  });
+
+  it("computeFaceCameraPose snaps to all 6 canonical STL faces matching stlToViewMatrix", () => {
+    const size = [120, 80, 60];
+    const poses = ["top", "bottom", "front", "back", "left", "right"].map((f) => computeFaceCameraPose(f, size));
+    const byFace = Object.fromEntries(poses.map((p) => [p.face, p]));
+    assert.equal(byFace.top.position[1] > byFace.top.target[1], true);
+    assert.equal(byFace.bottom.position[1] < byFace.bottom.target[1], true);
+    assert.equal(byFace.front.position[2] > 0, true);
+    assert.equal(byFace.back.position[2] < 0, true);
+    assert.equal(byFace.left.position[0] < 0, true);
+    assert.equal(byFace.right.position[0] > 0, true);
+    // Avoid exact pole singularity on top/bottom
+    assert.notEqual(byFace.top.position[0], 0);
+    assert.notEqual(byFace.bottom.position[0], 0);
+    // Distance is scaled to mesh max dimension
+    for (const p of poses) {
+      const { dist } = unitDir(p.position, p.target);
+      assert.ok(dist >= 120 * 1.89 && dist <= 120 * 1.91);
+    }
   });
 });

@@ -103,6 +103,8 @@ import {
   getCadContinuationTarget as getCadContinuationTargetCore,
   isCadJobRevisable,
   buildMissedFacePrompt,
+  canOverrideCadQaGate,
+  summarizePerFaceAccuracy,
 } from "./cad_context.js";
 
 import {
@@ -1057,7 +1059,16 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (perFaceGrid) perFaceGrid.replaceChildren();
       const perFaceCaption = document.getElementById("cadPerFaceCaption");
       if (perFaceCaption) { perFaceCaption.hidden = true; perFaceCaption.textContent = ""; }
+      const perFaceLegend = document.getElementById("cadPerFaceLegend");
+      if (perFaceLegend) perFaceLegend.textContent = "";
+      const perFaceInsight = document.getElementById("cadPerFaceInsight");
+      if (perFaceInsight) { perFaceInsight.hidden = true; perFaceInsight.replaceChildren(); }
       const perFaceActions = document.getElementById("cadPerFaceActions");
+      if (perFaceActions) perFaceActions.hidden = true;
+      const inspectHmBtn = document.getElementById("btnInspectHeatmapFromFaces");
+      if (inspectHmBtn) inspectHmBtn.hidden = true;
+      const overrideQaBtn = document.getElementById("btnOverrideQaGate");
+      if (overrideQaBtn) overrideQaBtn.hidden = true;
       if (perFaceActions) perFaceActions.hidden = true;
       const replyBox = document.getElementById("cadReplyBox");
       if (replyBox) replyBox.style.display = "none";
@@ -11024,11 +11035,17 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     function syncCadManualPromoteBar(job) {
       const bar = document.getElementById("cadManualPromoteBar");
       const textEl = document.getElementById("cadManualPromoteText");
+      const btnEl = document.getElementById("btnCadManualPromote");
       if (!bar) return;
       if (!job) {
         bar.hidden = true;
         bar.style.display = "none";
         if (textEl) textEl.textContent = "";
+        if (btnEl) {
+          btnEl.dataset.mode = "promote";
+          btnEl.textContent = "Replace Project CAD";
+          btnEl.className = "sm amber";
+        }
         return;
       }
       const stLower = String(job.status || "").toLowerCase();
@@ -11047,18 +11064,88 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         if (textEl) textEl.textContent = "";
         return;
       }
+      const canOverride = typeof canOverrideCadQaGate === "function"
+        && canOverrideCadQaGate(job, { hasDraftStl: hasStl });
       bar.hidden = false;
       bar.style.display = "flex";
+      if (btnEl) {
+        if (canOverride) {
+          btnEl.dataset.mode = "override";
+          btnEl.textContent = "✓ Override QA & Accept CAD";
+          btnEl.className = "sm emerald";
+        } else {
+          btnEl.dataset.mode = "promote";
+          btnEl.textContent = "Replace Project CAD";
+          btnEl.className = "sm amber";
+        }
+      }
       if (textEl) {
         const grade = job.deviation?.grade ? ` (Grade ${String(job.deviation.grade).toUpperCase()})` : "";
         if (job.promoted === false) {
-          textEl.textContent = `This build was held by automatic QA${grade} and did not replace your project's active CAD.`;
+          textEl.textContent = `This build was held by automatic QA${grade} and did not replace your project's active CAD. If the 3D shape looks right, you can override QA and accept it.`;
         } else if (job.promoted == null) {
           textEl.textContent = "This job left a built CAD draft on disk before stopping — click Replace Project CAD to promote it.";
         } else {
           textEl.textContent = `This finished build${grade} is not the project's currently active CAD.`;
         }
       }
+    }
+
+    async function handleOverrideQaGate(btnEl, targetJob = null) {
+      const job = targetJob || activeCadJobObj || lastDisplayedCadJob;
+      if (!job?.id) return;
+      const dev = job.deviation && typeof job.deviation === "object" ? job.deviation : {};
+      const qa = job.printability && typeof job.printability === "object" ? job.printability : {};
+      const gradeTxt = dev.grade ? String(dev.grade).toUpperCase() : "FAIL";
+      const p95Txt = typeof dev.p95_mm === "number" && Number.isFinite(dev.p95_mm) ? `${dev.p95_mm.toFixed(2)} mm` : "—";
+      const medVal = dev.cad_to_scan_median_mm ?? dev.median_mm;
+      const medTxt = typeof medVal === "number" && Number.isFinite(medVal) ? `${medVal.toFixed(2)} mm` : "—";
+      const warnings = [];
+      if (qa.watertight === false) warnings.push("WARNING: mesh is NOT watertight — check in your slicer before printing.");
+      if (qa.printable === false) warnings.push("WARNING: automatic FDM printability checks flagged warnings.");
+      const warnBlock = warnings.length ? `\n\n${warnings.join("\n")}` : "";
+      const askConfirm = typeof window !== "undefined" && typeof window.confirm === "function"
+        ? window.confirm.bind(window)
+        : null;
+      if (askConfirm && !askConfirm(
+        `Override automatic QA gate and accept job ${job.id} as your project's active CAD?\n\n`
+        + `Measured Grade: ${gradeTxt} · P95: ${p95Txt} · Median: ${medTxt}\n`
+        + "The raw deviation numbers remain recorded honestly alongside your override."
+        + warnBlock
+      )) {
+        return;
+      }
+      await withButtonBusy(btnEl, "Accepting…", async () => {
+        const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/override-qa`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm_override: true }),
+        });
+        if (handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("QA override failed", err.detail || res.statusText, "error", 7000);
+          return;
+        }
+        const out = await res.json();
+        const sid = job.scan_id || currentSession?.id;
+        if (sid) {
+          const sResp = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}`);
+          if (sResp.ok) {
+            const freshSession = await sResp.json();
+            if (currentSession?.id === sid) {
+              currentSession = freshSession;
+              syncCadViewportFromSession(currentSession, true);
+            }
+          }
+        }
+        await fetchCadAgentStatus(false);
+        await selectCadAgentJob(job.id);
+        const cleared = Array.isArray(out.removed_stale_files) && out.removed_stale_files.length
+          ? ` Cleared stale: ${out.removed_stale_files.join(", ")}.`
+          : "";
+        showToast("QA Gate Overridden — CAD Accepted ✓", `Job ${job.id} is now active.${cleared}`, "ok", 6000);
+      });
     }
 
     async function handleManualPromoteCadJob(btnEl) {
@@ -11806,8 +11893,10 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           && currentSession?.cad_rebuild?.job_id === j.id
         );
         const statusExtra = isActiveProjectCad
-          ? ` <span class="badge b-pass" style="font-size:9.5px;">Active CAD</span>`
-          : (j.promoted === false ? ` <span class="badge b-reject" style="font-size:9.5px;">QA Held</span>` : "");
+          ? ` <span class="badge b-pass" style="font-size:9.5px;">${j.qa_overridden ? "Active · QA Override" : "Active CAD"}</span>`
+          : (j.qa_overridden
+            ? ` <span class="badge b-pass" style="font-size:9.5px;">QA Override</span>`
+            : (j.promoted === false ? ` <span class="badge b-reject" style="font-size:9.5px;">QA Held</span>` : ""));
         row.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span style="font-weight:700;font-size:12.5px;">${escHtml(j.part_name || j.scan_id || j.id)}</span>
@@ -12195,6 +12284,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (dev && dev.p95_mm != null) {
         const medTxt = dev.cad_to_scan_median_mm != null ? `CAD→Scan med ${Number(dev.cad_to_scan_median_mm).toFixed(2)} mm · ` : "";
         parts.push(`Deviation: <b>${medTxt}P95 ${Number(dev.p95_mm).toFixed(2)} mm</b> (${escHtml(dev.grade || "checked")})`);
+      }
+      if (job.qa_overridden === true) {
+        parts.push(`<span style="color:#34d399;"><b>Approved (QA Override)</b></span>`);
       }
       if (job.review_verdict && job.review_passed === false) {
         const revDetail = String(job.review_verdict).toLowerCase() === "stale"
@@ -12711,7 +12803,11 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (jid) await selectCadAgentJob(jid);
     });
     document.getElementById("btnAvResetShots")?.addEventListener("click", (e) => resetActiveVisionShots(e.currentTarget));
-    document.getElementById("btnCadManualPromote")?.addEventListener("click", (e) => handleManualPromoteCadJob(e.currentTarget));
+    document.getElementById("btnCadManualPromote")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      if (btn?.dataset?.mode === "override") return handleOverrideQaGate(btn);
+      return handleManualPromoteCadJob(btn);
+    });
     document.getElementById("btnDetectLocalModels").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", () => refreshModelSurface("cad", { force: true })));
 
@@ -13163,12 +13259,44 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (notesEl && typeof notesEl.focus === "function") notesEl.focus();
     }
 
+    async function inspectCadFaceIn3D(faceKey) {
+      const vpPanel = document.getElementById("cadViewportPanel");
+      if (vpPanel && typeof vpPanel.scrollIntoView === "function") {
+        vpPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      if (cadHeatmapMeta?.available && typeof toggleCadHeatmap === "function") {
+        if (!cadViewport.isHeatmapActive()) {
+          await toggleCadHeatmap(true);
+        }
+      } else {
+        const cmpBox = document.getElementById("cadComparisonBox");
+        if (cmpBox && typeof cmpBox.scrollIntoView === "function") {
+          cmpBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      }
+      if (faceKey && typeof cadViewport.orientToFace === "function" && cadViewport.hasMesh()) {
+        cadViewport.orientToFace(faceKey);
+      }
+      if (typeof showToast === "function") {
+        showToast(
+          faceKey ? `Inspecting ${String(faceKey).toUpperCase()} face` : "3D Heatmap ready",
+          "Green = close fit · Red = CAD sticks out · Blue = CAD recessed.",
+          "info",
+          4500
+        );
+      }
+    }
+
     function renderCadPerFaceAccuracy(job) {
       const box = document.getElementById("cadPerFaceBox");
       const grid = document.getElementById("cadPerFaceGrid");
       const caption = document.getElementById("cadPerFaceCaption");
+      const legend = document.getElementById("cadPerFaceLegend");
+      const insight = document.getElementById("cadPerFaceInsight");
       const actions = document.getElementById("cadPerFaceActions");
       const refineBtn = document.getElementById("btnRefineMissedAreas");
+      const inspectHmBtn = document.getElementById("btnInspectHeatmapFromFaces");
+      const overrideQaBtn = document.getElementById("btnOverrideQaGate");
       if (!box || !grid) return;
 
       const st = String(job?.status || "").toLowerCase();
@@ -13182,8 +13310,21 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         box.style.display = "none";
         grid.replaceChildren();
         if (caption) { caption.hidden = true; caption.textContent = ""; }
+        if (legend) legend.textContent = "";
+        if (insight) { insight.hidden = true; insight.replaceChildren(); }
         if (actions) actions.hidden = true;
+        if (inspectHmBtn) { inspectHmBtn.hidden = true; inspectHmBtn.onclick = null; }
+        if (overrideQaBtn) { overrideQaBtn.hidden = true; overrideQaBtn.onclick = null; }
         return;
+      }
+
+      const summary = typeof summarizePerFaceAccuracy === "function" ? summarizePerFaceAccuracy(job) : null;
+      const faceMetaByKey = new Map(
+        (summary && Array.isArray(summary.faces) ? summary.faces : []).map((f) => [f.key, f])
+      );
+      if (legend) {
+        legend.textContent = summary?.legendText
+          || "Each number is the worst 5% (P95) gap between the CAD model and raw scan on surfaces facing that side.";
       }
 
       grid.replaceChildren();
@@ -13193,6 +13334,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       CAD_FACE_SPECS.forEach(([key, label]) => {
         const raw = perFace[key];
         const val = (typeof raw === "number" && Number.isFinite(raw)) ? raw : null;
+        const fMeta = faceMetaByKey.get(key) || null;
         let badgeCls = "b-muted";
         let icon = "—";
         let statusTxt = "not measured";
@@ -13223,6 +13365,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         else chip.setAttribute("role", "listitem");
         chip.className = `cad-face-chip badge ${badgeCls}`;
         chip.dataset.face = key;
+        if (fMeta?.guidanceText) chip.title = fMeta.guidanceText;
         chip.setAttribute(
           "aria-label",
           clickable
@@ -13249,9 +13392,78 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const gradeUpper = String(job.deviation?.grade || "").trim().toUpperCase();
       const needsRefine = missedFaces.length > 0 || gradeUpper === "WARN" || gradeUpper === "FAIL";
       const allSixPass = passCount === CAD_FACE_SPECS.length && !needsRefine;
+      const canOverrideQa = typeof canOverrideCadQaGate === "function" && canOverrideCadQaGate(job);
+
+      if (insight) {
+        if (summary && (needsRefine || job.qa_overridden === true)) {
+          const kids = [];
+          if (summary.summaryMetricsText) {
+            const mDiv = document.createElement("div");
+            mDiv.className = "cad-per-face-insight-metrics";
+            mDiv.textContent = summary.summaryMetricsText;
+            kids.push(mDiv);
+          }
+          if (summary.complexShapeNote) {
+            const nDiv = document.createElement("div");
+            nDiv.className = "cad-per-face-insight-note";
+            nDiv.textContent = summary.complexShapeNote;
+            kids.push(nDiv);
+          }
+          const detailFaces = (summary.faces || [])
+            .filter((f) => f.p95Mm !== null && f.p95Mm > 0.50)
+            .sort((a, b) => b.p95Mm - a.p95Mm);
+          if (detailFaces.length > 0) {
+            const listDiv = document.createElement("div");
+            listDiv.className = "cad-per-face-breakdown";
+            detailFaces.forEach((f) => {
+              const row = document.createElement("div");
+              row.className = "cad-face-detail-row";
+              const meta = document.createElement("div");
+              meta.className = "cad-face-detail-meta";
+              const heading = document.createElement("div");
+              const dirTxt = f.direction ? ` (${f.direction})` : "";
+              const medTxt = f.medianMm !== null ? `med ${f.medianMm.toFixed(2)} mm · ` : "";
+              heading.textContent = `${f.label}${dirTxt}: ${medTxt}P95 ${f.p95Mm.toFixed(2)} mm — ${f.issueTag}`;
+              heading.style.fontWeight = "700";
+              heading.style.color = "var(--text)";
+              const desc = document.createElement("div");
+              desc.style.color = "var(--muted)";
+              desc.style.fontSize = "11px";
+              desc.textContent = f.guidanceText;
+              meta.appendChild(heading);
+              meta.appendChild(desc);
+
+              const rowActs = document.createElement("div");
+              rowActs.className = "cad-face-detail-actions";
+              const viewBtn = document.createElement("button");
+              viewBtn.type = "button";
+              viewBtn.className = "sm ghost";
+              viewBtn.textContent = "View";
+              viewBtn.setAttribute("aria-label", `Inspect ${f.label} face in 3D Heatmap`);
+              viewBtn.addEventListener("click", () => {
+                if (typeof inspectCadFaceIn3D === "function") inspectCadFaceIn3D(f.key);
+              });
+              rowActs.appendChild(viewBtn);
+              row.appendChild(meta);
+              row.appendChild(rowActs);
+              listDiv.appendChild(row);
+            });
+            kids.push(listDiv);
+          }
+          insight.replaceChildren(...kids);
+          insight.hidden = kids.length === 0;
+        } else {
+          insight.replaceChildren();
+          insight.hidden = true;
+        }
+      }
 
       if (caption) {
-        if (allSixPass) {
+        if (job.qa_overridden === true) {
+          caption.hidden = false;
+          caption.className = "cad-per-face-caption pass";
+          caption.textContent = "Approved by user (QA override · raw metrics shown)";
+        } else if (allSixPass) {
           caption.hidden = false;
           caption.className = "cad-per-face-caption pass";
           caption.textContent = "All 6 faces within 0.50 mm";
@@ -13262,15 +13474,46 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         }
       }
       if (actions && refineBtn) {
-        if (needsRefine) {
+        const showActions = needsRefine || canOverrideQa;
+        if (showActions) {
           actions.hidden = false;
-          refineBtn.textContent = isCadJobRevisable(job)
-            ? "✨ Refine Missed Areas"
-            : "Retry with Missed-Face Hints";
-          refineBtn.onclick = () => triggerRefineMissedFaces(job, missedFaces);
+          if (needsRefine) {
+            refineBtn.hidden = false;
+            refineBtn.textContent = isCadJobRevisable(job)
+              ? "✨ Refine Missed Areas"
+              : "Retry with Missed-Face Hints";
+            refineBtn.onclick = () => triggerRefineMissedFaces(job, missedFaces);
+          } else {
+            refineBtn.hidden = true;
+            refineBtn.onclick = null;
+          }
+          if (inspectHmBtn) {
+            if (needsRefine) {
+              inspectHmBtn.hidden = false;
+              inspectHmBtn.onclick = () => {
+                if (typeof inspectCadFaceIn3D === "function") inspectCadFaceIn3D(summary?.worstFaceKey || null);
+              };
+            } else {
+              inspectHmBtn.hidden = true;
+              inspectHmBtn.onclick = null;
+            }
+          }
+          if (overrideQaBtn) {
+            if (canOverrideQa) {
+              overrideQaBtn.hidden = false;
+              overrideQaBtn.onclick = () => {
+                if (typeof handleOverrideQaGate === "function") handleOverrideQaGate(overrideQaBtn, job);
+              };
+            } else {
+              overrideQaBtn.hidden = true;
+              overrideQaBtn.onclick = null;
+            }
+          }
         } else {
           actions.hidden = true;
           refineBtn.onclick = null;
+          if (inspectHmBtn) { inspectHmBtn.hidden = true; inspectHmBtn.onclick = null; }
+          if (overrideQaBtn) { overrideQaBtn.hidden = true; overrideQaBtn.onclick = null; }
         }
       }
       box.style.display = "flex";

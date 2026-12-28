@@ -27,6 +27,8 @@ import {
   handleCadJobUpdatedEvent,
   getCadContinuationTarget,
   validateMeasurementRows,
+  canOverrideCadQaGate,
+  summarizePerFaceAccuracy,
   CAD_DISCONNECTED_FALLBACK_POLL_MS,
 } from "../../frontend/assets/js/cad_context.js";
 
@@ -902,5 +904,98 @@ describe("cad_context.js", () => {
     const tooLarge = validateMeasurementRows([{ feature: "Huge span", mm: "6000" }]);
     assert.equal(tooLarge.ok, false);
     assert.equal(tooLarge.field, "mm");
+  });
+
+  it("canOverrideCadQaGate enforces terminal QA-failed state and draft STL availability", () => {
+    assert.equal(canOverrideCadQaGate(null), false);
+    assert.equal(canOverrideCadQaGate({ status: "running", promoted: false, deviation: { grade: "FAIL" } }), false);
+    assert.equal(canOverrideCadQaGate({ status: "queued", promoted: false, deviation: { grade: "FAIL" } }), false);
+    assert.equal(canOverrideCadQaGate({ status: "failed", promoted: false }), false); // no STL/deviation
+    assert.equal(
+      canOverrideCadQaGate({ status: "completed", promoted: false, qa_overridden: true, deviation: { grade: "FAIL" } }),
+      false
+    );
+    assert.equal(
+      canOverrideCadQaGate({ status: "failed", promoted: false, deviation: { grade: "FAIL", p95_mm: 6.8 } }),
+      true
+    );
+    assert.equal(
+      canOverrideCadQaGate({ status: "completed", promoted: false, deviation: { grade: "FAIL", p95_mm: 4.1 } }),
+      true
+    );
+    assert.equal(
+      canOverrideCadQaGate({ status: "failed", rebuilt_stl_url: "/stl", deviation: { grade: "WARN" } }),
+      true
+    );
+  });
+
+  it("summarizePerFaceAccuracy handles legacy all-red complex parts, rich directional details, and QA override", () => {
+    // 1. Legacy per_face_mm-only complex part where all 6 faces exceed 1.5 mm
+    const legacy = summarizePerFaceAccuracy({
+      id: "j-legacy",
+      status: "failed",
+      deviation: {
+        grade: "FAIL",
+        p95_mm: 10.5,
+        median_mm: 1.42,
+        within_100mm_pct: 54.0,
+        per_face_mm: { top: 5.59, bottom: 12.2, front: 6.02, back: 11.7, left: 9.21, right: 6.84 },
+      },
+    });
+    assert.equal(legacy.worstFaceKey, "bottom");
+    assert.match(legacy.legendText, /worst 5% \(P95\)/i);
+    assert.match(legacy.summaryMetricsText, /1\.42 mm/);
+    assert.match(legacy.summaryMetricsText, /54%/);
+    assert.match(legacy.complexShapeNote, /Override QA & Pass/i);
+    assert.equal(legacy.faces.length, 6);
+
+    // 2. Rich per_face_details with directional labels & scan occlusion
+    const rich = summarizePerFaceAccuracy({
+      id: "j-rich",
+      status: "failed",
+      deviation: {
+        grade: "FAIL",
+        open_bottom_scan_detected: true,
+        per_face_mm: { top: 0.25, bottom: 9.5, front: 0.3, back: 3.1, left: 0.4, right: 2.2 },
+        per_face_details: {
+          bottom: { direction: "-Z", p95_mm: 9.5, median_mm: 1.8, dominant_issue: "scan_occlusion_likely" },
+          back: { direction: "+Y", p95_mm: 3.1, median_mm: 1.1, dominant_issue: "cad_missing" },
+          right: { direction: "+X", p95_mm: 2.2, median_mm: 0.9, dominant_issue: "cad_proud" },
+          top: { direction: "+Z", p95_mm: 0.25, median_mm: 0.1, dominant_issue: "aligned" },
+        },
+      },
+    });
+    const byKey = Object.fromEntries(rich.faces.map((f) => [f.key, f]));
+    assert.equal(byKey.bottom.issueTag, "Likely scan blind spot");
+    assert.equal(byKey.bottom.likelyScanNoise, true);
+    assert.equal(byKey.back.issueTag, "Missing vs scan");
+    assert.equal(byKey.right.issueTag, "CAD sticks out");
+    assert.equal(byKey.top.issueTag, "Close fit");
+
+    // 3. Overridden job keeps raw metrics honest and notes override
+    const overridden = summarizePerFaceAccuracy({
+      id: "j-ov",
+      status: "completed",
+      qa_overridden: true,
+      deviation: {
+        grade: "FAIL",
+        p95_mm: 6.8,
+        per_face_mm: { top: 5.5, bottom: 6.8, front: 2.0, back: 3.0, left: 4.0, right: 2.5 },
+      },
+    });
+    assert.match(overridden.complexShapeNote, /Accepted by user QA override/i);
+    assert.deepEqual(cadJobBadge({ status: "completed", qa_overridden: true }), {
+      cls: "b-pass",
+      text: "PASS (QA OVERRIDE)",
+    });
+    const ovSpec = buildNextActionCardSpec({
+      id: "j-ov",
+      ui_state: "completed",
+      qa_overridden: true,
+      deviation: { grade: "FAIL", p95_mm: 6.8 },
+    });
+    assert.equal(ovSpec.badgeText, "Ready · QA Override");
+    assert.match(ovSpec.title, /QA override/i);
+    assert.match(ovSpec.body, /6\.80 mm p95/);
   });
 });

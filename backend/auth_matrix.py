@@ -123,6 +123,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/reply", TIER_PAIRED_DEVICE_CAD_EXEC),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/request-changes", TIER_PAIRED_DEVICE_CAD_EXEC),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/promote", TIER_PAIRED_DEVICE_CAD_EXEC),
+    RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/override-qa", TIER_PAIRED_DEVICE_CAD_EXEC),
 
     # --- Paired-Device (capture, projects, reconstruction, read/cancel CAD, printers, rig, pipelines, mesh-edit) ---
     RoutePolicy("GET", "/api/bench-qr", TIER_PAIRED_DEVICE),

@@ -832,6 +832,40 @@ export function classifyFaceFromNormal(normalVec) {
   return ny >= 0 ? { face: "back", label: "Back" } : { face: "front", label: "Front" };
 }
 
+/**
+ * Compute camera position & target in Three.js view space (+Y up) looking straight at a canonical STL face.
+ * Matches `stlToViewMatrix` mapping: `(x, y, z) -> (x - cx, z - zmin, cy - y)`.
+ */
+export function computeFaceCameraPose(faceKey, size = [80, 80, 80]) {
+  const key = String(faceKey || "front").trim().toLowerCase();
+  const dirs = {
+    top: [0.01, 1.0, 0.12],
+    bottom: [0.01, -1.0, 0.12],
+    front: [0.0, 0.18, 1.0],
+    back: [0.0, 0.18, -1.0],
+    left: [-1.0, 0.18, 0.0],
+    right: [1.0, 0.18, 0.0],
+  };
+  const safeFace = Object.prototype.hasOwnProperty.call(dirs, key) ? key : "front";
+  const raw = dirs[safeFace];
+  const len = Math.hypot(raw[0], raw[1], raw[2]) || 1;
+  const s0 = Math.max(0, Number(size?.[0]) || 80);
+  const s1 = Math.max(0, Number(size?.[1]) || 80);
+  const s2 = Math.max(0, Number(size?.[2]) || 80);
+  const maxDim = Math.max(s0, s1, s2, 30);
+  const dist = Math.max(maxDim * 1.9, 60);
+  const targetY = s2 * 0.48;
+  return {
+    face: safeFace,
+    position: [
+      (raw[0] / len) * dist,
+      targetY + (raw[1] / len) * dist,
+      (raw[2] / len) * dist,
+    ],
+    target: [0, targetY, 0],
+  };
+}
+
 /** Format exact signed deviation hover pill text & accent color. */
 export function formatDeviationHover(signedMm, tolMm = 0.5, faceLabel = "Top") {
   const d = Number(signedMm) || 0;
@@ -1991,6 +2025,15 @@ export function createOrbit3DViewport({
     setScanGhostOpacity,
     setSectionPlane,
     clearHeatmap,
+    orientToFace: (faceKey) => {
+      if (!camera || !controls) return false;
+      const pose = computeFaceCameraPose(faceKey, shownSize || [80, 80, 80]);
+      camera.position.set(...pose.position);
+      controls.target.set(...pose.target);
+      controls.update();
+      render();
+      return true;
+    },
     updateLiveMesh,
     clearLiveMesh,
     addCameraFrustum,

@@ -468,6 +468,7 @@ export function cadJobBadge(job, ctx = {}) {
   if (st === "paused") return { cls: "b-warn", text: "PAUSED" };
   const reason = cadHandoffReason(job, ctx);
   if (reason) return { cls: CAD_HANDOFF_REASONS[reason].cls, text: CAD_HANDOFF_REASONS[reason].badge };
+  if (st === "completed" && job.qa_overridden === true) return { cls: "b-pass", text: "PASS (QA OVERRIDE)" };
   if (st === "completed" && job.promoted === false) return { cls: "b-reject", text: "QA HELD (FAIL)" };
   if (st === "failed") {
     const guidance = resolveCadFailureGuidance(job);
@@ -640,13 +641,18 @@ export function buildNextActionCardSpec(job, ctx = {}) {
       const primary = capabilities.can_open_slicer
         ? { id: "open_slicer", label: "Open in Slicer", cls: "sm emerald" }
         : { id: "download_step", label: "Download STEP/3MF", cls: "sm emerald" };
+      const isOverride = job?.qa_overridden === true;
       return {
         uiState,
         borderVar: "var(--green)",
         badgeCls: "b-pass",
-        badgeText: "Ready",
-        title: p95Text ? `Rebuilt CAD ready (${p95Text} mm p95)` : "Rebuilt CAD ready",
-        body: `Watertight solid verified${extentsText ? ` · ${extentsText}` : ""}. Review in 3D or send straight to your slicer.`,
+        badgeText: isOverride ? "Ready · QA Override" : "Ready",
+        title: isOverride
+          ? "Rebuilt CAD accepted (QA override)"
+          : (p95Text ? `Rebuilt CAD ready (${p95Text} mm p95)` : "Rebuilt CAD ready"),
+        body: isOverride
+          ? `Accepted by user override${p95Text ? ` (raw scan ${p95Text} mm p95)` : ""}${extentsText ? ` · ${extentsText}` : ""}. Review in 3D or send straight to your slicer.`
+          : `Watertight solid verified${extentsText ? ` · ${extentsText}` : ""}. Review in 3D or send straight to your slicer.`,
         primaryCta: primary,
         secondaryCta: capabilities.can_annotate !== false
           ? { id: "request_changes", label: "✏️ Request Changes", cls: "sm ghost" }
@@ -873,6 +879,9 @@ export function buildAnalysisSummaryParts(job, { cadDimsText = "", scanDimsText 
     const medTxt =
       dev.cad_to_scan_median_mm != null ? `CAD→Scan med ${Number(dev.cad_to_scan_median_mm).toFixed(2)} mm · ` : "";
     parts.push(`Deviation: <b>${medTxt}P95 ${Number(dev.p95_mm).toFixed(2)} mm</b> (${escHtml(dev.grade || "checked")})`);
+  }
+  if (job?.qa_overridden === true) {
+    parts.push(`<span style="color:#34d399;"><b>Approved (QA Override)</b></span>`);
   }
   if (job?.review_verdict && job?.review_passed === false) {
     const revDetail =
