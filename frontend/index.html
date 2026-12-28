@@ -136,6 +136,9 @@
       background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.65); color: #fde68a;
       cursor: pointer; font-weight: 800;
     }
+    .status-chip.batt-warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.42); color: #fbbf24; }
+    .status-chip.batt-bad { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.48); color: #fca5a5; }
+    .status-chip.batt-charging { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.36); color: #34d399; }
     .status-chip.ai-live .dot-sm { animation: aiRigPulse 1.2s ease-in-out infinite; }
     button.status-chip { cursor: pointer; font-family: inherit; }
     @keyframes aiRigPulse {
@@ -2105,6 +2108,7 @@
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
       <button type="button" id="navAiRigChip" class="status-chip" hidden title="View AI Rig Control status"><span class="dot-sm"></span><span id="navAiRigChipText">AI Armed</span></button>
       <span id="hostResourcePill" class="status-chip host-resource-pill" data-testid="host-resource-pill" title="Server CPU load and free unified memory" hidden></span>
+      <span id="navPhoneBatteryPill" class="status-chip" data-testid="phone-battery-pill" title="Connected iPhone battery level" hidden></span>
       <button id="btnOpenPrintScanner" class="alerts-nav-btn" aria-label="Print Your Scanner 3MF Plates" title="1-Click Print-Ready .3mf Plates & Bambu Studio Launcher">
         <span>🖨</span><span class="guide-lbl">Print Rig</span>
       </button>
@@ -2182,7 +2186,10 @@
           <div class="qr-card" id="cardPhoneScanner">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
               <span class="label-a">1-Phone Multi-Angle</span>
-              <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+                <span id="phoneBatteryBadge" class="badge b-muted" data-testid="phone-battery-badge" title="Connected iPhone battery level" hidden></span>
+                <span id="phoneReadinessCue" class="badge b-muted">Standby</span>
+              </div>
             </div>
             <div id="statusPhone" class="status-line" role="status">Scan QR with your iPhone…</div>
             <div id="sidebarUsbAutoNotice" class="usb-auto-notice" role="status" aria-live="polite"></div>

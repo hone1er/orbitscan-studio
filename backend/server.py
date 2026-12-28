@@ -609,9 +609,12 @@ _CAMERA_STATUS_KEYS = (
     "focus_busy",
     "focus_source",
     "exposure_bias",
+    "battery_pct",
+    "battery_state",
 )
 
 _FOCUS_SOURCES = frozenset({"auto", "platter", "point", "manual"})
+_BATTERY_STATES = frozenset({"charging", "full", "unplugged"})
 
 _CAPTURE_PROFILES = frozenset(
     {
@@ -732,6 +735,19 @@ def _parse_exposure_bias(
     return round(max(low, min(high, value)), 3)
 
 
+def _parse_battery_pct(raw: Any) -> Optional[int]:
+    """Parse phone battery percentage as a strict integer in `[0, 100]`."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        value = float(raw)
+    except OverflowError:
+        return None
+    if not math.isfinite(value) or not (0.0 <= value <= 100.0):
+        return None
+    return int(round(value))
+
+
 def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
     for key in (
         "torch_enabled",
@@ -763,6 +779,14 @@ def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
     ev_bias = _parse_exposure_bias(msg.get("exposure_bias"), low=-4.0, high=4.0, strict_bounds=False)
     if ev_bias is not None:
         meta["exposure_bias"] = ev_bias
+    battery_pct = _parse_battery_pct(msg.get("battery_pct"))
+    if battery_pct is not None:
+        meta["battery_pct"] = battery_pct
+    battery_state = _sanitize_short_token(msg.get("battery_state"))
+    if battery_state is not None:
+        low_batt = battery_state.lower()
+        if low_batt in _BATTERY_STATES:
+            meta["battery_state"] = low_batt
     stops = msg.get("zoom_stops")
     if isinstance(stops, list):
         parsed = {_parse_zoom(stop, 0.25, 20.0) for stop in stops[:64]} - {None}

@@ -1032,7 +1032,9 @@ def test_studio_shows_and_controls_the_iphone_light_and_zoom() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     app_js = APP_JS.read_text(encoding="utf-8")
     assert "syncRemoteCamera(phone);" in _extract_js_function(app_js, "renderDevices")
-    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"', 'id="btnRemoteFocusPlatter"', 'id="btnRemoteFocusAuto"'):
+    assert "formatPhoneBatteryState(phone);" in _extract_js_function(app_js, "renderDevices")
+    assert "innerHTML" not in _extract_js_function(app_js, "renderDevices")
+    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"', 'id="btnRemoteFocusPlatter"', 'id="btnRemoteFocusAuto"', 'id="navPhoneBatteryPill"', 'id="phoneBatteryBadge"'):
         tag = re.search(rf"<[^>]*{element}[^>]*>", html)
         assert tag and tag.group(0).endswith(" hidden>")
     assert ".seg-group[hidden] { display: none; }" in html

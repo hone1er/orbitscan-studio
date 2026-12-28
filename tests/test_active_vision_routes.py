@@ -830,6 +830,36 @@ def test_ws_set_focus_and_set_exposure_bias_strict_relay_and_status(
         studio.send_json({"type": "set_exposure_bias", "ev_bias": 2.0})
         assert phone.receive_json() == {"type": "set_exposure_bias", "ev_bias": 2.0}
 
+        # Battery telemetry parses valid pct/state and ignores invalid values
+        phone.send_text(
+            json.dumps(
+                {
+                    "type": "device_status",
+                    "battery_pct": 84.4,
+                    "battery_state": "CHARGING",
+                }
+            )
+        )
+        b_ok = phone.receive_json()["devices"][0]
+        assert b_ok["battery_pct"] == 84
+        assert b_ok["battery_state"] == "charging"
+        assert studio.receive_json()["type"] == "devices_updated"
+
+        for bad_pct in (True, False, -1, 101, "50", float("nan"), float("inf")):
+            phone.send_text(
+                json.dumps(
+                    {
+                        "type": "device_status",
+                        "battery_pct": bad_pct,
+                        "battery_state": "bogus",
+                    }
+                )
+            )
+            b_keep = phone.receive_json()["devices"][0]
+            assert b_keep["battery_pct"] == 84
+            assert b_keep["battery_state"] == "charging"
+            assert studio.receive_json()["type"] == "devices_updated"
+
 
 # ---------------------------------------------------------------------------
 # 9. Soren AV-S Audit Regression Tests (Auth Matrix, AV-1 Parity, Reload, One-Hot LED)

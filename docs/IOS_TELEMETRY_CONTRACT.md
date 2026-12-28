@@ -211,6 +211,8 @@ Parsed by `backend/server.py:_update_camera_status`, exposed in `devices_updated
 | `focus_busy` *(opt)* | `bool` | `true` while an automated platter focus sweep or tap-to-focus settle is running. |
 | `focus_source` *(opt)* | `string` | One of `"auto"`, `"platter"`, `"point"`, `"manual"`. Auto-Scan preserves explicit `"manual"` / `"point"` locks before Ring 1. |
 | `exposure_bias` *(opt)* | `float` | Current exposure target bias in EV stops (bounded `[-4.0, 4.0]`, rounded to 3 decimals). |
+| `battery_pct` *(opt)* | `int` | Connected iPhone battery percentage (`0..100`; omitted when unknown/`-1.0`). |
+| `battery_state` *(opt)* | `string` | One of `"charging"`, `"full"`, `"unplugged"`. |
 | `torch_available` / `torch_enabled` | `bool` | Rear LED flash availability and active state. |
 | `zoom_stops` / `zoom_factor` | `float[]` / `float` | Supported optical zoom stops and active zoom factor (`[0.25, 20.0]`). |
 | `resolution` | `string` *(opt)* | Active capture resolution label reported by the companion app. |

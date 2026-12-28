@@ -1648,11 +1648,30 @@
       probeWsLiveness();
     });
 
+    let phoneBatteryPct = null;
+    let phoneBatteryState = null;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.getBattery === "function") {
+        navigator.getBattery().then((bm) => {
+          const syncBatt = () => {
+            if (typeof bm.level === "number" && Number.isFinite(bm.level) && bm.level >= 0 && bm.level <= 1) {
+              phoneBatteryPct = Math.round(bm.level * 100);
+              phoneBatteryState = bm.charging ? (phoneBatteryPct >= 100 ? "full" : "charging") : "unplugged";
+              sendDeviceStatus(Boolean(stream));
+            }
+          };
+          syncBatt();
+          bm.addEventListener("levelchange", syncBatt);
+          bm.addEventListener("chargingchange", syncBatt);
+        }).catch(() => {});
+      }
+    } catch (_) {}
+
     function sendDeviceStatus(ready) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const caps = cameraCapabilities();
       const hasManualFocus = Array.isArray(caps.focusMode) && caps.focusMode.includes("manual");
-      ws.send(JSON.stringify({
+      const statusMsg = {
         type: "device_status",
         device_name: deviceName,
         rtt_ms: Math.round(rttMs * 10) / 10,
@@ -1666,7 +1685,14 @@
         focus_supported: Boolean(hasManualFocus),
         focus_locked: Boolean(aeafLocked),
         focus_position: "auto",
-      }));
+      };
+      if (typeof phoneBatteryPct === "number" && Number.isFinite(phoneBatteryPct)) {
+        statusMsg.battery_pct = Math.max(0, Math.min(100, Math.round(phoneBatteryPct)));
+        if (typeof phoneBatteryState === "string" && phoneBatteryState) {
+          statusMsg.battery_state = phoneBatteryState;
+        }
+      }
+      ws.send(JSON.stringify(statusMsg));
     }
 
     function runClockSyncBurst() {

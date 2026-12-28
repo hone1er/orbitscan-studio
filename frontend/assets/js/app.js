@@ -113,6 +113,7 @@ import {
   resolveCaptureProfileUiState,
   formatActiveVisionOptics,
   describeActiveVisionState,
+  formatPhoneBatteryState,
 } from "./rig_panel.js";
 
 import {
@@ -2842,6 +2843,21 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const elStatus = document.getElementById("statusPhone");
       const cue = document.getElementById("phoneReadinessCue");
       const obPhone = document.getElementById("onboardPhoneStatus");
+      const navBatt = document.getElementById("navPhoneBatteryPill");
+      const sideBatt = document.getElementById("phoneBatteryBadge");
+      const batt = formatPhoneBatteryState(phone);
+      if (navBatt) {
+        navBatt.hidden = !batt.visible;
+        navBatt.className = batt.navClass;
+        navBatt.textContent = batt.navText;
+        navBatt.title = batt.title || "Connected iPhone battery level";
+      }
+      if (sideBatt) {
+        sideBatt.hidden = !batt.visible;
+        sideBatt.className = `badge ${batt.badgeClass}`;
+        sideBatt.textContent = batt.shortText;
+        sideBatt.title = batt.title || "Connected iPhone battery level";
+      }
       if (phone) {
         elStatus.className = "status-line online";
         hideWifiHangHelp();
@@ -2849,6 +2865,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         renderUsbAutoNotice();
         const waiting = phone.pending_uploads || 0;
         elStatus.textContent = `● Connected · ${phone.resolution || "48MP Ready"} · ${phone.rtt_ms ?? "--"}ms`
+          + (batt.visible ? ` · ${batt.shortText}` : "")
           + (waiting ? ` · ${waiting} photo${waiting === 1 ? "" : "s"} still sending` : "");
         cue.className = "badge b-pass";
         cue.textContent = "Phone Connected ✓";

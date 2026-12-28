@@ -28,6 +28,7 @@ import {
   resolveCaptureProfileUiState,
   formatActiveVisionOptics,
   describeActiveVisionState,
+  formatPhoneBatteryState,
 } from "../../frontend/assets/js/rig_panel.js";
 
 function unitDir(pos, target) {
@@ -737,5 +738,42 @@ describe("Live AI Rig Control UI helpers", () => {
     );
     assert.equal(aborted.visible, true);
     assert.equal(aborted.tone, "warn");
+  });
+
+  it("formatPhoneBatteryState handles missing/invalid values, normal, low, critical, charging, and full", () => {
+    assert.equal(formatPhoneBatteryState(null).visible, false);
+    assert.equal(formatPhoneBatteryState({ battery_pct: -1 }).visible, false);
+    assert.equal(formatPhoneBatteryState({ battery_pct: 101 }).visible, false);
+    assert.equal(formatPhoneBatteryState({ battery_pct: "50" }).visible, false);
+    assert.equal(formatPhoneBatteryState({ battery_pct: NaN }).visible, false);
+
+    const ok = formatPhoneBatteryState({ battery_pct: 78.4, battery_state: "unplugged" });
+    assert.equal(ok.visible, true);
+    assert.equal(ok.pct, 78);
+    assert.equal(ok.tone, "ok");
+    assert.equal(ok.badgeClass, "b-pass");
+    assert.equal(ok.shortText, "🔋 78%");
+    assert.equal(ok.navText, "🔋 iPhone 78%");
+
+    const warn = formatPhoneBatteryState({ battery_pct: 18, battery_state: "unplugged" });
+    assert.equal(warn.tone, "warn");
+    assert.equal(warn.badgeClass, "b-a");
+    assert.equal(warn.navClass, "status-chip batt-warn");
+    assert.equal(warn.shortText, "🪫 18%");
+
+    const bad = formatPhoneBatteryState({ battery_pct: 8, battery_state: "unplugged" });
+    assert.equal(bad.tone, "bad");
+    assert.equal(bad.badgeClass, "b-fail");
+    assert.equal(bad.navClass, "status-chip batt-bad");
+
+    const chg = formatPhoneBatteryState({ battery_pct: 12, battery_state: "charging" });
+    assert.equal(chg.charging, true);
+    assert.equal(chg.tone, "ok");
+    assert.equal(chg.navClass, "status-chip batt-charging");
+    assert.equal(chg.shortText, "⚡ 12%");
+
+    const full = formatPhoneBatteryState({ battery_pct: 100, battery_state: "full" });
+    assert.equal(full.charging, true);
+    assert.equal(full.title.includes("fully charged"), true);
   });
 });

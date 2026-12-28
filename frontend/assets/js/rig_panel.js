@@ -460,3 +460,64 @@ export function describeActiveVisionState(activity, avStatus = null) {
     navChipText,
   };
 }
+
+const VALID_BATTERY_STATES = new Set(["charging", "full", "unplugged"]);
+
+/**
+ * Pure UI view-model mapper for connected iPhone battery status across the
+ * top navigation pill, sidebar phone card badge, and status line.
+ */
+export function formatPhoneBatteryState(phone) {
+  const rawPct = phone?.battery_pct;
+  if (typeof rawPct !== "number" || !Number.isFinite(rawPct) || rawPct < 0 || rawPct > 100) {
+    return {
+      visible: false,
+      pct: null,
+      state: null,
+      charging: false,
+      tone: "muted",
+      badgeClass: "b-muted",
+      navClass: "status-chip",
+      icon: "",
+      shortText: "",
+      navText: "",
+      title: "",
+    };
+  }
+  const pct = Math.round(rawPct);
+  const rawState = typeof phone.battery_state === "string" ? phone.battery_state.trim().toLowerCase() : "";
+  const state = VALID_BATTERY_STATES.has(rawState) ? rawState : null;
+  const charging = state === "charging" || state === "full";
+  let tone = "ok";
+  if (!charging) {
+    if (pct <= 10) tone = "bad";
+    else if (pct <= 20) tone = "warn";
+  }
+  const icon = charging ? "⚡" : (pct <= 20 ? "🪫" : "🔋");
+  const shortText = `${icon} ${pct}%`;
+  const navText = `${icon} iPhone ${pct}%`;
+  const badgeClass = tone === "bad" ? "b-fail" : (tone === "warn" ? "b-a" : "b-pass");
+  const navClass = tone === "bad"
+    ? "status-chip batt-bad"
+    : (tone === "warn" ? "status-chip batt-warn" : (charging ? "status-chip batt-charging" : "status-chip"));
+  const stateLabel = state === "charging"
+    ? "charging"
+    : (state === "full"
+      ? "fully charged"
+      : (state === "unplugged"
+        ? (pct <= 20 ? "unplugged — low battery, plug in soon" : "unplugged")
+        : (pct <= 20 ? "low battery, plug in soon" : "battery level")));
+  return {
+    visible: true,
+    pct,
+    state,
+    charging,
+    tone,
+    badgeClass,
+    navClass,
+    icon,
+    shortText,
+    navText,
+    title: `iPhone battery: ${pct}% (${stateLabel})`,
+  };
+}
