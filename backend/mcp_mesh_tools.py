@@ -2531,12 +2531,24 @@ def submit_cad_result(
     promoted_extra: List[str] = []
     if passed_qa:
         out_dir.mkdir(parents=True, exist_ok=True)
-        _shutil.copy2(dst_stl, out_dir / "rebuilt_cad_mm.stl")
+        tmp_stl = out_dir / f".rebuilt_cad_mm.{os.getpid()}.tmp.stl"
+        if not tmp_stl.is_symlink() and not (out_dir / "rebuilt_cad_mm.stl").is_symlink():
+            _shutil.copy2(dst_stl, tmp_stl)
+            os.replace(tmp_stl, out_dir / "rebuilt_cad_mm.stl")
         for extra_name in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl"):
             ep = job_dir / extra_name
+            dst = out_dir / extra_name
+            if dst.is_symlink():
+                continue
             if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
-                _shutil.copy2(ep, out_dir / extra_name)
-                promoted_extra.append(extra_name)
+                tmp_ep = out_dir / f".{extra_name}.{os.getpid()}.tmp"
+                if not tmp_ep.is_symlink():
+                    _shutil.copy2(ep, tmp_ep)
+                    os.replace(tmp_ep, dst)
+                    promoted_extra.append(extra_name)
+            elif dst.is_file():
+                # Clear stale sibling deliverables left over from an earlier CAD job
+                dst.unlink(missing_ok=True)
         try:
             out_cmp_png = out_dir / "comparison_views.png"
             out_scan_only = out_dir / "scan_only_views.png"

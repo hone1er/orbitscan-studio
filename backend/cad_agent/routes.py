@@ -129,6 +129,7 @@ from backend.cad_agent.runners import (
     _run_deterministic_analysis_sync,
     _run_direct_model_revision_job,
     _run_resumed_cad_agent_job,
+    promote_cad_job_artifacts,
 )
 
 router = APIRouter(prefix="/api/cad-agent", tags=["cad-agent"])
@@ -276,6 +277,7 @@ async def api_cad_agent_save_config(payload: Dict[str, Any] = Body(...)) -> Dict
                 "cad_adapter": cad_adapter,
                 "cad_settings": merged_cad_settings,
                 "allow_local_agent_exec": bool(cur.get("allow_local_agent_exec", False)),
+                "allow_ai_rig_control": bool(cur.get("allow_ai_rig_control", False)),
                 "recent_models": recent_models,
                 "allow_auto_fallback": allow_auto_fallback,
                 "auto_fallback_allowlist": auto_fallback_allowlist,
@@ -375,6 +377,38 @@ async def api_cad_agent_execution_consent(payload: Dict[str, Any] = Body(...)) -
             _write_config_atomic_0600(cur)
 
     await asyncio.to_thread(_save_consent)
+    return _build_status_payload()
+
+
+@router.post("/ai-rig-control-consent", dependencies=[Depends(_require_cad_agent_mutation_gate)])
+async def api_cad_agent_ai_rig_control_consent(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    """Explicit local consent toggle for AI-driven active-vision rig control from Settings.
+
+    Remains OFF by default on fresh installs, and respects hard ORBITSCAN_ALLOW_AI_RIG_CONTROL=0 env lock.
+    """
+    raw_env = os.environ.get("ORBITSCAN_ALLOW_AI_RIG_CONTROL")
+    if raw_env is not None and raw_env.strip() != "" and raw_env.strip() != "1":
+        raise HTTPException(
+            status_code=409,
+            detail="AI rig control is locked OFF by host environment variable ORBITSCAN_ALLOW_AI_RIG_CONTROL=0.",
+        )
+    raw_enabled = payload.get("enabled")
+    if not isinstance(raw_enabled, bool):
+        raise HTTPException(status_code=400, detail="enabled must be a boolean.")
+    enabled = raw_enabled
+    if enabled and payload.get("acknowledged_risk") is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit consent requires acknowledged_risk=true.",
+        )
+
+    def _save_rig_consent() -> None:
+        with _CONFIG_LOCK:
+            cur = _load_raw_config()
+            cur["allow_ai_rig_control"] = enabled
+            _write_config_atomic_0600(cur)
+
+    await asyncio.to_thread(_save_rig_consent)
     return _build_status_payload()
 
 
@@ -2701,6 +2735,125 @@ async def api_cad_agent_job_scale(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/jobs/{job_id}/promote",
+    dependencies=[Depends(_require_cad_agent_mutation_gate)],
+)
+async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
+    """Manually promote a finished CAD job's built STL (and siblings) as the project's active CAD."""
+    import trimesh
+
+    clean_id = _safe_scan_id(job_id)
+    job = _get_or_load_job(clean_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="CAD Agent job not found")
+    if str(job.get("status") or "").lower() in ("queued", "running", "waiting_input"):
+        raise HTTPException(status_code=409, detail="Cannot promote a CAD job while it is still active.")
+
+    scan_id = _safe_scan_id(str(job.get("scan_id") or ""))
+    sdir_raw = SCANS_DIR / scan_id
+    if sdir_raw.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid session directory")
+    sdir = ensure_within_dir(SCANS_DIR, sdir_raw)
+    job_dir_raw = sdir / "cad_job" / clean_id
+    if job_dir_raw.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid job directory")
+    job_dir = ensure_within_dir(SCANS_DIR, job_dir_raw)
+    out_dir_raw = sdir / "output"
+    if out_dir_raw.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid session output directory")
+    out_dir = ensure_within_dir(SCANS_DIR, out_dir_raw)
+
+    rebuilt_raw = job_dir / "rebuilt_cad_mm.stl"
+    if rebuilt_raw.is_symlink():
+        raise HTTPException(status_code=400, detail="Refusing symlink for rebuilt_cad_mm.stl")
+    rebuilt_stl = ensure_within_dir(SCANS_DIR, rebuilt_raw)
+    if not rebuilt_stl.is_file():
+        raise HTTPException(status_code=404, detail="No built rebuilt_cad_mm.stl found for this job.")
+
+    def _validate_and_promote() -> Tuple[Dict[str, str], list[str]]:
+        loaded = trimesh.load(str(rebuilt_stl), force="mesh")
+        if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
+            raise ValueError("Built rebuilt_cad_mm.stl is empty or invalid.")
+        return promote_cad_job_artifacts(
+            job_dir,
+            out_dir,
+            rebuilt_stl,
+            cmp_png=job_dir / "cad_vs_scan_views.png",
+            cad_only_png=job_dir / "rebuilt_cad_mm_views.png",
+        )
+
+    try:
+        promoted_extra, removed_stale = await asyncio.to_thread(_validate_and_promote)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    now_iso = _now_iso()
+    job["promoted"] = True
+    job["manual_promoted"] = True
+    job["promoted_at"] = now_iso
+    job["status"] = "completed"
+    job["stage"] = "done"
+    job["error"] = None
+    job["failure_guidance"] = None
+    job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{clean_id}/artifacts/rebuilt_cad_mm.stl"
+    job["last_activity_at"] = now_iso
+    job["last_activity_epoch"] = time.time()
+    stale_note = f" Cleared stale: {', '.join(removed_stale)}." if removed_stale else ""
+    job["latest_activity"] = f"Manually promoted as project CAD.{stale_note}"
+    job.setdefault("log", []).append(
+        f"[Manual Promote] Promoted {clean_id} as the active project CAD.{stale_note}"
+    )
+    _refresh_job_artifacts(job, job_dir, clean_id)
+    _save_job_state(job_dir, job)
+
+    meta_raw = sdir / "session.json"
+    if not meta_raw.is_symlink() and meta_raw.is_file():
+        meta_path = ensure_within_dir(SCANS_DIR, meta_raw)
+        try:
+            sdata = json.loads(meta_path.read_text(encoding="utf-8"))
+            dev = job.get("deviation") if isinstance(job.get("deviation"), dict) else {}
+            qa = job.get("printability") if isinstance(job.get("printability"), dict) else {}
+            grade_upper = str(dev.get("grade") or "").upper() or None
+            attempt_rec = {
+                "job_id": clean_id,
+                "part_name": job.get("part_name") or scan_id,
+                "cad_adapter": job.get("cad_adapter") or "solidcraft",
+                "stl_filename": "rebuilt_cad_mm.stl",
+                "stl_url": f"/api/sessions/{scan_id}/artifacts/rebuilt_cad_mm.stl",
+                "promoted": True,
+                "manual_promoted": True,
+                "grade": grade_upper,
+                "dimensions_mm": qa.get("extents_mm"),
+                "output_scale": round(float(job.get("output_scale") or 1.0), 6),
+                "watertight": qa.get("watertight"),
+                "printable": qa.get("printable"),
+                "deviation": job.get("deviation"),
+                "revision_count": int(job.get("revision_count") or 0),
+                "promoted_files": list(promoted_extra.keys()),
+                "completed_at": now_iso,
+            }
+            sdata["cad_rebuild"] = attempt_rec
+            sdata["last_cad_attempt"] = attempt_rec
+            tmp_meta = ensure_within_dir(SCANS_DIR, meta_path.parent / f".session.{os.getpid()}.{time.time_ns()}.tmp")
+            if tmp_meta.is_symlink():
+                raise ValueError("Refusing symlink temp session metadata path")
+            tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
+            os.replace(tmp_meta, meta_path)
+        except Exception:
+            pass
+
+    emit_cad_job_updated(job, force=True)
+    return {
+        "ok": True,
+        "promoted": True,
+        "manual_promoted": True,
+        "promoted_files": list(promoted_extra.keys()),
+        "removed_stale_files": removed_stale,
+        "job": _enrich_job_live_timings(job),
+    }
 
 
 @router.post(

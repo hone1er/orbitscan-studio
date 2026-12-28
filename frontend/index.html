@@ -3098,6 +3098,21 @@
           </details>
         </div>
       </div>
+
+      <!-- AI Rig Control Consent (Active Vision / NBV · Default Off) -->
+      <div id="cadAiRigConsentCard" class="panel" style="margin-top:12px;padding:12px 14px;gap:8px;">
+        <div class="row-auto" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="row-auto" style="gap:8px;align-items:center;flex-wrap:wrap;">
+            <span style="font-weight:800;font-size:13px;color:var(--text);">AI Rig Control (Active Vision / NBV)</span>
+            <span id="cadAiRigConsentBadge" class="badge b-muted">Off by Default</span>
+          </div>
+          <button type="button" id="btnToggleAiRigConsent" class="sm emerald">Enable AI Rig Control</button>
+        </div>
+        <div id="cadAiRigConsentDesc" style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+          Lets armed AI CAD jobs command the turntable, elevation arm (15°–65°), torch, zoom, and shutter for targeted close-up inspection photos. Each project still requires explicit per-session arming and enforces a hard shot budget.
+        </div>
+        <div id="cadAiRigConsentNote" style="font-size:11px;color:var(--muted);" hidden></div>
+      </div>
         </div>
       </details>
 
@@ -3273,6 +3288,32 @@
             <span><b>Independent Reviewer Gate</b> — fresh reviewer audits renders, QA &amp; hashes before final export</span>
           </label>
 
+          <div id="cadActiveVisionBar" class="panel-sub" style="padding:10px 12px;gap:8px;flex-direction:column;">
+            <div class="row-auto" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="row-auto" style="gap:8px;align-items:center;flex-wrap:wrap;">
+                <span style="font-size:12px;font-weight:800;color:var(--text);">Active Vision (AI Rig Control)</span>
+                <span id="avStatusBadge" class="badge b-muted">Off</span>
+              </div>
+              <span id="avShotBudgetText" style="font-size:11.5px;color:var(--cyan);font-variant-numeric:tabular-nums;">0 / 12 shots</span>
+            </div>
+            <div style="width:100%;height:5px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;">
+              <div id="avShotBudgetFill" style="height:100%;width:0%;background:var(--cyan);transition:width 0.2s ease;"></div>
+            </div>
+            <div class="row-auto" style="gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" id="btnToggleActiveVisionArm" class="sm ghost" disabled>Arm AI Rig Control</button>
+              <label for="avMaxShotsSelect" style="font-size:11px;color:var(--muted);margin:0;">Budget</label>
+              <select id="avMaxShotsSelect" aria-label="Active Vision shot budget" style="width:82px;">
+                <option value="6">6 shots</option>
+                <option value="12" selected>12 shots</option>
+                <option value="18">18 shots</option>
+                <option value="24">24 shots</option>
+              </select>
+              <button type="button" id="btnAvResetShots" class="sm ghost" style="padding:3px 9px;font-size:11px;" disabled>Reset</button>
+              <button type="button" id="btnAvEnableConsentQuick" class="sm emerald" style="padding:3px 9px;font-size:11px;" hidden>Enable in Settings</button>
+            </div>
+            <div id="avRigReadinessNote" style="font-size:11px;color:var(--muted);"></div>
+          </div>
+
           <div id="cadRunExecNotice" class="cad-exec-notice" role="note" hidden>
             <div id="cadRunExecNoticeText"></div>
             <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
@@ -3433,6 +3474,11 @@
               </div>
             </div>
             <button type="button" id="btnCadFailedPrint" class="sm ghost" hidden>🖨 Print this scan</button>
+
+            <div id="cadManualPromoteBar" class="panel-sub" style="padding:10px 12px;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-color:rgba(245,158,11,0.4);" hidden>
+              <div id="cadManualPromoteText" style="font-size:12px;color:var(--text);flex:1 1 220px;"></div>
+              <button type="button" id="btnCadManualPromote" class="sm amber">Replace Project CAD</button>
+            </div>
 
             <div id="cadAnalysisSummary" class="panel-sub" style="padding:12px 14px;font-size:12.5px;color:var(--muted);">
               Your results appear here. <b>✨ AI Mesh → CAD</b> checks the scan and rebuilds it as an editable CAD model. To see only the size, holes, printability and a 4-view preview first, choose <b>🔍 Inspect Scan Only</b>. It uses no AI credits.

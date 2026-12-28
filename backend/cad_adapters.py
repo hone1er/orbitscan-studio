@@ -182,6 +182,33 @@ def is_cad_code_exec_enabled(scans_dir: Optional[Path] = None) -> bool:
     return cad_code_exec_source(scans_dir) in ("env_enabled", "ui_consent")
 
 
+def ai_rig_control_source(scans_dir: Optional[Path] = None) -> str:
+    """Return why AI-driven active-vision rig control is enabled or disabled.
+
+    Priority:
+      1. ORBITSCAN_ALLOW_AI_RIG_CONTROL=1 -> 'env_enabled'
+      2. Any other non-empty ORBITSCAN_ALLOW_AI_RIG_CONTROL -> 'env_disabled' (hard admin lock)
+      3. Local opt-in consent stored in scans/_cad_agent_config.json -> 'ui_consent'
+      4. Default on fresh install -> 'default_off'
+    """
+    raw_env = os.environ.get("ORBITSCAN_ALLOW_AI_RIG_CONTROL")
+    if raw_env is not None and raw_env.strip() != "":
+        return "env_enabled" if raw_env.strip() == "1" else "env_disabled"
+    cfg_path = _active_scans_dir(scans_dir) / "_cad_agent_config.json"
+    if not cfg_path.is_symlink() and cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("allow_ai_rig_control") is True:
+                return "ui_consent"
+        except Exception:
+            pass
+    return "default_off"
+
+
+def is_ai_rig_control_enabled(scans_dir: Optional[Path] = None) -> bool:
+    return ai_rig_control_source(scans_dir) in ("env_enabled", "ui_consent")
+
+
 def _find_solidcraft_mcp_cmd() -> Optional[TupleStr]:
     cand = Path("/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli")
     if cand.is_file() and os.access(str(cand), os.X_OK):

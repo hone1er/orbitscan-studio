@@ -52,6 +52,7 @@ import uuid
 
 from fastapi import APIRouter, Body, HTTPException
 
+from backend.cad_adapters import ai_rig_control_source as _cad_ai_rig_control_source
 from backend.part_models import pick_part_model
 from backend.rig_controller import RigNotHomedError
 from backend.security import ensure_within_dir, read_upload_limited
@@ -129,9 +130,16 @@ def _require_ctx(key: str) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def ai_rig_control_source() -> str:
+    """Return effective AI rig control consent source ('env_enabled'|'env_disabled'|'ui_consent'|'default_off')."""
+    get_scans_dir = _CTX.get("get_scans_dir")
+    scans_dir = Path(get_scans_dir()) if callable(get_scans_dir) else None
+    return _cad_ai_rig_control_source(scans_dir=scans_dir)
+
+
 def is_ai_rig_control_enabled() -> bool:
-    """Return True strictly when ORBITSCAN_ALLOW_AI_RIG_CONTROL == '1'."""
-    return os.environ.get(ENV_ALLOW_AI_RIG_CONTROL, "").strip() == "1"
+    """Return True when ORBITSCAN_ALLOW_AI_RIG_CONTROL == '1' or UI consent is saved (and env is not locked off)."""
+    return ai_rig_control_source() in ("env_enabled", "ui_consent")
 
 
 def _require_ai_rig_control_env() -> None:
@@ -140,7 +148,8 @@ def _require_ai_rig_control_env() -> None:
             status_code=403,
             detail=(
                 "Active-vision rig control is disabled by default. "
-                f"Set {ENV_ALLOW_AI_RIG_CONTROL}=1 to enable."
+                "Enable AI Rig Control in OrbitScan Settings "
+                f"or set {ENV_ALLOW_AI_RIG_CONTROL}=1 to enable."
             ),
         )
 
@@ -1087,10 +1096,14 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
         or _ACTIVE_VISION_BUSY_SESSION is not None
     )
 
+    control_source = ai_rig_control_source()
+    control_enabled = control_source in ("env_enabled", "ui_consent")
     return {
         "ok": True,
         "session_id": session_id,
-        "env_enabled": is_ai_rig_control_enabled(),
+        "env_enabled": control_enabled,
+        "control_enabled": control_enabled,
+        "control_source": control_source,
         "session_armed": bool(data.get("active_vision_armed", False)),
         "shots_used": int(data.get("active_vision_shots_used") or 0),
         "max_shots": int(data.get("active_vision_max_shots") or DEFAULT_MAX_SHOTS),

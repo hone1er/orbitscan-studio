@@ -994,6 +994,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (isCad) {
         if (currentSession) syncCadViewportFromSession(currentSession);
         fetchCadAgentStatus().then(() => refreshModelSurface("cad"));
+        if (currentSession?.id) fetchActiveVisionStatus(currentSession.id);
       } else if (isScan) {
         if (currentSession) showCurrentScan();
       } else if (isExt) {
@@ -1023,6 +1024,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       renderCadStageTrack("", "");
       stopCadLiveTicker();
       renderCadActionCard(null);
+      syncCadManualPromoteBar(null);
       if (typeof closeCaliperScalePopover === "function") closeCaliperScalePopover();
       if (typeof resetCadHeatmapUi === "function") resetCadHeatmapUi();
       if (typeof syncCadScaleControls === "function") syncCadScaleControls(null);
@@ -4184,6 +4186,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           connectStudioWS(s.id);
           window.scrollTo(0, 0);
           fetchCadAgentStatus();
+          fetchActiveVisionStatus(s.id);
           fetchPipelines();
           if (extensionsList.find(e => e.id === selectedExtId)?.connected) fetchExtensionJobs(selectedExtId);
           return true;
@@ -9832,6 +9835,337 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
     }
 
+    let activeVisionStatus = null;
+
+    function renderAiRigConsentCard(data) {
+      const badge = document.getElementById("cadAiRigConsentBadge");
+      const noteEl = document.getElementById("cadAiRigConsentNote");
+      const btn = document.getElementById("btnToggleAiRigConsent");
+      if (!badge && !btn && !noteEl) return;
+      const src = String(data?.ai_rig_control_source || "default_off");
+      const enabled = Boolean(data?.ai_rig_control_enabled);
+      if (src === "env_enabled") {
+        if (badge) { badge.className = "badge b-pass"; badge.textContent = "Enabled (Env)"; }
+        if (noteEl) {
+          noteEl.hidden = false;
+          noteEl.textContent = "Enabled via host env ORBITSCAN_ALLOW_AI_RIG_CONTROL=1. Per-session arming is still required.";
+        }
+        if (btn) { btn.disabled = true; btn.className = "sm ghost"; btn.textContent = "Enabled via Host Env"; }
+      } else if (src === "env_disabled") {
+        if (badge) { badge.className = "badge b-muted"; badge.textContent = "Locked Off (Env)"; }
+        if (noteEl) {
+          noteEl.hidden = false;
+          noteEl.textContent = "Locked OFF by host env ORBITSCAN_ALLOW_AI_RIG_CONTROL=0.";
+        }
+        if (btn) { btn.disabled = true; btn.className = "sm ghost"; btn.textContent = "Locked Off by Host Env"; }
+      } else if (enabled) {
+        if (badge) { badge.className = "badge b-pass"; badge.textContent = "Enabled"; }
+        if (noteEl) {
+          noteEl.hidden = false;
+          noteEl.textContent = "Allowed in Settings. Arm each project individually before an AI job can move the rig.";
+        }
+        if (btn) { btn.disabled = false; btn.className = "sm ghost"; btn.textContent = "Disable AI Rig Control"; }
+      } else {
+        if (badge) { badge.className = "badge b-muted"; badge.textContent = "Off by Default"; }
+        if (noteEl) {
+          noteEl.hidden = false;
+          noteEl.textContent = "Disabled by default for hardware safety. Enable here (or set ORBITSCAN_ALLOW_AI_RIG_CONTROL=1).";
+        }
+        if (btn) { btn.disabled = false; btn.className = "sm emerald"; btn.textContent = "Enable AI Rig Control"; }
+      }
+    }
+
+    async function toggleAiRigControlConsent(btnEl) {
+      const src = String(cadAgentStatus?.ai_rig_control_source || "default_off");
+      if (src === "env_disabled" || src === "env_enabled") {
+        showToast("Controlled by host environment", "AI rig control is currently pinned by ORBITSCAN_ALLOW_AI_RIG_CONTROL.", "warn", 6000);
+        return false;
+      }
+      const enabling = !Boolean(cadAgentStatus?.ai_rig_control_enabled);
+      const askConfirm = typeof window !== "undefined" && typeof window.confirm === "function"
+        ? window.confirm.bind(window)
+        : null;
+      if (enabling && askConfirm && !askConfirm(
+        "Allow armed AI CAD jobs to command your AutoRig turntable, elevation arm (15°–65°), torch, zoom, and camera shutter?\n\n"
+        + "Every project still requires explicit per-session arming and enforces a hard shot budget."
+      )) {
+        return false;
+      }
+      if (!enabling && askConfirm && !askConfirm(
+        "Disable AI rig control in Settings? Armed sessions will immediately be blocked from moving the rig until re-enabled."
+      )) {
+        return false;
+      }
+      return await withButtonBusy(btnEl, enabling ? "Enabling…" : "Disabling…", async () => {
+        const res = await fetch("/api/cad-agent/ai-rig-control-consent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: enabling, acknowledged_risk: enabling }),
+        });
+        if (handleCadAgentForbidden(res)) return false;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not update AI rig control", err.detail || res.statusText, "error", 7000);
+          return false;
+        }
+        const statusData = await res.json().catch(() => null);
+        if (statusData) {
+          cadAgentStatus = statusData;
+          renderAiRigConsentCard(statusData);
+        } else {
+          await fetchCadAgentStatus(false);
+        }
+        if (currentSession?.id) await fetchActiveVisionStatus(currentSession.id);
+        showToast(
+          enabling ? "AI Rig Control Enabled ✓" : "AI Rig Control Disabled",
+          enabling ? "Arm a specific project below to let AI capture targeted close-ups." : "All AI rig movement is now locked off.",
+          enabling ? "ok" : "info",
+          5000
+        );
+        return true;
+      });
+    }
+
+    function renderActiveVisionBar(avStatus) {
+      const badge = document.getElementById("avStatusBadge");
+      const budgetText = document.getElementById("avShotBudgetText");
+      const budgetFill = document.getElementById("avShotBudgetFill");
+      const armBtn = document.getElementById("btnToggleActiveVisionArm");
+      const maxSel = document.getElementById("avMaxShotsSelect");
+      const resetBtn = document.getElementById("btnAvResetShots");
+      const quickBtn = document.getElementById("btnAvEnableConsentQuick");
+      const noteEl = document.getElementById("avRigReadinessNote");
+      if (!badge && !armBtn) return;
+
+      const sid = currentSession?.id;
+      if (!sid || !avStatus) {
+        if (badge) { badge.className = "badge b-muted"; badge.textContent = "Off"; }
+        if (budgetText) budgetText.textContent = "0 / 12 shots";
+        if (budgetFill) budgetFill.style.width = "0%";
+        if (armBtn) { armBtn.disabled = true; armBtn.className = "sm ghost"; armBtn.textContent = "Arm AI Rig Control"; }
+        if (resetBtn) resetBtn.disabled = true;
+        if (quickBtn) quickBtn.hidden = true;
+        if (noteEl) noteEl.textContent = sid ? "Checking Active Vision status…" : "Open a project to arm AI rig control.";
+        return;
+      }
+
+      const src = String(avStatus.control_source || (avStatus.env_enabled ? "env_enabled" : "default_off"));
+      const controlEnabled = Boolean(avStatus.control_enabled ?? avStatus.env_enabled);
+      const armed = Boolean(avStatus.session_armed);
+      const used = Math.max(0, Number(avStatus.shots_used || 0));
+      const maxShots = Math.max(1, Number(avStatus.max_shots || 12));
+      const pct = Math.min(100, Math.round((used / maxShots) * 100));
+
+      if (budgetText) budgetText.textContent = `${used} / ${maxShots} shots`;
+      if (budgetFill) {
+        budgetFill.style.width = `${pct}%`;
+        budgetFill.style.background = pct >= 100 ? "var(--red)" : (pct >= 75 ? "var(--amber)" : "var(--cyan)");
+      }
+      if (maxSel && !armed) {
+        const matchOpt = Array.from(maxSel.options || []).some(o => Number(o.value) === maxShots);
+        if (matchOpt) maxSel.value = String(maxShots);
+      }
+
+      if (!controlEnabled) {
+        if (badge) { badge.className = "badge b-muted"; badge.textContent = src === "env_disabled" ? "Locked Off" : "Disabled"; }
+        if (armBtn) { armBtn.disabled = true; armBtn.className = "sm ghost"; armBtn.textContent = "Arm AI Rig Control"; }
+        if (resetBtn) resetBtn.disabled = true;
+        if (quickBtn) quickBtn.hidden = src !== "default_off";
+        if (noteEl) {
+          noteEl.textContent = src === "env_disabled"
+            ? "Locked OFF by host env ORBITSCAN_ALLOW_AI_RIG_CONTROL=0."
+            : "Enable AI Rig Control in AI & CAD Connector Settings to arm this project.";
+        }
+        return;
+      }
+
+      if (quickBtn) quickBtn.hidden = true;
+      if (resetBtn) resetBtn.disabled = used === 0;
+      if (armed) {
+        if (badge) { badge.className = "badge b-pass"; badge.textContent = "Armed"; }
+        if (armBtn) { armBtn.disabled = false; armBtn.className = "sm amber"; armBtn.textContent = "Disarm AI Rig"; }
+      } else {
+        if (badge) { badge.className = "badge b-muted"; badge.textContent = "Disarmed"; }
+        if (armBtn) { armBtn.disabled = false; armBtn.className = "sm emerald"; armBtn.textContent = "Arm AI Rig Control"; }
+      }
+
+      const readiness = [];
+      readiness.push(avStatus.rig_connected ? "Rig connected" : "Rig offline");
+      readiness.push(avStatus.arm_homed ? "Arm homed" : "Arm unhomed");
+      readiness.push(avStatus.phone_connected ? "Phone ready" : "Phone offline");
+      if (avStatus.stop_requested) readiness.push("E-Stop active");
+      else if (avStatus.busy) readiness.push("Busy");
+      if (noteEl) noteEl.textContent = readiness.join(" · ");
+    }
+
+    async function fetchActiveVisionStatus(sessionIdArg) {
+      const sid = sessionIdArg || currentSession?.id;
+      if (!sid) {
+        activeVisionStatus = null;
+        renderActiveVisionBar(null);
+        return null;
+      }
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/status`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (currentSession?.id !== sid) return null;
+        activeVisionStatus = data;
+        renderActiveVisionBar(data);
+        return data;
+      } catch (err) {
+        if (err instanceof ProjectChanged) return null;
+        return null;
+      }
+    }
+
+    async function toggleActiveVisionArm(btnEl) {
+      const sid = currentSession?.id;
+      if (!sid) return;
+      const curArmed = Boolean(activeVisionStatus?.session_armed);
+      const maxShots = Number(document.getElementById("avMaxShotsSelect")?.value || 12);
+      const askConfirm = typeof window !== "undefined" && typeof window.confirm === "function"
+        ? window.confirm.bind(window)
+        : null;
+      if (!curArmed && askConfirm && !askConfirm(
+        `Arm AI Rig Control for this project (budget: ${maxShots} shots)?\n\n`
+        + "Keep hands and cables clear of the turntable and elevation arm."
+      )) {
+        return;
+      }
+      await withButtonBusy(btnEl, curArmed ? "Disarming…" : "Arming…", async () => {
+        const body = curArmed
+          ? { armed: false }
+          : { armed: true, confirm_hardware: true, max_shots: maxShots };
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/arm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Active Vision arm update failed", err.detail || res.statusText, "error", 7000);
+          return;
+        }
+        await fetchActiveVisionStatus(sid);
+        showToast(
+          curArmed ? "AI Rig Disarmed" : "AI Rig Armed ✓",
+          curArmed ? "This project can no longer trigger AI rig moves." : `Budget set to ${maxShots} close-up shots.`,
+          curArmed ? "info" : "ok",
+          4500
+        );
+      });
+    }
+
+    async function resetActiveVisionShots(btnEl) {
+      const sid = currentSession?.id;
+      if (!sid || !activeVisionStatus) return;
+      const curArmed = Boolean(activeVisionStatus.session_armed);
+      const maxShots = Number(document.getElementById("avMaxShotsSelect")?.value || activeVisionStatus.max_shots || 12);
+      await withButtonBusy(btnEl, "Resetting…", async () => {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/arm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            armed: curArmed,
+            confirm_hardware: curArmed,
+            max_shots: maxShots,
+            reset_counter: true,
+          }),
+        });
+        if (handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not reset shot budget", err.detail || res.statusText, "error", 6000);
+          return;
+        }
+        await fetchActiveVisionStatus(sid);
+        showToast("Shot budget reset", `Reset to 0 / ${maxShots} shots.`, "info", 3500);
+      });
+    }
+
+    function syncCadManualPromoteBar(job) {
+      const bar = document.getElementById("cadManualPromoteBar");
+      const textEl = document.getElementById("cadManualPromoteText");
+      if (!bar) return;
+      if (!job) {
+        bar.hidden = true;
+        bar.style.display = "none";
+        if (textEl) textEl.textContent = "";
+        return;
+      }
+      const stLower = String(job.status || "").toLowerCase();
+      const isBusy = ["queued", "running", "waiting_input"].includes(stLower);
+      const hasStl = Boolean(cadJobStlUrl(job));
+      const sameSession = Boolean(currentSession && currentSession.id === job.scan_id);
+      const activeProjectJobId = sameSession && currentSession?.cad_rebuild?.promoted !== false
+        ? currentSession?.cad_rebuild?.job_id
+        : null;
+      const shouldShow = !isBusy && hasStl && (
+        job.promoted === false || (sameSession && activeProjectJobId !== job.id)
+      );
+      if (!shouldShow) {
+        bar.hidden = true;
+        bar.style.display = "none";
+        if (textEl) textEl.textContent = "";
+        return;
+      }
+      bar.hidden = false;
+      bar.style.display = "flex";
+      if (textEl) {
+        const grade = job.deviation?.grade ? ` (Grade ${String(job.deviation.grade).toUpperCase()})` : "";
+        textEl.textContent = job.promoted === false
+          ? `This build was held by automatic QA${grade} and did not replace your project's active CAD.`
+          : `This finished build${grade} is not the project's currently active CAD.`;
+      }
+    }
+
+    async function handleManualPromoteCadJob(btnEl) {
+      const job = activeCadJobObj || lastDisplayedCadJob;
+      if (!job?.id) return;
+      const askConfirm = typeof window !== "undefined" && typeof window.confirm === "function"
+        ? window.confirm.bind(window)
+        : null;
+      if (askConfirm && !askConfirm(
+        `Replace this project's active CAD files with job ${job.id}?\n\n`
+        + "Any older sibling STEP / 3MF files from a previous job that are not in this build will be cleared."
+      )) {
+        return;
+      }
+      await withButtonBusy(btnEl, "Promoting…", async () => {
+        const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(job.id)}/promote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Promote failed", err.detail || res.statusText, "error", 7000);
+          return;
+        }
+        const out = await res.json();
+        const sid = job.scan_id || currentSession?.id;
+        if (sid) {
+          const sResp = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}`);
+          if (sResp.ok) {
+            const freshSession = await sResp.json();
+            if (currentSession?.id === sid) {
+              currentSession = freshSession;
+              syncCadViewportFromSession(currentSession, true);
+            }
+          }
+        }
+        await fetchCadAgentStatus(false);
+        await selectCadAgentJob(job.id);
+        const cleared = Array.isArray(out.removed_stale_files) && out.removed_stale_files.length
+          ? ` Cleared stale: ${out.removed_stale_files.join(", ")}.`
+          : "";
+        showToast("Project CAD replaced ✓", `Job ${job.id} is now active.${cleared}`, "ok", 6000);
+      });
+    }
+
     /** Ask, then turn local agent runs on. True only when the server agreed. */
     async function grantLocalAgentExecConsent(btnEl) {
       if (cadAgentStatus?.code_exec_source === "env_disabled") {
@@ -10526,10 +10860,18 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         row.type = "button";
         row.className = "ext-job-card" + (j.id === activeCadJobId ? " selected" : "");
         row.style.cssText = "width:100%;text-align:left;color:var(--text);";
+        const isActiveProjectCad = Boolean(
+          currentSession && currentSession.id === j.scan_id
+          && currentSession?.cad_rebuild?.promoted !== false
+          && currentSession?.cad_rebuild?.job_id === j.id
+        );
+        const statusExtra = isActiveProjectCad
+          ? ` <span class="badge b-pass" style="font-size:9.5px;">Active CAD</span>`
+          : (j.promoted === false ? ` <span class="badge b-reject" style="font-size:9.5px;">QA Held</span>` : "");
         row.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span style="font-weight:700;font-size:12.5px;">${escHtml(j.part_name || j.scan_id || j.id)}</span>
-            <span class="badge ${extStatusBadgeClass(j.status)}">${escHtml(j.status || "queued")}</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;"><span class="badge ${extStatusBadgeClass(j.status)}">${escHtml(j.status || "queued")}</span>${statusExtra}</span>
           </div>
           <div style="font-size:11px;color:var(--muted);">${escHtml(j.ai_provider || "")} · ${escHtml(j.cad_adapter || "")} · ${escHtml(j.stage || "")}</div>
         `;
@@ -10876,6 +11218,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (currentSession?.id === job.scan_id) syncCadViewportFromSession(currentSession);
 
       renderCadActionCard(job);
+      syncCadManualPromoteBar(job);
       if (typeof refreshCadHeatmapAvailability === "function") refreshCadHeatmapAvailability(job);
       if (typeof syncCadScaleControls === "function") syncCadScaleControls(job);
       const formattedElapsed = cadLiveClock?.jobId === job.id ? formatCadElapsed(cadLiveClock.elapsed) : "Elapsed 00:00";
@@ -11343,6 +11686,8 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
 
         syncCadProviderFields(true);
         renderCadAdapters();
+        renderAiRigConsentCard(data);
+        if (currentSession?.id) fetchActiveVisionStatus(currentSession.id);
         if (typeof renderAutoFallbackAllowlist === "function") renderAutoFallbackAllowlist(data);
         if (lastDisplayedCadJob) renderCadActionCard(lastDisplayedCadJob); // consent may have changed
         if (shouldHydrateForm) {
@@ -11373,6 +11718,16 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       withButtonBusy(e.currentTarget, "Refreshing…", () => fetchCadAgentStatus(true)));
 
     document.getElementById("btnRunExecConsent")?.addEventListener("click", (e) => grantLocalAgentExecConsent(e.currentTarget));
+    document.getElementById("btnToggleAiRigConsent")?.addEventListener("click", (e) => toggleAiRigControlConsent(e.currentTarget));
+    document.getElementById("btnAvEnableConsentQuick")?.addEventListener("click", () => {
+      const dr = document.getElementById("cadConnectorsDrawer");
+      if (dr) { dr.dataset.userToggled = "1"; dr.open = true; }
+      const card = document.getElementById("cadAiRigConsentCard");
+      if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    document.getElementById("btnToggleActiveVisionArm")?.addEventListener("click", (e) => toggleActiveVisionArm(e.currentTarget));
+    document.getElementById("btnAvResetShots")?.addEventListener("click", (e) => resetActiveVisionShots(e.currentTarget));
+    document.getElementById("btnCadManualPromote")?.addEventListener("click", (e) => handleManualPromoteCadJob(e.currentTarget));
     document.getElementById("btnDetectLocalModels").addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", () => refreshModelSurface("cad", { force: true })));
 
@@ -12064,7 +12419,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           else if (target.status) parts.push(target.status);
           summaryEl.textContent = `Continuing ${parts.join(" · ")}`;
         } else {
-          summaryEl.textContent = "Starting a fresh parametric rebuild from the original calibrated scan.";
+          summaryEl.textContent = "Starting a fresh parametric rebuild from the original calibrated scan. Replaces project CAD when QA passes (or click Replace Project CAD afterward).";
         }
       }
       if (runBtn && !runBtn.disabled) {

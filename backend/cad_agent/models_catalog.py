@@ -16,7 +16,13 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import httpx
 
 from backend import process_launcher
-from backend.cad_adapters import cad_code_exec_source, is_cad_code_exec_enabled, list_cad_adapters
+from backend.cad_adapters import (
+    ai_rig_control_source,
+    cad_code_exec_source,
+    is_ai_rig_control_enabled,
+    is_cad_code_exec_enabled,
+    list_cad_adapters,
+)
 from backend.http_client import (
     ResponseTooLargeError,
     build_hardened_async_client,
@@ -1275,6 +1281,8 @@ def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
         "skill_path": "skills/mesh-to-cad/SKILL.md",
         "code_exec_enabled": is_cad_code_exec_enabled(),
         "code_exec_source": cad_code_exec_source(),
+        "ai_rig_control_enabled": is_ai_rig_control_enabled(),
+        "ai_rig_control_source": ai_rig_control_source(),
         "detected_local": {
             "t3_code": t3_detected,
             "claude_code": claude_detected,

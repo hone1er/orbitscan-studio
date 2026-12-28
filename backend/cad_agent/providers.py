@@ -23,7 +23,9 @@ from backend.cad_adapters import (
     ADAPTER_SPECS,
     ALLOWED_HTTP_CAD_SETTINGS_KEYS,
     adapter_supports_direct_script,
+    ai_rig_control_source,
     cad_code_exec_source,
+    is_ai_rig_control_enabled,
     is_cad_code_exec_enabled,
 )
 from backend.http_client import build_hardened_async_client, validate_google_gemini_url
@@ -813,6 +815,9 @@ def _public_config_view(raw: Dict[str, Any]) -> Dict[str, Any]:
         "allow_local_agent_exec": bool(raw.get("allow_local_agent_exec", False)),
         "code_exec_enabled": is_cad_code_exec_enabled(),
         "code_exec_source": cad_code_exec_source(),
+        "allow_ai_rig_control": bool(raw.get("allow_ai_rig_control", False)),
+        "ai_rig_control_enabled": is_ai_rig_control_enabled(),
+        "ai_rig_control_source": ai_rig_control_source(),
         "recent_models": _sanitize_recent_models(raw.get("recent_models")),
         "allow_auto_fallback": raw.get("allow_auto_fallback") is True,
         "auto_fallback_allowlist": _sanitize_auto_fallback_allowlist(
@@ -1354,13 +1359,15 @@ def build_direct_cad_tool_bundle(
     work_dir: Path,
     active_vision_session_id: Optional[str] = None,
     active_vision_armed: bool = False,
+    scans_dir: Optional[Path] = None,
 ) -> Tuple[List[Dict[str, Any]], Callable[[str, Dict[str, Any]], Dict[str, Any]]]:
     """Build bounded read-only tool schemas and a security-pinned `tool_executor` for direct CAD loops.
 
     Exposes `slice_cross_sections`, `raycast_surface_profile`, and `symmetry_audit` for all adapters,
     plus `solidcraft_describe_command` and `solidcraft_eval_draft` when `cad_adapter == "solidcraft"`.
     Optionally exposes `active_vision_status`, `capture_active_closeup`, and `overlay_cad_on_closeup`
-    ONLY when `ORBITSCAN_ALLOW_AI_RIG_CONTROL=1`, `active_vision_armed=True`, and `active_vision_session_id`
+    ONLY when AI rig control is enabled (env `ORBITSCAN_ALLOW_AI_RIG_CONTROL=1` or saved UI consent
+    without `=0` lock), `active_vision_armed=True`, and `active_vision_session_id`
     is valid. Pins `mesh_path`, `session_id`, and Active Vision file paths strictly inside `work_dir`,
     validates unknown tool names, and caps every serialized tool result to <= 16 KB.
     """
@@ -1382,7 +1389,7 @@ def build_direct_cad_tool_bundle(
     pinned_av_session_id: Optional[str] = None
     if (
         active_vision_armed is True
-        and os.environ.get("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "").strip() == "1"
+        and is_ai_rig_control_enabled(scans_dir=scans_dir)
         and isinstance(active_vision_session_id, str)
     ):
         from backend import mcp_mesh_tools as _av_mcp_tools

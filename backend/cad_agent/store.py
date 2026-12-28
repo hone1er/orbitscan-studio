@@ -505,6 +505,7 @@ def _load_raw_config() -> Dict[str, Any]:
         "allow_auto_fallback": False,
         "auto_fallback_allowlist": [],
         "auto_fallback_max_usd": 1.0,
+        "allow_ai_rig_control": False,
     }
     if not cfg_path.is_file():
         return default_cfg
@@ -523,6 +524,7 @@ def _load_raw_config() -> Dict[str, Any]:
             if not isinstance(merged.get("cad_settings"), dict):
                 merged["cad_settings"] = {}
             merged["recent_models"] = _sanitize_recent_models(merged.get("recent_models"))
+            merged["allow_ai_rig_control"] = merged.get("allow_ai_rig_control") is True
             merged["allow_auto_fallback"] = merged.get("allow_auto_fallback") is True
             merged["auto_fallback_allowlist"] = _sanitize_auto_fallback_allowlist(
                 merged.get("auto_fallback_allowlist"),

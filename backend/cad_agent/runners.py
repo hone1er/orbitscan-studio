@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend import process_launcher
 from backend.job_runner import heavy_job_runner
@@ -579,6 +579,25 @@ def _maybe_evaluate_meshkit_promotion_gate(
         return None
 
 
+def _read_session_active_vision_armed(sdir: Path) -> bool:
+    """Safely read `active_vision_armed` from `sdir/session.json`, refusing symlinks."""
+    try:
+        if sdir.is_symlink():
+            return False
+        meta_path = sdir / "session.json"
+        if meta_path.is_symlink() or not meta_path.is_file():
+            return False
+        safe_meta = ensure_within_dir(SCANS_DIR, meta_path)
+        if safe_meta.is_symlink() or not safe_meta.is_file():
+            return False
+        if safe_meta.stat().st_size > 16 * 1024 * 1024:
+            return False
+        data = json.loads(safe_meta.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("active_vision_armed") is True
+    except Exception:
+        return False
+
+
 def _maybe_build_direct_cad_tool_bundle(
     *,
     job_dir: Path,
@@ -586,6 +605,9 @@ def _maybe_build_direct_cad_tool_bundle(
     cad_adapter: str,
     cad_settings: Optional[Dict[str, Any]] = None,
     output_scale: float = 1.0,
+    active_vision_session_id: Optional[str] = None,
+    active_vision_armed: bool = False,
+    scans_dir: Optional[Path] = None,
 ) -> Tuple[Optional[Any], Optional[Any]]:
     """Lazily invoke Track 4B `backend.cad_agent.providers.build_direct_cad_tool_bundle`."""
     try:
@@ -603,6 +625,9 @@ def _maybe_build_direct_cad_tool_bundle(
             cad_adapter=cad_adapter,
             cad_settings=cad_settings,
             output_scale=output_scale,
+            active_vision_session_id=active_vision_session_id,
+            active_vision_armed=active_vision_armed,
+            scans_dir=scans_dir,
         )
         if isinstance(res, dict):
             return res.get("tool_executor"), res.get("tool_schemas")
@@ -697,6 +722,95 @@ def _render_cad_corners_sheet(rebuilt_stl: Path, out_png: Path) -> bool:
         return out_png.is_file() and not out_png.is_symlink() and out_png.stat().st_size > 0
     except Exception:
         return False
+
+
+_PROMOTED_SIBLING_NAMES = ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl")
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    """Atomically copy non-symlink `src` to non-symlink `dst` inside `SCANS_DIR`."""
+    if src.is_symlink() or dst.is_symlink():
+        raise ValueError(f"Refusing symlink during CAD artifact promotion: {src.name}")
+    safe_src = ensure_within_dir(SCANS_DIR, src)
+    safe_dst = ensure_within_dir(SCANS_DIR, dst)
+    if safe_src.is_symlink() or safe_dst.is_symlink():
+        raise ValueError(f"Refusing symlink during CAD artifact promotion: {safe_src.name}")
+    tmp_dst = ensure_within_dir(SCANS_DIR, safe_dst.parent / f".{safe_dst.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    if tmp_dst.is_symlink():
+        raise ValueError(f"Refusing symlink temp path during CAD artifact promotion: {tmp_dst.name}")
+    try:
+        tmp_dst.write_bytes(safe_src.read_bytes())
+        os.replace(tmp_dst, safe_dst)
+    except Exception:
+        try:
+            tmp_dst.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def promote_cad_job_artifacts(
+    job_dir: Path,
+    out_dir: Path,
+    rebuilt_stl: Path,
+    *,
+    cmp_png: Optional[Path] = None,
+    cad_only_png: Optional[Path] = None,
+) -> Tuple[Dict[str, str], List[str]]:
+    """Atomically promote a CAD job's deliverables into session `output/` and prune stale siblings.
+
+    Returns `(promoted_extra, removed_stale_files)`.
+    """
+    if job_dir.is_symlink() or out_dir.is_symlink() or rebuilt_stl.is_symlink():
+        raise ValueError("Refusing symlink during CAD artifact promotion.")
+    safe_job_dir = ensure_within_dir(SCANS_DIR, job_dir)
+    safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+    safe_out_dir.mkdir(parents=True, exist_ok=True)
+    safe_rebuilt_stl = ensure_within_dir(SCANS_DIR, rebuilt_stl)
+    out_stl_copy = ensure_within_dir(SCANS_DIR, safe_out_dir / "rebuilt_cad_mm.stl")
+    _atomic_copy_file(safe_rebuilt_stl, out_stl_copy)
+
+    promoted_extra: Dict[str, str] = {}
+    removed_stale: List[str] = []
+    for extra_name in _PROMOTED_SIBLING_NAMES:
+        ep = safe_job_dir / extra_name
+        dst = ensure_within_dir(SCANS_DIR, safe_out_dir / extra_name)
+        if dst.is_symlink():
+            raise ValueError(f"Refusing symlink for promoted CAD deliverable: {extra_name}")
+        if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
+            _atomic_copy_file(ep, dst)
+            promoted_extra[extra_name] = str(dst)
+        elif dst.is_file():
+            dst.unlink(missing_ok=True)
+            removed_stale.append(extra_name)
+
+    # Keep session-level comparison_views.png, cad_vs_scan_views.png, and rebuilt_cad_mm_views.png
+    # synced to the promoted CAD build / revision (backing up the raw scan view once).
+    try:
+        out_cmp_png = ensure_within_dir(SCANS_DIR, safe_out_dir / "comparison_views.png")
+        out_scan_only = ensure_within_dir(SCANS_DIR, safe_out_dir / "scan_only_views.png")
+        if out_cmp_png.is_file() and not out_cmp_png.is_symlink() and not out_scan_only.exists():
+            _atomic_copy_file(out_cmp_png, out_scan_only)
+        if cmp_png is not None and cmp_png.is_file() and not cmp_png.is_symlink():
+            _atomic_copy_file(cmp_png, out_cmp_png)
+            out_cad_vs_scan = ensure_within_dir(SCANS_DIR, safe_out_dir / "cad_vs_scan_views.png")
+            _atomic_copy_file(cmp_png, out_cad_vs_scan)
+            _promote_camera_sidecar(cmp_png, out_cad_vs_scan, out_stl_copy)
+        if cad_only_png is not None and cad_only_png.is_file() and not cad_only_png.is_symlink():
+            out_cad_views = ensure_within_dir(SCANS_DIR, safe_out_dir / "rebuilt_cad_mm_views.png")
+            _atomic_copy_file(cad_only_png, out_cad_views)
+            _promote_camera_sidecar(cad_only_png, out_cad_views, out_stl_copy)
+    except Exception:
+        pass
+
+    try:
+        from backend.mesh_preview import prewarm_viewport_mesh_safe
+
+        prewarm_viewport_mesh_safe(out_stl_copy, safe_out_dir)
+    except Exception:
+        pass
+
+    return promoted_extra, removed_stale
 
 
 def _promote_camera_sidecar(src_png: Path, dst_png: Path, promoted_stl: Path) -> Optional[Path]:
@@ -1815,32 +1929,17 @@ async def _finalize_rebuilt_cad_job(
     promoted_extra: Dict[str, str] = {}
     out_stl_copy = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm.stl")
     if passed_qa:
-        out_stl_copy.write_bytes(rebuilt_stl.read_bytes())
-        for extra_name in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl"):
-            ep = job_dir / extra_name
-            if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
-                dst = ensure_within_dir(SCANS_DIR, out_dir / extra_name)
-                dst.write_bytes(ep.read_bytes())
-                promoted_extra[extra_name] = str(dst)
-        # Keep session-level comparison_views.png, cad_vs_scan_views.png, and rebuilt_cad_mm_views.png
-        # synced to the latest accepted CAD build / revision (backing up the raw scan view once).
-        try:
-            out_cmp_png = ensure_within_dir(SCANS_DIR, out_dir / "comparison_views.png")
-            out_scan_only = ensure_within_dir(SCANS_DIR, out_dir / "scan_only_views.png")
-            if out_cmp_png.is_file() and not out_cmp_png.is_symlink() and not out_scan_only.exists():
-                out_scan_only.write_bytes(out_cmp_png.read_bytes())
-            if cmp_png.is_file() and not cmp_png.is_symlink():
-                cmp_bytes = cmp_png.read_bytes()
-                out_cmp_png.write_bytes(cmp_bytes)
-                out_cad_vs_scan = ensure_within_dir(SCANS_DIR, out_dir / "cad_vs_scan_views.png")
-                out_cad_vs_scan.write_bytes(cmp_bytes)
-                _promote_camera_sidecar(cmp_png, out_cad_vs_scan, out_stl_copy)
-            if cad_only_png.is_file() and not cad_only_png.is_symlink():
-                out_cad_views = ensure_within_dir(SCANS_DIR, out_dir / "rebuilt_cad_mm_views.png")
-                out_cad_views.write_bytes(cad_only_png.read_bytes())
-                _promote_camera_sidecar(cad_only_png, out_cad_views, out_stl_copy)
-        except Exception:
-            pass
+        promoted_extra, removed_stale = promote_cad_job_artifacts(
+            job_dir,
+            out_dir,
+            rebuilt_stl,
+            cmp_png=cmp_png,
+            cad_only_png=cad_only_png,
+        )
+        if removed_stale:
+            job.setdefault("log", []).append(
+                f"Cleared stale deliverable(s) from prior CAD build: {', '.join(removed_stale)}."
+            )
     # R3 Item 10: On a failed retry, NEVER delete a previously accepted promoted rebuilt_cad_mm.*!
     # Stale CAD files are only cleared when the underlying scan itself changes (reconstruct/rescale/stitch-flip).
 
@@ -2517,6 +2616,9 @@ async def _run_direct_model_revision_job(
             cad_adapter=cad_adapter,
             cad_settings=cad_settings,
             output_scale=output_scale,
+            active_vision_session_id=scan_id,
+            active_vision_armed=_read_session_active_vision_armed(sdir),
+            scans_dir=SCANS_DIR,
         )
         for attempt in range(1, rev_max_attempts + 1):
             if job.get("cancel_requested"):
@@ -3707,6 +3809,9 @@ async def _run_cad_agent_job(
             cad_adapter=cad_adapter,
             cad_settings=cad_settings,
             output_scale=output_scale,
+            active_vision_session_id=scan_id,
+            active_vision_armed=_read_session_active_vision_armed(sdir),
+            scans_dir=SCANS_DIR,
         )
 
         relief_out = ensure_within_dir(job_dir, job_dir / FACE_RELIEF_PNG)
@@ -4555,6 +4660,9 @@ async def _run_resumed_cad_agent_job(
             cad_adapter=cad_adapter,
             cad_settings=cad_settings,
             output_scale=output_scale,
+            active_vision_session_id=scan_id,
+            active_vision_armed=_read_session_active_vision_armed(sdir),
+            scans_dir=SCANS_DIR,
         )
 
         for attempt in range(1, eff_max_attempts + 1):

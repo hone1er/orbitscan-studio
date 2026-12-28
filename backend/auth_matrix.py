@@ -100,6 +100,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/cad-agent/config", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/models", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/execution-consent", TIER_MASTER),
+    RoutePolicy("POST", "/api/cad-agent/ai-rig-control-consent", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/test-connection", TIER_MASTER),
     RoutePolicy("GET", "/api/cad-agent/mcp-config", TIER_MASTER),
     RoutePolicy("GET", "/api/notifications/config", TIER_MASTER),
@@ -218,6 +219,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("GET", "/api/cad-agent/jobs/{job_id}/viewport-mesh/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/scale", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/scale/undo", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/promote", TIER_PAIRED_DEVICE),
 
     # --- Extensions (non-store) ---
     RoutePolicy("GET", "/api/extensions", TIER_PAIRED_DEVICE),
