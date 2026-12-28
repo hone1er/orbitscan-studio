@@ -772,6 +772,52 @@ def test_ws_set_focus_and_set_exposure_bias_strict_relay_and_status(
         studio.send_json({"type": "set_focus", "focus_position": "AUTO"})
         assert phone.receive_json() == {"type": "set_focus", "focus_position": "auto"}
 
+        # Valid platter and point set_focus commands relay cleanly; invalid point payloads are dropped
+        for bad_point in (
+            {"type": "set_focus", "focus_position": "point"},
+            {"type": "set_focus", "focus_position": "point", "x": 0.5},
+            {"type": "set_focus", "focus_position": "point", "x": True, "y": 0.5},
+            {"type": "set_focus", "focus_position": "point", "x": -0.1, "y": 0.5},
+            {"type": "set_focus", "focus_position": "point", "x": 0.5, "y": 1.2},
+            {"type": "set_focus", "focus_position": "point", "x": "0.5", "y": 0.5},
+            {"type": "set_focus", "focus_position": "point", "x": float("nan"), "y": 0.5},
+        ):
+            studio.send_text(json.dumps(bad_point))
+
+        studio.send_json({"type": "set_focus", "focus_position": "platter"})
+        assert phone.receive_json() == {"type": "set_focus", "focus_position": "platter"}
+
+        studio.send_json({"type": "set_focus", "focus_position": "point", "x": 0.41234, "y": 0.67891})
+        assert phone.receive_json() == {"type": "set_focus", "focus_position": "point", "x": 0.4123, "y": 0.6789}
+
+        # focus_complete updates camera status fields and resolves focus_waiters
+        import asyncio as _asyncio
+
+        waiter = _asyncio.Event()
+        server_mod.hub.focus_waiters[sid] = waiter
+        try:
+            phone.send_json(
+                {
+                    "type": "focus_complete",
+                    "focus_supported": True,
+                    "focus_locked": True,
+                    "focus_busy": True,  # server clears focus_busy=False on focus_complete
+                    "focus_source": "platter",
+                    "focus_position": 0.5732,
+                }
+            )
+            fc_dev = phone.receive_json()
+            assert fc_dev["type"] == "devices_updated"
+            d0 = fc_dev["devices"][0]
+            assert d0["focus_locked"] is True
+            assert d0["focus_busy"] is False
+            assert d0["focus_source"] == "platter"
+            assert d0["focus_position"] == pytest.approx(0.5732)
+            assert studio.receive_json()["type"] == "devices_updated"
+            assert waiter.is_set() is True
+        finally:
+            server_mod.hub.focus_waiters.pop(sid, None)
+
         # Studio sends invalid set_exposure_bias payloads -> all MUST be dropped silently
         for bad_ev in (None, True, False, -2.01, 2.01, "0.5", [0.0], float("nan"), float("inf")):
             studio.send_text(json.dumps({"type": "set_exposure_bias", "ev_bias": bad_ev}))

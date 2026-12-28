@@ -1032,7 +1032,7 @@ def test_studio_shows_and_controls_the_iphone_light_and_zoom() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     app_js = APP_JS.read_text(encoding="utf-8")
     assert "syncRemoteCamera(phone);" in _extract_js_function(app_js, "renderDevices")
-    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"'):
+    for element in ('id="btnRemoteTorch"', 'id="remoteZoomGroup"', 'id="btnRemoteFocusPlatter"', 'id="btnRemoteFocusAuto"'):
         tag = re.search(rf"<[^>]*{element}[^>]*>", html)
         assert tag and tag.group(0).endswith(" hidden>")
     assert ".seg-group[hidden] { display: none; }" in html
@@ -1043,10 +1043,11 @@ def test_studio_shows_and_controls_the_iphone_light_and_zoom() -> None:
     _run_node(r"""
 const assert = require("assert");
 const makeEl = () => ({
-  hidden: true, dataset: {}, attrs: {}, on: {}, children: [], textContent: "",
+  hidden: true, disabled: false, value: "", dataset: {}, attrs: {}, on: {}, children: [], textContent: "", style: {},
   setAttribute(name, value) { this.attrs[name] = value; },
   addEventListener(type, fn) { this.on[type] = fn; },
   replaceChildren(...kids) { this.children = kids; },
+  getBoundingClientRect() { return { left: 100, top: 200, width: 400, height: 300 }; },
 });
 const els = {}, sent = [], toasts = [];
 const document = { getElementById: (id) => (els[id] ??= makeEl()), createElement: makeEl };
@@ -1106,6 +1107,68 @@ assert.deepStrictEqual(pressed(), ["1.5×"]);
 """)
 
 
+def test_studio_controls_remote_platter_point_and_manual_focus() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    for eid in ('id="btnRemoteFocusPlatter"', 'id="btnRemoteFocusAuto"', 'id="liveViewFocusBar"', 'id="remoteFocusSlider"', 'id="liveViewFocusRing"'):
+        assert eid in html
+    block = re.search(
+        r'    function sendStudioCommand\(.*?liveViewCanvas"\)\.addEventListener\("click".*?\n    \}\);\n',
+        app_js,
+        re.S,
+    )
+    assert block
+    _run_node(r"""
+const assert = require("assert");
+const makeEl = () => ({
+  hidden: true, disabled: false, value: "0.58", dataset: {}, attrs: {}, on: {}, children: [], textContent: "", style: {},
+  setAttribute(name, value) { this.attrs[name] = value; },
+  addEventListener(type, fn) { this.on[type] = fn; },
+  replaceChildren(...kids) { this.children = kids; },
+  getBoundingClientRect() { return { left: 100, top: 200, width: 400, height: 300 }; },
+});
+const els = {}, sent = [];
+const document = { getElementById: (id) => (els[id] ??= makeEl()), createElement: makeEl };
+const WebSocket = { OPEN: 1 };
+const studioWs = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)) };
+const showToast = () => {};
+let liveViewOn = true;
+const _t = [];
+const setTimeout = (fn) => { _t.push(fn); return _t.length; };
+const clearTimeout = () => {};
+""" + block.group(0) + r"""
+syncRemoteCamera({ torch_available: true, zoom_stops: [1], focus_supported: true, focus_locked: false, focus_position: "auto" });
+assert.strictEqual(els.btnRemoteFocusPlatter.hidden, false);
+assert.strictEqual(els.btnRemoteFocusPlatter.textContent, "🎯 Focus Platter");
+assert.strictEqual(els.btnRemoteFocusAuto.hidden, true);
+assert.strictEqual(els.liveViewFocusBar.hidden, false);
+
+els.btnRemoteFocusPlatter.on.click();
+assert.deepStrictEqual(sent.at(-1), { type: "set_focus", focus_position: "platter" });
+assert.strictEqual(els.btnRemoteFocusPlatter.disabled, true);
+assert.strictEqual(els.btnRemoteFocusPlatter.textContent, "🎯 Focusing…");
+
+syncRemoteCamera({ torch_available: true, zoom_stops: [1], focus_supported: true, focus_locked: true, focus_busy: false, focus_source: "platter", focus_position: 0.56 });
+assert.strictEqual(els.btnRemoteFocusPlatter.disabled, false);
+assert.strictEqual(els.btnRemoteFocusPlatter.textContent, "🎯 Focus: 0.56 🔒");
+assert.strictEqual(els.btnRemoteFocusAuto.hidden, false);
+assert.strictEqual(els.remoteFocusSlider.value, "0.56");
+
+els.remoteFocusSlider.value = "0.42";
+els.remoteFocusSlider.on.change();
+assert.deepStrictEqual(sent.at(-1), { type: "set_focus", focus_position: 0.42 });
+
+els.liveViewCanvas.on.click({ currentTarget: els.liveViewCanvas, clientX: 300, clientY: 350 });
+assert.deepStrictEqual(sent.at(-1), { type: "set_focus", focus_position: "point", x: 0.5, y: 0.5 });
+assert.strictEqual(els.liveViewFocusRing.hidden, false);
+
+els.btnRemoteFocusAuto.on.click();
+assert.deepStrictEqual(sent.at(-1), { type: "set_focus", focus_position: "auto" });
+assert.strictEqual(els.btnRemoteFocusAuto.hidden, true);
+assert.strictEqual(els.remoteFocusValue.textContent, "Auto");
+""")
+
+
 def test_phone_takes_zoom_and_light_from_studio_and_reports_back() -> None:
     html = PHONE_HTML.read_text(encoding="utf-8")
     assert "setZoomFromStudio(msg.zoom);" in _extract_js_function(html, "connectWS")
@@ -1126,7 +1189,7 @@ const videoTrack = {
   getCapabilities: () => caps,
   applyConstraints: async (c) => { if (refuse) throw new Error("busy"); applied.push(c.advanced[0]); },
 };
-let stream = {}, trackSettings = {}, torchOn = false, pickedZoom = null;
+let stream = {}, trackSettings = {}, torchOn = false, pickedZoom = null, aeafLocked = false;
 const tick = () => new Promise((r) => setTimeout(r));
 """ + "\n".join(consts + functions) + r"""
 const report = () => {

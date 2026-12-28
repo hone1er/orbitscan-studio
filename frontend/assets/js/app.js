@@ -2633,6 +2633,14 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     let remoteZoomStops = [];
     let remoteTorchReported = false;
     let remoteZoomReported = false;
+    let remoteFocusSupported = false;
+    let remoteFocusLocked = false;
+    let remoteFocusBusy = false;
+    let remoteFocusPosition = null;
+    let remoteFocusSource = "auto";
+    let remoteFocusDragging = false;
+    let remoteFocusBusyTimer = null;
+    let liveViewFocusRingTimer = null;
 
     function syncRemoteCamera(phone) {
       remoteTorchAvailable = Boolean(phone) && phone.torch_available !== false;
@@ -2642,6 +2650,37 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (!phone || remoteZoomReported) remoteZoomFactor = phone?.zoom_factor ?? null;
       const stops = Array.isArray(phone?.zoom_stops) ? phone.zoom_stops : DEFAULT_ZOOM_STOPS;
       remoteZoomStops = phone ? [...new Set(stops.filter(z => Number.isFinite(z) && z > 0))].sort((a, b) => a - b) : [];
+
+      if (!phone) {
+        remoteFocusSupported = false;
+        remoteFocusLocked = false;
+        remoteFocusBusy = false;
+        remoteFocusPosition = null;
+        remoteFocusSource = "auto";
+        clearTimeout(remoteFocusBusyTimer);
+        remoteFocusBusyTimer = null;
+      } else {
+        remoteFocusSupported = phone.focus_supported !== false;
+        if (typeof phone.focus_busy === "boolean") {
+          remoteFocusBusy = phone.focus_busy;
+          if (!remoteFocusBusy && remoteFocusBusyTimer) {
+            clearTimeout(remoteFocusBusyTimer);
+            remoteFocusBusyTimer = null;
+          }
+        }
+        if (typeof phone.focus_source === "string" && ["auto", "platter", "point", "manual"].includes(phone.focus_source)) {
+          remoteFocusSource = phone.focus_source;
+        }
+        if (phone.focus_position === "auto") {
+          remoteFocusPosition = null;
+          remoteFocusLocked = false;
+        } else if (Number.isFinite(phone.focus_position)) {
+          remoteFocusPosition = Number(phone.focus_position);
+          remoteFocusLocked = typeof phone.focus_locked === "boolean" ? phone.focus_locked : true;
+        } else if (typeof phone.focus_locked === "boolean") {
+          remoteFocusLocked = phone.focus_locked;
+        }
+      }
       renderRemoteCamera();
     }
 
@@ -2676,6 +2715,40 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const current = remoteZoomFactor !== null && remoteZoomStops.length
         ? remoteZoomStops.reduce((best, zoom) => (off(zoom) < off(best) ? zoom : best)) : null;
       for (const btn of group.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === current));
+
+      const focusLabel = remoteFocusBusy
+        ? "Focusing…"
+        : (remoteFocusLocked && Number.isFinite(remoteFocusPosition)
+          ? `${remoteFocusPosition.toFixed(2)} 🔒`
+          : (remoteFocusLocked ? "Locked 🔒" : "Auto"));
+
+      const btnFocus = document.getElementById("btnRemoteFocusPlatter");
+      btnFocus.hidden = !remoteFocusSupported;
+      btnFocus.disabled = remoteFocusBusy;
+      btnFocus.setAttribute("aria-pressed", String(remoteFocusLocked));
+      btnFocus.textContent = remoteFocusBusy
+        ? "🎯 Focusing…"
+        : (remoteFocusLocked && Number.isFinite(remoteFocusPosition)
+          ? `🎯 Focus: ${remoteFocusPosition.toFixed(2)} 🔒`
+          : (remoteFocusLocked ? "🎯 Focus Locked 🔒" : "🎯 Focus Platter"));
+
+      const btnFocusAuto = document.getElementById("btnRemoteFocusAuto");
+      btnFocusAuto.hidden = !(remoteFocusSupported && remoteFocusLocked && !remoteFocusBusy);
+
+      const focusBar = document.getElementById("liveViewFocusBar");
+      focusBar.hidden = !remoteFocusSupported;
+
+      const focusVal = document.getElementById("remoteFocusValue");
+      focusVal.textContent = focusLabel;
+
+      const focusSlider = document.getElementById("remoteFocusSlider");
+      if (Number.isFinite(remoteFocusPosition) && !remoteFocusDragging) {
+        focusSlider.value = remoteFocusPosition.toFixed(2);
+      }
+      const btnLivePlatter = document.getElementById("btnLiveFocusPlatter");
+      btnLivePlatter.disabled = remoteFocusBusy;
+      const btnLiveAuto = document.getElementById("btnLiveFocusAuto");
+      btnLiveAuto.disabled = remoteFocusBusy || !remoteFocusLocked;
     }
 
     document.getElementById("btnRemoteTorch").addEventListener("click", () => {
@@ -2685,6 +2758,78 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         remoteTorchOn = enabled;
         renderRemoteCamera();
       }
+    });
+
+    function requestPlatterFocus() {
+      if (!sendStudioCommand({ type: "set_focus", focus_position: "platter" }, "platter focus")) return;
+      remoteFocusBusy = true;
+      renderRemoteCamera();
+      clearTimeout(remoteFocusBusyTimer);
+      remoteFocusBusyTimer = setTimeout(() => {
+        remoteFocusBusyTimer = null;
+        if (remoteFocusBusy) {
+          remoteFocusBusy = false;
+          renderRemoteCamera();
+        }
+      }, 6000);
+    }
+
+    function requestAutoFocus() {
+      if (!sendStudioCommand({ type: "set_focus", focus_position: "auto" }, "autofocus")) return;
+      clearTimeout(remoteFocusBusyTimer);
+      remoteFocusBusyTimer = null;
+      remoteFocusBusy = false;
+      remoteFocusLocked = false;
+      remoteFocusPosition = null;
+      remoteFocusSource = "auto";
+      renderRemoteCamera();
+    }
+
+    document.getElementById("btnRemoteFocusPlatter").addEventListener("click", requestPlatterFocus);
+    document.getElementById("btnRemoteFocusAuto").addEventListener("click", requestAutoFocus);
+    document.getElementById("btnLiveFocusPlatter").addEventListener("click", requestPlatterFocus);
+    document.getElementById("btnLiveFocusAuto").addEventListener("click", requestAutoFocus);
+
+    const _remoteFocusSlider = document.getElementById("remoteFocusSlider");
+    _remoteFocusSlider.addEventListener("pointerdown", () => { remoteFocusDragging = true; });
+    _remoteFocusSlider.addEventListener("pointerup", () => { remoteFocusDragging = false; });
+    _remoteFocusSlider.addEventListener("pointercancel", () => { remoteFocusDragging = false; });
+    _remoteFocusSlider.addEventListener("input", () => {
+      const v = Number(_remoteFocusSlider.value);
+      if (Number.isFinite(v)) {
+        document.getElementById("remoteFocusValue").textContent = `${v.toFixed(2)} (drag)`;
+      }
+    });
+    _remoteFocusSlider.addEventListener("change", () => {
+      remoteFocusDragging = false;
+      const v = Number(_remoteFocusSlider.value);
+      if (!Number.isFinite(v) || v < 0 || v > 1) return;
+      if (!sendStudioCommand({ type: "set_focus", focus_position: Number(v.toFixed(2)) }, "manual focus")) return;
+      remoteFocusPosition = Number(v.toFixed(2));
+      remoteFocusLocked = true;
+      remoteFocusSource = "manual";
+      renderRemoteCamera();
+    });
+
+    document.getElementById("liveViewCanvas").addEventListener("click", (ev) => {
+      if (!liveViewOn || !remoteFocusSupported) return;
+      const canvas = ev.currentTarget;
+      const rect = canvas.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) return;
+      const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+      if (!sendStudioCommand({
+        type: "set_focus",
+        focus_position: "point",
+        x: Number(x.toFixed(4)),
+        y: Number(y.toFixed(4)),
+      }, "tap-to-focus")) return;
+      const ring = document.getElementById("liveViewFocusRing");
+      ring.style.left = `${(x * 100).toFixed(2)}%`;
+      ring.style.top = `${(y * 100).toFixed(2)}%`;
+      ring.hidden = false;
+      clearTimeout(liveViewFocusRingTimer);
+      liveViewFocusRingTimer = setTimeout(() => { ring.hidden = true; }, 1200);
     });
 
     function renderDevices(devices, { liveView = false } = {}) {

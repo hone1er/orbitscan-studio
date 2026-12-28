@@ -1284,6 +1284,42 @@
       else sendDeviceStatus(true); // no zoom here: tell Studio, so it stops offering it
     }
 
+    async function setFocusFromStudio(msg) {
+      const caps = cameraCapabilities();
+      const modeList = Array.isArray(caps.focusMode) ? caps.focusMode : [];
+      const req = msg && msg.focus_position;
+      let focusSource = "auto";
+      let locked = Boolean(aeafLocked);
+      if (req === "auto") {
+        focusSource = "auto";
+        if (videoTrack && modeList.includes("continuous")) {
+          try { await applyTrackSettings({ focusMode: "continuous" }); locked = false; } catch (_) {}
+        }
+      } else if (req === "platter" || req === "point") {
+        focusSource = req;
+        if (videoTrack && (modeList.includes("manual") || modeList.includes("single-shot"))) {
+          const desired = modeList.includes("manual") ? "manual" : "single-shot";
+          try { await applyTrackSettings({ focusMode: desired }); locked = true; } catch (_) {}
+        }
+      } else if (typeof req === "number" && Number.isFinite(req) && req >= 0 && req <= 1) {
+        focusSource = "manual";
+        if (videoTrack && modeList.includes("manual")) {
+          try { await applyTrackSettings({ focusMode: "manual" }); locked = true; } catch (_) {}
+        }
+      }
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "focus_complete",
+          focus_supported: modeList.includes("manual"),
+          focus_locked: locked,
+          focus_busy: false,
+          focus_source: focusSource,
+          focus_position: "auto",
+        }));
+      }
+      sendDeviceStatus(true);
+    }
+
     function setUpZoom() {
       const { zoom: range } = cameraCapabilities();
       const choices = zoomChoices(range);
@@ -1615,6 +1651,7 @@
     function sendDeviceStatus(ready) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const caps = cameraCapabilities();
+      const hasManualFocus = Array.isArray(caps.focusMode) && caps.focusMode.includes("manual");
       ws.send(JSON.stringify({
         type: "device_status",
         device_name: deviceName,
@@ -1626,6 +1663,9 @@
         torch_available: Boolean(caps.torch),
         zoom_factor: trackSettings.zoom ?? 1,
         zoom_stops: zoomChoices(caps.zoom),
+        focus_supported: Boolean(hasManualFocus),
+        focus_locked: Boolean(aeafLocked),
+        focus_position: "auto",
       }));
     }
 
@@ -1778,6 +1818,8 @@
           setTorch(!!msg.enabled);
         } else if (msg.type === "set_zoom") {
           setZoomFromStudio(msg.zoom);
+        } else if (msg.type === "set_focus") {
+          setFocusFromStudio(msg);
         } else if (msg.type === "rig_updated") {
           updateRigBarUI(msg.rig);
         } else if (msg.type === "rig_stop_failed") {

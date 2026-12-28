@@ -193,20 +193,23 @@ Studio (`role == "studio"`) and the Active-Vision routes (`backend/active_vision
 
 | Message `type` | Payload Schema | Validation & Bounds | Reset Default (`finally:`) |
 |---|---|---|---|
-| `set_focus` | `{"type": "set_focus", "focus_position": "auto" \| number}` | `"auto"` (continuous autofocus) or finite float in `[0.0, 1.0]` (`0.0` = closest macro focus, `1.0` = infinity, mapping to `AVCaptureDevice.setFocusModeLocked(lensPosition:)`). Booleans, `NaN`/`Inf`, and values outside `[0.0, 1.0]` are dropped. | `{"type": "set_focus", "focus_position": "auto"}` |
+| `set_focus` | `{"type": "set_focus", "focus_position": "auto" \| "platter" \| "point" \| number, "x"?: number, "y"?: number}` | `"auto"` (near-range continuous autofocus), `"platter"` (orientation-aware platter sharpness sweep & lock), `"point"` (with finite `x`, `y` in `[0.0, 1.0]` normalized visual coordinates — tap-to-focus & lock), or finite float in `[0.0, 1.0]` (`0.0` = closest macro focus, `1.0` = infinity, mapping to `AVCaptureDevice.setFocusModeLocked(lensPosition:)`). Booleans, `NaN`/`Inf`, missing/out-of-bounds `x`/`y`, and values outside `[0.0, 1.0]` are dropped. | `{"type": "set_focus", "focus_position": "auto"}` |
 | `set_exposure_bias` | `{"type": "set_exposure_bias", "ev_bias": number}` | Finite float in `[-2.0, 2.0]` EV stops (mapping to `AVCaptureDevice.setExposureTargetBias(_:)`). Booleans, `NaN`/`Inf`, and values outside `[-2.0, 2.0]` are dropped. | `{"type": "set_exposure_bias", "ev_bias": 0.0}` |
 | `set_torch` | `{"type": "set_torch", "enabled": bool}` | Boolean torch toggle. | `{"type": "set_torch", "enabled": false}` |
 | `set_zoom` | `{"type": "set_zoom", "zoom": number}` | Finite float (`[0.5, 10.0]` WS relay; `[0.5, 4.0]` Active-Vision API). | `{"type": "set_zoom", "zoom": 1.0}` |
 
-### 8.2 iPhone → Studio Capability & Optics Status Keys (`hello` / `device_status` / `phone_status`)
+### 8.2 iPhone → Studio Capability & Optics Status Keys (`hello` / `device_status` / `phone_status` / `focus_complete`)
 
-Parsed by `backend/server.py:_update_camera_status`, exposed in `devices_updated`, and surfaced via `GET /api/sessions/{session_id}/active-vision/status` under `phone_capabilities`:
+Parsed by `backend/server.py:_update_camera_status`, exposed in `devices_updated`, and surfaced via `GET /api/sessions/{session_id}/active-vision/status` under `phone_capabilities`. When a remote or automatic platter focus operation finishes, the phone also sends `{"type": "focus_complete", ...}` with the same focus fields so Studio's Auto-Scan waiter proceeds immediately without polling.
 
 | Status Key | Type | Range / Notes |
 |---|---|---|
 | `focus_supported` | `bool` | `true` when the active rear lens supports locked manual lens-position focus (`isLockingFocusWithCustomLensPositionSupported`). |
 | `exposure_bias_supported` | `bool` | `true` when the active camera supports `setExposureTargetBias(_:)`. |
 | `focus_position` *(opt)* | `"auto"` \| `float` | Current focus mode/position (`"auto"` or bounded `[0.0, 1.0]`, rounded to 4 decimals). |
+| `focus_locked` *(opt)* | `bool` | `true` when lens focus is currently locked on the platter, a tapped point, or a manual lens position. |
+| `focus_busy` *(opt)* | `bool` | `true` while an automated platter focus sweep or tap-to-focus settle is running. |
+| `focus_source` *(opt)* | `string` | One of `"auto"`, `"platter"`, `"point"`, `"manual"`. Auto-Scan preserves explicit `"manual"` / `"point"` locks before Ring 1. |
 | `exposure_bias` *(opt)* | `float` | Current exposure target bias in EV stops (bounded `[-4.0, 4.0]`, rounded to 3 decimals). |
 | `torch_available` / `torch_enabled` | `bool` | Rear LED flash availability and active state. |
 | `zoom_stops` / `zoom_factor` | `float[]` / `float` | Supported optical zoom stops and active zoom factor (`[0.25, 20.0]`). |

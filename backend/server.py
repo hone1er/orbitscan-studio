@@ -41,7 +41,7 @@ import uuid
 import weakref
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set
 import urllib.parse
 
 import qrcode
@@ -605,8 +605,13 @@ _CAMERA_STATUS_KEYS = (
     "focus_supported",
     "exposure_bias_supported",
     "focus_position",
+    "focus_locked",
+    "focus_busy",
+    "focus_source",
     "exposure_bias",
 )
+
+_FOCUS_SOURCES = frozenset({"auto", "platter", "point", "manual"})
 
 _CAPTURE_PROFILES = frozenset(
     {
@@ -669,6 +674,43 @@ def _parse_focus_position(raw: Any, *, strict_bounds: bool = True) -> Optional[f
     return round(max(0.0, min(1.0, value)), 4)
 
 
+def _parse_set_focus_command(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Validate Studio → Phone `set_focus` payload (`auto`, `platter`, `point` with x/y, or `[0.0, 1.0]`)."""
+    raw = msg.get("focus_position")
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("auto", "platter"):
+            return {"type": "set_focus", "focus_position": low}
+        if low == "point":
+            rx = msg.get("x")
+            ry = msg.get("y")
+            if (
+                isinstance(rx, bool)
+                or isinstance(ry, bool)
+                or not isinstance(rx, (int, float))
+                or not isinstance(ry, (int, float))
+            ):
+                return None
+            try:
+                fx = float(rx)
+                fy = float(ry)
+            except OverflowError:
+                return None
+            if not (math.isfinite(fx) and math.isfinite(fy) and 0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+                return None
+            return {
+                "type": "set_focus",
+                "focus_position": "point",
+                "x": round(fx, 4),
+                "y": round(fy, 4),
+            }
+        return None
+    focus_pos = _parse_focus_position(raw, strict_bounds=True)
+    if focus_pos is None:
+        return None
+    return {"type": "set_focus", "focus_position": focus_pos}
+
+
 def _parse_exposure_bias(
     raw: Any,
     *,
@@ -699,9 +741,16 @@ def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
         "calibration_channel_supported",
         "focus_supported",
         "exposure_bias_supported",
+        "focus_locked",
+        "focus_busy",
     ):
         if isinstance(msg.get(key), bool):
             meta[key] = msg[key]
+    focus_source = _sanitize_short_token(msg.get("focus_source"))
+    if focus_source is not None:
+        low_src = focus_source.lower()
+        if low_src in _FOCUS_SOURCES:
+            meta["focus_source"] = low_src
     sensor_mode = _sanitize_short_token(msg.get("sensor_mode"))
     if sensor_mode is not None:
         meta["sensor_mode"] = sensor_mode
@@ -756,6 +805,8 @@ class HubState:
         self.active_vision_inspect_waiters: Dict[tuple[str, str], Dict[str, Any]] = {}
         # (session_id, pair_id) -> event set immediately when iPhone finishes shutter exposure
         self.shutter_waiters: Dict[tuple[str, str], asyncio.Event] = {}
+        # session_id -> event set when iPhone completes a remote/auto focus sweep (`focus_complete`)
+        self.focus_waiters: Dict[str, asyncio.Event] = {}
         # (session_id, pair_id) -> rig turntable/arm pose captured when fire_shutter was sent
         self.shot_rig_poses: Dict[tuple[str, str], Dict[str, Any]] = {}
         # Active continuous-sweep 100 Hz UDP beacon listeners keyed by session_id
@@ -8081,6 +8132,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     auto_torch_below_deg = float(
         _parse_bounded_num("auto_torch_below_deg", 50.0, 0.0, 90.0, as_int=False, reject_below=0.0)
     )
+    auto_focus_platter = _parse_strict_bool(payload, "auto_focus_platter", True)
 
     # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
     hub.rig._stop_requested = False
@@ -8094,6 +8146,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "capture_mode": "stop_and_go",
             "capture_profile": capture_profile,
             "surface_mode": surface_mode,
+            "auto_focus_platter": auto_focus_platter,
             "led_mask": int(hub.rig.led_mask),
             "auto_reconstruct": auto_reconstruct,
             "dry_run": dry_run,
@@ -8148,6 +8201,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "surface_mode": surface_mode,
         "auto_torch": bool(auto_torch and effective_capture_mode != "continuous_sweep"),
         "auto_torch_below_deg": auto_torch_below_deg,
+        "auto_focus_platter": auto_focus_platter,
         "torch_enabled": False,
         "led_mask": int(hub.rig.led_mask),
         "sweep_speed_deg_s": sweep_speed_deg_s,
@@ -8196,6 +8250,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 auto_reconstruct=auto_reconstruct,
                 recon_detail=recon_detail,
                 dry_run=dry_run,
+                auto_focus_platter=auto_focus_platter,
             )
         )
     else:
@@ -8212,6 +8267,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 capture_profile=capture_profile,
                 auto_torch=auto_torch,
                 auto_torch_below_deg=auto_torch_below_deg,
+                auto_focus_platter=auto_focus_platter,
             )
         )
     hub.auto_scan_tasks[session_id] = task
@@ -8682,6 +8738,76 @@ async def _trigger_and_capture_shot(
                 hub.shot_rig_poses.pop((session_id, pair_id), None)
 
 
+async def _focus_phone_on_platter(
+    session_id: str,
+    state: Dict[str, Any],
+    push: Callable[[], Awaitable[None]],
+    *,
+    timeout_s: float = 4.5,
+    dry_run: bool = False,
+) -> Optional[float]:
+    """Focus & lock the connected iPhone on the platter/part before Ring 1 (preserving manual/point locks)."""
+    if dry_run:
+        return None
+    single_metas = [
+        m for m in hub.clients.get(session_id, {}).values()
+        if isinstance(m, dict) and m.get("role") == "single"
+    ]
+    if not single_metas:
+        return None
+
+    for m in single_metas:
+        if m.get("focus_locked") is True and str(m.get("focus_source") or "").lower() in ("manual", "point"):
+            fpos = m.get("focus_position")
+            if isinstance(fpos, (int, float)) and not isinstance(fpos, bool) and math.isfinite(float(fpos)):
+                return round(float(fpos), 4)
+            return None
+
+    should_wait = any(m.get("focus_supported") is True for m in single_metas)
+    ev: Optional[asyncio.Event] = None
+    if should_wait:
+        ev = asyncio.Event()
+        hub.focus_waiters[session_id] = ev
+        state["message"] = "Focusing iPhone on platter before Ring 1..."
+        await push()
+
+    try:
+        await hub.broadcast(
+            session_id,
+            {"type": "set_focus", "focus_position": "platter"},
+            roles={"single"},
+        )
+        if ev is not None:
+            deadline = time.monotonic() + max(0.2, float(timeout_s))
+            while not ev.is_set():
+                if state.get("stop_requested") or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    return None
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    break
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=min(0.05, rem))
+                except asyncio.TimeoutError:
+                    continue
+    finally:
+        if ev is not None and hub.focus_waiters.get(session_id) is ev:
+            hub.focus_waiters.pop(session_id, None)
+
+    locked_pos: Optional[float] = None
+    for m in hub.clients.get(session_id, {}).values():
+        if isinstance(m, dict) and m.get("role") == "single" and m.get("focus_locked") is True:
+            fpos = m.get("focus_position")
+            if isinstance(fpos, (int, float)) and not isinstance(fpos, bool) and math.isfinite(float(fpos)):
+                locked_pos = round(float(fpos), 4)
+                break
+    if locked_pos is not None:
+        state["focus_position"] = locked_pos
+        state["message"] = f"Platter focus locked ({locked_pos:.2f}) · starting Ring 1..."
+        await push()
+    return locked_pos
+
+
 async def _run_manual_arm_ring_loop(session_id: str) -> None:
     """Spin turntable 360° for one Manual Arm ring (NEVER homes or moves elevation arm)."""
     state = hub.auto_scans[session_id]
@@ -8689,6 +8815,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
     settle_ms = int(state.get("settle_ms") if state.get("settle_ms") is not None else 200)
     upload_timeout_s = float(state.get("upload_timeout_s") or 12.0)
     dry_run = bool(state.get("dry_run", False))
+    auto_focus_platter = bool(state.get("auto_focus_platter", True))
     ring_num = max(1, int(state.get("ring_index") or 1))
     guidance_angles = state.get("elevation_angles") or []
     pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
@@ -8717,6 +8844,12 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         step_deg = 360.0 / float(shots_per_ring)
         ring_start_deg = float(hub.rig.turntable_deg)
         sign = -1.0 if (ring_start_deg + 360.0 > 35500.0) else 1.0
+
+        if ring_num == 1 and auto_focus_platter:
+            await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+            if state["stop_requested"] or hub.rig._stop_requested:
+                state["stop_requested"] = True
+                return
 
         for step_idx in range(shots_per_ring):
             if state["stop_requested"] or hub.rig._stop_requested:
@@ -8857,6 +8990,7 @@ async def _run_continuous_sweep_loop(
     auto_reconstruct: bool,
     recon_detail: str,
     dry_run: bool = False,
+    auto_focus_platter: bool = True,
 ) -> None:
     """Continuous fast sweep orchestrator: 100 Hz UDP beacon + iOS WS burst + ESP32 POST /sweep."""
     state = hub.auto_scans[session_id]
@@ -8919,6 +9053,12 @@ async def _run_continuous_sweep_loop(
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
                 break
+
+            if ring_idx == 0 and auto_focus_platter:
+                await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+                if state["stop_requested"] or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    break
 
             current_sweep_id = f"sw_{session_id[:6]}_r{ring_idx + 1}_{uuid.uuid4().hex[:6]}"
             beacon.set_allowed_sweep_id(current_sweep_id)
@@ -9061,6 +9201,7 @@ async def _run_auto_scan_loop(
     capture_profile: str = "standard_rear_1x",
     auto_torch: bool = False,
     auto_torch_below_deg: float = 50.0,
+    auto_focus_platter: bool = True,
 ) -> None:
     state = hub.auto_scans[session_id]
     state.setdefault("manual_arm", False)
@@ -9167,6 +9308,12 @@ async def _run_auto_scan_loop(
                 state["torch_enabled"] = torch_is_on
                 if settle_ms > 0:
                     await asyncio.sleep(min(0.25, max(0.10, settle_ms / 1000.0)))
+
+            if ring_idx == 0 and auto_focus_platter:
+                await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+                if state["stop_requested"] or hub.rig._stop_requested:
+                    state["stop_requested"] = True
+                    break
 
             for step_idx in range(shots_per_ring):
                 if state["stop_requested"] or hub.rig._stop_requested:
@@ -12718,13 +12865,15 @@ async def websocket_endpoint(
                 if zoom is not None:
                     await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})
             elif mtype == "set_focus" and meta.get("role") == "studio":
-                focus_pos = _parse_focus_position(msg.get("focus_position"), strict_bounds=True)
-                if focus_pos is not None:
-                    await hub.broadcast(
-                        session_id,
-                        {"type": "set_focus", "focus_position": focus_pos},
-                        roles={"single"},
-                    )
+                focus_cmd = _parse_set_focus_command(msg)
+                if focus_cmd is not None:
+                    await hub.broadcast(session_id, focus_cmd, roles={"single"})
+            elif mtype == "focus_complete" and meta.get("role") == "single":
+                _update_camera_status(meta, {**msg, "focus_busy": False})
+                await hub.broadcast_devices(session_id)
+                focus_ev = hub.focus_waiters.get(session_id)
+                if focus_ev is not None:
+                    focus_ev.set()
             elif mtype == "set_exposure_bias" and meta.get("role") == "studio":
                 ev_bias = _parse_exposure_bias(msg.get("ev_bias"), low=-2.0, high=2.0, strict_bounds=True)
                 if ev_bias is not None:
@@ -12743,6 +12892,13 @@ async def websocket_endpoint(
         popped = hub.clients.get(session_id, {}).pop(ws, None)
         if popped is not None:
             hub.record_phone_disconnect(session_id, popped)
+            if not any(
+                isinstance(m, dict) and m.get("role") == "single"
+                for m in hub.clients.get(session_id, {}).values()
+            ):
+                focus_ev = hub.focus_waiters.get(session_id)
+                if focus_ev is not None:
+                    focus_ev.set()
         live_task = meta.get("live_task")
         if live_task is not None:
             live_task.cancel()

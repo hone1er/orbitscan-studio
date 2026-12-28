@@ -355,7 +355,23 @@
       position: relative; display: flex; align-items: center; justify-content: center; min-height: 200px;
       background: #000; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
     }
-    .live-view-stage canvas { display: block; max-width: 100%; max-height: 46vh; }
+    .live-view-stage canvas { display: block; max-width: 100%; max-height: 46vh; cursor: crosshair; }
+    .live-view-focus-ring {
+      position: absolute; width: 48px; height: 48px; border-radius: 50%;
+      border: 2px solid var(--cyan); box-shadow: 0 0 0 2px rgba(7, 11, 18, 0.55), 0 0 12px rgba(34, 211, 238, 0.55);
+      transform: translate(-50%, -50%); pointer-events: none;
+    }
+    .live-view-focus-ring[hidden] { display: none; }
+    .live-view-focus-bar {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin-top: 8px; padding: 6px 10px; border-radius: 9px;
+      background: var(--input); border: 1px solid var(--border); font-size: 12px;
+    }
+    .live-view-focus-bar[hidden] { display: none; }
+    .live-view-focus-bar input[type="range"] { flex: 1; min-width: 120px; }
+    .live-view-focus-label { font-weight: 700; color: var(--text); }
+    .live-view-focus-val { font-variant-numeric: tabular-nums; color: var(--cyan); min-width: 68px; text-align: right; }
+    .muted-xs { color: var(--muted); font-size: 11px; }
     .live-view-note { position: absolute; color: #cbd5e1; font-size: 13px; padding: 0 16px; text-align: center; }
     .live-view-note[hidden] { display: none; }
     .live-view-caption { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
@@ -478,7 +494,7 @@
       background: var(--input); border: 1px solid var(--border);
     }
     .seg-group[hidden] { display: none; }
-    #btnRemoteTorch[aria-pressed="true"], #remoteZoomGroup button[aria-pressed="true"] {
+    #btnRemoteTorch[aria-pressed="true"], #btnRemoteFocusPlatter[aria-pressed="true"], #remoteZoomGroup button[aria-pressed="true"] {
       background: rgba(34, 211, 238, 0.2); border-color: var(--cyan); color: var(--cyan);
     }
     #remoteZoomGroup button { padding: 6px 10px; }
@@ -2520,6 +2536,8 @@
               <button type="button" id="btnLiveView" aria-pressed="false" aria-controls="liveViewPanel" title="See what your iPhone camera sees" hidden>Live View: Off</button>
               <button type="button" id="btnRemoteTorch" aria-pressed="false" title="Turn the iPhone's light on or off from here" hidden>🔦 Light: Off</button>
               <div id="remoteZoomGroup" class="seg-group" role="group" aria-label="iPhone camera zoom" title="iPhone camera zoom. Use one zoom for the whole scan." hidden></div>
+              <button type="button" id="btnRemoteFocusPlatter" aria-pressed="false" title="Sweep and lock iPhone focus on the platter and part so it never focuses on the background" hidden>🎯 Focus Platter</button>
+              <button type="button" id="btnRemoteFocusAuto" title="Unlock iPhone focus back to near-range autofocus" hidden>Unlock AF</button>
               <select id="intervalSec" style="width:122px;" aria-label="Auto turntable interval">
                 <option value="3">Every 3s</option>
                 <option value="4" selected>Every 4s</option>
@@ -2571,9 +2589,19 @@
           <div id="liveViewPanel" class="live-view" hidden>
             <div class="live-view-stage">
               <canvas id="liveViewCanvas" width="4" height="3" role="img" aria-label="Live view from your iPhone camera"></canvas>
+              <div id="liveViewFocusRing" class="live-view-focus-ring" aria-hidden="true" hidden></div>
               <div id="liveViewNote" class="live-view-note" role="status"></div>
             </div>
-            <div class="live-view-caption">Low-resolution preview for framing. Photos are still taken and saved at full quality.</div>
+            <div id="liveViewFocusBar" class="live-view-focus-bar" hidden>
+              <span class="live-view-focus-label">Focus</span>
+              <span class="muted-xs">Near</span>
+              <input type="range" id="remoteFocusSlider" min="0.15" max="0.90" step="0.01" value="0.58" aria-label="iPhone manual focus lens position" />
+              <span class="muted-xs">Far</span>
+              <span id="remoteFocusValue" class="live-view-focus-val">Auto</span>
+              <button type="button" id="btnLiveFocusPlatter" class="sm">🎯 Platter</button>
+              <button type="button" id="btnLiveFocusAuto" class="sm ghost">Auto</button>
+            </div>
+            <div class="live-view-caption">Click anywhere on the preview to focus &amp; lock on your part. Low-resolution framing preview — photos stay full 48MP.</div>
           </div>
         </div>
 

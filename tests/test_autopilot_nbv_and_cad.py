@@ -794,3 +794,78 @@ def test_blurbg_full_2400_ui_preset_nbv_1x_and_stop_rebuild_cancel(
     assert 'headers: { "Content-Type": "application/json" }' in snippet
     assert "body: JSON.stringify({})" in snippet
 
+
+def test_auto_scan_focus_phone_on_platter_wait_skip_and_preserve_manual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sid = "scan_auto_focus_platter"
+    sent: List[Dict[str, Any]] = []
+    messages: List[str] = []
+    state: Dict[str, Any] = {"stop_requested": False, "message": ""}
+
+    async def _push() -> None:
+        messages.append(state["message"])
+
+    async def _fake_broadcast(session_id: str, msg: Dict[str, Any], roles: Any = None) -> None:
+        sent.append({"session_id": session_id, "msg": msg, "roles": set(roles or ())})
+        # Simulate phone sending focus_complete right after receiving platter command
+        if msg.get("type") == "set_focus" and msg.get("focus_position") == "platter":
+            ev = server.hub.focus_waiters.get(session_id)
+            if ev is not None:
+                for m in server.hub.clients.get(session_id, {}).values():
+                    m["focus_locked"] = True
+                    m["focus_source"] = "platter"
+                    m["focus_position"] = 0.56
+                ev.set()
+
+    monkeypatch.setattr(server.hub, "broadcast", _fake_broadcast)
+    monkeypatch.setattr(server.hub.rig, "_stop_requested", False)
+
+    # 1. Phone reports focus_supported=True -> broadcasts platter, waits for focus_complete, locks 0.56
+    fake_ws = object()
+    monkeypatch.setattr(
+        server.hub,
+        "clients",
+        {sid: {fake_ws: {"role": "single", "focus_supported": True, "focus_locked": False, "focus_source": "auto"}}},
+    )
+    pos = asyncio.run(server._focus_phone_on_platter(sid, state, _push, timeout_s=1.0, dry_run=False))
+    assert pos == pytest.approx(0.56)
+    assert sent[-1]["msg"] == {"type": "set_focus", "focus_position": "platter"}
+    assert sent[-1]["roles"] == {"single"}
+    assert sid not in server.hub.focus_waiters
+    assert any("Platter focus locked (0.56)" in m for m in messages)
+
+    # 2. Legacy phone without focus_supported -> sends command without waiting/creating waiter
+    sent.clear()
+    messages.clear()
+    monkeypatch.setattr(server.hub, "clients", {sid: {fake_ws: {"role": "single"}}})
+    asyncio.run(server._focus_phone_on_platter(sid, state, _push, timeout_s=1.0, dry_run=False))
+    assert sent[-1]["msg"] == {"type": "set_focus", "focus_position": "platter"}
+    assert messages == []
+
+    # 3. Explicit manual/point lock is preserved without overwriting
+    for src in ("manual", "point"):
+        sent.clear()
+        monkeypatch.setattr(
+            server.hub,
+            "clients",
+            {
+                sid: {
+                    fake_ws: {
+                        "role": "single",
+                        "focus_supported": True,
+                        "focus_locked": True,
+                        "focus_source": src,
+                        "focus_position": 0.44,
+                    }
+                }
+            },
+        )
+        preserved = asyncio.run(server._focus_phone_on_platter(sid, state, _push, timeout_s=1.0, dry_run=False))
+        assert preserved == pytest.approx(0.44)
+        assert sent == []
+
+    # 4. dry_run skips entirely
+    assert asyncio.run(server._focus_phone_on_platter(sid, state, _push, timeout_s=1.0, dry_run=True)) is None
+    assert sent == []
+
