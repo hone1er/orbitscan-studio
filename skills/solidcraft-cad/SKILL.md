@@ -42,12 +42,14 @@ Full reverse-engineering & plastic-replica command recipes live in `references/s
 
 ## SolidCraft v0.59.0 Geometry Routing Rule & Scan-to-Surface Recipes
 
-Choose the modeling path based on the scanned part's geometry before writing the first sketch:
+Confirm **surface class (flat vs. curved) and crease sharpness from full-res reference photos (`work/key_photos/`)** and decompose the scan with `./bin/meshkit scan_primitives` + `./bin/meshkit scan_confidence` **before** writing the first sketch:
 
-- **Prismatic / Mechanical Parts** (brackets, enclosures, chargers, adapters, flanges, mounts, housings with planar/cylindrical faces, slots, bosses, and ribs):
-  - Build parametrically from clean constrained sketches + `solid.extrude` / `solid.revolve` / `solid.fillet` / `solid.shell` / `plastic.*` / `solid.emboss` / `solid.cell_grid`.
-- **Compound-Curved / Organic Shells** (automotive trim, fairings, contoured covers, sculpted grips, doubly curved lenses where planar sketches cannot capture the outer loft):
-  - Use **Recipe A** (section-stack lofted NURBS shell) for smooth, zero-streaking constant-thickness shells, or **Recipe B** (reduced mesh-to-analytic B-Rep reconstruction) for direct analytic surface fitting (`planes`, `cylinders`, `cones`, `spheres`, `tori`).
+- **Tier 1 (Default) — Feature-Based Primitive B-Rep** *(all prismatic, faceted, stepped, beveled, and mechanical parts: bezels, buckets, brackets, enclosures, chargers, adapters, flanges, mounts, housings)*:
+  - Build from **parametric primitives + 2-profile ruled/faceted lofts + Boolean plane cuts + selective edge fillets + native `solid.shell`** (`solid.extrude`, `solid.revolve`, `solid.fillet`, `solid.shell`, `plastic.*`, `solid.rib`, `solid.emboss`, `solid.cell_grid`).
+  - **Why Tier 1 is mandatory for faceted/mechanical parts:** Multi-station periodic spline lofts (`mesh.section_stack` → `surface.loft`) bake photogrammetry waviness into the B-Rep, melt crisp primitive plane/cylinder intersections into soft blobs, and routinely break `solid.shell` and selective `solid.fillet` operations.
+- **Tier 2 (Organic / Freeform Exception Only) — Compound-Curved Freeform Shells** *(strictly for genuinely organic freeform surfaces without planar facets: sculpted grips, doubly curved aero fairings, organic lenses)*:
+  - Use **Recipe A** (section-stack lofted NURBS shell) for smooth, zero-streaking constant-thickness freeform shells, or **Recipe B** (reduced mesh-to-analytic B-Rep reconstruction) for direct analytic surface fitting (`planes`, `cylinders`, `cones`, `spheres`, `tori`).
+  - Even on hybrid parts, model planar mounting flanges, bosses, twin-bar bridges, ribs, and cutouts with **Tier 1 primitives** and Boolean-join them to the organic surface!
 
 ### Recipe A — Section-Stack Lofted NURBS Shell (`v0.59.0` Live-Verified)
 `file.insert_mesh` → `mesh.section_stack` → `surface.loft` → `surface.fair` → `surface.thicken` → `solid.remove`
@@ -99,7 +101,7 @@ Choose the modeling path based on the scanned part's geometry before writing the
 3. **Export print-ready geometry cleanly:**
    - Mark the flat print face with `body.print_face` (check `body.print_faces` → `all_set: true`).
    - Export `.3mf`/`.stl` with `--quality fine` **or** `--chord 0.02` (never both — `--quality` and `--chord` are mutually exclusive in v0.59.0+) and `lay_on_print_faces: true`, plus `.step` and `.sc`.
-   - **Always gate the exported `.3mf` through `./bin/meshkit qa_preflight`**, check scan fidelity with `deviation_audit`, record independent reviews with `./bin/meshkit review_record <review.json> --reviewer <name> --verdict pass --findings-json '[...]'`, and slice/audit for the H2C via `bambu_slice` + `gcode_audit`.
+   - **Verify design intent via `./bin/meshkit photo_reproject` first** (silhouette + `>28°` crease wireframe over calibrated `work/key_photos/`), then gate the exported `.3mf` through `./bin/meshkit qa_preflight`, check high-confidence scan fidelity with `deviation_audit` (never chasing `< 1 mm` deviation in dark/glossy/concave/putty zones flagged by `scan_confidence`), record independent reviews with `./bin/meshkit review_record <review.json> --reviewer <name> --verdict pass --findings-json '[...]'`, and slice/audit for the H2C via `bambu_slice` + `gcode_audit`.
 
 ## Verified SolidCraft 0.59.0 Fine-Detail Command Schemas
 

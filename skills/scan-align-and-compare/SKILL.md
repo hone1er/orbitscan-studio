@@ -13,14 +13,18 @@ Detailed failure modes (floor-sheet ICP hijacking, UV-seam non-watertightness, m
 
 Let `SA=.agents/skills/scan-align-and-compare/scripts/scan_align.py`. The script automatically re-execs `tools/meshkit/.venv/bin/python` when invoked directly.
 
-### 1. Triage, Clean Debris & Inspect Floor Artifacts
-For the fastest 1-call intake on any raw scan (units, floating photogrammetry debris components, floor sheet, and recommended next steps), use the unified CLI:
+### 1. Triage, Clean Debris, Primitive Decomposition & Confidence Masking (BEFORE Slicing)
+For the fastest intake on any raw scan (units, floating photogrammetry debris components, floor sheet, primitive decomposition, and unreliable scan-zone masking), use the unified CLI **before** taking targeted cross-sections:
 ```bash
 ./bin/meshkit scan_triage /abs/path/to/raw_scan.obj
 ./bin/meshkit scan_clean /abs/path/to/raw_scan.obj --out-path work/scan_clean.stl   # strips debris + m->mm (+ optional --z-trim-mm)
+./bin/meshkit scan_primitives work/scan_clean.stl                                   # RANSAC planes, cylinders, cones, symmetry plane & sharp normal-discontinuity ridges/intersections
+./bin/meshkit scan_confidence work/scan_clean.stl                                   # masks platter contact, colored putty/fixture blobs & occluded dark concave interiors
 ```
-Textured OBJs are welded by position on load, so UV seams no longer look like separate pieces. `scan_clean` refuses to drop more than 10 % of the surface unless you pass the override it names. The `m -> mm` guess is not a scale check: confirm scale with one real measurement (spec `scale`).
-Or run `$SA inspect /abs/path/to/raw_scan.obj --json` for detailed floor diagnostics (`unit_normalization.applied_scale`, `floor_artifacts.has_floor_sheet`, `recommended_trim_z_mm`, `color_delta_rgb`).
+- **`scan_primitives`** extracts exact analytic planes, cylinders, cones, symmetry plane, and sharp normal-discontinuity ridges/intersections so you build clean feature-based primitive B-Rep geometry instead of blindly slicing every 5–10 mm into multi-station spline lofts.
+- **`scan_confidence`** flags unreliable scan zones (platter contact skirts, colored putty/fixture blobs, dark/glossy/occluded concave interiors). **Never chase `< 1 mm` scan deviation inside low-confidence regions** — trust calibrated full-res photos (`work/key_photos/` + `photo_reproject`) for surface class, crease sharpness, and interior topology.
+- Textured OBJs are welded by position on load, so UV seams no longer look like separate pieces. `scan_clean` refuses to drop more than 10 % of the surface unless you pass the override it names. The `m -> mm` guess is not a scale check: confirm scale with one real measurement (spec `scale`).
+- Or run `$SA inspect /abs/path/to/raw_scan.obj --json` for detailed floor diagnostics (`unit_normalization.applied_scale`, `floor_artifacts.has_floor_sheet`, `recommended_trim_z_mm`, `color_delta_rgb`).
 
 ### 2. Level Base Plane, Remove Bilateral Yaw & Zero Z
 Runs 3 iterative area-weighted SVD base-plane fits (with 90th-percentile outlier trimming on passes 2–3), estimates bilateral X-symmetry yaw and X-center, and translates the leveled base plane to `Z = 0`:
@@ -56,14 +60,14 @@ $SA deviation work/model.3mf work/scan_aligned.obj \
 ```
 Pass only `mesh_a` (omitting `mesh_b`) to run a standalone bilateral symmetry audit.
 
-### 5. Multi-Panel 2D Cross-Sections
-Slices one or more meshes along `x`, `y`, or `z` and writes a matplotlib grid PNG (plus optional JSON summary):
+### 5. Targeted 2D Cross-Sections (After `scan_primitives` + `scan_confidence`)
+Place targeted cross-sections at feature stations identified by `scan_primitives` and full-res key photos rather than blindly running dense 5–10 mm slices across planar/prismatic faces:
 ```bash
 $SA sections Model=work/model.3mf Scan=work/scan_aligned.obj \
-  --axis x --n-slices 9 \
+  --axis x --positions -40,-20,0,20,40 \
   --out-png work/sections_x.png --out-json work/sections_x.json --json
 ```
-Pass `--positions -40,-20,0,20,40` for exact slice stations.
+Pass `--n-slices N` only when surveying a genuinely organic curved zone without planar facets.
 
 ### 6. Raycast Elevation Surface & 2D Polynomial Fit
 Raycasts a clean elevation field along `axis` (`-1` top-down or `+1` bottom-up), masks circles and erodes perimeter edges (`--erode-mm`), and fits a normalized 2D polynomial of total `--degree`:
