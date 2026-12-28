@@ -379,7 +379,10 @@ def test_auth_matrix_coverage_and_frontend_elements() -> None:
     assert missing == []
     assert orphans == []
     assert auth_matrix.policy_tier_for_request("/api/cad-agent/ai-rig-control-consent", "POST") == auth_matrix.TIER_MASTER
-    assert auth_matrix.policy_tier_for_request("/api/cad-agent/jobs/cad_123/promote", "POST") == auth_matrix.TIER_PAIRED_DEVICE
+    assert (
+        auth_matrix.policy_tier_for_request("/api/cad-agent/jobs/cad_123/promote", "POST")
+        == auth_matrix.TIER_PAIRED_DEVICE_CAD_EXEC
+    )
 
     repo_root = Path(__file__).resolve().parent.parent
     html = (repo_root / "frontend" / "index.html").read_text(encoding="utf-8")
@@ -402,3 +405,59 @@ def test_auth_matrix_coverage_and_frontend_elements() -> None:
     assert "/api/cad-agent/ai-rig-control-consent" in js
     assert "/active-vision/arm" in js
     assert "/promote" in js
+    assert '"Content-Type": "application/json"' in js
+
+
+def test_manual_promote_rejects_intra_scans_symlinks_corrupt_stl_and_recovers_failed_draft(
+    isolated_env,
+) -> None:
+    client, sid, scans_dir = isolated_env
+    sdir, job_dir = _make_cad_job(
+        scans_dir, sid, "cad_safe_01", status="failed", promoted=False, grade="FAIL", with_step=False
+    )
+    job_state = cad_store._JOBS["cad_safe_01"]
+    job_state["promoted"] = None
+    (job_dir / "job_state.json").write_text(json.dumps(job_state, indent=2), encoding="utf-8")
+
+    # 1. Intra-SCANS_DIR symlink at output/rebuilt_cad_mm.step -> ../session.json must return 400 and leave target intact
+    out_dir = sdir / "output"
+    session_json_path = sdir / "session.json"
+    orig_session_bytes = session_json_path.read_bytes()
+    sym_step = out_dir / "rebuilt_cad_mm.step"
+    os.symlink(session_json_path, sym_step)
+    assert client.post("/api/cad-agent/jobs/cad_safe_01/promote", json={}).status_code == 400
+    assert session_json_path.read_bytes() == orig_session_bytes
+    assert not (out_dir / "rebuilt_cad_mm.stl").exists()
+    sym_step.unlink()
+
+    # 2. Intra-SCANS_DIR symlink at output/rebuilt_cad_mm.stl -> other session file must return 400 and leave target intact
+    other_file = scans_dir / "other_session_keep.stl"
+    _write_box_stl(other_file, extents=(11.0, 11.0, 11.0))
+    other_bytes = other_file.read_bytes()
+    sym_out_stl = out_dir / "rebuilt_cad_mm.stl"
+    sym_out_stl.unlink(missing_ok=True)
+    os.symlink(other_file, sym_out_stl)
+    assert client.post("/api/cad-agent/jobs/cad_safe_01/promote", json={}).status_code == 400
+    assert other_file.read_bytes() == other_bytes
+    sym_out_stl.unlink()
+
+    # 3. Intermediate sdir/cad_job symlink into another session inside SCANS_DIR must return 400
+    sdir_other, _ = _make_cad_job(scans_dir, "sess_other_link", "cad_link_target", status="completed", promoted=False)
+    sdir_mid = scans_dir / "sess_mid_sym"
+    sdir_mid.mkdir(parents=True)
+    (sdir_mid / "session.json").write_text(json.dumps({"id": "sess_mid_sym"}), encoding="utf-8")
+    os.symlink(sdir_other / "cad_job", sdir_mid / "cad_job")
+    mid_state = dict(cad_store._JOBS["cad_link_target"], id="cad_mid_01", scan_id="sess_mid_sym")
+    cad_store._JOBS["cad_mid_01"] = mid_state
+    assert client.post("/api/cad-agent/jobs/cad_mid_01/promote", json={}).status_code == 400
+
+    # 4. Corrupt STL returns 400 (never 500)
+    _, corrupt_dir = _make_cad_job(scans_dir, sid, "cad_corrupt_01", status="completed", promoted=False)
+    (corrupt_dir / "rebuilt_cad_mm.stl").write_bytes(b"not a valid stl file at all")
+    assert client.post("/api/cad-agent/jobs/cad_corrupt_01/promote", json={}).status_code == 400
+
+    # 5. Failed/timed-out job with valid draft STL promotes cleanly once symlinks are gone
+    r_ok = client.post("/api/cad-agent/jobs/cad_safe_01/promote", json={})
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["promoted"] is True
+    assert (out_dir / "rebuilt_cad_mm.stl").read_bytes() == (job_dir / "rebuilt_cad_mm.stl").read_bytes()

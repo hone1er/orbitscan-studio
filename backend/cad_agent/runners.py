@@ -727,23 +727,48 @@ def _render_cad_corners_sheet(rebuilt_stl: Path, out_png: Path) -> bool:
 _PROMOTED_SIBLING_NAMES = ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl")
 
 
-def _atomic_copy_file(src: Path, dst: Path) -> None:
-    """Atomically copy non-symlink `src` to non-symlink `dst` inside `SCANS_DIR`."""
-    if src.is_symlink() or dst.is_symlink():
-        raise ValueError(f"Refusing symlink during CAD artifact promotion: {src.name}")
-    safe_src = ensure_within_dir(SCANS_DIR, src)
-    safe_dst = ensure_within_dir(SCANS_DIR, dst)
-    if safe_src.is_symlink() or safe_dst.is_symlink():
-        raise ValueError(f"Refusing symlink during CAD artifact promotion: {safe_src.name}")
-    tmp_dst = ensure_within_dir(SCANS_DIR, safe_dst.parent / f".{safe_dst.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    if tmp_dst.is_symlink():
-        raise ValueError(f"Refusing symlink temp path during CAD artifact promotion: {tmp_dst.name}")
+def _reject_symlink_and_contain(raw_path: Path, anchor: Path, label: str) -> Path:
+    """Refuse symlinks on `anchor`, `raw_path`, or any intermediate segment up to `anchor` BEFORE resolving."""
+    if anchor.is_symlink():
+        raise ValueError(f"Refusing symlink anchor for {label}.")
+    if raw_path.is_symlink():
+        raise ValueError(f"Refusing symlink for {label}.")
+    cur = raw_path
+    anchor_res = anchor.resolve()
+    for _ in range(64):
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink in path for {label}.")
+        if cur == anchor or cur.parent == cur:
+            break
+        try:
+            if cur.exists() and cur.resolve() == anchor_res:
+                break
+        except OSError:
+            pass
+        cur = cur.parent
+    return ensure_within_dir(anchor, raw_path)
+
+
+def _atomic_copy_file(
+    src: Path,
+    dst: Path,
+    *,
+    src_anchor: Optional[Path] = None,
+    dst_anchor: Optional[Path] = None,
+) -> None:
+    """Atomically copy non-symlink `src` to non-symlink `dst` with pre-resolve containment checks."""
+    eff_src_anchor = src_anchor if src_anchor is not None else SCANS_DIR
+    eff_dst_anchor = dst_anchor if dst_anchor is not None else SCANS_DIR
+    safe_src = _reject_symlink_and_contain(src, eff_src_anchor, f"source {src.name}")
+    safe_dst = _reject_symlink_and_contain(dst, eff_dst_anchor, f"destination {dst.name}")
+    raw_tmp = safe_dst.parent / f".{safe_dst.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    safe_tmp = _reject_symlink_and_contain(raw_tmp, eff_dst_anchor, f"temp {dst.name}")
     try:
-        tmp_dst.write_bytes(safe_src.read_bytes())
-        os.replace(tmp_dst, safe_dst)
+        safe_tmp.write_bytes(safe_src.read_bytes())
+        os.replace(safe_tmp, safe_dst)
     except Exception:
         try:
-            tmp_dst.unlink(missing_ok=True)
+            safe_tmp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
@@ -759,54 +784,73 @@ def promote_cad_job_artifacts(
 ) -> Tuple[Dict[str, str], List[str]]:
     """Atomically promote a CAD job's deliverables into session `output/` and prune stale siblings.
 
-    Returns `(promoted_extra, removed_stale_files)`.
+    Checks `.is_symlink()` BEFORE `.resolve()` on every source, destination, and temp path so
+    intra-`SCANS_DIR` symlinks can never be clobbered or unlinked. Returns `(promoted_extra, removed_stale_files)`.
     """
-    if job_dir.is_symlink() or out_dir.is_symlink() or rebuilt_stl.is_symlink():
-        raise ValueError("Refusing symlink during CAD artifact promotion.")
-    safe_job_dir = ensure_within_dir(SCANS_DIR, job_dir)
-    safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+    safe_job_dir = _reject_symlink_and_contain(job_dir, SCANS_DIR, "job directory")
+    safe_out_dir = _reject_symlink_and_contain(out_dir, SCANS_DIR, "session output directory")
     safe_out_dir.mkdir(parents=True, exist_ok=True)
-    safe_rebuilt_stl = ensure_within_dir(SCANS_DIR, rebuilt_stl)
-    out_stl_copy = ensure_within_dir(SCANS_DIR, safe_out_dir / "rebuilt_cad_mm.stl")
-    _atomic_copy_file(safe_rebuilt_stl, out_stl_copy)
+    safe_rebuilt_stl = _reject_symlink_and_contain(rebuilt_stl, safe_job_dir, "rebuilt_cad_mm.stl")
+    raw_out_stl = safe_out_dir / "rebuilt_cad_mm.stl"
+    safe_out_stl = _reject_symlink_and_contain(raw_out_stl, safe_out_dir, "output rebuilt_cad_mm.stl")
+
+    # Pre-validate every sibling source & destination BEFORE mutating output/rebuilt_cad_mm.stl
+    sibling_plan: List[Tuple[str, Path, Optional[Path]]] = []
+    for extra_name in _PROMOTED_SIBLING_NAMES:
+        raw_ep = safe_job_dir / extra_name
+        raw_dst = safe_out_dir / extra_name
+        safe_dst = _reject_symlink_and_contain(raw_dst, safe_out_dir, f"output {extra_name}")
+        if raw_ep.is_symlink():
+            raise ValueError(f"Refusing symlink source for promoted CAD deliverable: {extra_name}")
+        if raw_ep.is_file() and raw_ep.stat().st_size > 0:
+            safe_ep = _reject_symlink_and_contain(raw_ep, safe_job_dir, f"source {extra_name}")
+            sibling_plan.append((extra_name, safe_dst, safe_ep))
+        else:
+            sibling_plan.append((extra_name, safe_dst, None))
+
+    _atomic_copy_file(safe_rebuilt_stl, safe_out_stl, src_anchor=safe_job_dir, dst_anchor=safe_out_dir)
 
     promoted_extra: Dict[str, str] = {}
     removed_stale: List[str] = []
-    for extra_name in _PROMOTED_SIBLING_NAMES:
-        ep = safe_job_dir / extra_name
-        dst = ensure_within_dir(SCANS_DIR, safe_out_dir / extra_name)
-        if dst.is_symlink():
-            raise ValueError(f"Refusing symlink for promoted CAD deliverable: {extra_name}")
-        if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
-            _atomic_copy_file(ep, dst)
-            promoted_extra[extra_name] = str(dst)
-        elif dst.is_file():
-            dst.unlink(missing_ok=True)
+    for extra_name, safe_dst, safe_ep in sibling_plan:
+        if safe_ep is not None:
+            _atomic_copy_file(safe_ep, safe_dst, src_anchor=safe_job_dir, dst_anchor=safe_out_dir)
+            promoted_extra[extra_name] = str(safe_dst)
+        elif safe_dst.is_file():
+            safe_dst.unlink(missing_ok=True)
             removed_stale.append(extra_name)
 
     # Keep session-level comparison_views.png, cad_vs_scan_views.png, and rebuilt_cad_mm_views.png
     # synced to the promoted CAD build / revision (backing up the raw scan view once).
+    raw_out_cmp = safe_out_dir / "comparison_views.png"
+    raw_out_scan_only = safe_out_dir / "scan_only_views.png"
+    raw_out_cad_vs_scan = safe_out_dir / "cad_vs_scan_views.png"
+    raw_out_cad_views = safe_out_dir / "rebuilt_cad_mm_views.png"
     try:
-        out_cmp_png = ensure_within_dir(SCANS_DIR, safe_out_dir / "comparison_views.png")
-        out_scan_only = ensure_within_dir(SCANS_DIR, safe_out_dir / "scan_only_views.png")
-        if out_cmp_png.is_file() and not out_cmp_png.is_symlink() and not out_scan_only.exists():
-            _atomic_copy_file(out_cmp_png, out_scan_only)
-        if cmp_png is not None and cmp_png.is_file() and not cmp_png.is_symlink():
-            _atomic_copy_file(cmp_png, out_cmp_png)
-            out_cad_vs_scan = ensure_within_dir(SCANS_DIR, safe_out_dir / "cad_vs_scan_views.png")
-            _atomic_copy_file(cmp_png, out_cad_vs_scan)
-            _promote_camera_sidecar(cmp_png, out_cad_vs_scan, out_stl_copy)
-        if cad_only_png is not None and cad_only_png.is_file() and not cad_only_png.is_symlink():
-            out_cad_views = ensure_within_dir(SCANS_DIR, safe_out_dir / "rebuilt_cad_mm_views.png")
-            _atomic_copy_file(cad_only_png, out_cad_views)
-            _promote_camera_sidecar(cad_only_png, out_cad_views, out_stl_copy)
+        safe_out_cmp = _reject_symlink_and_contain(raw_out_cmp, safe_out_dir, "comparison_views.png")
+        safe_out_scan_only = _reject_symlink_and_contain(raw_out_scan_only, safe_out_dir, "scan_only_views.png")
+        if safe_out_cmp.is_file() and not safe_out_scan_only.exists():
+            _atomic_copy_file(safe_out_cmp, safe_out_scan_only, src_anchor=safe_out_dir, dst_anchor=safe_out_dir)
+        if cmp_png is not None and not cmp_png.is_symlink() and cmp_png.is_file():
+            safe_cmp = _reject_symlink_and_contain(cmp_png, safe_job_dir, "cad_vs_scan_views.png")
+            safe_out_cad_vs_scan = _reject_symlink_and_contain(raw_out_cad_vs_scan, safe_out_dir, "cad_vs_scan_views.png")
+            _atomic_copy_file(safe_cmp, safe_out_cmp, src_anchor=safe_job_dir, dst_anchor=safe_out_dir)
+            _atomic_copy_file(safe_cmp, safe_out_cad_vs_scan, src_anchor=safe_job_dir, dst_anchor=safe_out_dir)
+            _promote_camera_sidecar(safe_cmp, safe_out_cad_vs_scan, safe_out_stl)
+        if cad_only_png is not None and not cad_only_png.is_symlink() and cad_only_png.is_file():
+            safe_cad_only = _reject_symlink_and_contain(cad_only_png, safe_job_dir, "rebuilt_cad_mm_views.png")
+            safe_out_cad_views = _reject_symlink_and_contain(raw_out_cad_views, safe_out_dir, "rebuilt_cad_mm_views.png")
+            _atomic_copy_file(safe_cad_only, safe_out_cad_views, src_anchor=safe_job_dir, dst_anchor=safe_out_dir)
+            _promote_camera_sidecar(safe_cad_only, safe_out_cad_views, safe_out_stl)
+    except ValueError:
+        raise
     except Exception:
         pass
 
     try:
         from backend.mesh_preview import prewarm_viewport_mesh_safe
 
-        prewarm_viewport_mesh_safe(out_stl_copy, safe_out_dir)
+        prewarm_viewport_mesh_safe(safe_out_stl, safe_out_dir)
     except Exception:
         pass
 
@@ -4218,6 +4262,13 @@ async def _run_cad_agent_job(
         _save_job_state(job_dir, job)
     except Exception as exc:
         err_txt = _error_text(exc)
+        try:
+            _refresh_job_artifacts(job, job_dir, job_id)
+            draft_stl = job_dir / "rebuilt_cad_mm.stl"
+            if not draft_stl.is_symlink() and draft_stl.is_file() and draft_stl.stat().st_size > 0:
+                job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{job_id}/artifacts/rebuilt_cad_mm.stl"
+        except Exception:
+            pass
         job["status"] = "failed"
         job["stage"] = "error"
         job["error"] = err_txt
@@ -4877,6 +4928,13 @@ async def _run_resumed_cad_agent_job(
         _save_job_state(job_dir, job)
     except Exception as exc:
         err_txt = _error_text(exc)
+        try:
+            _refresh_job_artifacts(job, job_dir, job_id)
+            draft_stl = job_dir / "rebuilt_cad_mm.stl"
+            if not draft_stl.is_symlink() and draft_stl.is_file() and draft_stl.stat().st_size > 0:
+                job["rebuilt_stl_url"] = f"/api/cad-agent/jobs/{job_id}/artifacts/rebuilt_cad_mm.stl"
+        except Exception:
+            pass
         job["status"] = "failed"
         job["stage"] = "error"
         job["error"] = err_txt

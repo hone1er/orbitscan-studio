@@ -10097,13 +10097,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
       const stLower = String(job.status || "").toLowerCase();
       const isBusy = ["queued", "running", "waiting_input"].includes(stLower);
-      const hasStl = Boolean(cadJobStlUrl(job));
+      const hasStl = Boolean(cadJobStlUrl(job)) || Boolean(job.failure_guidance?.has_draft_cad);
       const sameSession = Boolean(currentSession && currentSession.id === job.scan_id);
       const activeProjectJobId = sameSession && currentSession?.cad_rebuild?.promoted !== false
         ? currentSession?.cad_rebuild?.job_id
         : null;
       const shouldShow = !isBusy && hasStl && (
-        job.promoted === false || (sameSession && activeProjectJobId !== job.id)
+        job.promoted === false || job.promoted == null || (sameSession && activeProjectJobId !== job.id)
       );
       if (!shouldShow) {
         bar.hidden = true;
@@ -10115,9 +10115,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       bar.style.display = "flex";
       if (textEl) {
         const grade = job.deviation?.grade ? ` (Grade ${String(job.deviation.grade).toUpperCase()})` : "";
-        textEl.textContent = job.promoted === false
-          ? `This build was held by automatic QA${grade} and did not replace your project's active CAD.`
-          : `This finished build${grade} is not the project's currently active CAD.`;
+        if (job.promoted === false) {
+          textEl.textContent = `This build was held by automatic QA${grade} and did not replace your project's active CAD.`;
+        } else if (job.promoted == null) {
+          textEl.textContent = "This job left a built CAD draft on disk before stopping — click Replace Project CAD to promote it.";
+        } else {
+          textEl.textContent = `This finished build${grade} is not the project's currently active CAD.`;
+        }
       }
     }
 

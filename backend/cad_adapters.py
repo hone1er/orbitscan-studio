@@ -197,9 +197,10 @@ def ai_rig_control_source(scans_dir: Optional[Path] = None) -> str:
     cfg_path = _active_scans_dir(scans_dir) / "_cad_agent_config.json"
     if not cfg_path.is_symlink() and cfg_path.is_file():
         try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("allow_ai_rig_control") is True:
-                return "ui_consent"
+            if cfg_path.stat().st_size <= 1024 * 1024:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("allow_ai_rig_control") is True:
+                    return "ui_consent"
         except Exception:
             pass
     return "default_off"

@@ -11,6 +11,7 @@ import os
 import re
 import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypatching
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -2757,24 +2758,34 @@ async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
     if sdir_raw.is_symlink():
         raise HTTPException(status_code=400, detail="Invalid session directory")
     sdir = ensure_within_dir(SCANS_DIR, sdir_raw)
-    job_dir_raw = sdir / "cad_job" / clean_id
+
+    cad_job_root_raw = sdir / "cad_job"
+    if cad_job_root_raw.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid CAD job root directory")
+    cad_job_root = ensure_within_dir(sdir, cad_job_root_raw)
+
+    job_dir_raw = cad_job_root / clean_id
     if job_dir_raw.is_symlink():
         raise HTTPException(status_code=400, detail="Invalid job directory")
-    job_dir = ensure_within_dir(SCANS_DIR, job_dir_raw)
+    job_dir = ensure_within_dir(cad_job_root, job_dir_raw)
+
     out_dir_raw = sdir / "output"
     if out_dir_raw.is_symlink():
         raise HTTPException(status_code=400, detail="Invalid session output directory")
-    out_dir = ensure_within_dir(SCANS_DIR, out_dir_raw)
+    out_dir = ensure_within_dir(sdir, out_dir_raw)
 
     rebuilt_raw = job_dir / "rebuilt_cad_mm.stl"
     if rebuilt_raw.is_symlink():
         raise HTTPException(status_code=400, detail="Refusing symlink for rebuilt_cad_mm.stl")
-    rebuilt_stl = ensure_within_dir(SCANS_DIR, rebuilt_raw)
+    rebuilt_stl = ensure_within_dir(job_dir, rebuilt_raw)
     if not rebuilt_stl.is_file():
         raise HTTPException(status_code=404, detail="No built rebuilt_cad_mm.stl found for this job.")
 
     def _validate_and_promote() -> Tuple[Dict[str, str], list[str]]:
-        loaded = trimesh.load(str(rebuilt_stl), force="mesh")
+        try:
+            loaded = trimesh.load(str(rebuilt_stl), force="mesh")
+        except Exception as exc:
+            raise ValueError(f"Built rebuilt_cad_mm.stl could not be loaded: {exc}") from exc
         if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
             raise ValueError("Built rebuilt_cad_mm.stl is empty or invalid.")
         return promote_cad_job_artifacts(
@@ -2837,11 +2848,19 @@ async def api_cad_agent_job_promote(job_id: str) -> Dict[str, Any]:
             }
             sdata["cad_rebuild"] = attempt_rec
             sdata["last_cad_attempt"] = attempt_rec
-            tmp_meta = ensure_within_dir(SCANS_DIR, meta_path.parent / f".session.{os.getpid()}.{time.time_ns()}.tmp")
-            if tmp_meta.is_symlink():
+            raw_tmp_meta = meta_path.parent / f".session.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+            if raw_tmp_meta.is_symlink():
                 raise ValueError("Refusing symlink temp session metadata path")
-            tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
-            os.replace(tmp_meta, meta_path)
+            tmp_meta = ensure_within_dir(sdir, raw_tmp_meta)
+            try:
+                tmp_meta.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
+                os.replace(tmp_meta, meta_path)
+            except Exception:
+                try:
+                    tmp_meta.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
         except Exception:
             pass
 

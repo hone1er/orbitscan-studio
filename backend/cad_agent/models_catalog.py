@@ -31,6 +31,7 @@ from backend.http_client import (
 
 from backend.cad_agent.store import (
     ROOT_DIR,
+    SCANS_DIR,
     SKILL_MD_PATH,
     _ASCII_CTRL_RE,
     _JOBS,
@@ -1281,8 +1282,8 @@ def _build_status_payload(scan_id: Optional[str] = None) -> Dict[str, Any]:
         "skill_path": "skills/mesh-to-cad/SKILL.md",
         "code_exec_enabled": is_cad_code_exec_enabled(),
         "code_exec_source": cad_code_exec_source(),
-        "ai_rig_control_enabled": is_ai_rig_control_enabled(),
-        "ai_rig_control_source": ai_rig_control_source(),
+        "ai_rig_control_enabled": is_ai_rig_control_enabled(scans_dir=SCANS_DIR),
+        "ai_rig_control_source": ai_rig_control_source(scans_dir=SCANS_DIR),
         "detected_local": {
             "t3_code": t3_detected,
             "claude_code": claude_detected,

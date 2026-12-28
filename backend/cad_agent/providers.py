@@ -816,8 +816,8 @@ def _public_config_view(raw: Dict[str, Any]) -> Dict[str, Any]:
         "code_exec_enabled": is_cad_code_exec_enabled(),
         "code_exec_source": cad_code_exec_source(),
         "allow_ai_rig_control": bool(raw.get("allow_ai_rig_control", False)),
-        "ai_rig_control_enabled": is_ai_rig_control_enabled(),
-        "ai_rig_control_source": ai_rig_control_source(),
+        "ai_rig_control_enabled": is_ai_rig_control_enabled(scans_dir=SCANS_DIR),
+        "ai_rig_control_source": ai_rig_control_source(scans_dir=SCANS_DIR),
         "recent_models": _sanitize_recent_models(raw.get("recent_models")),
         "allow_auto_fallback": raw.get("allow_auto_fallback") is True,
         "auto_fallback_allowlist": _sanitize_auto_fallback_allowlist(

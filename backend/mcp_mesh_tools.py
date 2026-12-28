@@ -2530,25 +2530,49 @@ def submit_cad_result(
         passed_qa = grade_upper != "FAIL" and bool(cad_qa.get("printable", True))
     promoted_extra: List[str] = []
     if passed_qa:
+        import threading as _threading
+
+        raw_out_dir = sdir / "output"
+        if raw_out_dir.is_symlink():
+            raise ValueError("Refusing symlink for session output directory.")
         out_dir.mkdir(parents=True, exist_ok=True)
-        tmp_stl = out_dir / f".rebuilt_cad_mm.{os.getpid()}.tmp.stl"
-        if not tmp_stl.is_symlink() and not (out_dir / "rebuilt_cad_mm.stl").is_symlink():
+        raw_out_stl = out_dir / "rebuilt_cad_mm.stl"
+        if raw_out_stl.is_symlink():
+            raise ValueError("Refusing symlink for rebuilt_cad_mm.stl.")
+        tmp_stl = out_dir / f".rebuilt_cad_mm.{os.getpid()}.{_threading.get_ident()}.{_time.time_ns()}.tmp.stl"
+        if tmp_stl.is_symlink():
+            raise ValueError("Refusing symlink for temp rebuilt_cad_mm.stl.")
+        try:
             _shutil.copy2(dst_stl, tmp_stl)
-            os.replace(tmp_stl, out_dir / "rebuilt_cad_mm.stl")
+            os.replace(tmp_stl, raw_out_stl)
+        except Exception:
+            try:
+                tmp_stl.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         for extra_name in ("rebuilt_cad_mm.step", "rebuilt_cad_mm.3mf", "preview.stl"):
             ep = job_dir / extra_name
-            dst = out_dir / extra_name
-            if dst.is_symlink():
-                continue
+            raw_dst = out_dir / extra_name
+            if raw_dst.is_symlink():
+                raise ValueError(f"Refusing symlink for promoted CAD deliverable: {extra_name}")
             if ep.is_file() and not ep.is_symlink() and ep.stat().st_size > 0:
-                tmp_ep = out_dir / f".{extra_name}.{os.getpid()}.tmp"
-                if not tmp_ep.is_symlink():
+                tmp_ep = out_dir / f".{extra_name}.{os.getpid()}.{_threading.get_ident()}.{_time.time_ns()}.tmp"
+                if tmp_ep.is_symlink():
+                    raise ValueError(f"Refusing symlink for temp deliverable: {extra_name}")
+                try:
                     _shutil.copy2(ep, tmp_ep)
-                    os.replace(tmp_ep, dst)
-                    promoted_extra.append(extra_name)
-            elif dst.is_file():
+                    os.replace(tmp_ep, raw_dst)
+                except Exception:
+                    try:
+                        tmp_ep.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+                promoted_extra.append(extra_name)
+            elif raw_dst.is_file():
                 # Clear stale sibling deliverables left over from an earlier CAD job
-                dst.unlink(missing_ok=True)
+                raw_dst.unlink(missing_ok=True)
         try:
             out_cmp_png = out_dir / "comparison_views.png"
             out_scan_only = out_dir / "scan_only_views.png"

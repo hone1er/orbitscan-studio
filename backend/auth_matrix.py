@@ -122,6 +122,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/resume", TIER_PAIRED_DEVICE_CAD_EXEC),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/reply", TIER_PAIRED_DEVICE_CAD_EXEC),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/request-changes", TIER_PAIRED_DEVICE_CAD_EXEC),
+    RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/promote", TIER_PAIRED_DEVICE_CAD_EXEC),
 
     # --- Paired-Device (capture, projects, reconstruction, read/cancel CAD, printers, rig, pipelines, mesh-edit) ---
     RoutePolicy("GET", "/api/bench-qr", TIER_PAIRED_DEVICE),
@@ -219,7 +220,6 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("GET", "/api/cad-agent/jobs/{job_id}/viewport-mesh/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/scale", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/scale/undo", TIER_PAIRED_DEVICE),
-    RoutePolicy("POST", "/api/cad-agent/jobs/{job_id}/promote", TIER_PAIRED_DEVICE),
 
     # --- Extensions (non-store) ---
     RoutePolicy("GET", "/api/extensions", TIER_PAIRED_DEVICE),
