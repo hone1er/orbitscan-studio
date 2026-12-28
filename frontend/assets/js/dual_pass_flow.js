@@ -218,6 +218,126 @@ export function formatPass1Summary(session) {
   return dims ? `${head} · ${dims}` : head;
 }
 
+/**
+ * Decide whether the flip-rescan advisory banner should be displayed for the active session.
+ * Pure helper with zero DOM side effects.
+ *
+ * @param {object|null|undefined} session
+ * @param {object} [opts]
+ * @param {string|null} [opts.dismissedKey=null]
+ * @returns {{ show: boolean, key: string, rec: object|null }}
+ */
+export function shouldShowFlipRecommendation(session, { dismissedKey = null } = {}) {
+  const rec = session?.metrology?.flip_recommendation;
+  if (!session?.id || !rec || rec.recommended !== true) {
+    return { show: false, key: "", rec: null };
+  }
+  if (session.dual_pass_stitch) {
+    return { show: false, key: "", rec };
+  }
+  if (Number(session.active_scan_pass || 1) === 2) {
+    return { show: false, key: "", rec };
+  }
+  const key = `${session.id}:${rec.severity || "recommended"}:${rec.score ?? ""}:${session.metrology?.triangle_count ?? ""}`;
+  if (dismissedKey && dismissedKey === key) {
+    return { show: false, key, rec };
+  }
+  return { show: true, key, rec };
+}
+
+/**
+ * Build a concise state descriptor for the same-project Side 2 flip-pass banner.
+ * Pure helper with zero DOM side effects.
+ *
+ * @param {object|null|undefined} session
+ * @returns {{
+ *   visible: boolean,
+ *   status: string,
+ *   pass1Count: number,
+ *   pass2Count: number,
+ *   pass2Usable: number,
+ *   canBuildPass2: boolean,
+ *   canStitchNow: boolean,
+ *   headline: string,
+ *   detail: string,
+ * }}
+ */
+export function formatFlipPassBannerState(session) {
+  const fp = session?.flip_pass;
+  const activePass = Number(session?.active_scan_pass || 1);
+  const frames = Array.isArray(session?.frames) ? session.frames : [];
+  const p1Frames = frames.filter((f) => Number(f?.scan_pass || 1) !== 2);
+  const p2Frames = frames.filter((f) => Number(f?.scan_pass || 1) === 2);
+  const p2UsableComputed = p2Frames.filter((f) => f?.analysis?.verdict !== "reject").length;
+
+  const pass1Count = Number.isFinite(Number(fp?.pass1_frame_count))
+    ? Number(fp.pass1_frame_count)
+    : p1Frames.length;
+  const pass2Count = Number.isFinite(Number(fp?.pass2_frame_count))
+    ? Number(fp.pass2_frame_count)
+    : p2Frames.length;
+  const pass2Usable = Number.isFinite(Number(fp?.pass2_usable_count))
+    ? Number(fp.pass2_usable_count)
+    : p2UsableComputed;
+
+  const hasPass2Stl = Boolean(fp?.pass2_stl);
+  const status = String(fp?.status || (activePass === 2 ? "ready_to_capture" : "idle"));
+  const visible = Boolean(
+    session?.id &&
+      (activePass === 2 ||
+        (fp && ["ready_to_capture", "capturing", "reconstructing", "stitching", "ready_to_stitch", "paused", "failed"].includes(status))),
+  );
+
+  const canBuildPass2 =
+    pass2Usable >= 6 && status !== "reconstructing" && status !== "stitching";
+  const canStitchNow =
+    hasPass2Stl && status !== "reconstructing" && status !== "stitching";
+
+  let headline = "Side 2 (Flipped Pass) Ready";
+  let detail =
+    "Flip the part 180° upside down on the mat, then capture Side 2 photos inside this same project. Side 1 stays safely saved.";
+  if (status === "capturing") {
+    headline = `Capturing Side 2 (${pass2Usable} usable / ${pass2Count} shot${pass2Count === 1 ? "" : "s"})`;
+    detail =
+      pass2Usable >= 6
+        ? "Side 2 has enough photos to build and auto-stitch with Side 1 into a full 360° mesh."
+        : `Capture at least ${Math.max(1, 6 - pass2Usable)} more sharp photo${6 - pass2Usable === 1 ? "" : "s"} of the flipped side, or start Auto-Scan.`;
+  } else if (status === "reconstructing") {
+    headline = "Building Side 2 3D Model…";
+    detail = fp?.auto_stitch
+      ? "Side 2 will automatically stitch onto Side 1 as soon as reconstruction finishes."
+      : "Reconstructing the flipped underside without touching Side 1.";
+  } else if (status === "stitching") {
+    headline = "Stitching Side 1 + Side 2 (360°)…";
+    detail = "Aligning both passes into a single watertight millimeter STL.";
+  } else if (status === "ready_to_stitch") {
+    headline = "Side 2 Model Ready to Stitch";
+    detail = "Both Side 1 and Side 2 STLs are saved in this project. Click Stitch to merge them into a 360° model.";
+  } else if (status === "failed") {
+    headline = hasPass2Stl ? "Side 2 Saved — Stitch Needs Retry" : "Side 2 Build Needs Attention";
+    detail = fp?.error
+      ? String(fp.error)
+      : (hasPass2Stl
+          ? "Pass 2 STL is safely preserved. Retry stitching or rescan Side 2 with more overlap."
+          : "Check capture sharpness/overlap and rebuild or rescan Side 2.");
+  } else if (status === "paused") {
+    headline = "Side 2 Paused (Viewing Side 1)";
+    detail = "Resume Side 2 capture whenever you are ready, or discard Side 2 to keep only Side 1.";
+  }
+
+  return {
+    visible,
+    status,
+    pass1Count,
+    pass2Count,
+    pass2Usable,
+    canBuildPass2,
+    canStitchNow,
+    headline,
+    detail,
+  };
+}
+
 function byId(id) {
   return typeof document !== "undefined" ? document.getElementById(id) : null;
 }

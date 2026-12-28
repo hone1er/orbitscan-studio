@@ -1746,6 +1746,26 @@
       background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border-hi);
     }
     .stitch-verify-panel[hidden] { display: none; }
+    .flip-advisory-banner,
+    .flip-pass-active-banner {
+      display: flex; flex-direction: column; gap: 10px;
+      border-radius: var(--radius); padding: 14px 18px;
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(34, 211, 238, 0.06));
+      box-shadow: var(--shadow);
+    }
+    .flip-advisory-banner[hidden],
+    .flip-pass-active-banner[hidden] { display: none; }
+    .flip-pass-active-banner {
+      border-color: rgba(34, 211, 238, 0.48);
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.14), rgba(16, 185, 129, 0.08));
+    }
+    .flip-reasons-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .flip-pass-err {
+      padding: 7px 10px; border-radius: 8px; font-size: 11.5px; color: #fecaca;
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4);
+    }
+    .flip-pass-err[hidden] { display: none; }
 
     /* Rig Build & Wiring Help quick chips */
     .rig-help-strip { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
@@ -2441,6 +2461,59 @@
           </div>
         </div>
 
+        <!-- Auto-Flip Advisory Banner (shown when geometry suggests flipping for sub-1 mm underside accuracy) -->
+        <div id="flipRecommendBanner" class="flip-advisory-banner" role="region" aria-label="Flip and rescan recommendation" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;flex-direction:column;gap:4px;min-width:220px;flex:1;">
+              <div class="row-auto" style="gap:8px;">
+                <span id="flipRecBadge" class="badge b-warn">Flip Recommended</span>
+                <strong id="flipRecHeadline" style="font-size:13px;color:var(--text);">Flip &amp; rescan recommended</strong>
+              </div>
+              <div id="flipRecSummary" style="font-size:12px;color:#cbd5e1;line-height:1.45;"></div>
+              <div id="flipRecReasons" class="flip-reasons-row"></div>
+              <div id="flipRecOrient" style="font-size:11.5px;color:#fde68a;"></div>
+            </div>
+            <div class="row-auto" style="gap:7px;">
+              <button type="button" id="btnStartFlipFromBanner" class="amber sm">🔄 Flip &amp; Scan Other Side (Same Project)</button>
+              <button type="button" id="btnDismissFlipBanner" class="ghost sm">Dismiss</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Active Same-Project Side 2 Flip-Pass Banner -->
+        <div id="flipPassActiveBanner" class="flip-pass-active-banner" role="region" aria-label="Same-project flipped Side 2 workflow" hidden>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="row-auto" style="gap:8px;">
+              <span id="flipPassStatusBadge" class="badge b-a">Side 2 Active</span>
+              <strong id="flipPassHeadline" style="font-size:13px;color:var(--text);">Side 2 (Flipped Pass) Ready</strong>
+            </div>
+            <span id="flipPassCounts" class="badge b-muted">Side 1: 0 · Side 2: 0</span>
+          </div>
+          <div id="flipPassDetail" style="font-size:12px;color:#cbd5e1;line-height:1.45;"></div>
+          <div id="flipPassError" class="flip-pass-err" hidden></div>
+          <div class="row-auto" style="gap:8px;justify-content:space-between;">
+            <div class="row-auto" style="gap:7px;flex-wrap:wrap;">
+              <button type="button" id="btnFlipPassAutoScan" class="primary sm">▶ Start Auto-Scan for Side 2</button>
+              <button type="button" id="btnFlipPassBuildStitch" class="emerald sm">🧩 Build &amp; Stitch Side 2</button>
+              <button type="button" id="btnFlipPassStitchNow" class="emerald sm" hidden>🧩 Stitch Side 1 + Side 2 (360°)</button>
+              <button type="button" id="btnFlipPassRescan" class="ghost sm" hidden>🔄 Rescan Side 2</button>
+            </div>
+            <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+              <label class="check-pill" style="padding:4px 9px;font-size:11.5px;">
+                <input type="checkbox" id="chkFlipAutoStitch" checked />
+                <span>Auto-stitch when Side 2 finishes</span>
+              </label>
+              <select id="flipPassMergeMode" aria-label="Side 2 stitch merge mode" style="width:auto;min-width:130px;padding:5px 8px;font-size:11.5px;">
+                <option value="auto" selected>Auto Blend</option>
+                <option value="poisson">Poisson Blend</option>
+                <option value="union">Exact Union</option>
+              </select>
+              <button type="button" id="btnFlipPassCancel" class="ghost sm">← Return to Side 1</button>
+              <button type="button" id="btnFlipPassDiscard" class="danger sm">Discard Side 2</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Coverage Radar + Filmstrip -->
         <div class="grid-2">
           <div class="panel radar-wrap">
@@ -2611,6 +2684,7 @@
                 <div id="metPrinterFitDetail" style="font-size:11.5px;opacity:0.9;"></div>
               </div>
               <button type="button" class="amber sm" id="btnJumpToRescale" style="display:none;">📏 Set 1 Known Dimension (mm) to Calibrate Scale</button>
+              <button type="button" class="ghost sm" id="btnMetrologyFlipScan" hidden>🔄 Flip &amp; Scan Underside (Same Project)</button>
               <button class="accent-cta" id="btnSendToCadMetrology">✨ Convert to Parametric CAD (AI Mesh → CAD)</button>
               <button class="ghost sm" id="btnSendToExtMetrology">→ Send Calibrated STL to Extension</button>
               <div class="row">
@@ -2866,9 +2940,10 @@
                   <div class="flip-step">
                     <div class="flip-step-head"><span>2. Flip Part &amp; Choose Pass 2 (Underside)</span></div>
                     <div style="font-size:11px;color:var(--muted);line-height:1.4;">
-                      Flip the part upside down so the bottom faces up, capture overlapping side views as a new project, then select it below.
+                      Scan the flipped underside right inside this same project, or pick another project below.
                     </div>
                     <div class="row" style="gap:6px;flex-wrap:wrap;">
+                      <button type="button" id="btnSameProjectFlipScan" class="primary sm" style="flex:1 1 100%;">🔄 Scan Flipped Side in This Project</button>
                       <button type="button" id="btnChooseFlip" class="ghost sm" style="flex:1;">Choose Pass 2 Scan…</button>
                       <button type="button" id="btnNewFlipProject" class="ghost sm" style="flex:0 0 auto;">+ New Flip Project</button>
                     </div>

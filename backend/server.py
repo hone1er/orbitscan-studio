@@ -41,7 +41,7 @@ import uuid
 import weakref
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 import urllib.parse
 
 import qrcode
@@ -136,6 +136,7 @@ from backend.extensions import (
     safe_inline_artifact_response,
 )
 from backend.focus_stack import focus_stack_files
+from backend.flip_advisory import assess_flip_recommendation_from_stl
 from backend import active_vision_routes
 from backend import geometry_routes
 from backend.guides import router as guides_router
@@ -744,6 +745,8 @@ class HubState:
         self.active_tasks: Dict[str, asyncio.Task] = {}
         # One entry per running flip stitch, so two on the same scan both count
         self.active_stitches: List[str] = []
+        # Bounded read-only cache for backfilled flip recommendations: (session_id, mtime_ns) -> dict
+        self.flip_advisory_cache: Dict[tuple[str, int], Dict[str, Any]] = {}
         self.rig = RigController()
         self.auto_scans: Dict[str, Dict] = {}
         self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
@@ -3915,7 +3918,10 @@ async def get_session(session_id: str) -> Dict:
     data = _load_session(session_id)
     data["capture_mode"] = "single"
     data.pop("rig_calibration", None)
-    data["coverage"] = compute_coverage_radar(data.get("frames", []))
+    active_pass = 2 if data.get("active_scan_pass") == 2 else 1
+    data["active_scan_pass"] = active_pass
+    data["coverage"] = compute_coverage_radar(_frames_for_pass(data.get("frames", []), active_pass))
+    _sync_flip_pass_counts(data)
     devices = hub.connected_devices(session_id)
     data["connected_devices"] = devices
     data["live_view"] = session_id in hub.live_view_sessions
@@ -3924,11 +3930,16 @@ async def get_session(session_id: str) -> Dict:
     data["auto_scan"] = hub.auto_scans.get(session_id)
     data["cleanup_targets"] = list(data.get("cleanup_targets") or [])
     data["pipeline_handoff"] = _compute_pipeline_handoff(session_id, data)
-    if isinstance(data.get("metrology"), dict) and data["metrology"].get("dimensions_mm"):
-        try:
-            data["metrology"]["printer_fit"] = check_part_fit(data["metrology"]["dimensions_mm"])
-        except ValueError:
-            pass
+    if isinstance(data.get("metrology"), dict):
+        if data["metrology"].get("dimensions_mm"):
+            try:
+                data["metrology"]["printer_fit"] = check_part_fit(data["metrology"]["dimensions_mm"])
+            except ValueError:
+                pass
+        if data["metrology"].get("flip_recommendation") is None:
+            adv = _get_or_compute_flip_advisory(session_id, _session_dir(session_id), data["metrology"])
+            if adv is not None:
+                data["metrology"] = {**data["metrology"], "flip_recommendation": adv}
     if session_id in hub.active_jobs:
         data["reconstruction"] = hub.active_jobs[session_id]
     return data
@@ -4459,7 +4470,8 @@ async def _ingest_frame(
     parsed_camera_meta = _parse_frame_meta(camera_meta, kind="camera")
 
     # Skip redundant 2nd ArUco+CLAHE pass when a handheld session already has >=3 frames with 0 mat markers
-    existing_frames = data.get("frames") or []
+    active_pass_hint = 2 if data.get("active_scan_pass") == 2 else 1
+    existing_frames = _frames_for_pass(data.get("frames") or [], active_pass_hint)
     confirmed_no_mat = (
         len(existing_frames) >= 3
         and not any(
@@ -4590,10 +4602,17 @@ async def _ingest_frame(
     # Serialize session.json read-modify-write under per-session lock so concurrent burst/focus uploads never clobber!
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
+        active_pass = 2 if data.get("active_scan_pass") == 2 else 1
+        if active_pass == 2:
+            frame_record["scan_pass"] = 2
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
         data["frames"].append(frame_record)
-        data["coverage"] = compute_coverage_radar(data["frames"])
+        data["coverage"] = compute_coverage_radar(_frames_for_pass(data["frames"], active_pass))
+        if active_pass == 2 and isinstance(data.get("flip_pass"), dict):
+            if data["flip_pass"].get("status") in ("ready_to_capture", "paused", "stitched", "failed"):
+                data["flip_pass"]["status"] = "capturing"
+        _sync_flip_pass_counts(data)
         _save_session(session_id, data)
         cov = data["coverage"]
         frame_count = len(data["frames"])
@@ -4615,7 +4634,7 @@ async def _ingest_frame(
         hub.prestage_manager.schedule_frame(
             session_id,
             frame_path,
-            sdir / "recon_input",
+            sdir / ("recon_input_pass2" if active_pass == 2 else "recon_input"),
             lens_profile=data.get("lens_profile"),
             max_dim=_resolve_recon_max_image_dim(
                 str(auto_state.get("detail") or "full"),
@@ -5180,7 +5199,7 @@ def _unlink_paths_and_dirs(files_to_unlink: List[Path], dirs_to_rmtree: List[Pat
 
 @app.delete("/api/sessions/{session_id}/frames")
 async def clear_session_frames(session_id: str) -> Dict:
-    """Atomically remove all captured frames from a session and reset coverage radar."""
+    """Atomically remove all captured frames from the active scan pass and reset coverage radar."""
     sdir = _session_dir(session_id)
     if (hub.auto_scans.get(session_id) or {}).get("status") == "running":
         raise HTTPException(status_code=409, detail="Stop the running Auto-Scan before clearing frames.")
@@ -5190,31 +5209,52 @@ async def clear_session_frames(session_id: str) -> Dict:
     files_to_unlink: List[Path] = []
     dirs_to_rmtree: List[Path] = []
     deleted_count = 0
+    remaining_count = 0
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
+        active_pass = 2 if data.get("active_scan_pass") == 2 else 1
         existing_frames = list(data.get("frames") or [])
-        deleted_count = len(existing_frames)
-        for f in existing_frames:
-            fps, dps = _collect_frame_unlink_targets(sdir, f)
-            files_to_unlink.extend(fps)
-            dirs_to_rmtree.extend(dps)
-
-        data["frames"] = []
-        data["cleanup_targets"] = []
+        if active_pass == 2:
+            kept: List[Dict] = []
+            for f in existing_frames:
+                if _frame_scan_pass(f) == 2:
+                    deleted_count += 1
+                    fps, dps = _collect_frame_unlink_targets(sdir, f)
+                    files_to_unlink.extend(fps)
+                    dirs_to_rmtree.extend(dps)
+                else:
+                    kept.append(f)
+            data["frames"] = kept
+            remaining_count = len(kept)
+            if isinstance(data.get("flip_pass"), dict):
+                data["flip_pass"]["status"] = "ready_to_capture"
+                data["flip_pass"]["error"] = None
+            data["coverage"] = compute_coverage_radar(_frames_for_pass(kept, 2))
+            _sync_flip_pass_counts(data)
+        else:
+            deleted_count = len(existing_frames)
+            for f in existing_frames:
+                fps, dps = _collect_frame_unlink_targets(sdir, f)
+                files_to_unlink.extend(fps)
+                dirs_to_rmtree.extend(dps)
+            data["frames"] = []
+            data["cleanup_targets"] = []
+            data.pop("flip_pass", None)
+            data["active_scan_pass"] = 1
+            data["coverage"] = compute_coverage_radar([])
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
-        data["coverage"] = compute_coverage_radar([])
         _save_session(session_id, data)
 
     if files_to_unlink or dirs_to_rmtree:
         await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
-    return {"deleted": deleted_count, "remaining": 0}
+    return {"deleted": deleted_count, "remaining": remaining_count}
 
 
 @app.post("/api/sessions/{session_id}/frames/clean-blurry")
 async def clean_blurry_frames(session_id: str) -> Dict:
-    """Atomically remove all rejected/blurry frames and queue their rig poses for Clean-Up Scan."""
+    """Atomically remove rejected/blurry frames in the active pass and queue their rig poses for Clean-Up Scan."""
     if (hub.auto_scans.get(session_id) or {}).get("status") == "running":
         raise HTTPException(status_code=409, detail="Stop the running Auto-Scan before cleaning blurry frames.")
     sdir = _session_dir(session_id)
@@ -5224,9 +5264,10 @@ async def clean_blurry_frames(session_id: str) -> Dict:
     additions: List[Dict] = []
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
+        active_pass = 2 if data.get("active_scan_pass") == 2 else 1
         kept: List[Dict] = []
         for f in data.get("frames") or []:
-            if (f.get("analysis") or {}).get("verdict") == "reject":
+            if _frame_scan_pass(f) == active_pass and (f.get("analysis") or {}).get("verdict") == "reject":
                 removed.append(f)
                 fps, dps = _collect_frame_unlink_targets(sdir, f)
                 files_to_unlink.extend(fps)
@@ -5240,9 +5281,10 @@ async def clean_blurry_frames(session_id: str) -> Dict:
             data["frames"] = kept
             data["capture_mode"] = "single"
             data.pop("rig_calibration", None)
-            data["coverage"] = compute_coverage_radar(kept)
+            data["coverage"] = compute_coverage_radar(_frames_for_pass(kept, active_pass))
             if additions:
                 data["cleanup_targets"] = _merge_cleanup_targets(list(data.get("cleanup_targets") or []), additions)
+            _sync_flip_pass_counts(data)
             _save_session(session_id, data)
         else:
             data["cleanup_targets"] = list(data.get("cleanup_targets") or [])
@@ -7078,10 +7120,443 @@ async def revert_session_cad_cleanup(session_id: str) -> Dict:
 
 
 _STITCH_MERGE_MODES = ("auto", "poisson", "union")
+_PASS1_STL_NAME = "pass1_calibrated_part_mm.stl"
+_PASS2_STL_NAME = "pass2_calibrated_part_mm.stl"
+_PASS2_REPORT_NAME = "pass2_metrology_report.json"
+_PASS2_ORTHO_NAME = "pass2_ortho_metrology_debug.png"
+
+
+def _frame_scan_pass(frame: Dict[str, Any]) -> int:
+    return 2 if frame.get("scan_pass") == 2 else 1
+
+
+def _frames_for_pass(frames: Sequence[Dict[str, Any]], scan_pass: int) -> List[Dict[str, Any]]:
+    target = 2 if scan_pass == 2 else 1
+    return [f for f in frames if isinstance(f, dict) and _frame_scan_pass(f) == target]
+
+
+def _sync_flip_pass_counts(data: Dict[str, Any]) -> None:
+    fp = data.get("flip_pass")
+    if not isinstance(fp, dict):
+        return
+    frames = data.get("frames") or []
+    p1 = _frames_for_pass(frames, 1)
+    p2 = _frames_for_pass(frames, 2)
+    p2_usable = sum(1 for f in p2 if (f.get("analysis") or {}).get("verdict") != "reject")
+    fp["pass1_frame_count"] = len(p1)
+    fp["pass2_frame_count"] = len(p2)
+    fp["pass2_usable_count"] = p2_usable
+
+
+def _atomic_copy_regular_file(src: Path, dst: Path, *, root_dir: Path) -> Path:
+    """Atomically copy `src` to `dst` after pre-resolve symlink & containment checks."""
+    if root_dir.is_symlink():
+        raise ValueError("Refusing symlink root directory")
+    for p, label in (
+        (src.parent, "source directory"),
+        (src, "source file"),
+        (dst.parent, "destination directory"),
+        (dst, "destination file"),
+    ):
+        if p.is_symlink():
+            raise ValueError(f"Refusing symlink for {label}")
+    safe_root = root_dir.resolve()
+    safe_src_dir = ensure_within_dir(safe_root, src.parent)
+    safe_src = ensure_within_dir(safe_src_dir, src)
+    if not safe_src.is_file():
+        raise FileNotFoundError(f"Missing source file: {src.name}")
+    safe_dst_dir = ensure_within_dir(safe_root, dst.parent)
+    safe_dst_dir.mkdir(parents=True, exist_ok=True)
+    safe_dst = ensure_within_dir(safe_dst_dir, dst)
+    tmp_path = safe_dst_dir / f".{safe_dst.name}.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
+    if tmp_path.is_symlink():
+        raise ValueError("Refusing symlink temporary file")
+    try:
+        shutil.copy2(safe_src, tmp_path)
+        os.replace(tmp_path, safe_dst)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return safe_dst
+
+
+def _atomic_write_json_safe(dst: Path, payload: Dict[str, Any], *, root_dir: Path) -> Path:
+    if root_dir.is_symlink() or dst.parent.is_symlink() or dst.is_symlink():
+        raise ValueError("Refusing symlink for JSON destination")
+    safe_root = root_dir.resolve()
+    safe_dst_dir = ensure_within_dir(safe_root, dst.parent)
+    safe_dst_dir.mkdir(parents=True, exist_ok=True)
+    safe_dst = ensure_within_dir(safe_dst_dir, dst)
+    tmp_path = safe_dst_dir / f".{safe_dst.name}.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
+    if tmp_path.is_symlink():
+        raise ValueError("Refusing symlink temporary file")
+    try:
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp_path, safe_dst)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return safe_dst
+
+
+def _get_or_compute_flip_advisory(
+    session_id: str,
+    sdir: Path,
+    metrology: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Read-only cached backfill of `flip_recommendation` for older sessions lacking it."""
+    existing = metrology.get("flip_recommendation")
+    if isinstance(existing, dict):
+        return existing
+    out_dir = sdir / "output"
+    stl_path = out_dir / "calibrated_part_mm.stl"
+    try:
+        if out_dir.is_symlink() or stl_path.is_symlink():
+            return None
+        safe_out = ensure_within_dir(SCANS_DIR, out_dir)
+        safe_stl = ensure_within_dir(safe_out, stl_path)
+        if not safe_stl.is_file():
+            return None
+        mtime_ns = int(safe_stl.stat().st_mtime_ns)
+    except (OSError, ValueError):
+        return None
+    cache_key = (session_id, mtime_ns)
+    cached = hub.flip_advisory_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    adv = assess_flip_recommendation_from_stl(
+        safe_stl,
+        closure_info=metrology.get("closure") if isinstance(metrology.get("closure"), dict) else None,
+        platter_crop_diag=metrology.get("platter_crop") if isinstance(metrology.get("platter_crop"), dict) else None,
+    )
+    if adv is not None:
+        if len(hub.flip_advisory_cache) >= 128:
+            hub.flip_advisory_cache.pop(next(iter(hub.flip_advisory_cache)), None)
+        hub.flip_advisory_cache[cache_key] = adv
+    return adv
+
+
+def _ensure_session_no_active_work(session_id: str) -> None:
+    auto_st = hub.auto_scans.get(session_id)
+    if isinstance(auto_st, dict) and auto_st.get("status") in ("running", "waiting_for_arm"):
+        raise HTTPException(
+            status_code=409,
+            detail="An Auto-Scan is active or paused for this session. Finish or stop it first.",
+        )
+    active_job = hub.active_jobs.get(session_id)
+    if isinstance(active_job, dict) and active_job.get("status") in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="A 3D reconstruction is currently running for this session.")
+    if session_id in hub.active_stitches:
+        raise HTTPException(status_code=409, detail="A dual-pass stitch is currently running for this session.")
+
+
+async def _execute_same_project_stitch_unlocked(
+    session_id: str,
+    *,
+    merge_mode: str = "auto",
+    flip_pass_b: bool = True,
+    allow_scale: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Align & merge same-project Pass 1 + Pass 2 STLs without acquiring `heavy_job_runner.slot`."""
+    if merge_mode not in _STITCH_MERGE_MODES:
+        raise HTTPException(status_code=400, detail="merge_mode must be one of: auto, poisson, union")
+
+    sdir = _session_dir(session_id)
+    out_dir = sdir / "output"
+    if out_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid output directory")
+    try:
+        safe_out_dir = ensure_within_dir(SCANS_DIR, out_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid output directory") from exc
+
+    p1_snap = safe_out_dir / _PASS1_STL_NAME
+    p1_default = safe_out_dir / "calibrated_part_mm.stl"
+    p2_path = safe_out_dir / _PASS2_STL_NAME
+    out_stl = safe_out_dir / "stitched_full_360_mm.stl"
+    stale_clean = safe_out_dir / "print_ready_cad_mm.stl"
+
+    for p, label in (
+        (p1_snap, "Pass 1 STL"),
+        (p1_default, "Pass 1 STL"),
+        (p2_path, "Pass 2 STL"),
+        (out_stl, "stitched output STL"),
+        (stale_clean, "cleaned STL"),
+    ):
+        if p.is_symlink():
+            raise HTTPException(status_code=400, detail=f"Refusing symlink for {label}")
+
+    pass1_cand = p1_snap if p1_snap.is_file() else p1_default
+    try:
+        safe_pass1 = ensure_within_dir(safe_out_dir, pass1_cand)
+        safe_pass2 = ensure_within_dir(safe_out_dir, p2_path)
+        safe_out_stl = ensure_within_dir(safe_out_dir, out_stl)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid model path") from exc
+
+    if not safe_pass1.is_file():
+        raise HTTPException(status_code=404, detail="Pass 1 calibrated_part_mm.stl not found.")
+    if not safe_pass2.is_file():
+        raise HTTPException(status_code=404, detail="Pass 2 flipped model has not been built yet.")
+
+    data_cur = await asyncio.to_thread(_load_session, session_id)
+    fp_cur = data_cur.get("flip_pass") if isinstance(data_cur.get("flip_pass"), dict) else {}
+    p1_cal = ((fp_cur.get("pass1_metrology") or data_cur.get("metrology") or {}).get("calibrated")) is True
+    p2_cal = ((fp_cur.get("pass2_metrology") or {}).get("calibrated")) is True
+    eff_allow_scale = (not (p1_cal and p2_cal)) if allow_scale is None else bool(allow_scale)
+
+    hub.active_stitches.append(session_id)
+    try:
+        try:
+            report = await asyncio.to_thread(
+                stitch_dual_pass_meshes,
+                safe_pass1,
+                safe_pass2,
+                safe_out_stl,
+                flip_pass_b=bool(flip_pass_b),
+                merge_mode=merge_mode,
+                allow_scale=eff_allow_scale,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not safe_out_dir.is_symlink() and not stale_clean.is_symlink() and stale_clean.is_file():
+            try:
+                ensure_within_dir(safe_out_dir, stale_clean).unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+
+        report["same_project"] = True
+        report["source_pass_b"] = "pass2"
+        report["flip_session_id"] = session_id
+        report["download_url"] = f"/api/sessions/{session_id}/artifacts/{safe_out_stl.name}"
+        report["invalidated_stale_cleanup"] = True
+
+        async with hub.session_lock(session_id):
+            data = _load_session(session_id)
+            data.pop("cad_cleanup", None)
+            data["dual_pass_stitch"] = report
+            fp = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+            fp["status"] = "stitched"
+            fp["error"] = None
+            fp["merge_mode"] = merge_mode
+            fp["stitched_at"] = datetime.now().isoformat(timespec="seconds")
+            fp["pass1_stl"] = safe_pass1.name
+            fp["pass2_stl"] = safe_pass2.name
+            data["flip_pass"] = fp
+            data["active_scan_pass"] = 1
+            data["coverage"] = compute_coverage_radar(_frames_for_pass(data.get("frames") or [], 1))
+            _sync_flip_pass_counts(data)
+            _save_session(session_id, data)
+
+        await mesh_edit_sessions.scan_changed(session_id)
+        asyncio.create_task(asyncio.to_thread(prewarm_viewport_mesh_safe, safe_out_stl, safe_out_dir))
+        await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+        return report
+    finally:
+        if session_id in hub.active_stitches:
+            hub.active_stitches.remove(session_id)
+
+
+def _unlink_pass2_artifacts(out_dir: Path) -> None:
+    if out_dir.is_symlink():
+        return
+    try:
+        safe_out = ensure_within_dir(SCANS_DIR, out_dir)
+    except ValueError:
+        return
+    for name in (_PASS2_STL_NAME, _PASS2_REPORT_NAME, _PASS2_ORTHO_NAME):
+        cand = safe_out / name
+        if cand.is_symlink():
+            continue
+        try:
+            ensure_within_dir(safe_out, cand).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+
+@app.post("/api/sessions/{session_id}/flip-pass/start")
+async def start_flip_pass(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Switch this project into Pass 2 capture mode after snapshotting Pass 1's calibrated STL."""
+    payload = payload or {}
+    auto_stitch = _parse_strict_bool(payload, "auto_stitch", True)
+    reset_pass2 = _parse_strict_bool(payload, "reset_pass2", False)
+    merge_mode = payload.get("merge_mode", "auto")
+    if merge_mode not in _STITCH_MERGE_MODES:
+        raise HTTPException(status_code=400, detail="merge_mode must be one of: auto, poisson, union")
+
+    _ensure_session_no_active_work(session_id)
+    sdir = _session_dir(session_id)
+    out_dir = sdir / "output"
+    pass1_src = out_dir / "calibrated_part_mm.stl"
+    pass1_snap = out_dir / _PASS1_STL_NAME
+    if out_dir.is_symlink() or pass1_src.is_symlink() or pass1_snap.is_symlink():
+        raise HTTPException(status_code=400, detail="Invalid model file path")
+    try:
+        safe_out = ensure_within_dir(SCANS_DIR, out_dir)
+        safe_src = ensure_within_dir(safe_out, pass1_src)
+        safe_snap = ensure_within_dir(safe_out, pass1_snap)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid model file path") from exc
+    if not safe_src.is_file():
+        raise HTTPException(status_code=400, detail="Build Pass 1 before scanning the flipped side.")
+
+    need_copy = True
+    if safe_snap.is_file():
+        try:
+            need_copy = safe_snap.stat().st_mtime_ns < safe_src.stat().st_mtime_ns
+        except OSError:
+            need_copy = True
+    if need_copy:
+        try:
+            await asyncio.to_thread(_atomic_copy_regular_file, safe_src, safe_snap, root_dir=SCANS_DIR)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Failed to snapshot Pass 1 STL: {exc}") from exc
+
+    files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        if reset_pass2:
+            kept: List[Dict] = []
+            for f in data.get("frames") or []:
+                if _frame_scan_pass(f) == 2:
+                    fps, dps = _collect_frame_unlink_targets(sdir, f)
+                    files_to_unlink.extend(fps)
+                    dirs_to_rmtree.extend(dps)
+                else:
+                    kept.append(f)
+            data["frames"] = kept
+        pass2_frames = _frames_for_pass(data.get("frames") or [], 2)
+        prev_fp = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+        p2_stl_exists = (not (safe_out / _PASS2_STL_NAME).is_symlink()) and (safe_out / _PASS2_STL_NAME).is_file()
+        fp: Dict[str, Any] = {
+            **prev_fp,
+            "status": "capturing" if pass2_frames else "ready_to_capture",
+            "pass1_stl": _PASS1_STL_NAME,
+            "pass2_stl": None if reset_pass2 else (_PASS2_STL_NAME if p2_stl_exists else None),
+            "pass1_metrology": data.get("metrology") or prev_fp.get("pass1_metrology"),
+            "pass2_metrology": None if reset_pass2 else prev_fp.get("pass2_metrology"),
+            "auto_stitch": auto_stitch,
+            "merge_mode": merge_mode,
+            "started_at": datetime.now().isoformat(timespec="seconds"),
+            "error": None,
+        }
+        data["flip_pass"] = fp
+        data["active_scan_pass"] = 2
+        data["coverage"] = compute_coverage_radar(pass2_frames)
+        _sync_flip_pass_counts(data)
+        _save_session(session_id, data)
+
+    if reset_pass2:
+        await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
+        await asyncio.to_thread(_unlink_pass2_artifacts, safe_out)
+    hub.live_hull_manager.evict(session_id)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"ok": True, "active_scan_pass": 2, "flip_pass": data["flip_pass"], "session": data}
+
+
+@app.post("/api/sessions/{session_id}/flip-pass/cancel")
+async def cancel_flip_pass(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Return the project to Pass 1 view, optionally discarding Pass 2 frames and mesh."""
+    payload = payload or {}
+    discard_pass2 = _parse_strict_bool(payload, "discard_pass2_frames", False)
+    _ensure_session_no_active_work(session_id)
+    sdir = _session_dir(session_id)
+    out_dir = sdir / "output"
+    files_to_unlink: List[Path] = []
+    dirs_to_rmtree: List[Path] = []
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["active_scan_pass"] = 1
+        if discard_pass2:
+            kept: List[Dict] = []
+            for f in data.get("frames") or []:
+                if _frame_scan_pass(f) == 2:
+                    fps, dps = _collect_frame_unlink_targets(sdir, f)
+                    files_to_unlink.extend(fps)
+                    dirs_to_rmtree.extend(dps)
+                else:
+                    kept.append(f)
+            data["frames"] = kept
+            data.pop("flip_pass", None)
+        elif isinstance(data.get("flip_pass"), dict):
+            p2_path = out_dir / _PASS2_STL_NAME
+            p2_ok = (not out_dir.is_symlink()) and (not p2_path.is_symlink()) and p2_path.is_file()
+            data["flip_pass"]["status"] = "ready_to_stitch" if p2_ok else "paused"
+            _sync_flip_pass_counts(data)
+        data["coverage"] = compute_coverage_radar(_frames_for_pass(data.get("frames") or [], 1))
+        _save_session(session_id, data)
+
+    if discard_pass2:
+        await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
+        await asyncio.to_thread(_unlink_pass2_artifacts, out_dir)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {
+        "ok": True,
+        "active_scan_pass": 1,
+        "flip_pass": data.get("flip_pass"),
+        "session": data,
+    }
+
+
+@app.post("/api/sessions/{session_id}/flip-pass/stitch")
+async def stitch_same_project_flip_pass(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Stitch this project's Pass 1 STL and flipped Pass 2 STL into stitched_full_360_mm.stl."""
+    payload = payload or {}
+    data = await asyncio.to_thread(_load_session, session_id)
+    fp = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+    merge_mode = payload.get("merge_mode", fp.get("merge_mode") or "auto")
+    if merge_mode not in _STITCH_MERGE_MODES:
+        raise HTTPException(status_code=400, detail="merge_mode must be one of: auto, poisson, union")
+    flip_pass_b = _parse_strict_bool(payload, "flip_pass_b", True)
+    allow_scale: Optional[bool] = None
+    if "allow_scale" in payload and payload.get("allow_scale") is not None:
+        allow_scale = _parse_strict_bool(payload, "allow_scale", False)
+
+    async with heavy_job_runner.slot(
+        job_id=f"stitch_{session_id}",
+        kind="stitch",
+        scan_id=session_id,
+    ):
+        return await _execute_same_project_stitch_unlocked(
+            session_id,
+            merge_mode=merge_mode,
+            flip_pass_b=flip_pass_b,
+            allow_scale=allow_scale,
+        )
 
 
 @app.post("/api/sessions/{session_id}/stitch-flip")
 async def run_session_stitch_flip(session_id: str, payload: Dict) -> Dict:
+    use_same = _parse_strict_bool(payload, "use_same_project_pass2", False)
+    if use_same:
+        merge_mode = payload.get("merge_mode", "auto")
+        if merge_mode not in _STITCH_MERGE_MODES:
+            raise HTTPException(status_code=400, detail="merge_mode must be one of: auto, poisson, union")
+        flip_pass_b = _parse_strict_bool(payload, "flip_pass_b", True)
+        allow_scale: Optional[bool] = None
+        if "allow_scale" in payload and payload.get("allow_scale") is not None:
+            allow_scale = _parse_strict_bool(payload, "allow_scale", False)
+        async with heavy_job_runner.slot(
+            job_id=f"stitch_{session_id}",
+            kind="stitch",
+            scan_id=session_id,
+        ):
+            return await _execute_same_project_stitch_unlocked(
+                session_id,
+                merge_mode=merge_mode,
+                flip_pass_b=flip_pass_b,
+                allow_scale=allow_scale,
+            )
+
     hub.active_stitches.append(session_id)
     try:
         async with heavy_job_runner.slot(
@@ -7178,6 +7653,9 @@ async def revert_session_stitch_flip(session_id: str) -> Dict:
         safe_stitched.unlink(missing_ok=True)
         data = _load_session(session_id)
         data.pop("dual_pass_stitch", None)
+        p2_path = safe_out_dir / _PASS2_STL_NAME
+        if isinstance(data.get("flip_pass"), dict) and not p2_path.is_symlink() and p2_path.is_file():
+            data["flip_pass"]["status"] = "ready_to_stitch"
         _save_session(session_id, data)
     await mesh_edit_sessions.scan_changed(session_id)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
@@ -7314,7 +7792,8 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     ever homing or commanding the elevation arm, pausing in `waiting_for_arm` between rings.
     """
     payload = payload or {}
-    _load_session(session_id)
+    session_data_for_pass = _load_session(session_id)
+    active_scan_pass = 2 if session_data_for_pass.get("active_scan_pass") == 2 else 1
     if not hub.rig.connected and payload.get("auto_connect_rig", True):
         try:
             st = await asyncio.wait_for(
@@ -7479,6 +7958,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "status": "running",
             "stop_requested": False,
             "manual_arm": True,
+            "scan_pass": active_scan_pass,
             "capture_mode": "stop_and_go",
             "capture_profile": capture_profile,
             "surface_mode": surface_mode,
@@ -7528,6 +8008,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "status": "running",
         "stop_requested": False,
         "manual_arm": False,
+        "scan_pass": active_scan_pass,
         "capture_mode": effective_capture_mode,
         "requested_capture_mode": raw_capture_mode,
         "capture_profile": capture_profile,
@@ -7662,7 +8143,8 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     state["arm_deg"] = hub.rig.arm_deg
     state["turntable_deg"] = hub.rig.turntable_deg
 
-    usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
+    state_pass = 2 if state.get("scan_pass") == 2 else 1
+    usable = [f for f in _frames_for_pass(data.get("frames", []), state_pass) if f.get("analysis", {}).get("verdict") != "reject"]
     will_build = auto_recon and len(usable) >= 6
     if state.get("dry_run") and photos == 0 and not auto_recon:
         state["message"] = (
@@ -7700,6 +8182,7 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
             "detail": state.get("detail") or "full",
             "sensitivity": "high",
             "cpu_mode": state.get("cpu_mode"),
+            "scan_pass": state_pass,
         }
         if start_reconstruction is _DEFAULT_START_RECONSTRUCTION:
             recon_job = await _launch_reconstruction_job(
@@ -8379,7 +8862,8 @@ async def _run_continuous_sweep_loop(
 
         if auto_reconstruct:
             data = _load_session(session_id)
-            usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
+            state_pass = 2 if state.get("scan_pass") == 2 else 1
+            usable = [f for f in _frames_for_pass(data.get("frames", []), state_pass) if f.get("analysis", {}).get("verdict") != "reject"]
             if len(usable) >= 6:
                 state["message"] = "Continuous Sweep done — launching Apple Silicon GPU 3D reconstruction!"
                 await push()
@@ -8390,6 +8874,7 @@ async def _run_continuous_sweep_loop(
                         "detail": recon_detail,
                         "sensitivity": "high",
                         "cpu_mode": state.get("cpu_mode"),
+                        "scan_pass": state_pass,
                     },
                 )
     except asyncio.CancelledError:
@@ -8694,7 +9179,8 @@ async def _run_auto_scan_loop(
         # Automatically kick off Apple Silicon GPU 3D reconstruction if enough sharp photos exist!
         if auto_reconstruct:
             data = _load_session(session_id)
-            usable = [f for f in data.get("frames", []) if f.get("analysis", {}).get("verdict") != "reject"]
+            state_pass = 2 if state.get("scan_pass") == 2 else 1
+            usable = [f for f in _frames_for_pass(data.get("frames", []), state_pass) if f.get("analysis", {}).get("verdict") != "reject"]
             if len(usable) >= 6:
                 state["message"] = "Capture done — launching Apple Silicon GPU 3D reconstruction automatically!"
                 await push()
@@ -8705,6 +9191,7 @@ async def _run_auto_scan_loop(
                         "detail": recon_detail,
                         "sensitivity": "high",
                         "cpu_mode": state.get("cpu_mode"),
+                        "scan_pass": state_pass,
                     },
                 )
     except asyncio.CancelledError:
@@ -9296,25 +9783,71 @@ async def _launch_reconstruction_job(
                 or "COLMAP dense PatchMatch stereo requires CUDA/HIP GPU support. Use Apple Silicon RealityKit GPU instead.",
             )
 
+    if "scan_pass" in payload and payload.get("scan_pass") is not None:
+        raw_sp = payload.get("scan_pass")
+        if isinstance(raw_sp, bool) or raw_sp not in (1, 2):
+            raise HTTPException(status_code=400, detail="scan_pass must be 1 or 2")
+        scan_pass = int(raw_sp)
+    else:
+        scan_pass = 2 if data.get("active_scan_pass") == 2 else 1
+
+    fp_existing = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+    if scan_pass == 2:
+        auto_stitch = _parse_strict_bool(payload, "auto_stitch", bool(fp_existing.get("auto_stitch", True)))
+        stitch_merge_mode = payload.get("merge_mode", fp_existing.get("merge_mode") or "auto")
+        if stitch_merge_mode not in _STITCH_MERGE_MODES:
+            raise HTTPException(status_code=400, detail="merge_mode must be one of: auto, poisson, union")
+        sdir_check = _session_dir(session_id)
+        out_check = sdir_check / "output"
+        if out_check.is_symlink() or (out_check / _PASS1_STL_NAME).is_symlink() or (out_check / "calibrated_part_mm.stl").is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid model file path")
+        p1_snap_check = out_check / _PASS1_STL_NAME
+        p1_def_check = out_check / "calibrated_part_mm.stl"
+        if not p1_snap_check.is_file() and not p1_def_check.is_file():
+            raise HTTPException(status_code=400, detail="Build Pass 1 before reconstructing the flipped Pass 2 scan.")
+        if not p1_snap_check.is_file() and p1_def_check.is_file():
+            await asyncio.to_thread(_atomic_copy_regular_file, p1_def_check, p1_snap_check, root_dir=SCANS_DIR)
+        async with hub.session_lock(session_id):
+            data = _load_session(session_id)
+            fp_upd = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+            fp_upd.update(
+                {
+                    "status": "reconstructing",
+                    "pass1_stl": _PASS1_STL_NAME,
+                    "pass1_metrology": fp_upd.get("pass1_metrology") or data.get("metrology"),
+                    "auto_stitch": auto_stitch,
+                    "merge_mode": stitch_merge_mode,
+                    "error": None,
+                }
+            )
+            data["flip_pass"] = fp_upd
+            _sync_flip_pass_counts(data)
+            _save_session(session_id, data)
+    else:
+        auto_stitch = False
+        stitch_merge_mode = "auto"
+
+    pass_frames = _frames_for_pass(data.get("frames") or [], scan_pass)
+
     # Auto-detect whether calibration mat markers and/or motorized rig poses are present.
     # - ArUco rig turntable scans use 2-tier 3D platter+part cylinder masks (preserving 100%
     #   of rotating platter anchors), shadow-only cavity lift, RealityKit `.raw` @ 3600px,
     #   unordered tracking, native Apple EXIF lens model, and Stage-2 ortho ArUco lock.
     # - Bare-platter (no-mat) rig scans keep Vision ANE masking enabled by default.
     frames_with_mat = sum(
-        1 for f in data["frames"]
+        1 for f in pass_frames
         if f.get("analysis", {}).get("pose", {}).get("detected_markers", 0) >= 2
     )
     is_rig_scan = (
         sum(
             1
-            for f in data["frames"]
+            for f in pass_frames
             if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
         )
         >= 6
     )
     distinct_arm_rings: set[int] = set()
-    for f in data["frames"]:
+    for f in pass_frames:
         rp = f.get("rig_pose")
         if isinstance(rp, dict):
             arm_raw = rp.get("arm_deg")
@@ -9408,21 +9941,21 @@ async def _launch_reconstruction_job(
     # frames wrongly rejected by legacy global-only Laplacian scoring OR the overly strict
     # pre-calibration 110.0 `sharpness_edge_p95` threshold.
     selected_frames = [
-        f for f in data["frames"]
+        f for f in pass_frames
         if include_rejected or f.get("analysis", {}).get("verdict") != "reject"
     ]
     rescued_smooth = 0
     rescued_ids: set[str] = set()
-    if not include_rejected and data["frames"]:
-        rejected_total = sum(1 for f in data["frames"] if f.get("analysis", {}).get("verdict") == "reject")
+    if not include_rejected and pass_frames:
+        rejected_total = sum(1 for f in pass_frames if f.get("analysis", {}).get("verdict") == "reject")
         selected_ids = {str(f.get("id")) for f in selected_frames if f.get("id") is not None}
-        for f in data["frames"]:
+        for f in pass_frames:
             an = f.get("analysis") or {}
             if an.get("verdict") != "reject":
                 continue
             q = an.get("quality") or {}
             has_edge = "sharpness_edge_p95" in q and q.get("sharpness_edge_p95") is not None
-            if not has_edge and rejected_total < 0.25 * len(data["frames"]):
+            if not has_edge and rejected_total < 0.25 * len(pass_frames):
                 continue
             if _is_smooth_part_false_reject(f):
                 fid = str(f.get("id")) if f.get("id") is not None else ""
@@ -9538,6 +10071,8 @@ async def _launch_reconstruction_job(
         "detail": detail,
         "sensitivity": sensitivity,
         "ordering": ordering,
+        "scan_pass": scan_pass,
+        "auto_stitch": auto_stitch,
         "object_masking": object_masking,
         "vision_mask": vision_mask,
         "background_blur_mask": background_blur_mask,
@@ -9601,6 +10136,9 @@ async def _launch_reconstruction_job(
             max_polys=max_polys,
             engine_capabilities=engine_caps,
             voxel_size_mm=voxel_size_mm,
+            scan_pass=scan_pass,
+            auto_stitch=auto_stitch,
+            stitch_merge_mode=stitch_merge_mode,
         ),
         on_queued=_on_recon_queued,
         on_start=_on_recon_start,
@@ -10157,14 +10695,18 @@ async def _run_reconstruction_pipeline(
     max_polys: int = 0,
     engine_capabilities: Optional[EngineCapabilities] = None,
     voxel_size_mm: Optional[float] = None,
+    scan_pass: int = 1,
+    auto_stitch: bool = False,
+    stitch_merge_mode: str = "auto",
 ) -> None:
     t_pipeline_start = time.monotonic()
     timings = ReconTimings()
     sdir = _session_dir(session_id)
-    stage_dir = sdir / "recon_input"
-    raw_out = sdir / "recon_raw"
+    is_pass2 = scan_pass == 2
+    stage_dir = sdir / ("recon_input_pass2" if is_pass2 else "recon_input")
+    raw_out = sdir / ("recon_raw_pass2" if is_pass2 else "recon_raw")
     final_out = sdir / "output"
-    staged_out = sdir / f"output_staging_{uuid.uuid4().hex[:8]}"
+    staged_out = sdir / (f"output_staging_pass2_{uuid.uuid4().hex[:8]}" if is_pass2 else f"output_staging_{uuid.uuid4().hex[:8]}")
     job = hub.active_jobs[session_id]
     if job.get("started_at") is None:
         job["started_at"] = time.time()
@@ -10614,7 +11156,7 @@ async def _run_reconstruction_pipeline(
                         p_obj = poses_orig.get(orig_n)
                         if isinstance(p_obj, dict) and p_obj.get("pose_valid"):
                             joint_frame_aruco_poses[st_n] = p_obj
-                    blur_dir = sdir / "recon_input_blurbg"
+                    blur_dir = sdir / ("recon_input_blurbg_pass2" if is_pass2 else "recon_input_blurbg")
                     if not blur_dir.is_symlink():
                         blur_res = await asyncio.to_thread(
                             composite_blurred_exterior_frames,
@@ -10692,7 +11234,7 @@ async def _run_reconstruction_pipeline(
                         if isinstance(p_obj, dict) and p_obj.get("pose_valid"):
                             joint_frame_aruco_poses[st_n] = p_obj
                     if supports_precomp_masks:
-                        raw_masks_dir = sdir / "recon_masks"
+                        raw_masks_dir = sdir / ("recon_masks_pass2" if is_pass2 else "recon_masks")
                         if not raw_masks_dir.is_symlink():
                             mask_res = await asyncio.to_thread(
                                 generate_platter_cylinder_masks,
@@ -11088,6 +11630,127 @@ async def _run_reconstruction_pipeline(
             except ValueError:
                 pass
 
+        if is_pass2:
+            if final_out.is_symlink() or staged_out.is_symlink():
+                raise ValueError("Refusing symlink output directory during Pass 2 commit")
+
+            def _commit_pass2_output() -> None:
+                safe_final = ensure_within_dir(SCANS_DIR, final_out)
+                safe_final.mkdir(parents=True, exist_ok=True)
+                p2_stl_dst = safe_final / _PASS2_STL_NAME
+                p2_rep_dst = safe_final / _PASS2_REPORT_NAME
+                p2_ortho_src = staged_out / "ortho_metrology_debug.png"
+                p2_ortho_dst = safe_final / _PASS2_ORTHO_NAME
+                _atomic_copy_regular_file(
+                    staged_out / "calibrated_part_mm.stl",
+                    p2_stl_dst,
+                    root_dir=SCANS_DIR,
+                )
+                outs = report.get("outputs")
+                if isinstance(outs, dict):
+                    outs["stl"] = str(p2_stl_dst)
+                    outs["obj"] = None
+                    outs["ply"] = None
+                    outs["with_mat_obj"] = None
+                    outs["usdz"] = None
+                    if not p2_ortho_src.is_symlink() and p2_ortho_src.is_file():
+                        _atomic_copy_regular_file(p2_ortho_src, p2_ortho_dst, root_dir=SCANS_DIR)
+                        outs["ortho_debug_png"] = str(p2_ortho_dst)
+                    else:
+                        outs["ortho_debug_png"] = None
+                _atomic_write_json_safe(p2_rep_dst, report, root_dir=SCANS_DIR)
+
+            await asyncio.to_thread(_commit_pass2_output)
+            await asyncio.to_thread(shutil.rmtree, staged_out, True)
+
+            async with hub.session_lock(session_id):
+                data = _load_session(session_id)
+                fp = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+                fp.update(
+                    {
+                        "status": "stitching" if auto_stitch else "ready_to_stitch",
+                        "pass2_stl": _PASS2_STL_NAME,
+                        "pass2_metrology": report,
+                        "error": None,
+                    }
+                )
+                data["flip_pass"] = fp
+                _sync_flip_pass_counts(data)
+                data["reconstruction"] = job
+                _save_session(session_id, data)
+
+            if auto_stitch:
+                job["stage"] = "stitching"
+                job["engine_stage"] = "stitching"
+                _set_progress(0.93)
+                job["log"].append(
+                    f"Pass 2 complete ({report['dimensions_mm']['x']} × {report['dimensions_mm']['y']} × "
+                    f"{report['dimensions_mm']['z']} mm) — stitching Side 1 + Side 2 into 360° mesh..."
+                )
+                await push_job()
+                try:
+                    st_report = await _execute_same_project_stitch_unlocked(
+                        session_id,
+                        merge_mode=stitch_merge_mode,
+                        flip_pass_b=True,
+                        allow_scale=None,
+                    )
+                    job["dual_pass_stitch"] = st_report
+                    job["status"] = "completed"
+                    job["stage"] = "done"
+                    job["engine_stage"] = "done"
+                    job["eta_seconds"] = 0.0
+                    _update_elapsed()
+                    _set_progress(1.0)
+                    job["log"].append(
+                        f"360° stitch complete! ICP RMS ±{st_report.get('icp_rms_mm')} mm ({st_report.get('merge_method')})."
+                    )
+                except Exception as st_exc:
+                    st_err = str(st_exc)[:400]
+                    async with hub.session_lock(session_id):
+                        data = _load_session(session_id)
+                        fp = data.get("flip_pass") if isinstance(data.get("flip_pass"), dict) else {}
+                        fp["status"] = "failed"
+                        fp["error"] = st_err
+                        data["flip_pass"] = fp
+                        _save_session(session_id, data)
+                    job["status"] = "completed"
+                    job["stage"] = "done"
+                    job["engine_stage"] = "done"
+                    job["eta_seconds"] = 0.0
+                    _update_elapsed()
+                    _set_progress(1.0)
+                    job["log"].append(
+                        f"Pass 2 model saved ({_PASS2_STL_NAME}), but auto-stitch failed: {st_err}. Retry stitching from the Side 2 bar."
+                    )
+            else:
+                job["status"] = "completed"
+                job["stage"] = "done"
+                job["engine_stage"] = "done"
+                job["eta_seconds"] = 0.0
+                _update_elapsed()
+                _set_progress(1.0)
+                job["log"].append(
+                    f"Pass 2 flipped model ready ({report['dimensions_mm']['x']} × {report['dimensions_mm']['y']} × "
+                    f"{report['dimensions_mm']['z']} mm). Ready to stitch!"
+                )
+
+            async with hub.session_lock(session_id):
+                data = _load_session(session_id)
+                data["reconstruction"] = job
+                _save_session(session_id, data)
+            await hub.broadcast(
+                session_id,
+                {
+                    "type": "reconstruction_complete",
+                    "job": job,
+                    "metrology": data.get("metrology"),
+                    "pass2_metrology": report,
+                    "dual_pass_stitch": job.get("dual_pass_stitch"),
+                },
+            )
+            return
+
         # Atomically promote staged_out -> final_out ONLY now that reconstruction & metrology succeeded (H4)
         def _commit_staged_output() -> None:
             old_backup = sdir / f"output_prev_{uuid.uuid4().hex[:8]}"
@@ -11116,6 +11779,8 @@ async def _run_reconstruction_pipeline(
             data = _load_session(session_id)
             for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild"):
                 data.pop(stale_key, None)
+            data.pop("flip_pass", None)
+            data["active_scan_pass"] = 1
             data["metrology"] = report
             job["status"] = "completed"
             job["stage"] = "done"
@@ -11195,6 +11860,11 @@ async def _run_reconstruction_pipeline(
         try:
             async with hub.session_lock(session_id):
                 data = _load_session(session_id)
+                if is_pass2 and isinstance(data.get("flip_pass"), dict):
+                    p2_frames = _frames_for_pass(data.get("frames") or [], 2)
+                    data["flip_pass"]["status"] = "capturing" if p2_frames else "ready_to_capture"
+                    data["flip_pass"]["error"] = None
+                    _sync_flip_pass_counts(data)
                 data["reconstruction"] = job
                 _save_session(session_id, data)
         except Exception:
@@ -11223,6 +11893,15 @@ async def _run_reconstruction_pipeline(
             async with hub.session_lock(session_id):
                 data = _load_session(session_id)
                 part_name = str(data.get("name") or session_id)
+                if is_pass2 and isinstance(data.get("flip_pass"), dict):
+                    if job.get("cancelled"):
+                        p2_frames = _frames_for_pass(data.get("frames") or [], 2)
+                        data["flip_pass"]["status"] = "capturing" if p2_frames else "ready_to_capture"
+                        data["flip_pass"]["error"] = None
+                    else:
+                        data["flip_pass"]["status"] = "failed"
+                        data["flip_pass"]["error"] = str(exc)[:400]
+                    _sync_flip_pass_counts(data)
                 data["reconstruction"] = job
                 _save_session(session_id, data)
         except Exception:

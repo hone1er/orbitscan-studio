@@ -2443,6 +2443,18 @@ def calibrate_and_export_mesh(
     vol_cm3 = round(abs(float(part_mesh.volume)) / 1000.0, 3) if part_mesh.is_watertight else None
     area_cm2 = round(float(part_mesh.area) / 100.0, 2)
 
+    flip_recommendation: Optional[Dict[str, Any]] = None
+    try:
+        from backend.flip_advisory import assess_flip_recommendation
+
+        flip_recommendation = assess_flip_recommendation(
+            part_mesh,
+            closure_info=closure_info,
+            platter_crop_diag=platter_crop_diag,
+        )
+    except Exception:
+        flip_recommendation = None
+
     report = {
         "calibrated": calibrated,
         "calibration_warning": calibration_warning,
@@ -2457,6 +2469,7 @@ def calibrate_and_export_mesh(
         "pose_direct_calibration": pose_direct_meta,
         "platter_crop": platter_crop_diag,
         "closure": closure_info,
+        "flip_recommendation": flip_recommendation,
         "handheld_extraction": handheld_diag,
         "depth_source": norm_depth_source,
         "photometric_stereo": ps_meta_clean,

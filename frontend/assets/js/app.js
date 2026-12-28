@@ -113,7 +113,11 @@ import {
   resolveCaptureProfileUiState,
 } from "./rig_panel.js";
 
-import { createDualPassFlowController } from "./dual_pass_flow.js";
+import {
+  createDualPassFlowController,
+  shouldShowFlipRecommendation,
+  formatFlipPassBannerState,
+} from "./dual_pass_flow.js";
 import { createBenchWizardController } from "./bench_wizard.js";
 import { createGuidesHubController } from "./guides_hub.js";
 import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal_wizard.js";
@@ -2876,6 +2880,10 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
 
       const cov = s.coverage || {};
       const frames = s.frames || [];
+      const activePassNum = Number(s.active_scan_pass || 1) === 2 ? 2 : 1;
+      const pass1Frames = frames.filter(f => Number(f?.scan_pass || 1) !== 2);
+      const pass2Frames = frames.filter(f => Number(f?.scan_pass || 1) === 2);
+      const visibleFrames = activePassNum === 2 ? pass2Frames : pass1Frames;
       const totalMarkers = s.mat_preset === "xl_450" ? 24 : 20;
       const hasModel = Boolean(
         s.has_model
@@ -2885,10 +2893,12 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         || s.reconstruction?.status === "completed"
       );
       const hasRebuiltCad = Boolean(acceptedCad(s));
-      document.getElementById("statShots").textContent = String(frames.length);
+      document.getElementById("statShots").textContent = String(visibleFrames.length);
       document.getElementById("scanShotPill").textContent = hasRebuiltCad
         ? "CAD ✓"
-        : (frames.length === 0 && hasModel ? "STL ✓" : `${frames.length} shot${frames.length === 1 ? "" : "s"}`);
+        : (activePassNum === 2
+          ? `Side 2 · ${pass2Frames.length} shot${pass2Frames.length === 1 ? "" : "s"}`
+          : (frames.length === 0 && hasModel ? "STL ✓" : `${pass1Frames.length} shot${pass1Frames.length === 1 ? "" : "s"}`));
 
       const nextBar = document.getElementById("scanNextStepBar");
       if (nextBar) {
@@ -2916,9 +2926,11 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       document.getElementById("statDistance").textContent = cov.mean_distance_mm != null ? `${cov.mean_distance_mm} mm` : "-- mm";
       document.getElementById("statArUco").textContent = cov.mean_markers_locked != null ? `${cov.mean_markers_locked} / ${totalMarkers}` : `-- / ${totalMarkers}`;
 
-      const usable = frames.filter(f => f.analysis?.verdict !== "reject").length;
-      const rejected = frames.length - usable;
-      document.getElementById("frameSummary").textContent = `${usable} / ${frames.length} usable`;
+      const usable = visibleFrames.filter(f => f.analysis?.verdict !== "reject").length;
+      const rejected = visibleFrames.length - usable;
+      document.getElementById("frameSummary").textContent = activePassNum === 2
+        ? `Side 2: ${usable} / ${visibleFrames.length} usable (Side 1: ${pass1Frames.length} saved)`
+        : `${usable} / ${visibleFrames.length} usable`;
       const btnClean = document.getElementById("btnCleanBlurry");
       btnClean.style.display = rejected > 0 ? "inline-block" : "none";
       btnClean.textContent = `Clean ${rejected} Blurry`;
@@ -2938,24 +2950,30 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         });
       }
 
-      if (frames.length === 0) {
-        if (filmstrip.dataset.sessionId !== s.id || !filmstrip.querySelector(".filmstrip-empty")) {
+      if (visibleFrames.length === 0) {
+        if (filmstrip.dataset.sessionId !== s.id || filmstrip.dataset.activePass !== String(activePassNum) || !filmstrip.querySelector(".filmstrip-empty")) {
+          const emptyMsg = activePassNum === 2
+            ? "Flip the part upside down, then start Auto-Scan or capture Side 2 photos inside this project."
+            : "Scan the QR code with your iPhone, start an ESP32 Auto-Scan, or drag & drop 48MP HEIC/JPG photos right here.";
+          const emptyTitle = activePassNum === 2 ? "No Side 2 photos captured yet" : "No photos captured yet";
           filmstrip.innerHTML = `<div class="filmstrip-empty">
-            <div style="font-weight:700;color:var(--text);margin-bottom:4px;">No photos captured yet</div>
-            <div style="font-size:11.5px;">Scan the QR code with your iPhone, start an ESP32 Auto-Scan, or drag &amp; drop 48MP HEIC/JPG photos right here.</div>
+            <div style="font-weight:700;color:var(--text);margin-bottom:4px;">${emptyTitle}</div>
+            <div style="font-size:11.5px;">${emptyMsg}</div>
           </div>`;
         }
         filmstrip.dataset.sessionId = s.id;
+        filmstrip.dataset.activePass = String(activePassNum);
       } else {
-        if (filmstrip.dataset.sessionId !== s.id || filmstrip.querySelector(".filmstrip-empty")) {
+        if (filmstrip.dataset.sessionId !== s.id || filmstrip.dataset.activePass !== String(activePassNum) || filmstrip.querySelector(".filmstrip-empty")) {
           filmstrip.innerHTML = "";
           filmstrip.dataset.sessionId = s.id;
+          filmstrip.dataset.activePass = String(activePassNum);
         }
         const existingCards = new Map();
         filmstrip.querySelectorAll(".frame-card[data-frame-id]").forEach(el => {
           existingCards.set(el.dataset.frameId, el);
         });
-        const orderedFrames = [...frames].reverse();
+        const orderedFrames = [...visibleFrames].reverse();
         const wantedIds = new Set(orderedFrames.map(f => String(f.id)));
         existingCards.forEach((el, id) => {
           if (!wantedIds.has(id)) el.remove();
@@ -3040,7 +3058,142 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         syncCadViewportFromSession(s, switchedSession);
       }
       renderProTools(s);
+      renderFlipWorkflowUI(s);
       if (typeof syncCadContinuationBar === "function") syncCadContinuationBar(s);
+    }
+
+    let dismissedFlipRecKey = null;
+
+    function renderFlipWorkflowUI(s) {
+      const recBanner = document.getElementById("flipRecommendBanner");
+      const activeBanner = document.getElementById("flipPassActiveBanner");
+      const metFlipBtn = document.getElementById("btnMetrologyFlipScan");
+      const stepFlipBtn = document.getElementById("btnSameProjectFlipScan");
+      if (!s) {
+        if (recBanner) recBanner.hidden = true;
+        if (activeBanner) activeBanner.hidden = true;
+        if (metFlipBtn) metFlipBtn.hidden = true;
+        if (stepFlipBtn) stepFlipBtn.disabled = true;
+        return;
+      }
+
+      const hasPass1Stl = Boolean(s.metrology?.outputs?.stl || s.metrology?.dimensions_mm);
+      const passState = formatFlipPassBannerState(s);
+      if (metFlipBtn) {
+        metFlipBtn.hidden = !(hasPass1Stl && !s.dual_pass_stitch && !passState.visible);
+      }
+      if (stepFlipBtn) {
+        stepFlipBtn.disabled = !hasPass1Stl;
+      }
+
+      if (recBanner) {
+        const adv = shouldShowFlipRecommendation(s, { dismissedKey: dismissedFlipRecKey });
+        recBanner.hidden = !adv.show;
+        if (adv.show && adv.rec) {
+          recBanner.dataset.recKey = adv.key;
+          const badge = document.getElementById("flipRecBadge");
+          const headline = document.getElementById("flipRecHeadline");
+          const summary = document.getElementById("flipRecSummary");
+          const reasonsRow = document.getElementById("flipRecReasons");
+          const orient = document.getElementById("flipRecOrient");
+          if (badge) {
+            const strong = adv.rec.severity === "strong";
+            badge.className = `badge ${strong ? "b-fail" : "b-warn"}`;
+            badge.textContent = strong ? "Flip Strongly Recommended" : "Flip Recommended";
+          }
+          if (headline) headline.textContent = adv.rec.headline || "Flip & rescan recommended";
+          if (summary) summary.textContent = adv.rec.summary || "";
+          if (reasonsRow) {
+            const pills = (Array.isArray(adv.rec.reasons) ? adv.rec.reasons : []).map(r => {
+              const span = document.createElement("span");
+              span.className = "badge b-muted";
+              span.textContent = String(r?.label || r?.code || "");
+              if (r?.detail) span.title = String(r.detail);
+              return span;
+            });
+            reasonsRow.replaceChildren(...pills);
+          }
+          if (orient) {
+            orient.textContent = adv.rec.suggested_orientation ? `Suggested flip: ${adv.rec.suggested_orientation}` : "";
+          }
+        }
+      }
+
+      if (activeBanner) {
+        activeBanner.hidden = !passState.visible;
+        if (passState.visible) {
+          const stBadge = document.getElementById("flipPassStatusBadge");
+          const stHeadline = document.getElementById("flipPassHeadline");
+          const stCounts = document.getElementById("flipPassCounts");
+          const stDetail = document.getElementById("flipPassDetail");
+          const stErr = document.getElementById("flipPassError");
+          const btnAuto = document.getElementById("btnFlipPassAutoScan");
+          const btnBuild = document.getElementById("btnFlipPassBuildStitch");
+          const btnStitch = document.getElementById("btnFlipPassStitchNow");
+          const btnRescan = document.getElementById("btnFlipPassRescan");
+          const chkAuto = document.getElementById("chkFlipAutoStitch");
+          const selMerge = document.getElementById("flipPassMergeMode");
+          const btnCancel = document.getElementById("btnFlipPassCancel");
+          const btnDiscard = document.getElementById("btnFlipPassDiscard");
+          const busy = passState.status === "reconstructing" || passState.status === "stitching";
+          if (stBadge) {
+            const clsMap = {
+              ready_to_capture: "b-a",
+              capturing: "b-a",
+              reconstructing: "b-v",
+              stitching: "b-v",
+              ready_to_stitch: "b-pass",
+              failed: "b-fail",
+              paused: "b-warn",
+            };
+            const labelMap = {
+              ready_to_capture: "Side 2 Ready",
+              capturing: "Capturing Side 2",
+              reconstructing: "Building Side 2",
+              stitching: "Stitching 360°",
+              ready_to_stitch: "Ready to Stitch",
+              failed: "Needs Retry",
+              paused: "Side 2 Paused",
+            };
+            stBadge.className = `badge ${clsMap[passState.status] || "b-a"}`;
+            stBadge.textContent = labelMap[passState.status] || "Side 2 Active";
+          }
+          if (stHeadline) stHeadline.textContent = passState.headline;
+          if (stCounts) stCounts.textContent = `Side 1: ${passState.pass1Count} · Side 2: ${passState.pass2Count} (${passState.pass2Usable} usable)`;
+          if (stDetail) stDetail.textContent = passState.detail;
+          if (stErr) {
+            const errTxt = passState.status === "failed" ? String(s.flip_pass?.error || "") : "";
+            stErr.textContent = errTxt;
+            stErr.hidden = !errTxt;
+          }
+          if (btnAuto) btnAuto.disabled = busy;
+          if (btnBuild) {
+            btnBuild.disabled = !passState.canBuildPass2;
+            btnBuild.textContent = (chkAuto?.checked ?? s.flip_pass?.auto_stitch ?? true)
+              ? "🧩 Build & Stitch Side 2"
+              : "🧩 Build Side 2 Model";
+          }
+          if (btnStitch) {
+            btnStitch.hidden = !passState.canStitchNow;
+            btnStitch.disabled = busy;
+          }
+          if (btnRescan) {
+            btnRescan.hidden = !(passState.pass2Count > 0 || s.flip_pass?.pass2_stl);
+            btnRescan.disabled = busy;
+          }
+          if (chkAuto && s.flip_pass && typeof s.flip_pass.auto_stitch === "boolean" && !chkAuto.dataset.userEdited) {
+            chkAuto.checked = s.flip_pass.auto_stitch;
+          }
+          if (selMerge && s.flip_pass?.merge_mode && !selMerge.dataset.userEdited) {
+            selMerge.value = s.flip_pass.merge_mode;
+          }
+          if (btnCancel) {
+            btnCancel.hidden = Number(s.active_scan_pass || 1) !== 2;
+            btnCancel.disabled = busy;
+          }
+          if (btnDiscard) btnDiscard.disabled = busy;
+        }
+      }
     }
 
 
@@ -3388,6 +3541,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
       showScanModel(scan, { force: forceViewerReload, keepView, crossFadeMs });
       syncCadViewportFromSession(currentSession, forceViewerReload);
+      if (currentSession) renderFlipWorkflowUI(currentSession);
     }
 
     let rigArmMode = (localStorage.getItem("orbitscan_rig_arm_mode") === "manual") ? "manual" : "auto";
@@ -4049,10 +4203,18 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
             frames_integrated: currentSession?.frames?.length ?? null,
             metrology: msg.metrology || currentSession?.metrology || null,
           });
-          if (msg.metrology && currentSession?.id === sid) {
+          if (msg.metrology && currentSession?.id === sid && !msg.dual_pass_stitch?.same_project) {
             showNewMetrology(msg.metrology, { crossFadeMs: 220, keepView: true });
           }
-          notifyReconOutcome("complete", msg.job, msg.metrology, sid);
+          if (msg.dual_pass_stitch?.same_project && currentSession?.id === sid) {
+            const rmsTxt = msg.dual_pass_stitch.icp_rms_mm != null ? ` (±${msg.dual_pass_stitch.icp_rms_mm} mm RMS)` : "";
+            showToast("360° Flip Stitch Complete!", `Side 1 + Side 2 merged${rmsTxt}.`, "ok");
+            await refreshProject();
+            const stUrl = msg.dual_pass_stitch.download_url || `/api/sessions/${encodeURIComponent(sid)}/artifacts/stitched_full_360_mm.stl`;
+            loadSTLIntoViewer(stUrl);
+          } else {
+            notifyReconOutcome("complete", msg.job, msg.metrology, sid);
+          }
         } else if (msg.type === "cad_job_updated") {
           handleCadJobUpdatedEvent(msg, {
             currentSessionId: currentSession?.id || sid,
@@ -5386,6 +5548,168 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (!currentSession) return;
       loadSTLIntoViewer(`/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/stitched_full_360_mm.stl`);
     });
+
+    async function startSameProjectFlipPass({ resetPass2 = false } = {}) {
+      if (!currentSession?.id) return;
+      const autoStitch = document.getElementById("chkFlipAutoStitch")?.checked ?? true;
+      const mergeMode = document.getElementById("flipPassMergeMode")?.value || "auto";
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/flip-pass/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          auto_stitch: Boolean(autoStitch),
+          merge_mode: mergeMode,
+          reset_pass2: Boolean(resetPass2),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Could not start Side 2", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+        return;
+      }
+      const data = await res.json();
+      if (data?.session) {
+        renderSession(data.session);
+      } else {
+        await refreshProject();
+      }
+      document.getElementById("flipPassActiveBanner")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      showToast(
+        resetPass2 ? "Side 2 reset — ready to rescan" : "Side 2 ready in this project",
+        "Flip the part upside down on the mat, then capture Side 2 photos.",
+        "ok",
+      );
+    }
+
+    document.getElementById("btnStartFlipFromBanner")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Starting Side 2…", () => startSameProjectFlipPass({ resetPass2: false }))
+    );
+    document.getElementById("btnDismissFlipBanner")?.addEventListener("click", () => {
+      const recBanner = document.getElementById("flipRecommendBanner");
+      dismissedFlipRecKey = recBanner?.dataset?.recKey || null;
+      if (recBanner) recBanner.hidden = true;
+    });
+    document.getElementById("btnMetrologyFlipScan")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Starting Side 2…", () => startSameProjectFlipPass({ resetPass2: false }))
+    );
+    document.getElementById("btnSameProjectFlipScan")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Starting Side 2…", () => startSameProjectFlipPass({ resetPass2: false }))
+    );
+    document.getElementById("btnFlipPassRescan")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Resetting Side 2…", () => startSameProjectFlipPass({ resetPass2: true }))
+    );
+    document.getElementById("btnFlipPassAutoScan")?.addEventListener("click", async () => {
+      if (!currentSession?.id) return;
+      await startAutoScan(false);
+    });
+    document.getElementById("btnFlipPassBuildStitch")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Starting Side 2…", async () => {
+        if (!currentSession?.id) return;
+        const autoStitch = document.getElementById("chkFlipAutoStitch")?.checked ?? true;
+        const mergeMode = document.getElementById("flipPassMergeMode")?.value || "auto";
+        const detail = document.getElementById("reconDetail")?.value || "full";
+        const cpuMode = document.getElementById("reconCpuMode")?.value || "balanced";
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            engine: document.getElementById("reconEngine")?.value || "auto",
+            detail,
+            cpu_mode: cpuMode,
+            z_crop_mm: Number(document.getElementById("zCropMm")?.value) || 0.45,
+            use_lens_undistort: Boolean(document.getElementById("chkLensUndistort")?.checked),
+            scan_pass: 2,
+            auto_stitch: Boolean(autoStitch),
+            merge_mode: mergeMode,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Side 2 build failed to start", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+          return;
+        }
+        renderJob(await res.json());
+        await refreshProject();
+        showToast(
+          autoStitch ? "Building & stitching Side 2…" : "Building Side 2 model…",
+          "Side 1 remains safely saved while Side 2 builds.",
+          "info",
+        );
+      })
+    );
+    document.getElementById("btnFlipPassStitchNow")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Stitching 360°…", async () => {
+        if (!currentSession?.id) return;
+        const mergeMode = document.getElementById("flipPassMergeMode")?.value || "auto";
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/flip-pass/stitch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ merge_mode: mergeMode, flip_pass_b: true }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("360° stitch failed", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+          return;
+        }
+        const out = await res.json();
+        await refreshProject();
+        const url = out.download_url || `/api/sessions/${encodeURIComponent(currentSession.id)}/artifacts/stitched_full_360_mm.stl`;
+        loadSTLIntoViewer(url);
+        const rmsTxt = out.icp_rms_mm != null ? ` (±${out.icp_rms_mm} mm RMS)` : "";
+        showToast("360° Flip Stitch Complete!", `Side 1 + Side 2 merged${rmsTxt}.`, "ok");
+      })
+    );
+    document.getElementById("btnFlipPassCancel")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Returning…", async () => {
+        if (!currentSession?.id) return;
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/flip-pass/cancel`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ discard_pass2_frames: false }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not return to Side 1", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+          return;
+        }
+        const data = await res.json();
+        if (data?.session) renderSession(data.session);
+        else await refreshProject();
+      })
+    );
+    document.getElementById("chkFlipAutoStitch")?.addEventListener("change", (e) => {
+      e.currentTarget.dataset.userEdited = "1";
+      const btnBuild = document.getElementById("btnFlipPassBuildStitch");
+      if (btnBuild) {
+        btnBuild.textContent = e.currentTarget.checked
+          ? "🧩 Build & Stitch Side 2"
+          : "🧩 Build Side 2 Model";
+      }
+    });
+    document.getElementById("flipPassMergeMode")?.addEventListener("change", (e) => {
+      e.currentTarget.dataset.userEdited = "1";
+    });
+    document.getElementById("btnFlipPassDiscard")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Discarding…", async () => {
+        if (!currentSession?.id) return;
+        const confirmed = window.confirm("Discard all Side 2 photos and the Side 2 mesh? Side 1 stays untouched.");
+        if (!confirmed) return;
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/flip-pass/cancel`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ discard_pass2_frames: true }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not discard Side 2", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+          return;
+        }
+        const data = await res.json();
+        if (data?.session) renderSession(data.session);
+        else await refreshProject();
+        showToast("Side 2 discarded", "Side 1 scan and model remain intact.", "ok");
+      })
+    );
 
     // -----------------------------------------------------------------------
     // TAB 2: OPEN-SOURCE EXTENSIONS & POST-EXPORT PIPELINES

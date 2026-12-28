@@ -8,6 +8,8 @@ import {
   buildDualPassRequest,
   classifyStitchAlignment,
   formatPass1Summary,
+  shouldShowFlipRecommendation,
+  formatFlipPassBannerState,
 } from "../../frontend/assets/js/dual_pass_flow.js";
 
 import {
@@ -214,6 +216,66 @@ describe("dual_pass_flow.js", () => {
     );
     assert.equal(formatPass1Summary({ frame_count: 1 }), "1 photo");
     assert.equal(formatPass1Summary({ dimensions_mm: [40, 30, 20] }), "Imported mesh · 40 × 30 × 20 mm");
+  });
+
+  it("shouldShowFlipRecommendation gates on recommended, unstitched, Pass 1, and dismissal", () => {
+    const baseSession = {
+      id: "s1",
+      active_scan_pass: 1,
+      metrology: {
+        triangle_count: 1000,
+        flip_recommendation: {
+          recommended: true,
+          severity: "strong",
+          score: 0.85,
+          headline: "Flip & rescan strongly recommended",
+        },
+      },
+    };
+    const shown = shouldShowFlipRecommendation(baseSession);
+    assert.equal(shown.show, true);
+    assert.ok(shown.key.includes("s1:strong:0.85:1000"));
+    assert.equal(shouldShowFlipRecommendation(baseSession, { dismissedKey: shown.key }).show, false);
+    assert.equal(shouldShowFlipRecommendation({ ...baseSession, active_scan_pass: 2 }).show, false);
+    assert.equal(shouldShowFlipRecommendation({ ...baseSession, dual_pass_stitch: { icp_rms_mm: 0.4 } }).show, false);
+    assert.equal(
+      shouldShowFlipRecommendation({
+        ...baseSession,
+        metrology: { flip_recommendation: { recommended: false, severity: "none" } },
+      }).show,
+      false
+    );
+  });
+
+  it("formatFlipPassBannerState computes Pass 1 / Pass 2 counts and action readiness", () => {
+    assert.equal(formatFlipPassBannerState(null).visible, false);
+    assert.equal(formatFlipPassBannerState({ id: "s1", active_scan_pass: 1 }).visible, false);
+
+    const capturing = formatFlipPassBannerState({
+      id: "s1",
+      active_scan_pass: 2,
+      flip_pass: { status: "capturing", auto_stitch: true },
+      frames: [
+        { scan_pass: 1, analysis: { verdict: "pass" } },
+        ...Array.from({ length: 6 }, () => ({ scan_pass: 2, analysis: { verdict: "pass" } })),
+        { scan_pass: 2, analysis: { verdict: "reject" } },
+      ],
+    });
+    assert.equal(capturing.visible, true);
+    assert.equal(capturing.pass1Count, 1);
+    assert.equal(capturing.pass2Count, 7);
+    assert.equal(capturing.pass2Usable, 6);
+    assert.equal(capturing.canBuildPass2, true);
+    assert.equal(capturing.canStitchNow, false);
+
+    const ready = formatFlipPassBannerState({
+      id: "s1",
+      active_scan_pass: 1,
+      flip_pass: { status: "ready_to_stitch", pass2_stl: "pass2_calibrated_part_mm.stl", pass1_frame_count: 24, pass2_frame_count: 18, pass2_usable_count: 18 },
+    });
+    assert.equal(ready.visible, true);
+    assert.equal(ready.canStitchNow, true);
+    assert.match(ready.headline, /Ready to Stitch/i);
   });
 });
 
