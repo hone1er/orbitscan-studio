@@ -1050,7 +1050,12 @@ _ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
             "type": "object",
             "properties": {
                 "turntable_deg": {"type": "number", "description": "Optional explicit turntable angle in degrees."},
-                "arm_deg": {"type": "number", "description": "Optional explicit arm elevation angle in degrees."},
+                "arm_deg": {
+                    "type": "number",
+                    "minimum": 15.0,
+                    "maximum": 65.0,
+                    "description": "Optional explicit arm elevation angle in degrees (15..65).",
+                },
                 "target_xyz_mm": {
                     "type": "array",
                     "items": {"type": "number"},
@@ -1062,13 +1067,29 @@ _ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
                     "description": "Optional outward surface normal [nx, ny, nz] at target.",
                 },
                 "feature_span_mm": {"type": "number", "description": "Optional feature span in mm."},
-                "zoom_factor": {"type": "number", "description": "Optical/digital zoom factor (default 1.0)."},
-                "torch": {"type": "boolean", "description": "Enable camera torch for dark recesses."},
-                "led_mask": {"type": "integer", "description": "Optional photometric LED bitmask (0..255)."},
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Optional zoom factor (0.5..4.0; omit to use server-computed framing zoom).",
+                },
+                "torch": {
+                    "type": "boolean",
+                    "description": "Optional camera torch override (omit to use server torch_recommended).",
+                },
+                "led_mask": {
+                    "type": "integer",
+                    "enum": [0, 1, 2, 4, 8],
+                    "description": "Optional one-hot photometric LED bitmask (0, 1, 2, 4, or 8).",
+                },
                 "focus_mode": {"type": "string", "description": "Camera focus mode (default 'auto')."},
                 "focus_position": {"type": "number", "description": "Optional manual lens focus position (0..1)."},
-                "ev_bias": {"type": "number", "description": "Exposure compensation bias (-4..4)."},
-                "purpose": {"type": "string", "description": "Short capture purpose label (default 'cad_inspect')."},
+                "ev_bias": {
+                    "type": "number",
+                    "minimum": -2.0,
+                    "maximum": 2.0,
+                    "description": "Exposure compensation bias (-2..2).",
+                },
             },
             "required": [],
         },
@@ -1086,8 +1107,18 @@ _ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
                 "photo_path": {"type": "string", "description": "Close-up photo path inside work_dir."},
                 "out_png_path": {"type": "string", "description": "Output overlay PNG path inside work_dir."},
                 "turntable_deg": {"type": "number", "description": "Optional turntable angle in degrees."},
-                "arm_deg": {"type": "number", "description": "Optional arm angle in degrees."},
-                "zoom_factor": {"type": "number", "description": "Camera zoom factor (default 1.0)."},
+                "arm_deg": {
+                    "type": "number",
+                    "minimum": 15.0,
+                    "maximum": 65.0,
+                    "description": "Optional arm angle in degrees (15..65).",
+                },
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Camera zoom factor (0.5..4.0, default 1.0).",
+                },
                 "rig_calibration_path": {"type": "string", "description": "Optional rig calibration JSON path inside work_dir."},
                 "canonical_transform_path": {"type": "string", "description": "Optional 4x4 transform JSON path inside work_dir."},
             },
@@ -1542,7 +1573,9 @@ def build_direct_cad_tool_bundle(
             if name == "capture_active_closeup" and pinned_av_session_id is not None:
                 from backend import mcp_mesh_tools
 
-                # Strictly pin session_id to server-provided active_vision_session_id (ignore any LLM arg)
+                # Strictly pin session_id AND purpose='cad_inspect' (ignore any LLM arg so the CAD loop
+                # cannot pass 'mesh_nbv' to mutate scans/{sid}/frames/ or double its shot cap).
+                # Forward zoom_factor and torch untouched so None lets AV-2 apply AV-1 framing/torch defaults.
                 res = mcp_mesh_tools.capture_active_closeup(
                     pinned_av_session_id,
                     turntable_deg=args.get("turntable_deg"),
@@ -1550,13 +1583,13 @@ def build_direct_cad_tool_bundle(
                     target_xyz_mm=args.get("target_xyz_mm"),
                     normal_xyz=args.get("normal_xyz"),
                     feature_span_mm=args.get("feature_span_mm"),
-                    zoom_factor=1.0 if args.get("zoom_factor") is None else args["zoom_factor"],
-                    torch=False if args.get("torch") is None else args["torch"],
+                    zoom_factor=args.get("zoom_factor"),
+                    torch=args.get("torch"),
                     led_mask=0 if args.get("led_mask") is None else args["led_mask"],
                     focus_mode="auto" if args.get("focus_mode") is None else args["focus_mode"],
                     focus_position=args.get("focus_position"),
                     ev_bias=0.0 if args.get("ev_bias") is None else args["ev_bias"],
-                    purpose="cad_inspect" if args.get("purpose") is None else args["purpose"],
+                    purpose="cad_inspect",
                 )
                 capped, _ = _cap_tool_result(res)
                 return capped

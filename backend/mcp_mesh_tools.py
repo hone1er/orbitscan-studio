@@ -2880,6 +2880,15 @@ def active_vision_status(session_id: str) -> Dict[str, Any]:
     return _active_vision_http_request("GET", f"/api/sessions/{sid}/active-vision/status")
 
 
+_ACTIVE_VISION_ALLOWED_LED_MASKS = frozenset({0, 1, 2, 4, 8})
+
+
+def _require_one_hot_led_mask(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value not in _ACTIVE_VISION_ALLOWED_LED_MASKS:
+        raise ValueError("led_mask must be one-hot in {0, 1, 2, 4, 8}")
+    return value
+
+
 def plan_nbv_views(
     session_id: str,
     max_views: int = 12,
@@ -2890,13 +2899,13 @@ def plan_nbv_views(
     """Plan Next-Best-View (NBV) infill capture poses for under-observed regions of a scanned session."""
     sid = _validate_active_vision_session_id(session_id)
     payload: Dict[str, Any] = {
-        "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=64),
-        "min_views_threshold": _require_int_in_range(min_views_threshold, "min_views_threshold", min_val=1, max_val=32),
+        "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=24),
+        "min_views_threshold": _require_int_in_range(min_views_threshold, "min_views_threshold", min_val=1, max_val=20),
         "prefer_closeup_zoom": _require_finite_float(
-            prefer_closeup_zoom, "prefer_closeup_zoom", min_val=0.5, max_val=15.0
+            prefer_closeup_zoom, "prefer_closeup_zoom", min_val=0.5, max_val=4.0
         ),
         "enable_torch_below_deg": _require_finite_float(
-            enable_torch_below_deg, "enable_torch_below_deg", min_val=-90.0, max_val=90.0
+            enable_torch_below_deg, "enable_torch_below_deg", min_val=0.0, max_val=90.0
         ),
     }
     return _active_vision_http_request("POST", f"/api/sessions/{sid}/active-vision/plan-nbv", payload=payload)
@@ -2909,8 +2918,8 @@ def capture_active_closeup(
     target_xyz_mm: Optional[List[float]] = None,
     normal_xyz: Optional[List[float]] = None,
     feature_span_mm: Optional[float] = None,
-    zoom_factor: float = 1.0,
-    torch: bool = False,
+    zoom_factor: Optional[float] = None,
+    torch: Optional[bool] = None,
     led_mask: int = 0,
     focus_mode: str = "auto",
     focus_position: Optional[float] = None,
@@ -2919,25 +2928,27 @@ def capture_active_closeup(
 ) -> Dict[str, Any]:
     """Capture a targeted close-up photo from the armed Active Vision rig for CAD inspection."""
     sid = _validate_active_vision_session_id(session_id)
-    if not isinstance(torch, bool):
-        raise ValueError("torch must be a boolean")
     clean_focus = str(focus_mode or "auto").strip()
     if not clean_focus or len(clean_focus) > 32:
         raise ValueError("focus_mode must be a non-empty string (<= 32 chars)")
     clean_purpose = str(purpose or "cad_inspect").strip()[:64] or "cad_inspect"
 
     payload: Dict[str, Any] = {
-        "zoom_factor": _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=15.0),
-        "torch": torch,
-        "led_mask": _require_int_in_range(led_mask, "led_mask", min_val=0, max_val=255),
+        "led_mask": _require_one_hot_led_mask(led_mask),
         "focus_mode": clean_focus,
-        "ev_bias": _require_finite_float(ev_bias, "ev_bias", min_val=-4.0, max_val=4.0),
+        "ev_bias": _require_finite_float(ev_bias, "ev_bias", min_val=-2.0, max_val=2.0),
         "purpose": clean_purpose,
     }
+    if zoom_factor is not None:
+        payload["zoom_factor"] = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=4.0)
+    if torch is not None:
+        if not isinstance(torch, bool):
+            raise ValueError("torch must be a boolean")
+        payload["torch"] = torch
     if turntable_deg is not None:
         payload["turntable_deg"] = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0)
     if arm_deg is not None:
-        payload["arm_deg"] = _require_finite_float(arm_deg, "arm_deg", min_val=-90.0, max_val=180.0)
+        payload["arm_deg"] = _require_finite_float(arm_deg, "arm_deg", min_val=15.0, max_val=65.0)
     if target_xyz_mm is not None:
         payload["target_xyz_mm"] = _require_vec3(target_xyz_mm, "target_xyz_mm")
     if normal_xyz is not None:
@@ -2961,12 +2972,12 @@ def execute_nbv_infill(
     """Execute a Next-Best-View infill capture sequence on the armed Active Vision rig."""
     sid = _validate_active_vision_session_id(session_id)
     payload: Dict[str, Any] = {
-        "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=64),
-        "settle_ms": _require_int_in_range(settle_ms, "settle_ms", min_val=0, max_val=10000),
+        "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=24),
+        "settle_ms": _require_int_in_range(settle_ms, "settle_ms", min_val=0, max_val=3000),
     }
     if views is not None:
-        if not isinstance(views, list) or len(views) > 64 or not all(isinstance(v, dict) for v in views):
-            raise ValueError("views must be a list of at most 64 pose objects")
+        if not isinstance(views, list) or len(views) > 24 or not all(isinstance(v, dict) for v in views):
+            raise ValueError("views must be a list of at most 24 pose objects")
         payload["views"] = views
     return _active_vision_http_request(
         "POST",
@@ -2992,8 +3003,8 @@ def overlay_cad_on_closeup(
     out_p = _check_no_symlink_local_path(out_png_path, field_name="out_png_path", must_exist=False)
 
     tt = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0) if turntable_deg is not None else None
-    arm = _require_finite_float(arm_deg, "arm_deg", min_val=-90.0, max_val=180.0) if arm_deg is not None else None
-    zf = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=15.0)
+    arm = _require_finite_float(arm_deg, "arm_deg", min_val=15.0, max_val=65.0) if arm_deg is not None else None
+    zf = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=4.0)
 
     rig_cal: Optional[Dict[str, Any]] = None
     if rig_calibration_path is not None and str(rig_calibration_path).strip():
@@ -3265,10 +3276,10 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
-                "max_views": {"type": "integer", "minimum": 1, "maximum": 64, "default": 12},
-                "min_views_threshold": {"type": "integer", "minimum": 1, "maximum": 32, "default": 2},
-                "prefer_closeup_zoom": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.5},
-                "enable_torch_below_deg": {"type": "number", "minimum": -90.0, "maximum": 90.0, "default": 45.0},
+                "max_views": {"type": "integer", "minimum": 1, "maximum": 24, "default": 12},
+                "min_views_threshold": {"type": "integer", "minimum": 1, "maximum": 20, "default": 2},
+                "prefer_closeup_zoom": {"type": "number", "minimum": 0.5, "maximum": 4.0, "default": 1.5},
+                "enable_torch_below_deg": {"type": "number", "minimum": 0.0, "maximum": 90.0, "default": 45.0},
             },
             "required": ["session_id"],
         },
@@ -3281,7 +3292,12 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
             "properties": {
                 "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
                 "turntable_deg": {"type": "number", "description": "Optional explicit turntable angle in degrees."},
-                "arm_deg": {"type": "number", "description": "Optional explicit elevation arm angle in degrees."},
+                "arm_deg": {
+                    "type": "number",
+                    "minimum": 15.0,
+                    "maximum": 65.0,
+                    "description": "Optional explicit elevation arm angle in degrees (15..65).",
+                },
                 "target_xyz_mm": {
                     "type": "array",
                     "items": {"type": "number"},
@@ -3297,12 +3313,20 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                     "description": "Optional unit surface normal [nx, ny, nz] at the target feature.",
                 },
                 "feature_span_mm": {"type": "number", "minimum": 0.1, "description": "Optional feature width/span in mm for framing zoom."},
-                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.0},
-                "torch": {"type": "boolean", "default": False},
-                "led_mask": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0},
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Optional zoom factor (0.5..4.0; omit to use server-computed framing zoom).",
+                },
+                "torch": {
+                    "type": "boolean",
+                    "description": "Optional camera torch override (omit to use server torch_recommended).",
+                },
+                "led_mask": {"type": "integer", "enum": [0, 1, 2, 4, 8], "default": 0},
                 "focus_mode": {"type": "string", "default": "auto"},
                 "focus_position": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-                "ev_bias": {"type": "number", "minimum": -4.0, "maximum": 4.0, "default": 0.0},
+                "ev_bias": {"type": "number", "minimum": -2.0, "maximum": 2.0, "default": 0.0},
                 "purpose": {"type": "string", "default": "cad_inspect"},
             },
             "required": ["session_id"],
@@ -3315,13 +3339,14 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
-                "max_views": {"type": "integer", "minimum": 1, "maximum": 64, "default": 12},
+                "max_views": {"type": "integer", "minimum": 1, "maximum": 24, "default": 12},
                 "views": {
                     "type": "array",
                     "items": {"type": "object"},
+                    "maxItems": 24,
                     "description": "Optional explicit list of planned NBV view pose dicts.",
                 },
-                "settle_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 400},
+                "settle_ms": {"type": "integer", "minimum": 0, "maximum": 3000, "default": 400},
             },
             "required": ["session_id"],
         },
@@ -3336,8 +3361,13 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "photo_path": {"type": "string", "description": "Path to captured close-up photo (.jpg/.png)."},
                 "out_png_path": {"type": "string", "description": "Output path for wireframe overlay PNG."},
                 "turntable_deg": {"type": "number", "description": "Optional turntable angle in degrees."},
-                "arm_deg": {"type": "number", "description": "Optional elevation arm angle in degrees."},
-                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.0},
+                "arm_deg": {
+                    "type": "number",
+                    "minimum": 15.0,
+                    "maximum": 65.0,
+                    "description": "Optional elevation arm angle in degrees (15..65).",
+                },
+                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 4.0, "default": 1.0},
                 "rig_calibration_path": {"type": "string", "description": "Optional path to rig calibration JSON."},
                 "canonical_transform_path": {"type": "string", "description": "Optional path to 4x4 canonical-to-mat transform JSON."},
             },

@@ -229,7 +229,7 @@ def test_active_vision_loopback_http_requests_headers_paths_and_payloads(
         feature_span_mm=12.0,
         zoom_factor=2.5,
         torch=True,
-        led_mask=5,
+        led_mask=4,
         focus_mode="manual",
         focus_position=0.65,
         ev_bias=-0.5,
@@ -273,7 +273,7 @@ def test_active_vision_loopback_http_requests_headers_paths_and_payloads(
         "feature_span_mm": 12.0,
         "zoom_factor": 2.5,
         "torch": True,
-        "led_mask": 5,
+        "led_mask": 4,
         "focus_mode": "manual",
         "focus_position": 0.65,
         "ev_bias": -0.5,
@@ -671,3 +671,137 @@ def test_direct_cad_system_prompt_mentions_active_vision_only_when_present() -> 
     assert "capture_active_closeup" in sys_prompt
     assert "overlay_cad_on_closeup" in sys_prompt
     assert "shot cap" in sys_prompt.lower()
+
+
+# ---------------------------------------------------------------------------
+# 6. Soren AV-S Audit Regressions: purpose pin, optional zoom/torch, AV-2 bounds
+# ---------------------------------------------------------------------------
+
+
+def test_direct_cad_tool_hard_pins_purpose_and_preserves_none_zoom_torch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mesh_path = _make_dummy_stl(tmp_path / "canonical.stl")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    captured_kwargs: Dict[str, Any] = {}
+
+    def _fake_capture(session_id: str, **kwargs: Any) -> Dict[str, Any]:
+        captured_kwargs["session_id"] = session_id
+        captured_kwargs.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(mcp_mesh_tools, "capture_active_closeup", _fake_capture)
+
+    schemas, executor = providers.build_direct_cad_tool_bundle(
+        mesh_path,
+        cad_adapter="solidcraft",
+        work_dir=work_dir,
+        active_vision_session_id="sess_av_pin",
+        active_vision_armed=True,
+    )
+
+    cap_schema = next(s for s in schemas if s["name"] == "capture_active_closeup")
+    assert "purpose" not in cap_schema["parameters"]["properties"]
+
+    # Untrusted LLM attempts to smuggle purpose="mesh_nbv" and omits zoom_factor & torch
+    res = executor(
+        "capture_active_closeup",
+        {"purpose": "mesh_nbv", "target_xyz_mm": [1.0, 2.0, 3.0]},
+    )
+    assert res["ok"] is True
+    assert captured_kwargs["session_id"] == "sess_av_pin"
+    assert captured_kwargs["purpose"] == "cad_inspect"
+    assert captured_kwargs["zoom_factor"] is None
+    assert captured_kwargs["torch"] is None
+
+
+def test_capture_active_closeup_omits_none_zoom_and_torch_from_http_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_bodies: List[Dict[str, Any]] = []
+
+    class _FakeOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+            seen_bodies.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"ok": True})
+
+    monkeypatch.setenv("ORBITSCAN_STUDIO_URL", "https://127.0.0.1:8443")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_h: _FakeOpener())
+
+    res = mcp_mesh_tools.capture_active_closeup(
+        "sess_defaults",
+        target_xyz_mm=[10.0, 0.0, 5.0],
+        normal_xyz=[0.0, 0.0, 1.0],
+        feature_span_mm=15.0,
+    )
+    assert res["ok"] is True
+    assert len(seen_bodies) == 1
+    assert "zoom_factor" not in seen_bodies[0]
+    assert "torch" not in seen_bodies[0]
+    assert seen_bodies[0]["purpose"] == "cad_inspect"
+
+
+def test_active_vision_bounds_parity_with_av2_server(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ORBITSCAN_STUDIO_URL", "https://127.0.0.1:8443")
+    monkeypatch.setattr(
+        urllib.request,
+        "build_opener",
+        lambda *_h: (_ for _ in ()).throw(AssertionError("Must reject out-of-bounds before HTTP")),
+    )
+
+    # plan_nbv_views bounds
+    with pytest.raises(ValueError, match="max_views"):
+        mcp_mesh_tools.plan_nbv_views("sess_b", max_views=25)
+    with pytest.raises(ValueError, match="min_views_threshold"):
+        mcp_mesh_tools.plan_nbv_views("sess_b", min_views_threshold=21)
+    with pytest.raises(ValueError, match="prefer_closeup_zoom"):
+        mcp_mesh_tools.plan_nbv_views("sess_b", prefer_closeup_zoom=4.5)
+    with pytest.raises(ValueError, match="enable_torch_below_deg"):
+        mcp_mesh_tools.plan_nbv_views("sess_b", enable_torch_below_deg=-1.0)
+    with pytest.raises(ValueError, match="enable_torch_below_deg"):
+        mcp_mesh_tools.plan_nbv_views("sess_b", enable_torch_below_deg=91.0)
+
+    # capture_active_closeup bounds
+    with pytest.raises(ValueError, match="zoom_factor"):
+        mcp_mesh_tools.capture_active_closeup("sess_b", zoom_factor=4.1)
+    with pytest.raises(ValueError, match="arm_deg"):
+        mcp_mesh_tools.capture_active_closeup("sess_b", arm_deg=14.9)
+    with pytest.raises(ValueError, match="arm_deg"):
+        mcp_mesh_tools.capture_active_closeup("sess_b", arm_deg=65.1)
+    for bad_mask in (-1, 3, 5, 6, 7, 9, 16, True):
+        with pytest.raises(ValueError, match="led_mask"):
+            mcp_mesh_tools.capture_active_closeup("sess_b", led_mask=bad_mask)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="ev_bias"):
+        mcp_mesh_tools.capture_active_closeup("sess_b", ev_bias=-2.1)
+    with pytest.raises(ValueError, match="ev_bias"):
+        mcp_mesh_tools.capture_active_closeup("sess_b", ev_bias=2.1)
+
+    # execute_nbv_infill bounds
+    with pytest.raises(ValueError, match="max_views"):
+        mcp_mesh_tools.execute_nbv_infill("sess_b", max_views=25)
+    with pytest.raises(ValueError, match="settle_ms"):
+        mcp_mesh_tools.execute_nbv_infill("sess_b", settle_ms=3001)
+    with pytest.raises(ValueError, match="views"):
+        mcp_mesh_tools.execute_nbv_infill("sess_b", views=[{"turntable_deg": 0.0}] * 25)
+
+    # overlay_cad_on_closeup bounds
+    cad_real = _make_dummy_stl(tmp_path / "cad.stl")
+    photo_real = tmp_path / "photo.jpg"
+    photo_real.write_bytes(b"\xff\xd8\xff\xd9")
+    out_real = tmp_path / "ov.png"
+    with pytest.raises(ValueError, match="arm_deg"):
+        mcp_mesh_tools.overlay_cad_on_closeup(str(cad_real), str(photo_real), str(out_real), arm_deg=10.0)
+    with pytest.raises(ValueError, match="zoom_factor"):
+        mcp_mesh_tools.overlay_cad_on_closeup(str(cad_real), str(photo_real), str(out_real), zoom_factor=5.0)
+
+    # TOOLS.md path parity check
+    tools_md = (Path(__file__).resolve().parent.parent / "skills/mesh-to-cad/TOOLS.md").read_text(encoding="utf-8")
+    assert "scans/<session_id>/cad_job/active_closeups/" in tools_md
+    assert "scans/<session_id>/active_vision/" not in tools_md

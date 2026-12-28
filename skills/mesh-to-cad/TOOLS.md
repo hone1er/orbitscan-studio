@@ -230,8 +230,8 @@ Projects a candidate CAD mesh wireframe onto an Active Vision close-up photo usi
 ```json
 {
   "cad_mesh_path": "scans/<session_id>/cad_rebuild.stl",
-  "photo_path": "scans/<session_id>/active_vision/closeup_001.jpg",
-  "out_png_path": "scans/<session_id>/active_vision/overlay_001.png",
+  "photo_path": "scans/<session_id>/cad_job/active_closeups/closeup_001.jpg",
+  "out_png_path": "scans/<session_id>/cad_job/active_closeups/overlay_001.png",
   "turntable_deg": 45.0,
   "arm_deg": 35.0,
   "zoom_factor": 2.0,
