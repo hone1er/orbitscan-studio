@@ -7453,6 +7453,19 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
+    raw_auto_torch = payload.get("auto_torch")
+    default_auto_torch = bool(not dry_run and capture_profile == "standard_rear_1x")
+    if raw_auto_torch is None:
+        auto_torch = default_auto_torch
+    else:
+        auto_torch = bool(
+            _parse_strict_bool(payload, "auto_torch", default_auto_torch)
+            and not dry_run
+            and capture_profile != "photometric_4led"
+        )
+    auto_torch_below_deg = float(
+        _parse_bounded_num("auto_torch_below_deg", 50.0, 0.0, 90.0, as_int=False, reject_below=0.0)
+    )
 
     # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
     hub.rig._stop_requested = False
@@ -7515,6 +7528,9 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "requested_capture_mode": raw_capture_mode,
         "capture_profile": capture_profile,
         "surface_mode": surface_mode,
+        "auto_torch": auto_torch,
+        "auto_torch_below_deg": auto_torch_below_deg,
+        "torch_enabled": False,
         "led_mask": int(hub.rig.led_mask),
         "sweep_speed_deg_s": sweep_speed_deg_s,
         "sweep_fallback_reason": sweep_fallback_reason,
@@ -7575,6 +7591,8 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 recon_detail=recon_detail,
                 dry_run=dry_run,
                 capture_profile=capture_profile,
+                auto_torch=auto_torch,
+                auto_torch_below_deg=auto_torch_below_deg,
             )
         )
     hub.auto_scan_tasks[session_id] = task
@@ -8426,6 +8444,8 @@ async def _run_auto_scan_loop(
     recon_detail: str,
     dry_run: bool = False,
     capture_profile: str = "standard_rear_1x",
+    auto_torch: bool = False,
+    auto_torch_below_deg: float = 50.0,
 ) -> None:
     state = hub.auto_scans[session_id]
     state.setdefault("manual_arm", False)
@@ -8440,6 +8460,8 @@ async def _run_auto_scan_loop(
     is_photometric = capture_profile == "photometric_4led"
     completed_cleanly = False
     emergency_stopped = False
+    torch_is_on = False
+    torch_touched = False
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
@@ -8512,6 +8534,24 @@ async def _run_auto_scan_loop(
             await push()
             await hub.rig.move(arm_deg=arm_deg)
             await asyncio.sleep(max(0.15, settle_ms / 1000.0))
+
+            want_torch = bool(
+                auto_torch
+                and not dry_run
+                and not is_photometric
+                and float(arm_deg) < float(auto_torch_below_deg)
+            )
+            if want_torch != torch_is_on:
+                await hub.broadcast(
+                    session_id,
+                    {"type": "set_torch", "enabled": want_torch},
+                    roles={"single"},
+                )
+                torch_is_on = want_torch
+                torch_touched = True
+                state["torch_enabled"] = torch_is_on
+                if settle_ms > 0:
+                    await asyncio.sleep(min(0.25, max(0.10, settle_ms / 1000.0)))
 
             for step_idx in range(shots_per_ring):
                 if state["stop_requested"] or hub.rig._stop_requested:
@@ -8696,6 +8736,16 @@ async def _run_auto_scan_loop(
             except Exception as led_exc:
                 logger.warning("Failed to drive LEDs OFF in photometric_4led finally for %s: %s", session_id, led_exc)
             state["led_mask"] = 0
+        if torch_touched or torch_is_on:
+            try:
+                await hub.broadcast(
+                    session_id,
+                    {"type": "set_torch", "enabled": False},
+                    roles={"single"},
+                )
+            except Exception as torch_exc:
+                logger.warning("Failed to drive torch OFF in Auto-Scan finally for %s: %s", session_id, torch_exc)
+            state["torch_enabled"] = False
         if not completed_cleanly and not emergency_stopped and not state.get("stop_failed"):
             try:
                 await hub.emergency_stop_rig(attempts=3, session_id=session_id)
@@ -10121,12 +10171,24 @@ async def _run_reconstruction_pipeline(
             job["log"].append("Ignoring non-physical legacy lens calibration profile; keeping native camera optics.")
             lens_profile = None
 
-        desired_stage_sig = {
+        is_rig_turntable_stage = (
+            sum(
+                1
+                for f in selected_frames
+                if isinstance(f.get("rig_pose"), dict) and f["rig_pose"].get("turntable_deg") is not None
+            )
+            >= 6
+        )
+        strip_apple_makernote = bool(detect_aruco_mat or is_rig_turntable_stage)
+
+        desired_stage_sig: Dict[str, Any] = {
             "max_dim": max(0, int(max_image_dim or 0)),
             "has_lens": bool(lens_profile),
             "enhance_low_light": bool(enhance_low_light),
             "enhance_shadows": bool(enhance_shadows),
         }
+        if strip_apple_makernote:
+            desired_stage_sig["strip_apple_makernote"] = True
 
         # H4: Build in an isolated staging output directory so a failed or cancelled rebuild
         # NEVER destroys the previous good calibrated model in `output/`!
@@ -10199,6 +10261,7 @@ async def _run_reconstruction_pipeline(
                         max_dim=max_image_dim,
                         enhance_low_light=enhance_low_light,
                         enhance_shadows=enhance_shadows,
+                        strip_apple_makernote=strip_apple_makernote,
                         frame_maybe_dim=frame_maybe_dim,
                     )
                     dst = res["staged_path"]

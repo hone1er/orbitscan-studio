@@ -88,16 +88,24 @@ def is_lens_profile_physically_valid(profile: Optional[Dict]) -> bool:
 
 
 def _apply_shadow_only_cavity_lift(rgb: np.ndarray) -> np.ndarray:
-    """Lift dark shadowed cavity texture in CIE LAB without clipping highlights or markers."""
+    """Lift shadowed cavity & midtone micro-texture in CIE LAB without clipping highlights or markers."""
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
     l_chan, a_chan, b_chan = cv2.split(lab)
     l_f = l_chan.astype(np.float32)
     w_shad = np.clip((135.0 - l_f) / 95.0, 0.0, 1.0) ** 1.5
     l_lift = np.clip(l_f + 28.0 * w_shad * np.clip((l_f - 12.0) / 60.0, 0.0, 1.0), 0.0, 255.0)
+    w_mid = np.clip((l_f - 25.0) / 45.0, 0.0, 1.0) * np.clip((215.0 - l_f) / 35.0, 0.0, 1.0)
     clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(16, 16))
     l_clahe = clahe.apply(l_lift.astype(np.uint8)).astype(np.float32)
-    blend = 0.55 * w_shad
-    l_out = np.clip((1.0 - blend) * l_lift + blend * l_clahe, 0.0, 255.0).astype(np.uint8)
+    clahe_hp = np.clip(l_clahe - cv2.GaussianBlur(l_clahe, (0, 0), sigmaX=11.0, sigmaY=11.0), -24.0, 24.0)
+    blur_med = cv2.GaussianBlur(l_lift, (0, 0), sigmaX=7.0, sigmaY=7.0)
+    detail_hp = np.clip(l_lift - blur_med, -18.0, 18.0)
+    shad_blend = 0.55 * w_shad
+    l_out = np.clip(
+        (1.0 - shad_blend) * l_lift + shad_blend * l_clahe + w_mid * (0.25 * clahe_hp + 0.35 * detail_hp),
+        0.0,
+        255.0,
+    ).astype(np.uint8)
     return cv2.cvtColor(cv2.merge((l_out, a_chan, b_chan)), cv2.COLOR_LAB2RGB)
 
 

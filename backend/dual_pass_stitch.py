@@ -932,6 +932,49 @@ def _compute_and_write_seam_confidence(
     }
 
 
+def _query_normal_compatible_reference(
+    query_pts: np.ndarray,
+    query_nrms: np.ndarray,
+    ref_tree: cKDTree,
+    ref_pts: np.ndarray,
+    ref_nrms: np.ndarray,
+    ref_vis: np.ndarray,
+    *,
+    max_same_face_dist_mm: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Match each query point to the closest normal-compatible reference point.
+
+    Prevents thin-walled hollow shells from culling an outer wall against a
+    closer opposite-facing inner wall (`dot(n_q, n_ref) <= -0.35`), while still
+    allowing perpendicular resting-bulge sidewalls (`dot ≈ 0.0`) to be culled.
+    """
+    n_q = len(query_pts)
+    if n_q == 0 or len(ref_pts) == 0:
+        empty_f = np.empty(0, dtype=np.float64)
+        empty_b = np.empty(0, dtype=bool)
+        return empty_f, empty_b, empty_f, empty_b
+
+    k = min(6, len(ref_pts))
+    dists, idxs = ref_tree.query(query_pts, k=k, workers=-1)
+    if k == 1:
+        dists = dists.reshape(n_q, 1)
+        idxs = idxs.reshape(n_q, 1)
+    dots = np.sum(query_nrms[:, None, :] * ref_nrms[idxs], axis=2)
+
+    same_face = (dots > 0.35) & (dists <= float(max_same_face_dist_mm))
+    has_same = np.any(same_face, axis=1)
+    best_same_col = np.argmax(same_face, axis=1)
+    chosen_col = np.where(has_same, best_same_col, 0)
+    rows = np.arange(n_q)
+
+    chosen_idx = idxs[rows, chosen_col]
+    d_sel = dists[rows, chosen_col]
+    vis_sel = ref_vis[chosen_idx]
+    protrusion_sel = np.sum((query_pts - ref_pts[chosen_idx]) * ref_nrms[chosen_idx], axis=1)
+    allow_protrusion_cull = has_same | (dots[:, 0] > -0.35)
+    return d_sel, vis_sel, protrusion_sel, allow_protrusion_cull
+
+
 def _sample_visibility_trimmed_oriented_cloud(
     mesh_a: trimesh.Trimesh,
     mesh_b: trimesh.Trimesh,
@@ -989,30 +1032,47 @@ def _sample_visibility_trimmed_oriented_cloud(
         sidewall_scale = max(0.15, float(vis_median_mm))
         bulge_dist_thresh = max(0.50, 1.8 * sidewall_scale)
         protrusion_thresh = max(0.25, 1.1 * sidewall_scale)
+        max_same_face_dist_mm = max(6.0, 4.0 * bulge_dist_thresh)
 
         base_a = (z_rel_a < 0.08) | ((z_rel_a < 0.18) & (nz_a < -0.60))
         zone_a_idx = np.flatnonzero(z_rel_a < 0.30)
         if len(zone_a_idx) > 0:
-            d_ab, idx_b = tree_b_ref.query(pts_a[zone_a_idx], workers=-1)
-            b_clean = sub_vis_b[idx_b]
-            protrusion_a = np.sum((pts_a[zone_a_idx] - sub_pts_b[idx_b]) * sub_nrm_b[idx_b], axis=1)
+            d_ab, b_clean, protrusion_a, allow_cull_a = _query_normal_compatible_reference(
+                pts_a[zone_a_idx],
+                nrm_a[zone_a_idx],
+                tree_b_ref,
+                sub_pts_b,
+                sub_nrm_b,
+                sub_vis_b,
+                max_same_face_dist_mm=max_same_face_dist_mm,
+            )
             cull_zone_a = b_clean & (
                 base_a[zone_a_idx]
-                | (d_ab > bulge_dist_thresh)
-                | (protrusion_a > protrusion_thresh)
+                | (
+                    allow_cull_a
+                    & ((d_ab > bulge_dist_thresh) | (protrusion_a > protrusion_thresh))
+                )
             )
             keep_a[zone_a_idx[cull_zone_a]] = False
 
         base_b = (z_rel_b < 0.08) | ((z_rel_b < 0.18) & (nz_b < -0.60))
         zone_b_idx = np.flatnonzero(z_rel_b < 0.30)
         if len(zone_b_idx) > 0:
-            d_ba, idx_a = tree_a_ref.query(pts_b[zone_b_idx], workers=-1)
-            a_clean = sub_vis_a[idx_a]
-            protrusion_b = np.sum((pts_b[zone_b_idx] - sub_pts_a[idx_a]) * sub_nrm_a[idx_a], axis=1)
+            d_ba, a_clean, protrusion_b, allow_cull_b = _query_normal_compatible_reference(
+                pts_b[zone_b_idx],
+                nrm_b[zone_b_idx],
+                tree_a_ref,
+                sub_pts_a,
+                sub_nrm_a,
+                sub_vis_a,
+                max_same_face_dist_mm=max_same_face_dist_mm,
+            )
             cull_zone_b = a_clean & (
                 base_b[zone_b_idx]
-                | (d_ba > bulge_dist_thresh)
-                | (protrusion_b > protrusion_thresh)
+                | (
+                    allow_cull_b
+                    & ((d_ba > bulge_dist_thresh) | (protrusion_b > protrusion_thresh))
+                )
             )
             keep_b[zone_b_idx[cull_zone_b]] = False
 
