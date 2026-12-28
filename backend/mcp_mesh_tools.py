@@ -19,13 +19,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import itertools
 import json
 import math
 import os
+import re
+import ssl
 import struct
 import sys
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -2627,6 +2633,423 @@ def submit_cad_result(
 
 
 # ---------------------------------------------------------------------------
+# 8. Active Vision Loopback MCP Tools (Track AV-3)
+# ---------------------------------------------------------------------------
+_ACTIVE_VISION_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ACTIVE_VISION_SESSION_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
+_ACTIVE_VISION_MAX_HTTP_BYTES = 1 * 1024 * 1024  # 1 MiB
+_ACTIVE_VISION_MAX_ERROR_BYTES = 64 * 1024  # 64 KiB
+_ACTIVE_VISION_MAX_JSON_BYTES = 1 * 1024 * 1024  # 1 MiB
+_ACTIVE_VISION_DEFAULT_TIMEOUT_S = 30.0
+_ACTIVE_VISION_NBV_TIMEOUT_S = 180.0
+
+
+class _ActiveVisionNoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse all HTTP redirects so loopback requests can never be redirected off-host."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "HTTP redirects are disabled for Active Vision loopback requests",
+            headers,
+            fp,
+        )
+
+
+def _validate_active_vision_session_id(session_id: Any) -> str:
+    """Strictly validate an Active Vision session_id (no traversal, slashes, whitespace, or control chars)."""
+    if not isinstance(session_id, str) or not _ACTIVE_VISION_SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError(
+            "Invalid session_id: must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$ with no slashes or path traversal"
+        )
+    return session_id
+
+
+def _validate_loopback_studio_url(raw_url: Optional[str] = None) -> Tuple[str, str]:
+    """Validate OrbitScan Studio base URL is strictly loopback http(s) with zero SSRF vectors.
+
+    Returns ``(clean_base_url, scheme)``.
+    """
+    if raw_url is None:
+        url = os.environ.get("ORBITSCAN_STUDIO_URL", "https://127.0.0.1:8443").strip()
+        if not url:
+            url = "https://127.0.0.1:8443"
+    else:
+        url = str(raw_url).strip()
+        if not url:
+            raise ValueError("ORBITSCAN_STUDIO_URL must not be empty")
+
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+        raise ValueError("ORBITSCAN_STUDIO_URL must not contain whitespace or control characters")
+
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"ORBITSCAN_STUDIO_URL scheme '{scheme or 'none'}' is forbidden; only http:// and https:// are allowed"
+        )
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("ORBITSCAN_STUDIO_URL must not contain userinfo credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("ORBITSCAN_STUDIO_URL must not contain query parameters or fragments")
+    if parsed.path not in ("", "/"):
+        raise ValueError("ORBITSCAN_STUDIO_URL must be a base origin without a sub-path")
+
+    host = (parsed.hostname or "").strip().lower()
+    if host not in _ACTIVE_VISION_LOOPBACK_HOSTS:
+        raise ValueError(
+            f"ORBITSCAN_STUDIO_URL host '{host or 'empty'}' is forbidden; "
+            "only loopback hosts (127.0.0.1, localhost, ::1) are allowed"
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in ORBITSCAN_STUDIO_URL: {exc}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("ORBITSCAN_STUDIO_URL port out of range")
+
+    host_part = f"[{host}]" if ":" in host else host
+    clean_base = f"{scheme}://{host_part}{f':{port}' if port is not None else ''}"
+    return clean_base, scheme
+
+
+def _scrub_secret_value(obj: Any, secret: str) -> Any:
+    """Recursively redact `secret` from error payloads so `ORBITSCAN_API_TOKEN` can never leak."""
+    if not secret:
+        return obj
+    if isinstance(obj, str):
+        return obj.replace(secret, "[REDACTED]")
+    if isinstance(obj, dict):
+        return {k: _scrub_secret_value(v, secret) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_secret_value(v, secret) for v in obj]
+    return obj
+
+
+def _active_vision_http_request(
+    method: str,
+    api_path: str,
+    *,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout_s: float = _ACTIVE_VISION_DEFAULT_TIMEOUT_S,
+) -> Dict[str, Any]:
+    """Perform a strictly loopback-only HTTP(S) JSON request to OrbitScan Studio."""
+    base_url, scheme = _validate_loopback_studio_url()
+    if not api_path.startswith("/api/sessions/") or ".." in api_path or any(ch.isspace() for ch in api_path):
+        raise ValueError("Invalid Active Vision API path")
+
+    full_url = f"{base_url}{api_path}"
+    headers: Dict[str, str] = {"Accept": "application/json"}
+    body_bytes: Optional[bytes] = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+    token = os.environ.get("ORBITSCAN_API_TOKEN", "").strip()
+    if token:
+        headers["X-OrbitScan-Token"] = token
+
+    req = urllib.request.Request(full_url, data=body_bytes, headers=headers, method=method.upper())
+
+    handlers: List[Any] = [urllib.request.ProxyHandler({}), _ActiveVisionNoRedirectHandler()]
+    if scheme == "https":
+        # Self-signed local dev certs are permitted strictly on verified loopback hosts only.
+        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    opener = urllib.request.build_opener(*handlers)
+
+    try:
+        with opener.open(req, timeout=timeout_s) as resp:
+            raw = resp.read(_ACTIVE_VISION_MAX_HTTP_BYTES + 1)
+            if len(raw) > _ACTIVE_VISION_MAX_HTTP_BYTES:
+                return {"ok": False, "error": "Studio response exceeded maximum allowed size"}
+            text = raw.decode("utf-8", errors="replace").strip()
+            if not text:
+                return {"ok": True}
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                return {"ok": False, "error": "Studio returned non-JSON response"}
+            if isinstance(parsed, dict):
+                return _scrub_secret_value(parsed, token)
+            return _scrub_secret_value({"ok": True, "result": parsed}, token)
+    except urllib.error.HTTPError as exc:
+        code = int(exc.code)
+        raw_err = b""
+        try:
+            raw_err = exc.read(_ACTIVE_VISION_MAX_ERROR_BYTES)
+        except Exception:
+            pass
+        detail: Any = None
+        err_text = raw_err.decode("utf-8", errors="replace").strip()
+        if err_text:
+            try:
+                parsed_err = json.loads(err_text)
+                if isinstance(parsed_err, dict):
+                    detail = parsed_err.get("detail") or parsed_err.get("error") or parsed_err.get("message") or parsed_err
+                else:
+                    detail = parsed_err
+            except json.JSONDecodeError:
+                detail = err_text[:500]
+        if detail is None:
+            detail = f"HTTP {code}: {exc.reason or 'Request failed'}"
+        safe_detail = _scrub_secret_value(detail, token)
+        safe_error = (
+            safe_detail
+            if isinstance(safe_detail, str)
+            else _scrub_secret_value(f"HTTP {code}: {json.dumps(safe_detail, default=str)[:500]}", token)
+        )
+        return {
+            "ok": False,
+            "status_code": code,
+            "error": safe_error,
+            "detail": safe_detail,
+        }
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        safe_msg = _scrub_secret_value(f"Loopback Studio request failed: {reason}", token)
+        return {"ok": False, "error": safe_msg}
+
+
+def _require_finite_float(val: Any, name: str, *, min_val: Optional[float] = None, max_val: Optional[float] = None) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be a finite number")
+    if min_val is not None and out < min_val:
+        raise ValueError(f"{name} must be >= {min_val}")
+    if max_val is not None and out > max_val:
+        raise ValueError(f"{name} must be <= {max_val}")
+    return out
+
+
+def _require_int_in_range(val: Any, name: str, *, min_val: int, max_val: int) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer between {min_val} and {max_val}")
+    if val < min_val or val > max_val:
+        raise ValueError(f"{name} must be an integer between {min_val} and {max_val}")
+    return val
+
+
+def _require_vec3(val: Any, name: str) -> List[float]:
+    if not isinstance(val, (list, tuple)) or len(val) != 3:
+        raise ValueError(f"{name} must be a 3-element [x, y, z] list of finite numbers")
+    return [_require_finite_float(item, f"{name}[{idx}]") for idx, item in enumerate(val)]
+
+
+def _check_no_symlink_local_path(raw_path: Any, *, field_name: str, must_exist: bool) -> Path:
+    """Reject symlinks (on target or immediate parent) before resolving a local file path."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError(f"{field_name} must be a non-empty path string")
+    clean = raw_path.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise ValueError(f"{field_name} must not contain control characters")
+    p = Path(clean).expanduser()
+    if p.is_symlink():
+        raise ValueError(f"Refusing symlinked {field_name}: {clean}")
+    if p.parent != p and str(p.parent) not in ("/tmp", "/var") and p.parent.is_symlink():
+        raise ValueError(f"Refusing symlinked parent directory for {field_name}: {clean}")
+    resolved = p.resolve()
+    if resolved.is_symlink():
+        raise ValueError(f"Refusing symlinked {field_name}: {clean}")
+    if must_exist:
+        if not resolved.is_file():
+            raise FileNotFoundError(f"{field_name} not found: {resolved}")
+    else:
+        if resolved.is_dir():
+            raise ValueError(f"{field_name} must be a file path, not a directory")
+    return resolved
+
+
+def _load_capped_json_file(path: Path, *, field_name: str) -> Any:
+    st = path.stat()
+    if st.st_size > _ACTIVE_VISION_MAX_JSON_BYTES:
+        raise ValueError(
+            f"{field_name} exceeds maximum allowed JSON size ({_ACTIVE_VISION_MAX_JSON_BYTES // 1024} KB)"
+        )
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in {field_name}: {exc}") from exc
+
+
+def active_vision_status(session_id: str) -> Dict[str, Any]:
+    """Query Active Vision arming state, shot budget, calibration, and rig readiness for a session."""
+    sid = _validate_active_vision_session_id(session_id)
+    return _active_vision_http_request("GET", f"/api/sessions/{sid}/active-vision/status")
+
+
+def plan_nbv_views(
+    session_id: str,
+    max_views: int = 12,
+    min_views_threshold: int = 2,
+    prefer_closeup_zoom: float = 1.5,
+    enable_torch_below_deg: float = 45.0,
+) -> Dict[str, Any]:
+    """Plan Next-Best-View (NBV) infill capture poses for under-observed regions of a scanned session."""
+    sid = _validate_active_vision_session_id(session_id)
+    payload: Dict[str, Any] = {
+        "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=64),
+        "min_views_threshold": _require_int_in_range(min_views_threshold, "min_views_threshold", min_val=1, max_val=32),
+        "prefer_closeup_zoom": _require_finite_float(
+            prefer_closeup_zoom, "prefer_closeup_zoom", min_val=0.5, max_val=15.0
+        ),
+        "enable_torch_below_deg": _require_finite_float(
+            enable_torch_below_deg, "enable_torch_below_deg", min_val=-90.0, max_val=90.0
+        ),
+    }
+    return _active_vision_http_request("POST", f"/api/sessions/{sid}/active-vision/plan-nbv", payload=payload)
+
+
+def capture_active_closeup(
+    session_id: str,
+    turntable_deg: Optional[float] = None,
+    arm_deg: Optional[float] = None,
+    target_xyz_mm: Optional[List[float]] = None,
+    normal_xyz: Optional[List[float]] = None,
+    feature_span_mm: Optional[float] = None,
+    zoom_factor: float = 1.0,
+    torch: bool = False,
+    led_mask: int = 0,
+    focus_mode: str = "auto",
+    focus_position: Optional[float] = None,
+    ev_bias: float = 0.0,
+    purpose: str = "cad_inspect",
+) -> Dict[str, Any]:
+    """Capture a targeted close-up photo from the armed Active Vision rig for CAD inspection."""
+    sid = _validate_active_vision_session_id(session_id)
+    if not isinstance(torch, bool):
+        raise ValueError("torch must be a boolean")
+    clean_focus = str(focus_mode or "auto").strip()
+    if not clean_focus or len(clean_focus) > 32:
+        raise ValueError("focus_mode must be a non-empty string (<= 32 chars)")
+    clean_purpose = str(purpose or "cad_inspect").strip()[:64] or "cad_inspect"
+
+    payload: Dict[str, Any] = {
+        "zoom_factor": _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=15.0),
+        "torch": torch,
+        "led_mask": _require_int_in_range(led_mask, "led_mask", min_val=0, max_val=255),
+        "focus_mode": clean_focus,
+        "ev_bias": _require_finite_float(ev_bias, "ev_bias", min_val=-4.0, max_val=4.0),
+        "purpose": clean_purpose,
+    }
+    if turntable_deg is not None:
+        payload["turntable_deg"] = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0)
+    if arm_deg is not None:
+        payload["arm_deg"] = _require_finite_float(arm_deg, "arm_deg", min_val=-90.0, max_val=180.0)
+    if target_xyz_mm is not None:
+        payload["target_xyz_mm"] = _require_vec3(target_xyz_mm, "target_xyz_mm")
+    if normal_xyz is not None:
+        payload["normal_xyz"] = _require_vec3(normal_xyz, "normal_xyz")
+    if feature_span_mm is not None:
+        payload["feature_span_mm"] = _require_finite_float(
+            feature_span_mm, "feature_span_mm", min_val=0.1, max_val=2000.0
+        )
+    if focus_position is not None:
+        payload["focus_position"] = _require_finite_float(focus_position, "focus_position", min_val=0.0, max_val=1.0)
+
+    return _active_vision_http_request("POST", f"/api/sessions/{sid}/active-vision/capture", payload=payload)
+
+
+def execute_nbv_infill(
+    session_id: str,
+    max_views: int = 12,
+    views: Optional[List[Dict[str, Any]]] = None,
+    settle_ms: int = 400,
+) -> Dict[str, Any]:
+    """Execute a Next-Best-View infill capture sequence on the armed Active Vision rig."""
+    sid = _validate_active_vision_session_id(session_id)
+    payload: Dict[str, Any] = {
+        "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=64),
+        "settle_ms": _require_int_in_range(settle_ms, "settle_ms", min_val=0, max_val=10000),
+    }
+    if views is not None:
+        if not isinstance(views, list) or len(views) > 64 or not all(isinstance(v, dict) for v in views):
+            raise ValueError("views must be a list of at most 64 pose objects")
+        payload["views"] = views
+    return _active_vision_http_request(
+        "POST",
+        f"/api/sessions/{sid}/active-vision/execute-nbv",
+        payload=payload,
+        timeout_s=_ACTIVE_VISION_NBV_TIMEOUT_S,
+    )
+
+
+def overlay_cad_on_closeup(
+    cad_mesh_path: str,
+    photo_path: str,
+    out_png_path: str,
+    turntable_deg: Optional[float] = None,
+    arm_deg: Optional[float] = None,
+    zoom_factor: float = 1.0,
+    rig_calibration_path: Optional[str] = None,
+    canonical_transform_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Project a CAD mesh wireframe onto an Active Vision close-up photo for sub-mm visual verification."""
+    cad_p = _check_no_symlink_local_path(cad_mesh_path, field_name="cad_mesh_path", must_exist=True)
+    photo_p = _check_no_symlink_local_path(photo_path, field_name="photo_path", must_exist=True)
+    out_p = _check_no_symlink_local_path(out_png_path, field_name="out_png_path", must_exist=False)
+
+    tt = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0) if turntable_deg is not None else None
+    arm = _require_finite_float(arm_deg, "arm_deg", min_val=-90.0, max_val=180.0) if arm_deg is not None else None
+    zf = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=15.0)
+
+    rig_cal: Optional[Dict[str, Any]] = None
+    if rig_calibration_path is not None and str(rig_calibration_path).strip():
+        cal_p = _check_no_symlink_local_path(
+            rig_calibration_path, field_name="rig_calibration_path", must_exist=True
+        )
+        loaded_cal = _load_capped_json_file(cal_p, field_name="rig_calibration_path")
+        if not isinstance(loaded_cal, dict):
+            raise ValueError("rig_calibration_path must contain a JSON object")
+        rig_cal = loaded_cal
+
+    canonical_mat: Any = None
+    if canonical_transform_path is not None and str(canonical_transform_path).strip():
+        tf_p = _check_no_symlink_local_path(
+            canonical_transform_path, field_name="canonical_transform_path", must_exist=True
+        )
+        loaded_tf = _load_capped_json_file(tf_p, field_name="canonical_transform_path")
+        if isinstance(loaded_tf, dict):
+            for key in ("canonical_to_mat_4x4", "matrix", "transform_4x4"):
+                if key in loaded_tf:
+                    loaded_tf = loaded_tf[key]
+                    break
+        if not isinstance(loaded_tf, list):
+            raise ValueError("canonical_transform_path must contain a 4x4 matrix JSON array or transform object")
+        canonical_mat = loaded_tf
+
+    try:
+        av_mod = importlib.import_module("backend.active_vision")
+        proj_fn = getattr(av_mod, "project_cad_wireframe_on_photo", None)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": f"Active Vision projection helper unavailable (backend.active_vision not available): {exc}",
+        }
+    if not callable(proj_fn):
+        return {
+            "ok": False,
+            "error": "Active Vision projection helper 'project_cad_wireframe_on_photo' not found in backend.active_vision",
+        }
+
+    res = proj_fn(
+        str(cad_p),
+        str(photo_p),
+        str(out_p),
+        rig_calibration=rig_cal,
+        turntable_deg=tt,
+        arm_deg=arm,
+        zoom_factor=zf,
+        canonical_to_mat_4x4=canonical_mat,
+    )
+    if isinstance(res, dict):
+        return res
+    return {"ok": True, "out_png_path": str(out_p), "result": res}
+
+
+# ---------------------------------------------------------------------------
 # Tool Registry & Multi-Provider Schemas
 # ---------------------------------------------------------------------------
 TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
@@ -2642,6 +3065,11 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "claim_cad_job": claim_cad_job,
     "report_cad_progress": report_cad_progress,
     "submit_cad_result": submit_cad_result,
+    "active_vision_status": active_vision_status,
+    "plan_nbv_views": plan_nbv_views,
+    "capture_active_closeup": capture_active_closeup,
+    "execute_nbv_infill": execute_nbv_infill,
+    "overlay_cad_on_closeup": overlay_cad_on_closeup,
 }
 
 MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
@@ -2817,6 +3245,103 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "agent_name": {"type": "string", "default": "external-mcp-agent"},
             },
             "required": ["job_id", "stl_path"],
+        },
+    },
+    {
+        "name": "active_vision_status",
+        "description": "Query Active Vision arming status, shot budget, rig readiness, and calibration availability for a scan session via loopback OrbitScan Studio.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "plan_nbv_views",
+        "description": "Plan Next-Best-View (NBV) infill capture poses for under-observed regions of a scanned session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "max_views": {"type": "integer", "minimum": 1, "maximum": 64, "default": 12},
+                "min_views_threshold": {"type": "integer", "minimum": 1, "maximum": 32, "default": 2},
+                "prefer_closeup_zoom": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.5},
+                "enable_torch_below_deg": {"type": "number", "minimum": -90.0, "maximum": 90.0, "default": 45.0},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "capture_active_closeup",
+        "description": "Capture a targeted close-up photo from the armed Active Vision rig for CAD feature verification (requires ORBITSCAN_ALLOW_AI_RIG_CONTROL=1 and an armed session).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "turntable_deg": {"type": "number", "description": "Optional explicit turntable angle in degrees."},
+                "arm_deg": {"type": "number", "description": "Optional explicit elevation arm angle in degrees."},
+                "target_xyz_mm": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Optional 3D target point [x, y, z] in mm to aim at.",
+                },
+                "normal_xyz": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Optional unit surface normal [nx, ny, nz] at the target feature.",
+                },
+                "feature_span_mm": {"type": "number", "minimum": 0.1, "description": "Optional feature width/span in mm for framing zoom."},
+                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.0},
+                "torch": {"type": "boolean", "default": False},
+                "led_mask": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0},
+                "focus_mode": {"type": "string", "default": "auto"},
+                "focus_position": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "ev_bias": {"type": "number", "minimum": -4.0, "maximum": 4.0, "default": 0.0},
+                "purpose": {"type": "string", "default": "cad_inspect"},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "execute_nbv_infill",
+        "description": "Execute a Next-Best-View (NBV) infill capture sequence on the armed Active Vision rig.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "max_views": {"type": "integer", "minimum": 1, "maximum": 64, "default": 12},
+                "views": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Optional explicit list of planned NBV view pose dicts.",
+                },
+                "settle_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 400},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "overlay_cad_on_closeup",
+        "description": "Project a CAD mesh wireframe onto an Active Vision close-up photo to visually verify feature alignment.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cad_mesh_path": {"type": "string", "description": "Path to rebuilt CAD mesh (.stl/.obj)."},
+                "photo_path": {"type": "string", "description": "Path to captured close-up photo (.jpg/.png)."},
+                "out_png_path": {"type": "string", "description": "Output path for wireframe overlay PNG."},
+                "turntable_deg": {"type": "number", "description": "Optional turntable angle in degrees."},
+                "arm_deg": {"type": "number", "description": "Optional elevation arm angle in degrees."},
+                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.0},
+                "rig_calibration_path": {"type": "string", "description": "Optional path to rig calibration JSON."},
+                "canonical_transform_path": {"type": "string", "description": "Optional path to 4x4 canonical-to-mat transform JSON."},
+            },
+            "required": ["cad_mesh_path", "photo_path", "out_png_path"],
         },
     },
 ]
