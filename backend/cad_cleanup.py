@@ -1539,11 +1539,125 @@ def _is_watertight_after_stl_f32(mesh: trimesh.Trimesh) -> bool:
     return _faces_are_2manifold_watertight(f_remapped)
 
 
+def _detect_arch_bridge_base_loop(mesh: trimesh.Trimesh) -> dict[str, Any]:
+    """Detect whether a single dominant bottom open loop bridges an open arch across disjoint contacts.
+
+    Returns diagnostic metadata with ``detected=True`` when capping the bottom loop would seal
+    across empty air (e.g. a hollow headlamp bucket resting on two mounting ears).
+    """
+    from shapely.geometry import Polygon
+
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if len(verts) < 4 or len(faces) < 4:
+        return {"detected": False}
+
+    z_min = float(verts[:, 2].min())
+    z_max = float(verts[:, 2].max())
+    z_span = z_max - z_min
+    if z_span < 12.0:
+        return {"detected": False}
+
+    loops = _find_open_boundary_loops(faces)
+    if not loops:
+        return {"detected": False}
+
+    base_p90_tol = min(max(0.04 * z_span, 2.2), 0.25 * z_span)
+    base_med_tol = min(max(0.03 * z_span, 1.6), 0.18 * z_span)
+    base_loops: list[list[int]] = []
+    for loop in loops:
+        if len(loop) < 3 or len(loop) > 4000:
+            continue
+        z_rel = verts[loop, 2] - z_min
+        if float(np.percentile(z_rel, 90)) <= base_p90_tol and float(np.median(z_rel)) <= base_med_tol:
+            base_loops.append(loop)
+    if not base_loops:
+        return {"detected": False}
+
+    polys: list[tuple[Polygon, float, float]] = []
+    for lp in base_loops:
+        coords = [(float(verts[v, 0]), float(verts[v, 1])) for v in lp]
+        try:
+            poly = Polygon(coords)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if not poly.is_empty and poly.area > 0.0:
+                polys.append((poly, float(poly.area), float(poly.length)))
+        except Exception:
+            continue
+    if not polys:
+        return {"detected": False}
+
+    polys.sort(key=lambda item: item[1], reverse=True)
+    outer_poly, outer_area, outer_perim = polys[0]
+    if outer_area < 400.0:
+        return {"detected": False}
+    for inner_poly, inner_area, _ in polys[1:]:
+        if inner_area > 0.05 * outer_area:
+            try:
+                if outer_poly.contains(inner_poly.representative_point()):
+                    return {"detected": False}
+            except Exception:
+                pass
+
+    z_sample = z_min + min(max(3.5, 0.06 * z_span), 8.0)
+    if z_sample >= z_max - 1.0:
+        return {"detected": False}
+
+    try:
+        sec = mesh.section(plane_origin=[0.0, 0.0, z_sample], plane_normal=[0.0, 0.0, 1.0])
+    except Exception:
+        return {"detected": False}
+    if sec is None:
+        return {"detected": False}
+
+    slice_polys: list[Polygon] = []
+    for raw_lp in sec.discrete:
+        arr = np.asarray(raw_lp, dtype=np.float64)
+        if len(arr) < 4:
+            continue
+        if float(np.linalg.norm(arr[0, :2] - arr[-1, :2])) > 1.5:
+            continue
+        try:
+            sp = Polygon(arr[:, :2])
+            if not sp.is_valid:
+                sp = sp.buffer(0)
+            if not sp.is_empty and sp.area > 1e-4:
+                slice_polys.append(sp)
+        except Exception:
+            continue
+    if not slice_polys:
+        return {"detected": False}
+
+    acc = None
+    for sp in sorted(slice_polys, key=lambda q: q.area, reverse=True):
+        acc = sp if acc is None else acc.symmetric_difference(sp)
+    if acc is None or acc.is_empty or acc.area <= 1e-6:
+        return {"detected": False}
+
+    mat_area = float(acc.area)
+    n_comp = len(acc.geoms) if hasattr(acc, "geoms") else 1
+    area_ratio = outer_area / max(mat_area, 1e-6)
+    iso_ratio = (outer_perim ** 2) / max(4.0 * float(np.pi) * outer_area, 1e-6)
+    if area_ratio > 2.2 and (n_comp >= 2 or iso_ratio > 2.2):
+        return {
+            "detected": True,
+            "outer_loop_area_mm2": round(outer_area, 2),
+            "slice_material_area_mm2": round(mat_area, 2),
+            "slice_z_mm": round(z_sample - z_min, 2),
+            "slice_components": int(n_comp),
+            "area_ratio": round(area_ratio, 3),
+            "isoperimetric_ratio": round(iso_ratio, 3),
+        }
+    return {"detected": False}
+
+
 def close_mesh_watertight(
     mesh: trimesh.Trimesh,
     *,
     taubin_iterations: int = 4,
     max_grid_dim: int = 180,
+    allow_arch_bridge: bool = False,
 ) -> tuple[trimesh.Trimesh, dict[str, Any]]:
     """Close an open or non-manifold scanned mesh into a watertight 3D-printable solid.
 
@@ -1586,7 +1700,13 @@ def close_mesh_watertight(
         pass
 
     method = "already_watertight" if _is_watertight_after_stl_f32(m) else "open"
+    arch_bridge_info: dict[str, Any] = {"detected": False}
     capped_ref: trimesh.Trimesh | None = None
+    # Guard hollow arch-bottom shells (e.g. a bucket resting on two mounting ears) against flat-slab bridging.
+    if method == "open" and not allow_arch_bridge:
+        arch_bridge_info = _detect_arch_bridge_base_loop(m)
+        if arch_bridge_info.get("detected"):
+            method = "skipped_arch_bridge"
     # Run ring-aware planar capping FIRST so nested base through-holes are capped as annular rings
     # instead of being sealed over individually by trimesh.repair.fill_holes (R3 Item 9)!
     if method == "open":
@@ -1713,4 +1833,5 @@ def close_mesh_watertight(
         "is_watertight": bool(_is_watertight_after_stl_f32(m)),
         "faces": int(len(m.faces)),
         "vertices": int(len(m.vertices)),
+        "arch_bridge_guard": arch_bridge_info,
     }
