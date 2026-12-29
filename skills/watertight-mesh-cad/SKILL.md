@@ -13,7 +13,7 @@ Sacrificial support fences are not hand-built here: use `./bin/meshkit support_f
 
 ## CLI Quick Reference (`scripts/mesh_ops.py`)
 
-Let `MO=.agents/skills/watertight-mesh-cad/scripts/mesh_ops.py`. The script automatically re-execs `tools/meshkit/.venv/bin/python` when invoked directly.
+Let `MO=.agents/skills/watertight-mesh-cad/scripts/mesh_ops.py`. The script automatically re-execs `.venv/bin/python` when invoked directly.
 
 ### 1. Clean Mirroring (Inverts Winding & Verifies Watertightness)
 Mirrors across `axis == plane` (e.g., generating a matching Left cover from a Right cover), automatically flipping triangle winding, fixing normals, and asserting positive volume:
@@ -42,7 +42,7 @@ $MO slice-info work/part.3mf --axis z --positions 0.5,5.0,15.0 --json
 
 ## Python Library API (`meshkit.cad_ops`)
 
-For parametric build scripts, import directly from `meshkit.cad_ops` under `tools/meshkit/.venv/bin/python`:
+For parametric build scripts, import directly from `meshkit.cad_ops` under `.venv/bin/python`:
 
 ### 1. Exact `manifold3d` <-> `trimesh` Conversions & CSG
 - `to_manifold(mesh_or_path, weld=True) -> manifold3d.Manifold` — Welds vertices, removes degenerate faces, fixes outward winding, retries with `merge()` and `Mesh64` if float32 quantization collapses near-coincident vertices, and asserts `Error.NoError`.

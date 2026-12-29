@@ -177,6 +177,7 @@ def build_and_write_job_spec(
     material: str = "PETG",
     scale_confirmed: bool = False,
     scale_calibrated: bool = False,
+    real_measurement_mm: str = "",
     output_scale: float = 1.0,
     cad_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -204,7 +205,8 @@ def build_and_write_job_spec(
     dimensions = _build_dimensions_from_cad_context(cad_context)
     source_ref = _resolve_spec_source_ref(job_path, mesh_path)
 
-    if scale_confirmed or scale_calibrated:
+    has_real_measurement = bool(str(real_measurement_mm or "").strip())
+    if scale_confirmed or has_real_measurement:
         if dimensions:
             ref_feat = dimensions[0]["name"]
             ref_mm = float(dimensions[0]["value_mm"])
@@ -216,7 +218,21 @@ def build_and_write_job_spec(
             "feature": ref_feat,
             "real_mm": ref_mm,
             "scan_mm": ref_mm,
-            "source": "user_confirmed_scale" if scale_confirmed else "aruco_calibrated_scan",
+            "source": "user_confirmed_scale" if scale_confirmed else "user_real_measurement_mm",
+        }
+    elif scale_calibrated:
+        if dimensions:
+            ref_feat = dimensions[0]["name"]
+            ref_mm = float(dimensions[0]["value_mm"])
+        else:
+            ref_feat = "aruco_calibrated_bounding_extent"
+            ref_mm = _probe_mesh_max_extent_mm(mesh_path) or 100.0
+        scale_block = {
+            "status": "aruco_only",
+            "feature": ref_feat,
+            "real_mm": ref_mm,
+            "scan_mm": ref_mm,
+            "source": "aruco_calibrated_scan (ArUco mat calibration only; not yet confirmed with physical calipers)",
         }
     else:
         scale_block = {

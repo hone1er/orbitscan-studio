@@ -27,7 +27,7 @@ SPEC_FIELDS: dict[str, str] = {
     "mode": "'replica' (from a scan or original part) or 'new_design' (no scan) (required)",
     "units": "must be 'mm' (default)",
     "sources": "scans, photos or CAD the part is built from; a replica needs at least one",
-    "scale": "replica only: {status: 'confirmed', feature, real_mm, scan_mm, source} or {status: 'unconfirmed', reason}",
+    "scale": "replica only: {status: 'confirmed', feature, real_mm, scan_mm, source}, {status: 'aruco_only', source, ...}, or {status: 'unconfirmed', reason}",
     "dimensions": "list of {name, value_mm, tag: measured|estimated|default, source, critical, extent_axis, tolerance_mm, confirmed_by_user: {value, said}}",
     "min_wall_mm": "general minimum wall (default 2.0)",
     "thin_features": "list of {name, region: [xmin,ymin,zmin,xmax,ymax,zmax], min_mm, reason}",
@@ -136,14 +136,26 @@ def validate_spec(spec: Any) -> dict[str, Any]:
             c.err("sources", "a replica needs at least one scan, photo or CAD source (use mode 'new_design' when there is none)")
         if "scale" not in s:
             c.err("scale", "a replica needs a scale reference: {status: 'confirmed', feature, real_mm, scan_mm, source} from one real "
-                  "measurement, or {status: 'unconfirmed', reason}")
+                  "measurement, {status: 'aruco_only', source} from ArUco calibration, or {status: 'unconfirmed', reason}")
     scale = s.get("scale")
-    if scale is not None and c.keys(scale, "scale", ("status", "feature", "real_mm", "scan_mm", "source", "reason"), ("status",)):
-        c.choice(scale, "status", "scale", ("confirmed", "unconfirmed"))
-        need = ("feature", "real_mm", "scan_mm", "source") if scale.get("status") == "confirmed" else ("reason",)
+    if scale is not None and c.keys(
+        scale,
+        "scale",
+        ("status", "feature", "real_mm", "scan_mm", "source", "reason", "rms_mm"),
+        ("status",),
+    ):
+        c.choice(scale, "status", "scale", ("confirmed", "aruco_only", "unconfirmed"))
+        scale_status = scale.get("status")
+        if scale_status == "confirmed":
+            need: tuple[str, ...] = ("feature", "real_mm", "scan_mm", "source")
+        elif scale_status == "aruco_only":
+            need = ("source",)
+        else:
+            need = ("reason",)
         c.keys(scale, "scale", tuple(scale), need)
         c.number(scale, "real_mm", "scale")
         c.number(scale, "scan_mm", "scale")
+        c.number(scale, "rms_mm", "scale", positive=False, minimum=0.0)
 
     names: set[str] = set()
     for i, d in enumerate(_items(s, "dimensions", c)):
@@ -405,7 +417,7 @@ def open_questions(spec: Mapping[str, Any]) -> list[str]:
     """
     out = []
     scale = spec.get("scale")
-    if scale and scale["status"] != "confirmed":
+    if scale and scale["status"] not in ("confirmed", "aruco_only"):
         out.append(f"Scale is unconfirmed: {scale['reason']}. Ask for one real measurement.")
     for d in spec.get("dimensions", []):
         if d.get("critical") and not _answered(d):

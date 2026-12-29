@@ -17,7 +17,7 @@ Full visual defect criteria, severity definitions, and pass/revise/fail threshol
 
 ## CLI Quick Reference (`scripts/render_sheet.py`)
 
-Let `RS=.agents/skills/mesh-visual-judge/scripts/render_sheet.py`. The script automatically re-execs `tools/meshkit/.venv/bin/python` when invoked directly.
+Let `RS=.agents/skills/mesh-visual-judge/scripts/render_sheet.py`. The script automatically re-execs `.venv/bin/python` when invoked directly.
 
 ### 1. Single-Part Inspection Contact Sheet (`sheet`)
 Renders `standard7` (`front`, `back`, `top`, `bottom`, `right`, `iso_outer`, `iso_inner` + `SUMMARY` metadata card) or custom views using headless Blender Workbench MatCap + Cavity + EdgeSplit (`--backend auto` / `blender`) or pure-Python raycast (`--backend raycast`):

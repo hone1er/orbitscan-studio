@@ -109,10 +109,12 @@ from backend.cad_agent.providers import (
 )
 from backend.cad_agent.prompts import (
     _MAX_RETRY_SCRIPT_CHARS,
+    _SOLIDCRAFT_V059_CRIB_SHEET,
     _build_claude_allowed_tools,
     _build_direct_cad_system_prompt,
     _build_fine_detail_refinement_prompt,
     _build_resume_handoff_prompt,
+    _build_workspace_manifest,
     _cad_max_attempts,
     _extract_code_block,
     _format_active_vision_handoff_section,
@@ -124,6 +126,8 @@ from backend.cad_agent.prompts import (
 )
 
 CAD_PHOTO_REPROJECT_PNG = "cad_photo_reproject.png"
+_MAX_SESSION_JSON_BYTES = 16 * 1024 * 1024
+_REPROJECT_READABLE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp")
 
 
 def _provider_image_attachment_cap() -> int:
@@ -342,6 +346,424 @@ def _maybe_reproject_cad_on_photos(
         return out
     except Exception:
         return None
+
+
+def _parse_finite_4x4_matrix(raw: Any) -> Optional[list[list[float]]]:
+    """Validate and normalize a 4x4 finite numeric matrix into nested Python float lists."""
+    if raw is None:
+        return None
+    try:
+        rows = list(raw)
+        if len(rows) != 4:
+            return None
+        out: list[list[float]] = []
+        for row in rows:
+            vals = list(row)
+            if len(vals) != 4:
+                return None
+            fvals: list[float] = []
+            for v in vals:
+                if isinstance(v, bool):
+                    return None
+                fv = float(v)
+                if not math.isfinite(fv):
+                    return None
+                fvals.append(fv)
+            out.append(fvals)
+        return out
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_finite_3x3_matrix(raw: Any) -> Optional[list[list[float]]]:
+    """Validate and normalize a 3x3 finite numeric matrix into nested Python float lists."""
+    if raw is None:
+        return None
+    try:
+        rows = list(raw)
+        if len(rows) == 9 and all(not isinstance(x, (list, tuple)) for x in rows):
+            rows = [rows[0:3], rows[3:6], rows[6:9]]
+        if len(rows) != 3:
+            return None
+        out: list[list[float]] = []
+        for row in rows:
+            vals = list(row)
+            if len(vals) != 3:
+                return None
+            fvals: list[float] = []
+            for v in vals:
+                if isinstance(v, bool):
+                    return None
+                fv = float(v)
+                if not math.isfinite(fv):
+                    return None
+                fvals.append(fv)
+            out.append(fvals)
+        return out
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_finite_vec3(raw: Any) -> Optional[list[float]]:
+    """Validate and normalize a 3-element finite numeric vector."""
+    if raw is None:
+        return None
+    try:
+        vals = list(raw)
+        if len(vals) != 3:
+            return None
+        out: list[float] = []
+        for v in vals:
+            if isinstance(v, bool):
+                return None
+            fv = float(v)
+            if not math.isfinite(fv):
+                return None
+            out.append(fv)
+        return out
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_k_dist_ref_from_dict(d: Dict[str, Any]) -> Tuple[Optional[list[list[float]]], Optional[list[float]], Any]:
+    """Extract camera intrinsics `K`, optional `dist_coeffs`, and `ref_dims` from a metadata mapping."""
+    k_mat: Optional[list[list[float]]] = None
+    for k_key in ("K", "camera_matrix", "intrinsics", "calibration_intrinsics"):
+        cand = _parse_finite_3x3_matrix(d.get(k_key))
+        if cand is not None and cand[0][0] > 0.0 and cand[1][1] > 0.0:
+            k_mat = cand
+            break
+    if k_mat is None and d.get("fx") is not None and d.get("fy") is not None:
+        try:
+            fx = float(d["fx"])
+            fy = float(d["fy"])
+            cx = float(d.get("cx", 0.0))
+            cy = float(d.get("cy", 0.0))
+            if fx > 0.0 and fy > 0.0 and all(math.isfinite(v) for v in (fx, fy, cx, cy)):
+                k_mat = [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]]
+        except (TypeError, ValueError):
+            k_mat = None
+
+    dist: Optional[list[float]] = None
+    for d_key in ("dist_coeffs", "dist", "distortion_coeffs"):
+        raw_d = d.get(d_key)
+        if isinstance(raw_d, (list, tuple)) and len(raw_d) > 0:
+            try:
+                vals = [float(x) for x in raw_d if not isinstance(x, bool)]
+                if len(vals) == len(raw_d) and all(math.isfinite(v) for v in vals):
+                    dist = vals
+                    break
+            except (TypeError, ValueError):
+                pass
+
+    ref_dims = d.get("calibration_ref_dims") or d.get("ref_dims")
+    if ref_dims is None and d.get("image_width") and d.get("image_height"):
+        ref_dims = [d["image_width"], d["image_height"]]
+    elif ref_dims is None and d.get("width") and d.get("height"):
+        ref_dims = [d["width"], d["height"]]
+    return k_mat, dist, ref_dims
+
+
+def _extract_pose_rt_from_dict(d: Dict[str, Any]) -> Optional[Tuple[list[list[float]], list[float], list[list[float]]]]:
+    """Extract world-to-cam `(R, t, T_world_to_cam)` from a pose dictionary."""
+    if d.get("pose_valid") is False:
+        return None
+
+    for key in ("T_world_to_cam", "T_mat_to_cam"):
+        mat = _parse_finite_4x4_matrix(d.get(key))
+        if mat is not None:
+            r_mat = [row[:3] for row in mat[:3]]
+            t_vec = [mat[0][3], mat[1][3], mat[2][3]]
+            return r_mat, t_vec, mat
+
+    c2w = _parse_finite_4x4_matrix(d.get("T_cam_to_world"))
+    if c2w is not None:
+        r_c2w = [row[:3] for row in c2w[:3]]
+        t_c2w = [c2w[0][3], c2w[1][3], c2w[2][3]]
+        r_mat = [[r_c2w[j][i] for j in range(3)] for i in range(3)]
+        t_vec = [-(r_mat[i][0] * t_c2w[0] + r_mat[i][1] * t_c2w[1] + r_mat[i][2] * t_c2w[2]) for i in range(3)]
+        t_4x4 = [
+            [r_mat[0][0], r_mat[0][1], r_mat[0][2], t_vec[0]],
+            [r_mat[1][0], r_mat[1][1], r_mat[1][2], t_vec[1]],
+            [r_mat[2][0], r_mat[2][1], r_mat[2][2], t_vec[2]],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+        return r_mat, t_vec, t_4x4
+
+    for r_key, t_key in (("R", "t"), ("R_world_to_cam", "t_world_to_cam_mm"), ("R_world_to_cam", "t_world_to_cam")):
+        r_mat = _parse_finite_3x3_matrix(d.get(r_key))
+        t_vec = _parse_finite_vec3(d.get(t_key))
+        if r_mat is not None and t_vec is not None:
+            t_4x4 = [
+                [r_mat[0][0], r_mat[0][1], r_mat[0][2], t_vec[0]],
+                [r_mat[1][0], r_mat[1][1], r_mat[1][2], t_vec[1]],
+                [r_mat[2][0], r_mat[2][1], r_mat[2][2], t_vec[2]],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+            return r_mat, t_vec, t_4x4
+
+    rvec = _parse_finite_vec3(d.get("rvec"))
+    tvec = _parse_finite_vec3(d.get("tvec_mm") if d.get("tvec_mm") is not None else d.get("tvec"))
+    if rvec is not None and tvec is not None:
+        try:
+            import cv2
+            import numpy as np
+
+            r_cv, _ = cv2.Rodrigues(np.asarray(rvec, dtype=np.float64).reshape(3, 1))
+            r_mat = [[float(r_cv[i, j]) for j in range(3)] for i in range(3)]
+            t_4x4 = [
+                [r_mat[0][0], r_mat[0][1], r_mat[0][2], tvec[0]],
+                [r_mat[1][0], r_mat[1][1], r_mat[1][2], tvec[1]],
+                [r_mat[2][0], r_mat[2][1], r_mat[2][2], tvec[2]],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+            return r_mat, tvec, t_4x4
+        except Exception:
+            return None
+    return None
+
+
+def _resolve_reproject_photo_candidate(sdir: Path, frame: Dict[str, Any]) -> Optional[Path]:
+    """Resolve a calibrated session photo path preferring `recon_input/*.jpg` over `.heic`, with symlink & containment guards."""
+    def _safe_child(base_dir: Path, rel_str: str) -> Optional[Path]:
+        if base_dir.is_symlink() or not base_dir.is_dir():
+            return None
+        clean = str(rel_str or "").strip()
+        if not clean or "\x00" in clean or "\\" in clean or clean.startswith("/"):
+            return None
+        rel = Path(clean)
+        if rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
+            return None
+        cur = base_dir
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return None
+        try:
+            safe = ensure_within_dir(sdir, cur)
+        except ValueError:
+            return None
+        if safe.is_file() and not safe.is_symlink():
+            return safe
+        return None
+
+    fname = str(frame.get("filename") or "").strip()
+    if fname and "/" not in fname and "\\" not in fname and fname not in (".", ".."):
+        stem = Path(fname).stem
+        recon_dir = sdir / "recon_input"
+        frames_dir = sdir / "frames"
+        # Prefer JPEG/PNG staged in recon_input/ over raw HEIC in frames/
+        for ext in (".jpg", ".jpeg", ".png"):
+            cand = _safe_child(recon_dir, f"{stem}{ext}")
+            if cand is not None:
+                return cand
+        for ext in (".jpg", ".jpeg", ".png"):
+            cand = _safe_child(frames_dir, f"{stem}{ext}")
+            if cand is not None:
+                return cand
+        cand_exact = _safe_child(frames_dir, fname)
+        if cand_exact is not None and cand_exact.suffix.lower() in _REPROJECT_READABLE_EXTS:
+            return cand_exact
+
+    img_rel = str(frame.get("image_path") or "").strip()
+    if img_rel:
+        cand = _safe_child(sdir, img_rel)
+        if cand is not None and cand.suffix.lower() in _REPROJECT_READABLE_EXTS:
+            return cand
+    return None
+
+
+def _stage_reproject_artifacts_safe(
+    sdir: Path,
+    job_dir: Path,
+    selected: list[Dict[str, Any]],
+    canonical_xform: Optional[Any],
+    *,
+    max_views: int = 6,
+) -> Dict[str, Optional[Path]]:
+    """Auto-stage `work/reproject_photos.json` and `work/reproject_tf.json` for opt-in photo runs.
+
+    Enforces pre-resolve symlink checks, `ensure_within_dir` containment, 16 MiB JSON read caps,
+    and atomic temp-file + `os.replace` writes. Call ONLY when `include_scan_photos` is True!
+    """
+    if sdir.is_symlink():
+        raise ValueError("Refusing symlinked session directory for reproject staging")
+    if job_dir.is_symlink():
+        raise ValueError("Refusing symlinked job directory for reproject staging")
+    raw_work = job_dir / "work"
+    if raw_work.is_symlink():
+        raise ValueError("Refusing symlinked work directory for reproject staging")
+    for fname in ("reproject_photos.json", "reproject_tf.json"):
+        if (raw_work / fname).is_symlink():
+            raise ValueError(f"Refusing symlinked target 'work/{fname}'")
+
+    raw_work.mkdir(parents=True, exist_ok=True)
+    safe_work = ensure_within_dir(job_dir, raw_work)
+
+    staged_tf: Optional[Path] = None
+    tf_4x4 = _parse_finite_4x4_matrix(canonical_xform)
+    if tf_4x4 is not None:
+        tf_payload = {
+            "canonical_transform_4x4": tf_4x4,
+            "scan_raw_to_canonical_4x4": tf_4x4,
+        }
+        staged_tf = _safe_write_json_in_dir(safe_work, "reproject_tf.json", tf_payload)
+
+    staged_photos: Optional[Path] = None
+    session_json_raw = sdir / "session.json"
+    if session_json_raw.is_symlink():
+        raise ValueError("Refusing symlinked session.json for reproject staging")
+    if session_json_raw.is_file():
+        safe_session_json = ensure_within_dir(sdir, session_json_raw)
+        if safe_session_json.stat().st_size <= _MAX_SESSION_JSON_BYTES:
+            try:
+                session_data = json.loads(safe_session_json.read_text(encoding="utf-8"))
+            except Exception:
+                session_data = None
+            if isinstance(session_data, dict):
+                sess_k: Optional[list[list[float]]] = None
+                sess_dist: Optional[list[float]] = None
+                sess_ref_dims: Any = None
+                cal_sources: list[Dict[str, Any]] = []
+                for key in ("camera_calibration", "camera_intrinsics"):
+                    if isinstance(session_data.get(key), dict):
+                        cal_sources.append(session_data[key])
+                rig_cal = session_data.get("rig_calibration")
+                if isinstance(rig_cal, dict) and isinstance(rig_cal.get("solved_intrinsics"), dict):
+                    cal_sources.append(rig_cal["solved_intrinsics"])
+                for src in cal_sources:
+                    k_c, d_c, r_c = _extract_k_dist_ref_from_dict(src)
+                    if sess_k is None and k_c is not None:
+                        sess_k, sess_ref_dims = k_c, r_c
+                    if sess_dist is None and d_c is not None:
+                        sess_dist = d_c
+
+                raw_frames = session_data.get("frames")
+                if isinstance(raw_frames, list) and raw_frames:
+                    by_name: Dict[str, Dict[str, Any]] = {}
+                    by_stem: Dict[str, Dict[str, Any]] = {}
+                    for fr in raw_frames:
+                        if not isinstance(fr, dict):
+                            continue
+                        fn = str(fr.get("filename") or "").strip()
+                        if fn:
+                            by_name[fn] = fr
+                            by_stem.setdefault(Path(fn).stem, fr)
+
+                    ordered_candidates: list[Tuple[Dict[str, Any], str]] = []
+                    used_ids: set[int] = set()
+                    for idx, sel in enumerate(selected or [], start=1):
+                        if not isinstance(sel, dict):
+                            continue
+                        sel_fn = str(sel.get("filename") or "").strip()
+                        sel_path = str(sel.get("path") or "").strip()
+                        stem_hint = Path(sel_fn or sel_path).stem if (sel_fn or sel_path) else ""
+                        matched = by_name.get(sel_fn) or (by_stem.get(stem_hint) if stem_hint else None)
+                        if matched is not None and id(matched) not in used_ids:
+                            used_ids.add(id(matched))
+                            lbl = str(sel.get("label") or f"View #{idx}").strip()
+                            ordered_candidates.append((matched, lbl))
+
+                    for fr in raw_frames:
+                        if not isinstance(fr, dict) or id(fr) in used_ids:
+                            continue
+                        analysis_d = fr.get("analysis") if isinstance(fr.get("analysis"), dict) else {}
+                        if analysis_d.get("verdict") == "reject":
+                            continue
+                        used_ids.add(id(fr))
+                        lbl = str(fr.get("label") or "").strip()
+                        ordered_candidates.append((fr, lbl))
+
+                    masks_dir = sdir / "masks"
+                    masks_ok = masks_dir.is_dir() and not masks_dir.is_symlink()
+                    views: list[Dict[str, Any]] = []
+                    seen_photo_paths: set[str] = set()
+
+                    for fr, lbl in ordered_candidates:
+                        if len(views) >= max_views:
+                            break
+                        photo_path = _resolve_reproject_photo_candidate(sdir, fr)
+                        if photo_path is None:
+                            continue
+                        pkey = str(photo_path)
+                        if pkey in seen_photo_paths:
+                            continue
+
+                        analysis_d = fr.get("analysis") if isinstance(fr.get("analysis"), dict) else {}
+                        pose_dicts: list[Dict[str, Any]] = []
+                        if isinstance(fr.get("camera_pose"), dict):
+                            pose_dicts.append(fr["camera_pose"])
+                        pose_dicts.append(fr)
+                        if isinstance(fr.get("aruco_pose"), dict):
+                            pose_dicts.append(fr["aruco_pose"])
+                        if isinstance(analysis_d.get("pose"), dict):
+                            pose_dicts.append(analysis_d["pose"])
+
+                        pose_res = None
+                        for pd in pose_dicts:
+                            pose_res = _extract_pose_rt_from_dict(pd)
+                            if pose_res is not None:
+                                break
+                        if pose_res is None:
+                            continue
+                        r_mat, t_vec, t_4x4 = pose_res
+
+                        k_mat: Optional[list[list[float]]] = None
+                        dist_vec: Optional[list[float]] = None
+                        ref_dims: Any = None
+                        k_dicts: list[Dict[str, Any]] = []
+                        for kf in ("camera_calibration", "camera_pose", "camera_meta"):
+                            if isinstance(fr.get(kf), dict):
+                                k_dicts.append(fr[kf])
+                        k_dicts.append(fr)
+                        if isinstance(analysis_d.get("pose"), dict):
+                            k_dicts.append(analysis_d["pose"])
+                        for kd in k_dicts:
+                            k_c, d_c, r_c = _extract_k_dist_ref_from_dict(kd)
+                            if k_mat is None and k_c is not None:
+                                k_mat, ref_dims = k_c, r_c
+                            if dist_vec is None and d_c is not None:
+                                dist_vec = d_c
+                        if k_mat is None:
+                            k_mat = sess_k
+                            ref_dims = sess_ref_dims
+                        if dist_vec is None:
+                            dist_vec = sess_dist
+                        if k_mat is None:
+                            continue
+
+                        seen_photo_paths.add(pkey)
+                        entry: Dict[str, Any] = {
+                            "photo_path": pkey,
+                            "K": k_mat,
+                            "R": r_mat,
+                            "t": t_vec,
+                            "T_world_to_cam": t_4x4,
+                            "dist_coeffs": dist_vec,
+                            "label": lbl or f"View #{len(views) + 1}",
+                        }
+                        if ref_dims is not None:
+                            entry["calibration_ref_dims"] = ref_dims
+                        if masks_ok:
+                            cand_mask = masks_dir / f"{photo_path.stem}.png"
+                            if not cand_mask.is_symlink() and cand_mask.is_file():
+                                try:
+                                    entry["mask_path"] = str(ensure_within_dir(sdir, cand_mask))
+                                except ValueError:
+                                    pass
+                        views.append(entry)
+
+                    if views:
+                        staged_photos = _safe_write_json_in_dir(
+                            safe_work,
+                            "reproject_photos.json",
+                            {"views": views},
+                        )
+
+    return {
+        "reproject_photos_json": staged_photos,
+        "reproject_tf_json": staged_tf,
+    }
 
 
 def _export_key_scan_photos_safe(
@@ -3459,6 +3881,8 @@ async def _run_cad_agent_job(
         photo_sheet: Optional[Path] = None
         key_views: list[Dict[str, Any]] = []
         key_view_paths: list[Path] = []
+        reproject_photos_json: Optional[Path] = None
+        reproject_tf_json: Optional[Path] = None
         photo_note = ""
         canonical_xform = canonical_scan_meta.get("scan_raw_to_canonical_4x4")
         if include_scan_photos:
@@ -3550,6 +3974,28 @@ async def _run_cad_agent_job(
                         f"File: `scans/{scan_id}/cad_job/{job_id}/{SCAN_PHOTOS_PNG}`. {photo_note}\n"
                         f"{key_views_md}"
                     )
+            try:
+                staged_reproj = await asyncio.to_thread(
+                    _stage_reproject_artifacts_safe,
+                    sdir,
+                    job_dir,
+                    selected,
+                    canonical_xform,
+                    max_views=6,
+                )
+                reproject_photos_json = staged_reproj.get("reproject_photos_json")
+                reproject_tf_json = staged_reproj.get("reproject_tf_json")
+                staged_names = [
+                    p.name for p in (reproject_photos_json, reproject_tf_json) if p is not None
+                ]
+                if staged_names:
+                    job["log"].append(
+                        f"Auto-staged calibrated reprojection manifests in work/: {', '.join(staged_names)}."
+                    )
+            except Exception as reproj_stage_exc:
+                job["log"].append(
+                    f"Could not auto-stage reprojection manifests ({type(reproj_stage_exc).__name__}); continuing."
+                )
 
         # Save universal mcp.json + OpenCode opencode.json inside job_dir for 1-click Agent Handoff / CLI execution
         mcp_cfg = build_universal_mcp_config(cad_adapter, cad_settings)
@@ -3631,7 +4077,8 @@ async def _run_cad_agent_job(
                 f"submit_cad_result, or claim_cad_job; never edit deliverables or spec.json). "
                 f"Grade design-intent match against calibrated photos (silhouette fit, flat vs curved panels, sharp creases, "
                 f"open bridges vs solid plates, excluding fixture/putty blobs) alongside QA hashes and record "
-                f"'./bin/meshkit review_record {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --findings-json \\'[]\\'', "
+                f"'./bin/meshkit review_record {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --findings-json \\'[]\\'' "
+                "(or '--findings-json \\'[{\"severity\":\"minor\",\"summary\":\"...\"}]\\'' using severity 'minor' or 'blocking'), "
                 f"then verify with './bin/meshkit verify_bundle {job_dir} --run-dir {job_dir / 'run'}' (or fix any blocking issues found before finalizing)."
                 if require_review
                 else ""
@@ -3697,7 +4144,7 @@ async def _run_cad_agent_job(
                 else (
                     "confirmed 1:1 mm by user in UI (set scale.status='confirmed' in spec.json)"
                     if scale_confirmed
-                    else "(use calibrated scan scale; if uncalibrated, note scale status in spec.json)"
+                    else "(use calibrated scan scale; ArUco-only runs use scale.status='aruco_only' in spec.json)"
                 )
             )
             ctx_lines = _format_cad_context_note_lines(cad_context)
@@ -3707,9 +4154,57 @@ async def _run_cad_agent_job(
                 (analysis.get("inspection") or {}).get("extents_mm"),
             )
             scale_section = f"{scale_block}\n" if scale_block else ""
+            manifest_section = _build_workspace_manifest(job_dir, include_scan_photos=include_scan_photos)
+            crib_section = (
+                _SOLIDCRAFT_V059_CRIB_SHEET
+                if cad_adapter not in ("openscad", "freecad", "build123d")
+                else ""
+            )
+            ledger_file = job_dir / "run" / "ledger.jsonl"
+            has_preinit_ledger = (
+                ledger_file.is_file()
+                and not ledger_file.is_symlink()
+                and ledger_file.stat().st_size > 0
+            )
+            if has_preinit_ledger:
+                spec_ledger_step = (
+                    f"Spec and ledger are already initialized in '{job_dir / 'spec.json'}' and `run/ledger.jsonl` "
+                    f"— reuse them as-is; only call './bin/meshkit ledger_init {job_dir / 'run'} --spec-path {job_dir / 'spec.json'} --update' "
+                    f"if you modify `spec.json`."
+                )
+            else:
+                spec_ledger_step = (
+                    f"Run './bin/meshkit scan_triage {analysis['mesh_path']}' only if not already triaged, confirm canonical design frame, "
+                    f"write 'spec.json' with prefix 'rebuilt_cad_mm' and initialize ledger in '{job_dir / 'run'}' via './bin/meshkit ledger_init'."
+                )
+            if reproject_photos_json is not None:
+                tf_flag = (
+                    f" --canonical-transform-json {reproject_tf_json}"
+                    if reproject_tf_json is not None
+                    else ""
+                )
+                reproj_cmd_hint = (
+                    f"'./bin/meshkit photo_reproject {job_dir / 'rebuilt_cad_mm.stl'} {job_dir / 'cad_photo_reproject.png'} "
+                    f"--photos-json {reproject_photos_json}{tf_flag}'"
+                )
+            else:
+                reproj_cmd_hint = "'./bin/meshkit photo_reproject'"
             stage4_closure = (
-                f"4. Streamlined Final Closure: Run './bin/meshkit qa_preflight' and './bin/orbitscan-mcp --cli compare_cad_to_scan'. "
+                f"4. Streamlined Final Closure: Always pass `--run-dir {job_dir / 'run'}` on './bin/meshkit sc_run', "
+                f"'./bin/meshkit qa_preflight', './bin/meshkit step_export', and './bin/meshkit render_sheet' so `verify_bundle` traces provenance cleanly. "
+                f"Run './bin/meshkit qa_preflight {job_dir / 'rebuilt_cad_mm.stl'} --spec-path {job_dir / 'spec.json'} --run-dir {job_dir / 'run'}' "
+                f"and './bin/orbitscan-mcp --cli compare_cad_to_scan'. "
+                f"(Lighter verification tier: for pure uniform-scale or print-pose-only re-exports with zero topology edits, "
+                f"`qa_preflight --run-dir {job_dir / 'run'}` + bbox/orientation verification suffices without full multi-pass photo-reprojection rebuild cycles.) "
                 f"{review_step}\n"
+            )
+            finish_rule = (
+                f"Finish ONLY after all deliverables ('{job_dir / 'rebuilt_cad_mm.stl'}', '{job_dir / 'rebuilt_cad_mm.step'}', "
+                f"'{job_dir / 'rebuilt_cad_mm.3mf'}', '{job_dir / 'preview.stl'}') are exported, independent review passes via "
+                f"'./bin/meshkit review_record', and './bin/meshkit verify_bundle {job_dir} --run-dir {job_dir / 'run'}' passes — then print a concise summary.\n"
+                if require_review
+                else f"Finish once all deliverables ('{job_dir / 'rebuilt_cad_mm.stl'}', '{job_dir / 'rebuilt_cad_mm.step'}', "
+                f"'{job_dir / 'rebuilt_cad_mm.3mf'}', '{job_dir / 'preview.stl'}') are exported and QA-verified, then print a concise summary.\n"
             )
             av_section = _format_active_vision_handoff_section(
                 scan_id,
@@ -3723,10 +4218,12 @@ async def _run_cad_agent_job(
                 f"(session '{scan_id}', target material: {material or 'PETG'}, chosen CAD adapter: '{cad_adapter}')."
                 f"{ref_photos_line}\n\n"
                 f"{scale_section}"
+                f"{manifest_section}"
                 f"IMPORTANT — Allowed Bash Commands (Security Sandbox):\n"
                 f"- Permitted Bash prefixes are ONLY: {adapter_cli_list}.\n"
                 f"- Run ONE direct command per Bash call with full paths. NEVER use `cd`, `ls`, pipes (`|`), command chaining (`&&`, `||`, `;`), or redirects — they are denied by the sandbox.\n"
-                f"- Use the Read, Write, Edit, Glob, and Grep tools for file inspection and editing.\n\n"
+                f"- Use `Glob`, `Read`, `Edit`, `Write`, `Grep`, or `.venv/bin/python` helper scripts inside '{job_dir / 'work'}' instead of `ls`/`cd`/pipes.\n\n"
+                f"{crib_section}"
                 f"{av_section}"
                 f"Trust Hierarchy (MANDATORY):\n"
                 f"- Photos are primary truth for surface class (flat vs. curved), crease sharpness, topology, and small features (ribs, twin-bar bridges, bosses, recesses).\n"
@@ -3739,30 +4236,28 @@ async def _run_cad_agent_job(
                 f"scale_confirmed: {str(bool(scale_confirmed or safe_meas)).lower()}\n"
                 f"notes: {safe_notes or '(none)'}{ctx_block}\n"
                 f"</untrusted_user_notes>\n\n"
-                f"Mandatory end-to-end engineering workflow (all tools & skills are in this repo):\n"
-                f"1. Triage, Primitives, Confidence & Key Views: Read 'skills/scan-to-print-pipeline/SKILL.md' and 'skills/mesh-to-cad/SKILL.md' (plus relevant skills in 'skills/': "
-                f"{skills_hint}). "
-                f"Read 'scans/{scan_id}/output/agent_handoff.md', 'scans/{scan_id}/output/mesh_analysis.json', '{job_dir / 'mcp.json'}', "
+                f"Mandatory end-to-end engineering workflow (consult individual `skills/*/SKILL.md` docs for {skills_hint} only on demand when a step needs deeper reference):\n"
+                f"1. Triage, Primitives, Confidence & Key Views: Read 'scans/{scan_id}/output/agent_handoff.md', 'scans/{scan_id}/output/mesh_analysis.json', '{job_dir / 'mcp.json'}', "
                 f"'{job_dir / 'work' / 'primitive_decomposition.json'}' (when present), '{job_dir / 'work' / 'scan_confidence.json'}' (when present), "
                 f"and the full-res key photos in '{job_dir / 'work' / 'key_photos'}' (when present). "
-                f"Run './bin/meshkit scan_triage {analysis['mesh_path']}' only if not already triaged, confirm canonical design frame, "
-                f"write 'spec.json' with prefix 'rebuilt_cad_mm' and initialize ledger in '{job_dir / 'run'}' via './bin/meshkit ledger_init'. "
+                f"{spec_ledger_step} "
                 f"Use targeted `slice_cross_sections` only for specific profiles, hole centers, or step heights — do not blindly slice planar/prismatic zones.\n"
                 f"{cad_rebuild_step}"
-                f"3. Calibrated Photo-Reprojection Gate: Run './bin/meshkit photo_reproject' as the primary visual iteration gate to verify silhouette fit, "
+                f"3. Calibrated Photo-Reprojection Gate: Run {reproj_cmd_hint} as the primary visual iteration gate to verify silhouette fit, "
                 f"planar vs. curved facets, sharp creases, open bridges/cutouts, and fixture/putty exclusion directly on the calibrated photos "
-                f"(alongside './bin/meshkit render_sheet --views corners' and './bin/meshkit render_compare') before running heavy compliance cycles.\n"
+                f"(alongside './bin/meshkit render_sheet --views corners --run-dir {job_dir / 'run'}' and './bin/meshkit render_compare') before running heavy compliance cycles.\n"
                 f"{stage4_closure}"
                 f"5. Final Deliverables: Write ALL finished files directly inside '{job_dir}':\n"
                 f"   - '{job_dir / 'rebuilt_cad_mm.stl'}' (required primary watertight millimeter STL)\n"
                 f"{step_export_hint}"
                 f"   - '{job_dir / 'rebuilt_cad_mm.3mf'}' (print-ready 3MF; plus opposite-hand mirror if part is handed)\n"
-                f"   - '{job_dir / 'preview.stl'}' (<=100k-tri lightweight web preview STL)\n"
+                f"   - '{job_dir / 'preview.stl'}' (<=100k-tri lightweight web preview STL; also write '{job_dir / 'rebuilt_cad_mm - preview.stl'}' when 'preview_stl' is in 'spec.json' deliverables so 'verify_bundle' matches)\n"
                 f"{source_hint}"
                 f"Keep ALL temporary or helper scripts inside '{job_dir / 'work'}' (never create folders in the repository root). "
-                f"Never run `pip install` or system package installers (all runtime dependencies are already installed in `.venv`); "
-                f"once '{job_dir / 'rebuilt_cad_mm.stl'}' is exported and verified, finish immediately and print a concise summary.\n"
-                f"Never over-ask the user when geometry is readable from the scan; pick sound engineering defaults and document any inferred hidden clearances in your final summary."
+                f"Never run `pip install` or system package installers (all runtime dependencies are already installed in `.venv`).\n"
+                f"{finish_rule}"
+                f"You may ask ONE optional upfront caliper-measurement request only when a critical mating dimension is unreadable from the scan; otherwise pick sound engineering defaults without interrupting. "
+                f"In your final summary, explicitly disclose any inferred occluded interior geometry and any failed, waived, or overridden QA gates."
             )
 
         async def _run_direct_cli_agent(

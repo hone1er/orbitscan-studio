@@ -21,6 +21,7 @@ LEDGER_FILENAME = "ledger.jsonl"
 
 STACKED_DEPTH_ESCALATION_THRESHOLD = 3
 CONSECUTIVE_QA_FAILURE_THRESHOLD = 2
+PARAMETRIC_REBUILD_QA_FAILURE_THRESHOLD = 5
 
 
 def _utc_now_iso() -> str:
@@ -103,21 +104,31 @@ def _read_ledger_events(run_path: Path) -> list[dict[str, Any]]:
     return events
 
 
-def _build_escalation_reason(stacked_depth: int, consecutive_qa_failures: int) -> str | None:
+def _build_escalation_reason(
+    stacked_depth: int,
+    consecutive_qa_failures: int,
+    *,
+    qa_failure_threshold: int = CONSECUTIVE_QA_FAILURE_THRESHOLD,
+) -> str | None:
     reasons: list[str] = []
     if stacked_depth >= STACKED_DEPTH_ESCALATION_THRESHOLD:
         reasons.append(
             f"stacked_depth reached {stacked_depth} (>= {STACKED_DEPTH_ESCALATION_THRESHOLD} "
             "consecutive derived-output edits)"
         )
-    if consecutive_qa_failures >= CONSECUTIVE_QA_FAILURE_THRESHOLD:
+    if consecutive_qa_failures >= qa_failure_threshold:
         reasons.append(
             f"consecutive_qa_failures reached {consecutive_qa_failures} "
-            f"(>= {CONSECUTIVE_QA_FAILURE_THRESHOLD} consecutive QA failures)"
+            f"(>= {qa_failure_threshold} consecutive QA failures)"
         )
     if not reasons:
         return None
     trigger_text = " and ".join(reasons)
+    if stacked_depth == 0:
+        return (
+            f"Escalation triggered: {trigger_text}. Re-examine the parametric CAD script and "
+            "spec assumptions against the original scan/CAD source files before another build pass."
+        )
     return (
         f"Escalation triggered: {trigger_text}. Stop stacking mesh patches on derived outputs; "
         "consolidate all geometry edits into a single clean rebuild script starting from the "
@@ -407,6 +418,7 @@ def log_iteration(
     fresh_rebuild: bool = False,
     builder: str | None = None,
     mesh_path: str | Path | None = None,
+    parametric_rebuild: bool = False,
 ) -> dict[str, Any]:
     """Append an iteration entry to ledger.jsonl and evaluate fresh-rebuild escalation rules.
 
@@ -444,7 +456,16 @@ def log_iteration(
     else:  # distinct failed attempts; logging again without a new check adds none
         consecutive_qa_failures = max(1, _failed_attempts(events))
 
-    escalation_reason = _build_escalation_reason(stacked_depth, consecutive_qa_failures)
+    qa_failure_threshold = (
+        PARAMETRIC_REBUILD_QA_FAILURE_THRESHOLD
+        if (rebuilt_from_clean_source and parametric_rebuild)
+        else CONSECUTIVE_QA_FAILURE_THRESHOLD
+    )
+    escalation_reason = _build_escalation_reason(
+        stacked_depth,
+        consecutive_qa_failures,
+        qa_failure_threshold=qa_failure_threshold,
+    )
     return append_event(
         run_path,
         {
@@ -462,6 +483,7 @@ def log_iteration(
             "judge_verdict": judge_verdict,
             "notes": str(notes) if notes is not None else "",
             "fresh_rebuild": bool(fresh_rebuild),
+            "parametric_rebuild": bool(parametric_rebuild),
             "rebuilt_from_clean_source": rebuilt_from_clean_source,
             "stacked_depth": stacked_depth,
             "consecutive_qa_failures": consecutive_qa_failures,
@@ -482,7 +504,15 @@ def get_ledger_status(run_dir: str | Path) -> dict[str, Any]:
     latest = iterations[-1] if iterations else None
     depth = int(latest.get("stacked_depth", 0)) if latest else 0
     failures = max(int(latest.get("consecutive_qa_failures", 0)) if latest else 0, _failed_attempts(events))
-    reason = _build_escalation_reason(depth, failures)
+    is_clean_parametric = bool(
+        latest and latest.get("rebuilt_from_clean_source") and latest.get("parametric_rebuild")
+    )
+    qa_failure_threshold = (
+        PARAMETRIC_REBUILD_QA_FAILURE_THRESHOLD
+        if is_clean_parametric
+        else CONSECUTIVE_QA_FAILURE_THRESHOLD
+    )
+    reason = _build_escalation_reason(depth, failures, qa_failure_threshold=qa_failure_threshold)
 
     checks: dict[tuple[str, str], dict[str, Any]] = {}
     for e in events:

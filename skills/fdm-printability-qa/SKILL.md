@@ -11,7 +11,7 @@ Thresholds, defect definitions and repair-vs-rebuild guidance: `references/fdm-d
 
 ## CLI (`scripts/print_qa.py`)
 
-Let `PQ=.agents/skills/fdm-printability-qa/scripts/print_qa.py`. It re-execs into `tools/meshkit/.venv/bin/python` automatically and works from any working directory. Add `--json` for full machine-readable output. **Exit code 1 means the gate failed**, so commands can be chained in scripts.
+Let `PQ=.agents/skills/fdm-printability-qa/scripts/print_qa.py`. It re-execs into `.venv/bin/python` automatically and works from any working directory. Add `--json` for full machine-readable output. **Exit code 1 means the gate failed**, so commands can be chained in scripts.
 
 | Command | Gate (exit 0 when) | What it answers |
 | --- | --- | --- |

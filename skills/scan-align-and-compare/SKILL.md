@@ -11,7 +11,7 @@ Detailed failure modes (floor-sheet ICP hijacking, UV-seam non-watertightness, m
 
 ## CLI Quick Reference (`scripts/scan_align.py`)
 
-Let `SA=.agents/skills/scan-align-and-compare/scripts/scan_align.py`. The script automatically re-execs `tools/meshkit/.venv/bin/python` when invoked directly.
+Let `SA=.agents/skills/scan-align-and-compare/scripts/scan_align.py`. The script automatically re-execs `.venv/bin/python` when invoked directly.
 
 ### 1. Triage, Clean Debris, Primitive Decomposition & Confidence Masking (BEFORE Slicing)
 For the fastest intake on any raw scan (units, floating photogrammetry debris components, floor sheet, primitive decomposition, and unreliable scan-zone masking), use the unified CLI **before** taking targeted cross-sections:
@@ -82,7 +82,7 @@ $SA fit-surface work/scan_aligned.obj \
 
 ## Python Library API (`meshkit.align_compare`)
 
-Import directly inside build or analysis scripts running under `tools/meshkit/.venv/bin/python`:
+Import directly inside build or analysis scripts running under `.venv/bin/python`:
 - `normalize_scan_units(mesh, scale=None, auto=True) -> (mesh, applied_scale, reason)`
 - `detect_scan_floor_artifacts(obj_path_or_mesh, z_band_mm=8.0, normal_z_min=0.85) -> dict`
 - `level_and_orient_scan(mesh, bottom_band_mm=30.0, bottom_normal_cos=0.9, align_symmetry_x=True, set_z_zero=True) -> (mesh, T_4x4, report)`

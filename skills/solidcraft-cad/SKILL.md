@@ -32,20 +32,21 @@ Full reverse-engineering & plastic-replica command recipes live in `references/s
      ```bash
      ./bin/solidcraft skill solidcraft-modeling reference.md   # read built-in command shapes & traps
      ./bin/solidcraft commands --id plastic.boss              # exact JSON schema for one command
-     ./bin/meshkit sc_run build.json --save-sc part.sc --out-paths part.step,part.3mf --quality fine
+     ./bin/meshkit sc_run build.json --save-sc part.sc --out-paths part.step,part.3mf --quality fine --run-dir runs/part
      ./bin/meshkit sc_eval part.sc                            # exact B-Rep volume/bbox/closed check
      ./bin/meshkit sc_snapshot part.sc --out-png check.png --view iso --section z=15
-     ./bin/meshkit sc_stl_to_step part.3mf --out-path part.step
+     ./bin/meshkit sc_stl_to_step part.3mf --out-path part.step --run-dir runs/part
      ./bin/meshkit review_record review.json --reviewer <name> --verdict pass --findings-json '[]'
      ```
-     *(In `spec.json`, use the key `prefix` — never `output_prefix`.)*
+     *(Always pass `--run-dir runs/<part>` on `sc_run` so `verify_bundle` traces `.step`/`.3mf`/`.stl` output hashes cleanly. In `spec.json`, use `prefix` — never `output_prefix` — and use `scale.status = "aruco_only"` when calibrated solely from an ArUco mat without physical caliper verification.)*
 
 ## SolidCraft v0.59.0 Geometry Routing Rule & Scan-to-Surface Recipes
 
 Confirm **surface class (flat vs. curved) and crease sharpness from full-res reference photos (`work/key_photos/`)** and decompose the scan with `./bin/meshkit scan_primitives` + `./bin/meshkit scan_confidence` **before** writing the first sketch:
 
-- **Tier 1 (Default) — Feature-Based Primitive B-Rep** *(all prismatic, faceted, stepped, beveled, and mechanical parts: bezels, buckets, brackets, enclosures, chargers, adapters, flanges, mounts, housings)*:
+- **Tier 1 (Default) — Feature-Based Primitive & Hybrid B-Rep** *(all prismatic, faceted, stepped, beveled, tapered-shell, and mechanical parts: bezels, buckets, brackets, enclosures, chargers, adapters, flanges, mounts, housings)*:
   - Build from **parametric primitives + 2-profile ruled/faceted lofts + Boolean plane cuts + selective edge fillets + native `solid.shell`** (`solid.extrude`, `solid.revolve`, `solid.fillet`, `solid.shell`, `plastic.*`, `solid.rib`, `solid.emboss`, `solid.cell_grid`).
+  - **Hybrid B-Rep Pattern (v0.59.0):** For tapered or subtly curved shells with mechanical interfaces, combine a clean **2–3 station ruled/filleted loft + `solid.shell`** for the body with analytic **primitive collars, mounting ears, bosses, and twin-bar bridges**, finishing outer corners with **`0.4–0.8 mm` molded edge-break fillets** (`0.2–0.5 mm` on tight junctions) and exporting at **`40k–80k` tris** (`--quality fine` or `--chord-mm`, never both). Also write `preview.stl` (`<=100k` tris; plus `<prefix> - preview.stl` when `preview_stl` is in `spec.json` deliverables).
   - **Why Tier 1 is mandatory for faceted/mechanical parts:** Multi-station periodic spline lofts (`mesh.section_stack` → `surface.loft`) bake photogrammetry waviness into the B-Rep, melt crisp primitive plane/cylinder intersections into soft blobs, and routinely break `solid.shell` and selective `solid.fillet` operations.
 - **Tier 2 (Organic / Freeform Exception Only) — Compound-Curved Freeform Shells** *(strictly for genuinely organic freeform surfaces without planar facets: sculpted grips, doubly curved aero fairings, organic lenses)*:
   - Use **Recipe A** (section-stack lofted NURBS shell) for smooth, zero-streaking constant-thickness freeform shells, or **Recipe B** (reduced mesh-to-analytic B-Rep reconstruction) for direct analytic surface fitting (`planes`, `cylinders`, `cones`, `spheres`, `tori`).
