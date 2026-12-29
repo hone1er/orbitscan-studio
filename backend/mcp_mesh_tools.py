@@ -3756,6 +3756,85 @@ def overlay_cad_on_closeup(
     return {"ok": True, "out_png_path": str(out_p), "result": res}
 
 
+def _import_meshkit_module(mod_name: str) -> Any:
+    """Lazy-import a `meshkit.*` module, falling back to `tools/meshkit/src` on `sys.path`."""
+    try:
+        return importlib.import_module(mod_name)
+    except ImportError:
+        mk_src = Path(__file__).resolve().parent.parent / "tools" / "meshkit" / "src"
+        mk_src_str = str(mk_src)
+        if mk_src.is_dir() and mk_src_str not in sys.path:
+            sys.path.insert(0, mk_src_str)
+        return importlib.import_module(mod_name)
+
+
+def scan_part_frame(
+    mesh_path: str,
+    out_path: Optional[str] = None,
+    confidence_json_path: Optional[str] = None,
+    upper_z_fraction: float = 0.65,
+    samples: int = 25000,
+) -> Dict[str, Any]:
+    """Recover canonical CAD part frame (+Z upright, X=0 bilateral symmetry) with optional confidence masking."""
+    _reject_symlink_and_ancestors(Path(mesh_path), field_name="mesh_path")
+    if out_path is not None:
+        _reject_symlink_and_ancestors(Path(out_path), field_name="out_path")
+    if confidence_json_path is not None:
+        _reject_symlink_and_ancestors(Path(confidence_json_path), field_name="confidence_json_path")
+    mod = _import_meshkit_module("meshkit.part_frame")
+    return mod.find_part_frame(
+        mesh_path,
+        out_path=out_path,
+        confidence_json=confidence_json_path,
+        upper_z_fraction=upper_z_fraction,
+        samples=samples,
+    )
+
+
+def project_3d_grid(
+    mesh_path: str,
+    out_png: str,
+    session_dir: Optional[str] = None,
+    photo_entries: Optional[List[Dict[str, Any]]] = None,
+    canonical_transform_4x4: Optional[Any] = None,
+    grid_step_mm: float = 10.0,
+    plane: str = "xy",
+    plane_offset_mm: float = 0.0,
+    points_3d: Optional[List[Any]] = None,
+    max_views: int = 4,
+) -> Dict[str, Any]:
+    """Render a labeled millimeter coordinate grid and optional named 3D probe points onto calibrated photos."""
+    _reject_symlink_and_ancestors(Path(mesh_path), field_name="mesh_path")
+    _reject_symlink_and_ancestors(Path(out_png), field_name="out_png")
+    if session_dir is not None:
+        _reject_symlink_and_ancestors(Path(session_dir), field_name="session_dir")
+    mod = _import_meshkit_module("meshkit.photo_grid")
+    return mod.project_3d_grid_on_photos(
+        mesh_path,
+        out_png,
+        session_dir=session_dir,
+        photo_entries=photo_entries,
+        canonical_transform_4x4=canonical_transform_4x4,
+        grid_step_mm=grid_step_mm,
+        plane=plane,
+        plane_offset_mm=plane_offset_mm,
+        points_3d=points_3d,
+        max_views=max_views,
+    )
+
+
+def triangulate_photo_feature(
+    observations: List[Dict[str, Any]],
+    canonical_transform_4x4: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Triangulate a 3D feature point from >= 2 calibrated photo observations via DLT + LM refinement."""
+    mod = _import_meshkit_module("meshkit.photo_grid")
+    return mod.triangulate_photo_feature(
+        observations,
+        canonical_transform_4x4=canonical_transform_4x4,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tool Registry & Multi-Provider Schemas
 # ---------------------------------------------------------------------------
@@ -3777,6 +3856,9 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "capture_active_closeup": capture_active_closeup,
     "execute_nbv_infill": execute_nbv_infill,
     "overlay_cad_on_closeup": overlay_cad_on_closeup,
+    "scan_part_frame": scan_part_frame,
+    "project_3d_grid": project_3d_grid,
+    "triangulate_photo_feature": triangulate_photo_feature,
 }
 
 MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
@@ -4093,6 +4175,58 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "canonical_transform_path": {"type": "string", "description": "Optional path to 4x4 canonical-to-mat transform JSON."},
             },
             "required": ["cad_mesh_path", "photo_path", "out_png_path"],
+        },
+    },
+    {
+        "name": "scan_part_frame",
+        "description": "Recover canonical CAD part frame (+Z upright, X=0 bilateral symmetry plane) with optional scan_confidence.json masking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to scan mesh (.stl/.obj/.ply/.3mf)."},
+                "out_path": {"type": "string", "description": "Optional output path for the leveled/oriented mesh."},
+                "confidence_json_path": {"type": "string", "description": "Optional path to scan_confidence.json with untrusted ignore boxes."},
+                "upper_z_fraction": {"type": "number", "minimum": 0.05, "maximum": 1.0, "default": 0.65},
+                "samples": {"type": "integer", "minimum": 500, "maximum": 200000, "default": 25000},
+            },
+            "required": ["mesh_path"],
+        },
+    },
+    {
+        "name": "project_3d_grid",
+        "description": "Render a labeled millimeter coordinate grid and optional named 3D probe points onto calibrated session photos.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_path": {"type": "string", "description": "Path to mesh (.stl/.obj/.ply/.3mf) for grid bounds."},
+                "out_png": {"type": "string", "description": "Output PNG path for the grid overlay sheet."},
+                "session_dir": {"type": "string", "description": "Optional OrbitScan session directory with session.json."},
+                "photo_entries": {"type": "array", "items": {"type": "object"}, "description": "Optional explicit calibrated photo view dicts."},
+                "canonical_transform_4x4": {"description": "Optional 4x4 matrix or transform dict (canonical_transform_4x4 / scan_raw_to_canonical_4x4 / canonical_to_scan_raw_4x4)."},
+                "grid_step_mm": {"type": "number", "minimum": 0.5, "default": 10.0},
+                "plane": {"type": "string", "enum": ["xy", "xz", "yz"], "default": "xy"},
+                "plane_offset_mm": {"type": "number", "default": 0.0},
+                "points_3d": {"type": "array", "items": {"type": "object"}, "description": "Optional named 3D probe points [{'label': str, 'xyz_mm': [x,y,z]}]."},
+                "max_views": {"type": "integer", "minimum": 1, "maximum": 12, "default": 4},
+            },
+            "required": ["mesh_path", "out_png"],
+        },
+    },
+    {
+        "name": "triangulate_photo_feature",
+        "description": "Triangulate a 3D feature point from >= 2 calibrated photo observations using DLT + nonlinear least-squares refinement.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "observations": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": {"type": "object"},
+                    "description": "Calibrated observations with K, R/t (or T_world_to_cam), uv_px, and optional dist_coeffs.",
+                },
+                "canonical_transform_4x4": {"description": "Optional 4x4 matrix or transform dict to map triangulated point into canonical CAD frame."},
+            },
+            "required": ["observations"],
         },
     },
 ]

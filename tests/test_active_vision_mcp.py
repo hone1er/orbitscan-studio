@@ -44,6 +44,13 @@ EXPECTED_ACTIVE_VISION_5_TOOLS = (
 )
 
 
+EXPECTED_IW4_3_TOOLS = (
+    "scan_part_frame",
+    "project_3d_grid",
+    "triangulate_photo_feature",
+)
+
+
 class _FakeHTTPResponse:
     def __init__(self, body: Dict[str, Any]) -> None:
         self._raw = json.dumps(body).encode("utf-8")
@@ -70,12 +77,12 @@ def _make_dummy_stl(path: Path) -> Path:
 
 
 def test_tool_functions_and_mcp_spec_exact_parity_17_tools() -> None:
-    expected_all = list(EXPECTED_EXISTING_12_TOOLS) + list(EXPECTED_ACTIVE_VISION_5_TOOLS)
+    expected_all = list(EXPECTED_EXISTING_12_TOOLS) + list(EXPECTED_ACTIVE_VISION_5_TOOLS) + list(EXPECTED_IW4_3_TOOLS)
     fn_names = list(mcp_mesh_tools.TOOL_FUNCTIONS.keys())
     spec_names = [item["name"] for item in mcp_mesh_tools.MCP_TOOLS_SPEC]
 
-    assert len(fn_names) == 17
-    assert len(spec_names) == 17
+    assert len(fn_names) == 20
+    assert len(spec_names) == 20
     assert fn_names == expected_all
     assert spec_names == expected_all
 
@@ -89,7 +96,7 @@ def test_tool_functions_and_mcp_spec_exact_parity_17_tools() -> None:
     # Schema export stays valid for all 4 formats
     for fmt in ("mcp", "openai", "anthropic", "gemini"):
         exported = mcp_mesh_tools.export_tool_schemas(fmt)
-        assert len(exported) == 17
+        assert len(exported) == 20
 
 
 # ---------------------------------------------------------------------------

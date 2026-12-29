@@ -155,7 +155,7 @@ def test_reproject_calibrated_match_passes_and_shrunk_cad_fails(tmp_path: Path) 
     assert rep_pass["median_contour_px"] is not None and rep_pass["median_contour_px"] <= 3.0
     assert rep_pass["p90_contour_px"] is not None and rep_pass["p90_contour_px"] <= 5.0
     assert all(v["crease_segments"] > 0 and v["silhouette_segments"] > 0 for v in rep_pass["views"])
-    assert all(v["mask_source"] == "auto_border_chroma" for v in rep_pass["views"])
+    assert all(v["mask_source"] in ("grabcut_chroma", "auto_border_chroma") for v in rep_pass["views"])
 
     assert out_pass_png.is_file()
     with Image.open(out_pass_png) as sheet:

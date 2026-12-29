@@ -480,6 +480,14 @@ def test_orbitscan_mcp_stdio_handles_notifications_and_all_six_tools(tmp_path: P
         "claim_cad_job",
         "report_cad_progress",
         "submit_cad_result",
+        "active_vision_status",
+        "plan_nbv_views",
+        "capture_active_closeup",
+        "execute_nbv_infill",
+        "overlay_cad_on_closeup",
+        "scan_part_frame",
+        "project_3d_grid",
+        "triangulate_photo_feature",
     }
 
     call_out = json.loads(responses[2]["result"]["content"][0]["text"])

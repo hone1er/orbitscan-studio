@@ -7,7 +7,7 @@ description: Master end-to-end orchestrator for turning raw 3D scans, reference 
 
 References: intake `references/intake-interview-checklist.md`, spec schema `references/part-spec.md`, replica & engineering rules `references/vintage-plastic-replicas.md`, stage gates `references/pipeline-stages.md`.
 
-All tools: `./bin/meshkit list` (57 `meshkit` tools; identical in `meshkit` MCP). Gate tools taking `--run-dir` record their own SHA-256 file evidence and verdict in the ledger; typed claims cannot override tool results.
+All tools: `./bin/meshkit list` (61 `meshkit` tools; identical in `meshkit` MCP). Gate tools taking `--run-dir` record their own SHA-256 file evidence and verdict in the ledger; typed claims cannot override tool results.
 
 ## Photo-First Trust Hierarchy (Non-Negotiable)
 - **Photos = primary truth** for **surface class** (flat planar vs. ruled vs. curved), **crease sharpness**, **topology**, and **small features** (twin-bar bridges, ribs, bosses, clips, slots). Keep `work/photos_sheet.png` for initial triage, and save **4–6 full-res orthogonal & 3/4 key views** in `work/key_photos/` for detail inspection and calibrated reprojection.

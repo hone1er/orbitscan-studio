@@ -18,14 +18,14 @@ Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printa
 | `finish`, `bundle` | One-command runner; bundle gate, independent review, handoff | `scan-to-print-pipeline` |
 | `fence`, `plate`, `shop`, `print_log`, `inbox_prep` | Sacrificial fence, reading Bambu plates, product files & generic storefront export staging (`shop_stage`), print log, 1-call workspace prep (`inbox_prepare`) | `fdm-printability-qa` / `scan-to-print-pipeline` |
 | `sheet_camera` | Camera files of review sheets: circled pixel to model point | `mesh-visual-judge` |
-| `tools` | **One registry** of 57 compact path-in / JSON-out tools shared by the CLI and MCP server | — |
+| `tools` | **One registry** of 61 compact path-in / JSON-out tools shared by the CLI and MCP server | — |
 
 ## Four ways to call the pipeline
 
 1. **SolidCraft MCP (`solidcraft`, set up in your own agent) & `./bin/solidcraft` CLI:** Native parametric B-Rep CAD (replaces Fusion 360; 8 core MCP tools with `--compact --allow-any-path`, auto-bridges to open SolidCraft desktop app or runs headless).
 2. **Unified `meshkit` CLI** (`./bin/meshkit` wrapper or `tools/meshkit/.venv/bin/meshkit`):
    ```bash
-   ./bin/meshkit list                                           # 57 tools across qa/scan/cad/solidcraft/render/photo/slice/ledger
+   ./bin/meshkit list                                           # 61 tools across qa/scan/cad/solidcraft/render/photo/slice/ledger
    ./bin/meshkit inbox_prepare part_folder                      # 1-call drop prep: sort scans/photos, parse notes.txt, triage, photo_sheet
    ./bin/meshkit scan_triage raw_scan.obj                       # 1-call raw scan intake (units + debris + floor)
    ./bin/meshkit photo_sheet p1.jpg p2.jpg --out-png sheet.png  # 1-call photo contact sheet (saves vision tokens)
@@ -40,7 +40,7 @@ Deterministic 3D scan + reference-photo → parametric SolidCraft CAD → printa
    ./bin/meshkit shop_stage out --run-dir runs/part             # stage verified bundle into export/storefront folder
    ```
    Output is compact single-line JSON by default (pass `--pretty` for indented JSON). Exit `0` = ok, `1` = `passed: false` (reasons in `blocking`; `ready_to_print`/`verified`/`ok` always agree with it), `2` = usage/runtime error.
-3. **`meshkit` MCP server** (`./bin/meshkit-mcp`, stdio): included as `orbitscan-meshkit` in the `mcp.json` that Studio generates (`GET /api/cad-agent/mcp-config`). Same 57 tools with JSON-schema inputs and read-only annotations.
+3. **`meshkit` MCP server** (`./bin/meshkit-mcp`, stdio): included as `orbitscan-meshkit` in the `mcp.json` that Studio generates (`GET /api/cad-agent/mcp-config`). Same 61 tools with JSON-schema inputs and read-only annotations.
 4. **Skill scripts** (per-domain flags documented in each `SKILL.md`):
    - `.agents/skills/photo-reference-analysis/scripts/photo_ref.py`
    - `.agents/skills/scan-align-and-compare/scripts/scan_align.py`

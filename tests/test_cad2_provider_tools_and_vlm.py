@@ -119,7 +119,7 @@ def test_build_and_write_job_spec_valid_keys_and_min_wall(
     ("scale_confirmed", "scale_calibrated", "expected_status", "expected_source"),
     [
         (True, False, "confirmed", "user_confirmed_scale"),
-        (False, True, "confirmed", "aruco_calibrated_scan"),
+        (False, True, "aruco_only", "aruco_calibrated_scan (ArUco mat calibration only; not yet confirmed with physical calipers)"),
         (True, True, "confirmed", "user_confirmed_scale"),
         (False, False, "unconfirmed", None),
     ],
@@ -143,7 +143,7 @@ def test_build_and_write_job_spec_scale_status(
     )
     scale = out["spec"]["scale"]
     assert scale["status"] == expected_status
-    if expected_status == "confirmed":
+    if expected_status in ("confirmed", "aruco_only"):
         assert scale["real_mm"] > 0.0
         assert scale["scan_mm"] > 0.0
         assert scale["source"] == expected_source

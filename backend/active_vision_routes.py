@@ -46,7 +46,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import uuid
@@ -56,6 +55,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 from backend.cad_adapters import ai_rig_control_source as _cad_ai_rig_control_source
 from backend.part_models import pick_part_model
+from backend.process_launcher import run_cmd as _run_cmd
 from backend.rig_controller import RigNotHomedError
 from backend.security import ensure_within_dir, read_upload_limited
 
@@ -610,13 +610,14 @@ def _convert_heif_to_sibling_jpg(src_path: Path, closeups_dir: Path, stem: str) 
             "closeup sips temp jpg",
         )
         try:
-            proc = subprocess.run(
+            proc = _run_cmd(
                 [str(sips_bin), "-s", "format", "jpeg", str(safe_src), "--out", str(tmp_sips)],
                 shell=False,
                 capture_output=True,
                 text=True,
                 timeout=15,
                 check=False,
+                start_new_session=True,
             )
             if proc.returncode == 0 and tmp_sips.is_file() and tmp_sips.stat().st_size > 0:
                 os.replace(tmp_sips, jpg_target)

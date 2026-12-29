@@ -361,8 +361,11 @@ def deviation_audit(
     edit_zones: list[list[float]] | None = None,
     samples: int = 100000,
     f1_tau_mm: float = 1.0,
+    confidence_json: str | None = None,
+    outer_skin_only: bool = False,
+    include_hotspots: bool = True,
 ) -> dict[str, Any]:
-    """Bidirectional point-to-surface deviation (median/p95/max), Chamfer, F1@tau; edit_zones=[[xmin,ymin,zmin,xmax,ymax,zmax],...] are excluded from the outside-zone invariants."""
+    """Bidirectional point-to-surface deviation (median/p95/max), Chamfer, F1@tau, hotspots, and confidence masking; edit_zones=[[xmin,ymin,zmin,xmax,ymax,zmax],...] are excluded from outside-zone invariants."""
     from meshkit.align_compare import surface_deviation_audit
 
     zones = None
@@ -372,7 +375,52 @@ def deviation_audit(
             if len(z) != 6:
                 raise ValueError(f"edit zone must have 6 numbers [xmin,ymin,zmin,xmax,ymax,zmax], got {z}")
             zones.append((list(z[:3]), list(z[3:])))
-    return surface_deviation_audit(path_a, path_b, edit_zones=zones, samples=samples, f1_tau_mm=f1_tau_mm)
+    return surface_deviation_audit(
+        path_a,
+        path_b,
+        edit_zones=zones,
+        samples=samples,
+        f1_tau_mm=f1_tau_mm,
+        confidence_json=confidence_json,
+        outer_skin_only=outer_skin_only,
+        include_hotspots=include_hotspots,
+    )
+
+
+def scan_part_frame(
+    path: str,
+    out_path: str | None = None,
+    confidence_json: str | None = None,
+    upper_z_fraction: float = 0.65,
+    samples: int = 25000,
+) -> dict[str, Any]:
+    """Recover canonical CAD part frame (+Z upright, X=0 bilateral symmetry) with optional scan_confidence.json masking."""
+    from meshkit.part_frame import find_part_frame
+
+    return find_part_frame(
+        path,
+        out_path=out_path,
+        confidence_json=confidence_json,
+        upper_z_fraction=upper_z_fraction,
+        samples=samples,
+    )
+
+
+def scan_remove_plane(
+    path: str,
+    out_path: str | None = None,
+    tol_mm: float = 2.5,
+    allow_large_drop: bool = False,
+) -> dict[str, Any]:
+    """Detect and trim an extremal table/turntable plane artifact at any 3D orientation (with >10% area drop safety guard)."""
+    from meshkit.part_frame import remove_arbitrary_plane_artifact
+
+    return remove_arbitrary_plane_artifact(
+        path,
+        out_path=out_path,
+        tol_mm=tol_mm,
+        allow_large_drop=allow_large_drop,
+    )
 
 
 def symmetry_audit(path: str, axis: str = "x", plane: float = 0.0, samples: int = 50000) -> dict[str, Any]:
@@ -925,6 +973,77 @@ def photo_reproject(
     )
 
 
+def project_3d_grid(
+    mesh_path: str,
+    out_png: str,
+    session_dir: str | None = None,
+    photos_json: str | None = None,
+    canonical_transform_json: str | None = None,
+    grid_step_mm: float = 10.0,
+    plane: str = "xy",
+    plane_offset_mm: float = 0.0,
+    points_3d_json: str | None = None,
+    max_views: int = 4,
+) -> dict[str, Any]:
+    """Render a labeled millimeter coordinate grid and optional named 3D probe points onto calibrated photos."""
+    from meshkit.photo_grid import project_3d_grid_on_photos
+
+    photo_entries = None
+    if photos_json is not None:
+        loaded = _load_json_arg(photos_json, "photos_json")
+        if isinstance(loaded, dict) and isinstance(loaded.get("views"), list):
+            photo_entries = loaded["views"]
+        elif isinstance(loaded, dict) and isinstance(loaded.get("photo_entries"), list):
+            photo_entries = loaded["photo_entries"]
+        elif isinstance(loaded, list):
+            photo_entries = loaded
+        else:
+            raise ValueError("photos_json must decode to a list of photo entry dicts (or an object with 'views'/'photo_entries').")
+
+    canonical_tf = _load_json_arg(canonical_transform_json, "canonical_transform_json") if canonical_transform_json is not None else None
+    points_3d = None
+    if points_3d_json is not None:
+        loaded_pts = _load_json_arg(points_3d_json, "points_3d_json")
+        if isinstance(loaded_pts, dict) and isinstance(loaded_pts.get("points"), list):
+            points_3d = loaded_pts["points"]
+        elif isinstance(loaded_pts, list):
+            points_3d = loaded_pts
+        else:
+            raise ValueError("points_3d_json must decode to a list of 3D point specs (or an object with 'points').")
+
+    return project_3d_grid_on_photos(
+        mesh_path,
+        out_png,
+        session_dir=session_dir,
+        photo_entries=photo_entries,
+        canonical_transform_4x4=canonical_tf,
+        grid_step_mm=grid_step_mm,
+        plane=plane,
+        plane_offset_mm=plane_offset_mm,
+        points_3d=points_3d,
+        max_views=max_views,
+    )
+
+
+def triangulate_photo_feature(
+    observations_json: str,
+    canonical_transform_json: str | None = None,
+) -> dict[str, Any]:
+    """Triangulate a 3D feature point from >= 2 calibrated photo observations via DLT + LM refinement."""
+    from meshkit.photo_grid import triangulate_photo_feature as _triangulate_photo_feature
+
+    loaded_obs = _load_json_arg(observations_json, "observations_json")
+    if isinstance(loaded_obs, dict) and isinstance(loaded_obs.get("observations"), list):
+        observations = loaded_obs["observations"]
+    elif isinstance(loaded_obs, list):
+        observations = loaded_obs
+    else:
+        raise ValueError("observations_json must decode to a list of observations (or an object with 'observations').")
+
+    canonical_tf = _load_json_arg(canonical_transform_json, "canonical_transform_json") if canonical_transform_json is not None else None
+    return _triangulate_photo_feature(observations, canonical_transform_4x4=canonical_tf)
+
+
 @recorded
 def qa_fit(path: str, spec_path: str | None = None) -> dict[str, Any]:
     """Compute every named fit check in the part spec: hardware passing through an opening, and clearance to mating parts."""
@@ -1329,6 +1448,8 @@ TOOLS: dict[str, ToolSpec] = {
         ToolSpec("scan_normalize_units", scan_normalize_units, "scan", False),
         ToolSpec("scan_detect_floor", scan_detect_floor, "scan", True),
         ToolSpec("scan_level", scan_level, "scan", False),
+        ToolSpec("scan_part_frame", scan_part_frame, "scan", False),
+        ToolSpec("scan_remove_plane", scan_remove_plane, "scan", False),
         ToolSpec("scan_align_icp", scan_align_icp, "scan", False),
         ToolSpec("deviation_audit", deviation_audit, "scan", True),
         ToolSpec("symmetry_audit", symmetry_audit, "scan", True),
@@ -1352,6 +1473,8 @@ TOOLS: dict[str, ToolSpec] = {
         ToolSpec("photo_markups", photo_markups, "photo", False),
         ToolSpec("photo_compare", photo_compare, "photo", False),
         ToolSpec("photo_reproject", photo_reproject, "photo", False),
+        ToolSpec("project_3d_grid", project_3d_grid, "photo", False),
+        ToolSpec("triangulate_photo_feature", triangulate_photo_feature, "photo", True),
         ToolSpec("support_fence", support_fence, "slice", False),
         ToolSpec("bambu_slice", bambu_slice, "slice", False),
         ToolSpec("gcode_audit", gcode_audit, "slice", True),

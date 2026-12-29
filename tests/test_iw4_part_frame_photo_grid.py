@@ -516,3 +516,59 @@ def test_resolve_preferred_preview_stl_and_crease_header(tmp_path: Path) -> None
     resp_304 = build_viewport_mesh_response(vp_res, _make_request({"If-None-Match": etag}))
     assert resp_304.status_code == 304
     assert resp_304.headers.get("X-OrbitScan-Crease-Ready") == "1"
+
+
+def test_meshkit_and_mcp_registry_wiring(tmp_path: Path) -> None:
+    """Verify IW-4 tools and IW-2 deviation_audit kwargs are wired into meshkit and orbitscan-mcp."""
+    import inspect
+
+    from backend import mcp_mesh_tools
+    from meshkit import tools as mk_tools
+
+    for name in ("scan_part_frame", "scan_remove_plane", "project_3d_grid", "triangulate_photo_feature"):
+        assert name in mk_tools.TOOLS
+    assert len(mk_tools.TOOLS) == 61
+
+    dev_sig = inspect.signature(mk_tools.deviation_audit).parameters
+    assert "confidence_json" in dev_sig
+    assert "outer_skin_only" in dev_sig
+    assert "include_hotspots" in dev_sig
+
+    box_stl = tmp_path / "wired_box.stl"
+    trimesh.creation.box(extents=(60.0, 40.0, 20.0)).export(str(box_stl), file_type="stl")
+
+    # MeshKit deviation_audit forwards outer_skin_only
+    dev_res = mk_tools.deviation_audit(str(box_stl), str(box_stl), samples=2000, outer_skin_only=True)
+    assert "bbox_diag_mm" in dev_res
+
+    # OrbitScan MCP dispatches all 3 new IW-4 tools cleanly
+    pf_res = mcp_mesh_tools.dispatch_tool("scan_part_frame", {"mesh_path": str(box_stl), "samples": 2000})
+    assert len(pf_res["T_part_to_can"]) == 4
+
+    # Project 3D grid via MCP dispatch using one synthetic photo view
+    photo_path = tmp_path / "grid_src.png"
+    out_png = tmp_path / "grid_out.png"
+    Image.new("RGB", (640, 480), (220, 220, 220)).save(photo_path)
+    K = [[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]]
+    R = np.eye(3).tolist()
+    grid_res = mcp_mesh_tools.dispatch_tool(
+        "project_3d_grid",
+        {
+            "mesh_path": str(box_stl),
+            "out_png": str(out_png),
+            "photo_entries": [{"photo_path": str(photo_path), "K": K, "R": R, "t": [0.0, 0.0, 200.0]}],
+            "grid_step_mm": 20.0,
+        },
+    )
+    assert grid_res["ok"] is True and out_png.is_file()
+
+    # Triangulate feature via MCP dispatch
+    obs = [
+        {"K": K, "R": R, "t": [40.0, 0.0, 200.0], "uv_px": [420.0, 240.0]},
+        {"K": K, "R": R, "t": [-40.0, 0.0, 200.0], "uv_px": [220.0, 240.0]},
+    ]
+    tri_res = mcp_mesh_tools.dispatch_tool("triangulate_photo_feature", {"observations": obs})
+    assert tri_res["ok"] is True
+    assert abs(tri_res["xyz_mm"][0]) < 0.05
+    assert abs(tri_res["xyz_mm"][1]) < 0.05
+    assert abs(tri_res["xyz_mm"][2]) < 0.05

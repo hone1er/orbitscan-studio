@@ -470,7 +470,7 @@ def _render_handoff_markdown(
     if scale_confirmed or str(real_measurement_mm or "").strip():
         scale_default_note = "(confirmed 1:1 mm by user in UI — record scale.status='confirmed' in spec.json)"
     elif scale_calibrated and scale_from_mat:
-        scale_default_note = "(use calibrated ArUco scale — record scale.status='aruco_only' in spec.json until caliper-confirmed)"
+        scale_default_note = "(use calibrated ArUco scale) — record scale.status='aruco_only' in spec.json until caliper-confirmed"
     elif scale_calibrated:
         scale_default_note = "(the scan is already scaled to one dimension the user measured; use its millimetres)"
     else:
