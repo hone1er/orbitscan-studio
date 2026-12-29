@@ -396,16 +396,16 @@ export function createStudioShell({
       doc.body.dataset.studioStage = String(next);
     }
 
+    if (syncCanonical) {
+      const tab = stageToCanonicalTab(next);
+      callbacks.switchTab?.(tab, { fromShell: true });
+    }
+
     doc?.querySelectorAll("#studioStageStrip button[data-stage]").forEach((btn) => {
       const sel = Number(btn.dataset.stage) === next;
       btn.setAttribute("aria-selected", String(sel));
       btn.classList.toggle("active", sel);
     });
-
-    if (syncCanonical) {
-      const tab = stageToCanonicalTab(next);
-      callbacks.switchTab?.(tab, { fromShell: true });
-    }
 
     // Automatically select the most informative 3D layer for the stage
     const hasCad = Boolean(
@@ -415,12 +415,12 @@ export function createStudioShell({
     if (next <= 2) {
       setStageLayer("raw");
     } else if (next === 3) {
-      setStageLayer(hasCad ? "cad" : "raw");
+      setStageLayer("cad");
     } else if (next === 4) {
       if (hasCad && !$("btnCadHeatmapToggle")?.disabled) {
         setStageLayer("heatmap");
       } else {
-        setStageLayer(hasCad ? "cad" : "raw");
+        setStageLayer("cad");
       }
     } else if (next === 5) {
       setStageLayer(hasCad ? "cad" : "raw");
@@ -1483,8 +1483,9 @@ export function createStudioShell({
       });
     });
 
-    // 5-Stage strip
+    // 5-Stage strip (stages 2/3/5 are #tabBtnScan/#tabBtnCadAgent/#tabBtnExtensions wired in app.js)
     doc.querySelectorAll("#studioStageStrip button[data-stage]").forEach((btn) => {
+      if (btn.id === "tabBtnScan" || btn.id === "tabBtnCadAgent" || btn.id === "tabBtnExtensions") return;
       btn.addEventListener("click", () => setStage(Number(btn.dataset.stage)));
     });
 

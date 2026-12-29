@@ -2834,21 +2834,6 @@
       <button type="button" id="btnNewProject" class="sm primary" title="Start a new, empty project">+ New</button>
     </div>
 
-    <nav class="nav-tabs studio-legacy-nav-dock" role="tablist" aria-label="OrbitScan Studio Workspaces">
-      <button id="tabBtnScan" class="nav-tab active" role="tab" aria-selected="true" aria-controls="viewScan">
-        <span>1. Scan</span>
-        <span id="scanShotPill" class="tab-pill">0 shots</span>
-      </button>
-      <button id="tabBtnCadAgent" class="nav-tab" role="tab" aria-selected="false" aria-controls="viewCadAgent">
-        <span>2. Mesh → CAD</span>
-        <span id="cadAgentTabPill" class="tab-pill">AI</span>
-      </button>
-      <button id="tabBtnExtensions" class="nav-tab" role="tab" aria-selected="false" aria-controls="viewExtensions">
-        <span>3. Extensions</span>
-        <span id="extCountPill" class="tab-pill">0</span>
-      </button>
-    </nav>
-
     <div class="nav-status studio-legacy-nav-dock">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
       <button type="button" id="navAiRigChip" class="status-chip" hidden title="View AI Rig Control status"><span class="dot-sm"></span><span id="navAiRigChipText">AI Armed</span></button>
@@ -2877,10 +2862,19 @@
   <!-- CLEAN 5-STAGE WORKSPACE STRIP -->
   <nav id="studioStageStrip" class="studio-stage-strip" data-testid="studio-stage-strip" role="tablist" aria-label="Studio Workflow Stages">
     <button type="button" role="tab" data-stage="1" data-testid="stage-tab-1" aria-selected="false">1. New &amp; Pre-Flight</button>
-    <button type="button" role="tab" data-stage="2" data-testid="stage-tab-2" class="active" aria-selected="true">2. Capture &amp; Mesh</button>
-    <button type="button" role="tab" data-stage="3" data-testid="stage-tab-3" aria-selected="false">3. AI → CAD</button>
+    <button type="button" id="tabBtnScan" role="tab" data-stage="2" data-testid="stage-tab-2" class="active" aria-selected="true" aria-controls="viewScan">
+      <span>2. Capture &amp; Mesh</span>
+      <span id="scanShotPill" class="tab-pill" hidden>0 shots</span>
+    </button>
+    <button type="button" id="tabBtnCadAgent" role="tab" data-stage="3" data-testid="stage-tab-3" aria-selected="false" aria-controls="viewCadAgent">
+      <span>3. AI → CAD</span>
+      <span id="cadAgentTabPill" class="tab-pill" hidden>AI</span>
+    </button>
     <button type="button" role="tab" data-stage="4" data-testid="stage-tab-4" aria-selected="false">4. Review &amp; Print</button>
-    <button type="button" role="tab" data-stage="5" data-testid="stage-tab-5" aria-selected="false">5. Extensions</button>
+    <button type="button" id="tabBtnExtensions" role="tab" data-stage="5" data-testid="stage-tab-5" aria-selected="false" aria-controls="viewExtensions">
+      <span>5. Extensions</span>
+      <span id="extCountPill" class="tab-pill" hidden>0</span>
+    </button>
   </nav>
 
   <!-- Persistent Emergency Stop Failure Alert Banner (H2 / R3 Item 11: fixed viewport overlay) -->

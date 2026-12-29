@@ -1065,9 +1065,18 @@ import { createStudioShell } from "./studio_shell.js";
       }
       if (isScan || isCad) requestAnimationFrame(() => resizeStudioViewer());
     }
-    document.getElementById("tabBtnScan").addEventListener("click", () => switchTab("scan"));
-    document.getElementById("tabBtnCadAgent").addEventListener("click", () => switchTab("cad-agent"));
-    document.getElementById("tabBtnExtensions").addEventListener("click", () => switchTab("extensions"));
+    document.getElementById("tabBtnScan").addEventListener("click", () => {
+      if (studioShellRef) studioShellRef.setStage(2);
+      else switchTab("scan");
+    });
+    document.getElementById("tabBtnCadAgent").addEventListener("click", () => {
+      if (studioShellRef) studioShellRef.setStage(3);
+      else switchTab("cad-agent");
+    });
+    document.getElementById("tabBtnExtensions").addEventListener("click", () => {
+      if (studioShellRef) studioShellRef.setStage(5);
+      else switchTab("extensions");
+    });
 
     const cadSummaryPlaceholder = document.getElementById("cadAnalysisSummary").innerHTML;
 
