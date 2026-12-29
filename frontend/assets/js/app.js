@@ -13310,9 +13310,16 @@ import {
       switchTab("cad-agent");
       if (jid) await selectCadAgentJob(jid);
     });
-    document.getElementById("avMaxShotsSelect")?.addEventListener("change", (e) => {
-      const val = Number(e.currentTarget?.value);
-      if (Number.isFinite(val) && val >= 1) updateActiveVisionBudget({ maxShots: val });
+    document.getElementById("avMaxShotsSelect")?.addEventListener("change", async (e) => {
+      const sel = e.currentTarget;
+      const val = Number(sel?.value);
+      if (Number.isFinite(val) && val >= 1) {
+        const ok = await updateActiveVisionBudget({ maxShots: val });
+        if (!ok && sel && activeVisionStatus) {
+          sel.value = String(Math.max(1, Number(activeVisionStatus.max_shots || 12)));
+          renderActiveVisionBar(activeVisionStatus);
+        }
+      }
     });
     document.getElementById("btnAvAddShots6")?.addEventListener("click", (e) => updateActiveVisionBudget({ addShots: 6 }, e.currentTarget));
     document.getElementById("btnAvAddShots12")?.addEventListener("click", (e) => updateActiveVisionBudget({ addShots: 12 }, e.currentTarget));

@@ -1386,7 +1386,23 @@ def test_active_vision_budget_increase_anytime_and_validation(
     assert st["shots_remaining"] == 87
     assert st["max_shots_user_cap"] == 100
 
-    # 6. Strict 400 validation on invalid / conflicting / boolean payloads
+    # 6. Regression (Soren ordinal:106): add_shots on default session after mesh_nbv exceeds 12 must NEVER shrink cap!
+    data = json.loads(meta_path.read_text(encoding="utf-8"))
+    data["active_vision_shots_used"] = 24
+    data["active_vision_max_shots"] = 12
+    data["active_vision_max_shots_explicit"] = False
+    meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    r_nbv_add = client.post(
+        f"/api/sessions/{sid}/active-vision/budget",
+        json={"add_shots": 6},
+    )
+    assert r_nbv_add.status_code == 200, r_nbv_add.text
+    b_nbv = r_nbv_add.json()
+    assert b_nbv["max_shots"] == 30
+    assert b_nbv["shots_used"] == 24
+    assert b_nbv["shots_remaining"] == 6
+
+    # 7. Strict 400 validation on invalid / conflicting / boolean payloads
     for bad in (
         {},
         {"max_shots": 20, "add_shots": 6},

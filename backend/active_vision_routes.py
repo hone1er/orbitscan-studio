@@ -1429,10 +1429,12 @@ async def update_active_vision_budget(
             if isinstance(cur_max, int) and not isinstance(cur_max, bool) and cur_max >= 1
             else DEFAULT_MAX_SHOTS
         )
+        cur_used = 0 if reset_counter else int(data.get("active_vision_shots_used") or 0)
+        effective_base = max(base_max, cur_used)
         new_max = (
             min(MAX_SHOTS_USER_CAP, parsed_max)
             if parsed_max is not None
-            else min(MAX_SHOTS_USER_CAP, base_max + int(parsed_add or 0))
+            else min(MAX_SHOTS_USER_CAP, effective_base + int(parsed_add or 0))
         )
         data["active_vision_max_shots"] = new_max
         data["active_vision_max_shots_explicit"] = True
