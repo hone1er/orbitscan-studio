@@ -472,11 +472,10 @@ def scan_confidence(
     """Classify per-region scan surface confidence (trusted faces, platter/fixture/occluded untrusted zones) via meshkit.primitive_decomp."""
     canonical_tf = None
     if canonical_transform_json is not None:
+        from meshkit.photo_reproject import resolve_canonical_transform_matrix
+
         loaded_tf = _load_json_arg(canonical_transform_json, "canonical_transform_json")
-        if isinstance(loaded_tf, dict):
-            canonical_tf = loaded_tf.get("canonical_transform_4x4") or loaded_tf.get("transform_4x4") or loaded_tf.get("matrix")
-        else:
-            canonical_tf = loaded_tf
+        canonical_tf = resolve_canonical_transform_matrix(loaded_tf)
 
     return _call_optional_primitive_tool(
         "scan_confidence",
@@ -895,7 +894,7 @@ def photo_reproject(
     out_json: str | None = None,
 ) -> dict[str, Any]:
     """Project sharp CAD creases & view-dependent silhouettes onto calibrated photos and score 2D silhouette IoU + contour px error."""
-    from meshkit.photo_reproject import reproject_cad_on_photos
+    from meshkit.photo_reproject import reproject_cad_on_photos, resolve_canonical_transform_matrix
 
     photo_entries = None
     if photos_json is not None:
@@ -912,10 +911,7 @@ def photo_reproject(
     canonical_tf = None
     if canonical_transform_json is not None:
         loaded_tf = _load_json_arg(canonical_transform_json, "canonical_transform_json")
-        if isinstance(loaded_tf, dict):
-            canonical_tf = loaded_tf.get("canonical_transform_4x4") or loaded_tf.get("transform_4x4") or loaded_tf.get("matrix")
-        else:
-            canonical_tf = loaded_tf
+        canonical_tf = resolve_canonical_transform_matrix(loaded_tf)
 
     return reproject_cad_on_photos(
         cad_path,

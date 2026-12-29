@@ -198,7 +198,15 @@ def check_pass_through(mesh: MeshLike, check: Mapping[str, Any]) -> dict[str, An
 def run_fit_checks(path: str | Path, checks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Run every named fit check of a spec on one mesh; one verdict for all of them."""
     if not checks:
-        raise ValueError("The spec has no fit_checks, so there is nothing to compute.")
+        rep = {
+            "ok": True,
+            "path": str(Path(path)),
+            "checks": [],
+            "skipped": True,
+            "skip_reason": "No fit_checks declared in spec.",
+            "input_files": [],
+        }
+        return to_json_safe(set_verdict(rep, []))
     mesh = load_trimesh(path, process=False, merge_vertices=True)
     results, blocking = [], []
     for c in checks:

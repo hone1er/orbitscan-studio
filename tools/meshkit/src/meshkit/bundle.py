@@ -110,7 +110,9 @@ def _discover_verification_mcp_context(output_dir: Path) -> dict[str, Any]:
                 if _SAFE_SESSION_ID_RE.fullmatch(raw_sid):
                     session_id = raw_sid
                 active_vision_armed = sess_data.get("active_vision_armed") is True
-                raw_used = sess_data.get("active_vision_shots_used")
+                raw_used = sess_data.get("active_vision_cad_shots_used")
+                if not (isinstance(raw_used, int) and not isinstance(raw_used, bool) and raw_used >= 0):
+                    raw_used = sess_data.get("active_vision_shots_used")
                 if isinstance(raw_used, int) and not isinstance(raw_used, bool) and raw_used >= 0:
                     shots_used = raw_used
                 raw_max = sess_data.get("active_vision_max_shots")
@@ -223,8 +225,12 @@ def _discover_design_intent_evidence(output_dir: Path) -> dict[str, Any]:
     confidence_summary: dict[str, Any] | None = None
 
     for d in search_dirs:
-        # Prefer canonical cad_photo_reproject.png first, then any *_photo_reproject.png
-        png_candidates = [d / "cad_photo_reproject.png", *sorted(d.glob("*_photo_reproject.png"))]
+        # Prefer canonical cad_photo_reproject.png, then photo_reproject.png, then any *_photo_reproject.png
+        png_candidates = [
+            d / "cad_photo_reproject.png",
+            d / "photo_reproject.png",
+            *sorted(d.glob("*_photo_reproject.png")),
+        ]
         for p in png_candidates:
             if p.is_symlink() or not p.is_file() or p.stat().st_size == 0:
                 continue
@@ -281,7 +287,7 @@ DELIVERABLE_FILES: dict[str, list[tuple[tuple[str, ...], str]]] = {
     "renders": [(("{p}_hero.png",), "image"), (("{p}_views.png", "{p}_sheet.png"), "image")],
     "plate": [(("{p}_h2c_plate.3mf",), "plate")],
     "preview_png": [(("{p} - preview.png",), "image")],
-    "preview_stl": [(("{p} - preview.stl",), "mesh")],
+    "preview_stl": [(("{p} - preview.stl", "preview.stl", "{p}_preview.stl"), "mesh")],
     "product_info": [(("{p} - product info.txt",), "product_info")],
 }  # fmt: skip
 
@@ -530,6 +536,45 @@ def review_problem(events: list[dict[str, Any]], spec_sha: str | None, files: di
     return None
 
 
+_STANDARD_REVIEW_SHEET_NAMES: tuple[str, ...] = (
+    "cad_photo_reproject.png",
+    "photo_reproject.png",
+    "cad_vs_scan_views.png",
+)
+_STANDARD_REVIEW_SHEET_GLOBS: tuple[str, ...] = (
+    "*_photo_reproject.png",
+    "*_corners.png",
+    "*_compare.png",
+    "*_views.png",
+    "*_hero.png",
+)
+
+
+def _discover_standard_review_sheets(output_dir: Path) -> list[str]:
+    """Auto-discover non-symlink, non-empty standard review PNGs in `output_dir` and `output_dir / 'work'`."""
+    discovered: list[str] = []
+    seen: set[str] = set()
+    for d in (output_dir, output_dir / "work"):
+        if d.is_symlink() or not d.is_dir():
+            continue
+        candidates: list[Path] = [d / name for name in _STANDARD_REVIEW_SHEET_NAMES]
+        for pattern in _STANDARD_REVIEW_SHEET_GLOBS:
+            candidates.extend(sorted(d.glob(pattern)))
+        for p in candidates:
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                if p.stat().st_size == 0:
+                    continue
+            except OSError:
+                continue
+            rp = str(p.resolve())
+            if rp not in seen:
+                seen.add(rp)
+                discovered.append(rp)
+    return discovered
+
+
 def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: str | Path, out_md: str | Path | None = None) -> dict[str, Any]:
     """Write what an independent reviewer needs: claims, checks with warnings, declared exceptions, sheets and hashes."""
     status = get_ledger_status(run_dir)
@@ -548,9 +593,15 @@ def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: s
         if (_hashes(e["inputs"]) | _hashes(e["outputs"])) & current
     ]
     latest = status["latest_iteration"] or {}
-    design_intent = _discover_design_intent_evidence(Path(output_dir))
-    verification_tools = _discover_verification_mcp_context(Path(output_dir))
-    sheets = [*design_intent["photo_reproject_pngs"], *(p for p in bundle["file_hashes"] if p.endswith(".png"))]
+    out_dir_path = Path(output_dir)
+    design_intent = _discover_design_intent_evidence(out_dir_path)
+    verification_tools = _discover_verification_mcp_context(out_dir_path)
+    discovered_sheets = _discover_standard_review_sheets(out_dir_path)
+    sheets = [
+        *design_intent["photo_reproject_pngs"],
+        *discovered_sheets,
+        *(p for p in bundle["file_hashes"] if p.endswith(".png")),
+    ]
     for e in _checks(events):  # review sheets kept in the run folder, as long as they show the current mesh
         if _hashes(e["inputs"]) & current and (e["tool"].startswith("render_") or e["tool"] == "qa_preflight"):
             sheets += [r["path"] for r in e["outputs"] if r["path"].endswith(".png") and file_record(r["path"]) == r]

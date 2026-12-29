@@ -46,10 +46,12 @@ import logging
 import math
 import os
 from pathlib import Path
+import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import uuid
 
+import numpy as np
 from fastapi import APIRouter, Body, HTTPException
 
 from backend.cad_adapters import ai_rig_control_source as _cad_ai_rig_control_source
@@ -484,6 +486,268 @@ def _effective_shot_limit(session_data: Dict[str, Any], purpose: str) -> int:
     return hard_max
 
 
+def _nonneg_int_or_none(raw: Any) -> Optional[int]:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    return None
+
+
+def _read_shot_counters(session_data: Dict[str, Any]) -> Tuple[int, int, int]:
+    """Return `(cad_shots_used, nbv_shots_used, total_shots_used)`.
+
+    Maintains separate `cad_inspect` and `mesh_nbv` budgets while staying 100%
+    backward-compatible with legacy sessions (and tests) that only set
+    `active_vision_shots_used`.
+    """
+    raw_cad = _nonneg_int_or_none(session_data.get("active_vision_cad_shots_used"))
+    raw_nbv = _nonneg_int_or_none(session_data.get("active_vision_nbv_shots_used"))
+    raw_legacy = _nonneg_int_or_none(session_data.get("active_vision_shots_used"))
+    legacy = raw_legacy if raw_legacy is not None else 0
+
+    if raw_cad is None and raw_nbv is None:
+        return legacy, legacy, legacy
+
+    cad = raw_cad if raw_cad is not None else 0
+    nbv = raw_nbv if raw_nbv is not None else 0
+    split_total = cad + nbv
+    if legacy > split_total:
+        delta = legacy - split_total
+        return cad + delta, nbv + delta, legacy
+    return cad, nbv, max(split_total, legacy)
+
+
+def _shot_counter_fields(session_data: Dict[str, Any]) -> Dict[str, int]:
+    """Build split shot counter summary fields for Active Vision HTTP responses."""
+    cad_used, nbv_used, total_used = _read_shot_counters(session_data)
+    cad_limit = _effective_shot_limit(session_data, "cad_inspect")
+    nbv_limit = _effective_shot_limit(session_data, "mesh_nbv")
+    return {
+        "cad_shots_used": cad_used,
+        "nbv_shots_used": nbv_used,
+        "total_shots_used": total_used,
+        "cad_shots_remaining": max(0, cad_limit - cad_used),
+        "nbv_shots_remaining": max(0, nbv_limit - nbv_used),
+    }
+
+
+def _increment_shot_counter(session_data: Dict[str, Any], purpose: str) -> Tuple[int, Dict[str, int]]:
+    """Increment the split shot counter for `purpose` and legacy total counter in `session_data`."""
+    raw_cad = _nonneg_int_or_none(session_data.get("active_vision_cad_shots_used"))
+    raw_nbv = _nonneg_int_or_none(session_data.get("active_vision_nbv_shots_used"))
+    cad_before, nbv_before, _ = _read_shot_counters(session_data)
+    if purpose == "cad_inspect":
+        new_cad = cad_before + 1
+        new_nbv = raw_nbv if raw_nbv is not None else 0
+        purpose_used = new_cad
+    else:
+        new_nbv = nbv_before + 1
+        new_cad = raw_cad if raw_cad is not None else 0
+        purpose_used = new_nbv
+    new_total = new_cad + new_nbv
+    session_data["active_vision_cad_shots_used"] = new_cad
+    session_data["active_vision_nbv_shots_used"] = new_nbv
+    session_data["active_vision_shots_used"] = new_total
+    return purpose_used, _shot_counter_fields(session_data)
+
+
+def _atomic_write_text_safe(target: Path, anchor: Path, text: str, label: str) -> Path:
+    """Atomically write UTF-8 text via temp file + `os.replace` with pre-resolve symlink checks."""
+    safe_target = _reject_symlink_chain(target, anchor, label)
+    tmp_path = _reject_symlink_chain(
+        safe_target.parent / f".{safe_target.name}.{uuid.uuid4().hex[:6]}.tmp",
+        anchor,
+        f"{label} temp",
+    )
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, safe_target)
+        return safe_target
+    finally:
+        if tmp_path.exists() and not tmp_path.is_symlink():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _convert_heif_to_sibling_jpg(src_path: Path, closeups_dir: Path, stem: str) -> Optional[Path]:
+    """Best-effort convert a `.heic`/`.heif` close-up into an atomic sibling `<stem>.jpg`."""
+    safe_src = _reject_symlink_chain(src_path, closeups_dir, "closeup heif source")
+    jpg_target = _reject_symlink_chain(closeups_dir / f"{stem}.jpg", closeups_dir, "closeup sibling jpg")
+
+    # 1. Prefer pillow_heif + Pillow (upright EXIF transpose)
+    tmp_pil = _reject_symlink_chain(
+        closeups_dir / f".{stem}.{uuid.uuid4().hex[:6]}.pil.jpg",
+        closeups_dir,
+        "closeup pil temp jpg",
+    )
+    try:
+        import pillow_heif
+        from PIL import Image, ImageOps
+
+        pillow_heif.register_heif_opener()
+        with Image.open(safe_src) as im:
+            rgb = ImageOps.exif_transpose(im).convert("RGB")
+            rgb.save(tmp_pil, format="JPEG", quality=92)
+        if tmp_pil.is_file() and tmp_pil.stat().st_size > 0:
+            os.replace(tmp_pil, jpg_target)
+            return jpg_target
+    except Exception as exc:
+        logger.debug("pillow_heif HEIF->JPEG conversion skipped for %s: %s", safe_src.name, exc)
+    finally:
+        if tmp_pil.exists() and not tmp_pil.is_symlink():
+            try:
+                tmp_pil.unlink()
+            except OSError:
+                pass
+
+    # 2. Fallback to macOS /usr/bin/sips (list-form subprocess, shell=False, timeout=15)
+    sips_bin = Path("/usr/bin/sips")
+    if sips_bin.is_file() and not sips_bin.is_symlink():
+        tmp_sips = _reject_symlink_chain(
+            closeups_dir / f".{stem}.{uuid.uuid4().hex[:6]}.sips.jpg",
+            closeups_dir,
+            "closeup sips temp jpg",
+        )
+        try:
+            proc = subprocess.run(
+                [str(sips_bin), "-s", "format", "jpeg", str(safe_src), "--out", str(tmp_sips)],
+                shell=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode == 0 and tmp_sips.is_file() and tmp_sips.stat().st_size > 0:
+                os.replace(tmp_sips, jpg_target)
+                return jpg_target
+        except Exception as exc:
+            logger.debug("sips HEIF->JPEG conversion failed for %s: %s", safe_src.name, exc)
+        finally:
+            if tmp_sips.exists() and not tmp_sips.is_symlink():
+                try:
+                    tmp_sips.unlink()
+                except OSError:
+                    pass
+
+    return None
+
+
+def _solve_closeup_camera_pose(
+    rig_cal: Optional[Dict[str, Any]],
+    *,
+    turntable_deg: float,
+    arm_deg: float,
+    zoom_factor: float,
+    image_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Solve exact camera pose (`K`, `R`, `t`, `T_world_to_cam`, `zoom_factor`) from rig calibration when available."""
+    if not isinstance(rig_cal, dict) or not rig_cal:
+        return None
+    try:
+        av_mod = importlib.import_module("backend.active_vision")
+    except Exception:
+        return None
+
+    is_valid_fn = getattr(av_mod, "_is_valid_rig_calibration", None)
+    if callable(is_valid_fn) and not is_valid_fn(rig_cal):
+        return None
+
+    predict_fn = getattr(av_mod, "predict_camera_pose", None)
+    if not callable(predict_fn):
+        try:
+            rk_mod = importlib.import_module("backend.rig_kinematics")
+            predict_fn = getattr(rk_mod, "predict_camera_pose", None)
+        except Exception:
+            predict_fn = None
+    if not callable(predict_fn):
+        return None
+
+    try:
+        pred = predict_fn(rig_cal, float(turntable_deg), float(arm_deg))
+        if not isinstance(pred, dict):
+            return None
+        T_raw = pred.get("T_mat_to_cam")
+        if T_raw is not None:
+            T_mat = np.asarray(T_raw, dtype=np.float64).reshape(4, 4)
+        else:
+            cam_c = np.asarray(pred["camera_center_mm"], dtype=np.float64).reshape(3)
+            look_at_fn = getattr(av_mod, "_look_at_mat_to_cam", None)
+            if not callable(look_at_fn):
+                return None
+            T_mat = np.asarray(look_at_fn(cam_c), dtype=np.float64).reshape(4, 4)
+
+        if T_mat.shape != (4, 4) or not np.all(np.isfinite(T_mat)):
+            return None
+
+        # Determine target image dimensions (prefer actual captured image size, else rig calibration size)
+        img_w: Optional[int] = None
+        img_h: Optional[int] = None
+        if image_path is not None and not image_path.is_symlink() and image_path.is_file():
+            try:
+                from PIL import Image, ImageOps
+
+                with Image.open(image_path) as im:
+                    im_up = ImageOps.exif_transpose(im)
+                    img_w, img_h = int(im_up.width), int(im_up.height)
+            except Exception:
+                img_w = img_h = None
+
+        if not img_w or not img_h:
+            si = rig_cal.get("solved_intrinsics")
+            sz = si.get("image_size") if isinstance(si, dict) else None
+            if isinstance(sz, (list, tuple)) and len(sz) == 2 and int(sz[0]) > 0 and int(sz[1]) > 0:
+                img_w, img_h = int(sz[0]), int(sz[1])
+            else:
+                img_w, img_h = 4032, 3024
+
+        resolve_k_fn = getattr(av_mod, "_resolve_projection_intrinsics", None)
+        if callable(resolve_k_fn):
+            K_eff, dist_vec = resolve_k_fn(
+                K=None,
+                dist_coeffs=None,
+                rig_calibration=rig_cal,
+                img_w=img_w,
+                img_h=img_h,
+                exif_info={},
+                zoom_factor=float(zoom_factor),
+            )
+            K_mat = np.asarray(K_eff, dtype=np.float64).reshape(3, 3)
+            dist_list = np.asarray(dist_vec, dtype=np.float64).reshape(-1).tolist()
+        else:
+            est_fn = getattr(av_mod, "_estimate_base_intrinsics_1x", None)
+            if not callable(est_fn):
+                return None
+            f_1x, _, _ = est_fn(rig_cal, None)
+            f_eff = float(f_1x) * float(zoom_factor)
+            K_mat = np.array(
+                [[f_eff, 0.0, img_w * 0.5], [0.0, f_eff, img_h * 0.5], [0.0, 0.0, 1.0]],
+                dtype=np.float64,
+            )
+            dist_list = [0.0, 0.0, 0.0, 0.0, 0.0]
+
+        if K_mat.shape != (3, 3) or not np.all(np.isfinite(K_mat)):
+            return None
+
+        R_mat = T_mat[:3, :3]
+        t_vec = T_mat[:3, 3]
+        return {
+            "K": K_mat.tolist(),
+            "R": R_mat.tolist(),
+            "t": t_vec.tolist(),
+            "T_world_to_cam": T_mat.tolist(),
+            "T_mat_to_cam": T_mat.tolist(),
+            "dist_coeffs": dist_list,
+            "image_size": [int(img_w), int(img_h)],
+            "zoom_factor": round(float(zoom_factor), 4),
+            "turntable_deg": round(float(turntable_deg), 3),
+            "arm_deg": round(float(arm_deg), 3),
+        }
+    except Exception as exc:
+        logger.debug("Active-vision camera_pose solve skipped: %s", exc)
+        return None
+
+
 def _validate_image_ext(filename: Optional[str]) -> str:
     raw = str(filename or "").strip()
     ext = Path(raw).suffix.lower() if raw else ""
@@ -825,31 +1089,76 @@ async def handle_cad_inspect_upload(
     await asyncio.to_thread(os.replace, tmp_path, target_path)
     del raw_bytes
 
+    jpg_filename: Optional[str] = None
+    jpg_saved_path: Optional[str] = None
+    readable_image_path: Path = target_path
+    if ext in (".jpg", ".jpeg"):
+        jpg_filename = filename
+        jpg_saved_path = f"cad_job/active_closeups/{filename}"
+    elif ext in (".heic", ".heif"):
+        converted_jpg = await asyncio.to_thread(_convert_heif_to_sibling_jpg, target_path, closeups_dir, stem)
+        if converted_jpg is not None:
+            jpg_filename = converted_jpg.name
+            jpg_saved_path = f"cad_job/active_closeups/{converted_jpg.name}"
+            readable_image_path = converted_jpg
+
     has_native_depth = False
     if depth_file is not None and depth_meta:
         depth_bytes = await read_upload_limited(depth_file)
         depth_bin = _reject_symlink_chain(closeups_dir / f"{stem}_depth.bin", closeups_dir, "closeup depth bin")
         depth_json = _reject_symlink_chain(closeups_dir / f"{stem}_depth.json", closeups_dir, "closeup depth json")
         await asyncio.to_thread(depth_bin.write_bytes, depth_bytes)
-        await asyncio.to_thread(depth_json.write_text, depth_meta, "utf-8")
+        await asyncio.to_thread(_atomic_write_text_safe, depth_json, closeups_dir, depth_meta, "closeup depth json")
         has_native_depth = True
 
+    pose_dict = dict(waiter.get("pose") or {})
+    optics_dict = dict(waiter.get("optics") or {})
+    rig_cal = waiter.get("rig_calibration")
+    if rig_cal is None:
+        try:
+            sess_data = _require_ctx("load_session")(session_id)
+            rig_cal = _resolve_rig_calibration(sess_data)
+        except Exception:
+            rig_cal = None
+
+    camera_pose: Optional[Dict[str, Any]] = None
+    if rig_cal is not None and "turntable_deg" in pose_dict and "arm_deg" in pose_dict:
+        camera_pose = await asyncio.to_thread(
+            _solve_closeup_camera_pose,
+            rig_cal,
+            turntable_deg=float(pose_dict["turntable_deg"]),
+            arm_deg=float(pose_dict["arm_deg"]),
+            zoom_factor=float(optics_dict.get("zoom_factor") or 1.0),
+            image_path=readable_image_path,
+        )
+
+    meta_filename = f"{stem}_meta.json"
     record: Dict[str, Any] = {
         "id": f"av_{uuid.uuid4().hex[:8]}",
         "purpose": "cad_inspect",
         "filename": filename,
         "saved_path": f"cad_job/active_closeups/{filename}",
+        "jpg_filename": jpg_filename,
+        "jpg_saved_path": jpg_saved_path,
+        "meta_path": f"cad_job/active_closeups/{meta_filename}",
         "pair_id": pair_id,
         "device_name": device_name,
         "capture_skew_ms": round(float(capture_skew_ms), 2),
         "has_native_depth": has_native_depth,
-        "pose": dict(waiter.get("pose") or {}),
-        "optics": dict(waiter.get("optics") or {}),
+        "pose": pose_dict,
+        "optics": optics_dict,
+        "camera_pose": camera_pose,
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
     }
 
-    meta_path = _reject_symlink_chain(closeups_dir / f"{stem}_meta.json", closeups_dir, "closeup metadata")
-    await asyncio.to_thread(meta_path.write_text, json.dumps(record, indent=2), "utf-8")
+    meta_path = closeups_dir / meta_filename
+    await asyncio.to_thread(
+        _atomic_write_text_safe,
+        meta_path,
+        closeups_dir,
+        json.dumps(record, indent=2),
+        "closeup metadata",
+    )
 
     waiter["received"].append(record)
     waiter["event"].set()
@@ -1139,11 +1448,17 @@ async def _run_single_capture(
         )
 
         if purpose == "cad_inspect":
+            try:
+                cur_sess = load_session(session_id)
+                cur_rig_cal = _resolve_rig_calibration(cur_sess)
+            except Exception:
+                cur_rig_cal = None
             hub.active_vision_inspect_waiters[(session_id, pair_id)] = {
                 "event": upload_ev,
                 "received": received,
                 "pose": actual_pose,
                 "optics": optics_payload,
+                "rig_calibration": cur_rig_cal,
             }
         else:
             hub.upload_waiters[(session_id, pair_id)] = (upload_ev, received)
@@ -1194,11 +1509,10 @@ async def _run_single_capture(
             else f"frames/{filename}"
         )
 
-        # 6. Increment per-session shot budget counter under session_lock
+        # 6. Increment per-session split shot budget counter under session_lock
         async with hub.session_lock(session_id):
             latest = load_session(session_id)
-            shots_used = int(latest.get("active_vision_shots_used") or 0) + 1
-            latest["active_vision_shots_used"] = shots_used
+            shots_used, split_counts = _increment_shot_counter(latest, purpose)
             save_session(session_id, latest)
 
         await _emit_active_vision_activity(
@@ -1222,7 +1536,13 @@ async def _run_single_capture(
             "optics": optics_payload,
             "shots_used": shots_used,
             "shots_remaining": max(0, shot_limit - shots_used),
+            **split_counts,
         }
+        if purpose == "cad_inspect":
+            result["jpg_filename"] = record.get("jpg_filename")
+            result["jpg_saved_path"] = record.get("jpg_saved_path")
+            result["meta_path"] = record.get("meta_path")
+            result["camera_pose"] = record.get("camera_pose")
         if isinstance(record.get("stationary_check"), dict):
             result["stationary_check"] = record["stationary_check"]
         return result
@@ -1268,7 +1588,8 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
 
     control_source = ai_rig_control_source()
     control_enabled = control_source in ("env_enabled", "ui_consent")
-    shots_used = int(data.get("active_vision_shots_used") or 0)
+    split_counts = _shot_counter_fields(data)
+    shots_used = split_counts["total_shots_used"]
     max_shots = int(data.get("active_vision_max_shots") or DEFAULT_MAX_SHOTS)
     return {
         "ok": True,
@@ -1280,6 +1601,7 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
         "shots_used": shots_used,
         "max_shots": max_shots,
         "shots_remaining": max(0, max_shots - shots_used),
+        **split_counts,
         "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
         "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
         "max_shots_user_cap": MAX_SHOTS_USER_CAP,
@@ -1349,10 +1671,13 @@ async def arm_active_vision(
                 data["active_vision_max_shots_explicit"] = False
         if reset_counter:
             data["active_vision_shots_used"] = 0
+            data["active_vision_cad_shots_used"] = 0
+            data["active_vision_nbv_shots_used"] = 0
         else:
             data["active_vision_shots_used"] = int(data.get("active_vision_shots_used") or 0)
         save_session(session_id, data)
-        shots_used = data["active_vision_shots_used"]
+        split_counts = _shot_counter_fields(data)
+        shots_used = split_counts["total_shots_used"]
 
     try:
         clients = getattr(hub, "clients", None)
@@ -1367,6 +1692,7 @@ async def arm_active_vision(
                     "armed": armed,
                     "shots_used": shots_used,
                     "max_shots": clamped_max,
+                    **split_counts,
                 },
             )
     except Exception:
@@ -1380,6 +1706,7 @@ async def arm_active_vision(
         "max_shots": clamped_max,
         "shots_used": shots_used,
         "shots_remaining": max(0, clamped_max - shots_used),
+        **split_counts,
         "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
         "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
         "max_shots_user_cap": MAX_SHOTS_USER_CAP,
@@ -1429,7 +1756,8 @@ async def update_active_vision_budget(
             if isinstance(cur_max, int) and not isinstance(cur_max, bool) and cur_max >= 1
             else DEFAULT_MAX_SHOTS
         )
-        cur_used = 0 if reset_counter else int(data.get("active_vision_shots_used") or 0)
+        _, _, total_used_now = _read_shot_counters(data)
+        cur_used = 0 if reset_counter else total_used_now
         effective_base = max(base_max, cur_used)
         new_max = (
             min(MAX_SHOTS_USER_CAP, parsed_max)
@@ -1440,11 +1768,14 @@ async def update_active_vision_budget(
         data["active_vision_max_shots_explicit"] = True
         if reset_counter:
             data["active_vision_shots_used"] = 0
+            data["active_vision_cad_shots_used"] = 0
+            data["active_vision_nbv_shots_used"] = 0
         else:
             data["active_vision_shots_used"] = int(data.get("active_vision_shots_used") or 0)
         save_session(session_id, data)
         armed = bool(data.get("active_vision_armed", False))
-        shots_used = data["active_vision_shots_used"]
+        split_counts = _shot_counter_fields(data)
+        shots_used = split_counts["total_shots_used"]
 
     try:
         clients = getattr(hub, "clients", None)
@@ -1459,6 +1790,7 @@ async def update_active_vision_budget(
                     "armed": armed,
                     "shots_used": shots_used,
                     "max_shots": new_max,
+                    **split_counts,
                 },
             )
     except Exception:
@@ -1472,6 +1804,7 @@ async def update_active_vision_budget(
         "shots_used": shots_used,
         "max_shots": new_max,
         "shots_remaining": max(0, new_max - shots_used),
+        **split_counts,
         "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
         "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
         "max_shots_user_cap": MAX_SHOTS_USER_CAP,
@@ -1587,7 +1920,8 @@ async def capture_active_vision_shot(
     _check_hardware_interlocks(hub)
 
     shot_limit = _effective_shot_limit(data, spec["purpose"])
-    shots_used = int(data.get("active_vision_shots_used") or 0)
+    cad_used, nbv_used, _ = _read_shot_counters(data)
+    shots_used = cad_used if spec["purpose"] == "cad_inspect" else nbv_used
     if shots_used >= shot_limit:
         raise HTTPException(
             status_code=429,
@@ -1778,7 +2112,8 @@ async def execute_active_vision_nbv(
         _check_hardware_interlocks(hub)
 
         shot_limit = _effective_shot_limit(data, "mesh_nbv")
-        shots_used = int(data.get("active_vision_shots_used") or 0)
+        split_counts_before = _shot_counter_fields(data)
+        shots_used = split_counts_before["nbv_shots_used"]
         if not parsed_specs:
             plan_zero_views = True
             return {
@@ -1792,6 +2127,7 @@ async def execute_active_vision_nbv(
                 "abort_reason": None,
                 "shots_used": shots_used,
                 "shots_remaining": max(0, shot_limit - shots_used),
+                **split_counts_before,
             }
 
         if shots_used + len(parsed_specs) > shot_limit:
@@ -1886,6 +2222,7 @@ async def execute_active_vision_nbv(
         await _reset_optics_and_lighting(session_id)
         _ACTIVE_VISION_BUSY_SESSION = None
 
+    final_split_counts = _shot_counter_fields(_require_ctx("load_session")(session_id))
     return {
         "ok": not aborted,
         "session_id": session_id,
@@ -1897,4 +2234,5 @@ async def execute_active_vision_nbv(
         "abort_reason": abort_reason,
         "shots_used": latest_shots_used,
         "shots_remaining": max(0, shot_limit - latest_shots_used),
+        **final_split_counts,
     }

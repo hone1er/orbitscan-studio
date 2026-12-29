@@ -30,7 +30,76 @@ _BANNER_H = 38
 _SHEET_HEADER_H = 44
 _PANEL_PAD = 10
 _SCORE_MAX_DIM = 1600
+_MAX_SESSION_JSON_BYTES = 16 * 1024 * 1024
+_GRABCUT_MAX_DIM = 480
 _PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"})
+_HEIF_EXTS = frozenset({".heic", ".heif"})
+_RECON_FALLBACK_EXTS: tuple[str, ...] = (".jpg", ".jpeg", ".png")
+_HEIF_OPENER_READY: bool | None = None
+
+
+def _ensure_heif_opener() -> bool:
+    """Register `pillow_heif` opener on demand when installed; return True if HEIF decoding is available."""
+    global _HEIF_OPENER_READY
+    if _HEIF_OPENER_READY is not None:
+        return _HEIF_OPENER_READY
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+        _HEIF_OPENER_READY = True
+    except Exception:
+        _HEIF_OPENER_READY = False
+    return _HEIF_OPENER_READY
+
+
+def resolve_canonical_transform_matrix(loaded_tf: Any) -> list[list[float]] | None:
+    """Resolve a finite 4x4 raw-to-canonical transform matrix from a list/array or transform dict.
+
+    Accepts:
+    - raw 4x4 list/array, OR
+    - dict containing `canonical_transform_4x4`, `scan_raw_to_canonical_4x4`,
+      `transform_4x4`, `matrix`, OR `canonical_to_scan_raw_4x4` (automatically
+      inverting when only `canonical_to_scan_raw_4x4` is present).
+    """
+    if loaded_tf is None:
+        return None
+
+    invert = False
+    raw_mat: Any = loaded_tf
+    if isinstance(loaded_tf, Mapping):
+        raw_mat = None
+        for key in ("canonical_transform_4x4", "scan_raw_to_canonical_4x4", "transform_4x4", "matrix"):
+            val = loaded_tf.get(key)
+            if val is not None:
+                raw_mat = val
+                break
+        if raw_mat is None and loaded_tf.get("canonical_to_scan_raw_4x4") is not None:
+            raw_mat = loaded_tf["canonical_to_scan_raw_4x4"]
+            invert = True
+        if raw_mat is None:
+            raise ValueError(
+                "Transform dict must contain one of canonical_transform_4x4, "
+                "scan_raw_to_canonical_4x4, transform_4x4, matrix, or canonical_to_scan_raw_4x4."
+            )
+
+    try:
+        mat = np.asarray(raw_mat, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Canonical transform must be a numeric 4x4 matrix.") from exc
+
+    if mat.shape != (4, 4) or not np.all(np.isfinite(mat)):
+        raise ValueError(f"Canonical transform must be a finite 4x4 matrix, got shape {mat.shape}.")
+
+    if invert:
+        det = float(np.linalg.det(mat))
+        if not math.isfinite(det) or abs(det) < 1e-12:
+            raise ValueError("canonical_to_scan_raw_4x4 is singular and cannot be inverted.")
+        mat = np.linalg.inv(mat)
+        if not np.all(np.isfinite(mat)):
+            raise ValueError("Inverted canonical_to_scan_raw_4x4 produced non-finite entries.")
+
+    return mat.tolist()
 
 # Canonical diverse viewing directions (label, unit vector in world frame)
 _CANONICAL_VIEWS: tuple[tuple[str, tuple[float, float, float]], ...] = (
@@ -324,6 +393,8 @@ def _resolve_photo_entries_explicit(
         _reject_symlink(p, f"photo_entries[{idx}].photo_path")
         if not p.is_file():
             raise FileNotFoundError(f"Photo not found: {p}")
+        if p.suffix.lower() in _HEIF_EXTS and not _ensure_heif_opener():
+            raise ValueError(f"HEIF photo requires pillow_heif: {p}")
 
         rt = _extract_rt_from_mapping(raw)
         if rt is None and isinstance(raw.get("camera_pose"), Mapping):
@@ -367,9 +438,24 @@ def _resolve_photo_entries_explicit(
                 "quality_score": float(raw.get("quality_score", 100.0) or 100.0),
                 "mask_path": mask_path,
                 "mask_array": raw.get("mask"),
+                "auto_discovered_mask": False,
             }
         )
     return resolved[:max_views]
+
+
+def _resolve_recon_input_fallback(recon_input_dir: Path, raw_name: str) -> Path | None:
+    """Look up `<stem>.jpg/.jpeg/.png` inside `session_dir/recon_input` with strict child-path checks."""
+    if not recon_input_dir.is_dir():
+        return None
+    stem = Path(raw_name).stem
+    if not stem or stem in (".", ".."):
+        return None
+    for ext in _RECON_FALLBACK_EXTS:
+        cand = _validate_child_path(recon_input_dir, f"{stem}{ext}", "recon_input fallback")
+        if cand.is_file():
+            return cand
+    return None
 
 
 def _resolve_photo_entries_from_session(
@@ -386,10 +472,15 @@ def _resolve_photo_entries_from_session(
     _reject_symlink(session_json_path, "session.json")
     if not session_json_path.is_file():
         raise FileNotFoundError(f"session.json not found in {session_dir}")
+    if session_json_path.stat().st_size > _MAX_SESSION_JSON_BYTES:
+        raise ValueError(f"session.json exceeds 16 MiB limit: {session_json_path}")
 
     frames_dir = session_dir / "frames"
     if frames_dir.exists():
         _reject_symlink(frames_dir, "session frames dir")
+    recon_input_dir = session_dir / "recon_input"
+    if recon_input_dir.exists():
+        _reject_symlink(recon_input_dir, "session recon_input dir")
     masks_dir = session_dir / "masks"
     if masks_dir.exists():
         _reject_symlink(masks_dir, "session masks dir")
@@ -425,17 +516,32 @@ def _resolve_photo_entries_from_session(
     for frame in raw_frames:
         if not isinstance(frame, Mapping):
             continue
-        # Resolve image path safely inside session_dir
+        # Resolve image path safely inside session_dir (with HEIC/HEIF -> recon_input fallback)
         photo_path: Path | None = None
         if isinstance(frame.get("filename"), str) and frame["filename"].strip():
             fname = frame["filename"].strip()
+            ext = Path(fname).suffix.lower()
+            cand_frame: Path | None = None
             if frames_dir.is_dir():
-                cand = _validate_child_path(frames_dir, fname, "frame.filename")
-                if cand.is_file() and cand.suffix.lower() in _PHOTO_EXTS:
-                    photo_path = cand
+                cand_frame = _validate_child_path(frames_dir, fname, "frame.filename")
+            if ext in _HEIF_EXTS:
+                # Validate relative safety even if frames_dir is absent
+                if cand_frame is None:
+                    _validate_child_path(session_dir, fname, "frame.filename")
+                photo_path = _resolve_recon_input_fallback(recon_input_dir, fname)
+                if photo_path is None and cand_frame is not None and cand_frame.is_file() and _ensure_heif_opener():
+                    photo_path = cand_frame
+            elif cand_frame is not None and cand_frame.is_file() and ext in _PHOTO_EXTS:
+                photo_path = cand_frame
         if photo_path is None and isinstance(frame.get("image_path"), str) and frame["image_path"].strip():
-            cand = _validate_child_path(session_dir, frame["image_path"].strip(), "frame.image_path")
-            if cand.is_file() and cand.suffix.lower() in _PHOTO_EXTS:
+            raw_img_rel = frame["image_path"].strip()
+            cand = _validate_child_path(session_dir, raw_img_rel, "frame.image_path")
+            ext = cand.suffix.lower()
+            if ext in _HEIF_EXTS:
+                photo_path = _resolve_recon_input_fallback(recon_input_dir, cand.name)
+                if photo_path is None and cand.is_file() and _ensure_heif_opener():
+                    photo_path = cand
+            elif cand.is_file() and ext in _PHOTO_EXTS:
                 photo_path = cand
         if photo_path is None:
             continue
@@ -450,6 +556,8 @@ def _resolve_photo_entries_from_session(
         pose_sources.append(("session.frame", frame))
         if isinstance(frame.get("aruco_pose"), Mapping):
             pose_sources.append(("session.aruco_pose", frame["aruco_pose"]))
+        if isinstance(frame.get("pose"), Mapping):
+            pose_sources.append(("session.pose", frame["pose"]))
         analysis = frame.get("analysis") if isinstance(frame.get("analysis"), Mapping) else {}
         if isinstance(analysis.get("pose"), Mapping):
             pose_sources.append(("session.analysis.pose", analysis["pose"]))
@@ -470,12 +578,14 @@ def _resolve_photo_entries_from_session(
         dist: np.ndarray | None = None
         ref_dims: Any = None
         k_sources: list[Mapping[str, Any]] = []
-        for k_field in ("camera_calibration", "camera_pose", "camera_meta"):
+        for k_field in ("camera_calibration", "camera_pose", "camera_meta", "pose"):
             if isinstance(frame.get(k_field), Mapping):
                 k_sources.append(frame[k_field])
         k_sources.append(frame)
         if isinstance(analysis.get("pose"), Mapping):
             k_sources.append(analysis["pose"])
+        if isinstance(analysis, Mapping) and analysis:
+            k_sources.append(analysis)
 
         for k_src in k_sources:
             k_c, d_c, r_c = _extract_k_and_dist_from_mapping(k_src)
@@ -491,12 +601,14 @@ def _resolve_photo_entries_from_session(
         if K is None:
             continue
 
-        # Optional precomputed mask in session_dir/masks/<stem>.png
+        # Optional precomputed mask in session_dir/masks/<stem>.png (flagged as auto_discovered_mask)
         mask_path: Path | None = None
+        auto_discovered_mask = False
         if masks_dir.is_dir():
             cand_mask = masks_dir / f"{photo_path.stem}.png"
             if cand_mask.exists() and not cand_mask.is_symlink() and cand_mask.is_file():
                 mask_path = cand_mask
+                auto_discovered_mask = True
 
         az, el, u_dir = _camera_angles_deg(R, t, cad_center_world)
         rejected = analysis.get("verdict") == "reject"
@@ -519,6 +631,7 @@ def _resolve_photo_entries_from_session(
                 "quality_score": q_score,
                 "mask_path": mask_path,
                 "mask_array": None,
+                "auto_discovered_mask": auto_discovered_mask,
             }
         )
 
@@ -932,14 +1045,139 @@ def _rasterize_cad_silhouette_mask(
     return mask > 0
 
 
+def _select_roi_components(fg_roi: np.ndarray, cad_roi: np.ndarray) -> np.ndarray | None:
+    """Clean and retain foreground connected components overlapping the dilated CAD zone (or largest)."""
+    roi_h, roi_w = fg_roi.shape[:2]
+    cleaned = ndimage.binary_opening(fg_roi, iterations=1)
+    cleaned = ndimage.binary_closing(cleaned, iterations=2)
+    cleaned = ndimage.binary_fill_holes(cleaned)
+
+    labeled, n_comp = ndimage.label(cleaned)
+    if n_comp == 0:
+        return None
+    keep = np.zeros_like(cleaned)
+    overlap_zone = ndimage.binary_dilation(cad_roi, iterations=max(6, min(roi_h, roi_w) // 12))
+    largest_comp: np.ndarray | None = None
+    largest_area = 0
+    for comp_id in range(1, n_comp + 1):
+        comp = labeled == comp_id
+        area = int(np.count_nonzero(comp))
+        if area < 25:
+            continue
+        if area > largest_area:
+            largest_area = area
+            largest_comp = comp
+        if np.any(comp & overlap_zone):
+            keep |= comp
+
+    if int(np.count_nonzero(keep)) < 25 and largest_comp is not None:
+        keep = largest_comp
+    if int(np.count_nonzero(keep)) < 25:
+        return None
+    return keep
+
+
+def _run_independent_grabcut(
+    roi_rgb: np.ndarray,
+    score_map: np.ndarray,
+    cad_roi: np.ndarray,
+    *,
+    bg_p90: float,
+    bg_p98: float,
+    thresh: float,
+) -> np.ndarray | None:
+    """Run GrabCut seeded strictly from border background stats + chroma/edge separation (never `cad_mask` sure-FG)."""
+    roi_h, roi_w = roi_rgb.shape[:2]
+    if roi_h < 16 or roi_w < 16:
+        return None
+
+    # Downscale large ROIs to keep GrabCut fast and deterministic, then resize binary mask back.
+    max_side = max(roi_h, roi_w)
+    if max_side > _GRABCUT_MAX_DIM:
+        scale = float(_GRABCUT_MAX_DIM) / float(max_side)
+        gw = max(16, int(round(roi_w * scale)))
+        gh = max(16, int(round(roi_h * scale)))
+        gc_rgb = cv2.resize(roi_rgb, (gw, gh), interpolation=cv2.INTER_AREA)
+        gc_score = cv2.resize(score_map, (gw, gh), interpolation=cv2.INTER_AREA)
+    else:
+        gw, gh = roi_w, roi_h
+        gc_rgb = roi_rgb
+        gc_score = score_map
+
+    # Seed strictly from background border statistics + chroma/edge separation:
+    # - outer ROI border & pixels clearly matching bg_med -> GC_BGD (sure background)
+    # - high chroma/luma-diff pixels inside ROI -> GC_PR_FGD (probable foreground)
+    # - everything else -> GC_PR_BGD (probable background)
+    # Never mark cad_mask as GC_FGD so a misaligned CAD still scores low IoU!
+    gc_mask = np.full((gh, gw), cv2.GC_PR_BGD, dtype=np.uint8)
+
+    border_px = max(2, min(8, min(gh, gw) // 20))
+    outer_border = np.zeros((gh, gw), dtype=bool)
+    outer_border[:border_px, :] = True
+    outer_border[-border_px:, :] = True
+    outer_border[:, :border_px] = True
+    outer_border[:, -border_px:] = True
+
+    sure_bg_score = max(bg_p90 + 1.5, 4.0)
+    sure_bg = (gc_score <= sure_bg_score) | (outer_border & (gc_score <= max(bg_p98 + 4.0, thresh)))
+
+    # Edge magnitude cue to help preserve interior high-contrast object boundaries without leaking BG
+    gray = cv2.cvtColor(gc_rgb, cv2.COLOR_RGB2GRAY)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad_mag = cv2.magnitude(gx, gy)
+    grad_hi = float(np.percentile(grad_mag, 90))
+    edge_support = (grad_mag > max(20.0, grad_hi)) & (gc_score > max(bg_p98 + 1.0, 0.75 * thresh))
+
+    prob_fg = ((gc_score > thresh) | edge_support) & ~outer_border
+
+    gc_mask[prob_fg] = cv2.GC_PR_FGD
+    gc_mask[sure_bg] = cv2.GC_BGD
+
+    bg_count = int(np.count_nonzero((gc_mask == cv2.GC_BGD) | (gc_mask == cv2.GC_PR_BGD)))
+    fg_count = int(np.count_nonzero(gc_mask == cv2.GC_PR_FGD))
+    if bg_count < 25 or fg_count < 25:
+        return None
+
+    gc_bgr = np.ascontiguousarray(cv2.cvtColor(gc_rgb, cv2.COLOR_RGB2BGR))
+    bgd_model = np.zeros((1, 65), dtype=np.float64)
+    fgd_model = np.zeros((1, 65), dtype=np.float64)
+    try:
+        cv2.grabCut(gc_bgr, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
+    except Exception:
+        return None
+
+    fg_small = (gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)
+    fg_area_small = int(np.count_nonzero(fg_small))
+    if fg_area_small < 20 or fg_area_small > int(0.92 * gh * gw):
+        return None
+
+    if (gw, gh) != (roi_w, roi_h):
+        fg_u8 = cv2.resize(fg_small.astype(np.uint8) * 255, (roi_w, roi_h), interpolation=cv2.INTER_NEAREST)
+        fg_roi = fg_u8 > 127
+    else:
+        fg_roi = fg_small
+
+    keep = _select_roi_components(fg_roi, cad_roi)
+    if keep is None:
+        return None
+    area = int(np.count_nonzero(keep))
+    if area < 25 or area > int(0.92 * roi_h * roi_w):
+        return None
+    return keep
+
+
 def _segment_photo_foreground_mask(
     rgb_work: np.ndarray,
     cad_mask: np.ndarray,
     provided_mask_path: Path | None,
     provided_mask_array: Any,
-) -> tuple[np.ndarray | None, str]:
-    """Resolve photo foreground silhouette mask (provided mask, or border chroma/luma fallback)."""
+    *,
+    auto_discovered_mask: bool = False,
+) -> tuple[np.ndarray | None, str, str | None]:
+    """Resolve photo foreground silhouette mask (provided mask, GrabCut chroma, or border chroma fallback)."""
     h, w = cad_mask.shape
+    mask_rejected_reason: str | None = None
 
     # 1. Explicit mask array or file path
     if provided_mask_array is not None:
@@ -949,7 +1187,7 @@ def _segment_photo_foreground_mask(
         if arr.ndim == 2 and arr.size > 0:
             if arr.shape != (h, w):
                 arr = cv2.resize(arr.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
-            return (arr > 0) if arr.dtype == bool or arr.max() <= 1 else (arr > 127), "provided"
+            return ((arr > 0) if arr.dtype == bool or arr.max() <= 1 else (arr > 127)), "provided", None
 
     if provided_mask_path is not None:
         _reject_symlink(provided_mask_path, "mask_path")
@@ -957,12 +1195,35 @@ def _segment_photo_foreground_mask(
             m_arr = np.asarray(m_img.convert("L"), dtype=np.uint8)
         if m_arr.shape != (h, w):
             m_arr = cv2.resize(m_arr, (w, h), interpolation=cv2.INTER_NEAREST)
-        return m_arr > 127, "provided"
+        m_bin = m_arr > 127
+
+        if auto_discovered_mask:
+            mask_area = int(np.count_nonzero(m_bin))
+            mask_frac = float(mask_area) / float(max(1, h * w))
+            borders_touched = (
+                int(bool(np.any(m_bin[0, :])))
+                + int(bool(np.any(m_bin[-1, :])))
+                + int(bool(np.any(m_bin[:, 0])))
+                + int(bool(np.any(m_bin[:, -1])))
+            )
+            cad_area = int(np.count_nonzero(cad_mask))
+            inter = int(np.count_nonzero(m_bin & cad_mask))
+            union = int(np.count_nonzero(m_bin | cad_mask))
+            iou_with_cad = float(inter / union) if union > 0 else 0.0
+            is_platter_mask = (mask_frac > 0.65) or (
+                borders_touched >= 3 and mask_area > 2.2 * float(cad_area) and iou_with_cad < 0.45
+            )
+            if is_platter_mask:
+                mask_rejected_reason = "platter_mask_ignored"
+            else:
+                return m_bin, "provided", None
+        else:
+            return m_bin, "provided", None
 
     # 2. Clean background-border chroma/luma segmentation bounded inside projected CAD bbox margin
     ys, xs = np.nonzero(cad_mask)
     if len(xs) < 25:
-        return None, "unavailable"
+        return None, "unavailable", mask_rejected_reason
 
     x0, x1 = int(xs.min()), int(xs.max())
     y0, y1 = int(ys.min()), int(ys.max())
@@ -978,7 +1239,7 @@ def _segment_photo_foreground_mask(
     roi_rgb = rgb_work[ry0:ry1, rx0:rx1]
     roi_h, roi_w = roi_rgb.shape[:2]
     if roi_h < 12 or roi_w < 12:
-        return None, "unavailable"
+        return None, "unavailable", mask_rejected_reason
 
     full_lab = cv2.cvtColor(rgb_work, cv2.COLOR_RGB2LAB).astype(np.float32)
     roi_lab = full_lab[ry0:ry1, rx0:rx1]
@@ -1024,45 +1285,33 @@ def _segment_photo_foreground_mask(
 
     # If the photo has no clean foreground separation from its border, report unavailable
     if fg_signal < max(bg_p90 + 6.0, 12.0):
-        return None, "unavailable"
+        return None, "unavailable", mask_rejected_reason
 
     thresh = max(bg_p98 + 2.0, 0.5 * (bg_p90 + max(fg_p50, fg_signal)))
     thresh = min(thresh, max(bg_p90 + 18.0, 0.65 * fg_signal))
 
-    fg_roi = score_map > thresh
-    fg_roi = ndimage.binary_opening(fg_roi, iterations=1)
-    fg_roi = ndimage.binary_closing(fg_roi, iterations=2)
-    fg_roi = ndimage.binary_fill_holes(fg_roi)
+    # 2a. Independent OpenCV GrabCut seeded strictly from border stats + chroma/edge separation
+    gc_keep = _run_independent_grabcut(
+        roi_rgb,
+        score_map,
+        cad_roi,
+        bg_p90=bg_p90,
+        bg_p98=bg_p98,
+        thresh=thresh,
+    )
+    if gc_keep is not None:
+        full_mask = np.zeros((h, w), dtype=bool)
+        full_mask[ry0:ry1, rx0:rx1] = gc_keep
+        return full_mask, "grabcut_chroma", mask_rejected_reason
 
-    # Keep connected components inside the ROI: prefer those overlapping the dilated CAD zone,
-    # or fall back to the largest foreground component inside the ROI if CAD is heavily shifted.
-    labeled, n_comp = ndimage.label(fg_roi)
-    if n_comp == 0:
-        return None, "unavailable"
-    keep = np.zeros_like(fg_roi)
-    overlap_zone = ndimage.binary_dilation(cad_roi, iterations=max(6, min(roi_h, roi_w) // 12))
-    largest_comp: np.ndarray | None = None
-    largest_area = 0
-    for comp_id in range(1, n_comp + 1):
-        comp = labeled == comp_id
-        area = int(np.count_nonzero(comp))
-        if area < 25:
-            continue
-        if area > largest_area:
-            largest_area = area
-            largest_comp = comp
-        if np.any(comp & overlap_zone):
-            keep |= comp
-
-    if int(np.count_nonzero(keep)) < 25 and largest_comp is not None:
-        keep = largest_comp
-
-    if int(np.count_nonzero(keep)) < 25:
-        return None, "unavailable"
+    # 2b. Graceful fallback to border chroma threshold segmentation
+    keep = _select_roi_components(score_map > thresh, cad_roi)
+    if keep is None:
+        return None, "unavailable", mask_rejected_reason
 
     full_mask = np.zeros((h, w), dtype=bool)
     full_mask[ry0:ry1, rx0:rx1] = keep
-    return full_mask, "auto_border_chroma"
+    return full_mask, "auto_border_chroma", mask_rejected_reason
 
 
 def _score_silhouette_pair(
@@ -1242,9 +1491,8 @@ def reproject_cad_on_photos(
         raise ValueError(f"CAD mesh contains no geometry: {cad_path}")
 
     if canonical_transform_4x4 is not None:
-        T_canon = np.asarray(canonical_transform_4x4, dtype=np.float64)
-        if T_canon.shape != (4, 4) or not np.all(np.isfinite(T_canon)):
-            raise ValueError("canonical_transform_4x4 must be a finite 4x4 matrix.")
+        resolved_tf = resolve_canonical_transform_matrix(canonical_transform_4x4)
+        T_canon = np.asarray(resolved_tf, dtype=np.float64)
         det = float(np.linalg.det(T_canon))
         if abs(det) < 1e-12:
             raise ValueError("canonical_transform_4x4 is singular and cannot be inverted.")
@@ -1318,11 +1566,12 @@ def reproject_cad_on_photos(
             work_w=work_w,
             work_h=work_h,
         )
-        photo_mask, mask_source = _segment_photo_foreground_mask(
+        photo_mask, mask_source, mask_rejected_reason = _segment_photo_foreground_mask(
             rgb_work=rgb_work,
             cad_mask=cad_mask,
             provided_mask_path=cfg.get("mask_path"),
             provided_mask_array=cfg.get("mask_array"),
+            auto_discovered_mask=bool(cfg.get("auto_discovered_mask", False)),
         )
         iou, med_px, p90_px, dist_vec = _score_silhouette_pair(cad_mask, photo_mask, px_scale=px_scale)
         if iou is not None:
@@ -1346,6 +1595,7 @@ def reproject_cad_on_photos(
             "contour_median_px": round(float(med_px), 3) if med_px is not None else None,
             "contour_p90_px": round(float(p90_px), 3) if p90_px is not None else None,
             "mask_source": mask_source,
+            "mask_rejected_reason": mask_rejected_reason,
             "verdict": view_verdict,
         }
         view_reports.append(view_meta)
