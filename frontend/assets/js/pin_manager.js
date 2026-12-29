@@ -4,8 +4,8 @@
  *
  * Lets users drop numbered pins directly on the 3D viewport (glued to 3D surface
  * coordinates via viewport3d.js screen projection on orbit), type/edit notes in an
- * anchored inline Pin Note Popover, delete a single pin or Clear All Pins (with undo),
- * sync removable pin chips across Stage 3/4 and Agent Chat, and format structured
+ * inline Pin Note Popover beside the pin, delete a single pin or Clear All Pins (with undo),
+ * sync removable pin chips across Stage 2/3 and Agent Chat, and format structured
  * revision payloads for POST /api/cad-agent/jobs/{id}/request-changes.
  *
  * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
@@ -62,22 +62,90 @@ export function formatPinsForRevision(pins, extraNotes = "") {
   };
 }
 
+/** Where the numbered badge sits relative to the surface point, so the geometry under the pin stays visible. */
+export const PIN_LIFT_PX = 30;
+export const PIN_LEAN_PX = 13;
+const ANCHOR_RADIUS_PX = 7;
+const BADGE_RADIUS_PX = 14;
+const POPOVER_PAD_PX = 10;
+const POPOVER_GAP_PX = 20;
+const POPOVER_MIN_W_PX = 210;
+
+/** Center of the lifted badge for a surface point: up and to the right, mirrored when the stage edge is too close. */
+export function computePinBadgePosition(anchorX, anchorY, stageW, stageH) {
+  const up = anchorY - PIN_LIFT_PX - BADGE_RADIUS_PX >= 2 || anchorY > stageH / 2;
+  const right = anchorX + PIN_LEAN_PX + BADGE_RADIUS_PX + 2 <= stageW;
+  return {
+    x: anchorX + (right ? PIN_LEAN_PX : -PIN_LEAN_PX),
+    y: anchorY + (up ? -PIN_LIFT_PX : PIN_LIFT_PX),
+  };
+}
+
 /**
- * Clamp an anchored inline popover box cleanly inside the stage dimensions.
+ * Place the note popover beside a pin. It never covers the surface point or the badge: it goes to the side with
+ * room (and gets narrower if it must), and above or below them only on a stage too narrow for either side.
  */
-export function computePopoverPosition(anchorX, anchorY, stageW, stageH, popW = 296, popH = 190) {
-  const pad = 10;
-  let left = anchorX + 18;
-  if (left + popW + pad > stageW) {
-    left = anchorX - popW - 18;
+export function computePinPopoverLayout({ anchorX, anchorY, badgeX, badgeY, stageW, stageH, popW = 300, popH = 190 }) {
+  const pad = POPOVER_PAD_PX;
+  const left = Math.min(anchorX - ANCHOR_RADIUS_PX, badgeX - BADGE_RADIUS_PX);
+  const right = Math.max(anchorX + ANCHOR_RADIUS_PX, badgeX + BADGE_RADIUS_PX);
+  const top = Math.min(anchorY - ANCHOR_RADIUS_PX, badgeY - BADGE_RADIUS_PX);
+  const bottom = Math.max(anchorY + ANCHOR_RADIUS_PX, badgeY + BADGE_RADIUS_PX);
+  const roomRight = stageW - pad - (right + POPOVER_GAP_PX);
+  const roomLeft = left - POPOVER_GAP_PX - pad;
+  const side = roomRight >= popW ? "right" : roomLeft >= popW ? "left" : roomRight >= roomLeft ? "right" : "left";
+  const room = side === "right" ? roomRight : roomLeft;
+
+  if (room >= Math.min(popW, POPOVER_MIN_W_PX)) {
+    const width = Math.min(popW, room);
+    const height = Math.min(popH, stageH - 2 * pad);
+    const x = side === "right" ? right + POPOVER_GAP_PX : left - POPOVER_GAP_PX - width;
+    const y = clamp(badgeY - 40, pad, Math.max(pad, stageH - height - pad));
+    return {
+      side,
+      left: Math.round(x),
+      top: Math.round(y),
+      width: Math.floor(width),
+      maxHeight: Math.floor(height),
+      from: { x: side === "right" ? badgeX + BADGE_RADIUS_PX : badgeX - BADGE_RADIUS_PX, y: badgeY },
+      to: { x: side === "right" ? Math.round(x) : Math.round(x + width), y: clamp(badgeY, y + 16, y + height - 16) },
+    };
   }
-  left = clamp(left, pad, Math.max(pad, stageW - popW - pad));
-  let top = anchorY - 28;
-  if (top + popH + pad > stageH) {
-    top = stageH - popH - pad;
-  }
-  top = clamp(top, pad, Math.max(pad, stageH - popH - pad));
-  return { left: Math.round(left), top: Math.round(top) };
+
+  const roomBelow = stageH - pad - (bottom + POPOVER_GAP_PX);
+  const roomAbove = top - POPOVER_GAP_PX - pad;
+  const below = roomBelow >= roomAbove;
+  const width = Math.min(popW, stageW - 2 * pad);
+  const height = Math.min(popH, Math.max(60, below ? roomBelow : roomAbove));
+  const x = clamp(anchorX - width / 2, pad, Math.max(pad, stageW - width - pad));
+  const y = below ? bottom + POPOVER_GAP_PX : top - POPOVER_GAP_PX - height;
+  return {
+    side: below ? "below" : "above",
+    left: Math.round(x),
+    top: Math.round(y),
+    width: Math.floor(width),
+    maxHeight: Math.floor(height),
+    from: { x: badgeX, y: below ? bottom : top },
+    to: { x: clamp(badgeX, x + 16, x + width - 16), y: below ? Math.round(y) : Math.round(y + height) },
+  };
+}
+
+/** Top-left corner for a popover beside a surface point, clamped to the stage. */
+export function computePopoverPosition(anchorX, anchorY, stageW, stageH, popW = 300, popH = 190) {
+  const badge = computePinBadgePosition(anchorX, anchorY, stageW, stageH);
+  const { left, top } = computePinPopoverLayout({
+    anchorX, anchorY, badgeX: badge.x, badgeY: badge.y, stageW, stageH, popW, popH,
+  });
+  return { left, top };
+}
+
+/** Mark a text box as a plain note, so password managers and browsers don't offer to fill it. */
+export function markAsPlainNote(el) {
+  el.setAttribute("autocomplete", "off");
+  el.setAttribute("data-1p-ignore", "true");
+  el.setAttribute("data-lpignore", "true");
+  el.setAttribute("data-bwignore", "true");
+  el.setAttribute("data-form-type", "other");
 }
 
 /**
@@ -100,7 +168,8 @@ export function createPinManager({
   let openPinId = null;
   let lastClearedBackup = null;
   let currentSessionId = null;
-  const markerEls = new Map();
+  const markerEls = new Map(); // pin id -> { badge, anchor, leader }
+  let connectorEl = null; // from the open pin's badge to its popover
 
   function getPinById(id) {
     return pins.find((p) => p.id === id) || null;
@@ -118,13 +187,18 @@ export function createPinManager({
     });
   }
 
-  function setSession(sessionId) {
-    if (sessionId === currentSessionId) return;
+  /** Follow the open project. `force` also empties the pins when the same project was started over. */
+  function setSession(sessionId, { force = false } = {}) {
+    if (!force && sessionId === currentSessionId) return;
     currentSessionId = sessionId || null;
     pins = [];
     nextSeq = 1;
     openPinId = null;
     lastClearedBackup = null;
+    if (pinMode) {
+      pinMode = false;
+      stageEl?.classList?.toggle("pin-mode-active", false);
+    }
     markerEls.clear();
     if (overlayEl) overlayEl.replaceChildren();
     if (popoverEl) {
@@ -188,7 +262,7 @@ export function createPinManager({
     if (!pin) return null;
     pin.note = String(note ?? "");
     // Update marker preview pill without tearing down focused textarea
-    const marker = markerEls.get(pin.id);
+    const marker = markerEls.get(pin.id)?.badge;
     if (marker) {
       const noteEl = marker.querySelector(".studio-pin-note-preview");
       if (noteEl) {
@@ -303,10 +377,42 @@ export function createPinManager({
     return { x: nx * w, y: ny * h, visible: true, stageW: w, stageH: h };
   }
 
+  function svgEl(tag, cls) {
+    if (typeof doc?.createElementNS !== "function") return null;
+    const el = doc.createElementNS("http://www.w3.org/2000/svg", tag);
+    el.setAttribute("class", cls);
+    return el;
+  }
+
+  function setLine(el, from, to) {
+    if (!el) return;
+    el.setAttribute("x1", from.x.toFixed(1));
+    el.setAttribute("y1", from.y.toFixed(1));
+    el.setAttribute("x2", to.x.toFixed(1));
+    el.setAttribute("y2", to.y.toFixed(1));
+  }
+
+  function showLine(el, visible) {
+    if (el) el.style.display = visible ? "" : "none";
+  }
+
   function renderMarkers() {
     if (!overlayEl || !doc) return;
     markerEls.clear();
+    connectorEl = null;
+    if (!pins.length) {
+      overlayEl.replaceChildren();
+      return;
+    }
     const frag = doc.createDocumentFragment();
+    const svg = svgEl("svg", "studio-pin-leaders");
+    if (svg) {
+      svg.setAttribute("aria-hidden", "true");
+      connectorEl = svgEl("line", "studio-pin-connector");
+      connectorEl.setAttribute("data-testid", "pin-popover-connector");
+      svg.appendChild(connectorEl);
+      frag.appendChild(svg);
+    }
     for (const pin of pins) {
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -336,7 +442,18 @@ export function createPinManager({
         if (openPinId === pin.id) closePopover();
         else openPin(pin.id);
       });
-      markerEls.set(pin.id, btn);
+
+      const anchor = doc.createElement("span");
+      anchor.className = `studio-pin-anchor ${severity}`;
+      anchor.setAttribute("data-testid", `pin-anchor-${pin.seq}`);
+      const leader = svg ? svgEl("line", `studio-pin-leader ${severity}`) : null;
+      if (leader) {
+        leader.setAttribute("data-testid", `pin-leader-${pin.seq}`);
+        leader.setAttribute("stroke-width", "1.5");
+        svg.appendChild(leader);
+      }
+      markerEls.set(pin.id, { badge: btn, anchor, leader });
+      frag.appendChild(anchor);
       frag.appendChild(btn);
     }
     overlayEl.replaceChildren(frag);
@@ -384,13 +501,14 @@ export function createPinManager({
     head.appendChild(titleWrap);
     head.appendChild(closeBtn);
 
-    const label = doc.createElement("label");
+    const label = doc.createElement("div");
     label.className = "studio-pin-pop-label";
     label.textContent = "Change note attached to this 3D point";
 
     const textarea = doc.createElement("textarea");
     textarea.className = "studio-pin-pop-textarea";
-    textarea.rows = 3;
+    textarea.rows = 2;
+    markAsPlainNote(textarea);
     textarea.placeholder = "e.g. Widen this M4 bore to 4.4 mm and add a 1 mm chamfer…";
     textarea.value = pin.note;
     textarea.setAttribute("data-testid", "pin-note-input");
@@ -416,7 +534,7 @@ export function createPinManager({
     delBtn.type = "button";
     delBtn.className = "sm danger";
     delBtn.setAttribute("data-testid", "pin-delete-btn");
-    delBtn.textContent = "× Delete Pin";
+    delBtn.textContent = "× Delete";
     delBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       deletePin(pin.id);
@@ -460,27 +578,48 @@ export function createPinManager({
   }
 
   function updateProjectedPositions() {
+    let openSpot = null;
     for (const pin of pins) {
-      const el = markerEls.get(pin.id);
-      if (!el) continue;
+      const parts = markerEls.get(pin.id);
       const pos = projectPinToStage(pin);
-      if (!pos.visible) {
-        el.hidden = true;
-        continue;
-      }
-      el.hidden = false;
-      el.style.transform = `translate(${Math.round(pos.x)}px, ${Math.round(pos.y)}px) translate(-12px, -50%)`;
+      const badge = computePinBadgePosition(pos.x, pos.y, pos.stageW, pos.stageH);
+      if (pin.id === openPinId) openSpot = { pos, badge };
+      if (!parts) continue;
+      parts.badge.hidden = !pos.visible;
+      parts.anchor.hidden = !pos.visible;
+      showLine(parts.leader, pos.visible);
+      if (!pos.visible) continue;
+      parts.anchor.style.transform = `translate(${(pos.x - 3).toFixed(1)}px, ${(pos.y - 3).toFixed(1)}px)`;
+      parts.badge.style.transform = `translate(${badge.x.toFixed(1)}px, ${badge.y.toFixed(1)}px) translate(-13px, -50%)`;
+      setLine(parts.leader, pos, badge);
     }
-    if (popoverEl && !popoverEl.hidden && openPinId) {
-      const pin = getPinById(openPinId);
-      if (pin) {
-        const pos = projectPinToStage(pin);
-        const popW = popoverEl.offsetWidth || 296;
-        const popH = popoverEl.offsetHeight || 195;
-        const box = computePopoverPosition(pos.x, pos.y, pos.stageW, pos.stageH, popW, popH);
-        popoverEl.style.transform = `translate(${box.left}px, ${box.top}px)`;
-      }
+    positionPopover(openSpot);
+  }
+
+  function positionPopover(openSpot) {
+    if (!popoverEl || popoverEl.hidden || !openSpot) {
+      showLine(connectorEl, false);
+      return;
     }
+    const { pos, badge } = openSpot;
+    popoverEl.style.width = "";
+    popoverEl.style.maxHeight = "";
+    const box = computePinPopoverLayout({
+      anchorX: pos.x,
+      anchorY: pos.y,
+      badgeX: badge.x,
+      badgeY: badge.y,
+      stageW: pos.stageW,
+      stageH: pos.stageH,
+      popW: popoverEl.offsetWidth || 300,
+      popH: popoverEl.offsetHeight || 190,
+    });
+    popoverEl.dataset.side = box.side;
+    popoverEl.style.width = `${box.width}px`;
+    popoverEl.style.maxHeight = `${box.maxHeight}px`;
+    popoverEl.style.transform = `translate(${box.left}px, ${box.top}px)`;
+    showLine(connectorEl, pos.visible);
+    setLine(connectorEl, box.from, box.to);
   }
 
   /**

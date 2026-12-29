@@ -690,3 +690,28 @@ def test_new_auto_scan_routes_registered_in_auth_matrix_matching_start_and_stop(
     assert total >= 122
     assert missing == []
     assert orphans == []
+
+
+def test_new_project_keeps_the_setup_notes_scan_quality_and_cad_brief() -> None:
+    """Stage 1 sends the notes and brief with the new project; the autopilot and CAD run read them from there."""
+    with TestClient(server_mod.app) as client:
+        brief = {"rebuild_goal": "functional_replacement", "part_function": "Holds a pump"}
+        made = client.post(
+            "/api/projects/new",
+            json={
+                "name": "Pump Clamp",
+                "notes": "Bore must be 11.0 mm.",
+                "cad_context": brief,
+                "auto_pipeline": {"scan_recipe": "ultra", "manual_shots_per_ring": 24},
+            },
+        )
+        assert made.status_code == 200
+        saved = client.get(f"/api/sessions/{made.json()['id']}").json()["auto_pipeline"]
+        assert saved["notes"] == "Bore must be 11.0 mm."
+        assert saved["cad_context"]["part_function"] == "Holds a pump"
+        assert (saved["scan_recipe"], saved["manual_shots_per_ring"]) == ("ultra", 24)
+
+        # Notes inside auto_pipeline win, unknown shot counts fall back, and very long notes are cut
+        odd = server_mod._blank_session("s1", {"notes": "outer", "auto_pipeline": {"notes": "inner", "manual_shots_per_ring": 13}})
+        assert (odd["auto_pipeline"]["notes"], odd["auto_pipeline"]["manual_shots_per_ring"]) == ("inner", 18)
+        assert len(server_mod._blank_session("s2", {"notes": "x" * 9000})["auto_pipeline"]["notes"]) <= 4000

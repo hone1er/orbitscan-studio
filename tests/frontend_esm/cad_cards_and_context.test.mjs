@@ -82,6 +82,9 @@ function createMinimalDom(ids = []) {
     getAttribute(k) {
       return this.attributes[k] ?? null;
     }
+    get firstElementChild() {
+      return this.children[0] || null;
+    }
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -509,6 +512,39 @@ describe("cad_cards.js", () => {
     });
     assert.equal(dlSpec.primaryCta?.id, "download_step");
     assert.equal(dlSpec.primaryCta?.label, "Download STEP/3MF");
+  });
+
+  it("renderCadNextActionCard keeps its buttons in place when nothing visible changed, and acts on the newest job", () => {
+    const dom = createMinimalDom(["card"]);
+    const cardEl = dom.byId.get("card");
+    const seen = [];
+    const draw = (job) =>
+      renderCadNextActionCard(cardEl, job, { doc: dom.document, onAction: (id, j) => seen.push([id, j]) });
+    const button = () => cardEl.querySelectorAll((n) => n.tagName === "BUTTON")[0];
+
+    draw({ id: "j1", ui_state: "queued", queue_position: 2 });
+    const first = button();
+    const newest = { id: "j1", ui_state: "queued", queue_position: 2 };
+    draw(newest);
+    assert.equal(button(), first);
+    first.click();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0][1], newest);
+
+    // Hiding the card for "no job" and showing the same job again still works
+    draw(null);
+    assert.equal(cardEl.hidden, true);
+    draw(newest);
+    assert.equal(cardEl.hidden, false);
+    assert.equal(button(), first);
+
+    // A visible change, or another job, rebuilds it
+    draw({ id: "j1", ui_state: "running", stage: "rebuild" });
+    assert.notEqual(button(), first);
+    const other = { id: "j2", ui_state: "queued", queue_position: 2 };
+    draw(other);
+    button().click();
+    assert.equal(seen.at(-1)[1], other);
   });
 
   it("formatUsageTelemetryPill formats cloud estimated_usd, local_free, and never fabricates $", () => {

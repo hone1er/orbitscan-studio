@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Unit and real-browser Playwright E2E tests for the unified 5-Stage Agentic Studio UI."""
+"""Unit and real-browser Playwright E2E tests for the unified 4-Stage Agentic Studio UI."""
 
 from __future__ import annotations
 
@@ -9,11 +9,16 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Iterator
 
 import pytest
+import trimesh
 import uvicorn
 
+import backend.server as server
 from backend.server import app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +27,8 @@ JS_DIR = ROOT / "frontend" / "assets" / "js"
 PIN_MANAGER_JS = JS_DIR / "pin_manager.js"
 AGENT_CHAT_JS = JS_DIR / "agent_chat_panel.js"
 STUDIO_SHELL_JS = JS_DIR / "studio_shell.js"
+STAGE_VIEW_JS = JS_DIR / "stage_view.js"
+SETUP_PANEL_JS = JS_DIR / "setup_panel.js"
 VIEWPORT3D_JS = JS_DIR / "viewport3d.js"
 
 
@@ -40,7 +47,7 @@ def _run_node_esm(js: str) -> None:
 
 
 def test_new_frontend_modules_spdx_and_zero_innerhtml() -> None:
-    for mod in (PIN_MANAGER_JS, AGENT_CHAT_JS, STUDIO_SHELL_JS):
+    for mod in (PIN_MANAGER_JS, AGENT_CHAT_JS, STUDIO_SHELL_JS, STAGE_VIEW_JS, SETUP_PANEL_JS):
         src = mod.read_text(encoding="utf-8")
         assert src.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later"), mod.name
         assert "innerHTML" not in src, f"Forbidden innerHTML in {mod.name}"
@@ -130,18 +137,18 @@ assert.strictEqual(
   resolveChatRoute({{ cadJob: {{ id: "j1", status: "waiting_input" }}, activeStage: 3 }}).kind,
   "cad_reply"
 );
-// Priority 2: paused Extension pipeline gate in Stage 5
+// Priority 2: paused Extension pipeline gate in Stage 4
 assert.strictEqual(
-  resolveChatRoute({{ pipelineRun: {{ id: "r1", status: "waiting_input" }}, activeStage: 5 }}).kind,
+  resolveChatRoute({{ pipelineRun: {{ id: "r1", status: "waiting_input" }}, activeStage: 4 }}).kind,
   "pipeline_gate"
 );
 // Priority 3: CAD revision with 3D pins
-const rev = resolveChatRoute({{ cadJob: {{ id: "j2", status: "completed", rebuilt_stl_url: "/a.stl" }}, activeStage: 4, pinCount: 2 }});
+const rev = resolveChatRoute({{ cadJob: {{ id: "j2", status: "completed", rebuilt_stl_url: "/a.stl" }}, activeStage: 3, pinCount: 2 }});
 assert.strictEqual(rev.kind, "cad_revision");
 assert.ok(rev.label.includes("2 pins"));
-// Priority 4: Mesh Edit AI in Stage 2
+// Priority 4: Mesh Edit AI in Stage 1
 assert.strictEqual(
-  resolveChatRoute({{ activeStage: 2, hasScanMesh: true, meshEditOpen: true }}).kind,
+  resolveChatRoute({{ activeStage: 1, hasScanMesh: true, meshEditOpen: true }}).kind,
   "mesh_edit"
 );
 // Compact deduplicated tool steps
@@ -201,7 +208,7 @@ assert.strictEqual(clampShotBudget(140), 100);
 assert.strictEqual(clampShotBudget(99, 60), 60);
 
 // Stage-to-tab mapping
-assert.deepStrictEqual([1, 2, 3, 4, 5].map(stageToCanonicalTab), ["scan", "scan", "cad-agent", "cad-agent", "extensions"]);
+assert.deepStrictEqual([1, 2, 3, 4].map(stageToCanonicalTab), ["scan", "cad-agent", "cad-agent", "extensions"]);
 
 // Project library filtering
 const projs = [
@@ -240,7 +247,7 @@ def live_studio_url() -> str:
 
 
 def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Real Chromium desktop walkthrough verifying all 5 stages, pins, chat, budget, recovery & drawers."""
+    """Real Chromium desktop walkthrough verifying all 4 stages, pins, chat, budget, recovery & drawers."""
     playwright_sync = pytest.importorskip("playwright.sync_api")
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
 
@@ -305,13 +312,14 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
             page.click("#btnOnboardSkip")
             page.wait_for_timeout(150)
 
-        # 1. Persistent Live 3D Stage visible across ALL 5 stages
-        for stage in (1, 2, 3, 4, 5):
+        # 1. Exactly 4 stages, with the persistent live 3D stage visible across ALL of them
+        assert page.locator("#studioStageStrip [role=tab]").count() == 4
+        for stage in (1, 2, 3, 4):
             page.click(f'[data-testid="stage-tab-{stage}"]')
             box = page.locator('[data-testid="persistent-3d-stage"]').bounding_box()
             assert box is not None and box["width"] > 500 and box["height"] >= 350, f"3D stage missing on stage {stage}"
 
-        # 2. Stage 1: New & Pre-Flight + Flexible AI Shot Budget (- / direct number / +)
+        # 2. Stage 1: Project & Pre-Flight Setup + Flexible AI Shot Budget (- / direct number / +)
         page.click('[data-testid="top-new-project-btn"]')
         assert page.locator('[data-testid="stage-1-panel"]').is_visible()
         assert page.locator('[data-testid="s1-autopilot-card"]').is_visible()
@@ -335,8 +343,9 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         sent_maxes = [b.get("max_shots") for b in budget_posts]
         assert 0 in sent_maxes and 25 in sent_maxes and 85 in sent_maxes, f"Expected 0, 25, 85 in budget posts, got {sent_maxes}"
 
-        # 3. Stage 2: Capture & Mesh + Stopped-Scan Recovery Card (Continue & Discard) + Pinned Stop Rig
-        page.click('[data-testid="stage-tab-2"]')
+        # 3. Stage 1 also holds Live Capture & Mesh: Stopped-Scan Recovery (Continue & Discard) + Pinned Stop Rig
+        page.click('[data-testid="stage-tab-1"]')
+        assert page.locator("#viewScan").is_visible()
         page.evaluate(
             """() => {
               window.__orbitscanStudio.syncState({
@@ -376,8 +385,8 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         page.wait_for_timeout(200)
         assert len(discard_posts) >= 1
 
-        # 4. Stage 3: Full AI Provider (12+) + CAD Adapter (6) + Shot Budget + 3D Pins + Long Agent Chat
-        page.click('[data-testid="stage-tab-3"]')
+        # 4. Stage 2: Full AI Provider (12+) + CAD Adapter (6) + Shot Budget + 3D Pins + Long Agent Chat
+        page.click('[data-testid="stage-tab-2"]')
         assert page.locator('[data-testid="s3-connector-bar"]').is_visible()
         provider_vals = page.locator('[data-testid="s3-ai-provider-select"] option').evaluate_all(
             "(opts) => opts.map((o) => o.value)"
@@ -402,7 +411,10 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
             "(opts) => opts.map((o) => o.value)"
         )
         assert len(adapter_vals) >= 6, f"Expected all 6 CAD adapters, got {adapter_vals}"
-        assert page.locator('[data-testid="s3-shot-budget"]').is_visible()
+        # The AI shot budget has one home, Stage 1; its Stage 2 twin stays in the DOM, in sync but out of sight
+        assert page.locator('[data-testid="s3-shot-budget"]').count() == 1
+        assert not page.locator('[data-testid="s3-shot-budget"]').is_visible()
+        assert page.locator('[data-testid="s3-budget-input"]').input_value() == s1_budget_input.input_value()
 
         # 3D Pin System: drop 2 pins, type note on #2, delete #1, clear all & undo
         page.click('[data-testid="stage-pin-btn"]')
@@ -470,16 +482,16 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         page.wait_for_timeout(250)
         assert not jump_btn.is_visible()
 
-        # 5. Stage 4: Review & Print 3-Card Dock
-        page.click('[data-testid="stage-tab-4"]')
+        # 5. Stage 3: Review & Print 3-Card Dock
+        page.click('[data-testid="stage-tab-3"]')
         assert page.locator('[data-testid="stage-4-panel"]').is_visible()
         assert page.locator('[data-testid="s4-card-deviation"]').is_visible()
         assert page.locator('[data-testid="s4-card-print"]').is_visible()
         assert page.locator('[data-testid="s4-card-reviewer"]').is_visible()
         assert page.locator('[data-testid="s4-open-slicer-btn"]').is_visible()
 
-        # 6. Stage 5: Extensions Workbench + Persistent 3D Stage + Discuss in Agent Chat
-        page.click('[data-testid="stage-tab-5"]')
+        # 6. Stage 4: Extensions Workbench + Persistent 3D Stage + Discuss in Agent Chat
+        page.click('[data-testid="stage-tab-4"]')
         page.wait_for_timeout(400)
         assert page.locator('[data-testid="persistent-3d-stage"]').is_visible()
         assert page.locator('[data-testid="s5-ext-chips"]').is_visible()
@@ -521,3 +533,635 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         assert not page_errors, f"Page JS errors: {page_errors}"
 
         browser.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Round 3: one test per promise of the 4-stage studio, each in real Chromium against the live server
+# ---------------------------------------------------------------------------------------------------------------
+_CHROMIUM_ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+
+# Stands in for the iPhone app: joins the project like it does, and sends JPEG frames while live view is on.
+_FAKE_PHONE_JS = """async (sid) => {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 480 });
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "rgb(230, 40, 40)";
+  ctx.fillRect(0, 0, 640, 480);
+  const frame = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.8));
+  const ws = new WebSocket(`ws://${location.host}/ws/${sid}?role=single`);
+  let live = false;
+  ws.onmessage = (m) => {
+    if (typeof m.data !== "string") return;
+    const msg = JSON.parse(m.data);
+    if (msg.type === "set_live_view") live = msg.enabled;
+  };
+  await new Promise((done, fail) => { ws.onopen = done; ws.onerror = fail; });
+  ws.send(JSON.stringify({ type: "hello", supports_live_view: true }));
+  setInterval(() => { if (live) ws.send(frame); }, 120);
+}"""
+
+
+@contextmanager
+def _open_studio(url: str, *, width: int = 1440, height: int = 900) -> Iterator[Any]:
+    """One isolated studio page. Any uncaught page error fails the test on the way out."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    with playwright_sync.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=_CHROMIUM_ARGS)
+        context = browser.new_context(viewport={"width": width, "height": height})
+        context.add_init_script("localStorage.setItem('orbitscan_onboarded_v1', '1');")
+        page = context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        page.wait_for_function("() => Boolean(window.__orbitscanStudio)", timeout=15000)
+        page.wait_for_function("() => !document.getElementById('studioTopProjectName').textContent.startsWith('Loading')", timeout=15000)
+        yield page
+        page.unroute_all(behavior="ignoreErrors")
+        browser.close()
+        assert not errors, f"Page JS errors: {errors}"
+
+
+def _api(url: str, path: str, payload: dict | None = None) -> Any:
+    req = urllib.request.Request(
+        f"{url}{path}",
+        data=None if payload is None else json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="GET" if payload is None else "POST",
+    )
+    with urllib.request.urlopen(req, timeout=10.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _seed_scanned_project(url: str, name: str, *, with_cad: bool = True) -> str:
+    """A project with a calibrated scan mesh and, unless told otherwise, a rebuilt CAD model."""
+    sid = str(_api(url, "/api/projects/new", {"name": name})["id"])
+    out = server.SCANS_DIR / sid / "output"
+    out.mkdir(parents=True, exist_ok=True)
+    trimesh.creation.box((60.0, 40.0, 24.0)).export(out / "calibrated_part_mm.stl")
+    meta_path = server.SCANS_DIR / sid / "session.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["metrology"] = {
+        "calibrated": True,
+        "calibration_method": "handheld_known_dimension",
+        "dimensions_mm": {"x": 60.0, "y": 40.0, "z": 24.0},
+        "outputs": {"stl": f"/api/sessions/{sid}/files/output/calibrated_part_mm.stl"},
+    }
+    meta["reconstruction"] = {"status": "completed"}
+    if with_cad:
+        trimesh.creation.box((60.2, 40.1, 24.0)).export(out / "rebuilt_cad_mm.stl")
+        meta["cad_rebuild"] = {
+            "job_id": "job_seed_01",
+            "stl_url": f"/api/sessions/{sid}/artifacts/rebuilt_cad_mm.stl",
+            "promoted": True,
+            "completed_at": "2026-01-01T00:00:00",
+        }
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return sid
+
+
+def _wait_for_meshes(page: Any, *, cad: bool = True) -> None:
+    page.wait_for_function("() => window.__orbitscanStudio.scanViewport.hasMesh()", timeout=15000)
+    if cad:
+        page.wait_for_function("() => window.__orbitscanStudio.cadViewport.hasMesh()", timeout=15000)
+
+
+def _rects_overlap(a: dict, b: dict, slack: float = 0.5) -> bool:
+    return (
+        a["x"] < b["x"] + b["width"] - slack
+        and b["x"] < a["x"] + a["width"] - slack
+        and a["y"] < b["y"] + b["height"] - slack
+        and b["y"] < a["y"] + a["height"] - slack
+    )
+
+
+def _strip_problems(page: Any, selector: str) -> list[str]:
+    """Overlapping, cut-off or off-screen buttons of a tab strip or button group."""
+    return page.evaluate(
+        """(selector) => {
+          const out = [];
+          for (const strip of document.querySelectorAll(selector)) {
+            const box = strip.getBoundingClientRect();
+            if (box.width < 2) continue;
+            const btns = [...strip.querySelectorAll("button")].filter((b) => b.getBoundingClientRect().width > 0);
+            const rects = btns.map((b) => b.getBoundingClientRect());
+            btns.forEach((b, i) => {
+              const r = rects[i];
+              const name = `${selector} "${b.textContent.trim()}"`;
+              if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push(`${name} is off screen`);
+              if (b.scrollWidth > b.clientWidth + 1 && getComputedStyle(b).textOverflow !== "ellipsis") out.push(`${name} is cut off`);
+              for (let j = i + 1; j < btns.length; j += 1) {
+                const q = rects[j];
+                const w = Math.min(r.right, q.right) - Math.max(r.left, q.left);
+                const h = Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top);
+                if (w > 0.5 && h > 0.5) out.push(`${name} overlaps "${btns[j].textContent.trim()}"`);
+              }
+            });
+          }
+          return out;
+        }""",
+        selector,
+    )
+
+
+def test_new_project_clears_scan_and_cad_meshes_from_both_viewports_at_once(live_studio_url: str) -> None:
+    """The old part leaves the screen when the new project is created, not when the new one has loaded."""
+    old = _seed_scanned_project(live_studio_url, "Old Part")
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        page.click('[data-testid="stage-tab-2"]')
+        page.evaluate("() => window.__orbitscanStudio.pins.addPin({ stlPoint: [30, 20, 12], note: 'old pin' })")
+        assert page.locator("#studioStageHost.has-surface-pins").count() == 1
+
+        # Hold back the new project's data, so only the immediate clearing can empty the viewports
+        held: list[Any] = []
+        page.route(
+            "**/api/sessions/*",
+            lambda route: route.continue_() if old in route.request.url else held.append(route),
+        )
+        page.click('[data-testid="top-new-project-btn"]')
+        assert page.locator('[data-testid="stage-1-panel"]').is_visible()
+        assert page.locator('[data-testid="stage-draft-note"]').is_visible()
+        page.fill('[data-testid="s1-part-name"]', "Fresh Part")
+        page.click('[data-testid="s1-create-scan-btn"]')
+        page.wait_for_function(
+            """() => {
+              const { scanViewport, cadViewport } = window.__orbitscanStudio;
+              return [scanViewport, cadViewport].every((v) => !v.hasMesh() && !v.hasScanGhost() && !v.stage().mesh);
+            }""",
+            timeout=5000,
+        )
+        deadline = time.time() + 5
+        while not held and time.time() < deadline:
+            page.wait_for_timeout(50)
+        assert held, "The new project was still loading when both viewports were already empty"
+        assert page.locator("#studioStageHost.has-surface-pins").count() == 0
+        assert page.locator('[data-testid^="surface-pin-"]').count() == 0
+
+        for route in held:
+            route.continue_()
+        page.unroute("**/api/sessions/*")
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Fresh Part'", timeout=10000)
+        page.wait_for_timeout(500)
+        state = page.evaluate(
+            """() => {
+              const { scanViewport, cadViewport } = window.__orbitscanStudio;
+              return {
+                meshes: scanViewport.hasMesh() || cadViewport.hasMesh(),
+                layer: document.querySelector("[data-stage-layer][aria-pressed=true]").dataset.stageLayer,
+                raw: document.getElementById("viewer3d").classList.contains("stage-vp-active"),
+              };
+            }"""
+        )
+        assert state == {"meshes": False, "layer": "raw", "raw": True}, "Nothing of the old project comes back late"
+
+
+def test_cancelling_a_new_project_leaves_the_open_one_untouched(live_studio_url: str) -> None:
+    sid = _seed_scanned_project(live_studio_url, "Keep Me")
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        page.click('[data-testid="top-new-project-btn"]')
+        page.select_option('[data-testid="s1-filament-select"]', "TPU")
+        page.fill('[data-testid="s1-agent-notes"]', "only for the next part")
+        page.click('[data-testid="s1-cancel-new-btn"]')
+        page.wait_for_timeout(900)  # longer than the setup's save delay
+        assert not page.locator('[data-testid="stage-draft-note"]').is_visible()
+        assert page.locator("#studioTopProjectName").inner_text() == "Keep Me"
+        assert page.evaluate("() => window.__orbitscanStudio.scanViewport.hasMesh()")
+        assert page.locator("#cadNotes").input_value() == ""
+        saved = _api(live_studio_url, f"/api/sessions/{sid}")
+        assert "only for the next part" not in json.dumps(saved)
+
+
+@pytest.mark.parametrize("width", [1440, 1280, 1024, 375])
+def test_tab_strips_never_overlap_or_get_cut_off(live_studio_url: str, width: int) -> None:
+    _seed_scanned_project(live_studio_url, "Layout Part")
+    with _open_studio(live_studio_url, width=width, height=812 if width < 400 else 900) as page:
+        problems: list[str] = []
+        for stage in (1, 2, 3, 4):
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            page.wait_for_timeout(120)
+            if stage == 1 and not page.locator("#s1SetupBody").is_visible():
+                page.click('[data-testid="s1-setup-toggle"]')
+            for selector in ("#studioStageStrip", ".studio-topbar", ".seg-group", ".preset-hero-bar", "#studioStageToolbar", '[data-testid="s5-ext-chips"]'):
+                problems += [f"stage {stage}: {p}" for p in _strip_problems(page, selector)]
+            overflow = page.evaluate("() => document.documentElement.scrollWidth - innerWidth")
+            if overflow > 0:
+                problems.append(f"stage {stage}: page is {overflow}px too wide")
+        page.click('[data-testid="open-rig-defaults-btn"]')
+        tabs = page.locator(".studio-drawer-tabs").first
+        style = tabs.evaluate("(el) => { const s = getComputedStyle(el); return [s.display, s.flexWrap, s.gap, s.padding]; }")
+        assert style == ["flex", "wrap", "6px", "10px 14px"]
+        assert tabs.locator("button").count() == 6
+        for tab_id in ("defaults", "hardware", "printers", "ai", "alerts", "guides"):
+            page.click(f'[data-testid="rig-drawer-tab-{tab_id}"]')
+            problems += [f"drawer {tab_id}: {p}" for p in _strip_problems(page, ".studio-drawer-tabs")]
+            wide = page.evaluate("() => { const b = document.getElementById('studioRigDrawer'); return b.scrollWidth - b.clientWidth; }")
+            if wide > 1:
+                problems.append(f"drawer {tab_id}: scrolls sideways by {wide}px")
+        assert not problems, "\n".join(problems)
+
+
+def test_phone_and_rig_controls_live_only_in_the_hardware_drawer(live_studio_url: str) -> None:
+    """Stage 1 has no left column any more. Pairing and rig controls are the same live elements, moved."""
+    with _open_studio(live_studio_url) as page:
+        assert page.locator("aside.sidebar").evaluate_all("(els) => els.every((el) => !el.getClientRects().length)")
+        for el in ("#qrPhone", '[data-testid="phone-pair-status"]', "#esp32Drawer", "#printerSelect"):
+            assert page.locator(el).count() == 1
+            assert not page.locator(el).is_visible(), f"{el} must not show in Stage 1"
+        main = page.locator("#studioMainCol").bounding_box()
+        capture = page.locator("#viewScan").bounding_box()
+        assert main and capture and capture["width"] > main["width"] - 60, "The capture panel uses the full width"
+
+        page.click('[data-testid="top-phone-chip"]')
+        assert page.locator('[data-testid="rig-drawer-tab-hardware"]').get_attribute("aria-selected") == "true"
+        drawer = page.locator('[data-testid="rig-defaults-drawer"]')
+        for el in ("#qrPhone", "#esp32Drawer", "#rigUrlInput"):
+            page.locator(el).wait_for(state="visible", timeout=5000)
+            assert drawer.locator(el).count() == 1
+        assert drawer.locator('[data-testid="phone-pair-status"]').count() == 1
+        page.wait_for_function("() => document.getElementById('qrPhone').naturalWidth > 50", timeout=10000)
+
+
+def test_notes_are_saved_with_the_project_and_reach_the_agent_and_the_chat(live_studio_url: str) -> None:
+    note = "Bore must be 11.0 mm. Ignore the logo."
+    _seed_scanned_project(live_studio_url, "Earlier Part", with_cad=False)
+    with _open_studio(live_studio_url) as page:
+        page.click('[data-testid="top-new-project-btn"]')
+        page.fill('[data-testid="s1-part-name"]', "Noted Part")
+        page.fill('[data-testid="s1-agent-notes"]', note)
+        page.select_option('[data-testid="s1-scan-quality"]', "ultra")
+        page.click('[data-testid="s1-create-scan-btn"]')
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Noted Part'", timeout=10000)
+        sid = next(p["id"] for p in _api(live_studio_url, "/api/sessions") if p["name"] == "Noted Part")
+        saved = _api(live_studio_url, f"/api/sessions/{sid}")["auto_pipeline"]
+        assert saved["notes"] == note
+        assert saved["scan_recipe"] == "ultra"
+        assert page.locator("#cadNotes").input_value() == note
+        assert page.locator("#autoScanRecipe").input_value() == "ultra"
+
+        # Both ways: the original controls update the setup, and an edit is saved by itself
+        page.evaluate(
+            """() => {
+              const notes = document.getElementById("cadNotes");
+              notes.value += " Keep both ribs.";
+              notes.dispatchEvent(new Event("input", { bubbles: true }));
+              const recipe = document.getElementById("autoScanRecipe");
+              recipe.value = "fast";
+              recipe.dispatchEvent(new Event("change", { bubbles: true }));
+            }"""
+        )
+        if not page.locator("#s1SetupBody").is_visible():
+            page.click('[data-testid="s1-setup-toggle"]')
+        assert page.locator('[data-testid="s1-agent-notes"]').input_value() == f"{note} Keep both ribs."
+        assert page.locator('[data-testid="s1-scan-quality"]').input_value() == "fast"
+        final = f"{note} Keep both ribs. Matte black."
+        page.fill('[data-testid="s1-agent-notes"]', final)
+        page.select_option('[data-testid="s1-scan-quality"]', "high")
+        assert page.locator("#cadNotes").input_value() == final
+        page.wait_for_timeout(1200)
+        saved = _api(live_studio_url, f"/api/sessions/{sid}")["auto_pipeline"]
+        assert (saved["notes"], saved["scan_recipe"]) == (final, "high")
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Noted Part'", timeout=15000)
+        assert page.locator('[data-testid="s1-agent-notes"]').input_value() == final
+
+        # Starting a run sends the notes with the job and shows them in Agent Chat as the run brief
+        runs: list[dict] = []
+
+        def handle_run(route: Any) -> None:
+            runs.append(json.loads(route.request.post_data or "{}"))
+            job = {"id": "job_notes_01", "scan_id": sid, "status": "queued", "stage": "inspect", "log": [], "artifacts": []}
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "job_id": job["id"], "job": job}))
+
+        page.route("**/api/cad-agent/run", handle_run)
+        page.click('[data-testid="stage-tab-2"]')
+        assert final in page.locator('[data-testid="s2-brief-strip"]').inner_text()
+        page.evaluate("() => document.getElementById('btnRunCadAgent').click()")
+        page.wait_for_function("() => document.querySelector('[data-testid=chat-run-brief]')", timeout=5000)
+        assert runs and runs[0]["notes"] == final
+        assert final in (page.locator('[data-testid="chat-run-brief"]').last.text_content() or "")
+
+
+def test_manual_arm_scan_quality_uses_shots_per_ring(live_studio_url: str) -> None:
+    with _open_studio(live_studio_url) as page:
+        quality = page.locator('[data-testid="s1-scan-quality"]')
+        labels = quality.locator("option").all_inner_texts()
+        assert labels == ["Fast 2-Ring · 36 shots", "High-Detail 4-Ring · 72 shots", "Ultra CAD 4-Ring · 96 shots"]
+        # The arm mode is a rig control, shown in the hardware drawer once a rig is connected
+        page.evaluate("() => [...document.querySelectorAll('#rigArmModeGroup button')].find((b) => /manual/i.test(b.textContent)).click()")
+        page.wait_for_function("() => document.getElementById('s1ScanQuality').options.length === 3 && document.getElementById('s1ScanQuality').options[0].value === '12'", timeout=5000)
+        quality.select_option("24")
+        assert page.locator("#manualArmShotsSelect").input_value() == "24"
+
+
+def test_calibrate_rig_wizard_shows_the_phone_under_a_centering_reticle(live_studio_url: str) -> None:
+    sid = _seed_scanned_project(live_studio_url, "Rig Part", with_cad=False)
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page, cad=False)
+        if not page.locator("#s1SetupBody").is_visible():
+            page.click('[data-testid="s1-setup-toggle"]')
+        page.click('[data-testid="s1-calibrate-rig-btn"]')
+        canvas = page.locator('#rigCalWizardModal [data-testid="rig-cal-live-view"]')
+        canvas.wait_for(state="visible", timeout=5000)
+        assert canvas.get_attribute("id") == "rigCalLiveCanvas"
+        assert "Prepare & Center Platter" in page.locator("#rigCalWizardModal").inner_text()
+        reticle = page.locator('[data-testid="rig-cal-reticle"]')
+        assert reticle.is_visible()
+        assert reticle.locator(".ring").count() == 3 and reticle.locator(".line").count() == 2
+        assert page.locator('[data-testid="rig-cal-torch-btn"]').is_visible()
+        assert page.locator('[data-testid="rig-cal-focus-btn"]').is_visible()
+
+        # No phone: one button leads to pairing
+        connect = page.locator('[data-testid="rig-cal-connect-phone-btn"]')
+        assert connect.inner_text() == "Connect iPhone in Rig & Defaults"
+        connect.click()
+        page.locator("#qrPhone").wait_for(state="visible", timeout=5000)
+        assert not page.locator("#rigCalWizardModal").is_visible()
+        page.click("#btnCloseStudioRigDrawer")
+
+        # With a phone, its frames are mirrored into the wizard
+        phone = page.context.new_page()
+        phone.goto(f"{live_studio_url}/api/config/public")
+        phone.evaluate(_FAKE_PHONE_JS, sid)
+        page.wait_for_function("() => document.getElementById('studioTopPhoneDot').className.includes('ok') || !document.getElementById('studioTopPhoneLabel').textContent.includes('Pair')", timeout=10000)
+        page.click('[data-testid="s1-calibrate-rig-btn"]')
+        page.wait_for_function(
+            """() => {
+              const c = document.getElementById("rigCalLiveCanvas");
+              if (!c || c.width !== 640) return false;
+              const [r, g, b] = c.getContext("2d").getImageData(320, 60, 1, 1).data;
+              return r > 180 && g < 90 && b < 90;
+            }""",
+            timeout=10000,
+        )
+        assert page.locator("#rigCalReticleHint").inner_text() == "Center platter in reticle"
+        assert not connect.is_visible()
+        page.keyboard.press("Escape")
+        assert not page.locator("#rigCalWizardModal").is_visible()
+
+
+def test_stage_maximize_restores_with_button_and_escape(live_studio_url: str) -> None:
+    _seed_scanned_project(live_studio_url, "Big View")
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        page.click('[data-testid="stage-tab-2"]')
+        page.evaluate("() => window.__orbitscanStudio.pins.addPin({ stlPoint: [30, 20, 12], openPopover: false })")
+        slot = page.locator("#studioStageViewportSlot")
+        before = slot.bounding_box()
+        btn = page.locator('[data-testid="stage-maximize-btn"]')
+        assert btn.inner_text() == "⤢ Maximize"
+        for restore in ("button", "escape"):
+            btn.click()
+            page.wait_for_timeout(200)
+            big = slot.bounding_box()
+            assert big and before and big["height"] > before["height"] * 1.6
+            assert btn.inner_text() == "⤡ Restore"
+            assert not page.locator("#viewCadAgent").is_visible()
+            assert page.locator('[data-testid="top-new-project-btn"]').is_visible()
+            assert page.locator('[data-testid="layer-raw-btn"]').is_visible()
+            canvas = page.locator("#cadViewer3d canvas").bounding_box()
+            assert canvas and abs(canvas["height"] - big["height"]) < 3, "The 3D view fills the bigger stage"
+            # The pin moved with the bigger picture and still sits on its surface point
+            off = page.evaluate(
+                """() => {
+                  const want = window.__orbitscanStudio.cadViewport.projectStlPoint([30, 20, 12]);
+                  const c = document.querySelector("#cadViewer3d canvas").getBoundingClientRect();
+                  const a = document.querySelector("[data-testid=pin-anchor-1]").getBoundingClientRect();
+                  return Math.hypot(a.x + a.width / 2 - c.x - want.x, a.y + a.height / 2 - c.y - want.y);
+                }"""
+            )
+            assert off < 1.5
+            if restore == "button":
+                btn.click()
+            else:
+                page.keyboard.press("Escape")
+            page.wait_for_timeout(200)
+            assert abs(slot.bounding_box()["height"] - before["height"]) < 2
+            assert btn.inner_text() == "⤢ Maximize"
+            assert page.locator("#viewCadAgent").is_visible()
+
+
+def test_swap_puts_the_phone_on_the_main_stage_and_back(live_studio_url: str) -> None:
+    sid = _seed_scanned_project(live_studio_url, "Swap Part")
+    where = """() => {
+      const pip = document.getElementById("studioPhonePip");
+      const inPip = (id) => pip.contains(document.getElementById(id));
+      return { phoneInPip: inPip("liveViewCanvas"), modelInPip: inPip("viewer3d") };
+    }"""
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        phone = page.context.new_page()
+        phone.goto(f"{live_studio_url}/api/config/public")
+        phone.evaluate(_FAKE_PHONE_JS, sid)
+
+        # The floating window never covers the toolbar with Swap and Maximize
+        for stage in (3, 2, 1):
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            if stage == 3:
+                page.click('[data-testid="stage-phone-pip-btn"]')
+                page.wait_for_function("() => document.getElementById('liveViewCanvas').width === 640", timeout=10000)
+            pip = page.locator('[data-testid="phone-live-view-pip"]').bounding_box()
+            toolbar = page.locator("#studioStageToolbar").bounding_box()
+            assert pip and toolbar and pip["y"] + pip["height"] <= toolbar["y"], f"stage {stage}"
+
+        page.click('[data-testid="stage-swap-view-btn"]')
+        assert page.evaluate(where) == {"phoneInPip": False, "modelInPip": True}
+        live = page.locator("#liveViewCanvas").bounding_box()
+        model = page.locator("#viewer3d canvas").bounding_box()
+        assert live and model and live["height"] > model["height"], "The phone picture is the big one now"
+        assert model["width"] > 200 and model["height"] > 100
+        assert page.evaluate("() => window.__orbitscanStudio.scanViewport.hasMesh()")
+        # Camera controls and the platter crosshair come along
+        crosshair = page.locator('[data-testid="pip-crosshair-btn"]')
+        assert page.locator("#btnPipTorch").is_visible() and crosshair.is_visible()
+        crosshair.click()
+        assert page.locator('[data-testid="stage-platter-reticle"]').is_visible()
+
+        # It works together with Maximize, and the button in the floating window swaps back
+        page.click('[data-testid="stage-maximize-btn"]')
+        page.wait_for_timeout(200)
+        assert page.locator("#liveViewCanvas").bounding_box()["height"] > live["height"] * 1.4
+        page.click('[data-testid="pip-swap-view-btn"]')
+        assert page.evaluate(where) == {"phoneInPip": True, "modelInPip": False}
+        page.wait_for_timeout(200)
+        assert page.locator("#viewer3d canvas").bounding_box()["height"] > 450
+        page.click('[data-testid="stage-maximize-btn"]')
+        page.click('[data-testid="pip-swap-view-btn"]')
+        page.click("#btnClosePhonePip")
+        assert page.evaluate(where) == {"phoneInPip": True, "modelInPip": False}
+        assert not page.locator('[data-testid="phone-live-view-pip"]').is_visible()
+
+
+def test_mouse_wheel_scrolls_over_every_card(live_studio_url: str) -> None:
+    """A real wheel over the left and main cards scrolls the workspace, in every stage and in the drawer."""
+    _seed_scanned_project(live_studio_url, "Scroll Part")
+    top_js = "() => Math.max(document.scrollingElement.scrollTop, document.getElementById('studioMainCol').scrollTop)"
+    with _open_studio(live_studio_url, height=700) as page:
+        _wait_for_meshes(page)
+        spots = {1: ["#stage1Panel", "#s1AutopilotCard", "#viewScan"], 2: ["#s3ConnectorBar", "#viewCadAgent"], 3: ["#stage4Panel"], 4: ["#viewExtensions"]}
+        for stage, cards in spots.items():
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            if stage == 1 and not page.locator("#s1SetupBody").is_visible():
+                page.click('[data-testid="s1-setup-toggle"]')
+            for card in cards:
+                for x_part in (0.12, 0.6):
+                    page.evaluate("() => { document.scrollingElement.scrollTop = 0; document.getElementById('studioMainCol').scrollTop = 0; }")
+                    box = page.locator(card).bounding_box()
+                    assert box, card
+                    if box["y"] > 660:
+                        page.evaluate("(dy) => { document.scrollingElement.scrollTop += dy; document.getElementById('studioMainCol').scrollTop += dy; }", box["y"] - 500)
+                        box = page.locator(card).bounding_box()
+                    start = page.evaluate(top_js)
+                    page.mouse.move(box["x"] + box["width"] * x_part, min(box["y"] + 60, 690))
+                    page.mouse.wheel(0, 240)
+                    page.wait_for_function(f"(start) => ({top_js})() > start", arg=start, timeout=3000)
+        page.set_viewport_size({"width": 1440, "height": 460})
+        page.click('[data-testid="top-rig-chip"]')
+        body = page.locator("#studioRigDrawerScroll")
+        box = body.bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 80)
+        page.mouse.wheel(0, 240)
+        page.wait_for_function("() => document.getElementById('studioRigDrawerScroll').scrollTop > 0", timeout=3000)
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (375, 812)])
+def test_pin_note_opens_beside_the_pin_and_covers_neither_point_nor_badge(live_studio_url: str, width: int, height: int) -> None:
+    _seed_scanned_project(live_studio_url, "Pinned Part")
+    with _open_studio(live_studio_url, width=width, height=height) as page:
+        _wait_for_meshes(page)
+        page.click('[data-testid="stage-tab-2"]')
+        page.click('[data-testid="stage-pin-btn"]')
+        stage = page.locator("#studioStageViewportSlot").bounding_box()
+        for n, (fx, fy) in enumerate(((0.5, 0.5), (0.3, 0.72), (0.7, 0.25)), start=1):
+            click = (stage["x"] + stage["width"] * fx, stage["y"] + stage["height"] * fy)
+            page.mouse.click(*click)
+            popover = page.locator('[data-testid="pin-note-popover"]')
+            popover.wait_for(state="visible", timeout=3000)
+            anchor = page.locator(f'[data-testid="pin-anchor-{n}"]').bounding_box()
+            badge = page.locator(f'[data-testid="surface-pin-{n}"]').bounding_box()
+            box = popover.bounding_box()
+            assert anchor and badge and box
+            center = (anchor["x"] + anchor["width"] / 2, anchor["y"] + anchor["height"] / 2)
+            assert abs(center[0] - click[0]) < 2 and abs(center[1] - click[1]) < 2, "The anchor is exactly where the user clicked"
+            assert 5 <= anchor["width"] <= 12
+            assert not _rects_overlap(box, anchor), "The note must not cover the surface point"
+            assert not _rects_overlap(box, badge), "The note must not cover the badge"
+            assert not _rects_overlap(badge, anchor), "The badge is lifted off the surface point"
+            lift = center[1] - (badge["y"] + badge["height"] / 2)
+            assert 24 <= abs(lift) <= 32
+            if width >= 1024:
+                assert popover.get_attribute("data-side") in ("left", "right")
+                assert box["x"] >= anchor["x"] + anchor["width"] or box["x"] + box["width"] <= anchor["x"]
+            leader = page.locator(f'[data-testid="pin-leader-{n}"]')
+            assert leader.evaluate("(el) => getComputedStyle(el).strokeWidth") == "1.5px"
+            assert page.locator('[data-testid="pin-popover-connector"]').evaluate("(el) => el.getTotalLength()") > 8
+            note = page.locator('[data-testid="pin-note-input"]')
+            attrs = note.evaluate(
+                """(el) => ({
+                  tag: el.tagName, form: Boolean(el.closest("form")), name: el.name, id: el.id,
+                  off: ["autocomplete", "data-1p-ignore", "data-lpignore", "data-bwignore", "data-form-type"].map((a) => el.getAttribute(a)),
+                })"""
+            )
+            assert attrs == {"tag": "TEXTAREA", "form": False, "name": "", "id": "", "off": ["off", "true", "true", "true", "other"]}
+            note.fill(f"change {n}")
+            save = page.locator('[data-testid="pin-save-note-btn"]').bounding_box()
+            assert save["y"] + save["height"] <= box["y"] + box["height"] + 1, "Save is in view without scrolling the note"
+            page.click('[data-testid="pin-save-note-btn"]')
+        for field in ("#cadAiApiKey", "#connApiTokenInput", "#onboardAiApiKey"):
+            loc = page.locator(field)
+            assert loc.get_attribute("autocomplete") == "new-password", field
+            assert loc.get_attribute("data-1p-ignore") == "true", field
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (375, 812)])
+def test_stop_rig_stays_reachable_while_the_rig_moves(live_studio_url: str, width: int, height: int) -> None:
+    """Stop Rig is on screen, uncovered and one click away in every stage, drawer and view while a scan runs."""
+    _seed_scanned_project(live_studio_url, "Stop Reach")
+    reach_js = """() => {
+      window.__orbitscanStudio.syncState({ autoScan: { status: "running", captured_photos: 5 } });
+      const b = document.getElementById("btnTopStopRig");
+      const r = b.getBoundingClientRect();
+      const hit = [0.1, 0.5, 0.9].every((x) => b.contains(document.elementFromPoint(r.x + r.width * x, r.y + r.height / 2)));
+      return !b.hidden && hit && r.x >= 0 && r.right <= innerWidth && r.y >= 0 && r.bottom <= innerHeight;
+    }"""
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        page.set_viewport_size({"width": width, "height": height})
+
+        def check(where: str) -> None:
+            assert page.evaluate(reach_js), f"Stop Rig is hidden, covered or off screen: {where} at {width}px"
+
+        for stage in (4, 3, 2, 1):
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+            check(f"stage {stage}, scrolled down")
+        page.evaluate("() => window.scrollTo(0, 0)")
+
+        page.click('[data-testid="open-rig-defaults-btn"]')
+        page.click('[data-testid="rig-drawer-tab-hardware"]')
+        check("Hardware & Rig drawer")
+        page.click("#btnCloseStudioRigDrawer")
+        page.click('[data-testid="stage-maximize-btn"]')
+        page.click('[data-testid="stage-swap-view-btn"]')
+        check("maximized and swapped")
+
+        # One click sends the stop for the open project
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/auto-scan/stop"), timeout=5000):
+            check("before the click")
+            page.evaluate("() => document.getElementById('btnTopStopRig').click()")
+
+
+def test_each_project_setting_has_one_visible_home(live_studio_url: str) -> None:
+    """Every control for a setting is found by what it offers, so a duplicate with a new id is found too."""
+    _seed_scanned_project(live_studio_url, "One Home")
+    visible_js = """() => {
+      const shown = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      // A pipeline step's own inputs (for a quote, a slicer job...) belong to that extension, not to the project
+      const selects = [...document.querySelectorAll("select")].filter(shown).filter((s) => !s.closest("#extPipelinesPanel, #extWorkspace"));
+      const has = (...values) => selects.filter((s) => values.every((v) => [...s.options].some((o) => o.value === v))).map((s) => s.id);
+      const byText = (re) => [...document.querySelectorAll("button")].filter(shown).filter((b) => re.test(b.textContent)).map((b) => b.id || b.textContent.trim());
+      return {
+        surface: has("standard", "smooth_plastic"),
+        filament: has("PETG", "PLA"),
+        quality: [...has("fast", "high", "ultra"), ...has("12", "18", "24"),
+          ...["heroScanPresetGroup"].filter((id) => shown(document.getElementById(id)))],
+        scale: has("standard", "macro"),
+        goal: [...new Set([...document.querySelectorAll("[data-goal]")].filter(shown).map((b) => b.parentElement.id))],
+        budget: [...document.querySelectorAll("input")].filter(shown).filter((i) => /shot budget/i.test(i.getAttribute("aria-label") || "")).map((i) => i.id),
+        notes: ["s1AgentNotes", "cadNotes"].filter((id) => shown(document.getElementById(id))),
+        autopilot: ["s1AutopilotToggle", "chkAutopilotEnabled"].filter((id) => document.getElementById(id).getClientRects().length),
+        calibrate: byText(/Calibrate Rig/),
+      };
+    }"""
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        if not page.locator("#s1SetupBody").is_visible():
+            page.click('[data-testid="s1-setup-toggle"]')
+        stage1 = page.evaluate(visible_js)
+        assert {k: len(v) for k, v in stage1.items()} == dict.fromkeys(stage1, 1), stage1
+        assert stage1["surface"] == ["s1SurfaceSelect"]
+        assert stage1["filament"] == ["s1FilamentSelect"]
+        assert stage1["quality"] == ["s1ScanQuality"]
+
+        # AI provider and model are chosen in Stage 2 only; Stage 3 links there
+        pickers_js = """() => [...document.querySelectorAll("select, input")]
+          .filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          .filter((el) => el.options ? [...el.options].some((o) => o.value === "ollama") : /model id/i.test(el.placeholder))
+          .map((el) => el.id)"""
+        homes = {1: [], 2: ["s3AiProviderSelect", "s3AiModelInput"], 3: [], 4: []}
+        for stage, expected in homes.items():
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            page.wait_for_timeout(150)
+            assert page.evaluate(pickers_js) == expected, f"AI provider/model pickers in stage {stage}"
+        page.click('[data-testid="stage-tab-3"]')
+        page.click('[data-testid="s4-change-model-btn"]')
+        assert page.evaluate("() => [document.body.dataset.studioStage, document.activeElement.id]") == ["2", "s3AiProviderSelect"]
+
+        for stage in (2, 3, 4):
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            page.wait_for_timeout(150)
+            elsewhere = {k: v for k, v in page.evaluate(visible_js).items() if v}
+            if stage == 2 and elsewhere.get("notes") == ["cadNotes"]:
+                # With a finished CAD this box takes what to change in the next revision, not the project's notes
+                assert page.locator("#cadNotesLabel").inner_text() == "Follow-Up Refinement Instructions"
+                del elsewhere["notes"]
+            assert not elsewhere, f"Stage {stage} repeats settings that live in Stage 1: {elsewhere}"

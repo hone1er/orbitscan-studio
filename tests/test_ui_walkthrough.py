@@ -2147,7 +2147,7 @@ def test_cad_run_button_is_the_wide_main_action_and_the_local_check_says_what_it
         assert rule in css.group(1)
     # No text still uses the old name, and the results panel it points to exists
     assert "Analyze Mesh" not in html
-    assert html.count("<span>Pipeline Progress, Visual Comparison &amp; Exports</span>") == 1
+    assert html.count("<span id=\"cadWorkTitle\">Agent Work</span>") == 1
 
 
 def test_clear_all_frames_asks_first_and_waits_for_running_work() -> None:

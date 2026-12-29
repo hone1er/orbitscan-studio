@@ -16,6 +16,8 @@
  * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
  */
 
+import { markAsPlainNote } from "./pin_manager.js";
+
 const SCROLL_BOTTOM_THRESHOLD_PX = 56;
 const MAX_CHAT_MESSAGES = 250;
 
@@ -40,7 +42,7 @@ export function resolveChatRoute({
     };
   }
   const pipeStatus = String(pipelineRun?.status || "").toLowerCase();
-  if (activeStage === 5 && pipelineRun?.id && pipeStatus === "waiting_input") {
+  if (activeStage === 4 && pipelineRun?.id && pipeStatus === "waiting_input") {
     return {
       kind: "pipeline_gate",
       label: "Extension Pipeline Gate",
@@ -53,7 +55,7 @@ export function resolveChatRoute({
     && !["queued", "running", "cancelled"].includes(cadStatus)
     && (cadJob.rebuilt_stl_url || cadJob.failure_guidance?.has_draft_cad || cadStatus === "completed" || cadStatus === "failed")
   );
-  if ((cadRevisable && (activeStage === 3 || activeStage === 4 || pinCount > 0)) || (cadJob?.id && pinCount > 0)) {
+  if ((cadRevisable && (activeStage === 2 || activeStage === 3 || pinCount > 0)) || (cadJob?.id && pinCount > 0)) {
     return {
       kind: "cad_revision",
       label: pinCount > 0 ? `CAD Revision (${pinCount} pin${pinCount === 1 ? "" : "s"})` : "CAD Revision Request",
@@ -63,14 +65,14 @@ export function resolveChatRoute({
       jobId: cadJob.id,
     };
   }
-  if (activeStage === 2 && hasScanMesh && meshEditOpen) {
+  if (activeStage === 1 && hasScanMesh && meshEditOpen) {
     return {
       kind: "mesh_edit",
       label: "Mesh Edit AI",
       placeholder: "Describe a direct mesh edit (e.g. flatten bottom 1 mm, add 4 mm center hole)…",
     };
   }
-  if (activeStage === 5) {
+  if (activeStage === 4) {
     return {
       kind: "extensions_note",
       label: "Extensions & Pipelines",
@@ -231,10 +233,11 @@ export function createAgentChatPanel({
     feedWrap.appendChild(jumpBtnEl);
 
     // Sticky bottom composer
-    const composer = doc.createElement("form");
+    const composer = doc.createElement("div"); // not a form, so password managers leave it alone
     composer.id = "agentChatComposer";
     composer.className = "agent-chat-composer";
-    composer.setAttribute("autocomplete", "off");
+    composer.setAttribute("role", "group");
+    composer.setAttribute("aria-label", "Message composer");
 
     pinTrayEl = doc.createElement("div");
     pinTrayEl.id = "agentChatPinTray";
@@ -258,16 +261,17 @@ export function createAgentChatPanel({
     inputEl.rows = 2;
     inputEl.setAttribute("data-testid", "agent-chat-input");
     inputEl.setAttribute("aria-label", "Message the AI agent");
+    markAsPlainNote(inputEl);
     inputEl.placeholder = "Ask the CAD agent, send 3D pin fixes, or reply to a gate…";
     inputEl.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && !ev.shiftKey) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
         submitComposer();
       }
     });
 
     sendBtnEl = doc.createElement("button");
-    sendBtnEl.type = "submit";
+    sendBtnEl.type = "button";
     sendBtnEl.id = "btnAgentChatSend";
     sendBtnEl.className = "sm primary agent-chat-send-btn";
     sendBtnEl.setAttribute("data-testid", "agent-chat-send");
@@ -279,10 +283,7 @@ export function createAgentChatPanel({
     composer.appendChild(pinTrayEl);
     composer.appendChild(routeRow);
     composer.appendChild(box);
-    composer.addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      submitComposer();
-    });
+    sendBtnEl.addEventListener("click", () => submitComposer());
 
     panelEl.appendChild(head);
     panelEl.appendChild(feedWrap);
@@ -409,7 +410,8 @@ export function createAgentChatPanel({
     const row = doc.createElement("article");
     row.className = `agent-chat-msg ${msg.role === "user" ? "is-user" : "is-agent"}${msg.tone ? ` tone-${msg.tone}` : ""}`;
     row.dataset.msgId = msg.id;
-    row.setAttribute("data-testid", `chat-msg-${msg.role}`);
+    row.setAttribute("data-testid", msg.kind === "run_brief" ? "chat-run-brief" : `chat-msg-${msg.role}`);
+    if (msg.kind === "run_brief") row.classList.add("is-brief");
 
     const meta = doc.createElement("div");
     meta.className = "agent-chat-msg-meta";
@@ -553,6 +555,7 @@ export function createAgentChatPanel({
     actions = [],
     timeLabel = null,
     markUnread = true,
+    kind = "",
   } = {}) {
     if (dedupeKey && ingestedKeys.has(dedupeKey)) {
       return null;
@@ -567,6 +570,7 @@ export function createAgentChatPanel({
       sender: sender || (role === "user" ? "You" : "CAD Agent"),
       text: String(text || ""),
       tone,
+      kind,
       toolSteps: Array.isArray(toolSteps) ? toolSteps : [],
       artifacts: Array.isArray(artifacts) ? artifacts : [],
       pins: Array.isArray(pins) ? pins : [],
@@ -580,7 +584,7 @@ export function createAgentChatPanel({
       messages = messages.slice(-MAX_CHAT_MESSAGES);
     }
 
-    if (markUnread && msg.role !== "user" && !isOpen) {
+    if (markUnread && (msg.role !== "user" || msg.kind === "run_brief") && !isOpen) {
       unreadCount += 1;
     }
     if (!wasNearBottom && isOpen && msg.role !== "user") {
@@ -605,8 +609,9 @@ export function createAgentChatPanel({
     return msg;
   }
 
-  function setSession(sessionId) {
-    if (sessionId === currentSessionId) return;
+  /** Follow the open project. `force` also empties the chat when the same project was started over. */
+  function setSession(sessionId, { force = false } = {}) {
+    if (!force && sessionId === currentSessionId) return;
     currentSessionId = sessionId || null;
     messages = [];
     ingestedKeys.clear();
@@ -616,6 +621,24 @@ export function createAgentChatPanel({
     renderFeed();
     syncPins();
     syncToggleUi();
+  }
+
+  /**
+   * Show what a scan, mesh, autopilot or CAD run was started with: the settings line and the notes the agent received.
+   * Starting the same work with the same brief again does not repeat the message.
+   */
+  function announceRunBrief({ label = "Run", settings = [], notes = "", runKey = "" } = {}) {
+    const text = String(notes || "").trim();
+    if (!text) return null;
+    const line = settings.filter(Boolean).join(" · ");
+    return addMessage({
+      dedupeKey: `brief:${label}:${runKey}:${line}:${text}`,
+      role: "user",
+      sender: `Run brief · ${label}`,
+      kind: "run_brief",
+      text: [line, text].filter(Boolean).join("\n\n"),
+      markUnread: true,
+    });
   }
 
   function syncFromCadJob(job) {
@@ -750,6 +773,7 @@ export function createAgentChatPanel({
     setSession,
     setLiveBusy,
     addMessage,
+    announceRunBrief,
     syncPins,
     syncRouteUi,
     syncFromCadJob,

@@ -3939,12 +3939,16 @@ def _sanitize_preflight_confirmed_at(raw: Any) -> Optional[str]:
     return cleaned[:40]
 
 
+_MANUAL_ARM_SHOTS = (12, 18, 24)
+
+
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
     scan_recipe = str(raw.get("scan_recipe") or "high").strip().lower()
     if scan_recipe not in _AUTOPILOT_SCAN_RECIPES:
         scan_recipe = "high"
+    manual_shots = _clamp_int(raw.get("manual_shots_per_ring"), 18, 1, 72)
     recon_detail = str(raw.get("recon_detail") or "full").strip().lower()
     if recon_detail not in _AUTOPILOT_RECON_DETAILS:
         recon_detail = "full"
@@ -3986,6 +3990,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "preflight_confirmed_at": _sanitize_preflight_confirmed_at(raw.get("preflight_confirmed_at")),
         "quiet_until_final": raw.get("quiet_until_final") is True,
         "scan_recipe": scan_recipe,
+        "manual_shots_per_ring": manual_shots if manual_shots in _MANUAL_ARM_SHOTS else 18,
         "recon_detail": recon_detail,
     }
 
@@ -4127,6 +4132,9 @@ async def create_session(payload: Dict) -> Dict:
     return data
 
 
+_MAX_PROJECT_NOTES = 4000
+
+
 def _blank_session(session_id: str, payload: Dict) -> Dict:
     name = str(payload.get("name") or f"Plastic Part {datetime.now().strftime('%H:%M')}").strip()
     prefs = _load_workflow_prefs()
@@ -4145,7 +4153,13 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
     if not (0.8 <= printer_scale_factor <= 1.2):
         printer_scale_factor = 1.0
 
-    raw_ap = payload.get("auto_pipeline") if isinstance(payload.get("auto_pipeline"), dict) else {}
+    raw_ap = dict(payload["auto_pipeline"]) if isinstance(payload.get("auto_pipeline"), dict) else {}
+    # The project's notes and CAD brief may also be sent next to its name. Both live in auto_pipeline, where the
+    # autopilot and the CAD run read them; a value inside auto_pipeline wins.
+    if isinstance(payload.get("notes"), str):
+        raw_ap.setdefault("notes", payload["notes"][:_MAX_PROJECT_NOTES])
+    if isinstance(payload.get("cad_context"), dict):
+        raw_ap.setdefault("cad_context", payload["cad_context"])
     has_ext_or_pipe = bool(
         str(raw_ap.get("pipeline_id") or "").strip()
         or str(raw_ap.get("extension_id") or "").strip()

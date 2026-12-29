@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * Unified 5-Stage Agentic Studio Shell for OrbitScan Studio.
+ * Unified 4-Stage Agentic Studio Shell for OrbitScan Studio.
  *
  * Orchestrates:
- * - Compact Top Bar (Projects slide-over, + New Project, pinned Stop Rig, Calibrate Rig pill,
- *   Rig & Defaults slide-over, Agent Chat toggle)
- * - Clean 5-Stage Workspace Strip (1. New & Pre-Flight · 2. Capture & Mesh · 3. AI -> CAD ·
- *   4. Review & Print · 5. Extensions) synced bidirectionally with existing tab hooks
- * - Persistent Live 3D Viewport Stage across ALL 5 stages (Layer switcher, 3D Pins, Caliper,
- *   Mesh Edit, Flip, Grid, Section X/Y/Z, and draggable Phone Live View PIP)
- * - Stage 1 Option D2 2-column New Project & Zero-Touch Autopilot panel (with flexible AI shot budget)
- * - Stage 2 Mandatory Stopped-Scan Recovery Card (Continue Scan / Discard Current Scan)
- * - Stage 3 Full AI Provider (12+) + Model + CAD Adapter (6+) selector bar & flexible shot budget
- * - Stage 4 Option D2 3-Card Review & Print Dock (Per-Face & Pins, Print/Export, Reviewer & Switcher)
- * - Stage 5 Option D2 Extensions & Pipelines quick-chip bar + Discuss in Agent Chat
- * - Slide-over Projects Library (search, filters, inline rename, delete) & 6-Tab Rig & Defaults Drawer
+ * - Top bar: Projects, + New Project, pinned Stop Rig, iPhone and Rig status chips, Rig & Defaults, Agent Chat
+ * - Stage strip: 1. Scan & Mesh · 2. AI → CAD · 3. Review & Print · 4. Extensions, in step with the 3 canonical tabs
+ * - Persistent 3D stage: layers, 3D pins, caliper, mesh edit, sections, Scan ↔ CAD blend (layout: stage_view.js)
+ * - Stage 1: project setup, the one home of every project setting (setup_panel.js), and the stopped-scan card
+ * - Stage 2: 12+ AI providers, live models, 6 CAD adapters, run brief and the agent's visual work
+ * - Stage 3: 3-card Review & Print dock (deviation and pins, print and export, reviewer and model switch)
+ * - Stage 4: Extensions & Pipelines quick-chip bar
+ * - Projects library and the 6-tab Rig & Defaults drawer, which hosts the live iPhone, rig and printer panels
  *
  * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
  */
+
+import { compactToolSteps } from "./agent_chat_panel.js";
+import { createSetupPanel } from "./setup_panel.js";
+import { createStageView } from "./stage_view.js";
 
 const clampInt = (v, lo, hi) => {
   const n = Math.round(Number(v));
@@ -93,14 +93,52 @@ export function filterProjectsList(projects = [], { query = "", filter = "all" }
   });
 }
 
-/**
- * Map between the 5 Studio stages and the 3 canonical underlying views.
- */
+/** The canonical tab a stage lives in: Stages 2 and 3 share the CAD tab. */
 export function stageToCanonicalTab(stage) {
-  const n = clampInt(stage, 1, 5);
-  if (n <= 2) return "scan";
-  if (n <= 4) return "cad-agent";
+  const n = clampInt(stage, 1, 4);
+  if (n === 1) return "scan";
+  if (n <= 3) return "cad-agent";
   return "extensions";
+}
+
+const CAD_VIEW_RENDERS = [
+  ["scan_only_views.png", "Before · Raw scan"],
+  ["rebuilt_cad_mm_views.png", "After · Rebuilt CAD"],
+  ["cad_vs_scan_views.png", "Scan vs CAD"],
+  ["comparison_views.png", "Comparison views"],
+];
+
+/** The renders worth showing as thumbnails, in before → after order. */
+export function pickAgentRenders(job) {
+  const arts = Array.isArray(job?.artifacts) ? job.artifacts : [];
+  const found = CAD_VIEW_RENDERS
+    .map(([name, label]) => ({ name, label, url: arts.find((a) => String(a?.name || "").toLowerCase() === name)?.url }))
+    .filter((v) => v.url);
+  if (!found.length && job?.analysis?.comparison_png_url) {
+    found.push({ name: "comparison_views.png", label: "Raw scan views", url: job.analysis.comparison_png_url });
+  }
+  return found.slice(0, 3);
+}
+
+/** Badge for what the CAD agent is doing right now. */
+export function describeAgentPhase(job) {
+  const st = String(job?.status || "").toLowerCase();
+  if (!job) return { text: "Ready", cls: "b-muted", live: false };
+  if (st === "running") {
+    const stage = String(job.stage || "").toLowerCase();
+    const phases = { inspect: "Reading the scan", rebuild: "Building CAD", audit: "Checking the fit", review: "Independent review", export: "Exporting" };
+    return { text: phases[stage] || "Working", cls: "b-v", live: true };
+  }
+  if (st === "queued") return { text: "Queued", cls: "b-a", live: true };
+  if (st === "waiting_input") return { text: "Needs your answer", cls: "b-warn", live: false };
+  if (st === "handoff_ready" || st === "waiting_for_agent" || job.waiting_for_agent) return { text: "Waiting for agent", cls: "b-warn", live: false };
+  if (st === "paused") return { text: "Paused", cls: "b-warn", live: false };
+  if (st === "failed") return { text: "Needs attention", cls: "b-fail", live: false };
+  if (st === "cancelled") return { text: "Cancelled", cls: "b-muted", live: false };
+  if (st === "completed") return job.promoted === false
+    ? { text: "Draft held by QA", cls: "b-warn", live: false }
+    : { text: "CAD ready", cls: "b-pass", live: false };
+  return { text: st || "Ready", cls: "b-muted", live: false };
 }
 
 /**
@@ -112,7 +150,7 @@ export function clampShotBudget(value, maxCap = 100) {
 }
 
 /**
- * Create and mount the unified 5-Stage Agentic Studio Shell.
+ * Create and mount the unified 4-Stage Agentic Studio Shell.
  */
 export function createStudioShell({
   doc = typeof document !== "undefined" ? document : null,
@@ -123,12 +161,14 @@ export function createStudioShell({
   cadViewport = null,
   callbacks = {},
 } = {}) {
-  let activeStage = 2; // Starts on Stage 2 (Capture & Mesh) by default; + New jumps to Stage 1
+  let activeStage = 1;
   let activeLayer = "raw"; // "raw" | "heatmap" | "cad"
-  let pipOpen = false;
   let projectsDrawerOpen = false;
   let rigDrawerOpen = false;
   let rigDrawerTab = "defaults";
+  let rigDrawerSig = "";
+  let selectedFace = null; // the face the camera was last turned to in Stage 3
+  let ghostPct = 0; // how much of the raw scan is laid over the rebuilt CAD
   let projectsFilter = "all";
   let projectsSearch = "";
   let inlineRenameId = null;
@@ -154,11 +194,39 @@ export function createStudioShell({
 
   const $ = (id) => doc?.getElementById(id) || null;
 
+  const stageView = createStageView({
+    doc,
+    win,
+    scanViewport,
+    cadViewport,
+    pinManager,
+    setLiveViewEnabled: (on) => callbacks.setLiveViewEnabled?.(on),
+    onChange: () => syncPhonePipControls(),
+  });
+
+  const setup = createSetupPanel({
+    doc,
+    getState: () => lastState,
+    callbacks: {
+      ...callbacks,
+      createProject: async (values) => {
+        const ok = await callbacks.createProjectFromStage1?.(values);
+        if (ok !== false && values.budget !== null) await callbacks.updateShotBudget?.(values.budget, null);
+        return ok;
+      },
+      onCreated: () => {
+        setStage(1);
+        $("viewScan")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      },
+      openPrinters: () => setRigDrawerOpen(true, "printers"),
+    },
+    onDraftChange: () => { syncDraftUi(); syncBudgetControls(); },
+  });
+
   // -------------------------------------------------------------------------
   // Persistent Live 3D Stage Mounting (zero flicker, preserves static DOM!)
   // -------------------------------------------------------------------------
   let viewportsMounted = false;
-  let pipDragState = null;
 
   function mountPersistentStageViewports() {
     if (viewportsMounted || !doc) return;
@@ -175,6 +243,14 @@ export function createStudioShell({
       hmHost.appendChild(hmControls);
     }
     viewportsMounted = true;
+    stageView.mount();
+    setup.mount();
+    mountDrawerPanels();
+    // Per-face insight actions and the file list belong to Review & Print
+    const refine = $("btnRefineMissedAreas");
+    if (refine) $("btnS4FixPins")?.before(refine);
+    const files = $("cadArtifactLinks");
+    if (files) $("s4AllFilesHost")?.appendChild(files);
 
     // Bind 3D Pin click drop on both viewports
     const bindPinClick = (el) => {
@@ -249,6 +325,7 @@ export function createStudioShell({
       if (btnCad && !btnCad.classList.contains("active")) btnCad.click();
     }
 
+    syncGhostControl();
     if (typeof win?.requestAnimationFrame === "function") {
       win.requestAnimationFrame(() => {
         scanViewport?.resize?.();
@@ -256,6 +333,72 @@ export function createStudioShell({
         pinManager?.updateProjectedPositions();
       });
     }
+  }
+
+  function hasRebuiltCad() {
+    return Boolean(lastState.cadJob?.rebuilt_stl_url || lastState.session?.cad_rebuild?.stl_url);
+  }
+
+  /** The Scan ↔ CAD blend belongs to the CAD viewport, and needs both models. */
+  function syncGhostControl() {
+    const wrap = $("stageGhostWrap");
+    if (!wrap) return;
+    const usable = activeLayer !== "raw" && hasRebuiltCad() && callbacks.canBlendScan?.() !== false;
+    wrap.hidden = !usable;
+    // The heatmap has its own overlay strength, so the CAD view keeps the blend it had
+    const pct = activeLayer === "heatmap" ? Number($("cadScanOpacitySlider")?.value ?? 0) : ghostPct;
+    const slider = $("stageGhostSlider");
+    if (slider && doc.activeElement !== slider) slider.value = String(pct);
+    if ($("stageGhostVal")) $("stageGhostVal").textContent = `${pct}%`;
+  }
+
+  function setGhost(pct) {
+    const next = clampInt(pct, 0, 100);
+    if (activeLayer !== "heatmap") ghostPct = next;
+    if ($("stageGhostVal")) $("stageGhostVal").textContent = `${next}%`;
+    callbacks.setScanBlend?.(next);
+  }
+
+  /** The layer that says most about a stage: the scan, the CAD, or how far apart they are. */
+  function defaultLayerFor(stage) {
+    if (stage === 1) return "raw";
+    if (stage === 2 && !hasRebuiltCad() && callbacks.hasScanMesh?.()) return "raw";
+    if (stage === 3 && hasRebuiltCad() && !$("btnCadHeatmapToggle")?.disabled) return "heatmap";
+    if (stage === 4 && !hasRebuiltCad()) return "raw";
+    return "cad";
+  }
+
+  /** Forget the previous project's layer, blend, sections and swapped view. */
+  function resetForProject() {
+    ghostPct = 0;
+    activeLayer = "raw";
+    stageView.setSwapped(false);
+    pressSection("off");
+    applyStageLayerVisibility();
+  }
+
+  function pressSection(axis) {
+    doc?.querySelectorAll("#stageSectionGroup button[data-axis]").forEach((b) => {
+      const on = b.dataset.axis === axis;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList.toggle("active", on);
+    });
+  }
+
+  function syncDraftUi() {
+    const drafting = setup.isDrafting() && activeStage === 1;
+    doc?.body?.classList.toggle("s1-drafting", drafting);
+    if ($("studioStageDraftNote")) $("studioStageDraftNote").hidden = !drafting;
+    if (drafting) pinManager?.closePopover?.();
+  }
+
+  function startNewProject() {
+    setProjectsDrawerOpen(false);
+    setRigDrawerOpen(false);
+    stageView.setMaximized(false);
+    setStage(1);
+    setup.startNew();
+    win?.scrollTo?.({ top: 0, behavior: "smooth" });
   }
 
   function setStageLayer(layer, { userInitiated = false } = {}) {
@@ -269,57 +412,18 @@ export function createStudioShell({
   }
 
   // -------------------------------------------------------------------------
-  // Phone Live View Floating PIP (Option C2 / D2)
+  // Phone Live View status (the window itself, swap and maximize live in stage_view.js)
   // -------------------------------------------------------------------------
-  let liveViewOriginalParent = null;
-
-  function setPhonePipOpen(open) {
-    pipOpen = Boolean(open);
-    const pip = $("studioPhonePip");
-    const btn = $("btnStagePhonePip");
-    const pipStage = $("studioPhonePipStage");
-    const liveCanvas = $("liveViewCanvas");
-    const focusRing = $("liveViewFocusRing");
-    const liveNote = $("liveViewNote");
-
-    if (pip) pip.hidden = !pipOpen;
-    if (btn) {
-      btn.setAttribute("aria-pressed", String(pipOpen));
-      btn.classList.toggle("active", pipOpen);
-    }
-
-    if (pipOpen) {
-      // Mount live canvas cleanly inside the floating PIP
-      if (liveCanvas && pipStage && liveCanvas.parentElement !== pipStage) {
-        liveViewOriginalParent = liveCanvas.parentElement;
-        pipStage.appendChild(liveCanvas);
-        if (focusRing) pipStage.appendChild(focusRing);
-        if (liveNote) pipStage.appendChild(liveNote);
-      }
-      // Request live view stream from phone if connected
-      const legacyBtn = $("btnLiveView");
-      if (legacyBtn && legacyBtn.getAttribute("aria-pressed") !== "true") {
-        callbacks.setLiveViewEnabled?.(true);
-      }
-    } else {
-      if (liveCanvas && liveViewOriginalParent && liveCanvas.parentElement === pipStage) {
-        liveViewOriginalParent.appendChild(liveCanvas);
-        if (focusRing) liveViewOriginalParent.appendChild(focusRing);
-        if (liveNote) liveViewOriginalParent.appendChild(liveNote);
-      }
-      const legacyBtn = $("btnLiveView");
-      if (legacyBtn && legacyBtn.getAttribute("aria-pressed") === "true") {
-        callbacks.setLiveViewEnabled?.(false);
-      }
-    }
-    syncPhonePipControls();
+  function connectedPhone() {
+    const list = lastState.devices || [];
+    return list.find((d) => d?.connected !== false && d?.role !== "studio") || list[0] || null;
   }
 
   function syncPhonePipControls() {
+    const dot = $("studioPhonePipDot");
+    if (dot) dot.className = `studio-dot ${connectedPhone() ? "ok" : "off"}`;
     const metaEl = $("studioPhonePipMeta");
-    const phone = (lastState.devices || []).find((d) => d?.connected !== false && d?.role !== "studio")
-      || (lastState.devices || [])[0]
-      || null;
+    const phone = connectedPhone();
     if (metaEl) {
       if (phone) {
         const parts = [];
@@ -353,44 +457,11 @@ export function createStudioShell({
     }
   }
 
-  function initPhonePipDrag() {
-    const pip = $("studioPhonePip");
-    const head = $("studioPhonePipHead");
-    const stageHost = $("studioStageHost");
-    if (!pip || !head || !stageHost) return;
-    head.addEventListener("pointerdown", (ev) => {
-      if (ev.target?.closest?.("button")) return;
-      const pRect = pip.getBoundingClientRect();
-      const sRect = stageHost.getBoundingClientRect();
-      pipDragState = {
-        dx: ev.clientX - pRect.left,
-        dy: ev.clientY - pRect.top,
-        sLeft: sRect.left,
-        sTop: sRect.top,
-        sW: sRect.width,
-        sH: sRect.height,
-        pW: pRect.width,
-        pH: pRect.height,
-      };
-      head.setPointerCapture?.(ev.pointerId);
-    });
-    head.addEventListener("pointermove", (ev) => {
-      if (!pipDragState) return;
-      const x = clampInt(ev.clientX - pipDragState.sLeft - pipDragState.dx, 8, Math.max(8, pipDragState.sW - pipDragState.pW - 8));
-      const y = clampInt(ev.clientY - pipDragState.sTop - pipDragState.dy, 48, Math.max(48, pipDragState.sH - pipDragState.pH - 8));
-      pip.style.left = `${x}px`;
-      pip.style.top = `${y}px`;
-      pip.style.right = "auto";
-    });
-    head.addEventListener("pointerup", () => { pipDragState = null; });
-    head.addEventListener("pointercancel", () => { pipDragState = null; });
-  }
-
   // -------------------------------------------------------------------------
-  // 5-Stage Navigation Sync
+  // 4-Stage Navigation Sync
   // -------------------------------------------------------------------------
-  function setStage(stageNum, { syncCanonical = true, focusNewName = false } = {}) {
-    const next = clampInt(stageNum, 1, 5);
+  function setStage(stageNum, { syncCanonical = true } = {}) {
+    const next = clampInt(stageNum, 1, 4);
     activeStage = next;
     if (doc?.body) {
       doc.body.dataset.studioStage = String(next);
@@ -407,59 +478,31 @@ export function createStudioShell({
       btn.classList.toggle("active", sel);
     });
 
-    // Automatically select the most informative 3D layer for the stage
-    const hasCad = Boolean(
-      lastState.cadJob?.rebuilt_stl_url
-      || lastState.session?.cad_rebuild?.stl_url
-    );
-    if (next <= 2) {
-      setStageLayer("raw");
-    } else if (next === 3) {
-      setStageLayer("cad");
-    } else if (next === 4) {
-      if (hasCad && !$("btnCadHeatmapToggle")?.disabled) {
-        setStageLayer("heatmap");
-      } else {
-        setStageLayer("cad");
-      }
-    } else if (next === 5) {
-      setStageLayer(hasCad ? "cad" : "raw");
-    }
+    setStageLayer(defaultLayerFor(next));
 
-    // Toggle Stage 1 & Stage 4 dedicated structured panels cleanly
     const s1 = $("stage1Panel");
     if (s1) s1.hidden = next !== 1;
-    const s4 = $("stage4Panel");
-    if (s4) s4.hidden = next !== 4;
-
-    if (next === 1) {
-      syncStage1Panel();
-      if (focusNewName) {
-        setTimeout(() => $("s1PartName")?.focus?.(), 20);
-      }
-    } else if (next === 3) {
-      syncStage3ConnectorBar();
-    } else if (next === 4) {
-      syncStage4ReviewPanel();
-    } else if (next === 5) {
-      syncStage5ExtensionsBar();
-    }
-
+    const s3 = $("stage4Panel");
+    if (s3) s3.hidden = next !== 3;
+    syncDraftUi();
+    syncStagePanels();
     agentChat?.syncRouteUi?.();
   }
 
+  function syncStagePanels() {
+    if (activeStage === 1) syncStage1Panel();
+    else if (activeStage === 2) syncStage2Panel();
+    else if (activeStage === 3) syncStage3ReviewPanel();
+    else syncStage4ExtensionsBar();
+  }
+
   function onExternalTabSwitch(tab) {
-    if (tab === "scan" && activeStage > 2) {
-      setStage(2, { syncCanonical: false });
-    } else if (tab === "cad-agent" && (activeStage < 3 || activeStage > 4)) {
-      setStage(3, { syncCanonical: false });
-    } else if (tab === "extensions" && activeStage !== 5) {
-      setStage(5, { syncCanonical: false });
-    }
+    if (tab === stageToCanonicalTab(activeStage)) return;
+    setStage(tab === "scan" ? 1 : tab === "cad-agent" ? 2 : 4, { syncCanonical: false });
   }
 
   // -------------------------------------------------------------------------
-  // Flexible AI Shot Budget Helper (0..60 direct number + - / + steppers)
+  // Flexible AI Shot Budget Helper (0..100 direct number + - / + steppers)
   // -------------------------------------------------------------------------
   function getCurrentBudget() {
     const av = lastState.activeVision;
@@ -470,12 +513,18 @@ export function createStudioShell({
       ? Number(av.max_shots)
       : Number($("avMaxShotsSelect")?.value ?? 12);
     const max = clampShotBudget(Number.isFinite(rawMax) ? rawMax : 12, maxCap);
+    if (setup.isDrafting()) return { used: 0, max: setup.getDraftBudget(), maxCap };
     return { used, max, maxCap };
   }
 
   async function applyShotBudgetValue(nextVal, btnEl = null) {
     const { maxCap } = getCurrentBudget();
     const clamped = clampShotBudget(nextVal, maxCap);
+    if (setup.isDrafting()) { // sent when the project is created
+      setup.setDraftBudget(clamped);
+      syncBudgetControls();
+      return;
+    }
 
     // Update UI inputs optimistically
     const s1In = $("s1ShotBudgetInput");
@@ -509,7 +558,7 @@ export function createStudioShell({
       if (!inp) continue;
       inp.min = "0";
       inp.max = String(maxCap);
-      if (doc?.activeElement !== inp) inp.value = String(max);
+      if (doc?.activeElement !== inp || setup.isDrafting()) inp.value = String(max);
     }
     const decBtns = [$("s1ShotBudgetDec"), $("avShotBudgetDec")].filter(Boolean);
     const incBtns = [$("s1ShotBudgetInc"), $("avShotBudgetInc")].filter(Boolean);
@@ -518,7 +567,7 @@ export function createStudioShell({
 
     const s1ArmBtn = $("btnS1ArmAiRig");
     if (s1ArmBtn) {
-      const armed = Boolean(lastState.activeVision?.session_armed || lastState.session?.active_vision_armed);
+      const armed = !setup.isDrafting() && Boolean(lastState.activeVision?.session_armed || lastState.session?.active_vision_armed);
       s1ArmBtn.classList.toggle("armed", armed);
       s1ArmBtn.textContent = armed
         ? `✓ AI Rig Armed (${used}/${max} shots) · Disarm`
@@ -531,64 +580,10 @@ export function createStudioShell({
   }
 
   // -------------------------------------------------------------------------
-  // Stage 1: New & Pre-Flight (Option D2 2-Column Panel)
+  // Stage 1: Project & Pre-Flight Setup (setup_panel.js) + rig calibration status
   // -------------------------------------------------------------------------
   function syncStage1Panel() {
-    const s = lastState.session;
-    const ap = s?.auto_pipeline || {};
-    const apOn = Boolean(ap.enabled);
-
-    const apToggle = $("s1AutopilotToggle");
-    if (apToggle) {
-      apToggle.setAttribute("aria-checked", String(apOn));
-    }
-    const apCard = $("s1AutopilotCard");
-    if (apCard) apCard.classList.toggle("autopilot-on", apOn);
-
-    // Sync 4-step visual chain (1 Scan -> 2 Infill -> 3 Clean -> 4 AI CAD)
-    const stepMap = {
-      scan: true,
-      infill: Boolean(ap.ai_nbv_infill),
-      clean: ap.clean_mesh !== false,
-      cad: Boolean(ap.auto_cad),
-    };
-    doc?.querySelectorAll("#s1AutopilotFlow button[data-ap-step]").forEach((btn) => {
-      const k = btn.dataset.apStep;
-      const enabled = Boolean(stepMap[k]);
-      btn.setAttribute("aria-pressed", String(enabled));
-      btn.classList.toggle("on", apOn && enabled);
-      btn.classList.toggle("skip", !enabled);
-    });
-
-    // Sync Target Printer dropdown from canonical #printerSelect
-    const srcPrinters = $("printerSelect");
-    const dstPrinters = $("s1PrinterSelect");
-    if (srcPrinters && dstPrinters) {
-      const sig = Array.from(srcPrinters.options || []).map((o) => `${o.value}:${o.textContent}`).join("|");
-      if (dstPrinters.dataset.sig !== sig) {
-        dstPrinters.dataset.sig = sig;
-        const opts = Array.from(srcPrinters.options || []).map((o) => {
-          const opt = doc.createElement("option");
-          opt.value = o.value;
-          opt.textContent = o.textContent;
-          return opt;
-        });
-        dstPrinters.replaceChildren(...opts);
-      }
-      dstPrinters.value = srcPrinters.value;
-    }
-
-    // Sync Filament / Surface / Scale / Goal from current defaults or session
-    const s1Fil = $("s1FilamentSelect");
-    const srcFil = $("cadMaterial");
-    if (s1Fil && srcFil && !s1Fil.dataset.userEdited) {
-      s1Fil.value = srcFil.value || "PETG";
-    }
-    const s1Surf = $("s1SurfaceSelect");
-    const srcSurf = $("surfaceModeSelect");
-    if (s1Surf && srcSurf && !s1Surf.dataset.userEdited) {
-      s1Surf.value = srcSurf.value || "standard";
-    }
+    setup.sync();
 
     // Sync Calibrate Rig (30s) button
     const calBtn = $("btnS1CalibrateRig");
@@ -610,7 +605,7 @@ export function createStudioShell({
   }
 
   // -------------------------------------------------------------------------
-  // Stage 2: Mandatory Stopped-Scan Recovery Card
+  // Stage 1: Mandatory Stopped-Scan Recovery Card
   // -------------------------------------------------------------------------
   function syncStoppedScanCard() {
     const card = $("stoppedScanRecoveryCard");
@@ -644,9 +639,9 @@ export function createStudioShell({
   }
 
   // -------------------------------------------------------------------------
-  // Stage 3: Full AI Provider + Model + CAD Adapter Selector Bar
+  // Stage 2: Full AI Provider + Model + CAD Adapter Selector Bar, run brief and visual agent work
   // -------------------------------------------------------------------------
-  function syncStage3ConnectorBar() {
+  function syncStage2Panel() {
     const srcProv = $("cadAiProvider");
     const dstProv = $("s3AiProviderSelect");
     if (srcProv && dstProv) {
@@ -713,7 +708,7 @@ export function createStudioShell({
       }
     }
 
-    // Sync Stage 3 Pin Tray
+    // Sync Stage 2 Pin Tray
     const s3Tray = $("s3PinTray");
     if (s3Tray && pinManager) {
       pinManager.renderPinChips(s3Tray, { emptyText: "", showClearAll: true });
@@ -725,13 +720,74 @@ export function createStudioShell({
       btnFixPins.textContent = `✨ Revise CAD with ${cnt} Pin${cnt === 1 ? "" : "s"}`;
     }
 
+    const brief = $("s2BriefText");
+    if (brief) {
+      const text = callbacks.getBriefSummary?.() || "";
+      brief.textContent = text;
+      brief.title = text;
+    }
+    const connectors = $("btnS3OpenFullConnectors");
+    if (connectors) {
+      const needsSetup = lastState.cadAgentStatus?.configured === false;
+      connectors.setAttribute("aria-expanded", String(Boolean($("cadConnectorsDrawer")?.open)));
+      connectors.textContent = needsSetup ? "⚙ Set Up AI & CAD" : "⚙ API Key & MCP";
+      connectors.className = needsSetup ? "sm amber" : "sm ghost";
+    }
+    syncAgentWork();
     syncBudgetControls();
   }
 
+  /** Before/after thumbnails, the live phase and the agent's latest steps. */
+  function syncAgentWork() {
+    const box = $("s2VisualWork");
+    if (!box) return;
+    const job = lastState.cadJob;
+    const phase = describeAgentPhase(job);
+    const badge = $("s2PhaseBadge");
+    if (badge) {
+      badge.className = `badge ${phase.cls}${phase.live ? " cad-rev-pulse-badge" : ""}`;
+      badge.textContent = phase.text;
+    }
+    const renders = pickAgentRenders(job);
+    const steps = compactToolSteps(job?.log).slice(-6);
+    box.hidden = !renders.length && !steps.length;
+    // Renders keep their URL across revisions, so the revision decides when to load them again
+    const version = `${job?.id || ""}-${job?.revision_count || 0}-${job?.status || ""}`;
+    const sig = JSON.stringify([version, renders.map((v) => v.url), steps, phase.live]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+
+    $("s2Thumbs")?.replaceChildren(...renders.map((view) => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "s2-thumb";
+      btn.setAttribute("data-testid", `s2-thumb-${view.name.replace(/\.png$/, "")}`);
+      const img = doc.createElement("img");
+      img.src = `${view.url}${view.url.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}`;
+      img.alt = view.label;
+      img.loading = "lazy";
+      const cap = doc.createElement("span");
+      cap.textContent = view.label;
+      btn.append(img, cap);
+      btn.addEventListener("click", () => callbacks.openArtifact?.(view));
+      return btn;
+    }));
+    const list = $("s2StepTimeline");
+    if (list) {
+      list.classList.toggle("is-live", phase.live);
+      list.replaceChildren(...steps.map((text, i) => {
+        const li = doc.createElement("li");
+        li.textContent = text;
+        if (i === steps.length - 1) li.className = "is-latest";
+        return li;
+      }));
+    }
+  }
+
   // -------------------------------------------------------------------------
-  // Stage 4: Review & Print (Option D2 Crisp 3-Card Dock)
+  // Stage 3: Review & Print (Option D2 Crisp 3-Card Dock)
   // -------------------------------------------------------------------------
-  function syncStage4ReviewPanel() {
+  function syncStage3ReviewPanel() {
     const job = lastState.cadJob;
     const s = lastState.session;
 
@@ -752,6 +808,8 @@ export function createStudioShell({
         btn.type = "button";
         btn.className = `s4-face-bar tone-${tone}`;
         btn.dataset.face = key;
+        btn.setAttribute("data-testid", `s4-face-${key}`);
+        btn.setAttribute("aria-pressed", String(selectedFace === key));
         btn.title = `Orbit 3D view to ${label} face`;
         const topRow = doc.createElement("div");
         topRow.className = "s4-face-bar-row";
@@ -772,12 +830,28 @@ export function createStudioShell({
         btn.appendChild(topRow);
         btn.appendChild(track);
         btn.addEventListener("click", () => {
-          setStageLayer("heatmap");
+          selectedFace = key;
+          setStageLayer($("btnCadHeatmapToggle")?.disabled ? "cad" : "heatmap");
           cadViewport?.orientToFace?.(key);
+          syncStage3ReviewPanel();
         });
         return btn;
       });
+      const focusedFace = doc.activeElement?.closest?.("#s4FaceBars button")?.dataset.face;
       faceBarsEl.replaceChildren(...nodes);
+      if (focusedFace) faceBarsEl.querySelector(`button[data-face="${focusedFace}"]`)?.focus?.({ preventScroll: true });
+      const worst = faces
+        .map(([key, label]) => ({ label, mm: perFace[key] == null ? NaN : Number(perFace[key]) }))
+        .filter((f) => Number.isFinite(f.mm))
+        .sort((a, b) => b.mm - a.mm)[0];
+      const insight = $("s4FaceInsight");
+      if (insight) {
+        insight.textContent = !worst
+          ? "Face scores appear after the first CAD rebuild."
+          : worst.mm <= 0.5
+            ? `Every face is within 0.50 mm. The largest gap is ${worst.label}, ${worst.mm.toFixed(2)} mm.`
+            : `Look at ${worst.label} first: it is ${worst.mm.toFixed(2)} mm from the scan.`;
+      }
     }
 
     const s4PinsTray = $("s4PinTray");
@@ -842,14 +916,14 @@ export function createStudioShell({
     bindExport("s4ExportStl", stlUrl);
     bindExport("s4ExportZip", zipUrl);
 
-    // Card 3: Independent Reviewer & Model Switcher
+    // Card 3: Independent Reviewer
     const revBadge = $("s4ReviewerBadge");
     const revSummary = $("s4ReviewerSummary");
     if (revBadge && revSummary) {
       if (!job) {
         revBadge.className = "badge b-muted";
         revBadge.textContent = "No CAD Run";
-        revSummary.textContent = "Run Stage 3 AI → CAD to get an independent review and comparison renders.";
+        revSummary.textContent = "Run AI → CAD to get an independent review and comparison renders.";
       } else if (job.review_passed === true) {
         revBadge.className = "badge b-pass";
         revBadge.textContent = "Reviewer Passed ✓";
@@ -857,48 +931,19 @@ export function createStudioShell({
       } else if (job.review_verdict) {
         revBadge.className = "badge b-warn";
         revBadge.textContent = `Review: ${job.review_verdict}`;
-        revSummary.textContent = `Check deviation bars or switch models below for a fresh pass.`;
+        revSummary.textContent = `Check the deviation bars, or change the AI for a fresh pass.`;
       } else {
         revBadge.className = "badge b-a";
         revBadge.textContent = String(job.status || "Ready").toUpperCase();
         revSummary.textContent = `Model: ${job.ai_provider || "configured"} · ${job.model || "default"}`;
       }
     }
-
-    // Mirror all providers into Stage 4 quick model switcher
-    const srcProv = $("cadAiProvider");
-    const s4Prov = $("s4SwitcherProvider");
-    const provSig = srcProv ? Array.from(srcProv.options || []).map((o) => `${o.value}:${o.textContent}`).join("|") : "";
-    if (srcProv && s4Prov && s4Prov.dataset.sig !== provSig) {
-      s4Prov.dataset.sig = provSig;
-      const frag = doc.createDocumentFragment();
-      for (const child of Array.from(srcProv.children)) {
-        if (child.tagName === "OPTGROUP") {
-          const g = doc.createElement("optgroup");
-          g.label = child.label;
-          for (const opt of Array.from(child.children)) {
-            const o = doc.createElement("option");
-            o.value = opt.value;
-            o.textContent = opt.textContent;
-            g.appendChild(o);
-          }
-          frag.appendChild(g);
-        }
-      }
-      s4Prov.replaceChildren(frag);
-      s4Prov.value = srcProv.value;
-    }
-    const s4Mod = $("s4SwitcherModel");
-    const srcMod = $("cadAiModel");
-    if (s4Mod && srcMod && doc.activeElement !== s4Mod) {
-      s4Mod.value = srcMod.value;
-    }
   }
 
   // -------------------------------------------------------------------------
-  // Stage 5: Extensions Quick Chip Bar
+  // Stage 4: Extensions Quick Chip Bar
   // -------------------------------------------------------------------------
-  function syncStage5ExtensionsBar() {
+  function syncStage4ExtensionsBar() {
     const row = $("s5ExtChipsRow");
     if (!row || !doc) return;
     const exts = Array.isArray(lastState.extensions) ? lastState.extensions : [];
@@ -1103,7 +1148,22 @@ export function createStudioShell({
 
   // -------------------------------------------------------------------------
   // Rig & Defaults 6-Tab Slide-Over Drawer (Option A/C/D2 Right Drawer)
+  // The iPhone, rig and printer panels are the live ones: they are moved here once and only shown or hidden.
   // -------------------------------------------------------------------------
+  function mountDrawerPanels() {
+    const phonePanel = $("cardPhoneScanner")?.closest(".panel");
+    const rigPanel = $("esp32Drawer");
+    const matPanel = $("dlMatLetter")?.closest("details");
+    if (phonePanel) $("rigDrawerPhoneCol")?.appendChild(phonePanel);
+    if (rigPanel) {
+      rigPanel.open = true;
+      $("rigDrawerRigCol")?.appendChild(rigPanel);
+    }
+    for (const el of [$("printerPanel"), matPanel]) {
+      if (el) $("rigDrawerPrintersHost")?.appendChild(el);
+    }
+  }
+
   const RIG_DRAWER_TABS = [
     { id: "defaults", label: "Studio Defaults" },
     { id: "hardware", label: "Hardware & Rig" },
@@ -1127,6 +1187,18 @@ export function createStudioShell({
     const tabsEl = $("studioRigDrawerTabs");
     const bodyEl = $("studioRigDrawerBody");
     if (!tabsEl || !bodyEl || !doc) return;
+    if ($("rigDrawerHardwareHost")) $("rigDrawerHardwareHost").hidden = rigDrawerTab !== "hardware";
+    if ($("rigDrawerPrintersHost")) $("rigDrawerPrintersHost").hidden = rigDrawerTab !== "printers";
+
+    // Status arrives several times a second. Redraw only on a real change, so a click in progress survives.
+    const cad = lastState.cadAgentStatus;
+    const sig = JSON.stringify([
+      rigDrawerTab, lastState.studioDefaults, lastState.rig?.connected, lastState.rig?.name, lastState.activePrinterId,
+      cad?.config?.ai_provider, cad?.config?.model, cad?.config?.cad_adapter, cad?.code_exec_enabled,
+      cad?.providers?.length, cad?.cad_adapters?.length,
+    ]);
+    if (sig === rigDrawerSig && tabsEl.childElementCount) return;
+    rigDrawerSig = sig;
 
     tabsEl.replaceChildren(...RIG_DRAWER_TABS.map((t) => {
       const b = doc.createElement("button");
@@ -1139,6 +1211,7 @@ export function createStudioShell({
       b.addEventListener("click", () => {
         rigDrawerTab = t.id;
         renderRigDrawerContent();
+        if ($("studioRigDrawerScroll")) $("studioRigDrawerScroll").scrollTop = 0;
       });
       return b;
     }));
@@ -1207,7 +1280,7 @@ export function createStudioShell({
           ),
           mkActionRow(
             "Save Current CAD Brief as Defaults",
-            "Snapshot your active Stage 3/1 settings for future projects",
+            "Use this project's settings for future projects",
             "Save as Default",
             "ghost",
             () => { callbacks.saveCurrentAsDefaults?.(); }
@@ -1216,49 +1289,25 @@ export function createStudioShell({
       ));
     } else if (rigDrawerTab === "hardware") {
       const rig = lastState.rig;
-      const cal = lastState.rigCalBadge || { text: "Calibrate Rig (30s)" };
       frag.appendChild(mkSection(
-        "ESP32 Motorized Rig & Calibration",
-        "Preserves all hardware safety interlocks (GPIO EN high at boot, HTTP 409 unhomed lock, -2° direction probe, and ELEV_EN hold on /stop).",
+        "More Rig Setup",
+        "The rig stays locked until it is homed. Emergency Stop and the bench checks are always available.",
         [
           mkActionRow(
-            "AutoRig Kinematic Calibration (30s)",
-            cal.text,
-            "Calibrate Rig (30s)",
-            cal.state === "calibrated" ? "emerald" : "amber",
-            () => { setRigDrawerOpen(false); $("btnOpenRigCalWizard")?.click(); },
-            "drawer-calibrate-rig-btn"
-          ),
-          mkActionRow(
-            "ESP32 Discovery, Profile & iPhone Link",
-            rig?.connected ? `Connected: ${rig.name || rig.hostname || "ESP32 Rig"}` : "Offline — Auto-discover LAN rigs, simulate, or pair iPhone QR / USB-C",
+            "Find or Name a Rig, USB-C and Wi-Fi Help",
+            rig?.connected ? `Connected: ${rig.name || rig.hostname || "ESP32 Rig"}` : "Offline. Find a rig on your network, simulate one, or get pairing help.",
             "Open Connections",
             "primary",
             () => { setRigDrawerOpen(false); $("btnConnectionsModal")?.click(); },
             "drawer-open-connections-btn"
-          ),
-          mkActionRow(
-            "Motorized Rig Bench Commissioning Wizard",
-            "Mandatory 7-step safety check (5.00V buck, -2° probe, homing, 360° test)",
-            "🛠 Bench Wizard",
-            "amber",
-            () => { setRigDrawerOpen(false); doc.querySelector("[data-open-bench-wizard]")?.click(); },
-            "drawer-bench-wizard-btn"
-          ),
-          mkActionRow(
-            "Phone Live View PIP & Remote Optics",
-            "Floating iPhone camera feed with Torch, Zoom, Focus Platter & AE/AF Lock",
-            pipOpen ? "Hide Phone PIP" : "Open Phone PIP",
-            "ghost",
-            () => { setRigDrawerOpen(false); setPhonePipOpen(!pipOpen); }
           ),
         ]
       ));
     } else if (rigDrawerTab === "printers") {
       const pName = $("printerSelect")?.selectedOptions?.[0]?.textContent || "Target 3D Printer";
       frag.appendChild(mkSection(
-        "Printers, Print Rig .3mf Kits & Calibration Mats",
-        "Pack multi-plate .3mf AutoRig hardware kits for your exact printer bed, enable multicolor AMS platters, or download ArUco PDF mats.",
+        "Print Rig .3mf Kits",
+        "Multi-plate .3mf kits of the AutoRig, laid out for your printer's bed.",
         [
           mkActionRow(
             "1-Click Print-Ready Scanner .3mf Kits",
@@ -1267,20 +1316,6 @@ export function createStudioShell({
             "emerald",
             () => { setRigDrawerOpen(false); $("btnOpenPrintScanner")?.click(); },
             "drawer-print-kits-btn"
-          ),
-          mkActionRow(
-            "Target Printer & Build-Volume Bed",
-            "Change default printer or custom X×Y×Z mm bed dimensions",
-            "Configure Printer",
-            "primary",
-            () => { setRigDrawerOpen(false); $("btnConnectionsModal")?.click(); }
-          ),
-          mkActionRow(
-            "ArUco Calibration Mats (Letter / A4 / XL Poster)",
-            "Download 100% scale PDFs or multicolor AMS .3mf platter",
-            "Open Mat PDF",
-            "ghost",
-            () => { win?.open?.($("dlMatLetter")?.href || "/api/calibration-mat?preset=standard&paper=letter", "_blank"); }
           ),
         ]
       ));
@@ -1300,9 +1335,8 @@ export function createStudioShell({
             "primary",
             () => {
               setRigDrawerOpen(false);
-              setStage(3);
-              const dr = $("cadConnectorsDrawer");
-              if (dr) { dr.dataset.userToggled = "1"; dr.open = true; dr.scrollIntoView?.({ behavior: "smooth" }); }
+              setStage(2);
+              setConnectorsOpen(true);
             },
             "drawer-open-ai-config-btn"
           ),
@@ -1321,7 +1355,7 @@ export function createStudioShell({
             execOn ? "ghost" : "amber",
             () => {
               setRigDrawerOpen(false);
-              setStage(3);
+              setStage(2);
               $("cadRunExecNotice")?.scrollIntoView?.({ behavior: "smooth", block: "center" });
             }
           ),
@@ -1372,7 +1406,7 @@ export function createStudioShell({
             "Browse Official & Community HTTP extensions or probe a custom /manifest.json",
             "🛒 Open Extension Store",
             "ghost",
-            () => { setRigDrawerOpen(false); setStage(5); $("btnOpenExtStore")?.click(); },
+            () => { setRigDrawerOpen(false); setStage(4); $("btnOpenExtStore")?.click(); },
             "drawer-open-ext-store-btn"
           ),
         ]
@@ -1380,6 +1414,16 @@ export function createStudioShell({
     }
 
     bodyEl.replaceChildren(frag);
+  }
+
+  /** API key, endpoint, MCP and safety settings: shown on request below the Stage 2 bar. */
+  function setConnectorsOpen(open) {
+    const dr = $("cadConnectorsDrawer");
+    if (!dr) return;
+    dr.dataset.userToggled = "1";
+    dr.open = Boolean(open);
+    $("btnS3OpenFullConnectors")?.setAttribute("aria-expanded", String(dr.open));
+    if (dr.open) dr.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
 
   function syncDrawersUi() {
@@ -1421,10 +1465,15 @@ export function createStudioShell({
       calBtn.classList.toggle("is-warn", cal.state !== "calibrated");
     }
 
-    const rigDot = $("studioTopRigDot");
-    if (rigDot) {
-      const connected = Boolean(lastState.rig?.connected);
-      rigDot.className = `studio-dot ${connected ? "ok" : "off"}`;
+    const rig = lastState.rig;
+    if ($("studioTopRigDot")) $("studioTopRigDot").className = `studio-dot ${rig?.connected ? "ok" : "off"}`;
+    if ($("studioTopRigLabel")) $("studioTopRigLabel").textContent = !rig?.connected ? "Rig offline" : rig.is_simulated ? "Rig (simulated)" : "Rig ready";
+    const phone = connectedPhone();
+    if ($("studioTopPhoneDot")) $("studioTopPhoneDot").className = `studio-dot ${phone ? "ok" : "off"}`;
+    if ($("studioTopPhoneLabel")) {
+      const pct = Number(phone?.battery_pct);
+      $("studioTopPhoneLabel").textContent = !phone ? "Pair iPhone"
+        : phone.battery_pct != null && Number.isFinite(pct) ? `iPhone ${Math.round(pct)}%` : "iPhone";
     }
 
     const nameEl = $("studioTopProjectName");
@@ -1441,10 +1490,11 @@ export function createStudioShell({
 
     // Top bar
     $("btnStudioProjects")?.addEventListener("click", () => setProjectsDrawerOpen(!projectsDrawerOpen));
-    $("btnStudioNewProject")?.addEventListener("click", () => {
-      setProjectsDrawerOpen(false);
-      setRigDrawerOpen(false);
-      setStage(1, { focusNewName: true });
+    $("btnStudioNewProject")?.addEventListener("click", startNewProject);
+    $("btnTopPhoneChip")?.addEventListener("click", () => setRigDrawerOpen(true, "hardware"));
+    $("btnTopRigChip")?.addEventListener("click", () => {
+      setRigDrawerOpen(true, "hardware");
+      $("esp32Drawer")?.scrollIntoView?.({ block: "nearest" });
     });
     $("btnTopStopRig")?.addEventListener("click", () => {
       callbacks.emergencyStopRig?.();
@@ -1463,10 +1513,7 @@ export function createStudioShell({
     });
     $("btnCloseStudioProjects")?.addEventListener("click", () => setProjectsDrawerOpen(false));
     $("btnCloseStudioRigDrawer")?.addEventListener("click", () => setRigDrawerOpen(false));
-    $("btnDrawerNewProject")?.addEventListener("click", () => {
-      setProjectsDrawerOpen(false);
-      setStage(1, { focusNewName: true });
-    });
+    $("btnDrawerNewProject")?.addEventListener("click", startNewProject);
     $("studioProjSearch")?.addEventListener("input", (e) => {
       projectsSearch = e.target.value;
       renderProjectsDrawerList();
@@ -1483,7 +1530,7 @@ export function createStudioShell({
       });
     });
 
-    // 5-Stage strip (stages 2/3/5 are #tabBtnScan/#tabBtnCadAgent/#tabBtnExtensions wired in app.js)
+    // 4-Stage strip (stages 1/2/4 are #tabBtnScan/#tabBtnCadAgent/#tabBtnExtensions wired in app.js)
     doc.querySelectorAll("#studioStageStrip button[data-stage]").forEach((btn) => {
       if (btn.id === "tabBtnScan" || btn.id === "tabBtnCadAgent" || btn.id === "tabBtnExtensions") return;
       btn.addEventListener("click", () => setStage(Number(btn.dataset.stage)));
@@ -1510,12 +1557,11 @@ export function createStudioShell({
       pinManager?.clearAllPins();
     });
     $("btnStageEditMesh")?.addEventListener("click", () => {
-      setStage(2);
-      setStageLayer("raw");
+      setStage(1);
       $("btnEditMesh")?.click();
     });
     $("btnStageFlip")?.addEventListener("click", () => {
-      setStage(2);
+      setStage(1);
       const flip = $("flipStitchStepper");
       const proDrawer = flip?.closest?.("details");
       if (proDrawer) proDrawer.open = true;
@@ -1537,15 +1583,11 @@ export function createStudioShell({
           setStageLayer("heatmap");
         }
         doc.querySelector(`#cadSectionGroup button[data-axis="${axis}"]`)?.click();
-        doc.querySelectorAll("#stageSectionGroup button[data-axis]").forEach((b) => {
-          const on = b === btn;
-          b.setAttribute("aria-pressed", String(on));
-          b.classList.toggle("active", on);
-        });
+        pressSection(axis);
       });
     });
-    $("btnStagePhonePip")?.addEventListener("click", () => setPhonePipOpen(!pipOpen));
-    $("btnClosePhonePip")?.addEventListener("click", () => setPhonePipOpen(false));
+    $("stageGhostSlider")?.addEventListener("input", (e) => setGhost(e.target.value));
+    stageView.bind();
     $("btnPipTorch")?.addEventListener("click", () => $("btnRemoteTorch")?.click());
     $("btnPipFocusPlatter")?.addEventListener("click", () => $("btnRemoteFocusPlatter")?.click());
     $("btnPipFocusAuto")?.addEventListener("click", () => $("btnRemoteFocusAuto")?.click());
@@ -1562,86 +1604,11 @@ export function createStudioShell({
         });
       });
     });
-    initPhonePipDrag();
 
-    // Stage 1: New & Pre-Flight bindings
-    $("s1FilamentSelect")?.addEventListener("change", (e) => {
-      e.target.dataset.userEdited = "1";
-      const src = $("cadMaterial");
-      if (src) { src.value = e.target.value; src.dispatchEvent(new Event("change")); }
-    });
-    $("s1SurfaceSelect")?.addEventListener("change", (e) => {
-      e.target.dataset.userEdited = "1";
-      const src = $("surfaceModeSelect");
-      if (src) { src.value = e.target.value; src.dispatchEvent(new Event("change")); }
-    });
-    $("s1PrinterSelect")?.addEventListener("change", (e) => {
-      const src = $("printerSelect");
-      if (src) { src.value = e.target.value; src.dispatchEvent(new Event("change")); }
-    });
-    doc.querySelectorAll("#s1GoalGroup button[data-goal]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const goal = btn.dataset.goal;
-        doc.querySelectorAll("#s1GoalGroup button[data-goal]").forEach((b) => {
-          const on = b === btn;
-          b.setAttribute("aria-pressed", String(on));
-          b.classList.toggle("active", on);
-        });
-        doc.querySelector(`#cadGoalGroup button[data-goal="${goal}"]`)?.click();
-      });
-    });
-    $("btnS1Import48")?.addEventListener("click", () => $("btnImportA")?.click());
-    $("btnS1ImportMesh")?.addEventListener("click", () => $("btnImportMeshScan")?.click());
-    $("btnS1EditBrief")?.addEventListener("click", () => $("btnAutopilotEditBrief")?.click());
-    $("btnS1CreateAndScan")?.addEventListener("click", async () => {
-      const name = String($("s1PartName")?.value || "").trim() || `Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-      const scaleVal = String($("s1ScaleSelect")?.value || "standard");
-      const matPreset = ["standard", "xl_450", "macro"].includes(scaleVal) ? scaleVal : "standard";
-      const surfaceMode = String($("s1SurfaceSelect")?.value || "standard");
-      const filament = String($("s1FilamentSelect")?.value || "PETG");
-      const goal = doc.querySelector('#s1GoalGroup button[aria-pressed="true"]')?.dataset?.goal || "exact_replica";
-      const apEnabled = $("s1AutopilotToggle")?.getAttribute("aria-checked") === "true";
-      const ok = await callbacks.createProjectFromStage1?.({
-        name,
-        matPreset,
-        surfaceMode,
-        filament,
-        goal,
-        autopilotEnabled: apEnabled,
-      });
-      if (ok !== false) {
-        if ($("s1PartName")) $("s1PartName").value = "";
-        setStage(2);
-      }
-    });
+    // Stage 1: Project & Pre-Flight Setup
+    setup.bind();
 
-    // Stage 1 Autopilot toggle & step toggles
-    $("s1AutopilotToggle")?.addEventListener("click", () => {
-      const chk = $("chkAutopilotEnabled");
-      if (chk) {
-        chk.checked = !chk.checked;
-        chk.dispatchEvent(new Event("change"));
-      }
-    });
-    doc.querySelectorAll("#s1AutopilotFlow button[data-ap-step]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const step = btn.dataset.apStep;
-        const map = { infill: "chkAutopilotNbv", clean: "chkAutopilotClean", cad: "chkAutopilotCad" };
-        const chk = map[step] ? $(map[step]) : null;
-        if (chk) {
-          chk.checked = !chk.checked;
-          chk.dispatchEvent(new Event("change"));
-        }
-      });
-    });
-    $("btnS1ArmAiRig")?.addEventListener("click", (e) => {
-      callbacks.toggleArmAiRig?.(e.currentTarget);
-    });
-    $("btnS1CalibrateRig")?.addEventListener("click", () => {
-      $("btnOpenRigCalWizard")?.click();
-    });
-
-    // Flexible AI Shot Budget Steppers & Direct Number Inputs (Stage 1 AND Stage 3!)
+    // Flexible AI Shot Budget Steppers & Direct Number Inputs (shown in Stage 1, the original stays in step)
     const bindBudgetPair = (decId, inputId, incId) => {
       $(decId)?.addEventListener("click", (e) => {
         const cur = clampShotBudget($(inputId)?.value ?? getCurrentBudget().max, getCurrentBudget().maxCap);
@@ -1664,7 +1631,7 @@ export function createStudioShell({
     bindBudgetPair("s1ShotBudgetDec", "s1ShotBudgetInput", "s1ShotBudgetInc");
     bindBudgetPair("avShotBudgetDec", "avShotBudgetInput", "avShotBudgetInc");
 
-    // Stage 2: Stopped-Scan Recovery Card bindings
+    // Stage 1: Stopped-Scan Recovery Card bindings
     $("btnStoppedScanContinue")?.addEventListener("click", async (e) => {
       const kind = e.currentTarget.dataset.recoveryKind || "auto_scan_stopped";
       await callbacks.continueStoppedScan?.(kind, e.currentTarget);
@@ -1684,7 +1651,7 @@ export function createStudioShell({
       syncStoppedScanCard();
     });
 
-    // Stage 3: Agent & CAD Adapter Selector Bar bindings
+    // Stage 2: Agent & CAD Adapter Selector Bar bindings
     $("s3AiProviderSelect")?.addEventListener("change", (e) => {
       const src = $("cadAiProvider");
       if (src) {
@@ -1705,14 +1672,18 @@ export function createStudioShell({
     $("s3CadAdapterSelect")?.addEventListener("change", (e) => {
       callbacks.selectCadAdapter?.(e.target.value);
     });
-    $("btnS3OpenFullConnectors")?.addEventListener("click", () => {
-      setRigDrawerOpen(true, "ai");
+    $("btnS3OpenFullConnectors")?.addEventListener("click", () => setConnectorsOpen(!$("cadConnectorsDrawer")?.open));
+    $("btnToggleCadConnectors")?.addEventListener("click", () => win?.setTimeout?.(syncStage2Panel, 0));
+    $("btnS2EditBrief")?.addEventListener("click", () => {
+      setStage(1);
+      setup.focusNotes();
     });
     $("btnS3FixPins")?.addEventListener("click", (e) => {
       callbacks.submitPinsRevision?.(e.currentTarget);
     });
 
-    // Stage 4: Review & Print 3-Card Dock bindings
+    // Stage 3: Review & Print 3-Card Dock bindings
+    $("btnS4Caliper")?.addEventListener("click", () => $("btnStageCaliper")?.click());
     $("btnS4DropPin")?.addEventListener("click", () => {
       pinManager?.setPinMode(true);
     });
@@ -1727,22 +1698,22 @@ export function createStudioShell({
       $("btnOverrideQaGate")?.click();
     });
     $("btnS4OpenSlicer")?.addEventListener("click", () => {
+      const version = $("scanPrintVersion"); // this stage reviews the CAD, so the CAD is what gets printed
+      if (version && Array.from(version.options).some((o) => o.value === "cad")) {
+        version.value = "cad";
+        version.dispatchEvent(new Event("change"));
+      }
       $("btnScanBarPrint")?.click();
     });
     $("btnS4DiscussChat")?.addEventListener("click", () => {
       agentChat?.focusComposer?.();
     });
-    $("s4SwitcherProvider")?.addEventListener("change", (e) => {
-      const src = $("cadAiProvider");
-      if (src) { src.value = e.target.value; src.dispatchEvent(new Event("change")); }
-    });
-    $("btnS4SwitchModelRun")?.addEventListener("click", async () => {
-      const prov = $("s4SwitcherProvider")?.value;
-      const model = String($("s4SwitcherModel")?.value || "").trim();
-      await callbacks.switchModelAndRetry?.(prov, model);
+    $("btnS4SwitchModelRun")?.addEventListener("click", () => {
+      setStage(2);
+      $("s3AiProviderSelect")?.focus?.();
     });
 
-    // Stage 5: Extensions bindings
+    // Stage 4: Extensions bindings
     $("btnS5RefreshExt")?.addEventListener("click", () => $("btnRefreshExtensions")?.click());
     $("btnS5OpenStore")?.addEventListener("click", () => $("btnOpenExtStore")?.click());
     $("btnS5DiscussChat")?.addEventListener("click", () => {
@@ -1752,9 +1723,13 @@ export function createStudioShell({
     // Escape closes slide-over drawers cleanly
     doc.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
+        if (callbacks.anyModalOpen?.()) return; // a dialog can be open above a drawer, and closes first
         if (projectsDrawerOpen) { setProjectsDrawerOpen(false); ev.stopPropagation(); }
         else if (rigDrawerOpen) { setRigDrawerOpen(false); ev.stopPropagation(); }
         else if (pinManager?.getOpenPinId?.()) { pinManager.closePopover(); ev.stopPropagation(); }
+        else if (stageView.isMaximized() && !scanViewport?.isMeasuring?.() && !cadViewport?.isMeasuring?.()) {
+          stageView.setMaximized(false);
+        }
       }
     });
   }
@@ -1797,15 +1772,16 @@ export function createStudioShell({
   }
 
   function updateState(patch = {}) {
+    const hadCad = hasRebuiltCad();
     lastState = { ...lastState, ...patch };
+    // The first CAD of a project takes the place of the raw scan as soon as it exists
+    if (!hadCad && hasRebuiltCad() && activeStage !== 1 && activeLayer === "raw") setStageLayer(defaultLayerFor(activeStage));
     syncTopBarStatus();
     syncStoppedScanCard();
     syncBudgetControls();
     syncPhonePipControls();
-    if (activeStage === 1) syncStage1Panel();
-    if (activeStage === 3) syncStage3ConnectorBar();
-    if (activeStage === 4) syncStage4ReviewPanel();
-    if (activeStage === 5) syncStage5ExtensionsBar();
+    syncGhostControl();
+    syncStagePanels();
     if (projectsDrawerOpen) renderProjectsDrawerList();
     if (rigDrawerOpen) renderRigDrawerContent();
     const cnt = Array.isArray(lastState.projects) ? lastState.projects.length : 0;
@@ -1817,7 +1793,8 @@ export function createStudioShell({
   function init() {
     mountPersistentStageViewports();
     bindEvents();
-    setStage(2, { syncCanonical: false });
+    setStage(1, { syncCanonical: false });
+    callbacks.refreshProjects?.();
     syncTopBarStatus();
     syncPinsUi();
   }
@@ -1830,15 +1807,23 @@ export function createStudioShell({
     getStageLayer: () => activeLayer,
     getActiveViewport: getActiveViewportInstance,
     onExternalTabSwitch,
-    setPhonePipOpen,
+    resetForProject,
+    showDefaultLayer: () => setStageLayer(defaultLayerFor(activeStage)),
+    startNewProject,
+    focusProjectNotes: () => { setStage(1); setup.focusNotes(); },
+    isDrafting: () => setup.isDrafting(),
+    endDraft: () => setup.endDraft(),
+    getScanBlend: () => ghostPct,
+    view: stageView,
+    setPhonePipOpen: stageView.setPipOpen,
     setProjectsDrawerOpen,
     setRigDrawerOpen,
     updateState,
     syncPinsUi,
     syncStage1Panel,
-    syncStage3ConnectorBar,
-    syncStage4ReviewPanel,
-    syncStage5ExtensionsBar,
+    syncStage2Panel,
+    syncStage3ReviewPanel,
+    syncStage4ExtensionsBar,
     syncStoppedScanCard,
     syncBudgetControls,
     applyShotBudgetValue,

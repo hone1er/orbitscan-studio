@@ -455,11 +455,15 @@ def test_flow_5_phone_pair_status_displays_and_responds_to_api(live_server: Dict
 
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
         pair_status = page.get_by_test_id("phone-pair-status")
+
+        # Live iPhone pairing lives only in Rig & Defaults -> Hardware & Rig; the top-bar iPhone chip jumps there
+        page.get_by_test_id("top-phone-chip").wait_for(state="visible", timeout=10000)
+        assert not pair_status.is_visible()
+        page.get_by_test_id("top-phone-chip").click()
         pair_status.wait_for(state="visible", timeout=10000)
+        assert page.get_by_test_id("rig-drawer-tab-hardware").get_attribute("aria-selected") == "true"
 
         # Sign in via Connections modal (opened from Rig & Defaults drawer) to activate live 1-scan pair=1 QR flow
-        page.get_by_test_id("open-rig-defaults-btn").click()
-        page.get_by_test_id("rig-drawer-tab-hardware").click()
         page.get_by_test_id("drawer-open-connections-btn").click()
         token_input = page.locator("#connApiTokenInput")
         if not token_input.is_visible():
@@ -477,6 +481,7 @@ def test_flow_5_phone_pair_status_displays_and_responds_to_api(live_server: Dict
 
         # Simulate expired/unauthorized pairing QR response -> status updates cleanly
         qr_should_fail["flag"] = True
+        page.get_by_test_id("top-phone-chip").click()
         page.locator("#btnRefreshPairCode").click()
         page.wait_for_function(
             "() => (document.querySelector('[data-testid=\"phone-pair-status\"]')?.textContent || '').includes('Sign in to enable 1-scan QR pairing')",
@@ -631,8 +636,11 @@ def test_flow_8_bench_wizard_mandatory_step0_safety_gate_and_buck_check(
     ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
     try:
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        # Rig controls live only in Rig & Defaults -> Hardware & Rig; the top-bar Rig chip jumps there
+        page.get_by_test_id("top-rig-chip").wait_for(state="visible", timeout=10000)
+        assert not page.locator("#esp32Drawer").is_visible()
+        page.get_by_test_id("top-rig-chip").click()
         page.locator("#esp32Drawer > summary").wait_for(state="visible", timeout=10000)
-        page.locator("#esp32Drawer > summary").click()
 
         open_btn = page.locator('#esp32Drawer [data-testid="open-bench-wizard-btn"]')
         open_btn.wait_for(state="visible", timeout=5000)

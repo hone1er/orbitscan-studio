@@ -177,7 +177,8 @@ import { createStudioShell } from "./studio_shell.js";
         applyViewerGridVisibility();
         (function animate() {
           requestAnimationFrame(animate);
-          VIEWPORT_BY_TAB[activeTab]?.render(); // hidden tabs are never drawn
+          // Only the viewport on the stage is drawn. Scan & Mesh can show the CAD, and AI → CAD the raw scan.
+          (studioShellRef?.getActiveViewport?.() || VIEWPORT_BY_TAB[activeTab])?.render();
         })();
       } catch (e) {
         console.warn("three.js could not load; 3D preview disabled:", e);
@@ -211,6 +212,7 @@ import { createStudioShell } from "./studio_shell.js";
     let rigCalWizardRef = null;
     let lastConnectedPhone = null;
     let lastLiveMeshSeq = 0;
+    let lastLiveMeshSid = null; // sequence numbers start again in every project
     let livePillStartedAtMs = 0;
     let activeScanPresetId = "cad_precision";
     const DEFAULT_SCAN_PRESETS = [
@@ -1066,15 +1068,15 @@ import { createStudioShell } from "./studio_shell.js";
       if (isScan || isCad) requestAnimationFrame(() => resizeStudioViewer());
     }
     document.getElementById("tabBtnScan").addEventListener("click", () => {
-      if (studioShellRef) studioShellRef.setStage(2);
+      if (studioShellRef) studioShellRef.setStage(1);
       else switchTab("scan");
     });
     document.getElementById("tabBtnCadAgent").addEventListener("click", () => {
-      if (studioShellRef) studioShellRef.setStage(3);
+      if (studioShellRef) studioShellRef.setStage(2);
       else switchTab("cad-agent");
     });
     document.getElementById("tabBtnExtensions").addEventListener("click", () => {
-      if (studioShellRef) studioShellRef.setStage(5);
+      if (studioShellRef) studioShellRef.setStage(4);
       else switchTab("extensions");
     });
 
@@ -1118,6 +1120,8 @@ import { createStudioShell } from "./studio_shell.js";
       if (perFaceInsight) { perFaceInsight.hidden = true; perFaceInsight.replaceChildren(); }
       const perFaceActions = document.getElementById("cadPerFaceActions");
       if (perFaceActions) perFaceActions.hidden = true;
+      const refineBtn = document.getElementById("btnRefineMissedAreas");
+      if (refineBtn) refineBtn.hidden = true;
       const inspectHmBtn = document.getElementById("btnInspectHeatmapFromFaces");
       if (inspectHmBtn) inspectHmBtn.hidden = true;
       const overrideQaBtn = document.getElementById("btnOverrideQaGate");
@@ -1324,12 +1328,15 @@ import { createStudioShell } from "./studio_shell.js";
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
       onHeatmapHover: (sample) => handleCadHeatmapHover(sample),
       onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
-      onMeshLoaded: () => paintFitHuds(),
+      onMeshLoaded: () => {
+        paintFitHuds();
+        applyScanBlend(); // the overlay was placed over the previous model
+      },
     });
     const VIEWPORT_BY_TAB = { "scan": scanViewport, "cad-agent": cadViewport };
 
     function resizeStudioViewer() {
-      VIEWPORT_BY_TAB[activeTab]?.resize();
+      Object.values(VIEWPORT_BY_TAB).forEach(vp => vp.resize()); // a hidden one ignores it
     }
 
     let viewerGridVisible = localStorage.getItem("orbitscan_viewer_grid_visible") !== "0";
@@ -1598,6 +1605,7 @@ import { createStudioShell } from "./studio_shell.js";
         }
         if (desc) hintEl.textContent = desc;
       }
+      if (typeof studioShellRef !== "undefined") studioShellRef?.syncStage1Panel?.();
     }
 
     function selectScanPreset(presetId, { syncRecipe = true } = {}) {
@@ -2644,6 +2652,8 @@ import { createStudioShell } from "./studio_shell.js";
       note.hidden = fresh;
       document.getElementById("liveViewCanvas").style.opacity = fresh ? "1" : "0.25";
       if (!fresh) note.textContent = phoneSupportsLiveView ? "Waiting for the camera…" : "Waiting for your iPhone to reconnect…";
+      document.getElementById("studioLiveFrame")?.classList.toggle("has-stream", fresh);
+      if (rigCalWizardRef) rigCalWizardRef.syncLive();
     }
 
     function renderLiveView() {
@@ -2654,7 +2664,16 @@ import { createStudioShell } from "./studio_shell.js";
       btn.textContent = `Live View: ${liveViewOn ? "On" : "Off"}`;
       panel.hidden = !liveViewOn;
       if (liveViewOn) renderLiveViewNote();
-      else lastLiveFrameAtMs = 0;
+      else {
+        lastLiveFrameAtMs = 0;
+        document.getElementById("studioLiveFrame")?.classList.remove("has-stream");
+        const note = document.getElementById("liveViewNote");
+        note.hidden = false;
+        note.textContent = lastPhoneConnected
+          ? (phoneSupportsLiveView ? "Live view is off." : "This iPhone app has no live view. Update it to see the camera here.")
+          : "Pair your iPhone to see its camera here.";
+        if (rigCalWizardRef) rigCalWizardRef.syncLive();
+      }
     }
     setInterval(() => { if (liveViewOn) renderLiveViewNote(); }, 1000);
 
@@ -2670,6 +2689,7 @@ import { createStudioShell } from "./studio_shell.js";
             canvas.height = bmp.height;
           }
           canvas.getContext("2d").drawImage(bmp, 0, 0);
+          if (rigCalWizardRef) rigCalWizardRef.drawLiveFrame(bmp);
           lastLiveFrameAtMs = Date.now();
           renderLiveViewNote();
         }
@@ -3089,6 +3109,7 @@ import { createStudioShell } from "./studio_shell.js";
       currentSession = s;
       pinManagerRef?.setSession(s.id);
       agentChatRef?.setSession(s.id);
+      if (s.id !== lastLiveMeshSid) { lastLiveMeshSid = s.id; lastLiveMeshSeq = 0; }
 
       document.getElementById("activeSessionTitle").textContent = s.name;
       document.getElementById("navProjectName").textContent = s.name;
@@ -3443,8 +3464,12 @@ import { createStudioShell } from "./studio_shell.js";
         if (revEl) revEl.checked = reqRev;
 
         if (switchedSession && typeof ap.notes === "string") {
-          const notesEl = document.getElementById("cadNotes");
-          if (notesEl) notesEl.value = ap.notes;
+          setProjectNotes(ap.notes);
+        }
+        if (switchedSession) {
+          selectScanPreset(ap.scan_recipe === "fast" ? "draft_15s" : ap.scan_recipe === "ultra" ? "extreme_multi" : "cad_precision");
+          const shotsEl = document.getElementById("manualArmShotsSelect");
+          if (shotsEl && [12, 18, 24].includes(ap.manual_shots_per_ring)) shotsEl.value = String(ap.manual_shots_per_ring);
         }
 
         if (s.surface_mode === "standard" || s.surface_mode === "smooth_plastic") {
@@ -3594,7 +3619,7 @@ import { createStudioShell } from "./studio_shell.js";
         material: document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
         goal: cadContextGoal || studioDefaults.default_cad_goal,
         purpose: (document.getElementById("cadPurpose")?.value || "").trim(),
-        notes: (document.getElementById("cadNotes")?.value || "").trim(),
+        notes: projectNotesValue().trim(),
         featureFlags: Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f)),
         includeScanPhotos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
         scanPhotoCount: Number(document.getElementById("cadScanPhotoCount")?.value || studioDefaults.default_cad_scan_photo_count || 8),
@@ -3619,6 +3644,66 @@ import { createStudioShell } from "./studio_shell.js";
       syncSaveAsDefaultButton();
       if (currentSession) renderAutopilotUI(currentSession);
       if (preflightModalRef) preflightModalRef.refresh();
+      studioShellRef?.syncStage1Panel?.();
+    }
+
+    // The project's notes for the agent. "Continue Current CAD" borrows #cadNotes for one change request, so the
+    // notes are kept here meanwhile and come back when the box belongs to the project again.
+    let projectNotesText = "";
+    let cadNotesHoldProject = true;
+
+    function projectNotesValue() {
+      return cadNotesHoldProject ? (document.getElementById("cadNotes")?.value || "") : projectNotesText;
+    }
+
+    function setProjectNotes(text) {
+      projectNotesText = String(text || "");
+      const el = document.getElementById("cadNotes");
+      if (el && cadNotesHoldProject) el.value = projectNotesText;
+    }
+
+    function handCadNotesOver() {
+      const el = document.getElementById("cadNotes");
+      const holdProject = cadContinuationMode !== "continue";
+      if (!el || holdProject === cadNotesHoldProject) return;
+      if (holdProject) {
+        el.value = projectNotesText;
+      } else {
+        projectNotesText = el.value;
+        el.value = "";
+      }
+      cadNotesHoldProject = holdProject;
+    }
+
+    /** Show the notes box where it lives now: next to the change request, or in Scan & Mesh. */
+    function focusCadNotes(prefill = "") {
+      if (!cadNotesHoldProject) {
+        const el = document.getElementById("cadNotes");
+        if (prefill && !el.value.trim()) el.value = prefill;
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus();
+        return;
+      }
+      if (prefill && !projectNotesValue().includes(prefill)) {
+        setProjectNotes([projectNotesValue().trim(), prefill].filter(Boolean).join("\n"));
+        persistAutopilotSettings();
+      }
+      studioShellRef?.focusProjectNotes?.();
+    }
+
+    /** One line with what the next AI run gets: material, goal and notes. */
+    function runBriefSettings() {
+      const goal = document.querySelector('#cadGoalGroup button[aria-checked="true"]')?.textContent?.trim();
+      return [
+        document.getElementById("cadMaterial")?.value,
+        goal,
+        activeSurfaceMode === "smooth_plastic" ? "Smooth plastic" : "",
+      ].filter(Boolean);
+    }
+
+    /** Show in Agent Chat what a run was started with. Without notes there is nothing to announce. */
+    function announceRunBrief(label, { notes = projectNotesValue(), runKey = "" } = {}) {
+      return agentChatRef?.announceRunBrief({ label, runKey, notes, settings: runBriefSettings() }) || null;
     }
 
     function renderAutopilotUI(s) {
@@ -3768,6 +3853,8 @@ import { createStudioShell } from "./studio_shell.js";
               warnStripEl.hidden = true;
             }
           }
+        } else if (warnStripEl) {
+          warnStripEl.hidden = true;
         }
       }
 
@@ -3851,7 +3938,8 @@ import { createStudioShell } from "./studio_shell.js";
           scan_recipe: document.getElementById("autoScanRecipe")?.value || "high",
           recon_detail: document.getElementById("reconDetail")?.value || "full",
           material: patch.material || document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
-          notes: patch.notes !== undefined ? String(patch.notes) : (document.getElementById("cadNotes")?.value || ""),
+          notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
+          manual_shots_per_ring: Number(document.getElementById("manualArmShotsSelect")?.value) || 18,
           cad_goal: patch.cad_goal || cadContextGoal || studioDefaults.default_cad_goal,
           cad_include_scan_photos: patch.cad_include_scan_photos !== undefined
             ? Boolean(patch.cad_include_scan_photos)
@@ -3877,6 +3965,7 @@ import { createStudioShell } from "./studio_shell.js";
       if (typeof patch.name === "string" && patch.name.trim() && patch.name.trim() !== currentSession.name) {
         payload.name = patch.name.trim();
       }
+      if (typeof patch.mat_preset === "string" && patch.mat_preset) payload.mat_preset = patch.mat_preset;
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
           method: "POST",
@@ -3893,8 +3982,10 @@ import { createStudioShell } from "./studio_shell.js";
         if (updated.name) {
           document.getElementById("activeSessionTitle").textContent = updated.name;
           document.getElementById("navProjectName").textContent = updated.name;
+          if (payload.name) document.getElementById("cadPartName").value = updated.name;
         }
         renderAutopilotUI(updated);
+        syncStudioShellState();
         syncSaveAsDefaultButton();
         if (payload.auto_pipeline.enabled && !activeVisionStatus) {
           fetchActiveVisionStatus(currentSession.id);
@@ -4436,6 +4527,7 @@ import { createStudioShell } from "./studio_shell.js";
       if (recipeEl) recipeEl.style.display = manual ? "none" : "block";
       const shotsEl = document.getElementById("manualArmShotsSelect");
       if (shotsEl) shotsEl.style.display = manual ? "block" : "none";
+      studioShellRef?.syncStage1Panel?.();
     }
 
     function setRigArmMode(mode) {
@@ -5010,6 +5102,7 @@ import { createStudioShell } from "./studio_shell.js";
           const targetSid = msg.session_id || sid;
           const seq = Number(msg.seq) || 0;
           if (currentSession?.id === targetSid && seq > lastLiveMeshSeq) {
+            const opened = projectOpenCount;
             lastLiveMeshSeq = seq;
             updateViewerLivePill({
               stage: msg.stage || "hull",
@@ -5022,7 +5115,7 @@ import { createStudioShell } from "./studio_shell.js";
               .then(async (res) => {
                 if (!res.ok || seq !== lastLiveMeshSeq) return;
                 const buf = await res.arrayBuffer();
-                if (seq !== lastLiveMeshSeq) return;
+                if (seq !== lastLiveMeshSeq || opened !== projectOpenCount) return; // another project is open now
                 scanViewport.updateLiveMesh(buf, { stage: msg.stage || "hull" });
               })
               .catch(() => {});
@@ -5086,6 +5179,9 @@ import { createStudioShell } from "./studio_shell.js";
           if (currentSession?.id === sid) {
             currentSession.autopilot_state = msg.autopilot_state;
             renderAutopilotUI(currentSession);
+            if (msg.autopilot_state.stage === "cad_running") {
+              if (typeof announceRunBrief === "function") announceRunBrief("Autopilot CAD", { notes: currentSession.auto_pipeline?.notes || "", runKey: msg.autopilot_state.cad_job_id || "" });
+            }
           }
         } else if (msg.type === "autopilot_dispatched") {
           if (currentSession?.id === sid) {
@@ -5182,9 +5278,13 @@ import { createStudioShell } from "./studio_shell.js";
       autoScanRunning = false;
       clearFramesAsking = false;
       lastLiveMeshSeq = 0;
-      hideViewerLivePill();
-      scanViewport.clearLiveMesh();
-      scanViewport.clearCameraFrustums();
+      clearStudioMesh();
+      clearCadMesh();
+      if (typeof studioShellRef !== "undefined") {
+        pinManagerRef?.setSession(null, { force: true });
+        agentChatRef?.setSession(null, { force: true });
+        studioShellRef?.resetForProject();
+      }
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
       renderRigState(lastRigSnapshot, null);
@@ -5200,6 +5300,7 @@ import { createStudioShell } from "./studio_shell.js";
       // Mesh → CAD
       resetCadJobPanel();
       ["cadPartName", "cadNotes", "cadMeasurementMm"].forEach(id => { document.getElementById(id).value = ""; });
+      if (typeof setProjectNotes === "function") setProjectNotes("");
       document.getElementById("cadConfirmScale1to1").checked = false;
       document.getElementById("cadIncludeScanPhotos").checked = false; // photos are agreed to per project
       syncScanPhotoCount();
@@ -5257,6 +5358,7 @@ import { createStudioShell } from "./studio_shell.js";
           clearProjectScreen({ preserveCadContext });
           meshEditState = edits;
           renderSession(s, { switchedSession: true });
+          studioShellRef?.showDefaultLayer?.();
           if (edits?.pending) openMeshEdit();
           renderMeshEdit();
           document.getElementById("cadPartName").value = s.name;
@@ -5312,7 +5414,18 @@ import { createStudioShell } from "./studio_shell.js";
       const extra = extraPayload && typeof extraPayload === "object" ? extraPayload : {};
       const payload = { name, mat_preset: matPreset, ...extra };
       const created = await projectRequest("/api/projects/new", payload);
-      return created ? showProject(created.id) : false;
+      if (!created) return false;
+      // The old part leaves the screen now, not when the new project has finished loading. Its connection closes
+      // too, so a late frame or live mesh of the old project cannot come back.
+      const sameProject = created.id === currentSession?.id;
+      disconnectStudioWS();
+      clearProjectScreen({ preserveCadContext: sameProject && cadContextDirty });
+      if (!sameProject) currentSession = null;
+      studioShellRef?.setStage?.(1);
+      const shown = await showProject(created.id);
+      if (typeof fetchProjects === "function") void fetchProjects();
+      if (!shown && !currentSession) await openCurrentOrLatestProject();
+      return shown;
     }
 
     async function fetchProjects() {
@@ -6026,6 +6139,7 @@ import { createStudioShell } from "./studio_shell.js";
           return;
         }
         renderRigState(null, await res.json());
+        if (typeof announceRunBrief === "function") announceRunBrief("360° scan");
         if (!fromPhysicalButton) {
           showToast(
             manualMode
@@ -6197,8 +6311,8 @@ import { createStudioShell } from "./studio_shell.js";
       const apEnabled = Boolean(
         document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled
       );
-      if (apEnabled) {
-        await persistAutopilotSettings();
+      if (apEnabled || (typeof projectNotesValue === "function" && projectNotesValue().trim())) {
+        await persistAutopilotSettings(); // the scan can go straight into a CAD run, which reads the saved notes
       }
       startMotorizedAutoScan(false);
     }
@@ -6268,6 +6382,7 @@ import { createStudioShell } from "./studio_shell.js";
           return;
         }
         renderJob(await res.json());
+        if (typeof announceRunBrief === "function") announceRunBrief("3D mesh build");
         showToast("3D Reconstruction started", `Building calibrated millimeter mesh (${detail}, CPU: ${cpuMode})…`, "info");
       } catch (err) {
         showToast("Reconstruction failed to start", err.message || "Network error", "error");
@@ -10586,6 +10701,12 @@ import { createStudioShell } from "./studio_shell.js";
         status: "onboardModelDiscoveryStatus", key: "onboardAiApiKey", baseUrl: "", refresh: "btnOnboardRefreshModels",
         menu: "onboardAiModelMenu", toggle: "btnOnboardModelMenu",
       },
+      // The Stage 2 field shows the same provider and draft as the settings form
+      stage: {
+        provider: "cadAiProvider", input: "s3AiModelInput", list: "", chips: "", status: "",
+        key: "cadAiApiKey", baseUrl: "cadAiBaseUrl", refresh: "btnS3RefreshModels",
+        menu: "s3AiModelMenu", toggle: "btnS3ModelMenu",
+      },
     };
     // Keyed by provider for the saved config, or "provider::baseUrl" for unsaved drafts:
     // { items, live, cached, fetchedAt, note, warning, needsApiKey }
@@ -10856,6 +10977,7 @@ import { createStudioShell } from "./studio_shell.js";
         ? `Fetching models from ${providerSourceName(provId)}…`
         : describeModelDiscovery(provId, modelEntryFor(provId, cacheKey), apiKey));
       if (modelMenuState[surface]?.open) renderModelMenu(surface);
+      if (surface === "cad" && modelMenuState.stage?.open) renderModelMenu("stage");
     }
 
     /** Ask the server for this picker's live model list without blocking the form. */
@@ -10897,7 +11019,7 @@ import { createStudioShell } from "./studio_shell.js";
     // MODEL COMBOBOX: the full list on open (a native <datalist> hides everything
     // that doesn't match what is already typed), filtering as you type
     // -----------------------------------------------------------------------
-    const modelMenuState = { cad: { open: false, filter: "", active: -1, items: [] }, onboard: { open: false, filter: "", active: -1, items: [] } };
+    const modelMenuState = { cad: { open: false, filter: "", active: -1, items: [] }, onboard: { open: false, filter: "", active: -1, items: [] }, stage: { open: false, filter: "", active: -1, items: [] } };
 
     function modelMenuEls(surface) {
       const s = MODEL_SURFACES[surface];
@@ -11023,8 +11145,9 @@ import { createStudioShell } from "./studio_shell.js";
       const { input } = modelMenuEls(surface);
       cadConnectorFormDirty = true;
       if (input) input.value = id;
+      if (surface === "stage") document.getElementById("cadAiModel").value = id;
       closeModelMenu(surface);
-      markActiveModelChip(surface);
+      markActiveModelChip(surface === "stage" ? "cad" : surface);
     }
 
     function handleModelMenuKey(surface, e) {
@@ -12236,6 +12359,7 @@ import { createStudioShell } from "./studio_shell.js";
       document.getElementById(id)?.addEventListener("input", () => { cadConnectorFormDirty = true; });
     });
     initModelCombobox("cad");
+    initModelCombobox("stage");
     ["input", "change"].forEach(type => {
       document.getElementById("cadAiModel")?.addEventListener(type, () => markActiveModelChip("cad"));
       document.getElementById("cadAiApiKey")?.addEventListener(type, noteKeyOrigin);
@@ -12671,6 +12795,10 @@ import { createStudioShell } from "./studio_shell.js";
       }
       const drawer = document.getElementById("cadContextDrawer");
       if (drawer) drawer.open = true;
+      if (typeof cadNotesHoldProject !== "undefined" && cadNotesHoldProject) {
+        focusCadNotes(guidance?.prefill_note || "");
+        return;
+      }
       const notesEl = document.getElementById("cadNotes");
       if (notesEl) {
         if (!notesEl.value.trim() && guidance?.prefill_note) {
@@ -13293,7 +13421,8 @@ import { createStudioShell } from "./studio_shell.js";
         }
         const connDrawer = document.getElementById("cadConnectorsDrawer");
         if (connDrawer && !connDrawer.dataset.userToggled) {
-          connDrawer.open = !data.configured;
+          // The unified studio shows a "Set up" button instead of opening the whole form by itself
+          connDrawer.open = !data.configured && !document.body?.dataset?.studioStage;
         }
 
         syncCadProviderFields(true);
@@ -13313,9 +13442,11 @@ import { createStudioShell } from "./studio_shell.js";
           refreshModelSurface("onboard");
         }
         // Show this project's running job, or its newest one
-        if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {
-          const liveJob = data.recent_jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
-          const targetJob = liveJob || data.recent_jobs[0];
+        const ownJobs = (Array.isArray(data.recent_jobs) ? data.recent_jobs : [])
+          .filter(j => currentSession?.id && j.scan_id === currentSession.id);
+        if (!activeCadJobId && ownJobs.length) {
+          const liveJob = ownJobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
+          const targetJob = liveJob || ownJobs[0];
           if (targetJob && targetJob.id) selectCadAgentJob(targetJob.id);
         }
         if (typeof syncCadContinuationBar === "function") syncCadContinuationBar();
@@ -13584,7 +13715,7 @@ import { createStudioShell } from "./studio_shell.js";
         circular_features: holes,
         printability_grade: qa.grade || (qa.watertight ? "pass" : "warn"),
       }, null, 2);
-      showToast("Scan inspection complete", "Size, holes, printability and the 4-view preview are in the Pipeline Progress panel.", "ok");
+      showToast("Scan inspection complete", "Size, holes, printability and the 4-view preview are in the Agent Work panel.", "ok");
     }));
 
     let cadContextGoal = "exact_replica";
@@ -13831,6 +13962,10 @@ import { createStudioShell } from "./studio_shell.js";
       }
       const drawer = document.getElementById("cadContextDrawer");
       if (drawer) drawer.open = true;
+      if (typeof cadNotesHoldProject !== "undefined" && cadNotesHoldProject) {
+        focusCadNotes(promptText);
+        return;
+      }
       const notesEl = document.getElementById("cadNotes");
       if (notesEl) {
         const cur = notesEl.value.trim();
@@ -13898,6 +14033,7 @@ import { createStudioShell } from "./studio_shell.js";
         if (legend) legend.textContent = "";
         if (insight) { insight.hidden = true; insight.replaceChildren(); }
         if (actions) actions.hidden = true;
+        if (refineBtn) refineBtn.hidden = true;
         if (inspectHmBtn) { inspectHmBtn.hidden = true; inspectHmBtn.onclick = null; }
         if (overrideQaBtn) { overrideQaBtn.hidden = true; overrideQaBtn.onclick = null; }
         return;
@@ -14211,6 +14347,7 @@ import { createStudioShell } from "./studio_shell.js";
         if (runBtn && !runBtn.disabled) runBtn.textContent = "✨ AI Mesh → CAD";
         if (notesLabel) notesLabel.textContent = CAD_DEFAULT_NOTES_LABEL;
         if (notesEl) notesEl.placeholder = CAD_DEFAULT_NOTES_PLACEHOLDER;
+        if (typeof handCadNotesOver === "function") handCadNotesOver();
         clearCadContinueError();
         return null;
       }
@@ -14253,6 +14390,7 @@ import { createStudioShell } from "./studio_shell.js";
       if (notesEl) {
         notesEl.placeholder = isContinue ? CAD_CONTINUE_NOTES_PLACEHOLDER : CAD_DEFAULT_NOTES_PLACEHOLDER;
       }
+      if (typeof handCadNotesOver === "function") handCadNotesOver();
       return target;
     }
 
@@ -14371,6 +14509,7 @@ import { createStudioShell } from "./studio_shell.js";
           return;
         }
         const out = await res.json();
+        if (typeof announceRunBrief === "function") announceRunBrief("CAD refinement", { notes: instructions, runKey: `${continueTarget.jobId}:${out.revision || ""}` });
         if (notesEl) notesEl.value = "";
         if (out.job) renderCadJobDetail(out.job);
         await fetchCadAgentStatus();
@@ -14393,7 +14532,7 @@ import { createStudioShell } from "./studio_shell.js";
         scan_id: sid,
         part_name: document.getElementById("cadPartName").value.trim() || undefined,
         material: document.getElementById("cadMaterial").value || "PETG",
-        notes: document.getElementById("cadNotes").value.trim() || undefined,
+        notes: (typeof projectNotesValue === "function" ? projectNotesValue() : document.getElementById("cadNotes").value).trim() || undefined,
         real_measurement_mm: measRaw ? Number(measRaw) : undefined,
         scale_confirmed: confirmScale || Boolean(measRaw),
         output_scale: runScaleFactor,
@@ -14422,6 +14561,7 @@ import { createStudioShell } from "./studio_shell.js";
       const out = await res.json();
       if (out.job) renderCadJobDetail(out.job);
       const jid = out.job_id || out.job?.id;
+      if (typeof announceRunBrief === "function") announceRunBrief("AI Mesh → CAD", { runKey: jid || "" });
       await fetchCadAgentStatus();
       if (jid) await selectCadAgentJob(jid);
       if (typeof setTimeout === "function") setTimeout(() => syncCadContinuationBar(), 0);
@@ -15384,6 +15524,7 @@ import { createStudioShell } from "./studio_shell.js";
         strip.hidden = true;
         const fixChip = document.getElementById("cadHeatmapFixChip");
         if (fixChip) fixChip.hidden = true;
+        applyScanBlend();
         return;
       }
       if (!cadHeatmapMeta?.available || !currentSession?.id) {
@@ -15393,8 +15534,8 @@ import { createStudioShell } from "./studio_shell.js";
       try {
         if (!cadHeatmapDataCache || cadHeatmapDataCache.meshHash !== cadHeatmapMeta.mesh_hash) {
           const [gRes, vRes] = await Promise.all([
-            fetch(cadHeatmapMeta.mesh_url),
-            fetch(cadHeatmapMeta.deviations_url),
+            projectFetch(cadHeatmapMeta.mesh_url),
+            projectFetch(cadHeatmapMeta.deviations_url),
           ]);
           if (!gRes.ok || !vRes.ok) throw new Error("Failed to load binary deviation mesh");
           const geomHash = gRes.headers.get("X-OrbitScan-Mesh-Hash") || "";
@@ -15444,9 +15585,32 @@ import { createStudioShell } from "./studio_shell.js";
         strip.hidden = false;
         syncHeatmapTolLabels(cadHeatmapTolMm);
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         showToast("Could not load deviation heatmap", String(err?.message || err), "error");
         toggleCadHeatmap(false);
       }
+    }
+
+    function scanBlendPlan(pct) {
+      return resolveHeatmapGhostOverlay(currentCadModel(currentSession), scanModel(currentSession)?.url, pct / 100);
+    }
+
+    /** Lay the raw scan over the rebuilt CAD. On the heatmap this is the overlay the heatmap already has. */
+    function applyScanBlend(pct = studioShellRef?.getScanBlend?.() ?? 0) {
+      if (cadViewport.isHeatmapActive()) {
+        const slider = document.getElementById("cadScanOpacitySlider");
+        if (slider && arguments.length) {
+          slider.value = String(pct);
+          slider.dispatchEvent(new Event("input"));
+        }
+        return;
+      }
+      if (cadViewport.hasScanGhost()) {
+        cadViewport.setScanGhostOpacity(pct / 100);
+        return;
+      }
+      const plan = pct > 0 && currentSession && viewerModelMode !== "scan" ? scanBlendPlan(pct) : null;
+      if (plan?.enabled) cadViewport.setScanGhost(plan.url, { opacity: plan.opacity, preTransform: plan.preTransform });
     }
 
     document.getElementById("btnCadHeatmapToggle")?.addEventListener("click", () => toggleCadHeatmap());
@@ -15803,12 +15967,42 @@ import { createStudioShell } from "./studio_shell.js";
     });
 
     // Wave 1 AutoRig Kinematic Calibration Wizard Modal
+    let wizardStartedLiveView = false;
     const rigCalWizard = createRigCalWizardController({
       modalEl: document.getElementById("rigCalWizardModal"),
       openModalFn: openModal,
       closeModalFn: closeModal,
       fetchFn: (...args) => fetch(...args),
       showToast,
+      getLiveState: () => ({
+        streaming: liveViewOn && Date.now() - lastLiveFrameAtMs < 3000,
+        phoneConnected: lastPhoneConnected,
+        liveViewSupported: phoneSupportsLiveView,
+        torchAvailable: remoteTorchAvailable,
+        torchOn: remoteTorchOn,
+        focusSupported: remoteFocusSupported,
+        focusBusy: remoteFocusBusy,
+        focusLocked: remoteFocusLocked,
+      }),
+      onTorch: () => document.getElementById("btnRemoteTorch").click(),
+      onFocusPlatter: () => requestPlatterFocus(),
+      onConnectPhone: () => {
+        rigCalWizard.close();
+        studioShellRef?.setRigDrawerOpen(true, "hardware");
+      },
+      onOpen: () => {
+        // Borrow the live view for the wizard, and hand it back the way it was
+        if (liveViewOn || !phoneSupportsLiveView || studioWs?.readyState !== WebSocket.OPEN) return;
+        wizardStartedLiveView = true;
+        studioWs.send(JSON.stringify({ type: "set_live_view", enabled: true }));
+      },
+      onClose: () => {
+        if (!wizardStartedLiveView) return;
+        wizardStartedLiveView = false;
+        if (studioWs?.readyState === WebSocket.OPEN && !studioShellRef?.view.isPipOpen()) {
+          studioWs.send(JSON.stringify({ type: "set_live_view", enabled: false }));
+        }
+      },
       onSaved: (cal) => {
         if (cal) {
           lastRigCalibration = cal;
@@ -15934,6 +16128,7 @@ import { createStudioShell } from "./studio_shell.js";
         const ok = await createProject(brief.projectName, brief.matPreset, {
           surface_mode: brief.surfaceMode,
           capture_profile: brief.captureProfile,
+          notes: String(brief.notes || "").trim(),
           auto_pipeline: autoPipeline,
         });
         if (!ok) return false;
@@ -16023,7 +16218,7 @@ import { createStudioShell } from "./studio_shell.js";
     });
 
     // =========================================================================
-    // Unified 5-Stage Agentic Studio Shell + 3D Surface Pins + Dedicated Agent Chat
+    // Unified 4-Stage Agentic Studio Shell + 3D Surface Pins + Dedicated Agent Chat
     // =========================================================================
     async function submitSurfacePinsRevision(extraNotes = "", btnEl = null) {
       const payload = pinManagerRef ? pinManagerRef.buildRevisionPayload(extraNotes) : { instructions: extraNotes, pins: [] };
@@ -16034,12 +16229,10 @@ import { createStudioShell } from "./studio_shell.js";
       }
       const targetJob = activeCadJobObj || lastDisplayedCadJob;
       if (!targetJob?.id) {
-        const notesEl = document.getElementById("cadNotes");
-        if (notesEl) {
-          notesEl.value = notesEl.value.trim() ? `${notesEl.value.trim()}\n\n${instructions}` : instructions;
-        }
-        studioShellRef?.setStage?.(3);
-        showToast("Pin notes added to CAD Brief", "Click ✨ AI Mesh → CAD to build with your pinned callouts.", "ok");
+        setProjectNotes([projectNotesValue().trim(), instructions].filter(Boolean).join("\n\n"));
+        persistAutopilotSettings();
+        studioShellRef?.setStage?.(2);
+        showToast("Pin notes added to the run brief", "Click ✨ AI Mesh → CAD to build with your pinned callouts.", "ok");
         return true;
       }
       const run = async () => {
@@ -16154,7 +16347,7 @@ import { createStudioShell } from "./studio_shell.js";
       getContext: () => ({
         cadJob: activeCadJobObj || lastDisplayedCadJob,
         pipelineRun: lastPipelineRunObj,
-        activeStage: studioShellRef?.getStage?.() || 2,
+        activeStage: studioShellRef?.getStage?.() || 1,
         hasScanMesh: Boolean(currentSession?.metrology || scanViewport?.hasMesh?.()),
         meshEditOpen: Boolean(meshEditOpen),
         projectName: currentSession?.name || "",
@@ -16207,26 +16400,24 @@ import { createStudioShell } from "./studio_shell.js";
           return;
         }
         if (route.kind === "mesh_edit") {
-          const aiInp = document.getElementById("meshEditAiInput");
-          const aiBtn = document.getElementById("btnMeshEditAi");
-          if (aiInp && aiBtn) {
+          const aiInp = document.getElementById("meshEditText");
+          const aiForm = document.getElementById("meshEditTextForm");
+          if (aiInp && aiForm && text) {
             aiInp.value = text;
-            aiBtn.click();
+            aiForm.requestSubmit();
             agentChatRef?.addMessage({ role: "assistant", sender: "Mesh Edit AI", text: "Applying direct mesh edit preview on the 3D stage…" });
             return;
           }
         }
         // Default: attach cleanly to CAD brief notes
-        const notesEl = document.getElementById("cadNotes");
-        if (notesEl) {
-          notesEl.value = notesEl.value.trim() ? `${notesEl.value.trim()}\n${instructions || text}` : (instructions || text);
-        }
+        setProjectNotes([projectNotesValue().trim(), instructions || text].filter(Boolean).join("\n"));
+        persistAutopilotSettings();
         agentChatRef?.addMessage({
           role: "assistant",
           sender: "CAD Agent",
           text: route.kind === "extensions_note"
-            ? "Context noted. Select an extension or pipeline in Stage 5 to run, or open a paused gate to approve/reject."
-            : "Added to your CAD brief. Switch to Stage 3 (AI → CAD) and click ✨ AI Mesh → CAD when ready.",
+            ? "Context noted. Select an extension or pipeline in Stage 4 to run, or open a paused gate to approve/reject."
+            : "Added to your run brief. Open AI → CAD and click ✨ AI Mesh → CAD when ready.",
         });
       },
     });
@@ -16276,21 +16467,6 @@ import { createStudioShell } from "./studio_shell.js";
           renderCadAdapters();
           syncStudioShellState();
         },
-        switchModelAndRetry: async (prov, model) => {
-          const body = {};
-          if (prov) body.ai_provider = prov;
-          if (model) body.model = model;
-          if (Object.keys(body).length) {
-            await fetch("/api/cad-agent/config", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(body),
-            });
-            await fetchCadAgentStatus(true);
-          }
-          studioShellRef?.setStage?.(3);
-          showToast("Model updated", `Active model: ${prov || ""} ${model || ""}`.trim(), "ok");
-        },
         selectExtension: (extId) => selectExtension(extId, true),
         refreshProjects: () => fetchProjects(),
         openProject: (id) => openProject(id),
@@ -16304,24 +16480,38 @@ import { createStudioShell } from "./studio_shell.js";
         },
         deleteProject: (p) => deleteProjects([p], `Delete "${p.name}" with all its photos, 3D models and CAD files? This cannot be undone.`),
         saveCurrentAsDefaults: () => document.getElementById("btnSaveCadAsDefault")?.click(),
-        createProjectFromStage1: async ({ name, matPreset, surfaceMode, filament, goal, autopilotEnabled }) => {
-          const ok = await createProject(name, matPreset, {
-            surface_mode: surfaceMode,
+        createProjectFromStage1: async (v) => {
+          const ok = await createProject(v.name, v.matPreset, {
+            surface_mode: v.surfaceMode,
+            notes: v.notes,
             auto_pipeline: {
-              enabled: Boolean(autopilotEnabled),
-              material: filament,
-              cad_goal: goal,
-              auto_cad: true,
-              clean_mesh: true,
+              enabled: v.autopilot.enabled,
+              ai_nbv_infill: v.autopilot.infill,
+              clean_mesh: v.autopilot.clean,
+              auto_cad: v.autopilot.cad,
+              material: v.filament,
+              cad_goal: v.goal,
+              scan_recipe: v.scanRecipe,
+              ...(v.manualShots ? { manual_shots_per_ring: Number(v.manualShots) } : {}),
             },
           });
-          if (ok) {
-            const matEl = document.getElementById("cadMaterial");
-            if (matEl) matEl.value = filament;
-            document.querySelector(`#cadGoalGroup button[data-goal="${goal}"]`)?.click();
-          }
+          if (ok && v.dualPass) selectScanPreset("dual_flip");
           return ok;
         },
+        saveProjectSetup: (patch) => persistAutopilotSettings(patch),
+        isManualArm: () => isManualArmMode(),
+        isDualPass: () => activeScanPresetId === "dual_flip",
+        setDualPass: (on) => selectScanPreset(on ? "dual_flip" : "cad_precision"),
+        getGoal: () => cadContextGoal,
+        getProjectNotes: () => projectNotesValue(),
+        setProjectNotes: (text) => setProjectNotes(text),
+        notesAreProjectNotes: () => cadNotesHoldProject,
+        getBriefSummary: () => [...runBriefSettings(), projectNotesValue().trim().replace(/\s+/g, " ") || "No notes for the agent"].join(" · "),
+        hasScanMesh: () => Boolean(currentSession && scanModel(currentSession)),
+        canBlendScan: () => Boolean(currentSession && scanBlendPlan(50).enabled),
+        setScanBlend: (pct) => applyScanBlend(pct),
+        openArtifact: (art) => openLightbox(art.url, art.label),
+        anyModalOpen: () => anyModalOpen(),
       },
     });
     studioShellRef.init();
@@ -16330,6 +16520,9 @@ import { createStudioShell } from "./studio_shell.js";
       shell: studioShellRef,
       pins: pinManagerRef,
       chat: agentChatRef,
+      scanViewport,
+      cadViewport,
+      rigCalWizard: rigCalWizardRef,
       syncState: (patch) => studioShellRef.updateState(patch),
     };
 
