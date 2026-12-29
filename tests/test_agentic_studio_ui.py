@@ -485,9 +485,14 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         assert page.locator('[data-testid="s5-ext-chips"]').is_visible()
         assert page.locator('[data-testid="s5-discuss-chat-btn"]').is_visible()
         assert page.locator("#extPipelinesPanel").is_visible()
-        ext_status_text = page.locator("#extStatusChip").inner_text()
-        assert "Extension Host Unavailable" not in ext_status_text, f"fetchExtensions failed: {ext_status_text}"
+        ext_status_text = (page.locator("#extStatusChip").text_content() or "").strip()
+        assert ext_status_text and "Extension Host Unavailable" not in ext_status_text, f"fetchExtensions failed: {ext_status_text}"
         assert page.locator("#extWorkspace").is_visible() or page.locator("#extEmptyState").is_visible()
+        # Verify redundant legacy ribbons stay hidden in unified mode while DOM nodes remain intact
+        assert not page.locator("#viewExtensions > .ext-wrap > .ext-ribbon").is_visible()
+        # Verify 3D pins suppress overlapping empty-viewport overlay
+        assert page.locator("#studioStageHost.has-surface-pins").count() == 1
+        assert not page.locator("#cadViewerEmpty").is_visible()
 
         # 7. Phone Live View PIP
         page.click('[data-testid="stage-phone-pip-btn"]')

@@ -2279,6 +2279,30 @@
     .studio-slide-drawer [hidden],
     .studio-stage-tool-btn[hidden] { display: none !important; }
 
+    /* Crisp cyan active state for all segmented controls (Stage 1 Rebuild Goal, Stage 3/4/5 toggles) */
+    .studio-app-shell .seg-group button.active,
+    .studio-app-shell .seg-group button[aria-pressed="true"],
+    .studio-app-shell .seg-group button[aria-checked="true"] {
+      background: rgba(34, 211, 238, 0.2);
+      border: 1px solid rgba(34, 211, 238, 0.58);
+      color: #cffafe;
+      font-weight: 700;
+    }
+
+    /* Hide empty-viewport text whenever 3D surface pins are present on the stage */
+    .studio-stage-host.has-surface-pins .viewer-empty-overlay {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    /* Hide redundant legacy ribbons in unified 5-stage workspace (DOM IDs stay intact) */
+    body[data-studio-stage] #coachBanner,
+    body[data-studio-stage] #viewCadAgent > .cad-wrap > .ext-ribbon,
+    body[data-studio-stage] #viewExtensions > .ext-wrap > .ext-ribbon {
+      display: none;
+    }
+
     /* Persistent Unified 3D Viewport Stage (Visible across ALL 5 Stages) */
     .studio-stage-host {
       position: relative; border-radius: 16px; overflow: hidden;
@@ -4859,6 +4883,8 @@
       <div id="s5ExtHeaderCard" class="s5-ext-header-card" data-testid="s5-ext-chips">
         <div id="s5ExtChipsRow" class="s5-ext-chips-row"></div>
         <div class="row-auto" style="gap:7px;">
+          <span id="s5ExtStatusBadge" class="badge b-muted">Checking…</span>
+          <button type="button" id="btnS5RefreshExt" class="sm ghost" title="Refresh local extensions">↻</button>
           <button type="button" id="btnS5OpenStore" class="sm ghost">+ Extension Store</button>
           <button type="button" id="btnS5DiscussChat" class="sm primary" data-testid="s5-discuss-chat-btn">💬 Discuss in Agent Chat</button>
         </div>

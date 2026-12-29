@@ -929,6 +929,21 @@ export function createStudioShell({
       frag.appendChild(hint);
     }
     row.replaceChildren(frag);
+
+    const statusBadge = $("s5ExtStatusBadge");
+    if (statusBadge) {
+      const liveCount = exts.filter((e) => e.connected).length;
+      if (liveCount > 0) {
+        statusBadge.className = "badge b-pass";
+        statusBadge.textContent = `${liveCount} Connected ✓`;
+      } else if (exts.length > 0) {
+        statusBadge.className = "badge b-warn";
+        statusBadge.textContent = `${exts.length} Local Manifests`;
+      } else {
+        statusBadge.className = "badge b-muted";
+        statusBadge.textContent = "0 Connected";
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1727,6 +1742,7 @@ export function createStudioShell({
     });
 
     // Stage 5: Extensions bindings
+    $("btnS5RefreshExt")?.addEventListener("click", () => $("btnRefreshExtensions")?.click());
     $("btnS5OpenStore")?.addEventListener("click", () => $("btnOpenExtStore")?.click());
     $("btnS5DiscussChat")?.addEventListener("click", () => {
       agentChat?.focusComposer?.();
@@ -1746,6 +1762,7 @@ export function createStudioShell({
     if (!pinManager) return;
     const count = pinManager.getPins().length;
     const pinMode = pinManager.isPinMode();
+    $("studioStageHost")?.classList.toggle("has-surface-pins", count > 0);
     const btnPin = $("btnStagePin");
     if (btnPin) {
       btnPin.setAttribute("aria-pressed", String(pinMode));
