@@ -22,6 +22,7 @@ EXPECTED_DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_next_step": "cad_agent",
     "auto_launch_next_step": False,
     "require_independent_review": True,
+    "default_mat_preset": "standard",
     "default_material": "PETG",
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
@@ -46,7 +47,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
 
     assert set(server.DEFAULT_WORKFLOW_PREFS.keys()) == set(EXPECTED_DEFAULT_WORKFLOW_PREFS.keys())
-    assert len(server.DEFAULT_WORKFLOW_PREFS) == 14
+    assert len(server.DEFAULT_WORKFLOW_PREFS) == 15
 
     with TestClient(server.app) as client:
         r_get = client.get("/api/workflow/preferences")
@@ -58,6 +59,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             "default_next_step": "pipeline:pipe_smoke",
             "auto_launch_next_step": True,
             "require_independent_review": False,
+            "default_mat_preset": "xl_450",
             "default_material": "petg-cf",
             "default_cad_goal": "functional_replacement",
             "default_cad_feature_flags": [
@@ -80,6 +82,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
         assert saved["default_next_step"] == "pipeline:pipe_smoke"
         assert saved["auto_launch_next_step"] is True
         assert saved["require_independent_review"] is False
+        assert saved["default_mat_preset"] == "xl_450"
         assert saved["default_material"] == "PETG-CF"
         assert saved["default_cad_goal"] == "functional_replacement"
         assert saved["default_cad_feature_flags"] == ["keep_vents_louvers", "flat_base_for_printing"]
@@ -118,6 +121,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             {"default_cad_include_scan_photos": "yes"},
             {"default_autopilot_enabled": 0},
             {"default_autopilot_auto_cad": "false"},
+            {"default_mat_preset": "bogus_mat"},
             {"default_autopilot_nbv_infill": None},
             {"skip_preflight_when_defaults_ready": 1},
             {"default_material": "NYLON"},
@@ -516,3 +520,64 @@ def test_autopilot_cad_dispatch_forwards_photo_count_and_cad_context(
         "critical_measurements": [],
         "part_function": "",
     }
+
+
+def test_new_project_endpoint_accepts_setup_settings_and_inherits_default_mat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(server, "WORKFLOW_PREFS_FILE", scans_dir / "_workflow_prefs.json")
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+
+    with TestClient(server.app) as client:
+        assert client.post("/api/workflow/preferences", json={"default_mat_preset": "macro"}).status_code == 200
+
+        # Omitting mat_preset inherits default_mat_preset
+        r_inh = client.post("/api/projects/new", json={"name": "Inherited Mat Part"})
+        assert r_inh.status_code == 200
+        s_inh = client.get(f"/api/sessions/{r_inh.json()['id']}").json()
+        assert s_inh["mat_preset"] == "macro"
+
+        # Explicit New Project Setup payload overrides mat_preset & seeds Autopilot/CAD brief
+        r_new = client.post(
+            "/api/projects/new",
+            json={
+                "name": "Headlamp Bracket",
+                "mat_preset": "xl_450",
+                "surface_mode": "smooth_plastic",
+                "capture_profile": "two_pass_lidar_macro",
+                "auto_pipeline": {
+                    "enabled": True,
+                    "auto_cad": True,
+                    "ai_nbv_infill": False,
+                    "material": "ASA",
+                    "cad_goal": "functional_replacement",
+                    "cad_include_scan_photos": True,
+                    "cad_scan_photo_count": 12,
+                    "cad_context": {
+                        "rebuild_goal": "functional_replacement",
+                        "feature_flags": ["symmetric_lr"],
+                        "critical_measurements": [],
+                        "part_function": "Holds 6V lamp bezel",
+                    },
+                    "preflight_confirmed_at": "2026-12-28T16:45:00Z",
+                },
+            },
+        )
+        assert r_new.status_code == 200
+        s_new = client.get(f"/api/sessions/{r_new.json()['id']}").json()
+        assert s_new["name"] == "Headlamp Bracket"
+        assert s_new["mat_preset"] == "xl_450"
+        assert s_new["surface_mode"] == "smooth_plastic"
+        assert s_new["capture_profile"] == "two_pass_lidar_macro"
+        ap = s_new["auto_pipeline"]
+        assert ap["enabled"] is True
+        assert ap["auto_cad"] is True
+        assert ap["material"] == "ASA"
+        assert ap["cad_goal"] == "functional_replacement"
+        assert ap["cad_include_scan_photos"] is True
+        assert ap["cad_scan_photo_count"] == 12
+        assert ap["cad_context"]["part_function"] == "Holds 6V lamp bezel"
+        assert ap["preflight_confirmed_at"] == "2026-12-28T16:45:00Z"

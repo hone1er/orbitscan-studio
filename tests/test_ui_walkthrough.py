@@ -4337,10 +4337,15 @@ def test_preflight_modal_and_studio_defaults_dom_css_and_wiring() -> None:
     assert "innerHTML" not in _extract_js_function(app_js, "renderAutopilotUI")
     assert "SPDX-License-Identifier: AGPL-3.0-or-later" in preflight_js
 
-    # 4. Desktop launch routes through requestStartMotorizedAutoScan; physical button stays non-blocking
+    # 4. Crucial settings open on New Project (+ New & Projects Setup Options…); Start Scan is direct 1-click
     assert "requestStartMotorizedAutoScan(" in app_js
     assert "startMotorizedAutoScan(true);" in app_js
-    assert "shouldOpenPreflightModal(" in _extract_js_function(app_js, "requestStartMotorizedAutoScan")
+    req_fn = _extract_js_function(app_js, "requestStartMotorizedAutoScan")
+    assert "preflightModalRef.open(" not in req_fn
+    assert "persistAutopilotSettings()" in req_fn
     assert "hydrateStudioDefaultsToForm(" in _extract_js_function(app_js, "clearProjectScreen")
+    assert 'id="btnProjectsNewSetup"' in html
+    assert 'id="newProjectName"' in html and 'id="btnCreateProject"' in html
+    assert 'mode: "new_project"' in app_js
 
 

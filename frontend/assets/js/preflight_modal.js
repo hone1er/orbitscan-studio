@@ -15,6 +15,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   default_next_step: "cad_agent",
   auto_launch_next_step: false,
   require_independent_review: true,
+  default_mat_preset: "standard",
   default_material: "PETG",
   default_cad_goal: "exact_replica",
   default_cad_feature_flags: Object.freeze([]),
@@ -27,6 +28,13 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   default_autopilot_nbv_infill: false,
   skip_preflight_when_defaults_ready: false,
 });
+
+const VALID_MAT_PRESETS = new Set(["standard", "xl_450", "macro"]);
+const MAT_PRESET_CHOICES = [
+  ["standard", "Standard / Handheld Mat"],
+  ["xl_450", "XL 450 mm Mat"],
+  ["macro", "Macro Mat"],
+];
 
 const VALID_MATERIAL_SET = new Set(STUDIO_MATERIALS);
 const VALID_GOAL_SET = new Set(Object.keys(CAD_GOAL_HINTS));
@@ -110,6 +118,7 @@ function normalizeNextStep(raw) {
  */
 export function normalizeStudioDefaults(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
+  const matPreset = String(src.default_mat_preset || "").trim();
   const material = String(src.default_material || "").trim();
   const goal = String(src.default_cad_goal || "").trim();
   const surfaceMode = String(src.default_surface_mode || "").trim();
@@ -122,6 +131,9 @@ export function normalizeStudioDefaults(raw) {
       src.require_independent_review === undefined
         ? DEFAULT_STUDIO_PREFS.require_independent_review
         : Boolean(src.require_independent_review),
+    default_mat_preset: VALID_MAT_PRESETS.has(matPreset)
+      ? matPreset
+      : DEFAULT_STUDIO_PREFS.default_mat_preset,
     default_material: VALID_MATERIAL_SET.has(material)
       ? material
       : DEFAULT_STUDIO_PREFS.default_material,
@@ -153,6 +165,13 @@ export function normalizeStudioDefaults(raw) {
 export function differsFromStudioDefaults(current = {}, defaults = DEFAULT_STUDIO_PREFS) {
   const cur = current && typeof current === "object" ? current : {};
   const d = normalizeStudioDefaults(defaults);
+
+  if (cur.matPreset !== undefined) {
+    const mp = VALID_MAT_PRESETS.has(String(cur.matPreset))
+      ? String(cur.matPreset)
+      : DEFAULT_STUDIO_PREFS.default_mat_preset;
+    if (mp !== d.default_mat_preset) return true;
+  }
 
   if (cur.material !== undefined) {
     const mat = VALID_MATERIAL_SET.has(String(cur.material))
@@ -436,6 +455,7 @@ export function createPreflightModalController({
   getState = () => ({}),
   onSaveDefaults = null,
   onPersistProject = null,
+  onCreateProject = null,
   onLaunchScan = null,
   onArmRig = null,
   onOpenSettings = null,
@@ -455,14 +475,17 @@ export function createPreflightModalController({
     return raw && typeof raw === "object" ? raw : {};
   }
 
-  function buildDraftFromState(live, mode) {
+  function buildDraftFromState(live, mode, initialProjectName = null) {
     const defs = normalizeStudioDefaults(live.studioDefaults);
-    const useDefsDirectly = mode === "studio_defaults";
+    const useDefsDirectly = mode === "studio_defaults" || mode === "new_project";
     const printers = Array.isArray(live.printers) ? live.printers : [];
     const activePrinterId = String(live.activePrinterId || printers[0]?.id || "");
     const activePrinter = printers.find((p) => p && p.id === activePrinterId) || null;
     const printerName = String(live.printerName || activePrinter?.name || "");
 
+    const matPreset = useDefsDirectly
+      ? defs.default_mat_preset
+      : (VALID_MAT_PRESETS.has(String(live.matPreset || "")) ? String(live.matPreset) : defs.default_mat_preset);
     const goal = useDefsDirectly
       ? defs.default_cad_goal
       : (VALID_GOAL_SET.has(String(live.goal || "")) ? String(live.goal) : defs.default_cad_goal);
@@ -487,23 +510,38 @@ export function createPreflightModalController({
     const featureFlags = useDefsDirectly
       ? [...defs.default_cad_feature_flags]
       : normalizeFlagList(live.featureFlags);
+    const autopilotEnabled = useDefsDirectly
+      ? defs.default_autopilot_enabled
+      : Boolean(live.autoPipeline?.enabled);
+    const autopilotAutoCad = useDefsDirectly
+      ? defs.default_autopilot_auto_cad
+      : (live.autoPipeline?.auto_cad === undefined ? defs.default_autopilot_auto_cad : Boolean(live.autoPipeline.auto_cad));
+    const autopilotNbvInfill = useDefsDirectly
+      ? defs.default_autopilot_nbv_infill
+      : Boolean(live.autoPipeline?.ai_nbv_infill);
 
     initialSkipPreflight = defs.skip_preflight_when_defaults_ready;
 
     return {
-      projectName: String(live.projectName || ""),
+      projectName: mode === "new_project"
+        ? String(initialProjectName ?? "")
+        : String(live.projectName || ""),
+      matPreset,
       surfaceMode,
       captureProfile,
       activePrinterId,
       printerName,
       material,
       goal,
-      purpose: String(live.purpose || ""),
-      notes: String(live.notes || ""),
+      purpose: mode === "new_project" ? "" : String(live.purpose || ""),
+      notes: mode === "new_project" ? "" : String(live.notes || ""),
       featureFlags,
       includeScanPhotos,
       scanPhotoCount,
       requireReview,
+      autopilotEnabled,
+      autopilotAutoCad,
+      autopilotNbvInfill,
       saveAsDefaults: mode === "studio_defaults",
       skipPreflight: defs.skip_preflight_when_defaults_ready,
     };
@@ -512,6 +550,7 @@ export function createPreflightModalController({
   function computeDraftReadiness(live) {
     return computeAutopilotReadiness({
       ...live,
+      matPreset: draft.matPreset,
       goal: draft.goal,
       material: draft.material,
       printerName: draft.printerName,
@@ -522,11 +561,16 @@ export function createPreflightModalController({
       notes: draft.notes,
       surfaceMode: draft.surfaceMode,
       captureProfile: draft.captureProfile,
+      autoCad: draft.autopilotAutoCad,
+      aiNbvInfill: draft.autopilotNbvInfill,
     });
   }
 
   function buildDefaultsPayload() {
     return {
+      default_mat_preset: VALID_MAT_PRESETS.has(draft.matPreset)
+        ? draft.matPreset
+        : DEFAULT_STUDIO_PREFS.default_mat_preset,
       default_material: draft.material,
       default_cad_goal: draft.goal,
       default_cad_feature_flags: normalizeFlagList(draft.featureFlags),
@@ -535,6 +579,9 @@ export function createPreflightModalController({
       require_independent_review: Boolean(draft.requireReview),
       default_surface_mode: draft.surfaceMode,
       default_capture_profile: draft.captureProfile,
+      default_autopilot_enabled: Boolean(draft.autopilotEnabled),
+      default_autopilot_auto_cad: Boolean(draft.autopilotAutoCad),
+      default_autopilot_nbv_infill: Boolean(draft.autopilotNbvInfill),
       skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight),
     };
   }
@@ -542,6 +589,7 @@ export function createPreflightModalController({
   function buildProjectPayload({ confirmPreflight = false } = {}) {
     const payload = {
       projectName: draft.projectName.trim(),
+      matPreset: VALID_MAT_PRESETS.has(draft.matPreset) ? draft.matPreset : "standard",
       surfaceMode: draft.surfaceMode,
       captureProfile: draft.captureProfile,
       activePrinterId: draft.activePrinterId,
@@ -553,6 +601,9 @@ export function createPreflightModalController({
       includeScanPhotos: Boolean(draft.includeScanPhotos),
       scanPhotoCount: clampPhotoCount(draft.scanPhotoCount),
       requireReview: Boolean(draft.requireReview),
+      autopilotEnabled: Boolean(draft.autopilotEnabled),
+      autopilotAutoCad: Boolean(draft.autopilotAutoCad),
+      autopilotNbvInfill: Boolean(draft.autopilotNbvInfill),
       confirmPreflight: Boolean(confirmPreflight),
     };
     if (confirmPreflight) {
@@ -564,9 +615,11 @@ export function createPreflightModalController({
   function focusFieldInModal(focusField) {
     if (!focusField) return;
     const targetMap = {
+      partName: refs.partName,
       name: refs.partName,
+      mat: refs.matPreset,
       surface: refs.surfaceMode,
-      scale: refs.surfaceMode,
+      scale: refs.matPreset || refs.surfaceMode,
       rig: refs.btnArmRig && !refs.btnArmRig.hidden ? refs.btnArmRig : refs.rigPill,
       printer: refs.printerSelect,
       material: refs.materialSelect,
@@ -601,7 +654,7 @@ export function createPreflightModalController({
 
     // Section 1 scale status pill
     if (refs.scaleStatus) {
-      const matPreset = String(live.matPreset || "standard");
+      const matPreset = String(draft.matPreset || live.matPreset || "standard");
       const rigCal = Boolean(live.rigCalibrated);
       const confirm1to1 = Boolean(live.confirmScale1to1);
       if (matPreset !== "handheld") {
@@ -619,7 +672,30 @@ export function createPreflightModalController({
       }
     }
 
-    // Section 2 capture & rig readiness
+    // Section 2 workflow / autopilot + rig readiness
+    if (refs.autopilotEnabled) refs.autopilotEnabled.checked = Boolean(draft.autopilotEnabled);
+    if (refs.autopilotAutoCad) {
+      refs.autopilotAutoCad.checked = Boolean(draft.autopilotAutoCad);
+      refs.autopilotAutoCad.disabled = !draft.autopilotEnabled && currentMode === "new_project";
+    }
+    if (refs.autopilotNbv) {
+      refs.autopilotNbv.checked = Boolean(draft.autopilotNbvInfill);
+      refs.autopilotNbv.disabled = !draft.autopilotEnabled && currentMode === "new_project";
+    }
+    if (refs.autopilotRigNote) {
+      const needsNote = draft.autopilotEnabled && (draft.autopilotAutoCad || draft.autopilotNbvInfill);
+      if (needsNote && !live.avEnabled) {
+        refs.autopilotRigNote.hidden = false;
+        refs.autopilotRigNote.textContent = "Note: AI Rig Control is off in CAD Settings — enable it later if you want AI close-ups or NBV infill.";
+      } else if (needsNote && !live.avArmed) {
+        refs.autopilotRigNote.hidden = false;
+        refs.autopilotRigNote.textContent = "Tip: You can arm AI Rig Control on the Scan tab before starting if you want AI close-ups or NBV infill.";
+      } else {
+        refs.autopilotRigNote.hidden = true;
+        refs.autopilotRigNote.textContent = "";
+      }
+    }
+
     if (refs.presetSummary) {
       refs.presetSummary.textContent =
         String(live.presetSummary || "").trim() || "4-ring calibrated CAD capture";
@@ -639,7 +715,7 @@ export function createPreflightModalController({
       }
     }
     if (refs.btnArmRig) {
-      refs.btnArmRig.hidden = Boolean(live.avArmed);
+      refs.btnArmRig.hidden = Boolean(live.avArmed) || currentMode === "new_project" || currentMode === "studio_defaults";
       refs.btnArmRig.disabled = busy;
       refs.btnArmRig.textContent = "Arm AI Rig Control";
     }
@@ -710,15 +786,47 @@ export function createPreflightModalController({
       }
     }
 
-    // Launch button state
+    // Footer action buttons per mode
+    if (refs.btnCreateProject) {
+      refs.btnCreateProject.hidden = currentMode !== "new_project";
+      refs.btnCreateProject.disabled = busy;
+    }
     if (refs.btnLaunch) {
-      refs.btnLaunch.hidden = currentMode === "studio_defaults";
+      refs.btnLaunch.hidden = currentMode !== "launch";
       refs.btnLaunch.disabled = busy || readiness.blockingCount > 0;
     }
     if (refs.btnSaveOnly) {
+      refs.btnSaveOnly.hidden = currentMode === "new_project";
       refs.btnSaveOnly.disabled = busy;
       refs.btnSaveOnly.textContent =
-        currentMode === "studio_defaults" ? "Save Studio Defaults" : "Save Only";
+        currentMode === "studio_defaults"
+          ? "Save Studio Defaults"
+          : (currentMode === "edit_brief" ? "Save Changes" : "Save Only");
+    }
+  }
+
+  async function handleCreateProject() {
+    if (busy || !draft) return;
+    busy = true;
+    syncDynamicSections();
+    try {
+      const projectPayload = buildProjectPayload({ confirmPreflight: true });
+      if (draft.saveAsDefaults && typeof onSaveDefaults === "function") {
+        await onSaveDefaults(buildDefaultsPayload());
+      } else if (
+        draft.skipPreflight !== initialSkipPreflight &&
+        typeof onSaveDefaults === "function"
+      ) {
+        await onSaveDefaults({ skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight) });
+      }
+      if (typeof onCreateProject === "function") {
+        const created = await onCreateProject(projectPayload);
+        if (created === false) return;
+      }
+      close();
+    } finally {
+      busy = false;
+      if (openState) syncDynamicSections();
     }
   }
 
@@ -799,7 +907,7 @@ export function createPreflightModalController({
       "preflight-title",
       currentMode === "studio_defaults"
         ? "Studio Defaults"
-        : "Pre-Flight Check — Scan → Mesh → CAD"
+        : (currentMode === "new_project" ? "New Project Setup" : "Pre-Flight Check — Scan → Mesh → CAD")
     );
     titleEl.id = "preflightTitle";
 
@@ -817,7 +925,9 @@ export function createPreflightModalController({
       "preflight-subtitle",
       currentMode === "studio_defaults"
         ? "Applied automatically to new projects and pre-flight checks"
-        : `Project: ${draft.projectName || "Untitled Project"}`
+        : (currentMode === "new_project"
+            ? "Choose crucial scan & CAD settings for this part (pre-filled from your Studio Defaults)."
+            : `Project: ${draft.projectName || "Untitled Project"}`)
     );
     subtitleEl.id = "pfProjectSubtitle";
     refs.subtitleEl = subtitleEl;
@@ -836,9 +946,9 @@ export function createPreflightModalController({
     // --- Scrollable Body ---
     const body = makeNode(d, "div", "preflight-body");
 
-    // Section 1 — Part & Surface
+    // Section 1 — Part, Mat & Surface
     const sec1 = makeNode(d, "section", "panel-sub preflight-section");
-    sec1.appendChild(makeNode(d, "div", "section-kicker", "1. Part & Surface"));
+    sec1.appendChild(makeNode(d, "div", "section-kicker", "1. Part, Mat & Surface"));
 
     const sec1Grid = makeNode(d, "div", "field-grid-2");
 
@@ -852,13 +962,32 @@ export function createPreflightModalController({
     partNameInput.value = draft.projectName;
     partNameInput.addEventListener("input", () => {
       draft.projectName = partNameInput.value;
-      if (refs.subtitleEl && currentMode !== "studio_defaults") {
+      if (refs.subtitleEl && currentMode !== "studio_defaults" && currentMode !== "new_project") {
         refs.subtitleEl.textContent = `Project: ${draft.projectName.trim() || "Untitled Project"}`;
       }
     });
     refs.partName = partNameInput;
     nameField.appendChild(nameLbl);
     nameField.appendChild(partNameInput);
+
+    const matPresetField = makeNode(d, "div", "field");
+    const matPresetLbl = makeNode(d, "label", "", "Calibration Mat");
+    matPresetLbl.setAttribute("for", "pfMatPreset");
+    const matPresetSelect = makeNode(d, "select", "pf-select");
+    matPresetSelect.id = "pfMatPreset";
+    MAT_PRESET_CHOICES.forEach(([val, lbl]) => {
+      const opt = makeNode(d, "option", "", lbl);
+      opt.value = val;
+      matPresetSelect.appendChild(opt);
+    });
+    matPresetSelect.value = draft.matPreset;
+    matPresetSelect.addEventListener("change", () => {
+      draft.matPreset = VALID_MAT_PRESETS.has(matPresetSelect.value) ? matPresetSelect.value : "standard";
+      syncDynamicSections();
+    });
+    refs.matPreset = matPresetSelect;
+    matPresetField.appendChild(matPresetLbl);
+    matPresetField.appendChild(matPresetSelect);
 
     const surfField = makeNode(d, "div", "field");
     const surfLbl = makeNode(d, "label", "", "Surface Finish");
@@ -884,43 +1013,101 @@ export function createPreflightModalController({
     sec1Grid.appendChild(surfField);
     sec1.appendChild(sec1Grid);
 
-    const scaleRow = makeNode(d, "div", "row-auto preflight-inline-row");
-    scaleRow.appendChild(makeNode(d, "span", "preflight-muted-label", "Scale Status:"));
+    const matRow = makeNode(d, "div", "field-grid-2");
+    matRow.appendChild(matPresetField);
+    const scaleCol = makeNode(d, "div", "field");
+    scaleCol.appendChild(makeNode(d, "label", "", "Scale Status"));
     const scalePill = makeNode(d, "span", "badge b-pass", "ArUco Mat ✓");
     scalePill.id = "pfScaleStatus";
     refs.scaleStatus = scalePill;
-    scaleRow.appendChild(scalePill);
-    sec1.appendChild(scaleRow);
+    scaleCol.appendChild(scalePill);
+    matRow.appendChild(scaleCol);
+    sec1.appendChild(matRow);
     body.appendChild(sec1);
 
-    // Section 2 — Capture & Rig Readiness
+    // Section 2 — Workflow & Autopilot / Rig Readiness
     const sec2 = makeNode(d, "section", "panel-sub preflight-section");
-    sec2.appendChild(makeNode(d, "div", "section-kicker", "2. Capture & Rig Readiness"));
-    const sec2Row = makeNode(d, "div", "preflight-between-row");
-    const presetSum = makeNode(d, "span", "preflight-preset-text", "");
-    presetSum.id = "pfPresetSummary";
-    refs.presetSummary = presetSum;
+    if (currentMode === "new_project" || currentMode === "studio_defaults") {
+      sec2.appendChild(makeNode(d, "div", "section-kicker", "2. Workflow & Autopilot"));
+      const apChecks = makeNode(d, "div", "preflight-toggle-row");
 
-    const rigActions = makeNode(d, "div", "row-auto");
-    const rigPill = makeNode(d, "span", "badge b-warn", "AI Rig Unarmed");
-    rigPill.id = "pfRigStatusPill";
-    refs.rigPill = rigPill;
-    const armBtn = makeNode(d, "button", "sm emerald", "Arm AI Rig Control");
-    armBtn.type = "button";
-    armBtn.id = "pfBtnArmRig";
-    armBtn.addEventListener("click", async () => {
-      if (typeof onArmRig === "function") {
-        await onArmRig(armBtn);
+      const apEnLbl = makeNode(d, "label", "check-pill preflight-check-pill");
+      const chkApEn = makeNode(d, "input");
+      chkApEn.type = "checkbox";
+      chkApEn.id = "pfAutopilotEnabled";
+      chkApEn.checked = Boolean(draft.autopilotEnabled);
+      chkApEn.addEventListener("change", () => {
+        draft.autopilotEnabled = Boolean(chkApEn.checked);
         syncDynamicSections();
-      }
-    });
-    refs.btnArmRig = armBtn;
-    rigActions.appendChild(rigPill);
-    rigActions.appendChild(armBtn);
+      });
+      refs.autopilotEnabled = chkApEn;
+      apEnLbl.appendChild(chkApEn);
+      apEnLbl.appendChild(makeNode(d, "span", "", "Zero-Touch Autopilot (Scan → Mesh → CAD)"));
 
-    sec2Row.appendChild(presetSum);
-    sec2Row.appendChild(rigActions);
-    sec2.appendChild(sec2Row);
+      const apCadLbl = makeNode(d, "label", "check-pill preflight-check-pill");
+      const chkApCad = makeNode(d, "input");
+      chkApCad.type = "checkbox";
+      chkApCad.id = "pfAutopilotAutoCad";
+      chkApCad.checked = Boolean(draft.autopilotAutoCad);
+      chkApCad.addEventListener("change", () => {
+        draft.autopilotAutoCad = Boolean(chkApCad.checked);
+        syncDynamicSections();
+      });
+      refs.autopilotAutoCad = chkApCad;
+      apCadLbl.appendChild(chkApCad);
+      apCadLbl.appendChild(makeNode(d, "span", "", "Auto-run AI Mesh → CAD after scan"));
+
+      const apNbvLbl = makeNode(d, "label", "check-pill preflight-check-pill");
+      const chkApNbv = makeNode(d, "input");
+      chkApNbv.type = "checkbox";
+      chkApNbv.id = "pfAutopilotNbv";
+      chkApNbv.checked = Boolean(draft.autopilotNbvInfill);
+      chkApNbv.addEventListener("change", () => {
+        draft.autopilotNbvInfill = Boolean(chkApNbv.checked);
+        syncDynamicSections();
+      });
+      refs.autopilotNbv = chkApNbv;
+      apNbvLbl.appendChild(chkApNbv);
+      apNbvLbl.appendChild(makeNode(d, "span", "", "AI Active Vision NBV mesh infill"));
+
+      apChecks.appendChild(apEnLbl);
+      apChecks.appendChild(apCadLbl);
+      apChecks.appendChild(apNbvLbl);
+      sec2.appendChild(apChecks);
+
+      const apRigNote = makeNode(d, "div", "preflight-hint", "");
+      apRigNote.id = "pfAutopilotRigNote";
+      apRigNote.hidden = true;
+      refs.autopilotRigNote = apRigNote;
+      sec2.appendChild(apRigNote);
+    } else {
+      sec2.appendChild(makeNode(d, "div", "section-kicker", "2. Capture & Rig Readiness"));
+      const sec2Row = makeNode(d, "div", "preflight-between-row");
+      const presetSum = makeNode(d, "span", "preflight-preset-text", "");
+      presetSum.id = "pfPresetSummary";
+      refs.presetSummary = presetSum;
+
+      const rigActions = makeNode(d, "div", "row-auto");
+      const rigPill = makeNode(d, "span", "badge b-warn", "AI Rig Unarmed");
+      rigPill.id = "pfRigStatusPill";
+      refs.rigPill = rigPill;
+      const armBtn = makeNode(d, "button", "sm emerald", "Arm AI Rig Control");
+      armBtn.type = "button";
+      armBtn.id = "pfBtnArmRig";
+      armBtn.addEventListener("click", async () => {
+        if (typeof onArmRig === "function") {
+          await onArmRig(armBtn);
+          syncDynamicSections();
+        }
+      });
+      refs.btnArmRig = armBtn;
+      rigActions.appendChild(rigPill);
+      rigActions.appendChild(armBtn);
+
+      sec2Row.appendChild(presetSum);
+      sec2Row.appendChild(rigActions);
+      sec2.appendChild(sec2Row);
+    }
     body.appendChild(sec2);
 
     // Section 3 — Print & CAD Intent
@@ -1210,6 +1397,14 @@ export function createPreflightModalController({
     btnSaveOnly.addEventListener("click", () => handleSaveOnly());
     refs.btnSaveOnly = btnSaveOnly;
 
+    const btnCreateProject = makeNode(d, "button", "emerald", "Create Project");
+    btnCreateProject.type = "button";
+    btnCreateProject.id = "btnPreflightCreateProject";
+    btnCreateProject.dataset.testid = "preflight-create-project-btn";
+    btnCreateProject.setAttribute("data-testid", "preflight-create-project-btn");
+    btnCreateProject.addEventListener("click", () => handleCreateProject());
+    refs.btnCreateProject = btnCreateProject;
+
     const btnLaunch = makeNode(d, "button", "emerald", "● Launch Scan → CAD");
     btnLaunch.type = "button";
     btnLaunch.id = "btnPreflightLaunch";
@@ -1220,6 +1415,7 @@ export function createPreflightModalController({
 
     footActions.appendChild(btnCancel);
     footActions.appendChild(btnSaveOnly);
+    footActions.appendChild(btnCreateProject);
     footActions.appendChild(btnLaunch);
     footer.appendChild(footActions);
     card.appendChild(footer);
@@ -1228,11 +1424,11 @@ export function createPreflightModalController({
     syncDynamicSections();
   }
 
-  function open({ mode = "launch", focusField = null, triggerEl = null } = {}) {
+  function open({ mode = "launch", focusField = null, triggerEl = null, initialProjectName = null } = {}) {
     currentMode =
-      mode === "studio_defaults" || mode === "edit_brief" ? mode : "launch";
+      mode === "studio_defaults" || mode === "edit_brief" || mode === "new_project" ? mode : "launch";
     const live = readLiveState();
-    draft = buildDraftFromState(live, currentMode);
+    draft = buildDraftFromState(live, currentMode, initialProjectName);
     openState = true;
     render();
     if (modalEl) modalEl.hidden = false;
@@ -1241,6 +1437,8 @@ export function createPreflightModalController({
     }
     if (focusField) {
       focusFieldInModal(focusField);
+    } else if (currentMode === "new_project") {
+      focusFieldInModal("partName");
     }
     return { mode: currentMode, triggerEl: triggerEl || null };
   }

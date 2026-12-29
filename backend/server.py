@@ -4114,8 +4114,13 @@ async def create_session(payload: Dict) -> Dict:
 
 def _blank_session(session_id: str, payload: Dict) -> Dict:
     name = str(payload.get("name") or f"Plastic Part {datetime.now().strftime('%H:%M')}").strip()
-    mat_preset = str(payload.get("mat_preset") or "standard")
-    if mat_preset not in PRESETS:
+    prefs = _load_workflow_prefs()
+    raw_mp = str(payload.get("mat_preset") or "").strip()
+    if raw_mp in PRESETS:
+        mat_preset = raw_mp
+    elif prefs.get("default_mat_preset") in PRESETS:
+        mat_preset = str(prefs["default_mat_preset"])
+    else:
         mat_preset = "standard"
     capture_mode = "single"
     try:
@@ -4125,7 +4130,6 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
     if not (0.8 <= printer_scale_factor <= 1.2):
         printer_scale_factor = 1.0
 
-    prefs = _load_workflow_prefs()
     raw_ap = payload.get("auto_pipeline") if isinstance(payload.get("auto_pipeline"), dict) else {}
     has_ext_or_pipe = bool(
         str(raw_ap.get("pipeline_id") or "").strip()
@@ -5359,6 +5363,7 @@ DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_next_step": "cad_agent",
     "auto_launch_next_step": False,
     "require_independent_review": True,
+    "default_mat_preset": "standard",
     "default_material": "PETG",
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
@@ -5408,6 +5413,9 @@ def _load_workflow_prefs() -> Dict[str, Any]:
         step = raw_step.strip()
         if _is_valid_workflow_next_step(step):
             prefs["default_next_step"] = step[:120]
+    raw_mat_preset = raw.get("default_mat_preset")
+    if isinstance(raw_mat_preset, str) and raw_mat_preset.strip() in PRESETS:
+        prefs["default_mat_preset"] = raw_mat_preset.strip()
     raw_mat = raw.get("default_material")
     if isinstance(raw_mat, str):
         mat_canon = _WORKFLOW_MATERIALS.get(raw_mat.strip().lower())
@@ -5483,6 +5491,14 @@ async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Di
         if not _is_valid_workflow_next_step(step):
             raise HTTPException(status_code=400, detail="Invalid default_next_step value")
         cur["default_next_step"] = step[:120]
+    if "default_mat_preset" in payload:
+        raw_mp = payload["default_mat_preset"]
+        if not isinstance(raw_mp, str) or raw_mp.strip() not in PRESETS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"default_mat_preset must be one of: {', '.join(sorted(PRESETS))}",
+            )
+        cur["default_mat_preset"] = raw_mp.strip()
     if "default_material" in payload:
         raw_mat = payload["default_material"]
         if not isinstance(raw_mat, str):

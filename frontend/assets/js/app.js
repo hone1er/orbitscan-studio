@@ -5223,8 +5223,10 @@ import {
       return opened ? showProject(opened.id) : false;
     }
 
-    async function createProject(name, matPreset) {
-      const created = await projectRequest("/api/projects/new", { name, mat_preset: matPreset });
+    async function createProject(name, matPreset, extraPayload = {}) {
+      const extra = extraPayload && typeof extraPayload === "object" ? extraPayload : {};
+      const payload = { name, mat_preset: matPreset, ...extra };
+      const created = await projectRequest("/api/projects/new", payload);
       return created ? showProject(created.id) : false;
     }
 
@@ -5546,6 +5548,10 @@ import {
       projectPick = onPick;
       document.getElementById("projectsModalTitle").textContent = onPick ? "Choose the scan of the flipped part" : "Projects";
       newProjectForm.hidden = Boolean(onPick);
+      const newMatEl = document.getElementById("newMatPreset");
+      if (newMatEl && studioDefaults?.default_mat_preset) {
+        newMatEl.value = studioDefaults.default_mat_preset;
+      }
       document.getElementById("projectSearch").value = "";
       renderProjectGrid();
       openModal(projectsModal, closeProjects);
@@ -5653,7 +5659,23 @@ import {
     }
 
     document.getElementById("btnProjects").addEventListener("click", () => openProjects());
-    document.getElementById("btnNewProject").addEventListener("click", () => openProjects({ focusNew: true }));
+    document.getElementById("btnNewProject").addEventListener("click", (e) => {
+      if (preflightModalRef) {
+        preflightModalRef.open({ mode: "new_project", focusField: "partName", triggerEl: e.currentTarget });
+      } else {
+        openProjects({ focusNew: true });
+      }
+    });
+    document.getElementById("btnProjectsNewSetup")?.addEventListener("click", (e) => {
+      const typedName = String(document.getElementById("newProjectName")?.value || "").trim();
+      closeProjects();
+      preflightModalRef?.open({
+        mode: "new_project",
+        focusField: typedName ? "surface" : "partName",
+        initialProjectName: typedName,
+        triggerEl: e.currentTarget,
+      });
+    });
     document.getElementById("btnCloseProjects").addEventListener("click", closeProjects);
     projectsModal.addEventListener("click", (e) => { if (e.target === projectsModal) closeProjects(); });
     document.getElementById("projectSearch").addEventListener("input", renderProjectGrid);
@@ -6083,28 +6105,14 @@ import {
     document.getElementById("btnManualStopSide")?.addEventListener("click", () => stopMotorizedAutoScan());
     document.getElementById("btnHeroManualStop")?.addEventListener("click", () => stopMotorizedAutoScan());
 
-    function requestStartMotorizedAutoScan(triggerEl = null) {
+    async function requestStartMotorizedAutoScan() {
       if (!currentSession) return;
       if (autoScanRunning || autoScanStartInFlight || lastAutoScanStatus === "waiting_for_arm") return;
-      const ctx = buildAutopilotReadinessContext(currentSession);
-      const readiness = computeAutopilotReadiness(ctx);
-      const ap = {
-        ...(currentSession.auto_pipeline || {}),
-        enabled: Boolean(document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled),
-        auto_cad: Boolean(document.getElementById("chkAutopilotCad")?.checked ?? currentSession.auto_pipeline?.auto_cad),
-        ai_nbv_infill: Boolean(document.getElementById("chkAutopilotNbv")?.checked ?? currentSession.auto_pipeline?.ai_nbv_infill),
-      };
-      if (
-        preflightModalRef &&
-        shouldOpenPreflightModal({
-          autoPipeline: ap,
-          studioDefaults,
-          readiness,
-          fromPhysicalButton: false,
-        })
-      ) {
-        preflightModalRef.open({ mode: "launch", triggerEl });
-        return;
+      const apEnabled = Boolean(
+        document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled
+      );
+      if (apEnabled) {
+        await persistAutopilotSettings();
       }
       startMotorizedAutoScan(false);
     }
@@ -15686,6 +15694,7 @@ import {
         };
         await persistAutopilotSettings({
           name: brief.projectName,
+          mat_preset: brief.matPreset,
           material: brief.material,
           cad_goal: brief.goal,
           cad_include_scan_photos: brief.includeScanPhotos,
@@ -15696,6 +15705,33 @@ import {
           capture_profile: brief.captureProfile,
           preflight_confirmed_at: brief.confirmPreflight ? (brief.preflight_confirmed_at || new Date().toISOString()) : undefined,
         });
+      },
+      onCreateProject: async (brief) => {
+        const autoPipeline = {
+          enabled: Boolean(brief.autopilotEnabled),
+          auto_cad: Boolean(brief.autopilotAutoCad),
+          ai_nbv_infill: Boolean(brief.autopilotNbvInfill),
+          material: brief.material,
+          cad_goal: brief.goal,
+          cad_include_scan_photos: Boolean(brief.includeScanPhotos),
+          cad_scan_photo_count: brief.scanPhotoCount,
+          cad_require_review: Boolean(brief.requireReview),
+          cad_context: {
+            rebuild_goal: brief.goal || "exact_replica",
+            feature_flags: Array.isArray(brief.featureFlags) ? brief.featureFlags : [],
+            critical_measurements: [],
+            part_function: String(brief.purpose || "").trim().slice(0, 400),
+          },
+          preflight_confirmed_at: brief.preflight_confirmed_at || new Date().toISOString(),
+        };
+        const ok = await createProject(brief.projectName, brief.matPreset, {
+          surface_mode: brief.surfaceMode,
+          capture_profile: brief.captureProfile,
+          auto_pipeline: autoPipeline,
+        });
+        if (!ok) return false;
+        switchTab("scan");
+        return true;
       },
       onLaunchScan: async () => {
         await startMotorizedAutoScan(false);

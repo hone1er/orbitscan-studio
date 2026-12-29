@@ -122,10 +122,11 @@ function createStrictFakeDom() {
 }
 
 describe("normalizeStudioDefaults", () => {
-  it("returns exact 14-key canonical defaults when raw is empty or null", () => {
+  it("returns exact 15-key canonical defaults when raw is empty or null", () => {
     const norm = normalizeStudioDefaults(null);
     assert.deepEqual(Object.keys(norm).sort(), Object.keys(DEFAULT_STUDIO_PREFS).sort());
-    assert.equal(Object.keys(norm).length, 14);
+    assert.equal(Object.keys(norm).length, 15);
+    assert.equal(norm.default_mat_preset, "standard");
     assert.equal(norm.default_material, "PETG");
     assert.equal(norm.default_cad_goal, "exact_replica");
     assert.deepEqual(norm.default_cad_feature_flags, []);
@@ -143,6 +144,7 @@ describe("normalizeStudioDefaults", () => {
 
   it("clamps photo count to 4..16 and strips invalid flags and enums", () => {
     const low = normalizeStudioDefaults({
+      default_mat_preset: "bogus_mat",
       default_material: "UNOBTAINIUM",
       default_cad_goal: "invalid_goal",
       default_cad_feature_flags: ["symmetric_lr", "bogus_flag", "keep_vents_louvers", "symmetric_lr"],
@@ -153,6 +155,7 @@ describe("normalizeStudioDefaults", () => {
       require_independent_review: false,
       default_autopilot_auto_cad: false,
     });
+    assert.equal(low.default_mat_preset, "standard");
     assert.equal(low.default_material, "PETG");
     assert.equal(low.default_cad_goal, "exact_replica");
     assert.deepEqual(low.default_cad_feature_flags, ["keep_vents_louvers", "symmetric_lr"]);
@@ -164,6 +167,7 @@ describe("normalizeStudioDefaults", () => {
     assert.equal(low.default_autopilot_auto_cad, false);
 
     const high = normalizeStudioDefaults({
+      default_mat_preset: "xl_450",
       default_material: "ASA",
       default_cad_goal: "functional_replacement",
       default_cad_scan_photo_count: 99,
@@ -172,6 +176,7 @@ describe("normalizeStudioDefaults", () => {
       default_next_step: "manual",
       skip_preflight_when_defaults_ready: true,
     });
+    assert.equal(high.default_mat_preset, "xl_450");
     assert.equal(high.default_material, "ASA");
     assert.equal(high.default_cad_goal, "functional_replacement");
     assert.equal(high.default_cad_scan_photo_count, 16);
@@ -186,6 +191,7 @@ describe("differsFromStudioDefaults", () => {
   it("detects exact matches and single-field differences across all tracked settings", () => {
     const defs = normalizeStudioDefaults(DEFAULT_STUDIO_PREFS);
     const matching = {
+      matPreset: "standard",
       material: "PETG",
       goal: "exact_replica",
       includeScanPhotos: false,
@@ -197,6 +203,7 @@ describe("differsFromStudioDefaults", () => {
     };
     assert.equal(differsFromStudioDefaults(matching, defs), false);
 
+    assert.equal(differsFromStudioDefaults({ ...matching, matPreset: "xl_450" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, material: "ASA" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, goal: "fit_dummy" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, includeScanPhotos: true }, defs), true);
@@ -562,6 +569,81 @@ describe("createPreflightModalController", () => {
     // Configure button closes modal and calls onOpenSettings
     modalEl.byId("pfBtnConfigure").click();
     assert.equal(settingsOpened, 1);
+    assert.equal(ctrl.isOpen(), false);
+  });
+
+  it("supports new_project mode with mat preset, autopilot toggles, unblocked create, and Save as Defaults", async () => {
+    const doc = createStrictFakeDom();
+    const modalEl = doc.createElement("div");
+    modalEl.id = "preflightModal";
+    modalEl.hidden = true;
+
+    const createdProjects = [];
+    const savedDefaults = [];
+    const ctrl = createPreflightModalController({
+      modalEl,
+      doc,
+      openModalFn: () => {},
+      closeModalFn: () => {},
+      getState: () => ({
+        projectName: "Old Part",
+        matPreset: "standard",
+        printers: [{ id: "bambu_h2c", name: "Bambu H2C" }],
+        activePrinterId: "bambu_h2c",
+        providerConfigured: false,
+        avEnabled: false,
+        avArmed: false,
+        studioDefaults: normalizeStudioDefaults({
+          ...DEFAULT_STUDIO_PREFS,
+          default_mat_preset: "xl_450",
+          default_material: "PETG-CF",
+          default_autopilot_enabled: true,
+          default_autopilot_auto_cad: true,
+          default_autopilot_nbv_infill: false,
+        }),
+      }),
+      onSaveDefaults: async (patch) => savedDefaults.push(patch),
+      onCreateProject: async (payload) => {
+        createdProjects.push(payload);
+        return true;
+      },
+    });
+
+    ctrl.open({ mode: "new_project", initialProjectName: "Headlight Ear" });
+    assert.equal(modalEl.byId("preflightTitle").textContent, "New Project Setup");
+    assert.equal(modalEl.byId("pfPartName").value, "Headlight Ear");
+    assert.equal(modalEl.byId("pfMatPreset").value, "xl_450");
+    assert.equal(modalEl.byId("pfMaterialSelect").value, "PETG-CF");
+    assert.equal(modalEl.byId("pfAutopilotEnabled").checked, true);
+    assert.equal(modalEl.byId("pfAutopilotAutoCad").checked, true);
+    assert.equal(modalEl.byId("pfAutopilotNbv").checked, false);
+
+    // Primary Create Project button stays enabled even when AI provider is unconfigured
+    const createBtn = modalEl.byId("btnPreflightCreateProject");
+    assert.equal(createBtn.hidden, false);
+    assert.equal(createBtn.disabled, false);
+    assert.equal(modalEl.byId("btnPreflightLaunch").hidden, true);
+    assert.equal(modalEl.byId("pfBtnSaveOnly").hidden, true);
+
+    modalEl.byId("pfMatPreset").value = "macro";
+    modalEl.byId("pfMatPreset").dispatch("change");
+    modalEl.byId("pfAutopilotNbv").checked = true;
+    modalEl.byId("pfAutopilotNbv").dispatch("change");
+    modalEl.byId("pfSaveAsDefaults").checked = true;
+    modalEl.byId("pfSaveAsDefaults").dispatch("change");
+
+    createBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(createdProjects.length, 1);
+    assert.equal(createdProjects[0].projectName, "Headlight Ear");
+    assert.equal(createdProjects[0].matPreset, "macro");
+    assert.equal(createdProjects[0].autopilotEnabled, true);
+    assert.equal(createdProjects[0].autopilotNbvInfill, true);
+    assert.equal(createdProjects[0].confirmPreflight, true);
+    assert.equal(savedDefaults.length, 1);
+    assert.equal(savedDefaults[0].default_mat_preset, "macro");
+    assert.equal(savedDefaults[0].default_autopilot_nbv_infill, true);
     assert.equal(ctrl.isOpen(), false);
   });
 });
