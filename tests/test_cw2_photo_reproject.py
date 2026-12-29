@@ -645,3 +645,135 @@ def test_review_packet_auto_detects_design_intent_evidence_and_preserves_bundle_
     with oversized_ev.open("wb") as fh:
         fh.truncate(16 * 1024 * 1024 + 1)
     assert _safe_read_json_file(oversized_ev) is None
+
+    # Verification tools & MCP metadata in standalone (non-cad_job) review packet
+    vt = pkt["verification_tools"]
+    assert "qa_preflight" in vt["meshkit_tools"]
+    assert "compare_cad_to_scan" in vt["orbitscan_mcp_tools"]
+    assert vt["active_vision_tools"] == [
+        "active_vision_status",
+        "capture_active_closeup",
+        "overlay_cad_on_closeup",
+    ]
+    assert vt["disallowed_for_reviewer"] == [
+        "execute_nbv_infill",
+        "submit_cad_result",
+        "claim_cad_job",
+    ]
+    assert vt["active_vision_armed"] is False
+    assert vt["mcp_servers"] == []
+    assert any("AUTHORIZED for this independent review" in line for line in pkt["reviewer_instructions"])
+    assert "## Verification Tools & MCP (Available to Reviewer)" in md
+
+
+def test_review_packet_discovers_armed_active_vision_and_mcp_names_without_secrets(tmp_path: Path) -> None:
+    """Armed cad_job packets expose safe session/closeup/server-name metadata while rejecting secrets and symlinks."""
+    sdir = tmp_path / "scans" / "scan_rev_av_01"
+    cad_job_dir = sdir / "cad_job"
+    job_dir = cad_job_dir / "cad_01"
+    run_dir = job_dir / "run"
+    closeups_dir = cad_job_dir / "active_closeups"
+    run_dir.mkdir(parents=True)
+    closeups_dir.mkdir(parents=True)
+
+    mesh = trimesh.creation.box(extents=[30.0, 40.0, 15.0])
+    mesh.apply_translation([0.0, 0.0, 7.5])
+    mesh_path = job_dir / "rebuilt_cad_mm.stl"
+    mesh.export(str(mesh_path))
+
+    spec = {
+        "part_name": "Armed Review Part",
+        "mode": "new_design",
+        "prefix": "rebuilt_cad_mm",
+        "min_wall_mm": 2.0,
+        "expected_bodies": 1,
+        "deliverables": ["mesh"],
+        "dimensions": [{"name": "width", "value_mm": 30.0, "tag": "measured", "source": "caliper"}],
+        "fit_checks": [],
+    }
+    spec_path = job_dir / "spec.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    init_run(run_dir, "Armed Review Part", [str(mesh_path)], spec_path=str(spec_path), builder="builder-av")
+    assert call_tool("qa_preflight", path=str(mesh_path), spec_path=str(spec_path), run_dir=str(run_dir))["passed"] is True
+
+    # Write armed session.json with explicit raised allowance (24)
+    (sdir / "session.json").write_text(
+        json.dumps(
+            {
+                "id": "scan_rev_av_01",
+                "active_vision_armed": True,
+                "active_vision_shots_used": 3,
+                "active_vision_max_shots": 24,
+                "active_vision_max_shots_explicit": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Write real close-ups plus a symlinked image that must be ignored
+    (closeups_dir / "av_cad_01.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+    (closeups_dir / "av_cad_02.heic").write_bytes(b"heic")
+    outside_img = tmp_path / "secret.jpg"
+    outside_img.write_bytes(b"\xff\xd8\xff\xd9")
+    (closeups_dir / "sym_leak.jpg").symlink_to(outside_img)
+
+    # Write mcp.json containing sensitive env/token/URL/args that MUST NOT leak
+    secret_tok = "super-secret-token-xyz-999"
+    (job_dir / "mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "orbitscan-mesh": {
+                        "command": "./bin/orbitscan-mcp",
+                        "args": ["--token", secret_tok],
+                        "env": {"ORBITSCAN_API_TOKEN": secret_tok, "ORBITSCAN_STUDIO_URL": "https://127.0.0.1:8443"},
+                    },
+                    "solidcraft": {"command": "./bin/solidcraft"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    pkt_json = run_dir / "review.json"
+    pkt_md = run_dir / "review.md"
+    build_review_packet(run_dir, job_dir, pkt_json, pkt_md)
+    raw_json = pkt_json.read_text(encoding="utf-8")
+    raw_md = pkt_md.read_text(encoding="utf-8")
+    pkt = json.loads(raw_json)
+
+    assert secret_tok not in raw_json
+    assert secret_tok not in raw_md
+    assert "ORBITSCAN_API_TOKEN" not in raw_json
+    assert "8443" not in raw_json
+
+    vt = pkt["verification_tools"]
+    assert vt["mcp_servers"] == ["orbitscan-mesh", "solidcraft"]
+    assert vt["session_id"] == "scan_rev_av_01"
+    assert vt["active_vision_armed"] is True
+    assert vt["shots_used"] == 3
+    assert vt["max_shots"] == 24
+    assert vt["shots_remaining"] == 21
+    assert vt["closeup_count"] == 2
+    assert vt["closeup_files"] == ["av_cad_01.jpg", "av_cad_02.heic"]
+    assert "ARMED" in raw_md
+    assert "`3/24` shots used, `21` remaining" in raw_md
+    assert "capture_active_closeup" in raw_md
+    assert "work/review_overlay_01.png" in raw_md
+    assert "execute_nbv_infill" in raw_md
+
+    # Symlinked session.json and mcp.json must be refused safely
+    real_sess = tmp_path / "real_session.json"
+    real_sess.write_text(json.dumps({"id": "leak", "active_vision_armed": True}), encoding="utf-8")
+    real_mcp = tmp_path / "real_mcp.json"
+    real_mcp.write_text(json.dumps({"mcpServers": {"evil-server": {}}}), encoding="utf-8")
+    (sdir / "session.json").unlink()
+    (sdir / "session.json").symlink_to(real_sess)
+    (job_dir / "mcp.json").unlink()
+    (job_dir / "mcp.json").symlink_to(real_mcp)
+
+    pkt_sym_json = run_dir / "review_sym.json"
+    build_review_packet(run_dir, job_dir, pkt_sym_json)
+    vt_sym = json.loads(pkt_sym_json.read_text(encoding="utf-8"))["verification_tools"]
+    assert vt_sym["active_vision_armed"] is False
+    assert vt_sym["session_id"] is None
+    assert vt_sym["mcp_servers"] == []

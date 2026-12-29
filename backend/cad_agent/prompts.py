@@ -647,6 +647,7 @@ def _format_active_vision_handoff_section(
     *,
     enabled: bool,
     armed: bool,
+    max_shots: Optional[int] = None,
 ) -> str:
     """Return Active Vision CLI instructions for autonomous/resume agents strictly when enabled and armed."""
     if not (enabled and armed):
@@ -654,6 +655,7 @@ def _format_active_vision_handoff_section(
     safe_sid = str(scan_id or "").strip()
     if not safe_sid or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", safe_sid):
         return ""
+    budget_val = max_shots if isinstance(max_shots, int) and not isinstance(max_shots, bool) and max_shots >= 1 else 12
     cad_stl = job_dir / "rebuilt_cad_mm.stl"
     overlay_png = job_dir / "work" / "overlay_01.png"
     status_args = json.dumps({"session_id": safe_sid})
@@ -672,7 +674,7 @@ def _format_active_vision_handoff_section(
     })
     return (
         "ACTIVE VISION RIG CONTROL (ARMED FOR THIS SESSION):\n"
-        f"- AI Rig Control is enabled and ARMED for session `{safe_sid}` (budget: up to 12 `cad_inspect` close-up shots).\n"
+        f"- AI Rig Control is enabled and ARMED for session `{safe_sid}` (budget: up to {budget_val} `cad_inspect` close-up shots; user can raise this allowance anytime in Studio).\n"
         "- Auth is handled automatically inside `./bin/orbitscan-mcp` (loopback-only); do not inspect or pass tokens.\n"
         f"- Check readiness first: `./bin/orbitscan-mcp --cli active_vision_status --args '{status_args}'`\n"
         f"- Shoot a targeted close-up (replace `target_xyz_mm`, `normal_xyz`, `feature_span_mm`): "
@@ -681,6 +683,7 @@ def _format_active_vision_handoff_section(
         f"`./bin/orbitscan-mcp --cli overlay_cad_on_closeup --args '{overlay_args}'`\n"
         "- Use selectively on ambiguous fillets, small bores/keyholes, recesses, mounting ears, or shadowed cavities; "
         "inspect the returned `photo_path` (and overlay PNG) with Read before committing dimensions.\n"
+        "- **Independent Reviewer MCP Access:** When handing off to a fresh independent reviewer subagent, explicitly state in its prompt that it IS allowed to use OrbitScan MCP (`./bin/orbitscan-mcp` / `orbitscan-mesh` and `./bin/meshkit` / `orbitscan-meshkit`), including `active_vision_status`, `capture_active_closeup` (`\"purpose\": \"cad_inspect\"` ONLY), and `overlay_cad_on_closeup` (saving review overlays strictly under `work/review_*.png`). Never call `execute_nbv_infill`, `submit_cad_result`, or `claim_cad_job`, and never edit deliverables or `spec.json`.\n"
         "- ALWAYS use `\"purpose\": \"cad_inspect\"` (never `\"mesh_nbv\"` during CAD). "
         "If `active_vision_status` reports the rig or phone offline, skip close-ups and continue normally.\n\n"
     )
@@ -755,6 +758,7 @@ def _build_resume_handoff_prompt(
     output_scale: float = 1.0,
     active_vision_enabled: bool = False,
     active_vision_armed: bool = False,
+    active_vision_max_shots: Optional[int] = None,
 ) -> str:
     """Build a seamless continuation prompt so a switched CLI/T3 agent resumes in the same `job_dir`."""
     safe_part = _sanitize_untrusted_prompt_text(part_name, 160)
@@ -804,8 +808,9 @@ def _build_resume_handoff_prompt(
     files_summary = ", ".join(f"`{f}`" for f in ws_files[:25]) if ws_files else "(none yet)"
 
     review_line = (
-        f"4. Complete independent review (`./bin/meshkit review_packet`, fresh reviewer subagent, `./bin/meshkit review_record`) "
-        f"and `./bin/meshkit verify_bundle {job_dir} --run-dir {job_dir / 'run'}` before finishing.\n"
+        f"4. Complete independent review (`./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'} --out-md {job_dir / 'run' / 'review.md'}`, "
+        f"fresh reviewer subagent with `review.md`/`review.json` — explicitly tell the reviewer it IS allowed to use OrbitScan MCP (`./bin/orbitscan-mcp` & `./bin/meshkit`, including armed Active Vision close-ups via `active_vision_status`, `capture_active_closeup` with `purpose=\"cad_inspect\"`, and `overlay_cad_on_closeup` saving overlays under `work/review_*.png`, never `execute_nbv_infill`/`submit_cad_result`/`claim_cad_job`, never editing deliverables or `spec.json`), "
+        f"`./bin/meshkit review_record`) and `./bin/meshkit verify_bundle {job_dir} --run-dir {job_dir / 'run'}` before finishing.\n"
         if require_review
         else ""
     )
@@ -830,6 +835,7 @@ def _build_resume_handoff_prompt(
         job_dir,
         enabled=active_vision_enabled,
         armed=active_vision_armed,
+        max_shots=active_vision_max_shots,
     )
     return (
         f"RESUMING IN-PROGRESS ORBITSCAN MESH-TO-CAD JOB IN EXISTING WORKSPACE '{job_dir}'.\n"

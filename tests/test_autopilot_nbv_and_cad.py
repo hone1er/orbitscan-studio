@@ -876,6 +876,17 @@ def test_autonomous_handoff_prompt_av_section_and_autopilot_arm_ui() -> None:
     assert "_format_active_vision_handoff_section(" in runners_src
     assert "_is_active_vision_enabled()" in runners_src
     assert "active_vision_enabled=_is_active_vision_enabled()" in runners_src
+    assert "def _read_session_active_vision_max_shots(" in runners_src
+    assert "max_shots=_read_session_active_vision_max_shots(sdir)" in runners_src
+    assert "active_vision_max_shots=_read_session_active_vision_max_shots(sdir)" in runners_src
+    assert "--out-md {job_dir / 'run' / 'review.md'}" in runners_src
+    assert "IS allowed to use OrbitScan MCP for verification" in runners_src
+    assert "work/review_*.png" in runners_src
+
+    routes_src = (root / "backend" / "cad_agent" / "routes.py").read_text(encoding="utf-8")
+    assert "--out-md {job_dir / 'run' / 'review.md'}" in routes_src
+    assert "IS allowed to use OrbitScan MCP" in routes_src
+    assert "work/review_*.png" in routes_src
 
     index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
     for marker in (

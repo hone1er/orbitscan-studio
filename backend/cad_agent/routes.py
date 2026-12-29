@@ -1649,7 +1649,8 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         f"Inspect `{markup_png_path}` (if provided) and the existing parametric CAD script in `{job_dir}` (adapter: `{job.get('cad_adapter', 'solidcraft')}`), apply the requested geometry changes cleanly, "
         f"re-export `{job_dir / 'rebuilt_cad_mm.stl'}`, `{job_dir / 'rebuilt_cad_mm.step'}`, and `{job_dir / 'rebuilt_cad_mm.3mf'}` (plus opposite-hand mirror if applicable), "
         f"re-run `./bin/meshkit qa_preflight`, `./bin/meshkit render_sheet --views corners`, `./bin/meshkit render_compare`, "
-        f"and record a fresh independent review (`review_packet` + `review_record` + `verify_bundle`) covering the revised geometry before summarizing what was updated.",
+        f"and record a fresh independent review (`./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'} --out-md {job_dir / 'run' / 'review.md'}` + fresh reviewer subagent + `review_record` + `verify_bundle`) "
+        f"covering the revised geometry before summarizing what was updated — explicitly tell the fresh reviewer it IS allowed to use OrbitScan MCP (`./bin/orbitscan-mcp` & `./bin/meshkit`, including armed Active Vision close-ups via `active_vision_status`, `capture_active_closeup` with `purpose=\"cad_inspect\"`, and `overlay_cad_on_closeup` saving overlays under `work/review_*.png`, never `execute_nbv_infill`/`submit_cad_result`/`claim_cad_job`, never editing deliverables or `spec.json`).",
     ])
     change_prompt = "\n".join(prompt_parts)
 

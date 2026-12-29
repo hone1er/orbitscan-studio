@@ -600,6 +600,34 @@ def _read_session_active_vision_armed(sdir: Path) -> bool:
         return False
 
 
+def _read_session_active_vision_max_shots(sdir: Path) -> int:
+    """Safely read the effective `cad_inspect` shot allowance from `sdir/session.json`."""
+    try:
+        if sdir.is_symlink():
+            return 12
+        meta_path = sdir / "session.json"
+        if meta_path.is_symlink() or not meta_path.is_file():
+            return 12
+        safe_meta = ensure_within_dir(SCANS_DIR, meta_path)
+        if safe_meta.is_symlink() or not safe_meta.is_file():
+            return 12
+        if safe_meta.stat().st_size > 16 * 1024 * 1024:
+            return 12
+        data = json.loads(safe_meta.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return 12
+        raw_max = data.get("active_vision_max_shots")
+        explicit = bool(data.get("active_vision_max_shots_explicit", False))
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1:
+            if explicit:
+                return min(100, raw_max)
+            if raw_max != 12:
+                return min(12, raw_max)
+        return 12
+    except Exception:
+        return 12
+
+
 def _is_active_vision_enabled() -> bool:
     """Return True when global AI Rig Control consent/env is active."""
     try:
@@ -3591,10 +3619,18 @@ async def _run_cad_agent_job(
                     ref_photos_line += f" Full-res key views: {kv_list}."
             review_step = (
                 f"Generate a review packet with "
-                f"'./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'}', "
-                f"launch a fresh independent reviewer subagent (never the builder) grading design-intent match against "
-                f"calibrated photos (silhouette fit, flat vs curved panels, sharp creases, open bridges vs solid plates, "
-                f"excluding fixture/putty blobs) alongside QA hashes and record "
+                f"'./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'} --out-md {job_dir / 'run' / 'review.md'}', "
+                f"launch a fresh independent reviewer subagent (never the builder) given '{job_dir / 'run' / 'review.md'}' and '{job_dir / 'run' / 'review.json'}'. "
+                f"Explicitly state in the reviewer prompt that it IS allowed to use OrbitScan MCP for verification: "
+                f"read-only metrology/QA via './bin/orbitscan-mcp' (MCP 'orbitscan-mesh': inspect_scan_mesh, slice_cross_sections, "
+                f"detect_primitive_features, raycast_surface_profile, compare_cad_to_scan, qa_printability, render_comparison_views) "
+                f"and './bin/meshkit' (MCP 'orbitscan-meshkit': qa_preflight, qa_fit, deviation_audit, photo_reproject, render_sheet, "
+                f"render_compare, scan_primitives, scan_confidence, gcode_audit), plus when Active Vision is armed "
+                f"(check active_vision_status first) active_vision_status, capture_active_closeup (\"purpose\": \"cad_inspect\" ONLY), "
+                f"and overlay_cad_on_closeup (save overlays strictly under work/review_*.png; never call execute_nbv_infill, "
+                f"submit_cad_result, or claim_cad_job; never edit deliverables or spec.json). "
+                f"Grade design-intent match against calibrated photos (silhouette fit, flat vs curved panels, sharp creases, "
+                f"open bridges vs solid plates, excluding fixture/putty blobs) alongside QA hashes and record "
                 f"'./bin/meshkit review_record {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --findings-json \\'[]\\'', "
                 f"then verify with './bin/meshkit verify_bundle {job_dir} --run-dir {job_dir / 'run'}' (or fix any blocking issues found before finalizing)."
                 if require_review
@@ -3680,6 +3716,7 @@ async def _run_cad_agent_job(
                 job_dir,
                 enabled=_is_active_vision_enabled(),
                 armed=_read_session_active_vision_armed(sdir),
+                max_shots=_read_session_active_vision_max_shots(sdir),
             )
             return (
                 f"Execute OrbitScan Studio's generic Scan-to-CAD-to-Print pipeline on scan '{analysis['mesh_path']}' "
@@ -4641,6 +4678,7 @@ async def _run_resumed_cad_agent_job(
             output_scale=float(job.get("output_scale") or 1.0),
             active_vision_enabled=_is_active_vision_enabled(),
             active_vision_armed=_read_session_active_vision_armed(sdir),
+            active_vision_max_shots=_read_session_active_vision_max_shots(sdir),
         )
         resume_num = int(job.get("resume_count") or 1)
         (job_dir / f"resume_prompt_{resume_num}.md").write_text(resume_prompt, encoding="utf-8")

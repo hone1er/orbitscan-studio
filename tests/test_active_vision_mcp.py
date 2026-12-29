@@ -871,11 +871,17 @@ def test_active_vision_handoff_section_and_resume_prompt(tmp_path: Path) -> None
     assert prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=True, armed=False) == ""
     assert prompts._format_active_vision_handoff_section("../bad", job_dir, enabled=True, armed=True) == ""
 
-    sec = prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=True, armed=True)
+    sec = prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=True, armed=True, max_shots=24)
     assert "./bin/orbitscan-mcp --cli active_vision_status" in sec
     assert "./bin/orbitscan-mcp --cli capture_active_closeup" in sec
     assert "./bin/orbitscan-mcp --cli overlay_cad_on_closeup" in sec
     assert '"purpose": "cad_inspect"' in sec
+    assert "up to 24 `cad_inspect` close-up shots" in sec
+    assert "Independent Reviewer MCP Access" in sec
+    assert "work/review_*.png" in sec
+    assert "execute_nbv_infill" in sec
+    assert "submit_cad_result" in sec
+    assert "claim_cad_job" in sec
 
     p_unarmed = prompts._build_resume_handoff_prompt(
         scan_id="scan_av_p1",
@@ -905,9 +911,15 @@ def test_active_vision_handoff_section_and_resume_prompt(tmp_path: Path) -> None
         prev_provider="t3_code",
         prev_model="m1",
         checkpoint={},
-        require_review=False,
+        require_review=True,
         active_vision_enabled=True,
         active_vision_armed=True,
+        active_vision_max_shots=30,
     )
     assert "ACTIVE VISION RIG CONTROL (ARMED FOR THIS SESSION)" in p_armed
     assert "./bin/orbitscan-mcp --cli capture_active_closeup" in p_armed
+    assert "up to 30 `cad_inspect` close-up shots" in p_armed
+    assert "--out-md" in p_armed
+    assert "review.md" in p_armed
+    assert "IS allowed to use OrbitScan MCP" in p_armed
+    assert "work/review_*.png" in p_armed

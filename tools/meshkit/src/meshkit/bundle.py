@@ -33,18 +33,123 @@ DESIGN_INTENT_CHECKLIST: tuple[str, ...] = (
 
 
 _MAX_EVIDENCE_JSON_BYTES = 16 * 1024 * 1024
+_MAX_MCP_JSON_BYTES = 256 * 1024
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_MCP_SERVER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_CLOSEUP_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic"})
+_REVIEWER_MESHKIT_TOOLS: tuple[str, ...] = (
+    "qa_preflight",
+    "qa_fit",
+    "deviation_audit",
+    "photo_reproject",
+    "render_sheet",
+    "render_compare",
+    "scan_primitives",
+    "scan_confidence",
+    "gcode_audit",
+)
+_REVIEWER_ORBITSCAN_MCP_TOOLS: tuple[str, ...] = (
+    "inspect_scan_mesh",
+    "slice_cross_sections",
+    "detect_primitive_features",
+    "raycast_surface_profile",
+    "compare_cad_to_scan",
+    "qa_printability",
+    "render_comparison_views",
+)
+_REVIEWER_ACTIVE_VISION_TOOLS: tuple[str, ...] = (
+    "active_vision_status",
+    "capture_active_closeup",
+    "overlay_cad_on_closeup",
+)
+_REVIEWER_DISALLOWED_TOOLS: tuple[str, ...] = (
+    "execute_nbv_infill",
+    "submit_cad_result",
+    "claim_cad_job",
+)
 
 
-def _safe_read_json_file(path: Path) -> dict[str, Any] | None:
+def _safe_read_json_file(path: Path, max_bytes: int = _MAX_EVIDENCE_JSON_BYTES) -> dict[str, Any] | None:
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        if path.stat().st_size > _MAX_EVIDENCE_JSON_BYTES:
+        if path.stat().st_size > max_bytes:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _discover_verification_mcp_context(output_dir: Path) -> dict[str, Any]:
+    """Discover safe, non-secret MCP & Active Vision metadata available to an independent reviewer."""
+    mcp_servers: list[str] = []
+    if not output_dir.is_symlink() and output_dir.is_dir():
+        mcp_data = _safe_read_json_file(output_dir / "mcp.json", max_bytes=_MAX_MCP_JSON_BYTES)
+        raw_servers = mcp_data.get("mcpServers") if isinstance(mcp_data, dict) else None
+        if isinstance(raw_servers, dict):
+            # Keep server names ONLY — never copy env, tokens, URLs, headers, or args.
+            mcp_servers = sorted(
+                s for s in raw_servers if isinstance(s, str) and _SAFE_MCP_SERVER_RE.fullmatch(s)
+            )
+
+    session_id: str | None = None
+    active_vision_armed = False
+    shots_used = 0
+    max_shots = 12
+    closeup_count = 0
+    closeup_files: list[str] = []
+
+    cad_job_dir = output_dir.parent
+    if not output_dir.is_symlink() and not cad_job_dir.is_symlink() and cad_job_dir.name == "cad_job":
+        session_dir = cad_job_dir.parent
+        if not session_dir.is_symlink() and session_dir.is_dir():
+            sess_data = _safe_read_json_file(session_dir / "session.json", max_bytes=_MAX_EVIDENCE_JSON_BYTES)
+            if sess_data is not None:
+                raw_sid = str(sess_data.get("id") or session_dir.name).strip()
+                if _SAFE_SESSION_ID_RE.fullmatch(raw_sid):
+                    session_id = raw_sid
+                active_vision_armed = sess_data.get("active_vision_armed") is True
+                raw_used = sess_data.get("active_vision_shots_used")
+                if isinstance(raw_used, int) and not isinstance(raw_used, bool) and raw_used >= 0:
+                    shots_used = raw_used
+                raw_max = sess_data.get("active_vision_max_shots")
+                explicit = bool(sess_data.get("active_vision_max_shots_explicit", False))
+                if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1:
+                    if explicit:
+                        max_shots = min(100, raw_max)
+                    elif raw_max != 12:
+                        max_shots = min(12, raw_max)
+
+        closeups_dir = cad_job_dir / "active_closeups"
+        if not closeups_dir.is_symlink() and closeups_dir.is_dir():
+            try:
+                imgs = sorted(
+                    p.name
+                    for p in closeups_dir.iterdir()
+                    if not p.is_symlink() and p.is_file() and p.suffix.lower() in _CLOSEUP_EXTS
+                )
+                closeup_count = len(imgs)
+                closeup_files = imgs[:12]
+            except OSError:
+                pass
+
+    return {
+        "meshkit_cli": "./bin/meshkit",
+        "meshkit_tools": list(_REVIEWER_MESHKIT_TOOLS),
+        "orbitscan_mcp_cli": "./bin/orbitscan-mcp",
+        "orbitscan_mcp_tools": list(_REVIEWER_ORBITSCAN_MCP_TOOLS),
+        "active_vision_tools": list(_REVIEWER_ACTIVE_VISION_TOOLS),
+        "disallowed_for_reviewer": list(_REVIEWER_DISALLOWED_TOOLS),
+        "mcp_servers": mcp_servers,
+        "session_id": session_id,
+        "active_vision_armed": active_vision_armed,
+        "shots_used": shots_used,
+        "max_shots": max_shots,
+        "shots_remaining": max(0, max_shots - shots_used),
+        "closeup_count": closeup_count,
+        "closeup_files": closeup_files,
+    }
 
 
 def _summarize_reproject_report(path: Path, data: dict[str, Any]) -> dict[str, Any]:
@@ -444,6 +549,7 @@ def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: s
     ]
     latest = status["latest_iteration"] or {}
     design_intent = _discover_design_intent_evidence(Path(output_dir))
+    verification_tools = _discover_verification_mcp_context(Path(output_dir))
     sheets = [*design_intent["photo_reproject_pngs"], *(p for p in bundle["file_hashes"] if p.endswith(".png"))]
     for e in _checks(events):  # review sheets kept in the run folder, as long as they show the current mesh
         if _hashes(e["inputs"]) & current and (e["tool"].startswith("render_") or e["tool"] == "qa_preflight"):
@@ -467,12 +573,14 @@ def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: s
         "checks": checks,
         "design_intent_evidence": design_intent,
         "design_intent_checklist": list(DESIGN_INTENT_CHECKLIST),
+        "verification_tools": verification_tools,
         "sheets": list(dict.fromkeys(sheets)),
         "files": bundle["file_hashes"],
         "spec_sha": spec_fingerprint(run_dir),
         "previous_findings": [f for e in events if e.get("event") == "review" for f in e["findings"]],
         "reviewer_instructions": [
             "You must not have built or logged this part. Do not edit its files; report findings.",
+            "OrbitScan MCP & verification tools are AUTHORIZED for this independent review: you may use ./bin/orbitscan-mcp (MCP server 'orbitscan-mesh') and ./bin/meshkit (MCP server 'orbitscan-meshkit') for read-only metrology/QA checks. When Active Vision is armed (check active_vision_status first), you may also call capture_active_closeup (purpose=\"cad_inspect\" ONLY) and overlay_cad_on_closeup, saving any new review overlays strictly under work/review_*.png. Never call execute_nbv_infill, submit_cad_result, or claim_cad_job, and never edit deliverables or spec.json.",
             "Foreground calibrated photo-reprojection & primitive design-intent checks FIRST (planar vs curved class, sharp creases, 2D silhouette IoU/contour fit, and excluded putty/fixture zones) before chasing noisy scan deviation in occluded regions.",
             "Repeat at least one check yourself on the file itself (qa_preflight, qa_fit, gcode_audit, or photo_reproject) instead of trusting the list.",
             "Look at every sheet and compare it with the source photos. The corner sheet is flat-shaded: stripes on it are real facets. Judge each warning and each declared exception: is its reason true?",
@@ -524,10 +632,57 @@ def _packet_markdown(p: dict[str, Any], out_json: Path) -> str:
             f"({json.dumps(di.get('scan_confidence_summary') or {}, sort_keys=True)})"
         )
 
+    vt = p.get("verification_tools") or {}
+    vt_lines: list[str] = [
+        f"Read-only MeshKit CLI / MCP (`{vt.get('meshkit_cli', './bin/meshkit')}`): {', '.join(f'`{t}`' for t in (vt.get('meshkit_tools') or _REVIEWER_MESHKIT_TOOLS))}",
+        f"Read-only OrbitScan MCP CLI (`{vt.get('orbitscan_mcp_cli', './bin/orbitscan-mcp')}`): {', '.join(f'`{t}`' for t in (vt.get('orbitscan_mcp_tools') or _REVIEWER_ORBITSCAN_MCP_TOOLS))}",
+    ]
+    if vt.get("mcp_servers"):
+        vt_lines.append(f"Configured `mcp.json` servers: {', '.join(f'`{s}`' for s in vt['mcp_servers'])}")
+    if vt.get("active_vision_armed") and vt.get("session_id"):
+        sid = vt["session_id"]
+        out_dir_path = Path(p.get("output_dir") or ".")
+        used = vt.get("shots_used", 0)
+        cap = vt.get("max_shots", 12)
+        rem = vt.get("shots_remaining", max(0, cap - used))
+        status_args = json.dumps({"session_id": sid})
+        cap_args = json.dumps({
+            "session_id": sid,
+            "target_xyz_mm": [0.0, 0.0, 0.0],
+            "normal_xyz": [0.0, 0.0, 1.0],
+            "feature_span_mm": 35.0,
+            "purpose": "cad_inspect",
+        })
+        ov_args = json.dumps({
+            "cad_stl_path": str(out_dir_path / "rebuilt_cad_mm.stl"),
+            "closeup_photo_path": "<returned photo_path>",
+            "closeup_meta_path": "<returned meta_path>",
+            "out_png_path": str(out_dir_path / "work" / "review_overlay_01.png"),
+        })
+        vt_lines.append(
+            f"Active Vision live rig: **ARMED** for `{sid}` (`{used}/{cap}` shots used, `{rem}` remaining; user can increase the photo allowance anytime in Studio)."
+        )
+        if vt.get("closeup_count"):
+            names = ", ".join(f"`{n}`" for n in (vt.get("closeup_files") or []))
+            vt_lines.append(f"Existing `active_closeups/` images ({vt['closeup_count']}): {names}")
+        vt_lines.append(f"Check readiness: `./bin/orbitscan-mcp --cli active_vision_status --args '{status_args}'`")
+        vt_lines.append(f"Targeted close-up (`purpose=\"cad_inspect\"` ONLY): `./bin/orbitscan-mcp --cli capture_active_closeup --args '{cap_args}'`")
+        vt_lines.append(f"Wireframe overlay (under `work/review_*.png`): `./bin/orbitscan-mcp --cli overlay_cad_on_closeup --args '{ov_args}'`")
+    else:
+        vt_lines.append(
+            "Active Vision live rig: not currently armed for this run. `active_vision_status`, `capture_active_closeup` (`purpose=\"cad_inspect\"`), and `overlay_cad_on_closeup` become available automatically when AI Rig Control is armed in Studio."
+        )
+    vt_lines.append(
+        "Boundaries: save any new review overlays under `work/review_*.png`; never call "
+        + ", ".join(f"`{t}`" for t in (vt.get("disallowed_for_reviewer") or _REVIEWER_DISALLOWED_TOOLS))
+        + "; never edit deliverables or `spec.json`."
+    )
+
     exceptions = {json.dumps(x, sort_keys=True) for c in p["checks"] for x in c["exceptions"]}
     return (
         f"# Review packet: {p['part_name']}\n\nBuilt by: {', '.join(p['builders'])}. Packet: `{out_json}`\n\n"
         f"## Your task\n{bullets(p['reviewer_instructions'])}\n\n"
+        f"## Verification Tools & MCP (Available to Reviewer)\n{bullets(vt_lines)}\n\n"
         f"## Design-Intent Photo-Reprojection Checklist\n{checklist(p.get('design_intent_checklist') or DESIGN_INTENT_CHECKLIST)}\n\n"
         f"## Design-Intent Evidence\n{bullets(di_lines)}\n\n"
         f"## Claims\n{bullets(f'{k}: {v}' for k, v in p['claims'].items())}\n\n"
@@ -670,6 +825,7 @@ def _handoff_markdown(r: dict[str, Any]) -> str:
         f"## Last iterations\n{bullets(f'''{i['version_tag']}: {i['operations_summary']} (QA {'passed' if i['qa_passed'] else 'failed'}, {i['qa_source'] or 'claimed'}) {i['notes'] or ''}''' for i in r['iterations'])}\n\n"
         f"## Latest tool results\n{bullets(f'''{c['tool']} on {c['file']}: {'pass' if c['passed'] else 'FAIL: ' + '; '.join(c['blocking'])}''' for c in r['latest_checks'])}\n\n"
         f"## Last review\n{json.dumps(r['review']) if r['review'] else 'none'}\n\n"
+        "Fresh independent reviewers may use OrbitScan MCP (`./bin/orbitscan-mcp` & `./bin/meshkit`) for read-only verification and, when AI Rig Control is armed, Active Vision close-ups (`purpose=\"cad_inspect\"`, overlays under `work/review_*.png`).\n\n"
         f"## Prints to learn from\n{bullets(f'''{p['part']} ({p['date']}): {p['result']}. Rule: {p.get('rule') or 'none yet'}''' for p in r['prints'])}\n\n"
         f"## Git\nBranch `{r['git']['branch']}`\n{bullets(r['git']['last_commits'])}\n\nUncommitted:\n{bullets(r['git']['uncommitted'])}\n"
     )

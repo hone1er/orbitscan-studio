@@ -102,3 +102,21 @@ def test_cw4_streamlined_review_after_design_closure() -> None:
         )
         assert "review_record" in txt and "--reviewer" in txt and "--verdict" in txt and "--findings-json" in txt
         assert "never `output_prefix`" in txt or "not `output_prefix`" in txt
+
+
+def test_independent_reviewer_mcp_access_documented_in_skills() -> None:
+    """Both orchestrator skills authorize independent reviewers to use OrbitScan MCP & armed Active Vision."""
+    for path in (PIPELINE, MESH_TO_CAD):
+        txt = _read_lower(path)
+        assert "allowed to use orbitscan mcp" in txt or "authorized to use orbitscan mcp" in txt, (
+            f"Missing reviewer MCP authorization in {path.name}"
+        )
+        assert "./bin/orbitscan-mcp" in txt
+        assert "active_vision_status" in txt
+        assert "capture_active_closeup" in txt
+        assert 'purpose="cad_inspect"' in txt
+        assert "overlay_cad_on_closeup" in txt
+        assert "work/review_*.png" in txt
+        assert "execute_nbv_infill" in txt
+        assert "submit_cad_result" in txt
+        assert "claim_cad_job" in txt
