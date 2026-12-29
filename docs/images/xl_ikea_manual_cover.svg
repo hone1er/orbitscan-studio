@@ -1,0 +1,268 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 350" role="img" aria-label="OrbitScan XL IKEA-Style Interactive Assembly Manual Cover with animated turning page">
+  <defs>
+    <linearGradient id="spineShadow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#111827" stop-opacity="0" />
+      <stop offset="46%" stop-color="#111827" stop-opacity="0.18" />
+      <stop offset="50%" stop-color="#111827" stop-opacity="0.32" />
+      <stop offset="54%" stop-color="#111827" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#111827" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="curlBack" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e5e1d5" />
+      <stop offset="55%" stop-color="#faf9f4" />
+      <stop offset="100%" stop-color="#d6d1c2" />
+    </linearGradient>
+    <linearGradient id="leafShade" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#111827" stop-opacity="0.12" />
+      <stop offset="28%" stop-color="#faf9f4" stop-opacity="0" />
+      <stop offset="85%" stop-color="#faf9f4" stop-opacity="0" />
+      <stop offset="100%" stop-color="#111827" stop-opacity="0.08" />
+    </linearGradient>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .tab1 { animation: tabCycle 8s infinite 0s; }
+      .tab2 { animation: tabCycle 8s infinite 1s; }
+      .tab3 { animation: tabCycle 8s infinite 2s; }
+      .tab4 { animation: tabCycle 8s infinite 3s; }
+      .tab5 { animation: tabCycle 8s infinite 4s; }
+      .tab6 { animation: tabCycle 8s infinite 5s; }
+      .tab7 { animation: tabCycle 8s infinite 6s; }
+      .tab8 { animation: tabCycle 8s infinite 7s; }
+      .page-curl {
+        animation: curlLift 5.2s ease-in-out infinite;
+      }
+      .turn-leaf {
+        animation: leafFlip 6.5s ease-in-out infinite;
+      }
+      .pin-drop {
+        animation: pinBounce 2.6s ease-in-out infinite;
+      }
+      .arrow-spin {
+        animation: ccwPulse 3.6s ease-in-out infinite;
+      }
+      @keyframes tabCycle {
+        0%, 12% { fill: #111827; stroke: #111827; }
+        16%, 100% { fill: #edeae0; stroke: #a8a29e; }
+      }
+      @keyframes curlLift {
+        0%, 100% { transform: translate(0px, 0px) scale(1); }
+        50% { transform: translate(-18px, -14px) scale(1.26); }
+      }
+      @keyframes leafFlip {
+        0%, 36% { transform: scaleX(1); opacity: 0.96; }
+        60% { transform: scaleX(0.14); opacity: 0.55; }
+        84%, 100% { transform: scaleX(1); opacity: 0.96; }
+      }
+      @keyframes pinBounce {
+        0%, 100% { transform: translateY(-6px); }
+        50% { transform: translateY(3px); }
+      }
+      @keyframes ccwPulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <!-- Dark Workbench Mat -->
+  <rect x="0.75" y="0.75" width="1198.5" height="348.5" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1.5" />
+
+  <!-- Subtle Mat Ruler Ticks -->
+  <g stroke="#30363d" stroke-width="1" opacity="0.5">
+    <line x1="60" y1="338" x2="1140" y2="338" />
+    <line x1="60" y1="333" x2="60" y2="338" /><line x1="180" y1="333" x2="180" y2="338" />
+    <line x1="300" y1="333" x2="300" y2="338" /><line x1="420" y1="333" x2="420" y2="338" />
+    <line x1="540" y1="333" x2="540" y2="338" /><line x1="660" y1="333" x2="660" y2="338" />
+    <line x1="780" y1="333" x2="780" y2="338" /><line x1="900" y1="333" x2="900" y2="338" />
+    <line x1="1020" y1="333" x2="1020" y2="338" /><line x1="1140" y1="333" x2="1140" y2="338" />
+  </g>
+
+  <!-- Booklet Drop Shadow & Stacked Paper Edge Sheets -->
+  <rect x="52" y="29" width="1108" height="302" rx="4" fill="#020617" opacity="0.55" />
+  <rect x="54" y="28" width="1102" height="296" rx="3" fill="#cfc9ba" stroke="#a8a29e" stroke-width="0.8" />
+  <rect x="50" y="25" width="1104" height="296" rx="3" fill="#e5e1d5" stroke="#a8a29e" stroke-width="0.8" />
+
+  <!-- Main Open Warm-Paper Spread -->
+  <rect x="46" y="22" width="1108" height="298" rx="2" fill="#faf9f4" stroke="#d6d1c2" stroke-width="1" />
+
+  <!-- Subtle Right Page Bottom Under-Sheet (revealed by dog-ear curl) -->
+  <polygon points="1090,320 1154,256 1154,320" fill="#e7e4d9" />
+
+  <!-- LEFT PAGE: Classic IKEA Manual Cover -->
+  <g>
+    <!-- Top serial stamp -->
+    <text x="72" y="46" class="mono" font-size="9.5" font-weight="700" fill="#57534e">ASSEMBLY MANUAL · FLAT-PACK 3D PRINTED EDITION</text>
+    <text x="576" y="46" class="mono" font-size="9.5" font-weight="700" text-anchor="end" fill="#57534e">AA-520020-2 · Ø520 mm</text>
+
+    <!-- Bold IKEA Geometric Wordmark -->
+    <text x="72" y="88" class="sans" font-size="40" font-weight="900" letter-spacing="-0.8" fill="#111827">ORBITSCAN XL</text>
+    <line x1="72" y1="98" x2="576" y2="98" stroke="#111827" stroke-width="3" />
+
+    <!-- Scandinavian Blue/Yellow Spec Pill -->
+    <rect x="72" y="108" width="290" height="23" rx="3" fill="#0058a3" />
+    <rect x="350" y="108" width="12" height="23" rx="2" fill="#ffda1a" />
+    <text x="211" y="123" class="sans" font-size="9.3" font-weight="800" text-anchor="middle" letter-spacing="0.4" fill="#ffda1a">50 PRINTED PCS · 22 PLATES · $0 HARDWARE</text>
+    <text x="372" y="123" class="mono" font-size="9.2" font-weight="700" fill="#57534e">0.20mm · 4 walls · no supports</text>
+
+    <!-- Minimalist Black-Ink Line Art of XL Rig -->
+    <g transform="translate(216, 224)" stroke="#111827" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Base rail -->
+      <rect x="-126" y="42" width="252" height="10" rx="2" fill="#e7e4d9" stroke-width="1.6" />
+      <!-- Left & Right Towers -->
+      <rect x="-122" y="-12" width="22" height="58" rx="4" fill="#faf9f4" stroke-width="1.8" />
+      <rect x="100" y="-12" width="22" height="58" rx="4" fill="#faf9f4" stroke-width="1.8" />
+      <!-- Inner cut windows -->
+      <rect x="-116" y="14" width="10" height="20" rx="3" fill="#e7e4d9" stroke-width="1.1" />
+      <rect x="106" y="14" width="10" height="20" rx="3" fill="#e7e4d9" stroke-width="1.1" />
+      <!-- Pivot orange pin dots -->
+      <circle cx="-111" cy="1" r="4" fill="#ea580c" stroke="#111827" stroke-width="1.2" />
+      <circle cx="111" cy="1" r="4" fill="#ea580c" stroke="#111827" stroke-width="1.2" />
+      <!-- Tilted U-Arm & Crossbar -->
+      <path d="M -108 1 L -72 -68 L 72 -68 L 108 1" fill="none" stroke="#111827" stroke-width="6" />
+      <path d="M -108 1 L -72 -68 L 72 -68 L 108 1" fill="none" stroke="#faf9f4" stroke-width="2.5" />
+      <!-- Phone Cradle on crossbar -->
+      <rect x="-26" y="-82" width="52" height="26" rx="3" fill="#faf9f4" stroke-width="1.8" />
+      <rect x="-18" y="-76" width="36" height="14" rx="1.5" fill="#1e293b" stroke-width="1" />
+      <!-- 8-Wedge Isometric Platter -->
+      <ellipse cx="0" cy="24" rx="92" ry="28" fill="#e7e4d9" stroke-width="1.6" />
+      <ellipse cx="0" cy="18" rx="92" ry="28" fill="#faf9f4" stroke-width="1.8" />
+      <g stroke-width="1" opacity="0.65">
+        <line x1="-90" y1="18" x2="90" y2="18" />
+        <line x1="0" y1="-10" x2="0" y2="46" />
+        <line x1="-64" y1="-2" x2="64" y2="38" />
+        <line x1="-64" y1="38" x2="64" y2="-2" />
+      </g>
+      <ellipse cx="0" cy="18" rx="22" ry="7" fill="#e7e4d9" stroke-width="1.4" />
+      <circle cx="0" cy="18" r="3" fill="#ea580c" stroke="none" />
+      <!-- Snap-pin callout line (clean open left margin) -->
+      <line x1="-111" y1="-4" x2="-122" y2="-32" stroke="#ea580c" stroke-width="1.3" stroke-dasharray="3 2" />
+      <text x="-106" y="-36" class="mono" font-size="8.5" font-weight="700" text-anchor="end" fill="#ea580c" stroke="none">pivot_pin</text>
+      <!-- Platter Ø520 callout -->
+      <line x1="-92" y1="62" x2="92" y2="62" stroke="#111827" stroke-width="1" />
+      <line x1="-92" y1="57" x2="-92" y2="67" stroke="#111827" stroke-width="1" />
+      <line x1="92" y1="57" x2="92" y2="67" stroke="#111827" stroke-width="1" />
+      <rect x="-28" y="55" width="56" height="14" fill="#faf9f4" stroke="none" />
+      <text x="0" y="65" class="mono" font-size="9" font-weight="700" text-anchor="middle" fill="#111827" stroke="none">Ø520 mm</text>
+    </g>
+
+    <!-- 2x2 Classic IKEA Cover Pictogram Boxes -->
+    <g transform="translate(394, 142)" stroke="#111827" stroke-width="1.5">
+      <!-- Box 1: 1x Builder -->
+      <rect x="0" y="0" width="86" height="68" fill="#faf9f4" />
+      <circle cx="32" cy="20" r="6" fill="none" />
+      <path d="M 22 46 L 24 30 L 40 30 L 42 46 M 28 46 L 28 56 M 36 46 L 36 56" fill="none" />
+      <text x="61" y="39" class="sans" font-size="16" font-weight="900" text-anchor="middle" fill="#111827" stroke="none">1×</text>
+      <text x="43" y="63" class="mono" font-size="7.5" font-weight="700" text-anchor="middle" fill="#57534e" stroke="none">BUILDER</text>
+
+      <!-- Box 2: Pliers + Towel -->
+      <rect x="96" y="0" width="86" height="68" fill="#faf9f4" />
+      <path d="M 122 42 L 136 22 L 143 26 L 128 46 Z" fill="#e7e4d9" stroke-width="1.2" />
+      <path d="M 148 42 L 136 22 L 129 26 L 142 46 Z" fill="#faf9f4" stroke-width="1.2" />
+      <circle cx="163" cy="20" r="8" fill="#16a34a" stroke="none" />
+      <path d="M 159 20 L 162 23 L 167 17" fill="none" stroke="#faf9f4" stroke-width="2" />
+      <text x="139" y="63" class="mono" font-size="7.5" font-weight="700" text-anchor="middle" fill="#57534e" stroke="none">PLIERS+TOWEL</text>
+
+      <!-- Box 3: 0 Screws (Red Slash) -->
+      <rect x="0" y="78" width="86" height="68" fill="#faf9f4" />
+      <g transform="translate(43, 108)">
+        <rect x="-12" y="-3" width="18" height="6" fill="#d6d1c2" stroke-width="1.2" />
+        <line x1="6" y1="0" x2="14" y2="0" stroke-width="2.2" />
+        <circle cx="0" cy="0" r="18" fill="none" stroke="#dc2626" stroke-width="2.6" />
+        <line x1="-12" y1="12" x2="12" y2="-12" stroke="#dc2626" stroke-width="2.6" />
+      </g>
+      <text x="43" y="141" class="mono" font-size="7.5" font-weight="700" text-anchor="middle" fill="#dc2626" stroke="none">0 SCREWS</text>
+
+      <!-- Box 4: Fit Test ~1 hr -->
+      <rect x="96" y="78" width="86" height="68" fill="#faf9f4" />
+      <circle cx="139" cy="106" r="15" fill="none" stroke-width="1.8" />
+      <line x1="139" y1="106" x2="139" y2="96" stroke-width="1.8" />
+      <line x1="139" y1="106" x2="148" y2="110" stroke-width="1.8" />
+      <text x="139" y="131" class="mono" font-size="8.2" font-weight="800" text-anchor="middle" fill="#0058a3" stroke="none">PLATE 1</text>
+      <text x="139" y="141" class="mono" font-size="7.5" font-weight="700" text-anchor="middle" fill="#57534e" stroke="none">~1 HR FIT TEST</text>
+    </g>
+
+    <!-- Bottom-left folio -->
+    <text x="72" y="306" class="sans" font-size="13" font-weight="900" fill="#111827">1</text>
+    <text x="92" y="305" class="mono" font-size="8.5" fill="#78716c">Design: OrbitScan Open Hardware · CERN-OHL-S v2 · Upgradeable to Motors</text>
+  </g>
+
+  <!-- RIGHT PAGE: Animated Turning Pages Preview -->
+  <g>
+    <!-- Chapter Tab Pills (01..08) cycling smoothly -->
+    <text x="626" y="46" class="mono" font-size="9.5" font-weight="700" fill="#57534e">CHAPTERS</text>
+    <g transform="translate(692, 33)" class="mono" font-size="9" font-weight="800" text-anchor="middle">
+      <rect x="0" y="0" width="26" height="18" rx="3" fill="#111827" stroke="#111827" class="tab1" /><text x="13" y="12.5" fill="#ea580c">01</text>
+      <rect x="30" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab2" /><text x="43" y="12.5" fill="#78716c">02</text>
+      <rect x="60" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab3" /><text x="73" y="12.5" fill="#78716c">03</text>
+      <rect x="90" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab4" /><text x="103" y="12.5" fill="#78716c">04</text>
+      <rect x="120" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab5" /><text x="133" y="12.5" fill="#78716c">05</text>
+      <rect x="150" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab6" /><text x="163" y="12.5" fill="#78716c">06</text>
+      <rect x="180" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab7" /><text x="193" y="12.5" fill="#78716c">07</text>
+      <rect x="210" y="0" width="26" height="18" rx="3" fill="#edeae0" stroke="#a8a29e" class="tab8" /><text x="223" y="12.5" fill="#78716c">08</text>
+    </g>
+    <text x="1126" y="46" class="mono" font-size="9.5" font-weight="700" text-anchor="end" fill="#57534e">PAGES 00–08</text>
+
+    <!-- Under-Page Step 04 Preview (visible behind animated turning leaf) -->
+    <rect x="626" y="64" width="498" height="202" rx="4" fill="#f3f1e9" stroke="#d6d1c2" stroke-width="1" />
+    <text x="646" y="92" class="sans" font-size="14" font-weight="900" fill="#111827">STEP 04 · Ø520 mm 8-WEDGE PLATTER</text>
+    <text x="646" y="109" class="mono" font-size="9.5" fill="#57534e">02a + 02b ×8 + 02d ×8  ·  deck_flush ×52  ·  center_pin ×1</text>
+
+    <!-- Mini 8-wedge platter top view + red CCW arrow + orange pin drop -->
+    <g transform="translate(800, 188)">
+      <circle cx="0" cy="0" r="62" fill="#faf9f4" stroke="#111827" stroke-width="1.8" />
+      <g stroke="#57534e" stroke-width="1">
+        <line x1="-62" y1="0" x2="62" y2="0" /><line x1="0" y1="-62" x2="0" y2="62" />
+        <line x1="-44" y1="-44" x2="44" y2="44" /><line x1="-44" y1="44" x2="44" y2="-44" />
+      </g>
+      <!-- Highlighted Wedge 1 -->
+      <path d="M 0 0 L -23 -57 A 62 62 0 0 1 23 -57 Z" fill="#0058a3" fill-opacity="0.22" stroke="#0058a3" stroke-width="1.6" />
+      <circle cx="0" cy="0" r="17" fill="#e7e4d9" stroke="#111827" stroke-width="1.4" />
+      <text x="0" y="-36" class="sans" font-size="11" font-weight="900" text-anchor="middle" fill="#0058a3">1</text>
+      <!-- Counter-clockwise red arrow -->
+      <path d="M -28 -44 A 49 49 0 1 0 38 -34" fill="none" stroke="#dc2626" stroke-width="2.6" stroke-linecap="round" class="arrow-spin" />
+      <polygon points="-32,-38 -20,-47 -29,-52" fill="#dc2626" class="arrow-spin" />
+    </g>
+
+    <!-- Animated Orange deck_flush pin dropping into socket -->
+    <g transform="translate(1002, 188)">
+      <rect x="-46" y="22" width="92" height="22" rx="3" fill="#e7e4d9" stroke="#111827" stroke-width="1.5" />
+      <ellipse cx="0" cy="22" rx="12" ry="4.5" fill="#faf9f4" stroke="#111827" stroke-width="1.2" />
+      <g class="pin-drop">
+        <rect x="-10" y="-42" width="20" height="7" rx="1" fill="#ea580c" stroke="#111827" stroke-width="1.2" />
+        <rect x="-5" y="-35" width="10" height="32" rx="1" fill="#ea580c" stroke="#111827" stroke-width="1.2" />
+        <line x1="0" y1="3" x2="0" y2="16" stroke="#dc2626" stroke-width="2.2" />
+        <polygon points="0,20 -5,12 5,12" fill="#dc2626" />
+      </g>
+      <text x="0" y="59" class="mono" font-size="9" font-weight="700" text-anchor="middle" fill="#111827">deck_flush ×52</text>
+    </g>
+
+    <!-- Animated Translucent Turning Paper Leaf anchored at spine (x=600) -->
+    <g transform="translate(600, 22)">
+      <g class="turn-leaf" opacity="0.96">
+        <polygon points="0,0 554,0 554,234 490,298 0,298" fill="#faf9f4" fill-opacity="0.22" stroke="#d6d1c2" stroke-width="0.9" />
+        <rect x="0" y="0" width="554" height="298" fill="url(#leafShade)" opacity="0.55" />
+      </g>
+    </g>
+
+    <!-- Curled Dog-Ear Corner at Bottom-Right (clearly visible at t=0s!) -->
+    <g transform="translate(1154, 320)">
+      <g class="page-curl">
+        <polygon points="-64,0 0,-64 -60,-52" fill="url(#curlBack)" stroke="#a8a29e" stroke-width="1.1" />
+        <polygon points="-64,0 -60,-52 -54,0" fill="#111827" opacity="0.06" />
+      </g>
+    </g>
+
+    <!-- Bottom CTA Pill & Folio (left of dog-ear curl) -->
+    <rect x="646" y="278" width="414" height="28" rx="14" fill="#111827" />
+    <text x="853" y="296" class="sans" font-size="11.2" font-weight="700" text-anchor="middle" fill="#ffda1a">Click any Page tab below to flip through Pages 00 – 08 ↓</text>
+    <text x="1084" y="297" class="sans" font-size="13" font-weight="900" text-anchor="middle" fill="#111827">2</text>
+  </g>
+
+  <!-- Center Spine Crease Shadow -->
+  <rect x="580" y="22" width="40" height="298" fill="url(#spineShadow)" />
+  <line x1="600" y1="22" x2="600" y2="320" stroke="#78716c" stroke-width="0.9" opacity="0.65" />
+</svg>

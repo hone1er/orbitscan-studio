@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 316" role="img" aria-label="OrbitScan Studio Closed-Loop AI Active Vision and Safety Interlocks">
+  <defs>
+    <linearGradient id="avBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117" />
+      <stop offset="50%" stop-color="#111827" />
+      <stop offset="100%" stop-color="#0d1117" />
+    </linearGradient>
+    <linearGradient id="avHeaderLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.7" />
+      <stop offset="35%" stop-color="#38bdf8" stop-opacity="0.65" />
+      <stop offset="70%" stop-color="#fbbf24" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.7" />
+    </linearGradient>
+    <linearGradient id="avReturn" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="50%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <marker id="avArrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#38bdf8" />
+    </marker>
+    <marker id="avArrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#fbbf24" />
+    </marker>
+    <marker id="avArrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#34d399" />
+    </marker>
+    <marker id="avArrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#a78bfa" />
+    </marker>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .av-flow {
+        stroke-dasharray: 6 6;
+        animation: avDash 1.5s linear infinite;
+      }
+      .av-return {
+        stroke-dasharray: 10 7;
+        animation: avDash 2.3s linear infinite;
+      }
+      .av-pulse {
+        animation: avPulse 2s ease-in-out infinite;
+      }
+      @keyframes avDash {
+        from { stroke-dashoffset: 34; }
+        to { stroke-dashoffset: 0; }
+      }
+      @keyframes avPulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="0.75" y="0.75" width="1198.5" height="314.5" rx="16" fill="url(#avBg)" stroke="#30363d" stroke-width="1.5" />
+
+  <!-- Top Bar -->
+  <text x="28" y="39" class="sans" font-size="13.5" font-weight="700" letter-spacing="1.4" fill="#f0f6fc">ACTIVE VISION &amp; AI RIG CONTROL (MCP)</text>
+
+  <!-- Fail-Closed Status Pill -->
+  <rect x="812" y="20" width="364" height="28" rx="14" fill="#161b22" stroke="#34d399" stroke-opacity="0.55" stroke-width="1" />
+  <circle cx="831" cy="34" r="4.5" fill="#34d399" class="av-pulse" />
+  <text x="1002" y="38" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">FAIL-CLOSED · OFF BY DEFAULT · LOOPBACK ONLY</text>
+
+  <line x1="24" y1="58" x2="1176" y2="58" stroke="url(#avHeaderLine)" stroke-width="1" opacity="0.7" />
+
+  <!-- Forward Connectors -->
+  <line x1="282" y1="158" x2="315" y2="158" stroke="#38bdf8" stroke-width="2.2" class="av-flow" marker-end="url(#avArrowCyan)" />
+  <line x1="579" y1="158" x2="612" y2="158" stroke="#fbbf24" stroke-width="2.2" class="av-flow" marker-end="url(#avArrowAmber)" />
+  <line x1="876" y1="158" x2="909" y2="158" stroke="#34d399" stroke-width="2.2" class="av-flow" marker-end="url(#avArrowGreen)" />
+
+  <!-- Node 1: AI AGENTS -->
+  <g transform="translate(24, 72)">
+    <rect x="0" y="0" width="258" height="172" rx="12" fill="#161b22" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.2" />
+    <rect x="0" y="0" width="258" height="4" rx="2" fill="#a78bfa" opacity="0.85" />
+    <rect x="16" y="16" width="94" height="21" rx="10.5" fill="#a78bfa" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.45" stroke-width="0.9" />
+    <text x="63" y="30" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#c4b5fd">AI AGENTS</text>
+    <circle cx="232" cy="26" r="8" fill="none" stroke="#c4b5fd" stroke-width="1.4" />
+    <path d="M 232 21 L 233.6 24.4 L 237 26 L 233.6 27.6 L 232 31 L 230.4 27.6 L 227 26 L 230.4 24.4 Z" fill="#c4b5fd" />
+
+    <text x="18" y="68" class="sans" font-size="13.5" font-weight="700" fill="#f0f6fc">Builder &amp; Independent Reviewer</text>
+    <text x="18" y="96" class="sans" font-size="12" fill="#c9d1d9">• Claude Code · OpenCode</text>
+    <text x="18" y="118" class="sans" font-size="12" fill="#c9d1d9">• T3 Code Harness · External MCP</text>
+    <text x="18" y="140" class="sans" font-size="12" fill="#8b949e">• Direct Cloud / Local AI Models</text>
+    <text x="18" y="159" class="mono" font-size="10" fill="#c4b5fd">purpose="cad_inspect" | "mesh_nbv"</text>
+  </g>
+
+  <!-- Node 2: ORBITSCAN MCP -->
+  <g transform="translate(321, 72)">
+    <rect x="0" y="0" width="258" height="172" rx="12" fill="#161b22" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1.2" />
+    <rect x="0" y="0" width="258" height="4" rx="2" fill="#38bdf8" opacity="0.85" />
+    <rect x="16" y="16" width="122" height="21" rx="10.5" fill="#38bdf8" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="0.9" />
+    <text x="77" y="30" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#7dd3fc">ORBITSCAN MCP</text>
+    <rect x="223" y="20" width="18" height="12" rx="3" fill="none" stroke="#7dd3fc" stroke-width="1.4" />
+    <line x1="227" y1="26" x2="237" y2="26" stroke="#7dd3fc" stroke-width="1.4" />
+
+    <text x="18" y="68" class="mono" font-size="12.5" font-weight="700" fill="#f0f6fc">bin/orbitscan-mcp</text>
+    <text x="18" y="96" class="mono" font-size="11" fill="#7dd3fc">active_vision_status</text>
+    <text x="18" y="117" class="mono" font-size="11" fill="#c9d1d9">plan_nbv_views · execute_nbv</text>
+    <text x="18" y="138" class="mono" font-size="11" fill="#c9d1d9">capture_active_closeup</text>
+    <text x="18" y="159" class="mono" font-size="11" fill="#5eead4">overlay_cad_on_closeup</text>
+  </g>
+
+  <!-- Node 3: SAFETY INTERLOCKS -->
+  <g transform="translate(618, 72)">
+    <rect x="0" y="0" width="258" height="172" rx="12" fill="#161b22" stroke="#fbbf24" stroke-opacity="0.52" stroke-width="1.2" />
+    <rect x="0" y="0" width="258" height="4" rx="2" fill="#fbbf24" opacity="0.9" />
+    <rect x="16" y="16" width="144" height="21" rx="10.5" fill="#fbbf24" fill-opacity="0.16" stroke="#fbbf24" stroke-opacity="0.45" stroke-width="0.9" />
+    <text x="88" y="30" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#fcd34d">SAFETY INTERLOCKS</text>
+    <path d="M 232 18 L 240 21.5 L 239 29 C 238 32.5 235 34.5 232 35.5 C 229 34.5 226 32.5 225 29 L 224 21.5 Z" fill="none" stroke="#fcd34d" stroke-width="1.4" />
+
+    <text x="18" y="68" class="sans" font-size="13.5" font-weight="700" fill="#f0f6fc">Hardware Guardrails</text>
+    <text x="18" y="96" class="sans" font-size="12" fill="#c9d1d9">• Opt-in UI Consent / Env Flag</text>
+    <text x="18" y="118" class="sans" font-size="12" fill="#c9d1d9">• Per-Session Arm + Homed Rig</text>
+    <text x="18" y="140" class="sans" font-size="12" fill="#c9d1d9">• Arm Clamp 15°–65° · /stop E-Stop</text>
+    <text x="18" y="159" class="mono" font-size="10" fill="#fcd34d">Budget up to 100 · Auto Optics Reset</text>
+  </g>
+
+  <!-- Node 4: RIG + iPHONE OPTICS -->
+  <g transform="translate(915, 72)">
+    <rect x="0" y="0" width="261" height="172" rx="12" fill="#161b22" stroke="#34d399" stroke-opacity="0.5" stroke-width="1.2" />
+    <rect x="0" y="0" width="261" height="4" rx="2" fill="#34d399" opacity="0.85" />
+    <rect x="16" y="16" width="154" height="21" rx="10.5" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.45" stroke-width="0.9" />
+    <text x="93" y="30" class="mono" font-size="10.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">RIG + iPHONE OPTICS</text>
+    <circle cx="235" cy="26" r="7.5" fill="none" stroke="#6ee7b7" stroke-width="1.4" />
+    <circle cx="235" cy="26" r="2.8" fill="#6ee7b7" />
+
+    <text x="18" y="68" class="sans" font-size="13.5" font-weight="700" fill="#f0f6fc">Closed-Loop Actuation</text>
+    <text x="18" y="96" class="sans" font-size="12" fill="#c9d1d9">• 360° Turntable + Tilt Arm</text>
+    <text x="18" y="118" class="sans" font-size="12" fill="#c9d1d9">• 0.5×–4.0× Zoom · Torch / 4-LED</text>
+    <text x="18" y="140" class="sans" font-size="12" fill="#c9d1d9">• Manual Focus + Exposure Bias</text>
+    <text x="18" y="159" class="mono" font-size="10" fill="#6ee7b7">Live Telemetry &amp; Battery Status</text>
+  </g>
+
+  <!-- Return Path (Node 4 -> Node 1) -->
+  <path d="M 1045 244 L 1045 270 Q 1045 278 1037 278 L 161 278 Q 153 278 153 270 L 153 251"
+        fill="none" stroke="url(#avReturn)" stroke-width="2.2" class="av-return" marker-end="url(#avArrowViolet)" />
+
+  <!-- Return Path Label Pill -->
+  <rect x="220" y="263" width="760" height="30" rx="15" fill="#161b22" stroke="#a78bfa" stroke-opacity="0.58" stroke-width="1.1" />
+  <text x="600" y="282" class="sans" font-size="11" font-weight="600" text-anchor="middle" fill="#e6edf3">
+    Calibrated Close-Ups + Candidate CAD Wireframe Overlays → Sub-mm Verification (Builder &amp; Reviewer)
+  </text>
+</svg>
