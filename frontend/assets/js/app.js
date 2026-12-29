@@ -6363,6 +6363,12 @@ import { createStudioShell } from "./studio_shell.js";
         document.getElementById("buildCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
       try {
+        const apEnabled = Boolean(
+          document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled
+        );
+        if (apEnabled || (typeof projectNotesValue === "function" && projectNotesValue().trim())) {
+          await persistAutopilotSettings();
+        }
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

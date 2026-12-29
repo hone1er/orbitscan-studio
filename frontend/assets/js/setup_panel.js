@@ -72,6 +72,7 @@ export function createSetupPanel({
   onDraftChange = () => {},
 } = {}) {
   let draft = null; // { ap: {enabled, infill, clean, cad}, budget } while a new project is being set up
+  let lastSessionId = null;
   let openChoice = { id: null, open: null }; // the user's own expand/collapse choice, per project
   let saveTimer = null;
   let creating = false;
@@ -150,9 +151,17 @@ export function createSetupPanel({
 
   function readOriginals() {
     const s = session();
-    setValue($("s1PartName"), isProjectEmpty(s) ? $("s1PartName")?.value || "" : s?.name || "");
-    const scale = $("s1ScaleSelect");
-    if (scale && MAT_PRESETS.includes(scale.value)) setValue(scale, s?.mat_preset || "standard");
+    const sid = s?.id || null;
+    const switched = sid !== lastSessionId;
+    lastSessionId = sid;
+    if (switched) {
+      setValue($("s1PartName"), s?.name || "");
+      setValue($("s1ScaleSelect"), s?.mat_preset || "standard");
+    } else {
+      setValue($("s1PartName"), isProjectEmpty(s) ? $("s1PartName")?.value || "" : s?.name || "");
+      const scale = $("s1ScaleSelect");
+      if (scale && MAT_PRESETS.includes(scale.value)) setValue(scale, s?.mat_preset || "standard");
+    }
     setValue($("s1SurfaceSelect"), $("surfaceModeSelect")?.value || "standard");
     setValue($("s1FilamentSelect"), $("cadMaterial")?.value || "PETG");
     setValue($("s1ScanQuality"), $($("s1ScanQuality")?.dataset.kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe")?.value || "high");
