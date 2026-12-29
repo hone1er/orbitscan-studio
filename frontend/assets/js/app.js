@@ -3585,6 +3585,7 @@ import {
       const rigArmBadge = document.getElementById("autopilotRigArmBadge");
       const rigArmHint = document.getElementById("autopilotRigArmHint");
       const btnOpenSettings = document.getElementById("btnAutopilotOpenSettings");
+      const btnAddShots = document.getElementById("btnAutopilotAddShots");
       const btnArm = document.getElementById("btnAutopilotArmRig");
       const chkClean = document.getElementById("chkAutopilotClean");
       const chkCad = document.getElementById("chkAutopilotCad");
@@ -3652,22 +3653,26 @@ import {
           rigArmBadge.textContent = "Settings Off";
           rigArmHint.textContent = "AI Rig Control is off in CAD Settings — enable it so Autopilot can run AI infill & CAD close-ups.";
           btnOpenSettings.hidden = false;
+          if (btnAddShots) btnAddShots.hidden = true;
           btnArm.hidden = true;
         } else if (!avArmed) {
           rigArmBadge.className = "badge b-a";
           rigArmBadge.textContent = "Rig Unarmed";
           rigArmHint.textContent = "Arm this project before scanning so AI can move the rig for mesh infill & CAD close-ups.";
           btnOpenSettings.hidden = true;
+          if (btnAddShots) btnAddShots.hidden = true;
           btnArm.hidden = false;
           btnArm.className = "sm emerald";
           btnArm.textContent = "Arm AI Rig Control";
         } else {
           const used = Number.isFinite(Number(activeVisionStatus?.shots_used)) ? Number(activeVisionStatus.shots_used) : 0;
           const max = Number.isFinite(Number(activeVisionStatus?.max_shots)) ? Number(activeVisionStatus.max_shots) : 12;
+          const maxCap = Math.max(24, Number(activeVisionStatus?.max_shots_user_cap || 100));
           rigArmBadge.className = "badge b-pass";
           rigArmBadge.textContent = "Rig Armed ✓";
           rigArmHint.textContent = `AI rig control armed (${used}/${max} shots used).`;
           btnOpenSettings.hidden = true;
+          if (btnAddShots) btnAddShots.hidden = max >= maxCap;
           btnArm.hidden = false;
           btnArm.className = "sm ghost";
           btnArm.textContent = "Disarm";
@@ -11096,6 +11101,7 @@ import {
       const progWrap = document.getElementById("aiRigLiveProgressWrap");
       const progFill = document.getElementById("aiRigLiveProgressFill");
       const btnEstop = document.getElementById("btnAiRigEstop");
+      const btnAddShots = document.getElementById("btnAiRigAddShots");
       const btnDisarm = document.getElementById("btnAiRigQuickDisarm");
 
       if (banner) {
@@ -11115,6 +11121,12 @@ import {
           if (progWrap && progFill) {
             progWrap.hidden = !vm.progressText;
             progFill.style.width = `${vm.progressPct}%`;
+          }
+          if (btnAddShots) {
+            const avEnabled = Boolean(activeVisionStatus?.control_enabled ?? activeVisionStatus?.env_enabled);
+            const curMax = Math.max(1, Number(activeVisionStatus?.max_shots || 12));
+            const maxCap = Math.max(24, Number(activeVisionStatus?.max_shots_user_cap || 100));
+            btnAddShots.hidden = !(avEnabled && curMax < maxCap);
           }
           if (btnEstop) btnEstop.hidden = !vm.canStop;
           if (btnDisarm) btnDisarm.hidden = !vm.canDisarm;
@@ -11288,6 +11300,8 @@ import {
       const budgetFill = document.getElementById("avShotBudgetFill");
       const armBtn = document.getElementById("btnToggleActiveVisionArm");
       const maxSel = document.getElementById("avMaxShotsSelect");
+      const add6Btn = document.getElementById("btnAvAddShots6");
+      const add12Btn = document.getElementById("btnAvAddShots12");
       const resetBtn = document.getElementById("btnAvResetShots");
       const quickBtn = document.getElementById("btnAvEnableConsentQuick");
       const noteEl = document.getElementById("avRigReadinessNote");
@@ -11299,6 +11313,9 @@ import {
         if (budgetText) budgetText.textContent = "0 / 12 shots";
         if (budgetFill) budgetFill.style.width = "0%";
         if (armBtn) { armBtn.disabled = true; armBtn.className = "sm ghost"; armBtn.textContent = "Arm AI Rig Control"; }
+        if (maxSel) maxSel.disabled = true;
+        if (add6Btn) add6Btn.disabled = true;
+        if (add12Btn) add12Btn.disabled = true;
         if (resetBtn) resetBtn.disabled = true;
         if (quickBtn) quickBtn.hidden = true;
         if (noteEl) noteEl.textContent = sid ? "Checking Active Vision status…" : "Open a project to arm AI rig control.";
@@ -11310,6 +11327,7 @@ import {
       const armed = Boolean(avStatus.session_armed);
       const used = Math.max(0, Number(avStatus.shots_used || 0));
       const maxShots = Math.max(1, Number(avStatus.max_shots || 12));
+      const maxCap = Math.max(24, Number(avStatus.max_shots_user_cap || 100));
       const pct = Math.min(100, Math.round((used / maxShots) * 100));
 
       if (budgetText) budgetText.textContent = `${used} / ${maxShots} shots`;
@@ -11317,14 +11335,24 @@ import {
         budgetFill.style.width = `${pct}%`;
         budgetFill.style.background = pct >= 100 ? "var(--red)" : (pct >= 75 ? "var(--amber)" : "var(--cyan)");
       }
-      if (maxSel && !armed) {
-        const matchOpt = Array.from(maxSel.options || []).some(o => Number(o.value) === maxShots);
-        if (matchOpt) maxSel.value = String(maxShots);
+      if (maxSel && document.activeElement !== maxSel) {
+        const strMax = String(maxShots);
+        const matchOpt = Array.from(maxSel.options || []).some(o => String(o.value) === strMax);
+        if (!matchOpt) {
+          const opt = document.createElement("option");
+          opt.value = strMax;
+          opt.textContent = `${strMax} shots`;
+          maxSel.appendChild(opt);
+        }
+        maxSel.value = strMax;
       }
 
       if (!controlEnabled) {
         if (badge) { badge.className = "badge b-muted"; badge.textContent = src === "env_disabled" ? "Locked Off" : "Disabled"; }
         if (armBtn) { armBtn.disabled = true; armBtn.className = "sm ghost"; armBtn.textContent = "Arm AI Rig Control"; }
+        if (maxSel) maxSel.disabled = true;
+        if (add6Btn) add6Btn.disabled = true;
+        if (add12Btn) add12Btn.disabled = true;
         if (resetBtn) resetBtn.disabled = true;
         if (quickBtn) quickBtn.hidden = src !== "default_off";
         if (noteEl) {
@@ -11336,6 +11364,9 @@ import {
       }
 
       if (quickBtn) quickBtn.hidden = true;
+      if (maxSel) maxSel.disabled = false;
+      if (add6Btn) add6Btn.disabled = maxShots >= maxCap;
+      if (add12Btn) add12Btn.disabled = maxShots >= maxCap;
       if (resetBtn) resetBtn.disabled = used === 0;
       if (armed) {
         const sameActive = Boolean(activeVisionActivity?.active && activeVisionActivity?.session_id === sid);
@@ -11438,6 +11469,46 @@ import {
           4500
         );
       });
+    }
+
+    async function updateActiveVisionBudget({ maxShots = null, addShots = null } = {}, btnEl = null) {
+      const sid = currentSession?.id;
+      if (!sid) return false;
+      const body = addShots !== null
+        ? { add_shots: Math.round(Number(addShots)) }
+        : { max_shots: Math.round(Number(maxShots)) };
+      const run = async () => {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/budget`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (handleCadAgentForbidden(res)) return false;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not update photo allowance", err.detail || res.statusText, "error", 6000);
+          return false;
+        }
+        const out = await res.json();
+        if (currentSession?.id === sid && activeVisionStatus) {
+          activeVisionStatus.shots_used = Number(out.shots_used ?? activeVisionStatus.shots_used ?? 0);
+          activeVisionStatus.max_shots = Number(out.max_shots ?? activeVisionStatus.max_shots ?? 12);
+          activeVisionStatus.shots_remaining = Number(out.shots_remaining ?? Math.max(0, activeVisionStatus.max_shots - activeVisionStatus.shots_used));
+          if (Number.isFinite(Number(out.max_shots_user_cap))) {
+            activeVisionStatus.max_shots_user_cap = Number(out.max_shots_user_cap);
+          }
+          renderActiveVisionBar(activeVisionStatus);
+          renderAutopilotUI(currentSession);
+          renderAiRigLiveUI();
+        }
+        await fetchActiveVisionStatus(sid);
+        const used = Number(out.shots_used || 0);
+        const newMax = Number(out.max_shots || 12);
+        const rem = Number(out.shots_remaining ?? Math.max(0, newMax - used));
+        showToast("AI photo allowance updated", `Now ${used} / ${newMax} shots (${rem} remaining).`, "ok", 4000);
+        return true;
+      };
+      return btnEl ? withButtonBusy(btnEl, "Adding…", run) : run();
     }
 
     async function resetActiveVisionShots(btnEl) {
@@ -13239,6 +13310,14 @@ import {
       switchTab("cad-agent");
       if (jid) await selectCadAgentJob(jid);
     });
+    document.getElementById("avMaxShotsSelect")?.addEventListener("change", (e) => {
+      const val = Number(e.currentTarget?.value);
+      if (Number.isFinite(val) && val >= 1) updateActiveVisionBudget({ maxShots: val });
+    });
+    document.getElementById("btnAvAddShots6")?.addEventListener("click", (e) => updateActiveVisionBudget({ addShots: 6 }, e.currentTarget));
+    document.getElementById("btnAvAddShots12")?.addEventListener("click", (e) => updateActiveVisionBudget({ addShots: 12 }, e.currentTarget));
+    document.getElementById("btnAiRigAddShots")?.addEventListener("click", (e) => updateActiveVisionBudget({ addShots: 6 }, e.currentTarget));
+    document.getElementById("btnAutopilotAddShots")?.addEventListener("click", (e) => updateActiveVisionBudget({ addShots: 6 }, e.currentTarget));
     document.getElementById("btnAvResetShots")?.addEventListener("click", (e) => resetActiveVisionShots(e.currentTarget));
     document.getElementById("btnCadManualPromote")?.addEventListener("click", (e) => {
       const btn = e.currentTarget;

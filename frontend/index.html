@@ -2326,6 +2326,7 @@
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button type="button" id="btnAiRigAddShots" class="sm ghost" hidden>+6 Photos</button>
       <button type="button" id="btnAiRigQuickDisarm" class="sm ghost" hidden>Disarm</button>
       <button type="button" id="btnAiRigEstop" class="sm danger" hidden>⛔ Emergency Stop</button>
     </div>
@@ -2551,6 +2552,7 @@
                       <span id="autopilotRigArmBadge" class="badge b-a">Rig Unarmed</span>
                       <div class="row-auto" style="gap:5px;">
                         <button type="button" id="btnAutopilotOpenSettings" class="sm ghost" style="padding:2px 8px;font-size:10.5px;" hidden>Open Settings</button>
+                        <button type="button" id="btnAutopilotAddShots" class="sm ghost" style="padding:2px 8px;font-size:10.5px;" hidden>+6 Photos</button>
                         <button type="button" id="btnAutopilotArmRig" class="sm emerald" style="padding:2px 9px;font-size:10.5px;" hidden>Arm AI Rig Control</button>
                       </div>
                     </div>
@@ -3744,12 +3746,18 @@
             <div class="row-auto" style="gap:8px;align-items:center;flex-wrap:wrap;">
               <button type="button" id="btnToggleActiveVisionArm" class="sm ghost" disabled>Arm AI Rig Control</button>
               <label for="avMaxShotsSelect" style="font-size:11px;color:var(--muted);margin:0;">Budget</label>
-              <select id="avMaxShotsSelect" aria-label="Active Vision shot budget" style="width:82px;">
+              <select id="avMaxShotsSelect" aria-label="Active Vision shot budget" style="width:90px;">
                 <option value="6">6 shots</option>
                 <option value="12" selected>12 shots</option>
                 <option value="18">18 shots</option>
                 <option value="24">24 shots</option>
+                <option value="36">36 shots</option>
+                <option value="48">48 shots</option>
+                <option value="60">60 shots</option>
+                <option value="100">100 shots</option>
               </select>
+              <button type="button" id="btnAvAddShots6" class="sm ghost" style="padding:3px 8px;font-size:11px;" disabled>+6</button>
+              <button type="button" id="btnAvAddShots12" class="sm ghost" style="padding:3px 8px;font-size:11px;" disabled>+12</button>
               <button type="button" id="btnAvResetShots" class="sm ghost" style="padding:3px 9px;font-size:11px;" disabled>Reset</button>
               <button type="button" id="btnAvEnableConsentQuick" class="sm emerald" style="padding:3px 9px;font-size:11px;" hidden>Enable in Settings</button>
             </div>

@@ -114,6 +114,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/printers/kits/{variant_id}/open-in-slicer", TIER_MASTER),
     RoutePolicy("POST", "/api/sessions/{session_id}/open-in-slicer", TIER_MASTER),
     RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/arm", TIER_MASTER),
+    RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/budget", TIER_MASTER),
     RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/capture", TIER_MASTER),
     RoutePolicy("POST", "/api/sessions/{session_id}/active-vision/execute-nbv", TIER_MASTER),
 

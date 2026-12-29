@@ -376,10 +376,12 @@ def test_shot_budget_429_cad_inspect_and_mesh_nbv(av_client, monkeypatch: pytest
     )
     assert resp_nbv.status_code == 429
 
-    # Explicit reset_counter=True via /arm resets shots_used back to 0 and clamps max_shots to 1..24
-    armed = _arm_session(client, sid, max_shots=99, reset_counter=True)
+    # Explicit reset_counter=True via /arm resets shots_used back to 0 and clamps max_shots to 1..MAX_SHOTS_USER_CAP
+    armed = _arm_session(client, sid, max_shots=999, reset_counter=True)
     assert armed["shots_used"] == 0
-    assert armed["max_shots"] == 24
+    assert armed["max_shots"] == av_routes.MAX_SHOTS_USER_CAP
+    assert armed["max_shots_user_cap"] == 100
+    assert armed["shots_remaining"] == 100
 
 
 # ---------------------------------------------------------------------------
@@ -1297,3 +1299,105 @@ def test_shortest_turntable_wrap_and_timeout_auto_stop(
         )
     assert stop_called["n"] == 1
     assert av_routes.get_active_vision_activity() is None
+
+
+def test_active_vision_budget_increase_anytime_and_validation(
+    av_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sid, sdir = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
+
+    # 1. Works when disarmed without changing armed state
+    r_disarmed = client.post(
+        f"/api/sessions/{sid}/active-vision/budget",
+        json={"add_shots": 6},
+    )
+    assert r_disarmed.status_code == 200, r_disarmed.text
+    b_dis = r_disarmed.json()
+    assert b_dis["armed"] is False
+    assert b_dis["max_shots"] == 18
+    assert b_dis["shots_used"] == 0
+    assert b_dis["shots_remaining"] == 18
+    assert b_dis["max_shots_user_cap"] == 100
+
+    # 2. Arming WITHOUT max_shots preserves the existing custom allowance (18)
+    r_arm = client.post(
+        f"/api/sessions/{sid}/active-vision/arm",
+        json={"armed": True, "confirm_hardware": True},
+    )
+    assert r_arm.status_code == 200, r_arm.text
+    assert r_arm.json()["max_shots"] == 18
+
+    # 3. Exhaust cad_inspect at 12 (reset explicit to False -> default 12), hit 429, then raise while BUSY!
+    meta_path = sdir / "session.json"
+    data = json.loads(meta_path.read_text(encoding="utf-8"))
+    data["active_vision_shots_used"] = 12
+    data["active_vision_max_shots"] = 12
+    data["active_vision_max_shots_explicit"] = False
+    meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    r_429 = client.post(
+        f"/api/sessions/{sid}/active-vision/capture",
+        json={"turntable_deg": 10.0, "arm_deg": 35.0, "purpose": "cad_inspect"},
+    )
+    assert r_429.status_code == 429
+    assert "allowance" in r_429.json()["detail"].lower()
+
+    # Simulate active capture in progress — /budget MUST STILL succeed!
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", sid)
+    r_busy = client.post(
+        f"/api/sessions/{sid}/active-vision/budget",
+        json={"add_shots": 6},
+    )
+    assert r_busy.status_code == 200, r_busy.text
+    assert r_busy.json()["armed"] is True
+    assert r_busy.json()["shots_used"] == 12
+    assert r_busy.json()["max_shots"] == 18
+    assert r_busy.json()["shots_remaining"] == 6
+    monkeypatch.setattr(av_routes, "_ACTIVE_VISION_BUSY_SESSION", None)
+
+    # Now shot #13 succeeds!
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls)
+    r_13 = client.post(
+        f"/api/sessions/{sid}/active-vision/capture",
+        json={"turntable_deg": 10.0, "arm_deg": 35.0, "purpose": "cad_inspect", "settle_ms": 0},
+    )
+    assert r_13.status_code == 200, r_13.text
+    assert r_13.json()["shots_used"] == 13
+
+    # 4. max_shots > MAX_SHOTS_USER_CAP clamps cleanly to 100 while preserving shots_used
+    r_cap = client.post(
+        f"/api/sessions/{sid}/active-vision/budget",
+        json={"max_shots": 250},
+    )
+    assert r_cap.status_code == 200, r_cap.text
+    assert r_cap.json()["max_shots"] == 100
+    assert r_cap.json()["shots_used"] == 13
+    assert r_cap.json()["shots_remaining"] == 87
+
+    # 5. GET status exposes shots_remaining and max_shots_user_cap
+    st = client.get(f"/api/sessions/{sid}/active-vision/status").json()
+    assert st["max_shots"] == 100
+    assert st["shots_used"] == 13
+    assert st["shots_remaining"] == 87
+    assert st["max_shots_user_cap"] == 100
+
+    # 6. Strict 400 validation on invalid / conflicting / boolean payloads
+    for bad in (
+        {},
+        {"max_shots": 20, "add_shots": 6},
+        {"max_shots": 0},
+        {"max_shots": -5},
+        {"max_shots": True},
+        {"add_shots": 0},
+        {"add_shots": -2},
+        {"add_shots": False},
+        {"add_shots": "6"},
+        {"max_shots": 20, "reset_counter": "yes"},
+    ):
+        r_bad = client.post(f"/api/sessions/{sid}/active-vision/budget", json=bad)
+        assert r_bad.status_code == 400, f"Expected 400 for {bad}, got {r_bad.status_code}: {r_bad.text}"

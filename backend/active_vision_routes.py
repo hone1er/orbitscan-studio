@@ -70,6 +70,7 @@ TURNTABLE_DEG_ABS_MAX = 3600.0
 DEFAULT_MAX_SHOTS = 12
 MAX_SHOTS_CAD_INSPECT = 12
 MAX_SHOTS_MESH_NBV = 24
+MAX_SHOTS_USER_CAP = 100
 
 ZOOM_MIN = 0.5
 ZOOM_MAX = 4.0
@@ -471,14 +472,15 @@ def _resolve_session_scan_mesh(session_id: str) -> Tuple[Path, str]:
 
 
 def _effective_shot_limit(session_data: Dict[str, Any], purpose: str) -> int:
-    """Return the effective shot cap for `purpose`, respecting both session override and hard caps."""
+    """Return the effective shot cap for `purpose`, honoring explicit user overrides up to MAX_SHOTS_USER_CAP."""
     hard_max = MAX_SHOTS_MESH_NBV if purpose == "mesh_nbv" else MAX_SHOTS_CAD_INSPECT
     raw_max = session_data.get("active_vision_max_shots")
     explicit = bool(session_data.get("active_vision_max_shots_explicit", False))
     if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1:
-        clamped_session_max = min(MAX_SHOTS_MESH_NBV, raw_max)
-        if explicit or clamped_session_max != DEFAULT_MAX_SHOTS:
-            return min(clamped_session_max, hard_max)
+        if explicit:
+            return min(MAX_SHOTS_USER_CAP, raw_max)
+        if raw_max != DEFAULT_MAX_SHOTS:
+            return min(raw_max, hard_max)
     return hard_max
 
 
@@ -1266,6 +1268,8 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
 
     control_source = ai_rig_control_source()
     control_enabled = control_source in ("env_enabled", "ui_consent")
+    shots_used = int(data.get("active_vision_shots_used") or 0)
+    max_shots = int(data.get("active_vision_max_shots") or DEFAULT_MAX_SHOTS)
     return {
         "ok": True,
         "session_id": session_id,
@@ -1273,10 +1277,12 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
         "control_enabled": control_enabled,
         "control_source": control_source,
         "session_armed": bool(data.get("active_vision_armed", False)),
-        "shots_used": int(data.get("active_vision_shots_used") or 0),
-        "max_shots": int(data.get("active_vision_max_shots") or DEFAULT_MAX_SHOTS),
+        "shots_used": shots_used,
+        "max_shots": max_shots,
+        "shots_remaining": max(0, max_shots - shots_used),
         "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
         "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
+        "max_shots_user_cap": MAX_SHOTS_USER_CAP,
         "rig_connected": bool(getattr(hub.rig, "connected", False)),
         "arm_homed": bool(getattr(hub.rig, "arm_homed", False)),
         "arm_deg": round(float(getattr(hub.rig, "arm_deg", 0.0)), 2),
@@ -1316,11 +1322,12 @@ async def arm_active_vision(
 
     raw_max_shots = body.get("max_shots")
     max_shots_explicit = raw_max_shots is not None
+    clamped_max: Optional[int] = None
     if max_shots_explicit:
         parsed_max = _parse_strict_int(raw_max_shots, "max_shots")
-        clamped_max = max(1, min(MAX_SHOTS_MESH_NBV, parsed_max))
-    else:
-        clamped_max = DEFAULT_MAX_SHOTS
+        if parsed_max < 1:
+            raise HTTPException(status_code=400, detail="max_shots must be >= 1.")
+        clamped_max = min(MAX_SHOTS_USER_CAP, parsed_max)
 
     hub = _require_ctx("get_hub")()
     load_session = _require_ctx("load_session")
@@ -1329,8 +1336,17 @@ async def arm_active_vision(
     async with hub.session_lock(session_id):
         data = load_session(session_id)
         data["active_vision_armed"] = armed
-        data["active_vision_max_shots"] = clamped_max
-        data["active_vision_max_shots_explicit"] = max_shots_explicit
+        if clamped_max is not None:
+            data["active_vision_max_shots"] = clamped_max
+            data["active_vision_max_shots_explicit"] = True
+        else:
+            existing_max = data.get("active_vision_max_shots")
+            if isinstance(existing_max, int) and not isinstance(existing_max, bool) and existing_max >= 1:
+                clamped_max = min(MAX_SHOTS_USER_CAP, existing_max)
+            else:
+                clamped_max = DEFAULT_MAX_SHOTS
+                data["active_vision_max_shots"] = clamped_max
+                data["active_vision_max_shots_explicit"] = False
         if reset_counter:
             data["active_vision_shots_used"] = 0
         else:
@@ -1363,8 +1379,100 @@ async def arm_active_vision(
         "active_vision_armed": armed,
         "max_shots": clamped_max,
         "shots_used": shots_used,
+        "shots_remaining": max(0, clamped_max - shots_used),
         "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
         "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
+        "max_shots_user_cap": MAX_SHOTS_USER_CAP,
+    }
+
+
+@router.post("/api/sessions/{session_id}/active-vision/budget")
+async def update_active_vision_budget(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Update or raise per-session AI photo allowance at any time (even mid-job or after 429)."""
+    _require_ai_rig_control_env()
+    body = payload if isinstance(payload, dict) else {}
+
+    has_max = "max_shots" in body and body.get("max_shots") is not None
+    has_add = "add_shots" in body and body.get("add_shots") is not None
+    if has_max == has_add:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide exactly one of max_shots or add_shots (positive integer).",
+        )
+
+    parsed_max: Optional[int] = None
+    parsed_add: Optional[int] = None
+    if has_max:
+        parsed_max = _parse_strict_int(body.get("max_shots"), "max_shots")
+        if parsed_max < 1:
+            raise HTTPException(status_code=400, detail="max_shots must be >= 1.")
+    else:
+        parsed_add = _parse_strict_int(body.get("add_shots"), "add_shots")
+        if parsed_add < 1:
+            raise HTTPException(status_code=400, detail="add_shots must be >= 1.")
+
+    raw_reset = body.get("reset_counter", False)
+    reset_counter = _parse_strict_bool(raw_reset, "reset_counter")
+
+    hub = _require_ctx("get_hub")()
+    load_session = _require_ctx("load_session")
+    save_session = _require_ctx("save_session")
+
+    async with hub.session_lock(session_id):
+        data = load_session(session_id)
+        cur_max = data.get("active_vision_max_shots")
+        base_max = (
+            cur_max
+            if isinstance(cur_max, int) and not isinstance(cur_max, bool) and cur_max >= 1
+            else DEFAULT_MAX_SHOTS
+        )
+        new_max = (
+            min(MAX_SHOTS_USER_CAP, parsed_max)
+            if parsed_max is not None
+            else min(MAX_SHOTS_USER_CAP, base_max + int(parsed_add or 0))
+        )
+        data["active_vision_max_shots"] = new_max
+        data["active_vision_max_shots_explicit"] = True
+        if reset_counter:
+            data["active_vision_shots_used"] = 0
+        else:
+            data["active_vision_shots_used"] = int(data.get("active_vision_shots_used") or 0)
+        save_session(session_id, data)
+        armed = bool(data.get("active_vision_armed", False))
+        shots_used = data["active_vision_shots_used"]
+
+    try:
+        clients = getattr(hub, "clients", None)
+        targets = set(clients.keys()) if isinstance(clients, dict) else set()
+        targets.add(session_id)
+        for sid in targets:
+            await hub.broadcast(
+                sid,
+                {
+                    "type": "active_vision_status_changed",
+                    "session_id": session_id,
+                    "armed": armed,
+                    "shots_used": shots_used,
+                    "max_shots": new_max,
+                },
+            )
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "armed": armed,
+        "active_vision_armed": armed,
+        "shots_used": shots_used,
+        "max_shots": new_max,
+        "shots_remaining": max(0, new_max - shots_used),
+        "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
+        "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,
+        "max_shots_user_cap": MAX_SHOTS_USER_CAP,
     }
 
 
@@ -1483,7 +1591,7 @@ async def capture_active_vision_shot(
             status_code=429,
             detail=(
                 f"Active-vision shot budget exceeded for purpose='{spec['purpose']}' "
-                f"({shots_used}/{shot_limit} shots used)."
+                f"({shots_used}/{shot_limit} shots used). Increase the AI photo allowance in OrbitScan Studio to continue."
             ),
         )
 
@@ -1689,7 +1797,8 @@ async def execute_active_vision_nbv(
                 status_code=429,
                 detail=(
                     f"Executing {len(parsed_specs)} NBV views exceeds remaining shot budget "
-                    f"({max(0, shot_limit - shots_used)} remaining of {shot_limit})."
+                    f"({max(0, shot_limit - shots_used)} remaining of {shot_limit}). "
+                    "Increase the AI photo allowance in OrbitScan Studio to continue."
                 ),
             )
 

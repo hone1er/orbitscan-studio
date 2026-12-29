@@ -4371,4 +4371,10 @@ def test_preflight_modal_and_studio_defaults_dom_css_and_wiring() -> None:
     assert "api_key" not in on_save_slice
     assert "base_url" not in on_save_slice
 
+    # 6. Live AI photo allowance controls (anytime budget increase)
+    for eid in ("btnAvAddShots6", "btnAvAddShots12", "btnAiRigAddShots", "btnAutopilotAddShots"):
+        assert f'id="{eid}"' in html, f"Missing {eid} in index.html"
+    assert "updateActiveVisionBudget" in app_js
+    assert "/active-vision/budget" in app_js
+
 

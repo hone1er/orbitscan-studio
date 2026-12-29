@@ -397,6 +397,10 @@ def test_auth_matrix_coverage_and_frontend_elements() -> None:
         "avShotBudgetFill",
         "btnToggleActiveVisionArm",
         "avMaxShotsSelect",
+        "btnAvAddShots6",
+        "btnAvAddShots12",
+        "btnAiRigAddShots",
+        "btnAutopilotAddShots",
         "btnAvResetShots",
         "cadManualPromoteBar",
         "btnCadManualPromote",
@@ -404,6 +408,7 @@ def test_auth_matrix_coverage_and_frontend_elements() -> None:
         assert f'id="{elem_id}"' in html, f"Missing element id={elem_id} in frontend/index.html"
     assert "/api/cad-agent/ai-rig-control-consent" in js
     assert "/active-vision/arm" in js
+    assert "/active-vision/budget" in js
     assert "/promote" in js
     assert '"Content-Type": "application/json"' in js
 
